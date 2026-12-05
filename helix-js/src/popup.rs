@@ -165,6 +165,18 @@ pub(crate) fn js_open_popup(
         .and_then(|v| v.try_js_into::<String>(ctx).ok());
     let on_close = opts.get(JsString::from("onClose"), ctx)?;
     let on_close = on_close.as_callable().map(|_| on_close);
+    // which-key 的底部提示层是**非模态**的：Pane 模式下打开它不能把模式踢掉。
+    // 其他弹窗/菜单保持默认 false（打开即退出平级模式）。
+    let keep_pane_mode = opts
+        .get(JsString::from("keep_pane_mode"), ctx)
+        .ok()
+        .filter(|v| !v.is_null_or_undefined())
+        .map(|v| {
+            v.as_boolean()
+                .ok_or_else(|| crate::js_err("open_popup: 'keep_pane_mode' must be a boolean"))
+        })
+        .transpose()?
+        .unwrap_or(false);
     // 图层名/尺寸/位置在注册前解析：任一非法则整体失败，不产生半注册。
     // 缺省层名 "plugin-popup"：旧调用不传 layer → 单弹窗层现状，零破坏。
     let layer: String = {
@@ -257,6 +269,7 @@ pub(crate) fn js_open_popup(
             layer,
             center,
             bottom,
+            keep_pane_mode,
             size_pct,
             scope: key_scope.clone(),
             esc_blur: key_scope
@@ -315,6 +328,7 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
             layer,
             center: true,
             bottom: false,
+            keep_pane_mode: false,
             size_pct: None,
             scope: None,
             esc_blur: false,
@@ -2824,6 +2838,7 @@ mod tests {
                 layer,
                 center,
                 bottom: _,
+                keep_pane_mode: _,
                 size_pct,
             }) => {
                 assert_eq!(*width, None);
@@ -2923,6 +2938,7 @@ mod tests {
                 layer,
                 center,
                 bottom: _,
+                keep_pane_mode: _,
                 size_pct,
             }) => {
                 assert_eq!(*width, Some(10));

@@ -1,5 +1,5 @@
-//! 阶段①:zellij 式平级模式(`C-g` Locked / `C-p` Pane / `C-n` Resize / `C-h` Move /
-//! `C-y` Scroll)的集成测试。旧的全局 `C-w` 单模式已在 ①-3 删除,
+//! 阶段①:zellij 式平级模式(`C-g` Locked / `C-p` Pane；Pane 内 `r` Resize /
+//! `y` Scroll)的集成测试。旧的全局 `C-w` 单模式已在 ①-3 删除,
 //! `C-w` 现仅作 insert 模式的删词命令存在。
 
 use super::*;
@@ -124,7 +124,7 @@ async fn scroll_mode_scrolls_editor_viewport() -> anyhow::Result<()> {
     };
 
     assert_eq!(top_line(&mut app), 0, "初始视口在顶部");
-    pump(&mut app, "<C-y>jjj").await?;
+    pump(&mut app, "<C-p>yjjj").await?;
     assert_eq!(top_line(&mut app), 9, "j 每次 3 行（3×3）");
     assert_eq!(cursor(&mut app), 0, "滚视口不能动光标");
     assert_eq!(
@@ -182,7 +182,7 @@ async fn float_keys_resize_and_move_the_float() -> anyhow::Result<()> {
     let before = app.compositor.layout_tree().floats();
     let (w0, h0, x0, y0) = (before[0].w, before[0].h, before[0].x, before[0].y);
 
-    pump(&mut app, "<C-n>l").await?; // Resize:宽 +
+    pump(&mut app, "rl").await?; // Pane 内 r 进 Resize，l 加宽
     let resized = app.compositor.layout_tree().floats();
     assert!(
         resized[0].w > w0,
@@ -277,7 +277,7 @@ async fn resize_mode_equals_and_minus_are_safe() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
     split_right_panel(&mut app);
 
-    pump(&mut app, "<C-n>=").await?;
+    pump(&mut app, "<C-p>r=").await?;
     pump(&mut app, "+").await?;
     pump(&mut app, "-").await?;
     assert_eq!(
@@ -302,15 +302,44 @@ async fn each_pane_mode_shows_its_keymap_hint() -> anyhow::Result<()> {
     pump(&mut app, "<C-p>").await?;
     assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-p");
 
-    // 旧的 C-n / C-y 仍然进入 Pane，只是变成内部前缀。
+    // Pane 内部子前缀：r → resize，y → scroll；标题必须是子表，不再复用 C-p。
+    pump(&mut app, "r").await?;
+    let resize = app.editor.autoinfo.as_ref().unwrap();
+    assert_eq!(resize.title.as_ref(), "C-p r");
+    assert!(
+        resize.text.contains("h / l"),
+        "resize 表应包含 h/l，实际: {:?}",
+        resize.text
+    );
+
+    pump(&mut app, "<esc>").await?;
+    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-p");
+
+    pump(&mut app, "y").await?;
+    let scroll = app.editor.autoinfo.as_ref().unwrap();
+    assert_eq!(scroll.title.as_ref(), "C-p y");
+    assert!(
+        scroll.text.contains("PgDn"),
+        "scroll 表应包含 PgDn，实际: {:?}",
+        scroll.text
+    );
+
+    pump(&mut app, "<esc>").await?; // 子前缀 → Pane
+    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-p");
+
+    pump(&mut app, "<C-h>").await?; // 旧 Move 键退出 Pane
+    assert!(app.editor.autoinfo.is_none(), "C-h 退出 Pane 后提示消失");
+
+    // C-n / C-y 的旧顶层入口已删：普通态按它们不应进入 Pane。
     for keys in ["<C-n>", "<C-y>"] {
         pump(&mut app, keys).await?;
-        let info = app.editor.autoinfo.as_ref().unwrap();
-        assert_eq!(info.title.as_ref(), "C-p", "{keys} 仍显示 Pane 提示");
+        assert_eq!(
+            app.compositor.pane_mode(),
+            PaneMode::Normal,
+            "{keys} 不应再进入 Pane"
+        );
+        assert!(app.editor.autoinfo.is_none(), "{keys} 不应有 Pane 提示");
     }
-
-    pump(&mut app, "<C-h>").await?; // 旧 Move 键现在退出 Pane
-    assert!(app.editor.autoinfo.is_none(), "C-h 退出 Pane 后提示消失");
 
     pump(&mut app, "<C-g>").await?;
     assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-g");
@@ -345,7 +374,7 @@ async fn pane_mode_statusline_label() -> anyhow::Result<()> {
     pump(&mut app, "<C-p>").await?;
     assert!(status(&mut app).contains("PANE"), "Pane 模式标注");
 
-    pump(&mut app, "<C-n>").await?;
+    pump(&mut app, "r").await?;
     let s = status(&mut app);
     assert!(s.contains("PANE"), "resize 前缀仍属于 Pane");
     for old in ["RESIZE", "MOVE", "SCROLL"] {
@@ -519,7 +548,7 @@ async fn enter_confirms_and_enters_the_focused_pane() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn enter_exits_every_pane_mode() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
-    for prefix in ["<C-n>", "<C-h>", "<C-y>"] {
+    for prefix in ["<C-p>", "<C-p>r", "<C-p>y", "<C-h>"] {
         pump(&mut app, prefix).await?;
         assert_ne!(
             app.compositor.pane_mode(),
@@ -536,15 +565,29 @@ async fn enter_exits_every_pane_mode() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 旧顶层前缀仍可用，但都收进 `Pane`：C-n/C-y 切换子前缀，C-h 退出。
+/// 旧顶层入口：`C-n`/`C-y` 已删（不再进 Pane / 子前缀）；`C-h` 仍进/出 Pane。
 #[tokio::test(flavor = "multi_thread")]
-async fn legacy_pane_prefixes_are_absorbed_into_pane() -> anyhow::Result<()> {
+async fn legacy_c_n_c_y_removed_but_c_h_still_toggles_pane() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
 
-    pump(&mut app, "<C-p><C-n>").await?;
+    for keys in ["<C-n>", "<C-y>"] {
+        pump(&mut app, keys).await?;
+        assert_eq!(
+            app.compositor.pane_mode(),
+            PaneMode::Normal,
+            "{keys} 不应再进入 Pane"
+        );
+    }
+
+    pump(&mut app, "<C-p>").await?;
     assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
+    // Pane 内的 C-n/C-y 也不应再切子前缀；标题仍是 C-p。
+    pump(&mut app, "<C-n>").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
+    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-p");
     pump(&mut app, "<C-y>").await?;
-    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
+    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-p");
+
     pump(&mut app, "<C-h>").await?;
     assert_eq!(app.compositor.pane_mode(), PaneMode::Normal);
     // C-g 进 Locked；再按退出

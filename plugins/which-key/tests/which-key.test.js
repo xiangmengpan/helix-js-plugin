@@ -30,7 +30,15 @@ function load(cfg, pane_mode, opts) {
     echo: (msg) => {
       cap.echoes.push(msg);
     },
-    text: { truncate: (t, w) => String(t).slice(0, w) },
+    text: {
+      truncate: (t, w) => String(t).slice(0, w),
+      // 与宿主同一口径的近似：CJK/全角按 2 列算（测试只用到 ASCII/中文）。
+      width: (t) =>
+        Array.from(String(t)).reduce(
+          (n, ch) => n + (/[\u1100-\uffff]/.test(ch) ? 2 : 1),
+          0,
+        ),
+    },
     viewport: () => o.viewport || [80, 24],
     // v2：which-key 用它排候选（测试可通过 opts.frecency 注入）
     key_frecency: () => o.frecency || {},
@@ -481,9 +489,10 @@ test('原生子表很长时，截断只截原生表 —— 作用域段必须留
 
 
 test('popup 模式：底部分页、Tab/Shift-Tab 翻页、其他键 close+ignore', () => {
+  // 说明很长 ⇒ 多列排不下，强制 1 列，才能稳定拿到 5 页。
   const many = Array.from({ length: 25 }, (_, i) => ({
     keys: 'k' + i,
-    doc: 'cmd' + i,
+    doc: 'cmd' + i + ' ' + 'x'.repeat(70),
   }));
   const cap = load(
     { mode: 'popup', popup_height: 8, min_entries: 1, language: 'en' },
@@ -525,6 +534,83 @@ test('popup 模式：单条目不再隐藏', () => {
   });
   const lines = cap.popup.render(null, { width: 78, height: 6 });
   assert.deepEqual(lines, ['g', 'd  debug']);
+});
+
+test('popup 多列：宽终端把短条目并排，窄终端退回 1 列', () => {
+  const entries = Array.from({ length: 12 }, (_, i) => ({
+    keys: 'k' + i,
+    doc: 'd' + i,
+  }));
+  const wide = load(
+    { mode: 'popup', popup_height: 12, min_entries: 1, language: 'en' },
+    null,
+    { viewport: [120, 30] },
+  );
+  wide.hint({ title: 'g', prefix: 'g', entries });
+  const wideLines = wide.popup.render(null, { width: 118, height: 10 });
+  assert.ok(
+    wideLines.slice(1).some((l) => l.includes('k0') && l.includes('k1')),
+    `宽终端应并排: ${JSON.stringify(wideLines)}`,
+  );
+
+  const narrow = load(
+    { mode: 'popup', popup_height: 20, min_entries: 1, language: 'en' },
+    null,
+    { viewport: [30, 30] },
+  );
+  narrow.hint({ title: 'g', prefix: 'g', entries });
+  const narrowLines = narrow.popup.render(null, { width: 12, height: 18 });
+  assert.ok(
+    narrowLines.slice(1).every((l) => !(l.includes('k0') && l.includes('k1'))),
+    `窄终端应退回 1 列: ${JSON.stringify(narrowLines)}`,
+  );
+});
+
+test('popup 标题用真实键序列：space / g', () => {
+  const cap = load(
+    { mode: 'popup', popup_height: 8, min_entries: 1, language: 'en' },
+    null,
+    { viewport: [80, 24] },
+  );
+  cap.hint({ title: 'Space', prefix: 'space', entries: [{ keys: 'f', doc: 'Files' }] });
+  assert.equal(cap.popup.render(null, { width: 78, height: 6 })[0], 'space');
+});
+
+test('popup 模式：只有插件作用域表（没有原生 entries）也显示', () => {
+  const cap = load(
+    { mode: 'popup', popup_height: 8, min_entries: 3, language: 'en' },
+    null,
+    { scope: 'filetree', hints: () => 'q  关闭面板' },
+  );
+  assert.deepEqual(cap.hint({ title: 'space', prefix: 'space', entries: [] }), {
+    hide: true,
+  });
+  assert.ok(cap.popup, '作用域表应打开 popup');
+  const lines = cap.popup.render(null, { width: 78, height: 6 });
+  assert.ok(lines.some((l) => l.includes('关闭面板')), lines.join('\n'));
+});
+
+test('Pane 子前缀：标题跟随 C-p r / C-p y，且保留 Pane 模式', () => {
+  const pm = {
+    keymap: () => ({
+      mode: 'C-p r',
+      title: 'C-p r',
+      keys: [
+        { key: 'h / l', desc: '宽度 -5% / +5%', enabled: true },
+        { key: 'Esc', desc: '返回 Pane 主表', enabled: true },
+      ],
+    }),
+  };
+  const cap = load(
+    { mode: 'popup', popup_height: 8, min_entries: 1, language: 'en' },
+    pm,
+    { viewport: [80, 24] },
+  );
+  cap.hint({ title: 'C-p r', entries: [] });
+  assert.equal(cap.popup.keep_pane_mode, true, 'Pane 模式下 popup 不能退模式');
+  const lines = cap.popup.render(null, { width: 78, height: 6 });
+  assert.equal(lines[0], 'C-p r');
+  assert.ok(lines.slice(1).some((l) => l.includes('h / l')), lines.join('\n'));
 });
 
 test('popup 模式：Debug 的 off/status 不弹浮层，full 才弹', () => {

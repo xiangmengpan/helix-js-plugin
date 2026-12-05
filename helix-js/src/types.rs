@@ -32,6 +32,9 @@ pub struct OpenPopupReq {
     /// 贴底浮层(position:"bottom")：与 center 互斥，预留 statusline。
     /// which-key 分页用；仍走 compositor 浮层，不进入 LayoutTree。
     pub bottom: bool,
+    /// 打开该层时保留 `Pane` 平级模式（which-key 的底部提示层用）。
+    /// 普通弹窗/菜单默认 false：打开即退出平级模式，避免 `pane_mode_key` 抢键。
+    pub keep_pane_mode: bool,
     /// center 模式视口百分比 (width%, height%),两轴成对给定(78/75 → 78%×75%)
     pub size_pct: Option<(u16, u16)>,
     /// **核心弹窗**（`helix.dialog.*`）：布局期不要预渲染 JS render（它是 undefined），

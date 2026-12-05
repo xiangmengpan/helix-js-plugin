@@ -19,7 +19,7 @@ pub enum EventResult {
 ///
 /// `C-p` 进入 `Pane`，`C-g` 进入 `Locked`。尺寸调整与滚动不再占用独立
 /// 顶层模式，而是 `Pane` 内部的前缀：`r` 进入 resize，`y` 进入 scroll。
-/// 为兼容旧配置，`C-n` / `C-h` / `C-y` 仍可从普通状态进入对应功能。
+/// 旧的 `C-n` / `C-y` 顶层入口已删除；`C-h` 仅保留为进/出 Pane 的兼容键。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PaneMode {
     Normal,
@@ -319,6 +319,15 @@ pub trait Component: Any + AnyComponent {
         None
     }
 
+    /// 打开这个层时是否**保留** `Pane` 平级模式。
+    ///
+    /// 普通弹窗/菜单要求“弹窗出现时退出平级模式”，否则路由先被 `pane_mode_key`
+    /// 吃掉、弹窗收不到键。但 which-key 的底部提示层是**非模态展示**：它打开时
+    /// 不能把 Pane 模式踢掉，否则 `C-p` 之后的快捷键全部失效，提示也永远停在 C-p。
+    fn keep_pane_mode(&self) -> bool {
+        false
+    }
+
     /// 内容协议视图（Phase A 影子层）。没实现 `Displayable` 的组件返回 `None`，
     /// 布局树会把它当作 `ContentKind::Custom`。
     fn as_displayable(&self) -> Option<&dyn crate::ui::displayable::Displayable> {
@@ -429,8 +438,9 @@ impl Compositor {
 
     /// Add a layer to be rendered in front of all existing layers.
     pub fn push(&mut self, mut layer: Box<dyn Component>) {
-        // 打开弹窗/菜单时自动退模式:不退出的话弹窗按键会被 pane_mode_key 吞掉
-        if self.pane_mode != PaneMode::Normal && layer.id().is_some() {
+        // 打开弹窗/菜单时自动退模式:不退出的话弹窗按键会被 pane_mode_key 吞掉。
+        // `keep_pane_mode` 是显式例外（which-key 的底部提示层）：它只展示、不抢键。
+        if self.pane_mode != PaneMode::Normal && layer.id().is_some() && !layer.keep_pane_mode() {
             self.pane_mode = PaneMode::Normal;
             self.pane_prefix = PanePrefix::None;
             self.pane_labels = None;
@@ -598,8 +608,8 @@ impl Compositor {
             // 终端直通不再在这里判断 —— 它已经是 `plan_layered` 里的一层（`Plan::Terminal`）。
             let allow_prefix = !self.input_layer_active() && cx.editor.mode() != Mode::Insert;
             let terminal_insert = self.terminal_passthrough();
-            // 兼容旧顶层前缀：C-n resize / C-h move / C-y scroll。
-            // 新模型里它们进入 `Pane`，resize/scroll 变成内部前缀。
+            // 兼容旧 `C-h` Move：普通态进 Pane / Pane 内退出。
+            // resize/scroll 只能从 Pane 内 `r`/`y` 进入（`pane_mode_key` 处理）。
             if allow_prefix && !terminal_insert && self.handle_legacy_pane_prefix(*key, cx) {
                 return true;
             }
@@ -2420,8 +2430,10 @@ impl Compositor {
         let _ = self.resize_leaf_dir(self.main_tree.active(), dir, delta * sign, None);
     }
 
-    /// 切换平级模式:置位 + 显示/清除键位提示(``Normal`` 时清掉)
-    /// 兼容旧的顶层 pane 前缀，并在 `Pane` 内处理 resize/scroll 子前缀。
+    /// 兼容旧 `C-h` Move 键：普通态进入 Pane，Pane 内退出。
+    ///
+    /// `C-n` / `C-y` 的旧顶层入口已删除；resize/scroll 只能从 Pane 内按
+    /// `r` / `y` 进入（`pane_mode_key` 处理）。
     fn handle_legacy_pane_prefix(
         &mut self,
         key: helix_view::input::KeyEvent,
@@ -2433,38 +2445,19 @@ impl Compositor {
             && self.pane_prefix != PanePrefix::None
             && key.code == KeyCode::Esc
         {
-            self.pane_prefix = PanePrefix::None;
-            self.pane_mode_hint(PaneMode::Pane, cx);
+            self.set_pane_prefix(PanePrefix::None, cx);
             return true;
         }
         if !key
             .modifiers
             .contains(helix_view::input::KeyModifiers::CONTROL)
+            || key.code != KeyCode::Char('h')
         {
             return false;
         }
-        let target = match key.code {
-            KeyCode::Char('n') => Some(PanePrefix::Resize),
-            KeyCode::Char('y') => Some(PanePrefix::Scroll),
-            KeyCode::Char('h') => None, // 旧 Move：现在只是进入/退出 Pane
-            _ => return false,
-        };
         match self.pane_mode {
-            PaneMode::Normal => {
-                self.pane_prefix = target.unwrap_or(PanePrefix::None);
-                self.set_pane_mode(PaneMode::Pane, cx);
-            }
-            PaneMode::Pane => match target {
-                Some(prefix) if self.pane_prefix == prefix => {
-                    self.pane_prefix = PanePrefix::None;
-                    self.set_pane_mode(PaneMode::Normal, cx);
-                }
-                Some(prefix) => {
-                    self.pane_prefix = prefix;
-                    self.pane_mode_hint(PaneMode::Pane, cx);
-                }
-                None => self.set_pane_mode(PaneMode::Normal, cx),
-            },
+            PaneMode::Normal => self.set_pane_mode(PaneMode::Pane, cx),
+            PaneMode::Pane => self.set_pane_mode(PaneMode::Normal, cx),
             PaneMode::Locked => return false,
         }
         true
@@ -2478,12 +2471,25 @@ impl Compositor {
         }
         crate::input_router::set_current_pane_mode(mode);
         // 插件侧可见性:helix.pane_mode.* + pane-mode-change 事件(单一来源)
-        Self::publish_pane_mode(mode, cx.js.as_deref_mut());
+        Self::publish_pane_mode(mode, self.pane_prefix, cx.js.as_deref_mut());
         if mode == PaneMode::Normal {
             cx.editor.autoinfo = None;
         } else {
             self.pane_mode_hint(mode, cx);
         }
+    }
+
+    /// 只在 `Pane` 内切换 resize/scroll 子前缀。
+    ///
+    /// 必须同时更新 JS 快照（`helix.pane_mode.keymap()`）并刷新提示，
+    /// 否则 which-key 的弹层标题会一直停在 `C-p`。
+    fn set_pane_prefix(&mut self, prefix: PanePrefix, cx: &mut Context) {
+        if self.pane_prefix == prefix {
+            return;
+        }
+        self.pane_prefix = prefix;
+        Self::publish_pane_mode(self.pane_mode, prefix, cx.js.as_deref_mut());
+        self.pane_mode_hint(self.pane_mode, cx);
     }
 
     /// 平级模式的键位表(单一来源在 `input_router::pane_hints`)。
@@ -2492,14 +2498,19 @@ impl Compositor {
     /// 输入层模块(与徽标/路由放在一起,避免又出现"表在这里、语义在那里")。
     fn pane_mode_entries(
         mode: PaneMode,
+        prefix: PanePrefix,
     ) -> (&'static str, Vec<(&'static str, &'static str, bool)>) {
-        crate::input_router::pane_hints(mode)
+        crate::input_router::pane_hints_with_prefix(mode, prefix)
     }
 
     /// 把模式快照推给插件:helix.pane_mode.current()/keymap() 读它,
     /// 同时发 pane-mode-change 事件。单一来源 = pane_mode_entries。
-    fn publish_pane_mode(mode: PaneMode, js: Option<&mut helix_js::host::JsHost>) {
-        let (name, entries) = Self::pane_mode_entries(mode);
+    fn publish_pane_mode(
+        mode: PaneMode,
+        prefix: PanePrefix,
+        js: Option<&mut helix_js::host::JsHost>,
+    ) {
+        let (title, entries) = Self::pane_mode_entries(mode, prefix);
         let keys: Vec<serde_json::Value> = entries
             .iter()
             .map(|(k, d, enabled)| {
@@ -2510,13 +2521,18 @@ impl Compositor {
                 o
             })
             .collect();
-        let json = serde_json::json!({ "mode": name, "keys": keys }).to_string();
+        let json = serde_json::json!({
+            "mode": title,
+            "title": title,
+            "keys": keys,
+        })
+        .to_string();
         if let Some(host) = js.as_deref() {
             helix_js::cache_pane_mode(host.state(), &json);
         }
         match js {
-            Some(host) => host.emit_pane_mode_change(name),
-            None => helix_js::emit_pane_mode_change(name),
+            Some(host) => host.emit_pane_mode_change(title),
+            None => helix_js::emit_pane_mode_change(title),
         }
     }
 
@@ -2525,10 +2541,12 @@ impl Compositor {
     fn pane_mode_hint(&mut self, mode: PaneMode, cx: &mut Context) {
         use helix_view::info::Info;
         let debug = cx.editor.is_debug_paused();
-        let Some((title, owned)) = crate::input_router::hints(mode, debug) else {
+        let Some((title, owned)) =
+            crate::input_router::hints_with_prefix(mode, debug, self.pane_prefix)
+        else {
             return;
         };
-        // 标题可能是动态的（"Debug"/"C-n"…）⇒ 交给 JS 时给 `&str`，`Info` 的 title 用 `Cow`
+        // 标题可能是动态的（"Debug"/"C-p r"…）⇒ 交给 JS 时给 `&str`，`Info` 的 title 用 `Cow`
         let key: &str = title.as_str();
         // `keymap_hint` 返回 `KeymapHint`（which-key 的 line 模式会回 `Hide`：自己 echo）
         let builtin = || {
@@ -2561,9 +2579,14 @@ impl Compositor {
     /// 终端与面板层不算:它们是叶子式内容,模式要在其焦点下可用。
     fn input_layer_active(&self) -> bool {
         self.layers.iter().any(|l| {
-            let t = l.type_name();
-            !t.contains("::plugin_terminal::PluginTerminal")
-                && !t.contains("::plugin_panel::PluginPanel")
+            // which-key 这类 `keep_pane_mode` 提示层只是展示，不是输入层；
+            // 否则 Pane 子前缀里的 Esc 会被当成“输入层在前的 Prefix 让路”，
+            // 直接走 `Plan::Pop` 退出整个 Pane。
+            !l.keep_pane_mode() && {
+                let t = l.type_name();
+                !t.contains("::plugin_terminal::PluginTerminal")
+                    && !t.contains("::plugin_panel::PluginPanel")
+            }
         })
     }
 
@@ -2587,6 +2610,14 @@ impl Compositor {
         // 前缀键切换 / `Esc` 弹层 / Locked 放行 —— 都在 `input_router::plan()` 里做过了，
         // 走到这里只剩"这个模式的键位动作分发"。
         if mode != PaneMode::Pane {
+            return true;
+        }
+        // 平级模式内的动作只认裸键。`C-n` / `C-y` 旧入口已删，其他 Ctrl 组合
+        // （例如 C-d/C-n）也不能被当成 `d`/`n` 触发分屏等动作。
+        if key
+            .modifiers
+            .contains(helix_view::input::KeyModifiers::CONTROL)
+        {
             return true;
         }
         // Pane 内部前缀：resize / scroll
@@ -2705,14 +2736,8 @@ impl Compositor {
             Some('X') => self.kill_active_content(cx.editor, cx.js.as_deref_mut()),
             Some('f') => self.window_mode_zoom(cx.js.as_deref_mut()),
             Some('z') => self.window_mode_minimize(cx.js.as_deref_mut()),
-            Some('r') => {
-                self.pane_prefix = PanePrefix::Resize;
-                self.pane_mode_hint(PaneMode::Pane, cx);
-            }
-            Some('y') => {
-                self.pane_prefix = PanePrefix::Scroll;
-                self.pane_mode_hint(PaneMode::Pane, cx);
-            }
+            Some('r') => self.set_pane_prefix(PanePrefix::Resize, cx),
+            Some('y') => self.set_pane_prefix(PanePrefix::Scroll, cx),
             Some('=') => {
                 let id = self.main_tree.active();
                 self.equalize_node(id, cx.js.as_deref_mut());

@@ -872,7 +872,8 @@ pub(crate) fn js_pane_mode_current(
         .unwrap_or_else(|| JsValue::from(JsString::from("Normal"))))
 }
 
-/// 当前模式的键位表:helix.pane_mode.keymap() → `{mode, keys:[{key,desc,enabled,reason?}]}`。
+/// 当前模式（含子前缀）的键位表:
+/// `helix.pane_mode.keymap() → {mode, title, keys:[{key,desc,enabled,reason?}]}`。
 /// 条目由 Rust 侧单一来源提供,插件(which-key)不必再硬编码。
 pub(crate) fn js_pane_mode_keymap(
     _this: &JsValue,

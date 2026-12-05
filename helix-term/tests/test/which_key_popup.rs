@@ -1,4 +1,5 @@
 use super::*;
+use helix_term::compositor::PaneMode;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bottom_popup_hint_passes_non_page_keys() -> anyhow::Result<()> {
@@ -112,5 +113,48 @@ async fn bottom_popup_escape_closes_and_cancels_prefix() -> anyhow::Result<()> {
         .primary()
         .cursor(doc.text().slice(..));
     assert_eq!(after, before + 1, "Esc 后 `l` 不应再和 `g` 组合成 gl");
+    Ok(())
+}
+
+/// which-key 的底部提示层是**非模态**的：打开时不能把 Pane 模式踢掉。
+///
+/// 回归现象：`C-p` 弹出 C-p 表 → popup 入栈触发 `Compositor::push` 自动退模式；
+/// 再按 `C-p r` 仍然显示 C-p 表，且 Pane 快捷键全部失效。
+#[tokio::test(flavor = "multi_thread")]
+async fn which_key_popup_keeps_pane_mode() -> anyhow::Result<()> {
+    let wk = repo_plugin("which-key/plugin.js").display().to_string();
+    if !std::path::Path::new(&wk).exists() {
+        return Ok(());
+    }
+    let mut app = AppBuilder::new().build()?;
+    helix_js::set_plugins_dir(repo_plugins_dir());
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
+
+    pump(&mut app, &format!(":plugin-load {wk}<ret>")).await?;
+    pump(&mut app, "<C-p>").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
+    let screen = render_rows(&mut app, area).concat();
+    assert!(screen.contains("C-p"), "应显示 Pane 提示: {screen:?}");
+
+    // Pane 内进入 resize 子前缀：仍留在 Pane，标题换成 C-p r。
+    pump(&mut app, "r").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("C-p r") || screen.contains("宽度"),
+        "resize 子表应显示: {screen:?}"
+    );
+
+    // Esc 只退子前缀，不退出 Pane。
+    pump(&mut app, "<esc>").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
+    assert!(
+        render_rows(&mut app, area).concat().contains("C-p"),
+        "Esc 应回到 Pane 主表"
+    );
+
+    // 再按 C-p 才退出 Pane。
+    pump(&mut app, "<C-p>").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Normal);
     Ok(())
 }

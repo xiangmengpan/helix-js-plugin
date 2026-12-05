@@ -14,6 +14,7 @@ pub(crate) fn handle_open_popup(
         layer,
         center,
         bottom,
+        keep_pane_mode,
         size_pct,
         scope,
         esc_blur,
@@ -32,6 +33,7 @@ pub(crate) fn handle_open_popup(
         )
         .bottom(width, height, size_pct)
         .auto_close(false)
+        .keep_pane_mode(keep_pane_mode)
         // which-key 分页：非翻页键由插件先 close_popup 再返回 "ignore"。
         // 外层不能再做 Esc 关闭 / Page 滚动兜底，否则 Esc 被吞、前缀不会取消。
         .delegate_unhandled(true)
@@ -45,6 +47,7 @@ pub(crate) fn handle_open_popup(
         )
         .floating(width, height, size_pct)
         .auto_close(false)
+        .keep_pane_mode(keep_pane_mode)
     } else {
         ui::Popup::new(
             lid,
@@ -55,6 +58,7 @@ pub(crate) fn handle_open_popup(
         )
         .position(position.map(|(row, col)| helix_core::Position::new(row as usize, col as usize)))
         .auto_close(false)
+        .keep_pane_mode(keep_pane_mode)
         .ignore_escape_key(esc_blur)
     };
     // 由事件循环在下一轮推层并渲染。

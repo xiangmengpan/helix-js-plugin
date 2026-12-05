@@ -113,7 +113,7 @@ async fn window_mode_swap_and_resize() -> anyhow::Result<()> {
         "交换后右叶子为编辑器"
     );
     // resize:宽度 +5%,不 panic 且布局仍 2 叶
-    pump(&mut app, "<C-n>l<esc>").await?;
+    pump(&mut app, "<C-p>rl").await?;
     assert_eq!(
         app.compositor.layout_tree().leaf_types().len(),
         2,

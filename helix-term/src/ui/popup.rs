@@ -68,6 +68,8 @@ pub struct Popup<T: Component> {
     /// 内容未消费的按键直接放行给下层（不执行 Esc 关闭 / PageUp/Down 滚动兜底）。
     /// 底部浮层分页用：所有非翻页键由内容先 close_popup，再交给编辑器。
     delegate_unhandled: bool,
+    /// 打开该层时保留 `Pane` 平级模式（which-key 的底部提示层用；默认 false）。
+    keep_pane_mode: bool,
 }
 
 impl<T: Component> Popup<T> {
@@ -84,6 +86,7 @@ impl<T: Component> Popup<T> {
             has_scrollbar: true,
             layout: PopupLayout::Anchor,
             delegate_unhandled: false,
+            keep_pane_mode: false,
         }
     }
 
@@ -126,6 +129,12 @@ impl<T: Component> Popup<T> {
     /// 底部浮层分页用：非翻页键由插件自己 `close_popup`，然后继续交给编辑器。
     pub fn delegate_unhandled(mut self, delegate: bool) -> Self {
         self.delegate_unhandled = delegate;
+        self
+    }
+
+    /// 打开该层时不退出 `Pane` 平级模式（which-key 的非模态提示层）。
+    pub fn keep_pane_mode(mut self, keep: bool) -> Self {
+        self.keep_pane_mode = keep;
         self
     }
 
@@ -434,6 +443,10 @@ impl<T: Component> Popup<T> {
 }
 
 impl<T: Component> Component for Popup<T> {
+    fn keep_pane_mode(&self) -> bool {
+        self.keep_pane_mode
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         let key = match event {
             Event::Key(event) => *event,

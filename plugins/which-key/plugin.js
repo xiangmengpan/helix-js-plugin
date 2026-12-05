@@ -1,7 +1,7 @@
 // which-key/plugin.js — 快捷键提示(方案 3:set_keymap_hint 接管原生 Info)
 // 依赖:helix.set_keymap_hint(ctx => 多行文本|null)
 // ctx = { title: 前缀名, entries: [{keys, doc}] }
-// 平级模式(C-g Locked / C-p Pane / C-n Resize / C-h Move / C-y Scroll)由 compositor
+// 平级模式(C-g Locked / C-p Pane；Pane 内 r=Resize / y=Scroll)由 compositor
 // 在进入时调 keymap_hint("C-p", ...) 等 → 本文件返回对应中文键位表。
 helix.plugin("which-key", {
   deps: [],
@@ -415,7 +415,13 @@ function current_cfg() {
     page: 0,
     page_size: 1,
     title: "",
-    lines: [],
+    items: [],
+    extra: [],
+    rows: [],
+    total_rows: 0,
+    inner_width: 80,
+    inner_height: 18,
+    keep_pane_mode: false,
   };
 
   function close_popup_view() {
@@ -430,12 +436,102 @@ function current_cfg() {
     }
   }
 
-  function popup_page_count() {
-    const size = Math.max(1, popup_view.page_size || 1);
-    return Math.max(1, Math.ceil(popup_view.lines.length / size));
+  function display_width(s) {
+    return helix.text && helix.text.width
+      ? helix.text.width(String(s))
+      : String(s).length;
   }
 
-  function show_popup_view(cfg, title, lines) {
+  function truncate_to(s, width) {
+    if (width <= 0) return "";
+    if (helix.text && helix.text.truncate) {
+      return helix.text.truncate(String(s), width);
+    }
+    return String(s).slice(0, width);
+  }
+
+  function pad_to(s, width) {
+    const w = display_width(s);
+    return w >= width ? s : s + " ".repeat(width - w);
+  }
+
+  function cell_text(item) {
+    const desc = item.desc ? "  " + item.desc : "";
+    return String(item.key || "") + desc;
+  }
+
+  /**
+   * 把条目排成多列：列数从多到少试，直到“列宽总和 + 间隔”塞得下。
+   * 宽终端会自然变成 2–4 列；窄终端退化成 1 列并截断说明。
+   */
+  function layout_columns(items, width, gap) {
+    const n = items.length;
+    if (!n) return [];
+    const g = gap == null ? 2 : gap;
+    const cells = items.map(cell_text);
+    const widths = cells.map(display_width);
+    const max_cols = Math.max(1, Math.min(n, 6));
+    for (let cols = max_cols; cols >= 1; cols--) {
+      const col_widths = new Array(cols).fill(0);
+      for (let i = 0; i < n; i++) {
+        const c = i % cols;
+        if (widths[i] > col_widths[c]) col_widths[c] = widths[i];
+      }
+      if (cols === 1) col_widths[0] = Math.min(col_widths[0], width);
+      const total =
+        col_widths.reduce((a, b) => a + b, 0) + g * (cols - 1);
+      if (cols !== 1 && total > width) continue;
+
+      const rows = Math.ceil(n / cols);
+      const out = [];
+      for (let r = 0; r < rows; r++) {
+        const parts = [];
+        for (let c = 0; c < cols; c++) {
+          const i = r * cols + c;
+          if (i >= n) break;
+          let cell = cells[i];
+          if (display_width(cell) > col_widths[c]) {
+            cell = truncate_to(cell, col_widths[c]);
+          }
+          if (c < cols - 1 && i + 1 < n) {
+            parts.push(pad_to(cell, col_widths[c]));
+          } else {
+            parts.push(cell);
+          }
+        }
+        let line = parts.join(" ".repeat(g));
+        if (display_width(line) > width) line = truncate_to(line, width);
+        out.push(line);
+      }
+      return out;
+    }
+    return cells;
+  }
+
+  function reflow_popup(inner_width, inner_height) {
+    const width = Math.max(1, Number(inner_width) || 1);
+    const height = Math.max(1, Number(inner_height) || 1);
+    const rows = layout_columns(popup_view.items, width);
+    const all =
+      popup_view.extra && popup_view.extra.length
+        ? rows.concat(popup_view.extra)
+        : rows;
+    popup_view.rows = all;
+    popup_view.total_rows = all.length;
+    popup_view.inner_width = width;
+    popup_view.inner_height = height;
+    popup_view.page_size = Math.max(1, height - 1);
+    const pages = Math.max(1, Math.ceil(all.length / popup_view.page_size));
+    if (popup_view.page >= pages) popup_view.page = pages - 1;
+    if (popup_view.page < 0) popup_view.page = 0;
+  }
+
+  function popup_page_count() {
+    const size = Math.max(1, popup_view.page_size || 1);
+    return Math.max(1, Math.ceil((popup_view.total_rows || 0) / size));
+  }
+
+  function show_popup_view(cfg, title, items, extra, keepPaneMode) {
     const [vw, vh] = helix.viewport ? helix.viewport() : [80, 24];
     const wanted = Number(cfg.popup_height);
     const height = Math.max(
@@ -443,7 +539,11 @@ function current_cfg() {
       Math.min(Number.isFinite(wanted) && wanted > 0 ? wanted : 18, Math.max(4, vh - 3)),
     );
     popup_view.title = title;
-    popup_view.lines = lines;
+    popup_view.items = items || [];
+    popup_view.extra = extra || [];
+    popup_view.keep_pane_mode = !!keepPaneMode;
+    // 初次打开时先按视口估一版；真正的宽度/高度在 render 的 pctx 里再校正。
+    reflow_popup(Math.max(1, vw - 2), Math.max(1, height - 2));
     // 重开前先关旧实例：宿主 `replace_or_push` 只替换 compositor 层，
     // 不会注销旧 popup 的 JS 注册表（render/onKey/onClose 闭包 + 属主绑定），
     // 不关就会每翻一页泄漏一份。关闭与打开都只是入队，同帧完成，不会闪。
@@ -453,13 +553,15 @@ function current_cfg() {
       width: vw,
       height,
       position: "bottom",
+      keep_pane_mode: popup_view.keep_pane_mode,
       render: (_focus, pctx) => {
-        // pctx.height 是边框内高度；第一行固定是标题/页码。
-        popup_view.page_size = Math.max(1, (pctx && pctx.height ? pctx.height : height) - 1);
+        reflow_popup(
+          pctx && pctx.width ? pctx.width : vw - 2,
+          pctx && pctx.height ? pctx.height : height - 2,
+        );
         const pages = popup_page_count();
-        if (popup_view.page >= pages) popup_view.page = pages - 1;
         const start = popup_view.page * popup_view.page_size;
-        const body = popup_view.lines.slice(
+        const body = popup_view.rows.slice(
           start,
           start + popup_view.page_size,
         );
@@ -480,7 +582,13 @@ function current_cfg() {
             ? (popup_view.page + 1) % pages
             : (popup_view.page - 1 + pages) % pages;
           // 没有通用 request_redraw；重开同 layer 触发重绘（show_popup_view 会先注销旧实例）。
-          show_popup_view(current_cfg(), popup_view.title, popup_view.lines);
+          show_popup_view(
+            current_cfg(),
+            popup_view.title,
+            popup_view.items,
+            popup_view.extra,
+            popup_view.keep_pane_mode,
+          );
           return "handled";
         }
         // 关闭先入队，当前键再透传给编辑器；顺序不能反。
@@ -495,46 +603,54 @@ function current_cfg() {
     popup_view.id = id;
   }
 
-  function entry_line(e, ctx, cfg) {
+  function entry_item(e, ctx, cfg) {
     const first = e.keys.split(", ")[0];
-    const prefix = PREFIX_KEY[ctx.title] ? PREFIX_KEY[ctx.title] + " " : "";
+    const prefix = PREFIX_KEY[ctx.title]
+      ? PREFIX_KEY[ctx.title] + " "
+      : ctx.prefix
+        ? String(ctx.prefix) + " "
+        : "";
     const zh =
       cfg.language === "en"
         ? null
         : CN[prefix + e.keys] || CN[prefix + first] || CN[e.keys] || CN[first];
-    const desc = zh || (cfg.language === "en" || cfg.show_docs !== false ? e.doc : "");
-    return e.keys + (desc ? "  " + desc : "");
+    const desc =
+      zh || (cfg.language === "en" || cfg.show_docs !== false ? e.doc : "");
+    return { key: e.keys, desc: desc || "" };
   }
 
   function render_popup(ctx, cfg) {
     const badges = helix.input_badges ? helix.input_badges() : "";
     const tag = (title) => (badges ? `[${badges}] ${title}` : title);
-    let title = tag(ctx.title || "keys");
-    let lines = [];
-
     const pm = helix.pane_mode && helix.pane_mode.keymap ? helix.pane_mode.keymap() : null;
-    if (pm && pm.keys && pm.keys.length) {
-      title = tag(pm.mode || ctx.title || "mode");
-      lines = pm.keys.map(
-        (e) => e.key.padEnd(12) + ` ${e.desc}${e.enabled ? "" : `(${e.reason || "未实现"})`}`,
-      );
+    const in_pane = !!(pm && pm.keys && pm.keys.length);
+    let title;
+    let items;
+    let extra = [];
+    if (in_pane) {
+      title = pm.title || pm.mode || ctx.title || "mode";
+      items = pm.keys.map((e) => ({
+        key: e.key,
+        desc: e.desc + (e.enabled ? "" : `(${e.reason || "未实现"})`),
+      }));
     } else {
-      const ordered = sort_entries(ctx.entries || []);
-      lines = ordered.map((e) => entry_line(e, ctx, cfg));
+      // 标题优先用真实键序列：space 菜单显示 `space`，g 菜单显示 `g`。
+      title = ctx.prefix || ctx.title || "keys";
+      items = sort_entries(ctx.entries || []).map((e) => entry_item(e, ctx, cfg));
       // 面板作用域段仍追加在后面（面板是非模态的，未绑定键会冒泡）。
-      lines = lines.concat(scope_section(cfg));
+      extra = scope_section(cfg);
     }
 
-    if (lines.length < minEntries()) {
+    if (items.length === 0 && extra.length === 0) {
       close_popup_view();
       return { hide: true };
     }
-    if (lines.length === 0) {
+    if (items.length > 0 && items.length < minEntries()) {
       close_popup_view();
       return { hide: true };
     }
     popup_view.page = 0;
-    show_popup_view(cfg, title, lines);
+    show_popup_view(cfg, tag(title), items, extra, in_pane);
     // 不再画 autoinfo；弹层本身就是提示。
     return { hide: true };
   }

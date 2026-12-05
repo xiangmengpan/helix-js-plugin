@@ -7,7 +7,7 @@
 //! ```text
 //! 栈顶  Transient(Ask)        命令行/picker（由 compositor 的 layers 决定，本文件只管徽标占位）
 //!       Transient(DebugPaused) 会话暂停 ⇒ dap_keymap()，未绑定的键**让下层**
-//!       PaneAction(PaneMode)   C-p/n/h/y/g ⇒ pane 键位，未绑定的键吞掉（Locked 全让）
+//!       PaneAction(PaneMode)   C-p/h/g ⇒ pane 键位，未绑定的键吞掉（Locked 全让）
 //! 栈底  Editing(Mode)         永驻（keymap 按 Mode 取表，本文件不参与）
 //! ```
 //!
@@ -15,7 +15,7 @@
 //! 提示各一套、`Esc` 语义各一套）。终端输入层（`TermInputMode`）与 `Esc` 统一是下一步。
 
 use crate::commands::MappableCommand;
-use crate::compositor::PaneMode;
+use crate::compositor::{PaneMode, PanePrefix};
 use helix_view::input::{KeyCode, KeyEvent, KeyModifiers};
 
 /// 本层的键位没命中时，未绑定的键怎么处理。
@@ -323,10 +323,22 @@ pub fn current_pane_mode() -> PaneMode {
 ///
 /// 调试层优先（它在栈顶）：标题 `Debug`，条目来自 `dap_keymap()`；否则看平级模式。
 pub fn hints(pane: PaneMode, debug_paused: bool) -> Option<(String, Vec<(String, String)>)> {
+    hints_with_prefix(pane, debug_paused, PanePrefix::None)
+}
+
+/// 同 [`hints`]，但把平级模式的**子前缀**（resize/scroll）也算进去。
+///
+/// `C-p` 只是入口；`r`/`y` 进入子前缀后，which-key/Info 必须显示子表，
+/// 否则用户会看到“按什么都是 C-p”。（旧实现只传 `PaneMode`，把子前缀丢了。）
+pub(crate) fn hints_with_prefix(
+    pane: PaneMode,
+    debug_paused: bool,
+    prefix: PanePrefix,
+) -> Option<(String, Vec<(String, String)>)> {
     // **与 plan() 同序**：平级模式在栈上时键先归它 ⇒ 提示也先显示它；
     // 没有平级模式时才轮到调试层。（早先写反了：暂停中进 Pane 模式会显示 Debug 表。）
     if pane != PaneMode::Normal {
-        let (title, entries) = pane_hints(pane);
+        let (title, entries) = pane_hints_with_prefix(pane, prefix);
         return Some((
             title.to_string(),
             entries
@@ -349,37 +361,74 @@ pub fn hints(pane: PaneMode, debug_paused: bool) -> Option<(String, Vec<(String,
 
 /// 平级模式的键位表（**唯一来源**）：内置提示与 `helix.pane_mode.keymap()` 都从这里取。
 pub fn pane_hints(mode: PaneMode) -> (&'static str, Vec<(&'static str, &'static str, bool)>) {
+    pane_hints_with_prefix(mode, PanePrefix::None)
+}
+
+/// 平级模式 + 子前缀的键位表。
+///
+/// 标题直接写成用户实际按的序列（`C-p`、`C-p r`、`C-p y`），不再给子前缀
+/// 复用 `C-p` 的标题。这样 which-key 的弹层标题与内容天然一致。
+pub(crate) fn pane_hints_with_prefix(
+    mode: PaneMode,
+    prefix: PanePrefix,
+) -> (&'static str, Vec<(&'static str, &'static str, bool)>) {
     match mode {
         PaneMode::Normal => ("Normal", Vec::new()),
         PaneMode::Locked => (
             "C-g",
             vec![("C-g", "退出 locked(其余键原样交给当前窗口)", true)],
         ),
-        PaneMode::Pane => (
-            "C-p",
-            vec![
-                ("h j k l", "聚焦(左/下/上/右)", true),
-                ("H J K L", "交换", true),
-                ("p / P / Tab", "切到下一个/上一个窗口", true),
-                ("n / d / v", "新分屏 / 下分 / 右分(切当前窗口)", true),
-                ("D / R", "整宽下分 / 整高右分(切整个区域)", true),
-                ("r", "进入 resize 子前缀", true),
-                ("y", "进入 scroll 子前缀", true),
-                ("=", "均分当前组", true),
-                ("a", "avy 标签聚焦", true),
-                ("T", "整宽终端(跨整个区域,靠 terminal 插件)", true),
-                ("b", "把当前 buffer 放入此 pane", true),
-                ("c", "内容菜单(隐藏内容/已注册 provider)", true),
-                ("x", "关闭 pane(持久内容隐藏)", true),
-                ("X", "销毁非 buffer 内容(终端/面板)", true),
-                ("f", "最大化/还原", true),
-                ("z", "最小化/还原", true),
-                ("w / e", "浮动 / 收回平铺", true),
-                ("i", "pin(浮动时置顶)", true),
-                ("s", "堆叠(与兄弟窗合并)", true),
-                ("Enter / Esc / C-p", "退出并进入当前窗格", true),
-            ],
-        ),
+        PaneMode::Pane => match prefix {
+            PanePrefix::None => (
+                "C-p",
+                vec![
+                    ("h j k l", "聚焦(左/下/上/右)", true),
+                    ("H J K L", "交换", true),
+                    ("p / P / Tab", "切到下一个/上一个窗口", true),
+                    ("n / d / v", "新分屏 / 下分 / 右分(切当前窗口)", true),
+                    ("D / R", "整宽下分 / 整高右分(切整个区域)", true),
+                    ("r", "进入 resize 子前缀", true),
+                    ("y", "进入 scroll 子前缀", true),
+                    ("=", "均分当前组", true),
+                    ("a", "avy 标签聚焦", true),
+                    ("T", "整宽终端(跨整个区域,靠 terminal 插件)", true),
+                    ("b", "把当前 buffer 放入此 pane", true),
+                    ("c", "内容菜单(隐藏内容/已注册 provider)", true),
+                    ("x", "关闭 pane(持久内容隐藏)", true),
+                    ("X", "销毁非 buffer 内容(终端/面板)", true),
+                    ("f", "最大化/还原", true),
+                    ("z", "最小化/还原", true),
+                    ("w / e", "浮动 / 收回平铺", true),
+                    ("i", "pin(浮动时置顶)", true),
+                    ("s", "堆叠(与兄弟窗合并)", true),
+                    ("Enter / Esc / C-p", "退出并进入当前窗格", true),
+                ],
+            ),
+            PanePrefix::Resize => (
+                "C-p r",
+                vec![
+                    ("h / l", "宽度 -5% / +5%", true),
+                    ("j / k", "高度 -5% / +5%", true),
+                    ("H / L", "宽度 +5% / -5%(反向)", true),
+                    ("J / K", "高度 +5% / -5%(反向)", true),
+                    ("= / +", "宽度 +5%(浮动窗双轴放大)", true),
+                    ("-", "宽度 -5%(浮动窗双轴缩小)", true),
+                    ("Esc", "返回 Pane 主表", true),
+                ],
+            ),
+            PanePrefix::Scroll => (
+                "C-p y",
+                vec![
+                    ("j / k", "向下 / 向上 3 行", true),
+                    ("d / u", "向下 / 向上半页(12 行)", true),
+                    ("f / l", "向下翻页(24 行)", true),
+                    ("b / h", "向上翻页(24 行)", true),
+                    ("↓ / ↑", "向下 / 向上 3 行", true),
+                    ("PgDn / PgUp", "向下 / 向上 24 行", true),
+                    ("Esc", "返回 Pane 主表", true),
+                ],
+            ),
+        },
     }
 }
 
@@ -468,6 +517,30 @@ mod tests {
             assert!(!title.is_empty());
             assert!(!entries.is_empty(), "{m:?} 缺提示条目");
         }
+    }
+
+    /// Pane 的子前缀必须有自己的标题/表，不能再复用 `C-p`。
+    #[test]
+    fn pane_subprefix_hints_switch() {
+        let (title, entries) = pane_hints_with_prefix(PaneMode::Pane, PanePrefix::Resize);
+        assert_eq!(title, "C-p r");
+        assert!(
+            entries.iter().any(|(k, _, _)| *k == "h / l"),
+            "resize 表缺 h/l: {entries:?}"
+        );
+
+        let (title, entries) = pane_hints_with_prefix(PaneMode::Pane, PanePrefix::Scroll);
+        assert_eq!(title, "C-p y");
+        assert!(
+            entries.iter().any(|(k, _, _)| *k == "PgDn / PgUp"),
+            "scroll 表缺 PgDn/PgUp: {entries:?}"
+        );
+
+        // 主表仍是 C-p；子前缀不会泄漏到其他模式。
+        let (title, _) = pane_hints_with_prefix(PaneMode::Pane, PanePrefix::None);
+        assert_eq!(title, "C-p");
+        let (title, _) = pane_hints_with_prefix(PaneMode::Locked, PanePrefix::Resize);
+        assert_eq!(title, "C-g");
     }
 
     /// 路由决策：前缀键、Esc 弹层、Locked 放行、调试层、Pass。
