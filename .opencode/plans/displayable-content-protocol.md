@@ -1,6 +1,6 @@
 # 通用可显示对象协议（Displayable / PaneContent）
 
-> 状态：Phase A 已完成（影子协议，验证通过）；Phase B 已完成（内容表、provider、内容菜单）；Phase C 已完成（JS 内容 API、内容事件、`content` 对象 kind，验证通过）；Phase D v1 已实现（BufferLike 身份），完整文本/mode/keymap 语义未做；隐藏内容描述符跨重启恢复已实现（只恢复 provider 入口，不恢复 pty/屏幕/面板内部状态）。
+> 状态：Phase A 已完成（影子协议，验证通过）；Phase B 已完成（内容表、provider、内容菜单）；Phase C 已完成（JS 内容 API、内容事件、`content` 对象 kind，验证通过）；Phase D 已实现 v1 与扩展（BufferLike 身份、EditorView 动态身份、content 变量作用域、`pane.set_buffer`、隐藏内容描述符跨重启恢复）；完整文本/mode/keymap 语义仍未做。
 > 前置：先完成 `pane-mode-consolidation` Phase 4 的收尾（3 个仍用 `<C-p>r` 的旧测试）。  
 > 目标：把「布局槽位（pane）」和「显示内容（content）」拆开，让 editor、terminal、filetree、picker、插件面板都能作为同一种可显示对象被 `C-p` 管理；不要求它们都变成 Document，也不要求 v1 达到 Emacs 的 buffer 语义。  
 > v2 修订：core 不再硬编码 `C-p g` / `C-p t`；filetree/terminal 由 content provider 注册；明确 `:bc` / `C-p x` / `C-p X` 三层生命周期。
@@ -879,8 +879,24 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
 - 内容表快照增加 `view_id`；`helix.content.buffer(ref)` 通过 window 快照把它
   解析成统一的 buffer 引用，可直接传给 `helix.buffer.*`。
 - terminal/panel/picker 没有文本视图，返回 `null`。
-- 文本、mode、local vars/keymap 的完整公共接口仍未做；`EditorView` 是多 view
-  容器，没有单一 buffer 身份，v1 不强行绑定。
+- 文本、mode、local vars/keymap 的完整公共接口仍未做。
+
+后续并行扩展（2026-12-05）：
+
+- `EditorView` 在渲染时记录当前文本 `ViewId`；内容快照优先取组件实时的
+  `as_buffer_like()`，因此 `helix.content.buffer(0)` 能解析到当前 buffer
+  （提交 `f0a460068`）。
+- `helix.var` 增加 `content` 作用域，变量按 `ContentId` 存活/清理
+  （提交 `f9f3ddd9c`）。
+- `helix.pane.set_buffer(pane, bufferRef)`：在同一 Document 上创建独立
+  `View`/`BufferLeaf`，支持同一 buffer 多 pane 显示；不共享 `ContentId`
+  （提交 `0bd632075`）。
+- 隐藏内容描述符写入 data dir，重启后作为 provider 恢复入口出现在 `C-p c`；
+  只恢复入口，不恢复 pty/屏幕/面板内部状态（提交 `df87b0743`）。
+
+验证：workspace lib **1047 passed / 10 ignored**；`test::content` **10 passed**；
+完整 `cargo integration-test` **516 passed / 4 failed / 520 total**，4 个失败均为
+已知既存问题。
 
 ---
 
