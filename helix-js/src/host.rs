@@ -149,6 +149,11 @@ pub struct HostState {
     /// 序列化次数(测试/诊断用):证明"没人读 ⇒ 一次都不做"
     pub(crate) serialized: Cell<(u64, u64)>,
 
+    /// JS 侧统一对象注册表（Phase 0）。快照 epoch 变化后才在 JS 调用时对账。
+    pub(crate) objects: RefCell<crate::objects::ObjectRegistry>,
+    /// buffers/panes 快照的递增版本；对象注册表只认这个版本，不逐帧解析。
+    pub(crate) snapshot_epoch: Cell<u64>,
+
     /// 平级模式快照 JSON(1b)
     pub(crate) pane_mode: RefCell<String>,
     /// 输入层徽标串（`DEBUG│PANE`，栈序）。compositor 每帧在写状态栏时同步一次。
@@ -362,6 +367,8 @@ impl JsHost {
             next_fuzzy_session: Cell::new(1),
             snapshot_reads: Cell::new(0),
             serialized: Cell::new((0, 0)),
+            objects: RefCell::new(Default::default()),
+            snapshot_epoch: Cell::new(0),
             pane_mode: RefCell::new(String::new()),
             input_badges: RefCell::new(String::new()),
             active_scope: RefCell::new(String::new()),

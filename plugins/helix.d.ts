@@ -230,6 +230,27 @@ interface BufferInfo {
   language: string | null; // 未识别语言为 null
 }
 
+type HelixObjectKind =
+  | "buffer"
+  | "window"
+  | "pane"
+  | "command"
+  | "keymap"
+  | "var";
+
+/** 统一对象引用。`gen` 是宿主分配的代次；对象关闭/重建后旧引用会失效。 */
+interface HelixObjectRef {
+  kind: HelixObjectKind;
+  id: number | string;
+  gen: number;
+}
+
+interface HelixObjectRelations {
+  buffer_ids: (number | string)[];
+  window_ids: (number | string)[];
+  pane_ids: (number | string)[];
+}
+
 /** `helix.server.rows(cb)` 回调收到的行(字段来自 Rust 侧 `ServerRow`) */
 interface ServerRow {
   name: string;
@@ -1089,6 +1110,29 @@ interface Helix {
      *  下一帧的 `buffer.list()`、bufferline 渲染、`:buffer-next` 自动一致。
      *  只动顺序,不动文档内容与焦点;未知 id ⇒ 状态栏报错。 */
     move(id: number, to: number): void;
+  };
+
+  /** 统一对象模型（Phase 0：身份 + 只读快照）。
+   *
+   *  返回的是 `{kind,id,gen}` 引用，不是 Rust 的 Document/View/LayoutTree。
+   *  写操作仍走现有 typed API；本命名空间当前只读。 */
+  objects: {
+    /** 全部对象种类（即使该种类还没有实例） */
+    kinds(): HelixObjectKind[];
+    /** 某类对象的存活引用；未缓存过快照时为空数组 */
+    list(kind: HelixObjectKind): HelixObjectRef[];
+    /** 按 id 取引用；不存在/已关闭时 null */
+    get(kind: HelixObjectKind, id: number | string): HelixObjectRef | null;
+    /** 当前焦点对象；buffer 取当前文档，pane 取 focused=true 的叶子，其余暂为 null */
+    current(kind: HelixObjectKind): HelixObjectRef | null;
+    /** 快照字段 + `kind/id/gen/alive`；过期引用会 throw */
+    describe(
+      ref: HelixObjectRef,
+    ): HelixObjectRef & Record<string, unknown> & { alive: true };
+    /** 引用是否仍有效；过期引用返回 false，不 throw */
+    alive(ref: HelixObjectRef): boolean;
+    /** Phase 0 尽力而为的关系；窗口关系要等 Phase 2 的 window 快照 */
+    relations(ref: HelixObjectRef): HelixObjectRelations;
   };
 
   /** 代码折叠（行号 0-based；`end_line` **不含**，与 `z M` 看到的一致）。

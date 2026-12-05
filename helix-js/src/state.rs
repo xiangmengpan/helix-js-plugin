@@ -1070,8 +1070,15 @@ pub fn cache_layout(st: &HostState, json: &str) {
 /// 历史:键表时代并行跑会读到别人的快照(实测 `buffer_traversal_and_focus` 拿到 z.txt)。
 pub fn cache_buffers(st: &HostState, json: &str) {
     *st.buffers.borrow_mut() = json.to_string();
+    bump_snapshot_epoch(st);
     let (b, d) = st.serialized.get();
     st.serialized.set((b + 1, d));
+}
+
+/// 标记 buffers/panes 快照已变化。对象注册表在 JS 读取时按这个版本惰性对账。
+pub(crate) fn bump_snapshot_epoch(st: &HostState) {
+    st.snapshot_epoch
+        .set(st.snapshot_epoch.get().wrapping_add(1));
 }
 
 /// 写入"布局用的折叠快照"(`{"<绝对路径>": [[start,end],...]}`;helix-term 每帧更新)。
@@ -1117,6 +1124,7 @@ pub(crate) fn buffers_json() -> String {
 /// pane 清单快照(宿主字段;1b 同上)。布局变更时写,`helix.pane.list()` 读。
 pub fn cache_panes(st: &HostState, json: &str) {
     *st.panes.borrow_mut() = json.to_string();
+    bump_snapshot_epoch(st);
 }
 
 /// 写输入层徽标串（`DEBUG│PANE`）。只在变化时写（compositor 每帧调）。

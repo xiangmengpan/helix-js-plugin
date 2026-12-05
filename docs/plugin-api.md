@@ -285,6 +285,14 @@ config 加载报 `unknown field`**)。**已知时序**:该配置在 `plugins/ico
 
 → 详细见 [`api/terminal-layout.md`](api/terminal-layout.md)
 
+### 统一对象模型（Phase 0）
+
+`helix.objects.kinds/list/get/current/describe/alive/relations` —— 给 buffer / pane 等对象稳定
+`{kind,id,gen}` 引用；关闭/复用后可检测 stale。当前**只读**，window / command / keymap / var
+还是占位，终端网格与通用视图也未接。
+
+→ 详细见 [`api/objects.md`](api/objects.md)
+
 ### 插件管理
 
 `:plugin install/update/pin/unpin/remove/list/status/reload`(manifest 来源追踪,本地/git 源;**实现全在 JS 侧** `plugins/plugin/plugin.js`)+ `:plugin-unload <name>`(单插件卸载,按属主回收;详见 [`api/plugin.md`](api/plugin.md) 的「卸载一个插件」一节);JS API `helix.plugin(name, {deps, onUnload})`(加载期依赖 + 卸载钩子,核心)+ `helix.plugin.unload(name)`(单插件卸载,**入队**到命令边界)+ `helix.plugin.install/update/remove`(**该插件挂上的**兼容层)。
@@ -536,6 +544,7 @@ helix.pane.*   close, embed, equalize, fix, float, focus, focus_dir, info, list,
 helix.layout.*   delete, get, list, load, restore, save
 helix.stack.*   activate, create, list, remove
 helix.buffer.*   current, focus, list, move
+helix.objects.*   alive, current, describe, get, kinds, list, relations
 helix.fold.*   close, close_all, list, open, open_all, toggle
 helix.pane_mode.*   current, keymap
 helix.icons.*   completion, diagnostic, dir, enabled, file, git, mode, sys

@@ -9,6 +9,8 @@ mod input;
 pub mod keymap_scope;
 mod layout_api;
 mod lsp;
+mod objects;
+mod objects_api;
 pub mod picker;
 mod popup;
 pub mod proc_stats;
