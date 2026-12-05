@@ -313,6 +313,48 @@ async fn js_content_snapshot_and_guarded_writes() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn editor_content_resolves_current_buffer() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("editor-buffer.txt");
+    std::fs::write(&file, "editor buffer\n")?;
+    let plugin_path = dir.path().join("editor-buffer.js");
+    std::fs::write(
+        &plugin_path,
+        r#"
+        helix.register_command("editor-buffer-check", () => {
+            const editor = helix.pane.content(0);
+            const desc = helix.content.describe(editor.content_id);
+            const buf = helix.content.buffer(editor.content_id);
+            const current = helix.buffer.current_ref();
+            helix.echo(
+                "kind:" + editor.content_kind +
+                " vid:" + (desc.view_id !== null) +
+                " buf:" + (buf !== null) +
+                " eq:" + (!!buf && !!current && buf.id === current.id)
+            );
+        });
+        "#,
+    )?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", plugin_path.display()),
+    )
+    .await?;
+    pump(&mut app, ":editor-buffer-check<ret>").await?;
+
+    let status = status_text(&app);
+    assert!(
+        status.contains("kind:editor")
+            && status.contains("vid:true")
+            && status.contains("buf:true")
+            && status.contains("eq:true"),
+        "主编辑器内容应暴露当前文本视图并可解析到当前 buffer，实际: {status:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn js_pane_set_content_restores_hidden_terminal() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("set-content.txt");

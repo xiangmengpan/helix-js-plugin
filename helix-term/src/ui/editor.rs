@@ -6,7 +6,9 @@ use crate::{
     key,
     keymap::{KeymapResult, Keymaps},
     ui::{
-        displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable},
+        displayable::{
+            BufferLike, CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable,
+        },
         document::{render_document, LinePos, TextRenderer},
         text_decorations::{self, Decoration, DecorationManager, InlineDiagnostics},
         Completion, ProgressSpinners,
@@ -46,6 +48,10 @@ pub struct EditorView {
     terminal_focused: bool,
     /// 被其他叶子(BufferLeaf)持有的 view id:渲染时排除,防同 view 双画
     claimed_views: Vec<helix_view::ViewId>,
+    /// 最近一帧实际渲染的"当前文本视图"。主编辑器叶子(leaf 0)没有固定
+    /// buffer 身份:焦点可能在多个未认领 view 之间移动 ⇒ 渲染时动态记录,
+    /// 供 `BufferLike` 把内容解析到正确的 buffer。
+    last_view_id: Option<helix_view::ViewId>,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +76,7 @@ impl EditorView {
             spinners: ProgressSpinners::default(),
             terminal_focused: true,
             claimed_views: Vec::new(),
+            last_view_id: None,
         }
     }
 
@@ -1551,6 +1558,13 @@ impl EditorView {
     }
 }
 
+impl BufferLike for EditorView {
+    /// 主编辑器叶子动态指向本帧渲染的文本视图；没有可渲染 view 时为 `None`。
+    fn view_id(&self) -> Option<helix_view::ViewId> {
+        self.last_view_id
+    }
+}
+
 impl Displayable for EditorView {
     fn kind(&self) -> ContentKind {
         ContentKind::Editor
@@ -1575,6 +1589,10 @@ impl Component for EditorView {
     }
 
     fn as_displayable_mut(&mut self) -> Option<&mut dyn Displayable> {
+        Some(self)
+    }
+
+    fn as_buffer_like(&self) -> Option<&dyn BufferLike> {
         Some(self)
     }
 
@@ -1779,12 +1797,19 @@ impl Component for EditorView {
             );
         }
 
+        // 主编辑器叶子渲染的是一组未认领 view，自身没有固定 buffer：
+        // 记下本帧实际代表的文本视图（优先聚焦 view，否则首个未认领 view）。
+        let focused_view = cx.editor.tree.focus;
+        let mut last_view_id = None;
         for (view, is_focused) in cx
             .editor
             .tree
             .views()
             .filter(|(v, _)| !self.claimed_views.contains(&v.id))
         {
+            if last_view_id.is_none() || view.id == focused_view {
+                last_view_id = Some(view.id);
+            }
             let doc = cx.editor.document(view.doc).unwrap();
             EditorView::render_view(
                 cx.editor,
@@ -1796,6 +1821,7 @@ impl Component for EditorView {
                 self.terminal_focused,
             );
         }
+        self.last_view_id = last_view_id;
 
         // auto_info 渲染已移至 compositor 层(全屏坐标,不随叶子区域漂移)
 

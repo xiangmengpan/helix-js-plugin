@@ -794,9 +794,21 @@ impl Compositor {
             }
         }
         // 主区域布局树：编辑器/终端/面板叶子各自在矩形里渲染
+        // 主编辑器内容(leaf 0)的 view id 是渲染期动态决定的 ⇒ 渲染前后比较，
+        // 变了就补一次内容快照(无需等待几何变化)。
+        let editor_view_before = self
+            .main_tree
+            .component(0)
+            .and_then(|component| component.as_buffer_like())
+            .and_then(|buffer| buffer.view_id());
         self.main_tree.render(tree_area, surface, cx);
+        let editor_view_after = self
+            .main_tree
+            .component(0)
+            .and_then(|component| component.as_buffer_like())
+            .and_then(|buffer| buffer.view_id());
         // 首帧/窗口缩放后几何才可知 ⇒ 这里补一次 pane 快照(只在真的变过时写)
-        if self.main_tree.take_rects_dirty() {
+        if self.main_tree.take_rects_dirty() || editor_view_before != editor_view_after {
             match cx.js.as_deref_mut() {
                 Some(host) => self.sync_panes_cache(Some(host)),
                 None => self.sync_panes_cache(None),
@@ -2990,6 +3002,14 @@ impl Compositor {
             .entries()
             .map(|entry| {
                 let pane = self.main_tree.pane_of_content(entry.id);
+                // 优先用组件**当前**的 buffer 身份：EditorView 的 view 随焦点移动，
+                // 插入时抓取的 `entry.view_id` 可能已过时。其他内容(BufferLeaf)
+                // 的实时值与存储值一致，保留存储值作为兜底。
+                let view_id = entry
+                    .component()
+                    .as_buffer_like()
+                    .and_then(|buffer| buffer.view_id())
+                    .or(entry.view_id);
                 serde_json::json!({
                     "id": entry.id.as_u64(),
                     "kind": entry.kind.as_str(),
@@ -2997,7 +3017,7 @@ impl Compositor {
                     "caps": entry.caps.bits(),
                     "owner": entry.owner,
                     "provider": entry.owner,
-                    "view_id": entry.view_id.map(|v| v.as_u64()),
+                    "view_id": view_id.map(|v| v.as_u64()),
                     "generation": entry.generation,
                     "alive": entry.alive,
                     "hidden": pane.is_none(),
