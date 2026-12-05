@@ -75,6 +75,7 @@ mod test {
     mod server_manager;
     mod splits;
     mod which_key_auto;
+    mod which_key_popup;
     mod window_mode;
     mod window_rail;
     mod window_split;

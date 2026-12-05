@@ -259,14 +259,18 @@ env      = { RUST_BACKTRACE = "1" }
 
 ### 6.2 提示不要占屏幕（which-key）
 
-```toml
-[plugins.which-key]
-mode = "status"          # box=完整浮层 / line=1 行浮层 / status=只写状态栏（不占格子）
-min_entries = 2          # 当前层子键少于这个数就不弹（消掉 j/k 那种单键层的噪音）
-sort_by_frecency = true  # 按最近/最常按重排候选；截断时先丢不常用的
-keys_help_command = ":keys"  # 提示里「还有 N 个（? 看全部）」的实际入口；空串 = 去掉这句
-on_debug_hint = "off"    # 调试命中时那行提示：off 不弹 / status 只写状态栏 / full 按 mode 画
-max_lines = 10
+```js
+helix.setup({
+  plugins: {
+    "which-key": {
+      mode: "status",        // popup=底部浮层+分页 / box=完整浮层 / line=1 行 / status=只写状态栏
+      min_entries: 2,        // 当前层子键少于这个数就不弹
+      sort_by_frecency: true,
+      keys_help_command: ":keys",
+      on_debug_hint: "off",  // off 不弹 / status 只写状态栏 / full 按 mode 画
+    },
+  },
+});
 ```
 
 - **每次命中都会推一次 `Debug` 键位表** —— `box` 模式下就是每次停下弹一个框。

@@ -176,29 +176,31 @@ pub(crate) fn js_open_popup(
                 .map_err(|_| crate::js_err("open_popup: 'layer' must be a string"))?
         }
     };
-    // position: "center" 字符串 → 居中浮层;{row, col} 对象 → anchor 参照点;缺省 → anchor
-    let (position, center) = {
+    // position: "center" → 居中浮层;"bottom" → 贴底浮层(预留 statusline);{row,col} → anchor 参照点;缺省 → anchor
+    let (position, center, bottom) = {
         let v = opts.get(JsString::from("position"), ctx)?;
         if v.is_null_or_undefined() {
-            (None, false)
+            (None, false, false)
         } else if let Some(obj) = v.as_object() {
             let row = opt_u16(&obj.get(JsString::from("row"), ctx)?, ctx, "position.row")?
                 .ok_or_else(|| crate::js_err("open_popup: 'position.row' is required"))?;
             let col = opt_u16(&obj.get(JsString::from("col"), ctx)?, ctx, "position.col")?
                 .ok_or_else(|| crate::js_err("open_popup: 'position.col' is required"))?;
-            (Some((row, col)), false)
+            (Some((row, col)), false, false)
         } else {
             let s: String = v.try_js_into(ctx).map_err(|_| {
                 crate::js_err(
-                    "open_popup: 'position' must be an object with row/col or the string \"center\""
+                    "open_popup: 'position' must be an object with row/col or \"center\"/\"bottom\""
                 )
             })?;
-            if s == "center" {
-                (None, true)
-            } else {
-                return Err(crate::js_err(
-                    "open_popup: 'position' must be an object with row/col or \"center\"",
-                ));
+            match s.as_str() {
+                "center" => (None, true, false),
+                "bottom" => (None, false, true),
+                _ => {
+                    return Err(crate::js_err(
+                        "open_popup: 'position' must be an object with row/col or \"center\"/\"bottom\"",
+                    ));
+                }
             }
         }
     };
@@ -207,8 +209,8 @@ pub(crate) fn js_open_popup(
     let width = opt_dim(&opts.get(JsString::from("width"), ctx)?, ctx, "width")?;
     let height = opt_dim(&opts.get(JsString::from("height"), ctx)?, ctx, "height")?;
     let (width, height, size_pct) = match (width, height) {
-        (Some(Dim::Pct(w)), Some(Dim::Pct(h))) if center => (None, None, Some((w, h))),
-        (Some(Dim::Pct(_)), _) | (_, Some(Dim::Pct(_))) if !center => {
+        (Some(Dim::Pct(w)), Some(Dim::Pct(h))) if center || bottom => (None, None, Some((w, h))),
+        (Some(Dim::Pct(_)), _) | (_, Some(Dim::Pct(_))) if !(center || bottom) => {
             return Err(crate::js_err(
                 "open_popup: percentage sizes require position: \"center\"",
             ));
@@ -254,6 +256,7 @@ pub(crate) fn js_open_popup(
             position,
             layer,
             center,
+            bottom,
             size_pct,
             scope: key_scope.clone(),
             esc_blur: key_scope
@@ -311,6 +314,7 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
             position: None,
             layer,
             center: true,
+            bottom: false,
             size_pct: None,
             scope: None,
             esc_blur: false,
@@ -2819,6 +2823,7 @@ mod tests {
                 position,
                 layer,
                 center,
+                bottom: _,
                 size_pct,
             }) => {
                 assert_eq!(*width, None);
@@ -2917,6 +2922,7 @@ mod tests {
                 position,
                 layer,
                 center,
+                bottom: _,
                 size_pct,
             }) => {
                 assert_eq!(*width, Some(10));

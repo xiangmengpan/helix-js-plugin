@@ -29,6 +29,9 @@ pub struct OpenPopupReq {
     pub layer: String,
     /// 居中浮层(position:"center")
     pub center: bool,
+    /// 贴底浮层(position:"bottom")：与 center 互斥，预留 statusline。
+    /// which-key 分页用；仍走 compositor 浮层，不进入 LayoutTree。
+    pub bottom: bool,
     /// center 模式视口百分比 (width%, height%),两轴成对给定(78/75 → 78%×75%)
     pub size_pct: Option<(u16, u16)>,
     /// **核心弹窗**（`helix.dialog.*`）：布局期不要预渲染 JS render（它是 undefined），

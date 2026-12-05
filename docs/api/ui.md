@@ -28,7 +28,7 @@ helix.open_popup({
 - **render 返回两种形式**:字符串/`{text, style}` 数组(行 API),或 `helix.el` 组件树(见下)。
 - **尺寸**:`width`/`height` 支持数字(px;锚点模式 = 尺寸上限 clamp)或 `"NN%"` 字符串(0<NN≤100 = 视口百分比,仅 center 模式且须两轴成对)。
 - **layer**:可选字符串,缺省 `"plugin-popup"`(旧调用零破坏)。同 layer 再 open 替换同层;不同 layer 叠层并存。
-- **position**:缺省 → 锚点式(参照光标/内容自适应);`{ row, col }` → 屏幕锚点(均现状);`"center"` → 居中浮层:无视光标与内容尺寸,按视口算固定居中矩形(百分比 → 视口比例;px → 固定尺寸,超视口钳满屏;无任何尺寸 → 约定 80%×80%)。内容区 = 矩形去边框,溢出由 JS 侧 `el("scroll")` 自理。
+- **position**:缺省 → 锚点式(参照光标/内容自适应);`{ row, col }` → 屏幕锚点(均现状);`"center"` → 居中浮层;`"bottom"` → 贴底浮层(缺省整宽，预留 statusline 一行，不进入 LayoutTree)。百分比 → 视口比例;px → 固定尺寸,超视口钳满屏;center 无尺寸约定 80%×80%。内容区 = 矩形去边框,溢出由 JS 侧 `el("scroll")` 自理。
 - **onKey 返回值**:`"close"`(关闭并触发 onClose) | `"handled"`(消费) | `"ignore"`(穿透)。未识别 → `"handled"`。
 - 未提供 `onKey` 时:Esc 关闭,其余穿透。
 - `key` 对象:`{ name, shift, ctrl, alt }`;name:字符键/Enter/Esc/Tab/Backspace/Delete/Insert/方向键/Home/End/PageUp/PageDown/F1..F12。

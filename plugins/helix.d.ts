@@ -154,7 +154,7 @@ interface PopupOptions {
   onClose?: () => void;
   width?: number; // 尺寸上限(clamp)
   height?: number;
-  position?: Pos; // 屏幕锚点;默认向下展开,底部空间不足自动翻到上方(非绝对左上角)
+  position?: Pos | "center" | "bottom"; // 锚点 / 居中 / 贴底（bottom 预留 statusline）
   /** 绑定一个**键位作用域**（`helix.keymap.scope` 的名字）：该作用域的 `passthrough`
    *  键会绕过弹层交回编辑器，`swallow` 决定未命中键的去向。不写 = 现状（弹层全收）。 */
   scope?: string;

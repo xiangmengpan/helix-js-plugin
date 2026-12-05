@@ -13,6 +13,7 @@ pub(crate) fn handle_open_popup(
         position,
         layer,
         center,
+        bottom,
         size_pct,
         scope,
         esc_blur,
@@ -20,8 +21,18 @@ pub(crate) fn handle_open_popup(
     }: OpenPopupReq,
 ) -> anyhow::Result<()> {
     let lid = layer_id(&layer);
-    // center → 居中浮层(layer 层可叠多张,同层替换);anchor → 现状(参照点/尺寸 hint)
-    let popup = if center {
+    // bottom → 贴底浮层(which-key 分页用);center → 居中浮层;anchor → 现状(参照点/尺寸 hint)。
+    let popup = if bottom {
+        ui::Popup::new(
+            lid,
+            ui::PluginPopup::new(id, None)
+                .with_layer(lid)
+                .with_scope(scope.clone())
+                .with_native(native),
+        )
+        .bottom(width, height, size_pct)
+        .auto_close(false)
+    } else if center {
         ui::Popup::new(
             lid,
             ui::PluginPopup::new(id, None)

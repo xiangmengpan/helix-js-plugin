@@ -11,7 +11,7 @@ helix.plugin("which-key", {
 }); // permissions: 纯渲染 // 曾声明 deps: ["lib/icons.js"],但本文件根本不用图标
 // (图标已收进核心:需要时直接用 helix.icons.*,零依赖)
 
-// 插件配置(方案 C):config.toml [plugins.which-key]
+// 插件配置(方案 C):init.js `helix.setup({ plugins: { "which-key": { ... } } })`
 helix.define_config("which-key", {
   position: { type: "enum", default: "bottom-right", options: ["bottom-right", "bottom-left", "top-right", "top-left", "center"], doc: "提示框位置" },
   language: { type: "enum", default: "zh-CN", options: ["zh-CN", "en"], doc: "说明文字的语言:zh-CN 用本文件的中文表 / en 直接用引擎的英文 doc(等于不翻译)" },
@@ -27,8 +27,8 @@ helix.define_config("which-key", {
   // v2：渐进披露三件套
   min_entries: {
     type: "number",
-    default: 2,
-    doc: "当前层子键少于这个数就不提示（0/1 = 永远提示）；消掉 j/k 这种单键层的噪音",
+    default: 1,
+    doc: "当前层子键少于这个数就不提示（0/1 = 永远提示）；默认 1 表示有键就显示",
   },
   sort_by_frecency: {
     type: "boolean",
@@ -51,9 +51,25 @@ helix.define_config("which-key", {
     doc: "调试命中时那行键位提示的形态：off 不显示 / status 只写状态栏 / full 按 mode 画",
   },
 });
-// cfg 每次 render 读取(config-reload 后即时生效)
+// cfg 每次 render 读取(config-reload 后即时生效)。
+// 动态 `:plugin-load` 时 define_config 的默认值不一定已经合并到宿主配置里，
+// 所以插件侧必须自带同一份默认值，否则会出现"默认 popup 却跑成 box"。
+const DEFAULT_CFG = {
+  position: "bottom-right",
+  language: "zh-CN",
+  show_docs: true,
+  avoid_panels: true,
+  mode: "popup",
+  max_lines: 18,
+  popup_height: 18,
+  min_entries: 1,
+  sort_by_frecency: true,
+  keys_help_command: ":keys",
+  on_debug_hint: "status",
+};
+
 function current_cfg() {
-  return helix.get_config("which-key") || {};
+  return Object.assign({}, DEFAULT_CFG, helix.get_config("which-key") || {});
 }
 
 (function () {
@@ -384,8 +400,155 @@ function current_cfg() {
     return [head].concat(table.split("\n"));
   }
 
+  // ── 底部 floating popup + 分页（mode = "popup"）──────────────
+  //
+  // 为什么不是 autoinfo：Info 只有四角/居中，没有分页输入。
+  // 为什么不是 LayoutTree dock：prefix 每次出现/消失都 reflow，抖动大。
+  // 这里用 compositor 浮层：不挤压 pane；分页只切当前 entries（不是全量 keymap）。
+  //
+  // 关键顺序：非翻页键必须先 close_popup（入队），再返回 "ignore"；
+  // 这样当前键先被编辑器消费，旧弹层在事件结束后移除。反过来会吞键。
+  const POPUP_LAYER = "which-key";
+  const popup_view = {
+    id: null,
+    page: 0,
+    page_size: 1,
+    title: "",
+    lines: [],
+  };
+
+  function close_popup_view() {
+    const id = popup_view.id;
+    popup_view.id = null;
+    if (id != null && helix.close_popup) {
+      try {
+        helix.close_popup(id);
+      } catch (e) {
+        /* 旧宿主/已关闭：忽略 */
+      }
+    }
+  }
+
+  function popup_page_count() {
+    const size = Math.max(1, popup_view.page_size || 1);
+    return Math.max(1, Math.ceil(popup_view.lines.length / size));
+  }
+
+  function show_popup_view(cfg, title, lines) {
+    const [vw, vh] = helix.viewport ? helix.viewport() : [80, 24];
+    const wanted = Number(cfg.popup_height);
+    const height = Math.max(
+      4,
+      Math.min(Number.isFinite(wanted) && wanted > 0 ? wanted : 18, Math.max(4, vh - 3)),
+    );
+    popup_view.title = title;
+    popup_view.lines = lines;
+    const id = helix.open_popup({
+      layer: POPUP_LAYER,
+      width: vw,
+      height,
+      position: "bottom",
+      render: (_focus, pctx) => {
+        // pctx.height 是边框内高度；第一行固定是标题/页码。
+        popup_view.page_size = Math.max(1, (pctx && pctx.height ? pctx.height : height) - 1);
+        const pages = popup_page_count();
+        if (popup_view.page >= pages) popup_view.page = pages - 1;
+        const start = popup_view.page * popup_view.page_size;
+        const body = popup_view.lines.slice(
+          start,
+          start + popup_view.page_size,
+        );
+        const head =
+          pages > 1
+            ? `${title}  ${popup_view.page + 1}/${pages}  Tab/Shift-Tab 翻页`
+            : title;
+        return [head].concat(body);
+      },
+      onKey: (key) => {
+        const name = String((key && key.name) || "");
+        const shift = !!(key && key.shift);
+        const next = (name === "Tab" && !shift) || name === "PageDown";
+        const prev = (name === "Tab" && shift) || name === "PageUp";
+        if (next || prev) {
+          const pages = popup_page_count();
+          popup_view.page = next
+            ? (popup_view.page + 1) % pages
+            : (popup_view.page - 1 + pages) % pages;
+          // 没有通用 request_redraw；重开同 layer 替换旧层并触发重绘。
+          show_popup_view(current_cfg(), popup_view.title, popup_view.lines);
+          return "handled";
+        }
+        // 关闭先入队，当前键再透传给编辑器；顺序不能反。
+        close_popup_view();
+        return "ignore";
+      },
+      onClose: () => {
+        // 旧弹层被同 layer 替换时，id 已经指向新层；不要误清新 id。
+        if (popup_view.id === id) popup_view.id = null;
+      },
+    });
+    popup_view.id = id;
+  }
+
+  function entry_line(e, ctx, cfg) {
+    const first = e.keys.split(", ")[0];
+    const prefix = PREFIX_KEY[ctx.title] ? PREFIX_KEY[ctx.title] + " " : "";
+    const zh =
+      cfg.language === "en"
+        ? null
+        : CN[prefix + e.keys] || CN[prefix + first] || CN[e.keys] || CN[first];
+    const desc = zh || (cfg.language === "en" || cfg.show_docs !== false ? e.doc : "");
+    return e.keys + (desc ? "  " + desc : "");
+  }
+
+  function render_popup(ctx, cfg) {
+    const badges = helix.input_badges ? helix.input_badges() : "";
+    const tag = (title) => (badges ? `[${badges}] ${title}` : title);
+    let title = tag(ctx.title || "keys");
+    let lines = [];
+
+    const pm = helix.pane_mode && helix.pane_mode.keymap ? helix.pane_mode.keymap() : null;
+    if (pm && pm.keys && pm.keys.length) {
+      title = tag(pm.mode || ctx.title || "mode");
+      lines = pm.keys.map(
+        (e) => e.key.padEnd(12) + ` ${e.desc}${e.enabled ? "" : `(${e.reason || "未实现"})`}`,
+      );
+    } else {
+      const ordered = sort_entries(ctx.entries || []);
+      lines = ordered.map((e) => entry_line(e, ctx, cfg));
+      // 面板作用域段仍追加在后面（面板是非模态的，未绑定键会冒泡）。
+      lines = lines.concat(scope_section(cfg));
+    }
+
+    if (lines.length < minEntries()) {
+      close_popup_view();
+      return { hide: true };
+    }
+    if (lines.length === 0) {
+      close_popup_view();
+      return { hide: true };
+    }
+    popup_view.page = 0;
+    show_popup_view(cfg, title, lines);
+    // 不再画 autoinfo；弹层本身就是提示。
+    return { hide: true };
+  }
+
   function render(ctx) {
     const cfg = current_cfg();
+    if (cfg.mode !== "popup") close_popup_view();
+    // Debug 的 off/status 策略不画浮层；顺手关掉上一个前缀可能留下的 popup。
+    if (cfg.mode === "popup" && ctx.title === "Debug" && cfg.on_debug_hint !== "full") {
+      close_popup_view();
+    }
+    if (cfg.mode === "popup" && helix.open_popup) {
+      try {
+        return render_popup(ctx, cfg);
+      } catch (e) {
+        close_popup_view();
+        // 旧宿主/浮层失败：落回下面的 box/autoinfo 路径
+      }
+    }
     // 调试命中提示：单独一条策略（每次停下都会推一次，默认只写状态栏免得挡屏幕）
     if (ctx.title === "Debug") {
       const policy = cfg.on_debug_hint || "status";
@@ -432,7 +595,7 @@ function current_cfg() {
     if (ctx.entries.length < minEntries()) return { hide: true };
     // v2「频次优先」：按引擎的按键统计重排，截断时先丢不常用的
     const ordered = sort_entries(ctx.entries);
-    // 语言开关(config.toml → [plugins.which-key] language):
+    // 语言开关(init.js setup.plugins["which-key"].language):
     //   "zh-CN"(默认)= 走下面的中文表,未命中再退回引擎 doc(show_docs 控制)
     //   "en"       = 完全不碰中文表,直接显示引擎 doc —— 也就是原生 Info 的样子
     // 注意:平级模式(C-p 等)那张表来自引擎(compositor),不受此开关影响。

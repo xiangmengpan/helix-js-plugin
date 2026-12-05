@@ -118,8 +118,9 @@ helix.setup({
       position: "center",
       language: "zh-CN", // 或 "en"(用引擎原始英文说明)
       avoid_panels: true, // 自动躲开 dapui/filetree 等插件面板(见下)
-      mode: "box", // box=浮层 / line=一行摘要进状态栏,不出浮层
-      max_lines: 18, // box 模式的行数上限(0=不限);超出显示「… 还有 N 个键」
+      mode: "popup", // popup=底部浮层+分页 / box=旧 autoinfo 浮层 / line / status
+      popup_height: 18, // popup 模式总高度；会 clamp 到视口
+      max_lines: 18, // box 模式的行数上限(0=不限);popup 模式不截断
     },
   },
 });
@@ -193,6 +194,8 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 
 ## 6. 内置插件声明的键
 
+> 下表沿用 TOML 段名表示作用域；`init.js` 对应 `setup.plugins.<plugin>`。
+
 | 段 | 键 |
 |---|---|
 | `[plugins.dashboard]` | `enabled` / `logo` / `width` / `height` |
@@ -202,7 +205,7 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 | `[plugins.statusline]` | `left` / `center` / `right`(段名数组)· `zones`(比例数组)· `corners` |
 | `[plugins.tabbar]` | `max_labels` |
 | `[plugins.terminal]` | `shell` / `float_size` / `vterm_size` / `hterm_size` |
-| `[plugins.which-key]` | `position` / `language` / `show_docs` / `avoid_panels` / `mode` / `max_lines` |
+| `[plugins.which-key]` | `position` / `language` / `show_docs` / `avoid_panels` / `mode` / `max_lines` / `popup_height` |
 
 ### 6.1 `[plugins.statusline]` —— 内容、位置、圆角
 

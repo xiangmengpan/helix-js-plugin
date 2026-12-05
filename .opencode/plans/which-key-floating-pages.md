@@ -1,6 +1,6 @@
 # which-key 浮层底部分页
 
-> 状态：设计稿，未实现。
+> 状态：已实现（2026-12-05）。
 > 目标：which-key 从 `autoinfo` 小浮层改为底部 floating popup；内容超过可用高度时不再截断/隐藏，改为分页显示。
 > 原则：不重写 keymap；不抢前缀键的后续输入；不在每帧路径做全量扫描。
 
@@ -375,3 +375,38 @@ show_popup(); // 同 layer "which-key" 替换旧弹层
 - `line` / `status` 保留兼容；
 - 代码注释必须说明：bottom 模式不进入 LayoutTree、分页只切当前 entries、
   非翻页键 close+ignore 的顺序。
+
+
+---
+
+## 9. 实现记录（2026-12-05）
+
+- `OpenPopupReq` 增加 `bottom: bool`；`position: "bottom"` 与 `center` 互斥。
+- `PopupLayout::Bottom` + `Popup::bottom(...)`：贴底、横跨/居中、预留 statusline，
+  仍走 compositor 浮层，不进入 `LayoutTree`。
+- which-key 新增 `mode = "popup"` 并设为默认；`box` / `line` / `status` 全部保留。
+- popup 模式使用 `open_popup({position:"bottom"})`，分页状态保存在插件内：
+  - 每页行数来自 render 的 `ctx.height - 1`；
+  - `Tab` / `Shift-Tab` / `PageDown` / `PageUp` 翻页；
+  - 非翻页键先 `helix.close_popup(id)` 再 `return "ignore"`，当前键继续到编辑器；
+  - 重开同 layer 触发重绘，不堆层。
+- 移除 popup 模式的 `cap_lines` 截断；`max_lines` 只服务 `box`。
+- `min_entries` 默认改为 1。
+- 插件自带 `DEFAULT_CFG`，避免动态 `:plugin-load` 时 define_config 默认值未合并
+  导致“默认 popup 却跑成 box”。
+- 配置示例改为 `init.js` 的 `helix.setup({ plugins: { "which-key": ... } })`；
+  注明 which-key 默认不自动加载。
+- 测试：
+  - `ui::popup::tests::bottom_popup_sits_above_statusline`；
+  - `tests::popup_panel::open_popup_accepts_bottom_position`；
+  - which-key node 测试：底部分页、Tab/Shift-Tab、close+ignore、单条目不隐藏；
+  - integration：底部 popup 渲染、Tab 消费、非翻页键 close+ignore 后 `g l` 继续执行。
+
+验证（2026-12-05）：
+
+- workspace lib **1053 passed / 10 ignored**
+- `cargo test -p helix-js --lib` **313 passed / 8 ignored**
+- which-key node 测试 **36 passed**
+- api-check **260 members / 22 namespaces / 36 events**
+- fmt / clippy / tsc / `git diff --check` 通过
+- 完整集成 **519 passed / 4 failed / 523 total**，4 个失败均为已知既存问题

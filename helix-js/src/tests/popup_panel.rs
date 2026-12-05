@@ -1497,3 +1497,26 @@ fn decorations_cleared_on_script_load() {
     assert_eq!(reqs[0].doc, None);
     assert!(matches!(reqs[0].kind, crate::types::DecorationKind::Clear));
 }
+
+#[test]
+fn open_popup_accepts_bottom_position() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_ui_requests();
+    load_script(
+        r#"helix.open_popup({ position: "bottom", width: 80, height: 10, render: () => [] });"#,
+    )
+    .unwrap();
+    let reqs = take_ui_requests();
+    match &reqs[0] {
+        UiRequest::OpenPopup(OpenPopupReq { bottom, center, .. }) => {
+            assert!(*bottom, "position:bottom 应设置 bottom");
+            assert!(!*center, "bottom 与 center 互斥");
+        }
+        other => panic!("expected OpenPopup, got {other:?}"),
+    }
+    assert!(
+        load_script(r#"helix.open_popup({ position: "top", render: () => [] });"#).is_err(),
+        "未知 position 应报错"
+    );
+}

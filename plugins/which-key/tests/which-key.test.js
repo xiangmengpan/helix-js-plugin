@@ -12,13 +12,14 @@ const PLUGIN = path.join(__dirname, '..', 'plugin.js');
 
 function load(cfg, pane_mode, opts) {
   const o = opts || {};
-  const cap = { hint: null, schema: null, exported: null, echoes: [], command: null, popup: null };
+  const cap = { hint: null, schema: null, exported: null, echoes: [], command: null, popup: null, closes: [] };
   global.helix = {
     plugin() {},
     define_config(name, schema) {
       cap.schema = { name, schema };
     },
-    get_config: () => cfg,
+    // 旧性能/渲染测试显式按 box 行为跑；popup 用例自己传 mode。
+    get_config: () => Object.assign({ mode: "box" }, cfg || {}),
     set_keymap_hint(fn) {
       cap.hint = fn;
     },
@@ -41,6 +42,9 @@ function load(cfg, pane_mode, opts) {
     open_popup: (opts) => {
       cap.popup = opts;
       return 1;
+    },
+    close_popup: (id) => {
+      cap.closes.push(id);
     },
     el: (kind, children, opts) => ({ kind, children: children || [], opts: opts || {} }),
     keymap: {
@@ -463,4 +467,51 @@ test('原生子表很长时，截断只截原生表 —— 作用域段必须留
     out.text.includes('filetree 面板键位') && out.text.includes('关闭面板'),
     `作用域段不能被截断挤掉: ${out.text}`,
   );
+});
+
+
+test('popup 模式：底部分页、Tab/Shift-Tab 翻页、其他键 close+ignore', () => {
+  const many = Array.from({ length: 25 }, (_, i) => ({
+    keys: 'k' + i,
+    doc: 'cmd' + i,
+  }));
+  const cap = load(
+    { mode: 'popup', popup_height: 8, min_entries: 1, language: 'en' },
+    null,
+    { viewport: [80, 24] },
+  );
+  const ret = cap.hint({ title: 'g', entries: many });
+  assert.deepEqual(ret, { hide: true }, 'popup 模式不再画 autoinfo');
+  assert.equal(cap.popup.position, 'bottom');
+  assert.equal(cap.popup.layer, 'which-key');
+  assert.equal(cap.popup.width, 80);
+
+  // host 给的是边框内高度 6 → 标题占 1 行，每页 5 条，共 5 页。
+  const p1 = cap.popup.render(null, { width: 78, height: 6 });
+  assert.match(p1[0], /^g  1\/5  Tab\/Shift-Tab 翻页$/);
+  assert.equal(p1.length, 6);
+
+  assert.equal(cap.popup.onKey({ name: 'Tab', shift: false }), 'handled');
+  const p2 = cap.popup.render(null, { width: 78, height: 6 });
+  assert.match(p2[0], /^g  2\/5  /);
+
+  assert.equal(cap.popup.onKey({ name: 'Tab', shift: true }), 'handled');
+  const p1again = cap.popup.render(null, { width: 78, height: 6 });
+  assert.match(p1again[0], /^g  1\/5  /);
+
+  assert.equal(cap.popup.onKey({ name: 'x', shift: false }), 'ignore');
+  assert.ok(cap.closes.length >= 1, '非翻页键应 close_popup 后透传');
+});
+
+test('popup 模式：单条目不再隐藏', () => {
+  const cap = load(
+    { mode: 'popup', popup_height: 8, min_entries: 1, language: 'en' },
+    null,
+    { viewport: [80, 24] },
+  );
+  assert.deepEqual(cap.hint({ title: 'g', entries: [{ keys: 'd', doc: 'debug' }] }), {
+    hide: true,
+  });
+  const lines = cap.popup.render(null, { width: 78, height: 6 });
+  assert.deepEqual(lines, ['g', 'd  debug']);
 });

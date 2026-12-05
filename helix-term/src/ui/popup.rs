@@ -41,6 +41,14 @@ enum PopupLayout {
         width_px: Option<u16>,
         height_px: Option<u16>,
     },
+    /// 贴底浮层：横跨/居中到视口底部，预留 statusline 一行。
+    /// 与 Float 的区别只在 y 坐标和缺省尺寸；不进入 LayoutTree。
+    Bottom {
+        width_pct: Option<u16>,
+        height_pct: Option<u16>,
+        width_px: Option<u16>,
+        height_px: Option<u16>,
+    },
 }
 
 // TODO: share logic with Menu, it's essentially Popup(render_fn), but render fn needs to return
@@ -86,6 +94,22 @@ impl<T: Component> Popup<T> {
         pct: Option<(u16, u16)>,
     ) -> Self {
         self.layout = PopupLayout::Float {
+            width_pct: pct.map(|(w, _)| w),
+            height_pct: pct.map(|(_, h)| h),
+            width_px: width,
+            height_px: height,
+        };
+        self
+    }
+
+    /// 贴底浮层：width 缺省整宽，height 缺省视口 30%；预留最后一行给 statusline。
+    pub fn bottom(
+        mut self,
+        width: Option<u16>,
+        height: Option<u16>,
+        pct: Option<(u16, u16)>,
+    ) -> Self {
+        self.layout = PopupLayout::Bottom {
             width_pct: pct.map(|(w, _)| w),
             height_pct: pct.map(|(_, h)| h),
             width_px: width,
@@ -172,6 +196,50 @@ impl<T: Component> Popup<T> {
             } => {
                 self.render_info_float(viewport, editor, width_pct, height_pct, width_px, height_px)
             }
+            PopupLayout::Bottom {
+                width_pct,
+                height_pct,
+                width_px,
+                height_px,
+            } => self
+                .render_info_bottom(viewport, editor, width_pct, height_pct, width_px, height_px),
+        }
+    }
+
+    fn render_info_bottom(
+        &mut self,
+        viewport: Rect,
+        editor: &Editor,
+        width_pct: Option<u16>,
+        height_pct: Option<u16>,
+        width_px: Option<u16>,
+        height_px: Option<u16>,
+    ) -> RenderInfo {
+        let dim = |pct: Option<u16>, px: Option<u16>, total: u16, default_pct: u16| -> u16 {
+            match (pct, px) {
+                (Some(p), _) => ((total as u32 * p as u32) / 100).min(total as u32) as u16,
+                (None, Some(x)) => x.min(total),
+                (None, None) => ((total as u32 * default_pct as u32) / 100).max(1) as u16,
+            }
+        };
+        // 底部浮层缺省整宽；高度缺省 30%（which-key 会显式给高度）
+        let total_w = dim(width_pct, width_px, viewport.width, 100);
+        let total_h = dim(height_pct, height_px, viewport.height, 30);
+        let render_borders = editor.popup_border() && total_w > 3 && total_h > 3;
+        let border = u16::from(render_borders);
+        let inner_h = total_h.saturating_sub(border * 2);
+        // 留最后一行给 statusline；y 不足时 saturating。
+        let area = Rect::new(
+            viewport.width.saturating_sub(total_w) / 2,
+            viewport.height.saturating_sub(total_h.saturating_add(1)),
+            total_w,
+            total_h,
+        );
+        RenderInfo {
+            area,
+            child_height: inner_h,
+            render_borders,
+            is_menu: false,
         }
     }
 
@@ -552,6 +620,10 @@ mod tests {
         Popup::new("test-layer", Noop).floating(w, h, pct)
     }
 
+    fn bottom_popup(w: Option<u16>, h: Option<u16>, pct: Option<(u16, u16)>) -> Popup<Noop> {
+        Popup::new("test-layer", Noop).bottom(w, h, pct)
+    }
+
     /// 浮层 78%×75% 在 120×40 视口 → 居中矩形:
     /// 宽 = 120*78/100 = 93(整数除),高 = 40*75/100 = 30;x = (120-93)/2 = 13,y = (40-30)/2 = 5
     #[tokio::test(flavor = "multi_thread")]
@@ -580,6 +652,19 @@ mod tests {
         assert_eq!(p.area(viewport, &editor), Rect::new(0, 0, 120, 40));
         let mut p = float_popup(Some(30), None, None);
         assert_eq!(p.area(viewport, &editor), Rect::new(45, 4, 30, 32));
+    }
+
+    /// 底部浮层：x 居中、y 贴底并预留 statusline 一行。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bottom_popup_sits_above_statusline() {
+        let editor = test_editor(helix_view::editor::PopupBorderConfig::None);
+        let mut p = bottom_popup(Some(80), Some(10), None);
+        let viewport = Rect::new(0, 0, 120, 40);
+        assert_eq!(p.area(viewport, &editor), Rect::new(20, 29, 80, 10));
+
+        // 无尺寸：整宽 + 视口 30% 高；40*30/100=12，y=40-12-1=27
+        let mut p = bottom_popup(None, None, None);
+        assert_eq!(p.area(viewport, &editor), Rect::new(0, 27, 120, 12));
     }
 
     /// 边框在浮层框内绘制(不改变外框):popup_border=All 时外框仍与无边框一致
