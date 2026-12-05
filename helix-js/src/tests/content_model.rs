@@ -150,3 +150,43 @@ fn content_snapshot_queries_and_write_requests() {
     };
     assert_eq!(*content, 2);
 }
+
+/// `helix.pane.set_buffer(pane, bufferRef)` 只入队一个 `SetPaneBuffer`：
+/// 不在 JS 栈里建 View；pane 0 与死引用在参数层就被拒绝。
+#[test]
+fn pane_set_buffer_queues_alive_buffer_request() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    crate::host::with_state_or_init(|st| {
+        crate::state::cache_buffers(
+            st,
+            r#"{"current":7,"buffers":[{"id":7,"path":"/tmp/shared.txt","name":"shared.txt","dirty":false,"language":"text","readonly":false}]}"#,
+        );
+    });
+    let _ = take_ui_requests();
+    load_script(
+        r#"
+    helix.register_command("shared-buffer", () => {
+        const b = helix.buffer.current_ref();
+        const ok = helix.pane.set_buffer(3, b);
+        let pane0 = false;
+        try { helix.pane.set_buffer(0, b); } catch { pane0 = true; }
+        let dead = false;
+        try { helix.pane.set_buffer(3, { kind: "buffer", id: 99, gen: 1 }); } catch { dead = true; }
+        helix.echo("ok:" + ok + " pane0:" + pane0 + " dead:" + dead);
+    });
+    "#,
+    )
+    .unwrap();
+    assert!(
+        crate::host::with_state_or_init(|st| run_command(st, "shared-buffer", &ctx())).unwrap()
+    );
+    assert_eq!(take_messages()[0], "ok:true pane0:true dead:true");
+
+    let reqs = take_ui_requests();
+    assert_eq!(reqs.len(), 1, "只有合法调用入队: {reqs:?}");
+    let UiRequest::SetPaneBuffer(SetPaneBufferReq { pane, buffer }) = &reqs[0] else {
+        panic!("request should be SetPaneBuffer: {reqs:?}");
+    };
+    assert_eq!((*pane, *buffer), (3, 7));
+}

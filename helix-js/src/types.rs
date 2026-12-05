@@ -195,6 +195,16 @@ pub struct ContentOpReq {
     pub op: ContentOp,
 }
 
+/// `helix.pane.set_buffer(pane, buffer)`：在目标 pane 用**新 View** 显示同一
+/// `Document`（Emacs 式“同 buffer 多窗口”，不是共享 `ContentId`）。
+///
+/// 与 [`ContentOp`] 一样只入队；真正的 View 注册 / 旧内容回收由 term 主线程做。
+#[derive(Debug)]
+pub struct SetPaneBufferReq {
+    pub pane: u64,
+    pub buffer: u64,
+}
+
 #[derive(Debug)]
 pub struct FocusPanelReq {
     /// `open_panel` 返回的**面板实例 id**（与 `pane.*` 的叶子 id 不同）。
@@ -514,6 +524,8 @@ pub enum UiRequest {
     ObjectOp(ObjectOpReq),
     /// 内容协议 Phase C：`pane.set_content` / `content.close`。
     ContentOp(ContentOpReq),
+    /// `helix.pane.set_buffer(pane, bufferRef)`：同一 `Document` 在目标 pane 开新 View。
+    SetPaneBuffer(SetPaneBufferReq),
     /// `helix.set_register(text, register?)`：写寄存器（默认未命名寄存器）。
     SetRegister(SetRegisterReq),
     /// `helix.pane.focus_panel(id)`：按**面板实例 id**聚焦（`open_panel` 的返回值）。

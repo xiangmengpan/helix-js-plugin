@@ -1448,6 +1448,98 @@ impl Compositor {
         true
     }
 
+    /// `helix.pane.set_buffer(pane, buffer)`：在目标 pane 用**新 View** 显示同一
+    /// `Document`。
+    ///
+    /// 这里刻意不共享 `ContentId`：每个 pane 仍持有自己的 `BufferLeaf`，组件只负责
+    /// 一个 presentation；多个 View 指向同一 `Document` 才是安全的 Emacs 式行为。
+    ///
+    /// 规则：
+    /// - pane 0 / rail / fixed 叶子 / Editor 内容不能替换；
+    /// - 该 buffer 已在目标 pane 显示时只聚焦，不重复建 View；
+    /// - 旧 buffer 内容只关 View；旧持久非 buffer 内容隐藏，其余销毁。
+    pub fn set_pane_buffer(
+        &mut self,
+        pane: u64,
+        doc_id: helix_view::DocumentId,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) -> Result<(), String> {
+        use crate::ui::displayable::{ContentCaps, ContentKind};
+
+        if pane == 0 || self.main_tree.component(pane).is_none() {
+            return Err("pane.set_buffer: 目标 pane 不存在或是主编辑器".into());
+        }
+        if self.main_tree.is_rail(pane) || self.main_tree.is_fixed(pane) {
+            return Err("pane.set_buffer: rail/fixed pane 不能替换内容".into());
+        }
+        let old = self
+            .main_tree
+            .content_entry_of(pane)
+            .map(|entry| (entry.kind, entry.caps));
+        if matches!(old.map(|(kind, _)| kind), Some(ContentKind::Editor)) {
+            return Err("pane.set_buffer: 主编辑器内容不能替换".into());
+        }
+        if !editor.documents.contains_key(&doc_id) {
+            return Err(format!(
+                "pane.set_buffer: buffer {} 不存在（可能已关闭）",
+                doc_id.as_u64()
+            ));
+        }
+
+        // 已显示同一 Document：只聚焦，不重复建 View / 内容。
+        if let Some(vid) = self.main_tree.view_id_of(pane) {
+            if editor
+                .tree
+                .try_get(vid)
+                .is_some_and(|view| view.doc == doc_id)
+            {
+                self.main_tree.focus(pane);
+                self.sync_editor_focus(editor);
+                self.sync_layout_cache(js);
+                return Ok(());
+            }
+        }
+
+        // 新 View：优先克隆当前聚焦 view（复制光标/滚动），否则新建。
+        let gutters = editor.config().gutters.clone();
+        let cur = editor
+            .tree
+            .try_get(editor.tree.focus)
+            .filter(|view| view.doc == doc_id)
+            .cloned();
+        let view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
+        let vid = editor.tree.register_flat(view);
+        if let Some(doc) = editor.document_mut(doc_id) {
+            doc.ensure_view_init(vid);
+            doc.mark_as_focused();
+        }
+
+        // 旧 buffer 的 View 必须先注销，否则 EditorView 会把它当成未认领 view 再画一遍。
+        if matches!(old.map(|(kind, _)| kind), Some(ContentKind::Buffer)) {
+            if let Some(old_vid) = self.main_tree.view_id_of(pane) {
+                if editor.tree.contains(old_vid) {
+                    editor.close(old_vid);
+                }
+            }
+        }
+        let destroy_old = !matches!(
+            old,
+            Some((kind, caps))
+                if kind != ContentKind::Buffer && caps.contains(ContentCaps::PERSISTENT)
+        );
+        let new_id = self
+            .main_tree
+            .insert_content(Box::new(crate::ui::BufferLeaf { view_id: vid }));
+        self.main_tree.replace_content(pane, new_id, destroy_old);
+        self.main_tree.focus(pane);
+        self.sync_editor_focus(editor);
+        self.emit_content_event(editor, js.as_deref_mut(), "content-open", new_id);
+        self.emit_content_event(editor, js.as_deref_mut(), "pane-content-change", new_id);
+        self.sync_layout_cache(js);
+        Ok(())
+    }
+
     /// `C-p x`：关闭活动 pane。buffer 只关 View；持久终端/面板只隐藏，pane 消失。
     pub fn hide_active_pane(
         &mut self,

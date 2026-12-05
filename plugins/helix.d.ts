@@ -1544,6 +1544,16 @@ interface Helix {
     } | null;
     /** 把隐藏内容挂到 pane；pane 0 / buffer / editor / 已挂其他 pane 会失败 */
     set_content(paneId: number, ref: ContentRef): boolean;
+    /**
+     * 在目标 pane 里用**新 View** 显示指定 buffer 的同一 `Document`
+     * （Emacs 式“同 buffer 多窗口”，不是共享 ContentId）。
+     *
+     * - `paneId` 不能是 0 / rail / fixed pane；目标 pane 的 Editor 内容不能替换。
+     * - buffer 已在目标 pane 显示时只聚焦（no-op），不会重复建 View。
+     * - 旧 buffer 内容只关 View；旧持久终端/面板隐藏，其余销毁。
+     * - `bufferRef` 来自 `helix.buffer.ref/current_ref`，过期引用会 throw。
+     */
+    set_buffer(paneId: number, bufferRef: HelixObjectRef): boolean;
     /** 提到最前（浮窗层序 / 堆叠可见位） */
     raise(id: number): void;
     /** 固定：更新时跳过（堆叠成员用） */

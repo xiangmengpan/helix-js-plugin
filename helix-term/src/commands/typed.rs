@@ -6165,6 +6165,9 @@ pub(crate) fn apply_ui_requests(
             helix_js::UiRequest::SetReadonly(req) => dispatch(pane::handle_set_readonly(req)?),
             helix_js::UiRequest::ObjectOp(req) => ui_requests::object::handle_object_op(req)?,
             helix_js::UiRequest::ContentOp(req) => ui_requests::content::handle_content_op(req)?,
+            helix_js::UiRequest::SetPaneBuffer(req) => {
+                ui_requests::content::handle_set_pane_buffer(req)?
+            }
             helix_js::UiRequest::SetRegister(req) => dispatch(pane::handle_set_register(req)?),
             helix_js::UiRequest::OpenTerminal(req) => term::handle_open_terminal(&mut js, req)?,
             helix_js::UiRequest::TermMode(req) => term::handle_term_mode(req)?,

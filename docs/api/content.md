@@ -63,6 +63,37 @@ helix.content.close({ id: hiddenId });
 
 写操作只入队 `UiRequest::ContentOp`，由主线程应用；JS 不直接改 `LayoutTree`。
 
+## 同一 buffer 显示在多个 pane（`pane.set_buffer`）
+
+`helix.pane.set_buffer(paneId, bufferRef)` 把指定的 **Document** 放进目标 pane：
+pane 里新建一个 `BufferLeaf` / `View`，而两个 pane 的 View 指向**同一个 Document**。
+这等价于 Emacs 的“同一 buffer 出现在多个窗口”，编辑、undo、光标位置的文档内状态
+天然互通；`Document` 的生死仍由 `:bc` / `:bc!` 管理。
+
+```js
+// 先把当前 buffer 的稳定引用存下来（gen 会随关闭/复用变化）
+const refA = helix.buffer.current_ref();
+
+// 假设第二个 pane 当前显示 B；把它换成 A 的第二个 View
+const target = helix.pane.list().find((p) => p.focused && p.id !== 0)?.id;
+helix.pane.set_buffer(target, refA);
+// 现在 pane0 与 target 都显示 A，但仍是两个独立 View / ContentId
+```
+
+语义与限制：
+
+- `paneId` 不能是 `0`（主编辑器）、`rail` 或 `fixed` pane；目标 pane 的
+  `editor` 内容不能替换。
+- 若该 buffer 已在目标 pane 显示，只聚焦该 pane 并返回 `true`（no-op，不重建 View）。
+- 旧内容处理与 `C-p b` 一致：旧 buffer 只关闭它的 View（Document 留在 bufferline）；
+  旧持久终端/面板隐藏（可用 `C-p c` 恢复）；其余非持久内容销毁。
+- 目标 pane 不存在 / buffer 引用过期（`gen` 不匹配）或不是 `kind:"buffer"` 时：
+  JS 参数层直接 throw；主线程应用阶段失败则写状态栏错误。
+- **不共享 `ContentId`**：每个 pane 仍拥有自己的内容对象，只是多个 View 指向同一
+  Document。内容协议仍禁止一个 `ContentId` 跨 pane 挂载。
+- 写操作只入队 `UiRequest::SetPaneBuffer`，JS 不直接持有 `Document` / `View`。
+  成功后发 `content-open` / `pane-content-change`，并同步布局与 buffer 快照。
+
 ## 内容事件
 
 `content-open` / `content-close` / `content-focus` / `content-blur` /
@@ -141,6 +172,8 @@ helix.on("content-open", (doc, ev) => {
 ## 限制
 
 - 内容不能跨 pane 共享；一个 `ContentId` 同一时间只挂一个 pane。
+  需要“同一个 buffer 出现在多个 pane”时用 `helix.pane.set_buffer`：它建**独立
+  View**，不是共享 `ContentId`。
 - 跨重启只恢复 provider 菜单入口；终端/面板现场状态不跨会话。
 - 同一个 provider 的多个隐藏实例跨重启后会收敛成一个恢复入口。
 - `content` 已可通过统一对象模型取得稳定引用。

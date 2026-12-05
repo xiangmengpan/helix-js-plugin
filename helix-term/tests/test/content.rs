@@ -426,6 +426,147 @@ async fn js_pane_set_content_restores_hidden_terminal() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `pane.set_buffer`：把 leaf0 的 buffer A 放回第二个 pane（原本显示 B）。
+///
+/// 断言同一 `DocumentId` 由两个不同 View / BufferLeaf 显示（不是共享 ContentId），
+/// 重复调用是同 buffer 的 no-op，关闭 pane 后不留下悬空 View。
+#[tokio::test(flavor = "multi_thread")]
+async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file_a = dir.path().join("shared-a.txt");
+    std::fs::write(&file_a, "AAA\n")?;
+    let file_b = dir.path().join("shared-b.txt");
+    std::fs::write(&file_b, "BBB\n")?;
+    let mut app = AppBuilder::new().with_file(file_a.clone(), None).build()?;
+
+    let plugin = dir.path().join("shared-buffer.js");
+    std::fs::write(
+        &plugin,
+        r#"
+        globalThis.aRef = null;
+        helix.register_command("grab-a", () => {
+            globalThis.aRef = helix.buffer.current_ref();
+        });
+        helix.register_command("show-a", () => {
+            const target = helix.pane.list().find((p) => p.focused)?.id;
+            const ok = helix.pane.set_buffer(target, globalThis.aRef);
+            helix.echo("set:" + ok + " pane:" + target);
+        });
+        "#,
+    )?;
+    pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
+
+    // 记录 A 的稳定引用；再切出两个 BufferLeaf：pane1=A，pane2 稍后切到 B。
+    pump(&mut app, ":grab-a<ret>").await?;
+    pump(&mut app, ":vsplit<ret>").await?;
+    let first_leaf = app.compositor.layout_tree().active();
+    assert_ne!(first_leaf, 0, "第一次 vsplit 后活动叶应为 BufferLeaf");
+    pump(&mut app, ":vsplit<ret>").await?;
+    let pane = app.compositor.layout_tree().active();
+    assert_ne!(pane, first_leaf, "第二次 vsplit 应得到另一个 BufferLeaf");
+    pump(&mut app, &format!(":open {}<ret>", file_b.display())).await?;
+
+    let doc_a = app
+        .editor
+        .documents
+        .iter()
+        .find(|(_, doc)| doc.path() == Some(file_a.as_path()))
+        .map(|(id, _)| *id)
+        .expect("A 应仍打开");
+    let first_view = app
+        .compositor
+        .layout_tree()
+        .view_id_of(first_leaf)
+        .expect("pane1 应为 BufferLeaf");
+    let view_b = app
+        .compositor
+        .layout_tree()
+        .view_id_of(pane)
+        .expect("pane2 应为 BufferLeaf");
+    assert_eq!(app.editor.tree.get(first_view).doc, doc_a);
+    assert_ne!(
+        app.editor.tree.get(view_b).doc,
+        doc_a,
+        "目标 pane 应已切到 B"
+    );
+
+    // 把 A 放回目标 pane：应新建 View，但复用同一个 Document。
+    pump(&mut app, ":show-a<ret>").await?;
+    let status = status_text(&app);
+    assert!(status.contains("set:true"), "set_buffer 未成功: {status:?}");
+
+    let first_view_after = app
+        .compositor
+        .layout_tree()
+        .view_id_of(first_leaf)
+        .expect("pane1 仍应为 BufferLeaf");
+    let view_a2 = app
+        .compositor
+        .layout_tree()
+        .view_id_of(pane)
+        .expect("目标 pane 应换成 BufferLeaf");
+    assert_eq!(first_view_after, first_view, "另一个 pane 的 View 不应变化");
+    assert_ne!(first_view_after, view_a2, "两个 pane 必须是独立 View");
+    assert_eq!(
+        app.editor.tree.get(first_view_after).doc,
+        app.editor.tree.get(view_a2).doc,
+        "两个 BufferLeaf 的 View 应指向同一个 Document"
+    );
+    assert_eq!(
+        app.editor.tree.get(view_a2).doc,
+        doc_a,
+        "目标 pane 应显示 A 的同一 Document"
+    );
+    assert_ne!(
+        app.compositor
+            .layout_tree()
+            .content_id_of(first_leaf)
+            .expect("pane1 content"),
+        app.compositor
+            .layout_tree()
+            .content_id_of(pane)
+            .expect("pane2 content"),
+        "不共享 ContentId：每个 pane 自己的 BufferLeaf"
+    );
+
+    // 再次调用：同 buffer 已在目标 pane ⇒ no-op，不新增 View。
+    pump(&mut app, ":show-a<ret>").await?;
+    assert_eq!(
+        app.compositor.layout_tree().view_id_of(pane),
+        Some(view_a2),
+        "重复 set_buffer 不应重建 View"
+    );
+    assert_eq!(
+        app.editor.tree.views().count(),
+        3,
+        "主编辑器 + 两个 BufferLeaf，各一个 View（无悬空/重复 view）"
+    );
+
+    // 清理：关闭目标 pane，A 仍由 pane1 显示，B 仍在 bufferline。
+    pump(&mut app, "<esc><C-p>x").await?;
+    assert_eq!(app.compositor.layout_tree().leaf_ids(), vec![0, first_leaf]);
+    assert_eq!(
+        app.editor.tree.views().count(),
+        2,
+        "关闭 pane 后不能留下悬空 View"
+    );
+    assert!(
+        app.editor
+            .documents
+            .values()
+            .any(|doc| doc.path() == Some(file_a.as_path())),
+        "A 应仍在 bufferline"
+    );
+    assert!(
+        app.editor
+            .documents
+            .values()
+            .any(|doc| doc.path() == Some(file_b.as_path())),
+        "B 应仍在 bufferline"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn content_focus_and_blur_fire_once_per_switch() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

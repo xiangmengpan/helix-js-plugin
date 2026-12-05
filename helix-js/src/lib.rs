@@ -14,6 +14,7 @@ mod layout_api;
 mod lsp;
 mod objects;
 mod objects_api;
+mod pane_shared_api;
 pub mod picker;
 mod popup;
 pub mod proc_stats;

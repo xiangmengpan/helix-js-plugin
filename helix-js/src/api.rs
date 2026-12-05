@@ -491,6 +491,14 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Ns("pane"),
+        "set_buffer",
+        2,
+        crate::pane_shared_api::js_pane_set_buffer,
+        "js_pane_set_buffer",
+        &[],
+    ),
+    e(
+        Target::Ns("pane"),
         "raise",
         1,
         crate::layout_api::js_pane_raise,

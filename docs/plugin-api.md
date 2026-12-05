@@ -314,7 +314,9 @@ terminal/filetree 通过 `helix.content.register_provider({id,title,kind,default
 
 Phase C 把内容表暴露给 JS：`helix.pane.content()` 查询当前内容，
 `helix.content.list/get/describe` 读内容元数据，`helix.content.close` 销毁非 buffer
-内容，`helix.pane.set_content(pane, ref)` 把隐藏内容挂回 pane。`pane.list()` 增加
+内容，`helix.pane.set_content(pane, ref)` 把隐藏内容挂回 pane；
+`helix.pane.set_buffer(pane, bufferRef)` 在目标 pane 用新 View 显示同一 Document
+（同 buffer 多窗口，不共享 ContentId）。`pane.list()` 增加
 `content_id/content_kind/title/caps/provider`；旧 `kind` 保留。内容事件：
 `content-open` / `content-close` / `content-focus` / `content-blur` /
 `pane-content-change`（payload 带 `content_id/kind/pane_id/title`）。
@@ -570,7 +572,7 @@ helix.plugin.unload(name)                       // 卸载**单个**插件(入队
 > 下面这块与 `helix.d.ts` / Rust 注册表**逐名一致**(生成方式见本节末尾)。
 
 ```
-helix.pane.*   close, content, describe, embed, equalize, fix, float, focus, focus_dir, info, list, minimize, move, move_into, pin, raise, ref, resize, set_content, unzoom, zoom
+helix.pane.*   close, content, describe, embed, equalize, fix, float, focus, focus_dir, info, list, minimize, move, move_into, pin, raise, ref, resize, set_buffer, set_content, unzoom, zoom
 helix.layout.*   delete, get, list, load, restore, save
 helix.stack.*   activate, create, list, remove
 helix.buffer.*   current, current_ref, describe, focus, list, move, ref, save, set_readonly, set_selection
