@@ -60,6 +60,30 @@ KeymapResult::Pending(node)
 
 ---
 
+## 2.1 配置方式（init.js）
+
+现在没有 `config.toml`，所有配置都在 `init.js`：
+
+```js
+helix.setup({
+  plugins: {
+    "which-key": {
+      mode: "popup",   // 新默认；写 "box" 恢复旧行为
+      popup_height: 18,
+      min_entries: 1,
+    },
+  },
+});
+
+helix.start(() => {
+  helix.load("which-key"); // which-key 默认不自动加载
+});
+```
+
+- `which-key` 不在内置 `plugins/init.js` 的自动加载列表里。
+- `helix.setup` 必须在顶层，且在插件加载之前。
+- 计划中不再使用 `[plugins.which-key]` TOML 示例。
+
 ## 3. 核心改动
 
 ### 3.1 底部浮层布局
@@ -238,13 +262,9 @@ show_popup(); // 同 layer "which-key" 替换旧弹层
 
 保留：
 
-- `mode = "box"`：底部 popup（新默认）；
-- `mode = "line"` / `"status"`：继续用 autoinfo/状态栏（可选兼容路径）。
-
-或者简化为：
-
-- `mode = "popup"` 新默认；
-- `line` / `status` 保留。
+- `mode = "popup"`：新默认，底部 floating popup + 分页；
+- `mode = "box"`：旧 autoinfo 行为（截断/四角/不接管按键）；
+- `mode = "line"` / `"status"`：继续用 autoinfo/状态栏（兼容路径）。
 
 ### 4.4 回退
 
@@ -351,5 +371,7 @@ show_popup(); // 同 layer "which-key" 替换旧弹层
 - 其他键：关闭并透传；
 - `Esc`：关闭并透传（取消前缀）；
 - `min_entries` 默认改为 1；
-- `mode` 默认改为 `popup`；
-- `line` / `status` 保留兼容。
+- `mode` 默认改为 `popup`；`box` 保留旧行为；
+- `line` / `status` 保留兼容；
+- 代码注释必须说明：bottom 模式不进入 LayoutTree、分页只切当前 entries、
+  非翻页键 close+ignore 的顺序。
