@@ -24,6 +24,8 @@ pub struct PluginPanel {
     focusable: bool,
     /// 绑定的键位作用域（B 阶段：徽标 / Esc 兜底）
     scope: Option<String>,
+    /// 创建该面板的插件属主（用于隐藏内容描述符关联 provider）。
+    owner: Option<String>,
 }
 
 impl PluginPanel {
@@ -33,12 +35,19 @@ impl PluginPanel {
             side,
             focusable,
             scope: None,
+            owner: None,
         }
     }
 
     /// 绑定键位作用域（`open_panel({scope})`，B 阶段：徽标 / Esc 兜底）
     pub fn with_scope(mut self, scope: Option<String>) -> Self {
         self.scope = scope;
+        self
+    }
+
+    /// 标记插件属主：只影响内容持久化匹配，不改变面板行为。
+    pub fn with_owner(mut self, owner: Option<String>) -> Self {
+        self.owner = owner;
         self
     }
 
@@ -113,6 +122,10 @@ impl Displayable for PluginPanel {
 
     fn capabilities(&self) -> ContentCaps {
         ContentCaps::CLOSABLE
+    }
+
+    fn owner(&self) -> Option<String> {
+        self.owner.clone()
     }
 
     fn close(&mut self, _reason: CloseReason) -> CloseOutcome {

@@ -86,6 +86,7 @@ pub(crate) fn js_split(
     } else {
         Some(at_js.try_js_into::<String>(ctx)?)
     };
+    let owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
     UI_REQUESTS
         .get()
         .unwrap()
@@ -98,6 +99,7 @@ pub(crate) fn js_split(
             cmd,
             size,
             at,
+            owner,
         }));
     Ok(JsValue::from(id))
 }

@@ -679,6 +679,8 @@ pub struct PluginTerminal {
     sel: Option<TermSelection>,
     /// 标题条脏格 diff 渲染器(JS 视图层内容只重绘变化格)
     diff: crate::ui::comp_layout::DiffRenderer,
+    /// 创建该终端的插件属主（用于隐藏内容描述符关联 provider）。
+    owner: Option<String>,
 }
 
 impl PluginTerminal {
@@ -697,7 +699,14 @@ impl PluginTerminal {
             last_grid_area: None,
             sel: None,
             diff: Default::default(),
+            owner: None,
         }
+    }
+
+    /// 标记插件属主：只影响内容持久化匹配，不改变终端行为。
+    pub fn with_owner(mut self, owner: Option<String>) -> Self {
+        self.owner = owner;
+        self
     }
 
     pub(crate) fn set_mode(&mut self, mode: TermMode) {
@@ -1173,6 +1182,10 @@ impl Displayable for PluginTerminal {
 
     fn capabilities(&self) -> ContentCaps {
         ContentCaps::SCROLLABLE | ContentCaps::CLOSABLE | ContentCaps::PERSISTENT
+    }
+
+    fn owner(&self) -> Option<String> {
+        self.owner.clone()
     }
 
     fn close(&mut self, _reason: CloseReason) -> CloseOutcome {

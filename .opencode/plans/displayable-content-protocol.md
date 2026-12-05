@@ -1,6 +1,6 @@
 # 通用可显示对象协议（Displayable / PaneContent）
 
-> 状态：Phase A 已完成（影子协议，验证通过）；Phase B 已完成（内容表、provider、内容菜单）；Phase C 已完成（JS 内容 API、内容事件、`content` 对象 kind，验证通过）；Phase D v1 已实现（BufferLike 身份），完整文本/mode/keymap 语义未做。
+> 状态：Phase A 已完成（影子协议，验证通过）；Phase B 已完成（内容表、provider、内容菜单）；Phase C 已完成（JS 内容 API、内容事件、`content` 对象 kind，验证通过）；Phase D v1 已实现（BufferLike 身份），完整文本/mode/keymap 语义未做；隐藏内容描述符跨重启恢复已实现（只恢复 provider 入口，不恢复 pty/屏幕/面板内部状态）。
 > 前置：先完成 `pane-mode-consolidation` Phase 4 的收尾（3 个仍用 `<C-p>r` 的旧测试）。  
 > 目标：把「布局槽位（pane）」和「显示内容（content）」拆开，让 editor、terminal、filetree、picker、插件面板都能作为同一种可显示对象被 `C-p` 管理；不要求它们都变成 Document，也不要求 v1 达到 Emacs 的 buffer 语义。  
 > v2 修订：core 不再硬编码 `C-p g` / `C-p t`；filetree/terminal 由 content provider 注册；明确 `:bc` / `C-p x` / `C-p X` 三层生命周期。
@@ -869,7 +869,9 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
   调用一次 `on_blur`/`on_focus`，并发出 `content-blur`/`content-focus` 事件；
   `content_focus_and_blur_fire_once_per_switch` 覆盖 editor↔buffer 切换；
   全量集成跑完后为 514/518（4 个已知既存失败）。
-- 未完成/留待后续：内容不可跨 pane 共享；隐藏内容不跨重启持久化。
+- 未完成/留待后续：内容不可跨 pane 共享。隐藏内容已支持描述符跨重启恢复
+  （`<data_dir>/hidden-content.json`，按 provider 去重）；只恢复 provider 菜单入口，
+  不恢复 `ContentId`、pane 布局、终端屏幕/scrollback 或面板内部状态。
 
 ### Phase D：可选 `BufferLike`（v1 已完成 2026-12-05）
 

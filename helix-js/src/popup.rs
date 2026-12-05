@@ -483,6 +483,7 @@ pub(crate) fn js_open_panel(
             },
         )
     });
+    let owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
     UI_REQUESTS
         .get()
         .unwrap()
@@ -496,6 +497,7 @@ pub(crate) fn js_open_panel(
             rail,
             at,
             scope: key_scope.clone(),
+            owner,
         }));
     Ok(JsValue::from(id))
 }
@@ -651,6 +653,8 @@ pub(crate) fn js_open_terminal(
             master,
             slave,
         );
+        let owner =
+            crate::permissions::current_owner().or_else(crate::permissions::current_declared);
         UI_REQUESTS
             .get()
             .unwrap()
@@ -663,6 +667,7 @@ pub(crate) fn js_open_terminal(
                 at,
                 side,
                 size,
+                owner,
             }));
         Ok(JsValue::from(view_id))
     }

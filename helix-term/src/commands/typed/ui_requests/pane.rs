@@ -18,6 +18,7 @@ pub(crate) fn handle_open_panel(
         rail,
         at,
         scope,
+        owner,
     }: OpenPanelReq,
 ) -> anyhow::Result<Option<UiOp>> {
     // side 已在 JS 侧白名单校验，此处仅防御性映射
@@ -44,6 +45,7 @@ pub(crate) fn handle_open_panel(
         rail,
         at,
         scope,
+        owner,
     }))
 }
 
@@ -91,6 +93,7 @@ pub(crate) fn handle_split_leaf(
         kind,
         size,
         at,
+        owner,
         ..
     }: SplitLeafReq,
 ) -> anyhow::Result<Option<UiOp>> {
@@ -119,6 +122,7 @@ pub(crate) fn handle_split_leaf(
         size,
         kind,
         at,
+        owner,
     }))
 }
 

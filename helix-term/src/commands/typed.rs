@@ -6123,7 +6123,7 @@ pub(crate) fn apply_ui_requests(
             // `helix.plugin.unload(name)` 走到这里:与 `:plugin-unload` 同一实现,
             // 但必须**在 job 里**跑 —— 回收前的 `onUnload` 要再进引擎。
             helix_js::UiRequest::UnloadPlugin(req) => {
-                job::dispatch_blocking(move |editor, _compositor, mut js| {
+                job::dispatch_blocking(move |editor, compositor, mut js| {
                     let report = match js.as_deref_mut() {
                         Some(host) => helix_js::unload_plugin(host.state(), &req.name),
                         None => {
@@ -6148,6 +6148,8 @@ pub(crate) fn apply_ui_requests(
                     for msg in helix_js::take_messages() {
                         editor.set_status(msg);
                     }
+                    // provider 已被回收：清掉不再有恢复入口的隐藏内容描述符。
+                    compositor.persist_hidden_content_state(js.as_deref());
                     // 解绑键位 / 关闭弹窗面板(与 :plugin-unload 同一条 drain)
                     if let Err(e) = apply_ui_requests(js, helix_js::take_ui_requests()) {
                         editor.set_error(format!("plugin.unload: {e}"));
@@ -6620,6 +6622,11 @@ fn plugin_unload(
     }
     // 解绑键位 / 关闭弹窗面板都走 UI 请求队列
     apply_ui_requests(cx.js.as_deref_mut(), helix_js::take_ui_requests())?;
+    // provider 已被回收：清掉不再有恢复入口的隐藏内容描述符。
+    if let Some(host) = cx.js.as_deref() {
+        let providers = helix_js::content_api::providers(host.state());
+        crate::ui::hidden_state::prune_missing_providers(&providers);
+    }
     Ok(())
 }
 

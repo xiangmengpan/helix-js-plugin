@@ -8,6 +8,7 @@ use tui::buffer::Buffer as Surface;
 use crate::compositor::{Component, Context, Event, EventResult};
 use crate::ui::content::ContentId;
 use crate::ui::displayable::ContentKind;
+use crate::ui::hidden_state::{self, HiddenContentDescriptor};
 use helix_js::content_api::ContentProviderInfo;
 
 #[derive(Debug, Clone)]
@@ -23,6 +24,13 @@ pub enum ContentMenuEntry {
         kind: ContentKind,
     },
     Provider(ContentProviderInfo),
+    /// 上次会话留下的隐藏内容描述符：没有 live ContentId，选中时跑 provider 命令
+    /// 创建全新内容。`kind`/`title` 仅用于菜单文案。
+    Restored {
+        provider: ContentProviderInfo,
+        kind: String,
+        title: String,
+    },
 }
 
 impl ContentMenuEntry {
@@ -42,8 +50,40 @@ impl ContentMenuEntry {
                     .map(|c| format!("  (C-p {c})"))
                     .unwrap_or_default()
             ),
+            ContentMenuEntry::Restored {
+                provider,
+                kind,
+                title,
+            } => format!(
+                "恢复 {} · {}{}",
+                kind,
+                title,
+                provider
+                    .default_key
+                    .map(|c| format!("  (C-p {c})"))
+                    .unwrap_or_default()
+            ),
         }
     }
+}
+
+/// 把持久化描述符转成菜单项。只保留仍注册、仍有命令的 provider；
+/// 同一个 provider 只出现一次（描述符在写入时已按 provider 去重）。
+pub(crate) fn restored_entries(
+    descriptors: &[HiddenContentDescriptor],
+    providers: &[ContentProviderInfo],
+) -> Vec<ContentMenuEntry> {
+    descriptors
+        .iter()
+        .filter_map(|descriptor| {
+            let provider = hidden_state::provider_for_descriptor(descriptor, providers)?;
+            Some(ContentMenuEntry::Restored {
+                provider: provider.clone(),
+                kind: descriptor.kind.clone(),
+                title: descriptor.title.clone(),
+            })
+        })
+        .collect()
 }
 
 pub struct ContentMenu {
@@ -189,5 +229,58 @@ impl Component for ContentPlaceholder {
 
     fn type_name(&self) -> &'static str {
         "ContentPlaceholder"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider(id: &str, command: &str, owner: Option<&str>) -> ContentProviderInfo {
+        ContentProviderInfo {
+            id: id.into(),
+            title: id.into(),
+            kind: "panel".into(),
+            default_key: None,
+            command: command.into(),
+            owner: owner.map(str::to_string),
+        }
+    }
+
+    fn descriptor(provider: &str, title: &str) -> HiddenContentDescriptor {
+        HiddenContentDescriptor {
+            provider: provider.into(),
+            kind: "panel".into(),
+            title: title.into(),
+        }
+    }
+
+    #[test]
+    fn restored_entries_only_include_still_registered_providers() {
+        let providers = vec![
+            provider("filetree", "filetree", Some("filetree")),
+            provider("disabled", "", Some("disabled")),
+        ];
+        let descriptors = vec![
+            descriptor("filetree", "文件树"),
+            descriptor("gone", "旧面板"),
+            descriptor("disabled", "禁用面板"),
+        ];
+
+        let entries = restored_entries(&descriptors, &providers);
+        assert_eq!(entries.len(), 1);
+        match &entries[0] {
+            ContentMenuEntry::Restored {
+                provider,
+                kind,
+                title,
+            } => {
+                assert_eq!(provider.id, "filetree");
+                assert_eq!(kind, "panel");
+                assert_eq!(title, "文件树");
+                assert!(entries[0].label().contains("恢复 panel · 文件树"));
+            }
+            other => panic!("expected restored entry, got {other:?}"),
+        }
     }
 }

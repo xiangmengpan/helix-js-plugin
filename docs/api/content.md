@@ -98,10 +98,52 @@ helix.on("content-open", (doc, ev) => {
 
 隐藏内容可通过 `C-p c` 重新挂回活动 pane；活动 pane 是主编辑器时会先切一个新 pane。
 
+## 隐藏内容跨重启：只恢复“入口”，不恢复现场
+
+隐藏的 **provider 内容**（如 filetree / terminal）会把一个**描述符**写到
+`<data_dir>/hidden-content.json`（通常 `~/.local/share/helix/hidden-content.json`）：
+
+```json
+{
+  "version": 1,
+  "entries": [
+    { "provider": "filetree", "kind": "panel", "title": "panel 3" },
+    { "provider": "terminal", "kind": "terminal", "title": "zsh" }
+  ]
+}
+```
+
+**恢复的是什么：**
+
+- 重启并加载插件后，`C-p c` 菜单里会出现 `恢复 <kind> · <title>` 项；
+  选中它等价于重新执行该 provider 的命令（`:filetree` / `:hterm` 等）。
+- 菜单入口保留上次隐藏时的 kind/标题用于辨认；provider 仍注册且命令存在时才会出现。
+
+**明确不恢复什么：**
+
+- 不恢复 `ContentId`、pane 位置/尺寸、焦点或布局。
+- 不恢复终端屏幕、scrollback、pty 进程、shell 历史或工作目录。
+- 不恢复面板内部状态（filetree 展开目录、滚动位置、过滤条件等）。
+- 不恢复 buffer/editor/picker 内容；buffer 的 canonical 状态始终是 bufferline/Document。
+
+**写入与清理：**
+
+- 只在隐藏/显示/销毁等变更点写盘（不在渲染或每帧路径写）。
+- 只有 owner 能匹配到“已注册 + 有命令”的 provider 的内容才写；
+  `buffer` / `editor` / `picker` 永不写。
+- 按 provider 去重：同一个 provider 的多个隐藏实例只保留第一个描述符。
+- 内容被重新显示、`C-p X` 销毁或对应 provider 被打开后，描述符会移除；
+  provider 插件卸载时也会清掉不再有恢复入口的描述符；空状态删除文件。
+  没有 JS 宿主时跳过写盘。
+- 未注册的 provider 在启动时记 warn 后跳过；不会崩溃。文件损坏/版本不认识时
+  按空状态处理，同样只记 warn。
+
 ## 限制
 
 - 内容不能跨 pane 共享；一个 `ContentId` 同一时间只挂一个 pane。
-- 隐藏内容不跨会话恢复；`content` 已可通过统一对象模型取得稳定引用。
+- 跨重启只恢复 provider 菜单入口；终端/面板现场状态不跨会话。
+- 同一个 provider 的多个隐藏实例跨重启后会收敛成一个恢复入口。
+- `content` 已可通过统一对象模型取得稳定引用。
 - 终端网格、编辑器文本区仍未暴露给 JS 绘制。
 
 

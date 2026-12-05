@@ -14,6 +14,7 @@ pub(crate) fn handle_open_terminal(
         side,
         size,
         at,
+        owner,
     }: OpenTerminalReq,
 ) -> anyhow::Result<()> {
     // side 已在 JS 侧白名单校验，此处仅防御性映射（与 OpenPanel 同款）；
@@ -41,7 +42,7 @@ pub(crate) fn handle_open_terminal(
             }
         },
     };
-    let terminal = PluginTerminal::new(view_id, pty_id, size);
+    let terminal = PluginTerminal::new(view_id, pty_id, size).with_owner(owner);
     // D-2:term-open 是唯一**从 UI 请求臂**发出的事件 ⇒ 有宿主时走泵入口
     match js.as_mut() {
         Some(host) => host.emit_term_open(pty_id, &cmd),

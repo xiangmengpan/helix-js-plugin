@@ -372,6 +372,11 @@ pub struct Compositor {
     last_debug_paused: bool,
     /// 上一次已通知的内容；focus 变化时触发 on_blur/on_focus 与事件
     last_focused_content: Option<crate::ui::content::ContentId>,
+    /// 上次会话留下的隐藏内容描述符（启动时从盘上读，菜单里作为 provider 入口）。
+    /// 只用于恢复入口，不伪造 live `ContentId`。
+    restored_hidden: Vec<crate::ui::hidden_state::HiddenContentDescriptor>,
+    /// 本会话中已被用户打开/关闭的 provider；写盘时不再保留它们的旧描述符。
+    restored_touched: std::collections::HashSet<String>,
 }
 
 impl Compositor {
@@ -392,6 +397,8 @@ impl Compositor {
             tree_area: area,
             last_debug_paused: false,
             last_focused_content: None,
+            restored_hidden: Vec::new(),
+            restored_touched: std::collections::HashSet::new(),
             tabbar_diff: Default::default(),
             layout_change_stash: None,
             layout_change_batch: false,
@@ -1228,7 +1235,25 @@ impl Compositor {
     }
 
     pub fn remove_leaf(&mut self, id: u64, js: Option<&mut helix_js::host::JsHost>) {
+        let provider_id = {
+            let providers = js
+                .as_deref()
+                .map(|host| helix_js::content_api::providers(host.state()))
+                .unwrap_or_default();
+            self.main_tree
+                .content_entry_of(id)
+                .and_then(|entry| {
+                    crate::ui::hidden_state::provider_for_content(
+                        entry.owner.as_deref(),
+                        entry.kind.as_str(),
+                        &providers,
+                    )
+                })
+                .map(|provider| provider.id.clone())
+        };
         self.main_tree.remove(id);
+        self.mark_restored_touched(provider_id);
+        self.persist_hidden_content_state(js.as_deref());
         self.sync_layout_cache(js);
     }
 
@@ -1331,8 +1356,7 @@ impl Compositor {
         mut js: Option<&mut helix_js::host::JsHost>,
     ) {
         if self.main_tree.is_rail(id) {
-            self.main_tree.take_rail();
-            self.sync_layout_cache(js.as_deref_mut());
+            self.close_rail(id, js.as_deref_mut());
             self.sync_editor_focus(editor);
         } else if self.main_tree.view_id_of(id).is_some() {
             self.remove_buffer_leaf(editor, id, js.as_deref_mut());
@@ -1407,6 +1431,7 @@ impl Compositor {
             .insert_content(Box::new(crate::ui::BufferLeaf { view_id: vid }));
         self.main_tree.replace_content(pane, new_id, destroy_old);
         self.sync_editor_focus(editor);
+        self.persist_hidden_content_state(js.as_deref());
         self.sync_layout_cache(js);
         true
     }
@@ -1443,6 +1468,7 @@ impl Compositor {
             Some(_) if persistent => {
                 self.main_tree.detach_pane(pane);
                 self.sync_editor_focus(editor);
+                self.persist_hidden_content_state(js.as_deref());
                 self.sync_layout_cache(js);
                 editor.set_status("内容已隐藏；C-p c 可恢复（C-p X 才会销毁）");
             }
@@ -1481,6 +1507,110 @@ impl Compositor {
         self.sync_editor_focus(editor);
     }
 
+    /// 启动时（插件加载完成之后）读取隐藏内容描述符。
+    ///
+    /// 只保留仍有已注册 provider + 命令的项；缺失的 provider 记 warn 后跳过。
+    /// 这里**不创建内容**：恢复发生在用户从 `C-p c` 选中对应项时。
+    pub fn load_hidden_content_state(&mut self, js: Option<&helix_js::host::JsHost>) {
+        use crate::ui::hidden_state;
+
+        self.restored_hidden.clear();
+        self.restored_touched.clear();
+        let Some(host) = js else {
+            return;
+        };
+        let providers = helix_js::content_api::providers(host.state());
+        let mut restored = Vec::new();
+        for descriptor in hidden_state::load() {
+            if hidden_state::provider_for_descriptor(&descriptor, &providers).is_some() {
+                restored.push(descriptor);
+            } else {
+                log::warn!(
+                    "hidden-content: provider '{}' 未注册，跳过恢复 '{}'",
+                    descriptor.provider,
+                    descriptor.title
+                );
+            }
+        }
+        self.restored_hidden = hidden_state::dedupe(restored);
+    }
+
+    /// 从当前隐藏内容计算可持久化描述符（只含 owner + provider + 命令齐全的内容）。
+    #[cfg(not(feature = "integration"))]
+    fn live_hidden_descriptors(
+        &self,
+        providers: &[helix_js::content_api::ContentProviderInfo],
+    ) -> Vec<crate::ui::hidden_state::HiddenContentDescriptor> {
+        use crate::ui::displayable::ContentKind;
+        use crate::ui::hidden_state;
+
+        self.main_tree
+            .hidden_content_ids()
+            .into_iter()
+            .filter_map(|id| {
+                let entry = self.main_tree.contents().get(id)?;
+                if matches!(
+                    entry.kind,
+                    ContentKind::Buffer | ContentKind::Editor | ContentKind::Picker
+                ) {
+                    return None;
+                }
+                hidden_state::descriptor_for_content(
+                    entry.owner.as_deref(),
+                    entry.kind.as_str(),
+                    &entry.title,
+                    providers,
+                )
+            })
+            .collect()
+    }
+
+    /// 标记某 provider 的旧恢复描述符已被本会话消费（打开/关闭/销毁）。
+    fn mark_restored_touched(&mut self, provider: Option<String>) {
+        if let Some(provider) = provider {
+            self.restored_touched.insert(provider);
+        }
+    }
+
+    /// 写盘：当前隐藏内容 + 尚未消费的旧描述符。只在 hide/show/destroy 变更点调用，
+    /// 不在渲染路径调用；没有 JS 宿主时无法匹配 provider，直接跳过。
+    pub(crate) fn persist_hidden_content_state(&mut self, js: Option<&helix_js::host::JsHost>) {
+        // integration 构建不写真实 data dir（与启动加载同理，避免测试互相污染）。
+        #[cfg(feature = "integration")]
+        {
+            let _ = (self, js);
+        }
+        #[cfg(not(feature = "integration"))]
+        {
+            use crate::ui::hidden_state;
+
+            let Some(host) = js else {
+                return;
+            };
+            let providers = helix_js::content_api::providers(host.state());
+            let mut entries = self.live_hidden_descriptors(&providers);
+            for descriptor in &self.restored_hidden {
+                if self.restored_touched.contains(&descriptor.provider) {
+                    continue;
+                }
+                // provider 已被卸载/取消注册：旧描述符不再有恢复入口，顺手清掉。
+                if hidden_state::provider_for_descriptor(descriptor, &providers).is_none() {
+                    continue;
+                }
+                if entries
+                    .iter()
+                    .any(|entry| entry.provider == descriptor.provider)
+                {
+                    continue;
+                }
+                entries.push(descriptor.clone());
+            }
+            entries = hidden_state::dedupe(entries);
+            hidden_state::save(&entries);
+            self.restored_hidden = entries;
+        }
+    }
+
     /// 打开 `C-p c` 内容菜单：隐藏的非 buffer 内容 + 当前可见非 buffer 内容 + provider。
     pub fn open_content_menu(&mut self, cx: &mut Context) {
         use crate::ui::content_menu::{ContentMenu, ContentMenuEntry};
@@ -1516,10 +1646,24 @@ impl Compositor {
                 kind: entry.kind,
             });
         }
-        if let Some(host) = cx.js.as_deref() {
-            for provider in helix_js::content_api::providers(host.state()) {
-                entries.push(ContentMenuEntry::Provider(provider));
+        let providers = cx
+            .js
+            .as_deref()
+            .map(|host| helix_js::content_api::providers(host.state()))
+            .unwrap_or_default();
+        let restored = crate::ui::content_menu::restored_entries(&self.restored_hidden, &providers);
+        let mut restored_ids = std::collections::HashSet::new();
+        for entry in restored {
+            if let ContentMenuEntry::Restored { provider, .. } = &entry {
+                restored_ids.insert(provider.id.clone());
             }
+            entries.push(entry);
+        }
+        for provider in providers {
+            if restored_ids.contains(&provider.id) {
+                continue; // 上次会话的恢复项已经占据这个 provider 的菜单位置
+            }
+            entries.push(ContentMenuEntry::Provider(provider));
         }
         if entries.is_empty() {
             cx.editor
@@ -1558,6 +1702,24 @@ impl Compositor {
                         .set_error(format!("provider '{}' 运行失败: {err}", provider.id)),
                 }
             }
+            ContentMenuEntry::Restored { provider, .. } => {
+                let result = crate::commands::typed::run_plugin_command(cx, &provider.command, &[]);
+                // 命令成功才消费旧描述符；失败/未注册时保留恢复入口。
+                if matches!(result, Ok(true)) {
+                    self.mark_restored_touched(Some(provider.id.clone()));
+                    self.persist_hidden_content_state(cx.js.as_deref());
+                }
+                match result {
+                    Ok(true) => {}
+                    Ok(false) => cx.editor.set_error(format!(
+                        "provider '{}' 的命令 '{}' 未注册",
+                        provider.id, provider.command
+                    )),
+                    Err(err) => cx
+                        .editor
+                        .set_error(format!("provider '{}' 运行失败: {err}", provider.id)),
+                }
+            }
         }
     }
 
@@ -1578,6 +1740,18 @@ impl Compositor {
             editor.set_status("buffer 内容请在 bufferline / C-p b 中处理");
             return;
         }
+        let provider_id = {
+            let providers = js
+                .as_deref()
+                .map(|host| helix_js::content_api::providers(host.state()))
+                .unwrap_or_default();
+            crate::ui::hidden_state::provider_for_content(
+                entry.owner.as_deref(),
+                entry.kind.as_str(),
+                &providers,
+            )
+            .map(|provider| provider.id.clone())
+        };
         let active = self.main_tree.active();
         let pane = if active == 0 {
             let Some(new_pane) = self.split_leaf(
@@ -1602,6 +1776,8 @@ impl Compositor {
         self.main_tree.replace_content(pane, id, !old_persistent);
         self.main_tree.focus(pane);
         self.sync_editor_focus(editor);
+        self.mark_restored_touched(provider_id);
+        self.persist_hidden_content_state(js.as_deref());
         self.emit_content_event(editor, js.as_deref_mut(), "content-open", id);
         self.sync_layout_cache(js);
     }
@@ -1646,6 +1822,7 @@ impl Compositor {
         mut js: Option<&mut helix_js::host::JsHost>,
     ) -> Result<(), String> {
         use crate::ui::displayable::{ContentCaps, ContentKind};
+        use crate::ui::hidden_state;
 
         if pane == 0 || self.main_tree.component(pane).is_none() {
             return Err("pane.set_content: 目标 pane 不存在或是主编辑器".into());
@@ -1668,6 +1845,18 @@ impl Compositor {
                 id.as_u64()
             ));
         }
+        let shown_provider = {
+            let providers = js
+                .as_deref()
+                .map(|host| helix_js::content_api::providers(host.state()))
+                .unwrap_or_default();
+            hidden_state::provider_for_content(
+                entry.owner.as_deref(),
+                entry.kind.as_str(),
+                &providers,
+            )
+            .map(|provider| provider.id.clone())
+        };
 
         let old = self
             .main_tree
@@ -1688,6 +1877,8 @@ impl Compositor {
         self.main_tree.replace_content(pane, id, destroy_old);
         self.main_tree.focus(pane);
         self.sync_editor_focus(editor);
+        self.mark_restored_touched(shown_provider);
+        self.persist_hidden_content_state(js.as_deref());
         self.emit_content_event(editor, js.as_deref_mut(), "content-open", id);
         self.emit_content_event(editor, js.as_deref_mut(), "pane-content-change", id);
         self.sync_layout_cache(js);
@@ -1715,9 +1906,23 @@ impl Compositor {
             ContentKind::Editor => return Err("主编辑器内容不能销毁".into()),
             _ => {}
         }
+        let provider_id = {
+            let providers = js
+                .as_deref()
+                .map(|host| helix_js::content_api::providers(host.state()))
+                .unwrap_or_default();
+            crate::ui::hidden_state::provider_for_content(
+                entry.owner.as_deref(),
+                entry.kind.as_str(),
+                &providers,
+            )
+            .map(|provider| provider.id.clone())
+        };
         self.emit_content_event(editor, js.as_deref_mut(), "content-close", id);
         let Some(pane) = self.main_tree.pane_of_content(id) else {
             self.main_tree.remove_content(id);
+            self.mark_restored_touched(provider_id);
+            self.persist_hidden_content_state(js.as_deref());
             self.sync_layout_cache(js);
             return Ok(());
         };
@@ -1736,7 +1941,25 @@ impl Compositor {
     /// 关闭 rail(专用:x/ClosePanel 落在 rail 上;LayoutTree.remove 对 rail 免疫)
     pub fn close_rail(&mut self, id: u64, js: Option<&mut helix_js::host::JsHost>) -> bool {
         if self.main_tree.is_rail(id) {
+            let provider_id = {
+                let providers = js
+                    .as_deref()
+                    .map(|host| helix_js::content_api::providers(host.state()))
+                    .unwrap_or_default();
+                self.main_tree
+                    .content_entry_of(id)
+                    .and_then(|entry| {
+                        crate::ui::hidden_state::provider_for_content(
+                            entry.owner.as_deref(),
+                            entry.kind.as_str(),
+                            &providers,
+                        )
+                    })
+                    .map(|provider| provider.id.clone())
+            };
             self.main_tree.take_rail();
+            self.mark_restored_touched(provider_id);
+            self.persist_hidden_content_state(js.as_deref());
             self.sync_layout_cache(js);
             true
         } else {

@@ -55,6 +55,9 @@ pub struct OpenPanelReq {
     pub at: Option<String>,
     /// 绑定的**键位作用域**（B 阶段；`None` = 没绑）
     pub scope: Option<String>,
+    /// 创建该面板的插件属主（JS 调用时的 `current_owner`）。用于把内容关联到
+    /// provider，从而只持久化有恢复入口的隐藏内容。核心调用为 `None`。
+    pub owner: Option<String>,
 }
 
 /// `helix.plugin.unload(name)` —— 卸载单个插件。**入队**(命令边界执行):回收前要跑插件的
@@ -226,6 +229,8 @@ pub struct OpenTerminalReq {
     /// 切分目标：`None` = 当前窗口（旧行为）；`Some("root")` = 整窗切一刀；
     /// `Some("<组 id>")` = 在那个组的区域上切。
     pub at: Option<String>,
+    /// 创建该终端的插件属主（JS 调用时的 `current_owner`），用于内容持久化关联 provider。
+    pub owner: Option<String>,
 }
 
 /// 把 PTY 输出块喂给对应终端视图（按 view_id 找层，找不到丢弃）
@@ -273,6 +278,8 @@ pub struct SplitLeafReq {
     /// 切分目标：`None` = 当前窗口（叶子）；`Some("root")` = 整窗切一刀；
     /// `Some("<组 id>")` = 在那个组（容器节点）的整块区域上切。
     pub at: Option<String>,
+    /// 创建该内容的插件属主（JS 调用时的 `current_owner`），用于内容持久化关联 provider。
+    pub owner: Option<String>,
 }
 
 #[derive(Debug)]

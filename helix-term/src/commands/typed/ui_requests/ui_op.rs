@@ -45,6 +45,8 @@ pub(crate) enum UiOp {
         at: SplitAt,
         /// 绑定的键位作用域（B 阶段：徽标 / Esc 兜底）
         scope: Option<String>,
+        /// 创建面板的插件属主（内容持久化匹配 provider 用）
+        owner: Option<String>,
     },
     ClosePanel {
         id: u64,
@@ -72,6 +74,8 @@ pub(crate) enum UiOp {
         kind: String,
         /// 切分目标（见 [`SplitAt`]）
         at: SplitAt,
+        /// 创建内容的插件属主（内容持久化匹配 provider 用）
+        owner: Option<String>,
     },
     /// 把已有 pane 搬到指定组/整窗的某一侧（`pane.move_into`）
     MoveInto {
@@ -170,8 +174,11 @@ impl UiOp {
                 rail,
                 at,
                 scope,
+                owner,
             } => {
-                let panel = ui::PluginPanel::new(id, side, focusable).with_scope(scope);
+                let panel = ui::PluginPanel::new(id, side, focusable)
+                    .with_scope(scope)
+                    .with_owner(owner);
                 // rail:true + left/right → 注册 rail(贴边全高)
                 // rail:true + bottom    → 停靠到底部(贴底全宽)
                 // 否则维持"在当前活动叶上分裂"
@@ -260,12 +267,16 @@ impl UiOp {
                 size,
                 kind,
                 at,
+                owner,
             } => {
                 let component: Box<dyn Component> = match kind.as_str() {
-                    "terminal" => Box::new(crate::ui::plugin_terminal::PluginTerminal::new(
-                        id, id, size,
-                    )),
-                    _ => Box::new(ui::PluginPanel::new(id, ui::PanelSide::Right, false)),
+                    "terminal" => Box::new(
+                        crate::ui::plugin_terminal::PluginTerminal::new(id, id, size)
+                            .with_owner(owner),
+                    ),
+                    _ => Box::new(
+                        ui::PluginPanel::new(id, ui::PanelSide::Right, false).with_owner(owner),
+                    ),
                 };
                 // 用预分配 id 直接建叶子(split 的 id 由 JS 分配,回调已注册)
                 match at {
@@ -461,6 +472,7 @@ mod tests {
             cmd: None,
             size: 30,
             at: None,
+            owner: None,
         };
         assert_eq!(
             handle_split_leaf(mk("right")).unwrap(),
@@ -470,7 +482,8 @@ mod tests {
                 first: false,
                 size: 30,
                 kind: "panel".into(),
-                at: SplitAt::Active
+                at: SplitAt::Active,
+                owner: None,
             })
         );
         assert_eq!(
@@ -481,7 +494,8 @@ mod tests {
                 first: true,
                 size: 30,
                 kind: "panel".into(),
-                at: SplitAt::Active
+                at: SplitAt::Active,
+                owner: None,
             })
         );
         let err = handle_split_leaf(mk("diagonal")).unwrap_err().to_string();
@@ -498,6 +512,7 @@ mod tests {
             rail,
             at: None,
             scope: None,
+            owner: None,
         };
         assert_eq!(
             handle_open_panel(mk("left", true)).unwrap(),
@@ -509,6 +524,7 @@ mod tests {
                 rail: true,
                 at: SplitAt::Active,
                 scope: None,
+                owner: None,
             })
         );
         let err = handle_open_panel(mk("center", false))
