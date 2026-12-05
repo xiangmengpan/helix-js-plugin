@@ -136,13 +136,18 @@ helix.on("content-open", (doc, ev) => {
 
 ```json
 {
-  "version": 1,
-  "entries": [
-    { "provider": "filetree", "kind": "panel", "title": "panel 3" },
-    { "provider": "terminal", "kind": "terminal", "title": "zsh" }
-  ]
+  "version": 2,
+  "sessions": {
+    "12345-1760000000000-0": [
+      { "provider": "filetree", "kind": "panel", "title": "panel 3" },
+      { "provider": "terminal", "kind": "terminal", "title": "zsh" }
+    ]
+  }
 }
 ```
+
+每个进程只写自己的 session 分组，启动时合并所有分组；旧 v1 平表会作为
+`legacy` 分组合并读取。读改写带短文件锁，避免两个 app 同时隐藏/恢复时后写覆盖前写。
 
 **恢复的是什么：**
 
@@ -163,7 +168,8 @@ helix.on("content-open", (doc, ev) => {
 - 只有 owner 能匹配到“已注册 + 有命令”的 provider 的内容才写；
   `buffer` / `editor` / `picker` 永不写。
 - 按 provider 去重：同一个 provider 的多个隐藏实例只保留第一个描述符。
-- 内容被重新显示、`C-p X` 销毁或对应 provider 被打开后，描述符会移除；
+- 内容被重新显示、`C-p X` 销毁或对应 provider 被打开后，本会话会标记为
+  已消费，并从所有 session 分组移除；
   provider 插件卸载时也会清掉不再有恢复入口的描述符；空状态删除文件。
   没有 JS 宿主时跳过写盘。
 - 未注册的 provider 在启动时记 warn 后跳过；不会崩溃。文件损坏/版本不认识时

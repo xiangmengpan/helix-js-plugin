@@ -377,6 +377,9 @@ pub struct Compositor {
     restored_hidden: Vec<crate::ui::hidden_state::HiddenContentDescriptor>,
     /// 本会话中已被用户打开/关闭的 provider；写盘时不再保留它们的旧描述符。
     restored_touched: std::collections::HashSet<String>,
+    /// 本进程的隐藏状态 session id；只覆盖自己的分组，避免多开互相覆盖。
+    #[cfg_attr(feature = "integration", allow(dead_code))]
+    hidden_session: String,
 }
 
 impl Compositor {
@@ -399,6 +402,7 @@ impl Compositor {
             last_focused_content: None,
             restored_hidden: Vec::new(),
             restored_touched: std::collections::HashSet::new(),
+            hidden_session: crate::ui::hidden_state::new_session_id(),
             tabbar_diff: Default::default(),
             layout_change_stash: None,
             layout_change_batch: false,
@@ -1692,7 +1696,8 @@ impl Compositor {
                 return;
             };
             let providers = helix_js::content_api::providers(host.state());
-            let mut entries = self.live_hidden_descriptors(&providers);
+            let live = self.live_hidden_descriptors(&providers);
+            let mut visible_entries = live.clone();
             for descriptor in &self.restored_hidden {
                 if self.restored_touched.contains(&descriptor.provider) {
                     continue;
@@ -1701,17 +1706,18 @@ impl Compositor {
                 if hidden_state::provider_for_descriptor(descriptor, &providers).is_none() {
                     continue;
                 }
-                if entries
+                if visible_entries
                     .iter()
                     .any(|entry| entry.provider == descriptor.provider)
                 {
                     continue;
                 }
-                entries.push(descriptor.clone());
+                visible_entries.push(descriptor.clone());
             }
-            entries = hidden_state::dedupe(entries);
-            hidden_state::save(&entries);
-            self.restored_hidden = entries;
+            // 只把本会话 live 内容写进自己的分组；旧 session 的恢复项保留在原分组，
+            // 直到被本会话消费（touched）后再从所有分组删除。
+            hidden_state::save(&self.hidden_session, &live, &self.restored_touched);
+            self.restored_hidden = hidden_state::dedupe(visible_entries);
         }
     }
 
