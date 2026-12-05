@@ -216,7 +216,45 @@ impl<'de> serde::de::Visitor<'de> for KeyTrieVisitor {
     }
 }
 
+fn mappable_config_string(command: &MappableCommand) -> String {
+    match command {
+        MappableCommand::Typable { name, args, .. } if !args.is_empty() => {
+            format!(":{name} {args}")
+        }
+        MappableCommand::Typable { name, .. } => format!(":{name}"),
+        MappableCommand::Macro { name, .. } => name.clone(),
+        MappableCommand::Static { name, .. } => (*name).to_string(),
+    }
+}
+
 impl KeyTrie {
+    /// 转成 `config.toml` / `init.js` 的键位表 JSON 形状。
+    ///
+    /// 节点递归成对象；叶子是命令字符串；Sequence 是命令字符串数组。
+    /// 只用于 `:config-migrate` 这类“把当前键位导出成配置”的场景。
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            KeyTrie::MappableCommand(command) => {
+                serde_json::Value::String(mappable_config_string(command))
+            }
+            KeyTrie::Sequence(commands) => serde_json::Value::Array(
+                commands
+                    .iter()
+                    .map(|command| serde_json::Value::String(mappable_config_string(command)))
+                    .collect(),
+            ),
+            KeyTrie::Node(node) => {
+                let mut map = serde_json::Map::new();
+                for (key, trie) in &node.map {
+                    // 配置文件用 `KeyEvent::Display`（backspace / C-w / space），
+                    // 不是展示用的 `<backspace>` 形式。
+                    map.insert(key.to_string(), trie.to_json());
+                }
+                serde_json::Value::Object(map)
+            }
+        }
+    }
+
     pub fn reverse_map(&self) -> ReverseKeymap {
         /// 取一个叶节点的名字（命令名 / 宏名）。
         fn node_cmd_name(node: &KeyTrie) -> String {
@@ -1212,5 +1250,29 @@ mod plugin_binding_tests {
         let id = format!("Normal:w:demo:test-{}", std::process::id());
         assert!(note_new_override(&id), "第一次应提示");
         assert!(!note_new_override(&id), "第二次应静默");
+    }
+
+    #[test]
+    fn keytrie_to_json_exports_nodes_and_leaves() {
+        let keymaps = Keymaps::new(default());
+        let g: KeyEvent = "g".parse().unwrap();
+        let json = keymaps
+            .lookup_sequence(Mode::Normal, &[g])
+            .expect("默认 g 是前缀节点")
+            .to_json();
+        assert!(
+            json.get("g").and_then(|v| v.as_str()).is_some(),
+            "gg 应导出成 g → :... 命令串: {json}"
+        );
+
+        let x: KeyEvent = "x".parse().unwrap();
+        let leaf = keymaps
+            .lookup_sequence(Mode::Normal, &[x])
+            .expect("默认 x 是叶子");
+        let leaf_json = leaf.to_json();
+        assert!(
+            leaf_json.is_string() || leaf_json.is_array(),
+            "叶子应是命令串或命令数组: {leaf_json}"
+        );
     }
 }

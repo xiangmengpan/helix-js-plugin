@@ -40,6 +40,8 @@ pub struct Config {
     /// `helix_core::syntax::Loader` 时把这段 JSON 叠加到 `languages.toml` 之上。
     /// 只保留这两个段，避免把 editor/keymap 等已经消费过的数据再带一份。
     pub init_language_setup: Option<serde_json::Value>,
+    /// `init.js` 的完整 setup 原文（已应用到当前配置），供 `:config-explain` 判断来源。
+    pub init_setup: Option<serde_json::Value>,
     /// `[logging]` —— 日志文件策略（**只认用户级 config**，见 `LoggingConfig`）
     pub logging: LoggingConfig,
 }
@@ -157,6 +159,7 @@ impl Default for Config {
             editor: helix_view::editor::Config::default(),
             plugins: None,
             init_language_setup: None,
+            init_setup: None,
             logging: LoggingConfig::default(),
         }
     }
@@ -291,6 +294,32 @@ fn extract_key_scopes(plugins: &mut Option<toml::Table>) -> (KeyScopes, Vec<Stri
     (out, warnings)
 }
 
+fn theme_to_json(theme: &theme::Config) -> serde_json::Value {
+    match theme {
+        theme::Config::Constant(name) => serde_json::Value::String(name.clone()),
+        theme::Config::Adaptive {
+            light,
+            dark,
+            fallback,
+        } => serde_json::json!({
+            "light": light,
+            "dark": dark,
+            "fallback": fallback,
+        }),
+    }
+}
+
+fn json_at_path<'a>(root: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    let mut current = root;
+    for part in path.split('.') {
+        if part.is_empty() {
+            return None;
+        }
+        current = current.get(part)?;
+    }
+    Some(current)
+}
+
 impl Config {
     pub fn load(
         global: Result<&String, ConfigLoadError>,
@@ -345,6 +374,7 @@ impl Config {
                     editor,
                     plugins,
                     init_language_setup: None,
+                    init_setup: None,
                     // `[logging]` 只认用户级 config：workspace 的 `.helix/config.toml` 不参与
                     // （与 `editor.workspace-trust` 同理 —— 别让一个仓库决定日志怎么存）
                     logging: global.logging.unwrap_or_default(),
@@ -381,6 +411,7 @@ impl Config {
                     )?,
                     plugins,
                     init_language_setup: None,
+                    init_setup: None,
                     logging: config.logging.unwrap_or_default(),
                 }
             }
@@ -433,6 +464,10 @@ impl Config {
                  （支持 editor/keys/theme/plugins/logging/languages/language-servers）"
             )));
         }
+
+        // 保存原文只用于 `:config-explain` 判断“这个值是不是 init.js 给的”，
+        // 不参与后续合并（各段已经分别应用）。
+        self.init_setup = Some(setup.clone());
 
         if let Some(editor) = obj.get("editor") {
             if !editor.is_null() {
@@ -508,6 +543,95 @@ impl Config {
         }
 
         Ok(())
+    }
+
+    /// 当前最终配置的 JSON 视图（editor / keys / theme / plugins / logging）。
+    ///
+    /// 只用于 `:config-explain` / `:config-migrate`；不包含 `languages`（语言 loader
+    /// 是独立的一套，见 `init_language_setup`）。
+    pub fn as_json(&self) -> serde_json::Value {
+        use serde_json::{Map, Value};
+
+        let mut out = Map::new();
+        out.insert(
+            "editor".to_string(),
+            serde_json::to_value(&self.editor).unwrap_or(Value::Null),
+        );
+
+        let mut keys = Map::new();
+        for (mode, trie) in &self.keys {
+            keys.insert(mode.to_string(), trie.to_json());
+        }
+        out.insert("keys".to_string(), Value::Object(keys));
+
+        if let Some(theme) = &self.theme {
+            out.insert("theme".to_string(), theme_to_json(theme));
+        }
+        if let Some(plugins) = &self.plugins {
+            out.insert(
+                "plugins".to_string(),
+                serde_json::to_value(plugins).unwrap_or(Value::Null),
+            );
+        }
+        out.insert(
+            "logging".to_string(),
+            serde_json::to_value(&self.logging).unwrap_or(Value::Null),
+        );
+
+        Value::Object(out)
+    }
+
+    /// 解释一个点分路径当前的值与来源。来源目前能区分：
+    /// - `init.js`：路径在 `helix.setup` 原文里存在；
+    /// - `config.toml / 默认值`：其余情况（暂不细分 global/workspace/default）。
+    ///
+    /// `languages` / `language-servers` 走独立的 loader，暂不支持逐项解释。
+    pub fn explain_path(&self, path: &str) -> Result<String, String> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err("用法: :config-explain <路径>，如 editor.scrolloff".to_string());
+        }
+        if path == "languages"
+            || path.starts_with("languages.")
+            || path == "language-servers"
+            || path.starts_with("language-servers.")
+        {
+            return Err(
+                "languages / language-servers 由 languages.toml + init.js 合并，暂不支持逐项解释"
+                    .to_string(),
+            );
+        }
+
+        let value = self.as_json();
+        let found = json_at_path(&value, path)
+            .ok_or_else(|| format!("配置路径不存在: {path}（可先看 :config-migrate 的结构）"))?;
+        let pretty =
+            serde_json::to_string_pretty(found).unwrap_or_else(|_| "<unserializable>".to_string());
+        let source = if self
+            .init_setup
+            .as_ref()
+            .and_then(|setup| json_at_path(setup, path))
+            .is_some()
+        {
+            "init.js"
+        } else {
+            "config.toml / 默认值"
+        };
+        Ok(format!("{path} = {pretty}\nsource: {source}\n"))
+    }
+
+    /// 生成可粘到 `~/.config/helix/init.js` 的 `helix.setup({...})`。
+    ///
+    /// 非破坏性：只写入 scratch buffer，不覆盖任何文件。当前导出最终合并值
+    /// （包含已经生效的 init.js），并明确提示 languages/grammar 尚未迁移。
+    pub fn migration_script(&self) -> Result<String, String> {
+        let body = serde_json::to_string_pretty(&self.as_json())
+            .map_err(|err| format!("生成 setup JSON 失败: {err}"))?;
+        Ok(format!(
+            "// Generated by :config-migrate. Review before saving as ~/.config/helix/init.js.\n\
+             // languages / grammar still live in languages.toml (not migrated yet).\n\
+             helix.setup({body});\n"
+        ))
     }
 
     pub fn load_default() -> Result<Config, ConfigLoadError> {
@@ -993,7 +1117,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod plugin_keys_parse_tests {
+mod config_parse_tests {
     use super::*;
 
     fn load(cfg: &str) -> Config {
@@ -1048,6 +1172,76 @@ mod plugin_keys_parse_tests {
             Some(&vec![("q".to_string(), "wclose".to_string())]),
             "合法的只剩 q: {:?}",
             cfg.key_scopes.get("demo")
+        );
+    }
+
+    #[test]
+    fn config_explain_reports_value_and_init_source() {
+        let mut cfg = load(
+            r#"
+            theme = "onedark"
+            [editor]
+            scrolloff = 3
+            "#,
+        );
+
+        let before = cfg.explain_path("editor.scrolloff").unwrap();
+        assert!(before.contains('3'), "应显示最终值: {before}");
+        assert!(
+            before.contains("config.toml / 默认值"),
+            "未经过 init.js 时应标 config.toml/default: {before}"
+        );
+
+        cfg.apply_init_setup(&serde_json::json!({
+            "editor": { "scrolloff": 9 },
+            "theme": "dracula"
+        }))
+        .unwrap();
+
+        let after = cfg.explain_path("editor.scrolloff").unwrap();
+        assert!(after.contains('9'), "init.js 覆盖后应显示 9: {after}");
+        assert!(
+            after.contains("source: init.js"),
+            "应标出来源是 init.js: {after}"
+        );
+        assert!(cfg.explain_path("theme").unwrap().contains("dracula"));
+        assert!(cfg.explain_path("languages.rust").is_err());
+        assert!(cfg.explain_path("nope").is_err());
+    }
+
+    #[test]
+    fn config_migrate_emits_setup_script() {
+        let mut cfg = load(
+            r#"
+            theme = "onedark"
+            [editor]
+            scrolloff = 3
+            "#,
+        );
+        cfg.apply_init_setup(&serde_json::json!({
+            "editor": { "scrolloff": 9 }
+        }))
+        .unwrap();
+
+        let script = cfg.migration_script().unwrap();
+        assert!(script.starts_with("// Generated by :config-migrate"));
+        assert!(script.contains("helix.setup("));
+        assert!(
+            script.contains("\"scrolloff\": 9"),
+            "导出的是最终生效值: {script}"
+        );
+        assert!(
+            script.contains("languages / grammar still live in languages.toml"),
+            "要明确说明 languages 尚未迁移: {script}"
+        );
+
+        // 导出的 keys 结构必须还能被 Config 自己解析回去，否则迁移脚本不可用。
+        let keys = cfg.as_json()["keys"].clone();
+        let parsed: KeysConfig =
+            serde_json::from_value(keys).expect("migrate 导出的 keys 应可被 KeysConfig 重新解析");
+        assert!(
+            parsed.0.contains_key(&Mode::Normal),
+            "默认 normal 键表应被导出: {parsed:?}"
         );
     }
 }

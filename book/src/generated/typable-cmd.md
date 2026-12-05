@@ -107,6 +107,9 @@
 | `:config-reload` | Refresh user config. |
 | `:config-open` | Open the user config.toml file. |
 | `:config-open-workspace` | Open the workspace config.toml file. |
+| `:config-check` | Validate config.toml, init.js setup, and the language loader without applying changes. |
+| `:config-explain` | Explain the final value and source of a config path, e.g. :config-explain editor.scrolloff. |
+| `:config-migrate` | Open a generated helix.setup({...}) for the current effective config in a scratch buffer. |
 | `:log-open` | Open the helix log file. |
 | `:js-log` | Open the plugin log in a scratch buffer. Optional level (error|warn|info|debug) = at least that severe. |
 | `:js-log-clear` | Clear the plugin log buffer. |

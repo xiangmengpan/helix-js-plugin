@@ -1,6 +1,6 @@
 # init.js 作为统一配置入口
 
-> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成并提交（`8b3540104`，`setup.languages` / `language-servers`）；grammar 自动安装与数据目录迁移未做。当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1010 passed / 10 ignored，helix-core overlay 3 passed，config 38 passed，fmt / clippy / diff check 全绿。
+> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成并提交（`8b3540104`，`setup.languages` / `language-servers`）；Phase 3 的诊断/迁移命令已实现（2026-12-05，`:config-check` / `:config-explain` / `:config-migrate`）；grammar 自动安装与数据目录迁移未做。当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1013 passed / 10 ignored，helix-core overlay 3 passed，fmt / clippy / diff check 全绿。
 
 ## 1. 目标
 
@@ -209,11 +209,23 @@ Phase 2 已完成部分（2026-12-05，已提交 `8b3540104`；验证见文首�
 
 ## 6. Phase 3：迁移与移除 config.toml
 
-- 增加 `:config-check`：校验 init.js setup。
-- 增加 `:config-explain <path>`：显示最终值 + 来源（default / config.toml / init.js / workspace）。
-- 增加 `:config-migrate`：读取现有 `config.toml`，生成等价的 `helix.setup`，备份原文件。
-- 输出 deprecation warning：`config.toml` 仍生效，但建议迁移。
-- 稳定后移除 `config.toml` 加载，保留只读兼容或直接报错。
+### 已实现（诊断/迁移第一刀）
+
+- `:config-check`：重新加载 `config.toml` + `init.js setup` + 语言 loader，只报告，不替换运行中配置。
+- `:config-explain <path>`：显示最终值；来源暂分 `init.js` / `config.toml / 默认值`。
+  支持 `editor` / `keys` / `theme` / `plugins` / `logging`；`languages` / `language-servers`
+  走独立 loader，暂不支持逐项解释。
+- `:config-migrate`：导出当前最终 `editor` / `keys` / `theme` / `plugins` / `logging`
+  为 `helix.setup({...})`，写入 scratch buffer；不覆盖文件、不做备份。
+- `KeyTrie::to_json`：键位导出为配置文件可再解析的形状（`KeyEvent::Display`，非展示用 `<...>`）。
+- 测试：config explain/migrate 2 个；`KeysConfig` 回读校验；`KeyTrie::to_json` 1 个。
+
+### 未实现
+
+- 精确来源（global / 受信任 workspace / 内置默认）。
+- `:config-migrate` 自动写文件 + 备份；languages/grammar 迁移。
+- `config.toml` deprecation warning。
+- 稳定后移除 `config.toml` 加载。
 
 ## 7. 优先级与一致性
 

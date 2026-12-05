@@ -3421,6 +3421,101 @@ fn refresh_config(
     Ok(())
 }
 
+/// 为 `:config-explain` / `:config-migrate` 重新加载一份配置视图。
+///
+/// 完整 `Config` 只存在 `Application` 里，`compositor::Context` 拿不到；
+/// 这两个命令本来就是“看磁盘上的最终配置”，重新加载最直接。
+fn config_for_inspection() -> anyhow::Result<crate::config::Config> {
+    match crate::config::Config::load_default() {
+        Ok(config) => Ok(config),
+        Err(crate::config::ConfigLoadError::Error(err))
+            if err.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(crate::config::Config::default())
+        }
+        Err(err) => Err(anyhow::anyhow!("{err}")),
+    }
+}
+
+/// `:config-check` —— 重新走一遍 config.toml + init.js setup + 语言 loader，
+/// 只报告结果，不替换当前运行中的配置。
+fn config_check(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    match crate::config::Config::load_default() {
+        Ok(config) => {
+            match helix_core::config::user_lang_loader_with_setup(
+                &cx.editor.workspace_trust,
+                config.init_language_setup.as_ref(),
+            ) {
+                Ok(_) => {
+                    let mut msg = String::from("config OK");
+                    if config.init_setup.is_some() {
+                        msg.push_str("; init.js setup 已应用");
+                    }
+                    if config.init_language_setup.is_some() {
+                        msg.push_str("; init.js languages 已应用");
+                    }
+                    cx.editor.set_status(msg);
+                }
+                Err(err) => cx
+                    .editor
+                    .set_error(format!("config check: language loader: {err}")),
+            }
+        }
+        Err(crate::config::ConfigLoadError::Error(err))
+            if err.kind() == std::io::ErrorKind::NotFound =>
+        {
+            // 与启动路径一致：没有 config.toml / init.js 时用默认配置。
+            cx.editor
+                .set_status("config OK (defaults; no config.toml/init.js)");
+        }
+        Err(err) => cx.editor.set_error(format!("config check: {err}")),
+    }
+
+    Ok(())
+}
+
+/// `:config-explain <路径>` —— 显示最终值以及它是否来自 init.js。
+fn config_explain(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let path = args.join(" ");
+    let config = config_for_inspection()?;
+    let text = config.explain_path(&path).map_err(anyhow::Error::msg)?;
+    show_scratch(cx, &text)
+}
+
+/// `:config-migrate` —— 把当前生效配置导出成 `helix.setup({...})` 到 scratch buffer。
+///
+/// 不直接覆盖 `~/.config/helix/init.js`：让用户先审阅。languages/grammar
+/// 目前仍留在 `languages.toml`，生成结果里会明确注明。
+fn config_migrate(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let config = config_for_inspection()?;
+    let text = config.migration_script().map_err(anyhow::Error::msg)?;
+    show_scratch(cx, &text)
+}
+
 fn append_output(
     cx: &mut compositor::Context,
     args: Args,
@@ -4997,6 +5092,39 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         aliases: &[],
         doc: "Open the workspace config.toml file.",
         fun: open_workspace_config,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "config-check",
+        aliases: &[],
+        doc: "Validate config.toml, init.js setup, and the language loader without applying changes.",
+        fun: config_check,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "config-explain",
+        aliases: &[],
+        doc: "Explain the final value and source of a config path, e.g. :config-explain editor.scrolloff.",
+        fun: config_explain,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (1, Some(1)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "config-migrate",
+        aliases: &[],
+        doc: "Open a generated helix.setup({...}) for the current effective config in a scratch buffer.",
+        fun: config_migrate,
         completer: CommandCompleter::none(),
         signature: Signature {
             positionals: (0, Some(0)),

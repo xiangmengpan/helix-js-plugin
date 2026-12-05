@@ -2,7 +2,7 @@
 
 > 详细参考。总览见 [`docs/plugin-api.md`](../plugin-api.md)。
 
-## 0. init.js 的声明式入口（Phase 1 + 2）
+## 0. init.js 的声明式入口（Phase 1 + 2 + 3）
 
 `~/.config/helix/init.js` 可以在顶层写 `helix.setup({...})`，在编辑器创建前应用：
 
@@ -39,6 +39,20 @@ helix.setup({
   数组字段（如 `file-types`、`language-servers`）按 `languages.toml` 的语义整体替换。
 - `language-servers` 是服务器名到定义的映射，对应 `languages.toml` 的 `[language-server]`。
 - 目前只读用户级 `init.js`，不读 workspace `init.js`；grammar 的 `[[grammar]]` 构建定义尚未搬进 setup。
+
+### 0.1 诊断与迁移命令（Phase 3）
+
+| 命令 | 作用 |
+|---|---|
+| `:config-check` | 重新加载 `config.toml` + `init.js setup` + 语言 loader，只报告结果，不替换运行中的配置 |
+| `:config-explain <路径>` | 显示最终值与来源，例如 `:config-explain editor.scrolloff`、`:config-explain theme` |
+| `:config-migrate` | 把当前生效的 `editor` / `keys` / `theme` / `plugins` / `logging` 导出成 `helix.setup({...})`，写进 scratch buffer |
+
+- `:config-explain` 目前支持 `editor` / `keys` / `theme` / `plugins` / `logging`；来源可区分 `init.js` 与 `config.toml / 默认值`。
+  `languages` / `language-servers` 由独立 loader 合并，暂不支持逐项解释。
+- `:config-migrate` **不覆盖任何文件**。它导出的是“当前最终值”（已经包含已生效的 init.js），
+  审阅后自行保存为 `~/.config/helix/init.js`。`languages` / grammar 仍留在 `languages.toml`，生成内容里会注明。
+- `:config-check` 失败时只写状态栏错误，不改变当前配置；适合改完 `init.js` 后先验证再 `:config-reload`。
 
 插件在加载时**声明**自己的配置项,用户在 `config.toml` 的 `[plugins.<name>]` 段**覆盖**;
 默认值的注入、类型校验、以及"插件(重)加载后重建合并结果"都由核心负责。
