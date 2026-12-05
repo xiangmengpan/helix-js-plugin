@@ -21,6 +21,7 @@ use helix_view::graphics::{Color, Modifier, Rect, Style, UnderlineStyle};
 use tui::buffer::Buffer as Surface;
 
 use crate::compositor::{Component, Compositor, Context, Event, EventResult};
+use crate::ui::displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable};
 
 /// 单个终端网格单元的渲染视图:字符 + 颜色 + 属性 + 显示宽度。
 /// 宽字符(CJK):主格 width=2,后续格 width=0(render 跳过、背景连续)。
@@ -1161,7 +1162,29 @@ impl Drop for PluginTerminal {
     }
 }
 
+impl Displayable for PluginTerminal {
+    fn kind(&self) -> ContentKind {
+        ContentKind::Terminal
+    }
+
+    fn title(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Owned(self.grid.title())
+    }
+
+    fn capabilities(&self) -> ContentCaps {
+        ContentCaps::SCROLLABLE | ContentCaps::CLOSABLE | ContentCaps::PERSISTENT
+    }
+
+    fn close(&mut self, _reason: CloseReason) -> CloseOutcome {
+        CloseOutcome::Destroy
+    }
+}
+
 impl Component for PluginTerminal {
+    fn as_displayable(&self) -> Option<&dyn Displayable> {
+        Some(self)
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         // minimized：不消费按键，编辑器照常工作
         if self.mode == TermMode::Minimized {

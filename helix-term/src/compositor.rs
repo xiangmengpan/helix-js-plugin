@@ -318,6 +318,12 @@ pub trait Component: Any + AnyComponent {
     fn key_scope(&self) -> Option<String> {
         None
     }
+
+    /// 内容协议视图（Phase A 影子层）。没实现 `Displayable` 的组件返回 `None`，
+    /// 布局树会把它当作 `ContentKind::Custom`。
+    fn as_displayable(&self) -> Option<&dyn crate::ui::displayable::Displayable> {
+        None
+    }
 }
 
 /// 布局标签条组件 id：JS 侧经 set_component_render(TABBAR_ID, fn) 注册视图回调，

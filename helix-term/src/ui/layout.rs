@@ -3,6 +3,8 @@
 //! 瞬态覆盖层（弹窗/菜单）不参与布局，仍由 Compositor 的 layers 管理。
 
 use crate::compositor::{Component, Context, Event, EventResult};
+use crate::ui::content::{ContentEntry, ContentId, ContentRegistry};
+use crate::ui::displayable::{ContentKind, ContentMeta};
 use helix_view::graphics::Rect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +62,10 @@ fn group(id: u64, dir: SplitDir, ratio: f32, first: LayoutNode, second: LayoutNo
 pub struct LayoutTree {
     root: LayoutNode,
     components: std::collections::HashMap<u64, Box<dyn Component>>,
+    /// Phase A 影子映射：pane(leaf) id -> 内容 id。
+    /// 组件本体仍在 `components`；Phase B 才切换为唯一来源。
+    pane_content: std::collections::HashMap<u64, ContentId>,
+    contents: ContentRegistry,
     active: u64,
     next_id: u64,
     /// 下一个组 id（从 [`GROUP_ID_BASE`] 起；与叶子 id 不共享号段）
@@ -269,6 +275,8 @@ impl Default for LayoutTree {
         Self {
             root: LayoutNode::Leaf { id: 0 },
             components: Default::default(),
+            pane_content: Default::default(),
+            contents: Default::default(),
             active: 0,
             next_id: 1,
             next_group: GROUP_ID_BASE,
@@ -319,7 +327,9 @@ impl LayoutTree {
     pub fn register_dock_bottom(&mut self, component: Box<dyn Component>, share: f32) -> u64 {
         let did = self.next_id_for_split();
         let gid = self.next_group_id();
+        let meta = ContentMeta::of(&*component);
         self.components.insert(did, component);
+        self.attach_content_meta(did, meta);
         let main_root = std::mem::replace(&mut self.root, LayoutNode::Leaf { id: did });
         self.root = group(
             gid,
@@ -350,7 +360,9 @@ impl LayoutTree {
         let old = self.take_rail();
         let rid = self.next_id_for_split();
         let gid = self.next_group_id();
+        let meta = ContentMeta::of(&*component);
         self.components.insert(rid, component);
+        self.attach_content_meta(rid, meta);
         let main_root = std::mem::replace(&mut self.root, LayoutNode::Leaf { id: rid });
         self.root = if left {
             group(
@@ -380,6 +392,7 @@ impl LayoutTree {
         let rid = self.rail.take()?;
         if self.components.contains_key(&rid) {
             self.components.remove(&rid);
+            self.detach_content(rid);
             prune(&mut self.root, rid);
         }
         if self.active == rid {
@@ -394,6 +407,7 @@ impl LayoutTree {
         let rid = self.rail.take()?;
         let comp = self.components.remove(&rid);
         if comp.is_some() {
+            self.detach_content(rid);
             prune(&mut self.root, rid);
         }
         if self.active == rid {
@@ -739,7 +753,9 @@ impl LayoutTree {
     }
     /// 设置主编辑器叶子（id=0，特殊：事件路由的兜底目标）
     pub fn set_editor(&mut self, component: Box<dyn Component>) {
+        let meta = ContentMeta::of(&*component);
         self.components.insert(0, component);
+        self.attach_content_meta(0, meta);
     }
 
     /// 活动叶子 id。
@@ -768,6 +784,46 @@ impl LayoutTree {
     /// 全部叶子 id(树中序:左/上优先)。用于「切到下一个窗口」(Pane 模式 p/Tab)。
     pub fn leaf_ids(&self) -> Vec<u64> {
         self.leaf_ids_of(&self.root)
+    }
+
+    /// 影子层：把组件元数据登记为内容，并建立 pane -> content 映射。
+    fn attach_content_meta(&mut self, pane: u64, meta: ContentMeta) {
+        // 同一 pane 重复挂载（set_editor 替换）时先清旧内容。
+        self.detach_content(pane);
+        let id = self.contents.insert(meta);
+        self.pane_content.insert(pane, id);
+    }
+
+    /// 影子层：移除 pane 的内容映射并销毁元数据条目（Phase A 不做隐藏）。
+    fn detach_content(&mut self, pane: u64) -> Option<ContentEntry> {
+        let id = self.pane_content.remove(&pane)?;
+        self.contents.remove(id)
+    }
+
+    /// pane 当前内容 id。
+    pub fn content_id_of(&self, pane: u64) -> Option<ContentId> {
+        self.pane_content.get(&pane).copied()
+    }
+
+    /// pane 当前内容元数据。
+    pub fn content_entry_of(&self, pane: u64) -> Option<&ContentEntry> {
+        self.content_id_of(pane)
+            .and_then(|id| self.contents.get(id))
+    }
+
+    /// pane 当前稳定内容类别。
+    pub fn content_kind_of(&self, pane: u64) -> Option<ContentKind> {
+        self.content_entry_of(pane).map(|entry| entry.kind)
+    }
+
+    /// 所有存活内容 id（含未挂 pane 的隐藏内容，为 Phase B 预留）。
+    pub fn content_ids(&self) -> Vec<ContentId> {
+        self.contents.list()
+    }
+
+    /// 当前未被任何 pane 挂载的内容 id。
+    pub fn hidden_content_ids(&self) -> Vec<ContentId> {
+        self.contents.hidden(&self.pane_content)
     }
 
     /// 某叶子的组件类型名(取末段,如 `PluginTerminal`/`PluginPanel`/`EditorView`)。
@@ -853,7 +909,9 @@ impl LayoutTree {
                 LayoutNode::Leaf { id: second },
             )
         });
+        let meta = ContentMeta::of(&*new_component);
         self.components.insert(new_id, new_component);
+        self.attach_content_meta(new_id, meta);
         self.active = new_id;
         Some(new_id)
     }
@@ -892,7 +950,9 @@ impl LayoutTree {
                 LayoutNode::Leaf { id: second },
             )
         });
+        let meta = ContentMeta::of(&*new_component);
         self.components.insert(new_id, new_component);
+        self.attach_content_meta(new_id, meta);
         self.active = new_id;
         Some(new_id)
     }
@@ -908,6 +968,7 @@ impl LayoutTree {
             return false; // 编辑器叶子不可移除；fixed/rail 免疫
         }
         self.components.remove(&id);
+        self.detach_content(id);
         prune(&mut self.root, id);
         if self.active == id {
             self.active = 0;
@@ -1047,6 +1108,14 @@ impl LayoutTree {
         let c2 = self.components.remove(&id2).unwrap();
         self.components.insert(id1, c2);
         self.components.insert(id2, c1);
+        let k1 = self.pane_content.remove(&id1);
+        let k2 = self.pane_content.remove(&id2);
+        if let Some(k2) = k2 {
+            self.pane_content.insert(id1, k2);
+        }
+        if let Some(k1) = k1 {
+            self.pane_content.insert(id2, k1);
+        }
         true
     }
 
@@ -1261,7 +1330,9 @@ impl LayoutTree {
             Some(t) if self.node_kind(t).is_none() => return None,
             _ => {}
         }
+        let meta = ContentMeta::of(&*component);
         self.components.insert(new_id, component);
+        self.attach_content_meta(new_id, meta);
         if self.wrap_node_at(
             target,
             LayoutNode::Leaf { id: new_id },
@@ -2783,6 +2854,62 @@ fn short_type_name(name: &str) -> &str {
 mod tests {
     use super::*;
     use crate::ui::plugin_terminal::PluginTerminal;
+
+    #[test]
+    fn content_shadow_tracks_split_swap_and_remove() {
+        let mut tree = LayoutTree::default();
+        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        let editor_content = tree.content_id_of(0).expect("editor content");
+        assert_eq!(tree.content_kind_of(0), Some(ContentKind::Terminal));
+
+        let term = tree
+            .split_side(
+                0,
+                SplitDir::H,
+                false,
+                Box::new(PluginTerminal::new(1, 1, 80)),
+            )
+            .unwrap();
+        let term_content = tree.content_id_of(term).expect("split content");
+        assert_ne!(
+            editor_content, term_content,
+            "each pane gets a fresh content id"
+        );
+        assert_eq!(tree.content_ids().len(), 2);
+
+        assert!(tree.swap(0, term));
+        assert_eq!(tree.content_id_of(0), Some(term_content));
+        assert_eq!(tree.content_id_of(term), Some(editor_content));
+
+        assert!(tree.remove(term));
+        assert_eq!(tree.content_id_of(term), None);
+        assert_eq!(tree.content_ids().len(), 1);
+    }
+
+    #[test]
+    fn content_shadow_survives_float_and_minimize() {
+        let mut tree = LayoutTree::default();
+        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        let term = tree
+            .split_side(
+                0,
+                SplitDir::H,
+                false,
+                Box::new(PluginTerminal::new(1, 1, 80)),
+            )
+            .unwrap();
+        let content = tree.content_id_of(term).expect("split content");
+
+        tree.set_float(term);
+        assert_eq!(tree.content_id_of(term), Some(content));
+        tree.unfloat();
+        assert_eq!(tree.content_id_of(term), Some(content));
+
+        tree.set_minimized(term, true);
+        assert_eq!(tree.content_id_of(term), Some(content));
+        tree.set_minimized(term, false);
+        assert_eq!(tree.content_id_of(term), Some(content));
+    }
 
     /// 鼠标点击换焦点的排除规则：浮窗盖住的点、zoom 期间一律不换（否则焦点被送到
     /// 被盖住的叶子，或送进一个此刻根本看不见的叶子）。

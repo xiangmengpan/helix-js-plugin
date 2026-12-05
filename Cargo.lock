@@ -2249,6 +2249,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "arc-swap",
+ "bitflags 2.13.1",
  "crossterm",
  "dashmap",
  "flate2",

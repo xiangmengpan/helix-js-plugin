@@ -1,4 +1,5 @@
 use crate::compositor::{Component, Compositor, Context, Event, EventResult};
+use crate::ui::displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable};
 use helix_js::{PopupKeyResult, StyledLine};
 use helix_view::graphics::Rect;
 use tui::buffer::Buffer as Surface;
@@ -101,7 +102,29 @@ impl PluginPanel {
     }
 }
 
+impl Displayable for PluginPanel {
+    fn kind(&self) -> ContentKind {
+        ContentKind::Panel
+    }
+
+    fn title(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Owned(format!("panel {}", self.surface.id))
+    }
+
+    fn capabilities(&self) -> ContentCaps {
+        ContentCaps::CLOSABLE
+    }
+
+    fn close(&mut self, _reason: CloseReason) -> CloseOutcome {
+        CloseOutcome::Destroy
+    }
+}
+
 impl Component for PluginPanel {
+    fn as_displayable(&self) -> Option<&dyn Displayable> {
+        Some(self)
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         // **编辑器在 insert 模式 ⇒ 非模态面板完全让路**（面板没有节点持焦点时）。
         //

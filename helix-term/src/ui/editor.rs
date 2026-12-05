@@ -6,6 +6,7 @@ use crate::{
     key,
     keymap::{KeymapResult, Keymaps},
     ui::{
+        displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable},
         document::{render_document, LinePos, TextRenderer},
         text_decorations::{self, Decoration, DecorationManager, InlineDiagnostics},
         Completion, ProgressSpinners,
@@ -1550,7 +1551,29 @@ impl EditorView {
     }
 }
 
+impl Displayable for EditorView {
+    fn kind(&self) -> ContentKind {
+        ContentKind::Editor
+    }
+
+    fn title(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed("editor")
+    }
+
+    fn capabilities(&self) -> ContentCaps {
+        ContentCaps::EDITABLE | ContentCaps::SPLITTABLE
+    }
+
+    fn close(&mut self, _reason: CloseReason) -> CloseOutcome {
+        CloseOutcome::Refuse
+    }
+}
+
 impl Component for EditorView {
+    fn as_displayable(&self) -> Option<&dyn Displayable> {
+        Some(self)
+    }
+
     fn handle_event(
         &mut self,
         event: &Event,

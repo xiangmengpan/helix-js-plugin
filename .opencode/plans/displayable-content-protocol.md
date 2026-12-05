@@ -1,6 +1,6 @@
 # 通用可显示对象协议（Displayable / PaneContent）
 
-> 状态：设计稿 v2，未开始实现。  
+> 状态：Phase A 已完成（影子协议，验证通过）；Phase B+ 未开始。
 > 前置：先完成 `pane-mode-consolidation` Phase 4 的收尾（3 个仍用 `<C-p>r` 的旧测试）。  
 > 目标：把「布局槽位（pane）」和「显示内容（content）」拆开，让 editor、terminal、filetree、picker、插件面板都能作为同一种可显示对象被 `C-p` 管理；不要求它们都变成 Document，也不要求 v1 达到 Emacs 的 buffer 语义。  
 > v2 修订：core 不再硬编码 `C-p g` / `C-p t`；filetree/terminal 由 content provider 注册；明确 `:bc` / `C-p x` / `C-p X` 三层生命周期。
@@ -698,20 +698,41 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
 
 目标：**零行为变化**。
 
-- 新增 `Displayable` / `ContentId` / `ContentEntry` / `ContentRegistry`。
-- `LayoutTree` 内部同时维护：
-  - 旧 `components`（过渡）；
-  - 新 `pane_content + contents`；
-  - 所有插入/移除在两个结构里同步。
-- `EditorView`、`BufferLeaf`、`PluginTerminal`、`PluginPanel` 实现 `Displayable`。
-- `Component` 仍是实际渲染/事件接口；`Displayable` 只是超集。
-- 不加 `C-p` 新键，不改 JS。
-- 测试：
-  - registry 插入/移除/id 单调；
-  - layout split/remove 后 pane→content 关系正确；
-  - 现有 `pane_modes`、`window_mode`、`window_rail`、终端/面板测试全绿。
+实现状态：**已完成**（2026-12-05）。
 
-验收：`cargo test --workspace --lib` 与现有集成测试不回归。
+- 新增 `helix-term/src/ui/displayable.rs`：
+  `Displayable`、`ContentKind`、`ContentCaps`、`CloseReason`、`CloseOutcome`、`ContentMeta`。
+- 新增 `helix-term/src/ui/content.rs`：
+  `ContentId`、`ContentEntry`、`ContentRegistry`（单调 id、generation、`hidden`、`remove_owner`）。
+- `LayoutTree` 内部同时维护：
+  - 旧 `components`（仍是渲染/事件唯一来源）；
+  - 新 `pane_content: HashMap<u64, ContentId>` + `contents: ContentRegistry`；
+  - `set_editor` / `register_dock_bottom` / `register_rail` / `split_side_ratio` /
+    `split_side` / `split_at_group_prealloc` 插入双写；
+  - `remove` / `take_rail` / `take_rail_component` 双删；
+  - `swap` 交换 pane→content 映射。
+- **Phase A 的取舍**：`ContentEntry` 暂不含 `Box<dyn Displayable>`；组件所有权仍在
+  `components`，避免双重持有。Phase B 才把组件移入 registry。
+- `EditorView`、`BufferLeaf`、`PluginTerminal`、`PluginPanel` 实现 `Displayable`，
+  并在 `Component` 增加默认 `as_displayable()`（第三方组件返回 `None` 时按 `Custom` 处理）。
+- `Component` 仍是实际渲染/事件接口；`Displayable` 只是元数据超集。
+- 不加 `C-p` 新键，不改 JS，不暴露 raw Document/Rope/KeyTrie。
+- 测试：
+  - `ui::content::tests` 3 项：id 单调不复用、hidden、owner 清理；
+  - `ui::layout::tests` 2 项：split/swap/remove 映射；float/minimize 后映射稳定；
+  - `ui::displayable::tests` 1 项：四类核心组件 kind/caps。
+- 验证：`cargo test --workspace --lib` **1033 passed / 10 ignored**；
+  `cargo clippy -p helix-term --lib -- -D warnings`、`cargo fmt --all --check` 通过。
+- 全量 `cargo integration-test`：**505 passed / 5 failed / 510 total**（382.73s）。
+  - 4 个既存失败与基线一致：`plugin_input_multiline_enter_newline_and_line_move`、
+    `server_arsenal_batch_two_installs`、`server_arsenal_ui_smoke`、
+    `server_arsenal_wide_desc_truncated_inside_frame`。
+  - 第 5 个是并行负载敏感的测试抖动：`harness_util::pump_until_timeout_carries_diagnostics`
+    （“缺预算: pump_until 等待期间应用退出”）。单独运行通过，整个 `harness_util`
+    模块一起运行 7 项全部通过。
+  - 对照运行：跳过上述 4 个既存失败 => **506 passed / 0 failed / 4 filtered out**
+    在 154.63s 内完成，`harness_util` 抖动测试在满并行下也通过。
+  - 结论：Phase A 无产品行为回归；不宣称全量集成 100% 绿。
 
 ### Phase B：真正拆 id + 内容切换（2–3 天）
 

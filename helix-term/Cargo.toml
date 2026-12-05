@@ -46,6 +46,7 @@ name = "mock_lsp"
 path = "src/bin/mock_lsp.rs"
 
 [dependencies]
+bitflags.workspace = true
 helix-stdx = { path = "../helix-stdx" }
 helix-core = { path = "../helix-core" }
 helix-event = { path = "../helix-event" }

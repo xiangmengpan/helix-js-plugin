@@ -1,6 +1,8 @@
 mod buffer_leaf;
 pub mod comp_layout;
 mod completion;
+pub mod content;
+pub mod displayable;
 mod document;
 pub(crate) mod editor;
 mod info;

@@ -1,7 +1,9 @@
 use crate::compositor::{Component, Context, Event, EventResult};
+use crate::ui::displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable};
 use crate::ui::editor::EditorView;
 use helix_view::graphics::Rect;
 use helix_view::ViewId;
+use std::borrow::Cow;
 use tui::buffer::Buffer as Surface;
 
 /// 单 view 编辑器叶子：显示指定 view（绑定 buffer）到叶子矩形。
@@ -35,5 +37,26 @@ impl Component for BufferLeaf {
     }
     fn type_name(&self) -> &'static str {
         "BufferLeaf"
+    }
+    fn as_displayable(&self) -> Option<&dyn Displayable> {
+        Some(self)
+    }
+}
+
+impl Displayable for BufferLeaf {
+    fn kind(&self) -> ContentKind {
+        ContentKind::Buffer
+    }
+
+    fn title(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("buffer {}", self.view_id.as_u64()))
+    }
+
+    fn capabilities(&self) -> ContentCaps {
+        ContentCaps::EDITABLE | ContentCaps::SPLITTABLE
+    }
+
+    fn close(&mut self, _reason: CloseReason) -> CloseOutcome {
+        CloseOutcome::Destroy
     }
 }
