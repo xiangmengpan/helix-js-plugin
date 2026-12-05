@@ -1081,7 +1081,9 @@ impl EditorView {
                 crate::frecency::record_sequence(&self.pseudo_pending, event);
                 execute_command(command);
             }
-            KeymapResult::Pending(node) => cxt.editor.autoinfo = node.hint_info(),
+            KeymapResult::Pending(node) => {
+                cxt.editor.autoinfo = self.keymaps.hint_info_for(mode, node)
+            }
             KeymapResult::MatchedSequence(commands) => {
                 crate::frecency::record_sequence(&self.pseudo_pending, event);
                 for command in commands {

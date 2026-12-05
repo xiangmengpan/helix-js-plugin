@@ -238,6 +238,22 @@ interface BufferSelectionPosition {
   col: number;
 }
 
+/** which-key / set_keymap_hint 的前缀条目。 */
+interface KeymapHintEntry {
+  keys: string;
+  doc: string;
+  command: string | null;
+  owner: string | null;
+  kind: "command" | "macro" | "sequence" | "node";
+}
+
+interface KeymapHintCtx {
+  title: string;
+  mode: Mode | null;
+  prefix: string | null;
+  entries: KeymapHintEntry[];
+}
+
 /** `buffer.text` 的可选半开范围；缺省端点为文档开头/结尾。 */
 interface BufferTextRange {
   start?: BufferSelectionPosition;
@@ -289,6 +305,14 @@ interface CommandInfo {
 }
 
 type KeymapEntryKind = "command" | "macro" | "sequence" | "node";
+
+/** 插件作用域的一条结构化键位。 */
+interface ScopeEntry {
+  keys: string;
+  doc: string;
+  command: string | null;
+  owner: string | null;
+}
 
 /** 核心 keymap 的一条展开项。`node` 是前缀（如 `g`），不是可执行绑定。 */
 interface KeymapEntry {
@@ -975,7 +999,12 @@ interface Helix {
   log(msg: string): void;
   register_command(name: string, fn: (ctx: CommandContext) => void, doc?: string): void;
   run_command(name: string, ctx?: CommandContext): boolean;
-  map(mode: Mode, key: string, commandOrFn: string | (() => void)): void;
+  map(
+    mode: Mode,
+    key: string,
+    commandOrFn: string | (() => void),
+    options?: { doc?: string; unbind?: boolean },
+  ): void;
   load(name: string): unknown; // 缓存加载,返回 exports
   export(obj: Record<string, unknown>): void;
   lazy(name: string, ...commands: string[]): void;
@@ -1239,7 +1268,7 @@ interface Helix {
   set_keymap_hint(
     fn:
       | ((
-          ctx: unknown,
+          ctx: KeymapHintCtx,
         ) => string | { text: string; position?: string } | { hide: true } | null)
       | null,
   ): void;
@@ -1748,6 +1777,8 @@ interface Helix {
       | null;
     /** 对齐好的提示文本（`?` 帮助 / `:keys` 同一份数据）；没有这个作用域 ⇒ `null` */
     hints(scope: string): string | null;
+    /** 结构化作用域键位（覆盖项在前，声明表去重）；键/说明/命令/owner。 */
+    scope_entries(scope: string): ScopeEntry[];
     /** 注销一个作用域（`:plugin-unload` / `:plugin-reload` 会按属主自动清） */
     unregister(scope: string): boolean;
     /** 当前**占着键盘**的插件作用域名（`null` = 不在插件层）。每帧由核心推。

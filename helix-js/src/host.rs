@@ -56,6 +56,9 @@ use std::sync::{Mutex, MutexGuard};
 ///
 /// ⚠ 逐层搬迁中：目前只有 `next_map_id` 一个字段在这里（L1 的闭环验证），
 /// 其余 61 个字段仍在 `JsHost` 上。
+/// 一条插件键位记录：(command, owner, 单条 doc 覆盖)。
+pub(crate) type KeymapBindingRecord = (String, String, Option<String>);
+
 pub struct HostState {
     /// 映射命令 id 计数器（4a L1 起就在这里）
     pub(crate) next_map_id: Cell<u64>,
@@ -135,7 +138,7 @@ pub struct HostState {
     ///
     /// 比 `keymap_owners` 多存了命令名：`:config-reload` 会重建键位表，
     /// 重建后要**重放**插件的 `helix.map`（早先是"启动快照"，改完必须重启才生效）。
-    pub(crate) keymap_bindings: RefCell<HashMap<(String, String), (String, String)>>,
+    pub(crate) keymap_bindings: RefCell<HashMap<(String, String), KeymapBindingRecord>>,
 
     /// 键位绑定的属主((mode, key) → 插件名)。卸载时对每条入队 `MapKey{unbind}`。
     pub(crate) keymap_owners: RefCell<HashMap<(String, String), String>>,

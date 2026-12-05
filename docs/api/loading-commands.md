@@ -64,21 +64,29 @@ helix.register_command("hello", (ctx) => {
 
 ## 键位绑定
 
-### `helix.map(mode, key, command)`
+### `helix.map(mode, key, commandOrFn, options?)`
 
 | 参数 | 说明 |
 |------|------|
 | `mode` | `"normal" \| "insert" \| "select"` |
 | `key` | 键序列：单键 `"K"`、修饰键 `"C-n"`、空格分隔多键 `"C-n gd"`、逐字符多键 `"gd"` |
-| `command` | 命令名字符串（内置或已注册插件命令）**或** JS 回调（自动注册为隐藏命令 `__mapped_N`） |
+| `commandOrFn` | 命令名字符串（内置或已注册插件命令）**或** JS 回调（自动注册为隐藏命令 `__mapped_N`） |
+| `options.doc` | 单条绑定的说明；字符串命令默认取 `register_command` 的 doc |
+| `options.unbind` | `true` = 摘掉这条绑定 |
 
 ```js
-helix.map("normal", "W", "show-where");              // 绑定插件命令
-helix.map("insert", "C-n", () => helix.echo("hi"));  // 绑定回调
+helix.register_command("show-where", fn, "显示当前位置");
+helix.map("normal", "W", "show-where");              // 推荐：说明来自命令 doc
+
+helix.map("normal", "gD", () => { ... }, { doc: "执行某事" });
 helix.map("normal", ";", "fileicon");                // 覆盖内置键位
+helix.map("normal", "W", "", { unbind: true });      // 解绑
 ```
 
 - 重复绑定 = 覆盖；绑定立即生效；重启失效（插件启动时重新注册）。
 - 回调收到 `(ctx)`（同命令 ctx）。
+- 键位提示（which-key / `?` / `:keys`）优先显示 `options.doc`，其次命令注册表 doc；
+  没有 doc 时显示命令名，不会显示空白。
+- 插件 keymap 的前缀标题使用插件名（owner）；无法识别 owner 时显示 `[prefix]`。
 
 **优缺点**：优点：支持多键序列/修饰键；回调形式免注册命令。局限：重启失效；Shift-Tab 不可表示（boa KeyCode 无 BackTab）。

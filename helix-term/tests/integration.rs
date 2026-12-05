@@ -74,6 +74,7 @@ mod test {
     mod plugin_yank_error;
     mod server_manager;
     mod splits;
+    mod which_key_auto;
     mod window_mode;
     mod window_rail;
     mod window_split;

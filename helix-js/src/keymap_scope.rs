@@ -377,6 +377,51 @@ pub fn scope_names(st: &HostState) -> Vec<String> {
     names
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeEntry {
+    pub keys: String,
+    pub doc: String,
+    pub command: Option<String>,
+    pub owner: Option<String>,
+}
+
+/// 结构化作用域键位：顺序与 `hints` 一致（用户覆盖在前，声明表去重）。
+pub fn entries(st: &HostState, name: &str) -> Vec<ScopeEntry> {
+    let owner = with_scopes(st, |m| m.get(name).and_then(|s| s.owner.clone()));
+    let mut rows: Vec<(String, Binding)> = Vec::new();
+    with_overrides(st, |m| {
+        if let Some(keys) = m.get(name) {
+            for (k, b) in keys {
+                rows.push((k.display(), b.clone()));
+            }
+        }
+    });
+    let declared = with_scopes(st, |m| {
+        m.get(name).map(|s| {
+            s.keys
+                .iter()
+                .map(|(k, b)| (k.clone(), b.clone()))
+                .collect::<Vec<_>>()
+        })
+    });
+    if let Some(declared) = declared {
+        for (k, b) in declared {
+            if rows.iter().any(|(d, _)| d == &k.display()) {
+                continue;
+            }
+            rows.push((k.display(), b));
+        }
+    }
+    rows.into_iter()
+        .map(|(keys, binding)| ScopeEntry {
+            keys,
+            doc: binding.desc,
+            command: binding.command,
+            owner: owner.clone(),
+        })
+        .collect()
+}
+
 /// 某作用域在 `:keys` 里的整段文本（含标题）；没有这个作用域 ⇒ `None`。
 pub fn section(st: &HostState, name: &str) -> Option<String> {
     let body = hints(st, name)?;
@@ -398,41 +443,18 @@ pub fn section(st: &HostState, name: &str) -> Option<String> {
 
 /// 提示文本（`?` / `:keys` / which-key 同一份数据）：按 `键    说明` 对齐。
 pub fn hints(st: &HostState, name: &str) -> Option<String> {
-    let mut rows: Vec<(String, String)> = Vec::new();
-    // 覆盖项排前面（用户改的键最该被看见）
-    with_overrides(st, |m| {
-        if let Some(keys) = m.get(name) {
-            for (k, b) in keys {
-                rows.push((k.display(), b.desc.clone()));
-            }
-        }
-    });
-    let declared = with_scopes(st, |m| {
-        m.get(name).map(|s| {
-            s.keys
-                .iter()
-                .map(|(k, b)| (k.clone(), b.clone()))
-                .collect::<Vec<_>>()
-        })
-    });
-    if let Some(declared) = declared {
-        for (k, b) in declared {
-            if rows.iter().any(|(d, _)| d == &k.display()) {
-                continue; // 已被用户覆盖，别列两遍
-            }
-            rows.push((k.display(), b.desc));
-        }
-    } else if rows.is_empty() {
-        return None; // 既没声明也没覆盖 ⇒ 没有可提示的东西
+    let rows = entries(st, name);
+    if rows.is_empty() {
+        return None;
     }
     let width = rows
         .iter()
-        .map(|(k, _)| k.chars().count())
+        .map(|e| e.keys.chars().count())
         .max()
         .unwrap_or(0);
     Some(
         rows.iter()
-            .map(|(k, d)| format!("{k:<width$}  {d}", width = width))
+            .map(|e| format!("{:<width$}  {}", e.keys, e.doc, width = width))
             .collect::<Vec<_>>()
             .join("\n"),
     )
@@ -646,6 +668,36 @@ pub(crate) fn js_hints(_t: &JsValue, _args: &[JsValue], ctx: &mut Context) -> Js
         Some(t) => JsValue::from(JsString::from(t)),
         None => JsValue::null(),
     })
+}
+
+/// `helix.keymap.scope_entries(name)`：结构化作用域键位。
+pub(crate) fn js_scope_entries(
+    _t: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let name: String = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .clone()
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err("keymap.scope_entries: name 必须是字符串"))?;
+    let list: Vec<serde_json::Value> = entries(crate::host::host_state(ctx), &name)
+        .into_iter()
+        .map(|entry| {
+            serde_json::json!({
+                "keys": entry.keys,
+                "doc": entry.doc,
+                "command": entry.command,
+                "owner": entry.owner,
+            })
+        })
+        .collect();
+    crate::layout_api::js_json_parse(
+        serde_json::to_string(&list).expect("scope entries serialize"),
+        ctx,
+        "helix.keymap.scope_entries",
+    )
 }
 
 /// `helix.keymap.unregister(name)` → `true` = 删掉了
@@ -965,6 +1017,8 @@ mod tests {
             const preset = helix.keymap.resolve("demo", "j");
             helix.echo("preset:" + (preset && preset.action));
             helix.echo("hints:" + Boolean(helix.keymap.hints("demo")));
+            const se = helix.keymap.scope_entries("demo");
+            helix.echo("se:" + Array.isArray(se) + ":" + se.some((e) => e.keys === "q" && e.doc === "close"));
             helix.echo("gone:" + helix.keymap.unregister("demo"));
             helix.echo("after:" + helix.keymap.resolve("demo", "q"));
             "#,
@@ -975,7 +1029,8 @@ mod tests {
         assert_eq!(msgs[1], "obj:leave", "对象形状必须命中同一条绑定");
         assert_eq!(msgs[2], "preset:down");
         assert_eq!(msgs[3], "hints:true");
-        assert_eq!(msgs[4], "gone:true");
-        assert_eq!(msgs[5], "after:null");
+        assert_eq!(msgs[4], "se:true:true", "scope_entries 应结构化返回键/说明");
+        assert_eq!(msgs[5], "gone:true");
+        assert_eq!(msgs[6], "after:null");
     }
 }

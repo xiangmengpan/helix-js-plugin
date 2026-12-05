@@ -6230,6 +6230,7 @@ pub(crate) fn parse_plugin_binding(
     mode: &str,
     key: &str,
     command: &str,
+    doc_override: Option<&str>,
 ) -> anyhow::Result<(Mode, Vec<KeyEvent>, MappableCommand)> {
     use std::str::FromStr;
 
@@ -6257,11 +6258,27 @@ pub(crate) fn parse_plugin_binding(
     if keys.is_empty() {
         bail!("helix.map: empty key sequence");
     }
-    // 叶子：命令名转 Typable，交给 MappableCommand::execute 的插件回退执行
+    // 叶子：命令名转 Typable，交给 MappableCommand::execute 的插件回退执行。
+    // 描述优先用单条绑定覆盖，其次插件命令注册表，最后原生命令表。
+    let doc = doc_override
+        .map(str::to_string)
+        .or_else(|| helix_js::command_doc(command))
+        .or_else(|| {
+            TYPABLE_COMMAND_MAP
+                .get(command)
+                .map(|cmd| cmd.doc.to_string())
+        })
+        .or_else(|| {
+            MappableCommand::STATIC_COMMAND_LIST
+                .iter()
+                .find(|cmd| cmd.name() == command)
+                .map(|cmd| cmd.doc().to_string())
+        })
+        .unwrap_or_default();
     let cmd = MappableCommand::Typable {
         name: command.to_string(),
         args: String::new(),
-        doc: String::new(),
+        doc,
     };
     Ok((mode, keys, cmd))
 }

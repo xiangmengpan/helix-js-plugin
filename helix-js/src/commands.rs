@@ -972,6 +972,24 @@ pub(crate) fn js_map(
     }
     let command_arg = args.get(2).cloned().unwrap_or(JsValue::undefined());
 
+    // 第 4 个可选参数：{ doc?: string, unbind?: boolean }
+    let options = args.get(3).and_then(|v| v.as_object());
+    let doc: Option<String> = match &options {
+        Some(obj) => {
+            let value = obj.get(JsString::from("doc"), context)?;
+            if value.is_undefined() || value.is_null() {
+                None
+            } else {
+                Some(
+                    value
+                        .try_js_into(context)
+                        .map_err(|_| crate::js_err("helix.map: options.doc must be a string"))?,
+                )
+            }
+        }
+        None => None,
+    };
+
     // 函数 → 注册为隐藏插件命令 __mapped_N
     let command: String = if command_arg.as_callable().is_some() {
         // 4a L1：宿主状态从**引擎**取回（原生回调拿不到 &mut JsHost）
@@ -985,15 +1003,21 @@ pub(crate) fn js_map(
         if let Some(owner) = crate::permissions::current_owner() {
             crate::permissions::bind_command_owner(&name, &owner);
         }
+        if let Some(doc) = doc.as_deref() {
+            crate::state::with_command_docs(crate::host::host_state(context), |m| {
+                m.insert(name.clone(), doc.to_string());
+            });
+        }
         name
     } else {
         command_arg.try_js_into(context)?
     };
 
+    // 字符串命令默认带注册表 doc；inline 函数在上面的 options.doc 里已写进 command_docs。
+    let doc = doc.or_else(|| crate::commands::command_doc(&command));
+
     // 第 4 个可选参数:{ unbind: true } ⇒ 摘掉这条绑定(dashboard 关屏时用)✓
-    let unbind = args
-        .get(3)
-        .and_then(|v| v.as_object())
+    let unbind = options
         .and_then(|o| o.get(JsString::from("unbind"), context).ok())
         .and_then(|v| v.as_boolean())
         .unwrap_or(false);
@@ -1008,7 +1032,7 @@ pub(crate) fn js_map(
         if let Some(o) = owner.as_deref() {
             st.keymap_bindings
                 .borrow_mut()
-                .insert(slot.clone(), (command.clone(), o.to_string()));
+                .insert(slot.clone(), (command.clone(), o.to_string(), doc.clone()));
         }
     }
     crate::state::with_keymap_owners(st, |m| match (&owner, unbind) {
@@ -1031,6 +1055,7 @@ pub(crate) fn js_map(
             command,
             unbind,
             owner: owner.clone(),
+            doc: doc.clone(),
         }));
     Ok(JsValue::undefined())
 }
@@ -3121,19 +3146,24 @@ fn reclaim_owned_callbacks(
     }
 }
 
-/// 当前所有**插件键位绑定** `(mode, key, command)` —— `:config-reload` 重建键位表后重放用。
+/// 当前所有**插件键位绑定** `(mode, key, command, owner, doc)` ——
+/// `:config-reload` 重建键位表后重放用。
 ///
-/// 只有属主记录(`keymap_owners`)不够：重建需要**命令名**才知道要绑什么。
-pub fn plugin_key_bindings(st: &HostState) -> Vec<(String, String, String, Option<String>)> {
+/// 只有属主记录(`keymap_owners`)不够：重建需要**命令名**才知道要绑什么；
+/// 单条 `{doc}` 覆盖也必须一起记，否则 reload 后说明会退回命令注册表。
+pub type PluginKeyBinding = (String, String, String, Option<String>, Option<String>);
+
+pub fn plugin_key_bindings(st: &HostState) -> Vec<PluginKeyBinding> {
     st.keymap_bindings
         .borrow()
         .iter()
-        .map(|((mode, key), (command, owner))| {
+        .map(|((mode, key), (command, owner, doc))| {
             (
                 mode.clone(),
                 key.clone(),
                 command.clone(),
                 Some(owner.clone()),
+                doc.clone(),
             )
         })
         .collect()
@@ -3165,6 +3195,7 @@ fn unbind_owned_keymaps(st: &HostState, name: &str) -> usize {
                 command: String::new(),
                 unbind: true,
                 owner: Some(name.to_string()),
+                doc: None,
             }));
     }
     keys.len()
@@ -3341,7 +3372,7 @@ mod plugin_binding_record_tests {
 
         let recorded = plugin_key_bindings(&st);
         assert_eq!(recorded.len(), 1, "应记下一条: {recorded:?}");
-        let (mode, key, command, owner) = recorded[0].clone();
+        let (mode, key, command, owner, doc) = recorded[0].clone();
         assert_eq!((mode.as_str(), key.as_str()), ("normal", "gn"));
         assert_eq!(command, "wclose", "必须记下**命令名**（重放要用）");
         assert_eq!(
@@ -3349,10 +3380,21 @@ mod plugin_binding_record_tests {
             Some("ks-replay"),
             "属主要记（:keys 标注与解绑都靠它）"
         );
+        assert_eq!(doc, None, "没有 doc 覆盖时记录 None");
+
+        let _ = crate::take_ui_requests();
+        crate::load_script(r#"helix.map("normal", "gp", () => {}, { doc: "重放说明" });"#).unwrap();
+        let recorded = plugin_key_bindings(&st);
+        let gp = recorded
+            .iter()
+            .find(|(_, key, _, _, _)| key == "gp")
+            .expect("gp recorded");
+        assert_eq!(gp.4.as_deref(), Some("重放说明"), "单条 doc 覆盖必须可重放");
 
         // unbind ⇒ 记录一起清掉（否则 config-reload 会把已删的绑定又装回去）
         let _ = crate::take_ui_requests();
         crate::load_script(r#"helix.map("normal", "gn", "wclose", { unbind: true });"#).unwrap();
+        crate::load_script(r#"helix.map("normal", "gp", "", { unbind: true });"#).unwrap();
         assert!(
             plugin_key_bindings(&st).is_empty(),
             "解绑后不该留记录: {:?}",

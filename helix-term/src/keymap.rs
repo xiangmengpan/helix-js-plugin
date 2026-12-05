@@ -88,9 +88,20 @@ impl KeyTrieNode {
                     if cmd.name() == "no_op" {
                         continue;
                     }
-                    cmd.doc()
+                    let doc = cmd.doc();
+                    if doc.trim().is_empty() {
+                        cmd.name()
+                    } else {
+                        doc
+                    }
                 }
-                KeyTrie::Node(n) => &n.name,
+                KeyTrie::Node(n) => {
+                    if n.name.trim().is_empty() {
+                        "[prefix]"
+                    } else {
+                        &n.name
+                    }
+                }
                 KeyTrie::Sequence(_) => "[Multiple commands]",
             };
             match body.iter().position(|(_, d)| d == &desc) {
@@ -414,10 +425,13 @@ impl Keymaps {
         owner: Option<&str>,
     ) {
         let mut trie = KeyTrie::MappableCommand(command);
+        // 插件前缀可读性：有 owner 用插件名，否则留空由提示层显示 [prefix]。
+        // 以前统一叫 "plugin-map"，which-key 所有插件前缀都长一样。
+        let node_name = owner.unwrap_or("");
         for key in keys.iter().rev() {
             let mut map = IndexMap::new();
             map.insert(*key, trie);
-            trie = KeyTrie::Node(KeyTrieNode::new("plugin-map", map));
+            trie = KeyTrie::Node(KeyTrieNode::new(node_name, map));
         }
         let mut current = (**self.map.load()).clone();
         merge_keys(&mut current, HashMap::from([(mode, trie)]));
@@ -473,6 +487,114 @@ impl Keymaps {
     }
 
     /// 某条键序列的插件属主（`:keys` 标注用）
+    /// 当前 pending 前缀的提示：带 mode/prefix/owner/command 的详细条目。
+    ///
+    /// 只遍历当前节点的直接子项；owner 用实时 `owners` 表查，不做全量扫描。
+    pub fn hint_info_for(&self, mode: Mode, node: &KeyTrieNode) -> Option<Info> {
+        let prefix = self.pending().to_vec();
+        let entries = self.detailed_entries(mode, node, &prefix);
+        let title = if node.name.trim().is_empty() {
+            "[prefix]".to_string()
+        } else {
+            node.name.clone()
+        };
+        let mode_label = mode.to_string();
+        let prefix_label = sequence_label(&prefix);
+        match helix_js::keymap_hint_ctx(&title, Some(&mode_label), Some(&prefix_label), &entries) {
+            Some(helix_js::KeymapHint::Hide) => None,
+            Some(helix_js::KeymapHint::Text { text, position }) => {
+                let width = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as u16;
+                let height = text.lines().count() as u16;
+                let mut info = Info {
+                    title: Cow::Owned(title),
+                    text,
+                    width: width.saturating_add(2),
+                    height,
+                    position: Default::default(),
+                };
+                info.position = hint_position(&position);
+                Some(info)
+            }
+            None => {
+                let body: Vec<(String, String)> = entries
+                    .into_iter()
+                    .map(|entry| (entry.keys, entry.doc))
+                    .collect();
+                Some(Info::new(title, &body))
+            }
+        }
+    }
+
+    fn detailed_entries(
+        &self,
+        mode: Mode,
+        node: &KeyTrieNode,
+        prefix: &[KeyEvent],
+    ) -> Vec<helix_js::KeymapHintEntry> {
+        let mut body: Vec<(BTreeSet<KeyEvent>, helix_js::KeymapHintEntry)> =
+            Vec::with_capacity(node.len());
+        for (&key, trie) in node.iter() {
+            let (doc, command, kind) = match trie {
+                KeyTrie::MappableCommand(cmd) => {
+                    if cmd.name() == "no_op" {
+                        continue;
+                    }
+                    let doc = cmd.doc();
+                    let doc = if doc.trim().is_empty() {
+                        cmd.name().to_string()
+                    } else {
+                        doc.to_string()
+                    };
+                    let kind = match cmd {
+                        MappableCommand::Macro { .. } => "macro",
+                        _ => "command",
+                    };
+                    (doc, Some(cmd.name().to_string()), kind)
+                }
+                KeyTrie::Node(n) => {
+                    let doc = if n.name.trim().is_empty() {
+                        "[prefix]".to_string()
+                    } else {
+                        n.name.clone()
+                    };
+                    (doc, None, "node")
+                }
+                KeyTrie::Sequence(_) => ("[Multiple commands]".to_string(), None, "sequence"),
+            };
+            let mut full = prefix.to_vec();
+            full.push(key);
+            let owner = self.binding_owner(mode, &full);
+            let entry = helix_js::KeymapHintEntry {
+                keys: String::new(),
+                doc,
+                command,
+                owner,
+                kind,
+            };
+            match body.iter().position(|(_, existing)| {
+                existing.doc == entry.doc
+                    && existing.command == entry.command
+                    && existing.owner == entry.owner
+                    && existing.kind == entry.kind
+            }) {
+                Some(pos) => {
+                    body[pos].0.insert(key);
+                }
+                None => body.push((BTreeSet::from([key]), entry)),
+            }
+        }
+        body.into_iter()
+            .map(|(events, mut entry)| {
+                entry.keys = events
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                entry
+            })
+            .collect()
+    }
+
     pub fn binding_owner(&self, mode: Mode, keys: &[KeyEvent]) -> Option<String> {
         self.owners
             .lock()
@@ -814,6 +936,64 @@ mod tests {
     ///     前缀为空时**恒为 false** ✗,并且在该模式无条目时还会索引 panic ✗
     ///
     ///   还有:别假设任何键"默认未绑"(如 `Q` 默认就是绑的 ✗)⇒ 只断言"是否命中**我们绑的那条**" ✓
+    #[test]
+    fn entries_fall_back_to_command_name_and_prefix_label() {
+        // 空 doc 的命令显示命令名，而不是空字符串。
+        let keymaps = Keymaps::new(default());
+        let node = KeyTrieNode::new(
+            "demo",
+            indexmap::IndexMap::from([(
+                "N".parse::<KeyEvent>().unwrap(),
+                KeyTrie::MappableCommand(MappableCommand::Typable {
+                    name: "wh-nodoc".to_string(),
+                    args: String::new(),
+                    doc: String::new(),
+                }),
+            )]),
+        );
+        assert!(
+            node.entries()
+                .iter()
+                .any(|(keys, doc)| keys == "N" && doc == "wh-nodoc"),
+            "无 doc 命令应回退到命令名: {:?}",
+            node.entries()
+        );
+        assert!(
+            node.entries().iter().all(|(_, doc)| !doc.trim().is_empty()),
+            "不应出现空说明"
+        );
+
+        // 空节点名回退为 [prefix]。
+        let root = KeyTrieNode::new(
+            "root",
+            indexmap::IndexMap::from([(
+                "x".parse::<KeyEvent>().unwrap(),
+                KeyTrie::Node(KeyTrieNode::new("", indexmap::IndexMap::new())),
+            )]),
+        );
+        assert!(root
+            .entries()
+            .iter()
+            .any(|(keys, doc)| keys == "x" && doc == "[prefix]"));
+
+        // 插件前缀节点使用 owner 作为标题。
+        keymaps.insert_binding_owned(
+            Mode::Normal,
+            &[
+                "!".parse::<KeyEvent>().unwrap(),
+                "!".parse::<KeyEvent>().unwrap(),
+            ],
+            MappableCommand::no_op,
+            Some("demo-plugin"),
+        );
+        let map = keymaps.map.load();
+        let node = map[&Mode::Normal]
+            .search(&["!".parse::<KeyEvent>().unwrap()])
+            .and_then(KeyTrie::node)
+            .expect("prefix node");
+        assert_eq!(node.name, "demo-plugin");
+    }
+
     #[test]
     fn remove_binding_is_inverse_of_insert() {
         // 注:`get` 取 `&mut self`(要记录 pending 状态)✗ ⇒ 必须 `mut` ✓

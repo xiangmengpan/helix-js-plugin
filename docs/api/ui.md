@@ -284,7 +284,31 @@ helix.set_completion_render((ctx) => [                             // 整行 JS 
 
 ```js
 helix.set_component_render(tid, (ctx) => [{ type: "text", text: " " + (helix.get_component_state(tid).title || "term") }]);
-helix.set_keymap_hint((ctx) => ({ text: ctx.entries.map(e => e.keys + " " + e.doc).join("\n"), position: "bottom-right" }));
+helix.set_keymap_hint((ctx) => ({
+  text: ctx.entries.map(e =>
+    e.keys + " " + e.doc + (e.owner ? `  ← ${e.owner}` : "")
+  ).join("\n"),
+  position: "bottom-right",
+}));
 ```
 
-**优缺点**：优点：组件外观全定制(标题条/标签条);提示位置可配;null 隐藏。局限：网格渲染留 Rust(JS 只能画行级内容);提示回调每帧调用。
+`ctx` 形状：
+
+```ts
+{
+  title: string;
+  mode: "normal" | "insert" | "select" | null;
+  prefix: string | null;   // 例如 "g" / "space G"
+  entries: {
+    keys: string;
+    doc: string;           // 无 doc 时回退命令名；空前缀回退 [prefix]
+    command: string | null;
+    owner: string | null;  // 插件绑定来源；核心绑定为 null
+    kind: "command" | "macro" | "sequence" | "node";
+  }[];
+}
+```
+
+**优缺点**：优点：组件外观全定制(标题条/标签条);提示位置可配;null 隐藏;所有
+`helix.map` 绑定自动出现，不需要 which-key 逐插件配置。局限：网格渲染留 Rust(JS
+只能画行级内容);提示回调只在前缀 pending 时调用，不是每帧。

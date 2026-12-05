@@ -368,8 +368,14 @@ function current_cfg() {
     let table = null;
     try {
       scope = helix.keymap.active_scope();
-      if (!scope || !helix.keymap.hints) return [];
-      table = helix.keymap.hints(scope);
+      if (!scope) return [];
+      if (helix.keymap.scope_entries) {
+        const rows = helix.keymap.scope_entries(scope);
+        table = rows.length
+          ? rows.map((e) => e.keys + "  " + e.doc).join("\n")
+          : null;
+      }
+      if (!table && helix.keymap.hints) table = helix.keymap.hints(scope);
     } catch (e) {
       return [];
     }

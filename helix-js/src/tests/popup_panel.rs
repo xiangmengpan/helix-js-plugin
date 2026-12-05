@@ -523,6 +523,37 @@ fn keymap_registration() {
         other => panic!("expected MapKey, got {other:?}"),
     }
 
+    // 命名命令的注册表 doc 会随绑定入队
+    load_script(
+        r#"
+    helix.register_command("doc-cmd", () => {}, "命令说明");
+    helix.map("normal", "gD", "doc-cmd");
+    "#,
+    )
+    .unwrap();
+    let reqs = take_ui_requests();
+    assert_eq!(reqs.len(), 1);
+    match &reqs[0] {
+        UiRequest::MapKey(MapKeyReq { doc, .. }) => {
+            assert_eq!(doc.as_deref(), Some("命令说明"));
+        }
+        other => panic!("expected MapKey, got {other:?}"),
+    }
+
+    // 回调 + options.doc → 隐藏命令与绑定都带说明
+    load_script(r#"helix.map("normal", "gX", () => {}, { doc: "回调说明" });"#).unwrap();
+    let reqs = take_ui_requests();
+    assert_eq!(reqs.len(), 1);
+    let (command, doc) = match &reqs[0] {
+        UiRequest::MapKey(MapKeyReq { command, doc, .. }) => (command.clone(), doc.clone()),
+        other => panic!("expected MapKey, got {other:?}"),
+    };
+    assert_eq!(doc.as_deref(), Some("回调说明"));
+    assert_eq!(
+        crate::commands::command_doc(&command).as_deref(),
+        Some("回调说明")
+    );
+
     // 回调 → 注册 __mapped_N + MapKey 入队
     load_script(
         r#"

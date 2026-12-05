@@ -1,6 +1,6 @@
 # which-key 自动发现：从“提示回调”到 Emacs 式 keymap 浏览
 
-> 状态：设计稿，未实现。  
+> 状态：Phase 0.5 / 1 / 2 / 3 已实现（2026-12-05）；Phase 4 仍是可选。
 > 目标：让 which-key 自动展示核心、插件 `helix.map`、插件面板 scope 的键位，不需要每个插件单独配置。  
 > 原则：不重写 keymap 模型；不引入插件清单；不在每帧路径跑 JS。
 
@@ -124,7 +124,7 @@ which-key 的 `scope_section()` 把这段追加到正常前缀表后面。
 
 ## 4. 设计
 
-### Phase 0.5：让 `helix.map` 真正携带说明（P0，必须先做）
+### Phase 0.5：让 `helix.map` 真正携带说明（P0，已实现）
 
 当前 `helix.map` 把命令名转成 `MappableCommand::Typable` 时把 `doc` 置空：
 
@@ -156,7 +156,7 @@ MappableCommand::Typable {
 - 解绑路径不回归；
 - `helix.map` options 参数校验（doc 非字符串时 throw）。
 
-### Phase 1：修复条目质量（P0，最低风险）
+### Phase 1：修复条目质量（P0，已实现）
 
 在 Phase 0.5 之后，改 `KeyTrieNode::entries()`：
 
@@ -188,7 +188,7 @@ let desc = match trie {
 - `KeyTrieNode::entries` 单测：无 doc 命令显示命令名；两个无 doc 命令不合并；空 node name 显示 `[prefix]`；
 - 现有 keymap/which-key 测试不回归。
 
-### Phase 2：结构化 hint payload（P1）
+### Phase 2：结构化 hint payload（P1，已实现）
 
 在不破坏现有 `{keys, doc}` 的前提下，增加字段：
 
@@ -242,7 +242,7 @@ JS 侧：
 - 不遍历全量 keymap；
 - 只在 pending 前缀时调用一次 JS。
 
-### Phase 3：结构化 scope entries（P2）
+### Phase 3：结构化 scope entries（P2，已实现）
 
 现在 scope 只有格式化文本：
 
@@ -450,3 +450,41 @@ Phase 3：
 因此 which-key 自动发现的正确做法是：
 
 > 继续用现有 `set_keymap_hint` 链路，丰富它的输入；不要引入插件配置，也不要每帧全量扫描 keymap。
+
+
+---
+
+## 11. 实际实现记录（2026-12-05）
+
+- `helix.map` 第 4 参数支持 `{ doc?, unbind? }`；字符串命令从
+  `helix_js::command_doc()` 取 doc，inline 函数把 doc 写进隐藏命令的
+  `command_docs`。
+- `MapKeyReq.doc` 传递单条绑定说明；`parse_plugin_binding` 依次使用
+  override → JS command doc → 原生命令表 → 命令名。
+- 插件前缀节点不再统一叫 `plugin-map`：有 owner 用 owner，无 owner 为空并由
+  提示层显示 `[prefix]`。
+- `KeyTrieNode::entries()`：空 doc 回退命令名，空节点名回退 `[prefix]`。
+- `Keymaps::hint_info_for()`：pending 时构造带 `mode/prefix/owner/command/kind`
+  的 `KeymapHintEntry`，只遍历当前层子键。
+- `set_keymap_hint` ctx 增加 `mode/prefix`，entries 增加
+  `command/owner/kind`；旧 `keys/doc` 字段保持。
+- `helix.keymap.scope_entries(scope)` 结构化返回 scope 键位。
+- which-key 插件优先使用 `scope_entries()`，缺失时回退 `hints()`。
+- 测试：`test::which_key_auto` 覆盖命令 doc、无 doc 回退、inline options.doc、
+  mode/prefix/owner；`keymap::tests::entries_fall_back...` 覆盖 fallback 与节点标题。
+
+验证（2026-12-05）：
+
+- workspace lib **1051 passed / 10 ignored**
+- `test::which_key_auto` 1 passed
+- `cargo test -p helix-js` 312 passed / 8 ignored
+- api-check **260 members / 22 namespaces / 36 events**；252 个实现函数
+- tsc / fmt / clippy / `git diff --check` 通过
+- 完整集成 **518 passed / 4 failed / 522 total**，4 个失败均为已知既存问题
+
+已知限制：
+
+- 前缀节点标题优先用 owner；同一插件创建的多层前缀会重复显示插件名。
+- scope 仍是单键，不支持序列。
+- 动态 keymap（picker/prompt 自绘层）不在枚举范围。
+- 无 doc 的 inline 回调仍只能显示隐藏命令名，推荐用 `{doc}` 或命名命令。

@@ -235,6 +235,8 @@ pub struct MapKeyReq {
     pub unbind: bool,
     /// 绑定的插件名（`None` = 无主/内部调用）。term 侧用它做"抢键可见"的提示与 `:keys` 标注。
     pub owner: Option<String>,
+    /// 单条绑定覆盖说明；字符串命令默认取命令注册表 doc，inline 函数可用 options.doc。
+    pub doc: Option<String>,
 }
 
 /// 打开原生终端面板：view_id 是面板 id（open_terminal 返回值，term_feed 按它路由），

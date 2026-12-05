@@ -2101,6 +2101,14 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Ns("keymap"),
+        "scope_entries",
+        1,
+        crate::keymap_scope::js_scope_entries,
+        "js_scope_entries",
+        &[],
+    ),
+    e(
+        Target::Ns("keymap"),
         "active_scope",
         0,
         crate::state::js_active_scope,

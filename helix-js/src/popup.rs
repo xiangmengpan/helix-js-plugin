@@ -2170,10 +2170,72 @@ pub enum KeymapHint {
     Hide,
 }
 
+/// 一条传给 `set_keymap_hint` 的前缀条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeymapHintEntry {
+    pub keys: String,
+    pub doc: String,
+    pub command: Option<String>,
+    pub owner: Option<String>,
+    pub kind: &'static str,
+}
+
+fn hint_entry_object(entry: &KeymapHintEntry, engine: &mut boa_engine::Context) -> JsValue {
+    let opt = |value: &Option<String>| match value {
+        Some(text) => JsValue::from(JsString::from(text.as_str())),
+        None => JsValue::null(),
+    };
+    JsValue::from(
+        ObjectInitializer::new(engine)
+            .property(
+                JsString::from("keys"),
+                JsValue::from(JsString::from(entry.keys.as_str())),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("doc"),
+                JsValue::from(JsString::from(entry.doc.as_str())),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("command"),
+                opt(&entry.command),
+                Attribute::all(),
+            )
+            .property(JsString::from("owner"), opt(&entry.owner), Attribute::all())
+            .property(
+                JsString::from("kind"),
+                JsValue::from(JsString::from(entry.kind)),
+                Attribute::all(),
+            )
+            .build(),
+    )
+}
+
+/// 兼容旧入口：只有 keys/doc。
+pub fn keymap_hint(title: &str, entries: &[(String, String)]) -> Option<KeymapHint> {
+    let entries: Vec<KeymapHintEntry> = entries
+        .iter()
+        .map(|(keys, doc)| KeymapHintEntry {
+            keys: keys.clone(),
+            doc: doc.clone(),
+            command: None,
+            owner: None,
+            kind: "command",
+        })
+        .collect();
+    keymap_hint_ctx(title, None, None, &entries)
+}
+
 /// keymap 前缀提示:调用注册回调。
 /// 回调返回字符串 → 默认位置;对象 `{text, position}` → 指定位置;
 /// 对象 `{hide: true}` → [`KeymapHint::Hide`];null/无回调/抛错 → None(用内置 Info)。
-pub fn keymap_hint(title: &str, entries: &[(String, String)]) -> Option<KeymapHint> {
+pub fn keymap_hint_ctx(
+    title: &str,
+    mode: Option<&str>,
+    prefix: Option<&str>,
+    entries: &[KeymapHintEntry],
+) -> Option<KeymapHint> {
     // 查询:无宿主 ⇒ 没有 JS 提示 ⇒ None(**不得**为回答它而建宿主)
     if !crate::host::engine_exists() {
         return None;
@@ -2183,25 +2245,27 @@ pub fn keymap_hint(title: &str, entries: &[(String, String)]) -> Option<KeymapHi
     crate::state::with_engine(|engine| {
         let undefined = JsValue::undefined();
         let entries_arr = JsArray::new(engine).expect("JsArray::new");
-        for (keys, doc) in entries {
-            let item = ObjectInitializer::new(engine)
-                .property(
-                    JsString::from("keys"),
-                    JsValue::from(JsString::from(keys.as_str())),
-                    Attribute::all(),
-                )
-                .property(
-                    JsString::from("doc"),
-                    JsValue::from(JsString::from(doc.as_str())),
-                    Attribute::all(),
-                )
-                .build();
+        for entry in entries {
+            let item = hint_entry_object(entry, engine);
             let _ = entries_arr.push(item, engine);
         }
         let ctx_obj = ObjectInitializer::new(engine)
             .property(
                 JsString::from("title"),
                 JsValue::from(JsString::from(title)),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("mode"),
+                mode.map(|mode| JsValue::from(JsString::from(mode)))
+                    .unwrap_or_else(JsValue::null),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("prefix"),
+                prefix
+                    .map(|prefix| JsValue::from(JsString::from(prefix)))
+                    .unwrap_or_else(JsValue::null),
                 Attribute::all(),
             )
             .property(

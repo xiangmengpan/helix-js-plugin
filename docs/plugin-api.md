@@ -583,7 +583,7 @@ helix.fold.*   close, close_all, list, open, open_all, toggle
 helix.pane_mode.*   current, keymap
 helix.icons.*   completion, diagnostic, dir, enabled, file, git, mode, sys
 helix.proc_stats()  → {cpu_ms, rss_kb} | null   // 本进程自省(跨平台,不消耗能力)
-helix.keymap.*   active_scope, hints, layers, list, lookup, resolve, scope, unregister   // 前三个是核心 keymap;其余是插件作用域键位
+helix.keymap.*   active_scope, hints, layers, list, lookup, resolve, scope, scope_entries, unregister
 helix.var.*   get, list, ref, set, unset
                 //   global / buffer / window / pane / content 五层 JS 变量
 helix.content.*   buffer, close, describe, get, list, providers, register_provider, unregister_provider

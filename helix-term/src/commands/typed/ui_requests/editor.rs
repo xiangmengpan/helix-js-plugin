@@ -41,10 +41,11 @@ pub(crate) fn handle_map_key(
         command,
         unbind,
         owner,
+        doc,
     }: MapKeyReq,
 ) -> anyhow::Result<()> {
     // 键序列解析在 job 之前（可失败 → 调用方 set_error），闭包只捕获 owned 数据。
-    let (mode, keys, cmd) = parse_plugin_binding(&mode, &key, &command)?;
+    let (mode, keys, cmd) = parse_plugin_binding(&mode, &key, &command, doc.as_deref())?;
     // 覆盖检测在 **job 之外**做不了（要读活的 Keymaps）⇒ 挪进闭包；提示只发一次。
     let key_label = keys
         .iter()

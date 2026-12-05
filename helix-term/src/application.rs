@@ -1104,8 +1104,13 @@ impl Application {
                     }
                 };
                 let mut replayed = 0usize;
-                for (mode, key, command, owner) in bindings {
-                    match crate::commands::typed::parse_plugin_binding(&mode, &key, &command) {
+                for (mode, key, command, owner, doc) in bindings {
+                    match crate::commands::typed::parse_plugin_binding(
+                        &mode,
+                        &key,
+                        &command,
+                        doc.as_deref(),
+                    ) {
                         Ok((m, keys, cmd)) => {
                             rebuilt.insert_binding_owned(m, &keys, cmd, owner.as_deref());
                             replayed += 1;
