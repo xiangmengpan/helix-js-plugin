@@ -82,6 +82,14 @@ fn content_snapshot_queries_and_write_requests() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     crate::host::with_state_or_init(|st| {
+        crate::state::cache_buffers(
+            st,
+            r#"{"current":7,"buffers":[{"id":7,"path":"/tmp/b.txt","name":"b.txt","dirty":false,"language":"text","readonly":false}]}"#,
+        );
+        crate::state::cache_windows(
+            st,
+            r#"{"current":20,"windows":[{"id":20,"buffer_id":7,"pane_id":1,"focused":true,"area":{"x":0,"y":0,"w":10,"h":10},"selection":null,"scroll":{"anchor":0,"horizontal":0,"vertical":0}}]}"#,
+        );
         crate::state::cache_panes(
             st,
             r#"{
@@ -90,7 +98,8 @@ fn content_snapshot_queries_and_write_requests() {
               ],
               "contents": [
                 {"id":1,"kind":"editor","title":"editor","caps":1,"owner":null,"provider":null,"generation":1,"alive":true,"hidden":false,"pane_id":0},
-                {"id":2,"kind":"terminal","title":"zsh","caps":8,"owner":"terminal","provider":"terminal","generation":2,"alive":true,"hidden":true,"pane_id":null}
+                {"id":2,"kind":"terminal","title":"zsh","caps":8,"owner":"terminal","provider":"terminal","generation":2,"alive":true,"hidden":true,"pane_id":null},
+                {"id":3,"kind":"buffer","title":"buffer 20","caps":3,"owner":null,"provider":null,"generation":3,"alive":true,"hidden":true,"pane_id":null,"view_id":20}
               ]
             }"#,
         );
@@ -103,11 +112,13 @@ fn content_snapshot_queries_and_write_requests() {
         const list = helix.content.list();
         const all = helix.content.list({ includeBuffers: true });
         const got = helix.content.get(2);
+        const buf = helix.content.buffer(3);
+        const noBuf = helix.content.buffer(2);
         let missing = false;
         try { helix.content.describe(99); } catch { missing = true; }
         helix.echo(
             "p:" + p.content_kind + " l:" + list.length + " a:" + all.length +
-            " h:" + got.hidden + " m:" + missing
+            " h:" + got.hidden + " m:" + missing + " bid:" + (buf && buf.id) + " nb:" + noBuf
         );
         helix.pane.set_content(3, { id: 2 });
         helix.content.close(2);
@@ -118,7 +129,10 @@ fn content_snapshot_queries_and_write_requests() {
     crate::host::with_state_or_init(|st| {
         assert!(run_command(st, "content-read", &ctx()).unwrap());
     });
-    assert_eq!(take_messages()[0], "p:editor l:1 a:2 h:true m:true");
+    assert_eq!(
+        take_messages()[0],
+        "p:editor l:1 a:3 h:true m:true bid:7 nb:null"
+    );
     let reqs = take_ui_requests();
     assert_eq!(reqs.len(), 2, "set_content + close 各入队一次");
     let UiRequest::ContentOp(ContentOpReq {

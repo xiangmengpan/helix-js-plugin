@@ -1346,6 +1346,8 @@ interface Helix {
     providers(): ContentProviderInfo[];
     /** 内容实例；默认排除 buffer/editor（传 `{includeBuffers:true}` 可包含） */
     list(options?: { includeBuffers?: boolean }): ContentInfo[];
+    /** 内容若绑定文本视图，返回对应 buffer 的统一引用；terminal/panel 为 null */
+    buffer(ref: ContentRef): HelixObjectRef | null;
     /** 按 id 取内容；不存在时 null */
     get(ref: ContentRef): ContentInfo | null;
     /** 按 id 取内容；不存在/已销毁时 throw */

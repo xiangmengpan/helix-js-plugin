@@ -1996,6 +1996,14 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Ns("content"),
+        "buffer",
+        1,
+        crate::content_api::js_content_buffer,
+        "js_content_buffer",
+        &[],
+    ),
+    e(
+        Target::Ns("content"),
         "list",
         1,
         crate::content_api::js_content_list,

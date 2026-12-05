@@ -318,6 +318,8 @@ Phase C 把内容表暴露给 JS：`helix.pane.content()` 查询当前内容，
 `content_id/content_kind/title/caps/provider`；旧 `kind` 保留。内容事件：
 `content-open` / `content-close` / `content-focus` / `content-blur` /
 `pane-content-change`（payload 带 `content_id/kind/pane_id/title`）。
+`helix.content.buffer(ref)` 把带 `view_id` 的内容解析为统一 buffer 引用，
+terminal/panel 返回 null。
 
 → 详细见 [`api/objects.md`](api/objects.md)、[`api/commands.md`](api/commands.md)、[`api/keymap.md`](api/keymap.md)、[`api/var.md`](api/var.md)、[`api/content.md`](api/content.md)
 
@@ -582,7 +584,7 @@ helix.proc_stats()  → {cpu_ms, rss_kb} | null   // 本进程自省(跨平台,�
 helix.keymap.*   active_scope, hints, layers, list, lookup, resolve, scope, unregister   // 前三个是核心 keymap;其余是插件作用域键位
 helix.var.*   get, list, ref, set, unset
                 //   global / buffer / window / pane 四层 JS 变量
-helix.content.*   close, describe, get, list, providers, register_provider, unregister_provider
+helix.content.*   buffer, close, describe, get, list, providers, register_provider, unregister_provider
                 //   terminal/filetree 等 provider 动态声明 C-p 默认键
 helix.dialog.*   confirm, panel, prompt, select   // 核心弹窗(确认 / 文本输入 / 列表 / 面板)
                 //   scope / resolve / hints / unregister 四个成员

@@ -874,7 +874,8 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
 ### Phase D：可选 `BufferLike`（v1 已完成 2026-12-05）
 
 - `BufferLeaf` 实现 `as_buffer_like`，暴露绑定的 `ViewId`。
-- 内容表快照增加 `view_id`；JS 可与 window 快照 join 出 `buffer_id`。
+- 内容表快照增加 `view_id`；`helix.content.buffer(ref)` 通过 window 快照把它
+  解析成统一的 buffer 引用，可直接传给 `helix.buffer.*`。
 - terminal/panel/picker 没有文本视图，返回 `null`。
 - 文本、mode、local vars/keymap 的完整公共接口仍未做；`EditorView` 是多 view
   容器，没有单一 buffer 身份，v1 不强行绑定。

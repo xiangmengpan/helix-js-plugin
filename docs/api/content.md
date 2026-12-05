@@ -108,13 +108,15 @@ helix.on("content-open", (doc, ev) => {
 ## Buffer 身份（Phase D v1）
 
 `BufferLeaf` 实现最小 `BufferLike`：内容快照里的 `view_id` 指向它显示的
-`View`。terminal / panel 没有文本视图，因此为 `null`。JS 可以用这个 `view_id`
-与 [`window`](../plugin-api.md) 快照 join 出 `buffer_id`：
+`View`。terminal / panel 没有文本视图，因此为 `null`。可以直接用
+`helix.content.buffer(ref)` 拿到统一的 buffer 引用；它内部通过 window 快照把
+`view_id` 映射为 `buffer_id`：
 
 ```js
 const c = helix.content.list({ includeBuffers: true }).find(x => x.view_id);
-const w = helix.window.list().find(w => w.id === c.view_id);
-// w?.buffer_id
+const b = helix.content.buffer(c.id);
+// b 是 { kind:"buffer", id, gen }，可直接传给 helix.buffer.describe(b)
+// terminal / panel 内容返回 null
 ```
 
 这一层只提供身份，不把 `Document` / `Rope` / 局部 keymap 暴露给 JS；

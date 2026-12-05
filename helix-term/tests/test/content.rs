@@ -260,11 +260,14 @@ async fn js_content_snapshot_and_guarded_writes() -> anyhow::Result<()> {
             const editor = helix.pane.content(0);
             const all = helix.content.list({ includeBuffers: true });
             const desc = helix.content.describe(pane.content_id);
+            const buf = helix.content.buffer(pane.content_id);
+            const current = helix.buffer.current_ref();
             helix.echo(
                 "pc:" + pane.content_kind +
                 " ec:" + editor.content_kind +
                 " n:" + all.length +
-                " same:" + (desc.id === pane.content_id)
+                " same:" + (desc.id === pane.content_id) +
+                " sb:" + (buf && current && buf.id === current.id)
             );
         });
         helix.register_command("content-close-editor", () => {
@@ -288,7 +291,10 @@ async fn js_content_snapshot_and_guarded_writes() -> anyhow::Result<()> {
         .map(|(text, _)| text.to_string())
         .unwrap_or_default();
     assert!(
-        status.contains("pc:buffer") && status.contains("ec:editor") && status.contains("n:2"),
+        status.contains("pc:buffer")
+            && status.contains("ec:editor")
+            && status.contains("n:2")
+            && status.contains("sb:true"),
         "pane/content 快照字段不对，实际: {status:?}"
     );
 

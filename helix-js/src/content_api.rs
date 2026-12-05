@@ -8,6 +8,7 @@ use boa_engine::{Context, JsString, JsValue};
 use serde_json::{json, Value};
 
 use crate::host::{host_state, HostState};
+use crate::objects::{ObjectKey, ObjectKind};
 use crate::types::{ContentOp, ContentOpReq, UiRequest};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +305,51 @@ pub(crate) fn js_pane_content(
         "hidden": false,
     });
     json_result(info, ctx, api)
+}
+
+/// 内容绑定的 view → window 快照里的 buffer id → 统一 buffer 引用。
+fn buffer_ref_for_content(st: &HostState, entry: &Value) -> Option<Value> {
+    let view_id = entry.get("view_id").and_then(Value::as_u64)?;
+    let windows = serde_json::from_str::<Value>(&st.windows.borrow()).ok()?;
+    let buffer_id = windows
+        .get("windows")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|window| window.get("id").and_then(Value::as_u64) == Some(view_id))?
+        .get("buffer_id")
+        .and_then(Value::as_u64)?;
+    crate::objects_api::sync_registry(st);
+    st.objects
+        .borrow()
+        .get(ObjectKind::Buffer, &ObjectKey::Num(buffer_id))
+}
+
+/// `helix.content.buffer(ref)`：内容若绑定文本视图，返回对应 buffer 的统一引用。
+pub(crate) fn js_content_buffer(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let api = "helix.content.buffer";
+    let id = parse_content_id(
+        args.first()
+            .ok_or_else(|| crate::js_err(format!("{api}: content ref is required")))?,
+        ctx,
+        api,
+    )?;
+    let snapshot = panes_snapshot();
+    let contents = contents_snapshot(&snapshot);
+    let Some(entry) = find_content(&contents, id) else {
+        return Ok(JsValue::null());
+    };
+    let value = {
+        let st = host_state(ctx);
+        buffer_ref_for_content(st, entry)
+    };
+    match value {
+        Some(value) => json_result(value, ctx, api),
+        None => Ok(JsValue::null()),
+    }
 }
 
 /// `helix.content.list(options?)`：默认列非 buffer/editor 内容（可见 + 隐藏）。
