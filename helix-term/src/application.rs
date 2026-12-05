@@ -747,6 +747,12 @@ impl Application {
             self.compositor.full_redraw = false;
         }
 
+        // `:bc` / 任意 Document 关闭路径都只动 `editor.tree`；布局树里可能还挂着
+        // 指向已删除 View 的 BufferLeaf。渲染前统一回收，避免下一帧 render panic。
+        // 这是 O(打开 pane 数) 的 Rust 检查，不经过 JS。
+        self.compositor
+            .prune_stale_buffer_contents(&mut self.editor, self.js_host.as_deref_mut());
+
         // 打开文档快照:每帧写。
         // 试过按"有人读才写",**退回**了:JS 侧读快照是同步的,而写入只能发生在
         // 渲染里 ⇒ 首次读取(或久未读取后的那次)会拿到空/陈旧列表(实测

@@ -303,7 +303,15 @@ config 加载报 `unknown field`**)。**已知时序**:该配置在 `plugins/ico
 四层 JS 变量存储，支持稳定 var ref、owner 卸载清理和对象关闭后的惰性 prune。
 终端网格与通用视图仍未接。
 
-→ 详细见 [`api/objects.md`](api/objects.md)、[`api/commands.md`](api/commands.md)、[`api/keymap.md`](api/keymap.md)、[`api/var.md`](api/var.md)
+### 内容协议（Phase B）
+
+Phase B 把内容协议变成真正的 `pane -> ContentId` 内容表：`C-p b/c/x/X` 分别放入
+buffer、打开内容菜单、关闭 pane、销毁非 buffer 内容；核心不硬编码 `C-p g`/`C-p t`，
+terminal/filetree 通过 `helix.content.register_provider({id,title,kind,default_key,command})`
+注册 provider，未加载时对应键和菜单项不存在。`:pane-close`/`:content-close` 与 `:bc`
+严格区分。
+
+→ 详细见 [`api/objects.md`](api/objects.md)、[`api/commands.md`](api/commands.md)、[`api/keymap.md`](api/keymap.md)、[`api/var.md`](api/var.md)、[`api/content.md`](api/content.md)
 
 ### 插件管理
 
@@ -566,6 +574,8 @@ helix.proc_stats()  → {cpu_ms, rss_kb} | null   // 本进程自省(跨平台,�
 helix.keymap.*   active_scope, hints, layers, list, lookup, resolve, scope, unregister   // 前三个是核心 keymap;其余是插件作用域键位
 helix.var.*   get, list, ref, set, unset
                 //   global / buffer / window / pane 四层 JS 变量
+helix.content.*   providers, register_provider, unregister_provider
+                //   terminal/filetree 等 provider 动态声明 C-p 默认键
 helix.dialog.*   confirm, panel, prompt, select   // 核心弹窗(确认 / 文本输入 / 列表 / 面板)
                 //   scope / resolve / hints / unregister 四个成员
 helix.fuzzy.*   drop, run, session

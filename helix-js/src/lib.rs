@@ -3,6 +3,7 @@
 pub mod api;
 mod command_api;
 mod commands;
+pub mod content_api;
 mod fuzzy;
 pub mod host;
 mod icons;

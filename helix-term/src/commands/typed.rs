@@ -377,6 +377,9 @@ fn buffer_close_by_ids_impl(
         })
         .unzip();
 
+    // `:bc` 只关 Document；布局树里的 BufferLeaf 由渲染前的
+    // `prune_stale_buffer_contents` 统一回收（见 Application::render）。
+
     if let Some(first) = modified_ids.first() {
         let current = doc!(cx.editor);
         // If the current document is unmodified, and there are modified
@@ -3439,6 +3442,34 @@ fn config_for_inspection() -> anyhow::Result<crate::config::Config> {
 
 /// `:config-check` —— 重新走一遍 config.toml + init.js setup + 语言 loader，
 /// 只报告结果，不替换当前运行中的配置。
+fn pane_close(
+    _cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::job::dispatch_blocking(|editor, compositor, js| {
+        compositor.hide_active_pane(editor, js);
+    });
+    Ok(())
+}
+
+fn content_close(
+    _cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::job::dispatch_blocking(|editor, compositor, js| {
+        compositor.kill_active_content(editor, js);
+    });
+    Ok(())
+}
+
 fn config_check(
     cx: &mut compositor::Context,
     _args: Args,
@@ -4044,6 +4075,22 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
             positionals: (0, None),
             ..Signature::DEFAULT
         },
+    },
+    TypableCommand {
+        name: "pane-close",
+        aliases: &[],
+        doc: "Close the active pane; persistent content is hidden, buffer documents stay open.",
+        fun: pane_close,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
+        name: "content-close",
+        aliases: &[],
+        doc: "Destroy the active non-buffer content; buffers must use :buffer-close.",
+        fun: content_close,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
     },
     TypableCommand {
         name: "buffer-close!",
@@ -6085,7 +6132,7 @@ pub(crate) fn apply_ui_requests(
                         }
                     };
                     helix_js::host::push_message(format!(
-                        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} popups / {} panels",
+                        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} providers / {} popups / {} panels",
                         report.name,
                         report.commands,
                         report.handlers,
@@ -6094,6 +6141,7 @@ pub(crate) fn apply_ui_requests(
                         report.scopes,
                         report.themes,
                         report.vars,
+                        report.providers,
                         report.popups,
                         report.panels
                     ));
@@ -6552,7 +6600,7 @@ fn plugin_unload(
         }
     };
     helix_js::host::push_message(format!(
-        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} popups / {} panels",
+        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} providers / {} popups / {} panels",
         report.name,
         report.commands,
         report.handlers,
@@ -6561,6 +6609,7 @@ fn plugin_unload(
         report.scopes,
         report.themes,
         report.vars,
+        report.providers,
         report.popups,
         report.panels
     ));

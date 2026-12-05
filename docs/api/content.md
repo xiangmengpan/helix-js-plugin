@@ -1,0 +1,71 @@
+# 内容协议与 ContentProvider（Phase B）
+
+Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变成真正的
+`pane -> ContentId -> ContentEntry` 内容表：
+
+- `LayoutTree` 不再持有 `components: HashMap<u64, Box<dyn Component>>`，
+  内容本体与元数据都在 `ContentRegistry`，pane 只保存 `ContentId`。
+- 内容可以没有 pane 指向（隐藏），例如关闭 pane 后的持久终端/面板。
+- buffer 仍是 `BufferLeaf` 显示的一个 `View`，不是 `Document`；`Document` 的生死由
+  `:bc` / `:bc!` 管理。
+
+## Pane 内容键
+
+| 键 | 作用 |
+|---|---|
+| `C-p b` | 把当前 buffer 放进活动 pane（替换内容；旧 buffer 只关 View） |
+| `C-p c` | 内容菜单：隐藏内容 + 当前可见非 buffer 内容 + 已注册 provider |
+| `C-p x` | 关闭 pane；buffer 只关 View，持久终端/面板隐藏 |
+| `C-p X` | 销毁非 buffer 内容；buffer 拒绝并提示 `:bc` |
+
+`:pane-close` 等价于 `C-p x`，`:content-close` 等价于 `C-p X`。
+`C-p x` 不会杀掉 buffer：Document 仍在 bufferline 和 buffer picker 里，可用
+`C-p b` 放回新 pane。
+
+## ContentProvider
+
+核心**不硬编码** `C-p g` / `C-p t`。terminal、filetree 等插件自己注册 provider：
+
+```js
+helix.content.register_provider({
+  id: "filetree",
+  title: "文件树",
+  kind: "panel",       // terminal | panel | custom
+  default_key: "g",    // 可选，单字符；不能占用核心 Pane 键
+  command: "filetree", // 已注册的 JS 命令
+});
+```
+
+- 只有插件加载后才存在对应默认键和菜单项；未加载 => 键不绑定、菜单不出现。
+- `id` 重复、`default_key` 与其它 provider 冲突、占用核心 Pane 键都会 throw。
+- `helix.content.unregister_provider(id)` 注销自己的 provider。
+- `helix.content.providers()` 返回当前 provider 列表。
+- 插件卸载按 owner 自动回收 provider；已打开的内容按内容 owner 清理。
+
+## 焦点/pane 快照
+
+`helix.pane.list()` 在原有 `kind`（Rust 组件类型名）之外增加稳定字段：
+
+- `content_id` / `content_kind`：`editor` / `buffer` / `terminal` / `panel` / `picker` / `custom`
+- `title`
+- `caps`：能力位
+- `provider`：内容 owner（插件名）
+
+旧 `kind` 保留，避免破坏现有插件；新代码应使用 `content_kind`。
+
+## 生命周期
+
+| 操作 | 结果 |
+|---|---|
+| `:bc` / `:bc!` | 关闭 Document；所有显示它的 View/pane 内容清理；bufferline 移除 |
+| `C-p x` | 关闭 View/pane；buffer Document 保留，持久非 buffer 内容隐藏 |
+| `C-p X` | 销毁活动 pane 的非 buffer 内容；buffer 拒绝 |
+| provider 插件卸载 | 回收 provider；对应内容按 owner 销毁 |
+
+隐藏内容可通过 `C-p c` 重新挂回活动 pane；活动 pane 是主编辑器时会先切一个新 pane。
+
+## 限制
+
+- 内容不能跨 pane 共享；一个 `ContentId` 同一时间只挂一个 pane。
+- 隐藏内容不跨会话恢复；Phase C 再考虑 JS 侧内容对象与通用视图。
+- 终端网格、编辑器文本区仍未暴露给 JS 绘制。

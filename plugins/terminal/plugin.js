@@ -137,6 +137,17 @@ helix.register_command("term-save", () => {
   helix.term_save(t.view_id);
 }, '把终端缓冲存成文件');
 
+// 内容提供者：核心不硬编码 C-p t；只有本插件加载时才出现该键/菜单项。
+if (helix.content && helix.content.register_provider) {
+  helix.content.register_provider({
+    id: "terminal",
+    title: "终端",
+    kind: "terminal",
+    default_key: "t",
+    command: "hterm",
+  });
+}
+
 // ============================ 事件 ============================
 
 // 终端退出（pty 进程结束）→ 清理浮动单例引用

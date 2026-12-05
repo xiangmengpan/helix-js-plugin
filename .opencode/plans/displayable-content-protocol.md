@@ -1,6 +1,6 @@
 # 通用可显示对象协议（Displayable / PaneContent）
 
-> 状态：Phase A 已完成（影子协议，验证通过）；Phase B+ 未开始。
+> 状态：Phase A 已完成（影子协议，验证通过）；Phase B 已实现（内容表、provider、内容菜单，验证通过）；Phase C+ 未开始。
 > 前置：先完成 `pane-mode-consolidation` Phase 4 的收尾（3 个仍用 `<C-p>r` 的旧测试）。  
 > 目标：把「布局槽位（pane）」和「显示内容（content）」拆开，让 editor、terminal、filetree、picker、插件面板都能作为同一种可显示对象被 `C-p` 管理；不要求它们都变成 Document，也不要求 v1 达到 Emacs 的 buffer 语义。  
 > v2 修订：core 不再硬编码 `C-p g` / `C-p t`；filetree/terminal 由 content provider 注册；明确 `:bc` / `C-p x` / `C-p X` 三层生命周期。
@@ -734,7 +734,7 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
     在 154.63s 内完成，`harness_util` 抖动测试在满并行下也通过。
   - 结论：Phase A 无产品行为回归；不宣称全量集成 100% 绿。
 
-### Phase B：真正拆 id + 内容切换（2–3 天）
+### Phase B：真正拆 id + 内容切换（已完成 2026-12-05）
 
 目标：用户可见的 content 能力。
 
@@ -763,6 +763,57 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
   - `:bc` 关闭 buffer 后，所有显示它的 pane 清理，bufferline 移除；
   - `C-p x` 关闭 buffer pane 后，Document 仍在 bufferline / `space-b`；
   - 关闭最后一个 pane 的边界行为。
+
+**Phase B 实现记录**
+
+- 所有权：`LayoutTree::components` 已删除；`pane_content: HashMap<u64, ContentId>` +
+  `contents: ContentRegistry` 成为唯一存储。`ContentEntry` 直接持有
+  `Box<dyn Component>`，`ContentRegistry::insert(component)` 从
+  `Displayable` 自动推导 kind/title/caps/owner。
+- 布局 API：新增 `attach_content` / `detach_content` / `attach_content_id` /
+  `replace_content` / `remove_content` / `component` / `component_mut` /
+  `pane_of_content` / `insert_content` / `detach_pane`；`remove` 先 detach 再销毁。
+  `swap` 只交换 `pane_content` 映射。
+- 实际妥协：`LayoutTree::split*` 仍接收 `Box<dyn Component>`，插入时自动生成
+  `ContentId`；没有强制改成 `Box<dyn Displayable>`。`Displayable` 通过
+  `Component::as_displayable()` 可选暴露，非实现者按 `Custom` 处理。
+- Pane 键：`C-p b` 把当前 buffer 放入当前 pane；`C-p c` 内容菜单（隐藏内容、
+  可见非 buffer 内容、已注册 provider）；`C-p x` 关闭 pane（buffer 关 View，
+  Document 留在 bufferline；持久内容改为隐藏）；`C-p X` 销毁非 buffer 内容，
+  buffer 内容拒绝并提示 `:bc` / `:bc!`。`C-p c` 打开菜单时先退出 Pane，
+  避免 `Enter`/`Esc` 被 Pane 路由吞掉；持久终端 `x` 隐藏后可从菜单恢复。
+- Provider：`helix.content.register_provider/unregister_provider/providers`；
+  provider 可声明 `default_key`，core 不硬编码 `g` / `t`。注册时拒绝 core Pane
+  键和 provider 间重复键；插件卸载清理 provider。filetree 声明 `g`，terminal
+  声明 `t`，都带 `if (helix.content && ...)` 兼容保护。
+- 命令：新增 `:pane-close` / `:content-close`，与 `:bc` 语义分离。
+- 旧终端测试 `plugin_split_terminal_leaf` / `plugin_terminal_reopen_after_close`
+  从 `C-p x` 改为 `C-p X`（新语义：`x` 隐藏持久终端，`X` 销毁）。
+- `:bc` / 任意 Document 关闭后，`Application::render` 渲染前调用
+  `prune_stale_buffer_contents` 回收所有指向已删除 View 的 BufferLeaf
+  （O(pane 数) 的 Rust 检查，不经过 JS）。
+- 快照：`pane.list()` 保留旧 `kind`，新增 `content_id` / `content_kind` /
+  `title` / `caps` / `provider`。
+- 未在 Phase B 完成（明确留到 Phase C）：`pane.set_content`、`content.attach/detach`、
+  JS `content.list/get/describe/close`、隐藏内容跨重启恢复、`on_focus`/`on_blur`
+  的集中调用、任意内容跨 pane 共享。
+- 验证：
+  - `cargo test --workspace --lib`：**1034 passed / 10 ignored / 0 failed**。
+  - `cargo test -p helix-js`：305 passed / 8 ignored，doc-test 1 passed。
+  - `cargo test -p helix-term --features integration --test integration test::content`：
+    5 passed（buffer `C-p X` 拒绝、provider 动态键/菜单、无 filetree 时无 core `g`、
+    `:bc` 关闭 Document 后回收所有 BufferLeaf 且不留悬空 view、终端 `x` 隐藏后
+    通过 `C-p c` 恢复）。
+  - `cargo test -p helix-term --features integration --test integration test::pane_modes`：
+    25 passed（无回归）。
+  - `cargo xtask api-check`：250 成员 / 22 命名空间 / 31 事件；242 个实现函数；
+    26 个受保护 API / 3 种能力；runtime 镜像 28 文件一致。
+  - `tsc --noEmit -p plugins/jsconfig.json`、`cargo fmt --all --check`、
+    `cargo clippy -p helix-js -p helix-term --lib -- -D warnings`、`git diff --check`：
+    通过。
+- 全量 `cargo integration-test`：**511 passed / 4 failed / 515 total**。4 个失败均为
+  既存问题（`plugin_input_multiline` 1 个 + `server_arsenal` 3 个），与内容协议无关；
+  5 个 `test::content::*` 全部通过。
 
 ### Phase C：leaf 0 / rail / JS 统一（2 天）
 

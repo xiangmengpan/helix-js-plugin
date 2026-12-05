@@ -326,14 +326,18 @@ async fn plugin_split_terminal_leaf() -> anyhow::Result<()> {
                     assert!(status.as_ref().starts_with("id:"), "split returns leaf id");
                 }),
             ),
-            // 终端叶子:Esc 切 normal → C-p 进 Pane 模式 → x 关闭(关闭唯一途径)
+            // 终端叶子:Esc 切 normal → C-p 进 Pane 模式 → X 销毁(终端是持久内容；
+            // 小写 x 只隐藏，仍会留在内容表里)
             (
-                Some("<esc><C-p>x<esc>"),
+                Some("<esc><C-p>X<esc>"),
                 Some(&|app| {
                     let has_term = app.compositor.has_component(std::any::type_name::<
                         helix_term::ui::plugin_terminal::PluginTerminal,
                     >());
-                    assert!(!has_term, "window 模式 x should close the terminal leaf");
+                    assert!(
+                        !has_term,
+                        "window 模式 X should destroy the terminal content"
+                    );
                 }),
             ),
             // 面板叶子可穿透按键——用 close_leaf 命令关闭

@@ -1246,6 +1246,35 @@ impl Compositor {
         }
     }
 
+    /// `:bc` 等 Document 级关闭后，清理 `<doc>` 上所有已失效的 `BufferLeaf`。
+    /// `Editor::close_document` 只关 `editor.tree` 里的 View；如果布局树还挂着
+    /// 对应 `BufferLeaf`，下一帧会 render 一个已删除的 View。这里按 view 存活
+    /// 情况回收叶子，Document 的关闭语义仍由 `:bc` / `:bc!` 决定。
+    pub fn prune_stale_buffer_contents(
+        &mut self,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) {
+        let stale: Vec<u64> = self
+            .main_tree
+            .leaf_ids()
+            .into_iter()
+            .filter(|id| {
+                self.main_tree
+                    .view_id_of(*id)
+                    .is_some_and(|vid| !editor.tree.contains(vid))
+            })
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        for id in stale {
+            self.remove_buffer_leaf(editor, id, js.as_deref_mut());
+        }
+        self.sync_layout_cache(js);
+        self.sync_editor_focus(editor);
+    }
+
     /// 关闭一个 BufferLeaf 叶子：同步移除其在 editor.tree 中注册的 view
     /// （否则 tree.traverse 仍视为“文档被其他窗口显示”，remove_empty_scratch 等误判）。
     pub fn remove_buffer_leaf(
@@ -1298,6 +1327,270 @@ impl Compositor {
             self.remove_leaf(id, js);
             self.sync_editor_focus(editor);
         }
+    }
+
+    /// `C-p b`：把当前编辑器 buffer 放进活动 pane（替换当前内容）。
+    ///
+    /// 旧 buffer 内容只关 View，Document 留在 bufferline；持久终端/面板被替换时
+    /// 保持隐藏，不销毁 pty/面板状态。
+    pub fn put_current_buffer_in_pane(
+        &mut self,
+        editor: &mut Editor,
+        js: Option<&mut helix_js::host::JsHost>,
+    ) -> bool {
+        let pane = self.main_tree.active();
+        if pane == 0 {
+            editor.set_status("当前是主编辑器 pane；先聚焦到其他 pane 再 C-p b");
+            return false;
+        }
+        let Some(doc_id) = editor.tree.try_get(editor.tree.focus).map(|v| v.doc) else {
+            editor.set_status("当前没有可放入 pane 的 buffer");
+            return false;
+        };
+        let old = self
+            .main_tree
+            .content_entry_of(pane)
+            .map(|entry| (entry.kind, entry.caps));
+        if matches!(
+            old.map(|(kind, _)| kind),
+            Some(crate::ui::displayable::ContentKind::Editor)
+        ) {
+            editor.set_status("主编辑器 pane 不能被 buffer 替换");
+            return false;
+        }
+
+        let gutters = editor.config().gutters.clone();
+        let cur = editor
+            .tree
+            .try_get(editor.tree.focus)
+            .filter(|v| v.doc == doc_id)
+            .cloned();
+        let view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
+        let vid = editor.tree.register_flat(view);
+        if let Some(doc) = editor.document_mut(doc_id) {
+            doc.ensure_view_init(vid);
+            doc.mark_as_focused();
+        }
+
+        // 旧 buffer 的 View 必须先注销，否则 EditorView 会把它当成未认领 view 再画一遍。
+        if matches!(
+            old.map(|(kind, _)| kind),
+            Some(crate::ui::displayable::ContentKind::Buffer)
+        ) {
+            if let Some(old_vid) = self.main_tree.view_id_of(pane) {
+                if editor.tree.contains(old_vid) {
+                    editor.close(old_vid);
+                }
+            }
+        }
+        let destroy_old = !matches!(
+            old,
+            Some((kind, caps))
+                if kind != crate::ui::displayable::ContentKind::Buffer
+                    && caps.contains(crate::ui::displayable::ContentCaps::PERSISTENT)
+        );
+        let new_id = self
+            .main_tree
+            .insert_content(Box::new(crate::ui::BufferLeaf { view_id: vid }));
+        self.main_tree.replace_content(pane, new_id, destroy_old);
+        self.sync_editor_focus(editor);
+        self.sync_layout_cache(js);
+        true
+    }
+
+    /// `C-p x`：关闭活动 pane。buffer 只关 View；持久终端/面板只隐藏，pane 消失。
+    pub fn hide_active_pane(
+        &mut self,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) {
+        let pane = self.main_tree.active();
+        if pane == 0 {
+            editor.set_status("主编辑器 pane 不能关闭");
+            return;
+        }
+        if self.main_tree.is_rail(pane) {
+            self.close_rail(pane, js.as_deref_mut());
+            self.sync_editor_focus(editor);
+            return;
+        }
+        let kind = self.main_tree.content_kind_of(pane);
+        let persistent = self.main_tree.content_entry_of(pane).is_some_and(|entry| {
+            entry
+                .caps
+                .contains(crate::ui::displayable::ContentCaps::PERSISTENT)
+        });
+        match kind {
+            Some(crate::ui::displayable::ContentKind::Buffer) => {
+                self.remove_buffer_leaf(editor, pane, js);
+            }
+            Some(crate::ui::displayable::ContentKind::Editor) => {
+                editor.set_status("主编辑器 pane 不能关闭");
+            }
+            Some(_) if persistent => {
+                self.main_tree.detach_pane(pane);
+                self.sync_editor_focus(editor);
+                self.sync_layout_cache(js);
+                editor.set_status("内容已隐藏；C-p c 可恢复（C-p X 才会销毁）");
+            }
+            Some(_) => {
+                self.remove_leaf(pane, js);
+                self.sync_editor_focus(editor);
+            }
+            None => {}
+        }
+    }
+
+    /// `C-p X`：销毁活动 pane 的非 buffer 内容。buffer 内容拒绝并指向 `:bc`。
+    pub fn kill_active_content(
+        &mut self,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) {
+        let pane = self.main_tree.active();
+        let kind = self.main_tree.content_kind_of(pane);
+        match kind {
+            Some(crate::ui::displayable::ContentKind::Buffer) => {
+                editor.set_status("buffer 内容不能单独销毁；关闭 buffer 请用 :bc / :bc!");
+                return;
+            }
+            Some(crate::ui::displayable::ContentKind::Editor) | None => {
+                editor.set_status("主编辑器内容不能销毁");
+                return;
+            }
+            Some(_) => {}
+        }
+        if self.main_tree.is_rail(pane) {
+            self.close_rail(pane, js.as_deref_mut());
+        } else {
+            self.remove_leaf(pane, js);
+        }
+        self.sync_editor_focus(editor);
+    }
+
+    /// 打开 `C-p c` 内容菜单：隐藏的非 buffer 内容 + 当前可见非 buffer 内容 + provider。
+    pub fn open_content_menu(&mut self, cx: &mut Context) {
+        use crate::ui::content_menu::{ContentMenu, ContentMenuEntry};
+        use crate::ui::displayable::ContentKind;
+
+        let mut entries = Vec::new();
+        for id in self.main_tree.hidden_content_ids() {
+            let Some(entry) = self.main_tree.contents().get(id) else {
+                continue;
+            };
+            if entry.kind == ContentKind::Buffer || entry.kind == ContentKind::Editor {
+                continue;
+            }
+            entries.push(ContentMenuEntry::Hidden {
+                id,
+                title: entry.title.clone(),
+                kind: entry.kind,
+            });
+        }
+        for pane in self.main_tree.leaf_ids() {
+            if pane == 0 {
+                continue;
+            }
+            let Some(entry) = self.main_tree.content_entry_of(pane) else {
+                continue;
+            };
+            if entry.kind == ContentKind::Buffer || entry.kind == ContentKind::Editor {
+                continue;
+            }
+            entries.push(ContentMenuEntry::Visible {
+                pane,
+                title: entry.title.clone(),
+                kind: entry.kind,
+            });
+        }
+        if let Some(host) = cx.js.as_deref() {
+            for provider in helix_js::content_api::providers(host.state()) {
+                entries.push(ContentMenuEntry::Provider(provider));
+            }
+        }
+        if entries.is_empty() {
+            cx.editor
+                .set_status("没有可切换的内容；插件可用 helix.content.register_provider 注册");
+            return;
+        }
+        eprintln!("[dbg] content menu entries={}", entries.len());
+        // 内容菜单是模态层：先退出 Pane，否则 Enter/Esc 会被 Pane 路由吞掉。
+        self.set_pane_mode(PaneMode::Normal, cx);
+        self.push(Box::new(ContentMenu::new(entries)));
+    }
+
+    /// 执行内容菜单选择（菜单层已先关闭）。
+    pub fn run_content_menu_entry(
+        &mut self,
+        entry: crate::ui::content_menu::ContentMenuEntry,
+        cx: &mut Context,
+    ) {
+        use crate::ui::content_menu::ContentMenuEntry;
+        match entry {
+            ContentMenuEntry::Hidden { id, .. } => {
+                self.restore_hidden_content(id, cx.editor, cx.js.as_deref_mut());
+            }
+            ContentMenuEntry::Visible { pane, .. } => {
+                self.focus_leaf(pane, cx.js.as_deref_mut());
+                self.sync_editor_focus(cx.editor);
+            }
+            ContentMenuEntry::Provider(provider) => {
+                match crate::commands::typed::run_plugin_command(cx, &provider.command, &[]) {
+                    Ok(true) => {}
+                    Ok(false) => cx.editor.set_error(format!(
+                        "provider '{}' 的命令 '{}' 未注册",
+                        provider.id, provider.command
+                    )),
+                    Err(err) => cx
+                        .editor
+                        .set_error(format!("provider '{}' 运行失败: {err}", provider.id)),
+                }
+            }
+        }
+    }
+
+    /// 把隐藏内容挂回活动 pane；活动 pane 是主编辑器时先切一个新 pane。
+    pub fn restore_hidden_content(
+        &mut self,
+        id: crate::ui::content::ContentId,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) {
+        let Some(entry) = self.main_tree.contents().get(id) else {
+            editor.set_status("内容已不存在");
+            return;
+        };
+        if entry.kind == crate::ui::displayable::ContentKind::Buffer
+            || entry.kind == crate::ui::displayable::ContentKind::Editor
+        {
+            editor.set_status("buffer 内容请在 bufferline / C-p b 中处理");
+            return;
+        }
+        let active = self.main_tree.active();
+        let pane = if active == 0 {
+            let Some(new_pane) = self.split_leaf(
+                crate::ui::layout::SplitDir::H,
+                false,
+                Box::new(crate::ui::content_menu::ContentPlaceholder),
+                js.as_deref_mut(),
+            ) else {
+                editor.set_error("无法为新内容创建 pane");
+                return;
+            };
+            new_pane
+        } else {
+            active
+        };
+        let old_persistent = self.main_tree.content_entry_of(pane).is_some_and(|entry| {
+            entry.kind != crate::ui::displayable::ContentKind::Buffer
+                && entry
+                    .caps
+                    .contains(crate::ui::displayable::ContentCaps::PERSISTENT)
+        });
+        self.main_tree.replace_content(pane, id, !old_persistent);
+        self.main_tree.focus(pane);
+        self.sync_editor_focus(editor);
+        self.sync_layout_cache(js);
     }
 
     /// 关闭 rail(专用:x/ClosePanel 落在 rail 上;LayoutTree.remove 对 rail 免疫)
@@ -1879,6 +2172,30 @@ impl Compositor {
         }
         let active = self.main_tree.active();
         let floating = self.main_tree.is_leaf_floating(active);
+        if let Some(c) = ch {
+            let provider = cx
+                .js
+                .as_deref()
+                .and_then(|host| helix_js::content_api::provider_for_key(host.state(), c));
+            if let Some(provider) = provider {
+                return match crate::commands::typed::run_plugin_command(cx, &provider.command, &[])
+                {
+                    Ok(true) => true,
+                    Ok(false) => {
+                        cx.editor.set_error(format!(
+                            "provider '{}' 的命令 '{}' 未注册",
+                            provider.id, provider.command
+                        ));
+                        true
+                    }
+                    Err(err) => {
+                        cx.editor
+                            .set_error(format!("provider '{}' 运行失败: {err}", provider.id));
+                        true
+                    }
+                };
+            }
+        }
         match ch {
             Some(c @ ('h' | 'j' | 'k' | 'l')) => self.window_mode_focus(c, cx),
             Some('H') if floating => self.main_tree.float_nudge(active, -0.02, 0.0),
@@ -1896,7 +2213,23 @@ impl Compositor {
             Some('D') => self.window_mode_split('D', cx),
             Some('R') => self.window_mode_split('R', cx),
             Some('T') => self.open_full_width_terminal(cx),
-            Some('x') => self.window_mode_close(cx),
+            Some('b') => {
+                self.put_current_buffer_in_pane(cx.editor, cx.js.as_deref_mut());
+            }
+            Some('c') => self.open_content_menu(cx),
+            Some('x') => {
+                let layer_ui = self.layers.iter().any(|l| {
+                    let t = l.type_name();
+                    t.contains("::plugin_terminal::PluginTerminal")
+                        || t.contains("::plugin_panel::PluginPanel")
+                });
+                if layer_ui {
+                    self.window_mode_close(cx);
+                } else {
+                    self.hide_active_pane(cx.editor, cx.js.as_deref_mut());
+                }
+            }
+            Some('X') => self.kill_active_content(cx.editor, cx.js.as_deref_mut()),
             Some('f') => self.window_mode_zoom(cx.js.as_deref_mut()),
             Some('z') => self.window_mode_minimize(cx.js.as_deref_mut()),
             Some('r') => {
@@ -2206,6 +2539,11 @@ impl Compositor {
                     "pinned": false,
                     "stack": stack,
                     "view_id": self.main_tree.view_id_of(l.id).map(|v| v.as_u64()),
+                    "content_id": self.main_tree.content_id_of(l.id).map(|c| c.as_u64()),
+                    "content_kind": self.main_tree.content_kind_of(l.id).map(|k| k.as_str()),
+                    "title": self.main_tree.content_entry_of(l.id).map(|e| e.title.clone()).unwrap_or_default(),
+                    "caps": self.main_tree.content_entry_of(l.id).map(|e| e.caps.bits()).unwrap_or(0),
+                    "provider": self.main_tree.content_entry_of(l.id).and_then(|e| e.owner.clone()),
                     "area": { "x": r.x, "y": r.y, "w": r.width, "h": r.height },
                 })
             })
@@ -2222,6 +2560,11 @@ impl Compositor {
                 "pinned": f.pinned,
                 "z": f.z,
                 "view_id": self.main_tree.view_id_of(f.id).map(|v| v.as_u64()),
+                "content_id": self.main_tree.content_id_of(f.id).map(|c| c.as_u64()),
+                "content_kind": self.main_tree.content_kind_of(f.id).map(|k| k.as_str()),
+                "title": self.main_tree.content_entry_of(f.id).map(|e| e.title.clone()).unwrap_or_default(),
+                "caps": self.main_tree.content_entry_of(f.id).map(|e| e.caps.bits()).unwrap_or(0),
+                "provider": self.main_tree.content_entry_of(f.id).and_then(|e| e.owner.clone()),
                 "rect": { "x": f.x, "y": f.y, "w": f.w, "h": f.h },
                 "area": { "x": r.x, "y": r.y, "w": r.width, "h": r.height },
             }));

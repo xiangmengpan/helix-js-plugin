@@ -42,6 +42,11 @@ const DOC = process.env.HELIX_DOC_OVERRIDE || "docs/plugin-api.md";
 /// api-check 的成员解析只看 `.function(...)` ⇒ 这里显式放行。
 const PROPERTY_ALLOW = new Set(["api_version", "permissions"]);
 
+/// **启动期注入、不在 API 注册表里的名字**。
+/// `helix.setup` 由 `helix-js/src/setup.rs` 在构建 bootstrap 环境时挂载,
+/// 用户配置文档必须能提到它,但它刻意不进入 `api.rs`。
+const BOOTSTRAP_ALLOW = new Set(["setup"]);
+
 /// **插件补的名字**(注册表没有,但运行时确实存在 —— 见 api-check 的同类处理)。
 /// 文档提到它们是合法的;新增时请同时在 `plugins/*/plugin.js` 里找到赋值处。
 const PLUGIN_PROVIDED = new Set([
@@ -129,7 +134,7 @@ section("── ① 文档里点不到的名字(死名字 / 手误)──");
   for (const name of [...mentions].sort()) {
     if (flat.has(name) || qualified.has(name) || namespaces.has(name)) continue;
     if (callables.has(name)) continue;
-    if (PROPERTY_ALLOW.has(name) || PLUGIN_PROVIDED.has(name)) continue;
+    if (PROPERTY_ALLOW.has(name) || PLUGIN_PROVIDED.has(name) || BOOTSTRAP_ALLOW.has(name)) continue;
     dead.push(name);
   }
   if (dead.length) {

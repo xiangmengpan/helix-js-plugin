@@ -324,6 +324,21 @@ interface VarInfo {
   owner: string | null;
 }
 
+type ContentProviderKind = "terminal" | "panel" | "custom";
+
+/** `helix.content.register_provider` 返回的 provider 描述。 */
+interface ContentProviderInfo {
+  id: string;
+  title: string;
+  kind: ContentProviderKind;
+  /** 单字符；`C-p <key>` 直接触发。核心 Pane 键位不可占用 */
+  default_key: string | null;
+  /** 触发时运行的 JS 命令名 */
+  command: string;
+  /** 注册插件；核心/匿名调用为 null */
+  owner: string | null;
+}
+
 type HelixObjectKind =
   | "buffer"
   | "window"
@@ -1265,6 +1280,25 @@ interface Helix {
     override(name: string, fn: (ctx: CommandContext) => void, doc?: string): CommandInfo;
     /** 执行 JS 命令；native 命令暂不支持，会 throw（Phase 3b） */
     run(name: string, ctx?: CommandContext): void;
+  };
+
+  /** 内容提供者（Phase B）。
+   *
+   *  核心不硬编码 terminal/filetree 键位：插件注册 provider 并声明可选
+   *  `default_key`。provider 未加载 => 该键/菜单项不存在。 */
+  content: {
+    /** 注册 provider；id/default_key 冲突或占用核心 Pane 键会 throw */
+    register_provider(options: {
+      id: string;
+      title: string;
+      kind?: ContentProviderKind;
+      default_key?: string;
+      command: string;
+    }): ContentProviderInfo;
+    /** 注销自己注册的 provider；成功返回 true */
+    unregister_provider(id: string): boolean;
+    /** 当前已注册的 provider */
+    providers(): ContentProviderInfo[];
   };
 
   /** JS 层变量（Phase 5）。

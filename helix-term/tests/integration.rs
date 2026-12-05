@@ -20,6 +20,7 @@ mod test {
     mod buffer_order;
     mod command_line;
     mod commands;
+    mod content;
     mod filetree;
     mod folding;
     mod movement;

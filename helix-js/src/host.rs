@@ -81,6 +81,8 @@ pub struct HostState {
     pub(crate) native_commands: RefCell<String>,
     /// 核心 keymap 展开快照 JSON；`helix.keymap.list/lookup/layers` 读取。
     pub(crate) keymaps: RefCell<String>,
+    /// 内容提供者注册表（`helix.content.register_provider`）。核心不硬编码插件键位。
+    pub(crate) content_providers: RefCell<Vec<crate::content_api::ContentProviderInfo>>,
     /// 折叠快照 JSON（`helix.fold.list()` 读；helix-term 每帧写，与 buffers 同款）
     pub(crate) folds: RefCell<String>,
     /// 布局用的折叠快照（按路径；`helix.layout.get/save` 并进布局 JSON）
@@ -357,6 +359,7 @@ impl JsHost {
             windows: RefCell::new(String::new()),
             native_commands: RefCell::new(String::new()),
             keymaps: RefCell::new(String::new()),
+            content_providers: RefCell::new(Vec::new()),
             folds: RefCell::new(String::new()),
             layout_folds: RefCell::new(String::new()),
             layout: RefCell::new(String::new()),

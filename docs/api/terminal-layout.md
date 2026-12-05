@@ -134,6 +134,10 @@ helix.pane.minimize(g.id, true); // 整组折成底部一条横条，兄弟占�
 - `pane.list()` 里组条目的 `kind` 是 `"group"`、`place` 是 `"group"`，带 `children`（直接子节点）
   与 `leaves`（组内全部叶子）以及 `area`（包围盒，与鼠标坐标同一坐标系）。
 - 键盘：Pane 模式里 `d`/`v` 切**当前窗口**（水平/垂直），`D`/`R` 在**整个区域**上切（新窗贴底边/右边）。
+- 内容：`b` 把当前 buffer 放进活动 pane，`c` 打开内容菜单，`x` 关闭 pane（buffer 只关
+  View，持久终端/面板隐藏），`X` 销毁非 buffer 内容（buffer 拒绝并提示 `:bc`）。
+  核心不硬编码 `g`/`t`；filetree/terminal 插件通过 `helix.content.register_provider`
+  声明默认键，未加载时对应键不存在。
 - 现成命令（内置 terminal 插件）：`:hterm-root` = 底部**整宽**终端，`:vterm-root` = 右侧**整高**终端
   （都是 `open_terminal({..., at:"root"})`）。想一键化在 `plugins/init.js` 里加一行
   `helix.map("normal", "space-t", "hterm-root")`。

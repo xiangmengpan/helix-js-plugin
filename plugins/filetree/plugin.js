@@ -2172,6 +2172,17 @@ if (typeof helix !== "undefined") {
     if (panel) enter_grep(panel, q);
   }, "内容搜索（rg）：:filetree-search <关键词>", '内容搜索');
 
+  // 内容提供者：核心不硬编码 C-p g；只有本插件加载时才出现该键/菜单项。
+  if (helix.content && helix.content.register_provider) {
+    helix.content.register_provider({
+      id: "filetree",
+      title: "文件树",
+      kind: "panel",
+      default_key: "g",
+      command: "filetree",
+    });
+  }
+
   helix.on("buffer-open", on_buffer_open);
   helix.on("buffer-close", on_buffer_close);
   helix.on("lsp-diagnostics", on_lsp_diagnostics);

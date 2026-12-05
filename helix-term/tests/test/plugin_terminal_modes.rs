@@ -352,7 +352,8 @@ async fn plugin_terminal_reopen_after_close() -> anyhow::Result<()> {
     assert!(app.compositor.floating().is_some(), "第一次 :term 应浮动");
     assert_status_not_error(&app.editor);
 
-    // Esc 切 terminal normal → C-p 进 Pane 模式 → x 关闭叶子(终端关闭唯一途径)
+    // Esc 切 terminal normal → C-p 进 Pane 模式 → X 销毁终端内容
+    // (持久终端用小写 x 只会隐藏；销毁走 X)
     for key_event in parse_macro("<esc>")? {
         tx.send(Ok(Event::Key(KeyEvent::from(key_event))))?;
     }
@@ -371,7 +372,7 @@ async fn plugin_terminal_reopen_after_close() -> anyhow::Result<()> {
         app.compositor.pane_mode(),
         app.compositor.layout_tree().active()
     );
-    for key_event in parse_macro("x<esc>")? {
+    for key_event in parse_macro("X<esc>")? {
         tx.send(Ok(Event::Key(KeyEvent::from(key_event))))?;
     }
     app.event_loop_until_idle(&mut rx_stream).await;
@@ -383,7 +384,7 @@ async fn plugin_terminal_reopen_after_close() -> anyhow::Result<()> {
     }
     assert!(
         !app.compositor.has_component(term_type),
-        "window 模式 x 应关闭终端"
+        "window 模式 X 应销毁终端内容"
     );
 
     for key_event in parse_macro(":term<ret>")? {

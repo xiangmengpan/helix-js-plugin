@@ -1,0 +1,193 @@
+//! `C-p c` 内容菜单：列出隐藏的非 buffer 内容与已注册 provider。
+//!
+//! 只做选择/转发；真正的 attach/focus/命令执行由 `Compositor` 完成。
+
+use helix_view::graphics::{CursorKind, Rect};
+use tui::buffer::Buffer as Surface;
+
+use crate::compositor::{Component, Context, Event, EventResult};
+use crate::ui::content::ContentId;
+use crate::ui::displayable::ContentKind;
+use helix_js::content_api::ContentProviderInfo;
+
+#[derive(Debug, Clone)]
+pub enum ContentMenuEntry {
+    Hidden {
+        id: ContentId,
+        title: String,
+        kind: ContentKind,
+    },
+    Visible {
+        pane: u64,
+        title: String,
+        kind: ContentKind,
+    },
+    Provider(ContentProviderInfo),
+}
+
+impl ContentMenuEntry {
+    fn label(&self) -> String {
+        match self {
+            ContentMenuEntry::Hidden { title, kind, .. } => {
+                format!("隐藏 {} · {}", kind.as_str(), title)
+            }
+            ContentMenuEntry::Visible { title, kind, .. } => {
+                format!("当前 {} · {}", kind.as_str(), title)
+            }
+            ContentMenuEntry::Provider(p) => format!(
+                "打开 {} · {}{}",
+                p.kind,
+                p.title,
+                p.default_key
+                    .map(|c| format!("  (C-p {c})"))
+                    .unwrap_or_default()
+            ),
+        }
+    }
+}
+
+pub struct ContentMenu {
+    entries: Vec<ContentMenuEntry>,
+    cursor: usize,
+}
+
+impl ContentMenu {
+    pub fn new(entries: Vec<ContentMenuEntry>) -> Self {
+        Self { entries, cursor: 0 }
+    }
+
+    fn move_up(&mut self) {
+        if self.cursor > 0 {
+            self.cursor -= 1;
+        }
+    }
+
+    fn move_down(&mut self) {
+        if self.cursor + 1 < self.entries.len() {
+            self.cursor += 1;
+        }
+    }
+
+    fn selected(&self) -> Option<ContentMenuEntry> {
+        self.entries.get(self.cursor).cloned()
+    }
+}
+
+impl Component for ContentMenu {
+    fn handle_event(&mut self, event: &Event, _cx: &mut Context) -> EventResult {
+        use helix_view::input::KeyCode;
+        let Event::Key(key) = event else {
+            return EventResult::Consumed(None);
+        };
+        match key.code {
+            KeyCode::Esc => EventResult::Consumed(Some(Box::new(|compositor, _cx| {
+                compositor.pop();
+            }))),
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.move_up();
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+                self.move_down();
+                EventResult::Consumed(None)
+            }
+            KeyCode::Enter => {
+                let Some(entry) = self.selected() else {
+                    return EventResult::Consumed(None);
+                };
+                EventResult::Consumed(Some(Box::new(move |compositor, cx| {
+                    compositor.pop();
+                    compositor.run_content_menu_entry(entry, cx);
+                })))
+            }
+            _ => EventResult::Consumed(None),
+        }
+    }
+
+    fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {
+        let width = self
+            .entries
+            .iter()
+            .map(|e| e.label().chars().count() as u16 + 4)
+            .max()
+            .unwrap_or(20)
+            .clamp(20, viewport.0.max(20));
+        let height = (self.entries.len() as u16 + 2).clamp(3, viewport.1.max(3));
+        Some((width, height))
+    }
+
+    fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
+        let theme = &cx.editor.theme;
+        let bg = theme
+            .try_get("ui.menu")
+            .unwrap_or_else(|| theme.get("ui.text"));
+        let selected = theme.get("ui.menu.selected");
+        let width = area.width.min(
+            self.entries
+                .iter()
+                .map(|e| e.label().chars().count() as u16 + 4)
+                .max()
+                .unwrap_or(20)
+                .max(20),
+        );
+        let height = (self.entries.len() as u16 + 2).min(area.height).max(3);
+        let rect = Rect::new(
+            area.x + area.width.saturating_sub(width) / 2,
+            area.y + area.height.saturating_sub(height) / 2,
+            width,
+            height,
+        );
+        surface.clear_with(rect, bg);
+        surface.set_stringn(
+            rect.x + 1,
+            rect.y,
+            " 内容 ",
+            rect.width.saturating_sub(2) as usize,
+            theme.get("ui.text"),
+        );
+        let visible = rect.height.saturating_sub(2) as usize;
+        let scroll = self.cursor.saturating_sub(visible.saturating_sub(1));
+        for (row, entry) in self.entries.iter().skip(scroll).take(visible).enumerate() {
+            let style = if scroll + row == self.cursor {
+                selected
+            } else {
+                bg
+            };
+            let y = rect.y + 1 + row as u16;
+            surface.set_stringn(
+                rect.x + 1,
+                y,
+                &entry.label(),
+                rect.width.saturating_sub(2) as usize,
+                style,
+            );
+        }
+    }
+
+    fn cursor(
+        &self,
+        _area: Rect,
+        _ctx: &helix_view::Editor,
+    ) -> (Option<helix_core::Position>, CursorKind) {
+        (None, CursorKind::Hidden)
+    }
+
+    fn type_name(&self) -> &'static str {
+        "ContentMenu"
+    }
+}
+
+/// 仅用于给 `split_leaf` 占位；随后立刻被 `replace_content` 销毁。
+pub(crate) struct ContentPlaceholder;
+
+impl Component for ContentPlaceholder {
+    fn handle_event(&mut self, _event: &Event, _cx: &mut Context) -> EventResult {
+        EventResult::Ignored(None)
+    }
+
+    fn render(&mut self, _area: Rect, _surface: &mut Surface, _cx: &mut Context) {}
+
+    fn type_name(&self) -> &'static str {
+        "ContentPlaceholder"
+    }
+}

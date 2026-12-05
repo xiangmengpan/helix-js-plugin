@@ -1954,6 +1954,30 @@ pub static API: &[Entry] = &[
     ),
     // ── keymap：核心 keymap 只读快照（`helix.keymap.list/lookup/layers`）
     e(
+        Target::Ns("content"),
+        "register_provider",
+        1,
+        crate::content_api::js_content_register_provider,
+        "js_content_register_provider",
+        &[],
+    ),
+    e(
+        Target::Ns("content"),
+        "unregister_provider",
+        1,
+        crate::content_api::js_content_unregister_provider,
+        "js_content_unregister_provider",
+        &[],
+    ),
+    e(
+        Target::Ns("content"),
+        "providers",
+        0,
+        crate::content_api::js_content_providers,
+        "js_content_providers",
+        &[],
+    ),
+    e(
         Target::Ns("keymap"),
         "list",
         1,
@@ -2066,6 +2090,7 @@ pub static ATTACH: &[Attach] = &[
     Attach::Ns("pane"),
     Attach::Ns("icons"),
     Attach::Ns("keymap"),
+    Attach::Ns("content"),
     Attach::Ns("dialog"),
     Attach::Ns("fuzzy"),
     Attach::Ns("stack"),
