@@ -1078,3 +1078,56 @@ npx --yes -p typescript@5.6.3 tsc --noEmit -p plugins/jsconfig.json  # Phase C
 - `:bc` 关 buffer，`C-p x` 关 pane/View，`C-p X` 关非 buffer 内容，三者严格分开。
 
 `BufferLike` 与真正的 Emacs buffer 语义留到后续。
+
+---
+
+## 18. 后续优先级评估（2026-12-05）
+
+剩余方向按 ROI 排序如下；结论是**停止继续扩展协议本体，优先稳定性和通用读取能力**。
+
+| 项目 | 收益 | 成本 | 风险 | 不做的影响 | 决策 |
+|---|---|---|---|---|---|
+| 多 session 隐藏状态覆盖 | 低但真实 | 低 | 低 | 极端情况下恢复入口丢失，无数据损坏 | **P0 立即做** |
+| 按 buffer 读取文本 | 中 | 中 | 中低 | 插件仍靠 `by_path`/命令上下文拿文本 | **P1 做通用异步 API** |
+| provider 可选 restore 回调 | 中低 | 中 | 中 | 重启后重新打开终端/文件树 | P2，有真实需求再做 |
+| 完整 BufferLike（mode/local keymap） | 低 | 高 | 高 | 现有 buffer/window/content API 基本够用 | 不做 |
+| ContentId 真正跨 pane 共享 | 低 | 很高 | 很高 | 同一 Document 已可多 pane 显示 | 不做 |
+| 隐藏内容精确实例/终端现场恢复 | 低 | 高 | 中高 | 重启后重新打开即可 | 不做 |
+
+### 18.1 P0：多 session 隐藏状态
+
+当前 `hidden-content.json` 是单文件，多个 app 同时隐藏/恢复时后写覆盖前写。
+改成**每 session 独立状态**，启动时合并；写入只碰自己的文件，避免互相覆盖。
+保留 best-effort、空状态删除、TTL 清理陈旧 session 文件。集成构建仍不写真实 data dir。
+
+验收：
+
+- 两个 session 各自隐藏不同 provider，互相不覆盖；
+- 重启后能合并加载；
+- 空 session 文件被删除；
+- 陈旧/损坏文件只 warn；
+- 单测覆盖并发 session 写入语义。
+
+### 18.2 P1：`helix.buffer.text(ref, range?)`
+
+新增通用异步文本读取，而不是继续扩 `BufferLike`：
+
+```js
+const text = await helix.buffer.text(bufferRef);
+const part = await helix.buffer.text(bufferRef, {
+  start: { row: 0, col: 0 },
+  end: { row: 10, col: 0 },
+});
+```
+
+- 返回 `Promise<string>`；默认整篇，可选 0-based 行列范围。
+- 通过 `UiRequest` 在主线程取 Rope 快照，worker/promise 兑现；不暴露 `Rope`。
+- stale buffer ref 直接拒绝；范围越界做 clamp 或明确报错（实现时定一种并写文档）。
+- 这是通用能力，不只服务 content；`content.buffer(ref)` 可先解析成 buffer ref 再读取。
+
+### 18.3 明确不做
+
+- 不把 mode 做成 content-local：Helix 的 mode 是 Editor 全局。
+- 不做 content-local keymap：需要 keymap overlay/优先级/`:keys` 全链路，收益不足。
+- 不做 ContentId 多 pane 共享：`pane.set_buffer` 已覆盖 Document 级共享。
+- 不恢复 pty/终端屏幕/面板内部状态；最多以后加 provider `restore` 回调。
