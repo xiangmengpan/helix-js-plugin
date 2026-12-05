@@ -1094,7 +1094,7 @@ npx --yes -p typescript@5.6.3 tsc --noEmit -p plugins/jsconfig.json  # Phase C
 | ContentId 真正跨 pane 共享 | 低 | 很高 | 很高 | 同一 Document 已可多 pane 显示 | 不做 |
 | 隐藏内容精确实例/终端现场恢复 | 低 | 高 | 中高 | 重启后重新打开即可 | 不做 |
 
-### 18.1 P0：多 session 隐藏状态
+### 18.1 P0：多 session 隐藏状态（已完成 `d6ea628af`）
 
 当前 `hidden-content.json` 是单文件，多个 app 同时隐藏/恢复时后写覆盖前写。
 改成**每 session 独立状态**，启动时合并；写入只碰自己的文件，避免互相覆盖。
@@ -1108,7 +1108,7 @@ npx --yes -p typescript@5.6.3 tsc --noEmit -p plugins/jsconfig.json  # Phase C
 - 陈旧/损坏文件只 warn；
 - 单测覆盖并发 session 写入语义。
 
-### 18.2 P1：`helix.buffer.text(ref, range?)`
+### 18.2 P1：`helix.buffer.text(ref, range?)`（已完成 `568683c62`）
 
 新增通用异步文本读取，而不是继续扩 `BufferLike`：
 
@@ -1131,3 +1131,7 @@ const part = await helix.buffer.text(bufferRef, {
 - 不做 content-local keymap：需要 keymap overlay/优先级/`:keys` 全链路，收益不足。
 - 不做 ContentId 多 pane 共享：`pane.set_buffer` 已覆盖 Document 级共享。
 - 不恢复 pty/终端屏幕/面板内部状态；最多以后加 provider `restore` 回调。
+
+验证（2026-12-05）：workspace lib **1050 passed / 10 ignored**；hidden_state 单测
+8 passed（含并发 session 写、v1 迁移）；`test::buffer_text` 1 passed；
+api-check **259 members / 22 namespaces / 36 events**；tsc/fmt/clippy 通过。
