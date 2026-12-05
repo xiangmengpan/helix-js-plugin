@@ -212,7 +212,7 @@ pub(crate) fn js_open_popup(
         (Some(Dim::Pct(w)), Some(Dim::Pct(h))) if center || bottom => (None, None, Some((w, h))),
         (Some(Dim::Pct(_)), _) | (_, Some(Dim::Pct(_))) if !(center || bottom) => {
             return Err(crate::js_err(
-                "open_popup: percentage sizes require position: \"center\"",
+                "open_popup: percentage sizes require position: \"center\" or \"bottom\"",
             ));
         }
         (Some(Dim::Pct(_)), _) | (_, Some(Dim::Pct(_))) => {

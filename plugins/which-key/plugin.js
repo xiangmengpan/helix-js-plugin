@@ -19,11 +19,12 @@ helix.define_config("which-key", {
   avoid_panels: { type: "boolean", default: true, doc: "自动躲开插件面板(dapui/filetree 等):按 pane.list() 的 area 挑一个不重叠的角" },
   mode: {
     type: "enum",
-    default: "box",
-    options: ["box", "line", "status"],
-    doc: "box=完整浮层(可避让面板) / line=**1 行浮层只列键名**+状态栏带说明的一行摘要 / status=完全不画浮层,只 echo 状态栏(可能被别的消息盖掉)",
+    default: "popup",
+    options: ["popup", "box", "line", "status"],
+    doc: "popup=底部浮层+分页(默认) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏",
   },
-  max_lines: { type: "number", default: 18, doc: "box 模式最多几行(0=不限);超出显示「… 还有 N 个键（按 ? 看全部）」" },
+  max_lines: { type: "number", default: 18, doc: "box 模式最多几行(0=不限);popup 模式不截断（分页显示全部）" },
+  popup_height: { type: "number", default: 18, doc: "popup 模式浮层总高度(含边框)；会 clamp 到视口" },
   // v2：渐进披露三件套
   min_entries: {
     type: "number",
@@ -443,6 +444,10 @@ function current_cfg() {
     );
     popup_view.title = title;
     popup_view.lines = lines;
+    // 重开前先关旧实例：宿主 `replace_or_push` 只替换 compositor 层，
+    // 不会注销旧 popup 的 JS 注册表（render/onKey/onClose 闭包 + 属主绑定），
+    // 不关就会每翻一页泄漏一份。关闭与打开都只是入队，同帧完成，不会闪。
+    if (popup_view.id != null) close_popup_view();
     const id = helix.open_popup({
       layer: POPUP_LAYER,
       width: vw,
@@ -474,7 +479,7 @@ function current_cfg() {
           popup_view.page = next
             ? (popup_view.page + 1) % pages
             : (popup_view.page - 1 + pages) % pages;
-          // 没有通用 request_redraw；重开同 layer 替换旧层并触发重绘。
+          // 没有通用 request_redraw；重开同 layer 触发重绘（show_popup_view 会先注销旧实例）。
           show_popup_view(current_cfg(), popup_view.title, popup_view.lines);
           return "handled";
         }
@@ -536,12 +541,13 @@ function current_cfg() {
 
   function render(ctx) {
     const cfg = current_cfg();
+    // Debug 的 off/status 策略不画浮层。这里只负责关掉上一个前缀留下的 popup，
+    // 然后落到下面统一的 Debug 策略分支；不能让 render_popup 再把它打开。
+    const debug_policy = ctx.title === "Debug" ? cfg.on_debug_hint || "status" : null;
     if (cfg.mode !== "popup") close_popup_view();
-    // Debug 的 off/status 策略不画浮层；顺手关掉上一个前缀可能留下的 popup。
-    if (cfg.mode === "popup" && ctx.title === "Debug" && cfg.on_debug_hint !== "full") {
+    if (cfg.mode === "popup" && debug_policy && debug_policy !== "full") {
       close_popup_view();
-    }
-    if (cfg.mode === "popup" && helix.open_popup) {
+    } else if (cfg.mode === "popup" && helix.open_popup) {
       try {
         return render_popup(ctx, cfg);
       } catch (e) {
@@ -702,6 +708,18 @@ function current_cfg() {
 
   // 仅供 node --test 直测（渲染路径不受影响）：位置选择是纯函数
   helix.export({ pick_position, panel_areas, box_at, render, show_scope_keys, scope_box });
+
+  // 平级模式退出时引擎只清 autoinfo，不会再有 hint 回调 ⇒ 主动收起模式浮层，
+  // 否则 C-p / C-g 退出后底部弹层会一直挂在屏幕上，直到下一次按键。
+  if (helix.on) {
+    try {
+      helix.on("pane-mode-change", (mode) => {
+        if (mode === "Normal") close_popup_view();
+      });
+    } catch (e) {
+      /* 旧宿主没有事件接口：忽略 */
+    }
+  }
 
   helix.set_keymap_hint(render);
 })();

@@ -378,16 +378,24 @@ async fn which_key_prefix_hint_includes_scope_inside_panel() -> anyhow::Result<(
             .map(|i| i.text.chars().take(40).collect::<String>())
     );
 
-    // which-key 在 box 模式把提示画成浮层；这里读 autoinfo 的文本更稳（不依赖布局坐标）
-    let autoinfo = app
-        .editor
-        .autoinfo
-        .as_ref()
-        .map(|i| i.text.clone())
-        .unwrap_or_default();
+    // 默认 popup 模式：底部浮层。作用域段追加在原生表之后，可能不在第一页；
+    // 用 Tab 翻页直到看到 filetree 的「面板键位」标题。
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
+    let mut screen = String::new();
+    let mut found = false;
+    for _ in 0..12 {
+        screen = render_rows(&mut app, area).concat();
+        // CJK 宽字符在缓冲里带尾随空格（"面 板 键 位"），
+        // 所以用作用域标题里的 ASCII 片段判断，别匹配整段中文。
+        if screen.contains("filetree") && screen.contains("plugins.filetree.keys") {
+            found = true;
+            break;
+        }
+        feed(&mut app, "<tab>").await?;
+    }
     assert!(
-        autoinfo.contains("filetree") && autoinfo.contains("面板键位"),
-        "插件层里的前缀键提示应追加作用域段: {autoinfo:?}"
+        found,
+        "插件层里的前缀键提示应分页显示作用域段，实际屏幕: {screen:?}"
     );
 
     let _ = app.close().await;

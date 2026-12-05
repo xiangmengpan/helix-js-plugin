@@ -46,6 +46,9 @@ function load(cfg, pane_mode, opts) {
     close_popup: (id) => {
       cap.closes.push(id);
     },
+    on: (name, fn) => {
+      cap.on = { name, fn };
+    },
     el: (kind, children, opts) => ({ kind, children: children || [], opts: opts || {} }),
     keymap: {
       active_scope: () => (o.scope === undefined ? null : o.scope),
@@ -88,6 +91,13 @@ test('config schema 声明了 language(枚举 zh-CN / en,默认 zh-CN)', () => {
   assert.equal(schema.language.default, 'zh-CN');
   assert.equal(schema.show_docs.default, true);
   assert.equal(schema.position.default, 'bottom-right');
+});
+
+test('config schema 默认 popup 模式，且声明 popup_height', () => {
+  const { schema } = load({}).schema;
+  assert.equal(schema.mode.default, 'popup');
+  assert.deepEqual(schema.mode.options, ['popup', 'box', 'line', 'status']);
+  assert.equal(schema.popup_height.default, 18);
 });
 
 test('默认(没写 language)= zh-CN:中文说明', () => {
@@ -492,6 +502,7 @@ test('popup 模式：底部分页、Tab/Shift-Tab 翻页、其他键 close+ignor
   assert.equal(p1.length, 6);
 
   assert.equal(cap.popup.onKey({ name: 'Tab', shift: false }), 'handled');
+  assert.ok(cap.closes.length >= 1, 'Tab 重开前应先关闭旧实例（避免注册泄漏）');
   const p2 = cap.popup.render(null, { width: 78, height: 6 });
   assert.match(p2[0], /^g  2\/5  /);
 
@@ -514,4 +525,41 @@ test('popup 模式：单条目不再隐藏', () => {
   });
   const lines = cap.popup.render(null, { width: 78, height: 6 });
   assert.deepEqual(lines, ['g', 'd  debug']);
+});
+
+test('popup 模式：Debug 的 off/status 不弹浮层，full 才弹', () => {
+  const entries = [
+    { keys: 'c', doc: 'Continue' },
+    { keys: 'b', doc: 'Toggle breakpoint' },
+  ];
+  for (const policy of ['off', 'status']) {
+    const cap = load(
+      { mode: 'popup', on_debug_hint: policy, min_entries: 1, language: 'en' },
+      null,
+      { viewport: [80, 24] },
+    );
+    assert.deepEqual(cap.hint({ title: 'Debug', entries }), { hide: true });
+    assert.equal(cap.popup, null, `on_debug_hint=${policy} 不应打开 popup`);
+  }
+  const full = load(
+    { mode: 'popup', on_debug_hint: 'full', min_entries: 1, language: 'en' },
+    null,
+    { viewport: [80, 24] },
+  );
+  assert.deepEqual(full.hint({ title: 'Debug', entries }), { hide: true });
+  assert.ok(full.popup, 'on_debug_hint=full 应打开 popup');
+  assert.equal(full.popup.position, 'bottom');
+});
+
+test('popup 模式：平级模式退出（Normal）会关闭浮层', () => {
+  const cap = load(
+    { mode: 'popup', min_entries: 1, language: 'en' },
+    null,
+    { viewport: [80, 24] },
+  );
+  assert.equal(cap.on.name, 'pane-mode-change');
+  cap.hint({ title: 'C-p', entries: [{ keys: 'h', doc: 'focus left' }] });
+  assert.ok(cap.popup, '进入 Pane 模式应打开 popup');
+  cap.on.fn('Normal');
+  assert.ok(cap.closes.length >= 1, '退出 Pane 模式应 close_popup');
 });

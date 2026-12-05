@@ -32,6 +32,9 @@ pub(crate) fn handle_open_popup(
         )
         .bottom(width, height, size_pct)
         .auto_close(false)
+        // which-key 分页：非翻页键由插件先 close_popup 再返回 "ignore"。
+        // 外层不能再做 Esc 关闭 / Page 滚动兜底，否则 Esc 被吞、前缀不会取消。
+        .delegate_unhandled(true)
     } else if center {
         ui::Popup::new(
             lid,

@@ -410,3 +410,33 @@ show_popup(); // 同 layer "which-key" 替换旧弹层
 - api-check **260 members / 22 namespaces / 36 events**
 - fmt / clippy / tsc / `git diff --check` 通过
 - 完整集成 **519 passed / 4 failed / 523 total**，4 个失败均为已知既存问题
+
+---
+
+## 10. 审查修复（2026-12-05）
+
+- **配置 schema 同步**：`mode` 默认改为 `popup`、`options` 增加 `"popup"`，
+  并声明 `popup_height`（默认 18）。此前 enum 不含 popup，`helix.setup` 会校验失败并
+  回退到 `box`，`get_config` 又用 schema 默认值覆盖插件侧 `DEFAULT_CFG` ⇒ 默认实际仍是 box。
+- **Debug 策略**：popup 模式先按 `on_debug_hint` 判定；`off`/`status` 关闭浮层后走统一
+  策略分支，不再紧接着被 `render_popup` 打开。
+- **Esc 透传**：`Popup` 新增 `delegate_unhandled`，bottom 浮层启用。
+  内容未消费的按键（尤其 Esc）原样冒泡给编辑器，`keymap` 的 pending 前缀才会被取消；
+  否则 `g` `Esc` `l` 仍会执行 `gl`。Ctrl-d/u 也不再被外层滚动兜底截走。
+- **重开泄漏**：`show_popup_view` 在重开前先 `helix.close_popup` 旧实例；
+  宿主 `replace_or_push` 只替换 compositor 层，不注销 JS 注册表。
+- **平级模式退出**：监听 `pane-mode-change`，`Normal` 时关闭 popup
+  （引擎退出平级模式只清 `autoinfo`，不会再有 hint 回调）。
+- **测试**：
+  - node：schema 默认值、Debug off/status 不弹、翻页先关旧实例、pane 模式退出关闭浮层；
+  - integration：Esc 关闭并取消 `g` 前缀（`l` 只右移一格）；
+  - `plugin_keys_live` 改为按默认 popup 分页断言作用域段。
+
+验证（修复后，2026-12-05）：
+
+- workspace lib **1053 passed / 10 ignored**
+- `cargo test -p helix-js --lib` **313 passed / 8 ignored**
+- which-key node 测试 **39 passed**
+- api-check **260 members / 22 namespaces / 36 events**
+- fmt / clippy / tsc / `git diff --check` 通过
+- 完整集成 **520 passed / 4 failed / 524 total**，4 个失败均为已知既存问题

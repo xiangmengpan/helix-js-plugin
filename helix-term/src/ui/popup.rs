@@ -65,6 +65,9 @@ pub struct Popup<T: Component> {
     id: &'static str,
     has_scrollbar: bool,
     layout: PopupLayout,
+    /// 内容未消费的按键直接放行给下层（不执行 Esc 关闭 / PageUp/Down 滚动兜底）。
+    /// 底部浮层分页用：所有非翻页键由内容先 close_popup，再交给编辑器。
+    delegate_unhandled: bool,
 }
 
 impl<T: Component> Popup<T> {
@@ -80,6 +83,7 @@ impl<T: Component> Popup<T> {
             id,
             has_scrollbar: true,
             layout: PopupLayout::Anchor,
+            delegate_unhandled: false,
         }
     }
 
@@ -115,6 +119,13 @@ impl<T: Component> Popup<T> {
             width_px: width,
             height_px: height,
         };
+        self
+    }
+
+    /// 内容未消费的按键直接放行（不执行 Esc 关闭 / PageUp/Down 滚动兜底）。
+    /// 底部浮层分页用：非翻页键由插件自己 `close_popup`，然后继续交给编辑器。
+    pub fn delegate_unhandled(mut self, delegate: bool) -> Self {
+        self.delegate_unhandled = delegate;
         self
     }
 
@@ -448,6 +459,12 @@ impl<T: Component> Component for Popup<T> {
         // about the key event. When not, check the default keys.
         match self.contents.handle_event(event, cx) {
             EventResult::Ignored(fn_once) => {
+                // 底部浮层分页（which-key）：内容已按自己的语义处理/关闭，
+                // 未消费的键必须原样交给编辑器 —— 尤其 Esc，外层若吞掉它，
+                // keymap 的 pending 前缀不会被取消（`g` `Esc` `l` 仍会执行 `gl`）。
+                if self.delegate_unhandled {
+                    return EventResult::Ignored(fn_once);
+                }
                 match key {
                     // esc or ctrl-c aborts the completion and closes the menu
                     key!(Esc) | ctrl!('c') => {
