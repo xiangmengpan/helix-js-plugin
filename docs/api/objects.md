@@ -1,10 +1,10 @@
-# API:统一对象模型（Phase 2）
+# API:统一对象模型（Phase 5）
 
 > 详细参考。总览见 [`docs/plugin-api.md`](../plugin-api.md)。
 >
-> **状态**：Phase 2 提供**身份 + buffer/window 快照 + 受控写入 + 关系查询**。
-> command/keymap/var 的实体、终端网格与通用视图还没接；不要把这个命名空间当成
-> “所有 Rust 内部对象已动态化”。
+> **状态**：Phase 2 提供身份 + buffer/window 快照 + 受控写入 + 关系查询；
+> Phase 3/4/5 分别把 command、keymap、var 接入同一套 `{kind,id,gen}` 引用。
+> 终端网格与通用视图仍未接；不要把这个命名空间当成“所有 Rust 内部对象已动态化”。
 
 ## 目标
 
@@ -207,9 +207,9 @@ helix.objects.get("buffer", 1); // 新引用，gen 更大
 | `buffer` | `Document` / `DocumentId` | 引用 + 快照 + selection/save/readonly 写入 |
 | `window` | `View` / `ViewId` | 引用 + 快照 + selection/focus/set_buffer 写入 |
 | `pane` | `LayoutTree` 叶子/组 id | 引用 + 只读快照（含浮窗/组/最小化） |
-| `command` | `MappableCommand` + JS registry | **占位**；Phase 3 接统一命令表 |
-| `keymap` | `Keymaps` | **占位**；Phase 4 接只读视图 |
-| `var` | 宿主侧变量表（未来） | **占位**；Phase 5 接 global/buffer/window/pane 作用域 |
+| `command` | `MappableCommand` + JS registry | 已接；见 [`commands.md`](commands.md) |
+| `keymap` | `Keymaps` | 已接只读视图；见 [`keymap.md`](keymap.md) |
+| `var` | 宿主侧 `VarStore` | 已接 global/buffer/window/pane；见 [`var.md`](var.md) |
 
 `pane` 和 `window` **不是** 1:1：
 
@@ -246,9 +246,10 @@ helix.on("buffer-open", refresh);
 helix.on("buffer-close", refresh);
 ```
 
-## 限制（明确不在 Phase 2）
+## 限制（Phase 5 后仍不在对象层）
 
-- 没有 `command` / `keymap` / `var` 实体，只有 `kinds()` 占位。
+- `command` / `keymap` / `var` 的实体分别走 `helix.command.*`、
+  `helix.keymap.*`、`helix.var.*`；`objects.*` 只负责统一引用和查看。
 - 没有全文读取；需要全文请用现有命令 `ctx.text` / `helix.by_path`。
 - `window.set_buffer` 只切视图，不创建新窗口；创建/切分布局仍用 `helix.split` /
   `helix.pane.*`。

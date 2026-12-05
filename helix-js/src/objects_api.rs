@@ -11,15 +11,18 @@ use crate::host::host_state;
 use crate::objects::{ObjectKey, ObjectKind, ObjectRef};
 use crate::types::{BufferSelection, ObjectOp, ObjectOpReq, UiRequest};
 
-fn sync_registry(st: &crate::host::HostState) {
-    let epoch = st.snapshot_epoch.get();
-    let mut registry = st.objects.borrow_mut();
-    if registry.needs_reconcile(epoch) {
-        let buffers = st.buffers.borrow().clone();
-        let windows = st.windows.borrow().clone();
-        let panes = st.panes.borrow().clone();
-        registry.reconcile(epoch, &buffers, &windows, &panes);
+pub(crate) fn sync_registry(st: &crate::host::HostState) {
+    {
+        let epoch = st.snapshot_epoch.get();
+        let mut registry = st.objects.borrow_mut();
+        if registry.needs_reconcile(epoch) {
+            let buffers = st.buffers.borrow().clone();
+            let windows = st.windows.borrow().clone();
+            let panes = st.panes.borrow().clone();
+            registry.reconcile(epoch, &buffers, &windows, &panes);
+        }
     }
+    st.vars.borrow_mut().prune(&st.objects.borrow());
 }
 
 fn current_buffer_id(st: &crate::host::HostState) -> Option<u64> {
@@ -59,7 +62,7 @@ fn parse_key(value: &JsValue, api: &str) -> Result<ObjectKey, boa_engine::JsErro
     )))
 }
 
-fn parse_ref(
+pub(crate) fn parse_ref(
     value: &JsValue,
     ctx: &mut Context,
     api: &str,
@@ -112,7 +115,11 @@ pub(crate) fn js_objects_list(
     )?;
     let st = host_state(ctx);
     sync_registry(st);
-    let refs = st.objects.borrow().list(kind);
+    let refs = if kind == ObjectKind::Var {
+        st.vars.borrow().refs(None)
+    } else {
+        st.objects.borrow().list(kind)
+    };
     crate::layout_api::js_json_parse(
         serde_json::to_string(&refs).expect("object list serialize"),
         ctx,
@@ -136,7 +143,18 @@ pub(crate) fn js_objects_get(
     )?;
     let st = host_state(ctx);
     sync_registry(st);
-    let value = st.objects.borrow().get(kind, &key);
+    let value = if kind == ObjectKind::Var {
+        match &key {
+            ObjectKey::Str(id) => st
+                .vars
+                .borrow()
+                .find_by_id(id)
+                .map(|object| object.to_json()),
+            ObjectKey::Num(_) => None,
+        }
+    } else {
+        st.objects.borrow().get(kind, &key)
+    };
     match value {
         Some(value) => crate::layout_api::js_json_parse(
             serde_json::to_string(&value).expect("object ref serialize"),
@@ -159,7 +177,11 @@ pub(crate) fn js_objects_current(
     )?;
     let st = host_state(ctx);
     sync_registry(st);
-    let value = st.objects.borrow().current(kind, current_buffer_id(st));
+    let value = if kind == ObjectKind::Var {
+        None
+    } else {
+        st.objects.borrow().current(kind, current_buffer_id(st))
+    };
     match value {
         Some(value) => crate::layout_api::js_json_parse(
             serde_json::to_string(&value).expect("object ref serialize"),
@@ -182,11 +204,12 @@ pub(crate) fn js_objects_describe(
     )?;
     let st = host_state(ctx);
     sync_registry(st);
-    let value = st
-        .objects
-        .borrow()
-        .describe(&object)
-        .map_err(crate::js_err)?;
+    let value = if object.kind == ObjectKind::Var {
+        st.vars.borrow().describe(&object)
+    } else {
+        st.objects.borrow().describe(&object)
+    }
+    .map_err(crate::js_err)?;
     crate::layout_api::js_json_parse(
         serde_json::to_string(&value).expect("object describe serialize"),
         ctx,
@@ -206,7 +229,12 @@ pub(crate) fn js_objects_alive(
     )?;
     let st = host_state(ctx);
     sync_registry(st);
-    Ok(JsValue::from(st.objects.borrow().alive(&object)))
+    let alive = if object.kind == ObjectKind::Var {
+        st.vars.borrow().alive(&object)
+    } else {
+        st.objects.borrow().alive(&object)
+    };
+    Ok(JsValue::from(alive))
 }
 
 pub(crate) fn js_objects_relations(
@@ -221,11 +249,12 @@ pub(crate) fn js_objects_relations(
     )?;
     let st = host_state(ctx);
     sync_registry(st);
-    let value = st
-        .objects
-        .borrow()
-        .relations(&object)
-        .map_err(crate::js_err)?;
+    let value = if object.kind == ObjectKind::Var {
+        st.vars.borrow().relations(&object)
+    } else {
+        st.objects.borrow().relations(&object)
+    }
+    .map_err(crate::js_err)?;
     crate::layout_api::js_json_parse(
         serde_json::to_string(&value).expect("object relations serialize"),
         ctx,

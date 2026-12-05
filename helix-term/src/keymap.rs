@@ -8,7 +8,7 @@ use arc_swap::{ArcSwap, Guard};
 use helix_view::{document::Mode, info::Info, input::KeyEvent};
 use indexmap::IndexMap;
 use macros::key;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap},
@@ -325,6 +325,28 @@ pub struct Keymaps {
     owners: std::sync::Mutex<HashMap<(Mode, Vec<KeyEvent>), String>>,
 }
 
+/// 一条可枚举的 keymap 绑定（`:keys` 与 JS `helix.keymap.*` 共用）。
+///
+/// `kind` 是 `command` / `macro` / `sequence` / `node`；`node` 只表示前缀，
+/// 用于 `keymap.lookup("g")` 这类查询，不算一条可执行绑定。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct KeymapEntry {
+    pub mode: String,
+    pub keys: String,
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    pub sticky: bool,
+}
+
 impl Keymaps {
     pub fn new(map: HashMap<Mode, KeyTrie>) -> Self {
         Self {
@@ -529,6 +551,24 @@ impl Keymaps {
             None => KeymapResult::Cancelled(self.state.drain(..).collect()),
         }
     }
+
+    /// 把当前 keymap 展平成可枚举的绑定列表（只读，不碰 `state`/`sticky`）。
+    pub fn dump_entries(&self) -> Vec<KeymapEntry> {
+        let map = self.map.load();
+        let mut entries = Vec::new();
+        for (mode, trie) in map.iter() {
+            let mut prefix = Vec::new();
+            collect_keymap_entries(
+                *mode,
+                trie,
+                &mut prefix,
+                &|mode, keys| self.binding_owner(mode, keys),
+                &mut entries,
+            );
+        }
+        entries.sort_by(|a, b| a.mode.cmp(&b.mode).then_with(|| a.keys.cmp(&b.keys)));
+        entries
+    }
 }
 
 impl Default for Keymaps {
@@ -578,6 +618,91 @@ pub fn sequence_label(keys: &[KeyEvent]) -> String {
         .map(|k| k.key_sequence_format())
         .collect::<Vec<_>>()
         .join("")
+}
+
+fn collect_keymap_entries(
+    mode: Mode,
+    trie: &KeyTrie,
+    prefix: &mut Vec<KeyEvent>,
+    owner_of: &dyn Fn(Mode, &[KeyEvent]) -> Option<String>,
+    out: &mut Vec<KeymapEntry>,
+) {
+    match trie {
+        KeyTrie::MappableCommand(command) => {
+            // `no_op` 是显式“吞键”占位，不是用户能理解的绑定；不暴露。
+            if command.name() == "no_op" {
+                return;
+            }
+            let kind = if matches!(command, MappableCommand::Macro { .. }) {
+                "macro"
+            } else {
+                "command"
+            };
+            out.push(KeymapEntry {
+                mode: mode.to_string(),
+                keys: sequence_label(prefix),
+                kind,
+                command: Some(command.name().to_string()),
+                commands: None,
+                label: None,
+                doc: (!command.doc().is_empty()).then(|| command.doc().to_string()),
+                owner: owner_of(mode, prefix),
+                sticky: false,
+            });
+        }
+        KeyTrie::Sequence(commands) => {
+            out.push(KeymapEntry {
+                mode: mode.to_string(),
+                keys: sequence_label(prefix),
+                kind: "sequence",
+                command: None,
+                commands: Some(commands.iter().map(|c| c.name().to_string()).collect()),
+                label: None,
+                doc: None,
+                owner: owner_of(mode, prefix),
+                sticky: false,
+            });
+        }
+        KeyTrie::Node(node) => {
+            // 根节点键为空，不单独列出；其余前缀节点保留，供 lookup("g") 用。
+            if !prefix.is_empty() {
+                out.push(KeymapEntry {
+                    mode: mode.to_string(),
+                    keys: sequence_label(prefix),
+                    kind: "node",
+                    command: None,
+                    commands: None,
+                    label: (!node.name.is_empty()).then(|| node.name.clone()),
+                    doc: None,
+                    owner: None,
+                    sticky: node.is_sticky,
+                });
+            }
+            for (key, child) in node.map.iter() {
+                prefix.push(*key);
+                collect_keymap_entries(mode, child, prefix, owner_of, out);
+                prefix.pop();
+            }
+        }
+    }
+}
+
+/// 把全局运行时 keymap 展平成 JS 快照。启动、config reload、插件 MapKey 后调用。
+pub fn serialize_keymaps() -> String {
+    let mut entries = Vec::new();
+    for mode in [Mode::Normal, Mode::Select, Mode::Insert] {
+        let trie = runtime_keymap(mode);
+        let mut prefix = Vec::new();
+        collect_keymap_entries(
+            mode,
+            &trie,
+            &mut prefix,
+            &|mode, keys| plugin_owner(mode, &sequence_label(keys)),
+            &mut entries,
+        );
+    }
+    entries.sort_by(|a, b| a.mode.cmp(&b.mode).then_with(|| a.keys.cmp(&b.keys)));
+    serde_json::json!({ "entries": entries }).to_string()
 }
 
 /// 记/删一条插件绑定的全局属主快照
@@ -921,6 +1046,42 @@ is_sticky = false
         ));
 
         assert_eq!(toml::from_str(keys), Ok(expectation));
+    }
+
+    #[test]
+    fn dump_entries_flattens_commands_nodes_and_owners() {
+        let keymaps = Keymaps::new(default());
+        let z: KeyEvent = "Z".parse().unwrap();
+        let q: KeyEvent = "Q".parse().unwrap();
+        keymaps.insert_binding_owned(
+            Mode::Normal,
+            &[z, z],
+            MappableCommand::select_mode,
+            Some("demo"),
+        );
+        keymaps.insert_binding(Mode::Normal, &[z, q], MappableCommand::no_op);
+
+        let entries = keymaps.dump_entries();
+        let demo = entries
+            .iter()
+            .find(|entry| entry.mode == "normal" && entry.keys == "ZZ")
+            .expect("ZZ should be flattened");
+        assert_eq!(demo.kind, "command");
+        assert_eq!(demo.command.as_deref(), Some("select_mode"));
+        assert_eq!(demo.owner.as_deref(), Some("demo"));
+
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.mode == "normal" && entry.keys == "g" && entry.kind == "node"),
+            "prefix nodes should be listed for lookup"
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry.mode == "normal" && entry.keys == "ZQ"),
+            "no_op should not be exposed"
+        );
     }
 }
 

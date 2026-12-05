@@ -7,6 +7,7 @@ mod fuzzy;
 pub mod host;
 mod icons;
 mod input;
+mod keymap_api;
 pub mod keymap_scope;
 mod layout_api;
 mod lsp;
@@ -16,6 +17,7 @@ pub mod picker;
 mod popup;
 pub mod proc_stats;
 mod register;
+mod var_api;
 // pty.rs 是纯 POSIX 实现(openpt / ioctl / winsize + 裸 fd):只在 unix 编译。
 // 调用点(shell.rs / popup.rs)各自已有 cfg(unix) / cfg(not(unix)) 分支 ✓
 mod permissions;

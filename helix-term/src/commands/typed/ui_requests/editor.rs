@@ -51,13 +51,16 @@ pub(crate) fn handle_map_key(
         .map(|k| k.key_sequence_format())
         .collect::<Vec<_>>()
         .join("");
-    job::dispatch_blocking(move |editor, compositor, mut _js| {
+    job::dispatch_blocking(move |editor, compositor, js| {
         let Some(view) = compositor.find::<ui::EditorView>() else {
             return;
         };
         if unbind {
             // 解绑(dashboard 关屏时用)—— 真正的"摘叶",不是绑到 no_op ✗
             view.keymaps.remove_binding(mode, &keys);
+            if let Some(js) = js {
+                js.cache_keymaps(&crate::keymap::serialize_keymaps());
+            }
             return;
         }
         // **抢键可见**（D 阶段）：绑之前先看这个序列现在是谁的。
@@ -78,6 +81,9 @@ pub(crate) fn handle_map_key(
         }
         view.keymaps
             .insert_binding_owned(mode, &keys, cmd, owner.as_deref());
+        if let Some(js) = js {
+            js.cache_keymaps(&crate::keymap::serialize_keymaps());
+        }
     });
     Ok(())
 }

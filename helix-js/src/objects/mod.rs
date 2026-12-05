@@ -9,6 +9,10 @@ use std::collections::HashSet;
 
 use serde_json::{json, Value};
 
+pub(crate) mod var;
+
+pub(crate) use var::VarStore;
+
 /// 统一对象类型。Window/Command/Keymap/Var 在 Phase 0 只占位，
 /// 让 `helix.objects.kinds()` 从第一天起就是稳定契约。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -81,7 +85,7 @@ pub(crate) struct ObjectRef {
 }
 
 impl ObjectRef {
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({
             "kind": self.kind.as_str(),
             "id": self.key.to_json(),
@@ -218,6 +222,12 @@ impl ObjectRegistry {
                 }
                 .to_json()
             })
+    }
+
+    pub(crate) fn alive_key(&self, kind: ObjectKind, key: &ObjectKey) -> bool {
+        self.entries
+            .get(&(kind, key.clone()))
+            .is_some_and(|entry| entry.alive)
     }
 
     pub(crate) fn current(&self, kind: ObjectKind, current_buffer: Option<u64>) -> Option<Value> {

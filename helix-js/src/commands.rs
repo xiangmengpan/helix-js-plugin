@@ -2901,6 +2901,8 @@ pub struct UnloadReport {
     pub scopes: usize,
     pub themes: usize,
     pub scripts: usize,
+    /// 回收的宿主侧 `helix.var` 变量数（global + 对象作用域）
+    pub vars: usize,
 }
 
 /// 由脚本 key 推出属主名(与 `reload_all` 同一规则:`a/plugin.js` → `a`,`x/y.js` → `y`)
@@ -2946,6 +2948,7 @@ pub fn unload_plugin(st: &HostState, name: &str) -> UnloadReport {
     report.scopes = crate::keymap_scope::drop_owned(st, name);
     report.themes = drop_owned_theme_scopes(st, name);
     report.scripts = forget_owned_scripts(name);
+    report.vars = st.vars.borrow_mut().remove_owner(name);
 
     report
 }

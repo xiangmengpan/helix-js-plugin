@@ -282,6 +282,48 @@ interface CommandInfo {
   owner?: string | null;
 }
 
+type KeymapEntryKind = "command" | "macro" | "sequence" | "node";
+
+/** 核心 keymap 的一条展开项。`node` 是前缀（如 `g`），不是可执行绑定。 */
+interface KeymapEntry {
+  mode: "normal" | "select" | "insert";
+  /** 统一显示串，如 `"gg"` / `"<space>f"` */
+  keys: string;
+  kind: KeymapEntryKind;
+  /** kind === "command" | "macro" 时的命令名 */
+  command?: string;
+  /** kind === "sequence" 时的命令序列 */
+  commands?: string[];
+  /** kind === "node" 时的节点标签 */
+  label?: string;
+  doc?: string;
+  /** 插件绑定的属主；native 绑定没有此字段 */
+  owner?: string;
+  /** 该前缀节点是否为 sticky 节点；非 node 项恒为 false */
+  sticky: boolean;
+}
+
+/** keymap 分层统计。`base` 是核心/用户配置，`plugin:<owner>` 是插件覆盖。 */
+interface KeymapLayer {
+  mode: "normal" | "select" | "insert";
+  name: string;
+  source: "native" | "plugin";
+  owner: string | null;
+  entries: number;
+}
+
+/** 变量作用域：global 或挂在某个 buffer/window/pane 上。 */
+type VarScope = "global" | `buffer:${number}` | `window:${number}` | `pane:${number}`;
+
+/** `helix.var.list()` 的一项；值是 set 时传入的 JSON 值。 */
+interface VarInfo {
+  name: string;
+  scope: VarScope;
+  value: unknown;
+  /** 设置该变量的插件 owner；核心/匿名调用为 null */
+  owner: string | null;
+}
+
 type HelixObjectKind =
   | "buffer"
   | "window"
@@ -1225,12 +1267,30 @@ interface Helix {
     run(name: string, ctx?: CommandContext): void;
   };
 
+  /** JS 层变量（Phase 5）。
+   *
+   *  只存在宿主侧，不映射 Rust `Config`；值必须是 JSON 值。
+   *  不传 ref 是 global；传 buffer/window/pane ref 则挂在该对象上。
+   *  对象关闭后按需清理，插件卸载时按 owner 回收。 */
+  var: {
+    /** 读取变量；不存在时返回 undefined */
+    get(name: string, ref?: HelixObjectRef): unknown;
+    /** 写入并返回变量引用 `{kind:"var", id, gen}` */
+    set(name: string, value: unknown, ref?: HelixObjectRef): HelixObjectRef;
+    /** 删除；返回是否真的删掉了 */
+    unset(name: string, ref?: HelixObjectRef): boolean;
+    /** 列出作用域内的变量；不传 ref 只列 global */
+    list(ref?: HelixObjectRef): VarInfo[];
+    /** 取变量引用；不存在时 null */
+    ref(name: string, ref?: HelixObjectRef): HelixObjectRef | null;
+  };
+
   /** 统一对象模型（Phase 2：身份 + buffer/window 快照 + 受控写入）。
    *
    *  返回的是 `{kind,id,gen}` 引用，不是 Rust 的 Document/View/LayoutTree。
    *  buffer 的写入走 `helix.buffer.set_selection/save/set_readonly`；
    *  window 的写入走 `helix.window.focus/set_buffer/set_selection`；
-   *  command 见 `helix.command`；keymap/var 仍是占位。 */
+   *  command 见 `helix.command`；keymap 见 `helix.keymap`；var 见 `helix.var`。 */
   objects: {
     /** 全部对象种类（即使该种类还没有实例） */
     kinds(): HelixObjectKind[];
@@ -1509,8 +1569,21 @@ interface Helix {
    * `?` 帮助各写一份、`:keys`/which-key 看不到、跟原生键位像两个世界。现在只有**一张表**。
    *
    * 职责边界：这里只做「键 → 绑定」的**数据表**；**不做事**的（插件拿到动作名后自己调）分派，
-   * 未命中键的"吞/穿透"仍由 `onKey` 返回值决定（核心输入层接管是后续阶段）。 */
+   * 未命中键的"吞/穿透"仍由 `onKey` 返回值决定（核心输入层接管是后续阶段）。
+   *
+   * 注意：`list/lookup/layers` 查的是**核心 keymap**（`:keys` 那张表）；
+   * `scope/resolve/hints/...` 是面板/弹窗的插件作用域键位，两套机制。 */
   keymap: {
+    /** 核心 keymap 展开项；省略 mode 返回全部模式。 */
+    list(mode?: "normal" | "select" | "insert"): KeymapEntry[];
+    /** 按完整键序列查核心 keymap。`keys` 收 `"gg"` / `"g g"` / `["g","g"]`。
+     *  不改变 pending 状态；只读，不触发命令。 */
+    lookup(
+      mode: "normal" | "select" | "insert",
+      keys: string | string[],
+    ): KeymapEntry | null;
+    /** 按属主分层统计（base + plugin:<owner>），用于诊断“谁占了这个键”。 */
+    layers(mode?: "normal" | "select" | "insert"): KeymapLayer[];
     /** 声明/替换一个作用域（同名整体替换 = "声明"语义）。
      *  - `extends: "panel"` 展开内置预设：`q` 关闭、`Esc` 回焦点（不关闭）、`?` 帮助、`/` 过滤、`j`/`k` 上下、`g` 前缀
      *  - `keys` 的值：`{ action, desc? }` 或简写字符串（`"close"`）

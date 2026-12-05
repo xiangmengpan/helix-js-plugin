@@ -222,3 +222,111 @@ async fn object_command_registry_has_native_and_js_commands() -> anyhow::Result<
 
     Ok(())
 }
+
+// Phase 5: 变量只存在宿主侧；global 与 buffer 作用域隔离，对象 ref 可 describe。
+#[tokio::test(flavor = "multi_thread")]
+async fn object_var_store_global_and_buffer_scope() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("var.txt");
+    std::fs::write(&file, "hello var\n")?;
+    let plugin_path = dir.path().join("var.js");
+    std::fs::write(
+        &plugin_path,
+        r#"
+        helix.register_command("varcheck", () => {
+            const buffer = helix.buffer.current_ref();
+            const globalRef = helix.var.set("global-name", { n: 1 });
+            const bufferRef = helix.var.set("buffer-name", [1, 2], buffer);
+            if (helix.var.get("global-name").n !== 1) throw new Error("global get failed");
+            if (helix.var.get("buffer-name", buffer).length !== 2) {
+                throw new Error("buffer get failed");
+            }
+            if (helix.var.get("buffer-name") !== undefined) {
+                throw new Error("buffer var leaked into global scope");
+            }
+            const all = helix.objects.list("var");
+            if (all.length !== 2) throw new Error("var object list mismatch: " + all.length);
+            const desc = helix.objects.describe(bufferRef);
+            if (desc.kind !== "var" || desc.scope !== "buffer:" + buffer.id || desc.name !== "buffer-name") {
+                throw new Error("var describe mismatch: " + JSON.stringify(desc));
+            }
+            if (!helix.objects.alive(globalRef)) throw new Error("var handle not alive");
+            if (helix.var.list(buffer).length !== 1) throw new Error("scoped list mismatch");
+            if (!helix.var.unset("global-name")) throw new Error("unset failed");
+            helix.echo("var-ok");
+        });
+        "#,
+    )?;
+
+    test_key_sequences(
+        &mut AppBuilder::new().with_file(file, None).build()?,
+        vec![
+            (
+                Some(&format!(":plugin-load {}<ret>", plugin_path.display())),
+                None,
+            ),
+            (
+                Some(":varcheck<ret>"),
+                Some(&|app| {
+                    let status = status_text(app);
+                    assert!(status.contains("var-ok"), "status={status}");
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+
+    Ok(())
+}
+
+// Phase 4: 核心 keymap 快照由 Application 启动时注入；lookup 读取的是
+// 默认/用户/插件合并后的运行时表，且不能污染 pending 状态。
+#[tokio::test(flavor = "multi_thread")]
+async fn object_keymap_snapshot_lists_looks_up_and_layers() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("keymap.txt");
+    std::fs::write(&file, "hello keymap\n")?;
+    let plugin_path = dir.path().join("keymap.js");
+    std::fs::write(
+        &plugin_path,
+        r#"
+        helix.register_command("keymapcheck", () => {
+            const list = helix.keymap.list("normal");
+            if (!list.length) throw new Error("normal keymap snapshot is empty");
+            const x = helix.keymap.lookup("normal", "x");
+            if (!x || x.kind !== "command" || x.command !== "extend_line_below") {
+                throw new Error("x lookup mismatch: " + JSON.stringify(x));
+            }
+            const g = helix.keymap.lookup("normal", ["g"]);
+            if (!g || g.kind !== "node") throw new Error("g node missing");
+            const layers = helix.keymap.layers("normal");
+            if (!layers.some((layer) => layer.name === "base" && layer.source === "native")) {
+                throw new Error("base layer missing");
+            }
+            helix.echo("keymap-ok");
+        });
+        "#,
+    )?;
+
+    test_key_sequences(
+        &mut AppBuilder::new().with_file(file, None).build()?,
+        vec![
+            (
+                Some(&format!(":plugin-load {}<ret>", plugin_path.display())),
+                None,
+            ),
+            (
+                Some(":keymapcheck<ret>"),
+                Some(&|app| {
+                    let status = status_text(app);
+                    assert!(status.contains("keymap-ok"), "status={status}");
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+
+    Ok(())
+}

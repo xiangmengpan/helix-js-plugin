@@ -1,6 +1,6 @@
 # Helix 统一对象模型实施计划
 
-> 状态：执行中。计划已迁移到本仓库 `.opencode/plans/`；**Phase 0、Phase 1、Phase 2、Phase 3 已实现**（2026-12-05），Phase 4+ 待做。
+> 状态：执行中。计划已迁移到本仓库 `.opencode/plans/`；**Phase 0、Phase 1、Phase 2、Phase 3、Phase 4、Phase 5 已实现**（2026-12-05），Phase 6 待做。
 >
 > 目标：先建立 **JS 脚本层统一对象模型 v1**（buffer / window / pane 的稳定引用、关系、读取与受控写入），再逐步把 command / keymap / var 纳入同一套身份与注册体系。
 >
@@ -751,21 +751,67 @@ docs/plugin-api.md（如果索引需要）
 `tsc --noEmit -p plugins/jsconfig.json`、`cargo fmt --all --check`、
 `cargo clippy -p helix-js -p helix-term --lib -- -D warnings`。
 
-### Phase 4：keymap object（1–2 天）
+### Phase 4：keymap object（已完成）
 
-- `Keymaps::dump_entries()`。
-- keymap snapshot cache（startup / config reload / MapKey 后刷新）。
-- `helix.keymap.list/lookup/layers`。
-- bind/unbind 复用 `MapKey`。
-- 测试：flatten、owner、lookup、pending 不污染、config reload 刷新。
+- `Keymaps::dump_entries()` 展开 `KeyTrie`：command / macro / sequence /
+  node 四类；跳过 `no_op`；记录插件 owner；node 只作为前缀项。
+- `serialize_keymaps()` 从 `RUNTIME_KEYMAPS` + `PLUGIN_OWNERS` 生成只读快照，
+  不调用 `Keymaps::get()`，因此不会污染 pending 状态。
+- keymap 快照在启动、config reload 重放插件绑定后、`MapKey` 的
+  bind/unbind 之后刷新。
+- `helix.keymap.list/lookup/layers`：
+  - `list(mode?)`：返回展开项，可按 normal/select/insert 过滤；
+  - `lookup(mode, keys)`：接受 `"gg"` / `"g g"` / `["g","g"]`，只读查询；
+  - `layers(mode?)`：按 owner 统计 base 与 `plugin:<owner>` 层。
+- bind/unbind 继续复用现有 `helix.map` / `UiRequest::MapKey`，本阶段不新增写请求。
+- 现有 `keymap.scope/resolve/hints/active_scope/unregister` 保持不变；它们仍是
+  面板/popup 的单键作用域，与核心 keymap 是两套东西。
 
-### Phase 5：var / prop / introspection（1–2 天）
+**实际落点**：`helix-term/src/keymap.rs`（`KeymapEntry`、`dump_entries`、
+`serialize_keymaps`）、`helix-term/src/application.rs`（启动/config reload 刷新）、
+`helix-term/src/commands/typed/ui_requests/editor.rs`（MapKey 后刷新）、
+`helix-js/src/keymap_api.rs`（`helix.keymap.*` 入口）、
+`helix-js/src/host.rs` / `state.rs`（keymap 缓存）、`helix-js/src/api.rs`、
+`helix-js/src/lib.rs`、`helix-js/src/tests/keymap_model.rs`、
+`helix-term/tests/test/objects.rs`、`docs/api/keymap.md`、`docs/README.md`、
+`docs/plugin-api.md`、`plugins/helix.d.ts`。
 
-- `VarStore` + scopes（global/buffer/window/pane）。
-- `helix.var.get/set/unset/list`。
-- owner 清理：plugin unload、buffer/window/pane close。
-- `objects.describe` 对 var 的支持。
-- `object-change` 事件（可拆到 Phase 6）。
+**验证**：`cargo test -p helix-js`（291 passed / 7 ignored）、
+`cargo test -p helix-term --features integration --test integration objects`
+（6 passed）、`cargo test --workspace --lib`（986 passed / 9 ignored）、
+`cargo xtask api-check`（242 members / 20 namespaces / 31 events；
+234 implementers；docs surface 全绿）、
+`tsc --noEmit -p plugins/jsconfig.json`、`cargo fmt --all --check`、
+`cargo clippy -p helix-js -p helix-term --lib -- -D warnings`。
+
+### Phase 5：var / prop / introspection（已完成）
+
+实现：
+
+- 新 `helix-js/src/objects/var.rs`：`VarScope`（global/buffer/window/pane）、
+  `VarKey`、`VarEntry`、`VarStore`；支持 set/get/unset/list/ref、generation、
+  owner 清理、按对象存活状态惰性 prune。
+- 新 `helix-js/src/var_api.rs`：`helix.var.get/set/unset/list/ref`，JSON 值校验
+  （拒绝函数/循环引用），owner 取当前插件。
+- `helix-js/src/objects_api.rs`：`objects.list/get/describe/alive/relations`
+  支持 `var` ref；`sync_registry` 同步 prune。
+- `helix-js/src/host.rs`：`HostState.vars`；`helix-js/src/commands.rs`：
+  `UnloadReport.vars`，插件卸载删除 owner 变量。
+- `helix-js/src/api.rs` + `plugins/helix.d.ts`：`helix.var.*` 五个成员。
+- `docs/api/var.md` 新增；`docs/README.md`、`docs/plugin-api.md` 更新。
+- 测试：`helix-js/src/tests/var_model.rs`（4 个单测）、
+  `helix-term/tests/test/objects.rs`（global + buffer scope 集成测试）。
+
+限制：变量是 JS 脚本层存储，不是 Rust `Config`；没有核心 buffer-local
+variable；`object-change` 事件留到 Phase 6。
+
+**验证**：`cargo test -p helix-js var`（4 passed）、
+`cargo test -p helix-term --features integration --test integration objects`
+（7 passed）、`cargo test --workspace --lib`（990 passed / 9 ignored）、
+`cargo xtask api-check`（247 members / 21 namespaces / 31 events；
+239 implementers；docs surface 全绿）、
+`tsc --noEmit -p plugins/jsconfig.json`、`cargo fmt --all --check`、
+`cargo clippy -p helix-js -p helix-term --lib -- -D warnings`。
 
 ### Phase 6：文档、类型、性能与收尾（1 天）
 

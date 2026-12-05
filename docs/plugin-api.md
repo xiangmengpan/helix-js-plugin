@@ -285,17 +285,21 @@ config 加载报 `unknown field`**)。**已知时序**:该配置在 `plugins/ico
 
 → 详细见 [`api/terminal-layout.md`](api/terminal-layout.md)
 
-### 统一对象模型（Phase 3）
+### 统一对象模型（Phase 5）
 
 `helix.objects.kinds/list/get/current/describe/alive/relations` —— 给 buffer / window / pane
 等对象稳定 `{kind,id,gen}` 引用；关闭/复用后可检测 stale。Phase 2 补齐
 `helix.window.*`（ref/describe/focus/set_buffer/selection/set_selection）与
 `helix.pane.ref/describe`，并用窗口快照打通 buffer↔window↔pane 关系。Phase 3 增加
 `helix.command.list/get/define/override/run`：native 命令可列出/查询，JS 命令可定义、
-覆盖和执行；native 命令的 `run`/`override` 留给 Phase 3b。keymap / var 仍是占位，
-终端网格与通用视图也未接。
+覆盖和执行；native 命令的 `run`/`override` 留给 Phase 3b。Phase 4 增加
+`helix.keymap.list/lookup/layers`：只读展开核心 keymap，支持按模式/键序列查询、
+按 owner 分层统计；写绑定仍走 `helix.map`。Phase 5 增加
+`helix.var.get/set/unset/list/ref`：`global` / `buffer` / `window` / `pane`
+四层 JS 变量存储，支持稳定 var ref、owner 卸载清理和对象关闭后的惰性 prune。
+终端网格与通用视图仍未接。
 
-→ 详细见 [`api/objects.md`](api/objects.md)、[`api/commands.md`](api/commands.md)
+→ 详细见 [`api/objects.md`](api/objects.md)、[`api/commands.md`](api/commands.md)、[`api/keymap.md`](api/keymap.md)、[`api/var.md`](api/var.md)
 
 ### 插件管理
 
@@ -555,7 +559,9 @@ helix.fold.*   close, close_all, list, open, open_all, toggle
 helix.pane_mode.*   current, keymap
 helix.icons.*   completion, diagnostic, dir, enabled, file, git, mode, sys
 helix.proc_stats()  → {cpu_ms, rss_kb} | null   // 本进程自省(跨平台,不消耗能力)
-helix.keymap.*   active_scope, hints, resolve, scope, unregister   // 插件作用域键位(面板/弹窗)
+helix.keymap.*   active_scope, hints, layers, list, lookup, resolve, scope, unregister   // 前三个是核心 keymap;其余是插件作用域键位
+helix.var.*   get, list, ref, set, unset
+                //   global / buffer / window / pane 四层 JS 变量
 helix.dialog.*   confirm, panel, prompt, select   // 核心弹窗(确认 / 文本输入 / 列表 / 面板)
                 //   scope / resolve / hints / unregister 四个成员
 helix.fuzzy.*   drop, run, session

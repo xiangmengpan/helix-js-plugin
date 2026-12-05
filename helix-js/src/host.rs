@@ -79,6 +79,8 @@ pub struct HostState {
     pub(crate) windows: RefCell<String>,
     /// 原生命令元数据 JSON（启动时注入一次；`helix.command.*` 读取）。
     pub(crate) native_commands: RefCell<String>,
+    /// 核心 keymap 展开快照 JSON；`helix.keymap.list/lookup/layers` 读取。
+    pub(crate) keymaps: RefCell<String>,
     /// 折叠快照 JSON（`helix.fold.list()` 读；helix-term 每帧写，与 buffers 同款）
     pub(crate) folds: RefCell<String>,
     /// 布局用的折叠快照（按路径；`helix.layout.get/save` 并进布局 JSON）
@@ -155,6 +157,7 @@ pub struct HostState {
 
     /// JS 侧统一对象注册表（Phase 0）。快照 epoch 变化后才在 JS 调用时对账。
     pub(crate) objects: RefCell<crate::objects::ObjectRegistry>,
+    pub(crate) vars: RefCell<crate::objects::VarStore>,
     /// buffers/panes 快照的递增版本；对象注册表只认这个版本，不逐帧解析。
     pub(crate) snapshot_epoch: Cell<u64>,
 
@@ -353,6 +356,7 @@ impl JsHost {
             buffers: RefCell::new(String::new()),
             windows: RefCell::new(String::new()),
             native_commands: RefCell::new(String::new()),
+            keymaps: RefCell::new(String::new()),
             folds: RefCell::new(String::new()),
             layout_folds: RefCell::new(String::new()),
             layout: RefCell::new(String::new()),
@@ -374,6 +378,7 @@ impl JsHost {
             snapshot_reads: Cell::new(0),
             serialized: Cell::new((0, 0)),
             objects: RefCell::new(Default::default()),
+            vars: RefCell::new(Default::default()),
             snapshot_epoch: Cell::new(0),
             pane_mode: RefCell::new(String::new()),
             input_badges: RefCell::new(String::new()),
@@ -899,6 +904,11 @@ impl JsHost {
     /// 启动时推一次原生命令元数据（`helix.command.list/get` 读取）。
     pub fn cache_native_commands(&mut self, json: &str) {
         crate::state::cache_native_commands(self.state(), json);
+    }
+
+    /// 启动、config reload、插件 MapKey 后推核心 keymap 快照。
+    pub fn cache_keymaps(&mut self, json: &str) {
+        crate::state::cache_keymaps(self.state(), json);
     }
 
     /// 每帧推折叠快照（`helix.fold.list()` 的读取口）

@@ -1092,6 +1092,11 @@ pub(crate) fn cache_native_commands(st: &HostState, json: &str) {
     *st.native_commands.borrow_mut() = json.to_string();
 }
 
+/// 写入核心 keymap 展开快照（启动 / config reload / MapKey 后刷新；静态数据，不参与 epoch）。
+pub(crate) fn cache_keymaps(st: &HostState, json: &str) {
+    *st.keymaps.borrow_mut() = json.to_string();
+}
+
 /// 写入"布局用的折叠快照"(`{"<绝对路径>": [[start,end],...]}`;helix-term 每帧更新)。
 /// `helix.layout.get()` / `save()` 会把它并进布局 JSON —— 这样命名布局能带上折叠态。
 pub fn cache_layout_folds(st: &HostState, json: &str) {

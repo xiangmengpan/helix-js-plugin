@@ -256,6 +256,8 @@ impl Application {
         helix_js::host::set_active(&mut js_host);
         // 原生命令元数据是静态的：启动时注入一次，`helix.command.*` 直接读缓存。
         js_host.cache_native_commands(&crate::commands::serialize_native_commands());
+        // 核心 keymap 快照：启动时一次；config reload / 插件 MapKey 后刷新。
+        js_host.cache_keymaps(&crate::keymap::serialize_keymaps());
 
         #[cfg(not(feature = "integration"))]
         {
@@ -1100,6 +1102,9 @@ impl Application {
                         self.editor
                             .set_status(format!("键位已重载（含 {replayed} 条插件绑定）"));
                     }
+                }
+                if let Some(host) = self.js_host.as_deref_mut() {
+                    host.cache_keymaps(&crate::keymap::serialize_keymaps());
                 }
             }
 

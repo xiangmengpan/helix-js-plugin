@@ -5927,7 +5927,7 @@ pub(crate) fn apply_ui_requests(
                         }
                     };
                     helix_js::host::push_message(format!(
-                        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} popups / {} panels",
+                        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} popups / {} panels",
                         report.name,
                         report.commands,
                         report.handlers,
@@ -5935,6 +5935,7 @@ pub(crate) fn apply_ui_requests(
                         report.keymaps,
                         report.scopes,
                         report.themes,
+                        report.vars,
                         report.popups,
                         report.panels
                     ));
@@ -6393,7 +6394,7 @@ fn plugin_unload(
         }
     };
     helix_js::host::push_message(format!(
-        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} popups / {} panels",
+        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} popups / {} panels",
         report.name,
         report.commands,
         report.handlers,
@@ -6401,6 +6402,7 @@ fn plugin_unload(
         report.keymaps,
         report.scopes,
         report.themes,
+        report.vars,
         report.popups,
         report.panels
     ));
