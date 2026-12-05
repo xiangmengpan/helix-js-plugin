@@ -27,7 +27,7 @@
 | `update [name\|all]` | 只对 `kind == "git"` 且**未 pinned** 的做 `git fetch` + `git merge --ff-only FETCH_HEAD`;成功后把 `git rev-parse HEAD` 记进 manifest 的 `commit`;失败保留旧版 |
 | `pin <name>` / `unpin <name>` | 锁定/解锁(`update` 会跳过);**仅 git 源**,且必须已安装 |
 | `remove <name>` | 按 manifest 的 `files` 逐个删(限域、尽力而为),再删条目;**不在 manifest 里 → 报错**(不认"孤儿"安装)|
-| `list` | 第一行 = **已加载**的脚本(与核心 `loaded_scripts()` 同源);附加一行 = manifest 里**已安装**的(便于看出"装了但没加载")|
+| `list` | 第一行 = **已加载**的脚本(与核心 `loaded_scripts()` 同源);附加一行 = manifest 里**已安装**的;再附加一行 = 静态 manifest(`manifests(N)`，显示 `lazy` / `loaded` / `main`) |
 | `status` | `"{N} plugins loaded from {dir}, {M} installed ({G} git, {P} pinned)"`(集成测试按此文案断言,勿轻易改)|
 | `reload` | ✅ 调 `helix.reload_plugins()`（**入队**，命令边界重跑全部脚本；与 `:plugin-reload` 同一实现）|
 

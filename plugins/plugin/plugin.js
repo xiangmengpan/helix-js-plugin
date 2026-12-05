@@ -129,7 +129,12 @@ function runOp(sub, arg) {
       }
       const withM = manifests.filter((m) => m && m.has_manifest);
       const detail = withM
-        .map((m) => m.name + "→" + (m.error ? "!" : m.main || "plugin.js"))
+        .map(
+          (m) =>
+            m.name +
+            "→" +
+            (m.error ? "!" : m.lazy ? "lazy" : m.loaded ? "loaded" : m.main || "plugin.js")
+        )
         .join(", ");
       helix.echo("manifests(" + withM.length + "): " + detail);
       break;

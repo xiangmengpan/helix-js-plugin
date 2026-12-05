@@ -895,6 +895,10 @@ interface PluginStaticManifestInfo {
   root: string;
   /** 该目录有没有 `plugin.json`；旧插件为 `false`。 */
   has_manifest: boolean;
+  /** 入口脚本是否已真正加载（lazy 插件首次执行命令后变 `true`）。 */
+  loaded: boolean;
+  /** manifest 只靠 `onCommand:` 激活且尚未加载。 */
+  lazy: boolean;
   /** 解析出的入口 key（如 `demo/src/main.js`）；没有/非法 manifest → `null`。 */
   entry: string | null;
   /** `plugin.json` 声明的 `main`；未声明 → `null`（默认 `plugin.js`）。 */
@@ -944,9 +948,8 @@ interface HelixPlugin {
    *
    * - 用户层覆盖内置层（与加载解析同口径）；
    * - 没有 `plugin.json` 的旧插件也会列出（`has_manifest: false`）；
-   * - 非法 manifest **不抛错**，该行带 `error`，便于 `:plugin list`/诊断展示。
-   *
-   * 本阶段只读：`activation_events`/`commands` 等字段不会被用来激活插件。
+   * - 非法 manifest **不抛错**，该行带 `error`，便于 `:plugin list`/诊断展示；
+   * - `lazy` = 只声明 `onCommand:` 且尚未加载；首次执行命令后 `loaded` 变 true。
    */
   manifests(): PluginStaticManifestInfo[];
   /**
@@ -1044,6 +1047,9 @@ interface Helix {
     commandOrFn: string | (() => void),
     options?: { doc?: string; unbind?: boolean },
   ): void;
+  /** 加载插件/脚本，返回 `helix.export` 的值（缓存）。
+   *  若目标 manifest 只声明 `onCommand:`（阶段 1 懒加载），本次只注册命令桩，
+   *  不 eval，返回 `undefined`；首次执行对应命令时才真正加载。 */
   load(name: string): unknown; // 缓存加载,返回 exports
   export(obj: Record<string, unknown>): void;
   lazy(name: string, ...commands: string[]): void;

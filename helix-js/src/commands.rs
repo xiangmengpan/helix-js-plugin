@@ -434,8 +434,8 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         .map_err(crate::js_err)?;
     let static_manifest = static_entry.as_ref().map(|e| e.manifest.clone());
     let manifest_root = static_entry.as_ref().map(|e| e.root.clone());
-    let (key, providing_root) = match static_entry {
-        Some(entry) => (entry.key, entry.root),
+    let (key, providing_root) = match &static_entry {
+        Some(entry) => (entry.key.clone(), entry.root.clone()),
         None => {
             let candidates = crate::state::entry_keys(name);
             candidates
@@ -450,6 +450,24 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     };
     if let Some(cached) = with_script_exports(|m| m.get(&key).cloned()) {
         return Ok(cached);
+    }
+    // Phase 1：只声明 `onCommand:` 的插件不在启动时 eval，先注册命令桩。
+    // 已注册（或已失败）⇒ 继续往下走，这次调用就是**激活**。
+    // 被 `deps` 加载时例外：依赖是“这个插件的一部分”，必须真的求值（不能只给桩）。
+    let in_dependency_load =
+        crate::state::with_load_stack(crate::host::host_state(ctx), |s| !s.is_empty());
+    if let Some(entry) = static_entry.as_ref() {
+        if crate::state::is_lazy_activation_manifest(&entry.manifest) && !in_dependency_load {
+            if crate::state::lazy_failed(crate::host::host_state(ctx), name) {
+                return Err(crate::js_err(format!(
+                    "helix.load('{name}'): 上次激活失败；修好后用 :plugin-reload 重试"
+                )));
+            }
+            if !crate::state::lazy_registered(crate::host::host_state(ctx), name) {
+                register_lazy_commands(ctx, name, &entry.manifest)?;
+                return Ok(JsValue::undefined());
+            }
+        }
     }
     if crate::state::with_load_stack(crate::host::host_state(ctx), |s| {
         s.iter().any(|k| k == &key)
@@ -509,6 +527,13 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         let eval_result = eval_wrapped(ctx, &src)
             .map_err(|e| crate::js_err(format!("helix.load('{key}') failed: {e}")));
         if eval_result.is_err() {
+            // lazy 插件激活失败 ⇒ 记下来，命令不再重试，直到 :plugin-reload
+            if static_entry
+                .as_ref()
+                .is_some_and(|e| crate::state::is_lazy_activation_manifest(&e.manifest))
+            {
+                crate::state::mark_lazy_failed(crate::host::host_state(ctx), name);
+            }
             if let Some(prev) = prev_owner.take() {
                 crate::permissions::restore_owner(prev);
             }
@@ -561,6 +586,76 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         refresh_configs_after_load();
     }
     result
+}
+
+/// Phase 1：为只声明 `onCommand:` 的插件注册命令桩。
+///
+/// 桩的语义与 `helix.lazy` **完全一致**（同一个 eval 工厂）：首次执行时
+/// `helix.load(name)` 再 `helix.run_command(cmd, ctx)`。这样“加载后转执行”
+/// 只有一套实现，不会出现两份略有差异的懒加载。
+fn register_lazy_commands(
+    ctx: &mut Context,
+    name: &str,
+    manifest: &PluginStaticManifest,
+) -> boa_engine::JsResult<()> {
+    if manifest.contributes.commands.is_empty() {
+        return Err(crate::js_err(format!(
+            "helix.load('{name}'): manifest 声明了 onCommand: 但没有 contributes.commands"
+        )));
+    }
+    let factory = ctx
+        .eval(Source::from_bytes(
+            "(function(n, c) { return function(ctx) { helix.load(n); helix.run_command(c, ctx); }; })",
+        ))
+        .map_err(|e| crate::js_err(format!("helix.load('{name}'): lazy 桩创建失败: {e}")))?;
+    let factory = factory
+        .as_callable()
+        .and_then(JsFunction::from_object)
+        .ok_or_else(|| crate::js_err("helix.load: lazy factory 不是函数"))?;
+    let undefined = JsValue::undefined();
+    for cmd in &manifest.contributes.commands {
+        let cmd_name = cmd.name();
+        if cmd_name.is_empty() || cmd_name.chars().any(char::is_whitespace) {
+            return Err(crate::js_err(format!("invalid command name: {cmd_name:?}")));
+        }
+        // 冲突：同名命令已有别的属主，或已由无属主的脚本注册 ⇒ 不覆盖。
+        // 跨插件的同名冲突留给 Phase 4 的诊断；这里只保证不静默抢走。
+        let existing_owner = crate::permissions::command_owner(cmd_name);
+        let already_registered =
+            crate::state::with_registry(crate::host::host_state(ctx), |r| r.contains_key(cmd_name));
+        if existing_owner.as_deref().is_some_and(|o| o != name)
+            || (already_registered && existing_owner.is_none())
+        {
+            let holder = existing_owner
+                .map(|o| format!("插件 `{o}`"))
+                .unwrap_or_else(|| "其他脚本".to_string());
+            let text = format!("插件 `{name}` 的 lazy 命令 `{cmd_name}` 已被{holder}占用，跳过");
+            crate::log::record(crate::log::Level::Warn, name, &text);
+            crate::host::push_message(text);
+            continue;
+        }
+        let closure = factory
+            .call(
+                &undefined,
+                &[
+                    JsValue::from(JsString::from(name)),
+                    JsValue::from(JsString::from(cmd_name)),
+                ],
+                ctx,
+            )
+            .map_err(|e| crate::js_err(format!("helix.load('{name}'): lazy 桩创建失败: {e}")))?;
+        crate::state::with_registry(crate::host::host_state(ctx), |r| {
+            r.insert(cmd_name.to_string(), closure);
+        });
+        crate::permissions::bind_command_owner(cmd_name, name);
+        if let Some(doc) = cmd.doc() {
+            crate::state::with_command_docs(crate::host::host_state(ctx), |d| {
+                d.insert(cmd_name.to_string(), doc.to_string());
+            });
+        }
+    }
+    crate::state::mark_lazy_registered(crate::host::host_state(ctx), name);
+    Ok(())
 }
 
 /// 静态 manifest（`plugin.json`）与运行时 `helix.plugin(...)` 声明的漂移告警。
@@ -3047,6 +3142,8 @@ fn reset_transient_state(st: &HostState) {
     crate::state::with_last_export(st, |l| *l = None);
     // 静态 manifest 重读：reload 后 `plugin.json` 的改动必须生效
     crate::state::clear_static_manifests(st);
+    // lazy 注册/失败标记也随 reload 重置：init.js 会重新注册命令桩
+    crate::state::clear_lazy_state(st);
 }
 
 /// `:plugin-unload <name>` 的回收结果(状态栏显示用)
@@ -3117,6 +3214,8 @@ pub fn unload_plugin(st: &HostState, name: &str) -> UnloadReport {
     report.scripts = forget_owned_scripts(name);
     report.vars = st.vars.borrow_mut().remove_owner(name);
     report.providers = crate::content_api::remove_owner(st, name);
+    // lazy 状态：命令桩已随属主回收，这里只需清标记（否则重装后不会重新注册）
+    crate::state::forget_lazy_plugin(st, name);
 
     report
 }

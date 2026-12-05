@@ -99,8 +99,24 @@ helix.load("which-key");
 - 显式 `helix.load("filetree/plugin.js")` / 绝对路径不受 `main` 影响。
 
 `plugin.json` 目前还支持 `schema_version` / `min_editor` / `deps` / `permissions` /
-`activationEvents` / `contributes`；激活事件（按命令/事件懒加载）是下一阶段，现阶段
-这些字段只做**解析 + 校验 + 记录**。
+`activationEvents` / `contributes`；其中 `activationEvents` 已驱动命令级懒加载（见下），
+`contributes.keymaps` 等字段目前只做**解析 + 校验 + 记录**。
+
+#### 命令级懒加载（已实现）
+
+manifest 的 `activationEvents` **只含 `onCommand:<cmd>`** 时：
+
+```text
+helix.load("<name>")  →  只注册 <cmd> 的命令桩（不 eval plugin.js）
+第一次执行 <cmd>      →  helix.load(<name>) → 真实命令
+```
+
+- 命令桩带 manifest 的 `doc`，所以 `:commands` / which-key 在未加载时也有说明
+- 激活失败 ⇒ 记错误，后续命令不再反复重试，直到 `:plugin-reload`
+- 含 `onStartup` ⇒ 立即加载（等价旧行为）
+- 含 `onEvent:` ⇒ 目前仍立即加载（事件激活在 Phase 2，避免事件处理器静默缺失）
+- 被别的插件 `deps` 引用时 ⇒ 立即加载（依赖必须是真求值，不能只给桩）
+- manifest 必须同时声明 `contributes.commands`，且每个 `onCommand:X` 都要有对应命令
 
 ### 3.4 依赖用**插件名**,不用文件路径
 
@@ -174,7 +190,10 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
   `:plugin list` 的 `manifests(N)` 行 + `helix.plugin.manifests()` 快照
 - **一致性校验**:`plugin.json` 与 `helix.plugin(...)` 的 `name`/`schema_version`/`deps`
   不一致 ⇒ **只警告不拒载**（运行时声明仍是权威）
-- **尚未实现**:`activationEvents` 驱动的懒加载；这些字段目前只解析、校验、记录
+- **已实现（Phase 1）**:只声明 `onCommand:` 的插件启动时**只注册命令桩**，
+  首次执行该命令才 eval `plugin.js`；清单里显示为 `name→lazy`，加载后变 `name→loaded`
+- **尚未实现（Phase 2）**:`onEvent:` 驱动的事件激活。含 `onEvent:` 的 manifest
+  当前仍立即加载（避免事件处理器静默缺失）
 - 与代码的关系:`helix.plugin(name, {deps})` 保留为**运行时校验** —— manifest 与代码不一致就报错
 - `plugin.json` 与 `<user>/manifest.json` 不是同一个东西:后者是 `:plugin` 安装管理器的账本
 

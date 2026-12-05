@@ -803,6 +803,10 @@ pub(crate) struct StaticManifestInfo {
     /// 解析出的入口 key；manifest 非法 ⇒ `None`
     pub entry: Option<String>,
     pub error: Option<String>,
+    /// 入口脚本是否已经真正加载（lazy 插件的“已激活”状态）
+    pub loaded: bool,
+    /// manifest 只靠 `onCommand:` 激活且尚未加载
+    pub lazy: bool,
 }
 
 impl StaticManifestInfo {
@@ -812,6 +816,8 @@ impl StaticManifestInfo {
             "name": &self.name,
             "root": self.root.to_string_lossy(),
             "has_manifest": m.is_some(),
+            "loaded": self.loaded,
+            "lazy": self.lazy,
             "entry": &self.entry,
             "main": m.and_then(|m| m.main.clone()),
             "version": m.and_then(|m| m.version.clone()),
@@ -926,6 +932,16 @@ fn validate_static_manifest(
             ));
         }
     }
+    // 反向：每个 onCommand:X 都必须真的贡献了 X（否则桩注册了却没有实现）
+    for ev in &manifest.activation_events {
+        if let Some(cmd) = ev.strip_prefix("onCommand:") {
+            if !seen.contains(cmd) {
+                return Err(format!(
+                    "activationEvents 的 onCommand:{cmd} 没有对应的 contributes.commands 条目"
+                ));
+            }
+        }
+    }
 
     let mut seen_events = std::collections::HashSet::new();
     for ev in &manifest.contributes.events {
@@ -1015,6 +1031,49 @@ pub(crate) fn clear_static_manifests(st: &HostState) {
     st.static_manifests.borrow_mut().clear();
 }
 
+/// Phase 1 的 lazy 判定：manifest 只靠 `onCommand:` 激活。
+///
+/// 条件：`activationEvents` 非空 · 不含 `onStartup` · **全部**是 `onCommand:`。
+/// 含 `onEvent:` 的 manifest 暂时仍立即加载（事件激活在 Phase 2）——
+/// 否则事件处理器会静默缺失，比“没懒加载”更糟。
+pub(crate) fn is_lazy_activation_manifest(m: &crate::types::PluginStaticManifest) -> bool {
+    !m.activation_events.is_empty()
+        && !m.activation_events.iter().any(|e| e == "onStartup")
+        && m.activation_events
+            .iter()
+            .all(|e| e.starts_with("onCommand:"))
+}
+
+/// 命令桩是否已经注册过（避免重复 `helix.load` 反复注册）。
+pub(crate) fn lazy_registered(st: &HostState, name: &str) -> bool {
+    st.lazy_plugins.borrow().contains(name)
+}
+
+pub(crate) fn mark_lazy_registered(st: &HostState, name: &str) {
+    st.lazy_plugins.borrow_mut().insert(name.to_string());
+}
+
+/// 是否在激活时失败过（失败后不再重试，直到 `:plugin-reload`）。
+pub(crate) fn lazy_failed(st: &HostState, name: &str) -> bool {
+    st.lazy_failed.borrow().contains(name)
+}
+
+pub(crate) fn mark_lazy_failed(st: &HostState, name: &str) {
+    st.lazy_failed.borrow_mut().insert(name.to_string());
+}
+
+/// 卸载单个插件时清掉它的 lazy 状态（命令桩由属主回收负责）。
+pub(crate) fn forget_lazy_plugin(st: &HostState, name: &str) {
+    st.lazy_plugins.borrow_mut().remove(name);
+    st.lazy_failed.borrow_mut().remove(name);
+}
+
+/// `:plugin-reload` 的瞬态清理：所有 lazy 插件重新从 init.js 注册。
+pub(crate) fn clear_lazy_state(st: &HostState) {
+    st.lazy_plugins.borrow_mut().clear();
+    st.lazy_failed.borrow_mut().clear();
+}
+
 fn entry_from_manifest(
     name: &str,
     root: &Path,
@@ -1096,24 +1155,35 @@ pub(crate) fn scan_static_manifests(st: &HostState) -> Vec<StaticManifestInfo> {
         }
     }
 
+    let entry_loaded = |key: Option<&str>| {
+        key.is_some_and(|k| crate::host::with_loaded_scripts(|s| s.iter().any(|(n, _)| n == k)))
+    };
     dirs.into_iter()
         .map(
             |(name, fallback_root)| match static_manifest_cached(st, &name) {
                 Ok(Some((root, manifest))) => {
                     match entry_from_manifest(&name, &root, manifest.clone()) {
-                        Ok(entry) => StaticManifestInfo {
-                            name,
-                            root,
-                            manifest: Some(manifest),
-                            entry: Some(entry.key),
-                            error: None,
-                        },
+                        Ok(entry) => {
+                            let loaded = entry_loaded(Some(&entry.key));
+                            let lazy = is_lazy_activation_manifest(&manifest) && !loaded;
+                            StaticManifestInfo {
+                                name,
+                                root,
+                                manifest: Some(manifest),
+                                entry: Some(entry.key),
+                                error: None,
+                                loaded,
+                                lazy,
+                            }
+                        }
                         Err(error) => StaticManifestInfo {
                             name,
                             root,
                             manifest: Some(manifest),
                             entry: None,
                             error: Some(error),
+                            loaded: false,
+                            lazy: false,
                         },
                     }
                 }
@@ -1123,6 +1193,8 @@ pub(crate) fn scan_static_manifests(st: &HostState) -> Vec<StaticManifestInfo> {
                     manifest: None,
                     entry: None,
                     error: None,
+                    loaded: false,
+                    lazy: false,
                 },
                 Err(error) => StaticManifestInfo {
                     name,
@@ -1130,6 +1202,8 @@ pub(crate) fn scan_static_manifests(st: &HostState) -> Vec<StaticManifestInfo> {
                     manifest: None,
                     entry: None,
                     error: Some(error),
+                    loaded: false,
+                    lazy: false,
                 },
             },
         )

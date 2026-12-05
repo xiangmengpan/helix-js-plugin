@@ -240,6 +240,47 @@ fn bare_plugin_name_loads_plugin_entry_file() {
         "#,
     )
     .expect("plugin.json 的 main 应决定入口,而不是回退 plugin.js");
+
+    // ── 6. Phase 1：onCommand: 懒加载 ─────────────────────────────────
+    mk(
+        user.path(),
+        "lazyplug/plugin.json",
+        r#"{"name":"lazyplug","activationEvents":["onCommand:lazy-cmd"],
+            "contributes":{"commands":["lazy-cmd"]}}"#,
+    );
+    mk(
+        user.path(),
+        "lazyplug/plugin.js",
+        r#"helix.plugin("lazyplug", {});
+           helix.echo("lazy-evaluated");
+           helix.register_command("lazy-cmd", () => helix.echo("lazy-ran"));"#,
+    );
+    helix_js::load_script(r#"helix.load("lazyplug");"#).expect("lazy 插件应只注册命令桩");
+    assert!(
+        !helix_js::loaded_scripts()
+            .iter()
+            .any(|n| n == "lazyplug/plugin.js"),
+        "启动期不应 eval lazy 插件"
+    );
+    assert!(
+        !helix_js::take_messages()
+            .iter()
+            .any(|m| m == "lazy-evaluated"),
+        "lazy 插件顶层代码不应在注册时执行"
+    );
+    // 首次执行命令 → 加载 → 真实命令
+    helix_js::load_script(r#"helix.run_command("lazy-cmd");"#).expect("命令桩应能激活插件并转执行");
+    let msgs = helix_js::take_messages();
+    assert!(
+        msgs.iter().any(|m| m == "lazy-evaluated") && msgs.iter().any(|m| m == "lazy-ran"),
+        "首次执行应先加载再运行,实得 {msgs:?}"
+    );
+    assert!(
+        helix_js::loaded_scripts()
+            .iter()
+            .any(|n| n == "lazyplug/plugin.js"),
+        "首次执行后应真正加载"
+    );
 }
 
 /// 宿主生命周期(Step 2 计划 Task 2 步骤 1):`Application` drop 之后宿主**不会被丢弃** ——

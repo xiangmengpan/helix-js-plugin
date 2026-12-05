@@ -2183,3 +2183,164 @@ fn static_manifest_runtime_mismatch_warns_but_loads() {
     };
     assert!(crate::host::with_state_or_init(|st| run_command(st, "demo-cmd", &ctx)).unwrap());
 }
+
+/// Phase 1：声明 `onCommand:` 的插件启动时只注册命令桩，首次执行命令才 eval。
+#[test]
+fn manifest_oncommand_is_lazy_until_command_runs() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{
+            "name":"demo",
+            "activationEvents":["onCommand:demo-cmd"],
+            "contributes":{"commands":[{"name":"demo-cmd","doc":"演示命令"}]}
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"
+        helix.plugin("demo", {});
+        helix.echo("evaluated");
+        helix.register_command("demo-cmd", () => helix.echo("ran"));
+        "#,
+    )
+    .unwrap();
+
+    // 启动期：只注册桩，不 eval
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
+    });
+    assert!(
+        !loaded_scripts().iter().any(|n| n == "demo/plugin.js"),
+        "lazy 插件启动时不应被 eval"
+    );
+    assert!(
+        !take_messages().iter().any(|m| m == "evaluated"),
+        "lazy 插件启动时不应执行顶层代码"
+    );
+    // 桩已注册，且带 manifest 的 doc
+    let st = crate::host::state_handle_or_init();
+    assert_eq!(
+        crate::state::with_command_docs(&st, |d| d.get("demo-cmd").cloned()),
+        Some("演示命令".to_string())
+    );
+
+    // 首次执行命令：加载 → 顶层代码 → 真实命令
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "demo-cmd", &ctx)).unwrap());
+    assert_eq!(take_messages(), vec!["evaluated", "ran"]);
+    assert!(
+        loaded_scripts().iter().any(|n| n == "demo/plugin.js"),
+        "首次执行后应真正加载"
+    );
+
+    // 第二次执行：走缓存，不再跑顶层代码
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "demo-cmd", &ctx)).unwrap());
+    assert_eq!(take_messages(), vec!["ran"]);
+}
+
+/// Phase 1：lazy 激活失败后不再反复重试，直到 `:plugin-reload` 清状态。
+#[test]
+fn lazy_activation_failure_stops_retrying_until_reload() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","activationEvents":["onCommand:bad-cmd"],
+            "contributes":{"commands":["bad-cmd"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(demo.join("plugin.js"), r#"throw new Error("boom");"#).unwrap();
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
+    });
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    // 第一次：真实加载失败
+    let first = crate::host::with_state_or_init(|st| run_command(st, "bad-cmd", &ctx))
+        .unwrap_err()
+        .to_string();
+    assert!(first.contains("boom"), "第一次应暴露真实加载错误: {first}");
+
+    // 第二次：不再 eval，快速报“上次激活失败”
+    let second = crate::host::with_state_or_init(|st| run_command(st, "bad-cmd", &ctx))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        second.contains("上次激活失败"),
+        "失败后不应重试，实得: {second}"
+    );
+
+    // 模拟 :plugin-reload 的瞬态清理：状态清空后可以重新注册
+    crate::host::with_state_or_init(crate::state::clear_lazy_state);
+    assert!(crate::host::with_state_or_init(|st| {
+        crate::state::lazy_registered(st, "demo") == false
+    }));
+}
+
+/// lazy 插件被 `deps` 引用时必须真的求值（不能只注册命令桩给父插件一个空壳）。
+#[test]
+fn lazy_plugin_loaded_as_dependency_is_evaluated() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","activationEvents":["onCommand:demo-cmd"],
+            "contributes":{"commands":["demo-cmd"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"helix.plugin("demo", {}); helix.echo("demo-eval");"#,
+    )
+    .unwrap();
+    let parent = dir.path().join("parent");
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::write(
+        parent.join("plugin.js"),
+        r#"helix.plugin("parent", { deps: ["demo"] }); helix.echo("parent-eval");"#,
+    )
+    .unwrap();
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("parent");"#).unwrap()
+    });
+    let msgs = take_messages();
+    assert!(
+        msgs.iter().any(|m| m == "demo-eval"),
+        "deps 里的 lazy 插件应被真正加载，实得 {msgs:?}"
+    );
+    assert!(
+        loaded_scripts().iter().any(|n| n == "demo/plugin.js"),
+        "deps 加载后应出现在 loaded_scripts"
+    );
+}

@@ -40,7 +40,7 @@ use crate::types::{
 use boa_engine::builtins::promise::ResolvingFunctions;
 use boa_engine::{Context, JsValue};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::ptr::NonNull;
@@ -327,6 +327,13 @@ pub struct HostState {
     /// 静态 manifest(`<name>/plugin.json`)解析缓存：插件名 → 结果。
     /// `Err` 也缓存(`:plugin list`/诊断要能展示错误);`:plugin-reload` 时清空。
     pub(crate) static_manifests: RefCell<HashMap<String, crate::state::StaticManifestLookup>>,
+
+    /// 已注册命令桩、尚未真正 eval 的 lazy 插件（Phase 1）。
+    /// 命令桩本身在 `registry` 里;这张表只回答“初始化是否做过”。
+    pub(crate) lazy_plugins: RefCell<HashSet<String>>,
+
+    /// 激活失败过的 lazy 插件：命令不再重试，直到 `:plugin-reload`。
+    pub(crate) lazy_failed: RefCell<HashSet<String>>,
 }
 pub struct JsHost {
     /// **宿主状态**（4a）：由 `Rc` 持有并注入引擎，原生回调用 `host_state(ctx)` 取回。
@@ -448,6 +455,8 @@ impl JsHost {
             permissions: RefCell::new(crate::permissions::PermissionState::default()),
             editor_version: RefCell::new(None),
             static_manifests: RefCell::new(HashMap::new()),
+            lazy_plugins: RefCell::new(HashSet::new()),
+            lazy_failed: RefCell::new(HashSet::new()),
         });
         let mut ctx = Context::default();
         crate::build_engine(&mut ctx);
