@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::fs;
 use std::io::Error as IOError;
+use std::path::Path;
 use toml::de::Error as TomlError;
 
 /// 插件作用域键位：`作用域名 → [(键名, 命令名)]`（命令在插件加载后才解析，见 [`Config::key_scopes`]）
@@ -158,6 +159,8 @@ impl Default for Config {
 pub enum ConfigLoadError {
     BadConfig(TomlError),
     Error(IOError),
+    /// `init.js` 的 `helix.setup(...)` 提取/应用失败（JS 求值、类型不匹配等）。
+    InitSetup(String),
 }
 
 impl Default for ConfigLoadError {
@@ -171,7 +174,23 @@ impl Display for ConfigLoadError {
         match self {
             ConfigLoadError::BadConfig(err) => err.fmt(f),
             ConfigLoadError::Error(err) => err.fmt(f),
+            ConfigLoadError::InitSetup(err) => f.write_str(err),
         }
+    }
+}
+
+/// 读取用户级 `config.toml`。
+///
+/// 只有 `init.js`、没有 `config.toml` 也要能启动：此时把缺失的用户配置当成空 TOML，
+/// 后续仍会应用 `init.js` 的 `helix.setup`。没有 `init.js` 时保留原来的 `NotFound`
+/// 行为，让 `main` 走 `Config::default()`（避免改变既有启动路径）。
+fn read_global_config(config_path: &Path, init_path: &Path) -> Result<String, ConfigLoadError> {
+    match fs::read_to_string(config_path) {
+        Ok(config) => Ok(config),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && init_path.is_file() => {
+            Ok(String::new())
+        }
+        Err(err) => Err(ConfigLoadError::Error(err)),
     }
 }
 
@@ -366,9 +385,100 @@ impl Config {
         Ok(res)
     }
 
+    /// 把 init.js 里 `helix.setup({...})` 的 JSON 叠加到**已解析的 config.toml 之上**。
+    ///
+    /// 语义：init.js 优先（后应用）。支持 `editor` / `keys` / `theme` / `plugins` /
+    /// `logging` 五个顶层段；其余顶层键**明确报错**（拼错可见，不静默半应用）。
+    ///
+    /// - `editor`：当前配置序列化 → 深合并 setup → 反序列化（对象递归、数组替换）。
+    /// - `keys`：按 `KeysConfig` 解析后 `merge_keys`，config.toml / 默认键位作为底座。
+    /// - `theme` / `logging`：按既有结构体反序列化（缺省结构体自带默认值）。
+    /// - `plugins`：转成 TOML 表后与已有 `[plugins]` 深合并。
+    pub fn apply_init_setup(&mut self, setup: &serde_json::Value) -> Result<(), ConfigLoadError> {
+        let Some(obj) = setup.as_object() else {
+            return Err(ConfigLoadError::InitSetup(
+                "init.js setup: 顶层必须是对象".to_string(),
+            ));
+        };
+
+        let unknown: Vec<&str> = obj
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !matches!(*key, "editor" | "keys" | "theme" | "plugins" | "logging"))
+            .collect();
+        if !unknown.is_empty() {
+            return Err(ConfigLoadError::InitSetup(format!(
+                "init.js setup: 未知顶层键 {unknown:?} ⇒ 已拒绝\
+                 （支持 editor/keys/theme/plugins/logging）"
+            )));
+        }
+
+        if let Some(editor) = obj.get("editor") {
+            if !editor.is_null() {
+                let mut merged = serde_json::to_value(&self.editor).map_err(|err| {
+                    ConfigLoadError::InitSetup(format!("init.js setup.editor: {err}"))
+                })?;
+                helix_js::setup::deep_merge(&mut merged, editor.clone());
+                self.editor = serde_json::from_value(merged).map_err(|err| {
+                    ConfigLoadError::InitSetup(format!("init.js setup.editor: {err}"))
+                })?;
+            }
+        }
+
+        if let Some(keys) = obj.get("keys") {
+            let keys: KeysConfig = serde_json::from_value(keys.clone())
+                .map_err(|err| ConfigLoadError::InitSetup(format!("init.js setup.keys: {err}")))?;
+            // `[keys.X]` 的容错警告（未知模式名等）继续走同一条通道
+            self.warnings.extend(keys.2);
+            merge_keys(&mut self.keys, keys.0);
+            if let Some(tree) = keys.1 {
+                self.keys_debug.merge_nodes(tree);
+            }
+        }
+
+        if let Some(theme) = obj.get("theme") {
+            self.theme = Some(serde_json::from_value(theme.clone()).map_err(|err| {
+                ConfigLoadError::InitSetup(format!("init.js setup.theme: {err}"))
+            })?);
+        }
+
+        if let Some(plugins) = obj.get("plugins") {
+            // 先把已有 TOML 表转 JSON，再按同一条深合并语义叠加，最后转回 TOML 表。
+            // 这样数组也是整体替换（`merge_toml_values` 会按 name 合并数组，语义不同）。
+            let mut merged = match self.plugins.as_ref() {
+                Some(table) => serde_json::to_value(table).map_err(|err| {
+                    ConfigLoadError::InitSetup(format!("init.js setup.plugins: {err}"))
+                })?,
+                None => serde_json::Value::Object(Default::default()),
+            };
+            helix_js::setup::deep_merge(&mut merged, plugins.clone());
+            let table = toml::Value::try_from(&merged).map_err(|err| {
+                ConfigLoadError::InitSetup(format!("init.js setup.plugins: {err}"))
+            })?;
+            self.plugins = Some(table.as_table().cloned().ok_or_else(|| {
+                ConfigLoadError::InitSetup(
+                    "init.js setup.plugins: 顶层必须是对象（表）".to_string(),
+                )
+            })?);
+            // 与 `Config::load` 一致：`[plugins.<name>.keys]` 转成插件作用域键位，
+            // 并从插件配置表里摘掉（否则会被 schema 校验当成未声明键）。
+            let (scopes, warnings) = extract_key_scopes(&mut self.plugins);
+            self.warnings.extend(warnings);
+            self.key_scopes.extend(scopes);
+        }
+
+        if let Some(logging) = obj.get("logging") {
+            self.logging = serde_json::from_value(logging.clone()).map_err(|err| {
+                ConfigLoadError::InitSetup(format!("init.js setup.logging: {err}"))
+            })?;
+        }
+
+        Ok(())
+    }
+
     pub fn load_default() -> Result<Config, ConfigLoadError> {
-        let global_config =
-            fs::read_to_string(helix_loader::config_file()).map_err(ConfigLoadError::Error)?;
+        let init_path = helix_loader::config_dir().join("init.js");
+        let global_config = read_global_config(&helix_loader::config_file(), &init_path)?;
         let local_config = fs::read_to_string(helix_loader::workspace_config_file())
             .map_err(ConfigLoadError::Error);
 
@@ -382,7 +492,7 @@ impl Config {
         let trust = helix_loader::workspace_trust::WorkspaceTrust::new(
             (&global_parsed.editor.workspace_trust).into(),
         );
-        if trust
+        let mut config = if trust
             .query_current(helix_loader::workspace_trust::TrustQuery::LocalConfig)
             .is_trusted()
         {
@@ -393,10 +503,20 @@ impl Config {
             // then on every subsequent workspace in the session would be implicitly trusted. Pin
             // the gate's own configuration to the global file.
             merged.editor.workspace_trust = global_parsed.editor.workspace_trust;
-            Ok(merged)
+            merged
         } else {
-            Ok(global_parsed)
+            global_parsed
+        };
+
+        // init.js 的 `helix.setup({...})` 在 config.toml 全部加载完之后叠加 ⇒ setup 优先。
+        // workspace 的信任规则保持原样（setup 不参与 workspace 是否受信的判断）。
+        if let Some(setup) =
+            helix_js::setup::load_init_setup(&init_path).map_err(ConfigLoadError::InitSetup)?
+        {
+            config.apply_init_setup(&setup)?;
         }
+
+        Ok(config)
     }
 }
 
@@ -408,6 +528,162 @@ mod tests {
         fn load_test(config: &str) -> Config {
             Config::load(Ok(&config.to_owned()), Err(ConfigLoadError::default())).unwrap()
         }
+    }
+
+    #[test]
+    fn init_setup_editor_merges_onto_toml() {
+        let mut cfg = Config::load_test(
+            r#"
+            [editor]
+            scrolloff = 3
+            mouse = false
+            "#,
+        );
+        cfg.apply_init_setup(&serde_json::json!({
+            "editor": { "scrolloff": 9 }
+        }))
+        .unwrap();
+        assert_eq!(cfg.editor.scrolloff, 9, "init.js 覆盖 TOML");
+        assert!(!cfg.editor.mouse, "TOML 里的其它 editor 键要保留");
+    }
+
+    #[test]
+    fn init_setup_keys_merge_over_default_and_toml() {
+        use crate::commands::MappableCommand;
+        use crate::keymap::KeyTrie;
+        use helix_view::document::Mode;
+        use helix_view::input::KeyEvent;
+
+        let mut cfg = Config::load_test(
+            r#"
+            [keys.normal]
+            x = "wclose"
+            "#,
+        );
+        cfg.apply_init_setup(&serde_json::json!({
+            "keys": { "normal": { "y": "wclose" } }
+        }))
+        .unwrap();
+
+        let normal = cfg.keys.get(&Mode::Normal).expect("normal 键表存在");
+        for name in ["x", "y"] {
+            let key: KeyEvent = name.parse().unwrap();
+            match normal.search(&[key]) {
+                Some(KeyTrie::MappableCommand(cmd)) => {
+                    assert_eq!(
+                        *cmd,
+                        MappableCommand::wclose,
+                        "{name} 键应绑到 wclose（TOML 与 init.js 都要保留）"
+                    );
+                }
+                other => panic!("{name} 键找不到: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn init_setup_overlays_theme_plugins_logging() {
+        let mut cfg = Config::load_test(
+            r#"
+            theme = "base-theme"
+
+            [plugins.base]
+            flag = true
+
+            [logging]
+            max-size = 100
+            "#,
+        );
+        cfg.apply_init_setup(&serde_json::json!({
+            "theme": "init-theme",
+            "plugins": {
+                "demo": {
+                    "enabled": true,
+                    "nested": { "a": 1 },
+                    "keys": { "q": "wclose" }
+                }
+            },
+            "logging": { "max-size": 4096 }
+        }))
+        .unwrap();
+
+        assert_eq!(
+            cfg.theme,
+            Some(theme::Config::Constant("init-theme".to_string())),
+            "init.js 的 theme 覆盖 TOML"
+        );
+        assert_eq!(cfg.logging.max_size, 4096, "init.js 的 logging 覆盖 TOML");
+
+        let plugins = cfg.plugins.as_ref().expect("plugins 表存在");
+        assert_eq!(
+            plugins
+                .get("base")
+                .and_then(|v| v.as_table())
+                .and_then(|t| t.get("flag"))
+                .and_then(|v| v.as_bool()),
+            Some(true),
+            "已有 [plugins.base] 要保留"
+        );
+        let demo = plugins
+            .get("demo")
+            .and_then(|v| v.as_table())
+            .expect("init.js 新增 [plugins.demo]");
+        assert_eq!(demo.get("enabled").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            demo.get("nested")
+                .and_then(|v| v.as_table())
+                .and_then(|t| t.get("a"))
+                .and_then(|v| v.as_integer()),
+            Some(1),
+            "嵌套表按对象深合并"
+        );
+        assert!(
+            demo.get("keys").is_none(),
+            "setup.plugins 里的 keys 子表应被摘掉"
+        );
+        assert_eq!(
+            cfg.key_scopes.get("demo"),
+            Some(&vec![("q".to_string(), "wclose".to_string())]),
+            "setup.plugins.<name>.keys 也要转成插件作用域键位"
+        );
+    }
+
+    #[test]
+    fn init_setup_rejects_unknown_top_level_keys() {
+        let mut cfg = Config::load_test("");
+        let err = cfg
+            .apply_init_setup(&serde_json::json!({
+                "nope": 1,
+                "editor": { "scrolloff": 5 }
+            }))
+            .unwrap_err();
+        assert!(
+            matches!(err, ConfigLoadError::InitSetup(ref msg) if msg.contains("nope")),
+            "未知顶层键要明确报错并点名: {err:?}"
+        );
+        assert_eq!(
+            cfg.editor.scrolloff,
+            helix_view::editor::Config::default().scrolloff,
+            "拒绝时不应半应用已知键"
+        );
+    }
+
+    #[test]
+    fn init_setup_rejects_non_object_and_bad_values() {
+        let mut cfg = Config::load_test("");
+        assert!(
+            cfg.apply_init_setup(&serde_json::json!(42)).is_err(),
+            "顶层不是对象 ⇒ 明确报错"
+        );
+        let err = cfg
+            .apply_init_setup(&serde_json::json!({
+                "editor": { "scrolloff": "not-a-number" }
+            }))
+            .unwrap_err();
+        assert!(
+            matches!(err, ConfigLoadError::InitSetup(ref msg) if msg.contains("editor")),
+            "错误要指向 setup.editor: {err:?}"
+        );
     }
 
     #[test]
@@ -627,6 +903,31 @@ mod tests {
         // From the Default trait
         let default_keys = Config::default().keys;
         assert_eq!(default_keys, keymap::default());
+    }
+
+    #[test]
+    fn init_js_only_without_config_toml_starts_from_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = dir.path().join("init.js");
+        fs::write(&init, "helix.setup({ editor: { scrolloff: 9 } });").unwrap();
+
+        let config = read_global_config(&dir.path().join("config.toml"), &init).unwrap();
+        assert_eq!(config, "", "缺少 config.toml 时应从空配置开始");
+    }
+
+    #[test]
+    fn missing_config_and_init_preserves_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = dir.path().join("init.js");
+        let config = dir.path().join("config.toml");
+
+        let err = read_global_config(&config, &init).unwrap_err();
+        match err {
+            ConfigLoadError::Error(err) => {
+                assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+            }
+            other => panic!("应保留 NotFound，实际为 {other:?}"),
+        }
     }
 }
 

@@ -41,6 +41,7 @@ pub mod draw;
 pub mod log;
 pub mod server_rows;
 pub mod server_tasks;
+pub mod setup;
 pub mod watch;
 
 pub use commands::*;
@@ -177,6 +178,14 @@ pub(crate) fn build_engine(engine: &mut Context) {
 
     let mut builder = ObjectInitializer::new(engine);
     api::register_root(&mut builder);
+    // bootstrap 兼容垫片：`helix.setup` 已在建编辑器前由 `setup::load_init_setup`
+    // 消费；这里再求值同一份 init.js 时只需不抛错。**不**进公共 API 表：
+    // 它没有运行期语义，也避免为一条 no-op 同步 d.ts / docs / 运行时副本。
+    builder.function(
+        boa_engine::NativeFunction::from_fn_ptr(crate::setup::js_runtime_setup_noop),
+        JsString::from("setup"),
+        1,
+    );
 
     let mut ns_iter = ns_objs.into_iter();
     for a in api::ATTACH {

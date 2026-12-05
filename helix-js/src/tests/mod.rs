@@ -142,6 +142,7 @@ mod object_model;
 mod pane_stack;
 mod plugin;
 mod popup_panel;
+mod setup_model;
 mod term_pty;
 mod var_model;
 // 整个文件只含 Linux 专属断言（线程数探针）⇒ 连模块一起门掉，
