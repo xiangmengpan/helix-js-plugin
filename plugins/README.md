@@ -15,7 +15,8 @@
 ```
 plugins/
 ├── init.js            # 入口:只做"点名"(裸名 → <name>/plugin.js)
-├── <name>/plugin.js   # 一个插件 = 一个目录 + 固定入口 plugin.js
+├── <name>/plugin.js   # 一个插件 = 一个目录 + 默认入口 plugin.js
+├── <name>/plugin.json # 可选静态 manifest；main 可指定复杂插件的入口
 ├── <name>/tests/      # 该插件自己的 node 测试(可跑,不参与加载)
 ├── examples/          # 示例 / 模板 —— **不参与加载**
 ├── tools/             # 开发脚本(不随软件分发)
@@ -26,7 +27,8 @@ plugins/
 五条可判定的规则:
 
 1. 目录名 = 插件名 = `helix.plugin("<name>")` 的 name(kebab-case,发布后不改)
-2. 入口文件**一律 `plugin.js`**(不再 `index.js` / `<name>.js`)
+2. 入口文件**默认 `plugin.js`**（不再 `index.js` / `<name>.js`）；复杂插件可在
+   `plugin.json` 写 `"main": "src/main.js"`，但入口必须落在插件目录内
 3. `deps` 写**插件名**(如 `["icons"]`),不写文件路径
 4. 用户层覆盖是**目录级**:有就是全有,没有就全用内置 —— 避免"用户的 plugin.js + 内置的 lib/"这种混合体
 5. **面板/弹窗的键位写成声明表**:有 ≥3 个固定动作键就 `helix.keymap.scope(name, { keys })`,

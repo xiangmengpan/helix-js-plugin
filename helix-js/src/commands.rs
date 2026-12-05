@@ -425,18 +425,26 @@ pub(crate) fn js_load(
 fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<JsValue> {
     // 加载参数 → 候选 key:裸名先找 `<name>/plugin.js`(插件布局约定),再回退 `<name>.js`。
     // 选中"第一个**能解析到文件**的候选",以此作为缓存/依赖/循环检测的 key(必须稳定)。
-    let candidates = crate::state::entry_keys(name);
     let roots = crate::state::plugin_roots(crate::host::host_state(ctx));
-    // 选中候选的**同时**记下"由哪个根提供"(§4-2 目录级覆盖:该插件自身的相对加载
-    // 会优先在这个根内解析,避免造出"用户的 plugin.js + 内置的同名 sibling"的混合体)
-    let (key, providing_root) = candidates
-        .iter()
-        .find_map(|k| {
-            crate::state::resolve_in_with_root(roots, k)
-                .filter(|(p, _)| p.exists())
-                .map(|(_, r)| (k.clone(), r))
-        })
-        .unwrap_or_else(|| (candidates[0].clone(), std::path::PathBuf::new()));
+    // 静态 manifest（可选）：裸名且存在 `plugin.json` 时，入口由它的 `main` 决定
+    // （缺省 `plugin.js`）。这时它是**唯一候选** —— 绝不回退到内置的入口，
+    // 否则会造出"用户的 manifest + 内置的 plugin.js"的混合体。
+    let static_entry = crate::state::static_entry_in(roots, name).map_err(crate::js_err)?;
+    let manifest_root = static_entry.as_ref().map(|(_, root)| root.clone());
+    let (key, providing_root) = match static_entry {
+        Some(entry) => entry,
+        None => {
+            let candidates = crate::state::entry_keys(name);
+            candidates
+                .iter()
+                .find_map(|k| {
+                    crate::state::resolve_in_with_root(roots, k)
+                        .filter(|(p, _)| p.exists())
+                        .map(|(_, r)| (k.clone(), r))
+                })
+                .unwrap_or_else(|| (candidates[0].clone(), std::path::PathBuf::new()))
+        }
+    };
     if let Some(cached) = with_script_exports(|m| m.get(&key).cloned()) {
         return Ok(cached);
     }
@@ -465,6 +473,9 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     let result = (|| -> boa_engine::JsResult<JsValue> {
         let path = if Path::new(&key).is_absolute() {
             PathBuf::from(&key)
+        } else if let Some(root) = manifest_root.as_ref() {
+            // 静态 manifest 决定入口：**同一个提供根**，不受父插件根影响。
+            root.join(&key)
         } else {
             crate::state::resolve_in_pref(
                 crate::state::plugin_roots(crate::host::host_state(ctx)),
@@ -484,7 +495,11 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         // C-3 加载期属主:<name>/plugin.js ⇒ name;其它脚本(init.js / deps 的 lib)
         // 继承父属主 —— 库是引用它的那个插件的一部分,不该自成一个插件。
         // 脚本内 `helix.plugin("x")` 会再把属主升级成 x(见 js_plugin)。
-        let mut prev_owner = crate::permissions::plugin_name_from_key(&key)
+        // 静态 manifest 的 `main` 入口（如 `filetree/src/main.js`）仍归插件名，
+        // 否则 `:plugin-unload filetree` 会漏掉它的脚本清单。
+        let entry_owner = manifest_root.as_ref().map(|_| name.to_string());
+        let mut prev_owner = entry_owner
+            .or_else(|| crate::permissions::plugin_name_from_key(&key))
             .map(|name| crate::permissions::set_current_owner(Some(&name)));
         // ⚠ 属主要一直保持到**依赖也加载完**:`deps: ["lib/x.js"]` 的库是"这个插件的一部分",
         // 它的顶层代码必须按本插件判定(否则库一碰 fs 就被拒)。restore 在闭包末尾(见下)。
@@ -2983,11 +2998,14 @@ pub struct UnloadReport {
 
 /// 由脚本 key 推出属主名(与 `reload_all` 同一规则:`a/plugin.js` → `a`,`x/y.js` → `y`)
 fn owner_of_script_key(key: &str) -> Option<String> {
-    crate::permissions::plugin_name_from_key(key).or_else(|| {
-        std::path::Path::new(key)
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-    })
+    crate::permissions::plugin_name_from_key(key)
+        // 静态 manifest 的 `main` 入口：`a/src/main.js` 仍归 `a`
+        .or_else(|| crate::state::plugin_name_for_entry_key(key))
+        .or_else(|| {
+            std::path::Path::new(key)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+        })
 }
 
 /// 卸载一个插件:先跑它的 `onUnload`,再**按属主**回收它注册的一切。

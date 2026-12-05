@@ -1410,13 +1410,16 @@ impl From<((usize, usize), (usize, usize))> for EvSelection {
 ///
 /// **未声明** = `PluginManifest::permissions == None` ⇒ legacy 语义(不拦截);
 /// **声明了但没列某项** ⇒ 那项要"问一次"(见 `crate::permissions::check`)。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct PluginPermissions {
     /// 起子进程 / shell(`helix.run`、`helix.spawn`、`run_async`)
+    #[serde(default)]
     pub process: bool,
     /// 读任意文件(`read_file`/`read_dir` 及异步同族)
+    #[serde(default)]
     pub fs_read: bool,
     /// 写文件(`write_file` 与插件自身文件的写入)
+    #[serde(default)]
     pub fs_write: bool,
 }
 
@@ -1435,6 +1438,90 @@ impl PluginPermissions {
             _ => false,
         }
     }
+}
+
+/// 静态 manifest：`<plugin-root>/<name>/plugin.json`（可选）。
+///
+/// 与运行时的 [`PluginManifest`] 分开：这一份能**零执行**读到，宿主因此可以在
+/// 运行插件代码之前知道入口（`main`）与声明面。字段命名跟随现有 `plugin.json`
+/// 规划：`schema_version` / `min_editor` 是 snake_case，`activationEvents` 是 camelCase。
+///
+/// 兼容性：没有 `plugin.json` ⇒ `None`，加载完全走旧的 `<name>/plugin.js` 约定。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct PluginStaticManifest {
+    /// 必须等于插件目录名（不一致 ⇒ manifest 非法）。
+    pub name: String,
+    /// 插件版本（只记录/展示）。
+    #[serde(default)]
+    pub version: Option<String>,
+    /// 声明面的版本；高于编辑器支持 ⇒ 拒绝加载。
+    #[serde(default)]
+    pub schema_version: Option<u32>,
+    /// 要求的最低编辑器版本（只记录/展示，与运行时声明同语义）。
+    #[serde(default)]
+    pub min_editor: Option<String>,
+    /// 入口文件（相对插件目录）；缺省 = `plugin.js`。
+    #[serde(default)]
+    pub main: Option<String>,
+    /// 加载期依赖（插件名，与 `helix.plugin` 的 `deps` 同语义）。
+    #[serde(default)]
+    pub deps: Vec<String>,
+    /// 能力清单（加载前校验/展示用；未声明 = legacy）。
+    #[serde(default)]
+    pub permissions: Option<PluginPermissions>,
+    /// 激活事件白名单（`onStartup` / `onCommand:<name>` / `onEvent:<name>`）。
+    #[serde(default, alias = "activation_events")]
+    pub activation_events: Vec<String>,
+    /// 贡献点（命令/事件/键位；本阶段只解析记录）。
+    #[serde(default)]
+    pub contributes: PluginStaticContributions,
+}
+
+/// `plugin.json` 的 `contributes`（类型化贡献点；本阶段只解析记录）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct PluginStaticContributions {
+    #[serde(default)]
+    pub commands: Vec<CommandContribution>,
+    #[serde(default)]
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub keymaps: Vec<KeymapContribution>,
+}
+
+/// 一个命令贡献：既接受简写字符串，也接受 `{ name, doc }` 对象。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(untagged)]
+pub enum CommandContribution {
+    Name(String),
+    Detailed {
+        name: String,
+        #[serde(default)]
+        doc: Option<String>,
+    },
+}
+
+impl CommandContribution {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Name(name) => name,
+            Self::Detailed { name, .. } => name,
+        }
+    }
+
+    pub fn doc(&self) -> Option<&str> {
+        match self {
+            Self::Name(_) => None,
+            Self::Detailed { doc, .. } => doc.as_deref(),
+        }
+    }
+}
+
+/// 一个键位贡献（本阶段只解析；真正绑定在激活模型里做）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct KeymapContribution {
+    pub mode: String,
+    pub key: String,
+    pub command: String,
 }
 
 /// 一个插件在 `helix.plugin(name, {...})` 里声明的 manifest

@@ -40,8 +40,8 @@
 <插件根>/                        # 一个「根」= 一份可覆盖的插件集合
 ├── init.js                      # 可选:该根的入口(用户优先,自带兜底)
 ├── <name>/                      # ← 插件单位。目录名 = 插件名,发布后不改
-│   ├── plugin.js                #   入口(**必需**,固定名)
-│   ├── plugin.json              #   可选 manifest(见 §5)
+│   ├── plugin.js                #   默认入口(可被 plugin.json 的 main 替换)
+│   ├── plugin.json              #   可选静态 manifest(见 §5)
 │   ├── lib/                     #   该插件**私有**模块(仅本插件 require)
 │   └── tests/                   #   该插件自己的 node 测试
 ├── lib/                         # 跨插件**共享**库(当前**没有**:图标等已进核心;
@@ -54,7 +54,7 @@
 | 对象 | 规则 | 反例(要消除的) |
 |---|---|---|
 | 插件目录 | **kebab-case 的插件名**:`filetree/` `server-manager/` `which-key/` | `picker.js`(散文件)、`lsp-hover/index.js`(目录名与入口不一) |
-| 入口文件 | **一律 `plugin.js`** | `index.js` / `<name>.js` / `main.js` |
+| 入口文件 | **默认 `plugin.js`**;复杂插件可用 `plugin.json` 的 `main` 指向构建产物 | `index.js` / `<name>.js` / 无 manifest 的 `main.js` |
 | 共享库 | **只在根 `lib/`**,不放进某个插件;能进核心的先进核心(现状:`lib/` 为空) | 每个插件自带一份 icons |
 | 示例 | **只在 `examples/`** | 模板混在 `features/` 里(已修) |
 | 插件名 | 与 `helix.plugin("<name>")` 的 name **一致**;与目录名一致 | 目录 `filetree` 但 name 叫别的 |
@@ -70,6 +70,37 @@ helix.load("which-key");
 - `helix.load("<name>")` —— 名字**不带 `/` 且不带 `.js`** 时,按**插件名**解析 → `<root>/<name>/plugin.js`
 - `helix.load("<path>.js")` —— 带 `.js` 时仍按**文件路径**(后门:一次性脚本、调试)
 - 顺序:**根序(自带 → 用户)→ 根内 `init.js` 用户优先**
+
+#### 可选静态 manifest `plugin.json`
+
+`plugin.js` 是**零配置默认入口**。复杂插件（TypeScript 构建产物、多文件拆分）可以在同目录放
+`plugin.json`，用 `main` 指定真正的入口：
+
+```json
+{
+  "name": "filetree",
+  "main": "src/main.js"
+}
+```
+
+解析顺序（`helix.load("<name>")` 与 `deps: ["<name>"]` 共用）：
+
+```text
+1. plugin.json 存在且声明 main → <root>/<name>/<main>
+2. 否则                        → <root>/<name>/plugin.js
+3. 都没有                      → <root>/<name>.js（旧兼容）
+```
+
+约束：
+
+- `main` 必须是**相对路径**，不能含 `..`，解析后必须落在 `<root>/<name>/` 内；
+- 声明了 `main` 但文件不存在 ⇒ **报错**，不静默回退 `plugin.js`；
+- 有 `plugin.json` 时它是入口的**唯一来源**，不会拿内置的 `plugin.js` 顶上（目录级覆盖）；
+- 显式 `helix.load("filetree/plugin.js")` / 绝对路径不受 `main` 影响。
+
+`plugin.json` 目前还支持 `schema_version` / `min_editor` / `deps` / `permissions` /
+`activationEvents` / `contributes`；激活事件（按命令/事件懒加载）是下一阶段，现阶段
+这些字段只做**解析 + 校验 + 记录**。
 
 ### 3.4 依赖用**插件名**,不用文件路径
 
@@ -121,18 +152,31 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 改动集中在 `state::resolve_in` 与 `commands::load_script_checked` 两处 —— 都是纯函数/小函数,
 且 `resolve_in` 已有 4 种情形的单测可直接扩展。
 
-## 5. 可选:`plugin.json`(manifest)
+## 5. 可选:`plugin.json`(静态 manifest)
 
 ```json
 { "name": "filetree", "version": "1.0",
+  "main": "src/main.js",
   "deps": ["icons"],
-  "contributes": { "commands": ["filetree","filetree-reveal"] } }
+  "schema_version": 1,
+  "min_editor": "0.1.0",
+  "permissions": { "process": false, "fs_read": true, "fs_write": true },
+  "activationEvents": ["onCommand:filetree"],
+  "contributes": {
+    "commands": [{ "name": "filetree", "doc": "打开文件树" }],
+    "events": ["save"]
+  } }
 ```
 
-- **只做"能零执行就读到的声明"**:插件名/版本/依赖/提供哪些命令
-- 用途:`:plugin list` 清单、冲突检测(两个插件抢同一个命令名)、将来做懒加载
+- **只做"能零执行就读到的声明"**:入口 `main`、插件名/版本/依赖/提供哪些命令
+- 入口解析:`main` 存在 → `<root>/<name>/<main>`;否则 → `plugin.js`(详见 §3.3)
+- **已实现**:读取 + 校验 + 入口解析（`state::static_manifest_in` / `static_entry_in`）
+- **尚未实现**:`activationEvents` 驱动的懒加载；这些字段目前只解析、校验、记录
 - 与代码的关系:`helix.plugin(name, {deps})` 保留为**运行时校验** —— manifest 与代码不一致就报错
-- 不要现在做:它只有在"有第三方插件/需要懒加载"时才回本(见 §7)
+- `plugin.json` 与 `<user>/manifest.json` 不是同一个东西:后者是 `:plugin` 安装管理器的账本
+
+校验失败（JSON 非法、`name` 与目录不一致、`schema_version` 过高、`main` 越界/不存在）
+⇒ 该插件加载报错，不影响 `init.js` 里的其他插件。
 
 ## 6. 迁移步骤(现有 9 个插件 → 本约定)
 

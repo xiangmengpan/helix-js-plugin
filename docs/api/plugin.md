@@ -12,7 +12,8 @@
 
 > ⚠️ **`docs/superpowers/` 与旧文档里的 `features/<name>`、`vendor/<name>`、入口 `index.js` 都已不存在。**
 > 早先这些操作在 Rust 里实现(装进 `plugins/features/`),JS 侧接管后一并删除;
-> 现在插件一律是 `<插件根>/<name>/plugin.js`(约定见 [`plugin-layout.md`](../plugin-layout.md) §3)。
+> 现在插件默认是 `<插件根>/<name>/plugin.js`；复杂插件可用同目录 `plugin.json` 的 `main` 指向构建产物
+> (约定见 [`plugin-layout.md`](../plugin-layout.md) §3)。
 
 因为 `:plugin` 是**插件注册的命令**,所以它需要内置插件 `plugin` 被加载才存在 —— 内置 `init.js` 已包含它。
 若你的 `init.js` 覆盖后没加载 `plugin`,`:plugin` 就没有了(但 `:plugin-load` / `:plugin-reload` 仍在)。

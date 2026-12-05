@@ -213,6 +213,33 @@ fn bare_plugin_name_loads_plugin_entry_file() {
     // 只会查回同一个文件 —— 必须取**父插件的根**。
     helix_js::load_script(r#"helix.load("plug");"#)
         .expect("§4-2:插件自身的文件必须与入口同层(否则会抛'混合体')");
+
+    // ── 5. 静态 manifest 的 `main` 决定入口(默认 plugin.js 只是缺省值)─────
+    mk(
+        user.path(),
+        "manifestplug/plugin.json",
+        r#"{"name":"manifestplug","main":"src/main.js"}"#,
+    );
+    mk(
+        user.path(),
+        "manifestplug/src/main.js",
+        r#"helix.export({ from: "main" });"#,
+    );
+    // 诱饵:若解析器忽略 main,会加载它并返回 from=default
+    mk(
+        user.path(),
+        "manifestplug/plugin.js",
+        r#"helix.export({ from: "default" });"#,
+    );
+    helix_js::load_script(
+        r#"
+        const m = helix.load("manifestplug");
+        if (!m || m.from !== "main") {
+            throw new Error("plugin.json main 未生效: " + JSON.stringify(m));
+        }
+        "#,
+    )
+    .expect("plugin.json 的 main 应决定入口,而不是回退 plugin.js");
 }
 
 /// 宿主生命周期(Step 2 计划 Task 2 步骤 1):`Application` drop 之后宿主**不会被丢弃** ——

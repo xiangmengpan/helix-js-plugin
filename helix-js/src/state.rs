@@ -740,6 +740,17 @@ pub(crate) fn entry_keys(name: &str) -> Vec<String> {
     vec![format!("{name}/plugin.js"), format!("{name}.js")]
 }
 
+/// 裸插件名（`helix.load("filetree")`）才查静态 manifest；
+/// 文件路径 / `.js` 后门 / 带 `/` 的 key 一律不查。
+pub(crate) fn is_bare_plugin_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.ends_with(".js")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name != "."
+        && name != ".."
+}
+
 /// 相对名 → 绝对路径的**纯函数**(便于单测,不碰全局)。
 ///
 /// 从**后往前**找第一个存在的:后加的根覆盖先加的(用户覆盖内置)。
@@ -755,6 +766,150 @@ pub(crate) fn resolve_in(roots: &[PathBuf], key: &str) -> Option<PathBuf> {
         }
     }
     roots.last().map(|r| r.join(key))
+}
+
+// ── 静态 manifest（`<name>/plugin.json`）──────────────────────────────
+//
+// 目的：宿主在**执行插件代码之前**知道入口（`main`）与声明面。
+// 读取规则与加载解析完全一致：多根从后往前（用户层优先）；**目录级覆盖**——
+// 用户层同名目录存在就以它为准，里面有 `plugin.json` 就用它，没有就回到旧约定，
+// 绝不把"用户的入口 + 内置的 manifest"拼在一起。
+
+/// 解析 `main`：只允许落在插件目录内的相对路径。
+fn validate_static_main(main: &str) -> Result<(), String> {
+    if main.is_empty() {
+        return Err("main 不能为空".to_string());
+    }
+    let p = Path::new(main);
+    if p.is_absolute() {
+        return Err(format!("main={main:?} 必须是相对路径"));
+    }
+    if p.components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!("main={main:?} 不能包含 `..`、`.`、根或前缀"));
+    }
+    Ok(())
+}
+
+fn validate_static_manifest(
+    name: &str,
+    manifest: &crate::types::PluginStaticManifest,
+) -> Result<(), String> {
+    if manifest.name != name {
+        return Err(format!(
+            "name={:?} 与插件目录名 {name:?} 不一致",
+            manifest.name
+        ));
+    }
+    if let Some(v) = manifest.schema_version {
+        if v > u32::from(crate::types::API_VERSION) {
+            return Err(format!(
+                "schema_version {v} 高于本编辑器支持的 {}（升级编辑器或降级插件）",
+                crate::types::API_VERSION
+            ));
+        }
+    }
+    if let Some(main) = manifest.main.as_deref() {
+        validate_static_main(main)?;
+    }
+    // 同一插件内的重复项只报一次 —— 跨插件冲突留给后续诊断。
+    let mut seen = std::collections::HashSet::new();
+    for cmd in &manifest.contributes.commands {
+        if cmd.name().is_empty() {
+            return Err("contributes.commands 里有空命令名".to_string());
+        }
+        if !seen.insert(cmd.name()) {
+            return Err(format!("contributes.commands 重复: {:?}", cmd.name()));
+        }
+    }
+    let mut seen_events = std::collections::HashSet::new();
+    for ev in &manifest.contributes.events {
+        if !seen_events.insert(ev.as_str()) {
+            return Err(format!("contributes.events 重复: {ev:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// 读取并校验 `<plugin-root>/<name>/plugin.json`（纯函数，便于单测）。
+///
+/// 返回 `(提供根, manifest)`；`None` = 没有静态 manifest（走旧约定）。
+/// 多个根都含同名目录时，**用户层(末位)优先**；用户目录没有 manifest 时直接
+/// 返回 `None`，不回落到内置目录的 manifest —— 否则会拼出混合体。
+pub(crate) fn static_manifest_in(
+    roots: &[PathBuf],
+    name: &str,
+) -> Result<Option<(PathBuf, crate::types::PluginStaticManifest)>, String> {
+    if !is_bare_plugin_name(name) {
+        return Ok(None);
+    }
+    for root in roots.iter().rev() {
+        let dir = root.join(name);
+        if !dir.is_dir() {
+            continue;
+        }
+        let manifest_path = dir.join("plugin.json");
+        if !manifest_path.is_file() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        let manifest: crate::types::PluginStaticManifest = serde_json::from_str(&text)
+            .map_err(|e| format!("{}: 非法 JSON: {e}", manifest_path.display()))?;
+        validate_static_manifest(name, &manifest)
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        return Ok(Some((root.clone(), manifest)));
+    }
+    Ok(None)
+}
+
+/// 静态 manifest 的入口 `(相对 key, 提供根)`；无 manifest ⇒ `None`（旧路径）。
+///
+/// `main` 缺省 = `plugin.js`。声明了 `main` 但文件不存在 ⇒ **报错**：
+/// 静默回退 `plugin.js` 会让人以为改的入口生效了，实际跑的是另一个文件。
+pub(crate) fn static_entry_in(
+    roots: &[PathBuf],
+    name: &str,
+) -> Result<Option<(String, PathBuf)>, String> {
+    let Some((root, manifest)) = static_manifest_in(roots, name)? else {
+        return Ok(None);
+    };
+    let dir = root.join(name);
+    let main = manifest.main.as_deref().unwrap_or("plugin.js");
+    validate_static_main(main)?;
+    let entry = dir.join(main);
+    if !entry.is_file() {
+        return Err(format!(
+            "{}: main={main:?} 指向的入口不存在（不会静默回退 plugin.js）",
+            dir.join("plugin.json").display()
+        ));
+    }
+    // 符号链接兜底：解析后仍须落在插件目录内。
+    let real_dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    let real_entry = entry.canonicalize().map_err(|e| e.to_string())?;
+    if !real_entry.starts_with(&real_dir) {
+        return Err(format!("main={main:?} 解析后落在插件目录之外"));
+    }
+    Ok(Some((format!("{name}/{main}"), root)))
+}
+
+/// 静态 manifest 的入口 key → 插件名（`filetree/src/main.js` ⇒ `filetree`）。
+///
+/// 只用于**属主回收**（`:plugin-unload`）这类按脚本 key 反查插件名的路径；
+/// 普通 `<name>/plugin.js` 仍由 `permissions::plugin_name_from_key` 处理。
+pub(crate) fn plugin_name_for_entry_key_in(roots: &[PathBuf], key: &str) -> Option<String> {
+    let (name, rel) = key.split_once('/')?;
+    if !is_bare_plugin_name(name) {
+        return None;
+    }
+    let (_, manifest) = static_manifest_in(roots, name).ok().flatten()?;
+    let main = manifest.main.as_deref().unwrap_or("plugin.js");
+    (rel == main).then(|| name.to_string())
+}
+
+pub(crate) fn plugin_name_for_entry_key(key: &str) -> Option<String> {
+    crate::host::with_state_or_init(|st| plugin_name_for_entry_key_in(plugin_roots(st), key))
 }
 
 // ── 插件文件删除(§12.2 的唯一新接口)──────────────────────────────
@@ -1358,6 +1513,151 @@ mod entry_key_tests {
                 .exists(),
             "legacy 没有 <name>/plugin.js,所以候选 0 不存在 → 加载器会回退候选 1"
         );
+    }
+}
+
+#[cfg(test)]
+mod static_manifest_tests {
+    use super::*;
+
+    fn mk(dir: &Path, rel: &str, text: &str) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+    }
+
+    fn manifest(name: &str, extra: &str) -> String {
+        format!(r#"{{"name":"{name}"{extra}}}"#)
+    }
+
+    /// 没有 `plugin.json` ⇒ 完全走旧路径（`entry_keys` 的二选一），不产生新行为。
+    #[test]
+    fn no_manifest_keeps_legacy_resolution() {
+        let root = tempfile::tempdir().unwrap();
+        mk(root.path(), "demo/plugin.js", "old");
+        let roots = vec![root.path().to_path_buf()];
+        assert_eq!(static_manifest_in(&roots, "demo").unwrap(), None);
+        assert_eq!(static_entry_in(&roots, "demo").unwrap(), None);
+    }
+
+    /// `main` 缺省 = `plugin.js`；声明后入口以它为准。
+    #[test]
+    fn main_controls_entry_and_defaults_to_plugin_js() {
+        let root = tempfile::tempdir().unwrap();
+        mk(root.path(), "demo/plugin.js", "default");
+        mk(root.path(), "demo/plugin.json", &manifest("demo", ""));
+        let roots = vec![root.path().to_path_buf()];
+        assert_eq!(
+            static_entry_in(&roots, "demo").unwrap(),
+            Some(("demo/plugin.js".to_string(), root.path().to_path_buf()))
+        );
+
+        mk(
+            root.path(),
+            "demo/plugin.json",
+            &manifest("demo", r#","main":"src/main.js""#),
+        );
+        mk(root.path(), "demo/src/main.js", "main");
+        assert_eq!(
+            static_entry_in(&roots, "demo").unwrap(),
+            Some(("demo/src/main.js".to_string(), root.path().to_path_buf()))
+        );
+    }
+
+    /// 目录级覆盖：用户层同名目录优先；用户目录**没有** `plugin.json` 时
+    /// 不回落到内置的 manifest（避免“用户的 plugin.js + 内置的 main”混合体）。
+    #[test]
+    fn user_dir_overrides_bundled_manifest_without_mixing() {
+        let bundled = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        mk(
+            bundled.path(),
+            "demo/plugin.json",
+            &manifest("demo", r#","main":"src/bundled.js""#),
+        );
+        mk(bundled.path(), "demo/src/bundled.js", "b");
+        mk(
+            user.path(),
+            "demo/plugin.json",
+            &manifest("demo", r#","main":"src/user.js""#),
+        );
+        mk(user.path(), "demo/src/user.js", "u");
+        let roots = vec![bundled.path().to_path_buf(), user.path().to_path_buf()];
+        assert_eq!(
+            static_entry_in(&roots, "demo").unwrap(),
+            Some(("demo/src/user.js".to_string(), user.path().to_path_buf()))
+        );
+
+        // 用户目录存在但**没有** manifest ⇒ 不继承内置 manifest，回到旧约定。
+        let user2 = tempfile::tempdir().unwrap();
+        mk(user2.path(), "demo/plugin.js", "u-old");
+        let roots = vec![bundled.path().to_path_buf(), user2.path().to_path_buf()];
+        assert_eq!(static_entry_in(&roots, "demo").unwrap(), None);
+    }
+
+    /// `name` 必须等于目录名；`schema_version` 不能高于编辑器支持。
+    #[test]
+    fn invalid_name_and_schema_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        mk(root.path(), "demo/plugin.js", "x");
+        mk(root.path(), "demo/plugin.json", &manifest("other", ""));
+        let roots = vec![root.path().to_path_buf()];
+        let err = static_manifest_in(&roots, "demo").unwrap_err();
+        assert!(err.contains("不一致"), "{err}");
+
+        mk(
+            root.path(),
+            "demo/plugin.json",
+            &manifest("demo", r#","schema_version":9999"#),
+        );
+        let err = static_manifest_in(&roots, "demo").unwrap_err();
+        assert!(err.contains("schema_version"), "{err}");
+    }
+
+    /// `main` 只能是插件目录内的相对路径；声明了却不存在 ⇒ 报错，不静默回退。
+    #[test]
+    fn main_must_stay_inside_and_exist() {
+        let root = tempfile::tempdir().unwrap();
+        mk(root.path(), "demo/plugin.js", "default");
+        let roots = vec![root.path().to_path_buf()];
+
+        for bad in [r#""/abs.js""#, r#""../escape.js""#, r#""./x.js""#] {
+            mk(
+                root.path(),
+                "demo/plugin.json",
+                &manifest("demo", &format!(r#","main":{bad}"#)),
+            );
+            assert!(
+                static_entry_in(&roots, "demo").is_err(),
+                "main={bad} 应被拒绝"
+            );
+        }
+
+        mk(
+            root.path(),
+            "demo/plugin.json",
+            &manifest("demo", r#","main":"src/missing.js""#),
+        );
+        let err = static_entry_in(&roots, "demo").unwrap_err();
+        assert!(err.contains("不存在"), "{err}");
+    }
+
+    /// 属主反查：`<name>/<main>` ⇒ `<name>`（`:plugin-unload` 靠它回收脚本清单）。
+    #[test]
+    fn main_entry_key_maps_back_to_plugin_name() {
+        let root = tempfile::tempdir().unwrap();
+        mk(
+            root.path(),
+            "demo/plugin.json",
+            &manifest("demo", r#","main":"src/main.js""#),
+        );
+        mk(root.path(), "demo/src/main.js", "x");
+        let roots = vec![root.path().to_path_buf()];
+        assert_eq!(
+            plugin_name_for_entry_key_in(&roots, "demo/src/main.js"),
+            Some("demo".to_string())
+        );
+        assert_eq!(plugin_name_for_entry_key_in(&roots, "demo/other.js"), None);
     }
 }
 

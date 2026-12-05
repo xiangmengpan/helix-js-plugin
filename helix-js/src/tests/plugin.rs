@@ -1977,3 +1977,84 @@ fn set_theme_merges_across_plugins() {
         "单条覆盖不应波及他人"
     );
 }
+
+/// 静态 manifest 的 `main`：裸名加载走 manifest 指定的入口，
+/// 而不是回退 `<name>/plugin.js`；入口 key 保留插件归属。
+#[test]
+fn static_manifest_main_entry_loads() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let mk = |rel: &str, text: &str| {
+        let p = dir.path().join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+    };
+    mk(
+        "demo/plugin.json",
+        r#"{"name":"demo","main":"src/main.js"}"#,
+    );
+    mk(
+        "demo/src/main.js",
+        r#"helix.plugin("demo", {}); helix.register_command("demo-cmd", () => helix.echo("from-main"));"#,
+    );
+    // 诱饵：若解析器错误回退 plugin.js，就会注册 decoy
+    mk(
+        "demo/plugin.js",
+        r#"helix.register_command("decoy", () => helix.echo("WRONG"));"#,
+    );
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
+    });
+
+    let names = loaded_scripts();
+    assert!(
+        names.iter().any(|n| n == "demo/src/main.js"),
+        "应加载 manifest 的 main 入口，实得 {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n == "demo/plugin.js"),
+        "不应再加载默认 plugin.js"
+    );
+
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "demo-cmd", &ctx)).unwrap());
+    assert_eq!(take_messages(), vec!["from-main"]);
+    assert!(
+        !crate::host::with_state_or_init(|st| run_command(st, "decoy", &ctx)).unwrap(),
+        "default plugin.js 不应被执行"
+    );
+}
+
+/// 声明了 `main` 却不存在 ⇒ 加载报错（不静默回退 `plugin.js`）。
+#[test]
+fn static_manifest_missing_main_is_an_error() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","main":"src/missing.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(demo.join("plugin.js"), "helix.echo('fallback');").unwrap();
+
+    let err = crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#)
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("不存在"), "错误应指出 main 缺失: {err}");
+}
