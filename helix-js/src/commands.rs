@@ -11,7 +11,7 @@ use boa_engine::{Context, JsString, JsValue, Source};
 /// 事件名白名单：helix.on 只接受这些事件。
 /// 通知型（save/buffer-*/theme-* 等）用 emit_event；终端钩子（term-*）用 emit_hook，
 /// 其中 term-key/term-close 的返回值参与决策（见 emit_term_key / emit_hook）。
-pub(crate) const EVENT_WHITELIST: [&str; 31] = [
+pub(crate) const EVENT_WHITELIST: [&str; 36] = [
     "save",
     "mode-change",
     "cwd-change", // 工作目录真的变了（:cd / :lcd / :pop-directory）——插件据此重取根目录
@@ -31,6 +31,11 @@ pub(crate) const EVENT_WHITELIST: [&str; 31] = [
     "cursor-move",
     "selection-change",
     "pane-mode-change",
+    "content-open",
+    "content-close",
+    "content-focus",
+    "content-blur",
+    "pane-content-change",
     "layout-change",
     "startup", // 启动完成（发在 application.rs 的初始文件处理之后；由插件自行判断“是否空白无名 buffer”）
     "dap-session",
@@ -1271,7 +1276,16 @@ pub fn has_handlers(name: &str) -> bool {
 /// 触发事件：按注册顺序调用处理器；开始时清空编辑队列（防残留）。
 /// extra 用于 mode-change 的 mode 字符串参数。
 pub fn emit_event(name: &str, ctx: &CommandContext, extra: Option<&str>) -> Result<()> {
-    emit_event_impl(name, ctx, extra, None, 0, None, None)
+    emit_event_impl(name, ctx, extra, None, 0, None, None, None)
+}
+
+/// 内容协议事件入口（Phase C）。`data` 由 term 侧在内容表变更时填入。
+pub fn emit_content_event(
+    name: &str,
+    ctx: &CommandContext,
+    data: crate::types::ContentEventData,
+) -> Result<()> {
+    emit_event_impl(name, ctx, None, None, 0, None, None, Some(&data))
 }
 
 /// `cwd-change` 事件入口：**只有真正 chdir 成功的地方**可以调（`helix-term` 的
@@ -1281,7 +1295,16 @@ pub fn emit_event(name: &str, ctx: &CommandContext, extra: Option<&str>) -> Resu
 /// 字符串；"再多一个隐式参数" 的替代方案（宿主字段暂存）本项目已明确废弃
 /// （见 `emit_layout_change_kind` 上方的注释）⇒ 和 `emit_startup` 同款：走显式参数。
 pub fn emit_cwd_change(ctx: &CommandContext, prev: Option<&Path>, cwd: &Path) -> Result<()> {
-    match emit_event_impl("cwd-change", ctx, None, None, 0, Some((cwd, prev)), None) {
+    match emit_event_impl(
+        "cwd-change",
+        ctx,
+        None,
+        None,
+        0,
+        Some((cwd, prev)),
+        None,
+        None,
+    ) {
         Ok(()) => Ok(()),
         Err(e) => {
             // 与 layout-change/startup 同款：**让失败可见**（静默 log 曾让人误判多轮 ✗）
@@ -1307,7 +1330,7 @@ pub fn emit_cwd_change(ctx: &CommandContext, prev: Option<&Path>, cwd: &Path) ->
 /// 而内建 dashboard 正是靠这个判断"要不要显示启动屏"的(实测 bug:带路径打开文件时
 /// dashboard 照样弹出,和文件选择器叠在一起)。
 pub fn emit_startup(ctx: &CommandContext, open_paths: usize) -> Result<()> {
-    match emit_event_impl("startup", ctx, None, None, open_paths, None, None) {
+    match emit_event_impl("startup", ctx, None, None, open_paths, None, None, None) {
         Ok(()) => Ok(()),
         Err(e) => {
             // 与 layout-change 同款：让失败**可见**（静默的 log::warn 曾让我误判多轮 ✗）
@@ -1335,7 +1358,7 @@ pub fn emit_layout_change_kind(kind: Option<&'static str>) -> Result<()> {
         selection: ((0, 0), (0, 0)),
         docs: Vec::new(),
     };
-    match emit_event_impl("layout-change", &ctx, kind, None, 0, None, None) {
+    match emit_event_impl("layout-change", &ctx, kind, None, 0, None, None, None) {
         Ok(()) => Ok(()),
         Err(e) => {
             // **让失败可见**：只 log::warn 会静默（我曾因此误判多轮 ✗）
@@ -1363,10 +1386,12 @@ pub fn emit_doc_change_for(ctx: &CommandContext, doc_id: u64, changes: &[DocChan
         0,
         None,
         Some(doc_id),
+        None,
     )
 }
 
 /// 事件触发公共实现；changes 为 Some 时序列化合并范围到 doc.changes。
+#[allow(clippy::too_many_arguments)]
 fn emit_event_impl(
     name: &str,
     ctx: &CommandContext,
@@ -1378,6 +1403,8 @@ fn emit_event_impl(
     cwd: Option<(&Path, Option<&Path>)>,
     // 只有 `doc-change` 用:被改文档的 id(逐文档派发时区分;None = 调用点没给 ⇒ 记 0)
     doc_id: Option<u64>,
+    // 只有 content-* / pane-content-change 用
+    content: Option<&crate::types::ContentEventData>,
 ) -> Result<()> {
     crate::init();
     crate::state::with_edits_current(|c| c.clear());
@@ -1439,6 +1466,7 @@ fn emit_event_impl(
                 startup_open_paths,
                 cwd,
                 doc_id,
+                content,
             ),
         )
         .map_err(|e| anyhow!("failed to build event payload: {e}"))?;
@@ -1573,6 +1601,7 @@ fn change_js(engine: &mut Context, c: &EvChange) -> JsValue {
 ///
 /// 名字只能来自 `EVENT_WHITELIST`(不在表里的名字早在 `helix.on` 就被拒),所以这里
 /// 只覆盖白名单里的**文档类**事件;变体选择**不影响线格式** —— 线上的 `type` 来自 `hdr`。
+#[allow(clippy::too_many_arguments)]
 fn build_event_payload(
     name: &str,
     ctx: &CommandContext,
@@ -1581,6 +1610,7 @@ fn build_event_payload(
     startup_open_paths: usize,
     cwd: Option<(&Path, Option<&Path>)>,
     doc_id: Option<u64>,
+    content: Option<&crate::types::ContentEventData>,
 ) -> EventPayload {
     let hdr = BusHeader::new(name);
     let cursor = ctx.cursor.into();
@@ -1591,6 +1621,25 @@ fn build_event_payload(
             hdr,
             open_paths: startup_open_paths,
         }),
+        "content-open"
+        | "content-close"
+        | "content-focus"
+        | "content-blur"
+        | "pane-content-change" => {
+            let data = content.cloned().unwrap_or(crate::types::ContentEventData {
+                content_id: 0,
+                kind: String::new(),
+                pane_id: None,
+                title: String::new(),
+            });
+            EventPayload::ContentEvent(crate::types::ContentEventPayload {
+                hdr,
+                content_id: data.content_id,
+                kind: data.kind,
+                pane_id: data.pane_id,
+                title: data.title,
+            })
+        }
         "layout-change" => EventPayload::LayoutChange(LayoutChangePayload {
             hdr,
             kind: extra.map(|k| k.to_string()),

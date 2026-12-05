@@ -303,13 +303,20 @@ config 加载报 `unknown field`**)。**已知时序**:该配置在 `plugins/ico
 四层 JS 变量存储，支持稳定 var ref、owner 卸载清理和对象关闭后的惰性 prune。
 终端网格与通用视图仍未接。
 
-### 内容协议（Phase B）
+### 内容协议（Phase C）
 
 Phase B 把内容协议变成真正的 `pane -> ContentId` 内容表：`C-p b/c/x/X` 分别放入
 buffer、打开内容菜单、关闭 pane、销毁非 buffer 内容；核心不硬编码 `C-p g`/`C-p t`，
 terminal/filetree 通过 `helix.content.register_provider({id,title,kind,default_key,command})`
 注册 provider，未加载时对应键和菜单项不存在。`:pane-close`/`:content-close` 与 `:bc`
 严格区分。
+
+Phase C 把内容表暴露给 JS：`helix.pane.content()` 查询当前内容，
+`helix.content.list/get/describe` 读内容元数据，`helix.content.close` 销毁非 buffer
+内容，`helix.pane.set_content(pane, ref)` 把隐藏内容挂回 pane。`pane.list()` 增加
+`content_id/content_kind/title/caps/provider`；旧 `kind` 保留。内容事件：
+`content-open` / `content-close` / `content-focus` / `content-blur` /
+`pane-content-change`（payload 带 `content_id/kind/pane_id/title`）。
 
 → 详细见 [`api/objects.md`](api/objects.md)、[`api/commands.md`](api/commands.md)、[`api/keymap.md`](api/keymap.md)、[`api/var.md`](api/var.md)、[`api/content.md`](api/content.md)
 
@@ -560,7 +567,7 @@ helix.plugin.unload(name)                       // 卸载**单个**插件(入队
 > 下面这块与 `helix.d.ts` / Rust 注册表**逐名一致**(生成方式见本节末尾)。
 
 ```
-helix.pane.*   close, describe, embed, equalize, fix, float, focus, focus_dir, info, list, minimize, move, move_into, pin, raise, ref, resize, unzoom, zoom
+helix.pane.*   close, content, describe, embed, equalize, fix, float, focus, focus_dir, info, list, minimize, move, move_into, pin, raise, ref, resize, set_content, unzoom, zoom
 helix.layout.*   delete, get, list, load, restore, save
 helix.stack.*   activate, create, list, remove
 helix.buffer.*   current, current_ref, describe, focus, list, move, ref, save, set_readonly, set_selection
@@ -574,7 +581,7 @@ helix.proc_stats()  → {cpu_ms, rss_kb} | null   // 本进程自省(跨平台,�
 helix.keymap.*   active_scope, hints, layers, list, lookup, resolve, scope, unregister   // 前三个是核心 keymap;其余是插件作用域键位
 helix.var.*   get, list, ref, set, unset
                 //   global / buffer / window / pane 四层 JS 变量
-helix.content.*   providers, register_provider, unregister_provider
+helix.content.*   close, describe, get, list, providers, register_provider, unregister_provider
                 //   terminal/filetree 等 provider 动态声明 C-p 默认键
 helix.dialog.*   confirm, panel, prompt, select   // 核心弹窗(确认 / 文本输入 / 列表 / 面板)
                 //   scope / resolve / hints / unregister 四个成员
@@ -588,7 +595,8 @@ helix.text.*   pad, truncate, width
 
 事件(30 个):
   buffer-close, buffer-open, component-event, cursor-move, cwd-change
-  doc-change, layout-change, lsp-diagnostics, mode-change
+  content-blur, content-close, content-focus, content-open, doc-change,
+  layout-change, lsp-diagnostics, mode-change, pane-content-change,
   pane-mode-change, save, selection-change, startup
   dap-breakpoint, dap-breakpoints, dap-continued, dap-exited, dap-output, dap-progress
   dap-session, dap-stopped, dap-terminated, dap-thread

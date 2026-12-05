@@ -867,6 +867,16 @@ impl JsHost {
         self.pump(|_st| crate::commands::emit_pane_mode_change(mode));
     }
 
+    /// 泵入口·内容协议事件（Phase C）。
+    pub fn emit_content_event(
+        &mut self,
+        name: &str,
+        ctx: &crate::types::CommandContext,
+        data: crate::types::ContentEventData,
+    ) -> anyhow::Result<()> {
+        self.pump(|_st| crate::commands::emit_content_event(name, ctx, data))
+    }
+
     /// 泵入口·缓冲区行图标(`helix.set_bufferline_icon`;返回值给渲染用)
     pub fn bufferline_icon(&mut self, path: Option<&str>) -> Option<String> {
         self.pump(|st| crate::popup::bufferline_icon(st, path))

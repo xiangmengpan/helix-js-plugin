@@ -244,3 +244,136 @@ async fn no_filetree_plugin_means_no_core_g_key() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn js_content_snapshot_and_guarded_writes() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("js-content.txt");
+    std::fs::write(&file, "js content\n")?;
+    let plugin_path = dir.path().join("content-check.js");
+    std::fs::write(
+        &plugin_path,
+        r#"
+        helix.register_command("content-read", () => {
+            const focused = helix.pane.list().find((p) => p.focused);
+            const pane = helix.pane.content(focused.id);
+            const editor = helix.pane.content(0);
+            const all = helix.content.list({ includeBuffers: true });
+            const desc = helix.content.describe(pane.content_id);
+            helix.echo(
+                "pc:" + pane.content_kind +
+                " ec:" + editor.content_kind +
+                " n:" + all.length +
+                " same:" + (desc.id === pane.content_id)
+            );
+        });
+        helix.register_command("content-close-editor", () => {
+            const editor = helix.pane.content(0);
+            helix.content.close(editor.content_id);
+        });
+        "#,
+    )?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, ":vsplit<ret>").await?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", plugin_path.display()),
+    )
+    .await?;
+    pump(&mut app, ":content-read<ret>").await?;
+    let status = app
+        .editor
+        .status_msg
+        .as_ref()
+        .map(|(text, _)| text.to_string())
+        .unwrap_or_default();
+    assert!(
+        status.contains("pc:buffer") && status.contains("ec:editor") && status.contains("n:2"),
+        "pane/content 快照字段不对，实际: {status:?}"
+    );
+
+    pump(&mut app, ":content-close-editor<ret>").await?;
+    let status = app
+        .editor
+        .status_msg
+        .as_ref()
+        .map(|(text, _)| text.to_string())
+        .unwrap_or_default();
+    assert!(
+        status.contains("主编辑器内容不能销毁"),
+        "content.close(editor) 应被拒绝，实际: {status:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn js_pane_set_content_restores_hidden_terminal() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("set-content.txt");
+    std::fs::write(&file, "set content\n")?;
+    let term_plugin = repo_plugin("terminal/plugin.js").display().to_string();
+    if !std::path::Path::new(&term_plugin).exists() {
+        return Ok(());
+    }
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>:term<ret>", term_plugin),
+    )
+    .await?;
+    for _ in 0..20 {
+        if app.compositor.floating().is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(app.compositor.floating().is_some(), ":term 应打开浮窗");
+
+    pump(&mut app, "<esc><C-p>x").await?;
+    assert!(app.compositor.floating().is_none());
+    let hidden = app
+        .compositor
+        .layout_tree()
+        .hidden_content_ids()
+        .into_iter()
+        .find(|id| {
+            app.compositor
+                .layout_tree()
+                .contents()
+                .get(*id)
+                .is_some_and(|entry| {
+                    entry.kind == helix_term::ui::displayable::ContentKind::Terminal
+                })
+        })
+        .expect("终端应留在隐藏内容表");
+
+    pump(&mut app, "<esc>:vsplit<ret>").await?;
+    let pane = app.compositor.layout_tree().active();
+    assert_ne!(pane, 0);
+
+    let plugin_path = dir.path().join("restore-term.js");
+    std::fs::write(
+        &plugin_path,
+        format!(
+            r#"
+            helix.register_command("restore-term", () => {{
+                helix.pane.set_content({pane}, {{ id: {} }});
+            }});
+            "#,
+            hidden.as_u64()
+        ),
+    )?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", plugin_path.display()),
+    )
+    .await?;
+    pump(&mut app, ":restore-term<ret>").await?;
+    pump(&mut app, "<esc>").await?;
+    assert_eq!(
+        app.compositor.layout_tree().content_kind_of(pane),
+        Some(helix_term::ui::displayable::ContentKind::Terminal),
+        "pane.set_content 应把隐藏终端挂回 pane"
+    );
+    Ok(())
+}

@@ -1,4 +1,4 @@
-# 内容协议与 ContentProvider（Phase B）
+# 内容协议与 ContentProvider（Phase C）
 
 Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变成真正的
 `pane -> ContentId -> ContentEntry` 内容表：
@@ -42,6 +42,38 @@ helix.content.register_provider({
 - `helix.content.providers()` 返回当前 provider 列表。
 - 插件卸载按 owner 自动回收 provider；已打开的内容按内容 owner 清理。
 
+## JS 查询/切换（Phase C）
+
+```js
+const paneId = helix.pane.list().find((p) => p.focused)?.id;
+const current = helix.pane.content(paneId);
+// { content_id, content_kind, title, caps, provider, owner, hidden:false } | null
+
+const all = helix.content.list();                    // 默认排除 buffer/editor
+const withBuffers = helix.content.list({ includeBuffers: true });
+const one = helix.content.get(current.content_id);    // 不存在 → null
+const info = helix.content.describe(current.content_id); // 不存在 → throw
+
+// 把隐藏内容挂回 pane（v1 一个 content 只能挂一个 pane）
+helix.pane.set_content(paneId, { id: hiddenId });
+
+// 销毁非 buffer 内容；buffer/editor 会 throw
+helix.content.close({ id: hiddenId });
+```
+
+写操作只入队 `UiRequest::ContentOp`，由主线程应用；JS 不直接改 `LayoutTree`。
+
+## 内容事件
+
+`content-open` / `content-close` / `content-focus` / `content-blur` /
+`pane-content-change`。最后一个参数是具名 payload：
+
+```js
+helix.on("content-open", (doc, ev) => {
+  // ev.content_id / ev.kind / ev.pane_id / ev.title
+});
+```
+
 ## 焦点/pane 快照
 
 `helix.pane.list()` 在原有 `kind`（Rust 组件类型名）之外增加稳定字段：
@@ -67,5 +99,5 @@ helix.content.register_provider({
 ## 限制
 
 - 内容不能跨 pane 共享；一个 `ContentId` 同一时间只挂一个 pane。
-- 隐藏内容不跨会话恢复；Phase C 再考虑 JS 侧内容对象与通用视图。
+- 隐藏内容不跨会话恢复；尚未加入统一对象模型的 `content` kind。
 - 终端网格、编辑器文本区仍未暴露给 JS 绘制。

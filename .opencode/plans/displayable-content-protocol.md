@@ -1,6 +1,6 @@
 # 通用可显示对象协议（Displayable / PaneContent）
 
-> 状态：Phase A 已完成（影子协议，验证通过）；Phase B 已实现（内容表、provider、内容菜单，验证通过）；Phase C+ 未开始。
+> 状态：Phase A 已完成（影子协议，验证通过）；Phase B 已完成（内容表、provider、内容菜单）；Phase C 已完成（JS 内容 API 与内容事件，验证通过）；Phase D 未开始。
 > 前置：先完成 `pane-mode-consolidation` Phase 4 的收尾（3 个仍用 `<C-p>r` 的旧测试）。  
 > 目标：把「布局槽位（pane）」和「显示内容（content）」拆开，让 editor、terminal、filetree、picker、插件面板都能作为同一种可显示对象被 `C-p` 管理；不要求它们都变成 Document，也不要求 v1 达到 Emacs 的 buffer 语义。  
 > v2 修订：core 不再硬编码 `C-p g` / `C-p t`；filetree/terminal 由 content provider 注册；明确 `:bc` / `C-p x` / `C-p X` 三层生命周期。
@@ -815,7 +815,7 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
   既存问题（`plugin_input_multiline` 1 个 + `server_arsenal` 3 个），与内容协议无关；
   5 个 `test::content::*` 全部通过。
 
-### Phase C：leaf 0 / rail / JS 统一（2 天）
+### Phase C：leaf 0 / rail / JS 统一（已完成 2026-12-05）
 
 - `EditorView` 作为 `ContentKind::Editor` 的普通 content（或保留 leaf 0 但暴露统一 content id）。
 - `claimed_views` 与 `BufferLeaf` 的边界整理。
@@ -828,6 +828,41 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
   - `pane.list()` 增加 content 字段
 - d.ts/docs/api-check/tsc。
 - 测试：JS 读取内容、切换、隐藏、关闭；`pane.list` 兼容旧字段。
+
+**Phase C 实现记录**
+
+- `helix-js/src/types.rs`：`ContentOp::{SetPaneContent, CloseContent}`、
+  `ContentOpReq`、`UiRequest::ContentOp`；`ContentEventPayload` /
+  `ContentEventData` 与 `EventPayload::ContentEvent`。
+- `helix-js/src/content_api.rs`：`pane.content`、`content.list/get/describe/close`、
+  `pane.set_content`；从 `panes` 缓存的 `contents` 数组读取，默认排除
+  buffer/editor，`includeBuffers:true` 可包含；写操作统一排队 `UiRequest::ContentOp`。
+- `helix-term/src/compositor.rs`：`sync_panes_cache` 同时写 `panes` 与 `contents`
+  （`id/kind/title/caps/owner/provider/generation/alive/hidden/pane_id`）；
+  `set_pane_content` 拒绝跨 pane 共享、保护 buffer/editor 内容，旧持久内容隐藏、
+  旧临时内容销毁；`close_content_by_id` 对 buffer 提示 `:bc`、对 editor 拒绝；
+  `content-open` / `content-close` / `pane-content-change` 事件在 JS 写入与隐藏恢复路径发射。
+- `helix-term/src/commands/typed/ui_requests/content.rs`：新增 `handle_content_op`，
+  通过 `job::dispatch_blocking` 落到 compositor。
+- `helix-js/src/commands.rs`：事件白名单扩展到 36 个，新增 5 个内容事件；
+  `emit_content_event` 公共入口。
+- API / 类型 / 文档：`helix.pane.content`、`helix.pane.set_content`、
+  `helix.content.list/get/describe/close`；`plugins/helix.d.ts`、`docs/api/content.md`、
+  `docs/plugin-api.md` 已同步；`cargo xtask sync-runtime` 已更新运行期 d.ts。
+- 测试：`helix-js/src/tests/content_model.rs` 覆盖快照查询与写请求排队；
+  `helix-term/tests/test/content.rs` 7 个集成测试，新增
+  `js_content_snapshot_and_guarded_writes`、`js_pane_set_content_restores_hidden_terminal`。
+- 验证：`cargo test --workspace --lib` **1035 passed / 10 ignored**；
+  `cargo test -p helix-js` **306 passed / 8 ignored**；
+  `test::content` **7 passed**；`test::pane_modes` **25 passed**；
+  `cargo xtask api-check` **256 members / 22 namespaces / 36 events**、
+  248 实现函数；`tsc`、`cargo fmt --all --check`、clippy 通过；
+  完整 `cargo integration-test` **513 passed / 4 failed / 517 total**（265.54s），
+  4 个失败均为已知既存：`plugin_input_multiline_enter_newline_and_line_move`、
+  `server_arsenal_batch_two_installs`、`server_arsenal_ui_smoke`、
+  `server_arsenal_wide_desc_truncated_inside_frame`；全部内容协议测试通过。
+- 未完成/留待后续：focus 变化尚未集中调用 `on_focus/on_blur`；内容不可跨 pane 共享；
+  隐藏内容不跨重启持久化；统一对象模型尚未增加 `content` kind。
 
 ### Phase D：可选 `BufferLike`（后续）
 

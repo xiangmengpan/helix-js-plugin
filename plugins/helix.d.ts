@@ -326,6 +326,30 @@ interface VarInfo {
 
 type ContentProviderKind = "terminal" | "panel" | "custom";
 
+/** 内容协议里的稳定类别；`kind` 是历史 Rust 类型名，`content_kind` 才是稳定枚举。 */
+type ContentKind = "editor" | "buffer" | "terminal" | "panel" | "picker" | "custom";
+
+/** 一个内容实例（Phase C）。`id` 单调递增、不复用。 */
+interface ContentInfo {
+  id: number;
+  kind: ContentKind;
+  title: string;
+  /** ContentCaps 位集；Phase C 仍以数字暴露，和 `pane.list().caps` 同源。 */
+  caps: number;
+  owner: string | null;
+  /** provider id（当前与 owner 同源；buffer/editor 为 null） */
+  provider: string | null;
+  generation: number;
+  alive: boolean;
+  /** 没有挂到任何 pane 时为 true */
+  hidden: boolean;
+  /** 可见时挂载的 pane id；隐藏时为 null */
+  pane_id: number | null;
+}
+
+/** `content.get/describe/close` 接受数字 id 或 `{ id }`。 */
+type ContentRef = number | { id: number };
+
 /** `helix.content.register_provider` 返回的 provider 描述。 */
 interface ContentProviderInfo {
   id: string;
@@ -695,6 +719,13 @@ interface EventDocChange extends EventDoc {
 interface EventPaneModeChange extends EventHeader {
   mode: string;
 }
+/** 内容协议事件（Phase C）。 */
+interface EventContent extends EventHeader {
+  content_id: number;
+  kind: ContentKind;
+  pane_id: number | null;
+  title: string;
+}
 interface EventCursorMove extends EventHeader {
   doc_id: number;
   row: number;
@@ -790,6 +821,11 @@ type EventName =
   | "term-title"
   | "term-key"
   | "pane-mode-change"
+  | "content-open"
+  | "content-close"
+  | "content-focus"
+  | "content-blur"
+  | "pane-content-change"
   | "component-event"
   | "dap-session"
   | "dap-stopped"
@@ -991,6 +1027,12 @@ interface Helix {
   on(event: "term-key", fn: (id: number, key: PluginKey, payload: EventTermKey) => TermKeyResult): void;
   /** `pane-mode-change`:平级 pane 模式切换 */
   on(event: "pane-mode-change", fn: (mode: string, payload: EventPaneModeChange) => void): void;
+  /** 内容打开/销毁/焦点变化；payload 带 content_id/kind/pane_id/title。 */
+  on(event: "content-open", fn: (doc: Doc, payload: EventContent) => void): void;
+  on(event: "content-close", fn: (doc: Doc, payload: EventContent) => void): void;
+  on(event: "content-focus", fn: (doc: Doc, payload: EventContent) => void): void;
+  on(event: "content-blur", fn: (doc: Doc, payload: EventContent) => void): void;
+  on(event: "pane-content-change", fn: (doc: Doc, payload: EventContent) => void): void;
   /** `component-event`:组件节点上的鼠标/点击;返回 **true** 消费该事件 */
   on(event: "component-event", fn: (id: number, ev: { kind: string; x: number; y: number }, payload: EventComponentEvent) => boolean | void): void;
   /** 兜底:事件名 / 参数类型未知时(上面每个具体事件都有**更精确的**重载) */
@@ -1299,6 +1341,14 @@ interface Helix {
     unregister_provider(id: string): boolean;
     /** 当前已注册的 provider */
     providers(): ContentProviderInfo[];
+    /** 内容实例；默认排除 buffer/editor（传 `{includeBuffers:true}` 可包含） */
+    list(options?: { includeBuffers?: boolean }): ContentInfo[];
+    /** 按 id 取内容；不存在时 null */
+    get(ref: ContentRef): ContentInfo | null;
+    /** 按 id 取内容；不存在/已销毁时 throw */
+    describe(ref: ContentRef): ContentInfo & { alive: true };
+    /** 销毁内容；buffer/editor 会 throw（关闭 buffer 请用 :bc） */
+    close(ref: ContentRef): boolean;
   };
 
   /** JS 层变量（Phase 5）。
@@ -1392,6 +1442,14 @@ interface Helix {
       focused: boolean;
       fixed: boolean;
       pinned: boolean;
+      /** 稳定内容类别（Phase C） */
+      content_id?: number | null;
+      content_kind?: ContentKind | null;
+      title?: string;
+      /** ContentCaps 位集 */
+      caps?: number;
+      /** provider/owner 名；buffer/editor 为 null */
+      provider?: string | null;
       z?: number; // 浮窗层序
       rect?: { x: number; y: number; w: number; h: number }; // 浮窗比例几何(0..1,定位用)
       /**
@@ -1460,6 +1518,18 @@ interface Helix {
     describe(
       ref: HelixObjectRef,
     ): HelixObjectRef & Record<string, unknown> & { alive: true };
+    /** 该 pane 当前内容；省略 id 取当前聚焦 pane。无内容时 null。 */
+    content(paneId?: number): {
+      content_id: number;
+      content_kind: ContentKind;
+      title: string;
+      caps: number;
+      provider: string | null;
+      owner: string | null;
+      hidden: false;
+    } | null;
+    /** 把隐藏内容挂到 pane；pane 0 / buffer / editor / 已挂其他 pane 会失败 */
+    set_content(paneId: number, ref: ContentRef): boolean;
     /** 提到最前（浮窗层序 / 堆叠可见位） */
     raise(id: number): void;
     /** 固定：更新时跳过（堆叠成员用） */

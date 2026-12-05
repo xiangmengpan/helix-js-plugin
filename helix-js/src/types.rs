@@ -175,6 +175,23 @@ pub struct ObjectOpReq {
     pub op: ObjectOp,
 }
 
+/// 内容协议 Phase C 的受控写入（pane/content 操作）。
+///
+/// 与 [`ObjectOp`] 一样，只入队，由 term 主线程应用；JS 不直接持有
+/// `LayoutTree` / `Component`。
+#[derive(Debug)]
+pub enum ContentOp {
+    /// 把隐藏内容挂到指定 pane；目标 pane 的旧内容按持久性隐藏或销毁。
+    SetPaneContent { pane: u64, content: u64 },
+    /// 销毁内容（等价 `C-p X` / `:content-close`）。buffer 内容会拒绝。
+    CloseContent { content: u64 },
+}
+
+#[derive(Debug)]
+pub struct ContentOpReq {
+    pub op: ContentOp,
+}
+
 #[derive(Debug)]
 pub struct FocusPanelReq {
     /// `open_panel` 返回的**面板实例 id**（与 `pane.*` 的叶子 id 不同）。
@@ -488,6 +505,8 @@ pub enum UiRequest {
     SetReadonly(SetReadonlyReq),
     /// `helix.buffer.*` 的对象写操作（统一对象模型 Phase 1）。
     ObjectOp(ObjectOpReq),
+    /// 内容协议 Phase C：`pane.set_content` / `content.close`。
+    ContentOp(ContentOpReq),
     /// `helix.set_register(text, register?)`：写寄存器（默认未命名寄存器）。
     SetRegister(SetRegisterReq),
     /// `helix.pane.focus_panel(id)`：按**面板实例 id**聚焦（`open_panel` 的返回值）。
@@ -1128,6 +1147,26 @@ pub struct PaneModeChangePayload {
     pub mode: String,
 }
 
+/// 内容协议事件（Phase C）：`content-open/close/focus/blur`、`pane-content-change`。
+#[derive(Debug, Clone, Serialize)]
+pub struct ContentEventPayload {
+    #[serde(flatten)]
+    pub hdr: BusHeader,
+    pub content_id: u64,
+    pub kind: String,
+    pub pane_id: Option<u64>,
+    pub title: String,
+}
+
+/// 发射内容事件时由 term 侧填入的轻量数据。
+#[derive(Debug, Clone)]
+pub struct ContentEventData {
+    pub content_id: u64,
+    pub kind: String,
+    pub pane_id: Option<u64>,
+    pub title: String,
+}
+
 /// `cursor-move` —— 光标移动(`doc_id` 是 helix-term 侧的 doc id)
 #[derive(Debug, Clone, Serialize)]
 pub struct CursorMovePayload {
@@ -1252,6 +1291,7 @@ pub enum EventPayload {
     CwdChange(CwdChangePayload),
     DocChange(DocChangePayload),
     PaneModeChange(PaneModeChangePayload),
+    ContentEvent(ContentEventPayload),
     CursorMove(CursorMovePayload),
     SelectionChange(SelectionChangePayload),
     LspDiagnostics(LspDiagnosticsPayload),
@@ -1283,6 +1323,7 @@ impl EventPayload {
             EventPayload::CwdChange(p) => &p.hdr.event_type,
             EventPayload::DocChange(p) => &p.hdr.event_type,
             EventPayload::PaneModeChange(p) => &p.hdr.event_type,
+            EventPayload::ContentEvent(p) => &p.hdr.event_type,
             EventPayload::CursorMove(p) => &p.hdr.event_type,
             EventPayload::SelectionChange(p) => &p.hdr.event_type,
             EventPayload::LspDiagnostics(p) => &p.hdr.event_type,

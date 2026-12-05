@@ -4,10 +4,11 @@
 //! provider 的 `command` 指向已注册的 JS 命令，由 `C-p c` 菜单或默认键触发。
 //! 真正的渲染/布局仍由 Rust 侧 `ui::content_menu` / `Compositor` 负责。
 
-use boa_engine::{Context, JsValue};
+use boa_engine::{Context, JsString, JsValue};
 use serde_json::{json, Value};
 
 use crate::host::{host_state, HostState};
+use crate::types::{ContentOp, ContentOpReq, UiRequest};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentProviderInfo {
@@ -205,4 +206,231 @@ pub(crate) fn remove_owner(st: &HostState, owner: &str) -> usize {
     let before = providers.len();
     providers.retain(|p| p.owner.as_deref() != Some(owner));
     before - providers.len()
+}
+
+// ── Phase C：内容查询/切换/关闭 ───────────────────────────────────────
+
+fn panes_snapshot() -> Value {
+    let raw = crate::state::panes_json();
+    serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "panes": [], "contents": [] }))
+}
+
+fn contents_snapshot(snapshot: &Value) -> Vec<Value> {
+    snapshot
+        .get("contents")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn parse_content_id(value: &JsValue, ctx: &mut Context, api: &str) -> boa_engine::JsResult<u64> {
+    if let Some(id) = value.as_number() {
+        if id.is_finite() && id >= 0.0 && id.fract() == 0.0 {
+            return Ok(id as u64);
+        }
+    }
+    if let Some(obj) = value.as_object() {
+        let id = obj.get(JsString::from("id"), ctx)?;
+        if let Some(id) = id.as_number() {
+            if id.is_finite() && id >= 0.0 && id.fract() == 0.0 {
+                return Ok(id as u64);
+            }
+        }
+    }
+    Err(crate::js_err(format!(
+        "{api}: content ref must be a number or {{ id }}"
+    )))
+}
+
+fn find_content(contents: &[Value], id: u64) -> Option<&Value> {
+    contents
+        .iter()
+        .find(|entry| entry.get("id").and_then(Value::as_u64) == Some(id))
+}
+
+fn content_public(entry: &Value) -> Value {
+    let mut out = entry.clone();
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("alive".into(), Value::Bool(true));
+    }
+    out
+}
+
+fn find_pane(snapshot: &Value, pane: Option<u64>) -> Option<&Value> {
+    let panes = snapshot.get("panes")?.as_array()?;
+    match pane {
+        Some(want) => panes
+            .iter()
+            .find(|entry| entry.get("id").and_then(Value::as_u64) == Some(want)),
+        None => panes
+            .iter()
+            .find(|entry| entry.get("focused").and_then(Value::as_bool) == Some(true)),
+    }
+}
+
+/// `helix.pane.content(paneId?)`：当前 pane 的内容摘要；无内容/无 pane → null。
+pub(crate) fn js_pane_content(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let api = "helix.pane.content";
+    let pane_id = match args.first() {
+        Some(value) if !value.is_undefined() && !value.is_null() => {
+            let id: f64 = value
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{api}: pane id must be a number")))?;
+            if !id.is_finite() || id < 0.0 || id.fract() != 0.0 {
+                return Err(crate::js_err(format!("{api}: pane id must be a number")));
+            }
+            Some(id as u64)
+        }
+        _ => None,
+    };
+    let snapshot = panes_snapshot();
+    let Some(pane) = find_pane(&snapshot, pane_id) else {
+        return Ok(JsValue::null());
+    };
+    let Some(content_id) = pane.get("content_id").and_then(Value::as_u64) else {
+        return Ok(JsValue::null());
+    };
+    let info = json!({
+        "content_id": content_id,
+        "content_kind": pane.get("content_kind").cloned().unwrap_or(Value::Null),
+        "title": pane.get("title").cloned().unwrap_or(Value::Null),
+        "caps": pane.get("caps").cloned().unwrap_or(Value::from(0)),
+        "provider": pane.get("provider").cloned().unwrap_or(Value::Null),
+        "owner": pane.get("provider").cloned().unwrap_or(Value::Null),
+        "hidden": false,
+    });
+    json_result(info, ctx, api)
+}
+
+/// `helix.content.list(options?)`：默认列非 buffer/editor 内容（可见 + 隐藏）。
+pub(crate) fn js_content_list(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let api = "helix.content.list";
+    let mut include_buffers = false;
+    if let Some(obj) = args.first().and_then(JsValue::as_object) {
+        let flag = obj.get(JsString::from("includeBuffers"), ctx)?;
+        if !flag.is_undefined() && !flag.is_null() {
+            include_buffers = flag.try_js_into(ctx).unwrap_or(false);
+        }
+    }
+    let snapshot = panes_snapshot();
+    let list: Vec<Value> = contents_snapshot(&snapshot)
+        .into_iter()
+        .filter(|entry| {
+            let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("");
+            include_buffers || (kind != "buffer" && kind != "editor")
+        })
+        .map(|entry| content_public(&entry))
+        .collect();
+    json_result(Value::Array(list), ctx, api)
+}
+
+/// `helix.content.get(ref)`：不存在 → null。
+pub(crate) fn js_content_get(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let api = "helix.content.get";
+    let id = parse_content_id(
+        args.first()
+            .ok_or_else(|| crate::js_err(format!("{api}: content ref is required")))?,
+        ctx,
+        api,
+    )?;
+    let snapshot = panes_snapshot();
+    let contents = contents_snapshot(&snapshot);
+    match find_content(&contents, id) {
+        Some(entry) => json_result(content_public(entry), ctx, api),
+        None => Ok(JsValue::null()),
+    }
+}
+
+/// `helix.content.describe(ref)`：不存在/已销毁 → throw。
+pub(crate) fn js_content_describe(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let api = "helix.content.describe";
+    let id = parse_content_id(
+        args.first()
+            .ok_or_else(|| crate::js_err(format!("{api}: content ref is required")))?,
+        ctx,
+        api,
+    )?;
+    let snapshot = panes_snapshot();
+    let contents = contents_snapshot(&snapshot);
+    let entry = find_content(&contents, id).ok_or_else(|| {
+        crate::js_err(format!(
+            "{api}: content {id} does not exist (destroyed or never created)"
+        ))
+    })?;
+    json_result(content_public(entry), ctx, api)
+}
+
+/// `helix.pane.set_content(paneId, contentRef)`：把隐藏内容挂到 pane。
+pub(crate) fn js_pane_set_content(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let api = "helix.pane.set_content";
+    let pane: f64 = args
+        .first()
+        .ok_or_else(|| crate::js_err(format!("{api}: pane id is required")))?
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err(format!("{api}: pane id must be a number")))?;
+    if !pane.is_finite() || pane < 0.0 || pane.fract() != 0.0 {
+        return Err(crate::js_err(format!("{api}: pane id must be a number")));
+    }
+    let content = parse_content_id(
+        args.get(1)
+            .ok_or_else(|| crate::js_err(format!("{api}: content ref is required")))?,
+        ctx,
+        api,
+    )?;
+    crate::state::UI_REQUESTS
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .push(UiRequest::ContentOp(ContentOpReq {
+            op: ContentOp::SetPaneContent {
+                pane: pane as u64,
+                content,
+            },
+        }));
+    Ok(JsValue::from(true))
+}
+
+/// `helix.content.close(ref)`：销毁内容；buffer/editor 由 term 侧拒绝。
+pub(crate) fn js_content_close(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let api = "helix.content.close";
+    let content = parse_content_id(
+        args.first()
+            .ok_or_else(|| crate::js_err(format!("{api}: content ref is required")))?,
+        ctx,
+        api,
+    )?;
+    crate::state::UI_REQUESTS
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .push(UiRequest::ContentOp(ContentOpReq {
+            op: ContentOp::CloseContent { content },
+        }));
+    Ok(JsValue::from(true))
 }

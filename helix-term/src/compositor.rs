@@ -1513,7 +1513,6 @@ impl Compositor {
                 .set_status("没有可切换的内容；插件可用 helix.content.register_provider 注册");
             return;
         }
-        eprintln!("[dbg] content menu entries={}", entries.len());
         // 内容菜单是模态层：先退出 Pane，否则 Enter/Esc 会被 Pane 路由吞掉。
         self.set_pane_mode(PaneMode::Normal, cx);
         self.push(Box::new(ContentMenu::new(entries)));
@@ -1590,7 +1589,135 @@ impl Compositor {
         self.main_tree.replace_content(pane, id, !old_persistent);
         self.main_tree.focus(pane);
         self.sync_editor_focus(editor);
+        self.emit_content_event(editor, js.as_deref_mut(), "content-open", id);
         self.sync_layout_cache(js);
+    }
+
+    /// 内容协议事件：从内容表读取元数据，构造 term 侧上下文后泵给 JS。
+    fn emit_content_event(
+        &mut self,
+        editor: &mut Editor,
+        js: Option<&mut helix_js::host::JsHost>,
+        name: &str,
+        id: crate::ui::content::ContentId,
+    ) {
+        let Some(entry) = self.main_tree.contents().get(id) else {
+            return;
+        };
+        let data = helix_js::ContentEventData {
+            content_id: id.as_u64(),
+            kind: entry.kind.as_str().to_string(),
+            pane_id: self.main_tree.pane_of_content(id),
+            title: entry.title.clone(),
+        };
+        let ctx = crate::commands::typed::command_context(editor);
+        if let Some(host) = js {
+            if let Err(err) = host.emit_content_event(name, &ctx, data) {
+                helix_js::log::error("event:content", format!("{name}: {err}"));
+            }
+        }
+    }
+
+    /// `helix.pane.set_content(pane, content)`：把隐藏内容挂到目标 pane。
+    ///
+    /// 规则（Phase C）：
+    /// - pane 0（主编编辑器）不能替换；
+    /// - buffer/editor 内容不能通过 content id 搬动；
+    /// - 一个 content 只能挂一个 pane（v1 不共享）；
+    /// - 目标 pane 的旧 buffer 内容只关 View；旧持久内容隐藏，其余销毁。
+    pub fn set_pane_content(
+        &mut self,
+        pane: u64,
+        id: crate::ui::content::ContentId,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) -> Result<(), String> {
+        use crate::ui::displayable::{ContentCaps, ContentKind};
+
+        if pane == 0 || self.main_tree.component(pane).is_none() {
+            return Err("pane.set_content: 目标 pane 不存在或是主编辑器".into());
+        }
+        let Some(entry) = self.main_tree.contents().get(id) else {
+            return Err(format!(
+                "pane.set_content: content {} 不存在（可能已销毁）",
+                id.as_u64()
+            ));
+        };
+        if matches!(entry.kind, ContentKind::Buffer | ContentKind::Editor) {
+            return Err("pane.set_content: buffer/editor 内容不能通过 content id 搬动".into());
+        }
+        if let Some(existing) = self.main_tree.pane_of_content(id) {
+            if existing == pane {
+                return Ok(());
+            }
+            return Err(format!(
+                "pane.set_content: content {} 已挂在 pane {existing}；v1 不支持跨 pane 共享",
+                id.as_u64()
+            ));
+        }
+
+        let old = self
+            .main_tree
+            .content_entry_of(pane)
+            .map(|entry| (entry.kind, entry.caps));
+        if matches!(old.map(|(kind, _)| kind), Some(ContentKind::Buffer)) {
+            if let Some(old_vid) = self.main_tree.view_id_of(pane) {
+                if editor.tree.contains(old_vid) {
+                    editor.close(old_vid);
+                }
+            }
+        }
+        let destroy_old = !matches!(
+            old,
+            Some((kind, caps))
+                if kind != ContentKind::Buffer && caps.contains(ContentCaps::PERSISTENT)
+        );
+        self.main_tree.replace_content(pane, id, destroy_old);
+        self.main_tree.focus(pane);
+        self.sync_editor_focus(editor);
+        self.emit_content_event(editor, js.as_deref_mut(), "content-open", id);
+        self.emit_content_event(editor, js.as_deref_mut(), "pane-content-change", id);
+        self.sync_layout_cache(js);
+        Ok(())
+    }
+
+    /// `helix.content.close(ref)` / `:content-close`：按 content id 销毁。
+    ///
+    /// buffer/editor 内容拒绝；隐藏内容直接从内容表移除；可见内容按 pane 关闭路径销毁。
+    pub fn close_content_by_id(
+        &mut self,
+        id: crate::ui::content::ContentId,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) -> Result<(), String> {
+        use crate::ui::displayable::ContentKind;
+
+        let Some(entry) = self.main_tree.contents().get(id) else {
+            return Err(format!("content {} 不存在（可能已销毁）", id.as_u64()));
+        };
+        match entry.kind {
+            ContentKind::Buffer => {
+                return Err("buffer 内容不能单独销毁；关闭 buffer 请用 :bc / :bc!".into());
+            }
+            ContentKind::Editor => return Err("主编辑器内容不能销毁".into()),
+            _ => {}
+        }
+        self.emit_content_event(editor, js.as_deref_mut(), "content-close", id);
+        let Some(pane) = self.main_tree.pane_of_content(id) else {
+            self.main_tree.remove_content(id);
+            self.sync_layout_cache(js);
+            return Ok(());
+        };
+        if pane == 0 {
+            return Err("主编辑器内容不能销毁".into());
+        }
+        if self.main_tree.is_rail(pane) {
+            self.close_rail(pane, js.as_deref_mut());
+        } else {
+            self.remove_leaf(pane, js);
+        }
+        self.sync_editor_focus(editor);
+        Ok(())
     }
 
     /// 关闭 rail(专用:x/ClosePanel 落在 rail 上;LayoutTree.remove 对 rail 免疫)
@@ -2589,11 +2716,34 @@ impl Compositor {
                 "area": { "x": r.x, "y": r.y, "w": r.width, "h": r.height },
             }));
         }
+        // 内容表快照：可见内容带 pane_id，隐藏内容 pane_id=null。
+        // Phase C 的 `helix.content.list/get/describe` 直接读这份数据。
+        let mut contents: Vec<serde_json::Value> = self
+            .main_tree
+            .contents()
+            .entries()
+            .map(|entry| {
+                let pane = self.main_tree.pane_of_content(entry.id);
+                serde_json::json!({
+                    "id": entry.id.as_u64(),
+                    "kind": entry.kind.as_str(),
+                    "title": entry.title,
+                    "caps": entry.caps.bits(),
+                    "owner": entry.owner,
+                    "provider": entry.owner,
+                    "generation": entry.generation,
+                    "alive": entry.alive,
+                    "hidden": pane.is_none(),
+                    "pane_id": pane,
+                })
+            })
+            .collect();
+        contents.sort_by_key(|v| v.get("id").and_then(|id| id.as_u64()).unwrap_or(0));
         // 没有宿主 ⇒ 没有 JS 读者 ⇒ 跳过(不为不存在的读者做序列化)
         if let Some(host) = js {
             helix_js::cache_panes(
                 host.state(),
-                &serde_json::json!({ "panes": panes }).to_string(),
+                &serde_json::json!({ "panes": panes, "contents": contents }).to_string(),
             );
         }
     }

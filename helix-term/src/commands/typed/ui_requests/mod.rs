@@ -9,6 +9,7 @@
 
 use super::*;
 
+pub(super) mod content;
 pub(super) mod doc;
 pub(super) mod editor;
 pub(super) mod fold;

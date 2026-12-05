@@ -16,6 +16,11 @@ impl ContentId {
     pub fn as_u64(self) -> u64 {
         self.0
     }
+
+    /// 从 JS 请求里的数字恢复 id；不保证存在，调用方必须再查表。
+    pub fn from_u64(value: u64) -> Self {
+        Self(value)
+    }
 }
 
 /// 内容元数据、组件本体与存活状态。
