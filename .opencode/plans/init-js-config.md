@@ -1,6 +1,6 @@
 # init.js 作为统一配置入口
 
-> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成（`setup.languages` / `language-servers`，待提交）；grammar 自动安装与数据目录迁移未做。当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1010 passed / 10 ignored，helix-core overlay 3 passed，config 38 passed，fmt / clippy / diff check 全绿。
+> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成并提交（`8b3540104`，`setup.languages` / `language-servers`）；grammar 自动安装与数据目录迁移未做。当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1010 passed / 10 ignored，helix-core overlay 3 passed，config 38 passed，fmt / clippy / diff check 全绿。
 
 ## 1. 目标
 
@@ -199,7 +199,7 @@ impl Config {
 - server-manager 生成状态移到 data dir，避免混入用户配置。
 - `languages.toml` 仍可读，但不再是普通用户必须维护的文件。
 
-Phase 2 已完成部分（2026-12-05，待提交；验证见文首状态行）：
+Phase 2 已完成部分（2026-12-05，已提交 `8b3540104`；验证见文首状态行）：
 
 - `Config` 增加 `init_language_setup`，只携带 `languages` / `language-servers` 原始 JSON。
 - `helix-core::config::user_lang_loader_with_setup`：`languages.toml` 合并后叠加 init.js；对象式语言转成 `[[language]]`，按 `name` 合并；`language-servers` 转成 `[language-server]`。
