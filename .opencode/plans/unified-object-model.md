@@ -1,6 +1,6 @@
 # Helix 统一对象模型实施计划
 
-> 状态：执行中。计划已迁移到本仓库 `.opencode/plans/`；**Phase 0 已实现**（2026-12-05），Phase 1+ 待做。
+> 状态：执行中。计划已迁移到本仓库 `.opencode/plans/`；**Phase 0、Phase 1 已实现**（2026-12-05），Phase 2+ 待做。
 >
 > 目标：先建立 **JS 脚本层统一对象模型 v1**（buffer / window / pane 的稳定引用、关系、读取与受控写入），再逐步把 command / keymap / var 纳入同一套身份与注册体系。
 >
@@ -660,16 +660,23 @@ docs/plugin-api.md（如果索引需要）
 
 **实际落点**：`helix-js/src/objects/mod.rs`（注册表）、`helix-js/src/objects_api.rs`（JS 入口）、`helix-js/src/tests/object_model.rs`、`docs/api/objects.md`。
 
-### Phase 1：buffer handle（1–2 天）
+### Phase 1：buffer handle（已完成）
 
-- `serialize_buffers` 增加 `readonly`。
+- `serialize_buffers` 增加 `readonly`（有效值 `doc.readonly || doc.readonly_forced`）。
 - `helix.buffer.ref/current_ref/describe`。
 - `buffer.list()` additive 字段。
-- `buffer.set_selection/save/set_readonly` 的 `ObjectOp` + handler。
-- `buffer.text()` 异步读取（可放 Phase 1 末尾或 Phase 2）。
-- 单元/集成测试：buffer ref、关闭后 stale、readonly、text range、selection 写入。
+- `buffer.set_selection/save/set_readonly` 的 `ObjectOp` + `ui_requests/object.rs` handler。
+- `buffer.text()` 异步读取延后到 Phase 2；当前仍用 `ctx.text` / `helix.by_path`。
+- 单元/集成测试：buffer ref、关闭后 stale、readonly、selection 写入。
+- 已知限制：`buffer.save` 直接走 `Editor::save`，不跑 `:w` 的 trim/auto-format/code-actions/save hook；
+  `set_selection` 作用在第一个显示该 buffer 的 View（per-window 写入等 Phase 2）。
 
 **完成标准**：`buffer` 可作为稳定对象使用；现有 `list/current/focus/move` 不变。
+
+**实际落点**：`helix-js/src/objects_api.rs`、`helix-js/src/types.rs`、`helix-js/src/api.rs`、
+`helix-term/src/commands/typed.rs`、`helix-term/src/commands/typed/ui_requests/object.rs`、
+`helix-js/src/tests/object_model.rs`、`helix-term/tests/test/objects.rs`、`docs/api/objects.md`、
+`plugins/helix.d.ts`。
 
 ### Phase 2：window / pane handle 与关系（2–3 天）
 

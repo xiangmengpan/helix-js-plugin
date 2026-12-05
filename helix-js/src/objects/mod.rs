@@ -280,6 +280,11 @@ impl ObjectRegistry {
         self.ensure_alive(object).is_ok()
     }
 
+    /// 校验引用仍然存活；不泄露内部 entry 类型。
+    pub(crate) fn validate(&self, object: &ObjectRef) -> Result<(), String> {
+        self.ensure_alive(object).map(|_| ())
+    }
+
     pub(crate) fn describe(&self, object: &ObjectRef) -> Result<Value, String> {
         let entry = self.ensure_alive(object)?;
         let mut value = match &entry.value {

@@ -285,11 +285,12 @@ config 加载报 `unknown field`**)。**已知时序**:该配置在 `plugins/ico
 
 → 详细见 [`api/terminal-layout.md`](api/terminal-layout.md)
 
-### 统一对象模型（Phase 0）
+### 统一对象模型（Phase 1）
 
 `helix.objects.kinds/list/get/current/describe/alive/relations` —— 给 buffer / pane 等对象稳定
-`{kind,id,gen}` 引用；关闭/复用后可检测 stale。当前**只读**，window / command / keymap / var
-还是占位，终端网格与通用视图也未接。
+`{kind,id,gen}` 引用；关闭/复用后可检测 stale。Phase 1 增加 `helix.buffer.ref/current_ref/describe`
+与受控写入 `set_selection/save/set_readonly`；window / command / keymap / var 仍是占位，
+终端网格与通用视图也未接。
 
 → 详细见 [`api/objects.md`](api/objects.md)
 
@@ -543,7 +544,7 @@ helix.plugin.unload(name)                       // 卸载**单个**插件(入队
 helix.pane.*   close, embed, equalize, fix, float, focus, focus_dir, info, list, minimize, move, move_into, pin, raise, resize, unzoom, zoom
 helix.layout.*   delete, get, list, load, restore, save
 helix.stack.*   activate, create, list, remove
-helix.buffer.*   current, focus, list, move
+helix.buffer.*   current, current_ref, describe, focus, list, move, ref, save, set_readonly, set_selection
 helix.objects.*   alive, current, describe, get, kinds, list, relations
 helix.fold.*   close, close_all, list, open, open_all, toggle
 helix.pane_mode.*   current, keymap

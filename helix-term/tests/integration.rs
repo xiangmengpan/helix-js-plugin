@@ -23,6 +23,7 @@ mod test {
     mod filetree;
     mod folding;
     mod movement;
+    mod objects;
     mod pane_modes;
     mod plugin;
     mod plugin_async;

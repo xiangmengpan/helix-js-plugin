@@ -158,3 +158,134 @@ fn objects_stale_handle_is_detected_and_generation_bumps() {
     let new = take_messages()[0].clone();
     assert_eq!(new, "bumped:true old-threw:true", "old message: {old}");
 }
+
+#[test]
+fn buffer_ref_describe_and_readonly_snapshot() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    cache(
+        r#"{"current":2,"buffers":[
+            {"id":1,"path":"/tmp/a.txt","name":"a.txt","dirty":false,"readonly":true,"language":"rust"},
+            {"id":2,"path":"/tmp/b.txt","name":"b.txt","dirty":true,"readonly":false,"language":"toml"}
+        ]}"#,
+        r#"{"panes":[]}"#,
+    );
+    load_script(
+        r#"
+    helix.register_command("buf-ref", () => {
+        const current = helix.buffer.current_ref();
+        const byId = helix.buffer.ref(2);
+        const desc = helix.buffer.describe(current);
+        const first = helix.buffer.list()[0];
+        helix.echo(
+            "cur:" + current.id + "/" + (current.gen > 0) +
+            " by:" + byId.id +
+            " name:" + desc.name +
+            " dirty:" + desc.dirty +
+            " ro:" + first.readonly
+        );
+    });
+    "#,
+    )
+    .unwrap();
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "buf-ref", &ctx())).unwrap());
+    assert_eq!(
+        take_messages()[0],
+        "cur:2/true by:2 name:b.txt dirty:true ro:true"
+    );
+}
+
+#[test]
+fn buffer_object_ops_are_queued() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_ui_requests();
+    cache(
+        r#"{"current":1,"buffers":[{"id":1,"path":"/tmp/a.txt","name":"a.txt","dirty":false,"readonly":false,"language":"rust"}]}"#,
+        r#"{"panes":[]}"#,
+    );
+    load_script(
+        r#"
+    helix.register_command("buf-ops", () => {
+        const b = helix.buffer.current_ref();
+        helix.buffer.set_selection(b, [
+            { anchor: { row: 0, col: 1 }, head: { row: 0, col: 3 } },
+            { anchor: { row: 1, col: 2 }, head: { row: 1, col: 4 } },
+        ]);
+        helix.buffer.save(b);
+        helix.buffer.set_readonly(b, true);
+    });
+    "#,
+    )
+    .unwrap();
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "buf-ops", &ctx())).unwrap());
+    let reqs = take_ui_requests();
+    assert_eq!(reqs.len(), 3, "one request per object op");
+    match &reqs[0] {
+        UiRequest::ObjectOp(req) => match &req.op {
+            ObjectOp::BufferSetSelection { id, selections } => {
+                assert_eq!(*id, 1);
+                assert_eq!(selections.len(), 2);
+                assert_eq!(selections[0].anchor, (0, 1));
+                assert_eq!(selections[0].head, (0, 3));
+                assert_eq!(selections[1].anchor, (1, 2));
+                assert_eq!(selections[1].head, (1, 4));
+            }
+            other => panic!("expected BufferSetSelection, got {other:?}"),
+        },
+        other => panic!("expected ObjectOp, got {other:?}"),
+    }
+    match &reqs[1] {
+        UiRequest::ObjectOp(req) => match &req.op {
+            ObjectOp::BufferSave { id } => assert_eq!(*id, 1),
+            other => panic!("expected BufferSave, got {other:?}"),
+        },
+        other => panic!("expected ObjectOp, got {other:?}"),
+    }
+    match &reqs[2] {
+        UiRequest::ObjectOp(req) => match &req.op {
+            ObjectOp::BufferSetReadonly { id, on } => {
+                assert_eq!(*id, 1);
+                assert!(*on);
+            }
+            other => panic!("expected BufferSetReadonly, got {other:?}"),
+        },
+        other => panic!("expected ObjectOp, got {other:?}"),
+    }
+}
+
+#[test]
+fn stale_buffer_ref_rejects_writes() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_ui_requests();
+    cache(
+        r#"{"current":1,"buffers":[{"id":1,"path":"/tmp/a.txt","name":"a.txt","dirty":false,"readonly":false,"language":"rust"}]}"#,
+        r#"{"panes":[]}"#,
+    );
+    load_script(
+        r#"
+    helix.register_command("buf-grab", () => {
+        globalThis.bufSaved = helix.buffer.current_ref();
+    });
+    "#,
+    )
+    .unwrap();
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "buf-grab", &ctx())).unwrap());
+    cache(r#"{"current":0,"buffers":[]}"#, r#"{"panes":[]}"#);
+    load_script(
+        r#"
+    helix.register_command("buf-stale-write", () => {
+        let threw = false;
+        try { helix.buffer.set_readonly(globalThis.bufSaved, true); } catch (_) { threw = true; }
+        helix.echo("threw:" + threw);
+    });
+    "#,
+    )
+    .unwrap();
+    assert!(
+        crate::host::with_state_or_init(|st| run_command(st, "buf-stale-write", &ctx())).unwrap()
+    );
+    assert_eq!(take_messages()[0], "threw:true");
+    assert!(take_ui_requests().is_empty());
+}

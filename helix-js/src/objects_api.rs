@@ -3,11 +3,13 @@
 //! 注册表本身在 `objects/mod.rs`；这里只做参数校验、快照对账和 JSON 返回。
 //! 放在顶层文件是为了让能力检查脚本能按 `helix-js/src/*.rs` 扫描到实现函数。
 
+use boa_engine::object::builtins::JsArray;
 use boa_engine::{Context, JsString, JsValue};
 use serde_json::Value;
 
 use crate::host::host_state;
 use crate::objects::{ObjectKey, ObjectKind, ObjectRef};
+use crate::types::{BufferSelection, ObjectOp, ObjectOpReq, UiRequest};
 
 fn sync_registry(st: &crate::host::HostState) {
     let epoch = st.snapshot_epoch.get();
@@ -228,4 +230,238 @@ pub(crate) fn js_objects_relations(
         ctx,
         "helix.objects.relations",
     )
+}
+
+/// 校验一个 buffer 引用，并返回它的数字 id。
+fn buffer_ref_id(object: &ObjectRef, api: &str) -> Result<u64, boa_engine::JsError> {
+    if object.kind != ObjectKind::Buffer {
+        return Err(crate::js_err(format!(
+            "{api}: expected a buffer reference, got '{}'",
+            object.kind.as_str()
+        )));
+    }
+    match &object.key {
+        ObjectKey::Num(id) => Ok(*id),
+        ObjectKey::Str(_) => Err(crate::js_err(format!("{api}: buffer id must be numeric"))),
+    }
+}
+
+fn ensure_buffer_ref(
+    st: &crate::host::HostState,
+    object: &ObjectRef,
+    api: &str,
+) -> boa_engine::JsResult<()> {
+    buffer_ref_id(object, api)?;
+    sync_registry(st);
+    st.objects
+        .borrow()
+        .validate(object)
+        .map_err(|message| crate::js_err(format!("{api}: {message}")))
+}
+
+fn parse_index(value: &JsValue, _ctx: &mut Context, api: &str) -> boa_engine::JsResult<usize> {
+    let number = value
+        .as_number()
+        .filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0)
+        .ok_or_else(|| crate::js_err(format!("{api}: row/col must be non-negative integers")))?;
+    Ok(number as usize)
+}
+
+fn parse_sel_pos(
+    value: &JsValue,
+    ctx: &mut Context,
+    api: &str,
+) -> boa_engine::JsResult<(usize, usize)> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| crate::js_err(format!("{api}: position must be {{ row, col }}")))?;
+    let row = object.get(JsString::from("row"), ctx)?;
+    let col = object.get(JsString::from("col"), ctx)?;
+    Ok((parse_index(&row, ctx, api)?, parse_index(&col, ctx, api)?))
+}
+
+fn parse_buffer_selection(
+    value: &JsValue,
+    ctx: &mut Context,
+    api: &str,
+) -> boa_engine::JsResult<BufferSelection> {
+    let object = value.as_object().ok_or_else(|| {
+        crate::js_err(format!(
+            "{api}: selection must be {{ anchor:{{row,col}}, head:{{row,col}} }}"
+        ))
+    })?;
+    let anchor = parse_sel_pos(&object.get(JsString::from("anchor"), ctx)?, ctx, api)?;
+    let head = parse_sel_pos(&object.get(JsString::from("head"), ctx)?, ctx, api)?;
+    Ok(BufferSelection { anchor, head })
+}
+
+fn parse_buffer_selections(
+    value: &JsValue,
+    ctx: &mut Context,
+    api: &str,
+) -> boa_engine::JsResult<Vec<BufferSelection>> {
+    if let Some(object) = value.as_object() {
+        if object.is_array() {
+            let array = JsArray::from_object(object.clone()).expect("is_array checked");
+            let length = array.length(ctx)?;
+            if length == 0 {
+                return Err(crate::js_err(format!("{api}: empty selection array")));
+            }
+            let mut selections = Vec::with_capacity(length as usize);
+            for index in 0..length {
+                selections.push(parse_buffer_selection(&array.get(index, ctx)?, ctx, api)?);
+            }
+            return Ok(selections);
+        }
+    }
+    Ok(vec![parse_buffer_selection(value, ctx, api)?])
+}
+
+pub(crate) fn js_buffer_ref(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let key = parse_key(
+        args.first().unwrap_or(&JsValue::undefined()),
+        "helix.buffer.ref",
+    )?;
+    let st = host_state(ctx);
+    sync_registry(st);
+    let value = st.objects.borrow().get(ObjectKind::Buffer, &key);
+    match value {
+        Some(value) => crate::layout_api::js_json_parse(
+            serde_json::to_string(&value).expect("buffer ref serialize"),
+            ctx,
+            "helix.buffer.ref",
+        ),
+        None => Ok(JsValue::null()),
+    }
+}
+
+pub(crate) fn js_buffer_current_ref(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let st = host_state(ctx);
+    sync_registry(st);
+    let value = st
+        .objects
+        .borrow()
+        .current(ObjectKind::Buffer, current_buffer_id(st));
+    match value {
+        Some(value) => crate::layout_api::js_json_parse(
+            serde_json::to_string(&value).expect("buffer ref serialize"),
+            ctx,
+            "helix.buffer.current_ref",
+        ),
+        None => Ok(JsValue::null()),
+    }
+}
+
+pub(crate) fn js_buffer_describe(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let object = parse_ref(
+        args.first().unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.buffer.describe",
+    )?;
+    let st = host_state(ctx);
+    ensure_buffer_ref(st, &object, "helix.buffer.describe")?;
+    let value = st
+        .objects
+        .borrow()
+        .describe(&object)
+        .map_err(crate::js_err)?;
+    crate::layout_api::js_json_parse(
+        serde_json::to_string(&value).expect("buffer describe serialize"),
+        ctx,
+        "helix.buffer.describe",
+    )
+}
+
+pub(crate) fn js_buffer_set_selection(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let object = parse_ref(
+        args.first().unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.buffer.set_selection",
+    )?;
+    let id = buffer_ref_id(&object, "helix.buffer.set_selection")?;
+    let st = host_state(ctx);
+    ensure_buffer_ref(st, &object, "helix.buffer.set_selection")?;
+    let selections = parse_buffer_selections(
+        args.get(1).unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.buffer.set_selection",
+    )?;
+    crate::state::UI_REQUESTS
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .push(UiRequest::ObjectOp(ObjectOpReq {
+            op: ObjectOp::BufferSetSelection { id, selections },
+        }));
+    Ok(JsValue::undefined())
+}
+
+pub(crate) fn js_buffer_save(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let object = parse_ref(
+        args.first().unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.buffer.save",
+    )?;
+    let id = buffer_ref_id(&object, "helix.buffer.save")?;
+    let st = host_state(ctx);
+    ensure_buffer_ref(st, &object, "helix.buffer.save")?;
+    crate::state::UI_REQUESTS
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .push(UiRequest::ObjectOp(ObjectOpReq {
+            op: ObjectOp::BufferSave { id },
+        }));
+    Ok(JsValue::undefined())
+}
+
+pub(crate) fn js_buffer_set_readonly(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let object = parse_ref(
+        args.first().unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.buffer.set_readonly",
+    )?;
+    let id = buffer_ref_id(&object, "helix.buffer.set_readonly")?;
+    let on: bool = args
+        .get(1)
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err("helix.buffer.set_readonly: 'on' must be a boolean"))?;
+    let st = host_state(ctx);
+    ensure_buffer_ref(st, &object, "helix.buffer.set_readonly")?;
+    crate::state::UI_REQUESTS
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .push(UiRequest::ObjectOp(ObjectOpReq {
+            op: ObjectOp::BufferSetReadonly { id, on },
+        }));
+    Ok(JsValue::undefined())
 }

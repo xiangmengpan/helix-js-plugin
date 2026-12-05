@@ -1,9 +1,9 @@
-# API:统一对象模型（Phase 0）
+# API:统一对象模型（Phase 1）
 
 > 详细参考。总览见 [`docs/plugin-api.md`](../plugin-api.md)。
 >
-> **状态**：Phase 0 只提供**身份 + 只读快照**。写操作、window/command/keymap/var
-> 的实体、终端网格与通用视图都还没接；不要把这个命名空间当成“所有 Rust 内部对象已动态化”。
+> **状态**：Phase 1 提供**身份 + 只读快照 + buffer 受控写入**。window/command/keymap/var
+> 的实体、终端网格与通用视图还没接；不要把这个命名空间当成“所有 Rust 内部对象已动态化”。
 
 ## 目标
 
@@ -21,7 +21,7 @@ Emacs 的自由来自“编辑器主体和扩展代码共用一套对象模型�
 
 这样插件可以安全地缓存引用，而不会在对象被关闭、槽位被复用后悄悄操作到“另一个对象”。
 
-## API
+## 通用 API
 
 ```js
 helix.objects.kinds()
@@ -54,32 +54,70 @@ helix.objects.relations(ref)
 `describe` 是“对象快照 + 身份”的合并结果。例如 buffer：
 
 ```js
-const ref = helix.objects.current("buffer");
-const info = helix.objects.describe(ref);
+const ref = helix.buffer.current_ref();
+const info = helix.buffer.describe(ref);
 // {
-//   id: 1, path: "/tmp/a.txt", name: "a.txt", dirty: false, language: "rust",
-//   kind: "buffer", gen: 3, alive: true
+//   id: 1, path: "/tmp/a.txt", name: "a.txt", dirty: false, readonly: false,
+//   language: "rust", kind: "buffer", gen: 3, alive: true
 // }
 ```
 
-字段来自现有的 `helix.buffer.list()` / `helix.pane.list()` 快照，所以：
+字段来自现有的 `helix.buffer.list()` / `helix.pane.list()` 快照。buffer 当前有
+`id/path/name/dirty/readonly/language`；pane 有 `id/kind/place/focused/fixed/pinned/stack/area` 等。
+没有全文、window 关系、终端 grid；这些是后续 Phase。
 
-- buffer 当前只有 `id/path/name/dirty/language`
-- pane 当前有 `id/kind/place/focused/fixed/pinned/stack/area` 等
-- 没有全文、选区、滚动位置、`view_id`（这些是后续 Phase）
+## Buffer 便捷 API（Phase 1）
 
-### 当前对象
+```js
+const b = helix.buffer.current_ref(); // 当前 buffer 引用，拿不到为 null
+const byId = helix.buffer.ref(1);     // 按数字 id 取引用，不存在为 null
+const info = helix.buffer.describe(b); // 等价于 objects.describe，但要求 kind=buffer
 
-- `current("buffer")`：读 buffers 快照的 `current` 字段。
-- `current("pane")`：找 `pane.list()` 里 `focused: true` 的项。
-- `current("window")` / `command` / `keymap` / `var`：Phase 0 返回 `null`。
+helix.buffer.list(); // 原有快照；每项新增 readonly（doc.readonly || doc.readonly_forced）
+```
+
+### 写操作
+
+所有写操作先入队为 `UiRequest::ObjectOp`，再由主线程 `apply_ui_requests` 应用；
+JS 不直接持有 `Document` / `Rope`。
+
+```js
+// 单选区；行/列都是 0-based，列按字符计
+helix.buffer.set_selection(b, {
+  anchor: { row: 0, col: 1 },
+  head: { row: 0, col: 4 },
+});
+
+// 多选区：数组形态，Rust 侧按位置排序，primary = 排序后末位
+helix.buffer.set_selection(b, [
+  { anchor: { row: 0, col: 2 }, head: { row: 0, col: 4 } },
+  { anchor: { row: 2, col: 1 }, head: { row: 2, col: 3 } },
+]);
+
+// 切换强制只读（编辑闸门，不是文件权限位）
+helix.buffer.set_readonly(b, true);
+
+// 保存：直接走 Editor::save 的异步保存队列
+helix.buffer.save(b);
+```
+
+约束与语义：
+
+- `set_selection` 应用到**第一个正在显示该 buffer 的 View**；如果 buffer 没有显示在任何
+  窗口，会报错。真正的 per-window 选区写入要等 Phase 2 的 `window.set_selection`。
+- `set_readonly` 改的是 `readonly_forced`；`buffer.list()` 的 `readonly` 是
+  `doc.readonly || doc.readonly_forced` 的有效值。
+- `save` 不跑 `:w` 的 trim/auto-format/code-actions/save hook；它只把当前文本交给保存队列。
+  需要完整 `:w` 语义时仍用命令。后续 Phase 3b 再补 Application 级命令运行器。
+- 过期引用在入队前就会被拒绝：`buffer.save` / `set_selection` / `set_readonly` 会 throw，
+  不会产生写入请求。
 
 ## 生命周期与代次
 
 对象注册表不逐帧解析 JSON。它只在 **JS 调用** 时检查一个快照 epoch：
 
 1. helix-term 写 `cache_buffers` / `cache_panes` 时递增 epoch；
-2. 插件第一次调用 `helix.objects.*` 时，注册表按 epoch 对账；
+2. 插件第一次调用 `helix.objects.*` / `helix.buffer.*ref*` 时，注册表按 epoch 对账；
 3. 同一 epoch 内后续调用直接读注册表。
 
 对象消失时标记为 dead；同一 id 重新出现时分配**新的 `gen`**。所以：
@@ -92,11 +130,11 @@ helix.objects.describe(ref);    // throw: buffer handle is stale
 helix.objects.get("buffer", 1); // 新引用，gen 更大
 ```
 
-## 映射关系（Phase 0 的边界）
+## 映射关系（Phase 1 的边界）
 
 | JS 对象 | Rust 侧 | 当前状态 |
 |---|---|---|
-| `buffer` | `Document` / `DocumentId` | 只读快照（id/path/name/dirty/language） |
+| `buffer` | `Document` / `DocumentId` | 引用 + 快照 + selection/save/readonly 写入 |
 | `pane` | `LayoutTree` 叶子 id | 只读快照（含浮窗/组/最小化） |
 | `window` | `View` / `ViewId` | **占位**；Phase 2 接快照 |
 | `command` | `MappableCommand` + JS registry | **占位**；Phase 3 接统一命令表 |
@@ -125,30 +163,30 @@ helix.objects.get("buffer", 1); // 新引用，gen 更大
 let tracked = null;
 
 function refresh() {
-  const ref = helix.objects.current("buffer");
+  const ref = helix.buffer.current_ref();
   if (!ref) return;
   if (tracked && tracked.id === ref.id && tracked.gen === ref.gen) return;
   tracked = ref;
-  helix.echo("now: " + helix.objects.describe(ref).name);
+  helix.echo("now: " + helix.buffer.describe(ref).name);
 }
 
 helix.on("buffer-open", refresh);
 helix.on("buffer-close", refresh);
 ```
 
-## 限制（明确不在 Phase 0）
+## 限制（明确不在 Phase 1）
 
-- 没有写操作：`set_selection` / `apply_edits` / `save` / `set_readonly` 等仍在后续 Phase。
-- 没有全文读取；需要全文请用现有命令 `ctx.text` / `helix.by_path`。
 - 没有 `window` / `command` / `keymap` / `var` 实体，只有 `kinds()` 占位。
-- `relations()` 目前是尽力而为：pane 的 `buffer_id` 还没进快照，window 关系为空。
+- 没有全文读取；需要全文请用现有命令 `ctx.text` / `helix.by_path`。
+- `relations()` 仍是尽力而为：pane 的 `buffer_id` 还没进快照，window 关系为空。
 - 没有通用 `register_view`，也没有终端 `term.cells`；终端网格仍由 Rust 绘制。
-- 不把 Rust 的 `Document` / `Rope` / `KeyTrie` 暴露给 JS；所有写操作以后仍走 `UiRequest`。
+- 不把 Rust 的 `Document` / `Rope` / `KeyTrie` 暴露给 JS；所有写操作仍走 `UiRequest`。
 
 ## 自查
 
 ```bash
 cargo test -p helix-js
+cargo test -p helix-term --features integration --test integration objects
 cargo xtask api-check
 tsc --noEmit -p plugins/jsconfig.json
 ```

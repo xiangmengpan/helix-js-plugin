@@ -129,6 +129,41 @@ pub struct SetReadonlyReq {
     pub all: bool,
 }
 
+/// 一个以 0-based 行列表示的选区端点。
+///
+/// 行列坐标沿用现有 `helix.set_selection` 的约定；真正落盘时由
+/// helix-term 转成 char offset。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferSelection {
+    pub anchor: (usize, usize),
+    pub head: (usize, usize),
+}
+
+/// 针对统一对象模型的写操作。
+///
+/// 这些操作不能直接改 Rust 对象：先入队，再由 `apply_ui_requests`
+/// 在主线程的 `Editor` 上应用。这样 boa 引擎不会被回调重入，也不会
+/// 把 `Document` / `Rope` 暴露给 JS。
+#[derive(Debug)]
+pub enum ObjectOp {
+    BufferSetSelection {
+        id: u64,
+        selections: Vec<BufferSelection>,
+    },
+    BufferSave {
+        id: u64,
+    },
+    BufferSetReadonly {
+        id: u64,
+        on: bool,
+    },
+}
+
+#[derive(Debug)]
+pub struct ObjectOpReq {
+    pub op: ObjectOp,
+}
+
 #[derive(Debug)]
 pub struct FocusPanelReq {
     /// `open_panel` 返回的**面板实例 id**（与 `pane.*` 的叶子 id 不同）。
@@ -440,6 +475,8 @@ pub enum UiRequest {
     MovePanel(MovePanelReq),
     /// `helix.set_readonly(on, all?)`：切换**强制只读**（编辑闸门，不是文件权限位）。
     SetReadonly(SetReadonlyReq),
+    /// `helix.buffer.*` 的对象写操作（统一对象模型 Phase 1）。
+    ObjectOp(ObjectOpReq),
     /// `helix.set_register(text, register?)`：写寄存器（默认未命名寄存器）。
     SetRegister(SetRegisterReq),
     /// `helix.pane.focus_panel(id)`：按**面板实例 id**聚焦（`open_panel` 的返回值）。

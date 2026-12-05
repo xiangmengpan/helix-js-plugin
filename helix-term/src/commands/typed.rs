@@ -5662,7 +5662,7 @@ fn emit_plugin_event_impl_ctx(
 }
 
 /// 0-based 行列 → char 索引（越界 clamp）
-fn pos_to_char(text: &Rope, row: usize, col: usize) -> usize {
+pub(crate) fn pos_to_char(text: &Rope, row: usize, col: usize) -> usize {
     let line = row.min(text.len_lines().saturating_sub(1));
     let line_start = text.line_to_char(line);
     (line_start + col).min(text.len_chars())
@@ -5954,6 +5954,7 @@ pub(crate) fn apply_ui_requests(
             helix_js::UiRequest::MovePanel(req) => dispatch(pane::handle_move_panel(req)?),
             helix_js::UiRequest::FocusPanel(req) => dispatch(pane::handle_focus_panel(req)?),
             helix_js::UiRequest::SetReadonly(req) => dispatch(pane::handle_set_readonly(req)?),
+            helix_js::UiRequest::ObjectOp(req) => ui_requests::object::handle_object_op(req)?,
             helix_js::UiRequest::SetRegister(req) => dispatch(pane::handle_set_register(req)?),
             helix_js::UiRequest::OpenTerminal(req) => term::handle_open_terminal(&mut js, req)?,
             helix_js::UiRequest::TermMode(req) => term::handle_term_mode(req)?,
@@ -6653,6 +6654,7 @@ pub fn serialize_buffers(editor: &helix_view::Editor) -> String {
                     })
                     .unwrap_or_else(|| "[scratch]".to_string()),
                 "dirty": doc.is_modified(),
+                "readonly": doc.readonly || doc.readonly_forced,
                 "language": doc.language_name(),
             })
         })

@@ -227,7 +227,20 @@ interface BufferInfo {
   name: string; // 无名 buffer 的占位名,如 "[scratch]"
   path: string | null; // 未绑定路径(scratch)为 null
   dirty: boolean;
+  /** 有效只读态：`doc.readonly || doc.readonly_forced` */
+  readonly: boolean;
   language: string | null; // 未识别语言为 null
+}
+
+/** `buffer.set_selection` 的 0-based 行列位置（列按字符计）。 */
+interface BufferSelectionPosition {
+  row: number;
+  col: number;
+}
+
+interface BufferSelection {
+  anchor: BufferSelectionPosition;
+  head: BufferSelectionPosition;
 }
 
 type HelixObjectKind =
@@ -1110,12 +1123,29 @@ interface Helix {
      *  下一帧的 `buffer.list()`、bufferline 渲染、`:buffer-next` 自动一致。
      *  只动顺序,不动文档内容与焦点;未知 id ⇒ 状态栏报错。 */
     move(id: number, to: number): void;
+    /** 按数字 id 取稳定引用；不存在/已关闭时 null。 */
+    ref(id: number): HelixObjectRef | null;
+    /** 当前 buffer 的稳定引用；没有当前文档时 null。 */
+    current_ref(): HelixObjectRef | null;
+    /** 等价于 `objects.describe`，但要求 kind 为 buffer；过期引用会 throw。 */
+    describe(
+      ref: HelixObjectRef,
+    ): HelixObjectRef & Record<string, unknown> & { alive: true };
+    /** 把选区写到第一个显示该 buffer 的 window；没有显示时 throw。
+     *  行/列均 0-based，列按字符计；支持单对象或数组（多选区）。 */
+    set_selection(ref: HelixObjectRef, selection: BufferSelection | BufferSelection[]): void;
+    /** 异步保存当前文本（Editor::save 队列）。
+     *  ⚠️ 不跑 `:w` 的 trim/auto-format/code-actions/save hook；需要完整 `:w` 语义请用命令。 */
+    save(ref: HelixObjectRef): void;
+    /** 切换强制只读（编辑闸门，不是文件权限位）。 */
+    set_readonly(ref: HelixObjectRef, on: boolean): void;
   };
 
-  /** 统一对象模型（Phase 0：身份 + 只读快照）。
+  /** 统一对象模型（Phase 1：身份 + 只读快照 + buffer 受控写入）。
    *
    *  返回的是 `{kind,id,gen}` 引用，不是 Rust 的 Document/View/LayoutTree。
-   *  写操作仍走现有 typed API；本命名空间当前只读。 */
+   *  buffer 的写入走 `helix.buffer.set_selection/save/set_readonly`；
+   *  window/command/keymap/var 仍是占位。 */
   objects: {
     /** 全部对象种类（即使该种类还没有实例） */
     kinds(): HelixObjectKind[];
@@ -1131,7 +1161,7 @@ interface Helix {
     ): HelixObjectRef & Record<string, unknown> & { alive: true };
     /** 引用是否仍有效；过期引用返回 false，不 throw */
     alive(ref: HelixObjectRef): boolean;
-    /** Phase 0 尽力而为的关系；窗口关系要等 Phase 2 的 window 快照 */
+    /** 尽力而为的关系；窗口关系要等 Phase 2 的 window 快照 */
     relations(ref: HelixObjectRef): HelixObjectRelations;
   };
 
