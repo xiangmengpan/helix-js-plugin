@@ -24,10 +24,15 @@ helix.setup({
       command: "rust-analyzer",
     },
   },
+  // 简写：git/path/rev/subpath 会自动包进 source
+  grammars: {
+    rust: { git: "https://github.com/tree-sitter/tree-sitter-rust", rev: "abc123" },
+  },
+  "use-grammars": { only: ["rust"] },
 });
 ```
 
-- 支持的顶层键：`editor` / `keys` / `theme` / `plugins` / `logging` / `languages` / `language-servers`；其它键直接报错。
+- 支持的顶层键：`editor` / `keys` / `theme` / `plugins` / `logging` / `languages` / `language-servers` / `grammars` / `use-grammars`；其它键直接报错。
 - 优先级：内置默认 < `config.toml` < 受信任 workspace 的 `.helix/config.toml` < `init.js setup`。
   语言配置同样叠加在 `languages.toml`（含受信任 workspace）之上，`init.js` 优先。
 - 只有 `init.js`、没有 `config.toml` 也能启动。
@@ -38,7 +43,16 @@ helix.setup({
 - `languages` 是对象式：键就是语言名，值是该语言的字段；不要再在值里写 `name`。
   数组字段（如 `file-types`、`language-servers`）按 `languages.toml` 的语义整体替换。
 - `language-servers` 是服务器名到定义的映射，对应 `languages.toml` 的 `[language-server]`。
-- 目前只读用户级 `init.js`，不读 workspace `init.js`；grammar 的 `[[grammar]]` 构建定义尚未搬进 setup。
+- `grammars` 是语法名到定义的映射，对应 `languages.toml` 的 `[[grammar]]`。
+  可以写完整 `{ source: { git, rev, subpath } }`，也可以直接写
+  `{ git, rev, subpath }` 或 `{ path }` 简写；对象键就是语法名，不要再写 `name`。
+  它按 `name` 与内置/用户 `languages.toml` 合并，`init.js` 优先。
+- `use-grammars` 对应 `languages.toml` 顶层的选择器，必须是
+  `{ only: [...] }` 或 `{ except: [...] }` 之一；它是整体替换，不会和内置选择器合并。
+- `hx -g fetch` / `hx -g build` 会先读取用户级 `init.js` 的 setup，再处理 grammar；
+  目前不会在编辑器启动时自动联网安装。编译期 `build.rs` 仍只读 `languages.toml`，
+  所以只写在 init.js 里的自定义 grammar 需要手动跑一次 `hx -g fetch` / `hx -g build`。
+- 目前只读用户级 `init.js`，不读 workspace `init.js`。
 
 ### 0.1 诊断与迁移命令（Phase 3+）
 
@@ -52,14 +66,15 @@ helix.setup({
 - `:config-explain` 支持 `editor` / `keys` / `theme` / `plugins` / `logging`，来源按
   `init.js` > 受信任 workspace `.helix/config.toml` > 全局 `config.toml` > 内置默认 区分。
   `logging` 与 `editor.workspace-trust` 只认用户级配置；workspace 的 `[plugins]` 会整段替换全局。
-  `languages` / `language-servers` 由独立 loader 合并，暂不支持逐项解释。
+  `languages` / `language-servers` / `grammars` / `use-grammars` 由独立 loader 合并，暂不支持逐项解释。
 - 同时存在 `config.toml` 与 `init.js` 时，`:config-check` 会提示 `config.toml` 仍在生效，
   建议用 `:config-migrate` 迁移。
 - `:config-migrate` 默认只预览、不写文件；`:config-migrate write` 才会写入
   `~/.config/helix/init.js`。已有 `init.js` 会先复制成 `init.js.bak.<时间戳>`，但原文件里的
   `helix.start(...)` / `helix.load(...)` 等命令式代码需要从备份手动合并回来。
-  导出的是“当前最终值”（已经包含已生效的 init.js）。`languages` / grammar 仍留在
-  `languages.toml`，生成内容里会注明。
+  导出的是“当前最终值”（已经包含已生效的 init.js），但只覆盖
+  `editor` / `keys` / `theme` / `plugins` / `logging`；`languages` / `grammars`
+  不会自动导出，仍需保留在 `languages.toml` 或手写进 setup。
 - `:config-check` 失败时只写状态栏错误，不改变当前配置；适合改完 `init.js` 后先验证再 `:config-reload`。
 
 插件在加载时**声明**自己的配置项,用户在 `config.toml` 的 `[plugins.<name>]` 段**覆盖**;

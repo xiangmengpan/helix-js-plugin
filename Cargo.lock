@@ -2175,6 +2175,7 @@ dependencies = [
  "once_cell",
  "parking_lot",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "threadpool",

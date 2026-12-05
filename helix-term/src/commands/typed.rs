@@ -3460,7 +3460,7 @@ fn config_check(
                         msg.push_str("; init.js setup 已应用");
                     }
                     if config.init_language_setup.is_some() {
-                        msg.push_str("; init.js languages 已应用");
+                        msg.push_str("; init.js languages/grammars 已应用");
                     }
                     let has_global_config = config
                         .source_global

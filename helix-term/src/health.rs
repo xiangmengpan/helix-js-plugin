@@ -155,7 +155,12 @@ pub fn languages_all() -> std::io::Result<()> {
 }
 
 pub fn languages_selection() -> std::io::Result<()> {
-    let selection = helix_loader::grammar::get_grammar_names().unwrap_or_default();
+    // `hx --health languages` 也要反映 init.js 的 grammar 选择；否则
+    // `use-grammars` 写在 setup 里时，健康检查会显示内置选择。
+    let init_path = helix_loader::config_dir().join("init.js");
+    let setup = helix_js::setup::load_init_setup(&init_path).ok().flatten();
+    let selection =
+        helix_loader::grammar::get_grammar_names_with_setup(setup.as_ref()).unwrap_or_default();
     languages(selection)
 }
 

@@ -35,11 +35,13 @@ pub struct Config {
     pub editor: helix_view::editor::Config,
     /// config.toml 的 `[plugins] / [plugins.<name>]` 段(插件配置;原始 TOML 表)
     pub plugins: Option<toml::Table>,
-    /// init.js `helix.setup({ languages, "language-servers" })` 的原始 JSON。
+    /// init.js `helix.setup({ languages, "language-servers", grammars, "use-grammars" })`
+    /// 的原始 JSON。
     ///
     /// `Config` 不直接持有语言 loader；`main` / `:config-reload` 在构造
-    /// `helix_core::syntax::Loader` 时把这段 JSON 叠加到 `languages.toml` 之上。
-    /// 只保留这两个段，避免把 editor/keymap 等已经消费过的数据再带一份。
+    /// `helix_core::syntax::Loader` 时把这段 JSON 叠加到 `languages.toml` 之上；
+    /// `-g fetch/build` 也用它叠加 grammar 定义。只保留这几个段，避免把
+    /// editor/keymap 等已经消费过的数据再带一份。
     pub init_language_setup: Option<serde_json::Value>,
     /// `init.js` 的完整 setup 原文（已应用到当前配置），供 `:config-explain` 判断来源。
     pub init_setup: Option<serde_json::Value>,
@@ -486,8 +488,9 @@ impl Config {
     /// 把 init.js 里 `helix.setup({...})` 的 JSON 叠加到**已解析的 config.toml 之上**。
     ///
     /// 语义：init.js 优先（后应用）。支持 `editor` / `keys` / `theme` / `plugins` /
-    /// `logging` / `languages` / `language-servers`；其余顶层键**明确报错**
-    /// （拼错可见，不静默半应用）。语言段不在 `Config` 里消费，只转交给语言 loader。
+    /// `logging` / `languages` / `language-servers` / `grammars` / `use-grammars`；
+    /// 其余顶层键**明确报错**（拼错可见，不静默半应用）。语言/语法段不在 `Config`
+    /// 里消费，只转交给语言 loader 与 `-g fetch/build`。
     ///
     /// - `editor`：当前配置序列化 → 深合并 setup → 反序列化（对象递归、数组替换）。
     /// - `keys`：按 `KeysConfig` 解析后 `merge_keys`，config.toml / 默认键位作为底座。
@@ -513,13 +516,15 @@ impl Config {
                         | "logging"
                         | "languages"
                         | "language-servers"
+                        | "grammars"
+                        | "use-grammars"
                 )
             })
             .collect();
         if !unknown.is_empty() {
             return Err(ConfigLoadError::InitSetup(format!(
                 "init.js setup: 未知顶层键 {unknown:?} ⇒ 已拒绝\
-                 （支持 editor/keys/theme/plugins/logging/languages/language-servers）"
+                 （支持 editor/keys/theme/plugins/logging/languages/language-servers/grammars/use-grammars）"
             )));
         }
 
@@ -587,11 +592,11 @@ impl Config {
             })?;
         }
 
-        // 语言段不在 Config 里展开：main / :config-reload 构造语言 loader 时
-        // 再把这段 JSON 叠加到 languages.toml 上。只带走这两个键，避免重复持有
-        // 已经消费过的 editor/keymap 数据。
+        // 语言/语法段不在 Config 里展开：main / :config-reload 构造语言 loader 时
+        // 再把这段 JSON 叠加到 languages.toml 上；`-g fetch/build` 也从这里取
+        // grammar 定义。只带走这些键，避免重复持有已经消费过的 editor/keymap 数据。
         let mut language_setup = serde_json::Map::new();
-        for key in ["languages", "language-servers"] {
+        for key in ["languages", "language-servers", "grammars", "use-grammars"] {
             if let Some(value) = obj.get(key) {
                 language_setup.insert(key.to_string(), value.clone());
             }
@@ -710,9 +715,13 @@ impl Config {
             || path.starts_with("languages.")
             || path == "language-servers"
             || path.starts_with("language-servers.")
+            || path == "grammars"
+            || path.starts_with("grammars.")
+            || path == "use-grammars"
+            || path.starts_with("use-grammars.")
         {
             return Err(
-                "languages / language-servers 由 languages.toml + init.js 合并，暂不支持逐项解释"
+                "languages / language-servers / grammars / use-grammars 由 languages.toml + init.js 合并，暂不支持逐项解释"
                     .to_string(),
             );
         }
@@ -958,7 +967,11 @@ mod tests {
             },
             "language-servers": {
                 "ra": { "command": "rust-analyzer" }
-            }
+            },
+            "grammars": {
+                "rust": { "git": "https://example/rust", "rev": "abc" }
+            },
+            "use-grammars": { "only": ["rust"] }
         }))
         .unwrap();
 
@@ -974,6 +987,8 @@ mod tests {
             setup["language-servers"]["ra"]["command"].as_str(),
             Some("rust-analyzer")
         );
+        assert_eq!(setup["grammars"]["rust"]["rev"].as_str(), Some("abc"));
+        assert_eq!(setup["use-grammars"]["only"][0].as_str(), Some("rust"));
     }
 
     #[test]

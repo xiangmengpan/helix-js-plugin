@@ -1,6 +1,6 @@
 # init.js 作为统一配置入口
 
-> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成并提交（`8b3540104`，`setup.languages` / `language-servers`）；Phase 3 的诊断/迁移命令已完成并提交（`d839cd150`），精确来源与 `config.toml` 弃用提示已提交（`20429a4dd`），`:config-migrate write` 写入 + 自动备份已实现并提交（`cf25eb295`）；grammar 自动安装与数据目录迁移未做。当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1017 passed / 10 ignored，helix-core overlay 3 passed，config 36 passed，fmt / clippy / diff check 全绿。
+> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成并提交（`8b3540104`，`setup.languages` / `language-servers`），grammar 定义与 `use-grammars` 已接入 setup 和 `-g fetch/build`（本轮）；Phase 3 的诊断/迁移命令已完成并提交（`d839cd150`），精确来源与 `config.toml` 弃用提示已提交（`20429a4dd`），`:config-migrate write` 写入 + 自动备份已实现并提交（`cf25eb295`）；grammar 自动安装与数据目录迁移未做。当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1022 passed / 10 ignored，helix-loader 18 passed，helix-core overlay 3 passed，config 36 passed，fmt / clippy / diff check 全绿。
 
 ## 1. 目标
 
@@ -201,11 +201,13 @@ impl Config {
 
 Phase 2 已完成部分（2026-12-05，已提交 `8b3540104`；验证见文首状态行）：
 
-- `Config` 增加 `init_language_setup`，只携带 `languages` / `language-servers` 原始 JSON。
-- `helix-core::config::user_lang_loader_with_setup`：`languages.toml` 合并后叠加 init.js；对象式语言转成 `[[language]]`，按 `name` 合并；`language-servers` 转成 `[language-server]`。
+- `Config` 增加 `init_language_setup`，携带 `languages` / `language-servers` / `grammars` / `use-grammars` 原始 JSON。
+- `helix-loader::config::setup_lang_overlay` + `apply_setup_overlay`：对象式语言转成 `[[language]]`，`language-servers` 转成 `[language-server]`，`grammars` 转成 `[[grammar]]`（支持 `source` 和 `git/path` 简写），`use-grammars` 整体替换内置选择器。
+- `helix-core::config::user_lang_loader_with_setup`：`languages.toml` 合并后叠加 init.js；按 `name` 合并语言/语法。
 - `main` / `Application::refresh_config` 均使用带 setup 的 loader。
-- 单元测试：overlay 映射、按 name 合并/追加、非法形状拒绝；Config 测试确认语言段被保留。
-- 尚未完成：grammar 自动安装、`[[grammar]]` 搬进 setup、server-manager 数据目录迁移。
+- `hx -g fetch` / `hx -g build` 与 `hx --health languages` 都先读取用户级 init.js setup，再处理 grammar。
+- 单元测试：overlay 映射、按 name 合并/追加、非法形状拒绝、`use-grammars` 替换、grammar 选择；Config 测试确认语言/语法段被保留。
+- 尚未完成：普通 grammar 启动时自动安装、server-manager 数据目录迁移。
 
 ## 6. Phase 3：迁移与移除 config.toml
 

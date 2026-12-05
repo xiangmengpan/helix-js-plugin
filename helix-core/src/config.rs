@@ -64,11 +64,8 @@ pub fn user_lang_loader_with_setup(
         .map_err(LanguageLoaderError::DeserializeError)?;
 
     if let Some(setup) = setup {
-        if let Some(overlay) =
-            language_overlay_from_setup(setup).map_err(LanguageLoaderError::InvalidSetup)?
-        {
-            config_val = helix_loader::merge_toml_values(config_val, overlay, 3);
-        }
+        config_val = helix_loader::config::apply_setup_overlay(config_val, setup)
+            .map_err(LanguageLoaderError::InvalidSetup)?;
     }
 
     let config = config_val.clone().try_into().map_err(|e| {
@@ -103,52 +100,9 @@ pub fn user_lang_loader_with_setup(
 /// ```
 ///
 /// 语言名由**对象键**决定；语言对象里再写 `name` 会报错，避免两处不一致。
+#[cfg(test)]
 fn language_overlay_from_setup(setup: &serde_json::Value) -> Result<Option<toml::Value>, String> {
-    use serde_json::Value as Json;
-    use toml::Value as Toml;
-
-    let Some(obj) = setup.as_object() else {
-        return Err("顶层必须是对象".to_string());
-    };
-
-    let mut out = toml::Table::new();
-
-    if let Some(languages) = obj.get("languages") {
-        let Some(languages) = languages.as_object() else {
-            return Err("languages 必须是 { 语言名: { ... } } 对象".to_string());
-        };
-        let mut items = Vec::with_capacity(languages.len());
-        for (name, value) in languages {
-            let Some(mut table) = value.as_object().cloned() else {
-                return Err(format!("languages.{name} 必须是对象"));
-            };
-            if table.contains_key("name") {
-                return Err(format!(
-                    "languages.{name} 不要再写 name；对象键已经是语言名"
-                ));
-            }
-            table.insert("name".to_string(), Json::String(name.clone()));
-            let item = Toml::try_from(Json::Object(table))
-                .map_err(|err| format!("languages.{name} 无法转成 TOML: {err}"))?;
-            items.push(item);
-        }
-        out.insert("language".to_string(), Toml::Array(items));
-    }
-
-    if let Some(servers) = obj.get("language-servers") {
-        let value = Toml::try_from(servers.clone())
-            .map_err(|err| format!("language-servers 无法转成 TOML: {err}"))?;
-        if !value.is_table() {
-            return Err("language-servers 必须是对象".to_string());
-        }
-        out.insert("language-server".to_string(), value);
-    }
-
-    if out.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(Toml::Table(out)))
-    }
+    helix_loader::config::setup_lang_overlay(setup)
 }
 
 #[cfg(test)]

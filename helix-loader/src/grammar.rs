@@ -140,10 +140,15 @@ fn warn_if_workspace_languages_skipped(trust: &crate::workspace_trust::Workspace
 }
 
 pub fn fetch_grammars(strict: bool) -> Result<()> {
+    fetch_grammars_with_setup(None, strict)
+}
+
+/// 与 [`fetch_grammars`] 相同，但先叠加 init.js 的 `helix.setup`。
+pub fn fetch_grammars_with_setup(setup: Option<&serde_json::Value>, strict: bool) -> Result<()> {
     ensure_git_is_available()?;
 
     // We do not need to fetch local grammars.
-    let mut grammars = get_grammar_configs()?;
+    let mut grammars = get_grammar_configs_with_setup(setup)?;
     grammars.retain(|grammar| !matches!(grammar.source, GrammarSource::Local { .. }));
 
     let total = grammars.len();
@@ -218,9 +223,18 @@ pub fn fetch_grammars(strict: bool) -> Result<()> {
 }
 
 pub fn build_grammars(target: Option<String>, strict: bool) -> Result<()> {
+    build_grammars_with_setup(None, target, strict)
+}
+
+/// 与 [`build_grammars`] 相同，但先叠加 init.js 的 `helix.setup`。
+pub fn build_grammars_with_setup(
+    setup: Option<&serde_json::Value>,
+    target: Option<String>,
+    strict: bool,
+) -> Result<()> {
     ensure_git_is_available()?;
 
-    let grammars = get_grammar_configs()?;
+    let grammars = get_grammar_configs_with_setup(setup)?;
 
     let total = grammars.len();
     let counter = Arc::new(AtomicUsize::new(0));
@@ -279,7 +293,9 @@ pub fn build_grammars(target: Option<String>, strict: bool) -> Result<()> {
 // Grammars are configured in the default and user `languages.toml` and are
 // merged. The `grammar_selection` key of the config is then used to filter
 // down all grammars into a subset of the user's choosing.
-fn get_grammar_configs() -> Result<Vec<GrammarConfiguration>> {
+fn get_grammar_configs_with_setup(
+    setup: Option<&serde_json::Value>,
+) -> Result<Vec<GrammarConfiguration>> {
     // `--grammar fetch/build` clones grammar sources from URLs in `languages.toml` and compiles
     // them into `.so` files helix later loads at runtime. If we let workspace
     // `.helix/languages.toml` in through `fully_trusted`, a malicious workspace could inject a
@@ -287,9 +303,13 @@ fn get_grammar_configs() -> Result<Vec<GrammarConfiguration>> {
     // directory would clone and compile attacker code
     let trust = crate::workspace_trust::WorkspaceTrust::new(Default::default());
     warn_if_workspace_languages_skipped(&trust);
-    let config: Configuration = crate::config::user_lang_config(&trust)
-        .context("Could not parse languages.toml")?
-        .try_into()?;
+    let mut config_val =
+        crate::config::user_lang_config(&trust).context("Could not parse languages.toml")?;
+    if let Some(setup) = setup {
+        config_val = crate::config::apply_setup_overlay(config_val, setup)
+            .map_err(|err| anyhow!("Invalid init.js grammar setup: {err}"))?;
+    }
+    let config: Configuration = config_val.try_into()?;
 
     let grammars = match config.grammar_selection {
         Some(GrammarSelection::Only { only: selections }) => config
@@ -309,14 +329,25 @@ fn get_grammar_configs() -> Result<Vec<GrammarConfiguration>> {
 }
 
 pub fn get_grammar_names() -> Result<Option<HashSet<String>>> {
+    get_grammar_names_with_setup(None)
+}
+
+/// 与 [`get_grammar_names`] 相同，但先叠加 init.js 的 `helix.setup`。
+pub fn get_grammar_names_with_setup(
+    setup: Option<&serde_json::Value>,
+) -> Result<Option<HashSet<String>>> {
     // See `get_grammar_configs`, same threat: workspace-local
     // `languages.toml` must not influence the grammar set without
     // explicit on-disk trust.
     let trust = crate::workspace_trust::WorkspaceTrust::new(Default::default());
     warn_if_workspace_languages_skipped(&trust);
-    let config: Configuration = crate::config::user_lang_config(&trust)
-        .context("Could not parse languages.toml")?
-        .try_into()?;
+    let mut config_val =
+        crate::config::user_lang_config(&trust).context("Could not parse languages.toml")?;
+    if let Some(setup) = setup {
+        config_val = crate::config::apply_setup_overlay(config_val, setup)
+            .map_err(|err| anyhow!("Invalid init.js grammar setup: {err}"))?;
+    }
+    let config: Configuration = config_val.try_into()?;
 
     let grammars = match config.grammar_selection {
         Some(GrammarSelection::Only { only: selections }) => Some(selections),
@@ -815,8 +846,26 @@ mod tests {
     /// 这条测试锁的是"机制真的生效"：`get_grammar_configs()` 会按 `use-grammars` 过滤，
     /// 所以只要有人往 `languages.toml` 加一个 sr.ht 语法却忘了排除，这里就会红并给出原因。
     #[test]
+    fn setup_grammar_selection_is_applied() {
+        let setup = serde_json::json!({
+            "grammars": {
+                "demo": { "git": "https://example/demo", "rev": "abc" },
+            },
+            "use-grammars": { "only": ["demo"] },
+        });
+        let grammars = super::get_grammar_configs_with_setup(Some(&setup)).unwrap();
+        assert_eq!(grammars.len(), 1);
+        assert_eq!(grammars[0].grammar_id, "demo");
+        assert!(matches!(
+            grammars[0].source,
+            super::GrammarSource::Git { .. }
+        ));
+    }
+
+    #[test]
     fn effective_grammar_set_has_no_sr_ht_sources() {
-        let grammars = super::get_grammar_configs().expect("languages.toml 应能解析");
+        let grammars =
+            super::get_grammar_configs_with_setup(None).expect("languages.toml 应能解析");
         let offenders: Vec<(String, String)> = grammars
             .iter()
             .filter_map(|g| match &g.source {

@@ -29,6 +29,11 @@ fn setup_logging(verbosity: u64) -> Result<()> {
     Ok(())
 }
 
+fn load_grammar_setup() -> Result<Option<serde_json::Value>> {
+    let path = helix_loader::config_dir().join("init.js");
+    helix_js::setup::load_init_setup(&path).map_err(Error::msg)
+}
+
 fn main() -> Result<()> {
     let exit_code = main_impl()?;
     std::process::exit(exit_code);
@@ -103,12 +108,14 @@ FLAGS:
     }
 
     if args.fetch_grammars {
-        helix_loader::grammar::fetch_grammars(args.strict)?;
+        let setup = load_grammar_setup()?;
+        helix_loader::grammar::fetch_grammars_with_setup(setup.as_ref(), args.strict)?;
         return Ok(0);
     }
 
     if args.build_grammars {
-        helix_loader::grammar::build_grammars(None, args.strict)?;
+        let setup = load_grammar_setup()?;
+        helix_loader::grammar::build_grammars_with_setup(setup.as_ref(), None, args.strict)?;
         return Ok(0);
     }
 
