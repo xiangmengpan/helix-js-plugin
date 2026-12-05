@@ -6,7 +6,7 @@
 
 | 部分 | 在哪 |
 |---|---|
-| `:plugin <op>` 的**全部 8 个操作** | **JS 侧**:内置插件 [`plugins/plugin/plugin.js`](../../plugins/plugin/plugin.js) |
+| `:plugin <op>` 的**全部 9 个操作** | **JS 侧**:内置插件 [`plugins/plugin/plugin.js`](../../plugins/plugin/plugin.js) |
 | `:plugin-load <path>` / `:plugin-reload` | Rust(两个**独立**命令,不是 `:plugin` 的子命令)|
 | 文件/目录读写能力(限域) | 核心:`helix.read_file` · `write_file` · `write_plugin_file` · `remove_plugin_file` · `plugins_dir` · `loaded_plugins` |
 
@@ -18,7 +18,7 @@
 因为 `:plugin` 是**插件注册的命令**,所以它需要内置插件 `plugin` 被加载才存在 —— 内置 `init.js` 已包含它。
 若你的 `init.js` 覆盖后没加载 `plugin`,`:plugin` 就没有了(但 `:plugin-load` / `:plugin-reload` 仍在)。
 
-## 命令面(`:plugin <op>`,8 个操作)
+## 命令面(`:plugin <op>`,9 个操作)
 
 | op | 行为 |
 |---|---|
@@ -30,6 +30,7 @@
 | `list` | 第一行 = **已加载**的脚本(与核心 `loaded_scripts()` 同源);附加一行 = manifest 里**已安装**的;再附加一行 = 静态 manifest(`manifests(N)`，显示 `lazy` / `loaded` / `main`) |
 | `status` | `"{N} plugins loaded from {dir}, {M} installed ({G} git, {P} pinned)"`(集成测试按此文案断言,勿轻易改)|
 | `reload` | ✅ 调 `helix.reload_plugins()`（**入队**，命令边界重跑全部脚本；与 `:plugin-reload` 同一实现）|
+| `doctor` | 跨插件冲突诊断：manifest 之间重复的命令/键位、manifest 与 native/已注册命令的冲突；只读，输出到状态栏 |
 
 另有三个独立命令:
 

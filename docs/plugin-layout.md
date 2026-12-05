@@ -205,6 +205,9 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 校验失败（JSON 非法、`name` 与目录不一致、`schema_version` 过高、`main` 越界/不存在）
 ⇒ 该插件加载报错，不影响 `init.js` 里的其他插件。
 
+> 第三方不可信插件的进程/Worker/WASM 隔离方案是**设计稿、未实现**，见
+> [`plugin-isolation.md`](plugin-isolation.md)。
+
 ## 6. 迁移步骤(现有 9 个插件 → 本约定)
 
 | 现状 | 迁到 |

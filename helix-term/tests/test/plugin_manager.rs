@@ -16,6 +16,18 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
         r#"{"name":"demo","main":"src/main.js"}"#,
     )?;
     std::fs::write(proot.path().join("demo/src/main.js"), "")?;
+    // 冲突夹具：两个 manifest 抢同一个命令 → :plugin doctor 应报告
+    for name in ["conflict-a", "conflict-b"] {
+        std::fs::create_dir_all(proot.path().join(name))?;
+        std::fs::write(
+            proot.path().join(name).join("plugin.json"),
+            format!(
+                r#"{{"name":"{name}","activationEvents":["onCommand:dup-cmd"],
+                    "contributes":{{"commands":["dup-cmd"]}}}}"#
+            ),
+        )?;
+        std::fs::write(proot.path().join(name).join("plugin.js"), "")?;
+    }
 
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("r.txt");
@@ -56,6 +68,17 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
                         status.as_ref().contains("manifests(")
                             && status.as_ref().contains("demo→src/main.js"),
                         ":plugin list 应展示静态 manifest 的 main,实得 {status}"
+                    );
+                }),
+            ),
+            (
+                Some(":plugin doctor<ret>"),
+                Some(&|app| {
+                    let (status, _) = app.editor.get_status().unwrap();
+                    assert!(
+                        status.as_ref().contains("plugin doctor")
+                            && status.as_ref().contains("dup-cmd"),
+                        ":plugin doctor 应报告跨 manifest 的命令冲突,实得 {status}"
                     );
                 }),
             ),

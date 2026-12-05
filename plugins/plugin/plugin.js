@@ -337,9 +337,64 @@ function runOp(sub, arg) {
       // 热重载**入队**（核心在命令边界执行），与 `:plugin-reload` 同一实现
       helix.reload_plugins();
       break;
+    case "doctor": {
+      // 跨插件冲突诊断（只读）：manifest 之间 / manifest 与现有命令表
+      const manifests =
+        typeof helix.plugin.manifests === "function" ? helix.plugin.manifests() : [];
+      const problems = [];
+      const cmdOwners = new Map();
+      const kmOwners = new Map();
+      for (const m of manifests) {
+        if (!m || !m.has_manifest) continue;
+        if (m.error) {
+          problems.push(m.name + ": manifest 非法（" + m.error + "）");
+          continue;
+        }
+        for (const c of m.commands || []) {
+          if (!cmdOwners.has(c)) cmdOwners.set(c, []);
+          cmdOwners.get(c).push(m.name);
+        }
+        for (const km of m.keymaps || []) {
+          const slot = km.mode + ":" + km.key;
+          if (!kmOwners.has(slot)) kmOwners.set(slot, []);
+          kmOwners.get(slot).push(m.name + "→" + km.command);
+        }
+      }
+      for (const [name, owners] of cmdOwners) {
+        if (owners.length > 1)
+          problems.push("命令 " + name + " 被多个 manifest 声明: " + owners.join(","));
+      }
+      for (const [slot, owners] of kmOwners) {
+        if (owners.length > 1)
+          problems.push("键位 " + slot + " 被多个 manifest 声明: " + owners.join(","));
+      }
+      // 与现有命令表（native + 已注册 JS）比对；老编辑器没有 command.list 就跳过
+      try {
+        const existing = new Map((helix.command.list() || []).map((c) => [c.name, c]));
+        for (const [name, owners] of cmdOwners) {
+          const c = existing.get(name);
+          if (!c) continue;
+          if (c.source === "native")
+            problems.push("命令 " + name + " 与 native 命令冲突（" + owners.join(",") + "）");
+          else if (c.owner && !owners.includes(c.owner))
+            problems.push(
+              "命令 " + name + " 归 " + c.owner + "，但 manifest 声明者: " + owners.join(",")
+            );
+        }
+      } catch (e) {
+        /* 旧编辑器无 command.list：只做 manifest 之间的检查 */
+      }
+      if (problems.length === 0) {
+        helix.echo("plugin doctor: no conflicts");
+      } else {
+        helix.echo("plugin doctor: " + problems.length + " 个问题");
+        for (const p of problems) helix.echo("  · " + p);
+      }
+      break;
+    }
     default:
       helix.echo(
-        "plugin-js: 已实现 list|status|install|remove|update|pin|unpin|reload(8/8,见 §12.2)"
+        "plugin-js: 已实现 list|status|install|remove|update|pin|unpin|reload|doctor(9/9,见 §12.2)"
       );
   }
 }
