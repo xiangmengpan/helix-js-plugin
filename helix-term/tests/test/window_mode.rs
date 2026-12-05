@@ -383,7 +383,7 @@ async fn window_mode_creates_splits_v_s_n() -> anyhow::Result<()> {
     std::fs::write(&a, "AAA\n")?;
     let mut app = AppBuilder::new().with_file(a, None).build()?;
     // v:右分同 doc
-    pump(&mut app, "<C-p>r<esc>").await?;
+    pump(&mut app, "<C-p>v<esc>").await?;
     let types = app.compositor.layout_tree().leaf_types();
     assert_eq!(types.len(), 2, "C-p r 应 2 叶: {types:?}");
     assert_eq!(app.editor.documents.len(), 1, "同 doc 不新增");

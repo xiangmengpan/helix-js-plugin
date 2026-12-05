@@ -1,6 +1,6 @@
 # Pane 模式收敛与 avy 标签聚焦
 
-> 状态：Phase 1（模型收敛）已实现；Phase 2（统一 Pane 键位）已完成（r/y/v/=/a）；Phase 3（avy 标签聚焦）已实现。
+> 状态：Phase 1（模型收敛）已完成；Phase 2（统一 Pane 键位）已完成（r/y/v/=/a）；Phase 3（avy 标签聚焦）已完成；Phase 4（文档与清理）已完成。
 >
 > 目标仓库：`/home/muyang/code/rs/helix`
 >
@@ -324,13 +324,26 @@ fn pane_mode_key(&mut self, key, cx) -> bool
   - 集成测试 `pane_mode_avy_labels_focus_and_cancel`（标签聚焦、Esc、单 pane）；
   - 验证：`pane_labels` 3 passed，`pane_modes` 25 passed，fmt / clippy 通过。
 
-### Phase 4：文档与清理
+### Phase 4：文档与清理（已完成）
 
 - 更新 `docs/plugin-api.md`、`docs/api/terminal-layout.md`、`docs/config-precedence.md`
-  （如涉及键位说明）
-- 更新 `helix.pane_mode` TS 类型（如有）
-- 删除 `Resize/Move/Scroll` 残留匹配、徽标、测试
-- 更新 `docs/architecture.md` 的输入层说明（如有）
+  （如涉及键位说明）。
+- `helix.pane_mode.current()` 的 TS 注释已改为只返回 `pane` / `locked`。
+- 已删除 `PaneMode::Resize/Move/Scroll` 残留匹配与徽标；测试里只保留
+  “状态栏不得出现 RESIZE/MOVE/SCROLL”的回归断言。
+- `docs/architecture.md` 没有 pane 模式细节，无需修改。
+- 验证：`cargo test --workspace --lib` **1027 passed / 10 ignored**；
+  `pane_modes` 集成 25 passed；`pane_labels` 3 passed；fmt / clippy 通过。
+- 收尾时修复 3 个仍用旧键 `<C-p>r` 的测试（改为 `<C-p>v`）：
+  `window_mode_creates_splits_v_s_n`、`open_panel_left_registers_full_height_rail`、
+  `rail_focus_enter_leave_and_split_stays_in_main`。
+- 完整 `cargo integration-test`：**510 tests / 506 passed / 4 failed**。
+  4 个失败均为既存问题（Phase 3 基线 `0a4b6470a` 已复现）：
+  - `plugin_input_multiline_enter_newline_and_line_move`（旧测试，popup 自动聚焦后行为变化）
+  - `server_arsenal_batch_two_installs`
+  - `server_arsenal_ui_smoke`
+  - `server_arsenal_wide_desc_truncated_inside_frame`
+  本次 pane 改动无新增失败。
 
 ## 7. 测试
 

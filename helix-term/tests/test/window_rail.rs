@@ -41,7 +41,7 @@ async fn open_panel_left_registers_full_height_rail() -> anyhow::Result<()> {
     assert_eq!(rail_leafs.len(), 1, "恰一条 rail");
     assert_eq!(dump.leafs.len(), 2, "rail + 编辑器");
     // C-p r(main 分裂)→ rail 不被切,仍在 root first,main 内多一叶
-    pump(&mut app, "<C-p>r<esc>").await?;
+    pump(&mut app, "<C-p>v<esc>").await?;
     let dump = app.compositor.layout_tree().dump();
     let rail_leafs: Vec<_> = dump.leafs.iter().filter(|l| l.rail).collect();
     assert_eq!(rail_leafs.len(), 1, "rail 保持单条");
@@ -97,7 +97,7 @@ async fn rail_focus_enter_leave_and_split_stays_in_main() -> anyhow::Result<()> 
     // 再进 rail,C-p r → 分裂落在 main(rail 不被切)
     pump(&mut app, "<C-p>h<esc>").await?;
     assert_eq!(app.compositor.layout_tree().active(), rid);
-    pump(&mut app, "<C-p>r<esc>").await?;
+    pump(&mut app, "<C-p>v<esc>").await?;
     let dump = app.compositor.layout_tree().dump();
     let rails: Vec<_> = dump.leafs.iter().filter(|x| x.rail).collect();
     assert_eq!(rails.len(), 1, "rail 仍唯一");
