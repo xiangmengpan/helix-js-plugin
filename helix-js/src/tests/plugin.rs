@@ -2344,3 +2344,104 @@ fn lazy_plugin_loaded_as_dependency_is_evaluated() {
         "deps 加载后应出现在 loaded_scripts"
     );
 }
+
+/// Phase 2：`onEvent:` 插件启动时只登记激活项，事件第一次触发才 eval。
+#[test]
+fn manifest_onevent_is_lazy_until_event_fires() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","activationEvents":["onEvent:save"],
+            "contributes":{"events":["save"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"
+        helix.plugin("demo", {});
+        helix.echo("save-eval");
+        helix.on("save", () => helix.echo("save-handler"));
+        "#,
+    )
+    .unwrap();
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
+    });
+    assert!(
+        !loaded_scripts().iter().any(|n| n == "demo/plugin.js"),
+        "事件激活的插件启动时不应 eval"
+    );
+    assert!(!take_messages().iter().any(|m| m == "save-eval"));
+
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    crate::commands::emit_event("save", &ctx, None).unwrap();
+    let msgs = take_messages();
+    assert!(
+        msgs.iter().any(|m| m == "save-eval") && msgs.iter().any(|m| m == "save-handler"),
+        "首次 save 应先加载再派发,实得 {msgs:?}"
+    );
+    assert!(loaded_scripts().iter().any(|n| n == "demo/plugin.js"));
+
+    // 第二次事件：不再 eval，只跑处理器
+    crate::commands::emit_event("save", &ctx, None).unwrap();
+    assert_eq!(take_messages(), vec!["save-handler"]);
+}
+
+/// Phase 2：事件激活失败不阻塞事件分发，也不在下次事件重试。
+#[test]
+fn lazy_event_failure_is_swallowed_and_not_retried() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","activationEvents":["onEvent:save"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"helix.echo("attempt"); throw new Error("boom");"#,
+    )
+    .unwrap();
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
+    });
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    // 失败被吞掉：事件本身不返回错误
+    crate::commands::emit_event("save", &ctx, None).unwrap();
+    assert!(take_messages().iter().any(|m| m == "attempt"));
+    assert!(crate::host::with_state_or_init(|st| {
+        crate::state::lazy_failed(st, "demo")
+    }));
+
+    // 第二次**不再重试**（没有第二次 attempt）
+    crate::commands::emit_event("save", &ctx, None).unwrap();
+    assert!(
+        !take_messages().iter().any(|m| m == "attempt"),
+        "失败后下次事件不应再次 eval"
+    );
+}

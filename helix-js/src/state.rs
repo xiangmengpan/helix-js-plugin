@@ -941,6 +941,13 @@ fn validate_static_manifest(
                 ));
             }
         }
+        if let Some(event) = ev.strip_prefix("onEvent:") {
+            if !crate::commands::EVENT_WHITELIST.contains(&event) {
+                return Err(format!(
+                    "activationEvents 的 onEvent:{event} 不在事件白名单里"
+                ));
+            }
+        }
     }
 
     let mut seen_events = std::collections::HashSet::new();
@@ -1031,17 +1038,17 @@ pub(crate) fn clear_static_manifests(st: &HostState) {
     st.static_manifests.borrow_mut().clear();
 }
 
-/// Phase 1 的 lazy 判定：manifest 只靠 `onCommand:` 激活。
+/// Phase 1/2 的 lazy 判定：manifest 靠 `onCommand:` / `onEvent:` 激活。
 ///
-/// 条件：`activationEvents` 非空 · 不含 `onStartup` · **全部**是 `onCommand:`。
-/// 含 `onEvent:` 的 manifest 暂时仍立即加载（事件激活在 Phase 2）——
-/// 否则事件处理器会静默缺失，比“没懒加载”更糟。
+/// 条件：`activationEvents` 非空 · 不含 `onStartup` · 全部是已知的
+/// `onCommand:` / `onEvent:` 前缀。`onStartup` 或缺省 = 立即加载。
 pub(crate) fn is_lazy_activation_manifest(m: &crate::types::PluginStaticManifest) -> bool {
     !m.activation_events.is_empty()
         && !m.activation_events.iter().any(|e| e == "onStartup")
-        && m.activation_events
-            .iter()
-            .all(|e| e.starts_with("onCommand:"))
+        && m.activation_events.iter().all(|e| {
+            e.strip_prefix("onCommand:").is_some_and(|s| !s.is_empty())
+                || e.strip_prefix("onEvent:").is_some_and(|s| !s.is_empty())
+        })
 }
 
 /// 命令桩是否已经注册过（避免重复 `helix.load` 反复注册）。
@@ -1051,6 +1058,25 @@ pub(crate) fn lazy_registered(st: &HostState, name: &str) -> bool {
 
 pub(crate) fn mark_lazy_registered(st: &HostState, name: &str) {
     st.lazy_plugins.borrow_mut().insert(name.to_string());
+}
+
+/// 登记一个事件激活项（`onEvent:save` ⇒ save 触发时加载该插件）。
+/// 同一插件对同一事件只记一次（manifest 校验已拒绝重复 activationEvents）。
+pub(crate) fn register_lazy_event(st: &HostState, event: &str, name: &str) {
+    let mut map = st.lazy_events.borrow_mut();
+    let list = map.entry(event.to_string()).or_default();
+    if !list.iter().any(|n| n == name) {
+        list.push(name.to_string());
+    }
+}
+
+/// 某个事件需要激活的插件（按注册顺序；空 = 没有）。
+pub(crate) fn lazy_event_plugins(st: &HostState, event: &str) -> Vec<String> {
+    st.lazy_events
+        .borrow()
+        .get(event)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// 是否在激活时失败过（失败后不再重试，直到 `:plugin-reload`）。
@@ -1066,11 +1092,17 @@ pub(crate) fn mark_lazy_failed(st: &HostState, name: &str) {
 pub(crate) fn forget_lazy_plugin(st: &HostState, name: &str) {
     st.lazy_plugins.borrow_mut().remove(name);
     st.lazy_failed.borrow_mut().remove(name);
+    let mut events = st.lazy_events.borrow_mut();
+    events.retain(|_, list| {
+        list.retain(|n| n != name);
+        !list.is_empty()
+    });
 }
 
 /// `:plugin-reload` 的瞬态清理：所有 lazy 插件重新从 init.js 注册。
 pub(crate) fn clear_lazy_state(st: &HostState) {
     st.lazy_plugins.borrow_mut().clear();
+    st.lazy_events.borrow_mut().clear();
     st.lazy_failed.borrow_mut().clear();
 }
 
@@ -2016,6 +2048,18 @@ mod static_manifest_tests {
         );
         let err = static_manifest_in(&roots, "demo").unwrap_err();
         assert!(err.contains("activationEvents 非法"), "{err}");
+
+        // onEvent 不在事件白名单 ⇒ 非法
+        mk(
+            root.path(),
+            "demo/plugin.json",
+            &manifest(
+                "demo",
+                r#","activationEvents":["onEvent:not-a-real-event"]"#,
+            ),
+        );
+        let err = static_manifest_in(&roots, "demo").unwrap_err();
+        assert!(err.contains("不在事件白名单"), "{err}");
 
         // keymap 指向未贡献的命令 ⇒ 非法
         mk(

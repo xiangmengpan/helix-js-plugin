@@ -332,6 +332,9 @@ pub struct HostState {
     /// 命令桩本身在 `registry` 里;这张表只回答“初始化是否做过”。
     pub(crate) lazy_plugins: RefCell<HashSet<String>>,
 
+    /// 事件名 → 需要该事件激活的 lazy 插件（`onEvent:save` ⇒ save → [name]）。
+    pub(crate) lazy_events: RefCell<HashMap<String, Vec<String>>>,
+
     /// 激活失败过的 lazy 插件：命令不再重试，直到 `:plugin-reload`。
     pub(crate) lazy_failed: RefCell<HashSet<String>>,
 }
@@ -456,6 +459,7 @@ impl JsHost {
             editor_version: RefCell::new(None),
             static_manifests: RefCell::new(HashMap::new()),
             lazy_plugins: RefCell::new(HashSet::new()),
+            lazy_events: RefCell::new(HashMap::new()),
             lazy_failed: RefCell::new(HashSet::new()),
         });
         let mut ctx = Context::default();

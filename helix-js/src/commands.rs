@@ -464,7 +464,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
                 )));
             }
             if !crate::state::lazy_registered(crate::host::host_state(ctx), name) {
-                register_lazy_commands(ctx, name, &entry.manifest)?;
+                register_lazy_plugin(ctx, name, &entry.manifest)?;
                 return Ok(JsValue::undefined());
             }
         }
@@ -588,70 +588,87 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     result
 }
 
-/// Phase 1：为只声明 `onCommand:` 的插件注册命令桩。
+/// Phase 1/2：为 lazy 插件注册命令桩与事件激活项（不 eval）。
 ///
-/// 桩的语义与 `helix.lazy` **完全一致**（同一个 eval 工厂）：首次执行时
+/// 命令桩的语义与 `helix.lazy` **完全一致**（同一个 eval 工厂）：首次执行时
 /// `helix.load(name)` 再 `helix.run_command(cmd, ctx)`。这样“加载后转执行”
 /// 只有一套实现，不会出现两份略有差异的懒加载。
-fn register_lazy_commands(
+fn register_lazy_plugin(
     ctx: &mut Context,
     name: &str,
     manifest: &PluginStaticManifest,
 ) -> boa_engine::JsResult<()> {
-    if manifest.contributes.commands.is_empty() {
+    let has_command_activation = manifest
+        .activation_events
+        .iter()
+        .any(|e| e.starts_with("onCommand:"));
+    if has_command_activation && manifest.contributes.commands.is_empty() {
         return Err(crate::js_err(format!(
             "helix.load('{name}'): manifest 声明了 onCommand: 但没有 contributes.commands"
         )));
     }
-    let factory = ctx
-        .eval(Source::from_bytes(
-            "(function(n, c) { return function(ctx) { helix.load(n); helix.run_command(c, ctx); }; })",
-        ))
-        .map_err(|e| crate::js_err(format!("helix.load('{name}'): lazy 桩创建失败: {e}")))?;
-    let factory = factory
-        .as_callable()
-        .and_then(JsFunction::from_object)
-        .ok_or_else(|| crate::js_err("helix.load: lazy factory 不是函数"))?;
-    let undefined = JsValue::undefined();
-    for cmd in &manifest.contributes.commands {
-        let cmd_name = cmd.name();
-        if cmd_name.is_empty() || cmd_name.chars().any(char::is_whitespace) {
-            return Err(crate::js_err(format!("invalid command name: {cmd_name:?}")));
-        }
-        // 冲突：同名命令已有别的属主，或已由无属主的脚本注册 ⇒ 不覆盖。
-        // 跨插件的同名冲突留给 Phase 4 的诊断；这里只保证不静默抢走。
-        let existing_owner = crate::permissions::command_owner(cmd_name);
-        let already_registered =
-            crate::state::with_registry(crate::host::host_state(ctx), |r| r.contains_key(cmd_name));
-        if existing_owner.as_deref().is_some_and(|o| o != name)
-            || (already_registered && existing_owner.is_none())
-        {
-            let holder = existing_owner
-                .map(|o| format!("插件 `{o}`"))
-                .unwrap_or_else(|| "其他脚本".to_string());
-            let text = format!("插件 `{name}` 的 lazy 命令 `{cmd_name}` 已被{holder}占用，跳过");
-            crate::log::record(crate::log::Level::Warn, name, &text);
-            crate::host::push_message(text);
-            continue;
-        }
-        let closure = factory
-            .call(
-                &undefined,
-                &[
-                    JsValue::from(JsString::from(name)),
-                    JsValue::from(JsString::from(cmd_name)),
-                ],
-                ctx,
-            )
+    if !manifest.contributes.commands.is_empty() {
+        let factory = ctx
+            .eval(Source::from_bytes(
+                "(function(n, c) { return function(ctx) { helix.load(n); helix.run_command(c, ctx); }; })",
+            ))
             .map_err(|e| crate::js_err(format!("helix.load('{name}'): lazy 桩创建失败: {e}")))?;
-        crate::state::with_registry(crate::host::host_state(ctx), |r| {
-            r.insert(cmd_name.to_string(), closure);
-        });
-        crate::permissions::bind_command_owner(cmd_name, name);
-        if let Some(doc) = cmd.doc() {
-            crate::state::with_command_docs(crate::host::host_state(ctx), |d| {
-                d.insert(cmd_name.to_string(), doc.to_string());
+        let factory = factory
+            .as_callable()
+            .and_then(JsFunction::from_object)
+            .ok_or_else(|| crate::js_err("helix.load: lazy factory 不是函数"))?;
+        let undefined = JsValue::undefined();
+        for cmd in &manifest.contributes.commands {
+            let cmd_name = cmd.name();
+            if cmd_name.is_empty() || cmd_name.chars().any(char::is_whitespace) {
+                return Err(crate::js_err(format!("invalid command name: {cmd_name:?}")));
+            }
+            // 冲突：同名命令已有别的属主，或已由无属主的脚本注册 ⇒ 不覆盖。
+            // 跨插件的同名冲突留给 Phase 4 的诊断；这里只保证不静默抢走。
+            let existing_owner = crate::permissions::command_owner(cmd_name);
+            let already_registered =
+                crate::state::with_registry(crate::host::host_state(ctx), |r| {
+                    r.contains_key(cmd_name)
+                });
+            if existing_owner.as_deref().is_some_and(|o| o != name)
+                || (already_registered && existing_owner.is_none())
+            {
+                let holder = existing_owner
+                    .map(|o| format!("插件 `{o}`"))
+                    .unwrap_or_else(|| "其他脚本".to_string());
+                let text =
+                    format!("插件 `{name}` 的 lazy 命令 `{cmd_name}` 已被{holder}占用，跳过");
+                crate::log::record(crate::log::Level::Warn, name, &text);
+                crate::host::push_message(text);
+                continue;
+            }
+            let closure = factory
+                .call(
+                    &undefined,
+                    &[
+                        JsValue::from(JsString::from(name)),
+                        JsValue::from(JsString::from(cmd_name)),
+                    ],
+                    ctx,
+                )
+                .map_err(|e| {
+                    crate::js_err(format!("helix.load('{name}'): lazy 桩创建失败: {e}"))
+                })?;
+            crate::state::with_registry(crate::host::host_state(ctx), |r| {
+                r.insert(cmd_name.to_string(), closure);
             });
+            crate::permissions::bind_command_owner(cmd_name, name);
+            if let Some(doc) = cmd.doc() {
+                crate::state::with_command_docs(crate::host::host_state(ctx), |d| {
+                    d.insert(cmd_name.to_string(), doc.to_string());
+                });
+            }
+        }
+    }
+    // 事件激活项：`onEvent:save` ⇒ save 分发前加载本插件
+    for ev in &manifest.activation_events {
+        if let Some(event) = ev.strip_prefix("onEvent:") {
+            crate::state::register_lazy_event(crate::host::host_state(ctx), event, name);
         }
     }
     crate::state::mark_lazy_registered(crate::host::host_state(ctx), name);
@@ -1596,6 +1613,41 @@ pub fn emit_doc_change_for(ctx: &CommandContext, doc_id: u64, changes: &[DocChan
     )
 }
 
+/// Phase 2：事件分发前，按 `onEvent:<name>` 激活 lazy 插件。
+///
+/// 单个插件加载失败只记录 + 状态栏，不影响本事件的其他监听者；
+/// 已经在加载中的插件（`load_stack` 命中）直接跳过，避免重入。
+fn ensure_event_plugins_loaded(event: &str) {
+    let plugins = crate::host::with_state_or_init(|st| crate::state::lazy_event_plugins(st, event));
+    if plugins.is_empty() {
+        return;
+    }
+    crate::state::with_engine(|engine| {
+        for name in plugins {
+            let st = crate::host::host_state(engine);
+            if crate::state::lazy_failed(st, &name) {
+                continue;
+            }
+            let entry = match crate::state::static_entry_cached(st, &name) {
+                Ok(Some(entry)) => entry,
+                Ok(None) => continue,
+                Err(_) => continue,
+            };
+            if crate::host::with_loaded_scripts(|s| s.iter().any(|(k, _)| k == &entry.key)) {
+                continue; // 已激活
+            }
+            if crate::state::with_load_stack(st, |s| s.iter().any(|k| k == &entry.key)) {
+                continue; // 重入保护
+            }
+            if let Err(e) = load_script_checked(engine, &name) {
+                let text = format!("插件 `{name}` 事件激活失败（onEvent:{event}）: {e}");
+                crate::log::record(crate::log::Level::Warn, &name, &text);
+                crate::host::push_message(text);
+            }
+        }
+    });
+}
+
 /// 事件触发公共实现；changes 为 Some 时序列化合并范围到 doc.changes。
 #[allow(clippy::too_many_arguments)]
 fn emit_event_impl(
@@ -1620,6 +1672,8 @@ fn emit_event_impl(
     crate::state::with_txn_depth_current(|d| *d = 0);
     // 携带其它已打开 buffer 快照（by_path 读取；本次事件生命周期）
     crate::host::with_state_or_init(|st| crate::state::set_doc_snapshots(st, ctx.docs.clone()));
+    // Phase 2：先按 `onEvent:` 激活 lazy 插件，再取处理器 —— 否则第一批事件会丢。
+    ensure_event_plugins_loaded(name);
     let handlers = crate::state::with_event_handlers_current(|h| h.get(name).cloned());
     let Some(handlers) = handlers else {
         return Ok(());
