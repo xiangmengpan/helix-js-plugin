@@ -1,6 +1,6 @@
 # init.js 作为统一配置入口
 
-> 状态：Phase 1 已完成（2026-12-05）。当前只做加载层与 `helix.setup` 引导，不删除 `config.toml`，不改 `languages.toml`。支持“只有 init.js、没有 config.toml”的启动路径。验证：workspace lib 1006 passed / 10 ignored，setup 9 passed，config 37 passed，api-check / fmt / clippy 全绿。
+> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成（`setup.languages` / `language-servers`，待提交）；grammar 自动安装与数据目录迁移未做。当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1010 passed / 10 ignored，helix-core overlay 3 passed，config 38 passed，fmt / clippy / diff check 全绿。
 
 ## 1. 目标
 
@@ -193,10 +193,19 @@ impl Config {
 ## 5. Phase 2：languages 与 grammar
 
 - `helix.setup({ languages: { rust: {...} } })` 映射到现有 `languages.toml` 语言定义。
+- `language-servers` 映射到 `[language-server]`；叠加发生在 `languages.toml`（含受信任 workspace）之后，init.js 优先。
 - 内置语言定义继续 embedded。
 - 普通 grammar 按语言自动安装；自定义 grammar 作为高级配置。
 - server-manager 生成状态移到 data dir，避免混入用户配置。
 - `languages.toml` 仍可读，但不再是普通用户必须维护的文件。
+
+Phase 2 已完成部分（2026-12-05，待提交；验证见文首状态行）：
+
+- `Config` 增加 `init_language_setup`，只携带 `languages` / `language-servers` 原始 JSON。
+- `helix-core::config::user_lang_loader_with_setup`：`languages.toml` 合并后叠加 init.js；对象式语言转成 `[[language]]`，按 `name` 合并；`language-servers` 转成 `[language-server]`。
+- `main` / `Application::refresh_config` 均使用带 setup 的 loader。
+- 单元测试：overlay 映射、按 name 合并/追加、非法形状拒绝；Config 测试确认语言段被保留。
+- 尚未完成：grammar 自动安装、`[[grammar]]` 搬进 setup、server-manager 数据目录迁移。
 
 ## 6. Phase 3：迁移与移除 config.toml
 

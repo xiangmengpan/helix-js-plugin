@@ -2,7 +2,7 @@
 
 > 详细参考。总览见 [`docs/plugin-api.md`](../plugin-api.md)。
 
-## 0. init.js 的声明式入口（Phase 1）
+## 0. init.js 的声明式入口（Phase 1 + 2）
 
 `~/.config/helix/init.js` 可以在顶层写 `helix.setup({...})`，在编辑器创建前应用：
 
@@ -13,17 +13,32 @@ helix.setup({
   theme: "onedark",
   plugins: { "which-key": { delay: 300 } },
   logging: { level: "info" },
+  languages: {
+    rust: {
+      "file-types": ["rs"],
+      "language-servers": ["rust-analyzer"],
+    },
+  },
+  "language-servers": {
+    "rust-analyzer": {
+      command: "rust-analyzer",
+    },
+  },
 });
 ```
 
-- 支持的顶层键：`editor` / `keys` / `theme` / `plugins` / `logging`；其它键直接报错。
+- 支持的顶层键：`editor` / `keys` / `theme` / `plugins` / `logging` / `languages` / `language-servers`；其它键直接报错。
 - 优先级：内置默认 < `config.toml` < 受信任 workspace 的 `.helix/config.toml` < `init.js setup`。
+  语言配置同样叠加在 `languages.toml`（含受信任 workspace）之上，`init.js` 优先。
 - 只有 `init.js`、没有 `config.toml` 也能启动。
 - `helix.setup` 只接受可 JSON 序列化的数据（函数 / 循环引用会报错）；多次调用按“对象递归合并、数组整体替换、后者胜”。
 - `helix.start` / `helix.load` 在引导阶段是空操作；动态逻辑应放进 `helix.start(() => { ... })`。
 - `helix.setup` 必须放在顶层；bootstrap 只识别字面量 `helix.setup`，`helix["setup"]` 不会触发。
 - 同一份 `init.js` 之后还会被完整 JS 宿主再执行一次；运行时的 `helix.setup` 是兼容空操作，不会重复应用。
-- 目前只读用户级 `init.js`，不读 workspace `init.js`；`languages` 配置尚未接入。
+- `languages` 是对象式：键就是语言名，值是该语言的字段；不要再在值里写 `name`。
+  数组字段（如 `file-types`、`language-servers`）按 `languages.toml` 的语义整体替换。
+- `language-servers` 是服务器名到定义的映射，对应 `languages.toml` 的 `[language-server]`。
+- 目前只读用户级 `init.js`，不读 workspace `init.js`；grammar 的 `[[grammar]]` 构建定义尚未搬进 setup。
 
 插件在加载时**声明**自己的配置项,用户在 `config.toml` 的 `[plugins.<name>]` 段**覆盖**;
 默认值的注入、类型校验、以及"插件(重)加载后重建合并结果"都由核心负责。

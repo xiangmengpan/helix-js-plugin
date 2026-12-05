@@ -34,6 +34,12 @@ pub struct Config {
     pub editor: helix_view::editor::Config,
     /// config.toml 的 `[plugins] / [plugins.<name>]` 段(插件配置;原始 TOML 表)
     pub plugins: Option<toml::Table>,
+    /// init.js `helix.setup({ languages, "language-servers" })` 的原始 JSON。
+    ///
+    /// `Config` 不直接持有语言 loader；`main` / `:config-reload` 在构造
+    /// `helix_core::syntax::Loader` 时把这段 JSON 叠加到 `languages.toml` 之上。
+    /// 只保留这两个段，避免把 editor/keymap 等已经消费过的数据再带一份。
+    pub init_language_setup: Option<serde_json::Value>,
     /// `[logging]` —— 日志文件策略（**只认用户级 config**，见 `LoggingConfig`）
     pub logging: LoggingConfig,
 }
@@ -150,6 +156,7 @@ impl Default for Config {
             warnings: Vec::new(),
             editor: helix_view::editor::Config::default(),
             plugins: None,
+            init_language_setup: None,
             logging: LoggingConfig::default(),
         }
     }
@@ -337,6 +344,7 @@ impl Config {
                     warnings,
                     editor,
                     plugins,
+                    init_language_setup: None,
                     // `[logging]` 只认用户级 config：workspace 的 `.helix/config.toml` 不参与
                     // （与 `editor.workspace-trust` 同理 —— 别让一个仓库决定日志怎么存）
                     logging: global.logging.unwrap_or_default(),
@@ -372,6 +380,7 @@ impl Config {
                         |val| val.try_into().map_err(ConfigLoadError::BadConfig),
                     )?,
                     plugins,
+                    init_language_setup: None,
                     logging: config.logging.unwrap_or_default(),
                 }
             }
@@ -388,7 +397,8 @@ impl Config {
     /// 把 init.js 里 `helix.setup({...})` 的 JSON 叠加到**已解析的 config.toml 之上**。
     ///
     /// 语义：init.js 优先（后应用）。支持 `editor` / `keys` / `theme` / `plugins` /
-    /// `logging` 五个顶层段；其余顶层键**明确报错**（拼错可见，不静默半应用）。
+    /// `logging` / `languages` / `language-servers`；其余顶层键**明确报错**
+    /// （拼错可见，不静默半应用）。语言段不在 `Config` 里消费，只转交给语言 loader。
     ///
     /// - `editor`：当前配置序列化 → 深合并 setup → 反序列化（对象递归、数组替换）。
     /// - `keys`：按 `KeysConfig` 解析后 `merge_keys`，config.toml / 默认键位作为底座。
@@ -404,12 +414,23 @@ impl Config {
         let unknown: Vec<&str> = obj
             .keys()
             .map(String::as_str)
-            .filter(|key| !matches!(*key, "editor" | "keys" | "theme" | "plugins" | "logging"))
+            .filter(|key| {
+                !matches!(
+                    *key,
+                    "editor"
+                        | "keys"
+                        | "theme"
+                        | "plugins"
+                        | "logging"
+                        | "languages"
+                        | "language-servers"
+                )
+            })
             .collect();
         if !unknown.is_empty() {
             return Err(ConfigLoadError::InitSetup(format!(
                 "init.js setup: 未知顶层键 {unknown:?} ⇒ 已拒绝\
-                 （支持 editor/keys/theme/plugins/logging）"
+                 （支持 editor/keys/theme/plugins/logging/languages/language-servers）"
             )));
         }
 
@@ -471,6 +492,19 @@ impl Config {
             self.logging = serde_json::from_value(logging.clone()).map_err(|err| {
                 ConfigLoadError::InitSetup(format!("init.js setup.logging: {err}"))
             })?;
+        }
+
+        // 语言段不在 Config 里展开：main / :config-reload 构造语言 loader 时
+        // 再把这段 JSON 叠加到 languages.toml 上。只带走这两个键，避免重复持有
+        // 已经消费过的 editor/keymap 数据。
+        let mut language_setup = serde_json::Map::new();
+        for key in ["languages", "language-servers"] {
+            if let Some(value) = obj.get(key) {
+                language_setup.insert(key.to_string(), value.clone());
+            }
+        }
+        if !language_setup.is_empty() {
+            self.init_language_setup = Some(serde_json::Value::Object(language_setup));
         }
 
         Ok(())
@@ -645,6 +679,33 @@ mod tests {
             cfg.key_scopes.get("demo"),
             Some(&vec![("q".to_string(), "wclose".to_string())]),
             "setup.plugins.<name>.keys 也要转成插件作用域键位"
+        );
+    }
+
+    #[test]
+    fn init_setup_collects_language_overlay_for_lang_loader() {
+        let mut cfg = Config::load_test("");
+        cfg.apply_init_setup(&serde_json::json!({
+            "languages": {
+                "rust": { "file-types": ["rs"] }
+            },
+            "language-servers": {
+                "ra": { "command": "rust-analyzer" }
+            }
+        }))
+        .unwrap();
+
+        let setup = cfg
+            .init_language_setup
+            .as_ref()
+            .expect("语言段要留给 main 构造 loader");
+        assert_eq!(
+            setup["languages"]["rust"]["file-types"][0].as_str(),
+            Some("rs")
+        );
+        assert_eq!(
+            setup["language-servers"]["ra"]["command"].as_str(),
+            Some("rust-analyzer")
         );
     }
 
