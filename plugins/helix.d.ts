@@ -312,8 +312,13 @@ interface KeymapLayer {
   entries: number;
 }
 
-/** 变量作用域：global 或挂在某个 buffer/window/pane 上。 */
-type VarScope = "global" | `buffer:${number}` | `window:${number}` | `pane:${number}`;
+/** 变量作用域：global 或挂在某个 buffer/window/pane/content 上。 */
+type VarScope =
+  | "global"
+  | `buffer:${number}`
+  | `window:${number}`
+  | `pane:${number}`
+  | `content:${number}`;
 
 /** `helix.var.list()` 的一项；值是 set 时传入的 JSON 值。 */
 interface VarInfo {
@@ -1359,7 +1364,7 @@ interface Helix {
   /** JS 层变量（Phase 5）。
    *
    *  只存在宿主侧，不映射 Rust `Config`；值必须是 JSON 值。
-   *  不传 ref 是 global；传 buffer/window/pane ref 则挂在该对象上。
+   *  不传 ref 是 global；传 buffer/window/pane/content ref 则挂在该对象上。
    *  对象关闭后按需清理，插件卸载时按 owner 回收。 */
   var: {
     /** 读取变量；不存在时返回 undefined */

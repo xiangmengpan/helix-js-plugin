@@ -299,8 +299,8 @@ config 加载报 `unknown field`**)。**已知时序**:该配置在 `plugins/ico
 覆盖和执行；native 命令的 `run`/`override` 留给 Phase 3b。Phase 4 增加
 `helix.keymap.list/lookup/layers`：只读展开核心 keymap，支持按模式/键序列查询、
 按 owner 分层统计；写绑定仍走 `helix.map`。Phase 5 增加
-`helix.var.get/set/unset/list/ref`：`global` / `buffer` / `window` / `pane`
-四层 JS 变量存储，支持稳定 var ref、owner 卸载清理和对象关闭后的惰性 prune。
+`helix.var.get/set/unset/list/ref`：`global` / `buffer` / `window` / `pane` /
+`content` 五层 JS 变量存储，支持稳定 var ref、owner 卸载清理和对象关闭后的惰性 prune。
 内容协议完成后 `ObjectKind` 又增加 `content`，内容也能拿 `{kind:"content",id,gen}`
 引用；读写仍走 `helix.content.*`。终端网格与通用视图仍未接。
 
@@ -583,7 +583,7 @@ helix.icons.*   completion, diagnostic, dir, enabled, file, git, mode, sys
 helix.proc_stats()  → {cpu_ms, rss_kb} | null   // 本进程自省(跨平台,不消耗能力)
 helix.keymap.*   active_scope, hints, layers, list, lookup, resolve, scope, unregister   // 前三个是核心 keymap;其余是插件作用域键位
 helix.var.*   get, list, ref, set, unset
-                //   global / buffer / window / pane 四层 JS 变量
+                //   global / buffer / window / pane / content 五层 JS 变量
 helix.content.*   buffer, close, describe, get, list, providers, register_provider, unregister_provider
                 //   terminal/filetree 等 provider 动态声明 C-p 默认键
 helix.dialog.*   confirm, panel, prompt, select   // 核心弹窗(确认 / 文本输入 / 列表 / 面板)

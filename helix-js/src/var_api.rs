@@ -1,7 +1,7 @@
 //! Phase 5: `helix.var.*` JS 入口。
 //!
 //! 变量只存在宿主侧 `VarStore` 里，不写回 Rust `Config`。
-//! ref 作用域必须是仍然存活的 buffer/window/pane；对象关闭后按需 prune。
+//! ref 作用域必须是仍然存活的 buffer/window/pane/content；对象关闭后按需 prune。
 
 use boa_engine::object::builtins::JsArray;
 use boa_engine::property::PropertyKey;
@@ -70,8 +70,9 @@ fn scope_for(
         ObjectKind::Buffer => Ok(VarScope::Buffer(id)),
         ObjectKind::Window => Ok(VarScope::Window(id)),
         ObjectKind::Pane => Ok(VarScope::Pane(id)),
+        ObjectKind::Content => Ok(VarScope::Content(id)),
         _ => Err(crate::js_err(format!(
-            "{api}: var scope must be buffer/window/pane, got {}",
+            "{api}: var scope must be buffer/window/pane/content, got {}",
             object.kind.as_str()
         ))),
     }

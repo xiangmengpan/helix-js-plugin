@@ -1,8 +1,8 @@
 //! Phase 5: JS 层变量存储。
 //!
 //! 这里刻意不复用 Rust 的 `Config`: `helix.var.*` 只保存脚本自己的
-//! JSON 值，作用域是 global/buffer/window/pane。对象关闭或插件卸载时
-//! 按需清理，不把变量写回核心配置。
+//! JSON 值，作用域是 global/buffer/window/pane/content。对象关闭或插件
+//! 卸载时按需清理，不把变量写回核心配置。
 
 use std::collections::HashMap;
 
@@ -16,6 +16,7 @@ pub(crate) enum VarScope {
     Buffer(u64),
     Window(u64),
     Pane(u64),
+    Content(u64),
 }
 
 impl VarScope {
@@ -25,6 +26,7 @@ impl VarScope {
             Self::Buffer(id) => format!("buffer:{id}"),
             Self::Window(id) => format!("window:{id}"),
             Self::Pane(id) => format!("pane:{id}"),
+            Self::Content(id) => format!("content:{id}"),
         }
     }
 
@@ -34,6 +36,7 @@ impl VarScope {
             Self::Buffer(id) => Some((ObjectKind::Buffer, ObjectKey::Num(*id))),
             Self::Window(id) => Some((ObjectKind::Window, ObjectKey::Num(*id))),
             Self::Pane(id) => Some((ObjectKind::Pane, ObjectKey::Num(*id))),
+            Self::Content(id) => Some((ObjectKind::Content, ObjectKey::Num(*id))),
         }
     }
 }

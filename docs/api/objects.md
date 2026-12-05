@@ -210,7 +210,7 @@ helix.objects.get("buffer", 1); // 新引用，gen 更大
 | `content` | `ContentRegistry` / `ContentId` | 引用 + 只读快照；查询/切换用 `helix.content.*` |
 | `command` | `MappableCommand` + JS registry | 已接；见 [`commands.md`](commands.md) |
 | `keymap` | `Keymaps` | 已接只读视图；见 [`keymap.md`](keymap.md) |
-| `var` | 宿主侧 `VarStore` | 已接 global/buffer/window/pane；见 [`var.md`](var.md) |
+| `var` | 宿主侧 `VarStore` | 已接 global/buffer/window/pane/content；见 [`var.md`](var.md) |
 
 `pane` 和 `window` **不是** 1:1：
 
