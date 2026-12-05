@@ -33,9 +33,13 @@ helix.setup({
 ```
 
 - 支持的顶层键：`editor` / `keys` / `theme` / `plugins` / `logging` / `languages` / `language-servers` / `grammars` / `use-grammars`；其它键直接报错。
-- 优先级：内置默认 < `config.toml` < 受信任 workspace 的 `.helix/config.toml` < `init.js setup`。
-  语言配置同样叠加在 `languages.toml`（含受信任 workspace）之上，`init.js` 优先。
-- 只有 `init.js`、没有 `config.toml` 也能启动。
+- **`init.js` 一旦存在，它就是唯一配置入口**：只使用内置默认 + `helix.setup`，
+  不再读取 `config.toml` 或 workspace `.helix/config.toml`。
+- 没有 `init.js` 时才保留 legacy 兼容路径：
+  内置默认 < `config.toml` < 受信任 workspace 的 `.helix/config.toml`。
+- 语言配置仍叠加在 `languages.toml`（含受信任 workspace）之上，`init.js` 优先。
+- 迁移：在还没有 `init.js` 时执行 `:config-migrate write`；写入后旧 `config.toml`
+  会保留在磁盘上但不再参与加载，可自行备份/删除。
 - `helix.setup` 只接受可 JSON 序列化的数据（函数 / 循环引用会报错）；多次调用按“对象递归合并、数组整体替换、后者胜”。
 - `helix.start` / `helix.load` 在引导阶段是空操作；动态逻辑应放进 `helix.start(() => { ... })`。
 - `helix.setup` 必须放在顶层；bootstrap 只识别字面量 `helix.setup`，`helix["setup"]` 不会触发。
@@ -61,17 +65,18 @@ helix.setup({
 
 | 命令 | 作用 |
 |---|---|
-| `:config-check` | 重新加载 `config.toml` + `init.js setup` + 语言 loader，只报告结果，不替换运行中的配置 |
+| `:config-check` | 重新加载当前入口（`init.js`，或没有它时的 legacy `config.toml`）+ 语言 loader，只报告结果，不替换运行中的配置 |
 | `:config-explain <路径>` | 显示最终值与来源，例如 `:config-explain editor.scrolloff`、`:config-explain theme` |
 | `:config-migrate` | 预览当前生效配置对应的 `helix.setup({...})`；`write` 子命令写入 `init.js` 并自动备份 |
 | `:config-migrate write` | 写入 `~/.config/helix/init.js`；已存在时先备份为 `init.js.bak.<时间戳>` |
 
-- `:config-explain` 支持 `editor` / `keys` / `theme` / `plugins` / `logging`，来源按
-  `init.js` > 受信任 workspace `.helix/config.toml` > 全局 `config.toml` > 内置默认 区分。
+- `:config-explain` 支持 `editor` / `keys` / `theme` / `plugins` / `logging`。
+  `init.js` 模式下来源为 `init.js` / `内置默认`；legacy 模式下才可能显示
+  受信任 workspace `.helix/config.toml` 或全局 `config.toml`。
   `logging` 与 `editor.workspace-trust` 只认用户级配置；workspace 的 `[plugins]` 会整段替换全局。
   `languages` / `language-servers` / `grammars` / `use-grammars` 由独立 loader 合并，暂不支持逐项解释。
-- 同时存在 `config.toml` 与 `init.js` 时，`:config-check` 会提示 `config.toml` 仍在生效，
-  建议用 `:config-migrate` 迁移。
+- 同时存在 `config.toml` 与 `init.js` 时，`:config-check` 会明确提示
+  `config.toml` 已被忽略。
 - `:config-migrate` 默认只预览、不写文件；`:config-migrate write` 才会写入
   `~/.config/helix/init.js`。已有 `init.js` 会先复制成 `init.js.bak.<时间戳>`，但原文件里的
   `helix.start(...)` / `helix.load(...)` 等命令式代码需要从备份手动合并回来。
@@ -103,20 +108,24 @@ helix.define_config("filetree", {
 - 同名重复声明 = 后声明覆盖(热重载时正常重注册)。
 - `name` 与 `helix.plugin(name)` 里的名字**没有绑定关系**,它只是段名;两者取一致才便于用户理解。
 
-## 2. 用户侧(config.toml)
+## 2. 用户侧(init.js `setup.plugins`；legacy 可用 `config.toml`)
 
-```toml
-[plugins.filetree]
-show_hidden = true
-refresh_ms  = 200
-
-[plugins.which-key]
-position = "center"
-language = "zh-CN"   # 或 "en"(用引擎原始英文说明)
-avoid_panels = true  # 自动躲开 dapui/filetree 等插件面板(见下)
-mode = "box"         # box=浮层 / line=一行摘要进状态栏,不出浮层
-max_lines = 18       # box 模式的行数上限(0=不限);超出显示「… 还有 N 个键」
+```js
+helix.setup({
+  plugins: {
+    filetree: { show_hidden: true, refresh_ms: 200 },
+    "which-key": {
+      position: "center",
+      language: "zh-CN", // 或 "en"(用引擎原始英文说明)
+      avoid_panels: true, // 自动躲开 dapui/filetree 等插件面板(见下)
+      mode: "box", // box=浮层 / line=一行摘要进状态栏,不出浮层
+      max_lines: 18, // box 模式的行数上限(0=不限);超出显示「… 还有 N 个键」
+    },
+  },
+});
 ```
+
+没有 `init.js` 时，旧 `config.toml` 的 `[plugins.<name>]` 仍按下面的字段/表语义读取。
 
 三种形态：
 
@@ -157,14 +166,14 @@ const docs = helix.get_config_docs("filetree");   // [{key,type,default,doc}] | 
   时缓存还没重建(重建发生在整段脚本跑完之后),`get_config` 会**就地按 schema + 用户覆盖算一次**
   ⇒ 拿到的是默认值 + 覆盖,不是 `null`。
 - 没有声明过 `define_config` 的名字 → `null`(所以插件里习惯 `|| {}` 兜底)。
-- **只读**:没有写入 API;改配置走编辑 `config.toml` + `:config-reload`。
+- **只读**:没有写入 API;改配置走编辑 `init.js`（legacy 为 `config.toml`）+ `:config-reload`。
 - `get_config_docs` 是给**自建设置面板/帮助**用的原料(键名 + 类型 + 默认值 + 说明),不是现成的设置 UI。
 
 ## 4. 什么时候重建(装了/换了插件不会读到 null)
 
 schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在脚本跑完后重算。核心在下列时机重建:
 
-| 时机 | 带上用户 `config.toml` 覆盖 |
+| 时机 | 带上用户 `init.js setup.plugins`（legacy `config.toml`）覆盖 |
 |---|---|
 | 启动(init.js 全部脚本跑完) | 是 |
 | `:config-reload` | 是(重读文件) |
@@ -180,7 +189,7 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 - 特例:`icons` 的 `nerd_font` 在脚本加载时**应用一次**(`helix.icons.enabled(...)`),
   `:config-reload` 不重推 —— 要 `:plugin-reload`。
 
-> 写新插件时优先"现取":用户改完 `config.toml` + `:config-reload` 就该看到效果。
+> 写新插件时优先"现取":用户改完 `init.js`（legacy 为 `config.toml`）+ `:config-reload` 就该看到效果。
 
 ## 6. 内置插件声明的键
 

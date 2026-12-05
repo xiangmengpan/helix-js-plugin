@@ -40,12 +40,16 @@
 
 ## 2. API 索引(按域)
 
-### 与 `config.toml` 的分工(先看这条)
+### 与 `init.js` / `config.toml` 的分工(先看这条)
 
-同一件事可能两处都能配(键位、主题),规则是**后发生者生效**:JS 运行期 > TOML 启动期;
-但 `editor.*`(无 JS 写入口)、`[plugins.<name>]`(唯一数据通道)、`[theme]` 初值(首帧要用)
-是"只有一条路"。表格、`:config-reload` 与 `:plugin-reload` 各自管什么、以及"改键位要重启"
-这类坑,见 [`config-precedence.md`](config-precedence.md)。
+用户配置的主入口是 `~/.config/helix/init.js`：启动期用 `helix.setup({...})` 声明数据，
+运行期用 `helix.map` / `helix.set_theme` 等覆盖。**`init.js` 存在时不再读取 `config.toml`**；
+没有 `init.js` 时才走 legacy `config.toml` 兼容路径。
+
+同一件事可能两处都能配(键位、主题),规则是**后发生者生效**:JS 运行期 > 启动期 setup;
+但 `editor.*`(无 JS 写入口)、`setup.plugins.<name>`(插件配置数据通道)、`setup.theme`
+初值(首帧要用)是"只有一条路"。表格、`:config-reload` 与 `:plugin-reload` 各自管什么、
+以及"改键位要重启"这类坑,见 [`config-precedence.md`](config-precedence.md)。
 
 ### 进程内模糊匹配
 
@@ -80,9 +84,9 @@
 
 ### 插件配置
 
-`helix.define_config(name, {key: {type, default, doc}})`(脚本加载时声明)、`helix.get_config(name)`(默认值 + 用户 `[plugins.<name>]` 覆盖,只读)、`helix.get_config_docs(name)`(键/类型/默认值/说明,自建设置面板用)。类型只有 `boolean`/`number`/`string`/`enum`/`array`(`array` 可带 `items: "boolean"|"number"|"string"` 逐元素校验,第几项/实际类型会进错误串);写错回退默认值并报错,**拼错的键也报错**(不静默)。
+`helix.define_config(name, {key: {type, default, doc}})`(脚本加载时声明)、`helix.get_config(name)`(默认值 + 用户 `setup.plugins.<name>` 覆盖,只读)、`helix.get_config_docs(name)`(键/类型/默认值/说明,自建设置面板用)。类型只有 `boolean`/`number`/`string`/`enum`/`array`(`array` 可带 `items: "boolean"|"number"|"string"` 逐元素校验,第几项/实际类型会进错误串);写错回退默认值并报错,**拼错的键也报错**(不静默)。
 
-- 优点:声明式 + 类型校验;插件 load / reload / 懒加载后自动重建(装完插件不会读到 null);用户覆盖只走 `config.toml`,不用改插件。
+- 优点:声明式 + 类型校验;插件 load / reload / 懒加载后自动重建(装完插件不会读到 null);用户覆盖走 `init.js` 的 `setup.plugins`（legacy 为 `config.toml`），不用改插件。
 - 局限:只支持标量(无嵌套对象/数组);只读、无写入 API(改了走 `:config-reload`);`[plugins]` 顶层键暂无读取入口。
 
 → 详细见 [`api/config.md`](api/config.md)

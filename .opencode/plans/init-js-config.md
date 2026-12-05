@@ -1,6 +1,6 @@
 # init.js 作为统一配置入口
 
-> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成并提交（`8b3540104`，`setup.languages` / `language-servers`），grammar 定义与 `use-grammars` 已接入 setup 和 `-g fetch/build`（`b8df228b5`）；Phase 3 的诊断/迁移命令已完成并提交（`d839cd150`），精确来源与 `config.toml` 弃用提示已提交（`20429a4dd`），`:config-migrate write` 写入 + 自动备份已实现并提交（`cf25eb295`）；server-manager 生成状态已迁到 data dir（`957959805`，`managed/languages.toml`）；init.js 声明的 grammar 启动时自动安装已实现（未提交）。当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1023 passed / 10 ignored，helix-loader 19 passed，helix-core overlay 3 passed，config 36 passed，fmt / clippy / diff check 全绿。
+> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成并提交（`8b3540104`，`setup.languages` / `language-servers`），grammar 定义与 `use-grammars` 已接入 setup 和 `-g fetch/build`（`b8df228b5`）；Phase 3 的诊断/迁移命令已完成并提交（`d839cd150`），精确来源与 `config.toml` 弃用提示已提交（`20429a4dd`），`:config-migrate write` 写入 + 自动备份已实现并提交（`cf25eb295`）；server-manager 生成状态已迁到 data dir（`957959805`，`managed/languages.toml`）；init.js 声明的 grammar 启动时自动安装已提交（`f0bfe7433`）；**init.js 已成为唯一用户配置入口**：存在 `init.js` 时不再读取 `config.toml` / workspace `.helix/config.toml`，只有没有 `init.js` 时才走兼容加载。验证：workspace lib 1024 passed / 10 ignored，helix-loader 19 passed，config 37 passed，fmt / clippy / diff check 全绿。
 
 ## 1. 目标
 
@@ -236,23 +236,32 @@ Phase 2 已完成部分（2026-12-05，已提交 `8b3540104`；验证见文首�
   `init.js.bak.<时间戳>`，再覆盖；命令式代码需从备份手动合并。
 - `KeyTrie::to_json`：键位导出为配置文件可再解析的形状（`KeyEvent::Display`，非展示用 `<...>`）。
 - 测试：config explain/migrate 5 个；`KeysConfig` 回读校验；`KeyTrie::to_json` 1 个。
+- **init.js 唯一入口**：`Config::load_default` 先检查 `config_dir/init.js`；存在则只从
+  `helix.setup` 构建 `Config`，不再读取 `config.toml` / 受信任 workspace 配置。
+  只有没有 `init.js` 时才走兼容 TOML 加载。
+- `:config-check` 在两者同时存在时报告 `config.toml 已忽略（init.js 为唯一入口）`；
+  仅存在 `config.toml` 时提示 `:config-migrate write`。
+- 测试：`init_only_builds_config_and_ignores_legacy_sources`、`no_init_file_returns_none`、
+  `missing_config_preserves_not_found`；`cargo test -p helix-term --lib config::` 37 passed。
 
 ### 未实现
 
-- 稳定后移除 `config.toml` 加载。
+- 硬删除兼容代码与磁盘上的旧 `config.toml`（保留迁移期回退；用户可继续用旧文件启动）。
 
 ## 7. 优先级与一致性
 
-Phase 1 的顺序：
+当前加载顺序：
 
 ```text
-内置默认
-  < config.toml 全局
-  < config.toml 受信任 workspace
-  < init.js setup
+存在 init.js:
+  内置默认 < init.js setup
+  （config.toml / workspace .helix/config.toml 不读取）
+
+不存在 init.js:
+  内置默认 < config.toml 全局 < config.toml 受信任 workspace
 ```
 
-后续需要统一：
+后续需要统一/保持：
 
 - keymap：`setup.keys`（启动）与 `helix.map`（运行时）的覆盖关系。
 - theme：`setup.theme` 与 `set_theme` 的覆盖关系。
@@ -263,19 +272,20 @@ Phase 1 的顺序：
 ## 8. 风险
 
 - `init.js` 是程序，启动失败会影响编辑器；必须有清晰错误与 fallback。
-- 提前执行 JS 会触及 trust/安全边界；Phase 1 只读用户配置目录。
+- 提前执行 JS 会触及 trust/安全边界；目前只读用户配置目录。
 - `Config` 是强类型；JSON → Rust 的反序列化错误要可定位。
-- `config.toml` 与 `init.js` 双读期间，优先级必须固定且有文档。
+- 兼容期双路径（有无 `init.js`）必须固定且有文档；`config.toml` 存在但被忽略时要有提示。
 - 同一 `init.js` 会执行两次（bootstrap + 完整 host）；必须保证 `helix.setup` 幂等/空操作。
 - 不要在每帧路径执行 JS；setup 只在启动时一次。
 - 不暴露 `Document` / `Rope` / `KeyTrie`。
 
-## 9. 验收标准（Phase 1）
+## 9. 验收标准
 
-- 存在 `~/.config/helix/init.js` 且含 `helix.setup` 时，设置生效。
-- 不存在或没有 `helix.setup` 时，行为与现在完全一致。
-- `config.toml` 仍然生效；init.js 覆盖其同名配置。
+- 存在 `~/.config/helix/init.js` 且含 `helix.setup` 时，设置生效，且 `config.toml` 不参与。
+- 不存在 `init.js` 时，行为与旧版 `config.toml` 完全一致。
 - `helix.start` / `helix.load` 在 bootstrap 不报错，完整运行时正常。
+- `:config-check` 能说明当前走的是 init.js 还是兼容 `config.toml`。
+- `:config-migrate write` 可从旧 `config.toml` 生成 `init.js` 并备份已有文件。
 - 坏 JS / 非法 setup 给出明确错误，不静默半应用。
 - 定向测试、fmt、clippy 通过。
 - 不修改 `CHANGELOG.md`、`runtime/` 安装副本。

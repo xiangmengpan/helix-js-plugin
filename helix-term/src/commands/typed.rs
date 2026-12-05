@@ -3462,13 +3462,13 @@ fn config_check(
                     if config.init_language_setup.is_some() {
                         msg.push_str("; init.js languages/grammars 已应用");
                     }
-                    let has_global_config = config
-                        .source_global
-                        .as_ref()
-                        .and_then(|source| source.as_object())
-                        .is_some_and(|table| !table.is_empty());
-                    if has_global_config && helix_loader::config_dir().join("init.js").exists() {
-                        msg.push_str("; config.toml 仍生效，建议 :config-migrate 迁移");
+                    let init_exists = helix_loader::config_dir().join("init.js").is_file();
+                    let toml_exists =
+                        helix_loader::config_file_opt().is_some_and(|path| path.is_file());
+                    if init_exists && toml_exists {
+                        msg.push_str("; config.toml 已忽略（init.js 为唯一入口）");
+                    } else if toml_exists {
+                        msg.push_str("; 正在使用兼容 config.toml，建议 :config-migrate write");
                     }
                     cx.editor.set_status(msg);
                 }

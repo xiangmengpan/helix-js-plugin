@@ -205,19 +205,29 @@ impl Display for ConfigLoadError {
     }
 }
 
-/// 读取用户级 `config.toml`。
+/// 若 `init.js` 存在，只从它构建配置（内置默认 + `helix.setup`）。
 ///
-/// 只有 `init.js`、没有 `config.toml` 也要能启动：此时把缺失的用户配置当成空 TOML，
-/// 后续仍会应用 `init.js` 的 `helix.setup`。没有 `init.js` 时保留原来的 `NotFound`
-/// 行为，让 `main` 走 `Config::default()`（避免改变既有启动路径）。
-fn read_global_config(config_path: &Path, init_path: &Path) -> Result<String, ConfigLoadError> {
-    match fs::read_to_string(config_path) {
-        Ok(config) => Ok(config),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound && init_path.is_file() => {
-            Ok(String::new())
-        }
-        Err(err) => Err(ConfigLoadError::Error(err)),
+/// 返回 `None` 表示没有 `init.js`，调用方应走 legacy `config.toml` 路径。
+fn load_init_only(init_path: &Path) -> Result<Option<Config>, ConfigLoadError> {
+    if !init_path.is_file() {
+        return Ok(None);
     }
+    let mut config = Config::default();
+    if let Some(setup) =
+        helix_js::setup::load_init_setup(init_path).map_err(ConfigLoadError::InitSetup)?
+    {
+        config.apply_init_setup(&setup)?;
+    }
+    // `Config::default` 不会更新全局调试键表；init-only 路径需要补上。
+    keymap::default::set_debug_keymap(Some(config.keys_debug.clone()));
+    Ok(Some(config))
+}
+
+/// 读取用户级 `config.toml`（仅在 `init.js` 不存在时使用）。
+///
+/// 文件缺失时保留 `NotFound`，让 `main` 走 `Config::default()`。
+fn read_global_config(config_path: &Path) -> Result<String, ConfigLoadError> {
+    fs::read_to_string(config_path).map_err(ConfigLoadError::Error)
 }
 
 /// 从 `[plugins]` 里抽出**插件作用域键位**，并把 `keys` 子表从插件配置里摘掉。
@@ -788,7 +798,15 @@ impl Config {
 
     pub fn load_default() -> Result<Config, ConfigLoadError> {
         let init_path = helix_loader::config_dir().join("init.js");
-        let global_config = read_global_config(&helix_loader::config_file(), &init_path)?;
+
+        // `init.js` 一旦存在，它就是唯一配置入口：不再读取 `config.toml`
+        // 或 workspace `.helix/config.toml`。旧配置仍可用 `:config-migrate write`
+        // 迁移；没有 `init.js` 时才走 legacy TOML 兼容路径。
+        if let Some(config) = load_init_only(&init_path)? {
+            return Ok(config);
+        }
+
+        let global_config = read_global_config(&helix_loader::config_file())?;
         let local_config = fs::read_to_string(helix_loader::workspace_config_file())
             .map_err(ConfigLoadError::Error);
 
@@ -802,7 +820,7 @@ impl Config {
         let trust = helix_loader::workspace_trust::WorkspaceTrust::new(
             (&global_parsed.editor.workspace_trust).into(),
         );
-        let mut config = if trust
+        let config = if trust
             .query_current(helix_loader::workspace_trust::TrustQuery::LocalConfig)
             .is_trusted()
         {
@@ -818,14 +836,7 @@ impl Config {
             global_parsed
         };
 
-        // init.js 的 `helix.setup({...})` 在 config.toml 全部加载完之后叠加 ⇒ setup 优先。
-        // workspace 的信任规则保持原样（setup 不参与 workspace 是否受信的判断）。
-        if let Some(setup) =
-            helix_js::setup::load_init_setup(&init_path).map_err(ConfigLoadError::InitSetup)?
-        {
-            config.apply_init_setup(&setup)?;
-        }
-
+        // 走到这里说明 init.js 不存在：这是 legacy `config.toml` 兼容路径。
         Ok(config)
     }
 }
@@ -1244,22 +1255,34 @@ mod tests {
     }
 
     #[test]
-    fn init_js_only_without_config_toml_starts_from_empty() {
+    fn init_only_builds_config_and_ignores_legacy_sources() {
         let dir = tempfile::tempdir().unwrap();
         let init = dir.path().join("init.js");
         fs::write(&init, "helix.setup({ editor: { scrolloff: 9 } });").unwrap();
 
-        let config = read_global_config(&dir.path().join("config.toml"), &init).unwrap();
-        assert_eq!(config, "", "缺少 config.toml 时应从空配置开始");
+        let config = load_init_only(&init).unwrap().expect("init.js 存在");
+        assert_eq!(config.editor.scrolloff, 9);
+        assert!(config.init_setup.is_some());
+        assert!(
+            config.source_global.is_none() && config.source_workspace.is_none(),
+            "init-only 路径不读取 legacy config.toml"
+        );
     }
 
     #[test]
-    fn missing_config_and_init_preserves_not_found() {
+    fn no_init_file_returns_none() {
         let dir = tempfile::tempdir().unwrap();
-        let init = dir.path().join("init.js");
+        assert!(load_init_only(&dir.path().join("init.js"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn missing_config_preserves_not_found() {
+        let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.toml");
 
-        let err = read_global_config(&config, &init).unwrap_err();
+        let err = read_global_config(&config).unwrap_err();
         match err {
             ConfigLoadError::Error(err) => {
                 assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
