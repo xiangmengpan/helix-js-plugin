@@ -124,9 +124,41 @@ which-key 的 `scope_section()` 把这段追加到正常前缀表后面。
 
 ## 4. 设计
 
+### Phase 0.5：让 `helix.map` 真正携带说明（P0，必须先做）
+
+当前 `helix.map` 把命令名转成 `MappableCommand::Typable` 时把 `doc` 置空：
+
+```rust
+MappableCommand::Typable {
+    name: command.to_string(),
+    args: String::new(),
+    doc: String::new(), // ← 丢描述
+}
+```
+
+因此即使插件写了 `register_command(..., "说明")`，which-key 也拿不到。
+
+改动：
+
+- `MapKeyReq` 增加 `doc: Option<String>`；
+- `helix.map` 第 4 个 options 支持 `{ doc?: string, unbind?: boolean }`；
+- 字符串命令：从 `helix_js::command_doc(command)` 取 doc；options.doc 可覆盖；
+- inline 函数：把 options.doc 写进隐藏命令 `__mapped_N` 的 `command_docs`；
+- `parse_plugin_binding` 接收 doc 并填入 `MappableCommand::Typable.doc`；
+- 解绑请求 `doc: None`；
+- 前缀节点标题不再统一叫 `plugin-map`：有 owner 时用 owner，否则用空名（由 Phase 1 fallback 显示 `[prefix]`）。
+
+测试：
+
+- `register_command(name, fn, "说明")` + `helix.map` 后，核心绑定 doc 为“说明”；
+- inline + `{doc}` 后，隐藏命令 doc 为指定文本；
+- 无 doc 时仍保留命令名；
+- 解绑路径不回归；
+- `helix.map` options 参数校验（doc 非字符串时 throw）。
+
 ### Phase 1：修复条目质量（P0，最低风险）
 
-只改 `KeyTrieNode::entries()`，不改 API：
+在 Phase 0.5 之后，改 `KeyTrieNode::entries()`：
 
 ```rust
 let desc = match trie {
