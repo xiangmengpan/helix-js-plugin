@@ -1,6 +1,6 @@
 # Helix 统一对象模型实施计划
 
-> 状态：执行中。计划已迁移到本仓库 `.opencode/plans/`；**Phase 0、Phase 1、Phase 2 已实现**（2026-12-05），Phase 3+ 待做。
+> 状态：执行中。计划已迁移到本仓库 `.opencode/plans/`；**Phase 0、Phase 1、Phase 2、Phase 3 已实现**（2026-12-05），Phase 4+ 待做。
 >
 > 目标：先建立 **JS 脚本层统一对象模型 v1**（buffer / window / pane 的稳定引用、关系、读取与受控写入），再逐步把 command / keymap / var 纳入同一套身份与注册体系。
 >
@@ -717,16 +717,39 @@ docs/plugin-api.md（如果索引需要）
 `cargo xtask api-check`（234 members / 19 namespaces / 31 events；226 implementers）、
 `tsc --noEmit -p plugins/jsconfig.json`、`cargo fmt --all --check`。
 
-### Phase 3：command registry（1–2 天）
+### Phase 3：command registry（已完成）
 
-- `CommandInfo` + native command 列表注入。
-- `helix.command.list/get`。
-- `helix.command.define` 复用现有 JS register。
-- `helix.command.run` 仅 JS。
-- `helix.command.override` 仅 JS。
-- 文档明确 native run 限制。
+- 新增 `CommandInfo` + native command 列表注入：
+  - `serialize_native_commands()` 遍历 `STATIC_COMMAND_LIST` 与
+    `TYPABLE_COMMAND_LIST + TERM_NATIVE_COMMAND`，按名字去重；
+  - 启动时在 `Application::new` 写入 JS host，静态数据不进每帧路径。
+- `helix.command.list/get`：native 优先，支持别名；过滤内部
+  `__mapped_*`；返回 `{name,kind,source,doc,aliases,owner?}`。
+- `helix.command.define` 复用现有 JS `register_command`。
+- `helix.command.run` 仅 JS 命令；native 明确抛出 Phase 3b 错误。
+- `helix.command.override` 仅已存在的 JS/plugin 命令；native 不可覆盖。
+- 文档明确 native run / override 限制。
 
-**Phase 3b（单独设计，不混入）**：Application-level native command runner，解决 `Jobs` / `Context` 问题；不要改 `apply_ui_requests` 签名。
+**Phase 3b（单独设计，不混入）**：Application-level native command runner，
+解决 `Jobs` / `Context` 问题；不要改 `apply_ui_requests` 签名。
+
+**实际落点**：`helix-js/src/host.rs`（`native_commands` 缓存）、
+`helix-js/src/state.rs`（`cache_native_commands`）、
+`helix-js/src/command_api.rs`（`helix.command.*` 入口）、
+`helix-js/src/api.rs`（5 个 API 行 + `command` 命名空间）、
+`helix-js/src/lib.rs`、`helix-term/src/commands.rs`
+（`serialize_native_commands`）、`helix-term/src/application.rs`（启动注入）、
+`helix-js/src/tests/command_model.rs`、`helix-term/tests/test/objects.rs`、
+`docs/api/commands.md`、`docs/README.md`、`docs/plugin-api.md`、
+`plugins/helix.d.ts`。
+
+**验证**：`cargo test -p helix-js`（289 passed / 7 ignored）、
+`cargo test -p helix-term --features integration --test integration objects`
+（5 passed）、`cargo test --workspace --lib`（983 passed / 9 ignored）、
+`cargo xtask api-check`（239 members / 20 namespaces / 31 events；
+231 implementers；docs surface 全绿）、
+`tsc --noEmit -p plugins/jsconfig.json`、`cargo fmt --all --check`、
+`cargo clippy -p helix-js -p helix-term --lib -- -D warnings`。
 
 ### Phase 4：keymap object（1–2 天）
 

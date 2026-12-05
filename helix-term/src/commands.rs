@@ -3908,6 +3908,48 @@ fn changed_file_picker(cx: &mut Context) {
     cx.push_layer(Box::new(overlaid(picker)));
 }
 
+/// 原生命令元数据（启动时注入 JS 宿主一次）。
+///
+/// 只包含静态命令与 typed 命令；宏没有静态注册表，无法在此列出。
+/// 别名也一并带上，`helix.command.get` 会按别名解析到规范名。
+pub fn serialize_native_commands() -> String {
+    use serde_json::json;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut commands = Vec::new();
+
+    for command in MappableCommand::STATIC_COMMAND_LIST {
+        if let MappableCommand::Static { name, doc, .. } = command {
+            if seen.insert(*name) {
+                commands.push(json!({
+                    "name": *name,
+                    "kind": "static",
+                    "source": "native",
+                    "doc": *doc,
+                    "aliases": [],
+                }));
+            }
+        }
+    }
+
+    for command in typed::TYPABLE_COMMAND_LIST
+        .iter()
+        .chain(typed::TERM_NATIVE_COMMAND.iter())
+    {
+        if seen.insert(command.name) {
+            commands.push(json!({
+                "name": command.name,
+                "kind": "typed",
+                "source": "native",
+                "doc": command.doc,
+                "aliases": command.aliases,
+            }));
+        }
+    }
+
+    json!({ "commands": commands }).to_string()
+}
+
 pub fn command_palette(cx: &mut Context) {
     let register = cx.register;
     let count = cx.count;

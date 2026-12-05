@@ -269,6 +269,19 @@ interface WindowInfo {
   scroll: WindowScroll | null;
 }
 
+/** 命令元数据。`source:"native"` 的命令只可列出/查询，Phase 3 里还不能通过
+ *  `helix.command.run` 执行或 `override`；JS 命令为 `source:"plugin"`。 */
+interface CommandInfo {
+  name: string;
+  kind: "static" | "typed" | "plugin";
+  source: "native" | "plugin";
+  doc: string | null;
+  /** native 命令的别名；JS 命令当前为空数组 */
+  aliases: string[];
+  /** JS 命令的注册 owner；native 命令没有此字段 */
+  owner?: string | null;
+}
+
 type HelixObjectKind =
   | "buffer"
   | "window"
@@ -1194,12 +1207,30 @@ interface Helix {
     ): void;
   };
 
+  /** 命令注册表（Phase 3）。
+   *
+   *  native 命令（static/typed）由 Rust 在启动时注入，只读；
+   *  JS 命令通过 `define` 注册、`override` 替换。native 命令暂时不能
+   *  通过 `run` 执行（Phase 3b），也不能 `override`。 */
+  command: {
+    /** native + JS 命令；隐藏的 `__mapped_*` 不列出 */
+    list(): CommandInfo[];
+    /** 按 canonical name 或 native alias 查找；不存在时 null */
+    get(name: string): CommandInfo | null;
+    /** 注册新的 JS 命令；name 与 native/已有 JS 命令冲突时 throw */
+    define(name: string, fn: (ctx: CommandContext) => void, doc?: string): CommandInfo;
+    /** 替换已有 JS 命令的实现；native 命令不可 override */
+    override(name: string, fn: (ctx: CommandContext) => void, doc?: string): CommandInfo;
+    /** 执行 JS 命令；native 命令暂不支持，会 throw（Phase 3b） */
+    run(name: string, ctx?: CommandContext): void;
+  };
+
   /** 统一对象模型（Phase 2：身份 + buffer/window 快照 + 受控写入）。
    *
    *  返回的是 `{kind,id,gen}` 引用，不是 Rust 的 Document/View/LayoutTree。
    *  buffer 的写入走 `helix.buffer.set_selection/save/set_readonly`；
    *  window 的写入走 `helix.window.focus/set_buffer/set_selection`；
-   *  command/keymap/var 仍是占位。 */
+   *  command 见 `helix.command`；keymap/var 仍是占位。 */
   objects: {
     /** 全部对象种类（即使该种类还没有实例） */
     kinds(): HelixObjectKind[];

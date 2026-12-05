@@ -160,3 +160,65 @@ async fn object_window_set_buffer_switches_view() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+// Phase 3: native 命令由 Application 启动时注入；JS 命令可 define/run，
+// native 命令走 helix.command.run 必须明确拒绝。
+#[tokio::test(flavor = "multi_thread")]
+async fn object_command_registry_has_native_and_js_commands() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("command.txt");
+    std::fs::write(&file, "hello command\n")?;
+    let plugin_path = dir.path().join("command.js");
+    std::fs::write(
+        &plugin_path,
+        r#"
+        helix.register_command("cmdcheck", () => {
+            const write = helix.command.get("write");
+            if (!write || write.source !== "native") throw new Error("native write missing");
+            const alias = helix.command.get("w");
+            if (!alias || alias.name !== "write") throw new Error("native alias missing");
+            if (helix.command.list().some((c) => c.name.startsWith("__mapped_"))) {
+                throw new Error("hidden command leaked");
+            }
+
+            let rejected = false;
+            try { helix.command.run("write"); } catch { rejected = true; }
+            if (!rejected) throw new Error("native command run should be rejected");
+
+            helix.command.define("my-command", () => {
+                helix.buffer.set_selection(helix.buffer.current_ref(), {
+                    anchor: { row: 0, col: 1 },
+                    head: { row: 0, col: 4 },
+                });
+            }, "my command");
+            const info = helix.command.get("my-command");
+            if (!info || info.source !== "plugin" || info.doc !== "my command") {
+                throw new Error("js command metadata mismatch");
+            }
+            helix.command.run("my-command");
+        });
+        "#,
+    )?;
+
+    test_key_sequences(
+        &mut AppBuilder::new().with_file(file, None).build()?,
+        vec![
+            (
+                Some(&format!(":plugin-load {}<ret>", plugin_path.display())),
+                None,
+            ),
+            (
+                Some(":cmdcheck<ret>"),
+                Some(&|app| {
+                    let (view, doc) = current_ref!(app.editor);
+                    let sel = doc.selection(view.id).primary();
+                    assert_eq!((sel.anchor, sel.head), (1, 4), "js command defined and run");
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+
+    Ok(())
+}

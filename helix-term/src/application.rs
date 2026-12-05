@@ -254,6 +254,8 @@ impl Application {
             None => Box::new(helix_js::host::JsHost::new()),
         };
         helix_js::host::set_active(&mut js_host);
+        // 原生命令元数据是静态的：启动时注入一次，`helix.command.*` 直接读缓存。
+        js_host.cache_native_commands(&crate::commands::serialize_native_commands());
 
         #[cfg(not(feature = "integration"))]
         {

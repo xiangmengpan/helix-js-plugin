@@ -1087,6 +1087,11 @@ pub fn cache_windows(st: &HostState, json: &str) {
     bump_snapshot_epoch(st);
 }
 
+/// 写入原生命令元数据（启动时一次；静态数据，不参与 snapshot epoch）。
+pub(crate) fn cache_native_commands(st: &HostState, json: &str) {
+    *st.native_commands.borrow_mut() = json.to_string();
+}
+
 /// 写入"布局用的折叠快照"(`{"<绝对路径>": [[start,end],...]}`;helix-term 每帧更新)。
 /// `helix.layout.get()` / `save()` 会把它并进布局 JSON —— 这样命名布局能带上折叠态。
 pub fn cache_layout_folds(st: &HostState, json: &str) {

@@ -1,6 +1,7 @@
 //! JavaScript plugin runtime for the Helix editor (PoC).
 
 pub mod api;
+mod command_api;
 mod commands;
 mod fuzzy;
 pub mod host;
