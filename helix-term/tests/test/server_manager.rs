@@ -315,10 +315,11 @@ async fn server_arsenal_task_install_background_file_source() -> anyhow::Result<
     let file = dir.path().join("arsenal.txt");
     std::fs::write(&file, "x\n")?;
     let managed = dir.path().join("managed");
-    let langs = dir.path().join("languages.toml");
+    let user_langs = dir.path().join("user-languages.toml");
+    let langs = managed.join("languages.toml");
     let _sm = [
         EnvGuard::new("SM_MANAGED_DIR", managed.to_string_lossy().into_owned()),
-        EnvGuard::new("SM_LANGS_TOML", langs.to_string_lossy().into_owned()),
+        EnvGuard::new("SM_LANGS_TOML", user_langs.to_string_lossy().into_owned()),
         EnvGuard::new("SM_PATH", String::new()),
         EnvGuard::new("SM_SERVER_RECIPES", String::new()),
     ];

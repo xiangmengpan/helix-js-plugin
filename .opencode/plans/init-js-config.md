@@ -1,6 +1,6 @@
 # init.js 作为统一配置入口
 
-> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成并提交（`8b3540104`，`setup.languages` / `language-servers`），grammar 定义与 `use-grammars` 已接入 setup 和 `-g fetch/build`（本轮）；Phase 3 的诊断/迁移命令已完成并提交（`d839cd150`），精确来源与 `config.toml` 弃用提示已提交（`20429a4dd`），`:config-migrate write` 写入 + 自动备份已实现并提交（`cf25eb295`）；grammar 自动安装与数据目录迁移未做。当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1022 passed / 10 ignored，helix-loader 18 passed，helix-core overlay 3 passed，config 36 passed，fmt / clippy / diff check 全绿。
+> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成并提交（`8b3540104`，`setup.languages` / `language-servers`），grammar 定义与 `use-grammars` 已接入 setup 和 `-g fetch/build`（`b8df228b5`）；Phase 3 的诊断/迁移命令已完成并提交（`d839cd150`），精确来源与 `config.toml` 弃用提示已提交（`20429a4dd`），`:config-migrate write` 写入 + 自动备份已实现并提交（`cf25eb295`）；server-manager 生成状态已迁到 data dir（`managed/languages.toml`，本轮）。grammar 自动安装仍未做；当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1022 passed / 10 ignored，helix-loader 18 passed，helix-core overlay 3 passed，config 36 passed，fmt / clippy / diff check 全绿。
 
 ## 1. 目标
 
@@ -207,7 +207,12 @@ Phase 2 已完成部分（2026-12-05，已提交 `8b3540104`；验证见文首�
 - `main` / `Application::refresh_config` 均使用带 setup 的 loader。
 - `hx -g fetch` / `hx -g build` 与 `hx --health languages` 都先读取用户级 init.js setup，再处理 grammar。
 - 单元测试：overlay 映射、按 name 合并/追加、非法形状拒绝、`use-grammars` 替换、grammar 选择；Config 测试确认语言/语法段被保留。
-- 尚未完成：普通 grammar 启动时自动安装、server-manager 数据目录迁移。
+- server-manager 生成状态已迁到 `helix_loader::managed_dir()/languages.toml`：
+  - `helix-loader` 新增 `managed_dir()` / `managed_lang_config_file()`；
+  - `user_lang_config` 在用户/受信任 workspace 之后合并生成层，保持旧“受管段最后覆盖”的语义；
+  - `rewrite_languages_toml` 只写生成文件；旧用户 `languages.toml` 里的 `# >>> helix-managed` 段会在下一次安装/卸载时一次性剥离；
+  - 用户自定义语言/同名 server 仍不覆盖，只提示手动挂接。
+- 尚未完成：普通 grammar 启动时自动安装。
 
 ## 6. Phase 3：迁移与移除 config.toml
 

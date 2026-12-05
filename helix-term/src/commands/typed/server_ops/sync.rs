@@ -133,11 +133,11 @@ pub(super) fn run(
     match server_manager::rewrite_languages_toml() {
         Ok(rw) => {
             if rw.written {
-                report.push("✓ languages.toml 已重写（重启后生效）".to_string());
+                report.push("✓ 语言挂接已重写（重启后生效）".to_string());
             }
             report.extend(rw.conflicts.iter().map(|c| format!("! {c}")));
         }
-        Err(e) => report.push(format!("✗ 写 languages.toml 失败: {e:#}")),
+        Err(e) => report.push(format!("✗ 写语言挂接失败: {e:#}")),
     }
     editor.set_status(format!("{head}: 完成（{} 项，详见 buffer）", report.len()));
     show(editor, head, &report, false)?;

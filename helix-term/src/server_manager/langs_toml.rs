@@ -94,12 +94,22 @@ pub fn apply_server_config(cfg: Option<&toml::Table>) -> Result<()> {
 // 条目(避免覆盖用户配置,只给 hint);用户自带同名 [language-server.X] → 不重复写表
 // (TOML 禁止同一 doc 重复表头)。
 
-/// languages.toml 路径:SM_LANGS_TOML 可覆写(测试隔离;否则 helix 全局配置目录)
-pub fn lang_config_file() -> PathBuf {
+/// 用户 `languages.toml` 路径：`SM_LANGS_TOML` 可覆写（测试隔离）。
+///
+/// 只用于读取用户手写内容 / 迁移旧托管段；server-manager 不再写这里。
+pub fn user_lang_config_file() -> PathBuf {
     if let Ok(p) = std::env::var("SM_LANGS_TOML") {
         return PathBuf::from(p);
     }
     helix_loader::lang_config_file()
+}
+
+/// server-manager 生成的语言挂接文件（managed 目录内）。
+///
+/// 旧实现把 `# >>> helix-managed` 段写进用户 `languages.toml`；现在只写
+/// 这个文件，loader 在用户配置之后合并。
+pub fn lang_config_file() -> PathBuf {
+    helix_loader::managed_lang_config_file()
 }
 
 /// 已安装的 registry 配方(managed/bin 在位)
@@ -511,41 +521,8 @@ fn fmt_command(spec: &registry::Spec) -> String {
     abs_bin(&p).to_string_lossy().into_owned()
 }
 
-/// 剥离旧段 → 校验用户部分 TOML 合法性 → 按已装清单重建 → 原子写回。
-pub fn rewrite_languages_toml() -> Result<LangRewrite> {
-    let path = lang_config_file();
-    let existing = match std::fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e).context("读 languages.toml"),
-    };
-    let (outside, _inner) = split_managed(&existing)?;
-    if !outside.trim().is_empty() {
-        toml::from_str::<toml::Value>(&outside)
-            .context("用户 languages.toml 语法错误,未改写(请先修复)")?;
-    }
-    let (user_langs, user_ls) = user_defined(&outside);
-    let (section, servers, conflicts) = build_section(&user_langs, &user_ls);
-    let outside_trim = outside.trim_end();
-    let mut final_text = String::new();
-    if !outside_trim.is_empty() {
-        final_text.push_str(outside_trim);
-        final_text.push_str("\n\n");
-    }
-    if !section.is_empty() {
-        final_text.push_str(&section);
-    }
-    if final_text.is_empty() && existing.is_empty() {
-        // 无用户内容且无可写条目:文件本不存在就不创建空文件
-        return Ok(LangRewrite {
-            path,
-            written: false,
-            servers,
-            conflicts,
-        });
-    }
-    // 整份(用户+生成)必须可解析,否则不写
-    toml::from_str::<toml::Value>(&final_text).context("生成结果无法解析为 TOML,未改写")?;
+/// 原子写文本（临时文件 + rename）。
+fn write_atomic(path: &Path, text: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -553,8 +530,62 @@ pub fn rewrite_languages_toml() -> Result<LangRewrite> {
         ".{}.sm.tmp",
         path.file_name().unwrap_or_default().to_string_lossy()
     ));
-    std::fs::write(&tmp, &final_text).with_context(|| format!("写 {}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).with_context(|| format!("落盘 {}", path.display()))?;
+    std::fs::write(&tmp, text).with_context(|| format!("写 {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("落盘 {}", path.display()))?;
+    Ok(())
+}
+
+/// 迁移旧用户文件：剥离 `# >>> helix-managed` 段并写回用户内容。
+///
+/// 这是唯一会修改用户 `languages.toml` 的路径，且只在检测到旧托管段时发生；
+/// 正常安装/卸载只写 managed 目录里的生成文件。
+fn strip_legacy_managed_block(user_path: &Path, outside: &str, had_block: bool) -> Result<()> {
+    if !had_block {
+        return Ok(());
+    }
+    if outside.trim().is_empty() {
+        let _ = std::fs::remove_file(user_path);
+    } else {
+        write_atomic(user_path, outside)?;
+    }
+    Ok(())
+}
+
+/// 校验用户内容 → 从用户文件剥离旧托管段 → 按已装清单重建生成文件。
+pub fn rewrite_languages_toml() -> Result<LangRewrite> {
+    let user_path = user_lang_config_file();
+    let existing = match std::fs::read_to_string(&user_path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).context("读用户 languages.toml"),
+    };
+    let (outside, inner) = split_managed(&existing)?;
+    if !outside.trim().is_empty() {
+        toml::from_str::<toml::Value>(&outside)
+            .context("用户 languages.toml 语法错误,未改写(请先修复)")?;
+    }
+    strip_legacy_managed_block(&user_path, &outside, inner.is_some())?;
+
+    let (user_langs, user_ls) = user_defined(&outside);
+    let (section, servers, conflicts) = build_section(&user_langs, &user_ls);
+    let path = lang_config_file();
+
+    if section.is_empty() {
+        // 无生成条目：移除旧生成文件，避免卸载后残留。
+        let written = path.exists();
+        if written {
+            std::fs::remove_file(&path).with_context(|| format!("移除 {}", path.display()))?;
+        }
+        return Ok(LangRewrite {
+            path,
+            written,
+            servers,
+            conflicts,
+        });
+    }
+    // 生成内容必须可解析，否则不写。
+    toml::from_str::<toml::Value>(&section).context("生成结果无法解析为 TOML,未改写")?;
+    write_atomic(&path, &section)?;
     Ok(LangRewrite {
         path,
         written: true,

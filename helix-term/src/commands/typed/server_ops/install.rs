@@ -55,7 +55,7 @@ pub(super) fn run(
         spec.bin_path().display()
     );
     if rw.written {
-        msg.push_str(" | languages.toml 已更新(重启后生效)");
+        msg.push_str(" | 语言挂接已更新(重启后生效)");
     }
     if !rw.conflicts.is_empty() {
         msg.push_str(" | 提示: ");

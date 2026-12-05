@@ -17,16 +17,9 @@ use super::version::expand_template;
 use super::Availability;
 use anyhow::{anyhow, Context as _, Result};
 
-/// 默认受管根目录:`~/.local/share/helix/managed`
+/// 默认受管根目录:data dir 下的 `helix/managed`（`SM_MANAGED_DIR` 可覆写）
 pub fn managed_root() -> PathBuf {
-    if let Ok(dir) = std::env::var("SM_MANAGED_DIR") {
-        return PathBuf::from(dir);
-    }
-    // 跨平台取 home:`HOME` 只在 Unix 有(Windows 是 `USERPROFILE`),读不到时
-    // 会静默变成 `/.local/share/…`(绝对路径但挂在根上)⇒ 受管工具全落空。
-    helix_stdx::path::home_dir()
-        .unwrap_or_default()
-        .join(".local/share/helix/managed")
+    helix_loader::managed_dir()
 }
 
 /// 某工具的受管目录(未创建)
@@ -360,7 +353,7 @@ pub fn remove(name: &str) -> Result<()> {
     remove_adhoc(name, &spec.bin_name)?;
     rewrite_languages_toml()
         .map(|_| ())
-        .map_err(|e| anyhow!("server '{name}' 已卸载,但 languages.toml 未更新: {e:#}"))
+        .map_err(|e| anyhow!("server '{name}' 已卸载,但语言挂接未更新: {e:#}"))
 }
 
 /// 卸载内核(测试/adhoc)

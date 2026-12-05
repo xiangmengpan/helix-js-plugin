@@ -6472,7 +6472,7 @@ fn server_panel(cx: &mut compositor::Context) -> anyhow::Result<()> {
                             );
                             if let Ok(rw) = server_manager::rewrite_languages_toml() {
                                 if rw.written {
-                                    msg.push_str(" | languages.toml 已更新(重启后生效)");
+                                    msg.push_str(" | 语言挂接已更新(重启后生效)");
                                 }
                                 if !rw.conflicts.is_empty() {
                                     msg.push_str(&format!(" | 提示: {}", rw.conflicts.join("; ")));

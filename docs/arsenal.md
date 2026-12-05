@@ -8,8 +8,8 @@
 
 mason 式工具市场:自绘窗框浮层主窗(居中 78%×75%,英文界面),页签式分类
 (LSP/DAP/Linter/Formatter…)、`/` 模态搜索、标记批量、版本输入、行内/底栏实时
-进度;安装/升级/卸载动作直接落到 server-manager 的受管目录与 `languages.toml`
-挂接,`:arsenal` 即点即装。UI 改版规格:docs/superpowers/specs/2026-09-07-arsenal-ui-v2-design.md。
+进度;安装/升级/卸载动作直接落到 server-manager 的受管目录与生成语言挂接
+（`managed/languages.toml`），`:arsenal` 即点即装。UI 改版规格:docs/superpowers/specs/2026-09-07-arsenal-ui-v2-design.md。
 
 ## 用法
 
@@ -113,7 +113,7 @@ JS 泵回 → **行内进度**(受管下载行显示 `pct%`)+ **底栏进度条*
 
 **并发写互斥**:后台任务(worker 批次)与 `:server install/update/remove/unmanage`、
 `:server panel` Enter 共用一把写锁(`server_manager::OP_LOCK`),任意两个写流不会
-交错(整 op 含 languages.toml 重写);后台下载中主线程写命令会阻塞到其结束——
+交错(整 op 含生成语言挂接重写);后台下载中主线程写命令会阻塞到其结束——
 **后台任务进行中建议不用 `:server` 写命令**(锁只防坏不防等,见 server-manager.md)。
 
 ## 与 `:server` / `:server panel` / `:server-manager` 关系

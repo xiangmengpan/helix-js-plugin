@@ -16,11 +16,14 @@ pub fn default_lang_config() -> toml::Value {
 pub fn user_lang_config(trust: &WorkspaceTrust) -> Result<toml::Value, toml::de::Error> {
     let global_config = crate::lang_config_file();
     let workspace_config = crate::workspace_lang_config_file();
+    // 生成层：server-manager 的受管语言挂接。放在用户配置之后合并，
+    // 保持旧行为（受管段原先追加在用户 languages.toml 末尾）。
+    let managed_config = crate::managed_lang_config_file();
 
     let files = if trust.query_current(TrustQuery::LocalConfig).is_trusted() {
-        vec![global_config, workspace_config]
+        vec![global_config, workspace_config, managed_config]
     } else {
-        vec![global_config]
+        vec![global_config, managed_config]
     };
 
     let config = files

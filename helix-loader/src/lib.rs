@@ -140,6 +140,25 @@ pub fn data_dir() -> PathBuf {
     path
 }
 
+/// server-manager 的受管安装目录（二进制、缓存、生成的语言挂接）。
+///
+/// `SM_MANAGED_DIR` 是测试与高级用户的覆写入口；生产默认放在 data dir，
+/// 与用户 `config_dir` 分离。
+pub fn managed_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("SM_MANAGED_DIR") {
+        return PathBuf::from(dir);
+    }
+    data_dir().join("managed")
+}
+
+/// server-manager 生成的语言挂接文件。
+///
+/// 只由 server-manager 写入；loader 会在用户 `languages.toml` 之后合并它，
+/// 因此用户配置文件不再被安装/卸载操作修改。
+pub fn managed_lang_config_file() -> PathBuf {
+    managed_dir().join("languages.toml")
+}
+
 pub fn config_file() -> PathBuf {
     CONFIG_FILE.get().map(|path| path.to_path_buf()).unwrap()
 }

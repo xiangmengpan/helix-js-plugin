@@ -34,7 +34,7 @@ pub(super) fn run(editor: &mut Editor) -> anyhow::Result<()> {
         }
     }
     let msg = format!(
-        "server-manager: {}/{} 受管/配方;本机已有 {};managed dir: {}\n已装(受管): {}\n本机: {}\nlanguages.toml: {}",
+        "server-manager: {}/{} 受管/配方;本机已有 {};managed dir: {}\n已装(受管): {}\n本机: {}\n生成的语言挂接: {}",
         managed_rows.len(),
         all.len(),
         local_rows.len(),

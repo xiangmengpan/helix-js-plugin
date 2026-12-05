@@ -9,7 +9,8 @@
 > 设计规格:docs/superpowers/specs/2026-09-05-server-manager-design.md
 
 mason 式工具管理器:统一注册表 + 下载安装/升级/卸载(mirror 支持 + sha256 校验)+
-自动把受管 LSP/DAP 接进 `languages.toml`(标记段),开箱即用。
+自动把受管 LSP/DAP 接进 `managed/languages.toml`(生成层),开箱即用。
+用户的 `languages.toml` 不再被安装/卸载改写。
 
 ## 命令族
 
@@ -22,7 +23,7 @@ mason 式工具管理器:统一注册表 + 下载安装/升级/卸载(mirror 支
 :server update [name]           # 无 name = 更新全部已装
 :server remove <name>
 :server unmanage <name>         # 停用/恢复某"本地已有"工具的自动挂接(toggle)
-:server status                  # 受管/本机已有统计/版本/languages.toml 路径
+:server status                  # 受管/本机已有统计/版本/生成语言挂接路径
 ```
 
 JS API:`helix.server.list/search/install/update/remove/status`(经
@@ -39,7 +40,7 @@ upgradable/bin/source/needs_version(完整说明见 arsenal 文档)。
 
 ## 并发写互斥
 
-> managed/ 与 `languages.toml` 的**写流共用一把锁**(`server_manager::OP_LOCK`),任意两个
+> managed/ 与生成语言挂接的**写流共用一把锁**(`server_manager::OP_LOCK`),任意两个
 > 不会交错:后台 `helix.server.task` worker 批次(`commands/server_tasks.rs::run_batch` 整批
 > 持锁)与主线程 `:server install/update/remove/unmanage` 写臂、`:server panel` Enter
 > 分支(各含整 op 与 rewrite)。
@@ -67,7 +68,7 @@ homepage = "https://example.com"
   受管已装 → 提示用 update;缺失才真正下载安装。
 - `server update`:只升级受管安装;local 报"不走 server manager 升级"。
 - `server remove`:只卸载受管;local 报错并提示用 `unmanage`。
-- languages.toml 重建会把 local server 也挂接(写实际 PATH 绝对路径),
+- 生成语言挂接重建会把 local server 也挂接(写实际 PATH 绝对路径),
   环境变量 `SM_PATH` 可覆写探测路径列表(空 = 禁用;测试用)。
 - `server unmanage <name>`:把该 local 加入停用名单(`<managed>/ignored.txt`),
   重建后不再挂接;再跑一次恢复。用户语言已在标记外自定义时本就跳过挂接。
@@ -85,22 +86,26 @@ fsharp/c-sharp/go/rust/python/c/cpp 等 + java/kotlin/swift/scala/dart/zig/haske
 erlang/elixir/lua/r/julia/nim/clojure/latex/powershell/hcl/markdown/perl):
 
 - `cmd = "npm|pip3|gem|dotnet"` + args:包管理器 Tool,一键可装(需对应运行时 node/python/
-  ruby/dotnet + 网络/镜像;产物落 `managed/<name>/bin`,自动接 languages.toml)。
+  ruby/dotnet + 网络/镜像;产物落 `managed/<name>/bin`,自动更新生成语言挂接)。
 - `url = ""`:说明型占位(需官方安装器/平台资产),列表显示 no source,`description` 给安装引导。
 
 增删配方 = 编辑该文件追加/删除一段,零重编译。
 
 ## 目录布局
 
-- 受管根目录 `~/.local/share/helix/managed/`
+- 受管根目录：data dir 下的 `helix/managed/`（Linux 默认
+  `~/.local/share/helix/managed/`）
   - `<name>/` 安装产物;`bin/<name>` 可执行软链(把 `<managed>/bin` 加入 PATH
     后终端里也能直接用)
+  - `languages.toml`：server-manager 生成的受管语言挂接，loader 在用户
+    `languages.toml` 之后合并
   - 测试可用环境变量 `SM_MANAGED_DIR` 覆写根目录、`SM_LANGS_TOML` 覆写
-    languages.toml 路径(勿在生产使用)
-- languages.toml:受管内容写在
-  `# >>> helix-managed` … `# <<< helix-managed` 标记段之间,整段由管理器重建;
-  段外用户手写内容逐字节保留。**语言已被你在段外自定义时,管理器不生成该语言
-  条目**(避免覆盖),只提示手动挂接 `language-servers`/`debugger`。
+    用户 languages.toml 路径(勿在生产使用)
+- 用户的 `languages.toml`：只存手写内容，安装/卸载**不再改写**。旧版本留下的
+  `# >>> helix-managed` … `# <<< helix-managed` 标记段会在下一次 install/update/
+  remove 时迁移移除，生成内容转到 `managed/languages.toml`。
+  **语言已被你自定义时,管理器不生成该语言条目**(避免覆盖),只提示手动挂接
+  `language-servers`/`debugger`。
 
 ## 配置(config.toml)
 
@@ -123,7 +128,7 @@ kind = "lsp"      # lsp | dap | linter | formatter(默认 lsp;dap 生成 [[langu
 languages = ["rust"]   # 挂接的语言(生成 [[language]] 条目引用)
 ```
 
-安装/卸载自动重写 `languages.toml` 标记段;**重启编辑器后新 LSP/DAP 生效**
+安装/卸载自动重写 `managed/languages.toml` 生成层;**重启编辑器后新 LSP/DAP 生效**
 (运行时语言配置在启动时加载)。已装再 `install` 会报错提示改走 `update`;
 `remove` 正在使用的 server 只删配置,不杀进程,重启后不再启动。
 
