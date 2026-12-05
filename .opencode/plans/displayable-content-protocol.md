@@ -857,7 +857,7 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
   `test::content` **7 passed**；`test::pane_modes` **25 passed**；
   `cargo xtask api-check` **256 members / 22 namespaces / 36 events**、
   248 实现函数；`tsc`、`cargo fmt --all --check`、clippy 通过；
-  完整 `cargo integration-test` **513 passed / 4 failed / 517 total**（265.54s），
+  完整 `cargo integration-test` **514 passed / 4 failed / 518 total**（269.61s），
   4 个失败均为已知既存：`plugin_input_multiline_enter_newline_and_line_move`、
   `server_arsenal_batch_two_installs`、`server_arsenal_ui_smoke`、
   `server_arsenal_wide_desc_truncated_inside_frame`；全部内容协议测试通过。
@@ -867,7 +867,8 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
   覆盖列表、描述、隐藏内容与 pane 关系。
 - 焦点：Application 每帧渲染前调用 `sync_content_focus`，按活动 `ContentId` 变化
   调用一次 `on_blur`/`on_focus`，并发出 `content-blur`/`content-focus` 事件；
-  `content_focus_and_blur_fire_once_per_switch` 覆盖 editor↔buffer 切换。
+  `content_focus_and_blur_fire_once_per_switch` 覆盖 editor↔buffer 切换；
+  全量集成跑完后为 514/518（4 个已知既存失败）。
 - 未完成/留待后续：内容不可跨 pane 共享；隐藏内容不跨重启持久化。
 
 ### Phase D：可选 `BufferLike`（v1 已完成 2026-12-05）
