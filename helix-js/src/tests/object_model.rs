@@ -392,6 +392,66 @@ fn window_writes_are_queued_and_stale_refs_rejected() {
 }
 
 #[test]
+#[ignore = "manual benchmark: 100 buffers / 50 panes; run with --ignored --nocapture"]
+fn object_registry_large_snapshot_bench() {
+    use crate::objects::{ObjectKey, ObjectKind, ObjectRef, ObjectRegistry};
+    use std::time::{Duration, Instant};
+
+    let buffers: Vec<_> = (1..=100)
+        .map(|id| {
+            serde_json::json!({
+                "id": id,
+                "path": format!("/tmp/{id}.txt"),
+                "name": format!("{id}.txt"),
+                "dirty": id % 3 == 0,
+                "readonly": id % 11 == 0,
+                "language": "rust",
+            })
+        })
+        .collect();
+    let panes: Vec<_> = (0..50)
+        .map(|id| {
+            serde_json::json!({
+                "id": id,
+                "kind": if id % 5 == 0 { "EditorView" } else { "BufferLeaf" },
+                "place": "tiled",
+                "focused": id == 0,
+                "fixed": false,
+                "pinned": false,
+                "buffer_id": (id % 100) + 1,
+            })
+        })
+        .collect();
+    let buffers = serde_json::json!({"current": 1, "buffers": buffers}).to_string();
+    let panes = serde_json::json!({"panes": panes}).to_string();
+
+    let mut registry = ObjectRegistry::default();
+    registry.reconcile(1, &buffers, "", &panes);
+    let object = ObjectRef {
+        kind: ObjectKind::Buffer,
+        key: ObjectKey::Num(1),
+        generation: 1,
+    };
+
+    let start = Instant::now();
+    for _ in 0..1000 {
+        std::hint::black_box(registry.list(ObjectKind::Buffer));
+        std::hint::black_box(registry.describe(&object).unwrap());
+        std::hint::black_box(registry.relations(&object).unwrap());
+    }
+    let elapsed = start.elapsed();
+    println!(
+        "object_registry_large_snapshot_bench: 100 buffers / 50 panes, \
+         1000 x (list + describe + relations) = {elapsed:?} ({:?}/iteration)",
+        elapsed / 1000
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "object reads regressed: {elapsed:?} for 1000 iterations"
+    );
+}
+
+#[test]
 fn stale_buffer_ref_rejects_writes() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();

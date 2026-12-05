@@ -1,6 +1,6 @@
 # Helix 统一对象模型实施计划
 
-> 状态：执行中。计划已迁移到本仓库 `.opencode/plans/`；**Phase 0、Phase 1、Phase 2、Phase 3、Phase 4、Phase 5 已实现**（2026-12-05），Phase 6 待做。
+> 状态：已完成。计划已迁移到本仓库 `.opencode/plans/`；**Phase 0–6 已实现**（2026-12-05）。Phase 6 的完整集成测试有 4 个既存失败，已用 Phase 3 基线复现确认，与对象模型改动无关。
 >
 > 目标：先建立 **JS 脚本层统一对象模型 v1**（buffer / window / pane 的稳定引用、关系、读取与受控写入），再逐步把 command / keymap / var 纳入同一套身份与注册体系。
 >
@@ -813,13 +813,26 @@ variable；`object-change` 事件留到 Phase 6。
 `tsc --noEmit -p plugins/jsconfig.json`、`cargo fmt --all --check`、
 `cargo clippy -p helix-js -p helix-term --lib -- -D warnings`。
 
-### Phase 6：文档、类型、性能与收尾（1 天）
+### Phase 6：文档、类型、性能与收尾（已完成）
 
 - `plugins/helix.d.ts` 全量更新。
 - `docs/api/objects.md` + `docs/README.md` 索引。
 - `cargo xtask api-check`、`tsc --noEmit -p plugins/jsconfig.json`、`cargo xtask docgen`。
 - 微基准：100 buffers / 50 panes 下 `list/describe/relations` 耗时；确认不在每帧解析。
+  - 新增 `object_registry_large_snapshot_bench`（`#[ignore]`，手动跑）：
+    100 buffers / 50 panes，1000 次 `list + describe + relations`，
+    debug 构建 **156.7–177.3 ms**（约 **157–177 µs/次**，随机器波动）。
+  - 读取路径只在 JS 调用时按 `snapshot_epoch` 惰性 reconcile；每帧只 bump epoch。
 - 检查无 `CHANGELOG.md` / `runtime/` 改动。
+- 最终跑 `cargo integration-test`（带 `--features integration`，避免假绿）。
+  - 结果：**505 / 509 通过**，4 个失败均在 Phase 3 基线
+    `0a4b6470a` 的独立 worktree 中同样复现，与对象模型改动无关：
+    - `plugin_input_multiline_enter_newline_and_line_move`：popup 自动聚焦
+      首输入（`29606544e`）后测试仍按旧行为发送 `<tab>`，属于过期测试；
+    - `server_arsenal_ui_smoke`：行宽截断后断言完整 `rust-analyzer` 文本；
+    - `server_arsenal_batch_two_installs`：等待安装完成超时；
+    - `server_arsenal_wide_desc_truncated_inside_frame`：`q` 未关闭 market popup。
+  - 7 个 `test::objects::*` 全部通过。未把完整集成标为绿色。
 
 ---
 
