@@ -1075,10 +1075,16 @@ pub fn cache_buffers(st: &HostState, json: &str) {
     st.serialized.set((b + 1, d));
 }
 
-/// 标记 buffers/panes 快照已变化。对象注册表在 JS 读取时按这个版本惰性对账。
+/// 标记 buffers/windows/panes 快照已变化。对象注册表在 JS 读取时按这个版本惰性对账。
 pub(crate) fn bump_snapshot_epoch(st: &HostState) {
     st.snapshot_epoch
         .set(st.snapshot_epoch.get().wrapping_add(1));
+}
+
+/// 写入窗口（View）快照；`helix.window.*` 与对象关系查询读取。
+pub fn cache_windows(st: &HostState, json: &str) {
+    *st.windows.borrow_mut() = json.to_string();
+    bump_snapshot_epoch(st);
 }
 
 /// 写入"布局用的折叠快照"(`{"<绝对路径>": [[start,end],...]}`;helix-term 每帧更新)。

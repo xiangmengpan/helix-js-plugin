@@ -6662,6 +6662,89 @@ pub fn serialize_buffers(editor: &helix_view::Editor) -> String {
     serde_json::json!({ "current": current.as_u64(), "buffers": buffers }).to_string()
 }
 
+/// 窗口（`View`）快照：`helix.window.*` 与对象关系查询的唯一数据源。
+///
+/// 只做 O(打开窗口数) 的元数据序列化，不复制文本。`pane_id` 只有 `BufferLeaf`
+/// 才有；主 `EditorView` 渲染的未认领窗口为 `null`（见 `docs/api/objects.md`）。
+pub fn serialize_windows(
+    editor: &helix_view::Editor,
+    layout: &crate::ui::layout::LayoutTree,
+) -> String {
+    use helix_core::Rope;
+
+    fn pos(text: &Rope, offset: usize) -> serde_json::Value {
+        let offset = offset.min(text.len_chars());
+        let row = text.char_to_line(offset);
+        let col = offset.saturating_sub(text.line_to_char(row));
+        serde_json::json!({ "row": row, "col": col })
+    }
+
+    fn range(text: &Rope, range: helix_core::Range) -> serde_json::Value {
+        serde_json::json!({
+            "anchor": pos(text, range.anchor),
+            "head": pos(text, range.head),
+        })
+    }
+
+    let mut pane_of_view = std::collections::HashMap::new();
+    for leaf in layout.leaf_ids() {
+        if let Some(view_id) = layout.view_id_of(leaf) {
+            pane_of_view.insert(view_id, leaf);
+        }
+    }
+    for float in layout.floats() {
+        if let Some(view_id) = layout.view_id_of(float.id) {
+            pane_of_view.insert(view_id, float.id);
+        }
+    }
+
+    let windows: Vec<_> = editor
+        .tree
+        .views()
+        .map(|(view, focused)| {
+            let doc = editor.documents.get(&view.doc);
+            let selection = doc.map(|doc| {
+                let text = doc.text();
+                let selection = doc.selection(view.id);
+                serde_json::json!({
+                    "anchor": pos(text, selection.primary().anchor),
+                    "head": pos(text, selection.primary().head),
+                    "ranges": selection.ranges().iter().map(|r| range(text, *r)).collect::<Vec<_>>(),
+                    "primary": selection.primary_index(),
+                })
+            });
+            let scroll = doc.map(|doc| {
+                let offset = doc.view_offset(view.id);
+                serde_json::json!({
+                    "anchor": offset.anchor,
+                    "horizontal": offset.horizontal_offset,
+                    "vertical": offset.vertical_offset,
+                })
+            });
+            serde_json::json!({
+                "id": view.id.as_u64(),
+                "buffer_id": view.doc.as_u64(),
+                "pane_id": pane_of_view.get(&view.id),
+                "focused": focused,
+                "area": {
+                    "x": view.area.x,
+                    "y": view.area.y,
+                    "w": view.area.width,
+                    "h": view.area.height,
+                },
+                "selection": selection,
+                "scroll": scroll,
+            })
+        })
+        .collect();
+
+    let current = editor
+        .tree
+        .try_get(editor.tree.focus)
+        .map(|view| view.id.as_u64());
+    serde_json::json!({ "current": current, "windows": windows }).to_string()
+}
+
 /// 当前文档诊断序列化:[{line, message, severity, code, source}]。
 /// severity 映射 "error"/"warning"/"info"/"hint"(无显式 severity 时按 Warning)。
 /// 每帧由 application.render 写入 helix-js 缓存(diagnostics 读取)。

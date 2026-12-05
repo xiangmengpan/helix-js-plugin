@@ -1,6 +1,6 @@
 # Helix 统一对象模型实施计划
 
-> 状态：执行中。计划已迁移到本仓库 `.opencode/plans/`；**Phase 0、Phase 1 已实现**（2026-12-05），Phase 2+ 待做。
+> 状态：执行中。计划已迁移到本仓库 `.opencode/plans/`；**Phase 0、Phase 1、Phase 2 已实现**（2026-12-05），Phase 3+ 待做。
 >
 > 目标：先建立 **JS 脚本层统一对象模型 v1**（buffer / window / pane 的稳定引用、关系、读取与受控写入），再逐步把 command / keymap / var 纳入同一套身份与注册体系。
 >
@@ -678,7 +678,7 @@ docs/plugin-api.md（如果索引需要）
 `helix-js/src/tests/object_model.rs`、`helix-term/tests/test/objects.rs`、`docs/api/objects.md`、
 `plugins/helix.d.ts`。
 
-### Phase 2：window / pane handle 与关系（2–3 天）
+### Phase 2：window / pane handle 与关系（已完成）
 
 - 新增 `serialize_windows(editor, layout_tree)`：
   - `id/buffer_id/pane_id/area/focused/selection/scroll`；
@@ -700,6 +700,22 @@ docs/plugin-api.md（如果索引需要）
   - 关闭 buffer / pane / window 后 stale。
 
 **完成标准（v1 交付）**：`buffer/window/pane` 的 `ref/list/get/describe/relations` 可用；现有 API 不变；关系在主要布局形态下正确。
+
+**实际落点**：`helix-view/src/lib.rs`（`ViewId::as_u64/from_u64`）、
+`helix-js/src/host.rs`（`windows` 缓存）、`helix-js/src/state.rs`
+（`cache_windows` + epoch）、`helix-js/src/objects/mod.rs`（window ingest/current/relations）、
+`helix-js/src/objects_api.rs`（window/pane 入口）、`helix-js/src/types.rs`
+（`WindowFocus/WindowSetBuffer/WindowSetSelection`）、`helix-term/src/application.rs`
+（每帧 `cache_windows`）、`helix-term/src/commands/typed.rs`（`serialize_windows`）、
+`helix-term/src/compositor.rs`（pane 快照 `view_id`）、
+`helix-term/src/commands/typed/ui_requests/object.rs`（window 写操作）、
+`helix-js/src/tests/object_model.rs`、`helix-term/tests/test/objects.rs`、
+`docs/api/objects.md`、`docs/plugin-api.md`、`plugins/helix.d.ts`。
+
+**验证**：`cargo test -p helix-js object_model`（8 passed）、
+`cargo test -p helix-term --features integration --test integration objects`（4 passed）、
+`cargo xtask api-check`（234 members / 19 namespaces / 31 events；226 implementers）、
+`tsc --noEmit -p plugins/jsconfig.json`、`cargo fmt --all --check`。
 
 ### Phase 3：command registry（1–2 天）
 

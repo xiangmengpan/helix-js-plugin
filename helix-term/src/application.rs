@@ -751,6 +751,13 @@ impl Application {
         let buffers_json = crate::commands::typed::serialize_buffers(&self.editor);
         if let Some(host) = self.js_host.as_deref_mut() {
             host.cache_buffers(&buffers_json);
+            // 窗口快照：与 buffers 同一条理由（JS 同步读），每帧写；
+            // 只含元数据，不复制文本。`pane_id` 来自当前布局树。
+            let windows_json = crate::commands::typed::serialize_windows(
+                &self.editor,
+                self.compositor.layout_tree(),
+            );
+            host.cache_windows(&windows_json);
             // 折叠快照（当前文档；`helix.fold.list()` 读它）。
             // 与 buffers 同一条理由：JS 侧读取是同步的，只能每帧写。
             let folds_json = crate::commands::typed::serialize_folds(&self.editor);

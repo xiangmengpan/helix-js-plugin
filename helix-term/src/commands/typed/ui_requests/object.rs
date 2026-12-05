@@ -1,13 +1,17 @@
-//! 统一对象模型的写操作（Phase 1）。
+//! 对象模型写操作：`helix.buffer.*` / `helix.window.*` 的受控写入。
 //!
-//! 这些操作来自 `helix.buffer.set_selection/save/set_readonly`。JS 侧只入队
-//! `UiRequest::ObjectOp`，这里在主线程的 `Editor` 上应用；不把 `Document`
+//! JS 只能发 `UiRequest::ObjectOp`，这里在主线程的 `Editor` 上应用；不把 `Document`
 //! 或 `Rope` 暴露给 boa。
+//!
+//! 所有命令都先校验引用/目标是否存在，再调用 `Editor` 的既有语义；失败只设置状态栏
+//! 错误，不 panic。
 
 use super::*;
 
 use helix_core::{Range, Selection, SmallVec};
-use helix_js::ObjectOp;
+use helix_js::{BufferSelection, ObjectOp};
+use helix_view::editor::Action;
+use helix_view::ViewId;
 
 fn find_document(editor: &Editor, id: u64) -> Option<helix_view::DocumentId> {
     editor
@@ -15,6 +19,44 @@ fn find_document(editor: &Editor, id: u64) -> Option<helix_view::DocumentId> {
         .keys()
         .copied()
         .find(|doc_id| doc_id.as_u64() == id)
+}
+
+fn find_view(editor: &Editor, id: u64) -> Option<ViewId> {
+    editor
+        .tree
+        .views()
+        .find(|(view, _)| view.id.as_u64() == id)
+        .map(|(view, _)| view.id)
+}
+
+fn build_selection(text: &helix_core::Rope, selections: &[BufferSelection]) -> Selection {
+    let mut ranges: SmallVec<[Range; 1]> = selections
+        .iter()
+        .map(|selection| {
+            let anchor = pos_to_char(text, selection.anchor.0, selection.anchor.1);
+            let head = pos_to_char(text, selection.head.0, selection.head.1);
+            Range::new(anchor, head)
+        })
+        .collect();
+    if ranges.len() == 1 {
+        let range = ranges.pop().expect("one selection range");
+        Selection::single(range.anchor, range.head)
+    } else {
+        ranges.sort_unstable_by_key(Range::from);
+        let primary = ranges.len() - 1;
+        Selection::new(ranges, primary)
+    }
+}
+
+fn apply_selection(editor: &mut Editor, view_id: ViewId, selections: &[BufferSelection]) -> bool {
+    let Some(view) = editor.tree.try_get(view_id) else {
+        return false;
+    };
+    let doc_id = view.doc;
+    let doc = doc_mut!(editor, &doc_id);
+    let selection = build_selection(doc.text(), selections);
+    doc.set_selection(view_id, selection);
+    true
 }
 
 pub(crate) fn handle_object_op(req: helix_js::ObjectOpReq) -> anyhow::Result<()> {
@@ -35,25 +77,7 @@ pub(crate) fn handle_object_op(req: helix_js::ObjectOpReq) -> anyhow::Result<()>
                 ));
                 return;
             };
-            let doc = doc_mut!(editor, &doc_id);
-            let text = doc.text();
-            let mut ranges: SmallVec<[Range; 1]> = selections
-                .iter()
-                .map(|selection| {
-                    let anchor = pos_to_char(text, selection.anchor.0, selection.anchor.1);
-                    let head = pos_to_char(text, selection.head.0, selection.head.1);
-                    Range::new(anchor, head)
-                })
-                .collect();
-            let selection = if ranges.len() == 1 {
-                let range = ranges.pop().expect("one selection range");
-                Selection::single(range.anchor, range.head)
-            } else {
-                ranges.sort_unstable_by_key(Range::from);
-                let primary = ranges.len() - 1;
-                Selection::new(ranges, primary)
-            };
-            doc.set_selection(view_id, selection);
+            apply_selection(editor, view_id, &selections);
         }
         ObjectOp::BufferSave { id } => {
             let Some(doc_id) = find_document(editor, id) else {
@@ -75,6 +99,34 @@ pub(crate) fn handle_object_op(req: helix_js::ObjectOpReq) -> anyhow::Result<()>
                 return;
             };
             doc_mut!(editor, &doc_id).readonly_forced = on;
+        }
+        ObjectOp::WindowFocus { id } => {
+            let Some(view_id) = find_view(editor, id) else {
+                editor.set_error(format!("window.focus: no window with id {id}"));
+                return;
+            };
+            editor.focus(view_id);
+        }
+        ObjectOp::WindowSetBuffer { id, buffer_id } => {
+            let Some(view_id) = find_view(editor, id) else {
+                editor.set_error(format!("window.set_buffer: no window with id {id}"));
+                return;
+            };
+            let Some(doc_id) = find_document(editor, buffer_id) else {
+                editor.set_error(format!("window.set_buffer: no buffer with id {buffer_id}"));
+                return;
+            };
+            editor.focus(view_id);
+            editor.switch(doc_id, Action::Replace);
+        }
+        ObjectOp::WindowSetSelection { id, selections } => {
+            let Some(view_id) = find_view(editor, id) else {
+                editor.set_error(format!("window.set_selection: no window with id {id}"));
+                return;
+            };
+            if !apply_selection(editor, view_id, &selections) {
+                editor.set_error(format!("window.set_selection: window {id} disappeared"));
+            }
         }
     });
     Ok(())

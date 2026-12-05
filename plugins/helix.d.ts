@@ -243,6 +243,32 @@ interface BufferSelection {
   head: BufferSelectionPosition;
 }
 
+/** 窗口（View）快照。`pane_id` 仅 BufferLeaf 有；主 EditorView 渲染的窗口为 null。 */
+interface WindowScroll {
+  /** 视口首字符的 char 偏移 */
+  anchor: number;
+  horizontal: number;
+  vertical: number;
+}
+
+interface WindowSelection extends BufferSelection {
+  /** 全部选区（含主选区） */
+  ranges: BufferSelection[];
+  /** 主选区在 ranges 中的下标 */
+  primary: number;
+}
+
+interface WindowInfo {
+  id: number;
+  buffer_id: number;
+  /** 仅 BufferLeaf 有；未认领窗口 / EditorView / 面板 / 终端为 null */
+  pane_id: number | null;
+  focused: boolean;
+  area: { x: number; y: number; w: number; h: number };
+  selection: WindowSelection | null;
+  scroll: WindowScroll | null;
+}
+
 type HelixObjectKind =
   | "buffer"
   | "window"
@@ -1141,11 +1167,39 @@ interface Helix {
     set_readonly(ref: HelixObjectRef, on: boolean): void;
   };
 
-  /** 统一对象模型（Phase 1：身份 + 只读快照 + buffer 受控写入）。
+  /** 窗口（`View`）对象。窗口是编辑视口，pane 是布局槽，二者不是 1:1。 */
+  window: {
+    /** 全部窗口引用；未缓存过快照时为空数组 */
+    list(): HelixObjectRef[];
+    /** 当前焦点窗口；没有窗口时 null */
+    current(): HelixObjectRef | null;
+    /** 按 id 取引用；不存在/已关闭时 null（`ref` 的别名） */
+    get(id: number): HelixObjectRef | null;
+    /** 按数字 id 取引用；不存在/已关闭时 null */
+    ref(id: number): HelixObjectRef | null;
+    /** 等价于 `objects.describe`，但要求 kind 为 window；过期引用会 throw。 */
+    describe(
+      ref: HelixObjectRef,
+    ): WindowInfo & HelixObjectRef & { alive: true };
+    /** 聚焦该窗口（走 ObjectOp，主线程应用） */
+    focus(ref: HelixObjectRef): void;
+    /** 把该窗口切到指定 buffer（buffer 引用或数字 id） */
+    set_buffer(ref: HelixObjectRef, buffer: HelixObjectRef | number): void;
+    /** 该窗口当前主选区；没有文档时 null */
+    selection(ref: HelixObjectRef): WindowSelection | null;
+    /** 按 ViewId 精确写该窗口的选区；行/列均 0-based，列按字符计。 */
+    set_selection(
+      ref: HelixObjectRef,
+      selection: BufferSelection | BufferSelection[],
+    ): void;
+  };
+
+  /** 统一对象模型（Phase 2：身份 + buffer/window 快照 + 受控写入）。
    *
    *  返回的是 `{kind,id,gen}` 引用，不是 Rust 的 Document/View/LayoutTree。
    *  buffer 的写入走 `helix.buffer.set_selection/save/set_readonly`；
-   *  window/command/keymap/var 仍是占位。 */
+   *  window 的写入走 `helix.window.focus/set_buffer/set_selection`；
+   *  command/keymap/var 仍是占位。 */
   objects: {
     /** 全部对象种类（即使该种类还没有实例） */
     kinds(): HelixObjectKind[];
@@ -1153,7 +1207,7 @@ interface Helix {
     list(kind: HelixObjectKind): HelixObjectRef[];
     /** 按 id 取引用；不存在/已关闭时 null */
     get(kind: HelixObjectKind, id: number | string): HelixObjectRef | null;
-    /** 当前焦点对象；buffer 取当前文档，pane 取 focused=true 的叶子，其余暂为 null */
+    /** 当前焦点对象；buffer 取当前文档，window/pane 取 focused=true 的那个，其余暂为 null */
     current(kind: HelixObjectKind): HelixObjectRef | null;
     /** 快照字段 + `kind/id/gen/alive`；过期引用会 throw */
     describe(
@@ -1161,7 +1215,7 @@ interface Helix {
     ): HelixObjectRef & Record<string, unknown> & { alive: true };
     /** 引用是否仍有效；过期引用返回 false，不 throw */
     alive(ref: HelixObjectRef): boolean;
-    /** 尽力而为的关系；窗口关系要等 Phase 2 的 window 快照 */
+    /** 关系查询（buffer/window/pane 通过快照字段 join；command/keymap/var 暂为空） */
     relations(ref: HelixObjectRef): HelixObjectRelations;
   };
 
@@ -1275,6 +1329,12 @@ interface Helix {
     //     `helix.split(dir, {terminal|panel})`;要统一创建入口用上面 `open({place, content})`。
     /** 该 pane 的详情（与 `list()` 的单项同构） */
     info(id: number): { id: number; kind: string; place: string; focused: boolean } | null;
+    /** 按布局叶子/组 id 取稳定引用；不存在时 null。 */
+    ref(id: number): HelixObjectRef | null;
+    /** 等价于 `objects.describe`，但要求 kind 为 pane；过期引用会 throw。 */
+    describe(
+      ref: HelixObjectRef,
+    ): HelixObjectRef & Record<string, unknown> & { alive: true };
     /** 提到最前（浮窗层序 / 堆叠可见位） */
     raise(id: number): void;
     /** 固定：更新时跳过（堆叠成员用） */

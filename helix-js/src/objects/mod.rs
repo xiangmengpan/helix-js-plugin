@@ -96,6 +96,12 @@ struct ObjectEntry {
     value: Value,
 }
 
+fn push_unique(list: &mut Vec<Value>, value: Value) {
+    if !list.contains(&value) {
+        list.push(value);
+    }
+}
+
 /// 宿主侧的对象注册表。快照 epoch 变了才重新对账，JS 调用时才做，
 /// 不在 helix-term 的每帧路径上解析 JSON。
 #[derive(Default)]
@@ -174,13 +180,14 @@ impl ObjectRegistry {
         }
     }
 
-    pub(crate) fn reconcile(&mut self, epoch: u64, buffers: &str, panes: &str) {
+    pub(crate) fn reconcile(&mut self, epoch: u64, buffers: &str, windows: &str, panes: &str) {
         if !self.needs_reconcile(epoch) {
             return;
         }
         self.ready = true;
         self.epoch = epoch;
         self.ingest(ObjectKind::Buffer, buffers, "buffers");
+        self.ingest(ObjectKind::Window, windows, "windows");
         self.ingest(ObjectKind::Pane, panes, "panes");
     }
 
@@ -216,16 +223,16 @@ impl ObjectRegistry {
     pub(crate) fn current(&self, kind: ObjectKind, current_buffer: Option<u64>) -> Option<Value> {
         match kind {
             ObjectKind::Buffer => current_buffer.and_then(|id| self.get(kind, &ObjectKey::Num(id))),
-            ObjectKind::Pane => {
-                let mut panes: Vec<(&ObjectKey, &ObjectEntry)> = self
+            ObjectKind::Pane | ObjectKind::Window => {
+                let mut objects: Vec<(&ObjectKey, &ObjectEntry)> = self
                     .entries
                     .iter()
                     .filter_map(|((entry_kind, key), entry)| {
-                        (*entry_kind == ObjectKind::Pane && entry.alive).then_some((key, entry))
+                        (*entry_kind == kind && entry.alive).then_some((key, entry))
                     })
                     .collect();
-                panes.sort_by(|a, b| a.0.cmp(b.0));
-                panes
+                objects.sort_by(|a, b| a.0.cmp(b.0));
+                objects
                     .into_iter()
                     .find(|(_, entry)| {
                         entry
@@ -305,29 +312,62 @@ impl ObjectRegistry {
         let entry = self.ensure_alive(object)?;
         let id = object.key.to_json();
         let mut buffer_ids: Vec<Value> = Vec::new();
-        let window_ids: Vec<Value> = Vec::new();
+        let mut window_ids: Vec<Value> = Vec::new();
         let mut pane_ids: Vec<Value> = Vec::new();
 
         match object.kind {
             ObjectKind::Buffer => {
-                buffer_ids.push(id.clone());
+                push_unique(&mut buffer_ids, id.clone());
                 for ((kind, key), candidate) in &self.entries {
-                    if *kind == ObjectKind::Pane
-                        && candidate.alive
-                        && candidate.value.get("buffer_id") == Some(&id)
-                    {
-                        pane_ids.push(key.to_json());
+                    if !candidate.alive {
+                        continue;
+                    }
+                    match kind {
+                        ObjectKind::Window if candidate.value.get("buffer_id") == Some(&id) => {
+                            push_unique(&mut window_ids, key.to_json());
+                            if let Some(pane_id) =
+                                candidate.value.get("pane_id").and_then(Value::as_u64)
+                            {
+                                push_unique(&mut pane_ids, json!(pane_id));
+                            }
+                        }
+                        ObjectKind::Pane if candidate.value.get("buffer_id") == Some(&id) => {
+                            push_unique(&mut pane_ids, key.to_json());
+                        }
+                        _ => {}
                     }
                 }
             }
+            ObjectKind::Window => {
+                if let Some(buffer_id) = entry.value.get("buffer_id").and_then(Value::as_u64) {
+                    push_unique(&mut buffer_ids, json!(buffer_id));
+                }
+                if let Some(pane_id) = entry.value.get("pane_id").and_then(Value::as_u64) {
+                    push_unique(&mut pane_ids, json!(pane_id));
+                }
+                push_unique(&mut window_ids, id.clone());
+            }
             ObjectKind::Pane => {
                 if let Some(buffer_id) = entry.value.get("buffer_id").and_then(Value::as_u64) {
-                    buffer_ids.push(json!(buffer_id));
+                    push_unique(&mut buffer_ids, json!(buffer_id));
                 }
-                pane_ids.push(id.clone());
+                for ((kind, key), candidate) in &self.entries {
+                    if *kind == ObjectKind::Window
+                        && candidate.alive
+                        && candidate.value.get("pane_id") == Some(&id)
+                    {
+                        push_unique(&mut window_ids, key.to_json());
+                        if let Some(buffer_id) =
+                            candidate.value.get("buffer_id").and_then(Value::as_u64)
+                        {
+                            push_unique(&mut buffer_ids, json!(buffer_id));
+                        }
+                    }
+                }
+                push_unique(&mut pane_ids, id.clone());
                 if let Some(leaves) = entry.value.get("leaves").and_then(Value::as_array) {
                     for leaf in leaves {
-                        pane_ids.push(leaf.clone());
+                        push_unique(&mut pane_ids, leaf.clone());
                     }
                 }
             }

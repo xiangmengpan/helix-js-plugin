@@ -157,6 +157,17 @@ pub enum ObjectOp {
         id: u64,
         on: bool,
     },
+    WindowFocus {
+        id: u64,
+    },
+    WindowSetBuffer {
+        id: u64,
+        buffer_id: u64,
+    },
+    WindowSetSelection {
+        id: u64,
+        selections: Vec<BufferSelection>,
+    },
 }
 
 #[derive(Debug)]

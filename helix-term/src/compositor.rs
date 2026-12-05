@@ -2092,6 +2092,7 @@ impl Compositor {
                     "fixed": l.fixed,
                     "pinned": false,
                     "stack": stack,
+                    "view_id": self.main_tree.view_id_of(l.id).map(|v| v.as_u64()),
                     "area": { "x": r.x, "y": r.y, "w": r.width, "h": r.height },
                 })
             })
@@ -2107,6 +2108,7 @@ impl Compositor {
                 "fixed": false,
                 "pinned": f.pinned,
                 "z": f.z,
+                "view_id": self.main_tree.view_id_of(f.id).map(|v| v.as_u64()),
                 "rect": { "x": f.x, "y": f.y, "w": f.w, "h": f.h },
                 "area": { "x": r.x, "y": r.y, "w": r.width, "h": r.height },
             }));

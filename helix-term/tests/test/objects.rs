@@ -54,3 +54,109 @@ async fn object_buffer_selection_and_readonly() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+// Phase 2: window 引用来自每帧窗口快照；selection 写入按 ViewId 精确落到那个窗口。
+#[tokio::test(flavor = "multi_thread")]
+async fn object_window_selection_and_identity() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("window.txt");
+    std::fs::write(&file, "hello window\nsecond line\n")?;
+    let plugin_path = dir.path().join("window.js");
+    std::fs::write(
+        &plugin_path,
+        r#"
+        helix.register_command("winsel", () => {
+            const w = helix.window.current();
+            if (!w) throw new Error("no current window");
+            const b = helix.buffer.current_ref();
+            const d = helix.window.describe(w);
+            if (d.buffer_id !== b.id) throw new Error("window buffer mismatch");
+            helix.window.set_selection(w, {
+                anchor: { row: 0, col: 2 },
+                head: { row: 0, col: 5 },
+            });
+        });
+        "#,
+    )?;
+
+    test_key_sequences(
+        &mut AppBuilder::new().with_file(file, None).build()?,
+        vec![
+            (
+                Some(&format!(":plugin-load {}<ret>", plugin_path.display())),
+                None,
+            ),
+            (
+                Some(":winsel<ret>"),
+                Some(&|app| {
+                    let (view, doc) = current_ref!(app.editor);
+                    let sel = doc.selection(view.id).primary();
+                    assert_eq!((sel.anchor, sel.head), (2, 5), "window selection applied");
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+
+    Ok(())
+}
+
+// Phase 2: window.set_buffer 走 UiRequest，能把同一个 View 切回保存的 buffer。
+#[tokio::test(flavor = "multi_thread")]
+async fn object_window_set_buffer_switches_view() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let first = dir.path().join("first.txt");
+    let second = dir.path().join("second.txt");
+    std::fs::write(&first, "first\n")?;
+    std::fs::write(&second, "second\n")?;
+    let plugin_path = dir.path().join("switch.js");
+    std::fs::write(
+        &plugin_path,
+        format!(
+            r#"
+        helix.register_command("winopen", () => {{
+            globalThis.savedWindow = helix.window.current();
+            globalThis.savedBuffer = helix.buffer.current_ref();
+            helix.open_file("{}");
+        }});
+        helix.register_command("winswitch", () => {{
+            helix.window.set_buffer(globalThis.savedWindow, globalThis.savedBuffer);
+        }});
+        "#,
+            second.display()
+        ),
+    )?;
+
+    test_key_sequences(
+        &mut AppBuilder::new().with_file(first.clone(), None).build()?,
+        vec![
+            (
+                Some(&format!(":plugin-load {}<ret>", plugin_path.display())),
+                None,
+            ),
+            (
+                Some(":winopen<ret>"),
+                Some(&|app| {
+                    let (_, doc) = current_ref!(app.editor);
+                    assert_eq!(doc.path(), Some(second.as_path()), "open_file switched");
+                }),
+            ),
+            (
+                Some(":winswitch<ret>"),
+                Some(&|app| {
+                    let (_, doc) = current_ref!(app.editor);
+                    assert_eq!(
+                        doc.path(),
+                        Some(first.as_path()),
+                        "window.set_buffer switched back"
+                    );
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+
+    Ok(())
+}

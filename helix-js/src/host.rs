@@ -75,6 +75,8 @@ pub struct HostState {
 
     /// 打开文档快照 JSON(1b:同款进程级键表 → 宿主字段)
     pub(crate) buffers: RefCell<String>,
+    /// 窗口（View）快照 JSON；`helix.window.*` 与对象关系查询读取。
+    pub(crate) windows: RefCell<String>,
     /// 折叠快照 JSON（`helix.fold.list()` 读；helix-term 每帧写，与 buffers 同款）
     pub(crate) folds: RefCell<String>,
     /// 布局用的折叠快照（按路径；`helix.layout.get/save` 并进布局 JSON）
@@ -347,6 +349,7 @@ impl JsHost {
             loaded_scripts: RefCell::new(Vec::new()),
             open_panels: RefCell::new(Vec::new()),
             buffers: RefCell::new(String::new()),
+            windows: RefCell::new(String::new()),
             folds: RefCell::new(String::new()),
             layout_folds: RefCell::new(String::new()),
             layout: RefCell::new(String::new()),
@@ -883,6 +886,11 @@ impl JsHost {
 
     pub fn cache_buffers(&mut self, json: &str) {
         crate::state::cache_buffers(self.state(), json);
+    }
+
+    /// 每帧推窗口（View）快照（`helix.window.*` 与对象关系读取）
+    pub fn cache_windows(&mut self, json: &str) {
+        crate::state::cache_windows(self.state(), json);
     }
 
     /// 每帧推折叠快照（`helix.fold.list()` 的读取口）

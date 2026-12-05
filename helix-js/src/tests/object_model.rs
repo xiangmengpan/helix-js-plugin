@@ -13,8 +13,13 @@ fn ctx() -> CommandContext {
 }
 
 fn cache(buffers: &str, panes: &str) {
+    cache_all(buffers, "", panes);
+}
+
+fn cache_all(buffers: &str, windows: &str, panes: &str) {
     crate::host::with_state_or_init(|st| {
         crate::state::cache_buffers(st, buffers);
+        crate::state::cache_windows(st, windows);
         crate::state::cache_panes(st, panes);
     });
 }
@@ -252,6 +257,138 @@ fn buffer_object_ops_are_queued() {
         },
         other => panic!("expected ObjectOp, got {other:?}"),
     }
+}
+
+#[test]
+fn window_refs_describe_selection_and_relations() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    cache_all(
+        r#"{"current":1,"buffers":[
+            {"id":1,"path":"/tmp/a.txt","name":"a.txt","dirty":false,"readonly":false,"language":"rust"},
+            {"id":2,"path":"/tmp/b.txt","name":"b.txt","dirty":false,"readonly":false,"language":"toml"}
+        ]}"#,
+        r#"{"current":100,"windows":[
+            {"id":100,"buffer_id":1,"pane_id":5,"focused":true,
+             "area":{"x":0,"y":0,"w":80,"h":24},
+             "selection":{"anchor":{"row":0,"col":1},"head":{"row":0,"col":4},"ranges":[],"primary":0},
+             "scroll":{"anchor":0,"horizontal":0,"vertical":0}},
+            {"id":200,"buffer_id":2,"pane_id":null,"focused":false,
+             "area":{"x":0,"y":0,"w":80,"h":24},"selection":null,"scroll":null}
+        ]}"#,
+        r#"{"panes":[
+            {"id":5,"kind":"BufferLeaf","place":"tiled","focused":true,"fixed":false,"pinned":false,"view_id":100},
+            {"id":9,"kind":"group","place":"group","focused":true,"fixed":false,"pinned":false,"leaves":[5]}
+        ]}"#,
+    );
+    load_script(
+        r#"
+    helix.register_command("win-read", () => {
+        const wins = helix.window.list();
+        const cur = helix.window.current();
+        const desc = helix.window.describe(cur);
+        const sel = helix.window.selection(cur);
+        const rel = helix.objects.relations(cur);
+        const brel = helix.objects.relations(helix.buffer.ref(1));
+        helix.echo(
+            "n:" + wins.length +
+            " cur:" + cur.id +
+            " buf:" + desc.buffer_id +
+            " pane:" + desc.pane_id +
+            " row:" + sel.anchor.row +
+            " relb:" + rel.buffer_ids.join(",") +
+            " relp:" + rel.pane_ids.join(",") +
+            " brelw:" + brel.window_ids.join(",")
+        );
+    });
+    "#,
+    )
+    .unwrap();
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "win-read", &ctx())).unwrap());
+    assert_eq!(
+        take_messages()[0],
+        "n:2 cur:100 buf:1 pane:5 row:0 relb:1 relp:5 brelw:100"
+    );
+}
+
+#[test]
+fn window_writes_are_queued_and_stale_refs_rejected() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_ui_requests();
+    cache_all(
+        r#"{"current":1,"buffers":[
+            {"id":1,"path":"/tmp/a.txt","name":"a.txt","dirty":false,"readonly":false,"language":"rust"},
+            {"id":2,"path":"/tmp/b.txt","name":"b.txt","dirty":false,"readonly":false,"language":"toml"}
+        ]}"#,
+        r#"{"current":100,"windows":[{"id":100,"buffer_id":1,"pane_id":5,"focused":true,"area":{"x":0,"y":0,"w":80,"h":24},"selection":null,"scroll":null}]}"#,
+        r#"{"panes":[{"id":5,"kind":"BufferLeaf","place":"tiled","focused":true,"fixed":false,"pinned":false,"view_id":100}]}"#,
+    );
+    load_script(
+        r#"
+    helix.register_command("win-write", () => {
+        const w = helix.window.current();
+        helix.window.focus(w);
+        helix.window.set_buffer(w, helix.buffer.ref(2));
+        helix.window.set_selection(w, { anchor: { row: 0, col: 1 }, head: { row: 0, col: 4 } });
+        globalThis.winSaved = w;
+    });
+    "#,
+    )
+    .unwrap();
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "win-write", &ctx())).unwrap());
+    let reqs = take_ui_requests();
+    assert_eq!(reqs.len(), 3);
+    match &reqs[0] {
+        UiRequest::ObjectOp(req) => match &req.op {
+            ObjectOp::WindowFocus { id } => assert_eq!(*id, 100),
+            other => panic!("expected WindowFocus, got {other:?}"),
+        },
+        other => panic!("expected ObjectOp, got {other:?}"),
+    }
+    match &reqs[1] {
+        UiRequest::ObjectOp(req) => match &req.op {
+            ObjectOp::WindowSetBuffer { id, buffer_id } => {
+                assert_eq!(*id, 100);
+                assert_eq!(*buffer_id, 2);
+            }
+            other => panic!("expected WindowSetBuffer, got {other:?}"),
+        },
+        other => panic!("expected ObjectOp, got {other:?}"),
+    }
+    match &reqs[2] {
+        UiRequest::ObjectOp(req) => match &req.op {
+            ObjectOp::WindowSetSelection { id, selections } => {
+                assert_eq!(*id, 100);
+                assert_eq!(selections.len(), 1);
+                assert_eq!(selections[0].anchor, (0, 1));
+                assert_eq!(selections[0].head, (0, 4));
+            }
+            other => panic!("expected WindowSetSelection, got {other:?}"),
+        },
+        other => panic!("expected ObjectOp, got {other:?}"),
+    }
+
+    cache_all(
+        r#"{"current":0,"buffers":[]}"#,
+        r#"{"current":0,"windows":[]}"#,
+        r#"{"panes":[]}"#,
+    );
+    load_script(
+        r#"
+    helix.register_command("win-stale-write", () => {
+        let threw = false;
+        try { helix.window.set_selection(globalThis.winSaved, { anchor: { row: 0, col: 0 }, head: { row: 0, col: 1 } }); } catch (_) { threw = true; }
+        helix.echo("threw:" + threw);
+    });
+    "#,
+    )
+    .unwrap();
+    assert!(
+        crate::host::with_state_or_init(|st| run_command(st, "win-stale-write", &ctx())).unwrap()
+    );
+    assert_eq!(take_messages()[0], "threw:true");
+    assert!(take_ui_requests().is_empty());
 }
 
 #[test]

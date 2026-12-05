@@ -59,6 +59,18 @@ slotmap::new_key_type! {
     pub struct ViewId;
 }
 
+impl ViewId {
+    /// JS/快照用的稳定数字 id（slotmap 的 idx + version，关闭后不会复用同一值）。
+    pub fn as_u64(self) -> u64 {
+        slotmap::Key::data(&self).as_ffi()
+    }
+
+    /// 从 [`ViewId::as_u64`] 的值还原；无效值只会得到不存在的 key，不会 panic。
+    pub fn from_u64(raw: u64) -> Self {
+        slotmap::KeyData::from_ffi(raw).into()
+    }
+}
+
 pub enum Align {
     Top,
     Center,

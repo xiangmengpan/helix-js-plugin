@@ -16,8 +16,9 @@ fn sync_registry(st: &crate::host::HostState) {
     let mut registry = st.objects.borrow_mut();
     if registry.needs_reconcile(epoch) {
         let buffers = st.buffers.borrow().clone();
+        let windows = st.windows.borrow().clone();
         let panes = st.panes.borrow().clone();
-        registry.reconcile(epoch, &buffers, &panes);
+        registry.reconcile(epoch, &buffers, &windows, &panes);
     }
 }
 
@@ -462,6 +463,312 @@ pub(crate) fn js_buffer_set_readonly(
         .unwrap()
         .push(UiRequest::ObjectOp(ObjectOpReq {
             op: ObjectOp::BufferSetReadonly { id, on },
+        }));
+    Ok(JsValue::undefined())
+}
+
+fn window_ref_id(object: &ObjectRef, api: &str) -> Result<u64, boa_engine::JsError> {
+    if object.kind != ObjectKind::Window {
+        return Err(crate::js_err(format!(
+            "{api}: expected a window reference, got '{}'",
+            object.kind.as_str()
+        )));
+    }
+    match &object.key {
+        ObjectKey::Num(id) => Ok(*id),
+        ObjectKey::Str(_) => Err(crate::js_err(format!("{api}: window id must be numeric"))),
+    }
+}
+
+fn ensure_window_ref(
+    st: &crate::host::HostState,
+    object: &ObjectRef,
+    api: &str,
+) -> boa_engine::JsResult<()> {
+    window_ref_id(object, api)?;
+    sync_registry(st);
+    st.objects
+        .borrow()
+        .validate(object)
+        .map_err(|message| crate::js_err(format!("{api}: {message}")))
+}
+
+fn parse_buffer_id_arg(value: &JsValue, ctx: &mut Context, api: &str) -> boa_engine::JsResult<u64> {
+    if value.as_object().is_some() {
+        let object = parse_ref(value, ctx, api)?;
+        let id = buffer_ref_id(&object, api)?;
+        let st = host_state(ctx);
+        ensure_buffer_ref(st, &object, api)?;
+        return Ok(id);
+    }
+    let key = parse_key(value, api)?;
+    let ObjectKey::Num(id) = key else {
+        return Err(crate::js_err(format!("{api}: buffer id must be numeric")));
+    };
+    let st = host_state(ctx);
+    sync_registry(st);
+    if st
+        .objects
+        .borrow()
+        .get(ObjectKind::Buffer, &ObjectKey::Num(id))
+        .is_none()
+    {
+        return Err(crate::js_err(format!("{api}: unknown buffer id {id}")));
+    }
+    Ok(id)
+}
+
+pub(crate) fn js_pane_ref(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let key = parse_key(
+        args.first().unwrap_or(&JsValue::undefined()),
+        "helix.pane.ref",
+    )?;
+    let st = host_state(ctx);
+    sync_registry(st);
+    let value = st.objects.borrow().get(ObjectKind::Pane, &key);
+    match value {
+        Some(value) => crate::layout_api::js_json_parse(
+            serde_json::to_string(&value).expect("pane ref serialize"),
+            ctx,
+            "helix.pane.ref",
+        ),
+        None => Ok(JsValue::null()),
+    }
+}
+
+pub(crate) fn js_pane_describe(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let object = parse_ref(
+        args.first().unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.pane.describe",
+    )?;
+    if object.kind != ObjectKind::Pane {
+        return Err(crate::js_err(format!(
+            "helix.pane.describe: expected a pane reference, got '{}'",
+            object.kind.as_str()
+        )));
+    }
+    let st = host_state(ctx);
+    sync_registry(st);
+    st.objects
+        .borrow()
+        .validate(&object)
+        .map_err(|message| crate::js_err(format!("helix.pane.describe: {message}")))?;
+    let value = st
+        .objects
+        .borrow()
+        .describe(&object)
+        .map_err(crate::js_err)?;
+    crate::layout_api::js_json_parse(
+        serde_json::to_string(&value).expect("pane describe serialize"),
+        ctx,
+        "helix.pane.describe",
+    )
+}
+
+pub(crate) fn js_window_list(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let st = host_state(ctx);
+    sync_registry(st);
+    let refs = st.objects.borrow().list(ObjectKind::Window);
+    crate::layout_api::js_json_parse(
+        serde_json::to_string(&refs).expect("window list serialize"),
+        ctx,
+        "helix.window.list",
+    )
+}
+
+pub(crate) fn js_window_current(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let st = host_state(ctx);
+    sync_registry(st);
+    let value = st
+        .objects
+        .borrow()
+        .current(ObjectKind::Window, current_buffer_id(st));
+    match value {
+        Some(value) => crate::layout_api::js_json_parse(
+            serde_json::to_string(&value).expect("window ref serialize"),
+            ctx,
+            "helix.window.current",
+        ),
+        None => Ok(JsValue::null()),
+    }
+}
+
+pub(crate) fn js_window_ref(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let key = parse_key(
+        args.first().unwrap_or(&JsValue::undefined()),
+        "helix.window.ref",
+    )?;
+    let st = host_state(ctx);
+    sync_registry(st);
+    let value = st.objects.borrow().get(ObjectKind::Window, &key);
+    match value {
+        Some(value) => crate::layout_api::js_json_parse(
+            serde_json::to_string(&value).expect("window ref serialize"),
+            ctx,
+            "helix.window.ref",
+        ),
+        None => Ok(JsValue::null()),
+    }
+}
+
+pub(crate) fn js_window_get(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    js_window_ref(_this, args, ctx)
+}
+
+pub(crate) fn js_window_describe(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let object = parse_ref(
+        args.first().unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.window.describe",
+    )?;
+    let st = host_state(ctx);
+    ensure_window_ref(st, &object, "helix.window.describe")?;
+    let value = st
+        .objects
+        .borrow()
+        .describe(&object)
+        .map_err(crate::js_err)?;
+    crate::layout_api::js_json_parse(
+        serde_json::to_string(&value).expect("window describe serialize"),
+        ctx,
+        "helix.window.describe",
+    )
+}
+
+pub(crate) fn js_window_focus(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let object = parse_ref(
+        args.first().unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.window.focus",
+    )?;
+    let id = window_ref_id(&object, "helix.window.focus")?;
+    let st = host_state(ctx);
+    ensure_window_ref(st, &object, "helix.window.focus")?;
+    crate::state::UI_REQUESTS
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .push(UiRequest::ObjectOp(ObjectOpReq {
+            op: ObjectOp::WindowFocus { id },
+        }));
+    Ok(JsValue::undefined())
+}
+
+pub(crate) fn js_window_set_buffer(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let object = parse_ref(
+        args.first().unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.window.set_buffer",
+    )?;
+    let id = window_ref_id(&object, "helix.window.set_buffer")?;
+    let st = host_state(ctx);
+    ensure_window_ref(st, &object, "helix.window.set_buffer")?;
+    let buffer_id = parse_buffer_id_arg(
+        args.get(1).unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.window.set_buffer",
+    )?;
+    crate::state::UI_REQUESTS
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .push(UiRequest::ObjectOp(ObjectOpReq {
+            op: ObjectOp::WindowSetBuffer { id, buffer_id },
+        }));
+    Ok(JsValue::undefined())
+}
+
+pub(crate) fn js_window_selection(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let object = parse_ref(
+        args.first().unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.window.selection",
+    )?;
+    let st = host_state(ctx);
+    ensure_window_ref(st, &object, "helix.window.selection")?;
+    let value = st
+        .objects
+        .borrow()
+        .describe(&object)
+        .map_err(crate::js_err)?;
+    match value.get("selection").cloned() {
+        Some(selection) => crate::layout_api::js_json_parse(
+            serde_json::to_string(&selection).expect("window selection serialize"),
+            ctx,
+            "helix.window.selection",
+        ),
+        None => Ok(JsValue::null()),
+    }
+}
+
+pub(crate) fn js_window_set_selection(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let object = parse_ref(
+        args.first().unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.window.set_selection",
+    )?;
+    let id = window_ref_id(&object, "helix.window.set_selection")?;
+    let st = host_state(ctx);
+    ensure_window_ref(st, &object, "helix.window.set_selection")?;
+    let selections = parse_buffer_selections(
+        args.get(1).unwrap_or(&JsValue::undefined()),
+        ctx,
+        "helix.window.set_selection",
+    )?;
+    crate::state::UI_REQUESTS
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .push(UiRequest::ObjectOp(ObjectOpReq {
+            op: ObjectOp::WindowSetSelection { id, selections },
         }));
     Ok(JsValue::undefined())
 }
