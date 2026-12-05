@@ -1,8 +1,9 @@
 # 通用可显示对象协议（Displayable / PaneContent）
 
-> 状态：设计稿，未开始实现。  
+> 状态：设计稿 v2，未开始实现。  
 > 前置：先完成 `pane-mode-consolidation` Phase 4 的收尾（3 个仍用 `<C-p>r` 的旧测试）。  
-> 目标：把「布局槽位（pane）」和「显示内容（content）」拆开，让 editor、terminal、filetree、picker、插件面板都能作为同一种可显示对象被 `C-p` 管理；不要求它们都变成 Document，也不要求 v1 达到 Emacs 的 buffer 语义。
+> 目标：把「布局槽位（pane）」和「显示内容（content）」拆开，让 editor、terminal、filetree、picker、插件面板都能作为同一种可显示对象被 `C-p` 管理；不要求它们都变成 Document，也不要求 v1 达到 Emacs 的 buffer 语义。  
+> v2 修订：core 不再硬编码 `C-p g` / `C-p t`；filetree/terminal 由 content provider 注册；明确 `:bc` / `C-p x` / `C-p X` 三层生命周期。
 
 ---
 
@@ -70,14 +71,15 @@ trait Component {
 - 引入 `ContentId`，与 `PaneId` 分离。
 - 引入 `Displayable: Component` 协议。
 - `ContentRegistry` 管理内容，`LayoutTree` 管理 pane 到 content 的映射。
-- 支持：
+- core 只提供通用动作：
   - `C-p b` 把 buffer 放进当前 pane；
-  - `C-p c` 打开内容菜单，切换当前 pane 的内容；
-  - `C-p t` 在当前 pane 新建/切换 terminal；
-  - `C-p g` 在当前 pane 打开 filetree 面板；
+  - `C-p c` 打开内容菜单，列出已注册 content provider 与隐藏内容；
   - `C-p x` 关闭 pane（持久内容保留）；
-  - `C-p X` 销毁当前内容。
-- 隐藏内容可被重新挂到任意 pane。
+  - `C-p X` 销毁当前内容（buffer 内容拒绝，提示用 `:bc`）。
+- terminal/filetree 不作为 core 固定键；由插件通过 `ContentProvider` 注册：
+  - provider 可以声明 `defaultKey`（如 `g`），只有插件已加载时才绑定；
+  - 未安装/未启用时，菜单不出现、键位不存在、hints 不显示。
+- 隐藏内容可被重新挂到任意 pane；buffer 不走隐藏内容菜单，bufferline/buffer picker 是它的规范入口。
 - 焦点切换时调用 `on_focus` / `on_blur`，且只调用一次。
 - 现有布局算法、终端、面板、rail、float、stack、JS `pane.*` API 不回归。
 - 不把 JS 放进每帧渲染路径。
@@ -104,7 +106,19 @@ trait Component {
 | `Displayable` | 所有 pane 内容的统一协议，扩展 `Component` |
 | `ContentCaps` | 内容能力位：可编辑、可滚动、可搜索、可关闭、可持久、可分裂 |
 | `ContentRegistry` | 内容表：`ContentId -> ContentEntry`，包含隐藏内容 |
+| `ContentProvider` | 创建某类内容的来源（terminal/filetree/…），由插件注册；不是 core 固定键 |
 | `BufferLike` | Phase D 的可选文本接口，不等于 `Document` 本体 |
+
+`ContentKind` 的语义：
+
+| kind | 是什么 | 关闭 pane 后 |
+|---|---|---|
+| `editor` | leaf 0 的 `EditorView` | 内容保留；由布局重建 |
+| `buffer` | `BufferLeaf` 显示的 View；**不是 Document** | Document 保留在 bufferline / buffer picker |
+| `terminal` | 原生 pty 终端组件 | 默认 `PERSISTENT`，隐藏；可恢复 |
+| `panel` | 插件面板（filetree/arsenal/…） | 由 provider / caps 决定隐藏或销毁 |
+| `picker` | 瞬态选择器 | 默认销毁 |
+| `custom` | 其他插件内容 | 由 provider 声明 |
 
 ---
 
@@ -243,7 +257,34 @@ pub struct ContentRegistry {
 - `remove_owner(owner)`（插件卸载）
 - `mark_alive` / `generation`
 
-### 5.6 可选 `BufferLike`（Phase D）
+### 5.6 `ContentProvider`
+
+core 不知道 filetree/terminal 的存在；插件注册 provider：
+
+```rust
+pub struct ContentProvider {
+    pub id: String,                 // "filetree" / "terminal"
+    pub title: String,              // 菜单显示名
+    pub kind: ContentKind,
+    pub owner: String,              // 插件名；卸载时清理
+    pub default_key: Option<char>,  // 可选，Pane 模式动态键
+    pub open: Box<dyn Fn(&mut ProviderContext) -> anyhow::Result<ContentId>>,
+}
+```
+
+规则：
+
+- provider 只在插件成功加载后存在；
+- `default_key` 不占用 core 键；与 core 键冲突时拒绝注册并 warning；
+- 多个 provider 抢同一个键：后注册者失败，不静默覆盖；
+- 用户可以禁用某个 provider 或改键；
+- 插件卸载时移除 provider、它创建的隐藏内容、以及动态键；
+- core 的 `C-p c` 菜单和 Pane hints 都从 provider registry 动态生成；
+- 没有 provider 时不显示对应菜单项/键，不存在“按了 `g` 没反应”的 core 语义。
+
+v1 建议 core 不保留任何 `g`/`t` 固定键；filetree 插件自己声明 `default_key: 'g'`，terminal provider 声明 `default_key: 't'`。如果插件没装，这两个键就不存在。
+
+### 5.7 可选 `BufferLike`（Phase D）
 
 ```rust
 pub trait BufferLike {
@@ -361,37 +402,49 @@ pub enum CloseOutcome {
 
 规则：
 
-| 操作 | pane | content |
-|---|---|---|
-| `C-p x` 关闭 pane | 删除 leaf/group 引用 | `PERSISTENT` => 隐藏；否则销毁 |
-| `C-p X` 销毁内容 | 若当前 pane 显示它，pane 关闭或回退到空内容 | 调 `close(User)`，按 `CloseOutcome` |
-| 关闭 buffer 文件 | 相关 BufferLeaf 关闭 | `Document` 按现有 buffer 关闭逻辑 |
-| 关闭 terminal pane | pane 删除 | 默认 terminal `PERSISTENT`，pty 保留，可重新挂回 |
-| 插件卸载 | 该插件 owner 的 content 全部销毁 | `PluginUnload` |
+| 操作 | 作用域 | pane | content / buffer |
+|---|---|---|---|
+| `:bc` / `:buffer-close` | buffer / Document | 所有显示它的 pane 都要清理 | `editor.close_document`：彻底关闭 buffer；脏 buffer 默认拒绝，`:bc!` 强关 |
+| `C-p x` 关闭 pane | pane / View | 删除当前 leaf/group 引用 | BufferLeaf 只关 View，Document 保留；`PERSISTENT` 的非 buffer 内容隐藏；否则销毁 |
+| `C-p X` 销毁内容 | content | 当前 pane 回退到当前 buffer，或变空 | 非 buffer 内容调 `close(User)`；buffer 内容拒绝并提示“关闭 buffer 请用 :bc” |
+| 关闭 terminal pane | pane | pane 删除 | terminal 默认 `PERSISTENT`，pty 保留，可重新挂回 |
+| 插件卸载 | provider / content | 删除该插件 provider 的动态键 | 该插件 owner 的隐藏内容全部按 `PluginUnload` 销毁 |
+
+关键区别：
+
+- **`:bc` 是 buffer 级**：`buffer_close_by_ids_impl` 调 `editor.close_document(doc_id, force)`，不是关闭 pane。
+- **`C-p x` 是 pane / View 级**：`remove_buffer_leaf` 会 `editor.close(view)`；普通文件 buffer 仍留在 bufferline / buffer picker。
+- **`C-p X` 是 content 级**：`ContentKind::Buffer` 只是一个显示 View，不是 Document；因此不能通过 `X` “杀 buffer”，应拒绝并引导到 `:bc`。
+- 只有“最后一个 View + 未修改 + 无路径 scratch”会在 `C-p x` 时被顺手回收 Document。
 
 ### 7.2 空 pane
 
-v1 允许 pane 暂时没有内容（例如 `C-p X` 后）：
+v1 允许 pane 暂时没有内容（例如 `C-p X` 销毁 terminal 后）：
 
 ```text
 Pane 内容为空 => 背景 + 标题栏 "empty"
 ```
 
-或者回退到当前 buffer。实施时二选一，推荐：
+推荐行为：
 
-- 当前 pane 销毁内容后，如果还有 buffer，自动挂当前 buffer；
+- 当前 pane 销毁非 buffer 内容后，如果还有 buffer，自动挂当前 buffer；
 - 没有 buffer 才显示 empty。
 
 ### 7.3 隐藏内容恢复
 
-`C-p c` 菜单列出：
+`C-p c` 菜单只列出：
 
-- 当前可见内容；
-- 隐藏内容（标记 `hidden`）；
-- 可选：全局 buffer 列表；
-- 可选：新建 terminal/filetree。
+- 当前可见的非 buffer 内容；
+- 隐藏的非 buffer 内容（标记 `hidden`）；
+- 已注册的 provider（terminal/filetree/custom）。
 
-选择后 `pane.set_content(pane, content_id)`。隐藏内容重新挂载时调用 `on_focus`，不重建 pty/面板状态。
+**buffer 不进入隐藏内容菜单**：
+
+- buffer 的规范列表是 bufferline / buffer picker（`space-b`）；
+- 关闭 pane 后的 buffer 仍然在那里；
+- 要重新显示 buffer，用 `C-p b`，不是 `C-p c`。
+
+选择内容后 `pane.set_content(pane, content_id)`。隐藏内容重新挂载时调用 `on_focus`，不重建 pty/面板状态。
 
 ---
 
@@ -455,17 +508,22 @@ entry.display.render(area, surface, cx);
 
 ## 9. `C-p` 用户体验
 
-在现有 Pane 键位基础上增加：
+在现有 Pane 键位基础上增加 **core 通用动作**：
 
 | 键 | 行为 |
 |---|---|
 | `b` | 当前 pane 切换到 buffer（打开 buffer picker） |
-| `c` | 内容菜单：当前/隐藏/新建 |
-| `t` | 当前 pane 新建 terminal，或切到已有 terminal |
-| `g` | 当前 pane 打开 filetree 面板 |
-| `x` | 关闭 pane；持久内容保留为 hidden |
-| `X` | 销毁当前内容；pane 回退/关闭 |
+| `c` | 内容菜单：当前/隐藏/新建（只列非 buffer 内容与 provider） |
+| `x` | 关闭 pane；持久内容保留为 hidden；buffer Document 保留 |
+| `X` | 销毁非 buffer 内容；buffer 内容拒绝并提示 `:bc` |
 | `o` | 可选：把当前内容移到新 pane（Phase C） |
+
+**不写死 `g` / `t`**：
+
+- filetree 插件注册 provider 时可声明 `default_key: 'g'`；
+- terminal provider 可声明 `default_key: 't'`；
+- 没装/禁用插件时，对应菜单项和键都不存在；
+- `C-p c` 是稳定的通用入口。
 
 保留：
 
@@ -473,9 +531,10 @@ entry.display.render(area, surface, cx);
 hjkl        focus
 H J K L     swap / float nudge
 n d v D R   split
-T           full-width terminal（现有）
 f z w e i s p P Tab = a
 ```
+
+现有 `T`（全宽 terminal）是历史入口，Phase C 应迁到 terminal provider，不再新增同类 core 硬编码。
 
 ### 9.1 leaf 0 的特殊性
 
@@ -496,7 +555,7 @@ Phase C 再决定：
 
 - rail 仍是特殊布局节点，不参与 split/swap/minimize。
 - filetree 作为 `ContentKind::Panel`，可以挂在 rail 或普通 pane。
-- `C-p g` 在普通 pane 打开 filetree，不强制把它变成 rail。
+- filetree 通过注册 provider 出现在 `C-p c` 菜单；如果它声明了 `default_key: 'g'`，插件加载后 `g` 才可用。core 不保留 `C-p g` 语义。
 
 ---
 
@@ -505,22 +564,35 @@ Phase C 再决定：
 ### 10.1 读
 
 ```js
-helix.pane.content(paneRef?)        // { id, kind, title, caps, hidden } | null
-helix.content.list(options?)        // 可见 + 隐藏
+helix.pane.content(paneRef?)
+// { content_id, content_kind, title, caps, provider, owner, hidden } | null
+
+helix.content.list(options?)        // 非 buffer 内容：可见 + 隐藏
 helix.content.get(contentRef)
 helix.content.describe(contentRef)
+helix.content.providers()           // [{ id, title, kind, owner, default_key }]
 ```
 
-`pane.list()` 增加可选字段：
+`pane.list()` 保留旧字段 `kind`（历史 `type_name` 末段），并增加稳定字段：
 
 ```json
 {
+  "kind": "PluginTerminal",
   "content_id": 12,
   "content_kind": "terminal",
   "title": "zsh",
-  "caps": ["scrollable", "persistent", "closable"]
+  "caps": ["scrollable", "persistent", "closable"],
+  "provider": "terminal",
+  "owner": "terminal"
 }
 ```
+
+说明：
+
+- `kind` 继续保留，避免破坏旧插件；新代码用 `content_kind`。
+- `content_kind` 是稳定枚举，不再依赖 Rust 类型名。
+- `provider` 是 provider id；buffer/editor 内容为 null。
+- `owner` 是插件名；core 内容为 null。
 
 ### 10.2 写
 
@@ -529,24 +601,48 @@ helix.content.create({ kind, title?, ... })   // 高级
 helix.content.close(contentRef, { force? })
 helix.pane.set_content(paneRef, contentRef)
 helix.pane.open_content(paneRef, {
-  kind: "terminal" | "buffer" | "panel",
-  ...
+  provider: "terminal" | "filetree" | ...,
+  title?: string,
 })
 ```
 
+`open_content` 按 provider 查找；provider 不存在时返回明确错误，不静默创建。
+
+### 10.3 provider 注册
+
+```js
+const dispose = helix.content.register_provider({
+  id: "filetree",
+  title: "Filetree",
+  kind: "panel",
+  defaultKey: "g",       // 可选；不占用 core 键
+  open(ctx) {
+    // 创建/返回 content；具体 panel 由插件自己构造
+  },
+});
+```
+
+规则：
+
+- 只在插件加载期间注册；`dispose`/插件卸载时自动移除；
+- `defaultKey` 冲突时注册失败并 warning；
+- `C-p c` 菜单与 Pane hints 动态读取 provider；
+- 没有 provider 时，对应键不存在。
+
 所有写操作走 `UiRequest`，在主线程应用；不在 JS 里直接改 `LayoutTree`。
 
-### 10.3 事件
+### 10.4 事件
 
 - `content-open`
 - `content-close`
 - `content-focus`
 - `content-blur`
 - `pane-content-change`
+- `buffer-close`（现有事件；registry 用它清理对应 BufferLeaf content）
 
 事件负载：`content_id`、`kind`、`pane_id`、`title`。
 
-### 10.4 对象模型
+### 10.5 对象模型
 
 Phase C 可以给 `ObjectKind` 增加 `content`：
 
@@ -563,7 +659,8 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
 | 文件/目录 | 改动 |
 |---|---|
 | `helix-term/src/ui/displayable.rs` | 新增 `Displayable`、`ContentKind`、`ContentCaps`、`CloseReason`、`CloseOutcome` |
-| `helix-term/src/ui/content.rs` | 新增 `ContentId`、`ContentEntry`、`ContentRegistry` |
+| `helix-term/src/ui/content.rs` | 新增 `ContentId`、`ContentEntry`、`ContentRegistry`、`ContentProvider` |
+| `helix-term/src/ui/content_provider.rs` | 新增 provider 注册表、冲突检测、动态 Pane 键、插件卸载清理 |
 | `helix-term/src/ui/layout.rs` | `components` → `pane_content + contents`；所有 leaf/component 查询走 helper；split/remove/render/handle_event/cursor/dump 适配 |
 | `helix-term/src/compositor.rs` | `set_active_pane`、内容菜单命令、`C-p` 新键、JS 快照、焦点回调、`sync_panes_cache` 字段 |
 | `helix-term/src/ui/editor.rs` | `EditorView` 实现 `Displayable`（Phase A 先 `kind=editor/caps=EDITABLE`） |
@@ -572,6 +669,7 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
 | `helix-term/src/ui/plugin_panel.rs` | 实现 `Displayable`（`kind=panel`，owner/close 语义） |
 | `helix-term/src/ui/picker.rs` / `menu.rs` | 内容菜单可复用现有 picker/menu；不新增 UI 框架 |
 | `helix-term/src/commands/typed/ui_requests/` | 新增 content/pane content 请求处理 |
+| `helix-term/src/commands/typed.rs` | `:bc` / `buffer-close` 后清理对应 BufferLeaf content；补 `:pane-close` / `:content-close` 语义 |
 | `helix-js/src/api.rs` | 新 API 行；capability 检查 |
 | `helix-js/src/layout_api.rs` / `state.rs` | `pane.content`、`content.*` 快照/请求 |
 | `plugins/helix.d.ts` | `ContentInfo`、`ContentRef`、`pane.content`、`content.*` |
@@ -585,26 +683,16 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
 
 ## 12. 实施阶段
 
-### Phase 0：先收尾 pane Phase 4（0.5 天）
+### Phase 0：先收尾 pane Phase 4（已完成）
 
-当前 `cargo integration-test` 有 7 个失败，其中 3 个是测试仍用旧键：
+已把 3 个仍用旧键的测试 `<C-p>r` 改为 `<C-p>v`：
 
-- `window_mode::window_mode_creates_splits_v_s_n`（`helix-term/tests/test/window_mode.rs:386`）
-- `window_rail::open_panel_left_registers_full_height_rail`（`window_rail.rs:44`）
-- `window_rail::rail_focus_enter_leave_and_split_stays_in_main`（`window_rail.rs:100`）
+- `window_mode::window_mode_creates_splits_v_s_n`
+- `window_rail::open_panel_left_registers_full_height_rail`
+- `window_rail::rail_focus_enter_leave_and_split_stays_in_main`
 
-把 `<C-p>r` 改为 `<C-p>v`，不涉及实现变更。
-
-预期：
-
-- 506 / 510 通过；
-- 仍保留 4 个既存失败：
-  - `plugin_input_multiline_enter_newline_and_line_move`
-  - `server_arsenal_batch_two_installs`
-  - `server_arsenal_ui_smoke`
-  - `server_arsenal_wide_desc_truncated_inside_frame`
-
-完成后提交 `test(pane): 更新垂直分屏旧键`，并更新 pane Phase 4 计划状态。
+结果：`cargo integration-test` **506 / 510 通过**；剩余 4 个为既存失败
+（`plugin_input_multiline_*`、3 个 `server_arsenal_*`）。pane Phase 4 已完成并提交。
 
 ### Phase A：协议影子层（1–2 天）
 
@@ -635,19 +723,24 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
   - `pane.set_content`
   - `content.attach/detach`
   - `content.hidden`
-  - `C-p c` 内容菜单
+  - `ContentProvider` registry + 动态 Pane 键
+  - `C-p c` 内容菜单（只列非 buffer 内容与 provider）
   - `C-p b` buffer 到当前 pane
-  - `C-p t` terminal 到当前 pane
-  - `C-p g` filetree 到当前 pane
-  - `C-p x` 隐藏/关闭 pane
-  - `C-p X` 销毁内容
+  - `C-p x` 隐藏/关闭 pane（buffer Document 保留）
+  - `C-p X` 销毁非 buffer 内容；buffer 内容拒绝并提示 `:bc`
+  - `:pane-close` / `:content-close`（与 `:bc` 区分）
 - 焦点切换调用 `on_focus`/`on_blur`。
 - terminal 默认 `PERSISTENT`；panel 由插件声明；buffer 默认非持久。
+- **不实现 core `C-p t` / `C-p g`**；terminal/filetree 通过 provider 注册，
+  只有插件加载时才出现对应菜单项/默认键。
 - 测试：
   - `C-p b` 替换当前 pane 内容，旧 buffer 不丢；
-  - `C-p t` 建 terminal，`C-p x` 后 terminal 隐藏，`C-p c` 恢复；
+  - 没装 filetree：`C-p c` 无 Filetree，`g` 未绑定；
+  - 装了 filetree：`C-p c` 出现 Filetree，`g` 可用；
+  - terminal provider 建 terminal，`C-p x` 后隐藏，`C-p c` 恢复；
   - `C-p X` 销毁 terminal，pty 退出；
-  - 关闭 filetree pane 后内容隐藏，重新打开恢复；
+  - `:bc` 关闭 buffer 后，所有显示它的 pane 清理，bufferline 移除；
+  - `C-p x` 关闭 buffer pane 后，Document 仍在 bufferline / `space-b`；
   - 关闭最后一个 pane 的边界行为。
 
 ### Phase C：leaf 0 / rail / JS 统一（2 天）
@@ -692,6 +785,12 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
   - caps 判定；
   - `close` 返回 `Destroy/Hide/Keep`；
   - `on_focus/on_blur` 只调用一次。
+- `ContentProvider`：
+  - 注册/注销；
+  - core 键冲突拒绝；
+  - provider 之间键冲突拒绝；
+  - owner 卸载清理；
+  - 无 provider 时菜单为空、键未绑定。
 
 ### 13.2 集成
 
@@ -704,6 +803,12 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
 - `content_focus_callbacks_once`
 - `content_pane_snapshot_includes_ids`
 - `content_leaf0_and_bufferleaf_compat`
+- `content_provider_absent_filetree_leaves_no_key`
+- `content_provider_present_filetree_menu_and_key`
+- `content_provider_unload_removes_key_and_menu`
+- `buffer_close_document_vs_pane_close`
+- `buffer_stays_in_bufferline_after_pane_close`
+- `buffer_x_refuses_and_points_to_bc`
 
 保留并回归：
 
@@ -745,7 +850,11 @@ npx --yes -p typescript@5.6.3 tsc --noEmit -p plugins/jsconfig.json  # Phase C
 | JS API 面积过大 | Phase C 才加 content API；先快照字段，后写操作 |
 | 每帧 JS | content/pane 快照沿用脏标记，不在 render 里调 JS |
 | 布局 dump/restore 兼容 | v1 只恢复可见 content；隐藏内容恢复留到后续 |
-| 与 pane Phase 4 未收尾叠加 | Phase 0 先修 3 个旧键测试并提交 |
+| 插件未安装 / provider 不存在 | core 不保留固定 `g/t`；菜单与键都由 provider 动态生成，缺失即不出现 |
+| provider 抢键 / 与 core 键冲突 | 注册时拒绝冲突并 warning；core 键优先；不静默覆盖 |
+| `:bc` 后留下悬空 BufferLeaf content | 监听现有 `buffer-close` 事件，清理所有指向该 Document 的 content |
+| 用户配置引用了已卸载 provider | 启动/重载时 warning；该键不绑定，不影响其他 Pane 键 |
+| 把 `:bc` 误当成“关 pane” | 命令与文档明确三层语义，集成测试覆盖 `:bc` / `C-p x` / `C-p X` |
 
 ---
 
@@ -759,12 +868,16 @@ npx --yes -p typescript@5.6.3 tsc --noEmit -p plugins/jsconfig.json  # Phase C
 
 ### Phase B（v1 用户可见）
 
-- `C-p c` 能看到并切换当前/隐藏内容。
+- `C-p c` 能看到并切换当前/隐藏的非 buffer 内容，以及已注册 provider。
 - `C-p b` 把 buffer 放进当前 pane。
-- `C-p t` 在当前 pane 打开 terminal。
-- `C-p g` 在当前 pane 打开 filetree。
-- `C-p x` 关闭 pane 后 terminal/filetree 可恢复。
-- `C-p X` 销毁内容，pty 正确退出。
+- **没有 core `C-p t` / `C-p g`**：
+  - filetree 加载后，`C-p c` 出现 Filetree；若它声明 `g`，`C-p g` 才可用；
+  - 未安装 filetree 时，菜单无 Filetree，`g` 未绑定；
+  - terminal provider 同理，`t` 是 provider 默认键，不是 core 键。
+- `C-p x` 关闭 pane 后 terminal/filetree 按 `PERSISTENT` 隐藏并可恢复。
+- `C-p X` 销毁非 buffer 内容，pty 正确退出；对 buffer 内容拒绝并提示 `:bc`。
+- `:bc` 关闭 buffer 后，所有显示它的 pane 清理，bufferline 移除；脏 buffer 需 `:bc!`。
+- `C-p x` 关闭 buffer pane 后，Document 仍在 bufferline / `space-b`。
 - 焦点切换 `on_focus/on_blur` 各一次。
 - 现有 `pane.*`、布局、终端、面板测试全绿。
 
@@ -777,25 +890,41 @@ npx --yes -p typescript@5.6.3 tsc --noEmit -p plugins/jsconfig.json  # Phase C
 
 ---
 
-## 16. 待定决策（推荐值）
+## 16. 已定决策
 
 1. **leaf 0 是否立即改造？**  
-   推荐：不。Phase A/B 保留特殊，Phase C 再统一。
+   不。Phase A/B 保留特殊，Phase C 再统一。
 
 2. **内容是否可跨 pane 共享？**  
-   推荐：v1 不共享；一个 content 最多一个 pane。
+   v1 不共享；一个 content 最多一个 pane。
 
 3. **`C-p x` 关闭 terminal pane 是否杀 pty？**  
-   推荐：不杀。terminal 默认 `PERSISTENT`，`C-p X` 才杀。
+   不杀。terminal 默认 `PERSISTENT`，`C-p X` 才杀。
 
 4. **`C-p c` 菜单用原生 picker 还是插件？**  
-   推荐：原生 picker，保证无 JS 也能用；插件只做扩展。
+   原生 picker，保证无 JS 也能用；插件只做 provider 扩展。
 
 5. **隐藏内容是否跨 session 恢复？**  
-   推荐：v1 不恢复；只保证同进程内隐藏/恢复。
+   v1 不恢复；只保证同进程内隐藏/恢复。
 
 6. **是否现在加入 `content` 到统一对象模型？**  
-   推荐：Phase C 再加；v1 只在 `pane.list()` 暴露 content 字段。
+   Phase C 再加；v1 只在 `pane.list()` 暴露 content 字段。
+
+7. **filetree/terminal 的键是否由 core 写死？**  
+   不。core 只保留 `b/c/x/X`；`t`/`g` 等由 provider 的 `default_key`
+   动态声明。插件未装/已禁用时，对应键和菜单项都不存在。
+
+8. **provider 键冲突怎么处理？**  
+   core 键优先；provider 与 core 冲突直接拒绝并 warning；
+   两个 provider 抢同一键，后注册者失败。用户可在 `init.js` 里改键或禁用。
+
+9. **`:bc` 关闭什么？**  
+   Document/buffer。走 `editor.close_document`，所有显示它的 View 都清理；
+   脏 buffer 需 `:bc!`。它不等于 `C-p x` 关 pane。
+
+10. **`C-p X` 对 buffer 内容怎么处理？**  
+    拒绝，并提示“buffer 内容不能单独销毁；关闭 buffer 请用 :bc”。
+    `C-p X` 只负责 terminal/panel/custom 这类 content。
 
 ---
 
@@ -805,6 +934,12 @@ npx --yes -p typescript@5.6.3 tsc --noEmit -p plugins/jsconfig.json  # Phase C
 
 本计划的核心不是把 terminal 变成 Document，而是：
 
-> **Pane 负责“在哪里显示”，Displayable 负责“显示什么”，ContentRegistry 负责“内容还活着”。**
+> **Pane 负责“在哪里显示”，Displayable 负责“显示什么”，ContentRegistry 负责“内容还活着”，ContentProvider 负责“插件能提供什么”。**
 
-先做 Phase A（影子协议）和 Phase B（内容切换/隐藏/恢复），就能让 terminal、filetree、buffer 在同一个 `C-p` 体系下工作；`BufferLike` 与真正的 Emacs buffer 语义留到后续。
+先做 Phase A（影子协议）和 Phase B（内容切换/隐藏/恢复），就能让 terminal、filetree、buffer 在同一个 `C-p` 体系下工作；但 core 不硬编码任何插件键：
+
+- `C-p c` 是唯一稳定的“内容入口”，按已注册 provider 动态展开；
+- filetree/terminal 的 `g`/`t` 由插件 provider 声明，未安装就不存在；
+- `:bc` 关 buffer，`C-p x` 关 pane/View，`C-p X` 关非 buffer 内容，三者严格分开。
+
+`BufferLike` 与真正的 Emacs buffer 语义留到后续。
