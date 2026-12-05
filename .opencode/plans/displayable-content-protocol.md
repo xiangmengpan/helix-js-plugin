@@ -1134,4 +1134,5 @@ const part = await helix.buffer.text(bufferRef, {
 
 验证（2026-12-05）：workspace lib **1050 passed / 10 ignored**；hidden_state 单测
 8 passed（含并发 session 写、v1 迁移）；`test::buffer_text` 1 passed；
-api-check **259 members / 22 namespaces / 36 events**；tsc/fmt/clippy 通过。
+api-check **259 members / 22 namespaces / 36 events**；tsc/fmt/clippy 通过；
+完整集成 **517 passed / 4 failed / 521 total**，4 个失败均为已知既存问题。
