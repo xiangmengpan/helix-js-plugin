@@ -1,5 +1,7 @@
 use crate::compositor::{Component, Context, Event, EventResult};
-use crate::ui::displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable};
+use crate::ui::displayable::{
+    BufferLike, CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable,
+};
 use crate::ui::editor::EditorView;
 use helix_view::graphics::Rect;
 use helix_view::ViewId;
@@ -40,6 +42,15 @@ impl Component for BufferLeaf {
     }
     fn as_displayable(&self) -> Option<&dyn Displayable> {
         Some(self)
+    }
+    fn as_buffer_like(&self) -> Option<&dyn BufferLike> {
+        Some(self)
+    }
+}
+
+impl BufferLike for BufferLeaf {
+    fn view_id(&self) -> Option<ViewId> {
+        Some(self.view_id)
     }
 }
 

@@ -103,6 +103,21 @@ helix.on("content-open", (doc, ev) => {
 - 终端网格、编辑器文本区仍未暴露给 JS 绘制。
 
 
+## Buffer 身份（Phase D v1）
+
+`BufferLeaf` 实现最小 `BufferLike`：内容快照里的 `view_id` 指向它显示的
+`View`。terminal / panel 没有文本视图，因此为 `null`。JS 可以用这个 `view_id`
+与 [`window`](../plugin-api.md) 快照 join 出 `buffer_id`：
+
+```js
+const c = helix.content.list({ includeBuffers: true }).find(x => x.view_id);
+const w = helix.window.list().find(w => w.id === c.view_id);
+// w?.buffer_id
+```
+
+这一层只提供身份，不把 `Document` / `Rope` / 局部 keymap 暴露给 JS；
+文本读写仍走已有 buffer API 和 `UiRequest`。
+
 ## 统一对象引用
 
 `helix.objects.list("content")` / `get("content", id)` 返回统一的

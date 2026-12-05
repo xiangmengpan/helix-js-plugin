@@ -30,6 +30,8 @@ pub struct ContentEntry {
     pub title: String,
     pub caps: ContentCaps,
     pub owner: Option<String>,
+    /// 绑定文本视图的内容会带上 view id；terminal/panel 为 None。
+    pub view_id: Option<helix_view::ViewId>,
     pub alive: bool,
     /// 创建代数；Phase C 暴露给 JS 做 stale 检测。
     pub generation: u64,
@@ -72,6 +74,7 @@ impl ContentRegistry {
                 title: meta.title,
                 caps: meta.caps,
                 owner: meta.owner,
+                view_id: meta.view_id,
                 alive: true,
                 generation: self.next_generation,
                 component,

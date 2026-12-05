@@ -1,6 +1,6 @@
 # 通用可显示对象协议（Displayable / PaneContent）
 
-> 状态：Phase A 已完成（影子协议，验证通过）；Phase B 已完成（内容表、provider、内容菜单）；Phase C 已完成（JS 内容 API、内容事件、`content` 对象 kind，验证通过）；Phase D 未开始。
+> 状态：Phase A 已完成（影子协议，验证通过）；Phase B 已完成（内容表、provider、内容菜单）；Phase C 已完成（JS 内容 API、内容事件、`content` 对象 kind，验证通过）；Phase D v1 已实现（BufferLike 身份），完整文本/mode/keymap 语义未做。
 > 前置：先完成 `pane-mode-consolidation` Phase 4 的收尾（3 个仍用 `<C-p>r` 的旧测试）。  
 > 目标：把「布局槽位（pane）」和「显示内容（content）」拆开，让 editor、terminal、filetree、picker、插件面板都能作为同一种可显示对象被 `C-p` 管理；不要求它们都变成 Document，也不要求 v1 达到 Emacs 的 buffer 语义。  
 > v2 修订：core 不再硬编码 `C-p g` / `C-p t`；filetree/terminal 由 content provider 注册；明确 `:bc` / `C-p x` / `C-p X` 三层生命周期。
@@ -868,11 +868,13 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
 - 未完成/留待后续：focus 变化尚未集中调用 `on_focus/on_blur`；内容不可跨 pane 共享；
   隐藏内容不跨重启持久化。
 
-### Phase D：可选 `BufferLike`（后续）
+### Phase D：可选 `BufferLike`（v1 已完成 2026-12-05）
 
-- `BufferLeaf`/`EditorView` 实现 `as_buffer_like`。
-- 文本、mode、local vars/keymap 的公共接口。
-- 这一步才接近 Emacs 的“任何东西都是 buffer”；v1 不承诺。
+- `BufferLeaf` 实现 `as_buffer_like`，暴露绑定的 `ViewId`。
+- 内容表快照增加 `view_id`；JS 可与 window 快照 join 出 `buffer_id`。
+- terminal/panel/picker 没有文本视图，返回 `null`。
+- 文本、mode、local vars/keymap 的完整公共接口仍未做；`EditorView` 是多 view
+  容器，没有单一 buffer 身份，v1 不强行绑定。
 
 ---
 

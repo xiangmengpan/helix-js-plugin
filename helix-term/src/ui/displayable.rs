@@ -11,6 +11,7 @@ use std::borrow::Cow;
 use bitflags::bitflags;
 
 use crate::compositor::{Component, Context};
+use helix_view::ViewId;
 
 /// 稳定内容类别。与 `Component::type_name()` 解耦，供后续 `pane.list()` /
 /// `C-p c` / JS API 使用。
@@ -75,6 +76,12 @@ pub enum CloseOutcome {
     Refuse,
 }
 
+/// 内容是“像 buffer 一样”的最小身份：能指向一个 `View`。
+/// 只有真正绑定文本视图的内容实现它；terminal/panel 没有 buffer 身份。
+pub trait BufferLike {
+    fn view_id(&self) -> Option<ViewId>;
+}
+
 /// pane 内容协议。Phase A 只要求元数据；焦点/关闭钩子在 Phase B 接入。
 pub trait Displayable: Component {
     fn kind(&self) -> ContentKind;
@@ -105,6 +112,8 @@ pub struct ContentMeta {
     pub title: String,
     pub caps: ContentCaps,
     pub owner: Option<String>,
+    /// `BufferLike` 内容指向的 `View`；terminal/panel 为 `None`。
+    pub view_id: Option<ViewId>,
 }
 
 impl ContentMeta {
@@ -117,6 +126,9 @@ impl ContentMeta {
                 title: display.title().into_owned(),
                 caps: display.capabilities(),
                 owner: display.owner(),
+                view_id: component
+                    .as_buffer_like()
+                    .and_then(|buffer| buffer.view_id()),
             },
             None => {
                 let name = component.type_name();
@@ -125,6 +137,7 @@ impl ContentMeta {
                     title: name.rsplit("::").next().unwrap_or(name).to_string(),
                     caps: ContentCaps::empty(),
                     owner: None,
+                    view_id: None,
                 }
             }
         }
@@ -152,6 +165,12 @@ mod tests {
 
         assert_eq!(ContentMeta::of(&editor).kind, ContentKind::Editor);
         assert_eq!(ContentMeta::of(&buffer).kind, ContentKind::Buffer);
+        assert_eq!(
+            ContentMeta::of(&buffer).view_id,
+            Some(ViewId::from_u64(1)),
+            "BufferLeaf must expose its view id"
+        );
+        assert_eq!(ContentMeta::of(&terminal).view_id, None);
         assert_eq!(ContentMeta::of(&terminal).kind, ContentKind::Terminal);
         assert_eq!(ContentMeta::of(&panel).kind, ContentKind::Panel);
         assert!(ContentMeta::of(&editor)

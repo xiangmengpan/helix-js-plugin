@@ -324,6 +324,11 @@ pub trait Component: Any + AnyComponent {
     fn as_displayable(&self) -> Option<&dyn crate::ui::displayable::Displayable> {
         None
     }
+
+    /// 内容若像 buffer 一样绑定文本视图，返回只读身份。
+    fn as_buffer_like(&self) -> Option<&dyn crate::ui::displayable::BufferLike> {
+        None
+    }
 }
 
 /// 布局标签条组件 id：JS 侧经 set_component_render(TABBAR_ID, fn) 注册视图回调，
@@ -2731,6 +2736,7 @@ impl Compositor {
                     "caps": entry.caps.bits(),
                     "owner": entry.owner,
                     "provider": entry.owner,
+                    "view_id": entry.view_id.map(|v| v.as_u64()),
                     "generation": entry.generation,
                     "alive": entry.alive,
                     "hidden": pane.is_none(),

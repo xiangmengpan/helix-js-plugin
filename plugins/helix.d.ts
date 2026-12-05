@@ -345,6 +345,8 @@ interface ContentInfo {
   hidden: boolean;
   /** 可见时挂载的 pane id；隐藏时为 null */
   pane_id: number | null;
+  /** buffer 类内容绑定的 view id；terminal/panel 为 null */
+  view_id: number | null;
 }
 
 /** `content.get/describe/close` 接受数字 id 或 `{ id }`。 */
