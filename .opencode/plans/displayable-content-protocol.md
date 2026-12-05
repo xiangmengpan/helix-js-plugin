@@ -865,8 +865,10 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
   数组；`objects.list/get/describe/alive/relations` 支持内容引用，`describe` 用
   `content_kind` 保留 terminal/panel 等真实种类；`objects_content_table_is_queryable`
   覆盖列表、描述、隐藏内容与 pane 关系。
-- 未完成/留待后续：focus 变化尚未集中调用 `on_focus/on_blur`；内容不可跨 pane 共享；
-  隐藏内容不跨重启持久化。
+- 焦点：Application 每帧渲染前调用 `sync_content_focus`，按活动 `ContentId` 变化
+  调用一次 `on_blur`/`on_focus`，并发出 `content-blur`/`content-focus` 事件；
+  `content_focus_and_blur_fire_once_per_switch` 覆盖 editor↔buffer 切换。
+- 未完成/留待后续：内容不可跨 pane 共享；隐藏内容不跨重启持久化。
 
 ### Phase D：可选 `BufferLike`（v1 已完成 2026-12-05）
 

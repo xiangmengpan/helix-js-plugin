@@ -125,6 +125,10 @@ impl Component for PluginPanel {
         Some(self)
     }
 
+    fn as_displayable_mut(&mut self) -> Option<&mut dyn Displayable> {
+        Some(self)
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         // **编辑器在 insert 模式 ⇒ 非模态面板完全让路**（面板没有节点持焦点时）。
         //

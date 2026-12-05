@@ -377,3 +377,43 @@ async fn js_pane_set_content_restores_hidden_terminal() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn content_focus_and_blur_fire_once_per_switch() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("focus.txt");
+    std::fs::write(&file, "focus\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+
+    let plugin = dir.path().join("focus-events.js");
+    std::fs::write(
+        &plugin,
+        r#"
+        globalThis.focusLog = [];
+        helix.on("content-focus", (_doc, ev) => {
+            globalThis.focusLog.push("f:" + ev.kind);
+        });
+        helix.on("content-blur", (_doc, ev) => {
+            globalThis.focusLog.push("b:" + ev.kind);
+        });
+        helix.register_command("focus-log", () => {
+            helix.echo(globalThis.focusLog.join(","));
+        });
+        "#,
+    )?;
+    pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
+
+    pump(&mut app, ":vsplit<ret>").await?;
+    assert_ne!(app.compositor.layout_tree().active(), 0);
+    pump(&mut app, "<C-p>h").await?;
+    assert_eq!(app.compositor.layout_tree().active(), 0);
+    pump(&mut app, "<C-p>").await?;
+    pump(&mut app, ":focus-log<ret>").await?;
+
+    let status = status_text(&app);
+    assert!(
+        status.contains("b:editor,f:buffer,b:buffer,f:editor"),
+        "焦点切换应各触发一次 blur/focus，实际: {status:?}"
+    );
+    Ok(())
+}

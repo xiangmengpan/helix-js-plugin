@@ -1185,6 +1185,10 @@ impl Component for PluginTerminal {
         Some(self)
     }
 
+    fn as_displayable_mut(&mut self) -> Option<&mut dyn Displayable> {
+        Some(self)
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         // minimized：不消费按键，编辑器照常工作
         if self.mode == TermMode::Minimized {

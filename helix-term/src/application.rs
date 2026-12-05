@@ -859,6 +859,7 @@ impl Application {
 
         helix_event::start_frame();
         cx.editor.needs_redraw = false;
+        self.compositor.sync_content_focus(&mut cx);
 
         let area = self
             .terminal

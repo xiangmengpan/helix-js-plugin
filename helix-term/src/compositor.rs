@@ -329,6 +329,11 @@ pub trait Component: Any + AnyComponent {
     fn as_buffer_like(&self) -> Option<&dyn crate::ui::displayable::BufferLike> {
         None
     }
+
+    /// 焦点钩子需要可变 Displayable；默认内容没有钩子。
+    fn as_displayable_mut(&mut self) -> Option<&mut dyn crate::ui::displayable::Displayable> {
+        None
+    }
 }
 
 /// 布局标签条组件 id：JS 侧经 set_component_render(TABBAR_ID, fn) 注册视图回调，
@@ -365,6 +370,8 @@ pub struct Compositor {
     pending_layout_changes: Vec<Option<&'static str>>,
     /// 上一帧的"调试是否暂停"（用于"暂停瞬间弹一次 Debug 键位提示"）
     last_debug_paused: bool,
+    /// 上一次已通知的内容；focus 变化时触发 on_blur/on_focus 与事件
+    last_focused_content: Option<crate::ui::content::ContentId>,
 }
 
 impl Compositor {
@@ -384,6 +391,7 @@ impl Compositor {
             pane_labels: None,
             tree_area: area,
             last_debug_paused: false,
+            last_focused_content: None,
             tabbar_diff: Default::default(),
             layout_change_stash: None,
             layout_change_batch: false,
@@ -2641,6 +2649,36 @@ impl Compositor {
     /// 因此 `layout-change` 仍走 legacy 隐式解析(语义与泵入口一致,只差排他性证明)。
     /// `pane.list()` 的快照(`helix.pane.list()` / `helix.stack.list()` 的唯一数据源)。
     ///
+    /// 在当前活动内容变化时触发一次 on_blur/on_focus，并发出内容事件。
+    ///
+    /// 由 Application 在每帧渲染前调用；只有内容 id 真的变化才做事，
+    /// 不在渲染循环里反复调用钩子。
+    pub(crate) fn sync_content_focus(&mut self, cx: &mut Context) {
+        let current = self.main_tree.content_id_of(self.main_tree.active());
+        if current == self.last_focused_content {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.last_focused_content, current);
+
+        if let Some(id) = previous {
+            if let Some(component) = self.main_tree.contents_mut().component_mut(id) {
+                if let Some(display) = component.as_displayable_mut() {
+                    display.on_blur(cx);
+                }
+            }
+            self.emit_content_event(cx.editor, cx.js.as_deref_mut(), "content-blur", id);
+        }
+
+        if let Some(id) = current {
+            if let Some(component) = self.main_tree.contents_mut().component_mut(id) {
+                if let Some(display) = component.as_displayable_mut() {
+                    display.on_focus(cx);
+                }
+            }
+            self.emit_content_event(cx.editor, cx.js.as_deref_mut(), "content-focus", id);
+        }
+    }
+
     /// 与 `sync_layout_cache` 拆开:几何在**渲染后**才知道(`leaf_rects`),而渲染不是
     /// 布局变更 ⇒ 若只在变更点同步,启动后第一次 `pane.list()` 会是空数组。
     /// 这里只写快照、**不发事件**,所以可以在渲染后按需调用而不惊动插件。

@@ -66,7 +66,9 @@ helix.content.close({ id: hiddenId });
 ## 内容事件
 
 `content-open` / `content-close` / `content-focus` / `content-blur` /
-`pane-content-change`。最后一个参数是具名 payload：
+`pane-content-change`。焦点事件由主循环在**活动内容 id 变化**时统一触发：
+旧内容一次 `content-blur`，新内容一次 `content-focus`；同一内容不变时不重复。
+最后一个参数是具名 payload：
 
 ```js
 helix.on("content-open", (doc, ev) => {

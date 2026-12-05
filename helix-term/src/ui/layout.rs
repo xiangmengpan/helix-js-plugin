@@ -892,6 +892,10 @@ impl LayoutTree {
         &self.contents
     }
 
+    pub fn contents_mut(&mut self) -> &mut ContentRegistry {
+        &mut self.contents
+    }
+
     /// 当前未被任何 pane 挂载的内容 id。
     pub fn hidden_content_ids(&self) -> Vec<ContentId> {
         self.contents.hidden(&self.pane_content)

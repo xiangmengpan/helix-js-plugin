@@ -1574,6 +1574,10 @@ impl Component for EditorView {
         Some(self)
     }
 
+    fn as_displayable_mut(&mut self) -> Option<&mut dyn Displayable> {
+        Some(self)
+    }
+
     fn handle_event(
         &mut self,
         event: &Event,

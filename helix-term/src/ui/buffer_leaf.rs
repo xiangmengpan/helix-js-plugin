@@ -43,6 +43,10 @@ impl Component for BufferLeaf {
     fn as_displayable(&self) -> Option<&dyn Displayable> {
         Some(self)
     }
+
+    fn as_displayable_mut(&mut self) -> Option<&mut dyn Displayable> {
+        Some(self)
+    }
     fn as_buffer_like(&self) -> Option<&dyn BufferLike> {
         Some(self)
     }
