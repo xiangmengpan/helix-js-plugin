@@ -100,11 +100,15 @@ const local = ev.y - p.area.y;   // 组件级鼠标坐标 → 面板内第几行
 
 窗口管理走 compositor 层的 **zellij 式平级模式**(任意叶子焦点可用,详见
 [`../arsenal.md`](../arsenal.md) 同级的 `docs/` 下的模式说明):
-`C-g` Locked / `C-p` Pane / `C-n` Resize / `C-h` Move / `C-y` Scroll。
+`C-g` Locked / `C-p` Pane。
 
-Scroll 模式滚的是**活动叶子的视口**：终端叶子 → 回看缓冲；编辑器叶子 / `BufferLeaf`
-→ 只搬 `view_offset`、**不动光标**（`commands::scroll_view`，`j/k` 3 行、`d/u` 半页、
-`f/l`/`b/h`/`PgUp`/`PgDn` 整页）。`s`（滚动搜索）还没接，只给提示。
+Pane 内用前缀继续操作：`r` 进入 resize 前缀（`hjkl` 放大、`HJKL` 缩小、`=`/`+`/`-` 调整），
+`y` 进入 scroll 前缀（`j/k` 3 行、`d/u` 半页、`f/b`/`PgUp`/`PgDn` 整页）。
+旧入口 `C-n`/`C-y` 仍然可用，会直接进入对应前缀；`C-h` 是旧 Move，现在只退出 Pane。
+前缀里按 `Esc` 回到 Pane，再按一次退出。
+
+Scroll 滚的是**活动叶子的视口**：终端叶子 → 回看缓冲；编辑器叶子 / `BufferLeaf`
+→ 只搬 `view_offset`、**不动光标**（`commands::scroll_view`）。
 旧的全局 `C-w` 单模式**已删除**。`layout_fix(id, true)` 固定叶子(免疫交换/关闭/最小化)。
 
 ### 组（容器节点）：整宽/整高切分与组级操作
@@ -126,7 +130,7 @@ helix.pane.minimize(g.id, true); // 整组折成底部一条横条，兄弟占�
 
 - `pane.list()` 里组条目的 `kind` 是 `"group"`、`place` 是 `"group"`，带 `children`（直接子节点）
   与 `leaves`（组内全部叶子）以及 `area`（包围盒，与鼠标坐标同一坐标系）。
-- 键盘：Pane 模式里 `d`/`r` 切**当前窗口**，`D`/`R` 在**整个区域**上切（新窗贴底边/右边）。
+- 键盘：Pane 模式里 `d`/`v` 切**当前窗口**（水平/垂直），`D`/`R` 在**整个区域**上切（新窗贴底边/右边）。
 - 现成命令（内置 terminal 插件）：`:hterm-root` = 底部**整宽**终端，`:vterm-root` = 右侧**整高**终端
   （都是 `open_terminal({..., at:"root"})`）。想一键化在 `plugins/init.js` 里加一行
   `helix.map("normal", "space-t", "hterm-root")`。

@@ -1659,7 +1659,7 @@ interface Helix {
   };
   /** compositor 的平级模式 —— 键位表的**唯一来源**(插件不要自建第二份) */
   pane_mode: {
-    /** 当前模式,如 "C-p";Normal 时 null */
+    /** 当前模式:"pane" / "locked";Normal 时 null */
     current(): string | null;
     /** 当前模式的键位表(中文说明 + enabled/reason) */
     keymap(): {

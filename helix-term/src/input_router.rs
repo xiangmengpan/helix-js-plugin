@@ -159,9 +159,6 @@ fn pane_badge(mode: PaneMode) -> &'static str {
         PaneMode::Normal => "",
         PaneMode::Locked => "LOCKED",
         PaneMode::Pane => "PANE",
-        PaneMode::Resize => "RESIZE",
-        PaneMode::Move => "MOVE",
-        PaneMode::Scroll => "SCROLL",
     }
 }
 
@@ -223,9 +220,6 @@ fn prefix_mode(key: &KeyEvent) -> Option<PaneMode> {
     match key.code {
         KeyCode::Char('g') => Some(PaneMode::Locked),
         KeyCode::Char('p') => Some(PaneMode::Pane),
-        KeyCode::Char('n') => Some(PaneMode::Resize),
-        KeyCode::Char('h') => Some(PaneMode::Move),
-        KeyCode::Char('y') => Some(PaneMode::Scroll),
         _ => None,
     }
 }
@@ -312,9 +306,6 @@ pub fn set_current_pane_mode(mode: PaneMode) {
         M::Normal => 0,
         M::Locked => 1,
         M::Pane => 2,
-        M::Resize => 3,
-        M::Move => 4,
-        M::Scroll => 5,
     };
     CUR_PANE_MODE.store(n, std::sync::atomic::Ordering::Relaxed);
 }
@@ -324,9 +315,6 @@ pub fn current_pane_mode() -> PaneMode {
     match CUR_PANE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         1 => M::Locked,
         2 => M::Pane,
-        3 => M::Resize,
-        4 => M::Move,
-        5 => M::Scroll,
         _ => M::Normal,
     }
 }
@@ -373,8 +361,12 @@ pub fn pane_hints(mode: PaneMode) -> (&'static str, Vec<(&'static str, &'static 
                 ("h j k l", "聚焦(左/下/上/右)", true),
                 ("H J K L", "交换", true),
                 ("p / P / Tab", "切到下一个/上一个窗口", true),
-                ("n / d / r", "新分屏 / 下分 / 右分(切当前窗口)", true),
+                ("n / d / v", "新分屏 / 下分 / 右分(切当前窗口)", true),
                 ("D / R", "整宽下分 / 整高右分(切整个区域)", true),
+                ("r", "进入 resize 子前缀", true),
+                ("y", "进入 scroll 子前缀", true),
+                ("=", "均分当前组", true),
+                ("a", "avy 标签聚焦(Phase 3)", true),
                 ("T", "整宽终端(跨整个区域,靠 terminal 插件)", true),
                 ("x", "关闭窗口", true),
                 ("f", "最大化/还原", true),
@@ -383,31 +375,6 @@ pub fn pane_hints(mode: PaneMode) -> (&'static str, Vec<(&'static str, &'static 
                 ("i", "pin(浮动时置顶)", true),
                 ("s", "堆叠(与兄弟窗合并)", true),
                 ("Enter / Esc / C-p", "退出并进入当前窗格", true),
-            ],
-        ),
-        PaneMode::Resize => (
-            "C-n",
-            vec![
-                ("h j k l", "向该方向增大(浮窗:改尺寸)", true),
-                ("H J K L", "向该方向减小", true),
-                ("= / - / +", "宽度 ±5%", true),
-                ("Enter / Esc / C-n", "退出", true),
-            ],
-        ),
-        PaneMode::Move => (
-            "C-h",
-            vec![
-                ("h j k l", "与方向邻居交换(浮窗:搬位置)", true),
-                ("Enter / Esc / C-h", "退出", true),
-            ],
-        ),
-        PaneMode::Scroll => (
-            "C-y",
-            vec![
-                ("j / k", "行滚动", true),
-                ("d / u", "半页", true),
-                ("C-f C-b / h l", "整页", true),
-                ("Enter / Esc / C-y", "退出", true),
             ],
         ),
     }
@@ -493,13 +460,7 @@ mod tests {
     /// 每个平级模式都有提示表（否则状态栏/which-key 会有空档）。
     #[test]
     fn every_pane_mode_has_hints() {
-        for m in [
-            PaneMode::Locked,
-            PaneMode::Pane,
-            PaneMode::Resize,
-            PaneMode::Move,
-            PaneMode::Scroll,
-        ] {
+        for m in [PaneMode::Locked, PaneMode::Pane] {
             let (title, entries) = pane_hints(m);
             assert!(!title.is_empty());
             assert!(!entries.is_empty(), "{m:?} 缺提示条目");
@@ -552,23 +513,16 @@ mod tests {
             Plan::Toggle(PaneMode::Pane)
         );
         assert_eq!(plan(PaneMode::Pane, false, esc, true), Plan::Pop);
-        // `Enter` 与 `Esc` 同义：确认并**进入**当前窗格（四种非 Locked 模式都一样）
+        // `Enter` 与 `Esc` 同义：确认并**进入**当前窗格
         let enter = KeyEvent {
             code: KeyCode::Enter,
             modifiers: KeyModifiers::NONE,
         };
-        for mode in [
-            PaneMode::Pane,
-            PaneMode::Resize,
-            PaneMode::Move,
-            PaneMode::Scroll,
-        ] {
-            assert_eq!(
-                plan(mode, false, enter, true),
-                Plan::Pop,
-                "{mode:?} 里 Enter"
-            );
-        }
+        assert_eq!(
+            plan(PaneMode::Pane, false, enter, true),
+            Plan::Pop,
+            "Pane 里 Enter"
+        );
         assert_eq!(
             plan(PaneMode::Locked, false, enter, true),
             Plan::PaneKey(PaneMode::Locked, false),
@@ -640,8 +594,6 @@ mod tests {
         let (title, entries) = hints(PaneMode::Normal, true).expect("暂停时应显示调试表");
         assert_eq!(title, "Debug");
         assert!(!entries.is_empty());
-        let (title2, _) = hints(PaneMode::Resize, false).expect("Resize 应有提示");
-        assert_eq!(title2, "C-n");
         // 暂停 + 在 Pane 模式：键先归 Pane ⇒ 提示也是 Pane
         let (title3, _) = hints(PaneMode::Pane, true).expect("应有提示");
         assert_eq!(title3, "C-p", "此刻键归平级模式，提示必须跟着它");

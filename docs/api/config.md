@@ -224,7 +224,7 @@ corners = "line"      # off | line | powerline(需 Nerd Font 有 U+E0B6/U+E0B4)
 - 不写数组 = 默认布局(相当于旧版的观感);**拼错的段名会在状态栏里显示成红字 `!名字`**。
 - 段不适用的那一帧返回空 ⇒ 自动隐藏(不会留双空格)。
 - `layers` = **“我在哪几层”的唯一显示口**：输入层栈徽标，栈序 `│` 分隔 ——
-  `TERM`(终端直通) · `DEBUG`(dap 停住) · `PANE`/`RESIZE`/`MOVE`/`SCROLL`/`LOCKED`(平级模式)；
+  `TERM`(终端直通) · `DEBUG`(dap 停住) · `PANE`/`LOCKED`(平级模式)；
   一条都没有 ⇒ 整段隐藏。**旧 `window` 段（叶子类型图标）已删**：它读的 `ctx.window_mode`
   就是 `pane_mode != Normal`，而 pane 模式早有徽标 ⇒ 两格报的是同一件事；老配置里还写着
   `window` 不会报错（也不是红字 `!window`），只打一次日志提醒删掉。

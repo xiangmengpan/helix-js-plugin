@@ -15,23 +15,26 @@ pub enum EventResult {
     Consumed(Option<Callback>),
 }
 
-/// zellij 式平级模式(阶段①)。
+/// pane 操作只有两档：普通/锁定。
 ///
-/// 与旧的单一 `C-w` 模式(已删)的差别:**平级、各有前缀键**。
-/// 除 `Locked` 外,任一模式内按任一前缀键直接切换,按同一个键回 `Normal`。
-/// 前缀:`C-g` Locked / `C-p` Pane / `C-n` Resize / `C-h` Move / `C-y` Scroll。
+/// `C-p` 进入 `Pane`，`C-g` 进入 `Locked`。尺寸调整与滚动不再占用独立
+/// 顶层模式，而是 `Pane` 内部的前缀：`r` 进入 resize，`y` 进入 scroll。
+/// 为兼容旧配置，`C-n` / `C-h` / `C-y` 仍可从普通状态进入对应功能。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PaneMode {
     Normal,
-    /// 除 `C-g` 外全部放行给当前叶子(`C-p` 等不再被解释)
+    /// 除 `C-g` 外全部放行给当前叶子
     Locked,
-    /// 聚焦 / 分屏 / 关闭 / 全屏 / 最小化
+    /// 聚焦 / 分屏 / 关闭 / 全屏 / 最小化 / resize / scroll
     Pane,
-    /// 尺寸增减(hjkl 增,HJKL 减)
+}
+
+/// `Pane` 内部前缀。不单独对外暴露成顶层模式。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum PanePrefix {
+    #[default]
+    None,
     Resize,
-    /// 与方向邻居交换
-    Move,
-    /// 滚动回看缓冲
     Scroll,
 }
 
@@ -330,8 +333,10 @@ pub struct Compositor {
 
     pub(crate) last_picker: Option<Box<dyn Component>>,
     pub(crate) full_redraw: bool,
-    /// zellij 式平级模式(C-g Locked / C-p Pane / C-n Resize / C-h Move / C-y Scroll)
+    /// 顶层 pane 模式：Normal / Locked / Pane
     pub(crate) pane_mode: PaneMode,
+    /// `Pane` 内部前缀：resize / scroll
+    pub(crate) pane_prefix: PanePrefix,
     /// 标签条脏格 diff 渲染器
     tabbar_diff: crate::ui::comp_layout::DiffRenderer,
     /// 下一次 `sync_layout_cache` 要带的种类(`set_layout_change_kind` 写入,读完即清)。
@@ -360,6 +365,7 @@ impl Compositor {
             last_picker: None,
             full_redraw: false,
             pane_mode: PaneMode::Normal,
+            pane_prefix: PanePrefix::None,
             last_debug_paused: false,
             tabbar_diff: Default::default(),
             layout_change_stash: None,
@@ -389,6 +395,7 @@ impl Compositor {
         // 打开弹窗/菜单时自动退模式:不退出的话弹窗按键会被 pane_mode_key 吞掉
         if self.pane_mode != PaneMode::Normal && layer.id().is_some() {
             self.pane_mode = PaneMode::Normal;
+            self.pane_prefix = PanePrefix::None;
             // 全局镜像：`:keys` 这类拿不到 compositor 的命令要读它
             crate::input_router::set_current_pane_mode(PaneMode::Normal);
         }
@@ -532,6 +539,11 @@ impl Compositor {
             // 终端直通不再在这里判断 —— 它已经是 `plan_layered` 里的一层（`Plan::Terminal`）。
             let allow_prefix = !self.input_layer_active() && cx.editor.mode() != Mode::Insert;
             let terminal_insert = self.terminal_passthrough();
+            // 兼容旧顶层前缀：C-n resize / C-h move / C-y scroll。
+            // 新模型里它们进入 `Pane`，resize/scroll 变成内部前缀。
+            if allow_prefix && !terminal_insert && self.handle_legacy_pane_prefix(*key, cx) {
+                return true;
+            }
             match crate::input_router::plan_layered(
                 self.pane_mode,
                 cx.editor.is_debug_paused(),
@@ -792,9 +804,6 @@ impl Compositor {
                 PaneMode::Normal => None,
                 PaneMode::Locked => Some("LOCKED"),
                 PaneMode::Pane => Some("PANE"),
-                PaneMode::Resize => Some("RESIZE"),
-                PaneMode::Move => Some("MOVE"),
-                PaneMode::Scroll => Some("SCROLL"),
             },
             badges,
             active_leaf_type,
@@ -1606,8 +1615,60 @@ impl Compositor {
     }
 
     /// 切换平级模式:置位 + 显示/清除键位提示(``Normal`` 时清掉)
+    /// 兼容旧的顶层 pane 前缀，并在 `Pane` 内处理 resize/scroll 子前缀。
+    fn handle_legacy_pane_prefix(
+        &mut self,
+        key: helix_view::input::KeyEvent,
+        cx: &mut Context,
+    ) -> bool {
+        use helix_view::input::KeyCode;
+        // Pane 子前缀里 Esc 只退回 Pane，不退出整个 Pane 模式。
+        if self.pane_mode == PaneMode::Pane
+            && self.pane_prefix != PanePrefix::None
+            && key.code == KeyCode::Esc
+        {
+            self.pane_prefix = PanePrefix::None;
+            self.pane_mode_hint(PaneMode::Pane, cx);
+            return true;
+        }
+        if !key
+            .modifiers
+            .contains(helix_view::input::KeyModifiers::CONTROL)
+        {
+            return false;
+        }
+        let target = match key.code {
+            KeyCode::Char('n') => Some(PanePrefix::Resize),
+            KeyCode::Char('y') => Some(PanePrefix::Scroll),
+            KeyCode::Char('h') => None, // 旧 Move：现在只是进入/退出 Pane
+            _ => return false,
+        };
+        match self.pane_mode {
+            PaneMode::Normal => {
+                self.pane_prefix = target.unwrap_or(PanePrefix::None);
+                self.set_pane_mode(PaneMode::Pane, cx);
+            }
+            PaneMode::Pane => match target {
+                Some(prefix) if self.pane_prefix == prefix => {
+                    self.pane_prefix = PanePrefix::None;
+                    self.set_pane_mode(PaneMode::Normal, cx);
+                }
+                Some(prefix) => {
+                    self.pane_prefix = prefix;
+                    self.pane_mode_hint(PaneMode::Pane, cx);
+                }
+                None => self.set_pane_mode(PaneMode::Normal, cx),
+            },
+            PaneMode::Locked => return false,
+        }
+        true
+    }
+
     fn set_pane_mode(&mut self, mode: PaneMode, cx: &mut Context) {
         self.pane_mode = mode;
+        if mode != PaneMode::Pane {
+            self.pane_prefix = PanePrefix::None;
+        }
         crate::input_router::set_current_pane_mode(mode);
         // 插件侧可见性:helix.pane_mode.* + pane-mode-change 事件(单一来源)
         Self::publish_pane_mode(mode, cx.js.as_deref_mut());
@@ -1718,72 +1779,12 @@ impl Compositor {
         debug_assert_eq!(mode, self.pane_mode, "plan 与当前模式应一致");
         // 前缀键切换 / `Esc` 弹层 / Locked 放行 —— 都在 `input_router::plan()` 里做过了，
         // 走到这里只剩"这个模式的键位动作分发"。
-        match mode {
-            PaneMode::Pane => match ch {
-                Some(c @ ('h' | 'j' | 'k' | 'l')) => self.window_mode_focus(c, cx),
-                Some('H') => self.window_mode_swap('h', cx.js.as_deref_mut()),
-                Some('J') => self.window_mode_swap('j', cx.js.as_deref_mut()),
-                Some('K') => self.window_mode_swap('k', cx.js.as_deref_mut()),
-                Some('L') => self.window_mode_swap('l', cx.js.as_deref_mut()),
-                Some('n') => self.window_mode_split('n', cx),
-                Some('d') => self.window_mode_split('s', cx),
-                Some('r') => self.window_mode_split('v', cx),
-                // 大写：在**整个区域**上切一刀（不是切当前窗口）⇒
-                // `D` = 整宽的新窗贴在底边（term 横跨左右两个编辑区），`R` = 整高的贴右边。
-                Some('D') => self.window_mode_split('D', cx),
-                Some('R') => self.window_mode_split('R', cx),
-                // `T`：请终端插件在**整窗底边**开终端（核心不起 pty，见
-                // `open_full_width_terminal` 的注释）
-                Some('T') => self.open_full_width_terminal(cx),
-                Some('x') => self.window_mode_close(cx),
-                Some('f') => self.window_mode_zoom(cx.js.as_deref_mut()),
-                Some('z') => self.window_mode_minimize(cx.js.as_deref_mut()),
-                // zellij 的浮动/嵌入/stack/pin(阶段②:浮动已接通,stack 待布局模型)
-                Some('w') | Some('e') => {
-                    let id = self.main_tree.active();
-                    self.main_tree.float_toggle(id);
-                    let now = self.main_tree.is_leaf_floating(id);
-                    cx.editor.set_status(if now {
-                        "浮动 pane(再按 w/e 收回平铺)".to_string()
-                    } else {
-                        "已收回平铺".to_string()
-                    });
-                }
-                Some('i') => {
-                    let id = self.main_tree.active();
-                    if self.main_tree.is_leaf_floating(id) {
-                        let now = !self.main_tree.float_is_pinned(id);
-                        self.main_tree.float_set_pinned(id, now);
-                        cx.editor.set_status(if now {
-                            "已 pin(置顶)"
-                        } else {
-                            "已取消 pin"
-                        });
-                    } else {
-                        cx.editor.set_status("pin 只对浮动 pane 有意义(w/e 先浮动)");
-                    }
-                }
-                Some('s') => {
-                    let id = self.main_tree.active();
-                    if self.main_tree.stack_new_with_sibling(id).is_some() {
-                        self.sync_layout_cache(cx.js.as_deref_mut());
-                        cx.editor
-                            .set_status("已堆叠(p / P / Tab 在组内切换;再按 s 无效)");
-                    } else if self.main_tree.is_stacked(id) {
-                        cx.editor.set_status("已在堆叠组里(p / P / Tab 切换)");
-                    } else {
-                        cx.editor
-                            .set_status("堆叠需要两个相邻的窗口(兄弟,可以是一整组):当前无法堆叠");
-                    }
-                }
-                // zellij 的切换焦点:p 下一个、P 上一个、Tab 下一个
-                Some('p') => self.pane_cycle_or_stack(true, cx),
-                Some('P') => self.pane_cycle_or_stack(false, cx),
-                _ if matches!(key.code, KeyCode::Tab) => self.pane_cycle_or_stack(true, cx),
-                _ => {}
-            },
-            PaneMode::Resize => {
-                // 浮动的活动叶:调浮窗尺寸;否则调分界比例
+        if mode != PaneMode::Pane {
+            return true;
+        }
+        // Pane 内部前缀：resize / scroll
+        match self.pane_prefix {
+            PanePrefix::Resize => {
                 let id = self.main_tree.active();
                 if self.main_tree.is_leaf_floating(id) {
                     if let Some(c) = ch {
@@ -1808,49 +1809,108 @@ impl Compositor {
                         Some(c @ ('H' | 'J' | 'K' | 'L')) => {
                             self.window_mode_resize_signed(c.to_ascii_lowercase(), -1.0)
                         }
-                        // zellij 的 `=`/`-`(整体增减):这里落到宽度 ±5%
                         Some('=') | Some('+') => self.window_mode_resize_signed('l', 1.0),
                         Some('-') => self.window_mode_resize_signed('h', 1.0),
                         _ => {}
                     }
                 }
+                return true;
             }
-            PaneMode::Move => {
+            PanePrefix::Scroll => {
+                match ch {
+                    Some('j') => self.pane_scroll(3, cx),
+                    Some('k') => self.pane_scroll(-3, cx),
+                    Some('d') => self.pane_scroll(12, cx),
+                    Some('u') => self.pane_scroll(-12, cx),
+                    Some('f') | Some('l') => self.pane_scroll(24, cx),
+                    Some('b') | Some('h') => self.pane_scroll(-24, cx),
+                    _ => match key.code {
+                        KeyCode::Down => self.pane_scroll(3, cx),
+                        KeyCode::Up => self.pane_scroll(-3, cx),
+                        KeyCode::PageDown => self.pane_scroll(24, cx),
+                        KeyCode::PageUp => self.pane_scroll(-24, cx),
+                        _ => {}
+                    },
+                }
+                return true;
+            }
+            PanePrefix::None => {}
+        }
+        let active = self.main_tree.active();
+        let floating = self.main_tree.is_leaf_floating(active);
+        match ch {
+            Some(c @ ('h' | 'j' | 'k' | 'l')) => self.window_mode_focus(c, cx),
+            Some('H') if floating => self.main_tree.float_nudge(active, -0.02, 0.0),
+            Some('J') if floating => self.main_tree.float_nudge(active, 0.0, 0.02),
+            Some('K') if floating => self.main_tree.float_nudge(active, 0.0, -0.02),
+            Some('L') if floating => self.main_tree.float_nudge(active, 0.02, 0.0),
+            Some('H') => self.window_mode_swap('h', cx.js.as_deref_mut()),
+            Some('J') => self.window_mode_swap('j', cx.js.as_deref_mut()),
+            Some('K') => self.window_mode_swap('k', cx.js.as_deref_mut()),
+            Some('L') => self.window_mode_swap('l', cx.js.as_deref_mut()),
+            Some('n') => self.window_mode_split('n', cx),
+            Some('d') => self.window_mode_split('s', cx),
+            Some('v') => self.window_mode_split('v', cx),
+            // 大写：在整个区域上切一刀
+            Some('D') => self.window_mode_split('D', cx),
+            Some('R') => self.window_mode_split('R', cx),
+            Some('T') => self.open_full_width_terminal(cx),
+            Some('x') => self.window_mode_close(cx),
+            Some('f') => self.window_mode_zoom(cx.js.as_deref_mut()),
+            Some('z') => self.window_mode_minimize(cx.js.as_deref_mut()),
+            Some('r') => {
+                self.pane_prefix = PanePrefix::Resize;
+                self.pane_mode_hint(PaneMode::Pane, cx);
+            }
+            Some('y') => {
+                self.pane_prefix = PanePrefix::Scroll;
+                self.pane_mode_hint(PaneMode::Pane, cx);
+            }
+            Some('=') => {
+                let id = self.main_tree.active();
+                self.equalize_node(id, cx.js.as_deref_mut());
+            }
+            Some('a') => cx.editor.set_status("avy 标签聚焦即将加入（Phase 3）"),
+            Some('w') | Some('e') => {
+                let id = self.main_tree.active();
+                self.main_tree.float_toggle(id);
+                let now = self.main_tree.is_leaf_floating(id);
+                cx.editor.set_status(if now {
+                    "浮动 pane(再按 w/e 收回平铺)".to_string()
+                } else {
+                    "已收回平铺".to_string()
+                });
+            }
+            Some('i') => {
                 let id = self.main_tree.active();
                 if self.main_tree.is_leaf_floating(id) {
-                    // 浮动的:按方向平移浮窗(zellij 的 Move 模式对浮窗就是搬位置)
-                    if let Some(c) = ch {
-                        let (dx, dy) = match c {
-                            'h' => (-0.02, 0.0),
-                            'l' => (0.02, 0.0),
-                            'j' => (0.0, 0.02),
-                            'k' => (0.0, -0.02),
-                            _ => (0.0, 0.0),
-                        };
-                        self.main_tree.float_nudge(id, dx, dy);
-                    }
-                } else if let Some(c @ ('h' | 'j' | 'k' | 'l')) = ch {
-                    self.window_mode_swap(c, cx.js.as_deref_mut());
+                    let now = !self.main_tree.float_is_pinned(id);
+                    self.main_tree.float_set_pinned(id, now);
+                    cx.editor.set_status(if now {
+                        "已 pin(置顶)"
+                    } else {
+                        "已取消 pin"
+                    });
+                } else {
+                    cx.editor.set_status("pin 只对浮动 pane 有意义(w/e 先浮动)");
                 }
             }
-            PaneMode::Scroll => match ch {
-                Some('j') => self.pane_scroll(3, cx),
-                Some('k') => self.pane_scroll(-3, cx),
-                Some('d') => self.pane_scroll(12, cx),
-                Some('u') => self.pane_scroll(-12, cx),
-                Some('f') | Some('l') => self.pane_scroll(24, cx),
-                Some('b') | Some('h') => self.pane_scroll(-24, cx),
-                Some('s') => cx
-                    .editor
-                    .set_status("Scroll 模式的搜索（s）还没接：终端回看与编辑器视口都未实现"),
-                _ => match key.code {
-                    KeyCode::Down => self.pane_scroll(3, cx),
-                    KeyCode::Up => self.pane_scroll(-3, cx),
-                    KeyCode::PageDown => self.pane_scroll(24, cx),
-                    KeyCode::PageUp => self.pane_scroll(-24, cx),
-                    _ => {}
-                },
-            },
+            Some('s') => {
+                let id = self.main_tree.active();
+                if self.main_tree.stack_new_with_sibling(id).is_some() {
+                    self.sync_layout_cache(cx.js.as_deref_mut());
+                    cx.editor
+                        .set_status("已堆叠(p / P / Tab 在组内切换;再按 s 无效)");
+                } else if self.main_tree.is_stacked(id) {
+                    cx.editor.set_status("已在堆叠组里(p / P / Tab 切换)");
+                } else {
+                    cx.editor
+                        .set_status("堆叠需要两个相邻的窗口(兄弟,可以是一整组):当前无法堆叠");
+                }
+            }
+            Some('p') => self.pane_cycle_or_stack(true, cx),
+            Some('P') => self.pane_cycle_or_stack(false, cx),
+            _ if matches!(key.code, KeyCode::Tab) => self.pane_cycle_or_stack(true, cx),
             _ => {}
         }
         true // 模式内未绑定的键吞掉(不穿透)

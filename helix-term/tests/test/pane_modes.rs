@@ -129,8 +129,8 @@ async fn scroll_mode_scrolls_editor_viewport() -> anyhow::Result<()> {
     assert_eq!(cursor(&mut app), 0, "滚视口不能动光标");
     assert_eq!(
         app.compositor.pane_mode(),
-        PaneMode::Scroll,
-        "连续滚动仍在 Scroll 模式"
+        PaneMode::Pane,
+        "连续滚动仍在 Pane 的 scroll 子前缀"
     );
 
     pump(&mut app, "k").await?;
@@ -191,11 +191,12 @@ async fn float_keys_resize_and_move_the_float() -> anyhow::Result<()> {
     );
     assert_eq!(resized[0].h, h0, "高度不受 l 影响");
 
-    pump(&mut app, "<C-h>l").await?; // Move:右移
+    pump(&mut app, "<C-p>").await?; // 退出 Pane
+    pump(&mut app, "<C-p>L").await?; // Pane 大写 L:右移浮窗
     let moved = app.compositor.layout_tree().floats();
     assert!(
         moved[0].x > x0,
-        "Move 的 l 右移浮窗({x0} -> {})",
+        "Pane 的 L 右移浮窗({x0} -> {})",
         moved[0].x
     );
     assert_eq!(moved[0].y, y0, "纵向不受 l 影响");
@@ -281,8 +282,8 @@ async fn resize_mode_equals_and_minus_are_safe() -> anyhow::Result<()> {
     pump(&mut app, "-").await?;
     assert_eq!(
         app.compositor.pane_mode(),
-        PaneMode::Resize,
-        "操作后仍留在 Resize 模式"
+        PaneMode::Pane,
+        "操作后仍留在 Pane 的 resize 子前缀"
     );
     assert_eq!(
         app.compositor.layout_tree().leaf_types().len(),
@@ -298,22 +299,21 @@ async fn each_pane_mode_shows_its_keymap_hint() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
     assert!(app.editor.autoinfo.is_none(), "初始无提示");
 
-    // 前缀键在模式内也能直接切,所以循环即可逐个到达
-    for (keys, title) in [
-        ("<C-p>", "C-p"),
-        ("<C-n>", "C-n"),
-        ("<C-h>", "C-h"),
-        ("<C-y>", "C-y"),
-        ("<C-g>", "C-g"),
-    ] {
+    pump(&mut app, "<C-p>").await?;
+    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-p");
+
+    // 旧的 C-n / C-y 仍然进入 Pane，只是变成内部前缀。
+    for keys in ["<C-n>", "<C-y>"] {
         pump(&mut app, keys).await?;
-        let info = app
-            .editor
-            .autoinfo
-            .as_ref()
-            .unwrap_or_else(|| panic!("{keys} 进入模式后必须有键位提示"));
-        assert_eq!(info.title.as_ref(), title, "{keys} 的提示标题");
+        let info = app.editor.autoinfo.as_ref().unwrap();
+        assert_eq!(info.title.as_ref(), "C-p", "{keys} 仍显示 Pane 提示");
     }
+
+    pump(&mut app, "<C-h>").await?; // 旧 Move 键现在退出 Pane
+    assert!(app.editor.autoinfo.is_none(), "C-h 退出 Pane 后提示消失");
+
+    pump(&mut app, "<C-g>").await?;
+    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-g");
     pump(&mut app, "<C-g>").await?; // Locked → Normal
     assert!(app.editor.autoinfo.is_none(), "退出模式后提示消失");
     Ok(())
@@ -346,11 +346,11 @@ async fn pane_mode_statusline_label() -> anyhow::Result<()> {
     assert!(status(&mut app).contains("PANE"), "Pane 模式标注");
 
     pump(&mut app, "<C-n>").await?;
-    assert!(
-        status(&mut app).contains("RESIZE"),
-        "切到 Resize 后标注跟着变"
-    );
-    assert!(!status(&mut app).contains("PANE"), "旧标注不残留");
+    let s = status(&mut app);
+    assert!(s.contains("PANE"), "resize 前缀仍属于 Pane");
+    for old in ["RESIZE", "MOVE", "SCROLL"] {
+        assert!(!s.contains(old), "旧模式标注 {old} 不应再出现: {s}");
+    }
 
     pump(&mut app, "<C-g>").await?;
     assert!(status(&mut app).contains("LOCKED"), "Locked 标注");
@@ -487,18 +487,18 @@ async fn enter_exits_every_pane_mode() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 平级而非压栈:任一模式内按另一个前缀键直接切过去
+/// 旧顶层前缀仍可用，但都收进 `Pane`：C-n/C-y 切换子前缀，C-h 退出。
 #[tokio::test(flavor = "multi_thread")]
-async fn pane_modes_switch_directly_not_nested() -> anyhow::Result<()> {
+async fn legacy_pane_prefixes_are_absorbed_into_pane() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
 
     pump(&mut app, "<C-p><C-n>").await?;
-    assert_eq!(app.compositor.pane_mode(), PaneMode::Resize);
-    pump(&mut app, "<C-h>").await?;
-    assert_eq!(app.compositor.pane_mode(), PaneMode::Move);
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
     pump(&mut app, "<C-y>").await?;
-    assert_eq!(app.compositor.pane_mode(), PaneMode::Scroll);
-    // C-g 从任一模式进 Locked
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
+    pump(&mut app, "<C-h>").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Normal);
+    // C-g 进 Locked；再按退出
     pump(&mut app, "<C-g>").await?;
     assert_eq!(app.compositor.pane_mode(), PaneMode::Locked);
     pump(&mut app, "<C-g>").await?;
@@ -565,9 +565,9 @@ async fn pane_mode_cap_d_splits_full_width() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().with_file(&file, None).build()?;
 
     // ed1 | ed2（两次叶子切分；`C-p` 是开关键，进模式后直接按后续键）
-    pump(&mut app, "<C-p>r").await?;
+    pump(&mut app, "<C-p>v").await?;
     pump(&mut app, "h").await?; // 焦点回左叶
-    pump(&mut app, "r").await?; // 左叶再切一次 → 三个窗口
+    pump(&mut app, "v").await?; // 左叶再切一次 → 三个窗口
     assert_eq!(app.compositor.layout_tree().leaf_ids().len(), 3);
 
     // 现在在**根**上切一刀：新窗口贴在底边、横跨整宽
@@ -610,7 +610,7 @@ async fn groups_are_listed_and_can_be_minimized() -> anyhow::Result<()> {
     std::fs::write(&file, "hello\n")?;
     let mut app = AppBuilder::new().with_file(&file, None).build()?;
 
-    pump(&mut app, "<C-p>r").await?; // ed1 | ed2
+    pump(&mut app, "<C-p>v").await?; // ed1 | ed2
     pump(&mut app, "D").await?; // 下面整宽的新窗口
     let bottom = app.compositor.layout_tree().active();
     pump(&mut app, "<esc>").await?;
@@ -669,7 +669,7 @@ async fn zoom_a_group_fills_the_area() -> anyhow::Result<()> {
     let file = dir.path().join("a.txt");
     std::fs::write(&file, "hello\n")?;
     let mut app = AppBuilder::new().with_file(&file, None).build()?;
-    pump(&mut app, "<C-p>r").await?; // ed1 | ed2
+    pump(&mut app, "<C-p>v").await?; // ed1 | ed2
     pump(&mut app, "D").await?; // 底部整宽新窗口
     let bottom = app.compositor.layout_tree().active();
     pump(&mut app, "<esc>").await?;
@@ -735,7 +735,7 @@ async fn pane_mode_cap_t_opens_full_width_terminal_via_plugin() -> anyhow::Resul
     let mut app = AppBuilder::new().with_file(&file, None).build()?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
     // 先切左右两个编辑窗口，再 C-p T
-    pump(&mut app, "<C-p>r").await?;
+    pump(&mut app, "<C-p>v").await?;
     pump(&mut app, "T").await?;
     pump(&mut app, "<esc>").await?;
     let area = app.compositor.area();
@@ -781,7 +781,7 @@ async fn stack_a_leaf_with_a_group_and_rotate() -> anyhow::Result<()> {
     std::fs::write(&file, "hi\n")?;
     let mut app = AppBuilder::new().with_file(&file, None).build()?;
     // 0 | (b / c)：`r` = 右分（左右），`d` = 下分（上下）⇒ 0 的兄弟是一个组
-    pump(&mut app, "<C-p>r").await?;
+    pump(&mut app, "<C-p>v").await?;
     pump(&mut app, "d").await?;
     pump(&mut app, "h").await?; // 焦点回 0
     assert_eq!(app.compositor.layout_tree().active(), 0);
@@ -848,7 +848,7 @@ async fn focus_scope_group_does_not_cross_group_boundary() -> anyhow::Result<()>
 
     // 造形状：0 | (b / c)（r = 右分，d = 下分），焦点回到组里的 b
     async fn shape(app: &mut Application) -> anyhow::Result<()> {
-        pump(app, "<C-p>r").await?;
+        pump(app, "<C-p>v").await?;
         pump(app, "d").await?;
         pump(app, "k").await?; // 组内上移到 b
         Ok(())
