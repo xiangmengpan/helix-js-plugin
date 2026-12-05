@@ -18,6 +18,7 @@ mod test {
 
     mod auto_pairs;
     mod buffer_order;
+    mod buffer_text;
     mod command_line;
     mod commands;
     mod content;

@@ -1302,6 +1302,11 @@ pub fn resolve_async_event(st: &HostState, id: u64, event: AsyncEvent) -> Result
                         .map(|_| ())
                 }
                 AsyncEvent::FsTree(_, Err(e)) => reject_msg(&resolving, &e, engine),
+                AsyncEvent::BufferText(_, Ok(text)) => resolving
+                    .resolve
+                    .call(&undefined, &[JsValue::from(JsString::from(text))], engine)
+                    .map(|_| ()),
+                AsyncEvent::BufferText(_, Err(e)) => reject_msg(&resolving, &e, engine),
             };
             result.map_err(|e| anyhow!("async fs {id} settle failed: {e}"))
         })

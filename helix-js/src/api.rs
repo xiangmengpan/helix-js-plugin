@@ -874,6 +874,14 @@ pub static API: &[Entry] = &[
         &[],
     ),
     e(
+        Target::Ns("buffer"),
+        "text",
+        2,
+        crate::objects_api::js_buffer_text,
+        "js_buffer_text",
+        &[],
+    ),
+    e(
         Target::Ns("window"),
         "list",
         0,

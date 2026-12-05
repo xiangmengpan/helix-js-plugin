@@ -637,7 +637,8 @@ impl Application {
                 | helix_js::AsyncEvent::FsWrite(id, _)
                 | helix_js::AsyncEvent::FsStat(id, _)
                 | helix_js::AsyncEvent::FsGlob(id, _)
-                | helix_js::AsyncEvent::FsTree(id, _) => *id,
+                | helix_js::AsyncEvent::FsTree(id, _)
+                | helix_js::AsyncEvent::BufferText(id, _) => *id,
             };
             let resolved = match self.js_host.as_deref_mut() {
                 Some(host) => host.resolve_async_event(id, event),

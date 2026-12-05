@@ -599,7 +599,8 @@ fn async_fs() {
             | AsyncEvent::FsWrite(id, _)
             | AsyncEvent::FsStat(id, _)
             | AsyncEvent::FsGlob(id, _)
-            | AsyncEvent::FsTree(id, _) => *id,
+            | AsyncEvent::FsTree(id, _)
+            | AsyncEvent::BufferText(id, _) => *id,
         };
         crate::host::with_state_or_init(|st| resolve_async_event(st, id, ev).unwrap());
     }
@@ -641,7 +642,8 @@ fn async_fs() {
             | AsyncEvent::FsWrite(id, _)
             | AsyncEvent::FsStat(id, _)
             | AsyncEvent::FsGlob(id, _)
-            | AsyncEvent::FsTree(id, _) => *id,
+            | AsyncEvent::FsTree(id, _)
+            | AsyncEvent::BufferText(id, _) => *id,
         };
         crate::host::with_state_or_init(|st| resolve_async_event(st, id, ev).unwrap());
     }
@@ -674,7 +676,8 @@ fn async_fs() {
             | AsyncEvent::FsWrite(id, _)
             | AsyncEvent::FsStat(id, _)
             | AsyncEvent::FsGlob(id, _)
-            | AsyncEvent::FsTree(id, _) => *id,
+            | AsyncEvent::FsTree(id, _)
+            | AsyncEvent::BufferText(id, _) => *id,
         };
         crate::host::with_state_or_init(|st| resolve_async_event(st, id, ev).unwrap());
     }

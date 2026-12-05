@@ -575,7 +575,7 @@ helix.plugin.unload(name)                       // 卸载**单个**插件(入队
 helix.pane.*   close, content, describe, embed, equalize, fix, float, focus, focus_dir, info, list, minimize, move, move_into, pin, raise, ref, resize, set_buffer, set_content, unzoom, zoom
 helix.layout.*   delete, get, list, load, restore, save
 helix.stack.*   activate, create, list, remove
-helix.buffer.*   current, current_ref, describe, focus, list, move, ref, save, set_readonly, set_selection
+helix.buffer.*   current, current_ref, describe, focus, list, move, ref, save, set_readonly, set_selection, text
 helix.window.*   current, describe, focus, get, list, ref, selection, set_buffer, set_selection
 helix.command.*  define, get, list, override, run
 helix.objects.*   alive, current, describe, get, kinds, list, relations

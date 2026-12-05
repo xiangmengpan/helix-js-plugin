@@ -119,7 +119,17 @@ helix.buffer.set_readonly(b, true);
 
 // 保存：直接走 Editor::save 的异步保存队列
 helix.buffer.save(b);
+
+// 异步读取文本；默认整篇，也可以给 0-based 行列范围（列按字符计）
+const all = await helix.buffer.text(b);
+const part = await helix.buffer.text(b, {
+  start: { row: 1, col: 0 },
+  end: { row: 3, col: 0 },
+});
 ```
+
+`buffer.text` 在主线程取 Rope 快照后兑现 Promise，不把 `Rope` 暴露给 JS。
+行/列越界或 `start > end` 会被 reject；范围是半开区间。
 
 `buffer.set_selection` 应用到**第一个正在显示该 buffer 的 window**；要精确写某个窗口，
 用 `helix.window.set_selection`。

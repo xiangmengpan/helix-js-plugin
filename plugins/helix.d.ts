@@ -232,10 +232,16 @@ interface BufferInfo {
   language: string | null; // 未识别语言为 null
 }
 
-/** `buffer.set_selection` 的 0-based 行列位置（列按字符计）。 */
+/** `buffer.set_selection` / `buffer.text` 的 0-based 行列位置（列按字符计）。 */
 interface BufferSelectionPosition {
   row: number;
   col: number;
+}
+
+/** `buffer.text` 的可选半开范围；缺省端点为文档开头/结尾。 */
+interface BufferTextRange {
+  start?: BufferSelectionPosition;
+  end?: BufferSelectionPosition;
 }
 
 interface BufferSelection {
@@ -1289,6 +1295,9 @@ interface Helix {
     save(ref: HelixObjectRef): void;
     /** 切换强制只读（编辑闸门，不是文件权限位）。 */
     set_readonly(ref: HelixObjectRef, on: boolean): void;
+    /** 异步读取文本快照；默认整篇。范围是 0-based 行列，列按字符计，
+     *  行/列越界或 start > end 时 Promise reject。 */
+    text(ref: HelixObjectRef, range?: BufferTextRange): Promise<string>;
   };
 
   /** 窗口（`View`）对象。窗口是编辑视口，pane 是布局槽，二者不是 1:1。 */

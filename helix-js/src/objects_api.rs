@@ -3,13 +3,13 @@
 //! 注册表本身在 `objects/mod.rs`；这里只做参数校验、快照对账和 JSON 返回。
 //! 放在顶层文件是为了让能力检查脚本能按 `helix-js/src/*.rs` 扫描到实现函数。
 
-use boa_engine::object::builtins::JsArray;
+use boa_engine::object::builtins::{JsArray, JsPromise};
 use boa_engine::{Context, JsString, JsValue};
 use serde_json::Value;
 
 use crate::host::host_state;
 use crate::objects::{ObjectKey, ObjectKind, ObjectRef};
-use crate::types::{BufferSelection, ObjectOp, ObjectOpReq, UiRequest};
+use crate::types::{BufferSelection, BufferTextReq, ObjectOp, ObjectOpReq, UiRequest};
 
 pub(crate) fn sync_registry(st: &crate::host::HostState) {
     {
@@ -494,6 +494,90 @@ pub(crate) fn js_buffer_set_readonly(
             op: ObjectOp::BufferSetReadonly { id, on },
         }));
     Ok(JsValue::undefined())
+}
+
+type TextPos = (usize, usize);
+
+fn parse_text_pos(
+    value: &JsValue,
+    ctx: &mut Context,
+    api: &str,
+) -> boa_engine::JsResult<Option<(usize, usize)>> {
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| crate::js_err(format!("{api}: position must be {{row,col}}")))?;
+    let row: u64 = object
+        .get(JsString::from("row"), ctx)?
+        .try_js_into(ctx)
+        .map_err(|_| {
+            crate::js_err(format!(
+                "{api}: position.row must be a non-negative integer"
+            ))
+        })?;
+    let col: u64 = object
+        .get(JsString::from("col"), ctx)?
+        .try_js_into(ctx)
+        .map_err(|_| {
+            crate::js_err(format!(
+                "{api}: position.col must be a non-negative integer"
+            ))
+        })?;
+    Ok(Some((row as usize, col as usize)))
+}
+
+fn parse_text_range(
+    value: &JsValue,
+    ctx: &mut Context,
+    api: &str,
+) -> boa_engine::JsResult<(Option<TextPos>, Option<TextPos>)> {
+    if value.is_undefined() || value.is_null() {
+        return Ok((None, None));
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| crate::js_err(format!("{api}: range must be {{start?,end?}}")))?;
+    let start = parse_text_pos(&object.get(JsString::from("start"), ctx)?, ctx, api)?;
+    let end = parse_text_pos(&object.get(JsString::from("end"), ctx)?, ctx, api)?;
+    Ok((start, end))
+}
+
+/// `helix.buffer.text(ref, range?)`：异步返回 Rope 快照；不向 JS 暴露 Rope。
+pub(crate) fn js_buffer_text(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let api = "helix.buffer.text";
+    let object = parse_ref(args.first().unwrap_or(&JsValue::undefined()), ctx, api)?;
+    let id = buffer_ref_id(&object, api)?;
+    {
+        let st = host_state(ctx);
+        ensure_buffer_ref(st, &object, api)?;
+    }
+    let range_value = args.get(1).cloned().unwrap_or_else(JsValue::undefined);
+    let (start, end) = parse_text_range(&range_value, ctx, api)?;
+
+    let (promise, resolving) = JsPromise::new_pending(ctx);
+    let promise_id = crate::state::next_async_id();
+    crate::permissions::bind_callback(crate::permissions::CbKey::async_promise(promise_id));
+    crate::state::with_async_promises(host_state(ctx), |m| {
+        m.insert(promise_id, resolving);
+    });
+    crate::state::UI_REQUESTS
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .push(UiRequest::BufferText(BufferTextReq {
+            id,
+            start,
+            end,
+            promise: promise_id,
+        }));
+    Ok(promise.into())
 }
 
 fn window_ref_id(object: &ObjectRef, api: &str) -> Result<u64, boa_engine::JsError> {

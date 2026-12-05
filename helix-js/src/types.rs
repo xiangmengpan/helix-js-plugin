@@ -178,6 +178,16 @@ pub struct ObjectOpReq {
     pub op: ObjectOp,
 }
 
+/// `helix.buffer.text(ref, range?)`：在主线程取 Rope 快照，异步兑现 Promise。
+/// 范围是 0-based 行列，列按字符计；缺省为整篇。
+#[derive(Debug)]
+pub struct BufferTextReq {
+    pub id: u64,
+    pub start: Option<(usize, usize)>,
+    pub end: Option<(usize, usize)>,
+    pub promise: u64,
+}
+
 /// 内容协议 Phase C 的受控写入（pane/content 操作）。
 ///
 /// 与 [`ObjectOp`] 一样，只入队，由 term 主线程应用；JS 不直接持有
@@ -522,6 +532,7 @@ pub enum UiRequest {
     SetReadonly(SetReadonlyReq),
     /// `helix.buffer.*` 的对象写操作（统一对象模型 Phase 1）。
     ObjectOp(ObjectOpReq),
+    BufferText(BufferTextReq),
     /// 内容协议 Phase C：`pane.set_content` / `content.close`。
     ContentOp(ContentOpReq),
     /// `helix.pane.set_buffer(pane, bufferRef)`：同一 `Document` 在目标 pane 开新 View。
@@ -706,6 +717,8 @@ pub enum AsyncEvent {
     FsWrite(u64, std::result::Result<(), String>),
     FsStat(u64, std::result::Result<FsStat, String>),
     FsGlob(u64, std::result::Result<Vec<String>, String>),
+    /// `helix.buffer.text` 的 Rope 快照结果。
+    BufferText(u64, std::result::Result<String, String>),
     /// read_tree 递归列表结果:(name, is_dir, path) 树序
     FsTree(
         u64,
