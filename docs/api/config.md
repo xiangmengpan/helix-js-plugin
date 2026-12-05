@@ -2,7 +2,7 @@
 
 > 详细参考。总览见 [`docs/plugin-api.md`](../plugin-api.md)。
 
-## 0. init.js 的声明式入口（Phase 1 + 2 + 3）
+## 0. init.js 的声明式入口（Phase 1 + 2 + 2b + 3）
 
 `~/.config/helix/init.js` 可以在顶层写 `helix.setup({...})`，在编辑器创建前应用：
 
@@ -49,9 +49,12 @@ helix.setup({
   它按 `name` 与内置/用户 `languages.toml` 合并，`init.js` 优先。
 - `use-grammars` 对应 `languages.toml` 顶层的选择器，必须是
   `{ only: [...] }` 或 `{ except: [...] }` 之一；它是整体替换，不会和内置选择器合并。
-- `hx -g fetch` / `hx -g build` 会先读取用户级 `init.js` 的 setup，再处理 grammar；
-  目前不会在编辑器启动时自动联网安装。编译期 `build.rs` 仍只读 `languages.toml`，
-  所以只写在 init.js 里的自定义 grammar 需要手动跑一次 `hx -g fetch` / `hx -g build`。
+- 启动时会对 `init.js` **显式声明**的 grammar 做后台缺失安装：
+  `setup.grammars` 的键，以及 `setup.languages` 对应 grammar（`language.grammar`
+  或语言同名）。只编译缺少库文件的项，不会因为内置语法缺失就无差别拉取整套语法；
+  完成后需要重启才能加载。失败只写日志（`:log-open`），不阻塞启动。
+- `hx -g fetch` / `hx -g build` 仍会先读取用户级 `init.js` 的 setup，再处理 grammar；
+  需要强制全量更新/严格失败时用它们。编译期 `build.rs` 仍只读 `languages.toml`。
 - 目前只读用户级 `init.js`，不读 workspace `init.js`。
 
 ### 0.1 诊断与迁移命令（Phase 3+）

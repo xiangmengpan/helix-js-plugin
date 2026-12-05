@@ -66,7 +66,7 @@ pub enum GrammarSelection {
     Except { except: HashSet<String> },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrammarConfiguration {
     #[serde(rename = "name")]
@@ -74,7 +74,7 @@ pub struct GrammarConfiguration {
     pub source: GrammarSource,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", untagged)]
 pub enum GrammarSource {
     Local {
@@ -296,13 +296,23 @@ pub fn build_grammars_with_setup(
 fn get_grammar_configs_with_setup(
     setup: Option<&serde_json::Value>,
 ) -> Result<Vec<GrammarConfiguration>> {
+    get_grammar_configs_with_setup_opt(setup, true)
+}
+
+/// `warn=false` 用于后台自动安装：不能往 TUI 的 stdout 打提示。
+fn get_grammar_configs_with_setup_opt(
+    setup: Option<&serde_json::Value>,
+    warn: bool,
+) -> Result<Vec<GrammarConfiguration>> {
     // `--grammar fetch/build` clones grammar sources from URLs in `languages.toml` and compiles
     // them into `.so` files helix later loads at runtime. If we let workspace
     // `.helix/languages.toml` in through `fully_trusted`, a malicious workspace could inject a
     // grammar with an attacker-controlled git source — running grammar build in that
     // directory would clone and compile attacker code
     let trust = crate::workspace_trust::WorkspaceTrust::new(Default::default());
-    warn_if_workspace_languages_skipped(&trust);
+    if warn {
+        warn_if_workspace_languages_skipped(&trust);
+    }
     let mut config_val =
         crate::config::user_lang_config(&trust).context("Could not parse languages.toml")?;
     if let Some(setup) = setup {
@@ -363,6 +373,148 @@ pub fn get_grammar_names_with_setup(
     };
 
     Ok(grammars)
+}
+
+/// 自动安装结果（供日志/测试；失败不 panic，只记录）。
+#[derive(Debug, Default)]
+pub struct SetupGrammarInstallReport {
+    /// 缺失且被尝试安装的语法数。
+    pub attempted: usize,
+    /// 成功编译的语法数。
+    pub built: usize,
+    /// (grammar, error) 列表。
+    pub failed: Vec<(String, String)>,
+}
+
+fn setup_grammar_ids(setup: &serde_json::Value) -> HashSet<String> {
+    use serde_json::Value as Json;
+
+    let mut ids = HashSet::new();
+    if let Some(grammars) = setup.get("grammars").and_then(Json::as_object) {
+        ids.extend(grammars.keys().cloned());
+    }
+    if let Some(languages) = setup.get("languages").and_then(Json::as_object) {
+        for (name, value) in languages {
+            // `language.grammar` 可显式指定；否则默认同名。
+            let grammar = value.get("grammar").and_then(Json::as_str).unwrap_or(name);
+            ids.insert(grammar.to_string());
+        }
+    }
+    ids
+}
+
+fn grammar_library_path(id: &str) -> PathBuf {
+    let mut path = crate::runtime_dirs()
+        .first()
+        .expect("No runtime directories provided")
+        .join("grammars")
+        .join(id);
+    path.set_extension(dylib_extension_for(None));
+    path
+}
+
+fn grammar_source_ready(grammar: &GrammarConfiguration) -> bool {
+    match &grammar.source {
+        GrammarSource::Local { path } => Path::new(path).join("src").exists(),
+        GrammarSource::Git { .. } => crate::runtime_dirs()
+            .first()
+            .map(|dir| {
+                dir.join("grammars")
+                    .join("sources")
+                    .join(&grammar.grammar_id)
+            })
+            .and_then(|dir| dir.read_dir().ok())
+            .is_some_and(|mut entries| entries.next().is_some()),
+    }
+}
+
+/// 安装 init.js `helix.setup` 中显式声明的缺失 grammar。
+///
+/// 只处理 `setup.grammars` 的键，以及 `setup.languages` 对应的 grammar
+/// （`language.grammar` 或语言同名）。不会因为缺少整套内置语法就自动拉取
+/// 全部 300 个 grammar —— 那会拖慢启动并制造网络/编译器依赖。
+pub fn install_setup_grammars(
+    setup: Option<&serde_json::Value>,
+) -> Result<SetupGrammarInstallReport> {
+    let Some(setup) = setup else {
+        return Ok(SetupGrammarInstallReport::default());
+    };
+    let wanted = setup_grammar_ids(setup);
+    if wanted.is_empty() {
+        return Ok(SetupGrammarInstallReport::default());
+    }
+
+    let grammars = get_grammar_configs_with_setup_opt(Some(setup), false)?;
+    let missing: Vec<GrammarConfiguration> = grammars
+        .into_iter()
+        .filter(|grammar| {
+            wanted.contains(&grammar.grammar_id)
+                && !grammar_library_path(&grammar.grammar_id).exists()
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(SetupGrammarInstallReport::default());
+    }
+
+    let needs_git = missing.iter().any(|grammar| {
+        matches!(&grammar.source, GrammarSource::Git { .. }) && !grammar_source_ready(grammar)
+    });
+    if needs_git {
+        ensure_git_is_available()?;
+    }
+
+    let mut report = SetupGrammarInstallReport {
+        attempted: missing.len(),
+        ..Default::default()
+    };
+    for grammar in missing {
+        let id = grammar.grammar_id.clone();
+        if matches!(&grammar.source, GrammarSource::Git { .. }) && !grammar_source_ready(&grammar) {
+            if let Err(err) = fetch_grammar(grammar.clone()) {
+                report.failed.push((id, format!("{err:#}")));
+                continue;
+            }
+        }
+        match build_grammar(grammar, None) {
+            Ok(BuildStatus::Built | BuildStatus::AlreadyBuilt) => report.built += 1,
+            Err(err) => report.failed.push((id, format!("{err:#}"))),
+        }
+    }
+    Ok(report)
+}
+
+/// 在后台安装 setup 声明的缺失 grammar；不阻塞 TUI 启动。
+///
+/// 安装完成后需要重启才能加载新 grammar（与 `hx -g build` 一致）。
+pub fn spawn_setup_grammar_install(setup: Option<serde_json::Value>) {
+    let Ok(handle) = std::thread::Builder::new()
+        .name("helix-grammar-install".to_string())
+        .spawn(move || match install_setup_grammars(setup.as_ref()) {
+            Ok(report) if report.attempted == 0 => {}
+            Ok(report) if report.failed.is_empty() => {
+                log::info!(
+                    "auto-installed {} grammar(s); restart helix to load them",
+                    report.built
+                );
+            }
+            Ok(report) => {
+                log::warn!(
+                    "auto-installed {}/{} grammar(s); {} failed (restart helix after fixing)",
+                    report.built,
+                    report.attempted,
+                    report.failed.len()
+                );
+                for (grammar, err) in report.failed {
+                    log::warn!("grammar '{grammar}' install failed: {err}");
+                }
+            }
+            Err(err) => log::warn!("automatic grammar install failed: {err:#}"),
+        })
+    else {
+        return;
+    };
+    // 后台线程不需要 join；句柄 drop 后线程继续运行。
+    drop(handle);
 }
 
 fn run_parallel<F, Res>(grammars: Vec<GrammarConfiguration>, job: F) -> Vec<(String, Result<Res>)>
@@ -860,6 +1012,30 @@ mod tests {
             grammars[0].source,
             super::GrammarSource::Git { .. }
         ));
+    }
+
+    #[test]
+    fn setup_grammar_ids_uses_grammars_and_languages() {
+        let setup = serde_json::json!({
+            "grammars": { "custom": { "path": "/tmp/custom" } },
+            "languages": {
+                "rust": {},
+                "tsx": { "grammar": "tsx" },
+            },
+        });
+        let ids = super::setup_grammar_ids(&setup);
+        assert!(ids.contains("custom"));
+        assert!(ids.contains("rust"));
+        assert!(ids.contains("tsx"));
+        assert_eq!(ids.len(), 3);
+
+        assert!(super::setup_grammar_ids(&serde_json::json!({ "editor": {} })).is_empty());
+        assert_eq!(
+            super::install_setup_grammars(None)
+                .expect("no setup is a no-op")
+                .attempted,
+            0
+        );
     }
 
     #[test]

@@ -153,6 +153,9 @@ FLAGS:
     // 所以这里补一次（`log` 的 logger 只能装一次，上限用全局原子量传递）。
     helix_term::logging::set_max_size(config.logging.max_size);
 
+    // init.js 声明的 grammar 若缺库，后台编译；不阻塞启动，也不拉取未声明的语法。
+    helix_loader::grammar::spawn_setup_grammar_install(config.init_language_setup.clone());
+
     let workspace_trust =
         helix_loader::workspace_trust::WorkspaceTrust::new((&config.editor.workspace_trust).into());
 
