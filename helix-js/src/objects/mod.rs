@@ -13,13 +13,14 @@ pub(crate) mod var;
 
 pub(crate) use var::VarStore;
 
-/// 统一对象类型。Window/Command/Keymap/Var 在 Phase 0 只占位，
-/// 让 `helix.objects.kinds()` 从第一天起就是稳定契约。
+/// 统一对象类型。Command/Keymap/Var 通过各自命名空间读取；Content 用来让
+/// 隐藏/可见内容也拥有稳定的 `{kind,id,gen}` 引用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum ObjectKind {
     Buffer,
     Window,
     Pane,
+    Content,
     Command,
     Keymap,
     Var,
@@ -31,6 +32,7 @@ impl ObjectKind {
             Self::Buffer => "buffer",
             Self::Window => "window",
             Self::Pane => "pane",
+            Self::Content => "content",
             Self::Command => "command",
             Self::Keymap => "keymap",
             Self::Var => "var",
@@ -42,6 +44,7 @@ impl ObjectKind {
             "buffer" => Some(Self::Buffer),
             "window" => Some(Self::Window),
             "pane" => Some(Self::Pane),
+            "content" => Some(Self::Content),
             "command" => Some(Self::Command),
             "keymap" => Some(Self::Keymap),
             "var" => Some(Self::Var),
@@ -49,11 +52,12 @@ impl ObjectKind {
         }
     }
 
-    pub(crate) fn all() -> [Self; 6] {
+    pub(crate) fn all() -> [Self; 7] {
         [
             Self::Buffer,
             Self::Window,
             Self::Pane,
+            Self::Content,
             Self::Command,
             Self::Keymap,
             Self::Var,
@@ -128,6 +132,18 @@ impl ObjectRegistry {
     }
 
     fn upsert(&mut self, kind: ObjectKind, key: ObjectKey, value: Value) {
+        // content 快照自己的 `kind` 是内容种类（terminal/panel/...）；对象层的
+        // `kind` 固定是 "content"，所以把原值保留到 `content_kind`。
+        let value = if kind == ObjectKind::Content {
+            let mut value = value;
+            let content_kind = value.get("kind").cloned();
+            if let (Some(map), Some(content_kind)) = (value.as_object_mut(), content_kind) {
+                map.insert("content_kind".into(), content_kind);
+            }
+            value
+        } else {
+            value
+        };
         let needs_generation = self
             .entries
             .get(&(kind, key.clone()))
@@ -193,6 +209,7 @@ impl ObjectRegistry {
         self.ingest(ObjectKind::Buffer, buffers, "buffers");
         self.ingest(ObjectKind::Window, windows, "windows");
         self.ingest(ObjectKind::Pane, panes, "panes");
+        self.ingest(ObjectKind::Content, panes, "contents");
     }
 
     pub(crate) fn list(&self, kind: ObjectKind) -> Vec<Value> {
@@ -356,6 +373,11 @@ impl ObjectRegistry {
                     push_unique(&mut pane_ids, json!(pane_id));
                 }
                 push_unique(&mut window_ids, id.clone());
+            }
+            ObjectKind::Content => {
+                if let Some(pane_id) = entry.value.get("pane_id").and_then(Value::as_u64) {
+                    push_unique(&mut pane_ids, json!(pane_id));
+                }
             }
             ObjectKind::Pane => {
                 if let Some(buffer_id) = entry.value.get("buffer_id").and_then(Value::as_u64) {

@@ -301,7 +301,8 @@ config 加载报 `unknown field`**)。**已知时序**:该配置在 `plugins/ico
 按 owner 分层统计；写绑定仍走 `helix.map`。Phase 5 增加
 `helix.var.get/set/unset/list/ref`：`global` / `buffer` / `window` / `pane`
 四层 JS 变量存储，支持稳定 var ref、owner 卸载清理和对象关闭后的惰性 prune。
-终端网格与通用视图仍未接。
+内容协议完成后 `ObjectKind` 又增加 `content`，内容也能拿 `{kind:"content",id,gen}`
+引用；读写仍走 `helix.content.*`。终端网格与通用视图仍未接。
 
 ### 内容协议（Phase C）
 
@@ -593,7 +594,7 @@ helix.server.*   install, list, remove, rows, search, status, task, update
 helix.draw.*   braille, done, fill, hline, pop, push_clip, push_scroll, rect, text, vline
 helix.text.*   pad, truncate, width
 
-事件(30 个):
+事件(36 个):
   buffer-close, buffer-open, component-event, cursor-move, cwd-change
   content-blur, content-close, content-focus, content-open, doc-change,
   layout-change, lsp-diagnostics, mode-change, pane-content-change,

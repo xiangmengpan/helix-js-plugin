@@ -367,6 +367,7 @@ type HelixObjectKind =
   | "buffer"
   | "window"
   | "pane"
+  | "content"
   | "command"
   | "keymap"
   | "var";
@@ -1382,7 +1383,7 @@ interface Helix {
     list(kind: HelixObjectKind): HelixObjectRef[];
     /** 按 id 取引用；不存在/已关闭时 null */
     get(kind: HelixObjectKind, id: number | string): HelixObjectRef | null;
-    /** 当前焦点对象；buffer 取当前文档，window/pane 取 focused=true 的那个，其余暂为 null */
+    /** 当前焦点对象；buffer 取当前文档，window/pane 取 focused=true 的那个，content 暂为 null */
     current(kind: HelixObjectKind): HelixObjectRef | null;
     /** 快照字段 + `kind/id/gen/alive`；过期引用会 throw */
     describe(
@@ -1390,7 +1391,7 @@ interface Helix {
     ): HelixObjectRef & Record<string, unknown> & { alive: true };
     /** 引用是否仍有效；过期引用返回 false，不 throw */
     alive(ref: HelixObjectRef): boolean;
-    /** 关系查询（buffer/window/pane 通过快照字段 join；command/keymap/var 暂为空） */
+    /** 关系查询（buffer/window/pane/content 通过快照字段 join；command/keymap/var 暂为空） */
     relations(ref: HelixObjectRef): HelixObjectRelations;
   };
 

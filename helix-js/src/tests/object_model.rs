@@ -64,7 +64,7 @@ fn objects_list_get_describe_and_current() {
     assert!(crate::host::with_state_or_init(|st| run_command(st, "obj-list", &ctx())).unwrap());
     assert_eq!(
         take_messages()[0],
-        "k:6 b:2 id:buffer/1 gen:true name:a.txt dirty:false pane:7 alive:true windows:0"
+        "k:7 b:2 id:buffer/1 gen:true name:a.txt dirty:false pane:7 alive:true windows:0"
     );
 }
 
@@ -99,6 +99,49 @@ fn objects_current_buffer_and_relations() {
     .unwrap();
     assert!(crate::host::with_state_or_init(|st| run_command(st, "obj-current", &ctx())).unwrap());
     assert_eq!(take_messages()[0], "b:2 p:5 rel-b:2 rel-p:5");
+}
+
+#[test]
+fn objects_content_table_is_queryable() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    cache(
+        r#"{"current":1,"buffers":[
+            {"id":1,"path":"/tmp/a.txt","name":"a.txt","dirty":false,"language":"rust"}
+        ]}"#,
+        r#"{"panes":[
+            {"id":3,"kind":"PluginTerminal","place":"tiled","focused":true,"fixed":false,"pinned":false,"content_id":10,"content_kind":"terminal"}
+        ],"contents":[
+            {"id":10,"kind":"terminal","title":"term","pane_id":3,"hidden":false,"alive":true,"generation":1},
+            {"id":11,"kind":"panel","title":"files","pane_id":null,"hidden":true,"alive":true,"generation":1}
+        ]}"#,
+    );
+    load_script(
+        r#"
+    helix.register_command("obj-content", () => {
+        const list = helix.objects.list("content");
+        const ref = helix.objects.get("content", 10);
+        const desc = helix.objects.describe(ref);
+        const rel = helix.objects.relations(ref);
+        const kinds = helix.objects.kinds();
+        helix.echo(
+            "n:" + list.length +
+            " k:" + kinds.length +
+            " title:" + desc.title +
+            " ck:" + desc.content_kind +
+            " hidden:" + helix.objects.describe(helix.objects.get("content", 11)).hidden +
+            " rel-p:" + rel.pane_ids.join(",") +
+            " alive:" + helix.objects.alive(ref)
+        );
+    });
+    "#,
+    )
+    .unwrap();
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "obj-content", &ctx())).unwrap());
+    assert_eq!(
+        take_messages()[0],
+        "n:2 k:7 title:term ck:terminal hidden:true rel-p:3 alive:true"
+    );
 }
 
 #[test]

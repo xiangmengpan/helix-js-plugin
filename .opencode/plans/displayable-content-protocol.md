@@ -1,6 +1,6 @@
 # 通用可显示对象协议（Displayable / PaneContent）
 
-> 状态：Phase A 已完成（影子协议，验证通过）；Phase B 已完成（内容表、provider、内容菜单）；Phase C 已完成（JS 内容 API 与内容事件，验证通过）；Phase D 未开始。
+> 状态：Phase A 已完成（影子协议，验证通过）；Phase B 已完成（内容表、provider、内容菜单）；Phase C 已完成（JS 内容 API、内容事件、`content` 对象 kind，验证通过）；Phase D 未开始。
 > 前置：先完成 `pane-mode-consolidation` Phase 4 的收尾（3 个仍用 `<C-p>r` 的旧测试）。  
 > 目标：把「布局槽位（pane）」和「显示内容（content）」拆开，让 editor、terminal、filetree、picker、插件面板都能作为同一种可显示对象被 `C-p` 管理；不要求它们都变成 Document，也不要求 v1 达到 Emacs 的 buffer 语义。  
 > v2 修订：core 不再硬编码 `C-p g` / `C-p t`；filetree/terminal 由 content provider 注册；明确 `:bc` / `C-p x` / `C-p X` 三层生命周期。
@@ -852,8 +852,8 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
 - 测试：`helix-js/src/tests/content_model.rs` 覆盖快照查询与写请求排队；
   `helix-term/tests/test/content.rs` 7 个集成测试，新增
   `js_content_snapshot_and_guarded_writes`、`js_pane_set_content_restores_hidden_terminal`。
-- 验证：`cargo test --workspace --lib` **1035 passed / 10 ignored**；
-  `cargo test -p helix-js` **306 passed / 8 ignored**；
+- 验证：`cargo test --workspace --lib` **1036 passed / 10 ignored**；
+  `cargo test -p helix-js` **307 passed / 8 ignored**；
   `test::content` **7 passed**；`test::pane_modes` **25 passed**；
   `cargo xtask api-check` **256 members / 22 namespaces / 36 events**、
   248 实现函数；`tsc`、`cargo fmt --all --check`、clippy 通过；
@@ -861,8 +861,12 @@ v1 先不做 stale/content ref，避免 API 面积过早扩大。
   4 个失败均为已知既存：`plugin_input_multiline_enter_newline_and_line_move`、
   `server_arsenal_batch_two_installs`、`server_arsenal_ui_smoke`、
   `server_arsenal_wide_desc_truncated_inside_frame`；全部内容协议测试通过。
+- 统一对象模型：`ObjectKind` 已增加 `content`，读取 `panes` 快照里的 `contents`
+  数组；`objects.list/get/describe/alive/relations` 支持内容引用，`describe` 用
+  `content_kind` 保留 terminal/panel 等真实种类；`objects_content_table_is_queryable`
+  覆盖列表、描述、隐藏内容与 pane 关系。
 - 未完成/留待后续：focus 变化尚未集中调用 `on_focus/on_blur`；内容不可跨 pane 共享；
-  隐藏内容不跨重启持久化；统一对象模型尚未增加 `content` kind。
+  隐藏内容不跨重启持久化。
 
 ### Phase D：可选 `BufferLike`（后续）
 
@@ -1015,7 +1019,7 @@ npx --yes -p typescript@5.6.3 tsc --noEmit -p plugins/jsconfig.json  # Phase C
    v1 不恢复；只保证同进程内隐藏/恢复。
 
 6. **是否现在加入 `content` 到统一对象模型？**  
-   Phase C 再加；v1 只在 `pane.list()` 暴露 content 字段。
+   已加入。Phase C 完成 `ObjectKind::Content`；`pane.list()` 同时保留 content 字段。
 
 7. **filetree/terminal 的键是否由 core 写死？**  
    不。core 只保留 `b/c/x/X`；`t`/`g` 等由 provider 的 `default_key`

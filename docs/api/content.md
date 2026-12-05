@@ -101,3 +101,11 @@ helix.on("content-open", (doc, ev) => {
 - 内容不能跨 pane 共享；一个 `ContentId` 同一时间只挂一个 pane。
 - 隐藏内容不跨会话恢复；尚未加入统一对象模型的 `content` kind。
 - 终端网格、编辑器文本区仍未暴露给 JS 绘制。
+
+
+## 统一对象引用
+
+`helix.objects.list("content")` / `get("content", id)` 返回统一的
+`{ kind:"content", id, gen }` 引用，可用于生命周期检测；`describe()` 保留内容
+种类在 `content_kind`。读取、切换、关闭仍使用 `helix.pane.content` /
+`helix.content.*` / `helix.pane.set_content`。

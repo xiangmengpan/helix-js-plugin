@@ -1,4 +1,4 @@
-# API:统一对象模型（Phase 5）
+# API:统一对象模型（Phase 5 + content）
 
 > 详细参考。总览见 [`docs/plugin-api.md`](../plugin-api.md)。
 >
@@ -15,8 +15,8 @@ Emacs 的自由来自“编辑器主体和扩展代码共用一套对象模型�
 { kind, id, gen }
 ```
 
-- `kind`：`buffer` / `window` / `pane` / `command` / `keymap` / `var`
-- `id`：buffer/window/pane 是数字；command/keymap/var 以后可以是字符串
+- `kind`：`buffer` / `window` / `pane` / `content` / `command` / `keymap` / `var`
+- `id`：buffer/window/pane/content 是数字；command/keymap/var 以后可以是字符串
 - `gen`：宿主分配的代次。对象关闭后旧引用的 `gen` 不再匹配，`describe()` 会明确报错，
   `alive()` 返回 `false`
 
@@ -26,7 +26,7 @@ Emacs 的自由来自“编辑器主体和扩展代码共用一套对象模型�
 
 ```js
 helix.objects.kinds()
-// → ["buffer","window","pane","command","keymap","var"]
+// → ["buffer","window","pane","content","command","keymap","var"]
 
 helix.objects.list("buffer")
 // → [{ kind:"buffer", id:1, gen:3 }, ...]
@@ -207,6 +207,7 @@ helix.objects.get("buffer", 1); // 新引用，gen 更大
 | `buffer` | `Document` / `DocumentId` | 引用 + 快照 + selection/save/readonly 写入 |
 | `window` | `View` / `ViewId` | 引用 + 快照 + selection/focus/set_buffer 写入 |
 | `pane` | `LayoutTree` 叶子/组 id | 引用 + 只读快照（含浮窗/组/最小化） |
+| `content` | `ContentRegistry` / `ContentId` | 引用 + 只读快照；查询/切换用 `helix.content.*` |
 | `command` | `MappableCommand` + JS registry | 已接；见 [`commands.md`](commands.md) |
 | `keymap` | `Keymaps` | 已接只读视图；见 [`keymap.md`](keymap.md) |
 | `var` | 宿主侧 `VarStore` | 已接 global/buffer/window/pane；见 [`var.md`](var.md) |
@@ -217,6 +218,21 @@ helix.objects.get("buffer", 1); // 新引用，gen 更大
 - 主 `EditorView` 是 leaf 0，可以渲染多个未被 `claimed_views` 认领的 `View`；
 - 终端 / panel / picker 是 `Component`，不是 `Document`；
 - 所以 `window.pane_id` 允许是 `null`，`pane.view_id` 也只对 `BufferLeaf` 有值。
+
+### content 对象
+
+`helix.objects.list("content")` 读取 `sync_panes_cache` 里的 `contents` 数组。
+`describe()` 会把快照自己的内容种类保留在 `content_kind`：
+
+```js
+const ref = helix.objects.list("content")[0];
+const info = helix.objects.describe(ref);
+// { kind:"content", id:10, gen:1, content_kind:"terminal",
+//   title:"term", pane_id:3, hidden:false, alive:true }
+```
+
+`relations(ref)` 目前从 `pane_id` 反推 `pane_ids`。读取/切换/关闭内容仍用
+[`content.md`](content.md) 的专用 API；对象层只负责稳定引用和生命周期检测。
 
 ## 快照时机
 
@@ -249,7 +265,8 @@ helix.on("buffer-close", refresh);
 ## 限制（Phase 5 后仍不在对象层）
 
 - `command` / `keymap` / `var` 的实体分别走 `helix.command.*`、
-  `helix.keymap.*`、`helix.var.*`；`objects.*` 只负责统一引用和查看。
+  `helix.keymap.*`、`helix.var.*`；`content` 的读写走 `helix.content.*` /
+  `helix.pane.set_content`；`objects.*` 只负责统一引用和查看。
 - 没有全文读取；需要全文请用现有命令 `ctx.text` / `helix.by_path`。
 - `window.set_buffer` 只切视图，不创建新窗口；创建/切分布局仍用 `helix.split` /
   `helix.pane.*`。
