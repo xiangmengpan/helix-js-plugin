@@ -11,6 +11,7 @@ pub mod lsp;
 mod markdown;
 pub mod menu;
 pub mod overlay;
+pub mod pane_labels;
 pub mod picker;
 pub mod plugin_panel;
 pub mod plugin_popup;

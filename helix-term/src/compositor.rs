@@ -337,6 +337,10 @@ pub struct Compositor {
     pub(crate) pane_mode: PaneMode,
     /// `Pane` 内部前缀：resize / scroll
     pub(crate) pane_prefix: PanePrefix,
+    /// `C-p a` 激活的标签聚焦状态；`None` = 不在标签选择中
+    pane_labels: Option<crate::ui::pane_labels::PaneLabels>,
+    /// 最近一帧主区域（标签按这里的几何绘制）
+    tree_area: Rect,
     /// 标签条脏格 diff 渲染器
     tabbar_diff: crate::ui::comp_layout::DiffRenderer,
     /// 下一次 `sync_layout_cache` 要带的种类(`set_layout_change_kind` 写入,读完即清)。
@@ -366,6 +370,8 @@ impl Compositor {
             full_redraw: false,
             pane_mode: PaneMode::Normal,
             pane_prefix: PanePrefix::None,
+            pane_labels: None,
+            tree_area: area,
             last_debug_paused: false,
             tabbar_diff: Default::default(),
             layout_change_stash: None,
@@ -385,6 +391,7 @@ impl Compositor {
 
     pub fn resize(&mut self, area: Rect) {
         self.area = area;
+        self.pane_labels = None;
         // 视口尺寸推给 JS 状态(插件要"真居中"就必须读得到 ✓;此前没有任何接口 ✗)
         // 这里是**唯一入口** —— 全部尺寸变化都会经过它 ✓
         helix_js::set_viewport(area.width, area.height);
@@ -396,6 +403,7 @@ impl Compositor {
         if self.pane_mode != PaneMode::Normal && layer.id().is_some() {
             self.pane_mode = PaneMode::Normal;
             self.pane_prefix = PanePrefix::None;
+            self.pane_labels = None;
             // 全局镜像：`:keys` 这类拿不到 compositor 的命令要读它
             crate::input_router::set_current_pane_mode(PaneMode::Normal);
         }
@@ -535,6 +543,27 @@ impl Compositor {
         // 平级模式 / 调试层 / 前缀键的"谁先拿键"全部由 `input_router::plan()` 决定；
         // 这里只负责**执行**（它要 `&mut self` 与 `cx`，纯函数做不了）。
         if let Event::Key(key) = event {
+            // avy 标签激活时独占键盘：标签/取消之外一律取消，不进入常规模式分发。
+            if self.pane_labels.is_some() {
+                if matches!(key.code, helix_view::input::KeyCode::Esc) {
+                    self.pane_labels = None;
+                    if self.pane_mode == PaneMode::Pane {
+                        self.pane_mode_hint(self.pane_mode, cx);
+                    }
+                    return true;
+                }
+                let target = self
+                    .pane_labels
+                    .as_ref()
+                    .and_then(|labels| labels.target(key));
+                self.pane_labels = None;
+                if let Some(id) = target {
+                    self.main_tree.focus(id);
+                    self.sync_editor_focus(cx.editor);
+                    self.sync_layout_cache(cx.js.as_deref_mut());
+                }
+                return true;
+            }
             // 前缀键的"让路"条件只剩两条：输入态层在前、插入模式。
             // 终端直通不再在这里判断 —— 它已经是 `plan_layered` 里的一层（`Plan::Terminal`）。
             let allow_prefix = !self.input_layer_active() && cx.editor.mode() != Mode::Insert;
@@ -721,6 +750,7 @@ impl Compositor {
         let tree_area = area
             .clip_top(if tabbar { 1 } else { 0 })
             .clip_bottom(if bottom_ui { 2 } else { 1 });
+        self.tree_area = tree_area;
         if tabbar {
             // D-2:渲染泵走 `cx.js`(有宿主时)；无宿主退回 legacy 隐式解析
             let rendered =
@@ -817,6 +847,10 @@ impl Compositor {
                 info.render(area, surface, cx);
                 cx.editor.autoinfo = Some(info)
             }
+        }
+        // avy 标签叠在最终 Surface 上：TUI 没有透明层，必须最后直接写字符。
+        if let Some(labels) = &self.pane_labels {
+            labels.render(surface, &cx.editor.theme);
         }
     }
 
@@ -1666,6 +1700,7 @@ impl Compositor {
 
     fn set_pane_mode(&mut self, mode: PaneMode, cx: &mut Context) {
         self.pane_mode = mode;
+        self.pane_labels = None;
         if mode != PaneMode::Pane {
             self.pane_prefix = PanePrefix::None;
         }
@@ -1870,7 +1905,19 @@ impl Compositor {
                 let id = self.main_tree.active();
                 self.equalize_node(id, cx.js.as_deref_mut());
             }
-            Some('a') => cx.editor.set_status("avy 标签聚焦即将加入（Phase 3）"),
+            Some('a') => {
+                let labels = crate::ui::pane_labels::PaneLabels::build(
+                    &self.main_tree,
+                    self.tree_area,
+                    &cx.editor.config().jump_label_alphabet,
+                );
+                if labels.len() <= 1 {
+                    cx.editor.set_status("只有一个可见 pane，无需标签聚焦");
+                } else {
+                    self.pane_labels = Some(labels);
+                    cx.editor.set_status("按标签聚焦 pane，Esc 取消");
+                }
+            }
             Some('w') | Some('e') => {
                 let id = self.main_tree.active();
                 self.main_tree.float_toggle(id);

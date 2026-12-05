@@ -1,6 +1,6 @@
 # Pane 模式收敛与 avy 标签聚焦
 
-> 状态：Phase 1（模型收敛）已实现；Phase 2（统一 Pane 键位）部分完成（r/y/v/=/a）；Phase 3（avy）未实现。
+> 状态：Phase 1（模型收敛）已实现；Phase 2（统一 Pane 键位）已完成（r/y/v/=/a）；Phase 3（avy 标签聚焦）已实现。
 >
 > 目标仓库：`/home/muyang/code/rs/helix`
 >
@@ -307,13 +307,22 @@ fn pane_mode_key(&mut self, key, cx) -> bool
 - 更新 hints、Info、docs、测试
 - 是否移除 `C-n/C-h/C-y` 见 §8
 
-### Phase 3：avy 标签聚焦
+### Phase 3：avy 标签聚焦（已完成）
 
-- 新增 `ui/pane_labels.rs`
-- `a` 激活
-- 最终 Surface overlay
-- 输入拦截、取消、单 pane no-op
-- 集成测试：三 pane 场景按标签聚焦
+- 新增 `helix-term/src/ui/pane_labels.rs`：
+  - `PaneLabels::build` 收集平铺叶子与浮窗，排除 `fixed` / `rail`；
+  - 按 `(y, x)` 阅读顺序排序，使用 `jump_label_alphabet` 分配单字母标签；
+  - `render` 在最终 `Surface` 上画标签，不做透明层。
+- `Compositor` 增加 `pane_labels` / `tree_area`；`a` 构建标签，
+  单 pane 只提示；按键拦截在 `input_router` 之前；`Esc` 取消；
+  选中后 `main_tree.focus` + `sync_editor_focus` + `sync_layout_cache`。
+- 标签包含当前 pane 与浮窗；固定 rail、最小化叶子/最小化组内叶子不参与；
+  zoom 时只标被 zoom 的叶子/组（浮窗被盖住，不参与）。
+- hints 的 `a` 从占位改为“avy 标签聚焦”。
+- 测试：
+  - `pane_labels` 单元测试 3 个（阅读顺序、字母上限、带修饰键不匹配）；
+  - 集成测试 `pane_mode_avy_labels_focus_and_cancel`（标签聚焦、Esc、单 pane）；
+  - 验证：`pane_labels` 3 passed，`pane_modes` 25 passed，fmt / clippy 通过。
 
 ### Phase 4：文档与清理
 

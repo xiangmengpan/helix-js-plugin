@@ -360,6 +360,55 @@ async fn pane_mode_statusline_label() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Pane 模式 `a`：avy 标签按屏幕阅读顺序聚焦，Esc 取消，单 pane 不进标签态。
+#[tokio::test(flavor = "multi_thread")]
+async fn pane_mode_avy_labels_focus_and_cancel() -> anyhow::Result<()> {
+    let mut app = AppBuilder::new().build()?;
+    split_right_panel(&mut app); // 0 左、1 右；活动叶 = 1
+    let area = app.compositor.area();
+    render_rows(&mut app, area); // 标签几何来自最近一次渲染
+
+    // 阅读顺序：左(`a`) → 右(`b`)
+    pump(&mut app, "<C-p>aa").await?;
+    assert_eq!(
+        app.compositor.layout_tree().active(),
+        0,
+        "a 标签聚焦左侧编辑器"
+    );
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane, "仍留在 Pane");
+
+    pump(&mut app, "ab").await?;
+    assert_eq!(
+        app.compositor.layout_tree().active(),
+        1,
+        "b 标签聚焦右侧面板"
+    );
+
+    // Esc 只取消标签态，焦点和模式都不变
+    pump(&mut app, "a<esc>").await?;
+    assert_eq!(
+        app.compositor.layout_tree().active(),
+        1,
+        "Esc 不改变当前焦点"
+    );
+    assert_eq!(
+        app.compositor.pane_mode(),
+        PaneMode::Pane,
+        "Esc 不退出 Pane"
+    );
+
+    // 单 pane：只提示，不进入标签态
+    let mut single = AppBuilder::new().build()?;
+    pump(&mut single, "<C-p>a").await?;
+    assert_eq!(single.compositor.pane_mode(), PaneMode::Pane);
+    assert!(
+        status_text(&single).contains("只有一个可见 pane"),
+        "单 pane 给提示而不是标签态：{}",
+        status_text(&single)
+    );
+    Ok(())
+}
+
 /// 开一个右侧面板叶子(id=1)并把焦点交给它
 fn split_right_panel(app: &mut Application) {
     app.compositor.split_leaf_with_ratio(

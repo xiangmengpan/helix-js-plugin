@@ -366,7 +366,7 @@ pub fn pane_hints(mode: PaneMode) -> (&'static str, Vec<(&'static str, &'static 
                 ("r", "进入 resize 子前缀", true),
                 ("y", "进入 scroll 子前缀", true),
                 ("=", "均分当前组", true),
-                ("a", "avy 标签聚焦(Phase 3)", true),
+                ("a", "avy 标签聚焦", true),
                 ("T", "整宽终端(跨整个区域,靠 terminal 插件)", true),
                 ("x", "关闭窗口", true),
                 ("f", "最大化/还原", true),
