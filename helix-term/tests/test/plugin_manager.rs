@@ -9,6 +9,13 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
     // (`set_plugin_roots` 是 OnceLock:首设生效,重复调用是 no-op ✓)
     let proot = tempfile::tempdir()?;
     helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    // 静态 manifest 夹具：`plugin.json` 的 main 应出现在 `:plugin list` 的 manifests 行
+    std::fs::create_dir_all(proot.path().join("demo/src"))?;
+    std::fs::write(
+        proot.path().join("demo/plugin.json"),
+        r#"{"name":"demo","main":"src/main.js"}"#,
+    )?;
+    std::fs::write(proot.path().join("demo/src/main.js"), "")?;
 
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("r.txt");
@@ -44,6 +51,11 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
                     assert!(
                         status.as_ref().contains("installed("),
                         "§15 判据:应含 JS 独有的 `installed(`,实得 {status}"
+                    );
+                    assert!(
+                        status.as_ref().contains("manifests(")
+                            && status.as_ref().contains("demo→src/main.js"),
+                        ":plugin list 应展示静态 manifest 的 main,实得 {status}"
                     );
                 }),
             ),

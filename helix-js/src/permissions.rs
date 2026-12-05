@@ -246,6 +246,13 @@ pub(crate) fn record_manifest(manifest: PluginManifest) {
     });
 }
 
+/// 单个已声明的 manifest（`helix.plugin` 运行时声明）。
+///
+/// 用于 Phase 0 的静态/运行时一致性校验：拿它和 `plugin.json` 比 name/deps/schema_version。
+pub(crate) fn manifest(name: &str) -> Option<PluginManifest> {
+    with_state(|s| s.manifests.get(name).cloned())
+}
+
 /// 已声明过 manifest 的插件名(卸载时按它逐个回收)
 pub(crate) fn manifest_names() -> Vec<String> {
     with_state(|s| s.manifests.keys().cloned().collect())

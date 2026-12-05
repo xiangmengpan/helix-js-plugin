@@ -323,6 +323,10 @@ pub struct HostState {
     /// 编辑器版本(如 `25.07.1 (c4831272)`;由 helix-term 启动时推入)。
     /// 用于 manifest 的 `min_editor` 比较 —— helix-js 自己不知道宿主软件的版本。
     pub(crate) editor_version: RefCell<Option<String>>,
+
+    /// 静态 manifest(`<name>/plugin.json`)解析缓存：插件名 → 结果。
+    /// `Err` 也缓存(`:plugin list`/诊断要能展示错误);`:plugin-reload` 时清空。
+    pub(crate) static_manifests: RefCell<HashMap<String, crate::state::StaticManifestLookup>>,
 }
 pub struct JsHost {
     /// **宿主状态**（4a）：由 `Rc` 持有并注入引擎，原生回调用 `host_state(ctx)` 取回。
@@ -443,6 +447,7 @@ impl JsHost {
             next_watch_id: Cell::new(1),
             permissions: RefCell::new(crate::permissions::PermissionState::default()),
             editor_version: RefCell::new(None),
+            static_manifests: RefCell::new(HashMap::new()),
         });
         let mut ctx = Context::default();
         crate::build_engine(&mut ctx);

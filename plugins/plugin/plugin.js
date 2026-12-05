@@ -117,6 +117,21 @@ function runOp(sub, arg) {
       // ② "装了但没加载"与"没装"都能一眼看出,比只在非空时输出更有用 ✓
       // ③ 判据**不再依赖 manifest 是否存在** ⇒ 测试不受"插件根是进程全局"的顺序影响 ✓
       helix.echo("installed(" + installed.length + "): " + installed.join(", "));
+      // 附加一行:静态 manifest(plugin.json) —— 只列真的带 manifest 的插件;
+      // 非法 manifest 用 `!` 标出(详细错误留给 `helix.plugin.manifests()`)。
+      // 用 typeof 守卫:旧编辑器没有这个 API 时回退为 0 条,而不是整个 list 失败。
+      let manifests = [];
+      try {
+        manifests =
+          typeof helix.plugin.manifests === "function" ? helix.plugin.manifests() : [];
+      } catch (e) {
+        manifests = [];
+      }
+      const withM = manifests.filter((m) => m && m.has_manifest);
+      const detail = withM
+        .map((m) => m.name + "→" + (m.error ? "!" : m.main || "plugin.js"))
+        .join(", ");
+      helix.echo("manifests(" + withM.length + "): " + detail);
       break;
     }
     case "status": {

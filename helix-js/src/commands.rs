@@ -429,10 +429,13 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     // 静态 manifest（可选）：裸名且存在 `plugin.json` 时，入口由它的 `main` 决定
     // （缺省 `plugin.js`）。这时它是**唯一候选** —— 绝不回退到内置的入口，
     // 否则会造出"用户的 manifest + 内置的 plugin.js"的混合体。
-    let static_entry = crate::state::static_entry_in(roots, name).map_err(crate::js_err)?;
-    let manifest_root = static_entry.as_ref().map(|(_, root)| root.clone());
+    // 走宿主编缓：`:plugin-reload` / 插件根变更时统一失效。
+    let static_entry = crate::state::static_entry_cached(crate::host::host_state(ctx), name)
+        .map_err(crate::js_err)?;
+    let static_manifest = static_entry.as_ref().map(|e| e.manifest.clone());
+    let manifest_root = static_entry.as_ref().map(|e| e.root.clone());
     let (key, providing_root) = match static_entry {
-        Some(entry) => entry,
+        Some(entry) => (entry.key, entry.root),
         None => {
             let candidates = crate::state::entry_keys(name);
             candidates
@@ -511,6 +514,15 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             }
         }
         eval_result?;
+        // Phase 0：静态 manifest 与运行时 `helix.plugin` 的一致性**只警告**，不拒载。
+        // 静态声明是索引的输入，运行时声明仍是权威；两者漂移时让人看见，而不是猜。
+        if let Some(static_manifest) = static_manifest.as_ref() {
+            if let Some(declared) =
+                crate::permissions::last_declared().and_then(|n| crate::permissions::manifest(&n))
+            {
+                warn_static_manifest_mismatch(static_manifest, &declared);
+            }
+        }
         // C-2 的"内置"判据 = **提供根**是不是用户插件目录(用户层 = 最后一个根)。
         // 内置插件随软件分发(runtime/plugins,13 个)⇒ 永不询问;用户同名覆盖
         // (config/plugins 里那份)则按第三方对待。
@@ -549,6 +561,65 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         refresh_configs_after_load();
     }
     result
+}
+
+/// 静态 manifest（`plugin.json`）与运行时 `helix.plugin(...)` 声明的漂移告警。
+///
+/// Phase 0 只**警告**：运行时声明仍是权威（命令/依赖/权限以代码为准），
+/// 但静态声明是未来激活索引的输入，漂移必须可见，不能靠猜。
+fn warn_static_manifest_mismatch(
+    stat: &PluginStaticManifest,
+    declared: &crate::types::PluginManifest,
+) {
+    let mut warnings = Vec::new();
+    if stat.name != declared.name {
+        warnings.push(format!(
+            "plugin.json 的 name={:?} 与 helix.plugin({:?}) 不一致",
+            stat.name, declared.name
+        ));
+    }
+    if let (Some(stat_v), Some(decl_v)) = (stat.schema_version, declared.schema_version) {
+        if stat_v != decl_v {
+            warnings.push(format!(
+                "schema_version 不一致（plugin.json={stat_v}，helix.plugin={decl_v}）"
+            ));
+        }
+    }
+    if !stat.deps.is_empty() {
+        let mut stat_deps = stat.deps.clone();
+        let mut decl_deps = declared.deps.clone();
+        stat_deps.sort();
+        stat_deps.dedup();
+        decl_deps.sort();
+        decl_deps.dedup();
+        if stat_deps != decl_deps {
+            warnings.push(format!(
+                "deps 不一致（plugin.json={:?}，helix.plugin={:?}）",
+                stat.deps, declared.deps
+            ));
+        }
+    }
+    for text in warnings {
+        let text = format!("helix.plugin('{}'): {text}", declared.name);
+        crate::log::record(crate::log::Level::Warn, &declared.name, &text);
+        crate::host::push_message(text);
+    }
+}
+
+/// `helix.plugin.manifests()` → 所有插件目录的静态 manifest 快照。
+///
+/// 数据源：`scan_static_manifests`（用户层覆盖内置层；按插件名排序）。
+/// 没有 `plugin.json` 的旧插件也会列出（manifest 字段为 null），方便
+/// `:plugin list` 对照“哪些还停在旧约定”。非法 manifest 带 `error`，**不抛错**。
+pub(crate) fn js_plugin_manifests(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let infos = crate::host::with_state_or_init(crate::state::scan_static_manifests);
+    let payload = serde_json::Value::Array(infos.iter().map(|i| i.to_json()).collect());
+    JsValue::from_json(&payload, ctx)
+        .map_err(|e| crate::js_err(format!("helix.plugin.manifests: {e}")))
 }
 
 /// `helix.plugin(name, { schema_version, min_editor, deps, permissions, contributes })`
@@ -2974,6 +3045,8 @@ fn reset_transient_state(st: &HostState) {
     crate::state::with_load_stack(st, |s: &mut Vec<String>| s.clear());
     crate::state::clear_load_roots(st);
     crate::state::with_last_export(st, |l| *l = None);
+    // 静态 manifest 重读：reload 后 `plugin.json` 的改动必须生效
+    crate::state::clear_static_manifests(st);
 }
 
 /// `:plugin-unload <name>` 的回收结果(状态栏显示用)

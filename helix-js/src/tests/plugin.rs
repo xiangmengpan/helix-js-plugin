@@ -2058,3 +2058,128 @@ fn static_manifest_missing_main_is_an_error() {
     .to_string();
     assert!(err.contains("不存在"), "错误应指出 main 缺失: {err}");
 }
+
+/// `helix.plugin.manifests()`：扫描所有插件目录、用户层覆盖内置层、
+/// 非法 manifest 带 `error` 而不是抛错、旧插件也在清单里（`has_manifest=false`）。
+#[test]
+fn plugin_manifests_scan_and_override() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let bundled = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    let mk = |d: &std::path::Path, rel: &str, body: &str| {
+        let p = d.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, body).unwrap();
+    };
+
+    mk(
+        bundled.path(),
+        "legacy/plugin.js",
+        "helix.plugin('legacy', {});",
+    );
+    mk(
+        bundled.path(),
+        "demo/plugin.json",
+        r#"{"name":"demo","main":"src/bundled.js"}"#,
+    );
+    mk(bundled.path(), "demo/src/bundled.js", "b");
+    mk(
+        bundled.path(),
+        "broken/plugin.json",
+        r#"{"name": "broken", "#,
+    );
+    mk(bundled.path(), "broken/plugin.js", "x");
+    // 只有 helper 的目录不算插件
+    mk(bundled.path(), "notes/README.md", "not a plugin");
+
+    mk(
+        user.path(),
+        "demo/plugin.json",
+        r#"{"name":"demo","main":"src/user.js"}"#,
+    );
+    mk(user.path(), "demo/src/user.js", "u");
+
+    let roots = vec![bundled.path().to_path_buf(), user.path().to_path_buf()];
+    crate::host::with_state_or_init(|st| crate::state::set_plugin_roots(st, roots));
+
+    load_script(
+        r#"
+        const ms = helix.plugin.manifests();
+        helix.echo("names:" + ms.map((m) => m.name).join(","));
+        const d = ms.find((m) => m.name === "demo");
+        helix.echo("demo:" + d.has_manifest + ":" + (d.main || "-") + ":" + d.entry);
+        const l = ms.find((m) => m.name === "legacy");
+        helix.echo("legacy:" + l.has_manifest + ":" + (l.entry === null));
+        const b = ms.find((m) => m.name === "broken");
+        helix.echo("broken:" + (b.error ? "err" : "ok") + ":" + b.has_manifest);
+        "#,
+    )
+    .unwrap();
+    let msgs = take_messages();
+    assert!(
+        msgs.iter().any(|m| m == "names:broken,demo,legacy"),
+        "扫描应排序且排除非插件目录，实得 {msgs:?}"
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.starts_with("demo:true:src/user.js:") && m.ends_with("demo/src/user.js")),
+        "用户层 manifest 必须覆盖内置层，实得 {msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m == "legacy:false:true"),
+        "旧插件也要在清单里，实得 {msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m == "broken:err:false"),
+        "坏 JSON 应带 error 而不是抛错，实得 {msgs:?}"
+    );
+}
+
+/// Phase 0 一致性校验：`plugin.json` 与 `helix.plugin(...)` 漂移只警告、仍加载。
+#[test]
+fn static_manifest_runtime_mismatch_warns_but_loads() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","schema_version":0,"deps":["a"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"
+        helix.plugin("demo", { schema_version: 1, deps: [] });
+        helix.register_command("demo-cmd", () => {});
+        "#,
+    )
+    .unwrap();
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
+    });
+    let msgs = take_messages();
+    assert!(
+        msgs.iter().any(|m| m.contains("schema_version 不一致")),
+        "schema_version 漂移应警告，实得 {msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains("deps 不一致")),
+        "deps 漂移应警告，实得 {msgs:?}"
+    );
+    // 警告不拒载：命令仍然注册
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "demo-cmd", &ctx)).unwrap());
+}

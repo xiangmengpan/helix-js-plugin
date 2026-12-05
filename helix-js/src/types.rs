@@ -1470,7 +1470,7 @@ pub struct PluginStaticManifest {
     #[serde(default)]
     pub permissions: Option<PluginPermissions>,
     /// 激活事件白名单（`onStartup` / `onCommand:<name>` / `onEvent:<name>`）。
-    #[serde(default, alias = "activation_events")]
+    #[serde(default, rename = "activationEvents", alias = "activation_events")]
     pub activation_events: Vec<String>,
     /// 贡献点（命令/事件/键位；本阶段只解析记录）。
     #[serde(default)]

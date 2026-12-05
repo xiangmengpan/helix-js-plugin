@@ -887,6 +887,32 @@ type EventName =
 
 // ────────────────────────── 主接口 ──────────────────────────
 
+/** `helix.plugin.manifests()` 的一行：某个插件目录的静态 manifest 快照。 */
+interface PluginStaticManifestInfo {
+  /** 插件名（= 目录名）。 */
+  name: string;
+  /** 提供根（用户层 / 内置层的绝对路径）。 */
+  root: string;
+  /** 该目录有没有 `plugin.json`；旧插件为 `false`。 */
+  has_manifest: boolean;
+  /** 解析出的入口 key（如 `demo/src/main.js`）；没有/非法 manifest → `null`。 */
+  entry: string | null;
+  /** `plugin.json` 声明的 `main`；未声明 → `null`（默认 `plugin.js`）。 */
+  main: string | null;
+  version: string | null;
+  schema_version: number | null;
+  min_editor: string | null;
+  deps: string[];
+  /** `activationEvents` 原文（如 `onCommand:filetree`）。 */
+  activation_events: string[];
+  /** `contributes.commands` 的命令名（本阶段只读）。 */
+  commands: string[];
+  events: string[];
+  keymaps: { mode: string; key: string; command: string }[];
+  /** manifest 非法时的错误文本；合法/无 manifest → `null`（列表**不抛错**）。 */
+  error: string | null;
+}
+
 interface HelixPlugin {
   /**
    * 安装插件(本地路径或 git URL):复制/clone → 写 manifest。
@@ -913,6 +939,16 @@ interface HelixPlugin {
    * 清理边界见 `docs/api/plugin.md`:JS 全局变量回收不了,自己起的 pty 请在 `onUnload` 里关。
    */
   unload(name: string): void;
+  /**
+   * 所有插件目录的**静态 manifest**（`plugin.json`）快照，按插件名排序。
+   *
+   * - 用户层覆盖内置层（与加载解析同口径）；
+   * - 没有 `plugin.json` 的旧插件也会列出（`has_manifest: false`）；
+   * - 非法 manifest **不抛错**，该行带 `error`，便于 `:plugin list`/诊断展示。
+   *
+   * 本阶段只读：`activation_events`/`commands` 等字段不会被用来激活插件。
+   */
+  manifests(): PluginStaticManifestInfo[];
   /**
    * 当前插件**现在**能做什么(能力清单的查询面)。
    *

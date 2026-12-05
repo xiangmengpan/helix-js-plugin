@@ -170,7 +170,10 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 
 - **只做"能零执行就读到的声明"**:入口 `main`、插件名/版本/依赖/提供哪些命令
 - 入口解析:`main` 存在 → `<root>/<name>/<main>`;否则 → `plugin.js`(详见 §3.3)
-- **已实现**:读取 + 校验 + 入口解析（`state::static_manifest_in` / `static_entry_in`）
+- **已实现**:读取 + 校验 + 入口解析（`state::static_manifest_in` / `static_entry_in`）+
+  `:plugin list` 的 `manifests(N)` 行 + `helix.plugin.manifests()` 快照
+- **一致性校验**:`plugin.json` 与 `helix.plugin(...)` 的 `name`/`schema_version`/`deps`
+  不一致 ⇒ **只警告不拒载**（运行时声明仍是权威）
 - **尚未实现**:`activationEvents` 驱动的懒加载；这些字段目前只解析、校验、记录
 - 与代码的关系:`helix.plugin(name, {deps})` 保留为**运行时校验** —— manifest 与代码不一致就报错
 - `plugin.json` 与 `<user>/manifest.json` 不是同一个东西:后者是 `:plugin` 安装管理器的账本

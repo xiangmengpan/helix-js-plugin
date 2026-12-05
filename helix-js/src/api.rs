@@ -2145,6 +2145,14 @@ pub static API: &[Entry] = &[
         "js_plugin_unload",
         &[],
     ),
+    e(
+        Target::Ns("plugin"),
+        "manifests",
+        0,
+        crate::commands::js_plugin_manifests,
+        "js_plugin_manifests",
+        &[],
+    ),
     // ── 根上的两个非表驱动成员：函数对象 `helix.plugin` 与常量 `helix.api_version`
     //    （挂载顺序见 `ATTACH`；这里只登记，供 describe()/dts 对账）
     e_kind(Target::Root, "plugin", 2, MemberKind::FunctionObject, &[]),
