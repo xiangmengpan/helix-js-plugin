@@ -42,6 +42,10 @@ pub struct Config {
     pub init_language_setup: Option<serde_json::Value>,
     /// `init.js` 的完整 setup 原文（已应用到当前配置），供 `:config-explain` 判断来源。
     pub init_setup: Option<serde_json::Value>,
+    /// 用户级 `config.toml` 的原始 JSON 视图，仅用于 `:config-explain` 判断来源。
+    pub source_global: Option<serde_json::Value>,
+    /// 受信任 workspace `.helix/config.toml` 的原始 JSON 视图，仅用于来源判断。
+    pub source_workspace: Option<serde_json::Value>,
     /// `[logging]` —— 日志文件策略（**只认用户级 config**，见 `LoggingConfig`）
     pub logging: LoggingConfig,
 }
@@ -160,6 +164,8 @@ impl Default for Config {
             plugins: None,
             init_language_setup: None,
             init_setup: None,
+            source_global: None,
+            source_workspace: None,
             logging: LoggingConfig::default(),
         }
     }
@@ -320,11 +326,32 @@ fn json_at_path<'a>(root: &'a serde_json::Value, path: &str) -> Option<&'a serde
     Some(current)
 }
 
+/// 把一份 TOML 文本转成 JSON，仅用于 `:config-explain` 的来源判断。
+/// 解析失败时返回 `None`：真正的错误仍由 `ConfigRaw` 的解析统一报出。
+fn raw_toml_json(text: &str) -> Option<serde_json::Value> {
+    let value: toml::Value = toml::from_str(text).ok()?;
+    serde_json::to_value(value).ok()
+}
+
+fn has_table(value: Option<&serde_json::Value>) -> bool {
+    value
+        .and_then(|value| value.as_object())
+        .is_some_and(|table| !table.is_empty())
+}
+
 impl Config {
     pub fn load(
         global: Result<&String, ConfigLoadError>,
         local: Result<String, ConfigLoadError>,
     ) -> Result<Config, ConfigLoadError> {
+        let source_global = global
+            .as_ref()
+            .ok()
+            .and_then(|file| raw_toml_json(file.as_str()));
+        let source_workspace = local
+            .as_ref()
+            .ok()
+            .and_then(|file| raw_toml_json(file.as_str()));
         let global_config: Result<ConfigRaw, ConfigLoadError> =
             global.and_then(|file| toml::from_str(file).map_err(ConfigLoadError::BadConfig));
         let local_config: Result<ConfigRaw, ConfigLoadError> =
@@ -375,6 +402,8 @@ impl Config {
                     plugins,
                     init_language_setup: None,
                     init_setup: None,
+                    source_global,
+                    source_workspace,
                     // `[logging]` 只认用户级 config：workspace 的 `.helix/config.toml` 不参与
                     // （与 `editor.workspace-trust` 同理 —— 别让一个仓库决定日志怎么存）
                     logging: global.logging.unwrap_or_default(),
@@ -412,6 +441,8 @@ impl Config {
                     plugins,
                     init_language_setup: None,
                     init_setup: None,
+                    source_global,
+                    source_workspace,
                     logging: config.logging.unwrap_or_default(),
                 }
             }
@@ -581,9 +612,66 @@ impl Config {
         Value::Object(out)
     }
 
-    /// 解释一个点分路径当前的值与来源。来源目前能区分：
+    /// 判断一个路径的来源，按实际加载优先级：
+    /// `init.js` > 受信任 workspace > 全局 config.toml > 内置默认。
+    ///
+    /// `[logging]` 和 `editor.workspace-trust` 只认用户级配置；`[plugins]`
+    /// 是 workspace 整段替换全局，所以 workspace 一旦有 `[plugins]`，全局值不再参与。
+    fn explain_source(&self, path: &str) -> &'static str {
+        if self
+            .init_setup
+            .as_ref()
+            .and_then(|setup| json_at_path(setup, path))
+            .is_some()
+        {
+            return "init.js";
+        }
+
+        let is_logging = path == "logging" || path.starts_with("logging.");
+        let is_plugins = path == "plugins" || path.starts_with("plugins.");
+        let workspace_plugins = self
+            .source_workspace
+            .as_ref()
+            .and_then(|source| source.get("plugins"));
+        if is_plugins && has_table(workspace_plugins) {
+            return if self
+                .source_workspace
+                .as_ref()
+                .and_then(|source| json_at_path(source, path))
+                .is_some()
+            {
+                "受信任 workspace .helix/config.toml"
+            } else {
+                "内置默认"
+            };
+        }
+
+        let workspace_allowed = !is_logging && path != "editor.workspace-trust";
+        if workspace_allowed
+            && self
+                .source_workspace
+                .as_ref()
+                .and_then(|source| json_at_path(source, path))
+                .is_some()
+        {
+            return "受信任 workspace .helix/config.toml";
+        }
+        if self
+            .source_global
+            .as_ref()
+            .and_then(|source| json_at_path(source, path))
+            .is_some()
+        {
+            return "全局 config.toml";
+        }
+        "内置默认"
+    }
+
+    /// 解释一个点分路径当前的值与来源：
     /// - `init.js`：路径在 `helix.setup` 原文里存在；
-    /// - `config.toml / 默认值`：其余情况（暂不细分 global/workspace/default）。
+    /// - `受信任 workspace .helix/config.toml`；
+    /// - `全局 config.toml`；
+    /// - `内置默认`。
     ///
     /// `languages` / `language-servers` 走独立的 loader，暂不支持逐项解释。
     pub fn explain_path(&self, path: &str) -> Result<String, String> {
@@ -607,16 +695,7 @@ impl Config {
             .ok_or_else(|| format!("配置路径不存在: {path}（可先看 :config-migrate 的结构）"))?;
         let pretty =
             serde_json::to_string_pretty(found).unwrap_or_else(|_| "<unserializable>".to_string());
-        let source = if self
-            .init_setup
-            .as_ref()
-            .and_then(|setup| json_at_path(setup, path))
-            .is_some()
-        {
-            "init.js"
-        } else {
-            "config.toml / 默认值"
-        };
+        let source = self.explain_source(path);
         Ok(format!("{path} = {pretty}\nsource: {source}\n"))
     }
 
@@ -1070,13 +1149,8 @@ mod tests {
             },
         );
 
-        assert_eq!(
-            Config::load_test(sample_keymaps),
-            Config {
-                keys,
-                ..Default::default()
-            }
-        );
+        let cfg = Config::load_test(sample_keymaps);
+        assert_eq!(cfg.keys, keys);
     }
 
     #[test]
@@ -1122,6 +1196,10 @@ mod config_parse_tests {
 
     fn load(cfg: &str) -> Config {
         Config::load(Ok(&cfg.to_owned()), Err(ConfigLoadError::default())).unwrap()
+    }
+
+    fn load_two(global: &str, workspace: &str) -> Config {
+        Config::load(Ok(&global.to_owned()), Ok(workspace.to_owned())).unwrap()
     }
 
     /// **插件命令在配置解析期还不存在** —— 这里正是那个坑的回归锁：
@@ -1188,8 +1266,8 @@ mod config_parse_tests {
         let before = cfg.explain_path("editor.scrolloff").unwrap();
         assert!(before.contains('3'), "应显示最终值: {before}");
         assert!(
-            before.contains("config.toml / 默认值"),
-            "未经过 init.js 时应标 config.toml/default: {before}"
+            before.contains("source: 全局 config.toml"),
+            "用户级 config.toml 应标为全局来源: {before}"
         );
 
         cfg.apply_init_setup(&serde_json::json!({
@@ -1207,6 +1285,86 @@ mod config_parse_tests {
         assert!(cfg.explain_path("theme").unwrap().contains("dracula"));
         assert!(cfg.explain_path("languages.rust").is_err());
         assert!(cfg.explain_path("nope").is_err());
+    }
+
+    #[test]
+    fn config_explain_distinguishes_workspace_and_global() {
+        let cfg = load_two(
+            r#"
+            theme = "onedark"
+            [editor]
+            scrolloff = 3
+            [logging]
+            max-size = 123
+            "#,
+            r#"
+            [editor]
+            scrolloff = 7
+            [logging]
+            max-size = 999
+            "#,
+        );
+
+        let workspace = cfg.explain_path("editor.scrolloff").unwrap();
+        assert!(workspace.contains('7'), "workspace 值生效: {workspace}");
+        assert!(
+            workspace.contains("source: 受信任 workspace .helix/config.toml"),
+            "应标 workspace 来源: {workspace}"
+        );
+
+        let global = cfg.explain_path("theme").unwrap();
+        assert!(
+            global.contains("source: 全局 config.toml"),
+            "workspace 没写 theme 时回落到全局: {global}"
+        );
+
+        let logging = cfg.explain_path("logging.max-size").unwrap();
+        assert!(logging.contains("123"), "logging 只认全局: {logging}");
+        assert!(
+            logging.contains("source: 全局 config.toml"),
+            "workspace 的 logging 不应生效: {logging}"
+        );
+    }
+
+    #[test]
+    fn config_explain_handles_workspace_plugin_replacement() {
+        let cfg = load_two(
+            r#"
+            [plugins.foo]
+            a = 1
+            "#,
+            r#"
+            [plugins.bar]
+            b = 2
+            "#,
+        );
+
+        let workspace = cfg.explain_path("plugins.bar.b").unwrap();
+        assert!(
+            workspace.contains("source: 受信任 workspace .helix/config.toml"),
+            "workspace 插件配置应标 workspace: {workspace}"
+        );
+
+        // `local.plugins.or(global.plugins)` 是整段替换：workspace 有 [plugins] 后，
+        // 全局的 foo 不再存在于最终配置里。
+        assert!(
+            cfg.plugins
+                .as_ref()
+                .is_some_and(|plugins| plugins.get("foo").is_none() && plugins.get("bar").is_some()),
+            "workspace [plugins] 应整段替换全局: {:?}",
+            cfg.plugins
+        );
+        assert!(cfg.explain_path("plugins.foo.a").is_err());
+    }
+
+    #[test]
+    fn config_explain_default_source() {
+        let cfg = Config::default();
+        let text = cfg.explain_path("editor.scrolloff").unwrap();
+        assert!(
+            text.contains("source: 内置默认"),
+            "没有配置文件时应标内置默认: {text}"
+        );
     }
 
     #[test]

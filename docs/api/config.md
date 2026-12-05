@@ -40,7 +40,7 @@ helix.setup({
 - `language-servers` 是服务器名到定义的映射，对应 `languages.toml` 的 `[language-server]`。
 - 目前只读用户级 `init.js`，不读 workspace `init.js`；grammar 的 `[[grammar]]` 构建定义尚未搬进 setup。
 
-### 0.1 诊断与迁移命令（Phase 3）
+### 0.1 诊断与迁移命令（Phase 3+）
 
 | 命令 | 作用 |
 |---|---|
@@ -48,8 +48,12 @@ helix.setup({
 | `:config-explain <路径>` | 显示最终值与来源，例如 `:config-explain editor.scrolloff`、`:config-explain theme` |
 | `:config-migrate` | 把当前生效的 `editor` / `keys` / `theme` / `plugins` / `logging` 导出成 `helix.setup({...})`，写进 scratch buffer |
 
-- `:config-explain` 目前支持 `editor` / `keys` / `theme` / `plugins` / `logging`；来源可区分 `init.js` 与 `config.toml / 默认值`。
+- `:config-explain` 支持 `editor` / `keys` / `theme` / `plugins` / `logging`，来源按
+  `init.js` > 受信任 workspace `.helix/config.toml` > 全局 `config.toml` > 内置默认 区分。
+  `logging` 与 `editor.workspace-trust` 只认用户级配置；workspace 的 `[plugins]` 会整段替换全局。
   `languages` / `language-servers` 由独立 loader 合并，暂不支持逐项解释。
+- 同时存在 `config.toml` 与 `init.js` 时，`:config-check` 会提示 `config.toml` 仍在生效，
+  建议用 `:config-migrate` 迁移。
 - `:config-migrate` **不覆盖任何文件**。它导出的是“当前最终值”（已经包含已生效的 init.js），
   审阅后自行保存为 `~/.config/helix/init.js`。`languages` / grammar 仍留在 `languages.toml`，生成内容里会注明。
 - `:config-check` 失败时只写状态栏错误，不改变当前配置；适合改完 `init.js` 后先验证再 `:config-reload`。

@@ -3462,6 +3462,14 @@ fn config_check(
                     if config.init_language_setup.is_some() {
                         msg.push_str("; init.js languages 已应用");
                     }
+                    let has_global_config = config
+                        .source_global
+                        .as_ref()
+                        .and_then(|source| source.as_object())
+                        .is_some_and(|table| !table.is_empty());
+                    if has_global_config && helix_loader::config_dir().join("init.js").exists() {
+                        msg.push_str("; config.toml 仍生效，建议 :config-migrate 迁移");
+                    }
                     cx.editor.set_status(msg);
                 }
                 Err(err) => cx
