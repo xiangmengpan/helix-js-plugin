@@ -2445,3 +2445,105 @@ fn lazy_event_failure_is_swallowed_and_not_retried() {
         "失败后下次事件不应再次 eval"
     );
 }
+
+/// Phase 3：manifest 的 `contributes.keymaps` 在插件未加载时已绑定到命令桩。
+#[test]
+fn manifest_keymaps_bind_before_load_and_activate() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let _ = take_ui_requests();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","activationEvents":["onCommand:demo-cmd"],
+            "contributes":{
+              "commands":[{"name":"demo-cmd","doc":"演示命令"}],
+              "keymaps":[{"mode":"normal","key":"space e","command":"demo-cmd"}]
+            }}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"helix.echo("evaluated"); helix.register_command("demo-cmd", () => helix.echo("ran"));"#,
+    )
+    .unwrap();
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
+    });
+    // 插件未加载，但键位已经入队
+    assert!(!loaded_scripts().iter().any(|n| n == "demo/plugin.js"));
+    let reqs = take_ui_requests();
+    let km = reqs
+        .iter()
+        .find_map(|r| match r {
+            UiRequest::MapKey(m) if m.key == "space e" => Some(m),
+            _ => None,
+        })
+        .expect("manifest keymap 应入队 MapKey");
+    assert_eq!(km.mode, "normal");
+    assert_eq!(km.command, "demo-cmd");
+    assert_eq!(km.owner.as_deref(), Some("demo"));
+    assert_eq!(km.doc.as_deref(), Some("演示命令"));
+
+    // 属主表也记了，:plugin-unload 能解绑
+    let st = crate::host::state_handle_or_init();
+    let owner = crate::state::with_keymap_owners(&st, |m| {
+        m.get(&("normal".to_string(), "space e".to_string()))
+            .cloned()
+    });
+    assert_eq!(owner.as_deref(), Some("demo"));
+
+    // 执行命令桩 → 加载 → 真实命令（键本身由 term 侧映射到同一个命令）
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "demo-cmd", &ctx)).unwrap());
+    assert_eq!(take_messages(), vec!["evaluated", "ran"]);
+}
+
+/// Phase 3：运行时 `contributes` 接受对象形态，旧字符串数组保持不变。
+#[test]
+fn runtime_contributes_accepts_object_and_legacy_array() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    crate::permissions::reset_for_test();
+    load_script(
+        r#"
+        helix.plugin("obj", {
+          deps: [],
+          contributes: {
+            commands: ["a", { name: "b" }],
+            events: ["save"],
+            keymaps: [{ mode: "normal", key: "gd", command: "a" }],
+          },
+        });
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        crate::permissions::manifest("obj").unwrap().contributes,
+        vec![
+            "command:a".to_string(),
+            "command:b".to_string(),
+            "event:save".to_string(),
+            "keymap:normal:gd:a".to_string(),
+        ]
+    );
+
+    // 旧形态原样保留
+    load_script(r#"helix.plugin("old", { deps: [], contributes: ["cmd:x", "event:y"] });"#)
+        .unwrap();
+    assert_eq!(
+        crate::permissions::manifest("old").unwrap().contributes,
+        vec!["cmd:x".to_string(), "event:y".to_string()]
+    );
+}

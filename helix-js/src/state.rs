@@ -957,6 +957,15 @@ fn validate_static_manifest(
         }
     }
     for km in &manifest.contributes.keymaps {
+        if !crate::commands::KEYMAP_MODES.contains(&km.mode.as_str()) {
+            return Err(format!(
+                "keymaps 的 mode={:?} 非法（只接受 normal / insert / select）",
+                km.mode
+            ));
+        }
+        if km.key.trim().is_empty() {
+            return Err("keymaps 的 key 不能为空".to_string());
+        }
         if !seen.contains(km.command.as_str()) {
             return Err(format!(
                 "keymaps 指向未贡献的命令 {:?}（先写进 contributes.commands）",

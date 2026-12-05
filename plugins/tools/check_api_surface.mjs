@@ -388,6 +388,80 @@ function main() {
   section("── 事件白名单(EVENT_WHITELIST ↔ type EventName)──");
   compareSet("事件", rust.events, dts.events, {});
 
+  // ── 静态 manifest(plugin.json):离线可查的约定 ──
+  // Rust 加载时会再校验一次;这里是 CI 的早期闸门(坏 manifest 不该等到启动才炸)。
+  section("── 静态 manifest(plugin.json)──");
+  const manifestProblems = problems.length;
+  let manifestCount = 0;
+  const KEYMAP_MODES = new Set(["normal", "insert", "select"]);
+  for (const dir of readdirSync(rel("plugins"))) {
+    const dirPath = `plugins/${dir}`;
+    if (!statSync(rel(dirPath)).isDirectory()) continue;
+    const mf = `${dirPath}/plugin.json`;
+    if (!existsSync(rel(mf))) continue;
+    manifestCount++;
+    let m;
+    try {
+      m = JSON.parse(read(mf));
+    } catch (e) {
+      problems.push(`${mf}: 非法 JSON (${e.message})`);
+      continue;
+    }
+    if (m.name !== dir)
+      problems.push(`${mf}: name=${JSON.stringify(m.name)} 与目录 ${JSON.stringify(dir)} 不一致`);
+    if (typeof m.schema_version === "number" && m.schema_version > 1)
+      problems.push(`${mf}: schema_version=${m.schema_version} 高于当前 API 版本 1`);
+    if (m.main != null) {
+      const bad =
+        typeof m.main !== "string" ||
+        m.main.length === 0 ||
+        isAbsolute(m.main) ||
+        m.main.split(/[\\/]/).some((seg) => seg === ".." || seg === "." || seg === "") ||
+        !existsSync(rel(`${dirPath}/${m.main}`));
+      if (bad) problems.push(`${mf}: main=${JSON.stringify(m.main)} 非法或不存在`);
+    }
+    const events = Array.isArray(m.activationEvents) ? m.activationEvents : [];
+    const commands = (m.contributes?.commands || []).map((c) =>
+      typeof c === "string" ? c : c && c.name,
+    );
+    for (const ev of events) {
+      if (ev === "onStartup") continue;
+      const cmd = /^onCommand:(.+)$/.exec(ev);
+      const onevent = /^onEvent:(.+)$/.exec(ev);
+      if (cmd) {
+        if (!commands.includes(cmd[1]))
+          problems.push(`${mf}: activationEvents 的 onCommand:${cmd[1]} 没有对应 command`);
+      } else if (onevent) {
+        if (!rust.events.has(onevent[1]))
+          problems.push(`${mf}: onEvent:${onevent[1]} 不在事件白名单`);
+      } else {
+        problems.push(`${mf}: activationEvents 非法: ${JSON.stringify(ev)}`);
+      }
+    }
+    const startup = events.includes("onStartup");
+    for (const cmd of commands) {
+      if (typeof cmd !== "string" || !cmd)
+        problems.push(`${mf}: contributes.commands 里有空/非法命令名`);
+      else if (!startup && !events.includes(`onCommand:${cmd}`))
+        problems.push(`${mf}: 命令 ${JSON.stringify(cmd)} 没有 onCommand: 激活路径`);
+    }
+    for (const km of m.contributes?.keymaps || []) {
+      if (!KEYMAP_MODES.has(km.mode))
+        problems.push(`${mf}: keymap mode=${JSON.stringify(km.mode)} 非法`);
+      if (typeof km.key !== "string" || !km.key.trim())
+        problems.push(`${mf}: keymap key 不能为空`);
+      if (!commands.includes(km.command))
+        problems.push(`${mf}: keymap 指向未贡献的命令 ${JSON.stringify(km.command)}`);
+    }
+  }
+  if (manifestCount === 0) {
+    console.log("  · 跳过:没有 plugin.json");
+  } else if (problems.length === manifestProblems) {
+    console.log(`  ✓ ${manifestCount} 个 plugin.json:name/main/激活事件/键位一致`);
+  } else {
+    for (const p of problems.slice(manifestProblems)) console.log(`  ✗ ${p}`);
+  }
+
   section("── 镜像副本(仓库头号事故:改了源忘了同步)──");
   const mirror = "runtime/plugins";
   const MIRROR_SKIP = ["tools"]; // 开发脚本不随软件分发(见 contrib/install-plugins.sh)

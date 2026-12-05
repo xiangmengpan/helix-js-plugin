@@ -115,6 +115,7 @@ helix.load("<name>")  →  只注册命令桩 / 事件激活项（不 eval plugi
 - 激活失败 ⇒ 记错误，后续命令/事件不再反复重试，直到 `:plugin-reload`
 - 含 `onStartup` 或缺省 `activationEvents` ⇒ 立即加载（等价旧行为）
 - 被别的插件 `deps` 引用时 ⇒ 立即加载（依赖必须是真求值，不能只给桩）
+- `contributes.keymaps` 在插件未加载时就绑到命令桩；插件代码自己绑了同一个键 ⇒ 以代码为准
 - manifest 声明 `onCommand:X` 时必须同时有 `contributes.commands` 的 X；
   `onEvent:X` 必须在事件白名单里
 
@@ -193,7 +194,11 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 - **已实现（Phase 1/2）**:只声明 `onCommand:` / `onEvent:` 的插件启动时**只注册命令桩
   与事件激活项**，首次执行命令或触发事件才 eval `plugin.js`；清单里显示为 `name→lazy`，
   加载后变 `name→loaded`
-- **尚未实现（Phase 3）**:`contributes.keymaps` 驱动的键位激活（键位贡献目前只校验/记录）
+- **已实现（Phase 3）**:`contributes.keymaps` 会在插件加载前绑定到命令桩
+  （与 `helix.map` 同一条 MapKey 队列；`:plugin-unload` 能解绑，which-key/`:keys` 可见）；
+  运行时 `helix.plugin(name, { contributes })` 同时接受旧字符串数组与
+  `{commands,events,keymaps}` 对象
+- **尚未实现**:`contributes.statusline` / `panels` 等更多类型化贡献点（当前只覆盖命令/事件/键位）
 - 与代码的关系:`helix.plugin(name, {deps})` 保留为**运行时校验** —— manifest 与代码不一致就报错
 - `plugin.json` 与 `<user>/manifest.json` 不是同一个东西:后者是 `:plugin` 安装管理器的账本
 

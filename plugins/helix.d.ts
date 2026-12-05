@@ -887,6 +887,49 @@ type EventName =
 
 // ────────────────────────── 主接口 ──────────────────────────
 
+/** `plugin.json` 的 `activationEvents`：事件名取自 `EventName`。 */
+type PluginActivationEvent =
+  | "onStartup"
+  | `onCommand:${string}`
+  | `onEvent:${EventName}`;
+
+/** 命令贡献：简写字符串或 `{ name, doc }`。 */
+type PluginCommandContribution = string | { name: string; doc?: string };
+
+interface PluginKeymapContribution {
+  mode: Mode;
+  /** 键序列（`space e` / `gd`），与 `helix.map` 同一语法。 */
+  key: string;
+  /** 必须是 `contributes.commands` 里的命令。 */
+  command: string;
+}
+
+/** `plugin.json` 的 `contributes`（静态声明，当前只驱动命令/事件/键位）。 */
+interface PluginContributions {
+  commands?: PluginCommandContribution[];
+  events?: EventName[];
+  keymaps?: PluginKeymapContribution[];
+}
+
+/** `<plugin-root>/<name>/plugin.json` 的静态 manifest。 */
+interface PluginStaticManifest {
+  /** 必须等于插件目录名。 */
+  name: string;
+  version?: string;
+  schema_version?: number;
+  min_editor?: string;
+  /** 入口（相对插件目录）；缺省 `plugin.js`。 */
+  main?: string;
+  deps?: string[];
+  permissions?: {
+    process?: boolean;
+    fs_read?: boolean;
+    fs_write?: boolean;
+  };
+  activationEvents?: PluginActivationEvent[];
+  contributes?: PluginContributions;
+}
+
 /** `helix.plugin.manifests()` 的一行：某个插件目录的静态 manifest 快照。 */
 interface PluginStaticManifestInfo {
   /** 插件名（= 目录名）。 */

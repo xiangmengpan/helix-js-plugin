@@ -547,6 +547,8 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             {
                 warn_static_manifest_mismatch(static_manifest, &declared);
             }
+            // 静态键位贡献（非 lazy 插件也支持；代码已绑过的键会被跳过）
+            bind_manifest_keymaps(ctx, name, static_manifest);
         }
         // C-2 的"内置"判据 = **提供根**是不是用户插件目录(用户层 = 最后一个根)。
         // 内置插件随软件分发(runtime/plugins,13 个)⇒ 永不询问;用户同名覆盖
@@ -586,6 +588,50 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         refresh_configs_after_load();
     }
     result
+}
+
+/// 把 manifest 的 `contributes.keymaps` 绑到命令（桩）上。
+///
+/// 走与 `helix.map` 相同的队列（`UiRequest::MapKey`），所以：
+/// - `:plugin-unload` 能按属主解绑；
+/// - `:config-reload` 重建键位表时能按 `keymap_bindings` 重放；
+/// - which-key/`:keys` 看到的是同一条绑定。
+///
+/// 插件代码已经绑过同一个键时**以代码为准**（manifest 只是静态声明）。
+fn bind_manifest_keymaps(ctx: &mut Context, name: &str, manifest: &PluginStaticManifest) {
+    for km in &manifest.contributes.keymaps {
+        let st = crate::host::host_state(ctx);
+        let slot = (km.mode.clone(), km.key.clone());
+        let already_bound = st
+            .keymap_bindings
+            .borrow()
+            .get(&slot)
+            .is_some_and(|(_, owner, _)| owner == name);
+        if already_bound {
+            continue;
+        }
+        let doc = command_doc(&km.command);
+        st.keymap_bindings.borrow_mut().insert(
+            slot.clone(),
+            (km.command.clone(), name.to_string(), doc.clone()),
+        );
+        crate::state::with_keymap_owners(st, |m| {
+            m.insert(slot, name.to_string());
+        });
+        UI_REQUESTS
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .push(UiRequest::MapKey(MapKeyReq {
+                mode: km.mode.clone(),
+                key: km.key.clone(),
+                command: km.command.clone(),
+                unbind: false,
+                owner: Some(name.to_string()),
+                doc,
+            }));
+    }
 }
 
 /// Phase 1/2：为 lazy 插件注册命令桩与事件激活项（不 eval）。
@@ -671,6 +717,8 @@ fn register_lazy_plugin(
             crate::state::register_lazy_event(crate::host::host_state(ctx), event, name);
         }
     }
+    // 静态键位贡献：命令桩已就位，键按下时走桩 → 加载 → 真实命令
+    bind_manifest_keymaps(ctx, name, manifest);
     crate::state::mark_lazy_registered(crate::host::host_state(ctx), name);
     Ok(())
 }
@@ -797,11 +845,10 @@ pub(crate) fn js_plugin(
             }
             manifest.min_editor = Some(v);
         }
-        if let Ok(v) = meta
-            .get(JsString::from("contributes"), ctx)
-            .and_then(|v| v.try_js_into::<Vec<String>>(ctx))
-        {
-            manifest.contributes = v;
+        if let Ok(v) = meta.get(JsString::from("contributes"), ctx) {
+            if !v.is_null_or_undefined() {
+                manifest.contributes = parse_runtime_contributes(&v, ctx);
+            }
         }
         // 只看**是不是对象**:写 `permissions: {…}` 才进入检查;不写/写 null 都是 legacy
         if let Some(perms) = meta
@@ -837,6 +884,65 @@ pub(crate) fn js_plugin(
     });
     crate::permissions::record_manifest(manifest);
     Ok(JsValue::undefined())
+}
+
+/// 解析 `helix.plugin(name, { contributes })`：旧字符串数组与新对象都接受。
+///
+/// 旧形态原样保留（`["cmd:rich", "event:save"]`，权限/展示兼容）；
+/// 新形态压平成同一组前缀字符串，避免改 `PluginManifest` 的公开形状：
+/// - `commands: ["x"] | [{name:"x",doc}]` → `command:x`
+/// - `events: ["save"]` → `event:save`
+/// - `keymaps: [{mode,key,command}]` → `keymap:<mode>:<key>:<command>`
+fn parse_runtime_contributes(v: &JsValue, ctx: &mut Context) -> Vec<String> {
+    if let Ok(list) = v.try_js_into::<Vec<String>>(ctx) {
+        return list;
+    }
+    let Some(obj) = v.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut push_items = |key: &str, prefix: &str, out: &mut Vec<String>| {
+        let Ok(v) = obj.get(JsString::from(key), ctx) else {
+            return;
+        };
+        let Ok(items) = v.try_js_into::<Vec<JsValue>>(ctx) else {
+            return;
+        };
+        for item in items {
+            if let Some(s) = item.as_string() {
+                out.push(format!("{prefix}:{}", s.to_std_string_escaped()));
+            } else if let Some(o) = item.as_object() {
+                if let Ok(name) = o
+                    .get(JsString::from("name"), ctx)
+                    .and_then(|v| v.try_js_into::<String>(ctx))
+                {
+                    out.push(format!("{prefix}:{name}"));
+                }
+            }
+        }
+    };
+    push_items("commands", "command", &mut out);
+    push_items("events", "event", &mut out);
+    // keymaps 是对象数组，单独解析（没有 name 字段）
+    if let Ok(v) = obj.get(JsString::from("keymaps"), ctx) {
+        if let Ok(items) = v.try_js_into::<Vec<JsValue>>(ctx) {
+            for item in items {
+                let Some(o) = item.as_object() else { continue };
+                let field = |k: &str, ctx: &mut Context| {
+                    o.get(JsString::from(k), ctx)
+                        .and_then(|v| v.try_js_into::<String>(ctx))
+                        .unwrap_or_default()
+                };
+                let mode = field("mode", ctx);
+                let key = field("key", ctx);
+                let command = field("command", ctx);
+                if !mode.is_empty() && !key.is_empty() {
+                    out.push(format!("keymap:{mode}:{key}:{command}"));
+                }
+            }
+        }
+    }
+    out
 }
 
 // helix.plugin.install(arg)：镜像 :plugin install(path 或 git-url)。结果经状态栏显示。
@@ -1146,7 +1252,7 @@ pub(crate) fn js_run_command(
 }
 
 /// helix.map 允许的 mode 白名单
-const KEYMAP_MODES: [&str; 3] = ["normal", "insert", "select"];
+pub(crate) const KEYMAP_MODES: [&str; 3] = ["normal", "insert", "select"];
 
 /// 注册键位绑定：字符串命令直接入队，函数注册为隐藏插件命令 __mapped_N
 pub(crate) fn js_map(
