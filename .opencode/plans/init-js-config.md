@@ -1,6 +1,6 @@
 # init.js 作为统一配置入口
 
-> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成并提交（`8b3540104`，`setup.languages` / `language-servers`）；Phase 3 的诊断/迁移命令已完成并提交（`d839cd150`），精确来源与 `config.toml` 弃用提示已实现并提交（`20429a4dd`）；grammar 自动安装与数据目录迁移未做。当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1016 passed / 10 ignored，helix-core overlay 3 passed，config 35 passed，fmt / clippy / diff check 全绿。
+> 状态：Phase 1 已完成并提交（`662798c55`）；Phase 2 的语言叠加层已完成并提交（`8b3540104`，`setup.languages` / `language-servers`）；Phase 3 的诊断/迁移命令已完成并提交（`d839cd150`），精确来源与 `config.toml` 弃用提示已提交（`20429a4dd`），`:config-migrate write` 写入 + 自动备份已实现（2026-12-05，待提交）；grammar 自动安装与数据目录迁移未做。当前不删除 `config.toml`，`languages.toml` 仍可读。验证：workspace lib 1017 passed / 10 ignored，helix-core overlay 3 passed，config 36 passed，fmt / clippy / diff check 全绿。
 
 ## 1. 目标
 
@@ -220,13 +220,15 @@ Phase 2 已完成部分（2026-12-05，已提交 `8b3540104`；验证见文首�
   `logging` 与 `editor.workspace-trust` 只认用户级；workspace `[plugins]` 整段替换全局。
 - `:config-check` 在同时存在 `config.toml` 与 `init.js` 时提示迁移。
 - `:config-migrate`：导出当前最终 `editor` / `keys` / `theme` / `plugins` / `logging`
-  为 `helix.setup({...})`，写入 scratch buffer；不覆盖文件、不做备份。
+  为 `helix.setup({...})`，默认写 scratch buffer 预览。
+- `:config-migrate write`：写入 `~/.config/helix/init.js`；已有文件先复制为
+  `init.js.bak.<时间戳>`，再覆盖；命令式代码需从备份手动合并。
 - `KeyTrie::to_json`：键位导出为配置文件可再解析的形状（`KeyEvent::Display`，非展示用 `<...>`）。
 - 测试：config explain/migrate 5 个；`KeysConfig` 回读校验；`KeyTrie::to_json` 1 个。
 
 ### 未实现
 
-- `:config-migrate` 自动写文件 + 备份；languages/grammar 迁移。
+- languages/grammar 迁移。
 - 稳定后移除 `config.toml` 加载。
 
 ## 7. 优先级与一致性

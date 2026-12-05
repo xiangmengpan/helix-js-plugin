@@ -3506,22 +3506,44 @@ fn config_explain(
     show_scratch(cx, &text)
 }
 
-/// `:config-migrate` —— 把当前生效配置导出成 `helix.setup({...})` 到 scratch buffer。
+/// `:config-migrate` —— 把当前生效配置导出成 `helix.setup({...})`。
 ///
-/// 不直接覆盖 `~/.config/helix/init.js`：让用户先审阅。languages/grammar
-/// 目前仍留在 `languages.toml`，生成结果里会明确注明。
+/// 默认只写 scratch buffer 供审阅；`:config-migrate write` 会写入
+/// `~/.config/helix/init.js`，覆盖前自动备份为 `init.js.bak.<时间戳>`。
+/// languages/grammar 目前仍留在 `languages.toml`，生成结果里会明确注明。
 fn config_migrate(
     cx: &mut compositor::Context,
-    _args: Args,
+    args: Args,
     event: PromptEvent,
 ) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());
     }
 
+    let arg = args.join(" ");
+    let write = match arg.trim() {
+        "" => false,
+        "write" | "--write" => true,
+        other => anyhow::bail!("用法: :config-migrate [write]（当前参数: {other}）"),
+    };
+
     let config = config_for_inspection()?;
-    let text = config.migration_script().map_err(anyhow::Error::msg)?;
-    show_scratch(cx, &text)
+    if write {
+        let outcome = config.migrate_to_init_js().map_err(anyhow::Error::msg)?;
+        let msg = match outcome.backup {
+            Some(backup) => format!(
+                "已写入 {}；原文件备份到 {}",
+                outcome.path.display(),
+                backup.display()
+            ),
+            None => format!("已写入 {}", outcome.path.display()),
+        };
+        cx.editor.set_status(msg);
+        Ok(())
+    } else {
+        let text = config.migration_script().map_err(anyhow::Error::msg)?;
+        show_scratch(cx, &text)
+    }
 }
 
 fn append_output(
@@ -5131,11 +5153,11 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "config-migrate",
         aliases: &[],
-        doc: "Open a generated helix.setup({...}) for the current effective config in a scratch buffer.",
+        doc: "Preview helix.setup({...}) for the current config, or write it to init.js with `write`.",
         fun: config_migrate,
         completer: CommandCompleter::none(),
         signature: Signature {
-            positionals: (0, Some(0)),
+            positionals: (0, Some(1)),
             ..Signature::DEFAULT
         },
     },

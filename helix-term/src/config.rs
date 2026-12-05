@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::fs;
 use std::io::Error as IOError;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use toml::de::Error as TomlError;
 
 /// 插件作用域键位：`作用域名 → [(键名, 命令名)]`（命令在插件加载后才解析，见 [`Config::key_scopes`]）
@@ -48,6 +49,13 @@ pub struct Config {
     pub source_workspace: Option<serde_json::Value>,
     /// `[logging]` —— 日志文件策略（**只认用户级 config**，见 `LoggingConfig`）
     pub logging: LoggingConfig,
+}
+
+/// `:config-migrate write` 的落盘结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationOutcome {
+    pub path: PathBuf,
+    pub backup: Option<PathBuf>,
 }
 
 /// 日志文件的默认上限：10 MiB。
@@ -337,6 +345,25 @@ fn has_table(value: Option<&serde_json::Value>) -> bool {
     value
         .and_then(|value| value.as_object())
         .is_some_and(|table| !table.is_empty())
+}
+
+/// 为 `init.js` 生成不冲突的备份名：`init.js.bak.<unix秒>[.<n>]`。
+fn backup_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("init.js");
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let mut candidate = path.with_file_name(format!("{file_name}.bak.{stamp}"));
+    let mut suffix = 1u32;
+    while candidate.exists() {
+        candidate = path.with_file_name(format!("{file_name}.bak.{stamp}.{suffix}"));
+        suffix += 1;
+    }
+    candidate
 }
 
 impl Config {
@@ -711,6 +738,43 @@ impl Config {
              // languages / grammar still live in languages.toml (not migrated yet).\n\
              helix.setup({body});\n"
         ))
+    }
+
+    /// 把迁移脚本写到用户级 `init.js`；已存在时先复制一份备份。
+    ///
+    /// 这是显式命令（`:config-migrate write`）才会走的路径：会覆盖现有
+    /// `init.js`，但覆盖前一定留下 `init.js.bak.<时间戳>`。如果原文件里有
+    /// `helix.start(...)` / `helix.load(...)` 等命令式代码，需要用户从备份里
+    /// 手动合并回来。
+    pub fn migrate_to_init_js(&self) -> Result<MigrationOutcome, String> {
+        let path = helix_loader::config_dir().join("init.js");
+        self.write_migration_script_to(&path)
+    }
+
+    fn write_migration_script_to(&self, path: &Path) -> Result<MigrationOutcome, String> {
+        let script = self.migration_script()?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("创建配置目录 {} 失败: {err}", parent.display()))?;
+        }
+        let backup = if path.exists() {
+            let backup = backup_path(path);
+            fs::copy(path, &backup).map_err(|err| {
+                format!(
+                    "备份 {} 到 {} 失败: {err}",
+                    path.display(),
+                    backup.display()
+                )
+            })?;
+            Some(backup)
+        } else {
+            None
+        };
+        fs::write(path, script).map_err(|err| format!("写入 {} 失败: {err}", path.display()))?;
+        Ok(MigrationOutcome {
+            path: path.to_path_buf(),
+            backup,
+        })
     }
 
     pub fn load_default() -> Result<Config, ConfigLoadError> {
@@ -1365,6 +1429,33 @@ mod config_parse_tests {
             text.contains("source: 内置默认"),
             "没有配置文件时应标内置默认: {text}"
         );
+    }
+
+    #[test]
+    fn config_migrate_write_creates_and_backs_up_init_js() {
+        let cfg = load(
+            r#"
+            [editor]
+            scrolloff = 3
+            "#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("init.js");
+
+        let first = cfg.write_migration_script_to(&path).unwrap();
+        assert!(first.backup.is_none(), "首次写入不需要备份");
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(
+            content.contains("helix.setup("),
+            "应写入迁移脚本: {content}"
+        );
+
+        let old = "// old config\nhelix.start(() => {});\n";
+        fs::write(&path, old).unwrap();
+        let second = cfg.write_migration_script_to(&path).unwrap();
+        let backup = second.backup.expect("已有 init.js 时必须备份");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), old);
+        assert!(fs::read_to_string(&path).unwrap().contains("helix.setup("));
     }
 
     #[test]

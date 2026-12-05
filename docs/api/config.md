@@ -46,7 +46,8 @@ helix.setup({
 |---|---|
 | `:config-check` | 重新加载 `config.toml` + `init.js setup` + 语言 loader，只报告结果，不替换运行中的配置 |
 | `:config-explain <路径>` | 显示最终值与来源，例如 `:config-explain editor.scrolloff`、`:config-explain theme` |
-| `:config-migrate` | 把当前生效的 `editor` / `keys` / `theme` / `plugins` / `logging` 导出成 `helix.setup({...})`，写进 scratch buffer |
+| `:config-migrate` | 预览当前生效配置对应的 `helix.setup({...})`；`write` 子命令写入 `init.js` 并自动备份 |
+| `:config-migrate write` | 写入 `~/.config/helix/init.js`；已存在时先备份为 `init.js.bak.<时间戳>` |
 
 - `:config-explain` 支持 `editor` / `keys` / `theme` / `plugins` / `logging`，来源按
   `init.js` > 受信任 workspace `.helix/config.toml` > 全局 `config.toml` > 内置默认 区分。
@@ -54,8 +55,11 @@ helix.setup({
   `languages` / `language-servers` 由独立 loader 合并，暂不支持逐项解释。
 - 同时存在 `config.toml` 与 `init.js` 时，`:config-check` 会提示 `config.toml` 仍在生效，
   建议用 `:config-migrate` 迁移。
-- `:config-migrate` **不覆盖任何文件**。它导出的是“当前最终值”（已经包含已生效的 init.js），
-  审阅后自行保存为 `~/.config/helix/init.js`。`languages` / grammar 仍留在 `languages.toml`，生成内容里会注明。
+- `:config-migrate` 默认只预览、不写文件；`:config-migrate write` 才会写入
+  `~/.config/helix/init.js`。已有 `init.js` 会先复制成 `init.js.bak.<时间戳>`，但原文件里的
+  `helix.start(...)` / `helix.load(...)` 等命令式代码需要从备份手动合并回来。
+  导出的是“当前最终值”（已经包含已生效的 init.js）。`languages` / grammar 仍留在
+  `languages.toml`，生成内容里会注明。
 - `:config-check` 失败时只写状态栏错误，不改变当前配置；适合改完 `init.js` 后先验证再 `:config-reload`。
 
 插件在加载时**声明**自己的配置项,用户在 `config.toml` 的 `[plugins.<name>]` 段**覆盖**;
