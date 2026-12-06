@@ -78,6 +78,16 @@ function current_cfg() {
 let gitBranch = ""; // 当前 git 分支（异步查询缓存）
 let gitToken = 0; // 请求序号：迟到的旧结果不能覆盖新 buffer
 
+// 一次 render 内的图标缓存（同一模式/文件/诊断每帧只跨一次 JS 边界）。
+let ICON_CACHE = null;
+function icon_cached(kind, key, fn) {
+  const k = kind + ":" + key;
+  if (ICON_CACHE && ICON_CACHE.has(k)) return ICON_CACHE.get(k);
+  const v = fn();
+  if (ICON_CACHE) ICON_CACHE.set(k, v);
+  return v;
+}
+
 // ── 进程自采样（cpu / mem 段的唯一数据源）──
 // 状态栏是**每帧**钩子 ⇒ 采样必须节流（1s 一次，见 SAMPLE_MS）。
 // 数据源优先级：
@@ -161,12 +171,14 @@ function sampleProc() {
 // 图标走**核心图标表**(`helix.icons.sys`,单一来源 ⇒ 字体降级策略只有一份)。
 // 拿不到图标(nerd font 关掉 / 旧二进制没有 sys 组)⇒ 返回空串。
 function sysIcon(kind) {
-  try {
-    if (helix.icons && helix.icons.sys) return helix.icons.sys(kind) || "";
-  } catch (e) {
-    // 旧二进制没有 sys 组：照样能用（纯文字）
-  }
-  return "";
+  return icon_cached("sys", kind, () => {
+    try {
+      if (helix.icons && helix.icons.sys) return helix.icons.sys(kind) || "";
+    } catch (e) {
+      // 旧二进制没有 sys 组：照样能用（纯文字）
+    }
+    return "";
+  });
 }
 
 // **有图标就只要图标**(`\uf2db 3%`),没有图标才带名字(`cpu 3%`) ——
@@ -246,22 +258,25 @@ const SEGMENTS = {
   // mode 色块：关掉图标时**不能**变空,用模式首字母回退(保留信息)
   mode: (ctx) => {
     const mode = ctx.mode || "normal";
-    const icon = helix.icons.mode(mode) || mode.charAt(0).toUpperCase();
+    const icon = icon_cached("mode", mode, () => (helix.icons && helix.icons.mode ? helix.icons.mode(mode) : "")) || mode.charAt(0).toUpperCase();
     return { text: " " + icon + " ", style: "ui.statusline." + mode, cap: mode };
   },
   file: (ctx) => {
     const name = ctx.path ? ctx.path.split("/").pop() : "[scratch]";
-    return { text: helix.icons.file(ctx.path || "") + " " + name, style: null };
+    const icon = icon_cached("file", ctx.path || "", () => (helix.icons && helix.icons.file ? helix.icons.file(ctx.path || "") : ""));
+    return { text: icon + " " + name, style: null };
   },
   git: () => (gitBranch ? { text: "\uf1d3 " + gitBranch, style: "ui.virtual" } : null),
   // 诊断计数(error 红 / warning 黄;0 不显示):一个段可以吐多块
   diagnostics: (ctx) => {
     const out = [];
     if ((ctx.diagnostics_error || 0) > 0) {
-      out.push({ text: (helix.icons.diagnostic("error") || "✗") + " " + ctx.diagnostics_error, style: "error" });
+      const icon = icon_cached("diag", "error", () => (helix.icons && helix.icons.diagnostic ? helix.icons.diagnostic("error") : "")) || "✗";
+      out.push({ text: icon + " " + ctx.diagnostics_error, style: "error" });
     }
     if ((ctx.diagnostics_warning || 0) > 0) {
-      out.push({ text: (helix.icons.diagnostic("warning") || "!") + " " + ctx.diagnostics_warning, style: "warning" });
+      const icon = icon_cached("diag", "warning", () => (helix.icons && helix.icons.diagnostic ? helix.icons.diagnostic("warning") : "")) || "!";
+      out.push({ text: icon + " " + ctx.diagnostics_warning, style: "warning" });
     }
     return out;
   },
@@ -450,6 +465,15 @@ function pushZone(out, names, fallback, ctx, corners) {
 }
 
 function render(ctx) {
+  ICON_CACHE = new Map();
+  try {
+    return render_impl(ctx);
+  } finally {
+    ICON_CACHE = null;
+  }
+}
+
+function render_impl(ctx) {
   ctx = ctx || {};
   const cfg = current_cfg();
   const corners = cfg.corners || "line";
