@@ -628,6 +628,7 @@ function new_panel(root) {
     git: null,         // Map<绝对路径, 单字母>（每个 root 一份：两个实例可能是两个仓库）
     git_version: 0,    // git 状态更新序号（视图缓存 key 的一部分）
     eager_done: false, // 本根是否已做过一次"补加载"（eager_load_once；换根/刷新后重置）
+    eager_gen: 0,      // 分批补加载的代次；换根/刷新/隐藏开关变化时作废旧批次
     view_cache: null,  // { key, rows }：rows_for_view 的结果缓存（按下面 view_cache_key 失效）
   };
 }
@@ -1184,6 +1185,7 @@ function set_root(panel, dir) {
   panel.query = "";
   panel.pre_query = null;
   panel.eager_done = false;
+  panel.eager_gen++;
   cancel_grep_timer(panel);
   panel.grep = null;
   panel.git = null;
@@ -1195,32 +1197,54 @@ function set_root(panel, dir) {
   drop_flat(panel);
 }
 
-// 进 find 时**一次性**把懒加载目录补上：不补的话用户按 `/` 只能搜到已展开目录里的东西
-// ——"搜不到"比"慢几十毫秒"更糟。预算上限保证大仓库也不过是一次有界的遍历。
+// 进 find 时把懒加载目录补上：不补的话用户按 `/` 只能搜到已展开目录里的东西。
+// 预算上限保证大仓库也不过是有界遍历；每帧只处理一小批，避免一次性递归 `read_dir`
+// 把 UI 冻住。`eager_gen` 负责作废换根/刷新后的旧批次。
 const EAGER_DIRS = 400;
 const EAGER_ENTRIES = 20000;
+const EAGER_CHUNK_NODES = 80;
 
 function eager_load_once(panel) {
   if (panel.eager_done || !panel.tree) return;
   panel.eager_done = true;
+  const gen = ++panel.eager_gen;
+  const tree = panel.tree;
   const budget = { dirs: EAGER_DIRS, entries: EAGER_ENTRIES };
-  eager_load(panel.tree, budget, new Set([panel.root]));
-}
-
-// seen 防符号链接成环（指向祖先的链接）；预算防超大树 —— 两者都不依赖 canonicalize
-function eager_load(node, budget, seen) {
-  for (const c of node.children || []) {
-    if (!c.is_dir || seen.has(c.path)) continue;
-    if (!G.show_hidden && c.name.startsWith(".")) continue;
-    if (budget.dirs <= 0 || budget.entries <= 0) return;
-    seen.add(c.path);
-    if (c.children === null) {
-      budget.dirs--;
-      ensure_children(c, true);
-      budget.entries -= c.children.length;
+  // seen 防符号链接成环（指向祖先的链接）；预算防超大树 —— 都不依赖 canonicalize
+  const seen = new Set([panel.root]);
+  const stack = [];
+  const push_dirs = (node) => {
+    const kids = node.children || [];
+    // 逆序压栈 ⇒ 弹出时保持原来的深度优先顺序
+    for (let i = kids.length - 1; i >= 0; i--) {
+      const c = kids[i];
+      if (!c.is_dir || seen.has(c.path)) continue;
+      if (!G.show_hidden && c.name.startsWith(".")) continue;
+      seen.add(c.path);
+      stack.push(c);
     }
-    eager_load(c, budget, seen);
-  }
+  };
+  push_dirs(tree);
+  const step = () => {
+    if (panel.eager_gen !== gen || panel.tree !== tree) return;
+    let loaded = 0;
+    while (stack.length && loaded < EAGER_CHUNK_NODES) {
+      if (budget.dirs <= 0 || budget.entries <= 0) return;
+      const c = stack.pop();
+      if (c.children === null) {
+        budget.dirs--;
+        ensure_children(c, true);
+        budget.entries -= c.children.length;
+        loaded++;
+      }
+      push_dirs(c);
+    }
+    if (stack.length && budget.dirs > 0 && budget.entries > 0) {
+      if (helix.defer) helix.defer(step, 0);
+      else step();
+    }
+  };
+  step();
 }
 
 // 当前选中节点的"目录上下文"：目录 → 自身；文件 → 父目录
@@ -1261,6 +1285,7 @@ function reload_tree(panel) {
   if (panel.mode === "find") {
     // 过滤视图下重算：树是刚重建的，补加载与光标都要重新走一遍（全库索引也失效了）
     panel.eager_done = false;
+    panel.eager_gen++;
     eager_load_once(panel);
     drop_flat(panel);
     if (panel.scope === "all") load_flat(panel);
@@ -1549,6 +1574,7 @@ function dispose_panel(panel) {
   panel.scope = "tree";
   panel.query = "";
   panel.pre_query = null;
+  panel.eager_gen++; // 让在途的分批补加载作废
   cancel_grep_timer(panel);
   panel.grep = null;
   drop_flat(panel);
@@ -2118,7 +2144,10 @@ function handle_key_with(panel, key) {
     }
     case "toggle-hidden":
       G.show_hidden = !G.show_hidden;
-      for (const p of G.panels.values()) p.eager_done = false; // 隐藏目录此前可能没补加载
+      for (const p of G.panels.values()) {
+        p.eager_done = false; // 隐藏目录此前可能没补加载
+        p.eager_gen++;
+      }
       return "handled";
     case "reload": reload_tree(panel); refresh_git(panel); poll_diagnostics(); return "handled";
     case "toggle-follow": G.follow = !G.follow; helix.echo(G.follow ? "跟随当前文件: 开" : "跟随当前文件: 关"); return "handled";
@@ -2400,7 +2429,7 @@ if (typeof module !== "undefined" && module.exports) {
     opened_marker, worst_severity, diag_hit, diag_mark,
     help_geometry, show_help, tree_action, prompt, confirm,
     safe_child_name,
-    start_grep, cancel_grep_timer,
+    start_grep, cancel_grep_timer, eager_load_once,
   };
 // render/open_panel 依赖 helix，node 测试需先 stub global.helix
 }

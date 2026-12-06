@@ -366,6 +366,43 @@ test('grep 防抖：连续输入取消上一个任务，到期只发一次 rg', 
   }
 });
 
+test('eager_load_once:大目录分批处理，不用一次递归冻住 UI', () => {
+  const { eager_load_once, make_tree } = require('../plugin.js');
+  const oldDefer = global.helix.defer;
+  const oldReadDir = global.helix.read_dir;
+  const timers = [];
+  global.helix.defer = (fn) => {
+    timers.push(fn);
+    return timers.length;
+  };
+  global.helix.read_dir = () => [];
+  try {
+    const entries = [];
+    for (let i = 0; i < 120; i++) {
+      entries.push({ name: 'd' + i, path: '/r/d' + i, is_dir: true });
+    }
+    const panel = new_panel('/r');
+    panel.tree = make_tree('/r', entries);
+    eager_load_once(panel);
+    assert.ok(timers.length > 0, '超过一批后应 defer 继续，而不是同步跑完');
+    const before = panel.tree.children.filter((c) => c.children !== null).length;
+    assert.ok(before < 120, `首帧只应加载一批,实得 ${before}`);
+
+    for (let i = 0; i < 10 && timers.length; i++) {
+      const batch = timers.splice(0);
+      for (const fn of batch) fn();
+    }
+    assert.equal(timers.length, 0, '批次应终止');
+    assert.ok(
+      panel.tree.children.every((c) => c.children !== null),
+      '最终所有目录都应补加载',
+    );
+  } finally {
+    global.helix.defer = oldDefer;
+    global.helix.read_dir = oldReadDir;
+  }
+});
+
 test('rows_for_view(全库):空 query 给前 N 条且不高亮(还没输字,不是"全部命中")', () => {
   const { rows_for_view } = require('../plugin.js');
   const panel = new_panel('/r');
