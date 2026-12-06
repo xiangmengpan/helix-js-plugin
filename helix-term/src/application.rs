@@ -1464,6 +1464,14 @@ impl Application {
             }
             EditorEvent::SignatureHelpTimeout => {
                 self.editor.clear_signature_help_timer();
+                // 只移除弹层不够：handler 仍是 Open，下一次 DocumentDidChange 的
+                // ReTrigger 会立刻把它弹回来。Cancel 把状态置回 Closed，普通输入不再重弹；
+                // 新的 trigger 字符 / 手动 :signature-help 仍能重新触发。
+                let _ = self
+                    .editor
+                    .handlers
+                    .signature_hints
+                    .try_send(helix_view::handlers::lsp::SignatureHelpEvent::Cancel);
                 self.compositor
                     .remove(crate::ui::lsp::signature_help::SignatureHelp::ID);
                 // 这个事件不是输入事件：不主动渲染的话，弹层已经从 compositor 摘掉，
