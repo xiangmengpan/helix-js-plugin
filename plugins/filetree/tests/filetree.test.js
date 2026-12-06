@@ -1016,3 +1016,11 @@ test('没有 helix.dialog 的旧二进制：给一句可见提示，不抛错', 
     global.helix.dialog = saved;
   }
 });
+
+test('safe_child_name:只接受单段名字(拒绝 . / .. / 分隔符 / 盘符)', () => {
+  const { safe_child_name } = require('../plugin.js');
+  assert.equal(safe_child_name(' a.rs '), 'a.rs');
+  for (const bad of ['', '.', '..', 'a/b', 'a\\b', 'C:foo', '/abs']) {
+    assert.throws(() => safe_child_name(bad), /名字/);
+  }
+});

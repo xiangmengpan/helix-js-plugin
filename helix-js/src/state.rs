@@ -1294,20 +1294,37 @@ pub(crate) fn plugin_name_for_entry_key(key: &str) -> Option<String> {
 // 返回:Ok(true) 删掉了 · Ok(false) 本来就不存在 · Err(原因)
 
 /// 纯函数版(吃 roots)便于单测:校验 + 限域删除。
-pub(crate) fn remove_plugin_file_in(roots: &[PathBuf], rel: &str) -> Result<bool, String> {
-    let bad = |why: &str| Err(format!("helix.remove_plugin_file({rel:?}): {why}"));
+/// 插件根内相对路径的统一校验：拒绝空、绝对、`.`、`..`、根/前缀.
+/// 返回 `Err` 时调用方原样上抛（错误串带 API 名，便于定位）。
+fn check_plugin_rel(api: &str, rel: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("{api}({rel:?}): {why}"));
     if rel.is_empty() {
         return bad("路径不能为空");
+    }
+    if rel.split(['/', '\\']).any(|seg| seg == "." || seg == "..") {
+        return bad("路径不能含 `.`/`..` 段");
     }
     if Path::new(rel).is_absolute() {
         return bad("只接受相对路径");
     }
-    if Path::new(rel)
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return bad("路径不能含 `..`");
+    let mut normal = 0;
+    for c in Path::new(rel).components() {
+        match c {
+            std::path::Component::Normal(_) => normal += 1,
+            std::path::Component::CurDir => return bad("路径不能是 `.` 或含 `.` 段"),
+            std::path::Component::ParentDir => return bad("路径不能含 `..`"),
+            _ => return bad("只接受相对路径"),
+        }
     }
+    if normal == 0 {
+        return bad("路径必须包含至少一个普通段");
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_plugin_file_in(roots: &[PathBuf], rel: &str) -> Result<bool, String> {
+    check_plugin_rel("helix.remove_plugin_file", rel)?;
+    let bad = |why: &str| Err(format!("helix.remove_plugin_file({rel:?}): {why}"));
     // 从后往前找(与 resolve_in 同序:用户层覆盖内置层)
     for r in roots.iter().rev() {
         let p = r.join(rel);
@@ -1350,19 +1367,7 @@ pub(crate) fn write_plugin_file_in(
     rel: &str,
     text: &str,
 ) -> Result<PathBuf, String> {
-    let bad = |why: &str| Err(format!("helix.write_plugin_file({rel:?}): {why}"));
-    if rel.is_empty() {
-        return bad("路径不能为空");
-    }
-    if Path::new(rel).is_absolute() {
-        return bad("只接受相对路径");
-    }
-    if Path::new(rel)
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return bad("路径不能含 `..`");
-    }
+    check_plugin_rel("helix.write_plugin_file", rel)?;
     let root = roots
         .last()
         .ok_or_else(|| "helix.write_plugin_file: 没有可写的插件根(未推入?)".to_string())?;

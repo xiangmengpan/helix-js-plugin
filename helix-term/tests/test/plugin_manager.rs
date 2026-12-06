@@ -392,3 +392,120 @@ async fn plugin_install_failure_leaves_no_orphan() -> anyhow::Result<()> {
     .await?;
     Ok(())
 }
+
+/// `:plugin install .` 必须被拒（派生名 `.` 会写到插件根/自删除）。
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_install_dot_is_rejected() -> anyhow::Result<()> {
+    let proot = tempfile::tempdir()?;
+    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello\n")?;
+
+    let proot_path = proot.path().to_path_buf();
+    run_plugin_op(file, "plugin install .", &|app| {
+        let (status, _) = app.editor.get_status().unwrap();
+        assert!(
+            status.as_ref().contains("不合法") || status.as_ref().contains("invalid"),
+            "`.` 安装应被拒，got: {status:?}"
+        );
+        let manifest = std::fs::read_to_string(proot_path.join("manifest.json"))
+            .unwrap_or_else(|_| String::from("{}"));
+        assert!(
+            !manifest.contains("\".\""),
+            "manifest 不应记录 `.`: {manifest}"
+        );
+    })
+    .await?;
+    Ok(())
+}
+
+/// manifest 被改坏时，`remove` 不能删到别的插件目录。
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_remove_rejects_files_outside_plugin_dir() -> anyhow::Result<()> {
+    let proot = tempfile::tempdir()?;
+    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    std::fs::create_dir_all(proot.path().join("victim"))?;
+    std::fs::write(proot.path().join("victim/plugin.js"), "helix.echo('v');\n")?;
+    std::fs::create_dir_all(proot.path().join("evil"))?;
+    std::fs::write(proot.path().join("evil/plugin.js"), "helix.echo('e');\n")?;
+    std::fs::write(
+        proot.path().join("manifest.json"),
+        r#"{"evil":{"kind":"local","files":["victim/plugin.js","evil/plugin.js"]}}"#,
+    )?;
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello\n")?;
+    let proot_path = proot.path().to_path_buf();
+    run_plugin_op(file, "plugin remove evil", &|app| {
+        let (status, _) = app.editor.get_status().unwrap();
+        assert!(
+            status.as_ref().contains("越界") || status.as_ref().contains("已移除"),
+            "remove 应有越界提示/完成，got: {status:?}"
+        );
+        assert!(
+            proot_path.join("victim/plugin.js").is_file(),
+            "不能删别的插件: {status:?}"
+        );
+        assert!(
+            !proot_path.join("evil/plugin.js").exists(),
+            "本插件文件应被删"
+        );
+        let manifest = std::fs::read_to_string(proot_path.join("manifest.json")).unwrap();
+        assert!(
+            !manifest.contains("\"evil\""),
+            "manifest 应删掉 evil: {manifest}"
+        );
+    })
+    .await?;
+    Ok(())
+}
+
+/// git 安装成功后必须写 manifest（否则 list/remove/update 都看不到）。
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_install_git_writes_manifest() -> anyhow::Result<()> {
+    let repo = tempfile::tempdir()?;
+    std::fs::write(repo.path().join("plugin.js"), "helix.echo('git');\n")?;
+    let run_git = |args: &[&str]| -> anyhow::Result<()> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .output()?;
+        anyhow::ensure!(
+            out.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(())
+    };
+    run_git(&["init", "--quiet"])?;
+    run_git(&["config", "user.email", "test@example.com"])?;
+    run_git(&["config", "user.name", "test"])?;
+    run_git(&["add", "."])?;
+    run_git(&["commit", "--quiet", "-m", "init"])?;
+
+    let proot = tempfile::tempdir()?;
+    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello\n")?;
+    let url = format!("file://{}", repo.path().display());
+    let proot_path = proot.path().to_path_buf();
+    run_plugin_op(file, &format!("plugin install {url}"), &|app| {
+        let (status, _) = app.editor.get_status().unwrap();
+        assert!(
+            status.as_ref().contains("installed"),
+            "git 安装应成功: {status:?}"
+        );
+        let manifest =
+            std::fs::read_to_string(proot_path.join("manifest.json")).unwrap_or_default();
+        assert!(
+            manifest.contains("\"kind\": \"git\""),
+            "manifest 应记录 git: {manifest}"
+        );
+    })
+    .await?;
+    Ok(())
+}

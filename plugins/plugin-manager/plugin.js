@@ -35,27 +35,73 @@ function manifestPath() {
   return dir ? dir + "/manifest.json" : null;
 }
 
+/// 合法的插件名：非空、不是 `.`/`..`、不含路径分隔符/NUL。
+function safeName(name) {
+  return (
+    typeof name === "string" &&
+    name.length > 0 &&
+    name !== "." &&
+    name !== ".." &&
+    !/[\/\\\0]/.test(name)
+  );
+}
+
+/// manifest 的 `files` 条目是否属于该插件目录（而不是别的插件/根）。
+function entryOwns(name, rel) {
+  return typeof rel === "string" && (rel === name || rel.startsWith(name + "/"));
+}
+
+/// 读 manifest 的**带错误**版本：缺文件 = 空表；读/解析失败 = ok:false。
+function readManifestEx() {
+  const p = manifestPath();
+  if (!p) return { ok: false, error: "插件目录不可用(helix.plugins_dir() 返回 null)" };
+  let entries;
+  try {
+    entries = helix.read_dir(helix.plugins_dir());
+  } catch (e) {
+    // 插件根还没建（首次安装）⇒ 当作空；其它错误留给后续写操作报。
+    return { ok: true, m: {} };
+  }
+  if (!entries.some((e) => e.name === "manifest.json")) return { ok: true, m: {} };
+  let raw;
+  try {
+    raw = helix.read_file(p);
+  } catch (e) {
+    return { ok: false, error: "读 manifest 失败: " + (e && e.message ? e.message : e) };
+  }
+  try {
+    const m = JSON.parse(raw || "{}");
+    if (!m || typeof m !== "object" || Array.isArray(m)) {
+      throw new Error("顶层必须是对象");
+    }
+    return { ok: true, m };
+  } catch (e) {
+    return { ok: false, error: "manifest.json 解析失败: " + (e && e.message ? e.message : e) };
+  }
+}
+
+/// 写操作专用：解析失败时**明确拒绝写入**，避免把坏 manifest 覆盖成 `{}`。
+function manifestForWrite() {
+  const r = readManifestEx();
+  if (!r.ok) {
+    helix.echo("plugin: " + r.error + "（拒绝写入，先修复 manifest.json）");
+    return null;
+  }
+  return r.m;
+}
+
 /// 读 manifest:缺文件/坏 JSON → **空表**(与 Rust 侧 `read_manifest` 的"不崩"语义一致)
 /// **同步**读 manifest —— 用 `helix.read_file`(同步,与 `read_dir` 对称)。
 /// 为什么强调同步:命令处理函数里跑异步会撞**引擎重入**(`with_engine_slot` 的 `borrow_mut`,
 /// 见 docs/history/plugin-layout-migration.md §14)。**读路径全程同步 ⇒ 不产生续体 ⇒ 构造性地避开那一类** ✓
 /// (写路径仍需 `write_file_async` —— 因为**没有同步写 API** ✗,见文件头缺口 5)
 function readManifest() {
-  const p = manifestPath();
-  if (!p) return null;
-  let raw;
-  try {
-    raw = helix.read_file(p);
-  } catch (e) {
-    return {}; // 缺文件
+  const r = readManifestEx();
+  if (!r.ok) {
+    helix.echo("plugin: " + r.error);
+    return {};
   }
-  if (!raw) return {};
-  try {
-    const m = JSON.parse(raw);
-    return m && typeof m === "object" ? m : {};
-  } catch (e) {
-    return {}; // 坏 JSON → 空(对齐 Rust)
-  }
+  return r.m;
 }
 
 /// 递归拷贝目录树到插件根（`<stem>/<rel>`），边写边把相对路径记进 `files`。
@@ -82,8 +128,9 @@ function copyTree(dir, stem, rel, files) {
 /// `args = [sub, arg]` 让下方 switch 里既有的 `args[1]` 用法**一行都不用改** ✓
 function runOp(sub, arg) {
   const args = [sub, arg];
+  const pluginRoot = helix.plugins_dir();
   const mp = manifestPath();
-  if (!mp) {
+  if (!mp || !pluginRoot) {
     helix.echo("plugin: 插件目录不可用(helix.plugins_dir() 返回 null)");
     return;
   }
@@ -151,26 +198,28 @@ function runOp(sub, arg) {
         helix.echo("usage: plugin remove <name>");
         break;
       }
-      const m = (readManifest()) || {};
+      if (!safeName(name)) {
+        helix.echo("plugin remove: 非法插件名 " + JSON.stringify(name));
+        break;
+      }
+      const m = manifestForWrite();
+      if (!m) break;
       const e = m[name];
       if (!e) {
         // **同步路径,直接抛错** ⇒ 立即上屏 ✓(异步时 throw 会变 rejected promise,上不了 ✗)
         // 文案对齐 Rust 的 `failed to remove`(集成用例断言的就是它)
         throw new Error("failed to remove '" + name + "': not installed");
       }
-      // 逐个删 manifest 记录的文件(**限域**:remove_plugin_file 只接受相对路径、拒 `..`)
-      let n = 0;
+      // 只允许删**本插件目录内**的条目；坏 manifest/路径穿越直接拒绝。
+      const files = [];
       for (const rel of e.files || []) {
-        try {
-          if (helix.remove_plugin_file(rel)) n++;
-        } catch (err) {
-          /* 单个失败不中断(与 Rust 的 remove_files 一致:尽力而为) */
+        if (!entryOwns(name, rel)) {
+          helix.echo("plugin remove: 拒绝越界条目 " + JSON.stringify(rel) + "（不属于 " + name + "）");
+          continue;
         }
+        files.push(rel);
       }
-      // 等价于 Rust 的 remove_orphan:整棵目录也删掉(同样限域)
-      try {
-        helix.remove_plugin_file(name);
-      } catch (err) {}
+      // 先写 manifest：写失败 ⇒ 一个文件都不删（避免半删除）。
       delete m[name];
       try {
         helix.write_file(manifestPath(), JSON.stringify(m, null, 2));
@@ -178,7 +227,30 @@ function runOp(sub, arg) {
         helix.echo("plugin remove: manifest 写入失败: " + err);
         break;
       }
-      helix.echo("已移除 '" + name + "'(" + n + " 个文件;manifest 已更新)");
+      let n = 0;
+      let failed = 0;
+      for (const rel of files) {
+        try {
+          if (helix.remove_plugin_file(rel)) n++;
+        } catch (err) {
+          failed++;
+        }
+      }
+      // 等价于 Rust 的 remove_orphan:整棵目录也删掉(同样限域)
+      try {
+        helix.remove_plugin_file(name);
+      } catch (err) {
+        failed++;
+      }
+      helix.echo(
+        "已移除 '" +
+          name +
+          "'(" +
+          n +
+          " 个文件;manifest 已更新" +
+          (failed ? ";" + failed + " 个删除失败" : "") +
+          ")"
+      );
       break;
     }
     case "install": {
@@ -187,9 +259,11 @@ function runOp(sub, arg) {
         helix.echo("usage: plugin install <path|git-url>");
         break;
       }
-      const m = (readManifest()) || {};
+      const m = manifestForWrite();
+      if (!m) break;
       const now = new Date().toISOString();
       const isGit = /^[a-z+]+:\/\//i.test(arg) || arg.endsWith(".git");
+      let installedName = null;
 
       if (isGit) {
         if (!hasProcess()) {
@@ -199,7 +273,11 @@ function runOp(sub, arg) {
         // git 源:名字取 URL 末段(去掉 .git),clone 到 <plugins>/<name>
         // 末段用 path_name：`arg.split("/").pop()` 在 Windows 上切不开 `C:\a\b`
         const base = (helix.path_name(arg) || arg).replace(/\.git$/, "");
-        const dest = helix.path_join(mp, base);
+        if (!safeName(base)) {
+          helix.echo("plugin install: 无法从 URL 得到合法插件名 " + JSON.stringify(base));
+          break;
+        }
+        const dest = helix.path_join(pluginRoot, base);
         try {
           // argv 形态：不经 shell ⇒ 路径里有空格/引号/`%` 都不用转义，Windows 同样成立
           helix.run(["git", "clone", "--depth", "1", arg, dest]);
@@ -208,10 +286,20 @@ function runOp(sub, arg) {
           break;
         }
         m[base] = { source: arg, kind: "git", installed_at: now, pinned: false, files: [base] };
+        // git 分支也必须落 manifest，否则 list/remove/update 都看不到它。
+        try {
+          helix.write_file(manifestPath(), JSON.stringify(m, null, 2));
+        } catch (e) {
+          try {
+            helix.remove_plugin_file(base);
+          } catch (_) {}
+          helix.echo("plugin install: manifest 写入失败，已回滚 clone: " + e);
+          break;
+        }
+        installedName = base;
       } else {
         // 本地路径:文件 → <name>/plugin.js;目录 → 递归复制其内容
         const base = helix.path_name(arg) || arg;
-        const stem = base.replace(/\.[^.]+$/, "");
         let entries;
         try {
           entries = helix.read_dir(arg); // 同步;**文件 → []**、目录 → 子项、非法路径 → throw
@@ -221,16 +309,32 @@ function runOp(sub, arg) {
           helix.echo("plugin install: invalid path or git url '" + arg + "'");
           break;
         }
-        // 单文件 → `<stem>/plugin.js`；目录 → **递归**整棵树。
+        // 目录保留原名（`foo.bar/` 不能变成 `foo`）；只有单文件才去扩展名。
+        const isFile = entries.length === 0;
+        let stem = base;
+        let fileText = null;
+        if (isFile) {
+          try {
+            fileText = helix.read_file(arg);
+            stem = base.replace(/\.[^.]+$/, "");
+          } catch (e) {
+            helix.echo("plugin install: 不是文件或目录为空 '" + arg + "'");
+            break;
+          }
+        }
+        if (!safeName(stem)) {
+          helix.echo("plugin install: 派生出的插件名不合法 " + JSON.stringify(stem));
+          break;
+        }
         // `files` 同时是 manifest 的卸载清单与**失败回滚**的依据 ⇒ 写一个记一个。
         const files = [];
         try {
-          if (entries.length === 0) {
-            const txt = helix.read_file(arg);
-            helix.write_plugin_file(stem + "/plugin.js", txt);
+          if (isFile) {
+            helix.write_plugin_file(stem + "/plugin.js", fileText);
             files.push(stem + "/plugin.js");
           } else {
             copyTree(arg, stem, "", files);
+            if (files.length === 0) throw new Error("目录里没有可安装的文件");
           }
           m[stem] = { source: arg, kind: "local", installed_at: now, pinned: false, files: files };
           helix.write_file(manifestPath(), JSON.stringify(m, null, 2));
@@ -244,9 +348,9 @@ function runOp(sub, arg) {
           helix.echo("plugin install: 拷贝失败，已回滚: " + msg);
           break;
         }
+        installedName = stem;
       }
-      const installed = Object.keys(m).pop();
-      helix.echo("installed '" + installed + "', 请 :plugin-reload 生效");
+      helix.echo("installed '" + installedName + "', 请 :plugin-reload 生效");
       break;
     }
     case "pin":
@@ -257,7 +361,8 @@ function runOp(sub, arg) {
         helix.echo("usage: plugin " + sub + " <name>");
         break;
       }
-      const m = (readManifest()) || {};
+      const m = manifestForWrite();
+      if (!m) break;
       const e = m[name];
       if (!e) {
         helix.echo("plugin " + sub + ": '" + name + "' not installed");
@@ -281,7 +386,8 @@ function runOp(sub, arg) {
       // 语义照抄 Rust:git 源 → fetch + ff-only 合并,记录新 HEAD;
       // **`pinned` 的跳过**(manifest 注释写明 "pinned: true = update 跳过")
       const only = args[1];
-      const m = (readManifest()) || {};
+      const m = manifestForWrite();
+      if (!m) break;
       const targets = only ? [only] : Object.keys(m);
       let n = 0;
       for (const t of targets) {
@@ -295,7 +401,7 @@ function runOp(sub, arg) {
           helix.echo(noProcessMsg("update"));
           break;
         }
-        const dir = helix.path_join(mp, t);
+        const dir = helix.path_join(pluginRoot, t);
         try {
           // `&&` 串联换成两条 argv：不经 shell，失败语义仍由各自 throw 表达
           helix.run(["git", "-C", dir, "fetch", "--quiet"]);

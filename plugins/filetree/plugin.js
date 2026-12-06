@@ -1151,6 +1151,17 @@ function context_dir(panel) {
   return p ? p.path : panel.root;
 }
 
+/// 用户输入的**单段**文件名：拒绝空、`.`/`..`、路径分隔符、Windows 盘符。
+/// 目录操作只允许在面板根内发生，所以名字不能自己带路径。
+function safe_child_name(name) {
+  const n = String(name || "").trim();
+  if (!n) throw new Error("名字不能为空");
+  if (n === "." || n === ".." || /[\/\\]/.test(n) || /^[A-Za-z]:/.test(n)) {
+    throw new Error("名字不能包含路径分隔符或 . / ..");
+  }
+  return n;
+}
+
 // 刷新：重读所有已展开目录，尽量恢复光标位置
 function reload_tree(panel) {
   if (panel.root === null) return; // 还没开过 / cwd 变了但面板关着 ⇒ 没有树可刷（下次 open_panel 重建）
@@ -1502,11 +1513,11 @@ function confirm(title, on_ok) {
 
 // ============================ 文件操作 ============================
 
-async function run_fs(cmd, ok_msg) {
+async function run_fs(cmd, panel, ok_msg) {
   try {
     await helix.run_async(cmd);
     if (ok_msg) helix.echo(ok_msg);
-    reload_tree(panel);
+    if (panel) reload_tree(panel);
   } catch (err) {
     helix.echo("filetree: " + err.message);
   }
@@ -1517,10 +1528,9 @@ async function run_fs(cmd, ok_msg) {
 function new_file(panel) {
   const dir = context_dir(panel);
   prompt("新建文件（" + dir + "）", "", (name) => {
-    const n = name.trim();
-    if (!n) return;
-    const path = helix.path_join(dir, n);
     try {
+      const n = safe_child_name(name);
+      const path = helix.path_join(dir, n);
       // 已存在就不覆盖（`touch` 的语义；`write_file` 会截断，必须先挡一下）
       if (helix.read_dir(dir).some((e) => e.name === n)) {
         helix.echo(path + " 已存在");
@@ -1538,15 +1548,18 @@ function new_file(panel) {
 function new_dir(panel) {
   const dir = context_dir(panel);
   prompt("新建目录（" + dir + "）", "", (name) => {
-    const n = name.trim();
-    if (!n) return;
-    helix.mkdir_async(helix.path_join(dir, n)).then(
-      () => {
-        helix.echo("已创建目录 " + n);
-        reload_tree(panel);
-      },
-      (err) => helix.echo("filetree: " + err.message),
-    );
+    try {
+      const n = safe_child_name(name);
+      helix.mkdir_async(helix.path_join(dir, n)).then(
+        () => {
+          helix.echo("已创建目录 " + n);
+          reload_tree(panel);
+        },
+        (err) => helix.echo("filetree: " + err.message),
+      );
+    } catch (err) {
+      helix.echo("filetree: " + err.message);
+    }
   });
 }
 
@@ -1554,14 +1567,31 @@ function rename(panel) {
   const hit = node_at(panel, panel.cursor);
   if (!hit) return;
   prompt("重命名 " + hit.node.name, hit.node.name, (name) => {
-    const n = name.trim();
-    if (!n || n === hit.node.name) return;
-    const dst = helix.path_join(helix.path_parent(hit.node.path), n);
-    if (IS_WINDOWS) {
-      run_fs("move " + shq(hit.node.path) + " " + shq(dst), "已重命名");
-    } else {
-      run_fs("mv " + shq(hit.node.path) + " " + shq(dst), "已重命名");
+    let n;
+    try {
+      n = safe_child_name(name);
+    } catch (err) {
+      helix.echo("filetree: " + err.message);
+      return;
     }
+    if (n === hit.node.name) return;
+    const parent = helix.path_parent(hit.node.path);
+    const dst = helix.path_join(parent, n);
+    const do_rename = () => {
+      if (IS_WINDOWS) {
+        run_fs("move " + shq(hit.node.path) + " " + shq(dst), panel, "已重命名");
+      } else {
+        run_fs("mv " + shq(hit.node.path) + " " + shq(dst), panel, "已重命名");
+      }
+    };
+    let exists = false;
+    try {
+      exists = helix.read_dir(parent).some((e) => e.name === n);
+    } catch (err) {
+      /* 读不到父目录 ⇒ 交给 mv/move 报错 */
+    }
+    if (exists) confirm("目标已存在，覆盖 " + n + " ?", do_rename);
+    else do_rename();
   });
 }
 
@@ -1576,7 +1606,7 @@ function remove(panel) {
   }
   const full = IS_WINDOWS ? cmd + shq(hit.node.path) : cmd;
   confirm("删除 " + (hit.node.is_dir ? "目录 " : "文件 ") + hit.node.path + " ?", () => {
-    run_fs(full, "已删除 " + hit.node.name);
+    run_fs(full, panel, "已删除 " + hit.node.name);
   });
 }
 
@@ -1976,9 +2006,9 @@ function handle_key_with(panel, key) {
 function pick_open(path) {
   if (!path) return;
   const panel = target_panel();
-  if (panel.mode === "find") exit_search(panel, false);
+  if (panel && panel.mode === "find") exit_search(panel, false);
   helix.open_file(path);
-  if (panel.id !== null) reveal(panel, path);
+  if (panel && panel.id !== null) reveal(panel, path);
 }
 
 /// 帮助弹窗的**尺寸决策**（纯函数，便于 node 测）。
@@ -2151,7 +2181,8 @@ if (typeof helix !== "undefined") {
   helix.picker.define("filetree-find", {
     columns: ["name", "path"],
     items: () => {
-      const root = base_dir(target_panel() || first_panel());
+      const panel = target_panel() || first_panel();
+      const root = panel ? base_dir(panel) : (helix.cwd() || "/");
       return list_files(root).then((items) =>
         items.map((it) => ({
           cells: [helix.path_name(it.path) || it.rel, it.rel],
@@ -2234,6 +2265,7 @@ if (typeof module !== "undefined" && module.exports) {
     list_files,
     opened_marker, worst_severity, diag_hit, diag_mark,
     help_geometry, show_help, tree_action, prompt, confirm,
+    safe_child_name,
   };
 // render/open_panel 依赖 helix，node 测试需先 stub global.helix
 }

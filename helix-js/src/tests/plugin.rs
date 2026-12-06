@@ -2694,3 +2694,30 @@ fn static_manifest_permissions_fallback_and_deps_are_applied() {
     );
     assert!(take_messages().iter().any(|m| m == "dep-eval"));
 }
+
+/// 核心文件原语必须拒绝 `.`（`:plugin remove .` 会删整个插件根）与 `.` 段。
+#[test]
+fn plugin_file_ops_reject_dot_components() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = vec![dir.path().to_path_buf()];
+    assert!(
+        crate::state::remove_plugin_file_in(&roots, ".").is_err(),
+        "remove_plugin_file('.') 必须被拒"
+    );
+    assert!(
+        crate::state::write_plugin_file_in(&roots, ".", "x").is_err(),
+        "write_plugin_file('.') 必须被拒"
+    );
+    assert!(
+        crate::state::remove_plugin_file_in(&roots, "a/./b").is_err(),
+        "含 `.` 段的路径必须被拒"
+    );
+    assert!(
+        crate::state::write_plugin_file_in(&roots, "a/./b", "x").is_err(),
+        "含 `.` 段的写路径必须被拒"
+    );
+    assert!(
+        crate::state::remove_plugin_file_in(&roots, "").is_err(),
+        "空路径必须被拒"
+    );
+}
