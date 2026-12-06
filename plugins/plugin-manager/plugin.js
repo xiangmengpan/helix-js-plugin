@@ -413,7 +413,7 @@ function runOp(sub, arg) {
       const m = manifestForWrite();
       if (!m) break;
       const targets = only ? [only] : Object.keys(m);
-      let n = 0;
+      const gitTargets = [];
       for (const t of targets) {
         const e = m[t];
         if (!e) {
@@ -421,31 +421,58 @@ function runOp(sub, arg) {
           continue;
         }
         if (e.kind !== "git" || e.pinned) continue;
-        if (!hasProcess()) {
-          helix.echo(noProcessMsg("update"));
-          break;
-        }
-        const dir = helix.path_join(pluginRoot, t);
-        try {
-          // 同步执行（理由同 install：异步 .then 会丢插件 owner，随后的 manifest 写会被拒绝）
-          // `&&` 串联换成两条 argv：不经 shell，失败语义仍由各自 throw 表达
-          helix.run(["git", "-C", dir, "fetch", "--quiet"]);
-          helix.run(["git", "-C", dir, "merge", "--ff-only", "--quiet", "FETCH_HEAD"]);
-          const head = helix.run(["git", "-C", dir, "rev-parse", "HEAD"]);
-          e.commit = (head || "").trim();
-          n++;
-        } catch (err) {
-          helix.echo("plugin update: " + t + " 失败: " + err);
-        }
+        gitTargets.push(t);
       }
-      try {
-        helix.write_file(manifestPath(), JSON.stringify(m, null, 2));
-      } catch (err) {
-        helix.echo("plugin update: manifest 写入失败: " + err);
+      if (gitTargets.length > 0 && !hasProcess()) {
+        helix.echo(noProcessMsg("update"));
         break;
       }
-      helix.echo("updated " + n + " plugin(s)");
-      break;
+      let n = 0;
+      const finish = () => {
+        try {
+          helix.write_file(manifestPath(), JSON.stringify(m, null, 2));
+          helix.echo("updated " + n + " plugin(s)");
+        } catch (err) {
+          helix.echo("plugin update: manifest 写入失败: " + err);
+        }
+      };
+      // 一个接一个：`git pull --ff-only` 单命令完成 fetch+merge；spawn 的 onExit
+      // 带插件 owner。下一步用 defer 调度，避免在 onExit 里直接再 spawn 造成嵌套回调。
+      const step = (i) => {
+        if (i >= gitTargets.length) {
+          finish();
+          return;
+        }
+        const t = gitTargets[i];
+        const e = m[t];
+        const dir = helix.path_join(pluginRoot, t);
+        const next = () => {
+          if (helix.defer) helix.defer(() => step(i + 1), 0);
+          else step(i + 1);
+        };
+        helix.spawn({
+          cmd: ["git", "-C", dir, "pull", "--ff-only", "--quiet"],
+          onChunk: () => {},
+          onExit: (code) => {
+            if (code !== 0) {
+              helix.echo("plugin update: " + t + " 失败 (exit " + code + ")");
+              next();
+              return;
+            }
+            try {
+              // rev-parse 是本地的毫秒级操作；放在 onExit 里同步拿 HEAD。
+              const head = helix.run(["git", "-C", dir, "rev-parse", "HEAD"]);
+              e.commit = (head || "").trim();
+              n++;
+            } catch (err) {
+              helix.echo("plugin update: " + t + " 失败: " + err);
+            }
+            next();
+          },
+        });
+      };
+      step(0);
+      return;
     }
     case "reload":
       // 委派给 Rust 的独立命令(本步不搬它 —— 自举兜底)

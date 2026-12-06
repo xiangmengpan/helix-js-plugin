@@ -416,6 +416,93 @@ async fn plugin_install_failure_leaves_no_orphan() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// git 更新：异步 `pull --ff-only` 后插件文件更新，manifest 记录新 HEAD。
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_update_git_fast_forward() -> anyhow::Result<()> {
+    let work = tempfile::tempdir()?;
+    std::fs::write(work.path().join("plugin.js"), "helix.echo('v1');\n")?;
+    let git = |args: &[&str]| -> anyhow::Result<std::process::Output> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(work.path())
+            .output()?;
+        anyhow::ensure!(
+            out.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(out)
+    };
+    git(&["init", "--quiet"])?;
+    git(&["config", "user.email", "test@example.com"])?;
+    git(&["config", "user.name", "test"])?;
+    git(&["add", "."])?;
+    git(&["commit", "--quiet", "-m", "v1"])?;
+    let branch = String::from_utf8(git(&["rev-parse", "--abbrev-ref", "HEAD"])?.stdout)?
+        .trim()
+        .to_string();
+
+    let remote_dir = tempfile::tempdir()?;
+    let remote = remote_dir.path().join("remote.git");
+    let clone = std::process::Command::new("git")
+        .args(["clone", "--bare", "--quiet"])
+        .arg(work.path())
+        .arg(&remote)
+        .output()?;
+    anyhow::ensure!(
+        clone.status.success(),
+        "git clone --bare: {}",
+        String::from_utf8_lossy(&clone.stderr)
+    );
+
+    std::fs::write(work.path().join("plugin.js"), "helix.echo('v2');\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "--quiet", "-m", "v2"])?;
+    let head = String::from_utf8(git(&["rev-parse", "HEAD"])?.stdout)?
+        .trim()
+        .to_string();
+    git(&["push", remote.to_str().unwrap(), &format!("HEAD:{branch}")])?;
+
+    let proot = tempfile::tempdir()?;
+    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello\n")?;
+    let url = format!("file://{}", remote.display());
+    test_key_sequences(
+        &mut AppBuilder::new().with_file(file, None).build()?,
+        vec![
+            (
+                Some(&format!(":plugin-load {}<ret>", mgr_path().display())),
+                None,
+            ),
+            (Some(&format!(":plugin install {url}<ret>")), None),
+            (Some(":plugin update remote<ret>"), None),
+        ],
+        false,
+    )
+    .await?;
+
+    // 更新是异步的：等 git pull + manifest 落盘（最多 10s）。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let installed =
+            std::fs::read_to_string(proot.path().join("remote/plugin.js")).unwrap_or_default();
+        let manifest =
+            std::fs::read_to_string(proot.path().join("manifest.json")).unwrap_or_default();
+        if installed.contains("v2") && manifest.contains(&head) {
+            break;
+        }
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "等待 git 更新超时: installed={installed:?} manifest={manifest:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 /// `:plugin install .` 必须被拒（派生名 `.` 会写到插件根/自删除）。
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_install_dot_is_rejected() -> anyhow::Result<()> {
