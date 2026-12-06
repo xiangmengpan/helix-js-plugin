@@ -783,6 +783,7 @@ layout-change 的投递时机有两种模式(`[editor] js-layout-change-batch`,�
 helix.dialog.panel({
   title: "arsenal",
   search: true,                         // `/` 进搜索，字符进查询，Enter/Esc 退出搜索
+  width: 96,                            // 可选：内容区目标宽度（省略=按 items 标签估）
   wrap: true,
   items: (q) => rows.filter((r) => r.name.includes(q)),   // 函数形式：按查询重算
   header: () => [{ text: "[all] ", style: "ui.selection" }, { text: "│ lsp │ dap" }],
@@ -801,6 +802,8 @@ helix.dialog.panel({
 
 - **`layer`**：同名层会互相替换。主窗与叠在它上面的菜单/信息窗要分属不同层
   （`layer: "arsenal"` / `"arsenal-menu"`），否则打开菜单会把主窗顶掉；
+- **`width`**：可选的目标内容宽度；不传时按 items 的 `label` 长度估（只够放名字，
+  有描述/状态列时应显式给宽）。
 - 上下文里给 **`width`**（内容区列宽）：`render` / `header` / `footer` / `status` 都拿到它，
   多列排版与右对齐靠它；
 - **`on_key(key, ctx)`** 的 `ctx` 是 `{index, label, value, query, searching, width}` ——

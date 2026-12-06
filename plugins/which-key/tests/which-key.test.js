@@ -455,6 +455,13 @@ test('前缀键提示：不在插件层时**不**追加任何东西', () => {
   assert.ok(!out.text.includes('面板键位'), `不该有作用域段: ${out.text}`);
 });
 
+test('popup 高度按内容收缩，不再固定留 18 行空白', () => {
+  const cap = load({ mode: 'popup' }, null, {});
+  cap.hint({ title: 'space', entries: goto() });
+  assert.ok(cap.popup, '应打开 popup');
+  assert.ok(cap.popup.height <= 6, `少条目时应收缩，实得 ${cap.popup.height}`);
+});
+
 test('show_scope_keys = false ⇒ 关掉追加（只看原生表）', () => {
   const cap = load({ mode: 'box', show_scope_keys: false }, null, {
     scope: 'filetree',

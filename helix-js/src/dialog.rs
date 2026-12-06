@@ -423,13 +423,20 @@ pub(crate) fn js_dialog_panel(
     };
     let wrap = get("wrap", ctx)?.as_boolean().unwrap_or(false);
     let search = get("search", ctx)?.as_boolean().unwrap_or(false);
+    let width_want: Option<u16> = get("width", ctx)?.try_js_into(ctx).ok();
 
     let widest = items
         .iter()
         .map(|(l, _)| l.chars().count() as u16 + 6)
         .max()
         .unwrap_or(0);
-    let (width, _) = geometry(&title, DialogKind::Panel, Some(widest).filter(|w| *w > 0));
+    let (width, _) = geometry(
+        &title,
+        DialogKind::Panel,
+        width_want
+            .filter(|w| *w > 0)
+            .or(Some(widest).filter(|w| *w > 0)),
+    );
     // 面板高度：头部 + 列表（最多 10 行）+ 脚注 + 边框，**再夹回视口**
     let (_, vh) = {
         let (vw, vh) = crate::state::viewport();

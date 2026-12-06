@@ -560,9 +560,14 @@ function current_cfg() {
   function show_popup_view(cfg, title, items, extra, keepPaneMode) {
     const [vw, vh] = helix.viewport ? helix.viewport() : [80, 24];
     const wanted = Number(cfg.popup_height);
+    const maxHeight = Number.isFinite(wanted) && wanted > 0 ? wanted : 18;
+    // 高度按内容收缩：默认 popup_height=18 只是**上限**；4 行键位下面不该留 12 行空白。
+    // 用 vw-4 估列数（比真实内容区略窄 ⇒ 行数只多不少，不会截掉内容）。
+    const estimatedRows =
+      layout_columns(items || [], Math.max(1, vw - 4)).length + (extra || []).length;
     const height = Math.max(
       4,
-      Math.min(Number.isFinite(wanted) && wanted > 0 ? wanted : 18, Math.max(4, vh - 3)),
+      Math.min(maxHeight, Math.max(4, estimatedRows + 3), Math.max(4, vh - 3)),
     );
     popup_view.title = title;
     popup_view.items = items || [];

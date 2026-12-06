@@ -404,6 +404,16 @@ function render(_focus, ctx) {
   ], { maxWidth: Math.max(1, w - 4) });
   helix.draw.hline(1, 2, Math.max(0, w - 2), { style: "ui.virtual" });
 
+  // 空列表不要只留一大块空白：居中给一句状态（加载中 / 无匹配）。
+  if (shown.length === 0) {
+    const msg = all.length === 0 ? "loading " + cur_source + "…" : "no matches";
+    const y = list_top + Math.floor(list_h / 2);
+    helix.draw.text(2, y, "  " + msg, {
+      style: "ui.virtual",
+      maxWidth: Math.max(1, w - 4),
+    });
+  }
+
   // 列表:内容坐标 = 行号;滚动只改 offset。只画可见切片(否则上万条会造上万条 op)
   helix.draw.push_scroll(1, list_top, Math.max(1, w - 2), list_h, { dy: top });
     const from = Math.max(0, top);

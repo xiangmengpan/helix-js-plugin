@@ -162,6 +162,7 @@ test('panel_spec:交给核心弹层的规格（title/layer/wrap/search/items/ren
   assert.equal(spec.layer, M.LAYERS.main, '主窗与菜单分层（菜单关掉后主窗还在）');
   assert.equal(spec.wrap, true);
   assert.equal(spec.search, true, '搜索由核心负责');
+  assert.ok(spec.width >= 64, `应给描述/状态留宽，实得 ${spec.width}`);
   // items(query)：查询过滤在插件侧，但**由核心按当前查询调用**
   assert.deepEqual(spec.items('').map((i) => i.value), ['rust-analyzer']);
   assert.deepEqual(spec.items('zzz'), []);

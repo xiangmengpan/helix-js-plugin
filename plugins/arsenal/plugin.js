@@ -348,14 +348,15 @@ function row_spans(r, cursor, width) {
   const nameArea = Math.max(1, nameW - wc_len(lead));
   const nameTxt = wc_pad(wc_ell(r.name, nameArea), nameArea);
   const stTxt = wc_pad(wc_trunc(status_text(r), stW), stW);
-  const descW = Math.max(1, innerW - nameW - stW - 2);
+  // 两列之间留 2 格：1 格在描述/状态较长时几乎贴在一起。
+  const descW = Math.max(1, innerW - nameW - stW - 4);
   const descTxt = wc_pad(wc_ell(r.description || "", descW), descW);
   const sel = cursor ? "ui.selection" : "ui.text";
   return [
     { text: cursor ? "▸ " : "  ", style: sel },
     { text: lead + nameTxt, style: sel },
-    { text: " " + descTxt, style: sel },
-    { text: " " + stTxt, style: sel },
+    { text: "  " + descTxt, style: sel },
+    { text: "  " + stTxt, style: sel },
   ];
 }
 // 脚注：busy 进度条 > 版本选择提示 > 常规帮助（窄窗换短版，防截断丢尾部键位）。
@@ -389,12 +390,15 @@ function empty_list_text(query) {
 /// 自己维护 `S.sel` 与 `S.searching/S.filter`。现在这些都在核心里，本插件只给：
 /// **数据**（`items(query)`）· **行/头/脚注的画法** · **动作键**。
 function panel_spec() {
+  const [vw] = (helix.viewport && helix.viewport()) || [120, 40];
+  // 只按 name 算宽会把描述/状态列挤成省略号；留出两侧空间后取 64..110。
+  const width = Math.max(64, Math.min(110, Number(vw || 120) - 8));
   return {
     title: "arsenal",
     layer: LAYERS.main, // 与叠在它上面的菜单/信息窗分层，菜单关掉后主窗还在
     wrap: true, // 页内 j/k 到头回绕（迁移前就是这手感）
     search: true, // `/` 过滤（核心维护查询串，字符不再走本插件的命令表）
-    width: undefined,
+    width,
     items: (query) => {
       S.query = String(query === undefined || query === null ? "" : query);
       return visible(S.query).map((r) => ({ label: r.name, value: r.name }));
