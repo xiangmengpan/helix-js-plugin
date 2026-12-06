@@ -438,11 +438,10 @@ DRY_RUN=1 sh contrib/install-plugins.sh
 | `terminal/` | Terminal commands (:term/:vterm/:hterm), panel management |
 | `statusline/` | Statusline: three zones with `cpu`/`mem` (this process, cross-platform), diagnostics, git, LSP progress; per-zone segment lists in `[plugins.statusline]` |
 | `which-key/` | Key hints (Chinese/English): pane-mode tables, plus the active **plugin scope** (`:which-key`, or appended to any prefix-key hint) |
-| `tabbar/` | Layout tab bar demo (top slot, click to focus) |
 | `arsenal/` | Overlay marketplace window (`:arsenal`) — replaces the deprecated server-manager |
 | `tutor/` | `:tutor` — the tutorial (**the first feature moved out of core into a plugin**; content lives in `runtime/tutor`, the plugin opens it without binding a path) |
 | `plugin-manager/` | `:plugin list\|status\|install\|remove\|update\|pin\|unpin\|reload\|doctor` — the plugin manager (**moved out of core**); it also provides the `helix.plugin.*` API |
-| `examples/` | `picker.js` (defines the files/grep/buffers/symbols picker sources), `lsp-hover.js` |
+| `examples/` | `picker.js` (defines the files/grep/buffers/symbols picker sources), `lsp-hover.js`, `tabbar/` (layout tab bar demo) |
 
 Note: a failing plugin no longer takes down the whole entry — `init.js` wraps loads so one bad
 plugin reports an error and the rest still load.

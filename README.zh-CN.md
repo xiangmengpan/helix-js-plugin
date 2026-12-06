@@ -408,11 +408,10 @@ DRY_RUN=1 sh contrib/install-plugins.sh
 | `terminal/` | 终端命令(:term/:vterm/:hterm)、面板管理 |
 | `statusline/` | 状态栏三段分栏:`cpu`/`mem`(本进程,跨平台)、诊断、git、LSP 进度;分区段名可在 `[plugins.statusline]` 配 |
 | `which-key/` | 键位提示(中文/英文):平级模式表 + **当前插件作用域**(`:which-key`,或直接追加到任何前缀键提示) |
-| `tabbar/` | 布局标签条示范(顶部槽位,点击聚焦) |
 | `arsenal/` | 浮层市场窗(`:arsenal`)—— 取代已废弃的 server-manager |
 | `tutor/` | `:tutor` 教程(**第一个从核心搬进插件的功能**;内容在 `runtime/tutor`,插件打开它且**不绑定路径**) |
 | `plugin-manager/` | `:plugin list\|status\|install\|remove\|update\|pin\|unpin\|reload\|doctor` 插件管理器(**已从核心搬出**);并对外提供 `helix.plugin.*` API |
-| `examples/` | `picker.js`(定义 files/grep/buffers/symbols 四个 picker 源)、`lsp-hover.js` |
+| `examples/` | `picker.js`(定义 files/grep/buffers/symbols 四个 picker 源)、`lsp-hover.js`、`tabbar/`(布局标签条示范) |
 
 说明:某个插件加载失败**不会再拖垮整个入口** —— `init.js` 用包装逐条加载,一个坏了报错后其余照常。
 

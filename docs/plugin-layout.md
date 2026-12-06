@@ -214,15 +214,16 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 > 第三方不可信插件的进程/Worker/WASM 隔离方案是**设计稿、未实现**，见
 > [`plugin-isolation.md`](plugin-isolation.md)。
 
-## 6. 迁移步骤(现有 9 个插件 → 本约定)
+## 6. 迁移步骤(现有插件 → 本约定)
 
 | 现状 | 迁到 |
 |---|---|
-| `features/{tabbar,statusline,terminal}.js` | ✅ **已迁** → `<name>/plugin.js` |
+| `features/{statusline,terminal}.js` | ✅ **已迁** → `<name>/plugin.js` |
+| `features/tabbar.js` | ✅ **已迁** → `examples/tabbar/plugin.js`(示范组件) |
 | `features/which-key.js` | ✅ **已迁** → `which-key/plugin.js`,init 改为 `helix.load("which-key")` |
 | `features/{arsenal,filetree}/index.js` | ✅ **已迁** → `<name>/plugin.js`(目录整体 `git mv`,含 `tests/`) |
 | `examples/lsp-hover.js` `picker.js` | 保持(已在 `examples/`) |
-| `lib/icons.js` | 保持(它是根级共享库;等 §6.1 落地后甚至可删) |
+| `lib/icons.js` | ✅ **已删**（图标表进核心 `helix.icons.*`；主题在 `runtime/icons/`） |
 | `init.js` 的 `helix.load("features/x/index.js")` | `helix.load("x")` |
 
 **建议分两步**:① 先加"名字→目录"解析(向后兼容:`features/x.js` 仍可加载);

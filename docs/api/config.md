@@ -186,7 +186,7 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 - **每次现取**(`helix.get_config` 写在 render / 命令回调里):`:config-reload` 后**立即生效**。
   现状:which-key、statusline、dashboard、picker-ui、terminal(每次开终端时取)。
 - **加载时缓存一份**(模块顶层 `const CFG = helix.get_config(...)`):改完配置要 `:plugin-reload`
-  脚本才会重取。现状:filetree、tabbar。
+  脚本才会重取。现状:filetree(以及示例 `examples/tabbar`)。
 - 特例:`icons` 走 `helix.setup({ icons: { theme, glyph_set } })`，核心直接应用，`:config-reload` 后生效；
   旧的 `setup.plugins.icons.nerd_font` 仅作兼容映射（`false` → `glyph_set = "ascii"`）。
 
@@ -202,7 +202,6 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 | `[plugins.filetree]` | `show_hidden` / `filter` / `git_status` / `persist` / `max_panels` / `close_on_esc`（详见 [`superpowers/specs/2026-11-02-filetree-search-design.md`](../superpowers/specs/2026-11-02-filetree-search-design.md) §12） |
 | `[plugins.picker-ui]` | `max_items` / `width` / `height` |
 | `[plugins.statusline]` | `left` / `center` / `right`(段名数组)· `zones`(比例数组)· `corners` |
-| `[plugins.tabbar]` | `max_labels` |
 | `[plugins.terminal]` | `shell` / `float_size` / `vterm_size` / `hterm_size` |
 | `[plugins.which-key]` | `position` / `language` / `show_docs` / `avoid_panels` / `mode` / `max_lines` / `popup_height` |
 
@@ -278,9 +277,9 @@ show_hidden = false            # 普通配置键，照旧
 - **`zones` 是注册态**(且现在只当"放不下时的压缩权重"):`[plugins.statusline] zones` 只在
   `set_statusline` 注册时读一次 ⇒ 改比例要
   `:plugin-reload`;同段的 `left/center/right/corners` 是每帧读,`:config-reload` 即时生效。
-- **声明了却没人读的键已清零(2026-10-23)**:`filetree.show_hidden` 与 `tabbar.max_labels` 已接线;
+- **声明了却没人读的键已清零(2026-10-23)**:`filetree.show_hidden` 与 `examples/tabbar.max_labels` 已接线;
   另两个键**从 schema 删除**了,因为当前拿不到实现它们的数据 —— `filetree.refresh_ms`(boa 没有
-  定时器)与 `tabbar.show_dirty`(布局快照 `leafs` 里没有逐叶子的 buffer id)。写了会报
+  定时器)与 `examples/tabbar.show_dirty`(布局快照 `leafs` 里没有逐叶子的 buffer id)。写了会报
   `未在 define_config 中声明（已忽略）`,不会静默生效。
 - 校验/告警一次只显示一条(见 §2)。
 - `[plugins]` 顶层键目前只被捕获、没有读取入口(不存在 `get_config("")` 这种用法)。

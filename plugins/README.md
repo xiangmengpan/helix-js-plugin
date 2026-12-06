@@ -40,7 +40,7 @@ plugins/
 
 细则与理由见 [`docs/plugin-layout.md`](../docs/plugin-layout.md) §3–§5。
 
-## 2. 内置插件一览(11 个)
+## 2. 内置插件一览(10 个)
 
 | 插件 | 提供 | 自带 `init.js` 自动加载? |
 |---|---|---|
@@ -54,7 +54,6 @@ plugins/
 | `filetree` | `:filetree` `:filetree-open` `:filetree-reveal` `:filetree-find` `:filetree-search`（侧边文件树面板（**普通分屏，非 rail**）；`/` 按名搜索（Tab 切全库）· `G` 内容搜索树 · `>` 过滤表达式（glob / git 谓词）· `?` 键位 · `:filetree-find` 原生 picker · `:filetree-search <词>` 直接内容搜；配置 `show_hidden`/`filter`/`git_status`/`persist`/`max_panels`/`close_on_esc`；键位可在 **`[plugins.filetree.keys]`** 改；支持**两个面板**（`:filetree-open`）） | ✅ |
 | `which-key` | 按键提示(`set_keymap_hint` 接管原生 Info,含中文说明);`:which-key` 与任何前缀键提示都会带上**当前插件作用域**的键位 | ❌ 需自己加一行 |
 | `arsenal` | `:arsenal`(工具市场窗,server 管理前端) | ❌ 需自己加一行 |
-| `tabbar` | 布局标签条示范组件(`helix.TABBAR_ID` 槽位) | ❌ 需自己加一行 |
 
 每个插件的细节(键位、设计取舍、已知天花板)写在**该插件 `plugin.js` 的文件头注释**里 —— 就近维护,不在本文件重复。
 
@@ -162,7 +161,7 @@ node 侧注入最小 `global.helix` 桩即可直接 require —— 例子见 `pl
 - (已收) `plugin-manager` 的目录名、manifest 名与属主现在一致；注册的命令仍是 `:plugin`。
   如果用户配置里还写着 `safe_load("plugin")`，需要改成 `safe_load("plugin-manager")`
   —— 这里**不保留**旧目录兼容 shim。
-- 内置 `init.js` 只加载 8 个插件,**未加载 `which-key` / `arsenal` / `tabbar`**;
+- 内置 `init.js` 只加载 8 个插件,**未加载 `which-key` / `arsenal`**;
   而顶层 `README.md` 把 which-key 中文提示列为已实现特性 ⇒ 全新安装(直接用内置 init.js)看不到它,
   需要自己加 `safe_load("which-key")`(见 §4)。
 
