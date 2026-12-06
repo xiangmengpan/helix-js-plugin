@@ -41,6 +41,11 @@ helix.define_config("which-key", {
     default: ":keys",
     doc: "提示里「按 ? 看全部」的实际入口（默认 `:keys`；改成空串就去掉这句指路）",
   },
+  show_scope_keys: {
+    type: "boolean",
+    default: true,
+    doc: "在提示里追加当前插件作用域（面板/弹层）的键位",
+  },
   // 调试命中时引擎会推一次 `Debug` 键位表（每次停下都弹，容易烦）：
   //   off    = 什么都不显示（想看按 `?`）
   //   status = 只写一行状态栏（不占屏幕格子）
@@ -66,10 +71,17 @@ const DEFAULT_CFG = {
   min_entries: 1,
   sort_by_frecency: true,
   keys_help_command: ":keys",
+  show_scope_keys: true,
   on_debug_hint: "status",
 };
 
+// 一次 render 只取一次配置/频率/面板几何（这几个都是跨边界调用，热路径上很贵）。
+let CFG_CACHE = null;
+let FRECENCY_CACHE = null;
+let PANEL_AREAS_CACHE = null;
+
 function current_cfg() {
+  if (CFG_CACHE) return CFG_CACHE;
   return Object.assign({}, DEFAULT_CFG, helix.get_config("which-key") || {});
 }
 
@@ -82,13 +94,16 @@ function current_cfg() {
 
   /** 插件面板占的矩形(视口坐标)。没有 pane API / 没面板 ⇒ 空数组。 */
   function panel_areas() {
+    if (PANEL_AREAS_CACHE) return PANEL_AREAS_CACHE;
     try {
       const list = (helix.pane && helix.pane.list && helix.pane.list()) || [];
-      return list
+      PANEL_AREAS_CACHE = list
         .filter((p) => p && p.kind === "PluginPanel" && p.area && p.area.w > 0 && p.area.h > 0)
         .map((p) => p.area);
+      return PANEL_AREAS_CACHE;
     } catch (e) {
-      return [];
+      PANEL_AREAS_CACHE = [];
+      return PANEL_AREAS_CACHE;
     }
   }
 
@@ -158,12 +173,14 @@ function current_cfg() {
   /** v2：按引擎给的按键统计重排（没数据就原样）。 */
   function sort_entries(entries) {
     if (!current_cfg().sort_by_frecency) return entries;
-    let stats = null;
-    try {
-      stats = helix.key_frecency ? helix.key_frecency() : null;
-    } catch (e) {
-      stats = null;
+    if (FRECENCY_CACHE === null) {
+      try {
+        FRECENCY_CACHE = (helix.key_frecency ? helix.key_frecency() : null) || {};
+      } catch (e) {
+        FRECENCY_CACHE = {};
+      }
     }
+    const stats = FRECENCY_CACHE;
     if (!stats || typeof stats !== "object") return entries;
     const score = (e) => Number(stats[e.keys] || stats[String(e.keys).trim()] || 0);
     // 稳定排序：分数相同保持引擎顺序（引擎顺序 = 作者定义顺序，有语义）
@@ -656,6 +673,19 @@ function current_cfg() {
   }
 
   function render(ctx) {
+    CFG_CACHE = Object.assign({}, DEFAULT_CFG, helix.get_config("which-key") || {});
+    FRECENCY_CACHE = null;
+    PANEL_AREAS_CACHE = null;
+    try {
+      return render_impl(ctx);
+    } finally {
+      CFG_CACHE = null;
+      FRECENCY_CACHE = null;
+      PANEL_AREAS_CACHE = null;
+    }
+  }
+
+  function render_impl(ctx) {
     const cfg = current_cfg();
     // Debug 的 off/status 策略不画浮层。这里只负责关掉上一个前缀留下的 popup，
     // 然后落到下面统一的 Debug 策略分支；不能让 render_popup 再把它打开。

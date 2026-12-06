@@ -203,7 +203,7 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 | `[plugins.picker-ui]` | `max_items` / `width` / `height` |
 | `[plugins.statusline]` | `left` / `center` / `right`(段名数组)· `zones`(比例数组)· `corners` |
 | `[plugins.terminal]` | `shell` / `float_size` / `vterm_size` / `hterm_size` |
-| `[plugins.which-key]` | `position` / `language` / `show_docs` / `avoid_panels` / `mode` / `max_lines` / `popup_height` |
+| `[plugins.which-key]` | `position` / `language` / `show_docs` / `avoid_panels` / `mode` / `max_lines` / `popup_height` / `show_scope_keys` |
 
 ### 6.1 `[plugins.statusline]` —— 内容、位置、圆角
 

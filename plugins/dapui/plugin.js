@@ -486,6 +486,10 @@ function load_roots(opts) {
   const keep = (opts && opts.keep) || {};
   const epoch = ++T.epoch;
   reset_tree();
+  // 切会话/切帧时先清新文件之前的旧文件装饰（clear_decorations 只认当前 T.ctx.source）。
+  if (T.ctx && T.ctx.source) {
+    try { helix.set_virtual_text(T.ctx.source); } catch (e) { /* ignore */ }
+  }
   if (!session || session.thread === null || session.thread === undefined) {
     T.ctx = null;
     return;

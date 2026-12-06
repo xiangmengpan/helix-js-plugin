@@ -58,7 +58,7 @@ const CFG = helix.get_config("filetree") || {};
 const SCOPE = "filetree";
 /// 帮助弹层单独一个作用域：它是**模态**层，Esc 语义是"关闭"而不是 blur
 /// （模态层声明 `esc:"blur"` 等于空动作 —— 按键仍先到它，见 compositor 的注释）。
-const HELP_SCOPE = "filetree-help";
+const HELP_SCOPE = "filetree.help";
 const TREE_KEYS = {
   q: { action: "close", desc: "关闭面板" },
   "<esc>": { action: "esc", desc: "关闭（close_on_esc=false ⇒ 只回编辑器）" },
@@ -595,6 +595,8 @@ const G = {
   follow: true,        // F 切换：buffer-open 时自动定位当前文件
   last_cwd: null,      // cwd-change 时判断"哪些实例的 root 就是旧 cwd"
 };
+// 首次 `cwd-change` 不能把显式 root 的面板全重置：用启动 cwd 作为基线。
+G.last_cwd = typeof helix !== "undefined" && helix.cwd ? helix.cwd() || null : null;
 
 // 面板实例：每面板一份的**视图状态**
 function new_panel(root) {
@@ -855,7 +857,7 @@ function enter_dir(panel) {
     ensure_children(hit.node);
     hit.node.expanded = true;
   }
-  const rows = visible_rows(panel.tree, G.show_hidden, 0, []);
+  const rows = rows_for_view(panel);
   const idx = rows.findIndex((r) => r.node.path === hit.node.path);
   if (idx >= 0 && idx + 1 < rows.length && rows[idx + 1].depth > hit.depth) {
     panel.cursor = idx + 1;
@@ -871,7 +873,7 @@ function leave_dir(panel) {
     return;
   }
   // 文件或已折叠目录：定位到父节点
-  const rows = visible_rows(panel.tree, G.show_hidden, 0, []);
+  const rows = rows_for_view(panel);
   for (let i = panel.cursor - 1; i >= 0; i--) {
     if (rows[i].depth < hit.depth) {
       panel.cursor = i;
@@ -883,18 +885,29 @@ function leave_dir(panel) {
 // ============================ git 状态列 ============================
 
 // `git -C <root> status --porcelain -z`：一次调用拿全量；不是仓库/没装 git ⇒ null（整列不画）
+// 路径相对**仓库根**（子目录执行也输出 `.pi/` 这类根相对路径）⇒ 先 rev-parse 找 toplevel，
+// 再按仓库根 join，否则子目录面板的 key 会变成 `sub/sub/...`，git 列静默失效。
 function refresh_git(panel) {
   if (!CFG.git_status) {
     panel.git = null;
     return;
   }
   const root = base_dir(panel);
+  let repo = panel.git_repo;
+  if (!repo) {
+    try {
+      repo = (helix.run(["git", "-C", root, "rev-parse", "--show-toplevel"]) || "").trim() || root;
+    } catch (e) {
+      repo = root;
+    }
+  }
   helix
-    .run_async(["git", "-C", root, "status", "--porcelain", "-z", "--untracked-files=all"])
+    .run_async(["git", "-C", repo, "status", "--porcelain", "-z", "--untracked-files=all"])
     .then(
       (out) => {
-        // 期间换过根 ⇒ 这份结果属于旧根，丢掉（否则会把上个项目的状态标在新树上）
-        panel.git = root === base_dir(panel) ? parse_git_status(out, root) : null;
+        if (root !== base_dir(panel)) return; // 期间换过根 ⇒ 旧结果丢弃
+        panel.git_repo = repo;
+        panel.git = parse_git_status(out, repo);
       },
       () => {
         panel.git = null; // 不是 git 仓库 / 没装 git：静默（这一列只是锦上添花）
@@ -1108,6 +1121,7 @@ function set_root(panel, dir) {
   panel.eager_done = false;
   panel.grep = null;
   panel.git = null;
+  panel.git_repo = null;
   if (CFG.git_status) refresh_git(panel); // 换根 = 换仓库
   // 过滤表达式是"每个根一份"的：换根回到配置默认值，别把上一个项目的表达式带过来
   panel.filter = CFG.filter ? String(CFG.filter) : "";
@@ -1185,7 +1199,7 @@ function reload_tree(panel) {
     return;
   }
   if (prev) {
-    const rows = visible_rows(panel.tree, G.show_hidden, 0, []);
+    const rows = rows_for_view(panel);
     const idx = rows.findIndex((r) => r.node.path === prev);
     panel.cursor = idx >= 0 ? idx : 0;
   } else {
@@ -1222,7 +1236,7 @@ function reveal(panel, file_path) {
       }
     }
   }
-  const rows = visible_rows(panel.tree, G.show_hidden, 0, []);
+  const rows = rows_for_view(panel);
   const idx = rows.findIndex((r) => r.node.path === file_path);
   if (idx >= 0) panel.cursor = idx;
 }
@@ -1446,9 +1460,6 @@ function make_render(panel) {
 function make_key(panel) {
   return (key) => {
     G.active = panel.id;
-    // 这两件是**全局事实**（已打开集合 / 当前文档诊断）：任一实例的按键触发一次即可
-    seed_opened();
-    poll_diagnostics();
     return handle_key_with(panel, key);
   };
 }
@@ -1950,7 +1961,12 @@ function handle_key_with(panel, key) {
   seed_opened();
   poll_diagnostics(); // 诊断同理：没有逐文档事件，只能按人-rate 拉"当前文档"
 
-  // ① 先查**声明表**（可被 `[plugins.filetree.keys]` 覆盖）
+  // ① 搜索/过滤态优先（它们是"文本输入态"，按键归输入而不是绑定表）
+  if (panel.mode === "find") return find_key(panel, key);
+  if (panel.mode === "grep") return grep_key(panel, key);
+  if (panel.mode === "filter") return filter_key(panel, key);
+
+  // ② 声明表（可被 `[plugins.filetree.keys]` 覆盖）
   const action = tree_action(key);
   if (action === "done") return "handled"; // 用户把键覆盖成了命令，已执行
   // C-\ 回编辑器（保留面板；与终端 C-\ 语义统一）—— 必须在"修饰键放行"之前判
@@ -1958,14 +1974,10 @@ function handle_key_with(panel, key) {
     helix.pane.focus(0);
     return "handled";
   }
-  // ② 修饰键组合（C-x / M-x）**穿透给编辑器** —— 面板是非模态的（`open_panel`，不是 popup），
+  // ③ 修饰键组合（C-x / M-x）**穿透给编辑器** —— 面板是非模态的（`open_panel`，不是 popup），
   // 用户在 `[keys]` / `helix.map` 里绑的 C-* 必须照常生效；被吞掉会变成"静默失效"。
   // 对照：`arsenal` / `dashboard` 是 popup（模态），它们在 onKey 里 `return "handled"` 是对的。
   if (key.ctrl || key.alt) return "ignore";
-  // ③ 搜索/过滤态优先（它们是"文本输入态"，按键归输入而不是绑定表）
-  if (panel.mode === "find") return find_key(panel, key);
-  if (panel.mode === "grep") return grep_key(panel, key);
-  if (panel.mode === "filter") return filter_key(panel, key);
 
   // ④ 树模式：只按**动作名**分派（`[plugins.filetree.keys]` 把某个键换掉后，这里一行都不用改）
   switch (action) {
@@ -1989,12 +2001,14 @@ function handle_key_with(panel, key) {
     case "enter-dir": enter_dir(panel); return "handled";
     case "leave-dir": leave_dir(panel); return "handled";
     case "up-root": {
-      const hit = node_at(panel, panel.cursor);
-      const dir = hit ? (hit.node.is_dir ? hit.node.path : (find_parent(panel.tree, hit.node.path) || {}).path) : null;
-      if (dir && dir !== panel.root) set_root(panel, dir);
+      const parent = helix.path_parent(panel.root);
+      if (parent && parent !== panel.root) set_root(panel, parent);
       return "handled";
     }
-    case "toggle-hidden": G.show_hidden = !G.show_hidden; return "handled";
+    case "toggle-hidden":
+      G.show_hidden = !G.show_hidden;
+      for (const p of G.panels.values()) p.eager_done = false; // 隐藏目录此前可能没补加载
+      return "handled";
     case "reload": reload_tree(panel); refresh_git(panel); poll_diagnostics(); return "handled";
     case "toggle-follow": G.follow = !G.follow; helix.echo(G.follow ? "跟随当前文件: 开" : "跟随当前文件: 关"); return "handled";
     case "new-file": new_file(panel); return "handled";
