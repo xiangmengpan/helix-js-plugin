@@ -37,7 +37,8 @@ pub(crate) fn handle_open_popup(
         .keep_pane_mode(keep_pane_mode)
         // which-key 分页：非翻页键由插件先 close_popup 再返回 "ignore"。
         // 外层不能再做 Esc 关闭 / Page 滚动兜底，否则 Esc 被吞、前缀不会取消。
-        .delegate_unhandled(true)
+        // 不传时保持历史默认 true。
+        .delegate_unhandled(delegate_unhandled.unwrap_or(true))
     } else if center {
         ui::Popup::new(
             lid,
@@ -50,7 +51,7 @@ pub(crate) fn handle_open_popup(
         .auto_close(false)
         .keep_pane_mode(keep_pane_mode)
         // which-key 的居中分页浮层同样需要“未消费键先 close 再透传”。
-        .delegate_unhandled(delegate_unhandled)
+        .delegate_unhandled(delegate_unhandled.unwrap_or(false))
     } else {
         ui::Popup::new(
             lid,
@@ -62,6 +63,7 @@ pub(crate) fn handle_open_popup(
         .position(position.map(|(row, col)| helix_core::Position::new(row as usize, col as usize)))
         .auto_close(false)
         .keep_pane_mode(keep_pane_mode)
+        .delegate_unhandled(delegate_unhandled.unwrap_or(false))
         .ignore_escape_key(esc_blur)
     };
     // 由事件循环在下一轮推层并渲染。

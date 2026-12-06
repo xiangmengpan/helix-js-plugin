@@ -585,7 +585,7 @@ test('LazyVim 外观：圆角边框 + 标题 + 键/说明双色', () => {
   const tree = renderTree(cap);
   assert.equal(tree.kind, 'box');
   assert.equal(tree.opts.border, 'round', 'LazyVim 圆角边框');
-  assert.equal(tree.opts.style, 'ui.window', '边框走弱化色，文本背景仍与状态栏一致');
+  assert.equal(tree.opts.style, 'ui.virtual', '边框/盒子不做底色，避免浅色主题文字格白块');
   assert.equal(renderTitle(cap), ' space ');
   const body = tree.children[0];
   assert.ok(
@@ -707,6 +707,7 @@ test('Debug 同名不混淆：space G 子菜单弹窗，暂停时的 Debug 仍�
   );
   submenu.hint({
     title: 'Debug',
+    prefix: '<space>G',
     entries: [
       { keys: 'l', doc: 'Launch' }, // `space G` 菜单独有
       { keys: 'c', doc: 'Continue' },

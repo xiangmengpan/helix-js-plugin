@@ -160,7 +160,8 @@ interface PopupOptions {
   /** 打开该层时**不退出** `Pane` 平级模式（which-key 的非模态提示层用）。
    *  普通弹窗/菜单不要设：它们需要退出平级模式才能收到键。 */
   keep_pane_mode?: boolean;
-  /** 未消费键直接透传：外层不做 Esc 自关 / Page 滚动兜底（which-key 居中分页用）。 */
+  /** 未消费键直接透传：外层不做 Esc 自关 / Page 滚动兜底（which-key 居中分页用）。
+   *  缺省按位置取默认：`"bottom"` 为 true，`"center"` / 锚点为 false。 */
   delegate_unhandled?: boolean;
   /** 绑定一个**键位作用域**（`helix.keymap.scope` 的名字）：该作用域的 `passthrough`
    *  键会绕过弹层交回编辑器，`swallow` 决定未命中键的去向。不写 = 现状（弹层全收）。 */

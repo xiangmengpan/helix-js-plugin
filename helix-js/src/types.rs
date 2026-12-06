@@ -36,8 +36,9 @@ pub struct OpenPopupReq {
     /// 普通弹窗/菜单默认 false：打开即退出平级模式，避免 `pane_mode_key` 抢键。
     pub keep_pane_mode: bool,
     /// 未消费键直接放行（不执行外层 Esc 关闭 / PageUp/Down 滚动兜底）。
-    /// which-key 的居中分页浮层用：非翻页键要先 close_popup，再把键透传给编辑器。
-    pub delegate_unhandled: bool,
+    /// `None` = 按位置取默认（bottom 历史上固定 true，center/anchor 默认 false）；
+    /// which-key 的居中分页浮层显式传 true：非翻页键要先 close_popup，再把键透传给编辑器。
+    pub delegate_unhandled: Option<bool>,
     /// center 模式视口百分比 (width%, height%),两轴成对给定(78/75 → 78%×75%)
     pub size_pct: Option<(u16, u16)>,
     /// **核心弹窗**（`helix.dialog.*`）：布局期不要预渲染 JS render（它是 undefined），

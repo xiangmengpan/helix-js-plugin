@@ -213,6 +213,17 @@ impl Component for PluginPopup {
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
         let id = self.surface.id;
+        // `helix.close_popup(id)` 会先摘 JS 注册表，再把 compositor 图层移除排到 job 队列。
+        // 两者之间可能还有一帧：此时图层还在，但 render 已经找不到回调 —— 不能把
+        // `<plugin popup error: popup N not open>` 画到屏幕上。重绘上一帧内容，等 job 摘层。
+        let exists = cx
+            .with_js(|h| helix_js::popup_exists_in(h.state(), id))
+            .unwrap_or_else(|| helix_js::popup_exists(id));
+        if !exists {
+            self.surface.reset_render_state();
+            self.surface.render_lines(area, surface, &cx.editor.theme);
+            return;
+        }
         // 核心弹窗（`helix.dialog.*`）：内容由核心给，跳过 JS render
         let native = cx
             .with_js(|h| helix_js::native_dialog_content(h.state(), id))
@@ -229,9 +240,13 @@ impl Component for PluginPopup {
 
     fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {
         // 首帧 lines 为空时预布局(树内容需真实 viewport 才能算出尺寸;
-        // 否则 Popup 先按 required_size 得到 0×0,树布局永远被裁成空)
+        // 否则 Popup 先按 required_size 得到 0×0,树布局永远被裁成空)。
+        // 已被 close_popup 摘掉注册表的层不要刷新 —— 否则又会把 "popup not open" 当首帧内容。
         if self.surface.lines.is_empty() {
-            self.refresh(viewport);
+            let st = helix_js::host::state_handle_or_init();
+            if helix_js::popup_exists_in(&st, self.surface.id) {
+                self.refresh(viewport);
+            }
         }
         let width = self
             .surface
@@ -312,5 +327,17 @@ mod tests {
         let mut p = PluginPopup::new(1, None);
         p.surface.lines = vec![StyledLine::plain("x".repeat(200))];
         assert_eq!(p.required_size((50, 30)), Some((50, 1)));
+    }
+
+    #[test]
+    fn required_size_skips_already_closed_popup() {
+        // 回归：close_popup 摘注册表后、图层移除前，不要再走 JS render ——
+        // 否则 `popup N not open` 会被当成首帧内容。
+        let mut p = PluginPopup::new(9_999_999, None);
+        assert_eq!(p.required_size((80, 24)), Some((0, 0)));
+        assert!(
+            p.surface.lines().is_empty(),
+            "已关闭弹层不应留下 'not open' 错误行"
+        );
     }
 }

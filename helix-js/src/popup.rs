@@ -178,6 +178,7 @@ pub(crate) fn js_open_popup(
         .transpose()?
         .unwrap_or(false);
     // 未消费键放行（which-key 居中分页用）：外层不做 Esc 自关 / Page 滚动兜底。
+    // 不传 = 按位置取默认（bottom true / center+anchor false），显式传 false 也能生效。
     let delegate_unhandled = opts
         .get(JsString::from("delegate_unhandled"), ctx)
         .ok()
@@ -186,8 +187,7 @@ pub(crate) fn js_open_popup(
             v.as_boolean()
                 .ok_or_else(|| crate::js_err("open_popup: 'delegate_unhandled' must be a boolean"))
         })
-        .transpose()?
-        .unwrap_or(false);
+        .transpose()?;
     // 图层名/尺寸/位置在注册前解析：任一非法则整体失败，不产生半注册。
     // 缺省层名 "plugin-popup"：旧调用不传 layer → 单弹窗层现状，零破坏。
     let layer: String = {
@@ -341,7 +341,7 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
             center: true,
             bottom: false,
             keep_pane_mode: false,
-            delegate_unhandled: false,
+            delegate_unhandled: None,
             size_pct: None,
             scope: None,
             esc_blur: false,
@@ -2881,7 +2881,7 @@ mod tests {
         match &reqs[0] {
             UiRequest::OpenPopup(OpenPopupReq {
                 delegate_unhandled, ..
-            }) => assert!(*delegate_unhandled, "显式 true 应透传到请求"),
+            }) => assert_eq!(*delegate_unhandled, Some(true), "显式 true 应透传到请求"),
             other => panic!("expected OpenPopup, got {other:?}"),
         }
         assert!(crate::load_script(

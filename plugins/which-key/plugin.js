@@ -654,7 +654,9 @@ function current_cfg() {
         return helix.el("box", children, {
           border: "round",
           title: [{ text: " " + truncate_to(String(title), Math.max(1, w - 6)) + " ", style: "ui.text" }],
-          style: "ui.window",
+          // 不用带 bg 的 scope（如 onelight 的 `ui.window`）：文字 span 没有 bg，
+          // DiffRenderer 会回退到 `ui.background`，浅色主题会在每个字符格留下白块。
+          style: "ui.virtual",
           width: w,
           height: h,
         });
@@ -758,13 +760,11 @@ function current_cfg() {
     }
   }
 
-  // `space G` 的菜单也叫 "Debug"，和“暂停时接管”的键位表同名。后者是 `dap_keymap()`
-  // （没有 launch `l`），前者有 `l` —— 用这个区分，避免把普通 DAP 子菜单也按
-  // `on_debug_hint` 的 status 策略压成一行。
+  // `space G` 的菜单也叫 "Debug"，和“暂停时接管”的键位表同名。
+  // 区分依据：暂停摘要走 sticky 的 `hint_info`（只有 title/entries，没有 prefix）；
+  // 普通 `space G` 子菜单走 pending 的 `hint_info_for`（带 mode/prefix）。
   function is_paused_debug_hint(ctx) {
-    if (ctx.title !== "Debug") return false;
-    const keys = (ctx.entries || []).map((e) => String(e.keys || ""));
-    return !keys.some((k) => k === "l" || k.split(/,\s*/).includes("l"));
+    return ctx.title === "Debug" && !ctx.prefix;
   }
 
   function render_impl(ctx) {
