@@ -198,6 +198,7 @@ pub fn show_signature_help(
                 &editor.handlers.signature_hints,
                 SignatureHelpEvent::RequestComplete { open: false },
             );
+            editor.clear_signature_help_timer();
             compositor.remove(SignatureHelp::ID);
             return;
         }
@@ -288,6 +289,7 @@ pub fn show_signature_help(
     }
 
     compositor.replace_or_push(SignatureHelp::ID, popup);
+    editor.reset_signature_help_timer();
 }
 
 fn signature_help_post_insert_char_hook(
@@ -334,6 +336,7 @@ pub(super) fn register_hooks(handlers: &Handlers) {
         match (event.old_mode, event.new_mode) {
             (Mode::Insert, _) => {
                 send_blocking(&tx, SignatureHelpEvent::Cancel);
+                event.cx.editor.clear_signature_help_timer();
                 event.cx.callback.push(Box::new(|compositor, _| {
                     compositor.remove(SignatureHelp::ID);
                 }));

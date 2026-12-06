@@ -115,6 +115,18 @@ cargo xtask gen-editor-types
 cargo xtask gen-editor-types --check
 ```
 
+`editor.lsp` 的 `signature-help-timeout`（毫秒，默认 `0`）控制函数签名弹层在最后一次刷新后多久自动关闭；`0` = 不自动关闭。
+
+```js
+helix.setup({
+  editor: {
+    lsp: {
+      "signature-help-timeout": 5000,
+    },
+  },
+});
+```
+
 插件在加载时**声明**自己的配置项,用户在 `config.toml` 的 `[plugins.<name>]` 段**覆盖**;
 默认值的注入、类型校验、以及"插件(重)加载后重建合并结果"都由核心负责。
 

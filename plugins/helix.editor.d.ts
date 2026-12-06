@@ -98,6 +98,7 @@ interface HelixEditorConfig {
     "enable"?: boolean;
     "goto-reference-include-declaration"?: boolean;
     "inlay-hints-length-limit"?: unknown;
+    "signature-help-timeout"?: number;
     "snippets"?: boolean;
   };
   "middle-click-paste"?: boolean;

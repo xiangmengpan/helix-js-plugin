@@ -1462,6 +1462,11 @@ impl Application {
                     return true;
                 }
             }
+            EditorEvent::SignatureHelpTimeout => {
+                self.editor.clear_signature_help_timer();
+                self.compositor
+                    .remove(crate::ui::lsp::signature_help::SignatureHelp::ID);
+            }
         }
 
         false

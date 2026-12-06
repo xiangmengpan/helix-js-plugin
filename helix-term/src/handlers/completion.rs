@@ -114,6 +114,7 @@ fn show_completion(
         .map(|signature_help| signature_help.area(size, editor));
     // Delete the signature help popup if they intersect.
     if matches!((completion_area, signature_help_area),(Some(a), Some(b)) if a.intersects(b)) {
+        editor.clear_signature_help_timer();
         compositor.remove(SignatureHelp::ID);
     }
 }

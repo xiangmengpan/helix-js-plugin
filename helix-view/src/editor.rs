@@ -655,6 +655,9 @@ pub struct LspConfig {
     pub auto_signature_help: bool,
     /// Display docs under signature help popup
     pub display_signature_help_docs: bool,
+    /// Close the signature help popup after this many milliseconds without a refresh.
+    /// `0` disables the timeout (the popup stays until mode change / empty response).
+    pub signature_help_timeout: u64,
     /// Display inlay hints
     pub display_inlay_hints: bool,
     /// Automatically highlight symbol references at the cursor.
@@ -678,6 +681,7 @@ impl Default for LspConfig {
             display_messages: true,
             auto_signature_help: true,
             display_signature_help_docs: true,
+            signature_help_timeout: 0,
             display_inlay_hints: false,
             auto_document_highlight: false,
             inlay_hints_length_limit: None,
@@ -1481,6 +1485,8 @@ pub struct Editor {
 
     pub idle_timer: Pin<Box<Sleep>>,
     redraw_timer: Pin<Box<Sleep>>,
+    /// `lsp.signature-help-timeout` 的到期计时；0/未显示时保持远期。
+    signature_help_timer: Pin<Box<Sleep>>,
     last_motion: Option<Motion>,
     pub last_completion: Option<CompleteAction>,
     pub last_cwd: Option<PathBuf>,
@@ -1518,6 +1524,7 @@ pub enum EditorEvent {
     LanguageServerMessage((LanguageServerId, Call)),
     DebuggerEvent((DebugAdapterId, dap::Payload)),
     IdleTimer,
+    SignatureHelpTimeout,
     Redraw,
 }
 
@@ -1635,6 +1642,7 @@ impl Editor {
             autoinfo: None,
             idle_timer: Box::pin(sleep(conf.idle_timeout)),
             redraw_timer: Box::pin(sleep(Duration::MAX)),
+            signature_help_timer: Box::pin(sleep(Duration::MAX)),
             last_motion: None,
             last_completion: None,
             last_cwd: None,
@@ -1689,6 +1697,7 @@ impl Editor {
         let config = self.config();
         self.auto_pairs = (&config.auto_pairs).into();
         self.reset_idle_timer();
+        self.reset_signature_help_timer();
         self._refresh();
         helix_event::dispatch(crate::events::ConfigDidChange {
             editor: self,
@@ -1709,6 +1718,23 @@ impl Editor {
         self.idle_timer
             .as_mut()
             .reset(Instant::now() + config.idle_timeout);
+    }
+
+    /// signature help 弹层刷新后重新计时；`timeout == 0` ⇒ 保持远期（不自动关闭）。
+    pub fn reset_signature_help_timer(&mut self) {
+        let timeout = self.config().lsp.signature_help_timeout;
+        let deadline = if timeout == 0 {
+            Instant::now() + Duration::from_secs(86400 * 365 * 30)
+        } else {
+            Instant::now() + Duration::from_millis(timeout)
+        };
+        self.signature_help_timer.as_mut().reset(deadline);
+    }
+
+    pub fn clear_signature_help_timer(&mut self) {
+        self.signature_help_timer
+            .as_mut()
+            .reset(Instant::now() + Duration::from_secs(86400 * 365 * 30));
     }
 
     /// 清状态消息 —— 但**不打断刚设置的那条**。
@@ -2833,6 +2859,9 @@ impl Editor {
                 _ = &mut self.idle_timer  => {
                     return EditorEvent::IdleTimer
                 }
+                _ = &mut self.signature_help_timer  => {
+                    return EditorEvent::SignatureHelpTimeout
+                }
             }
         }
     }
@@ -3101,5 +3130,16 @@ mod tests {
         assert_eq!(cfg.focus_scope, FocusScope::Geometry);
         // 拼错直接报错（deny_unknown_fields + 枚举白名单）
         assert!(toml::from_str::<Config>("focus-scope = \"nope\"").is_err());
+    }
+
+    #[test]
+    fn signature_help_timeout_defaults_to_zero_and_roundtrips() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.lsp.signature_help_timeout, 0);
+        cfg.lsp.signature_help_timeout = 2500;
+        let json = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(json["lsp"]["signature-help-timeout"], 2500);
+        let back: Config = serde_json::from_value(json).unwrap();
+        assert_eq!(back.lsp.signature_help_timeout, 2500);
     }
 }
