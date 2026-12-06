@@ -189,4 +189,4 @@ helix.layout.restore(layout);       // 真重建:按 dump 重塑布局树 + 浮�
 - 优点：zellij 式平级模式(任意叶子焦点);split 可挂终端/面板;layout_fix 免疫操作;
   布局可读可还原(`get_layout`/`restore_layout` 已接线);浮窗也在 dump 里。
 - 局限：无拖拽调整分界比例（只能 `pane.resize(id, ratio)`）。
-- ~~堆叠组未进 dump~~ **已支持**：`stacks` 在 `layout.get()` 里，`restore` 按锚重建（回归 `restore_roundtrip_keeps_stacks`）。命名会话命令 `:layout save|load|list|delete` 由内置插件 `layout` 提供（需加载该插件）。
+- ~~堆叠组未进 dump~~ **已支持**：`stacks` 在 `layout.get()` 里，`restore` 按锚重建（回归 `restore_roundtrip_keeps_stacks`）。命名会话命令 `:layout save|load|list|delete` 由**核心命令**提供（无需加载插件），数据 API 仍是 `helix.layout.*`。

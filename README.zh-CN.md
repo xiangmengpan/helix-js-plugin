@@ -411,7 +411,6 @@ DRY_RUN=1 sh contrib/install-plugins.sh
 | `tabbar/` | 布局标签条示范(顶部槽位,点击聚焦) |
 | `arsenal/` | 浮层市场窗(`:arsenal`)—— 取代已废弃的 server-manager |
 | `tutor/` | `:tutor` 教程(**第一个从核心搬进插件的功能**;内容在 `runtime/tutor`,插件打开它且**不绑定路径**) |
-| `layout/` | `:layout save\|load\|list\|delete <name>` 命名布局的会话存取(**已从核心搬进插件**;数据 API `helix.layout.*` 在 `helix-js`) |
 | `plugin-manager/` | `:plugin list\|status\|install\|remove\|update\|pin\|unpin\|reload\|doctor` 插件管理器(**已从核心搬出**);并对外提供 `helix.plugin.*` API |
 | `pane-open/` | `helix.pane.open({place, content})` 统一 pane 创建入口(对既有 `helix.split` 的形状收敛) |
 | `examples/` | `picker.js`(定义 files/grep/buffers/symbols 四个 picker 源)、`lsp-hover.js` |

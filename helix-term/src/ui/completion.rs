@@ -885,9 +885,12 @@ mod tests {
         });
         assert_eq!(item.provider(), CompletionProvider::Snippet);
         assert_eq!(item.provider_priority(), 0);
-        // format:kind 文本 "snippet"、kind_num 15
+        // format:kind 列用核心图标(kind_num 15),不再回退纯文本
         let row = CompletionItem::format(&mut item, &Style::default());
-        assert_eq!(cells(&row), vec!["fn".to_string(), "snippet".to_string()]);
+        assert_eq!(
+            cells(&row),
+            vec!["fn".to_string(), helix_js::icon_completion("15")]
+        );
     }
 
     #[test]
@@ -938,10 +941,13 @@ mod tests {
 
     #[test]
     fn format_kind_text_without_hook() {
-        // 未注册钩子 → kind 文本
+        // 未注册 JS 钩子 → 回退核心图标表（不再回退纯文本）
         let mut item = lsp_item(Some(lsp::CompletionItemKind::METHOD));
         let row = CompletionItem::format(&mut item, &Style::default());
-        assert_eq!(cells(&row), vec!["foo".to_string(), "method".to_string()]);
+        assert_eq!(
+            cells(&row),
+            vec!["foo".to_string(), helix_js::icon_completion("2")]
+        );
     }
 
     #[test]
@@ -1025,11 +1031,14 @@ mod tests {
         let mut item = lsp_item(Some(lsp::CompletionItemKind::METHOD));
         let row = CompletionItem::format(&mut item, &Style::default());
         assert_eq!(cells(&row), vec!["foo[method]".to_string()]);
-        // 抛错 → 回退原生两列
+        // 抛错 → 回退原生两列（第二列用核心图标）
         helix_js::load_script(r#"helix.set_completion_render(() => { throw new Error("x"); });"#)
             .unwrap();
         let row = CompletionItem::format(&mut item, &Style::default());
-        assert_eq!(cells(&row), vec!["foo".to_string(), "method".to_string()]);
+        assert_eq!(
+            cells(&row),
+            vec!["foo".to_string(), helix_js::icon_completion("2")]
+        );
         // 收尾重注册无害钩子(避免 thread_local 残留抛错钩子影响后续断言)
         helix_js::load_script(r#"helix.set_completion_render(() => []);"#).unwrap();
     }

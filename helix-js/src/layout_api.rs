@@ -4,8 +4,8 @@
 //! (`helix-tui/src/layout.rs` 纯几何切分、`helix-term/src/ui/layout.rs` 编辑器布局树),
 //! 同名会让 review 与检索必须靠路径消歧。对照表见 `docs/architecture.md`「模块地图」。
 //!
-//! 注意:本文件里的 `layout_*` Rust 入口(`layout_save/load/list/delete`)当前**没有调用方**,
-//! 疑似与 `:layout` 的 JS 实现构成两套实现 —— 见 `docs/architecture-audit.md` D7。
+//! 注意:本文件里的 `layout_*` Rust 入口(`layout_save/load/list/delete`)
+//! 由核心 `:layout` 命令使用；JS 侧 `helix.layout.*` 共用同一套内核与目录。
 use crate::js_err;
 
 use boa_engine::{Context, JsError, JsString, JsValue};
@@ -1200,6 +1200,46 @@ fn want_dir() -> Result<&'static std::path::Path, JsError> {
     crate::host::with_state_or_init(crate::state::layouts_dir)
         .map(|p| p.as_path())
         .ok_or_else(|| js_err("布局目录未设置(helix-term 启动时应设置)"))
+}
+
+fn layout_dir() -> Result<&'static std::path::Path, String> {
+    crate::host::with_state_or_init(crate::state::layouts_dir)
+        .map(|p| p.as_path())
+        .ok_or_else(|| "布局目录未设置(helix-term 启动时应设置)".to_string())
+}
+
+/// 核心 `:layout save <name>` 用；与 `helix.layout.save` 共用同一内核。
+pub fn layout_save(name: &str) -> Result<(), String> {
+    let json = layout_json_with_folds();
+    if json.is_empty() {
+        return Err("还没有布局快照(需编辑器先渲染过至少一帧)".to_string());
+    }
+    layout_save_in(layout_dir()?, name, &json)
+}
+
+/// 核心 `:layout load <name>` 用；与 `helix.layout.load` 走同一条 `CacheLayout` 通道。
+pub fn layout_load(name: &str) -> Result<(), String> {
+    let json = layout_load_in(layout_dir()?, name)?;
+    UI_REQUESTS
+        .get()
+        .expect("UI_REQUESTS initialized")
+        .lock()
+        .expect("ui requests lock")
+        .push(UiRequest::CacheLayout(CacheLayoutReq { text: json }));
+    Ok(())
+}
+
+/// 核心 `:layout list` 用。
+pub fn layout_list() -> Vec<String> {
+    match crate::host::with_state_or_init(crate::state::layouts_dir) {
+        Some(dir) => layout_list_in(dir),
+        None => Vec::new(),
+    }
+}
+
+/// 核心 `:layout delete <name>` 用；不存在返回 false。
+pub fn layout_delete(name: &str) -> Result<bool, String> {
+    layout_delete_in(layout_dir()?, name)
 }
 
 fn arg_name(args: &[JsValue], ctx: &mut Context, who: &str) -> Result<String, JsError> {

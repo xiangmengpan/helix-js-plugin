@@ -11,6 +11,7 @@ mod input;
 mod keymap_api;
 pub mod keymap_scope;
 mod layout_api;
+pub use layout_api::{layout_delete, layout_list, layout_load, layout_save};
 mod lsp;
 mod objects;
 mod objects_api;

@@ -545,18 +545,13 @@ async fn tutor_plugin_opens_unbound_doc() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `:layout` 现在由**插件**提供(第二个从核心搬走的)。端到端断言 **§12.0 参数通道真的通了**。
+/// `:layout` 由**核心命令**提供（2026-12 收编）。端到端断言参数解析与持久化目录。
 ///
-/// 判据刻意**不依赖渲染快照**:`layout save` 在"还没渲染过一帧"时会被 API 正确拒绝
-/// (我第一版就是这么写错的 —— 失败原因不是通道,而是前提),所以这里用 **delete**:
-/// 预置两个文件 → 只删指定的那个 → 既证明 `sub` 到了 JS,也证明 `name` 路由正确。
+/// 判据刻意**不依赖渲染快照**：`layout save` 在"还没渲染过一帧"时会被 API 正确拒绝，
+/// 所以这里用 **delete**：预置两个文件 → 只删指定的那个 → 既证明 `sub` 解析了，
+/// 也证明 `name` 路由正确。
 #[tokio::test(flavor = "multi_thread")]
-async fn layout_plugin_routes_args_and_persists() -> anyhow::Result<()> {
-    let root = repo_root();
-    let plugin = root.join("plugins/layout/plugin.js");
-    // 从**仓库**路径加载(不依赖用户镜像)→ 缺失即明确失败,不静默跳过
-    assert!(plugin.is_file(), "仓库里应有 {}", plugin.display());
-
+async fn layout_command_routes_args_and_persists() -> anyhow::Result<()> {
     // layouts 目录:集成测试进程里 application.rs 的启动推入**不执行** →
     // 必须手动指向临时目录,**否则会动到用户真实的 ~/.config/helix/layouts**
     let tmp = tempfile::tempdir()?;
@@ -571,7 +566,6 @@ async fn layout_plugin_routes_args_and_persists() -> anyhow::Result<()> {
     )?;
 
     let mut app = AppBuilder::new().build()?;
-    pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
 
     // 无子命令 → 不应崩(走 usage 分支)
     pump(&mut app, ":layout<ret>").await?;
