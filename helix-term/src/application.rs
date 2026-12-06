@@ -1466,6 +1466,9 @@ impl Application {
                 self.editor.clear_signature_help_timer();
                 self.compositor
                     .remove(crate::ui::lsp::signature_help::SignatureHelp::ID);
+                // 这个事件不是输入事件：不主动渲染的话，弹层已经从 compositor 摘掉，
+                // 屏幕却会一直留到下一次按键/事件（看起来就是“timeout 没生效”）。
+                self.render().await;
             }
         }
 
