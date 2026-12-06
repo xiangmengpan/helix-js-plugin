@@ -2721,3 +2721,27 @@ fn plugin_file_ops_reject_dot_components() {
         "空路径必须被拒"
     );
 }
+
+/// `helix.server.doctor/log` 只是把请求入队；真正的 `:server ...` 由宿主执行。
+#[test]
+fn server_doctor_and_log_enqueue_ops() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_ui_requests();
+    load_script(r#"helix.server.doctor("rust-analyzer"); helix.server.log("gopls");"#).unwrap();
+    let reqs = take_ui_requests();
+    let ops: Vec<(String, Option<String>)> = reqs
+        .into_iter()
+        .filter_map(|r| match r {
+            crate::types::UiRequest::ServerOp(req) => Some((req.op, req.arg)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ops,
+        vec![
+            ("doctor".to_string(), Some("rust-analyzer".to_string())),
+            ("log".to_string(), Some("gopls".to_string())),
+        ]
+    );
+}

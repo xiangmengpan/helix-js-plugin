@@ -105,6 +105,7 @@ function reset() {
   S.popup = null;
   S.rows = [];
   S.kind = 'all';
+  S.query = '';
   S.sel = 0;
   S.marks = new Set();
   S.menu = null;

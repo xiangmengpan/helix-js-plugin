@@ -6,6 +6,18 @@ helix.plugin("terminal", {
   schema_version: 1,
   // 取默认 shell(`echo ${SHELL:-bash}`)⇒ 起进程
   permissions: { process: true },
+  onUnload: () => {
+    const ids = new Set([floatId, lastId].filter((x) => x !== null));
+    for (const id of ids) {
+      try {
+        if (helix.term_list().some((t) => t.view_id === id)) helix.term_close(id);
+      } catch (e) {
+        /* 旧版本没有 term_list ⇒ 无法安全关闭，交给核心回收 */
+      }
+    }
+    floatId = null;
+    lastId = null;
+  },
 });
 // 依赖 Rust 增强：浮动终端层（set_terminal_mode "floating"）、C-\ 模式穿透、
 // 滚动缓冲查看、term_list/term_close、宽字符。Unix pty（Windows 不可用）。
@@ -51,6 +63,19 @@ const shell = () => {
 
 // ============================ 命令 ============================
 
+/// 统一开终端：记录 id，并在 **pty 退出**时清掉本地句柄（不再等下一次 buffer-open 轮询）。
+function open_term(opts, as_float) {
+  let id = null;
+  const on_exit = () => {
+    if (floatId === id) floatId = null;
+    if (lastId === id) lastId = null;
+  };
+  id = helix.open_terminal({ ...opts, onExit: on_exit });
+  if (as_float) floatId = id;
+  else lastId = id;
+  return id;
+}
+
 // 浮动终端 toggle：开 → 复用单例浮窗；再开 → 关闭
 helix.register_command("term", () => {
   if (floatId !== null && helix.term_list().some((t) => t.view_id === floatId)) {
@@ -58,24 +83,27 @@ helix.register_command("term", () => {
     floatId = null;
     return;
   }
-  floatId = helix.open_terminal({
-    cmd: shell(),
-    side: "bottom",
-    size: size_of((helix.get_config("terminal") || {}).float_size, 10),
-  });
-  helix.set_terminal_mode(floatId, "floating");
+  const id = open_term(
+    {
+      cmd: shell(),
+      side: "bottom",
+      size: size_of((helix.get_config("terminal") || {}).float_size, 10),
+    },
+    true
+  );
+  helix.set_terminal_mode(id, "floating");
 }, '底部打开终端');
 
 // 分屏终端：vterm 右侧 / hterm 底部
 helix.register_command("vterm", () => {
-  lastId = helix.open_terminal({
+  open_term({
     cmd: shell(),
     side: "right",
     size: size_of((helix.get_config("terminal") || {}).vterm_size, 40),
   });
 }, '右侧竖分屏开终端');
 helix.register_command("hterm", () => {
-  lastId = helix.open_terminal({
+  open_term({
     cmd: shell(),
     side: "bottom",
     size: size_of((helix.get_config("terminal") || {}).hterm_size, 15),
@@ -86,7 +114,7 @@ helix.register_command("hterm", () => {
 // `ed1|ed2` 之上再按 `:hterm-root` ⇒ 终端横跨整宽贴在底边（zellij/tmux 里要 split -f）。
 // 想一键化就在 plugins/init.js 里绑：helix.map("normal", "space-t", "hterm-root")
 helix.register_command("hterm-root", () => {
-  lastId = helix.open_terminal({
+  open_term({
     cmd: shell(),
     side: "bottom",
     size: size_of((helix.get_config("terminal") || {}).hterm_size, 15),
@@ -94,7 +122,7 @@ helix.register_command("hterm-root", () => {
   });
 }, '底部整宽开终端(跨整个区域)');
 helix.register_command("vterm-root", () => {
-  lastId = helix.open_terminal({
+  open_term({
     cmd: shell(),
     side: "right",
     size: size_of((helix.get_config("terminal") || {}).vterm_size, 40),
@@ -115,11 +143,16 @@ helix.register_command("term-list", () => {
 // 关闭终端：默认最近打开的；传参不可用（插件命令无参）——用浮动单例或最近
 helix.register_command("term-close", () => {
   const terms = helix.term_list();
-  if (floatId !== null && terms.some((t) => t.view_id === floatId)) {
-    helix.term_close(floatId);
-    floatId = null;
-  } else if (terms.length) {
-    helix.term_close(terms[terms.length - 1].view_id);
+  const target =
+    lastId !== null && terms.some((t) => t.view_id === lastId)
+      ? lastId
+      : terms.length
+        ? terms[terms.length - 1].view_id
+        : null;
+  if (target !== null) {
+    helix.term_close(target);
+    if (floatId === target) floatId = null;
+    if (lastId === target) lastId = null;
   } else {
     helix.echo("无终端");
   }
@@ -129,7 +162,10 @@ helix.register_command("term-close", () => {
 // ~/.cache/helix/term-<view_id>.log；终端内 normal 模式 y 可复制可视区到剪贴板
 helix.register_command("term-save", () => {
   const terms = helix.term_list();
-  const t = terms.find((x) => x.view_id === floatId) || terms[terms.length - 1];
+  const t =
+    (lastId !== null && terms.find((x) => x.view_id === lastId)) ||
+    terms.find((x) => x.view_id === floatId) ||
+    terms[terms.length - 1];
   if (!t) {
     helix.echo("无终端");
     return;

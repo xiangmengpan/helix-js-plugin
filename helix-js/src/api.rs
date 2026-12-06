@@ -426,6 +426,22 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Ns("server"),
+        "doctor",
+        1,
+        crate::commands::js_server_doctor,
+        "js_server_doctor",
+        &[crate::permissions::CAP_PROCESS],
+    ),
+    e(
+        Target::Ns("server"),
+        "log",
+        1,
+        crate::commands::js_server_log,
+        "js_server_log",
+        &[crate::permissions::CAP_PROCESS],
+    ),
+    e(
+        Target::Ns("server"),
         "rows",
         1,
         crate::server_rows::js_server_rows,

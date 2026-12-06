@@ -71,6 +71,7 @@ const S = {
   rows: [], // 全部配方行(server.rows 回传)
   loaded: false, // 至少成功回传过一次(首帧显示 loading 而不是"没有服务器")
   kind: "all", // 当前页签
+  query: "", // 当前搜索串（由核心 items(query) 回灌，动作/批量必须用同一份）
   sel: 0, // 选中行索引(visible 序)
   marks: new Set(), // 标记集合(name;Enter 批量)
   vinput: null, // 版本输入弹窗状态 { op, name, val };非空 = 输入弹窗开
@@ -79,7 +80,7 @@ const S = {
   vinputs: {},
   busy: null, // 批量进度 { task_id, items, idx, done, fail, pct };非空 = 任务在跑
   row_busy: {}, // name → { phase, pct };行状态优先显示(进度覆写)
-  lang: null, wiring: null, verlist: null, checking: false,
+  lang: null, wiring: null, verlist: null,
 };
 
 // 下载/任务事件 → S.row_busy / S.busy;kind 见 helix.server.task 事件约定
@@ -176,7 +177,13 @@ function begin_task(items) {
     pct: null,
     cur: task_items[0] || null,
   };
-  S.busy.task_id = helix.server.task(task_items, on_task_event);
+  try {
+    S.busy.task_id = helix.server.task(task_items, on_task_event);
+  } catch (e) {
+    S.busy = null;
+    S.row_busy = {};
+    helix.echo("arsenal: task 启动失败: " + (e && e.message ? e.message : e));
+  }
 }
 
 function fetch_rows() {
@@ -188,7 +195,7 @@ function fetch_rows() {
 }
 
 function selected_row() {
-  const rows = visible();
+  const rows = visible(S.query);
   return rows.length ? rows[Math.min(S.sel, rows.length - 1)] : null;
 }
 
@@ -197,7 +204,7 @@ function row_by_name(name) {
 }
 
 function move(d) {
-  const n = visible().length;
+  const n = visible(S.query).length;
   if (!n) return;
   S.sel = Math.max(0, Math.min(S.sel + d, n - 1));
 }
@@ -294,9 +301,8 @@ function build_box(title, W, body) {
 function header_spans(width) {
   const innerW = Math.max(10, width | 0);
   let rightTxt = S.marks.size ? S.marks.size + " marked" : "";
-  const rows = visible();
+  const rows = visible(S.query);
   const upd = S.rows.filter((r) => r.upgradable).length;
-  if (S.checking) rightTxt = "检查中…";
   const count = rows.length + "/" + S.rows.length + " recipes" + (S.lang ? " · " + S.lang : "");
   const right = (upd ? "▲" + upd + " · " : "") + count;
   const spans = [];
@@ -376,8 +382,10 @@ function panel_spec() {
     wrap: true, // 页内 j/k 到头回绕（迁移前就是这手感）
     search: true, // `/` 过滤（核心维护查询串，字符不再走本插件的命令表）
     width: undefined,
-    items: (query) =>
-      visible(query).map((r) => ({ label: r.name, value: r.name })),
+    items: (query) => {
+      S.query = String(query === undefined || query === null ? "" : query);
+      return visible(S.query).map((r) => ({ label: r.name, value: r.name }));
+    },
     render: ({ label, cursor, width }) => {
       const r = row_by_name(label);
       if (!r) return [{ text: label }];
@@ -681,7 +689,7 @@ function batch_run() {
     helix.echo("arsenal: no rows marked — press t to mark, Enter to submit");
     return;
   }
-  const visibleNames = new Set(visible().map((r) => r.name));
+  const visibleNames = new Set(visible(S.query).map((r) => r.name));
   const { items, skipped } = plan_batch(S.rows, S.marks, visibleNames, S.vinputs);
   const notes = [];
   if (skipped.hidden.length) notes.push(skipped.hidden.length + " hidden by tab/search");
@@ -708,10 +716,26 @@ function lang_filter_cycle() {
   S.sel = 0;
   helix.echo(S.lang ? "arsenal: language = " + S.lang : "arsenal: language filter cleared");
 }
-function open_doctor() { const r = selected_row(); if (r) helix.run_command("server", ["doctor", r.name]); }
-function open_log() { const r = selected_row(); if (r) helix.run_command("server", ["log", r.name, "300"]); }
-function copy_bin() {
-  const r = selected_row(); if (!r) return;
+function open_doctor(r) {
+  if (!r) return;
+  try {
+    if (helix.server && typeof helix.server.doctor === "function") helix.server.doctor(r.name);
+    else helix.echo("arsenal: 该版本没有 helix.server.doctor，请在命令行用 :server doctor " + r.name);
+  } catch (e) {
+    helix.echo("arsenal: doctor 失败: " + (e && e.message ? e.message : e));
+  }
+}
+function open_log(r) {
+  if (!r) return;
+  try {
+    if (helix.server && typeof helix.server.log === "function") helix.server.log(r.name);
+    else helix.echo("arsenal: 该版本没有 helix.server.log，请在命令行用 :server log " + r.name);
+  } catch (e) {
+    helix.echo("arsenal: log 失败: " + (e && e.message ? e.message : e));
+  }
+}
+function copy_bin(r) {
+  if (!r) return;
   try { helix.set_register(r.bin || r.name); helix.echo("arsenal: copied " + (r.bin || r.name)); }
   catch (e) { helix.echo("arsenal: copy failed: " + e); }
 }
@@ -758,16 +782,6 @@ function shell_version_picker() {
     },
   });
 }
-function silent_update_check() {
-  const items = S.rows.filter((r) => r.installed && !r.local).slice(0, 12).map((r) => ({ op: "check", name: r.name }));
-  if (!items.length) return;
-  S.checking = true;
-  try { helix.server.task(items, (ev) => { if (ev.kind === "done" || ev.kind === "error") { S.checking = false; fetch_rows(); } }); }
-  catch (e) { S.checking = false; }
-}
-
-// ────────────────────────── 开关 ──────────────────────────
-
 function open_arsenal() {
   // 自愈:层可能被 reload / 别的弹层替换掉 ⇒ 用 `popup_exists` 自查本地句柄是否还有效
   if (S.popup !== null && typeof helix.popup_exists === "function" && !helix.popup_exists(S.popup)) {
@@ -781,8 +795,8 @@ function open_arsenal() {
     helix.echo("arsenal: 这个版本没有 helix.dialog.panel（主窗不可用）");
     return;
   }
+  S.query = "";
   fetch_rows();
-  silent_update_check();
   S.popup = helix.dialog.panel(panel_spec());
 }
 
@@ -809,8 +823,8 @@ function handle_action_key(key, cur) {
   }
   if (k === "i") return open_info(cur);
   if (k === "l") return lang_filter_cycle();
-  if (k === "d") return open_doctor();
-  if (k === "L") return open_log();
+  if (k === "d") return open_doctor(cur);
+  if (k === "L") return open_log(cur);
   if (k === "y") return copy_bin(cur);
   if (k === "U") return update_all();
   if (k === "v") return open_version_picker(cur && cur.installed ? "update" : "install");
@@ -867,6 +881,6 @@ if (typeof module !== "undefined" && module.exports) {
     visible, status_text, move, tab_step, tab_next, tab_prev, toggle_mark,
     handle_action_key, panel_spec, row_spans, header_spans, row_actions, run_action, batch_run, plan_batch,
     open_remove_confirm, empty_list_text, open_arsenal, footer_text,
-    lang_filter_cycle, update_all, silent_update_check,
+    lang_filter_cycle, update_all,
   };
 }

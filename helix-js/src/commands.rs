@@ -1089,6 +1089,35 @@ pub(crate) fn js_server_remove(
     Ok(JsValue::undefined())
 }
 
+pub(crate) fn js_server_doctor(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let name: String = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err("helix.server.doctor: name must be a string"))?;
+    push_server_op("doctor", Some(name));
+    Ok(JsValue::undefined())
+}
+
+pub(crate) fn js_server_log(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let name: String = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err("helix.server.log: name must be a string"))?;
+    // 行数走默认 300；需要自定义时再加第三参（server_op 的 arg2）。
+    push_server_op("log", Some(name));
+    Ok(JsValue::undefined())
+}
+
 pub(crate) fn js_server_status(
     _this: &JsValue,
     args: &[JsValue],

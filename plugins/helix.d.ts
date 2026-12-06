@@ -1937,6 +1937,10 @@ interface Helix {
     update(name?: string): void; // 省略 = 全部(pinned 的会跳过)
     remove(name: string): void;
     status(filter?: string): void;
+    /** 自检：能不能跑、被谁引用、为什么没生效（`:server doctor [name]`）。 */
+    doctor(name: string): void;
+    /** 打开该 server 相关日志尾部（`:server log [name]`，默认 300 行）。 */
+    log(name: string): void;
     /** 请求当前行数据 → **回调一次**(随后接口失效);返回请求 id */
     rows(cb: (rows: ServerRow[]) => void): number;
     /** 批量安装/升级/卸载:`items` 必须非空,每项必须有 op/name;返回任务 id */

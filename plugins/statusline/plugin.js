@@ -76,6 +76,7 @@ function current_cfg() {
 // ============================ 状态 ============================
 
 let gitBranch = ""; // 当前 git 分支（异步查询缓存）
+let gitToken = 0; // 请求序号：迟到的旧结果不能覆盖新 buffer
 
 // ── 进程自采样（cpu / mem 段的唯一数据源）──
 // 状态栏是**每帧**钩子 ⇒ 采样必须节流（1s 一次，见 SAMPLE_MS）。
@@ -194,6 +195,7 @@ function hasProcess() {
 }
 
 async function refreshGit(path) {
+  const token = ++gitToken;
   if (!path) {
     gitBranch = "";
     return;
@@ -203,20 +205,18 @@ async function refreshGit(path) {
     return;
   }
   try {
-    const out = await helix.run_async("git -C " + shq(dirname(path)) + " branch --show-current");
-    gitBranch = (out || "").trim();
+    // argv 形态：不经 shell，Windows 与含空格/`&` 的目录都成立。
+    const dir = typeof helix.path_parent === "function" ? helix.path_parent(path) : dirname(path);
+    const out = await helix.run_async(["git", "-C", dir, "branch", "--show-current"]);
+    if (token === gitToken) gitBranch = (out || "").trim();
   } catch (e) {
-    gitBranch = "";
+    if (token === gitToken) gitBranch = "";
   }
 }
 
 function dirname(p) {
   const i = p.lastIndexOf("/");
   return i > 0 ? p.slice(0, i) : ".";
-}
-
-function shq(s) {
-  return "'" + String(s).replace(/'/g, "'\\''") + "'";
 }
 
 // ============================ 段注册表 ============================
@@ -490,6 +490,18 @@ if (typeof helix !== "undefined") {
   helix.set_statusline(render, { replace: true, zones: zoneWeights() });
   helix.on("buffer-open", (doc) => {
     refreshGit(doc && doc.path);
+  });
+  // `:cd` 后重新按当前 buffer 查分支（路径本身没变，但仓库可能变/分支缓存可能过期）
+  helix.on("cwd-change", () => {
+    let path = null;
+    try {
+      const id = helix.buffer.current();
+      const b = (helix.buffer.list() || []).find((x) => x.id === id);
+      path = (b && b.path) || null;
+    } catch (e) {
+      /* 旧版本没有 buffer.current ⇒ 只清缓存 */
+    }
+    refreshGit(path);
   });
   // 换主题 ⇒ 派生端帽 scope 的底色失效,丢掉缓存(下次渲染按新主题重算并覆盖)
   helix.on("theme-change", () => {

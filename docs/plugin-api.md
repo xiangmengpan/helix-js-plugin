@@ -335,7 +335,7 @@ terminal/panel 返回 null。
 
 ### server 管理(非插件特性;JS 可镜像调用)
 
-`:server list/search/panel/install/update/remove/status`(mason 式 LSP/DAP/linter/formatter 管理器):统一注册表 + mirror/sha256 下载安装,自动更新 `managed/languages.toml` 生成层（不再改写用户 `languages.toml`）。JS API `helix.server.list/search/install/update/remove/status`(经 `UiRequest::ServerOp`,单向,结果看状态栏)+ `helix.server.rows(cb)`(行回传)/`helix.server.task(items,cb)`(入队后台任务,phase/progress/done 事件泵回)——arsenal 浮层市场窗(见下)即基于 rows/task 的典型用法。
+`:server list/search/panel/install/update/remove/status/doctor/log`(mason 式 LSP/DAP/linter/formatter 管理器):统一注册表 + mirror/sha256 下载安装,自动更新 `managed/languages.toml` 生成层（不再改写用户 `languages.toml`）。JS API `helix.server.list/search/install/update/remove/status/doctor/log`(经 `UiRequest::ServerOp`,单向,结果看状态栏或打开对应 buffer)+ `helix.server.rows(cb)`(行回传)/`helix.server.task(items,cb)`(入队后台任务,phase/progress/done 事件泵回)——arsenal 浮层市场窗(见下)即基于 rows/task 的典型用法。
 
 - 优点:注册表/受管目录单一;浮层市场窗(arsenal)提供即搜/分类/标记批量/版本输入/进度;命令行族可脚本化。
 - 局限:JS 单向调用结果看状态栏;版本需显式输入(下载源含 `{version}` 且未固定 version 时);运行中语言配置需重启加载。
@@ -595,7 +595,7 @@ helix.fuzzy.*   drop, run, session
 helix.picker.*   define, run
 helix.lsp.*   code_actions, completion, document_symbols, execute_code_action, format, goto_definition, hover, rename
 helix.dap.*   attach, clear_breakpoints, configs, continue, eval, launch, list_breakpoints, next, pause, remove_breakpoint, request, restart, scopes, sessions, set_breakpoint, set_exception_breakpoints, stack_frames, step_in, step_out, switch_session, terminate, threads, variables
-helix.server.*   install, list, remove, rows, search, status, task, update
+helix.server.*   doctor, install, list, log, remove, rows, search, status, task, update
 helix.draw.*   braille, done, fill, hline, pop, push_clip, push_scroll, rect, text, vline
 helix.text.*   pad, truncate, width
 
@@ -664,7 +664,7 @@ helix.plugin("my-plugin", {
 
 | 能力 | 覆盖的 API | 典型用途 |
 |---|---|---|
-| `process` | `helix.run` / `helix.run_async` / `helix.spawn` / **`helix.open_terminal`** / **`helix.server.*`**(list/search/install/update/remove/status/task/rows) | 调 git / rg / 起 shell 终端;**安装/升级/卸载工具**(下载 + 写盘 + 改写 `languages.toml`,rows 还会探测版本起子进程) |
+| `process` | `helix.run` / `helix.run_async` / `helix.spawn` / **`helix.open_terminal`** / **`helix.server.*`**(list/search/install/update/remove/status/doctor/log/task/rows) | 调 git / rg / 起 shell 终端;**安装/升级/卸载工具**(下载 + 写盘 + 改写 `languages.toml`,rows 还会探测版本起子进程) |
 | `fs_read` | `helix.read_file` / `helix.read_file_async` / `helix.read_dir` / **`helix.stat_async` / `helix.glob_async` / `helix.read_tree` / `helix.watch`** | 读配置、列目录、读项目文件;监听文件变化 |
 | `fs_write` | `helix.write_file` / `helix.write_file_async` / `helix.write_plugin_file` / **`helix.remove_plugin_file`** | 写缓存/状态文件、插件自更新 |
 
