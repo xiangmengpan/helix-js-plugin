@@ -141,8 +141,8 @@ helix.export({ run: myFn });                      // callable after other plugin
 ### Layout & windows
 
 ```js
-// Creation: `split` keeps its old name (it has no new equivalent yet —
-// the unified `pane.open({content, place})` entry is still to be designed).
+// Creation: use the core unified entry `pane.open({place, content})`;
+// `split` remains a flat legacy name.
 const id = helix.split("right", { terminal: { cmd: "bash", size: 40 } });
 
 // ── pane.* (16 ops; vocabulary follows zellij: float / embed) ──
@@ -374,7 +374,7 @@ set is stable and only the query changes (≈25× faster than re-filtering). Con
 
 **Terminal**: `open_terminal` `term_write/feed/kill/list/close/resize/clear/save` `set_terminal_mode` `term_state` (session persistence) + terminal hooks (`term-key` returns normal/pass/consume/minimize/close). Pros: native pty panels, four display modes, scrollback. Cons: passthrough key handling is manual.
 
-**Panes & layout**: `pane.list/info/focus/focus_dir/move/resize/close/zoom/unzoom/minimize/equalize/fix/float/embed/raise/pin` · `pane.open` (via the `pane-open` plugin) · `stack.create/activate/remove/list` · `layout.get/restore/save/load/list/delete` · `split` `buffer_open` (the two remaining flat names). Pros: zellij-style window management, any-leaf focus, `fix` immune to swap/close, named layout sessions. Cons: stacking is always a pair; `split` has no namespaced replacement yet.
+**Panes & layout**: `pane.list/info/focus/focus_dir/move/resize/close/zoom/unzoom/minimize/equalize/fix/float/embed/raise/pin` · `pane.open` (core unified entry) · `stack.create/activate/remove/list` · `layout.get/restore/save/load/list/delete` · `split` `buffer_open` (the two remaining flat names). Pros: zellij-style window management, any-leaf focus, `fix` immune to swap/close, named layout sessions. Cons: stacking is always a pair; `split` has no namespaced replacement yet.
 
 **Buffers / diagnostics / watch**: `buffer.list/current/focus` · `diagnostics` · `watch/unwatch` (notify-backed, 500 ms debounce). Pros: read-only doc snapshots. Cons: ids are valid within a session only.
 
@@ -442,7 +442,6 @@ DRY_RUN=1 sh contrib/install-plugins.sh
 | `arsenal/` | Overlay marketplace window (`:arsenal`) — replaces the deprecated server-manager |
 | `tutor/` | `:tutor` — the tutorial (**the first feature moved out of core into a plugin**; content lives in `runtime/tutor`, the plugin opens it without binding a path) |
 | `plugin-manager/` | `:plugin list\|status\|install\|remove\|update\|pin\|unpin\|reload\|doctor` — the plugin manager (**moved out of core**); it also provides the `helix.plugin.*` API |
-| `pane-open/` | `helix.pane.open({place, content})` — unified pane-creation entry (a thin shape over the existing `helix.split`) |
 | `examples/` | `picker.js` (defines the files/grep/buffers/symbols picker sources), `lsp-hover.js` |
 
 Note: a failing plugin no longer takes down the whole entry — `init.js` wraps loads so one bad

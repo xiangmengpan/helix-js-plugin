@@ -489,3 +489,31 @@ fn fold_api_reads_snapshot_and_enqueues_requests() {
         "应报参数错，实得 {err}"
     );
 }
+
+/// `helix.pane.open` 现在是核心入口：place 别名 + content 透传 + 非法方向报错。
+#[test]
+fn pane_open_enqueues_split_leaf() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_ui_requests();
+
+    load_script(
+        r#"helix.pane.open({ place: "below", content: { terminal: { cmd: "bash", size: 20 } } });"#,
+    )
+    .unwrap();
+    let reqs = take_ui_requests();
+    match reqs.as_slice() {
+        [crate::types::UiRequest::SplitLeaf(r)] => {
+            assert_eq!(r.dir, "bottom", "below 应别名到 bottom");
+            assert_eq!(r.kind, "terminal");
+            assert_eq!(r.cmd.as_deref(), Some("bash"));
+            assert_eq!(r.size, 20);
+        }
+        other => panic!("expected one SplitLeaf, got {other:?}"),
+    }
+
+    assert!(
+        load_script(r#"helix.pane.open({ place: "diagonal", content: {} });"#).is_err(),
+        "非法方向应报错"
+    );
+}

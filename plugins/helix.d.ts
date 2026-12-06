@@ -1643,7 +1643,7 @@ interface Helix {
     minimize(id: number, on?: boolean): void;
     equalize(id: number): void;
     fix(id: number, fixed: boolean): void;
-    /** 新建 pane 并**直接带内容**（统一入口；由内置插件 `pane-open` 提供） */
+    /** 新建 pane 并**直接带内容**（统一入口；核心实现） */
     open(opts: {
       /** 方向；缺省 "right"。也接受别名 below/above */
       place?: SplitDir | "below" | "above";

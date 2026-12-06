@@ -450,6 +450,14 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Ns("pane"),
+        "open",
+        1,
+        crate::layout_api::js_pane_open,
+        "js_pane_open",
+        &[],
+    ),
+    e(
+        Target::Ns("pane"),
         "info",
         1,
         crate::layout_api::js_pane_info,

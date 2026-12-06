@@ -131,7 +131,7 @@ helix.export({ run: myFn });                 // 供其他插件 load 后调用
 ### 布局与窗口
 
 ```js
-// 创建:`split` 仍用旧名(它还没有新等价物 —— 统一入口 pane.open({content, place}) 尚未设计)
+// 创建:统一入口是 `helix.pane.open({place, content})`;`split` 仍是扁平旧名。
 const id = helix.split("right", { terminal: { cmd: "bash", size: 40 } });
 
 // ── pane.*(16 个;词汇对齐 zellij:float / embed)──
@@ -350,7 +350,7 @@ helix.on("selection-change", (docId, { count, primary }) => { ... });
 
 **终端**:`open_terminal` `term_write/feed/kill/list/close/resize/clear/save` `set_terminal_mode` `term_state`(跨会话持久化)+ 终端钩子(`term-key` 返回 normal/pass/consume/minimize/close)。优点:原生 pty 面板,四种显示模式,滚动缓冲。局限:键位直通需手动管理模式。
 
-**窗格与布局**:`pane.list/info/focus/focus_dir/move/resize/close/zoom/unzoom/minimize/equalize/fix/float/embed/raise/pin` · `pane.open`(由 `pane-open` 插件提供)· `stack.create/activate/remove/list` · `layout.get/restore/save/load/list/delete` · `split` `buffer_open`(仅存的两个扁平名)。优点:zellij 式窗口管理,任意叶子焦点,`fix` 免疫交换/关闭,命名布局会话。局限:堆叠恒为一对;`split` 尚无命名空间化的替代。
+**窗格与布局**:`pane.list/info/focus/focus_dir/move/resize/close/zoom/unzoom/minimize/equalize/fix/float/embed/raise/pin` · `pane.open`(核心统一入口)· `stack.create/activate/remove/list` · `layout.get/restore/save/load/list/delete` · `split` `buffer_open`(仅存的两个扁平名)。优点:zellij 式窗口管理,任意叶子焦点,`fix` 免疫交换/关闭,命名布局会话。局限:堆叠恒为一对;`split` 尚无命名空间化的替代。
 
 **Buffer/诊断/监听**:`buffer.list/current/focus` · `diagnostics` · `watch/unwatch`(notify 支撑,500ms 防抖)。优点:文档快照只读安全。局限:id 仅会话内有效。
 
@@ -412,7 +412,6 @@ DRY_RUN=1 sh contrib/install-plugins.sh
 | `arsenal/` | 浮层市场窗(`:arsenal`)—— 取代已废弃的 server-manager |
 | `tutor/` | `:tutor` 教程(**第一个从核心搬进插件的功能**;内容在 `runtime/tutor`,插件打开它且**不绑定路径**) |
 | `plugin-manager/` | `:plugin list\|status\|install\|remove\|update\|pin\|unpin\|reload\|doctor` 插件管理器(**已从核心搬出**);并对外提供 `helix.plugin.*` API |
-| `pane-open/` | `helix.pane.open({place, content})` 统一 pane 创建入口(对既有 `helix.split` 的形状收敛) |
 | `examples/` | `picker.js`(定义 files/grep/buffers/symbols 四个 picker 源)、`lsp-hover.js` |
 
 说明:某个插件加载失败**不会再拖垮整个入口** —— `init.js` 用包装逐条加载,一个坏了报错后其余照常。

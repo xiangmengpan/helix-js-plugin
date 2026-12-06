@@ -40,13 +40,12 @@ plugins/
 
 细则与理由见 [`docs/plugin-layout.md`](../docs/plugin-layout.md) §3–§5。
 
-## 2. 内置插件一览(12 个)
+## 2. 内置插件一览(11 个)
 
 | 插件 | 提供 | 自带 `init.js` 自动加载? |
 |---|---|---|
 | `tutor` | `:tutor`(教程;打开随软件分发的内容,不绑定路径) | ✅ |
 | `plugin-manager` | `:plugin`（插件管理器的 JS 侧实现：list/status/install/remove/update/pin/unpin/reload/doctor） | ✅ |
-| `pane-open` | 给 `helix.pane` 补统一创建入口 `open({place, content})` | ✅ |
 | `dashboard` | `:dashboard` `:dashboard-close` `:dashboard-diag`(LazyVim 风格启动屏) | ✅ |
 | `picker-ui` | `:pick*` 系列(JS 自绘 picker:`:pick` `:pick-close` `:pick-core` `:pick-core-draw` `:pick-default-draw` `:pick-diag`) | ✅ |
 | `terminal` | `:term` `:vterm` `:hterm` `:term-list` `:term-close` `:term-save`(浮动/分屏终端) | ✅ |
@@ -163,7 +162,7 @@ node 侧注入最小 `global.helix` 桩即可直接 require —— 例子见 `pl
 - (已收) `plugin-manager` 的目录名、manifest 名与属主现在一致；注册的命令仍是 `:plugin`。
   如果用户配置里还写着 `safe_load("plugin")`，需要改成 `safe_load("plugin-manager")`
   —— 这里**不保留**旧目录兼容 shim。
-- 内置 `init.js` 只加载 9 个插件,**未加载 `which-key` / `arsenal` / `tabbar`**;
+- 内置 `init.js` 只加载 8 个插件,**未加载 `which-key` / `arsenal` / `tabbar`**;
   而顶层 `README.md` 把 which-key 中文提示列为已实现特性 ⇒ 全新安装(直接用内置 init.js)看不到它,
   需要自己加 `safe_load("which-key")`(见 §4)。
 

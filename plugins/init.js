@@ -16,7 +16,6 @@ function safe_load(p) {
 
 safe_load("tutor");
 safe_load("plugin-manager");
-safe_load("pane-open");
 safe_load("dashboard"); // 启动屏(LazyVim 风格,buffer 式)—— 已验证"离开即解绑" ✓
 safe_load("picker-ui"); // JS 自绘 picker(策略外移至插件,机制留核心)
 safe_load("terminal");

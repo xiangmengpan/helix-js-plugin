@@ -572,7 +572,7 @@ helix.plugin.unload(name)                       // 卸载**单个**插件(入队
 > 下面这块与 `helix.d.ts` / Rust 注册表**逐名一致**(生成方式见本节末尾)。
 
 ```
-helix.pane.*   close, content, describe, embed, equalize, fix, float, focus, focus_dir, info, list, minimize, move, move_into, pin, raise, ref, resize, set_buffer, set_content, unzoom, zoom
+helix.pane.*   close, content, describe, embed, equalize, fix, float, focus, focus_dir, info, list, minimize, move, move_into, open, pin, raise, ref, resize, set_buffer, set_content, unzoom, zoom
 helix.layout.*   delete, get, list, load, restore, save
 helix.stack.*   activate, create, list, remove
 helix.buffer.*   current, current_ref, describe, focus, list, move, ref, save, set_readonly, set_selection, text

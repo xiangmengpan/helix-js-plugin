@@ -17,6 +17,49 @@ use crate::state::{with_popups, UI_REQUESTS};
 
 use crate::types::*;
 
+/// `helix.pane.open({place, content})` —— 统一创建入口（核心实现，替代 `pane-open` 插件）。
+pub(crate) fn js_pane_open(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let opts = args
+        .first()
+        .and_then(JsValue::as_object)
+        .ok_or_else(|| crate::js_err("helix.pane.open: requires {place, content}"))?;
+    let raw_place: String = match opts.get(JsString::from("place"), ctx)? {
+        v if v.is_null_or_undefined() => "right".to_string(),
+        v => v
+            .try_js_into(ctx)
+            .map_err(|_| crate::js_err("helix.pane.open: place must be a string"))?,
+    };
+    let place = match raw_place.as_str() {
+        "below" => "bottom".to_string(),
+        "above" => "top".to_string(),
+        _ => raw_place,
+    };
+    if !["right", "left", "top", "bottom"].contains(&place.as_str()) {
+        return Err(crate::js_err(format!(
+            "helix.pane.open: unknown place '{place}'"
+        )));
+    }
+    let content = opts.get(JsString::from("content"), ctx)?;
+    let content = if content.is_null_or_undefined() {
+        boa_engine::object::ObjectInitializer::new(ctx)
+            .build()
+            .into()
+    } else {
+        content
+    };
+    // 统一入口 = 既有 split 的形状收敛；返回 undefined（创建在下一帧可见）。
+    js_split(
+        &JsValue::undefined(),
+        &[JsValue::from(JsString::from(place)), content],
+        ctx,
+    )?;
+    Ok(JsValue::undefined())
+}
+
 pub(crate) fn js_split(
     _this: &JsValue,
     args: &[JsValue],
