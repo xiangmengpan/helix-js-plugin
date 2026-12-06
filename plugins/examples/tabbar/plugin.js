@@ -7,7 +7,7 @@ helix.plugin("tabbar", { deps: [], permissions: {} }); // permissions: 纯渲染
 helix.define_config("tabbar", {
   max_labels: { type: "number", default: 12, doc: "标签条最多显示数(超出折叠成 +N)" },
 });
-const CFG = helix.get_config("tabbar") || {};
+// 配置每次渲染现取（config-reload 后即时生效；顶层缓存会失效）
 
 (function () {
   // 图标:直接用核心 API(原先 `helix.load("lib/icons.js") || null` + 各处 `ICONS ? … : 回退` 已删)
@@ -31,8 +31,9 @@ const CFG = helix.get_config("tabbar") || {};
 
   // 估算文本宽度(列):ASCII 1 列,其余(CJK/图标)2 列
   function text_width(s) {
+    if (helix.text && typeof helix.text.width === "function") return helix.text.width(String(s));
     let w = 0;
-    for (const ch of s) w += ch.codePointAt(0) > 0x2ff ? 2 : 1;
+    for (const ch of String(s)) w += ch.codePointAt(0) > 0x2ff ? 2 : 1;
     return w;
   }
 
@@ -47,7 +48,8 @@ const CFG = helix.get_config("tabbar") || {};
     let x = 0;
     boundaries = []; // 每次渲染重算(旧实现只 push 不清,陈旧边界会让点击命中错标签)
     // [plugins.tabbar] max_labels:超出就折叠成 `+N`(0/非法 ⇒ 默认 12)
-    const max = Number(CFG.max_labels) > 0 ? Math.floor(Number(CFG.max_labels)) : 12;
+    const cfg = helix.get_config("tabbar") || {};
+    const max = Number(cfg.max_labels) > 0 ? Math.floor(Number(cfg.max_labels)) : 12;
     const shown = layout.leafs.slice(0, max);
     const overflow = layout.leafs.length - shown.length;
     const parts = shown.map((leaf) => {

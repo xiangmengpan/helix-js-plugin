@@ -47,11 +47,15 @@ const KIND_GLYPH = { lsp: "L", dap: "D", linter: "!", formatter: "F" };
 // ── 显示列宽助手:宽字符(CJK/全角)占 2 列;截断/补齐一律按列,绝不中腰字符 ──
 const WIDE_CHAR = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/;
 function wc_len(s) {
+  if (helix.text && typeof helix.text.width === "function") return helix.text.width(String(s || ""));
   let w = 0;
   for (const ch of String(s || "")) w += WIDE_CHAR.test(ch) ? 2 : 1;
   return w;
 }
 function wc_trunc(s, cols) {
+  if (helix.text && typeof helix.text.truncate === "function") {
+    return helix.text.truncate(String(s || ""), Math.max(1, cols));
+  }
   let out = "";
   let acc = 0;
   for (const ch of String(s || "")) {
@@ -69,6 +73,9 @@ function wc_ell(s, cols) {
 }
 // 补齐到 cols 列(不足补空格;不裁切——内容侧先截好)
 function wc_pad(s, cols) {
+  if (helix.text && typeof helix.text.pad === "function") {
+    return helix.text.pad(String(s || ""), Math.max(0, cols));
+  }
   const have = wc_len(s);
   return s + " ".repeat(Math.max(0, cols - have));
 }
@@ -87,7 +94,7 @@ const S = {
   vinputs: {},
   busy: null, // 批量进度 { task_id, items, idx, done, fail, pct };非空 = 任务在跑
   row_busy: {}, // name → { phase, pct };行状态优先显示(进度覆写)
-  lang: null, wiring: null, verlist: null,
+  lang: null, wiring: null,
 };
 
 // 下载/任务事件 → S.row_busy / S.busy;kind 见 helix.server.task 事件约定
@@ -362,7 +369,6 @@ function footer_text(W, cur) {
     const cur2 = b.cur ? b.cur.op + " " + b.cur.name : "";
     return bar + " " + pct + "% (" + b.done + "/" + b.items.length + ") " + cur2;
   }
-  if (S.verlist) return "j/k 选版本 · Enter 装该版本 · m 手动输入 · Esc 取消";
   if (cur && cur.stuck) return cur.stuck;
   const wide = (W || 200) >= 96;
   return wide
@@ -753,41 +759,10 @@ function update_all() {
   begin_task(items);
 }
 function open_version_picker(op) {
-  const r = selected_row(); if (!r) return;
-  let list = [];
-  try { list = helix.server.versions(r.name) || []; } catch (e) { list = []; }
-  if (!list.length) { helix.echo("arsenal: no version list — manual input"); open_version_input(r, op || "install"); return; }
-  S.verlist = { name: r.name, op: op || (r.installed ? "update" : "install"),
-    items: list.slice(0, 20).map((v) => ({ tag: v.tag, date: v.date || "" })), sel: 0 };
-  shell_version_picker();
-}
-function shell_version_picker() {
-  const st = S.verlist; if (!st) return;
-  const W = 56;
-  const body = st.items.map((it, i) => ({
-    text: (i === st.sel ? "› " : "  ") + wc_pad(wc_ell(it.tag, 22), 22) + " " + String(it.date || "").slice(0, 10),
-    style: i === st.sel ? "ui.selection" : undefined,
-  }));
-  body.push({ text: "  manual input…", style: "ui.virtual" });
-  helix.open_popup({
-    layer: LAYERS.input, position: "center", width: W, height: body.length + 3,
-    render: () => helix.el("col", build_box("版本 · " + st.name, W, body), { gap: 0 }),
-    onKey: (key) => {
-      if (!S.verlist) return "close";
-      const k = key.name;
-      if (k === "Esc") { S.verlist = null; return "close"; }
-      if (k === "j" || k === "Down") { S.verlist.sel = Math.min(S.verlist.items.length, S.verlist.sel + 1); shell_version_picker(); return "handled"; }
-      if (k === "k" || k === "Up") { S.verlist.sel = Math.max(0, S.verlist.sel - 1); shell_version_picker(); return "handled"; }
-      if (k === "m") { const s2 = S.verlist; S.verlist = null; const r2 = row_by_name(s2.name); if (r2) open_version_input(r2, s2.op); return "close"; }
-      if (k === "Enter") {
-        const s2 = S.verlist; const it = s2.items[s2.sel]; S.verlist = null;
-        const r2 = row_by_name(s2.name);
-        if (!it) { if (r2) open_version_input(r2, s2.op); return "close"; }
-        S.vinputs[s2.name] = it.tag; run_action(s2.op, s2.name); return "close";
-      }
-      return "handled";
-    },
-  });
+  const r = selected_row();
+  if (!r) return;
+  // 当前没有 `helix.server.versions`（核心未提供）⇒ 直接走手动输入，避免假的列表路径。
+  open_version_input(r, op || (r.installed ? "update" : "install"));
 }
 function open_arsenal() {
   // 自愈:层可能被 reload / 别的弹层替换掉 ⇒ 用 `popup_exists` 自查本地句柄是否还有效
