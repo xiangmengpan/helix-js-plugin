@@ -160,8 +160,7 @@ helix.buffer.list(); helix.buffer.current(); helix.buffer.focus(id); helix.buffe
 // ── icons.*(核心单一来源;零依赖,不必声明 deps)──
 helix.icons.file("src/main.rs"); helix.icons.dir(true); helix.icons.mode("normal");
 helix.icons.diagnostic("error"); helix.icons.git("M"); helix.icons.completion(3);
-helix.icons.enabled(false);  // 一处关掉全部 nerd font 图标
-                             //(或 config.toml 里 [plugins.icons] nerd_font = false)
+helix.icons.enabled(false);  // 一处关掉全部 nerd font 图标(等价 setup.icons.glyph_set = "ascii")
 helix.pane_mode.current(); helix.pane_mode.keymap();  // 当前模式 + 其键位表(唯一来源)
 
 // ── keymap.*(面板/弹窗的键位作用域 —— 见"插件键位作用域")──
@@ -363,7 +362,7 @@ helix.on("selection-change", (docId, { count, primary }) => { ... });
 
 **绘制原语**:`draw.rect/text/hline/vline/fill/braille/push_clip/push_scroll/pop/done` + `text.width/pad/truncate`。优点:弹层可以整帧自绘,不必搭 `el` 树;宽度助手保证 CJK 对齐。局限:布局数学自己算(无自动换行)。
 
-**图标**:`icons.file/dir/mode/diagnostic/git/completion/sys/enabled` —— 表在核心,插件**零依赖**;`enabled(false)`(或 `[plugins.icons] nerd_font = false`)一处关掉 nerd 字形,调用方自动退回文字。状态栏的 `cpu`/`mem` 用的就是 `icons.sys`。局限:字形取决于字体,`sys` 因此只取 Font Awesome 段。
+**图标**:`icons.file/dir/mode/diagnostic/git/completion/sys/enabled` —— 表在核心,插件**零依赖**;`setup.icons.glyph_set = "ascii"`(或 `enabled(false)`)一处关掉 nerd 字形,调用方自动退回文字。图标主题在 `runtime/icons/*.toml`,用 `helix.setup({ icons: { theme: "..." } })` 选择。状态栏的 `cpu`/`mem` 用的就是 `icons.sys`。局限:字形取决于字体,`sys` 因此只取 Font Awesome 段。
 
 **模糊匹配**:`fuzzy.session/run/drop` —— 进程内 nucleo;候选集稳定、只有查询在变时保留会话(比每次重过滤快约 25 倍)。局限:生命周期自己管。
 
@@ -386,7 +385,7 @@ helix.on("selection-change", (docId, { count, primary }) => { ... });
 ```
 
 `init.js` 按**名字**点名(不写文件路径):`helix.load("filetree")` → `<name>/plugin.js`;
-`deps` 也用插件名:`helix.plugin("filetree", { deps: ["icons"] })`。
+`deps` 也用插件名:`helix.plugin("filetree", { deps: ["other-plugin"] })`。
 
 **两层、同一套规则**(Neovim `runtimepath` 语义:自带在前、用户殿后 ⇒ **用户覆盖内置**):
 
@@ -411,10 +410,9 @@ DRY_RUN=1 sh contrib/install-plugins.sh
 | `which-key/` | 键位提示(中文/英文):平级模式表 + **当前插件作用域**(`:which-key`,或直接追加到任何前缀键提示) |
 | `tabbar/` | 布局标签条示范(顶部槽位,点击聚焦) |
 | `arsenal/` | 浮层市场窗(`:arsenal`)—— 取代已废弃的 server-manager |
-| `icons/` | 只有 `[plugins.icons]` 配置;图标表本身在核心(`helix.icons.*`) |
 | `tutor/` | `:tutor` 教程(**第一个从核心搬进插件的功能**;内容在 `runtime/tutor`,插件打开它且**不绑定路径**) |
 | `layout/` | `:layout save\|load\|list\|delete <name>` 命名布局的会话存取(**已从核心搬进插件**;数据 API `helix.layout.*` 在 `helix-js`) |
-| `plugin/` | `:plugin list\|install\|remove\|update\|pin\|unpin\|reload\|status` 插件管理器(**已从核心搬出**);并对外提供 `helix.plugin.*` API |
+| `plugin-manager/` | `:plugin list\|status\|install\|remove\|update\|pin\|unpin\|reload\|doctor` 插件管理器(**已从核心搬出**);并对外提供 `helix.plugin.*` API |
 | `pane-open/` | `helix.pane.open({place, content})` 统一 pane 创建入口(对既有 `helix.split` 的形状收敛) |
 | `examples/` | `picker.js`(定义 files/grep/buffers/symbols 四个 picker 源)、`lsp-hover.js` |
 

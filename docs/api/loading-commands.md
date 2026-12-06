@@ -11,7 +11,7 @@
 
 ```js
 // ~/.config/helix/init.js —— 唯一入口示例
-helix.load("icons.js");                       // 立即导入
+helix.load("filetree");                       // 立即导入
 helix.lazy("terminal.js", "term");            // 懒加载：首次 :term 才加载
 ```
 

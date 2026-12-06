@@ -114,7 +114,7 @@ helix.plugin.unload("filetree");   // 与 :plugin-unload 同一实现
 
 | 类型 | 声明处 | 现状 |
 |---|---|---|
-| **加载期依赖** | 脚本内 `helix.plugin("<name>", { deps: ["icons"] })` | ✅ **有效**:`deps` 用**插件名**(文件 key 也仍接受);`helix.load` 拓扑加载 + **按 key 缓存** + **循环依赖报错**(给出完整链 `a -> b -> a`)|
+| **加载期依赖** | 脚本内 `helix.plugin("<name>", { deps: ["other-plugin"] })` | ✅ **有效**:`deps` 用**插件名**(文件 key 也仍接受);`helix.load` 拓扑加载 + **按 key 缓存** + **循环依赖报错**(给出完整链 `a -> b -> a`)|
 | **安装期依赖** | git 仓库根 `plugin.json` 的 `deps` | ❌ **判定不做**(不是"还没做")。理由见 [`plugin-api.md` §4](../plugin-api.md#判定为不做不是待办):git 源只有一个可装版本,求解器代价 >> 收益。第三方插件的依赖请在 README 里让用户手动装 |
 
 ⚠️ 加载期依赖有一个**反直觉的时序**(代码注释里专门纠正过):
@@ -126,7 +126,7 @@ helix.plugin.unload("filetree");   // 与 :plugin-unload 同一实现
 ```js
 // ① 核心提供:声明加载期依赖(deps 用插件名;拓扑加载 + 循环检测)+ 卸载钩子
 helix.plugin("my-plugin", {
-  deps: ["icons"],
+  deps: ["other-plugin"],
   version: "1.0",
   onUnload: () => { /* :plugin-unload / :plugin-reload 前跑一次;不能阻止卸载 */ },
 });

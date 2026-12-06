@@ -1880,10 +1880,10 @@ interface Helix {
    *  两样都拿不到 ⇒ `null`；某项不可用 ⇒ 该字段为 `0`。
    *  **不消耗能力**：只读本进程自身（无路径参数，Linux 分支读的是 `/proc/self/*`）。 */
   proc_stats(): { cpu_ms: number; rss_kb: number } | null;
-  /** 图标表 —— **核心单一来源**(helix-js/src/icons.rs)。
-   *  所有插件**零依赖**可用,不需要再声明 `deps: ["lib/icons.js"]`。
-   *  字体不支持 nerd font 时用 `enabled(false)` 一处降级(文件类图标变空、目录回退 ▸/▾),
-   *  或在 config.toml 写 `[icons] nerd_font = false`。 */
+  /** 图标表 —— **核心单一来源**(helix-js/src/icons.rs + runtime/icons/*.toml)。
+   *  所有插件**零依赖**可用,不需要再声明 `deps`。
+   *  换主题/降级走 `helix.setup({ icons: { theme, glyph_set: "nerd"|"ascii"|"none" } })`；
+   *  `enabled(false)` 等价 `glyph_set = "ascii"`。 */
   icons: {
     /** 文件类型图标。优先级:特殊文件名(readme/makefile/.gitignore…)→ 扩展名 → 默认 */
     file(path: string): string;

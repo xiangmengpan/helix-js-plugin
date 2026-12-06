@@ -280,6 +280,16 @@ impl Application {
             // 自带 runtime 目录(`helix.runtime_path(name)` 用;让内置"内容型插件"能打开
             // 随软件分发的内容,如 tutor)
             js_host.set_runtime_dirs(helix_loader::runtime_dirs().to_vec());
+            // 图标主题目录（与 themes 同一套 runtime 层；顺序 = 高 → 低优先级）
+            helix_js::set_icons_dirs(
+                helix_loader::runtime_dirs()
+                    .iter()
+                    .map(|d| d.join("icons"))
+                    .collect(),
+            );
+            if let Err(err) = helix_js::apply_setup(config.load().init_setup.as_ref()) {
+                log::warn!("icons: {err}");
+            }
             // 跨线程唤醒：worker 发事件 → request_redraw → 事件循环 33ms 内重绘。
             // 这是终端/异步输出即时上屏的关键（chunk 到达不等 idle）。
             helix_js::set_term_wake(Box::new(helix_event::request_redraw));
@@ -1036,6 +1046,11 @@ impl Application {
 
             // `[logging] max-size` 跟着 `:config-reload` 一起生效（下次写入就按新上限走）
             crate::logging::set_max_size(default_config.logging.max_size);
+
+            // 图标主题：`setup.icons.theme` 改动后重建 active 主题
+            if let Err(err) = helix_js::apply_setup(default_config.init_setup.as_ref()) {
+                self.editor.set_warning(format!("icons: {err}"));
+            }
 
             // Apply any change to editor.workspace_trust before reading local language config.
             self.editor

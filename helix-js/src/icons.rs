@@ -1,10 +1,13 @@
 //! 诊断标记图标 API：JS 侧 `helix.set_diagnostic_icons` → 覆盖集，helix-term 同步到 gutter 渲染。
-//! 统一图标映射见 plugins/icons.js（本 API 是方案 4 的 Rust 接线）。
+//! 统一图标映射也在这个文件（`IconSet` + `runtime/icons/*.toml`）。
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use boa_engine::{Context, JsString, JsValue};
+use serde::Deserialize;
 
 /// 诊断图标覆盖集（severity 名 → 图标字符；空 = 渲染侧默认 ●）
 static DIAGNOSTIC_ICONS: OnceLock<std::sync::Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -270,22 +273,241 @@ static COMPLETION_ICONS: &[(&str, char)] = &[
     ("25", '\u{ea92}'),
 ];
 
-/// 图标总开关:字体不支持 nerd font 时置 false → **一处**统一降级
-static ICONS_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// 当前字形集：nerd / ascii / none。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GlyphSet {
+    Nerd,
+    Ascii,
+    None,
+}
 
+static GLYPH_SET: AtomicU8 = AtomicU8::new(0); // 0=nerd, 1=ascii, 2=none
+
+fn glyph_set() -> GlyphSet {
+    match GLYPH_SET.load(Ordering::Relaxed) {
+        1 => GlyphSet::Ascii,
+        2 => GlyphSet::None,
+        _ => GlyphSet::Nerd,
+    }
+}
+
+/// 兼容旧 API：`helix.icons.enabled(bool)`。false = ASCII 降级（不是“完全无图标”）。
 pub fn set_icons_enabled(on: bool) {
-    ICONS_ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+    let _ = set_glyph_set(if on { "nerd" } else { "ascii" });
 }
 
 pub fn icons_enabled() -> bool {
-    ICONS_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+    glyph_set() == GlyphSet::Nerd
 }
 
-fn lookup(table: &[(&str, char)], key: &str) -> Option<char> {
-    table.iter().find(|(k, _)| *k == key).map(|(_, g)| *g)
+/// `helix.icons.glyph_set("nerd" | "ascii" | "none")` / `setup.icons.glyph_set`。
+pub fn set_glyph_set(name: &str) -> Result<(), String> {
+    let v = match name {
+        "nerd" => 0,
+        "ascii" => 1,
+        "none" => 2,
+        other => return Err(format!("未知 glyph_set {other:?}（支持 nerd/ascii/none）")),
+    };
+    GLYPH_SET.store(v, Ordering::Relaxed);
+    Ok(())
 }
 
-/// 取路径最后一段文件名(**小写**,与 JS 原实现一致 —— special 表按小写查)
+pub fn glyph_set_name() -> &'static str {
+    match glyph_set() {
+        GlyphSet::Nerd => "nerd",
+        GlyphSet::Ascii => "ascii",
+        GlyphSet::None => "none",
+    }
+}
+
+// ── 图标主题（可数据化覆盖）──────────────────────────────────────
+
+#[derive(Default, Clone)]
+struct IconSet {
+    files: HashMap<String, String>,
+    special: HashMap<String, String>,
+    dirs: HashMap<String, String>,
+    modes: HashMap<String, String>,
+    diagnostic: HashMap<String, String>,
+    git: HashMap<String, String>,
+    sys: HashMap<String, String>,
+    completion: HashMap<String, String>,
+}
+
+/// `runtime/icons/<name>.toml` 的结构。所有段可选；未写的键继承编译默认。
+#[derive(Deserialize, Default)]
+struct ThemeFile {
+    #[serde(default)]
+    files: HashMap<String, String>,
+    #[serde(default)]
+    special: HashMap<String, String>,
+    #[serde(default)]
+    dirs: HashMap<String, String>,
+    #[serde(default)]
+    modes: HashMap<String, String>,
+    #[serde(default)]
+    diagnostic: HashMap<String, String>,
+    #[serde(default)]
+    git: HashMap<String, String>,
+    #[serde(default)]
+    sys: HashMap<String, String>,
+    #[serde(default)]
+    completion: HashMap<String, String>,
+}
+
+static DEFAULT_SET: OnceLock<IconSet> = OnceLock::new();
+static ACTIVE_SET: OnceLock<RwLock<Option<IconSet>>> = OnceLock::new();
+static ICON_DIRS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+
+fn default_set() -> &'static IconSet {
+    DEFAULT_SET.get_or_init(build_default_set)
+}
+
+fn active_slot() -> &'static RwLock<Option<IconSet>> {
+    ACTIVE_SET.get_or_init(|| RwLock::new(None))
+}
+
+fn icon_dirs() -> &'static Mutex<Vec<PathBuf>> {
+    ICON_DIRS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn fill(map: &mut HashMap<String, String>, table: &[(&str, char)]) {
+    for (k, v) in table {
+        map.insert((*k).to_string(), v.to_string());
+    }
+}
+
+fn build_default_set() -> IconSet {
+    let mut s = IconSet::default();
+    fill(&mut s.files, FILE_ICONS);
+    fill(&mut s.special, SPECIAL_ICONS);
+    fill(&mut s.dirs, DIR_ICONS);
+    fill(&mut s.modes, MODE_ICONS);
+    fill(&mut s.diagnostic, DIAGNOSTIC_GLYPHS);
+    fill(&mut s.git, GIT_ICONS);
+    fill(&mut s.sys, SYS_ICONS);
+    fill(&mut s.completion, COMPLETION_ICONS);
+    s
+}
+
+fn with_active<T>(f: impl FnOnce(&IconSet) -> T) -> T {
+    let guard = active_slot().read().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some(set) => f(set),
+        None => f(default_set()),
+    }
+}
+
+/// 设置主题搜索目录。顺序 = **高 → 低优先级**（与 `runtime_dirs` / `themes` 一致，先命中先用）。
+pub fn set_icons_dirs(dirs: Vec<PathBuf>) {
+    *icon_dirs().lock().unwrap_or_else(|e| e.into_inner()) = dirs;
+}
+
+fn theme_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn parse_theme(text: &str) -> Result<IconSet, String> {
+    let t: ThemeFile = toml::from_str(text).map_err(|e| format!("解析图标主题失败: {e}"))?;
+    let mut s = default_set().clone();
+    s.files.extend(t.files);
+    s.special.extend(t.special);
+    s.dirs.extend(t.dirs);
+    s.modes.extend(t.modes);
+    s.diagnostic.extend(t.diagnostic);
+    s.git.extend(t.git);
+    s.sys.extend(t.sys);
+    s.completion.extend(t.completion);
+    Ok(s)
+}
+
+/// 载入 `runtime/icons/<name>.toml`（用户层覆盖内置层）。
+/// `name == "default"` 且文件不存在时回退编译默认，不算错误。
+pub fn load_theme(name: &str) -> Result<(), String> {
+    let name = if name.trim().is_empty() {
+        "default"
+    } else {
+        name.trim()
+    };
+    if !theme_name_ok(name) {
+        return Err(format!("非法的图标主题名 {name:?}（只允许字母/数字/_/-）"));
+    }
+
+    // 目录顺序 = 高 → 低；先命中先用（与 themes 一致）。
+    let mut chosen: Option<PathBuf> = None;
+    {
+        let dirs = icon_dirs().lock().unwrap_or_else(|e| e.into_inner());
+        for dir in dirs.iter() {
+            let p = dir.join(format!("{name}.toml"));
+            if p.is_file() {
+                chosen = Some(p);
+                break;
+            }
+        }
+    }
+
+    let set = match chosen {
+        Some(path) => {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("读图标主题 {}: {e}", path.display()))?;
+            parse_theme(&text)?
+        }
+        None if name == "default" => default_set().clone(),
+        None => {
+            return Err(format!(
+                "图标主题 '{name}' 不存在（查找目录里没有 {name}.toml）"
+            ))
+        }
+    };
+
+    *active_slot().write().unwrap_or_else(|e| e.into_inner()) = Some(set);
+    Ok(())
+}
+
+/// 应用 `helix.setup` 里的图标配置；兼容旧的 `plugins.icons.nerd_font`。
+pub fn apply_setup(setup: Option<&serde_json::Value>) -> Result<(), String> {
+    let icons = setup.and_then(|s| s.get("icons"));
+    let theme = icons
+        .and_then(|v| v.get("theme"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("default");
+    let mut glyph = icons
+        .and_then(|v| v.get("glyph_set"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    if glyph.is_none() {
+        if let Some(false) = setup
+            .and_then(|s| s.get("plugins"))
+            .and_then(|p| p.get("icons"))
+            .and_then(|i| i.get("nerd_font"))
+            .and_then(|v| v.as_bool())
+        {
+            glyph = Some("ascii".to_string());
+        }
+    }
+
+    let loaded = load_theme(theme);
+    if loaded.is_err() && theme != "default" {
+        let _ = load_theme("default");
+    }
+    set_glyph_set(glyph.as_deref().unwrap_or("nerd"))?;
+    loaded
+}
+
+#[cfg(test)]
+pub(crate) fn reset_icons_for_test() {
+    *active_slot().write().unwrap_or_else(|e| e.into_inner()) = None;
+    icon_dirs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    GLYPH_SET.store(0, Ordering::Relaxed);
+}
+
 fn file_name_lower(path: &str) -> String {
     path.rsplit(['/', '\\'])
         .next()
@@ -293,74 +515,72 @@ fn file_name_lower(path: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// 文件类型图标。优先级与原 JS 实现一致:
-/// **特殊文件名(special) → 扩展名 → 无扩展名默认(file[""])**。
-/// 关闭图标时返回空串(不显示错字形)。
+/// 文件类型图标。优先级：
+/// **特殊文件名(special) → 扩展名 → 默认项(files[""])**。
 pub fn icon_file(path: &str) -> String {
-    if !icons_enabled() {
+    if glyph_set() != GlyphSet::Nerd {
         return String::new();
     }
-    let name = file_name_lower(path);
-    if let Some(c) = lookup(SPECIAL_ICONS, &name) {
-        return c.to_string();
-    }
-    let ext = if name.contains('.') {
-        name.rsplit('.').next().unwrap_or("")
-    } else {
-        ""
-    };
-    // 源表**有** `"": "\uf016"` 默认项(无扩展名/未知扩展名都回退到它)
-    lookup(FILE_ICONS, ext)
-        .or_else(|| lookup(FILE_ICONS, ""))
-        .map(|c| c.to_string())
-        .unwrap_or_default()
+    with_active(|s| {
+        let name = file_name_lower(path);
+        if let Some(v) = s.special.get(&name) {
+            return v.clone();
+        }
+        let ext = if name.contains('.') {
+            name.rsplit('.').next().unwrap_or("")
+        } else {
+            ""
+        };
+        s.files
+            .get(ext)
+            .or_else(|| s.files.get(""))
+            .cloned()
+            .unwrap_or_default()
+    })
 }
 
-/// 目录图标。降级时用 `▸`/`▾` —— 这是**唯一**的 ASCII 回退(原先散在各消费方)。
+/// 目录图标。ASCII 模式用 `▸`/`▾`；none 模式返回空。
 pub fn icon_dir(expanded: bool) -> String {
-    if icons_enabled() {
-        if let Some(c) = lookup(DIR_ICONS, if expanded { "open" } else { "closed" }) {
-            return c.to_string();
-        }
-    }
-    if expanded {
-        "▾".into()
-    } else {
-        "▸".into()
+    let ascii = if expanded { "▾" } else { "▸" };
+    match glyph_set() {
+        GlyphSet::Nerd => with_active(|s| {
+            s.dirs
+                .get(if expanded { "open" } else { "closed" })
+                .cloned()
+                .unwrap_or_else(|| ascii.to_string())
+        }),
+        GlyphSet::Ascii => ascii.to_string(),
+        GlyphSet::None => String::new(),
     }
 }
 
 macro_rules! icon_lookup_fn {
-    ($fname:ident, $table:ident, $doc:literal) => {
+    ($fname:ident, $field:ident, $doc:literal) => {
         #[doc = $doc]
         pub fn $fname(key: &str) -> String {
-            if !icons_enabled() {
+            if glyph_set() != GlyphSet::Nerd {
                 return String::new();
             }
-            lookup($table, key)
-                .map(|c| c.to_string())
-                .unwrap_or_default()
+            with_active(|s| s.$field.get(key).cloned().unwrap_or_default())
         }
     };
 }
 
-icon_lookup_fn!(icon_mode, MODE_ICONS, "模式图标(normal/insert/select)");
-icon_lookup_fn!(icon_git, GIT_ICONS, "git 状态标记");
-icon_lookup_fn!(icon_completion, COMPLETION_ICONS, "补全类型图标(LSP kind)");
+icon_lookup_fn!(icon_mode, modes, "模式图标(normal/insert/select)");
+icon_lookup_fn!(icon_git, git, "git 状态标记");
+icon_lookup_fn!(icon_completion, completion, "补全类型图标(LSP kind)");
 icon_lookup_fn!(
     icon_sys,
-    SYS_ICONS,
+    sys,
     "系统/进程开销图标(cpu/mem);字体不支持时返回空串"
 );
 
 /// 诊断标记的**默认**字形(与上面的 JS 覆盖集是两条通道)
 pub fn icon_diagnostic(key: &str) -> String {
-    if !icons_enabled() {
+    if glyph_set() != GlyphSet::Nerd {
         return String::new();
     }
-    lookup(DIAGNOSTIC_GLYPHS, key)
-        .map(|c| c.to_string())
-        .unwrap_or_default()
+    with_active(|s| s.diagnostic.get(key).cloned().unwrap_or_default())
 }
 
 // ── JS 绑定(直接返回值,不走 UiRequest:图标是核心数据,无需往返)──
@@ -588,5 +808,46 @@ mod table_tests {
         assert_eq!(msgs[3], "on:true");
         assert_eq!(msgs[4], "off:", "关闭后文件图标为空");
         assert_eq!(msgs[5], "dir:▸");
+    }
+
+    /// B 方案：默认表数据化到 `runtime/icons/default.toml`，但两边必须一致。
+    #[test]
+    fn default_theme_file_matches_compiled_tables() {
+        let text = include_str!("../../runtime/icons/default.toml");
+        let set = parse_theme(text).unwrap();
+        assert_eq!(set.files.len(), FILE_ICONS.len(), "files 条目数");
+        assert_eq!(set.special.len(), SPECIAL_ICONS.len(), "special 条目数");
+        assert_eq!(set.dirs.len(), DIR_ICONS.len(), "dirs 条目数");
+        assert_eq!(set.modes.len(), MODE_ICONS.len(), "modes 条目数");
+        assert_eq!(set.diagnostic.len(), DIAGNOSTIC_GLYPHS.len(), "diagnostic");
+        assert_eq!(set.git.len(), GIT_ICONS.len(), "git 条目数");
+        assert_eq!(set.sys.len(), SYS_ICONS.len(), "sys 条目数");
+        assert_eq!(set.completion.len(), COMPLETION_ICONS.len(), "completion");
+        assert_eq!(set.files.get("rs").map(String::as_str), Some("\u{e7a8}"));
+        assert_eq!(
+            set.special.get(".gitignore").map(String::as_str),
+            Some("\u{f1d3}")
+        );
+    }
+
+    /// 用户主题只覆盖写到的键；glyph_set 控制降级。
+    #[test]
+    fn theme_overrides_and_glyph_sets() {
+        let _guard = crate::tests::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_icons_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("custom.toml"), "[files]\nrs = \"R\"\n").unwrap();
+        set_icons_dirs(vec![dir.path().to_path_buf()]);
+        load_theme("custom").unwrap();
+        assert_eq!(icon_file("a.rs"), "R", "主题覆盖 rs");
+        assert_eq!(icon_file("a.py"), "\u{e606}", "未写的键继承默认");
+        set_glyph_set("ascii").unwrap();
+        assert_eq!(icon_file("a.rs"), "", "ascii 不显示文件图标");
+        assert_eq!(icon_dir(false), "▸", "ascii 目录回退");
+        set_glyph_set("none").unwrap();
+        assert_eq!(icon_dir(false), "", "none 连目录图标也不显示");
+        reset_icons_for_test();
     }
 }

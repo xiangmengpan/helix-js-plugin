@@ -32,7 +32,7 @@ plugins/
    想**按命令/事件/键位懒加载**：同一份 manifest 写 `activationEvents`
    （`onCommand:<cmd>` / `onEvent:<event>`）和 `contributes`
    （`commands` / `keymaps`），启动时只注册桩，首次执行/按键/触发才加载脚本
-3. `deps` 写**插件名**(如 `["icons"]`),不写文件路径
+3. `deps` 写**插件名**(如 `["other-plugin"]`),不写文件路径
 4. 用户层覆盖是**目录级**:有就是全有,没有就全用内置 —— 避免"用户的 plugin.js + 内置的 lib/"这种混合体
 5. **面板/弹窗的键位写成声明表**:有 ≥3 个固定动作键就 `helix.keymap.scope(name, { keys })`,
    并把 `scope` 传给 `open_panel` / `open_popup`(徽标、`Esc` 兜底、`?`/`:keys`/`:which-key` 都靠它);
@@ -40,11 +40,10 @@ plugins/
 
 细则与理由见 [`docs/plugin-layout.md`](../docs/plugin-layout.md) §3–§5。
 
-## 2. 内置插件一览(14 个)
+## 2. 内置插件一览(13 个)
 
 | 插件 | 提供 | 自带 `init.js` 自动加载? |
 |---|---|---|
-| `icons` | `[plugins.icons] nerd_font` 配置通道 + 6 个图标函数**兼容薄壳**(图标数据已收进核心 `helix.icons.*`,新代码零依赖直接用) | ✅ |
 | `tutor` | `:tutor`(教程;打开随软件分发的内容,不绑定路径) | ✅ |
 | `layout` | `:layout save\|load\|list\|delete <name>`(命名布局会话) | ✅ |
 | `plugin-manager` | `:plugin`（插件管理器的 JS 侧实现：list/status/install/remove/update/pin/unpin/reload/doctor） | ✅ |
@@ -104,7 +103,7 @@ helix.export({ helper: () => {} });                        // 可选:供别的�
 ```
 
 - `ctx` 是**只读快照** + 编辑队列(越界会 clamp;快照坐标跨 `await` 会过期)——见 [`docs/api/editing.md`](../docs/api/editing.md)
-- 依赖用**插件名**:`helix.plugin("x", { deps: ["icons"] })`。
+- 依赖用**插件名**:`helix.plugin("x", { deps: ["other-plugin"] })`。
   ⚠️ **依赖在本脚本 `eval` 之后才加载** ⇒ 顶层代码不能假定依赖已执行(要放到回调/命令里用)
 - 类型:`plugins/helix.d.ts`。改完跑 `tsc --noEmit -p plugins/jsconfig.json`(见 §6)
 
@@ -113,7 +112,7 @@ helix.export({ helper: () => {} });                        // 可选:供别的�
 | 脚本 | 查什么 | 用法 |
 |---|---|---|
 | `check_api_surface.mjs` | **注册表 ↔ `helix.d.ts` 对账**(少写的 API / 不存在的名字 / 位置过时的旧名 / 由插件补的名字)+ `runtime/plugins` 与源**逐文件**一致 | **`cargo xtask api-check`**(门禁入口)/`node plugins/tools/check_api_surface.mjs` 等价 |
-| `check_signatures.mjs` | 插件 JS 语法 + `icons` 6 个函数的参数名/函数体使用/导出一致性 | `node plugins/tools/check_signatures.mjs` |
+| `check_signatures.mjs` | 插件 JS 语法（`node --check` 等价） | `node plugins/tools/check_signatures.mjs` |
 | `sync-runtime`（Rust）/ `sync_runtime.sh`（薄封装） | 把源的**已有副本**更新到最新:`.js` + `helix.d.ts` / `README.md` / `jsconfig.json`(**只更新,不新建**)| `cargo xtask sync-runtime` |
 
 ### 插件报错看哪里

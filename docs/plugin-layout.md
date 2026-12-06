@@ -120,7 +120,7 @@ helix.load("<name>")  →  只注册命令桩 / 事件激活项（不 eval plugi
 ### 3.4 依赖用**插件名**,不用文件路径
 
 ```js
-helix.plugin("filetree", { deps: ["icons"] });   // ✅ 名字
+helix.plugin("filetree", { deps: ["other-plugin"] });   // ✅ 名字
 // helix.plugin("filetree", { deps: ["lib/icons.js"] });   // ❌ 路径耦合
 ```
 
@@ -160,7 +160,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 |---|---|---|
 | 1 | ~~**名字 → 目录**解析~~ | ✅ **已实现**(`state::entry_keys` + `load_script_checked`;`<name>.js` 仍可加载,向后兼容;集成测试 `bare_plugin_name_loads_plugin_entry_file` 端到端验收) |
 | 2 | ~~**目录级覆盖**~~ | ✅ **已生效**:`resolve_in_with_root`(拿到提供根)+ `resolve_in_pref`(prefer 语义)+ `LOAD_ROOTS` 栈。**关键是 prefer 的对象必须是「父插件的根」而不是「文件自己的根」** —— 后者只会查回同一个文件,等于没生效(第一版就栽在这)。集成测试 scenario 4 端到端验证(内置入口 + 用户层同名 helper → helper 必须也是内置的) |
-| 3 | ~~`deps` 接受**插件名**~~ | ✅ **已确认可用**:依赖走同一个 `load_script_checked` → 同一套 `entry_keys` 解析,所以 `deps: ["icons"]` 直接解析到 `icons/plugin.js`。已补集成测试(自证式:主脚本在被依赖未先加载时抛错)并把 `commands.rs` 里"deps 是文件 key"的过时注释改掉 |
+| 3 | ~~`deps` 接受**插件名**~~ | ✅ **已确认可用**:依赖走同一个 `load_script_checked` → 同一套 `entry_keys` 解析,所以 `deps: ["other-plugin"]` 直接解析到 `other-plugin/plugin.js`。已补集成测试(自证式:主脚本在被依赖未先加载时抛错)并把 `commands.rs` 里"deps 是文件 key"的过时注释改掉 |
 
 > 另:**分发步骤已落地** —— `contrib/install-plugins.sh` 把 `plugins/` 装进 `<runtime>/plugins`(见 §8)。
 
@@ -172,7 +172,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 ```json
 { "name": "filetree", "version": "1.0",
   "main": "src/main.js",
-  "deps": ["icons"],
+  "deps": ["other-plugin"],
   "schema_version": 1,
   "min_editor": "0.1.0",
   "permissions": { "process": false, "fs_read": true, "fs_write": true },

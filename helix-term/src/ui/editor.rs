@@ -770,16 +770,16 @@ impl EditorView {
                 bufferline_inactive
             };
 
-            // JS 插件图标钩子：返回非空图标则拼到文件名前
+            // JS 插件图标钩子：返回非空图标则拼到文件名前；没有钩子时用核心默认表。
+            let icon_path = doc.path().map(|p| p.to_str().unwrap_or_default());
             let icon = match js.as_mut() {
-                Some(host) => {
-                    host.bufferline_icon(doc.path().map(|p| p.to_str().unwrap_or_default()))
+                Some(host) => host.bufferline_icon(icon_path),
+                None => {
+                    helix_js::bufferline_icon(&helix_js::host::state_handle_or_init(), icon_path)
                 }
-                None => helix_js::bufferline_icon(
-                    &helix_js::host::state_handle_or_init(),
-                    doc.path().map(|p| p.to_str().unwrap_or_default()),
-                ),
-            };
+            }
+            .filter(|s| !s.is_empty())
+            .or_else(|| icon_path.map(helix_js::icon_file).filter(|s| !s.is_empty()));
             let fname = match icon {
                 Some(icon) if !icon.is_empty() => format!("{icon} {fname}"),
                 _ => fname.to_string(),

@@ -168,11 +168,17 @@ impl menu::Item for CompletionItem {
         // **根本不会调 JS 钩子** —— 旧注释写的"0 也会调钩子,插件约定 0 返回空"与实现不符,
         // 已按实际改。后果:word/path 补全(无 kind ⇒ 0)永远拿不到 JS 图标。
         // (为什么这里仍走隐式宿主解析:见本函数开头那段 —— 与 `menu::Item::format` 的
-        //  尺寸路径同源。内置 `plugins/icons` 就注册了这个钩子 ⇒ 集成用例
-        //  `plugin_lsp_mock::completion_icon_hook_is_called` 钉住它确实被调到)
+        //  尺寸路径同源。没有 JS 钩子时回退核心 `helix.icons.completion`)
         let kind_cell = match helix_js::completion_kind_icon(kind_num) {
             Some(icon) => menu::Cell::from(Span::raw(icon)),
-            None => menu::Cell::from(kind_spans),
+            None => {
+                let icon = helix_js::icon_completion(&kind_num.to_string());
+                if icon.is_empty() {
+                    menu::Cell::from(kind_spans)
+                } else {
+                    menu::Cell::from(Span::raw(icon))
+                }
+            }
         };
 
         menu::Row::new([menu::Cell::from(label), kind_cell])

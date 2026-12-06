@@ -265,13 +265,12 @@ helix.statusline_segment("dap", ctx);   // → 段函数结果，原样当段用
 ### Picker 与主题
 
 **图标(`helix.icons.*`)**:`file(path)` / `dir(expanded)` / `mode(mode)` / `diagnostic(sev)` /
-`git(status)` / `completion(kind)` / `sys(kind)`(`cpu` / `mem`,状态栏用) / `enabled(on?)`。图标表在**核心**(`helix-js/src/icons.rs`,8 组 147 条),
-所以**所有插件零依赖可用** —— 不需要再声明 `deps: ["lib/icons.js"]`(那 4 处已删)。
-`enabled(false)` 一处降级:文件类图标变空、目录回退 `▸/▾`,或在 `config.toml` 里写
-**`[plugins.icons] nerd_font = false`**(方案 C 的段名;**`[icons]` 是旧写法,写了会让
-config 加载报 `unknown field`**)。**已知时序**:该配置在 `plugins/icons/plugin.js` 加载时
-应用一次,`:config-reload` 不重推(再 `:plugin-reload` 即可);终态是把这段收进 `helix-view`
-的 Config、启动时由 Rust 直接设置,届时那个薄壳与 init 里的显式加载都可删。见 [`api/config.md`](api/config.md)。
+`git(status)` / `completion(kind)` / `sys(kind)`(`cpu` / `mem`,状态栏用) / `enabled(on?)`。图标表在**核心**
+(`helix-js/src/icons.rs` + `runtime/icons/default.toml`,8 组 147 条)，所以**所有插件零依赖可用**。
+换主题/降级走 `helix.setup({ icons: { theme: "<name>", glyph_set: "nerd"|"ascii"|"none" } })`；
+`enabled(false)` 仍可用(等价 `glyph_set = "ascii"`)。主题文件：内置 `runtime/icons/<name>.toml`，
+用户 `<config>/runtime/icons/<name>.toml`；`:config-reload` 会重新应用。旧的
+`setup.plugins.icons.nerd_font` 仅作兼容映射。见 [`api/config.md`](api/config.md)。
 
 `helix.picker.define/run`(定义数据源,调起**原生 Picker**:nucleo 模糊匹配/滚动/预览/核心键位(插件可用源的 onKey 认领**核心不认识的**键);行格式数组或 `{cells, payload}` 分离;四个常用源 files/grep/buffers/symbols **本身就是 JS**(`plugins/examples/picker.js` 用 `helix.picker.define` 定义);核心只提供**注册表 + 分发**与**原生 UI**(nucleo 模糊匹配/滚动/预览/键位));`helix.set_theme`(scope 级实时覆盖)/`reset_theme`/`get_style`/`theme_info`/`set_theme_name`/`on("theme-change")`。
 

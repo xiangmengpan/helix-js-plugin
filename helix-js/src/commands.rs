@@ -412,7 +412,7 @@ pub(crate) fn js_load(
 }
 
 /// 加载脚本（含依赖递归）。依赖在脚本内 helix.plugin(name, { deps }) 声明：
-/// deps 是**加载参数数组** —— 写**插件名**（如 `["icons"]` → `icons/plugin.js`，见 docs/plugin-layout.md §3.4）
+/// deps 是**加载参数数组** —— 写**插件名**（如 `["other-plugin"]` → `other-plugin/plugin.js`，见 docs/plugin-layout.md §3.4）
 /// 或文件 key（如 `["lib/x.js"]`）。两者都经 `entry_keys` 解析，所以规则一致。
 ///
 /// **注意顺序**(现场核对代码,而非照抄旧注释):先 `eval_wrapped(脚本)` 收走它声明的 deps,

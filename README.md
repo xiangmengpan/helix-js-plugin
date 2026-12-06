@@ -171,8 +171,7 @@ helix.buffer.list(); helix.buffer.current(); helix.buffer.focus(id);
 // ── icons.* (core-owned single source; zero deps, no `deps` needed) ──
 helix.icons.file("src/main.rs"); helix.icons.dir(true); helix.icons.mode("normal");
 helix.icons.diagnostic("error"); helix.icons.git("M"); helix.icons.completion(3);
-helix.icons.enabled(false);  // turn all nerd-font icons off in one place
-                             // (or `[plugins.icons] nerd_font = false` in config.toml)
+helix.icons.enabled(false);  // 一处关掉全部 nerd font 图标(等价 setup.icons.glyph_set = "ascii")
 helix.pane_mode.current(); helix.pane_mode.keymap();  // mode + its key table (single source)
 
 // ── keymap.* (panel/popup key scopes — see “Plugin key scopes”) ──
@@ -362,9 +361,11 @@ at startup); `:config-reload` rebuilds the table and replays them.
 **Popups/Panels/Component tree**: `open_popup` (overlay modal; onKey returns close/handled/ignore) `open_panel` (side panel, layout-tree leaf) `close_panel` `move_panel` `el` (row/col/scroll/button/input). Pros: render + layout engine separated, dirty-cell diff; input is engine-authoritative (onChange auto callback). Cons: repeated open_popup replaces the previous one.
 
 **Icons** `icons.file/dir/mode/diagnostic/git/completion/sys/enabled` — the table lives in core, so
-plugins need no `deps`; `enabled(false)` (or `[plugins.icons] nerd_font = false`) turns nerd-font
-glyphs off in one place and callers fall back to text. `icons.sys("cpu"|"mem")` is what the statusline
-uses. Cons: glyph availability depends on the font — `sys` deliberately stays inside the Font Awesome range.
+plugins need no `deps`; `setup.icons.glyph_set = "ascii"` (or `enabled(false)`) turns nerd-font
+glyphs off in one place and callers fall back to text. Icon themes live in `runtime/icons/*.toml`;
+pick one with `helix.setup({ icons: { theme: "..." } })`. `icons.sys("cpu"|"mem")` is what the
+statusline uses. Cons: glyph availability depends on the font — `sys` deliberately stays inside the
+Font Awesome range.
 
 **Fuzzy matching** `fuzzy.session/run/drop` — in-process nucleo; keep a session when the candidate
 set is stable and only the query changes (≈25× faster than re-filtering). Cons: you own the lifecycle.
@@ -439,10 +440,9 @@ DRY_RUN=1 sh contrib/install-plugins.sh
 | `which-key/` | Key hints (Chinese/English): pane-mode tables, plus the active **plugin scope** (`:which-key`, or appended to any prefix-key hint) |
 | `tabbar/` | Layout tab bar demo (top slot, click to focus) |
 | `arsenal/` | Overlay marketplace window (`:arsenal`) — replaces the deprecated server-manager |
-| `icons/` | `[plugins.icons]` config only — the icon table itself lives in core (`helix.icons.*`) |
 | `tutor/` | `:tutor` — the tutorial (**the first feature moved out of core into a plugin**; content lives in `runtime/tutor`, the plugin opens it without binding a path) |
 | `layout/` | `:layout save\|load\|list\|delete <name>` — named layout sessions (**moved out of core into a plugin**; data API `helix.layout.*` lives in `helix-js`) |
-| `plugin/` | `:plugin list\|install\|remove\|update\|pin\|unpin\|reload\|status` — the plugin manager (**moved out of core**); it also provides the `helix.plugin.*` API |
+| `plugin-manager/` | `:plugin list\|status\|install\|remove\|update\|pin\|unpin\|reload\|doctor` — the plugin manager (**moved out of core**); it also provides the `helix.plugin.*` API |
 | `pane-open/` | `helix.pane.open({place, content})` — unified pane-creation entry (a thin shape over the existing `helix.split`) |
 | `examples/` | `picker.js` (defines the files/grep/buffers/symbols picker sources), `lsp-hover.js` |
 

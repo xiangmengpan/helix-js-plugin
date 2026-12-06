@@ -1,9 +1,6 @@
 // helix 插件入口（启动文件，helix 自动加载 ~/.config/helix/init.js）：
 // 只列功能插件,**全部按名字点名**(裸名 → <name>/plugin.js,见 docs/plugin-layout.md §3.3)。
-// icons 只剩 [icons] 的 define_config,所以在这显式加载一次;各功能插件用 helix.icons.* 零依赖。
 // 目录分层：plugins/lib（共享层）· plugins/features（功能插件）。
-// 图标配置模块([icons] nerd_font 的 define_config 在它里面)——显式加载一次。
-// 各功能插件已不再依赖它:需要图标直接用 helix.icons.*(核心单一来源)。
 // ── 插件加载包装:单个插件失败**不应**拖垮整个 init.js ──
 // (实测事故:某条 load 抛错 → init.js 整体失败 → 下面所有插件都不加载,
 //  于是一次版本错配变成"插件全灭"。Neovim 也不会因一个插件报错就让其余全不加载。)
@@ -17,7 +14,6 @@ function safe_load(p) {
   }
 }
 
-safe_load("icons");
 safe_load("tutor");
 safe_load("layout");
 safe_load("plugin-manager");
@@ -30,10 +26,9 @@ safe_load("dapui");       // 调试 UI(变量树/REPL/断点/状态栏段);右�
 safe_load("filetree");
 
 // 方案 3 可选：状态栏 mode 图标（整行替换默认状态栏，默认不启用）
-// const icons = helix.load("icons");
 // helix.set_statusline(({ mode, path }) => {
 //   const name = path ? path.split("/").pop() : "";
-//   return (icons.getModeIcon(mode) + " " + name).trim();
+//   return (helix.icons.mode(mode) + " " + name).trim();
 // });
 
 // 可选键位绑定（默认不绑，避免与既有键位冲突）

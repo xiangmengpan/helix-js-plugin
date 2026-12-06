@@ -497,7 +497,7 @@ impl Config {
 
     /// 把 init.js 里 `helix.setup({...})` 的 JSON 叠加到**已解析的 config.toml 之上**。
     ///
-    /// 语义：init.js 优先（后应用）。支持 `editor` / `keys` / `theme` / `plugins` /
+    /// 语义：init.js 优先（后应用）。支持 `editor` / `keys` / `theme` / `icons` / `plugins` /
     /// `logging` / `languages` / `language-servers` / `grammars` / `use-grammars`；
     /// 其余顶层键**明确报错**（拼错可见，不静默半应用）。语言/语法段不在 `Config`
     /// 里消费，只转交给语言 loader 与 `-g fetch/build`。
@@ -522,6 +522,7 @@ impl Config {
                     "editor"
                         | "keys"
                         | "theme"
+                        | "icons"
                         | "plugins"
                         | "logging"
                         | "languages"
@@ -534,7 +535,7 @@ impl Config {
         if !unknown.is_empty() {
             return Err(ConfigLoadError::InitSetup(format!(
                 "init.js setup: 未知顶层键 {unknown:?} ⇒ 已拒绝\
-                 （支持 editor/keys/theme/plugins/logging/languages/language-servers/grammars/use-grammars）"
+                 （支持 editor/keys/theme/icons/plugins/logging/languages/language-servers/grammars/use-grammars）"
             )));
         }
 
@@ -618,7 +619,7 @@ impl Config {
         Ok(())
     }
 
-    /// 当前最终配置的 JSON 视图（editor / keys / theme / plugins / logging）。
+    /// 当前最终配置的 JSON 视图（editor / keys / theme / icons / plugins / logging）。
     ///
     /// 只用于 `:config-explain` / `:config-migrate`；不包含 `languages`（语言 loader
     /// 是独立的一套，见 `init_language_setup`）。
@@ -639,6 +640,9 @@ impl Config {
 
         if let Some(theme) = &self.theme {
             out.insert("theme".to_string(), theme_to_json(theme));
+        }
+        if let Some(icons) = self.init_setup.as_ref().and_then(|s| s.get("icons")) {
+            out.insert("icons".to_string(), icons.clone());
         }
         if let Some(plugins) = &self.plugins {
             out.insert(
@@ -1019,6 +1023,23 @@ mod tests {
             cfg.editor.scrolloff,
             helix_view::editor::Config::default().scrolloff,
             "拒绝时不应半应用已知键"
+        );
+    }
+
+    #[test]
+    fn init_setup_accepts_icons_section() {
+        let mut cfg = Config::load_test("");
+        cfg.apply_init_setup(&serde_json::json!({
+            "icons": { "theme": "default", "glyph_set": "ascii" }
+        }))
+        .unwrap();
+        let setup = cfg.init_setup.as_ref().expect("init_setup 已保存");
+        assert_eq!(setup["icons"]["theme"].as_str(), Some("default"));
+        assert_eq!(setup["icons"]["glyph_set"].as_str(), Some("ascii"));
+        assert_eq!(
+            cfg.as_json()["icons"]["glyph_set"].as_str(),
+            Some("ascii"),
+            ":config-migrate 不应丢掉 icons"
         );
     }
 

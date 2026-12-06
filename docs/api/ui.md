@@ -246,14 +246,14 @@ helix.set_statusline(
 
 ### `helix.set_buffer_icon(fn)`
 
-`fn(path) -> string | null`:bufferline/文件树图标(建议从 `lib/icons.js` 取)。**优缺点**：优点：load 即注册;null 无图标。局限：只返回字符,无样式。
+`fn(path) -> string | null`:bufferline/文件树图标(核心默认用 `helix.icons.file(path)`,一般不必覆盖)。**优缺点**：优点：load 即注册;null 无图标。局限：只返回字符,无样式。
 
 ### `helix.set_completion_icon(fn)` / `helix.set_completion_render(fn)`
 
 kind 列图标钩子 + 候选行渲染钩子(详见 plugin-api §2「弹窗 / 组件树 / 面板 / 界面定制」):
 
 ```js
-helix.set_completion_icon((k) => icons.getCompletionKindIcon(k));  // 轻量,每行一个字符
+helix.set_completion_icon((k) => helix.icons.completion(String(k)));  // 轻量,每行一个字符
 helix.set_completion_render((ctx) => [                             // 整行 JS 画
   { type: "text", text: `${ctx.label}  ${ctx.kind}`, style: "ui.completion" },
 ]);

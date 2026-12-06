@@ -32,7 +32,7 @@ helix.setup({
 });
 ```
 
-- 支持的顶层键：`editor` / `keys` / `theme` / `plugins` / `logging` / `languages` / `language-servers` / `grammars` / `use-grammars`；其它键直接报错。
+- 支持的顶层键：`editor` / `keys` / `theme` / `icons` / `plugins` / `logging` / `languages` / `language-servers` / `grammars` / `use-grammars`；其它键直接报错。
 - **`init.js` 一旦存在，它就是唯一配置入口**：只使用内置默认 + `helix.setup`，
   不再读取 `config.toml` 或 workspace `.helix/config.toml`。
 - 没有 `init.js` 时才保留 legacy 兼容路径：
@@ -70,7 +70,7 @@ helix.setup({
 | `:config-migrate` | 预览当前生效配置对应的 `helix.setup({...})`；`write` 子命令写入 `init.js` 并自动备份 |
 | `:config-migrate write` | 写入 `~/.config/helix/init.js`；已存在时先备份为 `init.js.bak.<时间戳>` |
 
-- `:config-explain` 支持 `editor` / `keys` / `theme` / `plugins` / `logging`。
+- `:config-explain` 支持 `editor` / `keys` / `theme` / `icons` / `plugins` / `logging`。
   `init.js` 模式下来源为 `init.js` / `内置默认`；legacy 模式下才可能显示
   受信任 workspace `.helix/config.toml` 或全局 `config.toml`。
   `logging` 与 `editor.workspace-trust` 只认用户级配置；workspace 的 `[plugins]` 会整段替换全局。
@@ -81,7 +81,7 @@ helix.setup({
   `~/.config/helix/init.js`。已有 `init.js` 会先复制成 `init.js.bak.<时间戳>`，但原文件里的
   `helix.start(...)` / `helix.load(...)` 等命令式代码需要从备份手动合并回来。
   导出的是“当前最终值”（已经包含已生效的 init.js），但只覆盖
-  `editor` / `keys` / `theme` / `plugins` / `logging`；`languages` / `grammars`
+  `editor` / `keys` / `theme` / `icons` / `plugins` / `logging`；`languages` / `grammars`
   不会自动导出，仍需保留在 `languages.toml` 或手写进 setup。
 - `:config-check` 失败时只写状态栏错误，不改变当前配置；适合改完 `init.js` 后先验证再 `:config-reload`。
 
@@ -187,8 +187,8 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
   现状:which-key、statusline、dashboard、picker-ui、terminal(每次开终端时取)。
 - **加载时缓存一份**(模块顶层 `const CFG = helix.get_config(...)`):改完配置要 `:plugin-reload`
   脚本才会重取。现状:filetree、tabbar。
-- 特例:`icons` 的 `nerd_font` 在脚本加载时**应用一次**(`helix.icons.enabled(...)`),
-  `:config-reload` 不重推 —— 要 `:plugin-reload`。
+- 特例:`icons` 走 `helix.setup({ icons: { theme, glyph_set } })`，核心直接应用，`:config-reload` 后生效；
+  旧的 `setup.plugins.icons.nerd_font` 仅作兼容映射（`false` → `glyph_set = "ascii"`）。
 
 > 写新插件时优先"现取":用户改完 `init.js`（legacy 为 `config.toml`）+ `:config-reload` 就该看到效果。
 
@@ -200,7 +200,6 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 |---|---|
 | `[plugins.dashboard]` | `enabled` / `logo` / `width` / `height` |
 | `[plugins.filetree]` | `show_hidden` / `filter` / `git_status` / `persist` / `max_panels` / `close_on_esc`（详见 [`superpowers/specs/2026-11-02-filetree-search-design.md`](../superpowers/specs/2026-11-02-filetree-search-design.md) §12） |
-| `[plugins.icons]` | `nerd_font` |
 | `[plugins.picker-ui]` | `max_items` / `width` / `height` |
 | `[plugins.statusline]` | `left` / `center` / `right`(段名数组)· `zones`(比例数组)· `corners` |
 | `[plugins.tabbar]` | `max_labels` |
