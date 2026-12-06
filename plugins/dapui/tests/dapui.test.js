@@ -45,7 +45,9 @@ function make_host(opts) {
     ran_async: [],
   };
   const host = {
-    plugin() {},
+    plugin(name, opts) {
+      calls.plugin = { name, opts };
+    },
     define_config() {},
     get_config() {
       return o.cfg || {};
@@ -184,6 +186,7 @@ function make_host(opts) {
       sessions: () => (o.sessions ? o.sessions() : []),
       stack_frames: (thread, id) => {
         calls.frames.push([thread, id]);
+        if (o.stack_frames) return o.stack_frames(thread);
         return Promise.resolve(o.frames ? o.frames(thread) : []);
       },
       scopes: (frame) => {
@@ -1753,4 +1756,45 @@ test('ask_multi / ask_choice 委托核心列表（窗口化与键位都在核心
   assert.equal(calls.dialog.multi, false);
   calls.dialog.on_pick(['x']);
   assert.equal(picked, 'x');
+});
+
+test('onUnload:撤销只读/布局/装饰并清状态', async () => {
+  const { calls, api } = load({
+    cfg: { auto_open: false, perspective: true, readonly_on_stop: 'all' },
+    sessions: () => [stopped],
+    layout_get: () => '{"tree":"saved"}',
+    frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
+    scopes: () => [],
+  });
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  assert.ok(api.T.ctx, 'stop 后应有 ctx');
+  assert.ok(calls.plugin.opts.onUnload, '插件应声明 onUnload');
+  calls.plugin.opts.onUnload();
+  assert.deepEqual(
+    calls.ran.filter((x) => x.startsWith('readonly')),
+    ['readonly:true:all', 'readonly:false:all'],
+    'onUnload 应撤销只读'
+  );
+  assert.deepEqual(calls.layout, ['get', 'restore:{"tree":"saved"}'], 'onUnload 应恢复布局');
+  assert.equal(api.T.ctx, null, 'onUnload 应清 ctx');
+});
+
+test('迟到的 stack_frames 不覆盖 continued 后的状态', async () => {
+  let resolve_frames;
+  const pending = new Promise((r) => (resolve_frames = r));
+  const { calls, api } = load({
+    cfg: { auto_open: false },
+    sessions: () => [stopped],
+    stack_frames: () => pending,
+  });
+  calls.handlers['dap-stopped']();
+  await tick(); // 请求已发，仍在 pending
+  calls.handlers['dap-continued'](); // epoch++ / ctx=null
+  resolve_frames([{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }]);
+  await tick();
+  await tick();
+  assert.equal(api.T.ctx, null, 'continued 之后旧帧响应必须丢弃');
+  assert.equal(api.T.nodes.length, 0, '树不应被旧响应重新填充');
 });

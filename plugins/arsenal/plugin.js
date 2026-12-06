@@ -27,6 +27,13 @@ helix.plugin("arsenal", {
   permissions: { process: true },
   // v2：行内进度条 / 取消 / 接线反馈 / 打开即查更新 / 版本列表 / 语言过滤 / 自检·日志·复制
   version: "2.0",
+  onUnload: () => {
+    // 弹层由核心按属主回收；这里只清本地状态（在途 task 无法取消，但不再更新 UI）。
+    S.popup = null;
+    S.busy = null;
+    S.row_busy = {};
+    S.marks.clear();
+  },
 });
 
 const ST_W = 14; // 状态列宽(列数);行右锚贴框内右缘

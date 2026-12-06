@@ -14,6 +14,9 @@ helix.plugin("plugin-manager", {
   version: "0.1",
   schema_version: 1,
   permissions: { process: true, fs_read: true, fs_write: true },
+  onUnload: () => {
+    if (typeof restore_plugin_api === "function") restore_plugin_api();
+  },
 });
 
 /// 能力清单查询(`helix.permissions()`):git 操作需要 `process`。
@@ -499,6 +502,20 @@ helix.register_command("plugin", () => {
 // ── 兼容层:原生 `helix.plugin` 对象可挂/可覆盖既有属性 ──
 // 迁移后由 JS 侧提供这三个入口 ⇒ **公开 API `helix.plugin.*` 不变更** ✓
 // `__hx_shim` 供测试断言"走的确实是 JS 兼容层"(否则分不清新旧实现)。
+const PREV_PLUGIN_API = {
+  install: helix.plugin.install,
+  update: helix.plugin.update,
+  remove: helix.plugin.remove,
+};
+function restore_plugin_api() {
+  for (const k of ["install", "update", "remove"]) {
+    if (PREV_PLUGIN_API[k] === undefined) {
+      try { delete helix.plugin[k]; } catch (e) {}
+    } else {
+      helix.plugin[k] = PREV_PLUGIN_API[k];
+    }
+  }
+}
 helix.plugin.install = (arg) => runOp("install", arg);
 helix.plugin.update = (name) => runOp("update", name);
 helix.plugin.remove = (name) => runOp("remove", name);

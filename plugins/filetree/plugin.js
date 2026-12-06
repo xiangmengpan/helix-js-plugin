@@ -15,8 +15,8 @@ helix.plugin("filetree", {
     // 内核不做猜测性清理：写盘 + 释放每个实例的 nucleo 会话都自己来
     if (typeof save_state === "function") save_state();
     if (typeof G !== "undefined" && G.panels) {
-      for (const panel of G.panels.values()) {
-        if (typeof drop_flat === "function") drop_flat(panel);
+      for (const panel of Array.from(G.panels.values())) {
+        if (typeof dispose_panel === "function") dispose_panel(panel);
       }
     }
   },
@@ -1429,8 +1429,8 @@ function open_panel(root) {
     onKey: make_key(panel),
     // 布局恢复 / `:plugin-reload` 关掉面板时也要摘注册表（以前没有 onClose ⇒ 状态留尸）
     onClose: () => {
-      G.panels.delete(panel.id);
-      if (G.active === panel.id) G.active = null;
+      save_state(); // 先把当前展开/过滤写盘，再丢状态
+      dispose_panel(panel);
     },
   });
   G.panels.set(panel.id, panel);
@@ -1453,16 +1453,15 @@ function make_key(panel) {
   };
 }
 
-function close_panel(target) {
-  const panel = target || target_panel() || first_panel();
-  if (!panel) return;
-  save_state(); // 必须在清状态之前：展开集合来自当前的树（此刻它还在注册表里）
-  // ⚠️ id 必须**先取下来**：下面会把 `panel.id` 置空，若之后再 `G.panels.delete(panel.id)`
-  // 删的是 `null` 键 ⇒ 真条目泄漏 ⇒ `toggle_panel` 永远走"关"分支，面板再也打不开
-  // （2026-11-03 实测：Esc 关闭后 `:filetree` 无效且状态栏无任何提示）。
+/// 面板的统一回收：摘注册表、清搜索态、释放 nucleo 会话。
+/// `close_panel` / 核心触发的 `onClose` / `onUnload` 都走这里。
+function dispose_panel(panel) {
   const id = panel.id;
   panel.id = null;
-  if (id !== null) helix.close_panel(id);
+  if (id !== null) {
+    G.panels.delete(id);
+    if (G.active === id) G.active = null;
+  }
   // 关面板丢掉搜索态与全库索引：下次打开不应该还停在半截的过滤里，
   // 也不应该让一个 nucleo 会话（可能几万条）悬着
   panel.mode = "tree";
@@ -1471,10 +1470,19 @@ function close_panel(target) {
   panel.pre_query = null;
   panel.grep = null;
   drop_flat(panel);
-  if (id !== null) {
-    G.panels.delete(id);
-    if (G.active === id) G.active = null;
-  }
+}
+
+function close_panel(target) {
+  const panel = target || target_panel() || first_panel();
+  if (!panel) return;
+  save_state(); // 必须在清状态之前：展开集合来自当前的树（此刻它还在注册表里）
+  // ⚠️ id 必须**先取下来**：下面会把 `panel.id` 置空，若之后再 `G.panels.delete(panel.id)`
+  // 删的是 `null` 键 ⇒ 真条目泄漏 ⇒ `toggle_panel` 永远走"关"分支，面板再也打不开
+  // （2026-11-03 实测：Esc 关闭后 `:filetree` 无效且状态栏无任何提示）。
+  const id = panel.id;
+  if (id !== null) helix.close_panel(id);
+  // 核心关闭会触发 onClose；再调一次是幂等的（id 已是 null）。
+  dispose_panel(panel);
 }
 
 // `:filetree` 语义（§4.3）：无 → 开；有 → 关**目标**实例（active；只剩一个时就是它）
@@ -2257,6 +2265,7 @@ if (typeof module !== "undefined" && module.exports) {
     sort_entries, visible_rows, make_tree, rel_parts, find_node, find_parent,
     collect_expanded, shq, G, new_panel, render_with, reveal, open_panel, window_rows, scroll_top,
     target_panel, panel_for_path, first_panel, close_panel,
+    dispose_panel,
     state_encode, state_decode, save_state, load_state, state_for_root,
     // 搜索（纯逻辑；refresh_find/enter_find 依赖 helix 状态，不导出）
     match_name, filter_rows, highlight_segments, rows_for_view, flat_items, drop_flat,

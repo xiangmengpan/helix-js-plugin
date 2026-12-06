@@ -15,9 +15,22 @@ helix.plugin("dapui", {
   deps: [],
   version: "0.2",
   schema_version: 1,
-  // process: 起 adapter 子进程 + 读 `$HOME`（历史文件路径要绝对路径）
   // fs_read/fs_write: 只用于 `~/.cache/helix/dapui-repl-history`（REPL 历史持久化）
-  permissions: { process: true, fs_read: true, fs_write: true },
+  // adapter 子进程由核心 `helix.dap.launch` 起，插件自己不 spawn ⇒ 不需要 process。
+  permissions: { fs_read: true, fs_write: true },
+  onUnload: () => {
+    // 核心只按属主回收命令/事件/面板/键位；只读、布局、虚拟文本必须自己回滚。
+    clear_readonly();
+    restore_perspective();
+    clear_decorations();
+    T.ctx = null;
+    T.epoch++;
+    reset_tree();
+    T.panel_id = null;
+    B.panel_id = null;
+    AUTO.tree = false;
+    AUTO.bottom = false;
+  },
 });
 
 helix.define_config("dapui", {
@@ -151,6 +164,8 @@ const T = {
   filter: "",
   /** 上次 `dap-exited` 的退出码（`terminated` 时决定要不要留着 Output） */
   exit: null,
+  /** 异步请求代次：`continued/terminated/新 stop` 递增，迟到的栈帧响应直接丢弃 */
+  epoch: 0,
 };
 
 /** 调试视角：停止时记住布局 JSON，继续/结束时恢复。 */
@@ -204,6 +219,8 @@ const B = {
   output: [],
   /** 是否跟随尾部 */
   follow: true,
+  /** Output 页滚动偏移（0 = 跟随尾部）；显式初始化，避免空页按 k 得到 NaN */
+  scroll: 0,
   /** 断点 tab 的光标（在 `bp_list()` 里的下标） */
   bp_cursor: 0,
 };
@@ -467,6 +484,7 @@ function load_roots(opts) {
   watches_load(); // 首次建树时把持久化的监视表达式读进来
   const session = active_session();
   const keep = (opts && opts.keep) || {};
+  const epoch = ++T.epoch;
   reset_tree();
   if (!session || session.thread === null || session.thread === undefined) {
     T.ctx = null;
@@ -485,6 +503,8 @@ function load_roots(opts) {
   helix.dap
     .stack_frames(thread)
     .then((frames) => {
+      // 期间 continued/terminated/新 stop 都会递增 epoch ⇒ 旧响应直接丢弃。
+      if (epoch !== T.epoch || !T.ctx) return;
       const list = frames || [];
       // just-my-code：**单步**落到工作区外的源码（std/core/系统库）就自动 stepOut。
       // 只对 `reason === "step"` 生效 —— 断点/异常停在库里时必须原地停住给你看。
@@ -1460,6 +1480,7 @@ function open_tree(auto) {
     onKey: key_tree,
     focusable: true,
     onClose: () => {
+      AUTO.tree = false;
       T.panel_id = null;
     },
   });
@@ -2206,6 +2227,7 @@ function open_bottom(tab, auto) {
     onKey: key_bottom,
     focusable: true,
     onClose: () => {
+      AUTO.bottom = false;
       B.panel_id = null;
     },
   });
@@ -2481,6 +2503,7 @@ function is_active_event(payload) {
 
 helix.on("dap-continued", (payload) => {
   if (!is_active_event(payload)) return;
+  T.epoch++;
   clear_readonly();
   restore_perspective();
   refresh_breakpoint_marks();
@@ -2491,6 +2514,7 @@ helix.on("dap-continued", (payload) => {
 
 helix.on("dap-terminated", (payload) => {
   if (!is_active_event(payload)) return;
+  T.epoch++;
   clear_readonly();
   restore_perspective();
   refresh_breakpoint_marks();
