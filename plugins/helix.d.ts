@@ -10,6 +10,8 @@
 //
 // 依据:helix-js/src/lib.rs 绑定注册表 + docs/plugin-api.md + docs/api/*.md。
 
+/// <reference path="./helix.editor.d.ts" />
+
 declare const helix: Helix;
 declare const TABBAR_ID: number;
 
@@ -1065,7 +1067,7 @@ interface HelixPlugin {
  */
 interface HelixSetup {
   /** 与 `[editor]` 相同的编辑器配置（kebab-case 键）。 */
-  editor?: Record<string, unknown>;
+  editor?: HelixEditorConfig;
   /** 静态键位表；`:command` 形式或内置命令名。 */
   keys?: Partial<
     Record<"normal" | "insert" | "select" | "debug", Record<string, string>>

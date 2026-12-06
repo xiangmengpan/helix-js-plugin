@@ -101,6 +101,20 @@ helix.setup({
 
 `:config-open` 打开 `init.js`；只有 legacy `config.toml` 时打开 `config.toml` 并提示 `:config-migrate write`；两者都不存在时创建最小 `init.js` 模板。
 
+### 0.3 `editor` 字段的类型补全
+
+`plugins/helix.editor.d.ts` 由核心的 `helix_view::editor::Config` 自动生成，提供 `helix.setup({ editor: ... })` 的字段/嵌套补全。改了 Rust 的 editor 配置字段后运行：
+
+```text
+cargo xtask gen-editor-types
+```
+
+检查是否过期：
+
+```text
+cargo xtask gen-editor-types --check
+```
+
 插件在加载时**声明**自己的配置项,用户在 `config.toml` 的 `[plugins.<name>]` 段**覆盖**;
 默认值的注入、类型校验、以及"插件(重)加载后重建合并结果"都由核心负责。
 

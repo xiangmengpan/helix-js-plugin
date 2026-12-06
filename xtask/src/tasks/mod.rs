@@ -15,6 +15,7 @@
 mod api;
 mod api_describe;
 mod docgen;
+mod gen_editor_types;
 mod highlight;
 mod indent;
 mod install_plugins;
@@ -83,6 +84,14 @@ pub const TASKS: &[Task] = &[
                capability checkpoints** with the JS API registered from Rust\n\
                (helix-js/src/lib.rs · icons.rs · commands.rs); fails on drift.\n\
                Requires `node` on PATH.",
+    },
+    Task {
+        name: "gen-editor-types",
+        run: gen_editor_types::run,
+        help: "Generate plugins/helix.editor.d.ts (HelixEditorConfig) from\n\
+               helix-view/src/editor.rs Config via serde_json. Run after changing\n\
+               editor config fields; the file is checked into the repo.\n\
+               Usage: gen-editor-types [--check]",
     },
     Task {
         name: "install-plugins",

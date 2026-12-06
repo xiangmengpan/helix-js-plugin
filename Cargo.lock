@@ -5061,6 +5061,7 @@ dependencies = [
  "helix-term",
  "helix-view",
  "ropey",
+ "serde_json",
  "toml",
 ]
 
