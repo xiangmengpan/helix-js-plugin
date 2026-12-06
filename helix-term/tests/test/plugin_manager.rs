@@ -28,6 +28,15 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
         )?;
         std::fs::write(proot.path().join(name).join("plugin.js"), "")?;
     }
+    // keymap 指向一个从没注册的命令 → doctor 应报“未注册”（绑了也按不出东西）
+    std::fs::create_dir_all(proot.path().join("keymap-a"))?;
+    std::fs::write(
+        proot.path().join("keymap-a/plugin.json"),
+        r#"{"name":"keymap-a","activationEvents":["onStartup"],
+            "contributes":{"commands":["ghost-cmd"],
+            "keymaps":[{"mode":"normal","key":"space g","command":"ghost-cmd"}]}}"#,
+    )?;
+    std::fs::write(proot.path().join("keymap-a/plugin.js"), "")?;
 
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("r.txt");
@@ -79,6 +88,10 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
                         status.as_ref().contains("plugin doctor")
                             && status.as_ref().contains("dup-cmd"),
                         ":plugin doctor 应报告跨 manifest 的命令冲突,实得 {status}"
+                    );
+                    assert!(
+                        status.as_ref().contains("ghost-cmd") && status.as_ref().contains("未注册"),
+                        ":plugin doctor 应报告 keymap 指向未注册命令,实得 {status}"
                     );
                 }),
             ),

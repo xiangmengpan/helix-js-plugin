@@ -215,7 +215,7 @@ const B = {
   pos: -1,
   /** REPL 转录（回显 / 结果 / 报错） */
   transcript: [],
-  /** DAP output 环形缓冲（上限 500） */
+  /** DAP output 环形缓冲（每条带会话 id；渲染时只取当前会话 + 全局构建输出） */
   output: [],
   /** 是否跟随尾部 */
   follow: true,
@@ -1632,35 +1632,50 @@ function repl_push(text, style) {
   if (B.transcript.length > OUTPUT_CAP) B.transcript.shift();
 }
 
-/// 每个 channel 的**未完成行**（adapter 的输出块可能不含结尾换行）。
+/// 每个 `会话:channel` 的**未完成行**（adapter 的输出块可能不含结尾换行）。
 const OUT_PARTIAL = new Map();
 
+/// 输出总上限（所有会话共享，保持原来的 500 行环形缓冲语义）。
+const OUTPUT_TOTAL_CAP = OUTPUT_CAP;
+
 /** 追加一段原始输出：按 `\n` 拆行；最后一段（可能是半行）留着等下一块。 */
-function output_feed(chunk, category, style) {
+function output_feed(chunk, category, style, sid) {
   // **CRLF 归一**：adapter 常给 `line0\r\nline1\r\n`；若把 `\r` 留在行里，
   // 面板 draw.text 画出来时光标会被拉回行首 ⇒ 后画的字覆盖前面的（看着像"没换行/乱码"）。
   const text = String(chunk || "").replace(/\r\n/g, "\n").replace(/\r/g, "");
   if (!text) return;
-  const key = category || "stdout";
+  const key = `${sid || 0}:${category || "stdout"}`;
   const buf = (OUT_PARTIAL.get(key) || "") + text;
   const parts = buf.split("\n");
   const tail = parts.pop(); // 末尾可能是没写完的一行
-  for (const line of parts) output_push(line, style);
+  for (const line of parts) output_push(line, style, sid);
   OUT_PARTIAL.set(key, tail || "");
 }
 
 /** 会话结束/切页时把缓存里的半行刷出来（否则最后一行会丢）。 */
 function output_flush() {
   for (const [key, tail] of OUT_PARTIAL) {
-    if (tail) output_push(tail, key === "stderr" ? "error" : null);
+    if (tail) {
+      const sep = key.indexOf(":");
+      const sid = Number(key.slice(0, sep)) || 0;
+      output_push(tail, key.slice(sep + 1) === "stderr" ? "error" : null, sid);
+    }
   }
   OUT_PARTIAL.clear();
 }
 
-function output_push(text, style) {
-  B.output.push({ text, style: style || null });
-  if (B.output.length > OUTPUT_CAP) B.output.shift();
+function output_push(text, style, sid) {
+  B.output.push({ text, style: style || null, sid: sid || 0 });
+  if (B.output.length > OUTPUT_TOTAL_CAP) B.output.shift();
   if (B.follow) B.scroll = 0;
+}
+
+/// 当前应该显示的输出：当前会话 + 全局（id 0，构建/启动器输出）。
+/// 没有活动会话时保留全部 —— 进程刚退出还要能回看崩溃输出。
+function visible_output() {
+  const s = active_session();
+  if (!s) return B.output;
+  return B.output.filter((e) => e.sid === 0 || e.sid === s.id);
 }
 
 /**
@@ -1983,14 +1998,15 @@ function render_bottom(focus, ctx) {
       style: "ui.help",
     });
   } else {
-    const start = Math.max(0, B.output.length - body_h - B.scroll);
-    const lines = B.output.slice(start, start + body_h);
+    const out = visible_output();
+    const start = Math.max(0, out.length - body_h - B.scroll);
+    const lines = out.slice(start, start + body_h);
     for (let i = 0; i < lines.length; i++) {
       helix.draw.text(0, 2 + i, helix.text.truncate(lines[i].text, w), {
         style: lines[i].style,
       });
     }
-    if (B.output.length === 0) {
+    if (out.length === 0) {
       helix.draw.text(0, 2, "(no output yet)", { style: "ui.virtual" });
     }
   }
@@ -2175,7 +2191,7 @@ function key_bottom(key) {
   switch (key.name) {
     case "Up":
     case "k":
-      B.scroll = Math.min(Math.max(0, B.output.length - 1), B.scroll + 1);
+      B.scroll = Math.min(Math.max(0, visible_output().length - 1), B.scroll + 1);
       B.follow = false;
       return "handled";
     case "Down":
@@ -2184,7 +2200,7 @@ function key_bottom(key) {
       if (B.scroll === 0) B.follow = true;
       return "handled";
     case "g":
-      B.scroll = Math.max(0, B.output.length - 1);
+      B.scroll = Math.max(0, visible_output().length - 1);
       B.follow = false;
       return "handled";
     case "G":
@@ -2227,6 +2243,8 @@ function open_bottom(tab, auto) {
     side: "bottom",
     rail: true,
     size: bottom_rows(),
+    // 底部面板同样挂 dapui 作用域：徽标一致，且 Esc 有核心兜底（REPL 里 Esc 仍由 onKey 语义优先）。
+    scope: SCOPE,
     render: render_bottom,
     onKey: key_bottom,
     focusable: true,
@@ -2470,8 +2488,12 @@ function clear_readonly() {
 // 只认 `kind === "created"`（`running` 那种在 continue 之后也会发，清空会误伤）。
 helix.on("dap-session", (payload) => {
   if (!payload || payload.kind !== "created") return;
-  B.output.length = 0;
-  OUT_PARTIAL.clear();
+  // 只清这个会话自己的旧输出（id 可能被 adapter 复用）；别的会话和全局构建输出留着。
+  const sid = payload.id || 0;
+  B.output = B.output.filter((e) => e.sid !== sid);
+  for (const key of Array.from(OUT_PARTIAL.keys())) {
+    if (Number(key.slice(0, key.indexOf(":"))) === sid) OUT_PARTIAL.delete(key);
+  }
 });
 
 helix.on("dap-stopped", (payload) => {
@@ -2582,8 +2604,9 @@ helix.on("dap-breakpoints", () => {
 helix.on("dap-output", (payload) => {
   if (!payload) return;
   const style = payload.category === "stderr" ? "error" : null;
-  // 逐行喂（adapter 的输出块里可能有多行，也可能只有半行）
-  output_feed(payload.output, payload.category, style);
+  // 逐行喂（adapter 的输出块里可能有多行，也可能只有半行）；按会话 id 分桶，
+  // 多会话时切到哪个会话就只看哪个会话的输出（构建输出 id=0，永远可见）。
+  output_feed(payload.output, payload.category, style, payload.id || 0);
   // 构建输出是**流式**来的：第一行到达就把底部切到 Output（否则用户看不到进度，
   // 会以为 `:debug-start` 卡死）。只在还没开面板时动，不抢焦点。
   if (payload.category === "build" || payload.category === "stderr") {
@@ -2676,6 +2699,7 @@ helix.export({
   toggle_tree,
   open_bottom,
   close_bottom,
+  visible_output,
   refresh: load_roots,
   render_tree,
   flatten,

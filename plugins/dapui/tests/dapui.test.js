@@ -786,6 +786,33 @@ test('Output: 多行块按行拆开、半行拼接、环形上限', () => {
   assert.equal(api.B.follow, true, 'G 回尾部并恢复跟随');
 });
 
+test('Output: 多会话按 id 隔离，构建输出（id=0）全局可见', () => {
+  let active = { ...stopped, id: 1 };
+  const other = { ...stopped, id: 2, active: false };
+  const { calls, api } = load({ cfg: {}, sessions: () => [active, other] });
+  api.open_bottom('output');
+  calls.handlers['dap-output']({ id: 1, output: 'one\n' });
+  calls.handlers['dap-output']({ id: 2, output: 'two\n' });
+  calls.handlers['dap-output']({ id: 0, category: 'build', output: 'build\n' });
+  assert.deepEqual(api.visible_output().map((l) => l.text), ['one', 'build']);
+
+  // 切到另一个会话 ⇒ 只换掉会话行，构建输出仍在
+  active = { ...other, active: true };
+  assert.deepEqual(api.visible_output().map((l) => l.text), ['two', 'build']);
+
+  // 新会话 created 只清它自己的旧行，不碰别的
+  calls.handlers['dap-session']({ kind: 'created', id: 2 });
+  assert.deepEqual(api.visible_output().map((l) => l.text), ['build']);
+  assert.ok(api.B.output.some((l) => l.text === 'one'));
+});
+
+test('底部面板挂 dapui 作用域', () => {
+  const { calls, api } = load({ cfg: {}, sessions: () => [] });
+  api.open_bottom('output');
+  const bottom = calls.panels.find((p) => p.side === 'bottom');
+  assert.equal(bottom.scope, 'dapui');
+});
+
 test('Output: stderr 用 error 样式', () => {
   const { calls, api } = load({ cfg: {}, sessions: () => [stopped] });
   calls.handlers['dap-output']({ id: 1, category: 'stderr', output: 'boom\n' });

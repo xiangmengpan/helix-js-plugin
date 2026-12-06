@@ -594,7 +594,19 @@ const G = {
   show_hidden: CFG.show_hidden === true, // 初值取 [plugins.filetree] show_hidden;H 切换
   follow: true,        // F 切换：buffer-open 时自动定位当前文件
   last_cwd: null,      // cwd-change 时判断"哪些实例的 root 就是旧 cwd"
+  // 视图缓存版本：任何结构变化（展开/折叠/换根/重读目录/git/诊断）都要 bump，
+  // 否则 `rows_for_view` 会把上一种视图的行返回给下一次按键/渲染。
+  tree_version: 0,
+  diag_version: 0,
 };
+
+function bump_tree_version() {
+  G.tree_version++;
+}
+
+function bump_diag_version() {
+  G.diag_version++;
+}
 // 首次 `cwd-change` 不能把显式 root 的面板全重置：用启动 cwd 作为基线。
 G.last_cwd = typeof helix !== "undefined" && helix.cwd ? helix.cwd() || null : null;
 
@@ -613,7 +625,9 @@ function new_panel(root) {
     flat: null,        // 全库索引 { root, items, loading, error, sid, cache_key, cache_rows }
     grep: null,        // 内容搜索结果 { groups, loading, error, seq }
     git: null,         // Map<绝对路径, 单字母>（每个 root 一份：两个实例可能是两个仓库）
+    git_version: 0,    // git 状态更新序号（视图缓存 key 的一部分）
     eager_done: false, // 本根是否已做过一次"补加载"（eager_load_once；换根/刷新后重置）
+    view_cache: null,  // { key, rows }：rows_for_view 的结果缓存（按下面 view_cache_key 失效）
   };
 }
 
@@ -681,6 +695,7 @@ function ensure_children(node, quiet) {
       expanded: false,
       children: null,
     }));
+    bump_tree_version();
   }
   return node.children;
 }
@@ -782,9 +797,48 @@ function flat_rows(panel) {
   return rows;
 }
 
+// 视图缓存 key：所有会影响行内容/顺序的东西都进 key。
+// `rows_for_view` 一次按键会被 node_at / 光标 / 渲染调好几次 ⇒ 不缓存就重复遍历整棵树。
+function view_cache_key(panel) {
+  const f = panel.flat;
+  const flat_key = f
+    ? [f.root, f.items ? f.items.length : -1, f.loading ? 1 : 0, f.cache_key || ""].join("|")
+    : "";
+  const g = panel.grep;
+  const grep_key = g
+    ? [
+        g.seq,
+        g.loading ? 1 : 0,
+        g.groups.length,
+        g.error || "",
+        g.groups.map((x) => (x.expanded === false ? "0" : "1")).join(""),
+      ].join("|")
+    : "";
+  return [
+    G.tree_version,
+    G.diag_version,
+    panel.git_version,
+    panel.mode,
+    panel.scope,
+    panel.query,
+    panel.filter,
+    G.show_hidden ? 1 : 0,
+    flat_key,
+    grep_key,
+  ].join("\u0000");
+}
+
 // 当前视图的行 —— **唯一**取行入口。tree 模式 = 展开可见项；find 模式 = 过滤后的行。
 // 所有取行的地方（node_at / 光标 / 打开 / 改名 / 删除 / 渲染）都走这里 ⇒ 过滤视图下自动成立。
 function rows_for_view(panel) {
+  const key = view_cache_key(panel);
+  if (panel.view_cache && panel.view_cache.key === key) return panel.view_cache.rows;
+  const rows = compute_rows(panel);
+  panel.view_cache = { key, rows };
+  return rows;
+}
+
+function compute_rows(panel) {
   if (!panel.tree) return [];
   if (panel.mode === "grep") return grep_rows(panel);
   if (panel.mode === "find") {
@@ -829,6 +883,7 @@ function toggle(node) {
     ensure_children(node);
     node.expanded = true;
   }
+  bump_tree_version();
 }
 
 // 打开/展开当前选中项
@@ -842,6 +897,7 @@ function open_selected(panel) {
       ensure_children(hit.node);
       hit.node.expanded = true;
     }
+    bump_tree_version();
   } else {
     helix.open_file(hit.node.path);
     // 打开后聚焦编辑器叶子(该文件所在),面板保留
@@ -856,6 +912,7 @@ function enter_dir(panel) {
   if (!hit.node.expanded) {
     ensure_children(hit.node);
     hit.node.expanded = true;
+    bump_tree_version();
   }
   const rows = rows_for_view(panel);
   const idx = rows.findIndex((r) => r.node.path === hit.node.path);
@@ -870,6 +927,7 @@ function leave_dir(panel) {
   if (!hit) return;
   if (hit.node.is_dir && hit.node.expanded) {
     hit.node.expanded = false;
+    bump_tree_version();
     return;
   }
   // 文件或已折叠目录：定位到父节点
@@ -890,6 +948,7 @@ function leave_dir(panel) {
 function refresh_git(panel) {
   if (!CFG.git_status) {
     panel.git = null;
+    panel.git_version++;
     return;
   }
   const root = base_dir(panel);
@@ -908,9 +967,11 @@ function refresh_git(panel) {
         if (root !== base_dir(panel)) return; // 期间换过根 ⇒ 旧结果丢弃
         panel.git_repo = repo;
         panel.git = parse_git_status(out, repo);
+        panel.git_version++;
       },
       () => {
         panel.git = null; // 不是 git 仓库 / 没装 git：静默（这一列只是锦上添花）
+        panel.git_version++;
       },
     );
 }
@@ -938,6 +999,7 @@ function set_diag(path, list) {
   const sev = worst_severity(list);
   if (sev) G.diag.set(path, { severity: sev, count: list.length });
   else G.diag.delete(path);
+  bump_diag_version();
 }
 
 // 当前文档路径（`helix.buffer.current()` + `buffer.list()` 拼出来）
@@ -1106,6 +1168,7 @@ function restore_expanded(panel, paths) {
       n.expanded = true;
     }
   }
+  bump_tree_version();
 }
 
 // 重建以 dir 为根的树
@@ -1113,6 +1176,7 @@ function set_root(panel, dir) {
   panel.root = dir;
   panel.tree = make_tree(dir, sort_entries(read_dir_sync(dir)));
   panel.cursor = 0;
+  bump_tree_version();
   // 换根 ⇒ 过滤状态、补加载预算与全库索引全部作废（搜索词/旧索引都别跨根沿用）
   panel.mode = "tree";
   panel.scope = "tree";
@@ -1122,6 +1186,7 @@ function set_root(panel, dir) {
   panel.grep = null;
   panel.git = null;
   panel.git_repo = null;
+  panel.git_version++;
   if (CFG.git_status) refresh_git(panel); // 换根 = 换仓库
   // 过滤表达式是"每个根一份"的：换根回到配置默认值，别把上一个项目的表达式带过来
   panel.filter = CFG.filter ? String(CFG.filter) : "";
@@ -1182,6 +1247,7 @@ function reload_tree(panel) {
   const expanded = collect_expanded(panel.tree, []);
   const prev = (node_at(panel, panel.cursor) || {}).node && node_at(panel, panel.cursor).node.path;
   panel.tree = make_tree(panel.root, sort_entries(read_dir_sync(panel.root)));
+  bump_tree_version();
   for (const p of expanded) {
     const n = find_node(panel.tree, rel_parts(panel.root, p) || []);
     if (n && n.is_dir) {
@@ -1189,6 +1255,7 @@ function reload_tree(panel) {
       n.expanded = true;
     }
   }
+  bump_tree_version();
   if (panel.mode === "find") {
     // 过滤视图下重算：树是刚重建的，补加载与光标都要重新走一遍（全库索引也失效了）
     panel.eager_done = false;
@@ -1234,6 +1301,7 @@ function reveal(panel, file_path) {
           ensure_children(n);
         }
       }
+      bump_tree_version();
     }
   }
   const rows = rows_for_view(panel);
@@ -1925,6 +1993,7 @@ function grep_key(panel, key) {
       const grp = panel.grep.groups.find((x) => x.path === hit.node.path);
       if (!grp) return "handled";
       grp.expanded = key.name === "Right";
+      bump_tree_version();
       const rows = rows_for_view(panel);
       const idx = rows.findIndex((r) => r.depth === 0 && r.node.path === hit.node.path);
       panel.cursor = idx >= 0 ? idx : panel.cursor;

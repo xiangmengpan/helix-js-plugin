@@ -282,6 +282,8 @@ function runOp(sub, arg) {
         }
         const dest = helix.path_join(pluginRoot, base);
         try {
+          // 同步执行：run_async 的 .then 回调会丢插件 owner，随后写 manifest 会被
+          // “没有插件上下文”拒绝。等核心能传播 owner 后再改异步。
           // argv 形态：不经 shell ⇒ 路径里有空格/引号/`%` 都不用转义，Windows 同样成立
           helix.run(["git", "clone", "--depth", "1", arg, dest]);
         } catch (e) {
@@ -406,6 +408,7 @@ function runOp(sub, arg) {
         }
         const dir = helix.path_join(pluginRoot, t);
         try {
+          // 同步执行（理由同 install：异步 .then 会丢插件 owner，随后的 manifest 写会被拒绝）
           // `&&` 串联换成两条 argv：不经 shell，失败语义仍由各自 throw 表达
           helix.run(["git", "-C", dir, "fetch", "--quiet"]);
           helix.run(["git", "-C", dir, "merge", "--ff-only", "--quiet", "FETCH_HEAD"]);
@@ -437,12 +440,16 @@ function runOp(sub, arg) {
       const problems = [];
       const cmdOwners = new Map();
       const kmOwners = new Map();
+      const kmTargets = [];
       for (const m of manifests) {
-        if (!m || !m.has_manifest) continue;
+        if (!m) continue;
+        // 解析失败的 manifest 在快照里 has_manifest=false 且 error 有值：
+        // 必须先看 error，否则非法 manifest 会被静默跳过。
         if (m.error) {
           problems.push(m.name + ": manifest 非法（" + m.error + "）");
           continue;
         }
+        if (!m.has_manifest) continue;
         for (const c of m.commands || []) {
           if (!cmdOwners.has(c)) cmdOwners.set(c, []);
           cmdOwners.get(c).push(m.name);
@@ -451,6 +458,7 @@ function runOp(sub, arg) {
           const slot = km.mode + ":" + km.key;
           if (!kmOwners.has(slot)) kmOwners.set(slot, []);
           kmOwners.get(slot).push(m.name + "→" + km.command);
+          kmTargets.push({ name: m.name, slot, command: km.command });
         }
       }
       for (const [name, owners] of cmdOwners) {
@@ -473,6 +481,14 @@ function runOp(sub, arg) {
             problems.push(
               "命令 " + name + " 归 " + c.owner + "，但 manifest 声明者: " + owners.join(",")
             );
+        }
+        // manifest 的 keymap 指向一个根本没注册的命令：绑定了也按不出东西
+        for (const km of kmTargets) {
+          if (!existing.has(km.command)) {
+            problems.push(
+              "键位 " + km.slot + " 属于 " + km.name + "，但命令 " + km.command + " 未注册"
+            );
+          }
         }
       } catch (e) {
         /* 旧编辑器无 command.list：只做 manifest 之间的检查 */

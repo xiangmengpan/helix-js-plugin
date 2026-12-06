@@ -301,6 +301,23 @@ test('rows_for_view(全库):顺序来自 nucleo、会话只建一次、同一 qu
   }
 });
 
+test('rows_for_view:同一视图命中缓存，结构/隐藏开关变化后失效', () => {
+  const { rows_for_view, make_tree } = require('../plugin.js');
+  const panel = new_panel('/r');
+  panel.tree = make_tree('/r', [
+    { name: 'a', path: '/r/a', is_dir: false },
+    { name: 'b', path: '/r/b', is_dir: false },
+  ]);
+  const first = rows_for_view(panel);
+  assert.strictEqual(rows_for_view(panel), first, '同 key 应复用同一个数组');
+  G.tree_version++;
+  assert.notStrictEqual(rows_for_view(panel), first, '结构变化应重建');
+  const second = rows_for_view(panel);
+  G.show_hidden = !G.show_hidden;
+  assert.notStrictEqual(rows_for_view(panel), second, '隐藏开关变化应重建');
+  G.show_hidden = !G.show_hidden;
+});
+
 test('rows_for_view(全库):空 query 给前 N 条且不高亮(还没输字,不是"全部命中")', () => {
   const { rows_for_view } = require('../plugin.js');
   const panel = new_panel('/r');
