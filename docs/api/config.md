@@ -41,7 +41,7 @@ helix.setup({
 - 迁移：在还没有 `init.js` 时执行 `:config-migrate write`；写入后旧 `config.toml`
   会保留在磁盘上但不再参与加载，可自行备份/删除。
 - `helix.setup` 只接受可 JSON 序列化的数据（函数 / 循环引用会报错）；多次调用按“对象递归合并、数组整体替换、后者胜”。
-- `helix.start` / `helix.load` 在引导阶段是空操作；动态逻辑应放进 `helix.start(() => { ... })`。
+- `helix.start` / `helix.load` 在 bootstrap 阶段是空操作；**`helix.start` 目前只有 bootstrap 占位，没有运行期实现，不要依赖它**。动态逻辑直接写在 `init.js` 顶层（真实 JS 宿主会再次完整执行它），或放进 `helix.load(...)` 加载的插件。
 - `helix.setup` 必须放在顶层；bootstrap 只识别字面量 `helix.setup`，`helix["setup"]` 不会触发。
 - 同一份 `init.js` 之后还会被完整 JS 宿主再执行一次；运行时的 `helix.setup` 是兼容空操作，不会重复应用。
 - `languages` 是对象式：键就是语言名，值是该语言的字段；不要再在值里写 `name`。
@@ -79,7 +79,7 @@ helix.setup({
   `config.toml` 已被忽略。
 - `:config-migrate` 默认只预览、不写文件；`:config-migrate write` 才会写入
   `~/.config/helix/init.js`。已有 `init.js` 会先复制成 `init.js.bak.<时间戳>`，但原文件里的
-  `helix.start(...)` / `helix.load(...)` 等命令式代码需要从备份手动合并回来。
+  `helix.load(...)` / `helix.map(...)` 等命令式代码需要从备份手动合并回来。
   导出的是“当前最终值”（已经包含已生效的 init.js），但只覆盖
   `editor` / `keys` / `theme` / `icons` / `plugins` / `logging`；`languages` / `grammars`
   不会自动导出，仍需保留在 `languages.toml` 或手写进 setup。

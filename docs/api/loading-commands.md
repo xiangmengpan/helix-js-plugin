@@ -5,6 +5,7 @@
 ## 加载与生命周期
 
 - **唯一入口**：启动只自动加载 `~/.config/helix/init.js`（兼容旧位置 `plugins/init.js`）；其他插件脚本必须经 `helix.load` 导入。
+- `init.js` 的顶层代码在真实 JS 宿主中执行；bootstrap 预解析只识别顶层字面量 `helix.setup(...)`。**`helix.start` 目前没有运行期实现**，启动逻辑直接写顶层，或用 `helix.load` 导入插件。
 - `:plugin-load <path>` 可手动加载任意文件；`:plugin-reload`（或 `:plugin reload`）清空全部插件状态并按加载顺序重跑（模块文件重读磁盘）。
 - 每个插件在**独立 IIFE 作用域**求值：顶层 `let`/`const` 不跨插件共享；`helix` 全局对象除外。
 - 插件间共享状态只能通过 `helix.*` API（命令、事件、导出）或你自己的外部文件。
