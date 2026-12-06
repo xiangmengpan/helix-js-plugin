@@ -1105,7 +1105,7 @@ async fn tabbar_config_max_labels_folds_extra() -> anyhow::Result<()> {
     let plugin = dir.path().join("tabbar.js");
     std::fs::write(
         &plugin,
-        std::fs::read_to_string(repo_plugin("tabbar/plugin.js"))?,
+        std::fs::read_to_string(repo_plugin("examples/tabbar/plugin.js"))?,
     )?;
 
     let mut cfg = test_config();

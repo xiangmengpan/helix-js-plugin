@@ -31,6 +31,10 @@ helix.plugin("picker-ui", {
   schema_version: 1,
   // 兜底取候选:必要时起进程(rg/git);`read_tree(".")` 枚举目录 ⇒ 还需要 fs_read
   permissions: { process: true, fs_read: true },
+  onUnload: () => {
+    close_picker();
+    drop_fuzzy();
+  },
 });
 
 // ── 可配置 ────────────────────────────────────────────────────────────────
@@ -75,12 +79,14 @@ function cwd_now() {
   return guard(() => String(helix.cwd() || "").replace(/\/$/, ""), "");
 }
 
-/// 相对/`./x`/绝对 → 绝对(以 `/` 开头的原样返回)
+/// 相对/`./x`/绝对 → 绝对（POSIX `/` 与 Windows 盘符/UNC 都认）
 function to_abs(p, prefix) {
   const s = String(p).replace(/^\.\//, "");
-  if (s.startsWith("/")) return s;
+  const is_abs =
+    s.startsWith("/") || /^[A-Za-z]:[\\/]/.test(s) || s.startsWith("\\\\");
+  if (is_abs) return s;
   if (!prefix) return s;
-  return prefix + "/" + s;
+  return helix.path_join ? helix.path_join(prefix, s) : prefix + "/" + s;
 }
 
 /// 展示用 cwd 前缀(每次 refilter 刷新;仅影响外观与匹配,不影响打开的目标)
@@ -130,18 +136,10 @@ function fuzzy(query, target) {
 const SOURCES = {
   files: {
     label: "文件",
-    // 先例:plugins/examples/picker.js 用的是 read_tree(".").then(...) ✓
     load: (done) => {
-      let p = null;
-      try { p = helix.read_tree("."); } catch (e) { say("pick: read_tree 不可用 —— " + (e && e.message ? e.message : e)); }
-      if (p && typeof p.then === "function") {
-        p.then((es) => done(normalize(es))).catch((e) => {
-          say("pick: read_tree 失败,改用同步兜底 —— " + (e && e.message ? e.message : e));
-          done(files_sync());
-        });
-        return;
-      }
-      done(files_sync());
+      // `load_files` 内部会异步填 `all` 并 `refilter`；这里先给一个快照。
+      load_files();
+      done(all);
     },
     open: (item) => guard(() => helix.open_file(item, {})),
   },
@@ -241,6 +239,15 @@ function syncFuzzySession(cfg) {
   fuzzySession = guard(() => helix.fuzzy.session(views), 0);
 }
 
+/// 关闭/卸载时释放进程内会话（它不在核心属主表里）。
+function drop_fuzzy() {
+  if (fuzzySession) {
+    guard(() => helix.fuzzy.drop(fuzzySession));
+    fuzzySession = 0;
+  }
+  fuzzyAllRef = null;
+}
+
 function refilter() {
   refresh_cwd_view();
   const cfg = guard(() => helix.get_config("picker-ui"), {}) || {};
@@ -281,6 +288,13 @@ function accept() {
   return "close";
 }
 
+/// 只保留文件（read_tree 会返回目录；目录进入文件 picker 会被 open_file 误开）。
+function files_only(entries) {
+  return (Array.isArray(entries) ? entries : []).filter(
+    (e) => typeof e === "string" || !e || !e.is_dir
+  );
+}
+
 /// 归一化:接受 `["a","b"]` 或 `[{path|name}, …]` ✓(形状不确定 ⇒ 两种都收 ✓)
 /// **出口一律是绝对路径** —— 见上面“存绝对、看相对”的说明
 function normalize(entries) {
@@ -302,7 +316,7 @@ function load_files() {
   }
   if (p && typeof p.then === "function") {
     p.then((entries) => {
-      all = normalize(entries);
+      all = normalize(files_only(entries));
       refilter();
     }).catch((e) => {
       say("pick: read_tree 失败,改用同步兜底 —— " + (e && e.message ? e.message : e));
@@ -439,6 +453,7 @@ function open_picker(source_name) {
         width: cfg.width || "80%",
         height: cfg.height || "70%",
         position: "center",
+        scope: SCOPE,
         render,
         onKey: (key) => {
           // 先查**声明表**（可被 `[plugins.picker-ui.keys]` 覆盖），再落到文本输入
@@ -463,6 +478,7 @@ function open_picker(source_name) {
           }
           // 没绑定的可打印单字符 ⇒ 追加查询 ✓(多字符/特殊名一律忽略,避免误吞 ✓)
           const nm = key && key.name !== undefined ? String(key.name) : String(key);
+          if (key && (key.ctrl || key.alt)) return "handled";
           if (nm.length === 1 && nm >= " " && nm !== "\u007f") {
             n_typed++;
             query += nm;
@@ -474,6 +490,7 @@ function open_picker(source_name) {
         },
         onClose: () => {
           popup = null;
+          drop_fuzzy();
         },
       }),
     null
@@ -489,27 +506,23 @@ function close_picker() {
   const id = popup;
   popup = null;
   if (id === null) return;
-  for (const fn of ["close_panel", "close_popup"]) {
-    if (typeof helix[fn] !== "function") continue;
-    try {
-      helix[fn](id);
-      return;
-    } catch (e) {
-      say("pick: " + fn + " 失败 —— " + (e && e.message ? e.message : e));
-    }
+  // 本插件只开 popup；close_panel 对弹窗只清 JS 注册表，会留下"还在画"的僵尸层。
+  const fn = typeof helix.close_popup === "function" ? "close_popup" : "close_panel";
+  try {
+    helix[fn](id);
+  } catch (e) {
+    say("pick: " + fn + " 失败 —— " + (e && e.message ? e.message : e));
   }
+  drop_fuzzy();
 }
 
 // ── 命令(不依赖 startup ⇒ 随时可用 ✓)────────────────────────────────────
-helix.register_command("pick", (ctx) => {
-  let arg = "";
-  guard(() => {
-    const a = ctx && ctx.args !== undefined ? ctx.args : ctx && ctx.text;
-    if (typeof a === "string") arg = a.trim();
-    else if (Array.isArray(a)) arg = a.join(" ").trim();
-  });
-  open_picker(arg);
+helix.register_command("pick", () => {
+  const a = helix.command_args();
+  open_picker((a[0] || "").trim());
 });
+helix.register_command("pick-files", () => open_picker("files"));
+helix.register_command("pick-buffers", () => open_picker("buffers"));
 helix.register_command("pick-close", () => close_picker());
 /// 自诊断:把 v1 依赖的事实打出来 ✓
 /// 按**显示宽度**截断(核心 picker 的行渲染器仍返回字符串 ⇒ 这里只需截断)
@@ -652,5 +665,5 @@ helix.register_command("pick-diag", () => {
 // 只导出**纯逻辑**(路径存绝对/看相对、归一化)。engine 加载时 `module` 未定义 ⇒ 自动跳过。
 // 运行:node --test plugins/picker-ui/tests/picker-ui.test.js
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { to_abs, view, normalize, refresh_cwd_view, dw, cut, shouldUseCoreMatch };
+  module.exports = { to_abs, view, normalize, files_only, refresh_cwd_view, dw, cut, shouldUseCoreMatch };
 }

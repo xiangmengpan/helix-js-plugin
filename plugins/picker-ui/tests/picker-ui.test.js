@@ -24,7 +24,7 @@ global.helix = {
   cwd: () => st.cwd,
 };
 
-const { to_abs, view, normalize, refresh_cwd_view } = require('../plugin.js');
+const { to_abs, view, normalize, files_only, refresh_cwd_view } = require('../plugin.js');
 
 test('to_abs:相对/./x 拼成绝对,绝对路径原样', () => {
   assert.equal(to_abs('a/b.rs', '/proj/sub'), '/proj/sub/a/b.rs');
@@ -45,6 +45,16 @@ test('normalize:字符串行与 {path|name} 行都归一化成**绝对**', () =>
     '/proj/sub/z.rs',
   ]);
   assert.deepEqual(normalize(null), [], '形状不符 ⇒ 空表而不是抛错');
+});
+
+test('files_only:目录条目不进入文件 picker', () => {
+  const entries = ['a.rs', { path: 'dir', is_dir: true }, { path: 'b.rs', is_dir: false }, null];
+  assert.deepEqual(files_only(entries), ['a.rs', { path: 'b.rs', is_dir: false }, null]);
+});
+
+test('to_abs:Windows 盘符/UNC 不重复拼 cwd', () => {
+  assert.equal(to_abs('C:\\proj\\a.rs', '/proj'), 'C:\\proj\\a.rs');
+  assert.equal(to_abs('\\\\server\\share\\a.rs', '/proj'), '\\\\server\\share\\a.rs');
 });
 
 test('view:只削当前 cwd 前缀(cwd 之外的保持绝对)', () => {
