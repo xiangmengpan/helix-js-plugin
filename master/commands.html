@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "colibri";
             const default_dark_theme = "colibri";
-            window.path_to_searchindex_js = "searchindex-80e4d034.js";
+            window.path_to_searchindex_js = "searchindex-684fb5b8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-c2fa7ea4.js"></script>
@@ -201,6 +201,8 @@
 <tr><td><code>:quit!</code>, <code>:q!</code></td><td>Force close the current view, ignoring unsaved changes.</td></tr>
 <tr><td><code>:open</code>, <code>:o</code>, <code>:edit</code>, <code>:e</code></td><td>Open a file from disk into the current view.</td></tr>
 <tr><td><code>:buffer-close</code>, <code>:bc</code>, <code>:bclose</code></td><td>Close the current buffer.</td></tr>
+<tr><td><code>:pane-close</code></td><td>Close the active pane; persistent content is hidden, buffer documents stay open.</td></tr>
+<tr><td><code>:content-close</code></td><td>Destroy the active non-buffer content; buffers must use :buffer-close.</td></tr>
 <tr><td><code>:buffer-close!</code>, <code>:bc!</code>, <code>:bclose!</code></td><td>Close the current buffer forcefully, ignoring unsaved changes.</td></tr>
 <tr><td><code>:buffer-close-others</code>, <code>:bco</code>, <code>:bcloseother</code></td><td>Close all buffers but the currently focused one.</td></tr>
 <tr><td><code>:buffer-close-others!</code>, <code>:bco!</code>, <code>:bcloseother!</code></td><td>Force close all buffers but the currently focused one.</td></tr>
@@ -302,6 +304,9 @@
 <tr><td><code>:config-reload</code></td><td>Refresh user config.</td></tr>
 <tr><td><code>:config-open</code></td><td>Open the user config.toml file.</td></tr>
 <tr><td><code>:config-open-workspace</code></td><td>Open the workspace config.toml file.</td></tr>
+<tr><td><code>:config-check</code></td><td>Validate config.toml, init.js setup, and the language loader without applying changes.</td></tr>
+<tr><td><code>:config-explain</code></td><td>Explain the final value and source of a config path, e.g. :config-explain editor.scrolloff.</td></tr>
+<tr><td><code>:config-migrate</code></td><td>Preview helix.setup({…}) for the current config, or write it to init.js with <code>write</code>.</td></tr>
 <tr><td><code>:log-open</code></td><td>Open the helix log file.</td></tr>
 <tr><td><code>:js-log</code></td><td>Open the plugin log in a scratch buffer. Optional level (error</td></tr>
 <tr><td><code>:js-log-clear</code></td><td>Clear the plugin log buffer.</td></tr>
