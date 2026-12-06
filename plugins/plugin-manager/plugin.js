@@ -93,6 +93,18 @@ function manifestForWrite() {
   return r.m;
 }
 
+/// 异步操作完成后再读一次 manifest，只合并自己那一条。
+/// 为什么需要：install/update 的 clone/pull 可能跑几秒，期间用户完全可能
+/// `:plugin remove` / `pin` 或再装一个插件；用命令开始时的快照回写会丢改动。
+function manifestForMerge(what) {
+  const r = readManifestEx();
+  if (!r.ok) {
+    helix.echo("plugin " + what + ": " + r.error + "（拒绝写入，先修复 manifest.json）");
+    return null;
+  }
+  return r.m;
+}
+
 /// 读 manifest:缺文件/坏 JSON → **空表**(与 Rust 侧 `read_manifest` 的"不崩"语义一致)
 /// **同步**读 manifest —— 用 `helix.read_file`(同步,与 `read_dir` 对称)。
 /// 为什么强调同步:命令处理函数里跑异步会撞**引擎重入**(`with_engine_slot` 的 `borrow_mut`,
@@ -300,7 +312,15 @@ function runOp(sub, arg) {
               helix.echo("plugin install: git clone 失败 (exit " + code + ")");
               return;
             }
-            m[base] = {
+            // clone 期间用户可能改过 manifest ⇒ 完成时重读，只合并本插件条目。
+            const fresh = manifestForMerge("install");
+            if (!fresh) {
+              try {
+                helix.remove_plugin_file(base);
+              } catch (_) {}
+              return;
+            }
+            fresh[base] = {
               source: arg,
               kind: "git",
               installed_at: now,
@@ -309,7 +329,7 @@ function runOp(sub, arg) {
             };
             // git 分支也必须落 manifest，否则 list/remove/update 都看不到它。
             try {
-              helix.write_file(manifestPath(), JSON.stringify(m, null, 2));
+              helix.write_file(manifestPath(), JSON.stringify(fresh, null, 2));
             } catch (e) {
               try {
                 helix.remove_plugin_file(base);
@@ -427,11 +447,21 @@ function runOp(sub, arg) {
         helix.echo(noProcessMsg("update"));
         break;
       }
-      let n = 0;
+      const commits = Object.create(null);
       const finish = () => {
+        // pull 期间用户可能 remove/pin/install 过别的插件 ⇒ 重读后只合并 commit。
+        const fresh = manifestForMerge("update");
+        if (!fresh) return;
+        let applied = 0;
+        for (const t of Object.keys(commits)) {
+          if (fresh[t] && fresh[t].kind === "git") {
+            fresh[t].commit = commits[t];
+            applied++;
+          }
+        }
         try {
-          helix.write_file(manifestPath(), JSON.stringify(m, null, 2));
-          helix.echo("updated " + n + " plugin(s)");
+          helix.write_file(manifestPath(), JSON.stringify(fresh, null, 2));
+          helix.echo("updated " + applied + " plugin(s)");
         } catch (err) {
           helix.echo("plugin update: manifest 写入失败: " + err);
         }
@@ -444,7 +474,6 @@ function runOp(sub, arg) {
           return;
         }
         const t = gitTargets[i];
-        const e = m[t];
         const dir = helix.path_join(pluginRoot, t);
         const next = () => {
           if (helix.defer) helix.defer(() => step(i + 1), 0);
@@ -462,8 +491,7 @@ function runOp(sub, arg) {
             try {
               // rev-parse 是本地的毫秒级操作；放在 onExit 里同步拿 HEAD。
               const head = helix.run(["git", "-C", dir, "rev-parse", "HEAD"]);
-              e.commit = (head || "").trim();
-              n++;
+              commits[t] = (head || "").trim();
             } catch (err) {
               helix.echo("plugin update: " + t + " 失败: " + err);
             }

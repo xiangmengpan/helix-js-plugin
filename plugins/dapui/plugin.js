@@ -1705,6 +1705,7 @@ function repl_complete(backward) {
       // 请求期间用户继续打字/切页/切会话 ⇒ 这份候选已经过期，别把新输入覆盖掉。
       if (B.tab !== "repl" || B.input !== text) return;
       if ((T.ctx ? T.ctx.id : null) !== sid) return;
+      if ((T.ctx ? T.ctx.frame : null) !== frame) return;
       const targets = (r && r.targets) || [];
       if (targets.length === 0) {
         say("没有补全候选");

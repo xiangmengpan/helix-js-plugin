@@ -1289,6 +1289,28 @@ test('REPL 补全：请求期间继续打字，迟到的候选不能覆盖新输
   assert.equal(api.B.comp.items.length, 0, '过期候选也不该进候选表');
 });
 
+test('REPL 补全：请求期间切换栈帧，迟到候选也不能应用', async () => {
+  let resolve_req;
+  const { api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    request: () =>
+      new Promise((resolve) => {
+        resolve_req = resolve;
+      }),
+  });
+  api.T.ctx = { id: 1, frame: 11 };
+  api.B.tab = 'repl';
+  api.B.input = 'al';
+  assert.equal(api.key_bottom({ name: 'Tab' }), 'handled');
+  api.T.ctx.frame = 99; // 另一个栈帧
+  resolve_req({ targets: [{ label: 'alpha' }] });
+  await tick();
+  await tick();
+  assert.equal(api.B.input, 'al', '旧帧候选不应覆盖当前输入');
+  assert.equal(api.B.comp.items.length, 0, '旧帧候选不应进候选表');
+});
+
 test('断点行标记：●/◯ 画在当前文档的断点行首', async () => {
   const { calls, api } = load({
     cfg: { auto_open: false, breakpoint_marks: true },

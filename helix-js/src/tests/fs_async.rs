@@ -402,11 +402,19 @@ fn async_run_and_spawn() {
         unreachable!()
     };
     assert!(*code != 0, "killed process should have non-zero exit");
+    assert!(
+        crate::permissions::callback_owner(&crate::permissions::CbKey::term(*id)).is_some(),
+        "spawn 注册时应绑定回调 owner"
+    );
     crate::host::with_state_or_init(|st| {
         resolve_term_event(st, *id, TermEvent::Exit(*id, *code, None))
     })
     .unwrap();
     assert!(take_messages()[0].starts_with("killed:"));
+    assert!(
+        crate::permissions::callback_owner(&crate::permissions::CbKey::term(*id)).is_none(),
+        "Exit 后应清理 callback owner，避免长期运行累积"
+    );
 
     // 类型校验：run_async/spawn 参数错误在 load 时即报错
     // 注:原 helix.run_async("x", 42) 断言是回调校验报错,现 JS 多参天然容忍 → 删除

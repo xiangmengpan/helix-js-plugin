@@ -1132,6 +1132,7 @@ pub fn resolve_term_event(st: &HostState, id: u64, event: TermEvent) -> Result<(
                 crate::state::with_term_workers(|m| m.remove(&id));
                 #[cfg(unix)]
                 crate::state::with_term_masters(|m| m.remove(&id));
+                crate::permissions::forget_callback(&crate::permissions::CbKey::term(id));
                 return Ok(());
             }
             let callbacks = crate::state::with_terms(st, |m| {
@@ -1169,6 +1170,7 @@ pub fn resolve_term_event(st: &HostState, id: u64, event: TermEvent) -> Result<(
                     crate::state::with_term_workers(|m| m.remove(&id));
                     #[cfg(unix)]
                     crate::state::with_term_masters(|m| m.remove(&id));
+                    crate::permissions::forget_callback(&crate::permissions::CbKey::term(id));
                 }
             }
             Ok(())

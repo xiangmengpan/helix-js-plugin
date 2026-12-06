@@ -196,8 +196,9 @@ interface SpawnOptions {
   /** string = 过平台 shell；string[] = argv（跨平台，不经 shell） */
   cmd: string | string[];
   pty?: boolean;
-  onChunk?: (chunk: string) => void;
-  onExit?: () => void;
+  /** 必须提供（核心实现要求）；不需要内容也传空函数 */
+  onChunk: (chunk: string) => void;
+  onExit?: (code: number) => void;
 }
 interface DirEntry {
   name: string;
