@@ -1,8 +1,7 @@
-// statusline node 级测试 —— 配置面(段名/位置/圆角)的纯 JS 行为。
+// statusline node 级测试 —— 配置面(段名/位置/模式块)的纯 JS 行为。
 // 运行:node --test plugins/statusline/tests/statusline.test.js
 // 原理:插件不是 CommonJS 模块(顶层直接跑),所以在 require 之前注入最小 `global.helix` 桩,
 //      从 `set_statusline(fn, opts)` 捕获 render 与 zones,再拿自造 ctx 直接调它。
-//      桩里 `get_style` 返回假颜色 ⇒ powerline 端帽的派生 scope 路径也能被真的走一遍。
 'use strict';
 
 const { test } = require('node:test');
@@ -146,28 +145,20 @@ function procFiles(proc) {
   };
 }
 
-test('默认布局:两端 line 圆角 + 各段归位', () => {
+test('默认布局:LazyVim 平直三段（mode 文本 + 无圆角）', () => {
   const cap = load({}, null);
   const parts = cap.render(ctx());
   const line = joined(parts);
-  assert.equal(parts[0].text, '╭', `left 区从 ╭ 起: ${line}`);
-  assert.equal(texts(parts).at(-1), '╮', `right 区以 ╮ 收: ${line}`);
-  assert.ok(line.includes('F a.rs'), `文件名段: ${line}`);
-  assert.deepEqual(texts(zone(parts, 'right')), ['1 char', 'rust', '4:8', '4%', '╮']);
-  assert.deepEqual(texts(zone(parts, 'center')), ['E 2', 'W 1'], '诊断进 center');
-  assert.equal(parts[0].style, null, '圆角继承状态栏底色');
-});
-
-test('corners = "off":一个圆角字符都不出现', () => {
-  const cap = load({ corners: 'off' }, null);
-  const line = joined(cap.render(ctx()));
-  assert.ok(!line.includes('╭') && !line.includes('╮'), line);
-  assert.ok(line.includes('a.rs'), line);
+  assert.ok(!line.includes('╭') && !line.includes('╮'), `不再有圆角: ${line}`);
+  assert.deepEqual(texts(zone(parts, 'left')), [' INSERT ', 'F a.rs']);
+  assert.deepEqual(zone(parts, 'center'), []);
+  assert.deepEqual(texts(zone(parts, 'right')), ['E 2', 'W 1', 'rust', '4:8', '4%']);
+  assert.equal(parts[0].style, 'ui.statusline.insert', 'mode 段走模式配色');
 });
 
 test('段列表决定内容与所在区;不适用的段自动隐藏', () => {
   const cap = load(
-    { corners: 'off', left: ['file'], center: [], right: ['modified', 'position'] },
+    { left: ['file'], center: [], right: ['modified', 'position'] },
     null,
   );
   const parts = cap.render(ctx());
@@ -178,7 +169,7 @@ test('段列表决定内容与所在区;不适用的段自动隐藏', () => {
 });
 
 test('拼错的段名变成红字 !名字(不静默)', () => {
-  const cap = load({ corners: 'off', left: ['file', 'nope'] }, null);
+  const cap = load({ left: ['file', 'nope'] }, null);
   const parts = cap.render(ctx());
   const bad = parts.find((p) => p.text === '!nope');
   assert.ok(bad, joined(parts));
@@ -193,33 +184,10 @@ test('zones 从 config 读(注册态):合法值生效、非法回默认', () => 
   assert.equal(load({}, null).opts.replace, true);
 });
 
-test('corners = "powerline":mode 色块两侧有端帽,颜色走派生 scope', () => {
-  const styles = { 'ui.statusline': { bg: '#101010' }, 'ui.statusline.insert': { fg: '#000', bg: '#00ff00' } };
-  const cap = load({ corners: 'powerline' }, styles);
-  const parts = cap.render(ctx());
-  const line = texts(parts).join('');
-  assert.ok(line.includes('\ue0b6') && line.includes('\ue0b4'), line);
-  // 派生 scope:fg = mode 段底色,bg = 状态栏底色
-  assert.deepEqual(cap.theme['statusline.cap.insert'], { fg: '#00ff00', bg: '#101010' });
-  const capPart = parts.find((p) => p.text === '\ue0b6');
-  assert.equal(capPart.style, 'statusline.cap.insert');
-  // mode 色块本体仍在两帽之间
-  const i = texts(parts).indexOf(' I ');
-  assert.equal(texts(parts)[i - 1], '\ue0b6');
-  assert.equal(texts(parts)[i + 1], '\ue0b4');
-});
-
-test('corners = "powerline" 但拿不到颜色 ⇒ 退化为无帽,不抛错', () => {
-  const cap = load({ corners: 'powerline' }, null);
-  const line = texts(cap.render(ctx())).join('');
-  assert.ok(!line.includes('\ue0b6') && !line.includes('\ue0b4'), line);
-  assert.ok(line.includes('a.rs'), '其余内容照常');
-});
-
-test('外部段:别的插件注册的段能被渲染,且受 corners/空段规则约束', () => {
+test('外部段:别的插件注册的段能被渲染,且受空段规则约束', () => {
   // dapui 这类插件:注册 "dap",由 statusline 按段名取
   const segments = { dap: () => ({ text: 'DAP', style: 'error' }) };
-  const cap = load({ corners: 'off', left: ['file', 'dap'] }, null, segments);
+  const cap = load({ left: ['file', 'dap'] }, null, segments);
   const parts = cap.render(ctx());
   const seg = parts.find((p) => p.text === 'DAP');
   assert.ok(seg, `外部段应出现: ${joined(parts)}`);
@@ -229,14 +197,14 @@ test('外部段:别的插件注册的段能被渲染,且受 corners/空段规则
 
 test('外部段:未注册(拼错)⇒ !段名 红字;段自己返回 null ⇒ 静默跳过', () => {
   // 未注册:桩照核心语义抛字符串 ⇒ 渲染成红字 !名字(拼错可见)
-  const typo = load({ corners: 'off', left: ['file', 'nope'] }, null, {});
+  const typo = load({ left: ['file', 'nope'] }, null, {});
   const p1 = typo.render(ctx());
   const bad = p1.find((p) => p.text === '!nope');
   assert.ok(bad, `拼错应可见: ${joined(p1)}`);
   assert.equal(bad.style, 'error');
 
   // 已注册但本帧没内容:返回 null ⇒ 跳过(不显示 !,也不留空段)
-  const silent = load({ corners: 'off', center: ['dap'], left: ['file'] }, null, { dap: () => null });
+  const silent = load({ center: ['dap'], left: ['file'] }, null, { dap: () => null });
   const p2 = silent.render(ctx());
   assert.deepEqual(zone(p2, 'center'), [], '空的外部段应被丢弃');
 });
@@ -244,49 +212,11 @@ test('外部段:未注册(拼错)⇒ !段名 红字;段自己返回 null ⇒ 静
 test('外部段:段函数抛错不得拖掉整条状态栏', () => {
   // 核心侧段函数抛错会返回 null;但即使渲染方拿到的是异常,也只坏这一格
   const segments = { boom: () => { throw 'kaboom'; } };
-  const cap = load({ corners: 'off', left: ['file', 'boom'] }, null, segments);
+  const cap = load({ left: ['file', 'boom'] }, null, segments);
   const parts = cap.render(ctx());
   const line = joined(parts);
   assert.ok(line.includes('a.rs'), `其它段必须还在: ${line}`);
   assert.ok(line.includes('!boom'), `坏掉的那格标出来: ${line}`);
-});
-
-test('powerline 多模式端帽共存:切模式不抹掉前一个模式的派生 scope', () => {
-  // 这条是回归测试：`set_theme` 曾经是**整体替换**语义，于是 normal 注册完再切 insert，
-  // 后一次调用会把 `statusline.cap.normal` 抹掉（端帽掉色）。改成合并语义后两者共存。
-  // 桩的 `set_theme` 也按合并实现（Object.assign），与真实 API 一致。
-  const styles = {
-    'ui.statusline': { bg: '#101010' },
-    'ui.statusline.normal': { fg: '#fff', bg: '#0000ff' },
-    'ui.statusline.insert': { fg: '#000', bg: '#00ff00' },
-  };
-  const cap = load({ corners: 'powerline' }, styles);
-
-  // 第一次渲染：normal 模式 → 注册 cap.normal
-  const normal = ctx();
-  normal.mode = 'normal';
-  cap.render(normal);
-  assert.deepEqual(cap.theme['statusline.cap.normal'], { fg: '#0000ff', bg: '#101010' });
-
-  // 切到 insert：注册 cap.insert，**不能**把 cap.normal 抹掉
-  const insert = ctx();
-  insert.mode = 'insert';
-  const parts = cap.render(insert);
-  assert.deepEqual(cap.theme['statusline.cap.insert'], { fg: '#00ff00', bg: '#101010' });
-  assert.deepEqual(
-    cap.theme['statusline.cap.normal'],
-    { fg: '#0000ff', bg: '#101010' },
-    `切模式后前一个模式的 cap scope 必须还在: ${JSON.stringify(cap.theme)}`,
-  );
-
-  // 再切回 normal：用的还是自己的 scope（不是 insert 的）
-  const back = cap.render(normal);
-  const capPart = back.find((p) => p.text === '\ue0b6');
-  assert.equal(capPart.style, 'statusline.cap.normal');
-
-  // insert 那次渲染的端帽也用自己那条
-  const insertCap = parts.find((p) => p.text === '\ue0b6');
-  assert.equal(insertCap.style, 'statusline.cap.insert');
 });
 
 // ──────────────────── window 并进 layers（不再各占一格） ────────────────────
@@ -294,7 +224,7 @@ test('powerline 多模式端帽共存:切模式不抹掉前一个模式的派生
 // 而它读的 `ctx.window_mode` 就是 `pane_mode != Normal` 的镜像 —— pane 模式早就有
 // `PANE`/`LOCKED`/… 徽标 ⇒ 两格报的是同一件事。所以 `window` 整段消失，`layers` 只留徽标串。
 test('layers 只输出徽标串(不再有 WIN 色块/虫子图标)', () => {
-  const cap = load({ corners: 'off', left: ['layers', 'file'] }, null, null, {
+  const cap = load({ left: ['layers', 'file'] }, null, null, {
     badges: 'DEBUG│PANE',
   });
   const on = ctx();
@@ -306,7 +236,7 @@ test('layers 只输出徽标串(不再有 WIN 色块/虫子图标)', () => {
 });
 
 test('layers:没有挂着的层 ⇒ 整段隐藏(不留孤立图标/空格)', () => {
-  const cap = load({ corners: 'off', left: ['layers', 'file'] }, null, null, { badges: '' });
+  const cap = load({ left: ['layers', 'file'] }, null, null, { badges: '' });
   const on = ctx();
   on.window_mode = true; // window_mode 单独为真也不该凭空长出一格
   assert.deepEqual(texts(zone(cap.render(on), 'left')), ['F a.rs']);
@@ -314,7 +244,7 @@ test('layers:没有挂着的层 ⇒ 整段隐藏(不留孤立图标/空格)', ()
 });
 
 test('window 是旧段名:老配置写了不渲染、不报红字，只提醒一次', () => {
-  const cap = load({ corners: 'off', left: ['window', 'layers', 'file'] }, null, null, {
+  const cap = load({ left: ['window', 'layers', 'file'] }, null, null, {
     badges: 'PANE',
   });
   const parts = zone(cap.render(ctx()), 'left');
@@ -329,7 +259,7 @@ test('window 是旧段名:老配置写了不渲染、不报红字，只提醒一
 
 // ────────────────────── cpu / mem（本进程自身开销） ──────────────────────
 // 只看这两条时把其它段都关掉（左右区各自成串，断言就不依赖默认布局）
-const ONLY_METRICS = { corners: 'off', left: ['cpu', 'mem'], center: [], right: [] };
+const ONLY_METRICS = { left: ['cpu', 'mem'], center: [], right: [] };
 const fsOk = { process: true, fs_read: true };
 
 test('cpu/mem:首帧无 CPU 基线 ⇒ 只显示 mem;第二帧起 cpu = 差分比', () => {
@@ -361,7 +291,7 @@ test('cpu/mem:1s 内重复渲染复用同一次 /proc 读数(状态栏是每帧�
     let reads = 0;
     const proc = { cpuNs: 1e9, rssKb: 1024 };
     const reader = procFiles(proc);
-    const cap = load({ corners: 'off' }, null, null, {
+    const cap = load({ left: ['cpu', 'mem'], center: [], right: [] }, null, null, {
       permissions: fsOk,
       readFile: (p) => {
         reads++;
@@ -403,16 +333,25 @@ test('cpu/mem:没批准 fs_read ⇒ 段隐藏,且不去读文件', () => {
   assert.equal(reads, 0, '没权限就不该先读一次再收拒绝');
 });
 
-test('默认布局:cpu/mem 在右区最前,position/percent 收在最右', () => {
+test('自定义布局:cpu/mem 仍可加回右区最前,position/percent 收在最右', () => {
   const clock = fakeClock(1000);
   try {
     const proc = { cpuNs: 2e9, rssKb: 153600 };
-    const cap = load({ corners: 'off' }, null, null, { permissions: fsOk, readFile: procFiles(proc) });
+    const cap = load(
+      {
+        left: ['mode', 'file'],
+        center: [],
+        right: ['cpu', 'mem', 'chars', 'filetype', 'position', 'percent'],
+      },
+      null,
+      null,
+      { permissions: fsOk, readFile: procFiles(proc) },
+    );
     cap.render(ctx()); // 建立 CPU 基线
     proc.cpuNs += 0.25e9;
     clock.advance(1000);
     const parts = cap.render(ctx());
-    assert.deepEqual(texts(zone(parts, 'left')), [' I ', 'F a.rs']);
+    assert.deepEqual(texts(zone(parts, 'left')), [' INSERT ', 'F a.rs']);
     assert.deepEqual(texts(zone(parts, 'right')), [
       'cpu 25%', 'mem 150M',
       '1 char', 'rust',

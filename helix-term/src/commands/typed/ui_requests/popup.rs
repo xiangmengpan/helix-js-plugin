@@ -15,6 +15,7 @@ pub(crate) fn handle_open_popup(
         center,
         bottom,
         keep_pane_mode,
+        delegate_unhandled,
         size_pct,
         scope,
         esc_blur,
@@ -48,6 +49,8 @@ pub(crate) fn handle_open_popup(
         .floating(width, height, size_pct)
         .auto_close(false)
         .keep_pane_mode(keep_pane_mode)
+        // which-key 的居中分页浮层同样需要“未消费键先 close 再透传”。
+        .delegate_unhandled(delegate_unhandled)
     } else {
         ui::Popup::new(
             lid,

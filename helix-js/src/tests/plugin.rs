@@ -1726,9 +1726,8 @@ helix.plugin.unload("a");"#,
 }
 
 /// 真插件（仓库里那份 `plugins/statusline/plugin.js`）的**配置面**回归：
-///   ① 默认布局 = 旧观感：两端 `╭`/`╮`、文件名、位置/百分比各归其区（`lines`/`cwd`/`indent`
-///      已从默认右区移除；`cpu`/`mem` 进右区最前，但内容依赖 /proc ⇒ 只断言"别的没串味"）
-///   ② `corners = "off"` ⇒ 无圆角
+///   ① 默认布局 = LazyVim 平直：mode 文本、文件名、诊断/位置/百分比各归其区
+///   ② 默认不再有 `╭`/`╮`（`corners` 字段已删除）
 ///   ③ `left/center/right` 列表决定**内容与所在区**；拼错的段名变成 `!名字`（红字可见，不静默）
 ///
 /// 用**私有宿主**（`JsHost::new()`）而不是默认宿主：配置覆盖与状态栏钩子都是按宿主隔离的，
@@ -1751,47 +1750,52 @@ fn real_statusline_layout_is_config_driven() {
     };
     let ctx = statusline_ctx(); // mode=insert cursor=(3,7) total=100 err=2 warn=1 1 char
 
-    // ① 默认布局：圆角 + 各段内容
+    // ① 默认布局：LazyVim 平直 + mode 文本
     let mut host = crate::host::JsHost::new();
     host.load_script_named("statusline/plugin.js", &src)
         .expect("真插件应能加载");
     let parts = host.statusline_parts(&ctx).expect("默认应渲染出内容");
     let line = joined(&parts);
     assert!(
-        line.starts_with("╭"),
-        "默认 line 圆角：left 区从 ╭ 起: {line:?}"
+        !line.contains('╭') && !line.contains('╮'),
+        "默认不再有圆角: {line:?}"
     );
-    assert!(
-        line.ends_with("╮"),
-        "默认 line 圆角：right 区以 ╮ 收: {line:?}"
-    );
+    assert!(line.contains("INSERT"), "默认 mode 是文本: {line:?}");
     assert!(line.contains("a.rs"), "文件名段: {line:?}");
     assert!(line.contains("4:8"), "位置段 3,7 ⇒ 4:8: {line:?}");
     assert!(line.contains("4%"), "百分比段 4/100: {line:?}");
-    assert!(line.contains("1 char"), "主选区长度段: {line:?}");
-    // 诊断在 center 区（红/黄两条）
+    assert!(!line.contains("1 char"), "chars 不再在默认布局: {line:?}");
     let center: Vec<&str> = parts
         .iter()
         .filter(|p| p.zone.as_deref() == Some("center"))
         .map(|p| p.text.as_str())
         .collect();
-    assert_eq!(center.len(), 2, "error+warning 两段进 center: {center:?}");
-    // 位置/百分比在 right 区
+    assert!(center.is_empty(), "默认 center 为空: {center:?}");
+    // 诊断进右区（红/黄两条），位置/百分比也在右区
     let right: Vec<&str> = parts
         .iter()
         .filter(|p| p.zone.as_deref() == Some("right"))
         .map(|p| p.text.as_str())
         .collect();
     assert!(right.contains(&"4:8"), "位置在 right: {right:?}");
+    assert!(right.contains(&"4%"), "百分比在 right: {right:?}");
     assert!(
-        !right.contains(&"100"),
-        "总行数(`lines`)已不在默认右区(精简过): {right:?}"
+        parts
+            .iter()
+            .any(|p| p.style.as_deref() == Some("error") && p.zone.as_deref() == Some("right")),
+        "error 诊断在 right: {line:?}"
+    );
+    assert!(
+        parts
+            .iter()
+            .any(|p| p.style.as_deref() == Some("warning") && p.zone.as_deref() == Some("right")),
+        "warning 诊断在 right: {line:?}"
     );
 
-    // ②③ 配置覆盖：corners=off、左区只要文件名、右区拼错一个段名
+    // ②③ 配置覆盖：左区只要文件名、右区拼错一个段名
     let mut host = crate::host::JsHost::new();
     host.cache_plugin_overrides(
-        r#"{"statusline":{"corners":"off","left":["file"],"center":[],"right":["nope","position"]}}"#,
+        r#"{"statusline":{"left":["file"],"center":[],"right":["nope","position"]}}"#,
     );
     host.load_script_named("statusline/plugin.js", &src)
         .expect("真插件在覆盖下也应能加载");
@@ -1799,7 +1803,7 @@ fn real_statusline_layout_is_config_driven() {
     let line = joined(&parts);
     assert!(
         !line.contains('╭') && !line.contains('╮'),
-        "corners=off 无圆角: {line:?}"
+        "默认无圆角: {line:?}"
     );
     assert!(
         !line.contains("char"),

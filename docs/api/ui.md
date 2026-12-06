@@ -29,6 +29,7 @@ helix.open_popup({
 - **尺寸**:`width`/`height` 支持数字(px;锚点模式 = 尺寸上限 clamp)或 `"NN%"` 字符串(0<NN≤100 = 视口百分比,center/bottom 模式且须两轴成对)。
 - **layer**:可选字符串,缺省 `"plugin-popup"`(旧调用零破坏)。同 layer 再 open 替换同层;不同 layer 叠层并存。
 - **keep_pane_mode**:可选布尔(默认 `false`)。`true` 时打开该层**不退出 `Pane` 平级模式**,用于 which-key 这类非模态提示层;普通弹窗不要设(它们需要退出平级模式才能收到键)。
+- **delegate_unhandled**:可选布尔(默认 `false`)。`true` 时外层**不做 Esc 自关 / PageUp/Down 滚动兜底**——onKey 返回 `"ignore"` 的键直接透传给编辑器。which-key 的居中分页浮层用；`"bottom"` 浮层历史上就固定透传。
 - **position**:缺省 → 锚点式(参照光标/内容自适应);`{ row, col }` → 屏幕锚点(均现状);`"center"` → 居中浮层;`"bottom"` → 贴底浮层(缺省整宽，预留 statusline 一行，不进入 LayoutTree)。百分比 → 视口比例;px → 固定尺寸,超视口钳满屏;center 无尺寸约定 80%×80%。内容区 = 矩形去边框,溢出由 JS 侧 `el("scroll")` 自理。`bottom` 的未消费按键会**直接透传**给编辑器（外层不吞 Esc/PageUp/PageDown），关闭由 `onKey` 自己负责。
 - **onKey 返回值**:`"close"`(关闭并触发 onClose) | `"handled"`(消费) | `"ignore"`(穿透)。未识别 → `"handled"`。
 - 未提供 `onKey` 时:Esc 关闭,其余穿透。

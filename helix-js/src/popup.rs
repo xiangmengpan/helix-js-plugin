@@ -177,6 +177,17 @@ pub(crate) fn js_open_popup(
         })
         .transpose()?
         .unwrap_or(false);
+    // 未消费键放行（which-key 居中分页用）：外层不做 Esc 自关 / Page 滚动兜底。
+    let delegate_unhandled = opts
+        .get(JsString::from("delegate_unhandled"), ctx)
+        .ok()
+        .filter(|v| !v.is_null_or_undefined())
+        .map(|v| {
+            v.as_boolean()
+                .ok_or_else(|| crate::js_err("open_popup: 'delegate_unhandled' must be a boolean"))
+        })
+        .transpose()?
+        .unwrap_or(false);
     // 图层名/尺寸/位置在注册前解析：任一非法则整体失败，不产生半注册。
     // 缺省层名 "plugin-popup"：旧调用不传 layer → 单弹窗层现状，零破坏。
     let layer: String = {
@@ -270,6 +281,7 @@ pub(crate) fn js_open_popup(
             center,
             bottom,
             keep_pane_mode,
+            delegate_unhandled,
             size_pct,
             scope: key_scope.clone(),
             esc_blur: key_scope
@@ -329,6 +341,7 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
             center: true,
             bottom: false,
             keep_pane_mode: false,
+            delegate_unhandled: false,
             size_pct: None,
             scope: None,
             esc_blur: false,
@@ -2839,6 +2852,7 @@ mod tests {
                 center,
                 bottom: _,
                 keep_pane_mode: _,
+                delegate_unhandled: _,
                 size_pct,
             }) => {
                 assert_eq!(*width, None);
@@ -2850,6 +2864,30 @@ mod tests {
             }
             other => panic!("expected OpenPopup, got {other:?}"),
         }
+    }
+
+    /// `delegate_unhandled`：which-key 的居中分页浮层需要“未消费键透传”。
+    #[test]
+    fn open_popup_delegate_unhandled_flag() {
+        let _guard = crate::tests::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::init();
+        crate::load_script(
+            r#"helix.open_popup({ render: () => ["x"], delegate_unhandled: true });"#,
+        )
+        .unwrap();
+        let reqs = crate::take_ui_requests();
+        match &reqs[0] {
+            UiRequest::OpenPopup(OpenPopupReq {
+                delegate_unhandled, ..
+            }) => assert!(*delegate_unhandled, "显式 true 应透传到请求"),
+            other => panic!("expected OpenPopup, got {other:?}"),
+        }
+        assert!(crate::load_script(
+            r#"helix.open_popup({ render: () => [], delegate_unhandled: "yes" });"#
+        )
+        .is_err());
     }
 
     /// v2 校验失败路径:任一非法 → 整体报错且不产生任何 UI 请求(无半注册)
@@ -2939,6 +2977,7 @@ mod tests {
                 center,
                 bottom: _,
                 keep_pane_mode: _,
+                delegate_unhandled: _,
                 size_pct,
             }) => {
                 assert_eq!(*width, Some(10));

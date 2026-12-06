@@ -271,7 +271,14 @@ pub fn render(context: &mut RenderContext, viewport: Rect, surface: &mut Surface
             );
             let right_content = spans[2].width() as u16;
             let right_start = w.saturating_sub(right_content.min(right_alloc));
-            surface.set_spans(viewport.x + right_start, viewport.y, &spans[2], right_alloc);
+            // 右区**从行尾裁**：内容超宽时保留尾部（`45%` / 圆角 `╮`），在左侧标 `…`。
+            // 旧实现用 `set_spans` 从头保留，窄终端会只剩左半边的 `╭`。
+            surface.set_spans_truncated(
+                viewport.x + right_start,
+                viewport.y,
+                &spans[2],
+                right_alloc,
+            );
         };
 
         let need = lw + lr_gap + cw + lc_gap + cr_gap + rw;

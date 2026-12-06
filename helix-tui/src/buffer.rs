@@ -566,15 +566,20 @@ impl Buffer {
         let mut x_offset = x as usize;
         let max_offset = min(self.area.right(), width.saturating_add(x));
         let mut start_index = self.index_of(x, y);
-        let mut index = self.index_of(max_offset, y);
+        // 结束位置是**开区间**：`max_offset` 可以等于 `area.right()`，此时不能交给
+        // `index_of`（它要求 x < right）。用行内偏移算“最后一格之后”的索引。
+        let mut index = start_index + (max_offset as usize - x as usize);
 
         let content_width = spans.width();
-        let truncated = content_width > width as usize;
+        // 真正可用的列数可能被行尾裁短（x+width 超过 area.right）⇒ 用 avail 判断/对齐，
+        // 否则右侧贴边的行会把尾部字符少写一格。
+        let avail = max_offset.saturating_sub(x) as usize;
+        let truncated = content_width > avail;
         if truncated {
             self.content[start_index].set_symbol("…");
             start_index += 1;
         } else {
-            index -= width as usize - content_width;
+            index -= avail - content_width;
         }
         for span in spans.0.iter().rev() {
             for s in span.content.graphemes(true).rev() {
@@ -1314,5 +1319,22 @@ mod tests {
 
         // Should use replacement character
         assert_eq!(&*buffer[(0, 0)].symbol, REPLACEMENT_CHARACTER.to_string());
+    }
+
+    #[test]
+    fn set_spans_truncated_can_end_at_right_edge() {
+        // 回归：`max_offset` 到达 area.right() 时不能再调 index_of（它要求 x < right）。
+        let area = Rect::new(0, 0, 10, 1);
+        let mut buffer = Buffer::empty(area);
+        buffer.set_spans_truncated(0, 0, &Spans::from("abcdefghij"), 10);
+        assert_eq!(buffer, Buffer::with_lines(vec!["abcdefghij"]));
+    }
+
+    #[test]
+    fn set_spans_truncated_keeps_tail_with_ellipsis() {
+        let area = Rect::new(0, 0, 10, 1);
+        let mut buffer = Buffer::empty(area);
+        buffer.set_spans_truncated(0, 0, &Spans::from("abcdefghijklm"), 10);
+        assert_eq!(buffer, Buffer::with_lines(vec!["…efghijklm"]));
     }
 }

@@ -7,7 +7,8 @@ helix.plugin("which-key", {
   deps: [],
   permissions: {},
   // v2：渐进披露三件套（截断指路 / min_entries 消噪音 / 按按键频率重排）+ 通用 `:keys`
-  version: "2.0",
+  // 2.1：popup 改成 LazyVim 风格（居中 + 圆角边框 + 标题 + 键/说明双色 + 底部提示）
+  version: "2.1",
 }); // permissions: 纯渲染 // 曾声明 deps: ["lib/icons.js"],但本文件根本不用图标
 // (图标已收进核心:需要时直接用 helix.icons.*,零依赖)
 
@@ -21,7 +22,7 @@ helix.define_config("which-key", {
     type: "enum",
     default: "popup",
     options: ["popup", "box", "line", "status"],
-    doc: "popup=底部浮层+分页(默认) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏",
+    doc: "popup=居中浮层+分页(默认,LazyVim 风格) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏",
   },
   max_lines: { type: "number", default: 18, doc: "box 模式最多几行(0=不限);popup 模式不截断（分页显示全部）" },
   popup_height: { type: "number", default: 18, doc: "popup 模式浮层总高度(含边框)；会 clamp 到视口" },
@@ -481,72 +482,102 @@ function current_cfg() {
     return w >= width ? s : s + " ".repeat(width - w);
   }
 
-  function cell_text(item) {
-    const desc = item.desc ? "  " + item.desc : "";
-    return String(item.key || "") + desc;
-  }
-
   /**
-   * 把条目排成多列：列数从多到少试，直到“列宽总和 + 间隔”塞得下。
-   * 宽终端会自然变成 2–4 列；窄终端退化成 1 列并截断说明。
+   * 把条目排成多列，返回**结构化行**（每格保留 key / desc，渲染时才能分别上色）。
+   * 列数从多到少试，直到“列宽总和 + 间隔”塞得下；窄终端退化成 1 列并截断说明。
    */
-  function layout_columns(items, width, gap) {
+  function layout_rows(items, width, gap) {
     const n = items.length;
     if (!n) return [];
     const g = gap == null ? 2 : gap;
-    const cells = items.map(cell_text);
-    const widths = cells.map(display_width);
+    const cells = items.map((it) => ({
+      key: String(it.key || ""),
+      desc: String(it.desc || ""),
+    }));
     const max_cols = Math.max(1, Math.min(n, 6));
     for (let cols = max_cols; cols >= 1; cols--) {
-      const col_widths = new Array(cols).fill(0);
+      const key_widths = new Array(cols).fill(0);
+      const desc_widths = new Array(cols).fill(0);
       for (let i = 0; i < n; i++) {
         const c = i % cols;
-        if (widths[i] > col_widths[c]) col_widths[c] = widths[i];
+        key_widths[c] = Math.max(key_widths[c], display_width(cells[i].key));
+        desc_widths[c] = Math.max(desc_widths[c], display_width(cells[i].desc));
       }
-      if (cols === 1) col_widths[0] = Math.min(col_widths[0], width);
-      const total =
-        col_widths.reduce((a, b) => a + b, 0) + g * (cols - 1);
+      let col_widths = key_widths.map(
+        (kw, c) => kw + (desc_widths[c] ? 2 + desc_widths[c] : 0),
+      );
+      let total = col_widths.reduce((a, b) => a + b, 0) + g * (cols - 1);
       if (cols !== 1 && total > width) continue;
+      if (cols === 1) {
+        // 单列必须塞进给定宽度：先压说明，再压 key（key 很短，通常轮不到）。
+        const avail_desc = Math.max(0, width - key_widths[0] - 2);
+        desc_widths[0] = Math.min(desc_widths[0], avail_desc);
+        col_widths[0] = key_widths[0] + (desc_widths[0] ? 2 + desc_widths[0] : 0);
+        total = col_widths[0];
+      }
 
       const rows = Math.ceil(n / cols);
       const out = [];
       for (let r = 0; r < rows; r++) {
-        const parts = [];
+        const row = [];
         for (let c = 0; c < cols; c++) {
           const i = r * cols + c;
           if (i >= n) break;
-          let cell = cells[i];
-          if (display_width(cell) > col_widths[c]) {
-            cell = truncate_to(cell, col_widths[c]);
-          }
-          if (c < cols - 1 && i + 1 < n) {
-            parts.push(pad_to(cell, col_widths[c]));
-          } else {
-            parts.push(cell);
-          }
+          let key = cells[i].key;
+          let desc = cells[i].desc;
+          if (display_width(key) > key_widths[c]) key = truncate_to(key, key_widths[c]);
+          if (display_width(desc) > desc_widths[c]) desc = truncate_to(desc, desc_widths[c]);
+          row.push({
+            key: pad_to(key, key_widths[c]),
+            desc: pad_to(desc, desc_widths[c]),
+            has_desc: desc_widths[c] > 0,
+          });
         }
-        let line = parts.join(" ".repeat(g));
-        if (display_width(line) > width) line = truncate_to(line, width);
-        out.push(line);
+        out.push(row);
       }
       return out;
     }
-    return cells;
+    // 理论上到不了这里（cols=1 永远成立），保底仍返回单列。
+    return cells.map((c) => [{ key: c.key, desc: c.desc, has_desc: !!c.desc }]);
+  }
+
+  function row_width(row, gap) {
+    let w = 0;
+    for (let i = 0; i < row.length; i++) {
+      if (i) w += gap == null ? 2 : gap;
+      w += display_width(row[i].key);
+      if (row[i].has_desc) w += 2 + display_width(row[i].desc);
+    }
+    return w;
+  }
+
+  function row_spans(row, gap) {
+    const spans = [];
+    const g = gap == null ? 2 : gap;
+    for (let i = 0; i < row.length; i++) {
+      if (i) spans.push({ text: " ".repeat(g) });
+      spans.push({ text: row[i].key, style: "ui.text.directory" });
+      if (row[i].has_desc) {
+        spans.push({ text: "  " + row[i].desc, style: "ui.virtual" });
+      }
+    }
+    return spans;
   }
 
   function reflow_popup(inner_width, inner_height) {
     const width = Math.max(1, Number(inner_width) || 1);
     const height = Math.max(1, Number(inner_height) || 1);
-    const rows = layout_columns(popup_view.items, width);
-    const all =
-      popup_view.extra && popup_view.extra.length
-        ? rows.concat(popup_view.extra)
-        : rows;
+    const rows = layout_rows(popup_view.items, width);
+    const extras = (popup_view.extra || []).map((s) => ({
+      extra: truncate_to(String(s), width),
+    }));
+    const all = rows.concat(extras);
     popup_view.rows = all;
     popup_view.total_rows = all.length;
     popup_view.inner_width = width;
     popup_view.inner_height = height;
-    popup_view.page_size = Math.max(1, height - 1);
+    // 高度已经扣掉边框和 footer ⇒ 这里每一行都能放一条。
+    popup_view.page_size = Math.max(1, height);
     const pages = Math.max(1, Math.ceil(all.length / popup_view.page_size));
     if (popup_view.page >= pages) popup_view.page = pages - 1;
     if (popup_view.page < 0) popup_view.page = 0;
@@ -561,46 +592,72 @@ function current_cfg() {
     const [vw, vh] = helix.viewport ? helix.viewport() : [80, 24];
     const wanted = Number(cfg.popup_height);
     const maxHeight = Number.isFinite(wanted) && wanted > 0 ? wanted : 18;
-    // 高度按内容收缩：默认 popup_height=18 只是**上限**；4 行键位下面不该留 12 行空白。
-    // 用 vw-4 估列数（比真实内容区略窄 ⇒ 行数只多不少，不会截掉内容）。
-    const estimatedRows =
-      layout_columns(items || [], Math.max(1, vw - 4)).length + (extra || []).length;
+    // 宽度按内容自适应：上限 96 列，左右至少留 4 列边距，居中后不会贴边。
+    const maxW = Math.max(12, Math.min(96, vw - 8));
+    const rows = layout_rows(items || [], maxW);
+    const extras = (extra || []).map((s) => String(s));
+    let contentW = Math.max(16, display_width(title) + 2);
+    for (const row of rows) contentW = Math.max(contentW, row_width(row));
+    for (const line of extras) contentW = Math.max(contentW, display_width(line));
+    const width = Math.max(12, Math.min(vw - 2, contentW + 2));
+    // 高度 = 内容行 + 边框(2) + footer(1)；popup_height 只作上限。
+    const contentRows = rows.length + extras.length;
     const height = Math.max(
-      4,
-      Math.min(maxHeight, Math.max(4, estimatedRows + 3), Math.max(4, vh - 3)),
+      5,
+      Math.min(maxHeight, contentRows + 3, Math.max(5, vh - 3)),
     );
     popup_view.title = title;
     popup_view.items = items || [];
     popup_view.extra = extra || [];
     popup_view.keep_pane_mode = !!keepPaneMode;
-    // 初次打开时先按视口估一版；真正的宽度/高度在 render 的 pctx 里再校正。
-    reflow_popup(Math.max(1, vw - 2), Math.max(1, height - 2));
+    // 初次打开时先按估的尺寸排一版；真正渲染时用 pctx 的实际宽高再校正。
+    reflow_popup(Math.max(1, width - 2), Math.max(1, height - 3));
     // 重开前先关旧实例：宿主 `replace_or_push` 只替换 compositor 层，
     // 不会注销旧 popup 的 JS 注册表（render/onKey/onClose 闭包 + 属主绑定），
     // 不关就会每翻一页泄漏一份。关闭与打开都只是入队，同帧完成，不会闪。
     if (popup_view.id != null) close_popup_view();
     const id = helix.open_popup({
       layer: POPUP_LAYER,
-      width: vw,
+      width,
       height,
-      position: "bottom",
+      position: "center",
       keep_pane_mode: popup_view.keep_pane_mode,
+      // 非翻页键由 onKey 先 close_popup 再返回 "ignore"；外层不要做 Esc 自关/Page 兜底。
+      delegate_unhandled: true,
       render: (_focus, pctx) => {
-        reflow_popup(
-          pctx && pctx.width ? pctx.width : vw - 2,
-          pctx && pctx.height ? pctx.height : height - 2,
-        );
+        const w = pctx && pctx.width ? pctx.width : width;
+        const h = pctx && pctx.height ? pctx.height : height;
+        reflow_popup(Math.max(1, w - 2), Math.max(1, h - 3));
         const pages = popup_page_count();
         const start = popup_view.page * popup_view.page_size;
-        const body = popup_view.rows.slice(
-          start,
-          start + popup_view.page_size,
+        const body = popup_view.rows.slice(start, start + popup_view.page_size);
+        const children = body.map((entry) =>
+          entry.extra != null
+            ? helix.el("text", entry.extra, { style: "ui.virtual" })
+            : helix.el("text", row_spans(entry)),
         );
-        const head =
-          pages > 1
-            ? `${title}  ${popup_view.page + 1}/${pages}  Tab/Shift-Tab 翻页`
-            : title;
-        return [head].concat(body);
+        const innerW = Math.max(1, w - 2);
+        let footer;
+        if (pages > 1) {
+          const full = `${popup_view.page + 1}/${pages}  Tab/⇧Tab 翻页 · Esc 关闭`;
+          const compact = `${popup_view.page + 1}/${pages} · Tab 翻页 · Esc`;
+          footer =
+            display_width(full) <= innerW
+              ? full
+              : display_width(compact) <= innerW
+                ? compact
+                : `${popup_view.page + 1}/${pages}`;
+        } else {
+          footer = display_width("Esc 关闭") <= innerW ? "Esc 关闭" : "Esc";
+        }
+        children.push(helix.el("text", footer, { style: "ui.virtual" }));
+        return helix.el("box", children, {
+          border: "round",
+          title: [{ text: " " + truncate_to(String(title), Math.max(1, w - 6)) + " ", style: "ui.text" }],
+          style: "ui.window",
+          width: w,
+          height: h,
+        });
       },
       onKey: (key) => {
         const name = String((key && key.name) || "");
@@ -701,11 +758,21 @@ function current_cfg() {
     }
   }
 
+  // `space G` 的菜单也叫 "Debug"，和“暂停时接管”的键位表同名。后者是 `dap_keymap()`
+  // （没有 launch `l`），前者有 `l` —— 用这个区分，避免把普通 DAP 子菜单也按
+  // `on_debug_hint` 的 status 策略压成一行。
+  function is_paused_debug_hint(ctx) {
+    if (ctx.title !== "Debug") return false;
+    const keys = (ctx.entries || []).map((e) => String(e.keys || ""));
+    return !keys.some((k) => k === "l" || k.split(/,\s*/).includes("l"));
+  }
+
   function render_impl(ctx) {
     const cfg = current_cfg();
+    const paused_debug = is_paused_debug_hint(ctx);
     // Debug 的 off/status 策略不画浮层。这里只负责关掉上一个前缀留下的 popup，
     // 然后落到下面统一的 Debug 策略分支；不能让 render_popup 再把它打开。
-    const debug_policy = ctx.title === "Debug" ? cfg.on_debug_hint || "status" : null;
+    const debug_policy = paused_debug ? cfg.on_debug_hint || "status" : null;
     if (cfg.mode !== "popup") close_popup_view();
     if (cfg.mode === "popup" && debug_policy && debug_policy !== "full") {
       close_popup_view();
@@ -718,7 +785,7 @@ function current_cfg() {
       }
     }
     // 调试命中提示：单独一条策略（每次停下都会推一次，默认只写状态栏免得挡屏幕）
-    if (ctx.title === "Debug") {
+    if (paused_debug) {
       const policy = cfg.on_debug_hint || "status";
       if (policy === "off") return { hide: true };
       if (policy === "status") {

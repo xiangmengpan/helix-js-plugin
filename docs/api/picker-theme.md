@@ -91,9 +91,9 @@ helix.picker.define("my-src", {
 
 **合并语义**(2026-10-25 起):只改动本次给出的 scope,**不清掉**别的插件/别的调用注册的覆盖;
 传 **空对象 `{}`** 仍表示"清空所有覆盖"(历史用法)。此前是"整体替换" —— 任何插件调一次
-`set_theme` 都会抹掉其它插件的覆盖,具体事故是 `statusline` 的 `corners="powerline"`:
-它按模式懒注册 `statusline.cap.<mode>`,切模式时把前一个模式的 cap scope 连同别人的一起抹掉
-(表现为端帽失去颜色)。要清空请用 `reset_theme()`,要改单条就只传那一条。
+`set_theme` 都会抹掉其它插件的覆盖,历史事故是状态栏按模式懒注册 `statusline.cap.<mode>`,
+切模式时把前一个模式的 cap scope 连同别人的一起抹掉。要清空请用 `reset_theme()`,
+要改单条就只传那一条。
 
 ```js
 helix.set_theme({ "ui.popup": "#ff79c6", "error": "red" });            // 字符串 = fg

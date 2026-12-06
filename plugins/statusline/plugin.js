@@ -1,49 +1,33 @@
-// statusline.js — 状态栏美化（lazyvim 风格三段分栏）
+// statusline.js — 状态栏美化（LazyVim / lualine 平直风格）
 // 依赖清单：图标已收进核心,不再需要 deps;git 分支名走 `run_async` ⇒ 起进程
 helix.plugin("statusline", {
   deps: [],
-  // 2.0:配置键改成 left/center/right/zones/corners(旧的 show_git_branch/show_diagnostics 已删,
+  // 2.0:配置键改成 left/center/right/zones(旧的 show_git_branch/show_diagnostics 已删,
   //      老配置会以"未在 define_config 中声明(已忽略)"报出来 —— 那就是迁移提示)。
   // 2.1：`window` 段并进 `layers`（同一个信息不再占两格）；新增 `cpu` / `mem` 段（本进程自身开销）
   //      ⇒ manifest 多要 `fs_read`（读 /proc，见「进程采样」节）。
-  version: "2.1",
+  // 3.0：默认改成 LazyVim 布局；删掉 corners（不再有 `╭╮` / powerline 端帽）。
+  version: "3.0",
   // 清单**声明面**版本(比的是本编辑器支持的 manifest 语义,现在 = 1),不是本插件配置的版本。
   schema_version: 1,
   permissions: { process: true, fs_read: true },
 });
 
 // 依赖：icons（统一图标映射,已进核心 `helix.icons.*`）；set_statusline replace 模式 + zones 比例。
-// 布局：left / center / right 三个**段名列表**（config.toml 可配）+ 圆角风格。
+// 布局：left / center / right 三个**段名列表**（config.toml 可配），平直无圆角。
 //   · 每个区按列表顺序渲染,段间自动 1 空格 gap（Rust 端插）⇒ **空段必须丢**,否则双空格
 //   · zones = [左,中,右] 宽度比例；它是**注册态**(Rust `statusline_zones` 只在 set_statusline
 //     时写入)⇒ 改比例要 `:plugin-reload`。其余键每帧读,`:config-reload` 即时生效。
 
 // ============================ 配置 ============================
 
-// 默认布局 = 2.0 之前的观感，但 `window` 段**已删**（并进 `layers`）：它只在分栏/面板态下
-// 显示，亮的是当前叶子类型的**图标**，而紧邻的 `file` 段已经在报同一个东西。
-// 2.1 起 `cpu` / `mem`（本进程自身开销）放在**右区最前**，`position` / `percent` 收在最右。
-// 右区只留"**每帧都会占宽度**的少数几条"+ 一堆"**有内容才出现**的"（modified/readonly/…）；
-// 常年占位又没什么信息量的 `indent` / `cwd` / `lines` 不再进默认布局（想要就自己加回）。
-const DEFAULT_LEFT = ["layers", "mode", "file", "git"];
-const DEFAULT_CENTER = ["diagnostics"];
-const DEFAULT_RIGHT = [
-  "cpu",
-  "mem",
-  "modified",
-  "selections",
-  "readonly",
-  "encoding",
-  "line-ending",
-  "register",
-  "chars",
-  "filetype",
-  "code-action",
-  "workspace-diag",
-  "spinner",
-  "position",
-  "percent",
-];
+// 默认布局 = LazyVim / lualine 风格：
+//   左：输入层徽标(有才显示) · 模式块 · git 分支 · 文件名 · 修改标记
+//   右：诊断 · 文件类型 · 光标位置 · 百分比
+// 其它段（cpu / mem / chars / register / …）仍可用，按需自己加回。
+const DEFAULT_LEFT = ["layers", "mode", "git", "file", "modified"];
+const DEFAULT_CENTER = [];
+const DEFAULT_RIGHT = ["diagnostics", "filetype", "position", "percent"];
 
 helix.define_config("statusline", {
   left: {
@@ -59,12 +43,6 @@ helix.define_config("statusline", {
     items: "number",
     default: [1, 3, 2],
     doc: "左/中/右 宽度比例;**注册时读取**,改后需 :plugin-reload(其余键即时生效)",
-  },
-  corners: {
-    type: "enum",
-    default: "line",
-    options: ["off", "line", "powerline"],
-    doc: "圆角:off 无 | line 整条两端 ╭╮ | powerline mode 色块两侧圆角端帽(需 Nerd Font)",
   },
 });
 
@@ -233,10 +211,6 @@ function dirname(p) {
 
 // ============================ 段注册表 ============================
 // 每个段：`(ctx) -> {text, style} | [parts] | null`。返回 null / 空 text ⇒ 本帧不显示。
-// 带 `cap` 字段的段在 corners = "powerline" 时两侧加圆角端帽（目前只有 mode）。
-
-const CAP = "\ue0b6"; // 左圆角端帽(U+E0B6)
-const CAP_END = "\ue0b4"; // 右圆角端帽(U+E0B4)
 
 const SEGMENTS = {
   // "我现在在哪几层"的**唯一**显示口：输入层栈徽标（引擎 `input_router::badges` 的下游）：
@@ -255,11 +229,11 @@ const SEGMENTS = {
     }
     return b ? { text: b, style: "ui.virtual" } : null;
   },
-  // mode 色块：关掉图标时**不能**变空,用模式首字母回退(保留信息)
+  // mode 色块：LazyVim 风格用模式名（NORMAL / INSERT / SELECT）而不是图标。
   mode: (ctx) => {
     const mode = ctx.mode || "normal";
-    const icon = icon_cached("mode", mode, () => (helix.icons && helix.icons.mode ? helix.icons.mode(mode) : "")) || mode.charAt(0).toUpperCase();
-    return { text: " " + icon + " ", style: "ui.statusline." + mode, cap: mode };
+    const label = String(mode).toUpperCase();
+    return { text: " " + label + " ", style: "ui.statusline." + mode };
   },
   file: (ctx) => {
     const name = ctx.path ? ctx.path.split("/").pop() : "[scratch]";
@@ -362,70 +336,9 @@ function pushMergedNotice(name) {
   }
 }
 
-// ============================ 圆角 ============================
-// powerline 端帽要 fg = 该段的**底色**、bg = 状态栏底色 —— 而 `StatuslinePart.style` 只
-// 接受**主题 scope 名**(不能内联颜色) ⇒ 派生一个 scope 交给 `set_theme` 注册。
-// 拿不到颜色(主题没给 bg / 无 theme 源)就**退化为无帽**,不报错。
-const capScopes = {}; // mode -> scope 名 | null(本主题下没有可用的派生 scope)
-
-/// 当前主题里某 scope 的 **fg**（拿不到 → null）。与 `bgOf` 同款容错。
-function styleFgOf(scope) {
-  try {
-    const st = helix.get_style(scope);
-    return st && typeof st === "object" && st.fg ? st.fg : null;
-  } catch (e) {
-    return null;
-  }
-}
-
-function bgOf(scope) {
-  try {
-    const st = helix.get_style(scope);
-    return st && typeof st === "object" && st.bg ? st.bg : null;
-  } catch (e) {
-    return null;
-  }
-}
-
-function capScope(mode) {
-  if (Object.prototype.hasOwnProperty.call(capScopes, mode)) return capScopes[mode];
-  let scope = null;
-  const fg = bgOf("ui.statusline." + mode);
-  const bg = bgOf("ui.statusline");
-  if (fg) {
-    const name = "statusline.cap." + mode;
-    // **与"当前主题里的实际值"比较**，而不是记插件侧的标志位：
-    //   · `set_theme` 会发 `theme-change`，那个处理器清 `capScopes`（换主题后派生 scope 失效），
-    //     而本函数处在**渲染路径**上 ⇒ 若每次都 set_theme 就是自激环：
-    //       渲染 → set_theme → theme-change → 清缓存 → 下次渲染再 set_theme → …
-    //     （实测：单跑 `plugin_statusline::powerline_caps_coexist_across_modes` 会一直转，
-    //      gdb 显示测试线程卡在 `emit_event_impl` 的 JS 里；停用 theme-change 处理器即 4.6s 通过。）
-    //   · 事件是**异步**投递的 ⇒ "set_theme 前后置标志位"那种守卫无效（回调时标志早已复位）；
-    //   · 插件的模块级变量会跨用例存活，而**主题实例是每个 app 各一份** ⇒ 记"我注册过"
-    //     会在新 app 上误跳（表现为端帽没有 scope、沿用默认色）。所以只信主题里的实际值。
-    if (styleFgOf(name) !== fg) {
-      try {
-        helix.set_theme({ [name]: { fg: fg, bg: bg } });
-      } catch (e) {
-        // 退化为无帽（不报错）：主题/引擎不支持时状态栏照常渲染
-      }
-    }
-    if (styleFgOf(name) === fg) scope = name;
-  }
-  capScopes[mode] = scope;
-  return scope;
-}
-
-function pushCapped(out, part) {
-  const scope = part.cap ? capScope(part.cap) : null;
-  if (scope) out.push({ text: CAP, style: scope });
-  out.push({ text: part.text, style: part.style || null });
-  if (scope) out.push({ text: CAP_END, style: scope });
-}
-
 // ============================ 状态栏渲染 ============================
 
-function pushSegment(out, name, ctx, corners) {
+function pushSegment(out, name, ctx) {
   // 内置段**优先**（外部插件注册同名段无效 —— 核心不做名字空间隔离，这条是渲染方的决定）。
   // 非内置段走 `helix.statusline_segment`：
   //   · 名字**未注册** ⇒ 它抛错（这里接住 ⇒ 红字 `!名字`，让拼错可见）
@@ -454,14 +367,13 @@ function pushSegment(out, name, ctx, corners) {
   for (const part of Array.isArray(got) ? got : [got]) {
     // 空段必须丢: Rust 端会为**每一段**前插 1 空格 gap,空段会吐双空格
     if (!part || !part.text) continue;
-    if (corners === "powerline" && part.cap) pushCapped(out, part);
-    else out.push({ text: part.text, style: part.style || null });
+    out.push({ text: part.text, style: part.style || null });
   }
 }
 
-function pushZone(out, names, fallback, ctx, corners) {
+function pushZone(out, names, fallback, ctx) {
   const list = Array.isArray(names) ? names : fallback;
-  for (const raw of list) pushSegment(out, String(raw), ctx, corners);
+  for (const raw of list) pushSegment(out, String(raw), ctx);
 }
 
 function render(ctx) {
@@ -476,23 +388,14 @@ function render(ctx) {
 function render_impl(ctx) {
   ctx = ctx || {};
   const cfg = current_cfg();
-  const corners = cfg.corners || "line";
 
   // ── 三个区各自成串(zone 字段由渲染顺序决定) ──
   const left = [];
   const center = [];
   const right = [];
-  pushZone(left, cfg.left, DEFAULT_LEFT, ctx, corners);
-  pushZone(center, cfg.center, DEFAULT_CENTER, ctx, corners);
-  pushZone(right, cfg.right, DEFAULT_RIGHT, ctx, corners);
-
-  // ── 圆角 `line`:整条两端 ╭ / ╮ ──
-  // 属于"条"不属于"段":即使某个区的列表被清空,两端仍画。
-  // 位置是**算得准的**:left 区从第 0 列起,right 区右对齐贴最右 ⇒ 不需要视口宽度。
-  if (corners === "line") {
-    left.unshift({ text: "╭", style: null });
-    right.push({ text: "╮", style: null });
-  }
+  pushZone(left, cfg.left, DEFAULT_LEFT, ctx);
+  pushZone(center, cfg.center, DEFAULT_CENTER, ctx);
+  pushZone(right, cfg.right, DEFAULT_RIGHT, ctx);
 
   const parts = [];
   for (const p of left) parts.push({ text: p.text, style: p.style || null });
@@ -526,9 +429,5 @@ if (typeof helix !== "undefined") {
       /* 旧版本没有 buffer.current ⇒ 只清缓存 */
     }
     refreshGit(path);
-  });
-  // 换主题 ⇒ 派生端帽 scope 的底色失效,丢掉缓存(下次渲染按新主题重算并覆盖)
-  helix.on("theme-change", () => {
-    for (const k in capScopes) delete capScopes[k];
   });
 }

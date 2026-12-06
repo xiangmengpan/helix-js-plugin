@@ -605,65 +605,39 @@ async fn plugin_statusline_parts_have_per_part_style() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 真插件 + 真 `set_theme`：**多模式 powerline 端帽共存**。
-///
-/// 回归目标：`set_theme` 曾经是"整体替换"，于是 normal 注册完再切 insert，后一次调用会把
-/// `statusline.cap.normal` 抹掉 ⇒ 切回 normal 时端帽掉色（默认样式）。改成合并语义后应共存。
-///
-/// 断言看的是**渲染出来的格子颜色**（不是内部表）：端帽字符 `` 的 fg 必须等于该模式的底色。
-// 这条用例曾经**时过时挂**（单跑通过、套件里失败），根因不在测试也不在插件，而在核心：
-// `helix.get_style` 读的是 `CURRENT_THEME`（进程级 `Mutex<Option<Theme>>` 快照），而集成测试
-// **并行**跑多个 app ⇒ A 的插件读到 B 的主题（端帽拿默认色 / 拿不到派生 scope）。
-// 已修（2026-10-31）：`STYLE_SOURCE`/`THEME_SOURCE` 从 `OnceLock` 进程级静态搬进
-// `helix_js::host::HostState`（每 app 一份），`sync_theme_snapshot` 装的是**捕获本 app 主题**
-// 的闭包。修后连跑 3 次 `plugin_` 过滤集 + 全量套件均稳定通过。
-// 顺带修掉插件的自激环（`capScope` 在渲染路径 set_theme → theme-change → 清缓存 → 再 set）。
+/// 右区溢出必须**保留尾部**（用户报的“只剩左半边 `╭`”）：
+/// 窄终端下右区内容超宽时，从行尾倒着裁，左侧标 `…`，不能从头保留。
 #[tokio::test(flavor = "multi_thread")]
-async fn powerline_caps_coexist_across_modes() -> anyhow::Result<()> {
-    use helix_term::ui::statusline::RenderContext;
-    use helix_view::theme::Color;
-
+async fn plugin_statusline_right_overflow_keeps_tail() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let file = dir.path().join("st.txt");
-    std::fs::write(&file, "data\n")?;
-
-    // ① 默认主题没有 ui.statusline.normal/insert ⇒ 先造两个模式底色
-    let setup = dir.path().join("setup.js");
+    let file = dir.path().join("ovr.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin_path = dir.path().join("slovr.js");
     std::fs::write(
-        &setup,
-        r##"
-        helix.set_theme({
-            "ui.statusline.normal": { fg: "#ffffff", bg: "#0000ff" },
-            "ui.statusline.insert": { fg: "#000000", bg: "#00ff00" },
-        });
-        "##,
+        &plugin_path,
+        r#"
+        helix.set_statusline((ctx) => [
+            { text: "LLLL" },
+            { text: "RRRRRRRR", zone: "right" },
+        ], { replace: true, zones: [1, 1, 1] });
+        "#,
     )?;
 
-    // ② `corners = "powerline"` 走 config.toml 注入（插件启动时读）
-    let mut plugins = toml::Table::new();
-    let mut sl = toml::Table::new();
-    sl.insert("corners".into(), toml::Value::String("powerline".into()));
-    plugins.insert("statusline".into(), toml::Value::Table(sl));
-    let config = helix_term::config::Config {
-        plugins: Some(plugins),
-        ..Default::default()
-    };
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut rx_stream = UnboundedReceiverStream::new(rx);
+    for key_event in parse_macro(&format!(":plugin-load {}<ret>", plugin_path.display()))? {
+        tx.send(Ok(Event::Key(KeyEvent::from(key_event))))?;
+    }
+    app.event_loop_until_idle(&mut rx_stream).await;
 
-    let mut app = AppBuilder::new()
-        .with_file(file, None)
-        .with_config(config)
-        .build()?;
-    pump(&mut app, &format!(":plugin-load {}<ret>", setup.display())).await?;
-    let plugin = repo_plugin("statusline/plugin.js").display().to_string();
-    pump(&mut app, &format!(":plugin-load {plugin}<ret>")).await?;
-
-    // 把状态栏渲染成一行格子，返回左端帽的 fg 颜色
-    let cap_fg = |app: &mut helix_term::application::Application| -> Option<Color> {
+    // 宽 10：4 + 1 + 8 = 13 ⇒ 超载；zones [1,*,1] ⇒ 左 4 / 右 5。
+    let area = helix_view::graphics::Rect::new(0, 0, 10, 1);
+    let mut buf = tui::buffer::Buffer::empty(area);
+    let spinners = helix_term::ui::ProgressSpinners::default();
+    {
         let (view, doc) = current_ref!(app.editor);
-        let area = helix_view::graphics::Rect::new(0, 0, 200, 1);
-        let mut buf = tui::buffer::Buffer::empty(area);
-        let spinners = helix_term::ui::ProgressSpinners::default();
-        let mut rc = RenderContext::new(
+        let mut rc = helix_term::ui::statusline::RenderContext::new(
             &app.editor,
             doc,
             view,
@@ -671,41 +645,18 @@ async fn powerline_caps_coexist_across_modes() -> anyhow::Result<()> {
             &spinners,
             false,
             None,
-            String::new(), // input_badges（RenderContext::new 第 8 个参数）
+            String::new(),
             "editor",
             None,
             None,
         )
         .with_state(helix_js::host::state_handle());
         helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-        buf.content
-            .iter()
-            .find(|c| c.symbol.as_str() == "\u{e0b6}")
-            .and_then(|c| c.style().fg) // Style::fg 本身是 Option<Color>
-    };
-
-    let normal_fg = cap_fg(&mut app);
-    assert_eq!(
-        normal_fg,
-        Some(Color::Rgb(0, 0, 255)),
-        "normal 模式端帽 fg 应等于 mode 底色"
-    );
-
-    // 切 insert：注册 cap.insert
-    pump(&mut app, "i").await?;
-    let insert_fg = cap_fg(&mut app);
-    assert_eq!(
-        insert_fg,
-        Some(Color::Rgb(0, 255, 0)),
-        "insert 模式端帽用自己的底色"
-    );
-
-    // 切回 normal：**这条是关键** —— 如果 cap.normal 被抹掉了，这里就拿不到蓝色
-    pump(&mut app, "<esc>").await?;
-    assert_eq!(
-        cap_fg(&mut app),
-        Some(Color::Rgb(0, 0, 255)),
-        "切回 normal 端帽仍应着色（多模式 cap scope 必须共存）"
-    );
+    }
+    let row: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
+    assert!(row.starts_with("LLLL"), "左侧从头保留: {row:?}");
+    assert!(row.ends_with("RRRR"), "右侧必须保留尾部: {row:?}");
+    assert!(row.contains('…'), "溢出时左侧应有省略号: {row:?}");
+    assert_eq!(row.chars().count(), 10, "整行仍是视口宽度: {row:?}");
     Ok(())
 }

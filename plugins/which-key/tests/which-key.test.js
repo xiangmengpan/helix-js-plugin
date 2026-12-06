@@ -69,6 +69,38 @@ function load(cfg, pane_mode, opts) {
   return cap;
 }
 
+// popup render 现在返回组件树（box → text），这里把它压平成文本行，方便断言内容。
+function nodeText(n) {
+  if (n == null) return '';
+  if (typeof n === 'string') return n;
+  if (Array.isArray(n)) return n.map(nodeText).join('');
+  if (typeof n === 'object') {
+    if (typeof n.text === 'string') return n.text;
+    if (n.kind === 'text') return nodeText(n.children);
+    if (Array.isArray(n.children)) return n.children.map(nodeText).join('\n');
+  }
+  return '';
+}
+
+function renderTree(cap, w, h) {
+  return cap.popup.render(null, {
+    width: w == null ? cap.popup.width : w,
+    height: h == null ? cap.popup.height : h,
+  });
+}
+
+function renderLines(cap, w, h) {
+  const tree = renderTree(cap, w, h);
+  if (tree && tree.kind === 'box') return tree.children.map(nodeText);
+  if (Array.isArray(tree)) return tree.map(nodeText);
+  return [nodeText(tree)];
+}
+
+function renderTitle(cap, w, h) {
+  const tree = renderTree(cap, w, h);
+  return nodeText(tree && tree.opts && tree.opts.title);
+}
+
 /** "d  跳转定义" → { d: "跳转定义" }(键与说明之间用两个空格分隔) */
 function map(text) {
   const out = {};
@@ -397,8 +429,7 @@ test(':which-key 在插件层里弹窗显示作用域表', () => {
   const cap = load({}, null, { scope: 'filetree', hints: () => SCOPE_HINTS });
   assert.equal(cap.command.fn(), true, '应弹出弹窗');
   assert.ok(cap.popup, '应调 open_popup');
-  const tree = cap.popup.render();
-  const text = JSON.stringify(tree.children);
+  const text = JSON.stringify(renderTree(cap));
   assert.ok(text.includes('关闭面板'), `内容应来自作用域表: ${text}`);
   assert.ok(text.includes('[plugins.filetree.keys] 可改'), '标题要点明新写法');
 });
@@ -508,23 +539,24 @@ test('popup 模式：底部分页、Tab/Shift-Tab 翻页、其他键 close+ignor
   );
   const ret = cap.hint({ title: 'g', entries: many });
   assert.deepEqual(ret, { hide: true }, 'popup 模式不再画 autoinfo');
-  assert.equal(cap.popup.position, 'bottom');
+  assert.equal(cap.popup.position, 'center');
   assert.equal(cap.popup.layer, 'which-key');
-  assert.equal(cap.popup.width, 80);
+  assert.ok(cap.popup.width <= 80, `宽度应夹在视口内: ${cap.popup.width}`);
+  assert.equal(renderTitle(cap), ' g ');
 
-  // host 给的是边框内高度 6 → 标题占 1 行，每页 5 条，共 5 页。
-  const p1 = cap.popup.render(null, { width: 78, height: 6 });
-  assert.match(p1[0], /^g  1\/5  Tab\/Shift-Tab 翻页$/);
+  // popup 总高 8：边框 2 + footer 1 ⇒ 每页 5 条，共 5 页。
+  const p1 = renderLines(cap);
+  assert.match(p1.at(-1), /^1\/5 .*翻页.*Esc 关闭$/);
   assert.equal(p1.length, 6);
 
   assert.equal(cap.popup.onKey({ name: 'Tab', shift: false }), 'handled');
   assert.ok(cap.closes.length >= 1, 'Tab 重开前应先关闭旧实例（避免注册泄漏）');
-  const p2 = cap.popup.render(null, { width: 78, height: 6 });
-  assert.match(p2[0], /^g  2\/5  /);
+  const p2 = renderLines(cap);
+  assert.match(p2.at(-1), /^2\/5 /);
 
   assert.equal(cap.popup.onKey({ name: 'Tab', shift: true }), 'handled');
-  const p1again = cap.popup.render(null, { width: 78, height: 6 });
-  assert.match(p1again[0], /^g  1\/5  /);
+  const p1again = renderLines(cap);
+  assert.match(p1again.at(-1), /^1\/5 /);
 
   assert.equal(cap.popup.onKey({ name: 'x', shift: false }), 'ignore');
   assert.ok(cap.closes.length >= 1, '非翻页键应 close_popup 后透传');
@@ -539,8 +571,31 @@ test('popup 模式：单条目不再隐藏', () => {
   assert.deepEqual(cap.hint({ title: 'g', entries: [{ keys: 'd', doc: 'debug' }] }), {
     hide: true,
   });
-  const lines = cap.popup.render(null, { width: 78, height: 6 });
-  assert.deepEqual(lines, ['g', 'd  debug']);
+  const lines = renderLines(cap);
+  assert.deepEqual(lines, ['d  debug', 'Esc 关闭']);
+});
+
+test('LazyVim 外观：圆角边框 + 标题 + 键/说明双色', () => {
+  const cap = load(
+    { mode: 'popup', popup_height: 8, min_entries: 1, language: 'en' },
+    null,
+    { viewport: [120, 36] },
+  );
+  cap.hint({ title: 'space', prefix: 'space', entries: [{ keys: 'c', doc: 'comment' }] });
+  const tree = renderTree(cap);
+  assert.equal(tree.kind, 'box');
+  assert.equal(tree.opts.border, 'round', 'LazyVim 圆角边框');
+  assert.equal(tree.opts.style, 'ui.window', '边框走弱化色，文本背景仍与状态栏一致');
+  assert.equal(renderTitle(cap), ' space ');
+  const body = tree.children[0];
+  assert.ok(
+    body.children.some((s) => s.style === 'ui.text.directory'),
+    '键名用强调色',
+  );
+  assert.ok(
+    body.children.some((s) => s.style === 'ui.virtual'),
+    '说明用弱化色',
+  );
 });
 
 test('popup 多列：宽终端把短条目并排，窄终端退回 1 列', () => {
@@ -554,21 +609,21 @@ test('popup 多列：宽终端把短条目并排，窄终端退回 1 列', () =>
     { viewport: [120, 30] },
   );
   wide.hint({ title: 'g', prefix: 'g', entries });
-  const wideLines = wide.popup.render(null, { width: 118, height: 10 });
+  const wideLines = renderLines(wide);
   assert.ok(
-    wideLines.slice(1).some((l) => l.includes('k0') && l.includes('k1')),
+    wideLines.some((l) => l.includes('k0') && l.includes('k1')),
     `宽终端应并排: ${JSON.stringify(wideLines)}`,
   );
 
   const narrow = load(
     { mode: 'popup', popup_height: 20, min_entries: 1, language: 'en' },
     null,
-    { viewport: [30, 30] },
+    { viewport: [20, 30] },
   );
   narrow.hint({ title: 'g', prefix: 'g', entries });
-  const narrowLines = narrow.popup.render(null, { width: 12, height: 18 });
+  const narrowLines = renderLines(narrow);
   assert.ok(
-    narrowLines.slice(1).every((l) => !(l.includes('k0') && l.includes('k1'))),
+    narrowLines.slice(0, -1).every((l) => !(l.includes('k0') && l.includes('k1'))),
     `窄终端应退回 1 列: ${JSON.stringify(narrowLines)}`,
   );
 });
@@ -580,7 +635,7 @@ test('popup 标题用真实键序列：space / g', () => {
     { viewport: [80, 24] },
   );
   cap.hint({ title: 'Space', prefix: 'space', entries: [{ keys: 'f', doc: 'Files' }] });
-  assert.equal(cap.popup.render(null, { width: 78, height: 6 })[0], 'space');
+  assert.equal(renderTitle(cap), ' space ');
 });
 
 test('popup 模式：只有插件作用域表（没有原生 entries）也显示', () => {
@@ -593,7 +648,7 @@ test('popup 模式：只有插件作用域表（没有原生 entries）也显示
     hide: true,
   });
   assert.ok(cap.popup, '作用域表应打开 popup');
-  const lines = cap.popup.render(null, { width: 78, height: 6 });
+  const lines = renderLines(cap);
   assert.ok(lines.some((l) => l.includes('关闭面板')), lines.join('\n'));
 });
 
@@ -615,9 +670,9 @@ test('Pane 子前缀：标题跟随 C-p r / C-p y，且保留 Pane 模式', () =
   );
   cap.hint({ title: 'C-p r', entries: [] });
   assert.equal(cap.popup.keep_pane_mode, true, 'Pane 模式下 popup 不能退模式');
-  const lines = cap.popup.render(null, { width: 78, height: 6 });
-  assert.equal(lines[0], 'C-p r');
-  assert.ok(lines.slice(1).some((l) => l.includes('h / l')), lines.join('\n'));
+  assert.equal(renderTitle(cap), ' C-p r ');
+  const lines = renderLines(cap);
+  assert.ok(lines.some((l) => l.includes('h / l')), lines.join('\n'));
 });
 
 test('popup 模式：Debug 的 off/status 不弹浮层，full 才弹', () => {
@@ -641,7 +696,38 @@ test('popup 模式：Debug 的 off/status 不弹浮层，full 才弹', () => {
   );
   assert.deepEqual(full.hint({ title: 'Debug', entries }), { hide: true });
   assert.ok(full.popup, 'on_debug_hint=full 应打开 popup');
-  assert.equal(full.popup.position, 'bottom');
+  assert.equal(full.popup.position, 'center');
+});
+
+test('Debug 同名不混淆：space G 子菜单弹窗，暂停时的 Debug 仍走 status', () => {
+  const submenu = load(
+    { mode: 'popup', on_debug_hint: 'status', min_entries: 1, language: 'en' },
+    null,
+    { viewport: [80, 24] },
+  );
+  submenu.hint({
+    title: 'Debug',
+    entries: [
+      { keys: 'l', doc: 'Launch' }, // `space G` 菜单独有
+      { keys: 'c', doc: 'Continue' },
+    ],
+  });
+  assert.ok(submenu.popup, '普通 DAP 子菜单应弹窗（不能按暂停提示压成 status）');
+
+  const paused = load(
+    { mode: 'popup', on_debug_hint: 'status', min_entries: 1, language: 'en' },
+    null,
+    { viewport: [80, 24] },
+  );
+  paused.hint({
+    title: 'Debug',
+    entries: [
+      { keys: 'c', doc: 'Continue' },
+      { keys: 'n', doc: 'Next' },
+    ],
+  });
+  assert.equal(paused.popup, null, '暂停时接管的 Debug 仍按 on_debug_hint=status 不弹窗');
+  assert.ok(paused.echoes.length > 0, 'status 策略应写状态栏');
 });
 
 test('popup 模式：平级模式退出（Normal）会关闭浮层', () => {
