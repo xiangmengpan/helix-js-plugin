@@ -595,7 +595,8 @@ pub(crate) fn js_spawn(
         .as_object()
         .ok_or_else(|| crate::js_err("helix.spawn: options object required"))?;
     // C-2 检查点:spawn 同属 `process`
-    let cmd: String = opts.get(JsString::from("cmd"), ctx)?.try_js_into(ctx)?;
+    // `cmd` 与 `helix.run` 同一套形态：string（过平台 shell）或 string[]（argv，跨平台）。
+    let cmd = crate::commands::js_cmd("helix.spawn", &opts.get(JsString::from("cmd"), ctx)?, ctx)?;
     let on_chunk = opts.get(JsString::from("onChunk"), ctx)?;
     if on_chunk.as_callable().is_none() {
         return Err(crate::js_err("helix.spawn: onChunk must be a function"));
@@ -613,6 +614,9 @@ pub(crate) fn js_spawn(
         }
     };
     let id = crate::state::next_term_id(crate::host::host_state(ctx));
+    // 注册期绑定属主：onChunk/onExit 由核心在进程事件里调用，执行期 owner 是 None，
+    // 不绑定的话回调里的受保护 API 会被 fail-closed 拒绝。
+    crate::permissions::bind_callback(crate::permissions::CbKey::term(id));
     crate::state::with_terms(crate::host::host_state(ctx), |m| {
         m.insert(id, TermCallbacks { on_chunk, on_exit })
     });
@@ -632,17 +636,9 @@ pub(crate) fn js_spawn(
             .map_err(|e| crate::js_err(format!("helix.spawn: pty: {e}")))?;
         // 先注册 resize 句柄再起 worker：spawn 返回后 JS 立即可 term_resize
         crate::state::with_term_masters(|m| m.insert(id, master.resize_handle()));
-        spawn_pty_worker(
-            id,
-            crate::platform::Cmd::Shell(cmd),
-            term_tx,
-            rx,
-            master,
-            slave,
-        );
+        spawn_pty_worker(id, cmd, term_tx, rx, master, slave);
     } else {
-        // `spawn` 目前只接字符串（与 pty 路径一起做 argv 才有意义，见 spec N3）
-        spawn_worker(id, crate::platform::Cmd::Shell(cmd), false, term_tx, rx);
+        spawn_worker(id, cmd, false, term_tx, rx);
     }
     Ok(JsValue::from(id))
 }

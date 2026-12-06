@@ -445,7 +445,7 @@ helix.register_command(name, fn, doc?)
 helix.run_command(name, ctx?)
 helix.run(cmd)                                  // 同步,抛错,64KB 截断
 helix.run_async(cmd)                          // Promise:await → stdout;失败 reject Error
-helix.spawn({ cmd, pty?, onChunk, onExit }) -> id
+helix.spawn({ cmd, pty?, onChunk, onExit }) -> id   // cmd: string(过 shell) | string[](argv,跨平台)
 helix.term_write(id, text)
 helix.term_kill(id)
 helix.term_list()                        // [{view_id, cmd}] 当前终端

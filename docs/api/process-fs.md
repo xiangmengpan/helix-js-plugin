@@ -62,16 +62,17 @@ helix.echo(out.trim());
 const out = await helix.run_async(["git", "status", "--short"]);
 ```
 
-> ⚠ `helix.spawn({ cmd })` 的 `cmd` **仍然只接字符串**：它要走 pty/流式路径，
-> 与 argv 一起做才有意义（`docs/superpowers/specs/2026-10-30-cross-platform-design.md` N3）。
+`cmd` 与 `helix.run` 同一套形态：字符串（过平台 shell）或字符串数组（argv，不经 shell）。
+跨平台插件应优先用 argv。
 
 ### `helix.spawn({ cmd, pty?, onChunk, onExit })` — 流式进程
 
 逐块输出(可 pty);返回进程 id,`helix.term_kill(id)` 可杀。
+`onChunk`/`onExit` 执行时会恢复注册时的插件 owner ⇒ 回调里可继续调用受保护 API。
 
 ```js
 const id = helix.spawn({
-  cmd: "tail -f /var/log/syslog",
+  cmd: ["tail", "-f", "/var/log/syslog"],
   pty: true,
   onChunk: (chunk) => { /* 增量显示 */ },
   onExit: (code) => { /* 清理 */ },

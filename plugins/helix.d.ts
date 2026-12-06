@@ -193,7 +193,8 @@ interface PanelOptions {
 // ────────────────────────── 进程 / fs ──────────────────────────
 
 interface SpawnOptions {
-  cmd: string;
+  /** string = 过平台 shell；string[] = argv（跨平台，不经 shell） */
+  cmd: string | string[];
   pty?: boolean;
   onChunk?: (chunk: string) => void;
   onExit?: () => void;

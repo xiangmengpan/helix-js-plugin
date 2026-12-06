@@ -288,27 +288,39 @@ function runOp(sub, arg) {
           break;
         }
         const dest = helix.path_join(pluginRoot, base);
-        try {
-          // 同步执行：run_async 的 .then 回调会丢插件 owner，随后写 manifest 会被
-          // “没有插件上下文”拒绝。等核心能传播 owner 后再改异步。
-          // argv 形态：不经 shell ⇒ 路径里有空格/引号/`%` 都不用转义，Windows 同样成立
-          helix.run(["git", "clone", "--depth", "1", arg, dest]);
-        } catch (e) {
-          helix.echo("plugin install: git clone 失败: " + e);
-          break;
-        }
-        m[base] = { source: arg, kind: "git", installed_at: now, pinned: false, files: [base] };
-        // git 分支也必须落 manifest，否则 list/remove/update 都看不到它。
-        try {
-          helix.write_file(manifestPath(), JSON.stringify(m, null, 2));
-        } catch (e) {
-          try {
-            helix.remove_plugin_file(base);
-          } catch (_) {}
-          helix.echo("plugin install: manifest 写入失败，已回滚 clone: " + e);
-          break;
-        }
-        installedName = base;
+        // clone 可能几秒 ⇒ spawn 异步执行；onExit 的插件 owner 由核心绑定，
+        // 因此回调里还能写 manifest（run_async 的 .then 做不到这一点）。
+        // argv 形态：不经 shell ⇒ 路径里有空格/引号/`%` 都不用转义，Windows 同样成立。
+        helix.echo("plugin install: cloning " + arg + " …");
+        helix.spawn({
+          cmd: ["git", "clone", "--depth", "1", arg, dest],
+          onChunk: () => {},
+          onExit: (code) => {
+            if (code !== 0) {
+              helix.echo("plugin install: git clone 失败 (exit " + code + ")");
+              return;
+            }
+            m[base] = {
+              source: arg,
+              kind: "git",
+              installed_at: now,
+              pinned: false,
+              files: [base],
+            };
+            // git 分支也必须落 manifest，否则 list/remove/update 都看不到它。
+            try {
+              helix.write_file(manifestPath(), JSON.stringify(m, null, 2));
+            } catch (e) {
+              try {
+                helix.remove_plugin_file(base);
+              } catch (_) {}
+              helix.echo("plugin install: manifest 写入失败，已回滚 clone: " + e);
+              return;
+            }
+            helix.echo("installed '" + base + "', 请 :plugin-reload 生效");
+          },
+        });
+        return; // 完成提示在 onExit 里；不要落到下面的同步 installed 行
       } else {
         // 本地路径:文件 → <name>/plugin.js;目录 → 递归复制其内容
         const base = helix.path_name(arg) || arg;
