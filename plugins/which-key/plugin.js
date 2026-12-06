@@ -79,6 +79,7 @@ const DEFAULT_CFG = {
 let CFG_CACHE = null;
 let FRECENCY_CACHE = null;
 let PANEL_AREAS_CACHE = null;
+let SCOPE_CACHE;
 
 function current_cfg() {
   if (CFG_CACHE) return CFG_CACHE;
@@ -396,6 +397,14 @@ function current_cfg() {
   /// 当前插件层的作用域键位，变成「分隔行 + 若干 键/说明」；不在插件层 ⇒ 空数组。
   /// 数据源与 `?`/`:keys` 完全同一份（`helix.keymap.hints`）。
   function scope_section(cfg) {
+    // 同一帧里 popup 与 scope 命令会各取一次；`active_scope/scope_entries` 都是
+    // 跨 JS 边界的调用 ⇒ 按帧缓存。
+    if (SCOPE_CACHE !== undefined) return SCOPE_CACHE;
+    SCOPE_CACHE = compute_scope_section(cfg);
+    return SCOPE_CACHE;
+  }
+
+  function compute_scope_section(cfg) {
     if (cfg.show_scope_keys === false) return [];
     if (!helix.keymap || !helix.keymap.active_scope) return [];
     let scope = null;
@@ -676,12 +685,14 @@ function current_cfg() {
     CFG_CACHE = Object.assign({}, DEFAULT_CFG, helix.get_config("which-key") || {});
     FRECENCY_CACHE = null;
     PANEL_AREAS_CACHE = null;
+    SCOPE_CACHE = undefined;
     try {
       return render_impl(ctx);
     } finally {
       CFG_CACHE = null;
       FRECENCY_CACHE = null;
       PANEL_AREAS_CACHE = null;
+      SCOPE_CACHE = undefined;
     }
   }
 
