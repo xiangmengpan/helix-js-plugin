@@ -624,6 +624,7 @@ function new_panel(root) {
     filter: "",        // 已**应用**的过滤表达式（树模式生效；`>` 里输入的是草稿）
     flat: null,        // 全库索引 { root, items, loading, error, sid, cache_key, cache_rows }
     grep: null,        // 内容搜索结果 { groups, loading, error, seq }
+    grep_timer: null,  // 内容搜索防抖任务 id（helix.defer；null = 没有在等）
     git: null,         // Map<绝对路径, 单字母>（每个 root 一份：两个实例可能是两个仓库）
     git_version: 0,    // git 状态更新序号（视图缓存 key 的一部分）
     eager_done: false, // 本根是否已做过一次"补加载"（eager_load_once；换根/刷新后重置）
@@ -1183,6 +1184,7 @@ function set_root(panel, dir) {
   panel.query = "";
   panel.pre_query = null;
   panel.eager_done = false;
+  cancel_grep_timer(panel);
   panel.grep = null;
   panel.git = null;
   panel.git_repo = null;
@@ -1547,6 +1549,7 @@ function dispose_panel(panel) {
   panel.scope = "tree";
   panel.query = "";
   panel.pre_query = null;
+  cancel_grep_timer(panel);
   panel.grep = null;
   drop_flat(panel);
 }
@@ -1718,6 +1721,7 @@ function exit_search(panel, restore) {
   panel.scope = "tree";
   panel.query = "";
   panel.pre_query = null;
+  cancel_grep_timer(panel);
   panel.grep = null;
   if (restore && back) {
     reveal(panel, back);
@@ -1890,13 +1894,50 @@ function enter_grep(panel, seed) {
   panel.scope = "tree";
   panel.query = seed || "";
   panel.cursor = 0;
+  cancel_grep_timer(panel);
   panel.grep = { groups: [], loading: false, error: null, seq: 0 };
   if (panel.query) start_grep(panel);
 }
 
-// 发一次 rg。插件侧没有定时器 ⇒ 不做防抖，改成**序号门**：
-// 只有最新一次请求的结果被接受，旧结果到达就丢（连续敲字时不会回跳）。
+// 连续输入时防抖：180ms 内只发最后一次 `rg`（核心有 `helix.defer` 时）。
+// 没有 defer 的旧二进制仍然立即发，序号门保证旧结果不会覆盖新结果。
+const GREP_DEBOUNCE_MS = 180;
+
+function cancel_grep_timer(panel) {
+  if (panel.grep_timer === null) return;
+  try {
+    if (helix.cancel_defer) helix.cancel_defer(panel.grep_timer);
+  } catch (e) {
+    /* 旧二进制没有 cancel_defer：让回调靠序号/身份检查自行作废 */
+  }
+  panel.grep_timer = null;
+}
+
 function start_grep(panel) {
+  cancel_grep_timer(panel);
+  const g = panel.grep;
+  if (!g) return;
+  // 空 query 直接清空，不用等防抖；也避免留下一个“清空”定时任务。
+  if (!panel.query) {
+    start_grep_now(panel);
+    return;
+  }
+  if (!helix.defer) {
+    start_grep_now(panel);
+    return;
+  }
+  const q = panel.query;
+  const id = helix.defer(() => {
+    if (panel.grep_timer !== id) return; // 已被更晚的按键取消/替换
+    panel.grep_timer = null;
+    if (panel.grep !== g || panel.query !== q) return;
+    start_grep_now(panel);
+  }, GREP_DEBOUNCE_MS);
+  panel.grep_timer = id;
+}
+
+// 发一次 rg。序号门兜底：只有最新一次请求的结果被接受，旧结果到达就丢。
+function start_grep_now(panel) {
   const g = panel.grep;
   if (!g) return;
   const q = panel.query;
@@ -1979,6 +2020,7 @@ function grep_key(panel, key) {
       panel.mode = "tree";
       panel.query = "";
       panel.pre_query = null;
+      cancel_grep_timer(panel);
       panel.grep = null;
       helix.open_file(path, { row: line, col: 0 });
       helix.pane.focus(0);
@@ -2358,6 +2400,7 @@ if (typeof module !== "undefined" && module.exports) {
     opened_marker, worst_severity, diag_hit, diag_mark,
     help_geometry, show_help, tree_action, prompt, confirm,
     safe_child_name,
+    start_grep, cancel_grep_timer,
   };
 // render/open_panel 依赖 helix，node 测试需先 stub global.helix
 }

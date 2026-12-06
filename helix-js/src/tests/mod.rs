@@ -132,6 +132,7 @@ pub(crate) fn statusline_ctx() -> crate::types::StatuslineCtx {
 
 mod command_model;
 mod content_model;
+mod defer;
 mod doc_edit;
 mod draw_ops;
 mod events_cwd;

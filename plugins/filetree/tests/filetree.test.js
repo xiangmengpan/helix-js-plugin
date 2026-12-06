@@ -318,6 +318,54 @@ test('rows_for_view:同一视图命中缓存，结构/隐藏开关变化后失�
   G.show_hidden = !G.show_hidden;
 });
 
+test('grep 防抖：连续输入取消上一个任务，到期只发一次 rg', () => {
+  const { start_grep, cancel_grep_timer } = require('../plugin.js');
+  const old = {
+    defer: global.helix.defer,
+    cancel: global.helix.cancel_defer,
+    run_async: global.helix.run_async,
+  };
+  const timers = new Map();
+  const cancelled = [];
+  let nextId = 1;
+  let runs = 0;
+  global.helix.defer = (fn, ms) => {
+    const id = nextId++;
+    timers.set(id, { fn, ms });
+    return id;
+  };
+  global.helix.cancel_defer = (id) => {
+    cancelled.push(id);
+    return timers.delete(id);
+  };
+  global.helix.run_async = () => {
+    runs++;
+    return new Promise(() => {}); // 永不兑现：只验证“发了一次”
+  };
+  try {
+    const panel = new_panel('/r');
+    panel.grep = { groups: [], loading: false, error: null, seq: 0 };
+    panel.query = 'a';
+    start_grep(panel);
+    const first = panel.grep_timer;
+    assert.equal(runs, 0, '未到期不应发 rg');
+    assert.equal(timers.get(first).ms, 180);
+    panel.query = 'ab';
+    start_grep(panel);
+    assert.deepEqual(cancelled, [first], '新输入应取消上一个任务');
+    assert.equal(panel.grep_timer !== first, true);
+    timers.get(panel.grep_timer).fn();
+    assert.equal(runs, 1, '到期只发一次');
+    assert.equal(panel.grep_timer, null, '执行后清掉任务 id');
+    panel.grep = null;
+    cancel_grep_timer(panel); // 无任务时也不该抛
+  } finally {
+    global.helix.defer = old.defer;
+    global.helix.cancel_defer = old.cancel;
+    global.helix.run_async = old.run_async;
+  }
+});
+
 test('rows_for_view(全库):空 query 给前 N 条且不高亮(还没输字,不是"全部命中")', () => {
   const { rows_for_view } = require('../plugin.js');
   const panel = new_panel('/r');

@@ -403,7 +403,7 @@ helix.register_command("filetree", () => {
 
 | 限制 | 说明 |
 |------|------|
-| **无异步语言特性** | boa 无 `setTimeout`/网络/事件循环;异步只来自 `run_async`/`spawn`/`*_async` 的 Promise(await/.then) |
+| **无异步语言特性** | boa 无 `setTimeout`/网络/事件循环;异步只来自 `run_async`/`spawn`/`*_async` 的 Promise(await/.then)。需要延迟时用 `helix.defer(fn, ms)`(每帧由 `pump_jobs` 执行) |
 | **同步阻塞** | `helix.run` 阻塞主线程;`spawn` 无超时(挂死命令一直占着 worker) |
 | **终端视图非完整仿真器** | 引擎已给 reflow/鼠标上报/括号粘贴/CJK/组合字符;**仍缺**:OSC 4/10/11 查颜色、OSC52 读剪贴板、DECKPAM 应用小键盘、Kitty 键盘协议 |
 | **Shift-Tab 的表示** | `Shift-Tab` 在 JS 侧**不是**独立键名:键码层无 `BackTab`(`input.rs` 把 termina 的它归一化成 `Tab+SHIFT`)⇒ 插件看到的是 `{name:"Tab", shift:true}`。焦点环已支持反向(`S-tab`),但**判断方向必须看 `shift`**,别找 `"BackTab"` |
@@ -502,6 +502,8 @@ helix.plugins_dir()                             // 插件目录绝对路径(未�
 helix.config_dir()                              // 用户配置目录绝对路径(未推入 → null)
 helix.cwd()                                     // **当前**工作目录绝对路径(每次现取;跟随:`helix.on("cwd-change", …)`)
 helix.home_dir()                                // 家目录(跨平台:Unix `$HOME`/Windows `USERPROFILE`;定位不到 → null)
+helix.defer(fn, ms)                             // 单线程定时器:ms 后执行 fn,返回 id(JS 无 setTimeout)
+helix.cancel_defer(id)                          // 取消 defer;返回是否真的删掉了一个任务
 helix.draw.rect(x,y,w,h,{border,title,fill,style}) // 立即模式绘制:边框盒子/填充(最后必须 `return helix.draw.done()`)
 helix.draw.fill(x,y,w,h,{style,ch})             // 无边框填充块(缺省铺带样式的空格)
 helix.draw.hline(x,y,len,{ch,style})            // 水平线(缺省 ─)

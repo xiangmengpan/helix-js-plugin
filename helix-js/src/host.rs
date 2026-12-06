@@ -254,6 +254,11 @@ pub struct HostState {
     /// 异步 Promise(1b-3b:原 thread_local `Option<&'static mut …>` + leak)
     pub(crate) async_promises: RefCell<HashMap<u64, ResolvingFunctions>>,
 
+    /// `helix.defer` 的单线程定时任务（每帧由 `pump_jobs` 扫到期项）。
+    pub(crate) deferred: RefCell<Vec<crate::defer::DeferredJob>>,
+    /// 定时任务 id 计数器（单调）。
+    pub(crate) next_defer_id: Cell<u64>,
+
     /// LSP Promise(1b-3b:原 thread_local `Option<&'static mut …>` + leak)
     pub(crate) lsp_promises: RefCell<HashMap<u64, ResolvingFunctions>>,
 
@@ -432,6 +437,8 @@ impl JsHost {
             term_promises: RefCell::new(HashMap::new()),
             last_export: RefCell::new(None),
             async_promises: RefCell::new(HashMap::new()),
+            deferred: RefCell::new(Vec::new()),
+            next_defer_id: Cell::new(1),
             lsp_promises: RefCell::new(HashMap::new()),
             server_rows_callbacks: RefCell::new(HashMap::new()),
             server_task_callbacks: RefCell::new(HashMap::new()),

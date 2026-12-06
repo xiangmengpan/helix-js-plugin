@@ -1467,6 +1467,23 @@ pub static API: &[Entry] = &[
         "js_write_file_async",
         &[crate::permissions::CAP_FS_WRITE],
     ),
+    // 单线程定时器：JS 侧没有 setTimeout；到期任务由 pump_jobs 每帧执行。
+    e(
+        Target::Root,
+        "defer",
+        2,
+        crate::defer::js_defer,
+        "js_defer",
+        &[],
+    ),
+    e(
+        Target::Root,
+        "cancel_defer",
+        1,
+        crate::defer::js_cancel_defer,
+        "js_cancel_defer",
+        &[],
+    ),
     // 路径工具：**不做字符串拼接**（Windows 的 `\` 与盘符会让 JS 里的 `split("/")` 全错）
     e(
         Target::Root,

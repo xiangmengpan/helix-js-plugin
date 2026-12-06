@@ -466,6 +466,10 @@ pub(crate) struct OwnerCleanup {
 /// `handler_owners` 与 `event_handlers` **同一组下标、倒序**删(绝不按值 retain 单边,
 /// 那会让后续下标错位 —— 卸 A 删掉 B)。
 pub(crate) fn take_owner_registrations(st: &HostState, owner: &str) -> OwnerCleanup {
+    // 定时任务也属于注册期绑定：卸载后不该再执行该插件的回调。
+    st.deferred
+        .borrow_mut()
+        .retain(|j| j.owner.as_deref() != Some(owner));
     with_state(|p| {
         let commands: Vec<String> = p
             .command_owners

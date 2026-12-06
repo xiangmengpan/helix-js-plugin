@@ -2085,6 +2085,10 @@ interface Helix {
   /** 家目录（跨平台：Unix `$HOME` / Windows `USERPROFILE`）；定位不到 → `null`。
    *  用它替代 `helix.run('printf %s "$HOME"')` 这类**只有 Unix 成立**的写法。 */
   home_dir(): string | null;
+  /** 单线程定时器：`ms` 后执行 `fn`，返回任务 id。JS 侧没有 `setTimeout`。 */
+  defer(fn: () => void, ms: number): number;
+  /** 取消 `helix.defer` 返回的任务；返回是否真的删掉了一个任务。 */
+  cancel_defer(id: number): boolean;
   /** 已加载脚本名(按加载顺序;与 `:plugin list` 同一数据源) */
   loaded_plugins(): string[];
   /** 往插件根写文件(父目录按需创建),返回**写入的绝对路径**;

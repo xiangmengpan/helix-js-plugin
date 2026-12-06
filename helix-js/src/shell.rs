@@ -1056,11 +1056,15 @@ pub fn pump_jobs() -> Result<()> {
         return Ok(());
     }
     IN_PUMP.with(|f| f.set(true));
-    let res = crate::state::with_engine(|engine| {
-        engine
-            .run_jobs()
-            .map_err(|e| anyhow!("promise job queue: {e}"))
-    });
+    let res = (|| {
+        // 先跑到期的 `helix.defer` 任务（它们可能再排 promise，下面的 run_jobs 会接着泵）。
+        crate::host::with_state_or_init(|st| crate::defer::pump_due(st))?;
+        crate::state::with_engine(|engine| {
+            engine
+                .run_jobs()
+                .map_err(|e| anyhow!("promise job queue: {e}"))
+        })
+    })();
     IN_PUMP.with(|f| f.set(false));
     res
 }
