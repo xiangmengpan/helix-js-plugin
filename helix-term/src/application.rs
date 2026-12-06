@@ -1005,6 +1005,15 @@ impl Application {
 
         match config_event {
             ConfigEvent::Refresh => self.refresh_config(),
+            ConfigEvent::RefreshAndReloadPlugins => {
+                self.refresh_config();
+                if let Err(err) = crate::commands::typed::reload_plugins(
+                    self.js_host.as_deref_mut(),
+                    &mut self.editor,
+                ) {
+                    self.editor.set_error(format!("config-reload all: {err}"));
+                }
+            }
 
             // Since only the Application can make changes to Editor's config,
             // the Editor must send up a new copy of a modified config so that

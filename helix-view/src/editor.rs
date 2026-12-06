@@ -1524,6 +1524,8 @@ pub enum EditorEvent {
 #[derive(Debug, Clone)]
 pub enum ConfigEvent {
     Refresh,
+    /// `:config-reload all`：先重读 setup/配置，再重跑 init.js + 全部插件脚本。
+    RefreshAndReloadPlugins,
     Update(Box<Config>),
     ThemeChanged,
 }

@@ -40,7 +40,19 @@
 同一件事两处都能做                                → 只留一处；已存在的靠“后发生者生效”过渡
 ```
 
-## 5. 相关
+## 5. reload 语义
+
+| 命令 | 重读 `helix.setup` | 重跑 `init.js` 顶层 | 重载插件脚本 |
+|---|---:|---:|---:|
+| `:config-reload` | ✅ | ❌ | ❌ |
+| `:config-reload all` | ✅ | ✅ | ✅ |
+| `:plugin-reload` | ❌ | ✅ | ✅ |
+
+- 只改声明式配置（`editor` / `theme` / `icons` / `plugins.*` / `keys`）⇒ `:config-reload`
+- 改 `init.js` 顶层的 `helix.load` / `helix.map` / `register_command` / `define_config` ⇒ `:plugin-reload`
+- 两类都改 ⇒ `:config-reload all`
+
+## 6. 相关
 
 - [`docs/api/config.md`](api/config.md) —— `helix.setup` / 诊断 / 迁移命令
 - [`docs/plugin-api.md`](plugin-api.md) —— `helix.map` / `set_theme` / `define_config` 的签名与局限

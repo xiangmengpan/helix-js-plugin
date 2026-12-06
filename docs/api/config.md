@@ -85,6 +85,22 @@ helix.setup({
   不会自动导出，仍需保留在 `languages.toml` 或手写进 setup。
 - `:config-check` 失败时只写状态栏错误，不改变当前配置；适合改完 `init.js` 后先验证再 `:config-reload`。
 
+### 0.2 `:config-reload` / `:config-reload all` / `:plugin-reload`
+
+| 命令 | 重读 `helix.setup` | 重跑 `init.js` 顶层 | 重载插件脚本 |
+|---|---:|---:|---:|
+| `:config-reload` | ✅ | ❌ | ❌ |
+| `:config-reload all` | ✅ | ✅ | ✅ |
+| `:plugin-reload` | ❌ | ✅ | ✅ |
+
+- 只改 `helix.setup({...})`：用 `:config-reload`（轻量，不重置插件状态）
+- 改 `helix.load` / `helix.map` / `register_command` / `define_config`：用 `:plugin-reload`
+- 两者都改：用 `:config-reload all`，或先 `:config-reload` 再 `:plugin-reload`
+
+`init.js` 顶层代码在真实 JS 宿主中执行；`:config-reload` 不会再次执行它，所以只有 `safe_load(...)` 的 `init.js` 对轻量 reload 不可见。
+
+`:config-open` 打开 `init.js`；只有 legacy `config.toml` 时打开 `config.toml` 并提示 `:config-migrate write`；两者都不存在时创建最小 `init.js` 模板。
+
 插件在加载时**声明**自己的配置项,用户在 `config.toml` 的 `[plugins.<name>]` 段**覆盖**;
 默认值的注入、类型校验、以及"插件(重)加载后重建合并结果"都由核心负责。
 

@@ -3321,6 +3321,28 @@ fn tree_sitter_subtree(
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ConfigOpenTarget {
+    Init(std::path::PathBuf),
+    Legacy(std::path::PathBuf),
+    CreateInit(std::path::PathBuf),
+}
+
+fn config_open_target(
+    init: std::path::PathBuf,
+    legacy: Option<std::path::PathBuf>,
+) -> ConfigOpenTarget {
+    if init.is_file() {
+        return ConfigOpenTarget::Init(init);
+    }
+    // 有 legacy config.toml 时不要创建空 init.js：init.js 一旦存在就会成为唯一入口，
+    // 原来的 config.toml 会被整体忽略。让用户显式 :config-migrate write。
+    if let Some(config) = legacy.filter(|p| p.is_file()) {
+        return ConfigOpenTarget::Legacy(config);
+    }
+    ConfigOpenTarget::CreateInit(init)
+}
+
 fn open_config(
     cx: &mut compositor::Context,
     _args: Args,
@@ -3330,8 +3352,35 @@ fn open_config(
         return Ok(());
     }
 
-    cx.editor
-        .open(&helix_loader::config_file(), Action::Replace)?;
+    let init = helix_loader::config_dir().join("init.js");
+    match config_open_target(init, helix_loader::config_file_opt()) {
+        ConfigOpenTarget::Init(path) => {
+            cx.editor.open(&path, Action::Replace)?;
+        }
+        ConfigOpenTarget::Legacy(path) => {
+            cx.editor.open(&path, Action::Replace)?;
+            cx.editor.set_status(
+                "init.js 不存在；:config-migrate write 可从当前配置生成（直接创建空 init.js 会忽略 config.toml）",
+            );
+        }
+        ConfigOpenTarget::CreateInit(path) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(
+                &path,
+                "// ~/.config/helix/init.js\n\
+                 // 启动期声明式配置（可选）：\n\
+                 // helix.setup({ editor: { scrolloff: 8 }, theme: \"onedark\" });\n\
+                 \n\
+                 // 运行期插件入口：\n\
+                 // helix.load(\"filetree\");\n\
+                 // helix.load(\"statusline\");\n",
+            )?;
+            cx.editor.open(&path, Action::Replace)?;
+            cx.editor.set_status("已创建 init.js");
+        }
+    }
     Ok(())
 }
 
@@ -3411,16 +3460,30 @@ fn open_log(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> an
     Ok(())
 }
 
+fn parse_config_reload_arg(arg: &str) -> anyhow::Result<bool> {
+    match arg.trim() {
+        "" => Ok(false),
+        "all" => Ok(true),
+        other => anyhow::bail!("用法: :config-reload [all]（当前参数: {other}）"),
+    }
+}
+
 fn refresh_config(
     cx: &mut compositor::Context,
-    _args: Args,
+    args: Args,
     event: PromptEvent,
 ) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());
     }
 
-    cx.editor.config_events.0.send(ConfigEvent::Refresh)?;
+    let full = parse_config_reload_arg(&args.join(" "))?;
+    let event = if full {
+        ConfigEvent::RefreshAndReloadPlugins
+    } else {
+        ConfigEvent::Refresh
+    };
+    cx.editor.config_events.0.send(event)?;
     Ok(())
 }
 
@@ -5145,18 +5208,18 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "config-reload",
         aliases: &[],
-        doc: "Refresh user config.",
+        doc: "Refresh user config (setup only). `:config-reload all` also reloads init.js and plugins.",
         fun: refresh_config,
         completer: CommandCompleter::none(),
         signature: Signature {
-            positionals: (0, Some(0)),
+            positionals: (0, Some(1)),
             ..Signature::DEFAULT
         },
     },
     TypableCommand {
         name: "config-open",
         aliases: &[],
-        doc: "Open the user config.toml file.",
+        doc: "Open the user init.js (or config.toml if init.js is absent).",
         fun: open_config,
         completer: CommandCompleter::none(),
         signature: Signature {
@@ -6306,7 +6369,7 @@ fn plugin_reload(
 }
 
 /// 热重载共享逻辑：reload_all → drain 消息/主题/UI 请求（:plugin-reload 与 :plugin reload 共用）
-fn reload_plugins(
+pub(crate) fn reload_plugins(
     mut js: Option<&mut helix_js::host::JsHost>,
     editor: &mut Editor,
 ) -> anyhow::Result<()> {
@@ -7586,6 +7649,46 @@ mod plugin_config_tests {
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["ft"]["show_hidden"], true, "用户覆盖生效");
         assert_eq!(parsed["ft"]["refresh_ms"], 500, "未覆盖用默认");
+    }
+
+    #[test]
+    fn config_open_prefers_init_and_never_clobbers_legacy_toml() {
+        use super::{config_open_target, ConfigOpenTarget};
+        let dir = tempfile::tempdir().unwrap();
+        let init = dir.path().join("init.js");
+        let legacy = dir.path().join("config.toml");
+
+        // init 存在：永远优先 init
+        std::fs::write(&init, "// init\n").unwrap();
+        std::fs::write(&legacy, "[editor]\n").unwrap();
+        assert_eq!(
+            config_open_target(init.clone(), Some(legacy.clone())),
+            ConfigOpenTarget::Init(init.clone())
+        );
+
+        // init 不存在、legacy 存在：打开 legacy，不创建 init
+        std::fs::remove_file(&init).unwrap();
+        assert_eq!(
+            config_open_target(init.clone(), Some(legacy.clone())),
+            ConfigOpenTarget::Legacy(legacy.clone())
+        );
+        assert!(!init.exists(), "不应偷偷创建 init.js");
+
+        // 两者都不存在：创建 init 是安全的
+        std::fs::remove_file(&legacy).unwrap();
+        assert_eq!(
+            config_open_target(init.clone(), Some(legacy)),
+            ConfigOpenTarget::CreateInit(init)
+        );
+    }
+
+    #[test]
+    fn config_reload_accepts_only_all() {
+        use super::parse_config_reload_arg;
+        assert_eq!(parse_config_reload_arg("").unwrap(), false);
+        assert_eq!(parse_config_reload_arg("all").unwrap(), true);
+        assert_eq!(parse_config_reload_arg(" all ").unwrap(), true);
+        assert!(parse_config_reload_arg("plugins").is_err());
     }
 
     #[test]
