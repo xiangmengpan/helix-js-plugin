@@ -1,3 +1,8 @@
+# Helix 架构概览（上游）
+
+> 本文件来自上游 Helix 的架构说明，描述 crate 分层与数据流。
+> 本 fork 的重构进度与边界见 [`architecture-audit.md`](architecture-audit.md) 与
+> [`explicit-host-inventory.md`](explicit-host-inventory.md)。
 
 | Crate           | Description                                                      |
 | -----------     | -----------                                                      |

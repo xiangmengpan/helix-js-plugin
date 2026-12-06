@@ -1,7 +1,6 @@
 # Arsenal(`:arsenal`)——mason 式工具市场(浮层窗)
 
-> 插件:`plugins/features/arsenal/index.js`(init.js 里
-> `helix.load("features/arsenal/index.js")` 后可用,`:arsenal` 打开)。
+> 插件:`plugins/arsenal/plugin.js`(`safe_load("arsenal")` 后可用,`:arsenal` 打开)。
 > 数据与动作和 [server-manager.md](server-manager.md) 同一套注册表(内置 7 配方 +
 > config 扩展 + 独立配方文件),后台执行走 `helix.server.task`(见
 > [plugin-api.md](plugin-api.md))。
@@ -123,8 +122,8 @@ JS 泵回 → **行内进度**(受管下载行显示 `pct%`)+ **底栏进度条*
 - `:server panel`:原生 picker 面板(输入即过滤,Enter=install/update),无分类/
   标记/批量/版本输入/进度。
 - arsenal(本插件):浮层市场窗——页签分类、`/` 搜索、标记批量、版本输入、行/批量
-  进度、信息弹窗一应俱全,取代 `:server-manager` rail 面板(已 deprecated,见
-  `plugins/features/server-manager/index.js` 头注释)。
+  进度、信息弹窗一应俱全,取代 `:server-manager` rail 面板(已 deprecated;旧实现已删除,
+  历史见 git)。
 
 ## 配方从哪来(50+ 语言)
 

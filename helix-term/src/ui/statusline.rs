@@ -397,7 +397,7 @@ fn append<'a>(buffer: &mut Spans<'a>, mut span: Span<'a>, base_style: Style) {
     buffer.0.push(span);
 }
 
-/// 已迁移到 JS 插件的元素:核心回退**不再渲染**(文本由 JS 提供,见 docs/plugin-layout.md §12)。
+/// 已迁移到 JS 插件的元素:核心回退**不再渲染**(文本由 JS 提供,见 docs/history/plugin-layout-migration.md §12)。
 /// 保留臂是为 match 穷尽性;元素仍可被用户配置引用(仅回退视图里不显示)。
 fn render_none<'a, F>(_context: &mut RenderContext<'a>, _write: F)
 where

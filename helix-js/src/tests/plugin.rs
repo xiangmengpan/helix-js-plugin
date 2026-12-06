@@ -46,7 +46,7 @@ fn plugin_roots_resolve_with_later_overriding_earlier() {
 
 /// **探测**:JS 能否给原生的 `helix.plugin`(**声明函数对象**)挂/改属性?
 ///
-/// 这是 `:plugin` 迁移兼容层的唯一未知点(见 docs/plugin-layout.md §13):
+/// 这是 `:plugin` 迁移兼容层的唯一未知点(见 docs/history/plugin-layout-migration.md §13):
 /// Rust 侧在 `helix.plugin` 这个函数对象上挂了 `install`/`update`/`remove`,
 /// 兼容层要由 JS 顶替 —— 若原生对象不可写,就得改走"JS 导出模块"(公开 API 变更)。
 /// **动手前先在这里问清楚。**

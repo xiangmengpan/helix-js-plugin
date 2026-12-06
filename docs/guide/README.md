@@ -3,28 +3,20 @@
 > 本文档集合帮助中文读者理解 [Helix 编辑器](https://github.com/helix-editor/helix) 的 Rust 代码库。
 > 所有论断均标注真实代码路径，可对照源码验证。
 
-## 三层结构
+## 文档地图
 
-```
-docs/guide/
-├── README.md                ← 你在这里
-│
-│  ── A 层 · 快速概览 ──
-├── 01-overview.md           整体架构：15 个 crate 的职责、依赖关系、核心设计理念
-│
-│  ── C 层 · 入门教程（跟着一条主线走完编辑器）──
-├── 02-tutorial-startup.md   从 main() 到编辑器就绪
-├── 03-tutorial-keypress.md  一个按键的旅程：终端事件 → keymap → 命令
-├── 04-tutorial-edit.md      一次编辑的生命周期：命令 → Transaction → Rope → undo
-├── 05-tutorial-render.md    渲染流程：View → Surface → 终端绘制
-│
-│  ── B 层 · 深入理解（按 crate 拆解）──
-├── 06-deep-core.md          helix-core：Selection / Transaction / Syntax / 文本处理
-├── 07-deep-view.md          helix-view：Editor / Document / View / History
-├── 08-deep-term.md          helix-term：事件循环 / Compositor / keymap / 命令体系
-├── 09-deep-lsp.md           helix-lsp + helix-lsp-types：LSP 客户端
-└── 10-deep-others.md        其余 crate 速览（tui / event / vcs / dap / loader / parsec / stdx / js）
-```
+| 层 | 文档 | 内容 |
+|---|---|---|
+| 概览 | [`01-overview.md`](01-overview.md) | 整体架构：15 个 crate 的职责、依赖关系、核心设计理念 |
+| 教程 | [`02-tutorial-startup.md`](02-tutorial-startup.md) | 从 `main()` 到编辑器就绪 |
+| 教程 | [`03-tutorial-keypress.md`](03-tutorial-keypress.md) | 一个按键的旅程：终端事件 → keymap → 命令 |
+| 教程 | [`04-tutorial-edit.md`](04-tutorial-edit.md) | 一次编辑的生命周期：命令 → Transaction → Rope → undo |
+| 教程 | [`05-tutorial-render.md`](05-tutorial-render.md) | 渲染流程：View → Surface → 终端绘制 |
+| 深入 | [`06-deep-core.md`](06-deep-core.md) | helix-core：Selection / Transaction / Syntax / 文本处理 |
+| 深入 | [`07-deep-view.md`](07-deep-view.md) | helix-view：Editor / Document / View / History |
+| 深入 | [`08-deep-term.md`](08-deep-term.md) | helix-term：事件循环 / Compositor / keymap / 命令体系 |
+| 深入 | [`09-deep-lsp.md`](09-deep-lsp.md) | helix-lsp + helix-lsp-types：LSP 客户端 |
+| 深入 | [`10-deep-others.md`](10-deep-others.md) | 其余 crate 速览（tui / event / vcs / dap / loader / parsec / stdx / js） |
 
 ## 推荐阅读顺序
 

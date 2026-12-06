@@ -812,7 +812,7 @@ pub(crate) fn js_resize_term(
 ///
 /// **为什么需要它**:`helix-js` 原本只有 `read_file_async`(同步的仅 `read_dir`)⇒
 /// 插件读文件被迫进异步;而**在命令处理函数里跑异步**会撞上引擎重入
-/// (`with_engine_slot` 的 `borrow_mut`,见 docs/plugin-layout.md §14)。
+/// (`with_engine_slot` 的 `borrow_mut`,见 docs/history/plugin-layout-migration.md §14)。
 /// 有同步版本后,插件管理这类"读—判断—写"的流程可以全程同步,**构造性地**避开那一类 ✗
 pub(crate) fn js_read_file(
     _this: &JsValue,

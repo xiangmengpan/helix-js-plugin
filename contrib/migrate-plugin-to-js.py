@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """把 `:plugin` 管理器的实现从 Rust 核心迁到 JS 插件(最后一刀的**机械化部分**)。
 
-背景与完整清单见 `docs/plugin-layout.md` §12.2 / §16。
+背景与完整清单见 `docs/history/plugin-layout-migration.md` §12.2 / §16。
 本脚本只做**删除与改名**,不含测试改造与文档 —— 那些需要人读一遍再改(清单里已列)。
 
 ## 为什么要有这个脚本

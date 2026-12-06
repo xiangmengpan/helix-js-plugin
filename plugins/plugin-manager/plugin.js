@@ -38,7 +38,7 @@ function manifestPath() {
 /// 读 manifest:缺文件/坏 JSON → **空表**(与 Rust 侧 `read_manifest` 的"不崩"语义一致)
 /// **同步**读 manifest —— 用 `helix.read_file`(同步,与 `read_dir` 对称)。
 /// 为什么强调同步:命令处理函数里跑异步会撞**引擎重入**(`with_engine_slot` 的 `borrow_mut`,
-/// 见 docs/plugin-layout.md §14)。**读路径全程同步 ⇒ 不产生续体 ⇒ 构造性地避开那一类** ✓
+/// 见 docs/history/plugin-layout-migration.md §14)。**读路径全程同步 ⇒ 不产生续体 ⇒ 构造性地避开那一类** ✓
 /// (写路径仍需 `write_file_async` —— 因为**没有同步写 API** ✗,见文件头缺口 5)
 function readManifest() {
   const p = manifestPath();
