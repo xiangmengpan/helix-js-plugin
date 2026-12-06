@@ -499,6 +499,7 @@ helix.command_args()                            // 当前键入命令的参数�
 helix.loaded_plugins()                          // **已加载**插件名数组(与 `:plugin list` 同源)
 helix.plugin.manifests()                        // 静态 manifest 快照(plugin.json;含错误,不抛错)
 helix.plugins_dir()                             // 插件目录绝对路径(未推入 → null)
+helix.config_dir()                              // 用户配置目录绝对路径(未推入 → null)
 helix.cwd()                                     // **当前**工作目录绝对路径(每次现取;跟随:`helix.on("cwd-change", …)`)
 helix.home_dir()                                // 家目录(跨平台:Unix `$HOME`/Windows `USERPROFILE`;定位不到 → null)
 helix.draw.rect(x,y,w,h,{border,title,fill,style}) // 立即模式绘制:边框盒子/填充(最后必须 `return helix.draw.done()`)

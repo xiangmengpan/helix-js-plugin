@@ -73,11 +73,29 @@ function disp_width(s) {
 }
 
 // ── 菜单(键 → 动作)────────────────────────────────────────────────────────
-function picker_run(source) {
+/// 布局会话：核心 `:layout` 是 typed command，不能走 `helix.run_command`；
+/// 这里用核心 picker 列出已保存的布局，选中后 `helix.layout.load`。
+function open_layouts() {
+  const names = guard(() => helix.layout.list(), []);
+  if (!names || names.length === 0) {
+    say("dashboard: 没有已保存的布局(先用 :layout save <name>)");
+    return;
+  }
+  guard(() =>
+    helix.picker.define("dashboard-layouts", {
+      columns: ["布局"],
+      items: () =>
+        (guard(() => helix.layout.list(), []) || []).map((n) => ({
+          cells: [n],
+          payload: [n],
+        })),
+      action: (row) => guard(() => helix.layout.load(row[0])),
+    })
+  );
   try {
-    helix.picker.run(source);
+    helix.picker.run("dashboard-layouts");
   } catch (e) {
-    say("dashboard: 打开 " + source + " 失败 —— " + (e && e.message ? e.message : e));
+    say("dashboard: 打开布局列表失败 —— " + (e && e.message ? e.message : e));
   }
 }
 /// 退出程序:优先用专用接口 `helix.quit()` ✓;退化时提示可用 `:q` ✓
@@ -115,12 +133,17 @@ function try_command(name) {
 }
 
 const MENU = [
-  ["f", "查找文件", () => picker_run("files")],
-  ["r", "打开 buffer", () => picker_run("buffers")],
+  ["f", "查找文件", () => try_command("pick-files")],
+  ["r", "打开 buffer", () => try_command("pick-buffers")],
   ["e", "文件树", () => try_command("filetree")],
-  ["c", "配置", () => guard(() => helix.open_file(guard(() => helix.config_dir() + "/init.js", "~/.config/helix/init.js"), {}))],
+  ["c", "配置", () => {
+    const dir = guard(() => helix.config_dir(), null);
+    if (!dir) return say("dashboard: 该版本没有 helix.config_dir,请用 :config-open");
+    const path = guard(() => (helix.path_join ? helix.path_join(dir, "init.js") : dir + "/init.js"), null);
+    if (path) guard(() => helix.open_file(path, {}));
+  }],
   ["m", "市场", () => try_command("arsenal")],
-  ["l", "布局", () => try_command("layout")],
+  ["l", "布局", () => open_layouts()],
   ["p", "插件管理", () => try_command("plugin")],
   // ⚠️ 实测:`helix.run_command()` **只能调 JS 注册的命令** ✗
   //    (`js_run_command` 查的是 `with_registry` 那张表 —— 核心的 `quit` 不在其中 ✓)

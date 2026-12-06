@@ -193,6 +193,9 @@ pub struct HostState {
     /// 布局文件目录(`<config>/layouts`;未设置 ⇒ `None`。1b 同上)
     pub(crate) layouts_dir: RefCell<Option<&'static PathBuf>>,
 
+    /// 用户配置目录(`<config>`;未设置 ⇒ `None`。`helix.config_dir()` 用)
+    pub(crate) config_dir: RefCell<Option<&'static PathBuf>>,
+
     /// 插件命令注册表(name → export)。1b-3:原为 thread_local 的
     /// `RefCell<Option<&'static mut …>>`(惰性 init + `Box::leak`)⇒ 状态跟**宿主**而不是线程,且不再泄漏。
     pub(crate) registry: RefCell<HashMap<String, JsValue>>,
@@ -408,6 +411,7 @@ impl JsHost {
             plugin_roots: RefCell::new(&[]),
             runtime_dirs: RefCell::new(&[]),
             layouts_dir: RefCell::new(None),
+            config_dir: RefCell::new(None),
             registry: RefCell::new(HashMap::new()),
             event_handlers: RefCell::new(HashMap::new()),
             popups: RefCell::new(HashMap::new()),
@@ -970,6 +974,10 @@ impl JsHost {
 
     pub fn set_layouts_dir(&mut self, dir: std::path::PathBuf) {
         crate::state::set_layouts_dir(self.state(), dir);
+    }
+
+    pub fn set_config_dir(&mut self, dir: std::path::PathBuf) {
+        crate::state::set_config_dir(self.state(), dir);
     }
 
     pub fn set_editor_version(&mut self, version: &str) {

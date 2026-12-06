@@ -1583,6 +1583,17 @@ pub(crate) fn layouts_dir(st: &HostState) -> Option<&'static PathBuf> {
     *st.layouts_dir.borrow()
 }
 
+/// 设置用户配置目录(进宿主字段;同宿主重复设置 = 覆盖)。
+pub fn set_config_dir(st: &HostState, dir: PathBuf) {
+    let leaked: &'static PathBuf = Box::leak(Box::new(dir));
+    *st.config_dir.borrow_mut() = Some(leaked);
+}
+
+/// 当前宿主的用户配置目录;未设置 ⇒ `None`
+pub(crate) fn config_dir(st: &HostState) -> Option<&'static PathBuf> {
+    *st.config_dir.borrow()
+}
+
 /// 读当前布局 dump(还没缓存过 → 空串)
 pub(crate) fn layout_json() -> String {
     crate::host::with_host_ref(|h| h.layout.borrow().clone())

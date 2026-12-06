@@ -123,3 +123,25 @@ fn cwd_change_without_handlers_is_noop() {
     emit_cwd_change(&ctx(), None, Path::new("/tmp/x")).unwrap();
     assert!(take_messages().is_empty());
 }
+
+/// `helix.config_dir()`：从宿主字段读，未推入 → null；推入后可读。
+#[test]
+fn config_dir_getter_is_per_host() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    load_script(r#"helix.echo("cfg:" + helix.config_dir());"#).unwrap();
+    assert_eq!(
+        take_messages().pop().as_deref(),
+        Some("cfg:null"),
+        "未推入时必须是 null"
+    );
+
+    let dir = PathBuf::from("/tmp/helix-config-test");
+    crate::host::with_state_or_init(|st| crate::state::set_config_dir(st, dir.clone()));
+    load_script(r#"helix.echo("cfg:" + helix.config_dir());"#).unwrap();
+    assert_eq!(
+        take_messages().pop().as_deref(),
+        Some("cfg:/tmp/helix-config-test")
+    );
+}

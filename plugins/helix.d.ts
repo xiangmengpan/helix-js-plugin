@@ -2072,6 +2072,9 @@ interface Helix {
   /** 当前工作目录的**绝对路径**,每次调用**现取**(不缓存;`:cd` 后立即变)。
    *  不要求任何能力(纯元信息)。 */
   cwd(): string;
+  /** 用户配置目录（`~/.config/helix` 或平台等价）；未推入 → `null`。
+   *  常用来定位 `init.js` / `layouts/` 等。 */
+  config_dir(): string | null;
   /** 用户层插件根目录;未推入根时 null。注意写入**只落最后一个根**(用户层) */
   plugins_dir(): string | null;
   /** 家目录（跨平台：Unix `$HOME` / Windows `USERPROFILE`）；定位不到 → `null`。

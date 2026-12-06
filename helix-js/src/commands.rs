@@ -395,6 +395,20 @@ pub(crate) fn js_runtime_path(
     })
 }
 
+/// `helix.config_dir()` —— 用户配置目录（`~/.config/helix` 或平台等价）。
+pub(crate) fn js_config_dir(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> boa_engine::JsResult<JsValue> {
+    Ok(
+        match crate::state::config_dir(crate::host::host_state(ctx)) {
+            Some(p) => JsValue::from(JsString::from(p.to_string_lossy().to_string())),
+            None => JsValue::null(),
+        },
+    )
+}
+
 pub(crate) fn js_load(
     _this: &JsValue,
     args: &[JsValue],

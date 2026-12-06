@@ -1352,6 +1352,14 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Root,
+        "config_dir",
+        0,
+        crate::commands::js_config_dir,
+        "js_config_dir",
+        &[],
+    ),
+    e(
+        Target::Root,
         "cwd",
         0,
         crate::commands::js_cwd,
