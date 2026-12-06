@@ -1266,6 +1266,29 @@ test('REPL 补全：Tab 拉候选并补第一个，再 Tab 循环，打字清掉
   assert.equal(api.B.comp.items.length, 0, '继续打字清候选');
 });
 
+test('REPL 补全：请求期间继续打字，迟到的候选不能覆盖新输入', async () => {
+  let resolve_req;
+  const { api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    request: () =>
+      new Promise((resolve) => {
+        resolve_req = resolve;
+      }),
+  });
+  api.B.tab = 'repl';
+  api.B.input = 'al';
+  assert.equal(api.key_bottom({ name: 'Tab' }), 'handled');
+  // 请求还没回来，用户继续输入
+  api.key_bottom({ name: 'x' });
+  assert.equal(api.B.input, 'alx');
+  resolve_req({ targets: [{ label: 'alpha' }] });
+  await tick();
+  await tick();
+  assert.equal(api.B.input, 'alx', '迟到的候选不应覆盖新输入');
+  assert.equal(api.B.comp.items.length, 0, '过期候选也不该进候选表');
+});
+
 test('断点行标记：●/◯ 画在当前文档的断点行首', async () => {
   const { calls, api } = load({
     cfg: { auto_open: false, breakpoint_marks: true },

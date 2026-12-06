@@ -1696,10 +1696,15 @@ function repl_complete(backward) {
   const text = B.input;
   if (!text.trim()) return;
   const params = { text, column: text.length + 1 };
-  if (T.ctx && T.ctx.frame !== null && T.ctx.frame !== undefined) params.frameId = T.ctx.frame;
+  const sid = T.ctx ? T.ctx.id : null;
+  const frame = T.ctx ? T.ctx.frame : null;
+  if (frame !== null && frame !== undefined) params.frameId = frame;
   helix.dap
     .request("completions", params)
     .then((r) => {
+      // 请求期间用户继续打字/切页/切会话 ⇒ 这份候选已经过期，别把新输入覆盖掉。
+      if (B.tab !== "repl" || B.input !== text) return;
+      if ((T.ctx ? T.ctx.id : null) !== sid) return;
       const targets = (r && r.targets) || [];
       if (targets.length === 0) {
         say("没有补全候选");
