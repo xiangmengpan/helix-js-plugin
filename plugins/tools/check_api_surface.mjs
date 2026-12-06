@@ -44,6 +44,11 @@ const API_VERSION = (() => {
 
 /// 被检查的 d.ts(`HELIX_DTS_OVERRIDE` 仅供自检用:拿一份合成的“应该全绿”的文件跑一遍)
 const DTS_PATH = process.env.HELIX_DTS_OVERRIDE || "plugins/helix.d.ts";
+
+/// d.ts 里有、但**刻意不注册**的名称（bootstrap 兼容垫片，运行期只是 no-op）。
+/// 用 allowlist 而不是把它们塞进 API 表：`helix.setup` 只服务 init.js 启动期解析，
+/// 不应作为插件可依赖的普通 API 暴露。
+const DTS_ONLY = new Set(["root/setup"]);
 const JSON_MODE = process.argv.includes("--json");
 
 /// ── 把注释替换成等长空白(保留偏移与行号)──────────────────────────
@@ -317,7 +322,8 @@ function compareSet(label, rustMap, dtsMap, opts = {}) {
   for (const [name, info] of dtsMap) {
     if (rustMap.has(name)) continue;
     const key = `${opts.ns || "root"}/${name}`;
-    if (opts.augmentations?.has(key)) aug.push([name, info, opts.augmentations.get(key)]);
+    if (DTS_ONLY.has(key)) aug.push([name, info, "bootstrap-only（刻意不注册）"]);
+    else if (opts.augmentations?.has(key)) aug.push([name, info, opts.augmentations.get(key)]);
     else stale.push([name, info]);
   }
   if (!missing.length && !stale.length && !aug.length) {

@@ -1057,6 +1057,54 @@ interface HelixPlugin {
   ): void;
 }
 
+/**
+ * `helix.setup({...})` 的启动期声明式配置。
+ *
+ * 只接受 JSON 可序列化数据；bootstrap 只识别顶层字面量 `helix.setup(...)`。
+ * 运行期插件加载/命令注册不放在这里，写 `init.js` 顶层。
+ */
+interface HelixSetup {
+  /** 与 `[editor]` 相同的编辑器配置（kebab-case 键）。 */
+  editor?: Record<string, unknown>;
+  /** 静态键位表；`:command` 形式或内置命令名。 */
+  keys?: Partial<
+    Record<"normal" | "insert" | "select" | "debug", Record<string, string>>
+  >;
+  /** 主题名，或按终端明暗自动选择。 */
+  theme?:
+    | string
+    | {
+        light: string;
+        dark: string;
+        fallback?: string;
+      };
+  /** 图标主题与字体降级策略。 */
+  icons?: {
+    theme?: string;
+    glyph_set?: "nerd" | "ascii" | "none";
+  };
+  /** 各插件的配置值；键由插件自己的 `define_config` 声明。 */
+  plugins?: Record<string, Record<string, unknown>>;
+  /** 日志文件上限；目前只有 `max_size`（字节）。 */
+  logging?: {
+    max_size?: number;
+  };
+  /** 语言定义（对应 `languages.toml` 的 `[[language]]`）。 */
+  languages?: Record<string, Record<string, unknown>>;
+  /** LSP server 定义（对应 `[language-server]`）。 */
+  "language-servers"?: Record<string, Record<string, unknown>>;
+  /** tree-sitter grammar 定义（对应 `[[grammar]]`）。 */
+  grammars?: Record<string, Record<string, unknown>>;
+  /** grammar 选择器：`only` 与 `except` 二选一。 */
+  "use-grammars"?:
+    | {
+        only: string[];
+      }
+    | {
+        except: string[];
+      };
+}
+
 interface Helix {
   /**
    * 边界协议的线格式版本(B-1/B-2 同一份)。
@@ -1071,6 +1119,13 @@ interface Helix {
    * 用途:插件据此**降级**(例如没有 `process` 就不去调 git,而不是先失败一次)。
    */
   permissions(): { process: boolean; fs_read: boolean; fs_write: boolean };
+  /**
+   * 启动期声明式配置（编辑器创建前应用）。
+   *
+   * 只能放在 `init.js` 顶层、且必须是字面量调用；运行期是兼容 no-op。
+   * 首帧后需要执行的逻辑直接写 `init.js` 顶层，或放进 `helix.load(...)` 的插件。
+   */
+  setup(value: HelixSetup): void;
   // ── 命令 / 消息 / 键位 / 加载 ──
   /** 状态栏一行（**单槽**：下一条消息会把它盖掉 ⇒ 想事后能查就用 `log()`）。 */
   echo(text: string): void;
