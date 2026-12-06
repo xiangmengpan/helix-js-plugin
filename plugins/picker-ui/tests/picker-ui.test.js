@@ -52,6 +52,13 @@ test('files_only:目录条目不进入文件 picker', () => {
   assert.deepEqual(files_only(entries), ['a.rs', { path: 'b.rs', is_dir: false }, null]);
 });
 
+test('normalize:显式 prefix 在异步结果回来后才用，不受期间 :cd 影响', () => {
+  st.cwd = '/proj/sub';
+  const items = normalize(['src/main.rs'], '/proj/sub');
+  st.cwd = '/elsewhere';
+  assert.deepEqual(items, ['/proj/sub/src/main.rs']);
+});
+
 test('to_abs:Windows 盘符/UNC 不重复拼 cwd', () => {
   assert.equal(to_abs('C:\\proj\\a.rs', '/proj'), 'C:\\proj\\a.rs');
   assert.equal(to_abs('\\\\server\\share\\a.rs', '/proj'), '\\\\server\\share\\a.rs');

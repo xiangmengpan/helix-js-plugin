@@ -297,17 +297,21 @@ function files_only(entries) {
 
 /// 归一化:接受 `["a","b"]` 或 `[{path|name}, …]` ✓(形状不确定 ⇒ 两种都收 ✓)
 /// **出口一律是绝对路径** —— 见上面“存绝对、看相对”的说明
-function normalize(entries) {
-  const prefix = cwd_now();
+function normalize(entries, prefix) {
+  // 前缀由调用方在**发起加载时**钉住：`read_tree` 是异步的，等它回来再取 cwd，
+  // 期间用户 `:cd` 就会把相对路径拼到新目录上。
+  const base = prefix === undefined ? cwd_now() : prefix;
   const list = Array.isArray(entries) ? entries : [];
   return list
     .map((x) => (typeof x === "string" ? x : x && (x.path || x.name) ? x.path || x.name : null))
     .filter((x) => typeof x === "string" && x.length > 0)
-    .map((x) => to_abs(x, prefix));
+    .map((x) => to_abs(x, base));
 }
 
 /// 取文件列表:**先照先例用 read_tree 的 Promise** ✓;失败/不可用则**同步兜底** `helix.run` ✓
 function load_files() {
+  // 发起那一刻的 cwd：异步结果回来时即使已经 `:cd`，也仍按原来的目录解析。
+  const prefix = cwd_now();
   let p = null;
   try {
     p = helix.read_tree(".");
@@ -316,15 +320,15 @@ function load_files() {
   }
   if (p && typeof p.then === "function") {
     p.then((entries) => {
-      all = normalize(files_only(entries));
+      all = normalize(files_only(entries), prefix);
       refilter();
     }).catch((e) => {
       say("pick: read_tree 失败,改用同步兜底 —— " + (e && e.message ? e.message : e));
-      sync_fallback();
+      sync_fallback(prefix);
     });
     return;
   }
-  sync_fallback();
+  sync_fallback(prefix);
 }
 
 /// 打开的缓冲区列表 —— 形状未验证 ✗ ⇒ 兼容三种形态并在诊断里报告 ✓
@@ -353,8 +357,8 @@ let buffer_items = [];
 
 /// 同步兜底:rg --files(gitignore 友好 ✓)→ git ls-files → find ✓;全部失败则空表 ✓
 /// 输出全是**相对路径** ⇒ 按 load 时的 cwd 拼成绝对(=同一个道理:存绝对)
-function sync_fallback() {
-  const prefix = cwd_now();
+function sync_fallback(prefix) {
+  const base = prefix === undefined ? cwd_now() : prefix;
   // 全部走 **argv**（不经 shell）：参数不拆词、不转义。
   // 第三条刻意用 `sh -c` 包着：`find` 在 Windows 上是**另一个程序**（字符串搜索），
   // 直接按 argv 调用会静默给出错误结果；包了 sh 之后 Windows 上直接失败 ⇒ guard 跳过，
@@ -371,7 +375,7 @@ function sync_fallback() {
         .split("\n")
         .map((s) => s.trim())
         .filter((s) => s.length > 0)
-        .map((s) => to_abs(s, prefix));
+        .map((s) => to_abs(s, base));
       refilter();
       say("pick: 数据源 = " + JSON.stringify(cmd) + "(" + all.length + " 条)");
       return;
