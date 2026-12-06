@@ -133,11 +133,13 @@ test('config schema 声明了 language(枚举 zh-CN / en,默认 zh-CN)', () => {
   assert.equal(schema.position.default, 'bottom-right');
 });
 
-test('config schema 默认 popup 模式，且声明 popup_height', () => {
+test('config schema 默认 popup 模式，且声明 popup_height / popup_position', () => {
   const { schema } = load({}).schema;
   assert.equal(schema.mode.default, 'popup');
   assert.deepEqual(schema.mode.options, ['popup', 'box', 'line', 'status']);
   assert.equal(schema.popup_height.default, 18);
+  assert.equal(schema.popup_position.default, 'bottom');
+  assert.deepEqual(schema.popup_position.options, ['bottom', 'center']);
 });
 
 test('默认(没写 language)= zh-CN:中文说明', () => {
@@ -526,7 +528,7 @@ test('原生子表很长时，截断只截原生表 —— 作用域段必须留
 });
 
 
-test('popup 模式：底部分页、Tab/Shift-Tab 翻页、其他键 close+ignore', () => {
+test('popup 模式：底部分页、C-f/C-b 翻页、其他键 close+ignore', () => {
   // 说明很长 ⇒ 多列排不下，强制 1 列，才能稳定拿到 5 页。
   const many = Array.from({ length: 25 }, (_, i) => ({
     keys: 'k' + i,
@@ -539,27 +541,49 @@ test('popup 模式：底部分页、Tab/Shift-Tab 翻页、其他键 close+ignor
   );
   const ret = cap.hint({ title: 'g', entries: many });
   assert.deepEqual(ret, { hide: true }, 'popup 模式不再画 autoinfo');
-  assert.equal(cap.popup.position, 'center');
+  assert.equal(cap.popup.position, 'bottom');
   assert.equal(cap.popup.layer, 'which-key');
   assert.ok(cap.popup.width <= 80, `宽度应夹在视口内: ${cap.popup.width}`);
   assert.equal(renderTitle(cap), ' g ');
 
   // popup 总高 8：边框 2 + footer 1 ⇒ 每页 5 条，共 5 页。
   const p1 = renderLines(cap);
-  assert.match(p1.at(-1), /^1\/5 .*翻页.*Esc 关闭$/);
+  assert.match(p1.at(-1), /^1\/5 .*C-f\/C-b.*Esc 关闭$/);
   assert.equal(p1.length, 6);
 
-  assert.equal(cap.popup.onKey({ name: 'Tab', shift: false }), 'handled');
-  assert.ok(cap.closes.length >= 1, 'Tab 重开前应先关闭旧实例（避免注册泄漏）');
+  assert.equal(cap.popup.onKey({ name: 'f', ctrl: true }), 'handled');
+  assert.ok(cap.closes.length >= 1, 'C-f 重开前应先关闭旧实例（避免注册泄漏）');
   const p2 = renderLines(cap);
   assert.match(p2.at(-1), /^2\/5 /);
 
-  assert.equal(cap.popup.onKey({ name: 'Tab', shift: true }), 'handled');
+  assert.equal(cap.popup.onKey({ name: 'b', ctrl: true }), 'handled');
   const p1again = renderLines(cap);
   assert.match(p1again.at(-1), /^1\/5 /);
 
+  // Tab 不再翻页：普通模式按“非翻页键”关闭并透传。
+  assert.equal(cap.popup.onKey({ name: 'Tab', shift: false }), 'ignore');
+  assert.ok(cap.closes.length >= 1, 'Tab 应 close_popup 后透传');
+
   assert.equal(cap.popup.onKey({ name: 'x', shift: false }), 'ignore');
   assert.ok(cap.closes.length >= 1, '非翻页键应 close_popup 后透传');
+});
+
+test('单页 Pane 提示：C-f 不关闭提示', () => {
+  const pm = {
+    keymap: () => ({
+      mode: 'C-p',
+      title: 'C-p',
+      keys: [{ key: 'h', desc: '聚焦左侧', enabled: true }],
+    }),
+  };
+  const cap = load({ mode: 'popup', min_entries: 1, language: 'en' }, pm, {
+    viewport: [80, 24],
+  });
+  cap.hint({ title: 'C-p', entries: [] });
+  assert.ok(cap.popup, 'Pane 提示应打开');
+  const before = cap.closes.length;
+  assert.equal(cap.popup.onKey({ name: 'f', ctrl: true }), 'handled');
+  assert.equal(cap.closes.length, before, '单页时 C-f 不应关闭 Pane 提示');
 });
 
 test('popup 模式：单条目不再隐藏', () => {
@@ -696,7 +720,17 @@ test('popup 模式：Debug 的 off/status 不弹浮层，full 才弹', () => {
   );
   assert.deepEqual(full.hint({ title: 'Debug', entries }), { hide: true });
   assert.ok(full.popup, 'on_debug_hint=full 应打开 popup');
-  assert.equal(full.popup.position, 'center');
+  assert.equal(full.popup.position, 'bottom');
+});
+
+test('popup_position = "center" 仍可切回屏幕正中', () => {
+  const cap = load(
+    { mode: 'popup', popup_position: 'center', min_entries: 1, language: 'en' },
+    null,
+    { viewport: [80, 24] },
+  );
+  cap.hint({ title: 'g', entries: [{ keys: 'd', doc: 'debug' }] });
+  assert.equal(cap.popup.position, 'center');
 });
 
 test('Debug 同名不混淆：space G 子菜单弹窗，暂停时的 Debug 仍走 status', () => {

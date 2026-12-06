@@ -582,6 +582,7 @@ impl Compositor {
         // ── 输入层路由（唯一决策点）──────────────────────────────────────────
         // 平级模式 / 调试层 / 前缀键的"谁先拿键"全部由 `input_router::plan()` 决定；
         // 这里只负责**执行**（它要 `&mut self` 与 `cx`，纯函数做不了）。
+        let mut hint_page_key: Option<&helix_view::input::KeyEvent> = None;
         if let Event::Key(key) = event {
             // avy 标签激活时独占键盘：标签/取消之外一律取消，不进入常规模式分发。
             if self.pane_labels.is_some() {
@@ -608,6 +609,18 @@ impl Compositor {
             // 终端直通不再在这里判断 —— 它已经是 `plan_layered` 里的一层（`Plan::Terminal`）。
             let allow_prefix = !self.input_layer_active() && cx.editor.mode() != Mode::Insert;
             let terminal_insert = self.terminal_passthrough();
+            // Pane/Locked 模式默认吞掉所有键；但 which-key 的提示层是 keep_pane_mode
+            // （非模态），C-f/C-b 在 Pane 模式里本来是空动作。把这两个翻页键先让给
+            // 顶层提示层，提示层不消费时再回退给 pane_mode_key。
+            use helix_view::input::{KeyCode, KeyModifiers};
+            if self.pane_mode != PaneMode::Normal
+                && self.layers.iter().any(|l| l.keep_pane_mode())
+                && (matches!(key.code, KeyCode::PageDown | KeyCode::PageUp)
+                    || (key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char('f' | 'b'))))
+            {
+                hint_page_key = Some(key);
+            }
             // 兼容旧 `C-h` Move：普通态进 Pane / Pane 内退出。
             // resize/scroll 只能从 Pane 内 `r`/`y` 进入（`pane_mode_key` 处理）。
             if allow_prefix && !terminal_insert && self.handle_legacy_pane_prefix(*key, cx) {
@@ -636,7 +649,10 @@ impl Compositor {
                     return true;
                 }
                 crate::input_router::Plan::PaneKey(mode, _) => {
-                    return self.pane_mode_key(mode, key, cx);
+                    if hint_page_key.is_none() {
+                        return self.pane_mode_key(mode, key, cx);
+                    }
+                    // 翻页键：继续走下面的图层路由，让 keep_pane_mode 提示层先处理。
                 }
                 crate::input_router::Plan::Debug(_cmd) => {
                     // 调试键交给编辑器叶子里的接管逻辑（它需要 commands::Context：
@@ -703,6 +719,14 @@ impl Compositor {
                 }
                 EventResult::Ignored(None) => {}
             };
+        }
+
+        // 翻页键被让给提示层后，如果提示层没消费，仍然回退到 pane_mode_key，
+        // 保证 Pane/Locked 模式原有行为不变。
+        if !consumed {
+            if let Some(key) = hint_page_key {
+                consumed = self.pane_mode_key(self.pane_mode, key, cx);
+            }
         }
 
         // 瞬态层未消费 → 布局树（活动叶子优先，忽略则编辑器叶子兜底）

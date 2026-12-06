@@ -158,3 +158,50 @@ async fn which_key_popup_keeps_pane_mode() -> anyhow::Result<()> {
     assert_eq!(app.compositor.pane_mode(), PaneMode::Normal);
     Ok(())
 }
+
+/// Pane 模式里 C-f/C-b 先给 keep_pane_mode 提示层翻页，再回退 pane 键位。
+///
+/// 回归：Pane 模式会先吞掉所有键，which-key 提示里的“翻页”永远收不到；
+/// 现在仅对 C-f/C-b/PageUp/PageDown 放行到顶层提示层。
+#[tokio::test(flavor = "multi_thread")]
+async fn which_key_popup_pages_inside_pane_mode() -> anyhow::Result<()> {
+    let wk = repo_plugin("which-key/plugin.js").display().to_string();
+    if !std::path::Path::new(&wk).exists() {
+        return Ok(());
+    }
+    // 把 popup 高度压小，保证 C-p 表多页。
+    let mut plugins = toml::Table::new();
+    let mut wk_cfg = toml::Table::new();
+    wk_cfg.insert("popup_height".into(), toml::Value::Integer(6));
+    plugins.insert("which-key".into(), toml::Value::Table(wk_cfg));
+    let config = helix_term::config::Config {
+        plugins: Some(plugins),
+        ..Default::default()
+    };
+    let mut app = AppBuilder::new().with_config(config).build()?;
+    helix_js::set_plugins_dir(repo_plugins_dir());
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
+
+    pump(&mut app, &format!(":plugin-load {wk}<ret>")).await?;
+    pump(&mut app, "<C-p>").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
+    let first = render_rows(&mut app, area).concat();
+    assert!(first.contains("1/"), "应显示 Pane 提示第 1 页: {first:?}");
+
+    pump(&mut app, "<C-f>").await?;
+    assert_eq!(
+        app.compositor.pane_mode(),
+        PaneMode::Pane,
+        "翻页不应退出 Pane"
+    );
+    let second = render_rows(&mut app, area).concat();
+    assert!(
+        second.contains("2/"),
+        "C-f 应让 Pane 提示翻到第 2 页: {second:?}"
+    );
+
+    pump(&mut app, "<C-b>").await?;
+    let back = render_rows(&mut app, area).concat();
+    assert!(back.contains("1/"), "C-b 应翻回第 1 页: {back:?}");
+    Ok(())
+}

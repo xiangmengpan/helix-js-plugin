@@ -25,7 +25,13 @@ helix.define_config("which-key", {
     doc: "popup=居中浮层+分页(默认,LazyVim 风格) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏",
   },
   max_lines: { type: "number", default: 18, doc: "box 模式最多几行(0=不限);popup 模式不截断（分页显示全部）" },
-  popup_height: { type: "number", default: 18, doc: "popup 模式浮层总高度(含边框)；会 clamp 到视口" },
+  popup_height: { type: "number", default: 18, doc: "popup 模式浮层总高度上限(含边框)；会 clamp 到视口" },
+  popup_position: {
+    type: "enum",
+    default: "bottom",
+    options: ["bottom", "center"],
+    doc: "popup 模式位置：bottom=贴底居中(默认,少挡编辑区) / center=屏幕正中",
+  },
   // v2：渐进披露三件套
   min_entries: {
     type: "number",
@@ -69,6 +75,7 @@ const DEFAULT_CFG = {
   mode: "popup",
   max_lines: 18,
   popup_height: 18,
+  popup_position: "bottom",
   min_entries: 1,
   sort_by_frecency: true,
   keys_help_command: ":keys",
@@ -602,9 +609,15 @@ function current_cfg() {
     const width = Math.max(12, Math.min(vw - 2, contentW + 2));
     // 高度 = 内容行 + 边框(2) + footer(1)；popup_height 只作上限。
     const contentRows = rows.length + extras.length;
+    // 小终端再压一层：最多占 60% 高度，避免 40×20 时几乎全屏（多出的分页）。
     const height = Math.max(
       5,
-      Math.min(maxHeight, contentRows + 3, Math.max(5, vh - 3)),
+      Math.min(
+        maxHeight,
+        contentRows + 3,
+        Math.max(5, vh - 3),
+        Math.max(5, Math.floor(vh * 0.6)),
+      ),
     );
     popup_view.title = title;
     popup_view.items = items || [];
@@ -620,7 +633,8 @@ function current_cfg() {
       layer: POPUP_LAYER,
       width,
       height,
-      position: "center",
+      // 默认贴底居中：不挡编辑区中间；`popup_position = "center"` 可切回屏幕正中。
+      position: cfg.popup_position === "center" ? "center" : "bottom",
       keep_pane_mode: popup_view.keep_pane_mode,
       // 非翻页键由 onKey 先 close_popup 再返回 "ignore"；外层不要做 Esc 自关/Page 兜底。
       delegate_unhandled: true,
@@ -639,8 +653,8 @@ function current_cfg() {
         const innerW = Math.max(1, w - 2);
         let footer;
         if (pages > 1) {
-          const full = `${popup_view.page + 1}/${pages}  Tab/⇧Tab 翻页 · Esc 关闭`;
-          const compact = `${popup_view.page + 1}/${pages} · Tab 翻页 · Esc`;
+          const full = `${popup_view.page + 1}/${pages}  C-f/C-b 翻页 · Esc 关闭`;
+          const compact = `${popup_view.page + 1}/${pages} · C-f/C-b · Esc`;
           footer =
             display_width(full) <= innerW
               ? full
@@ -663,23 +677,30 @@ function current_cfg() {
       },
       onKey: (key) => {
         const name = String((key && key.name) || "");
-        const shift = !!(key && key.shift);
-        const next = (name === "Tab" && !shift) || name === "PageDown";
-        const prev = (name === "Tab" && shift) || name === "PageUp";
+        const ctrl = !!(key && key.ctrl);
+        // Emacs 风格翻页（也是 Helix 的 page down/up）：C-f 下一页 / C-b 上一页。
+        // PageUp/PageDown 保留为别名。Tab 不再参与翻页：Pane/Locked 模式里它是模式键。
+        const next = (ctrl && name === "f") || name === "PageDown";
+        const prev = (ctrl && name === "b") || name === "PageUp";
         if (next || prev) {
           const pages = popup_page_count();
-          popup_view.page = next
-            ? (popup_view.page + 1) % pages
-            : (popup_view.page - 1 + pages) % pages;
-          // 没有通用 request_redraw；重开同 layer 触发重绘（show_popup_view 会先注销旧实例）。
-          show_popup_view(
-            current_cfg(),
-            popup_view.title,
-            popup_view.items,
-            popup_view.extra,
-            popup_view.keep_pane_mode,
-          );
-          return "handled";
+          if (pages > 1) {
+            popup_view.page = next
+              ? (popup_view.page + 1) % pages
+              : (popup_view.page - 1 + pages) % pages;
+            // 没有通用 request_redraw；重开同 layer 触发重绘（show_popup_view 会先注销旧实例）。
+            show_popup_view(
+              current_cfg(),
+              popup_view.title,
+              popup_view.items,
+              popup_view.extra,
+              popup_view.keep_pane_mode,
+            );
+            return "handled";
+          }
+          // 单页时 Pane/Locked 提示保持不动（别因为按了翻页键就把它关掉）。
+          if (popup_view.keep_pane_mode) return "handled";
+          // 普通模式单页：落下去，按“不认识的键”关闭并透传。
         }
         // 关闭先入队，当前键再透传给编辑器；顺序不能反。
         close_popup_view();
