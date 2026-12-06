@@ -1,29 +1,13 @@
-// plugin/plugin.js — 插件管理器(`:plugin`)的 **JS 侧实现,第 1 步**。
+// plugin-manager/plugin.js — 插件管理器（`:plugin` 命令）的 JS 实现。
 //
-// ## 为什么命令名暂时叫 `plugin-js`
-// `:plugin` 是**一个命令名** —— JS 注册 `plugin` 会**遮挡** Rust 的同名命令。
-// 而 Rust 侧的 `install`/`remove`/`status` 还没迁完 → 现在抢占会让那些子命令**直接失效**。
-// 所以先挂临时名验证行为,等子命令补齐后**一次性改名**(见 docs/plugin-layout.md §12.2)。
+// 目录名 = 插件名 = `plugin-manager`；注册的命令是 `plugin`，会覆盖 Rust 的同名旧命令。
+// `:plugin-load` / `:plugin-reload` 仍是 Rust 独立命令（自举兜底：管理器自己挂了也能用）。
 //
-// ## 本步覆盖(只用**现有** API,不新增接口)
-//   `list`   —— 列出 **manifest 里已安装**的插件(注意:与 Rust 的 `list`(=已**加载**)语义不同,见下)
-//   `status` —— 报告插件目录与 manifest 状态
-//   `reload` —— **委派**给 Rust 的 `:plugin-reload`(独立命令,零新增)
+// 只用公开插件 API：loaded_plugins / read_file / write_file / write_plugin_file /
+// remove_plugin_file / plugins_dir / run / plugin.manifests。
+// 安装/更新/删除的**决策**在 JS，核心只提供文件与进程原语。
 //
-// ## 已勘明的缺口(如实标注,不假装完整)
-//   1. ~~子命令只覆盖 5 个~~ → **已覆盖全部 8 个**(`list|install|remove|reload|status|update|pin|unpin`)。
-//      注:Rust 的 usage 文案只写了 5 个(实现 > 文档),所以清单是**读 dispatcher** 得到的。
-//   2. ~~list 语义只能给"已安装"~~ → **缺口已关闭**:新增 `helix.loaded_plugins()` 后,
-//      数据源与 Rust `:plugin list` **完全相同**(都是 `loaded_scripts()`),所以 `list` 语义天然一致;
-//      "已安装"(manifest)作为**附加**一行给出,不混淆两者。
-//   3. ~~`install` 被挡住~~ → **已解锁**:新增限域接口 `helix.write_plugin_file(rel, text)`
-//      (父目录按需创建;只相对路径、拒 `..`)后,本地文件/目录安装可在 JS 侧完成;
-//      git 源走 `helix.run(["git","clone", …])`（argv 形态，不经 shell ⇒ 跨平台、免转义）。
-//   5. **缺同步写 API**:`helix-js` 只有 `write_file_async` ✗ ⇒ **写路径**(install/remove/pin/update)
-//      仍须 `await`。**读路径已全程同步**(`helix.read_file`,本轮新增)⇒ 只读流程(`list`/`status`)
-//      不再产生续体,**构造性地**避开 §14 的引擎重入 ✓。要彻底解决,需再加同步 `write_file`。
-//   4. **布局不一致(实测)**:Rust `install_target` 装进 `plugins/**features**/<name>`(旧路径),
-//      而当前仓库布局是 `plugins/<name>/`。搬迁时应统一到现有布局,别把旧路径带过去。
+// 覆盖 9 个操作：list|status|install|remove|update|pin|unpin|reload|doctor。
 // 插件管理器:装/更新/移除插件 ⇒ 需要 git(process)与读写插件文件(fs_read/fs_write)
 helix.plugin("plugin-manager", {
   deps: [],
@@ -394,19 +378,19 @@ function runOp(sub, arg) {
     }
     default:
       helix.echo(
-        "plugin-js: 已实现 list|status|install|remove|update|pin|unpin|reload|doctor(9/9,见 §12.2)"
+        "plugin: 已实现 list|status|install|remove|update|pin|unpin|reload|doctor(9/9)"
       );
   }
 }
 
 // ── 命令壳:从键入参数取 sub/arg,交给共享实现 ──
-// (命令名仍为临时名 `plugin-js`;正式改名与删 Rust 是**一次原子改动**,见 §12.2/§15)
+// 命令名是 `plugin`（覆盖 Rust 旧命令）；插件目录/owner 是 `plugin-manager`。
 helix.register_command("plugin", () => {
   const a = helix.command_args();
   runOp(a[0] || "status", a[1]);
 }, '插件管理面板（加载/卸载/重载）');
 
-// ── 兼容层(§13;探测已证:原生 `helix.plugin` 对象可挂、也可覆盖既有属性)──
+// ── 兼容层:原生 `helix.plugin` 对象可挂/可覆盖既有属性 ──
 // 迁移后由 JS 侧提供这三个入口 ⇒ **公开 API `helix.plugin.*` 不变更** ✓
 // `__hx_shim` 供测试断言"走的确实是 JS 兼容层"(否则分不清新旧实现)。
 helix.plugin.install = (arg) => runOp("install", arg);

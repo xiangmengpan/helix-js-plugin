@@ -596,7 +596,7 @@ async fn layout_plugin_routes_args_and_persists() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_js_manager_list_and_status() -> anyhow::Result<()> {
     let root = repo_root();
-    let plugin = root.join("plugins/plugin/plugin.js");
+    let plugin = root.join("plugins/plugin-manager/plugin.js");
     assert!(plugin.is_file(), "仓库里应有 {}", plugin.display());
 
     // 集成测试进程不执行 application.rs 的启动推入 → 手动设插件根(OnceLock 首设生效,

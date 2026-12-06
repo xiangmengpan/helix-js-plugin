@@ -564,6 +564,14 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         for dep in &deps {
             load_script_checked(ctx, dep)?;
         }
+        // 静态 manifest 的 deps 也生效（运行时 deps 仍是权威；两边都有时只加载一次）。
+        if let Some(m) = static_manifest.as_ref() {
+            for dep in &m.deps {
+                if !deps.iter().any(|d| d == dep) {
+                    load_script_checked(ctx, dep)?;
+                }
+            }
+        }
         crate::state::with_loaded_scripts(|s| {
             if !s.iter().any(|(n, _)| n == &key) {
                 s.push((key.clone(), src));
@@ -587,6 +595,15 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     {
         refresh_configs_after_load();
     }
+    // lazy 插件激活成功 ⇒ 从 lazy 索引移除：后续事件不再重复解析入口。
+    // （命令桩已被真实命令覆盖；export 缓存接管后续 `helix.load`。）
+    if result.is_ok()
+        && static_entry
+            .as_ref()
+            .is_some_and(|e| crate::state::is_lazy_activation_manifest(&e.manifest))
+    {
+        crate::state::forget_lazy_plugin(crate::host::host_state(ctx), name);
+    }
     result
 }
 
@@ -600,6 +617,17 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
 /// 插件代码已经绑过同一个键时**以代码为准**（manifest 只是静态声明）。
 fn bind_manifest_keymaps(ctx: &mut Context, name: &str, manifest: &PluginStaticManifest) {
     for km in &manifest.contributes.keymaps {
+        // 命令必须是**本插件**实际注册的：桩可能因冲突被跳过，eager 插件也可能忘了注册。
+        // 否则键会绑到别的插件的命令上（或一个不存在的命令）。
+        if crate::permissions::command_owner(&km.command).as_deref() != Some(name) {
+            let text = format!(
+                "插件 `{name}` 的 manifest 键位 `{}` 指向的命令 `{}` 不是本插件注册的，跳过",
+                km.key, km.command
+            );
+            crate::log::record(crate::log::Level::Warn, name, &text);
+            crate::host::push_message(text);
+            continue;
+        }
         let st = crate::host::host_state(ctx);
         let slot = (km.mode.clone(), km.key.clone());
         let already_bound = st
@@ -867,6 +895,17 @@ pub(crate) fn js_plugin(
                 fs_read: flag("fs_read"),
                 fs_write: flag("fs_write"),
             });
+        }
+    }
+    // 运行时没声明 permissions 时，静态 manifest 的声明作为兜底（更安全：
+    // 否则会落到 legacy = 全部放行）。运行时显式声明仍然优先。
+    if manifest.permissions.is_none() {
+        if let Ok(Some((_, static_manifest))) =
+            crate::state::static_manifest_cached(crate::host::host_state(ctx), &name)
+        {
+            if let Some(perms) = static_manifest.permissions {
+                manifest.permissions = Some(perms);
+            }
         }
     }
     // `onUnload`:卸载**前**跑一次(不能阻止卸载;错误只进消息队列)。
@@ -3608,6 +3647,13 @@ pub fn unload_all(st: &HostState) -> Vec<UnloadReport> {
         }
     }
     for o in crate::permissions::manifest_names() {
+        if !owners.contains(&o) {
+            owners.push(o);
+        }
+    }
+    // lazy 插件可能从未 eval：不在 loaded_scripts、也没有运行时 manifest，
+    // 但命令桩/键位已经注册。reload 前必须按属主回收，否则旧桩会残留。
+    for o in crate::state::lazy_plugin_names(st) {
         if !owners.contains(&o) {
             owners.push(o);
         }

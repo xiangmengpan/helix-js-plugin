@@ -6,7 +6,7 @@
 
 | 部分 | 在哪 |
 |---|---|
-| `:plugin <op>` 的**全部 9 个操作** | **JS 侧**:内置插件 [`plugins/plugin/plugin.js`](../../plugins/plugin/plugin.js) |
+| `:plugin <op>` 的**全部 9 个操作** | **JS 侧**:内置插件 [`plugins/plugin-manager/plugin.js`](../../plugins/plugin-manager/plugin.js) |
 | `:plugin-load <path>` / `:plugin-reload` | Rust(两个**独立**命令,不是 `:plugin` 的子命令)|
 | 文件/目录读写能力(限域) | 核心:`helix.read_file` · `write_file` · `write_plugin_file` · `remove_plugin_file` · `plugins_dir` · `loaded_plugins` |
 
@@ -15,8 +15,8 @@
 > 现在插件默认是 `<插件根>/<name>/plugin.js`；复杂插件可用同目录 `plugin.json` 的 `main` 指向构建产物
 > (约定见 [`plugin-layout.md`](../plugin-layout.md) §3)。
 
-因为 `:plugin` 是**插件注册的命令**,所以它需要内置插件 `plugin` 被加载才存在 —— 内置 `init.js` 已包含它。
-若你的 `init.js` 覆盖后没加载 `plugin`,`:plugin` 就没有了(但 `:plugin-load` / `:plugin-reload` 仍在)。
+因为 `:plugin` 是**插件注册的命令**,所以它需要内置插件 `plugin-manager` 被加载才存在 —— 内置 `init.js` 已包含它。
+若你的 `init.js` 覆盖后没加载 `plugin-manager`,`:plugin` 就没有了(但 `:plugin-load` / `:plugin-reload` 仍在)。
 
 ## 命令面(`:plugin <op>`,9 个操作)
 
@@ -134,22 +134,17 @@ helix.plugin("my-plugin", {
 // ② 核心原生(挂在可调用对象上):卸载单个插件 —— 与 :plugin-unload 同一实现
 helix.plugin.unload("filetree");   // **入队**:命令边界回收(onUnload 要再进引擎)
 
-// ③ 内置插件 `plugin` 提供(兼容层):与 :plugin install|update|remove 是同一实现
+// ③ 内置插件 `plugin-manager` 提供(兼容层):与 :plugin install|update|remove 是同一实现
 helix.plugin.install("<git-url>");
 helix.plugin.update();          // 不传 = 全部;可传单个 name
 helix.plugin.remove("name");    // 必须已在 manifest 里
 ```
 
 - `helix.plugin` **本身**由核心注册(可调用对象);`.install` / `.update` / `.remove` 是
-  `plugins/plugin/plugin.js` **挂上去的**(带 `__hx_shim` 标记,供测试判别"走的确实是 JS 层")
-  ⇒ 这三个入口需要内置 `plugin` 插件被加载
+  `plugins/plugin-manager/plugin.js` **挂上去的**(带 `__hx_shim` 标记,供测试判别"走的确实是 JS 层")
+  ⇒ 这三个入口需要内置 `plugin-manager` 插件被加载
 - 结果**经状态栏**显示(fire-and-forget,**无 Promise**);缺参数 → echo `usage: …`(不抛错);
   真正的失败(如 `remove` 一个没装的)才抛错
-
-## 已知问题
-
-1. 同一文件里还有两处过时注释:"命令名仍为临时名 `plugin-js`"(实际已注册为 `plugin`)、
-   "写路径仍须 `await`"(现已用同步的 `write_file` / `write_plugin_file`)。
 
 > **本地安装曾长期不可用**(2026-10-19 修):`helix.read_dir` 对**文件**返回 ENOTDIR ⇒ 单文件装不了;
 > 目录分支只拷一层、遇到子目录 `read_file` 抛错且**已写入的文件留在盘上**。

@@ -189,6 +189,9 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 - 入口解析:`main` 存在 → `<root>/<name>/<main>`;否则 → `plugin.js`(详见 §3.3)
 - **已实现**:读取 + 校验 + 入口解析（`state::static_manifest_in` / `static_entry_in`）+
   `:plugin list` 的 `manifests(N)` 行 + `helix.plugin.manifests()` 快照
+- **静态 `deps`**:会真正加载（运行时 `helix.plugin` 的 `deps` 仍优先；两边都有只加载一次）
+- **静态 `permissions`**:运行时没声明时作为兜底（更安全，避免落到 legacy = 全部放行）；
+  运行时显式声明优先
 - **一致性校验**:`plugin.json` 与 `helix.plugin(...)` 的 `name`/`schema_version`/`deps`
   不一致 ⇒ **只警告不拒载**（运行时声明仍是权威）
 - **已实现（Phase 1/2）**:只声明 `onCommand:` / `onEvent:` 的插件启动时**只注册命令桩
@@ -204,6 +207,11 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 
 校验失败（JSON 非法、`name` 与目录不一致、`schema_version` 过高、`main` 越界/不存在）
 ⇒ 该插件加载报错，不影响 `init.js` 里的其他插件。
+
+> ⚠️ **兼容性**：`plugin.json` 是插件约定的一部分，不是“随便放的元数据文件”。
+> 任何 `<name>/plugin.json` 都会按上面的 schema 解析；`name` 不匹配、`main` 不存在
+> 都会让该插件**加载失败**。这里**不保留**“无效 manifest 自动回退 `plugin.js`”的兼容路径
+> —— 已有第三方插件如果带了旧式 `plugin.json`，需要先改成这份 schema。
 
 > 第三方不可信插件的进程/Worker/WASM 隔离方案是**设计稿、未实现**，见
 > [`plugin-isolation.md`](plugin-isolation.md)。

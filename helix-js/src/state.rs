@@ -643,8 +643,9 @@ pub(crate) static UI_REQUESTS: OnceLock<UiRequests> = OnceLock::new();
 pub fn set_plugin_roots(st: &HostState, roots: Vec<PathBuf>) {
     let leaked: &'static [PathBuf] = Box::leak(roots.into_boxed_slice());
     *st.plugin_roots.borrow_mut() = leaked;
-    // 根变了 ⇒ 静态 manifest 的解析结果全部失效
+    // 根变了 ⇒ 静态 manifest / lazy 注册结果全部失效
     clear_static_manifests(st);
+    clear_lazy_state(st);
 }
 
 /// 当前宿主的插件根;未设置 ⇒ 空切片(集成测试依赖这个语义)
@@ -824,6 +825,13 @@ impl StaticManifestInfo {
             "schema_version": m.and_then(|m| m.schema_version),
             "min_editor": m.and_then(|m| m.min_editor.clone()),
             "deps": m.map(|m| m.deps.clone()).unwrap_or_default(),
+            "permissions": m.and_then(|m| {
+                m.permissions.map(|p| serde_json::json!({
+                    "process": p.process,
+                    "fs_read": p.fs_read,
+                    "fs_write": p.fs_write,
+                }))
+            }),
             "activation_events": m.map(|m| m.activation_events.clone()).unwrap_or_default(),
             "commands": m
                 .map(|m| {
@@ -1067,6 +1075,14 @@ pub(crate) fn lazy_registered(st: &HostState, name: &str) -> bool {
 
 pub(crate) fn mark_lazy_registered(st: &HostState, name: &str) {
     st.lazy_plugins.borrow_mut().insert(name.to_string());
+}
+
+/// 已注册命令桩、尚未激活的 lazy 插件名。
+///
+/// `unload_all` 需要它们：这类插件不在 `loaded_scripts`、也没有运行时 manifest，
+/// 否则 `:plugin-reload` 会留下旧命令桩/键位。
+pub(crate) fn lazy_plugin_names(st: &HostState) -> Vec<String> {
+    st.lazy_plugins.borrow().iter().cloned().collect()
 }
 
 /// 登记一个事件激活项（`onEvent:save` ⇒ save 触发时加载该插件）。
@@ -2341,6 +2357,7 @@ pub fn set_plugin_roots_current(roots: Vec<PathBuf>) {
         let leaked: &'static [PathBuf] = Box::leak(roots.into_boxed_slice());
         *h.plugin_roots.borrow_mut() = leaked;
         clear_static_manifests(h.state());
+        clear_lazy_state(h.state());
     });
 }
 

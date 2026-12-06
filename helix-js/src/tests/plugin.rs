@@ -2147,6 +2147,10 @@ fn static_manifest_runtime_mismatch_warns_but_loads() {
     set_plugins_dir(dir.path().to_path_buf());
     let demo = dir.path().join("demo");
     std::fs::create_dir_all(&demo).unwrap();
+    // 静态 deps 现在会真的加载；给 `a` 一个可加载的脚本
+    let dep = dir.path().join("a");
+    std::fs::create_dir_all(&dep).unwrap();
+    std::fs::write(dep.join("plugin.js"), r#"helix.plugin("a", {});"#).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
         r#"{"name":"demo","schema_version":0,"deps":["a"]}"#,
@@ -2395,6 +2399,12 @@ fn manifest_onevent_is_lazy_until_event_fires() {
     );
     assert!(loaded_scripts().iter().any(|n| n == "demo/plugin.js"));
 
+    // 激活后从 lazy 索引移除：后续事件不再重复解析入口
+    crate::host::with_state_or_init(|st| {
+        assert!(!crate::state::lazy_registered(st, "demo"));
+        assert!(crate::state::lazy_event_plugins(st, "save").is_empty());
+    });
+
     // 第二次事件：不再 eval，只跑处理器
     crate::commands::emit_event("save", &ctx, None).unwrap();
     assert_eq!(take_messages(), vec!["save-handler"]);
@@ -2546,4 +2556,141 @@ fn runtime_contributes_accepts_object_and_legacy_array() {
         crate::permissions::manifest("old").unwrap().contributes,
         vec!["cmd:x".to_string(), "event:y".to_string()]
     );
+}
+
+/// 回归：`:plugin-reload` 的 unload_all 必须回收“已注册但从未激活”的 lazy 桩。
+#[test]
+fn unload_all_removes_unactivated_lazy_stubs() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","activationEvents":["onCommand:demo-cmd"],
+            "contributes":{"commands":["demo-cmd"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"helix.register_command("demo-cmd", () => {});"#,
+    )
+    .unwrap();
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
+    });
+    assert!(crate::host::with_state_or_init(|st| {
+        crate::state::with_registry(st, |r| r.contains_key("demo-cmd"))
+    }));
+
+    // reload 的核心清理：unload_all 必须把 lazy 属主也纳入
+    let reports = crate::host::with_state_or_init(crate::commands::unload_all);
+    assert!(
+        reports.iter().any(|r| r.name == "demo"),
+        "unload_all 应回收未激活的 lazy 插件，实得 {reports:?}"
+    );
+    assert!(!crate::host::with_state_or_init(|st| {
+        crate::state::with_registry(st, |r| r.contains_key("demo-cmd"))
+    }));
+}
+
+/// 回归：命令桩因冲突被跳过时，它的 manifest keymap 也不能绑。
+#[test]
+fn manifest_keymap_skipped_when_command_owned_by_other_plugin() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let _ = take_ui_requests();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    for (name, manifest, body) in [
+        (
+            "first",
+            r#"{"name":"first"}"#,
+            r#"helix.plugin("first", {}); helix.register_command("dup-cmd", () => {});"#,
+        ),
+        (
+            "second",
+            r#"{"name":"second","activationEvents":["onCommand:dup-cmd"],
+                "contributes":{"commands":["dup-cmd"],
+                "keymaps":[{"mode":"normal","key":"space e","command":"dup-cmd"}]}}"#,
+            r#"helix.plugin("second", {}); helix.register_command("dup-cmd", () => {});"#,
+        ),
+    ] {
+        let d = dir.path().join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("plugin.json"), manifest).unwrap();
+        std::fs::write(d.join("plugin.js"), body).unwrap();
+    }
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(
+            st,
+            "init.js",
+            r#"helix.load("first"); helix.load("second");"#,
+        )
+        .unwrap()
+    });
+    let reqs = take_ui_requests();
+    assert!(
+        !reqs
+            .iter()
+            .any(|r| matches!(r, UiRequest::MapKey(m) if m.key == "space e")),
+        "second 的命令桩没注册成功，它的 manifest keymap 不应绑定，实得 {reqs:?}"
+    );
+    assert!(
+        take_messages()
+            .iter()
+            .any(|m| m.contains("不是本插件注册的")),
+        "应有一条跳过告警"
+    );
+}
+
+/// 静态 manifest 的 permissions 作为运行时兜底；deps 也会被加载。
+#[test]
+fn static_manifest_permissions_fallback_and_deps_are_applied() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    crate::permissions::reset_for_test();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","deps":["dep"],
+            "permissions":{"process":false,"fs_read":false,"fs_write":false}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"helix.plugin("demo", { deps: [] }); helix.echo("demo-eval");"#,
+    )
+    .unwrap();
+    let dep = dir.path().join("dep");
+    std::fs::create_dir_all(&dep).unwrap();
+    std::fs::write(
+        dep.join("plugin.js"),
+        r#"helix.plugin("dep", {}); helix.echo("dep-eval");"#,
+    )
+    .unwrap();
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
+    });
+    let perms = crate::permissions::manifest("demo")
+        .unwrap()
+        .permissions
+        .expect("静态 permissions 应作为兜底");
+    assert!(!perms.process && !perms.fs_read && !perms.fs_write);
+    assert!(
+        loaded_scripts().iter().any(|n| n == "dep/plugin.js"),
+        "静态 deps 应被加载"
+    );
+    assert!(take_messages().iter().any(|m| m == "dep-eval"));
 }

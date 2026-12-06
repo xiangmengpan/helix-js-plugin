@@ -47,7 +47,7 @@ plugins/
 | `icons` | `[plugins.icons] nerd_font` 配置通道 + 6 个图标函数**兼容薄壳**(图标数据已收进核心 `helix.icons.*`,新代码零依赖直接用) | ✅ |
 | `tutor` | `:tutor`(教程;打开随软件分发的内容,不绑定路径) | ✅ |
 | `layout` | `:layout save\|load\|list\|delete <name>`(命名布局会话) | ✅ |
-| `plugin` | `:plugin`(插件管理器的 JS 侧实现:list/install/update/remove/pin/status/reload) | ✅ |
+| `plugin-manager` | `:plugin`（插件管理器的 JS 侧实现：list/status/install/remove/update/pin/unpin/reload/doctor） | ✅ |
 | `pane-open` | 给 `helix.pane` 补统一创建入口 `open({place, content})` | ✅ |
 | `dashboard` | `:dashboard` `:dashboard-close` `:dashboard-diag`(LazyVim 风格启动屏) | ✅ |
 | `picker-ui` | `:pick*` 系列(JS 自绘 picker:`:pick` `:pick-close` `:pick-core` `:pick-core-draw` `:pick-default-draw` `:pick-diag`) | ✅ |
@@ -162,8 +162,9 @@ node 侧注入最小 `global.helix` 桩即可直接 require —— 例子见 `pl
 
 ## 9. 已知不一致(待收)
 
-- `plugins/plugin/plugin.js` 里写的是 `helix.plugin("plugin-manager")`,与目录名 `plugin` 不一致
-  (约定要求二者一致,§1 规则 1)。实际生效的是**目录名**(`helix.load("plugin")`),name 目前只作元数据。
+- (已收) `plugin-manager` 的目录名、manifest 名与属主现在一致；注册的命令仍是 `:plugin`。
+  如果用户配置里还写着 `safe_load("plugin")`，需要改成 `safe_load("plugin-manager")`
+  —— 这里**不保留**旧目录兼容 shim。
 - 内置 `init.js` 只加载 10 个插件,**未加载 `which-key` / `arsenal` / `tabbar`**;
   而顶层 `README.md` 把 which-key 中文提示列为已实现特性 ⇒ 全新安装(直接用内置 init.js)看不到它,
   需要自己加 `safe_load("which-key")`(见 §4)。

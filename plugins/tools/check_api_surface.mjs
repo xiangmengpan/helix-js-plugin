@@ -20,7 +20,7 @@
 ///
 /// ## 第三类名字:插件补的(不算漂移)
 /// JS 插件可以给命名空间加属性 —— 例如 `helix.pane.open`(`plugins/pane-open/plugin.js`)、
-/// `helix.plugin.install`(`plugins/plugin/plugin.js`)。这类**注册表里没有但确实存在**的名字
+/// `helix.plugin.install`(`plugins/plugin-manager/plugin.js`)。这类**注册表里没有但确实存在**的名字
 /// d.ts 有权利声明 ⇒ 单独列为 ℹ 插件提供,不计入失败。
 ///
 /// ## 用法
@@ -35,6 +35,12 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const rel = (p) => join(ROOT, p);
 const read = (p) => readFileSync(isAbsolute(p) ? p : rel(p), "utf8");
+
+/// API 版本从 Rust 的 `types.rs` 读，避免脚本里再写一份会腐烂的常量。
+const API_VERSION = (() => {
+  const m = /pub const API_VERSION:\s*u\d+\s*=\s*(\d+);/.exec(read("helix-js/src/types.rs"));
+  return m ? Number(m[1]) : null;
+})();
 
 /// 被检查的 d.ts(`HELIX_DTS_OVERRIDE` 仅供自检用:拿一份合成的“应该全绿”的文件跑一遍)
 const DTS_PATH = process.env.HELIX_DTS_OVERRIDE || "plugins/helix.d.ts";
@@ -409,8 +415,12 @@ function main() {
     }
     if (m.name !== dir)
       problems.push(`${mf}: name=${JSON.stringify(m.name)} 与目录 ${JSON.stringify(dir)} 不一致`);
-    if (typeof m.schema_version === "number" && m.schema_version > 1)
-      problems.push(`${mf}: schema_version=${m.schema_version} 高于当前 API 版本 1`);
+    if (
+      API_VERSION != null &&
+      typeof m.schema_version === "number" &&
+      m.schema_version > API_VERSION
+    )
+      problems.push(`${mf}: schema_version=${m.schema_version} 高于当前 API 版本 ${API_VERSION}`);
     if (m.main != null) {
       const bad =
         typeof m.main !== "string" ||

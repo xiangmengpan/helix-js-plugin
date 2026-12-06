@@ -950,6 +950,8 @@ interface PluginStaticManifestInfo {
   schema_version: number | null;
   min_editor: string | null;
   deps: string[];
+  /** `plugin.json` 的能力清单；未声明 → `null`。 */
+  permissions: { process: boolean; fs_read: boolean; fs_write: boolean } | null;
   /** `activationEvents` 原文（如 `onCommand:filetree`）。 */
   activation_events: string[];
   /** `contributes.commands` 的命令名（本阶段只读）。 */
