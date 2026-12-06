@@ -89,6 +89,7 @@ helix.read_dir(path)                              // 同步!返回 [{name, is_di
                                                   // **传文件 → []**(没有子项);非法路径才 throw
 helix.read_file_async(path)                       // Promise → 文件内容(UTF-8 lossy)
 helix.write_file_async(path, content)             // Promise → undefined
+helix.copy_plugin_file(src, rel)                  // 同步:字节级复制到插件根内(限域;fs_read+fs_write)
 helix.stat_async(path)                            // Promise → {is_dir, size, mtime}(mtime 为 Unix 秒)
 helix.glob_async(pattern)                         // Promise → paths[](* / ** / ?,相对 CWD;** 跨目录)
 helix.read_tree(path, { depth? })                 // Promise → [{name, is_dir, path}](递归;目录先行同级按名排序;depth 限深度,默认全递归)
@@ -125,8 +126,8 @@ helix.read_dir("/tmp").forEach(e => {
 | 能力 | 本页覆盖的 API |
 |---|---|
 | `process` | `helix.run` / `run_async` / `spawn` / `open_terminal` / `server.*` |
-| `fs_read` | `read_file` / `read_file_async` / `read_dir` / `stat_async` / `glob_async` / `read_tree` / `watch` |
-| `fs_write` | `write_file` / `write_file_async` / `write_plugin_file` / `remove_plugin_file` |
+| `fs_read` | `read_file` / `read_file_async` / `read_dir` / `stat_async` / `glob_async` / `read_tree` / `watch` / `copy_plugin_file` |
+| `fs_write` | `write_file` / `write_file_async` / `write_plugin_file` / `copy_plugin_file` / `remove_plugin_file` |
 
 ```js
 helix.plugin("my-plugin", {

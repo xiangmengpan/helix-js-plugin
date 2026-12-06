@@ -121,7 +121,14 @@ function copyTree(dir, stem, rel, files) {
     if (e.is_dir) {
       copyTree(helix.path_join(dir, name), stem, r, files);
     } else {
-      helix.write_plugin_file(stem + "/" + r, helix.read_file(helix.path_join(dir, name)));
+      const src = helix.path_join(dir, name);
+      if (typeof helix.copy_plugin_file === "function") {
+        // 字节级复制：图标/图片/二进制资源不会被 UTF-8 lossy 破坏。
+        helix.copy_plugin_file(src, stem + "/" + r);
+      } else {
+        // 旧二进制兜底（只能搬文本）。
+        helix.write_plugin_file(stem + "/" + r, helix.read_file(src));
+      }
       files.push(stem + "/" + r);
     }
   }

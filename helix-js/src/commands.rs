@@ -153,6 +153,32 @@ pub(crate) fn js_write_plugin_file(
     }
 }
 
+/// `helix.copy_plugin_file(src, rel)` → 把任意可读文件**按字节**复制到用户层插件根内
+/// 的 `rel`（父目录按需创建）。限域同 `write_plugin_file`；返回写入的绝对路径。
+/// 用于安装带图标/二进制资源的插件（`write_plugin_file` 只收文本）。
+pub(crate) fn js_copy_plugin_file(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> boa_engine::JsResult<JsValue> {
+    let src: String = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err("helix.copy_plugin_file: src must be a string"))?;
+    let rel: String = args
+        .get(1)
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err("helix.copy_plugin_file: rel must be a string"))?;
+    match crate::state::copy_plugin_file(&src, &rel) {
+        Ok(p) => Ok(JsValue::from(JsString::from(
+            p.to_string_lossy().to_string(),
+        ))),
+        Err(e) => Err(crate::js_err(e)),
+    }
+}
+
 /// `helix.plugins_dir()` → 插件目录绝对路径(未推入 → null)。
 /// `:plugin` 管理器用它定位 `manifest.json` 与插件文件。
 /// `helix.picker_state() -> string` —— picker 的状态摘要(query/命中/总数/选中)✓

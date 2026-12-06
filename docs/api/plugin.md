@@ -8,7 +8,7 @@
 |---|---|
 | `:plugin <op>` 的**全部 9 个操作** | **JS 侧**:内置插件 [`plugins/plugin-manager/plugin.js`](../../plugins/plugin-manager/plugin.js) |
 | `:plugin-load <path>` / `:plugin-reload` | Rust(两个**独立**命令,不是 `:plugin` 的子命令)|
-| 文件/目录读写能力(限域) | 核心:`helix.read_file` · `write_file` · `write_plugin_file` · `remove_plugin_file` · `plugins_dir` · `loaded_plugins` |
+| 文件/目录读写能力(限域) | 核心:`helix.read_file` · `write_file` · `write_plugin_file` · `copy_plugin_file` · `remove_plugin_file` · `plugins_dir` · `loaded_plugins` |
 
 > ⚠️ **`docs/superpowers/` 与旧文档里的 `features/<name>`、`vendor/<name>`、入口 `index.js` 都已不存在。**
 > 早先这些操作在 Rust 里实现(装进 `plugins/features/`),JS 侧接管后一并删除;

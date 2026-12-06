@@ -1384,6 +1384,32 @@ pub(crate) fn write_plugin_file(rel: &str, text: &str) -> Result<PathBuf, String
     crate::host::with_state_or_init(|st| write_plugin_file_in(plugin_roots(st), rel, text))
 }
 
+/// **字节级**复制到用户层插件根内（`helix.copy_plugin_file`）。
+///
+/// `write_plugin_file` 只收文本；插件目录里的图标/二进制资源若走它会被 UTF-8 lossy
+/// 破坏。这里用 `fs::copy` 原样搬字节，同时沿用同一套限域校验（相对路径、无 `..`、
+/// 只落最后一个根）。返回写入的绝对路径。
+pub(crate) fn copy_plugin_file_in(
+    roots: &[PathBuf],
+    src: &str,
+    rel: &str,
+) -> Result<PathBuf, String> {
+    check_plugin_rel("helix.copy_plugin_file", rel)?;
+    let root = roots
+        .last()
+        .ok_or_else(|| "helix.copy_plugin_file: 没有可写的插件根(未推入?)".to_string())?;
+    let p = root.join(rel);
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(src, &p).map_err(|e| format!("copy_plugin_file({src:?} → {rel:?}): {e}"))?;
+    Ok(p)
+}
+
+pub(crate) fn copy_plugin_file(src: &str, rel: &str) -> Result<PathBuf, String> {
+    crate::host::with_state_or_init(|st| copy_plugin_file_in(plugin_roots(st), src, rel))
+}
+
 /// 相对名 → **(绝对路径, 提供它的根)**。从后往前找第一个存在的 = 后加的根覆盖先加的。
 /// 绝对路径没有"根"的概念(返回空 Path)。
 pub(crate) fn resolve_in_with_root(roots: &[PathBuf], key: &str) -> Option<(PathBuf, PathBuf)> {
@@ -2312,6 +2338,33 @@ mod write_plugin_file_tests {
 
         // 空根列表 → 报错而非 panic
         assert!(write_plugin_file_in(&[], "x.js", "x").is_err());
+    }
+
+    /// 字节级复制：非 UTF-8 内容不能像 `read_file` 那样被 lossy 破坏。
+    #[cfg(unix)]
+    #[test]
+    fn copy_plugin_file_preserves_bytes_and_scope() {
+        let bundled = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let roots = vec![bundled.path().to_path_buf(), user.path().to_path_buf()];
+        let src_dir = tempfile::tempdir().unwrap();
+        let src = src_dir.path().join("icon.bin");
+        let bytes = [0xff, 0x00, 0x89, b'P', b'N', b'G'];
+        std::fs::write(&src, bytes).unwrap();
+
+        for rel in ["/abs/x.bin", "../x.bin", "a/../../x.bin", ""] {
+            assert!(
+                copy_plugin_file_in(&roots, src.to_str().unwrap(), rel).is_err(),
+                "应拒: {rel:?}"
+            );
+        }
+
+        let p =
+            copy_plugin_file_in(&roots, src.to_str().unwrap(), "my/plug/assets/icon.bin").unwrap();
+        assert!(p.starts_with(user.path()), "应写入用户层,实得 {p:?}");
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        assert!(!bundled.path().join("my").exists(), "不得写进内置层");
+        assert!(copy_plugin_file_in(&[], src.to_str().unwrap(), "x.bin").is_err());
     }
 }
 

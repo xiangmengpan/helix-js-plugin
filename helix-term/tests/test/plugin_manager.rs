@@ -338,7 +338,7 @@ async fn plugin_install_single_file_local() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 递归目录安装：`<src>/sub/deep.js` 也要落盘（此前只拷一层）。
+/// 递归目录安装：`<src>/sub/deep.js` 也要落盘（此前只拷一层）；二进制资源按字节保留。
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_install_dir_recursive() -> anyhow::Result<()> {
     let proot = tempfile::tempdir()?;
@@ -350,6 +350,8 @@ async fn plugin_install_dir_recursive() -> anyhow::Result<()> {
     std::fs::create_dir_all(src.join("sub"))?;
     std::fs::write(src.join("plugin.js"), "helix.echo('t');\n")?;
     std::fs::write(src.join("sub/deep.js"), "helix.echo('d');\n")?;
+    let icon = [0xff, 0x00, 0x89, b'P', b'N', b'G'];
+    std::fs::write(src.join("sub/icon.bin"), icon)?;
 
     let proot_path = proot.path().to_path_buf();
     run_plugin_op(file, &format!("plugin install {}", src.display()), &|app| {
@@ -363,6 +365,11 @@ async fn plugin_install_dir_recursive() -> anyhow::Result<()> {
             proot_path.join("tree/sub/deep.js").exists(),
             "嵌套目录未递归: {status:?}"
         );
+        assert_eq!(
+            std::fs::read(proot_path.join("tree/sub/icon.bin")).unwrap(),
+            icon,
+            "二进制文件被 UTF-8 破坏: {status:?}"
+        );
     })
     .await?;
     Ok(())
@@ -370,8 +377,9 @@ async fn plugin_install_dir_recursive() -> anyhow::Result<()> {
 
 /// 审查重点 #3：中途失败**不留孤儿**（已写入的文件要回滚，manifest 不记）。
 ///
-/// 造法：目录里放 `plugin.js`（会先被拷）与 `zz-bad.bin`（非法 UTF-8 ⇒ read_file 抛错）；
-/// 排序后 plugin.js 先写成功，随后失败 ⇒ 若没有回滚，`<plugroot>/<name>/plugin.js` 会残留。
+/// 造法：目录里放 `plugin.js`（会先被拷）与 `zz-bad.bin`，并在目标位置预建一个**同名目录**
+/// ⇒ 字节复制到目录会失败；排序后 plugin.js 先写成功，随后失败 ⇒ 若没有回滚，
+/// `<plugroot>/<name>/plugin.js` 会残留。
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_install_failure_leaves_no_orphan() -> anyhow::Result<()> {
     let proot = tempfile::tempdir()?;
@@ -382,7 +390,9 @@ async fn plugin_install_failure_leaves_no_orphan() -> anyhow::Result<()> {
     let src = dir.path().join("bad");
     std::fs::create_dir_all(&src)?;
     std::fs::write(src.join("plugin.js"), "helix.echo('ok');\n")?;
-    std::fs::write(src.join("zz-bad.bin"), [0xff, 0xfe, 0x00, 0x01])?;
+    std::fs::write(src.join("zz-bad.bin"), "not a dir\n")?;
+    // 目标路径是目录 ⇒ fs::copy 必失败（比依赖非法 UTF-8 更稳定：现在二进制也能拷）
+    std::fs::create_dir_all(proot.path().join("bad/zz-bad.bin"))?;
 
     let proot_path = proot.path().to_path_buf();
     run_plugin_op(file, &format!("plugin install {}", src.display()), &|app| {

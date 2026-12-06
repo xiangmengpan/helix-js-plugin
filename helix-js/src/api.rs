@@ -1426,6 +1426,17 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Root,
+        "copy_plugin_file",
+        2,
+        crate::commands::js_copy_plugin_file,
+        "js_copy_plugin_file",
+        &[
+            crate::permissions::CAP_FS_READ,
+            crate::permissions::CAP_FS_WRITE,
+        ],
+    ),
+    e(
+        Target::Root,
         "loaded_plugins",
         0,
         crate::commands::js_loaded_plugins,

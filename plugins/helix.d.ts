@@ -1036,10 +1036,11 @@ interface HelixPlugin {
         /** `helix.run` / `helix.run_async` / `helix.spawn` */
         process?: boolean;
         /** `helix.read_file` / `helix.read_file_async` / `helix.read_dir` /
-         *  `helix.stat_async` / `helix.glob_async` / `helix.read_tree` / `helix.watch` */
+         *  `helix.stat_async` / `helix.glob_async` / `helix.read_tree` / `helix.watch` /
+         *  `helix.copy_plugin_file` */
         fs_read?: boolean;
         /** `helix.write_file` / `helix.write_file_async` / `helix.write_plugin_file` /
-         *  `helix.remove_plugin_file` */
+         *  `helix.copy_plugin_file` / `helix.remove_plugin_file` */
         fs_write?: boolean;
       };
       /** 贡献点(命令/事件/配置名;只记录,供 `:js-permission list` 展示) */
@@ -2089,6 +2090,9 @@ interface Helix {
   /** 往插件根写文件(父目录按需创建),返回**写入的绝对路径**;
    *  只收相对路径、拒 `..`、越出插件根 → 抛错 */
   write_plugin_file(rel: string, text: string): string;
+  /** **字节级**复制 `src` 到插件根内 `rel`(父目录按需创建),返回写入的绝对路径;
+   *  限域同 `write_plugin_file`;用于图标/二进制资源(需要 `fs_read` + `fs_write`) */
+  copy_plugin_file(src: string, rel: string): string;
   /** 删插件根内文件或目录:`true`=删了,`false`=本来不存在(幂等);非法路径 → 抛错 */
   remove_plugin_file(rel: string): boolean;
   plugin: HelixPlugin;
