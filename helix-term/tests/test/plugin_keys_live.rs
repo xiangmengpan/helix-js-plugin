@@ -34,6 +34,46 @@ async fn feed(app: &mut Application, macro_str: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// C-w / space w 是同一棵 Window 菜单；which-key 的中文必须按前缀查表，
+/// 不能回退到根键位（C-s→保存选择、w→前进一词）。
+#[tokio::test(flavor = "multi_thread")]
+async fn which_key_window_menu_uses_prefixed_chinese() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("wk-window.txt");
+    std::fs::write(&file, "x\n")?;
+    let wk = repo_plugin("which-key/plugin.js");
+    if !wk.exists() {
+        return Ok(());
+    }
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, &format!(":plugin-load {}<ret>", wk.display())).await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
+    for keys in ["<C-w>", "<space>w"] {
+        pump(&mut app, keys).await?;
+        let screen = render_rows(&mut app, area).concat();
+        let compact: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            compact.contains("下一个窗口"),
+            "{keys} 应显示 Window 中文: {screen:?}"
+        );
+        assert!(
+            compact.contains("下分屏"),
+            "{keys} 应显示 hsplit 中文: {screen:?}"
+        );
+        assert!(
+            !compact.contains("保存选择"),
+            "C-s 不应串成根键位: {screen:?}"
+        );
+        assert!(
+            !compact.contains("前进一词"),
+            "w 不应串成根键位: {screen:?}"
+        );
+        pump(&mut app, "<esc>").await?;
+    }
+    Ok(())
+}
+
 /// `:keys` 的「插件作用域」段：把声明表原样列出来（名字 + 每条 键/说明）
 #[tokio::test(flavor = "multi_thread")]
 async fn keys_help_shows_plugin_scope_section() -> anyhow::Result<()> {

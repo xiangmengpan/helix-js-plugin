@@ -499,7 +499,7 @@ impl Keymaps {
             node.name.clone()
         };
         let mode_label = mode.to_string();
-        let prefix_label = sequence_label(&prefix);
+        let prefix_label = hint_prefix_label(&prefix);
         match helix_js::keymap_hint_ctx(&title, Some(&mode_label), Some(&prefix_label), &entries) {
             Some(helix_js::KeymapHint::Hide) => None,
             Some(helix_js::KeymapHint::Text { text, position }) => {
@@ -778,6 +778,17 @@ pub fn sequence_label(keys: &[KeyEvent]) -> String {
         .map(|k| k.key_sequence_format())
         .collect::<Vec<_>>()
         .join("")
+}
+
+/// 提示回调用的前缀：键之间用空格分隔，如 `space G` / `C-w` / `space G s`。
+///
+/// `sequence_label` 用的是 `<space>G` 这种紧凑、带尖括号的格式（owner / `:keys` 用），
+/// 与 `docs/api/ui.md` 的 `prefix: "space G"` 以及 which-key 的中文表都不一致。
+fn hint_prefix_label(keys: &[KeyEvent]) -> String {
+    keys.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn collect_keymap_entries(
@@ -1140,6 +1151,16 @@ mod tests {
         assert_eq!(
             node.node().unwrap().keys().copied().collect::<Vec<_>>(),
             vec![key!('v'), key!('c')]
+        );
+    }
+
+    #[test]
+    fn hint_prefix_label_uses_spaces() {
+        let keys = [key!(' '), key!('G'), key!('s')];
+        assert_eq!(hint_prefix_label(&keys), "space G s");
+        assert_eq!(
+            hint_prefix_label(&["C-w".parse::<KeyEvent>().unwrap()]),
+            "C-w"
         );
     }
 

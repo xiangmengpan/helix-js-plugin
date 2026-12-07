@@ -386,6 +386,34 @@ function current_cfg() {
     "C-space": "空间模式",
   };
 
+  // Window 菜单在 C-w 与 space w 下是同一棵树：同一份中文展开到两种前缀。
+  const WINDOW_CN = {
+    "C-w": "下一个窗口", "w": "下一个窗口",
+    "C-s": "下分屏", "s": "下分屏",
+    "C-v": "右分屏", "v": "右分屏",
+    "C-t": "转置分屏", "t": "转置分屏",
+    "f": "在下分屏打开文件",
+    "F": "在右分屏打开文件",
+    "C-q": "关闭窗口", "q": "关闭窗口",
+    "C-o": "只保留当前窗口", "o": "只保留当前窗口",
+    "C-h": "聚焦左窗口", "h": "聚焦左窗口", "left": "聚焦左窗口",
+    "C-j": "聚焦下窗口", "j": "聚焦下窗口", "down": "聚焦下窗口",
+    "C-k": "聚焦上窗口", "k": "聚焦上窗口", "up": "聚焦上窗口",
+    "C-l": "聚焦右窗口", "l": "聚焦右窗口", "right": "聚焦右窗口",
+    "H": "与左窗口交换", "J": "与下窗口交换",
+    "K": "与上窗口交换", "L": "与右窗口交换",
+    "n": "新分屏空 buffer",
+  };
+  for (const base of ["C-w", "space w"]) {
+    for (const [k, v] of Object.entries(WINDOW_CN)) {
+      CN[base + " " + k] = v;
+    }
+    CN[base + " n C-s"] = "下分屏空 buffer";
+    CN[base + " n s"] = "下分屏空 buffer";
+    CN[base + " n C-v"] = "右分屏空 buffer";
+    CN[base + " n v"] = "右分屏空 buffer";
+  }
+
   // 平级模式中文键位表(阶段①)。compositor 进入某模式时以 title=该模式前缀键调用。
   // 条目与 Rust 侧 pane_mode_hint / pane_mode_key 的键位表一一对应。
   // 前缀名(title) → 前缀键(拼完整键序列用)
@@ -400,6 +428,8 @@ function current_cfg() {
     // 暂停时引擎推来的"调试层"提示表，标题就是 "Debug"（input_router::hints）
     "Debug": "dap",
     "Switch": "space G s", // space G 下的 s 子菜单
+    // 旧宿主没有 ctx.prefix 时用它兜底；C-w 与 space w 是同一张表。
+    "Window": "C-w",
   };
 
   /// 当前插件层的作用域键位，变成「分隔行 + 若干 键/说明」；不在插件层 ⇒ 空数组。
@@ -714,17 +744,34 @@ function current_cfg() {
     popup_view.id = id;
   }
 
+  /// 提示前缀：优先用 Rust 给的 `ctx.prefix`（"C-w" / "space w" / "space G s"）；
+  /// 暂停提示/sticky 没有前缀时回退到 title 映射。
+  function hint_prefix(ctx) {
+    if (ctx.prefix) return String(ctx.prefix);
+    return PREFIX_KEY[ctx.title] || "";
+  }
+
+  /// 中文查询：有前缀时只查「前缀 + 键」，未命中返回 null（调用方回退真实 doc）。
+  /// 绝不回退到无前缀单键：`space w` 的 `s` 会因此变成根键位的“正则选择”。
+  function cn_lookup(ctx, keys) {
+    const prefix = hint_prefix(ctx);
+    const variants = String(keys).split(", ");
+    if (prefix) {
+      for (const k of variants) {
+        const hit = CN[prefix + " " + k];
+        if (hit) return hit;
+      }
+      return null;
+    }
+    for (const k of variants) {
+      const hit = CN[k];
+      if (hit) return hit;
+    }
+    return null;
+  }
+
   function entry_item(e, ctx, cfg) {
-    const first = e.keys.split(", ")[0];
-    const prefix = PREFIX_KEY[ctx.title]
-      ? PREFIX_KEY[ctx.title] + " "
-      : ctx.prefix
-        ? String(ctx.prefix) + " "
-        : "";
-    const zh =
-      cfg.language === "en"
-        ? null
-        : CN[prefix + e.keys] || CN[prefix + first] || CN[e.keys] || CN[first];
+    const zh = cfg.language === "en" ? null : cn_lookup(ctx, e.keys);
     const desc =
       zh || (cfg.language === "en" || cfg.show_docs !== false ? e.doc : "");
     return { key: e.keys, desc: desc || "" };
@@ -861,13 +908,8 @@ function current_cfg() {
     // 用户按 `space` 时既想看 space 的子表，也想看"这个面板里还能按什么"。
     const scope_lines = scope_section(cfg);
 
-    const prefix = PREFIX_KEY[ctx.title] ? PREFIX_KEY[ctx.title] + " " : "";
     const lines = ordered.map((e) => {
-      // 组合键取首键(如 "g, G" → "g");前缀键 + 节点内键 拼完整序列匹配
-      const first = e.keys.split(", ")[0];
-      const zh = zh_cn
-        ? CN[prefix + e.keys] || CN[prefix + first] || CN[e.keys] || CN[first]
-        : null;
+      const zh = zh_cn ? cn_lookup(ctx, e.keys) : null;
       const desc = zh || (!zh_cn || cfg.show_docs !== false ? e.doc : "");
       return e.keys + (desc ? "  " + desc : "");
     });

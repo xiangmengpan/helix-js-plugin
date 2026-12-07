@@ -311,10 +311,12 @@ test('g 菜单的 a/c/r 是 goto 语义,不是 space 前缀的意思', () => {
   const out = map(
     hint({
       title: 'Goto',
+      prefix: 'g',
       entries: [
         { keys: 'a', doc: 'Goto last accessed file' },
         { keys: 'c', doc: 'Goto window center' },
         { keys: 'r', doc: 'Goto reference' },
+        // 有前缀但中文表没有 `g x` ⇒ 用真实 doc，不再回退根键位的 `x`。
         { keys: 'x', doc: 'Extend line below' },
       ],
     }).text
@@ -323,7 +325,7 @@ test('g 菜单的 a/c/r 是 goto 语义,不是 space 前缀的意思', () => {
     a: '上次访问文件',
     c: '窗口中间',
     r: '跳转引用',
-    x: '向下扩展行',
+    x: 'Extend line below',
   });
 });
 
@@ -597,6 +599,41 @@ test('popup 模式：单条目不再隐藏', () => {
   });
   const lines = renderLines(cap);
   assert.deepEqual(lines, ['d  debug', 'Esc 关闭']);
+});
+
+test('Window 菜单：C-w/space w 用正确中文，不回退根键位', () => {
+  const entries = [
+    { keys: 'C-w, w', doc: 'Goto next window' },
+    { keys: 'C-s, s', doc: 'Horizontal bottom split' },
+    { keys: 'C-v, v', doc: 'Vertical right split' },
+    { keys: 'H', doc: 'Swap with left split' },
+    { keys: 'C-h, h, left', doc: 'Goto left split' },
+  ];
+  for (const prefix of ['C-w', 'space w']) {
+    const cap = load(
+      { mode: 'popup', min_entries: 1, language: 'zh-CN' },
+      null,
+      { viewport: [120, 36] },
+    );
+    cap.hint({ title: 'Window', prefix, entries });
+    const text = renderLines(cap).join('\n');
+    for (const want of ['下一个窗口', '下分屏', '右分屏', '与左窗口交换', '聚焦左窗口']) {
+      assert.ok(text.includes(want), `prefix=${prefix} 应含 ${want}: ${text}`);
+    }
+    for (const wrong of ['保存选择', '前进一词', '屏幕顶行']) {
+      assert.ok(!text.includes(wrong), `prefix=${prefix} 不应含 ${wrong}: ${text}`);
+    }
+  }
+});
+
+test('Window 菜单 box 模式同样不串味', () => {
+  const { hint } = load({ mode: 'box', min_entries: 1, language: 'zh-CN' });
+  const out = hint({
+    title: 'Window',
+    prefix: 'space w',
+    entries: [{ keys: 'C-s, s', doc: 'Horizontal bottom split' }],
+  });
+  assert.deepEqual(map(out.text), { 'C-s, s': '下分屏' });
 });
 
 test('LazyVim 外观：圆角边框 + 标题 + 键/说明双色', () => {
