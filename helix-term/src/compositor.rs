@@ -1297,6 +1297,11 @@ impl Compositor {
         self.area
     }
 
+    /// 当前布局活动叶子 id（打开 pane 后把焦点还给原编辑器叶子）。
+    pub fn active_leaf(&self) -> u64 {
+        self.main_tree.active()
+    }
+
     pub fn remove_leaf(&mut self, id: u64, js: Option<&mut helix_js::host::JsHost>) {
         let provider_id = {
             let providers = js

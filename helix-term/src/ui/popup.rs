@@ -11,7 +11,8 @@ use tui::{
 use helix_core::Position;
 use helix_view::{
     graphics::{Margin, Rect},
-    input::{MouseEvent, MouseEventKind},
+    input::{KeyEvent, MouseEvent, MouseEventKind},
+    keyboard::{KeyCode, KeyModifiers},
     Editor,
 };
 
@@ -453,11 +454,11 @@ impl<T: Component> Popup<T> {
         }
 
         match kind {
-            MouseEventKind::ScrollDown if self.has_scrollbar => {
+            MouseEventKind::ScrollDown if self.has_scrollbar || self.scrollable => {
                 self.scroll_half_page_down();
                 EventResult::Consumed(None)
             }
-            MouseEventKind::ScrollUp if self.has_scrollbar => {
+            MouseEventKind::ScrollUp if self.has_scrollbar || self.scrollable => {
                 self.scroll_half_page_up();
                 EventResult::Consumed(None)
             }
@@ -514,6 +515,52 @@ impl<T: Component> Component for Popup<T> {
                     }
                     key!(PageUp) | ctrl!('u') => {
                         self.scroll_half_page_up();
+                        EventResult::Consumed(None)
+                    }
+                    key!(Down) if self.scrollable => {
+                        self.scroll = self.scroll.saturating_add(1);
+                        EventResult::Consumed(None)
+                    }
+                    key!(Up) if self.scrollable => {
+                        self.scroll = self.scroll.saturating_sub(1);
+                        EventResult::Consumed(None)
+                    }
+                    ctrl!('e') if self.scrollable => {
+                        self.scroll = self.scroll.saturating_add(1);
+                        EventResult::Consumed(None)
+                    }
+                    ctrl!('y') if self.scrollable => {
+                        self.scroll = self.scroll.saturating_sub(1);
+                        EventResult::Consumed(None)
+                    }
+                    KeyEvent {
+                        code: KeyCode::Char('j'),
+                        modifiers: KeyModifiers::NONE,
+                    } if self.scrollable => {
+                        self.scroll = self.scroll.saturating_add(1);
+                        EventResult::Consumed(None)
+                    }
+                    KeyEvent {
+                        code: KeyCode::Char('k'),
+                        modifiers: KeyModifiers::NONE,
+                    } if self.scrollable => {
+                        self.scroll = self.scroll.saturating_sub(1);
+                        EventResult::Consumed(None)
+                    }
+                    key!(Home)
+                    | KeyEvent {
+                        code: KeyCode::Char('g'),
+                        modifiers: KeyModifiers::NONE,
+                    } if self.scrollable => {
+                        self.scroll = 0;
+                        EventResult::Consumed(None)
+                    }
+                    key!(End)
+                    | KeyEvent {
+                        code: KeyCode::Char('G'),
+                        modifiers: KeyModifiers::NONE,
+                    } if self.scrollable => {
+                        self.scroll = usize::MAX;
                         EventResult::Consumed(None)
                     }
                     _ => {

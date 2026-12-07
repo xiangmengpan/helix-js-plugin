@@ -38,7 +38,7 @@ pub use editor::EditorView;
 use helix_stdx::rope;
 use helix_view::theme::Style;
 pub use markdown::Markdown;
-pub use markdown_preview::MarkdownPreview;
+pub use markdown_preview::{MarkdownPreview, MarkdownPreviewPanel};
 pub use menu::Menu;
 pub use picker::{Column as PickerColumn, FileLocation, Picker};
 pub use plugin_panel::{PanelSide, PluginPanel};

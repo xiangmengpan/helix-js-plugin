@@ -20,7 +20,7 @@ use helix_view::{
     Theme,
 };
 
-fn styled_multiline_text<'a>(text: &str, style: Style) -> Text<'a> {
+fn styled_multiline_text(text: &str, style: Style) -> Text<'static> {
     let spans: Vec<_> = text
         .lines()
         .map(|line| Span::styled(line.to_string(), style))
@@ -29,7 +29,7 @@ fn styled_multiline_text<'a>(text: &str, style: Style) -> Text<'a> {
     Text::from(spans)
 }
 
-pub fn highlighted_code_block<'a>(
+pub fn highlighted_code_block(
     text: &str,
     language: &str,
     theme: Option<&Theme>,
@@ -39,7 +39,7 @@ pub fn highlighted_code_block<'a>(
     // Note that `OverlayHighlights` is typically used with char indexing but the only caller
     // which passes this parameter currently passes **byte indices** instead.
     additional_highlight_spans: Option<OverlayHighlights>,
-) -> Text<'a> {
+) -> Text<'static> {
     let mut spans = Vec::new();
     let mut lines = Vec::new();
 
@@ -170,7 +170,42 @@ impl Markdown {
         }
     }
 
-    pub fn parse(&self, theme: Option<&Theme>) -> tui::text::Text<'_> {
+    /// Markdown 块起点（源 byte offset）：标题/段落/列表项/代码块/表格/引用。
+    /// 用于“从光标所在块开始渲染”，不依赖渲染后的行号。
+    pub fn block_starts(contents: &str) -> Vec<usize> {
+        let mut options = Options::empty();
+        options.insert(Options::ENABLE_STRIKETHROUGH);
+        options.insert(Options::ENABLE_TABLES);
+        options.insert(Options::ENABLE_TASKLISTS);
+        let mut starts = vec![0];
+        for (event, range) in Parser::new_ext(contents, options).into_offset_iter() {
+            if matches!(
+                event,
+                Event::Start(Tag::Heading { .. })
+                    | Event::Start(Tag::Paragraph)
+                    | Event::Start(Tag::Item)
+                    | Event::Start(Tag::CodeBlock(_))
+                    | Event::Start(Tag::Table(_))
+                    | Event::Start(Tag::BlockQuote(_))
+            ) {
+                starts.push(range.start);
+            }
+        }
+        starts.sort_unstable();
+        starts.dedup();
+        starts
+    }
+
+    /// 找到 `offset` 之前（含）最近的块起点。
+    pub fn block_start_for(contents: &str, offset: usize) -> usize {
+        Self::block_starts(contents)
+            .into_iter()
+            .rev()
+            .find(|&start| start <= offset)
+            .unwrap_or(0)
+    }
+
+    pub fn parse(&self, theme: Option<&Theme>) -> tui::text::Text<'static> {
         fn push_line<'a>(
             spans: &mut Vec<Span<'a>>,
             lines: &mut Vec<Spans<'a>>,
@@ -507,7 +542,7 @@ impl Markdown {
                             }
                             _ => text_style,
                         };
-                        spans.push(Span::styled(text, style));
+                        spans.push(Span::styled(text.to_string(), style));
                     }
                 }
                 Event::Code(text) | Event::Html(text) => {
@@ -516,7 +551,7 @@ impl Markdown {
                             t.cell.push_str(&text);
                         }
                     } else {
-                        spans.push(Span::styled(text, code_style));
+                        spans.push(Span::styled(text.to_string(), code_style));
                     }
                 }
                 Event::SoftBreak | Event::HardBreak => {
@@ -634,5 +669,39 @@ mod tests {
         let text = lines.join("\n");
         assert!(text.lines().any(|l| l.starts_with("│ ")), "{text}");
         assert!(text.contains("quoted line"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::Markdown;
+
+    #[test]
+    fn block_starts_cover_headings_paragraphs_and_code() {
+        let md = "# A\n\npara\n\n```rust\nfn x() {}\n```\n\n## B\n";
+        let starts = Markdown::block_starts(md);
+        assert!(starts.contains(&0));
+        assert!(starts.contains(&md.find("para").unwrap()));
+        assert!(starts.contains(&md.find("```rust").unwrap()));
+        assert!(starts.contains(&md.find("## B").unwrap()));
+        assert!(
+            starts.windows(2).all(|w| w[0] <= w[1]),
+            "starts must be sorted"
+        );
+    }
+
+    #[test]
+    fn block_start_for_offset_picks_enclosing_block() {
+        let md = "# A\n\nfirst paragraph\n\n## B\n\nsecond paragraph\n";
+        let target = md.find("second").unwrap();
+        assert_eq!(
+            Markdown::block_start_for(md, target),
+            md.find("second").unwrap()
+        );
+        let inside = md.find("first").unwrap() + 2;
+        assert_eq!(
+            Markdown::block_start_for(md, inside),
+            md.find("first").unwrap()
+        );
     }
 }

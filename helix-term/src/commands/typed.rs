@@ -4065,8 +4065,8 @@ const WRITE_NO_CODE_ACTIONS_FLAG: Flag = Flag {
     ..Flag::DEFAULT
 };
 
-/// 打开当前 buffer 的只读 Markdown 预览（弹窗，可滚动）。
-fn markdown_preview(
+/// 打开当前 buffer 的只读 Markdown 浮层预览（模态，从光标所在块开始）。
+fn markdown_preview_float(
     cx: &mut compositor::Context,
     _args: Args,
     event: PromptEvent,
@@ -4074,22 +4074,73 @@ fn markdown_preview(
     if event != PromptEvent::Validate {
         return Ok(());
     }
-    let (_, doc) = current_ref!(cx.editor);
+    let (view, doc) = current_ref!(cx.editor);
     let title = doc
         .path()
         .and_then(|p| p.file_name())
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "[scratch]".into());
     let text = doc.text().to_string();
+    let byte = doc.text().char_to_byte(
+        doc.selection(view.id)
+            .primary()
+            .cursor(doc.text().slice(..)),
+    );
 
     let call: job::Callback = Callback::EditorCompositor(Box::new(
         move |editor: &mut Editor, compositor: &mut Compositor, _js| {
-            let content = ui::MarkdownPreview::new(title, text, editor.syn_loader.clone());
-            let popup = ui::Popup::new("markdown-preview", content)
+            let start = ui::Markdown::block_start_for(&text, byte);
+            let slice = text[start.min(text.len())..].to_string();
+            let content = ui::MarkdownPreview::new(
+                title,
+                slice,
+                editor.syn_loader.clone(),
+                &editor.theme,
+                "Esc 关闭 · j/k · PgUp/PgDn",
+            );
+            let popup = ui::Popup::new("markdown-preview-float", content)
                 .floating(Some(124), None, None)
                 .scrollable(true)
                 .with_scrollbar(false);
-            compositor.replace_or_push("markdown-preview", popup);
+            compositor.replace_or_push("markdown-preview-float", popup);
+        },
+    ));
+    cx.jobs.callback(async move { Ok(call) });
+    Ok(())
+}
+
+/// 打开/关闭右侧 Markdown 实时预览 pane（跟随焦点 buffer 的光标）。
+fn markdown_preview_pane(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let call: job::Callback = Callback::EditorCompositor(Box::new(
+        move |editor: &mut Editor, compositor: &mut Compositor, mut js| {
+            let type_name = std::any::type_name::<ui::MarkdownPreviewPanel>();
+            if compositor.has_component(type_name) {
+                compositor.remove_type::<ui::MarkdownPreviewPanel>(js);
+                return;
+            }
+            let view_id = editor.tree.focus;
+            if editor.tree.try_get(view_id).is_none() {
+                return;
+            }
+            let panel = ui::MarkdownPreviewPanel::new();
+            let editor_leaf = compositor.active_leaf();
+            let width = compositor.area().width;
+            let size = (width as u32 * 40 / 100).max(20) as u16;
+            compositor.split_leaf_with_ratio(
+                crate::ui::layout::SplitDir::H,
+                false,
+                size,
+                Box::new(panel),
+                js.as_deref_mut(),
+            );
+            compositor.focus_leaf(editor_leaf, js);
         },
     ));
     cx.jobs.callback(async move { Ok(call) });
@@ -5577,10 +5628,18 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         signature: Signature::DEFAULT,
     },
     TypableCommand {
-        name: "markdown-preview",
-        aliases: &["md-preview"],
-        doc: "Open a rendered Markdown preview of the current buffer.",
-        fun: markdown_preview,
+        name: "markdown-preview-float",
+        aliases: &[],
+        doc: "Open a rendered Markdown preview popup from the cursor's block.",
+        fun: markdown_preview_float,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
+        name: "markdown-preview-pane",
+        aliases: &[],
+        doc: "Toggle a right-side live Markdown preview pane.",
+        fun: markdown_preview_pane,
         completer: CommandCompleter::none(),
         signature: Signature::DEFAULT,
     },

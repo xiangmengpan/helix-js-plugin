@@ -24,7 +24,7 @@ async fn markdown_preview_renders_scrolls_and_closes() -> anyhow::Result<()> {
         std::any::type_name::<helix_term::ui::Popup<helix_term::ui::MarkdownPreview>>();
     pump_until(
         &mut app,
-        ":markdown-preview<ret>",
+        ":markdown-preview-float<ret>",
         Duration::from_secs(5),
         "markdown preview popup",
         |app| app.compositor.has_component(preview_type),
@@ -39,6 +39,12 @@ async fn markdown_preview_renders_scrolls_and_closes() -> anyhow::Result<()> {
     assert!(text.contains("[x] done"), "任务列表: {text}");
     assert!(text.contains("quoted line"), "引用块: {text}");
 
+    // j 单行滚动也应生效。
+    let before = screen(&mut app);
+    pump(&mut app, "jjj").await?;
+    let after = screen(&mut app);
+    assert_ne!(before, after, "j 应滚动预览");
+
     // 连续 PageDown 滚到接近文件末尾。
     for _ in 0..4 {
         pump(&mut app, "<pagedown>").await?;
@@ -49,7 +55,97 @@ async fn markdown_preview_renders_scrolls_and_closes() -> anyhow::Result<()> {
 
     pump(&mut app, "<esc>").await?;
     let text = screen(&mut app);
-    assert!(!text.contains("PgUp/PgDn 滚动"), "Esc 应关闭预览: {text}");
+    assert!(!text.contains("PgUp/PgDn"), "Esc 应关闭预览: {text}");
     assert!(text.contains("# Title"), "回到原始 buffer: {text}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn markdown_preview_float_starts_at_cursor_block() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("README.md");
+    let mut body = String::from("# Top\n\n");
+    for i in 0..80 {
+        body.push_str(&format!("filler-{i:02}\n\n"));
+    }
+    body.push_str("## Target Section\n\nTARGET-PARAGRAPH\n");
+    std::fs::write(&file, body)?;
+
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    // 光标到 Target Section 的段落（行 165）。
+    pump(&mut app, ":goto 165<ret>").await?;
+    let preview_type =
+        std::any::type_name::<helix_term::ui::Popup<helix_term::ui::MarkdownPreview>>();
+    pump_until(
+        &mut app,
+        ":markdown-preview-float<ret>",
+        Duration::from_secs(5),
+        "markdown float preview",
+        |app| app.compositor.has_component(preview_type),
+    )
+    .await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 100, 30);
+    let rows = render_rows(&mut app, area);
+    let top = rows
+        .iter()
+        .position(|row| row.contains("╭ README.md"))
+        .expect("preview top border");
+    // 顶边框 + 1 行 margin 后是第一条内容。
+    let first = rows.get(top + 2).map(String::as_str).unwrap_or("");
+    assert!(
+        first.contains("TARGET-PARAGRAPH"),
+        "应从光标块开始: {first:?}"
+    );
+    assert!(!first.contains("filler-"), "不应从文件头开始: {first:?}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn markdown_preview_pane_follows_cursor_and_toggles() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("README.md");
+    let body = "# Top\n\nfirst paragraph\n\n## Tail\n\nTAIL-PARAGRAPH\n";
+    std::fs::write(&file, body)?;
+
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    let pane_type = std::any::type_name::<helix_term::ui::MarkdownPreviewPanel>();
+    pump_until(
+        &mut app,
+        ":markdown-preview-pane<ret>",
+        Duration::from_secs(5),
+        "markdown preview pane",
+        |app| app.compositor.has_component(pane_type),
+    )
+    .await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 100, 30);
+    let text = render_rows(&mut app, area).concat();
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(compact.contains("跟随光标"), "pane footer: {text}");
+
+    // 光标到 Tail 段落（行 7），右侧 pane 应显示它。
+    pump(&mut app, ":goto 7<ret>").await?;
+    let rows = render_rows(&mut app, area);
+    let right: String = rows
+        .iter()
+        .map(|row| row.chars().skip(60).collect::<String>())
+        .collect();
+    assert!(
+        right.contains("TAIL-PARAGRAPH"),
+        "pane 应跟随光标: {right:?}"
+    );
+
+    // 编辑器仍可输入：pane 是非模态的。
+    pump(&mut app, "iZ<esc>").await?;
+    let text = render_rows(&mut app, area).concat();
+    assert!(text.contains('Z'), "编辑器应仍可输入: {text}");
+
+    // 再次执行关闭 pane。
+    pump(&mut app, ":markdown-preview-pane<ret>").await?;
+    assert!(
+        !app.compositor.has_component(pane_type),
+        "第二次 :markdown-preview-pane 应关闭 pane"
+    );
     Ok(())
 }
