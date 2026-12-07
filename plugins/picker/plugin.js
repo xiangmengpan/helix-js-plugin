@@ -342,12 +342,15 @@ function render_picker(ctx) {
     const y = list_top + i;
     const is_sel = i === selected;
     if (is_sel) {
-      helix.draw.fill(1, y, Math.max(1, w - 2), 1, { style: "ui.selection" });
+      // 选中行用 ui.text.focus（原生 picker 的 highlight_style）：fill 与所有
+      // span 必须是同一个 scope，否则字形格缺 bg 会回退到 ui.background，高亮被切碎。
+      helix.draw.fill(1, y, Math.max(1, w - 2), 1, { style: "ui.text.focus" });
     }
     const per_cell = cell_spans(title, rows[i]);
+    const content = fit_spans(join_cell_spans(per_cell), list_w);
     const spans = [
       { text: is_sel ? "▸ " : "  ", style: is_sel ? "ui.text.focus" : "ui.virtual" },
-      ...fit_spans(join_cell_spans(per_cell), list_w),
+      ...(is_sel ? content.map((s) => ({ text: s.text, style: "ui.text.focus" })) : content),
     ];
     helix.draw.text(2, y, spans, { maxWidth: list_w });
   }
@@ -360,14 +363,15 @@ function render_picker(ctx) {
   }
 
   const count = (ctx && ctx.running ? "running " : "") + matched + "/" + total;
+  const preview = !!(ctx && ctx.preview);
   let footer = "[" + count + "]  ↑↓ 移动 · Enter 打开 · Esc 关闭";
-  if (ctx && ctx.preview) footer += " · C-t 预览";
+  if (preview) footer += " · C-e/C-y 滚动 · C-t 预览";
   if (dw(footer) > list_w) {
     footer = "[" + count + "]  ↑↓ · Enter · Esc";
-    if (ctx && ctx.preview) footer += " · C-t";
+    if (preview) footer += " · C-e/C-y · C-t";
   }
   if (dw(footer) > list_w) footer = "[" + count + "]";
-  helix.draw.text(2, h - 2, footer, { style: "ui.virtual", maxWidth: list_w });
+  helix.draw.text(2, h - 2, footer, { style: "ui.text.inactive", maxWidth: list_w });
 
   helix.draw.pop();
   return helix.draw.done();

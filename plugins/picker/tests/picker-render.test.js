@@ -116,3 +116,33 @@ test('查询光标在中间时也不会越过右边框', () => {
   const cursor_op = ops.find((o) => o.kind === 'text' && o.t === '▏');
   assert.ok(cursor_op.x <= 30 - 3, `光标越界: x=${cursor_op.x}`);
 });
+
+test('选中行 fill 与所有 span 都用 ui.text.focus', () => {
+  render({
+    width: 60,
+    height: 14,
+    rows: [['src/main.rs'], ['a.rs']],
+    matched: 2,
+    total: 2,
+    cursor: 0,
+  });
+
+  const fill = ops.find((o) => o.kind === 'fill' && o.y === 3);
+  assert.ok(fill, '选中行应有整行填充');
+  assert.equal(fill.opts.style, 'ui.text.focus');
+
+  const row = ops.find((o) => o.kind === 'text' && o.y === 3);
+  assert.ok(Array.isArray(row.t), '列表行应是多段文本');
+  assert.ok(row.t.length >= 2, '应包含 marker + 文件名 + 路径');
+  for (const span of row.t) {
+    assert.equal(span.style, 'ui.text.focus', `选中行 span 必须同底色: ${JSON.stringify(span)}`);
+  }
+});
+
+test('footer 用 ui.text.inactive，预览时带滚动提示', () => {
+  render({ width: 80, height: 20, preview: true });
+  const footer = ops.find((o) => o.kind === 'text' && o.y === 18);
+  assert.ok(footer, '应有 footer');
+  assert.equal(footer.opts.style, 'ui.text.inactive');
+  assert.ok(JSON.stringify(footer.t).includes('C-e/C-y'), JSON.stringify(footer.t));
+});
