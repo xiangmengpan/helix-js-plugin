@@ -1,9 +1,35 @@
 use super::*;
 use helix_term::application::Application;
 use std::time::Duration;
+use tokio_stream::wrappers::UnboundedReceiverStream;
 
 fn screen(app: &mut Application) -> String {
     render_rows(app, helix_view::graphics::Rect::new(0, 0, 100, 30)).concat()
+}
+
+async fn pump_mouse_scroll_down(app: &mut Application, col: u16, row: u16) -> anyhow::Result<()> {
+    #[cfg(not(windows))]
+    let mouse = termina::event::MouseEvent {
+        kind: termina::event::MouseEventKind::ScrollDown,
+        column: col,
+        row,
+        modifiers: termina::event::Modifiers::NONE,
+    };
+    #[cfg(windows)]
+    let mouse = crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::ScrollDown,
+        column: col,
+        row,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    };
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    #[cfg(not(windows))]
+    tx.send(Ok(termina::event::Event::Mouse(mouse)))?;
+    #[cfg(windows)]
+    tx.send(Ok(crossterm::event::Event::Mouse(mouse)))?;
+    app.event_loop_until_idle(&mut UnboundedReceiverStream::new(rx))
+        .await;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -44,6 +70,12 @@ async fn markdown_preview_renders_scrolls_and_closes() -> anyhow::Result<()> {
     pump(&mut app, "jjj").await?;
     let after = screen(&mut app);
     assert_ne!(before, after, "j 应滚动预览");
+
+    // 滚轮也应生效（float 显式关掉了滚动条）。
+    let before = screen(&mut app);
+    pump_mouse_scroll_down(&mut app, 50, 10).await?;
+    let after = screen(&mut app);
+    assert_ne!(before, after, "滚轮应滚动预览");
 
     // 连续 PageDown 滚到接近文件末尾。
     for _ in 0..4 {
