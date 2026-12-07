@@ -1147,15 +1147,11 @@ mod tests {
     fn aliased_modes_are_same_in_default_keymap() {
         let keymaps = Keymaps::default().map();
         let root = keymaps.get(&Mode::Normal).unwrap();
-        // `C-w` 别名已删(阶段①:窗口操作改走 compositor 层的平级模式 `C-p`),
-        // 上游的 `Space-w` 窗口子树仍在,窗口命令从这里可达。
-        assert!(
-            root.search(&[key!(' '), key!('w')]).is_some(),
-            "Space-w 窗口子树应保留"
-        );
-        assert!(
-            root.search(&["C-w".parse::<KeyEvent>().unwrap()]).is_none(),
-            "C-w 别名已删(阶段①)"
+        // C-w 与 Space-w 是上游的同一棵 Window 子树（全局 compositor WindowMode 已删）。
+        assert_eq!(
+            root.search(&[key!(' '), key!('w')]).unwrap(),
+            root.search(&["C-w".parse::<KeyEvent>().unwrap()]).unwrap(),
+            "Mismatch for window mode on `Space-w` and `Ctrl-w`"
         );
         assert_eq!(
             root.search(&[key!('z')]).unwrap(),

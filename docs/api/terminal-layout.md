@@ -113,7 +113,7 @@ Pane 内用前缀继续操作：`r` 进入 resize 前缀（`hjkl` 放大、`HJKL
 
 Scroll 滚的是**活动叶子的视口**：终端叶子 → 回看缓冲；编辑器叶子 / `BufferLeaf`
 → 只搬 `view_offset`、**不动光标**（`commands::scroll_view`）。
-旧的全局 `C-w` 单模式**已删除**。`layout_fix(id, true)` 固定叶子(免疫交换/关闭/最小化)。
+旧的全局 compositor `C-w` 单模式**已删除**；normal 模式的 `C-w` 仍作为上游 Window 菜单前缀保留（与 `space w` 同树）。`layout_fix(id, true)` 固定叶子(免疫交换/关闭/最小化)。
 
 ### 组（容器节点）：整宽/整高切分与组级操作
 

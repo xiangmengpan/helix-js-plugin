@@ -1,6 +1,7 @@
 //! 阶段①:zellij 式平级模式(`C-g` Locked / `C-p` Pane；Pane 内 `r` Resize /
-//! `y` Scroll)的集成测试。旧的全局 `C-w` 单模式已在 ①-3 删除,
-//! `C-w` 现仅作 insert 模式的删词命令存在。
+//! `y` Scroll)的集成测试。旧的全局 compositor `C-w` 单模式已在 ①-3 删除；
+//! normal 模式 `C-w` 仍作为上游 Window 菜单前缀存在（与 `space w` 同树），
+//! insert 模式的 `C-w` 仍是删词命令。
 
 use super::*;
 use helix_term::application::Application;
@@ -767,6 +768,11 @@ async fn pane_mode_right_split_geometry() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn window_menu_right_split_geometry() -> anyhow::Result<()> {
     assert_split_geometry("<space>wv", right_half).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_w_right_split_geometry() -> anyhow::Result<()> {
+    assert_split_geometry("<C-w>v", right_half).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

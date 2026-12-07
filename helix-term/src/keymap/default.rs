@@ -192,6 +192,31 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
         "C-u" => page_cursor_half_up,
         "C-d" => page_cursor_half_down,
 
+        // 上游 C-w 窗口菜单（与 `space w` 同一棵树；命令实现沿用当前 fork）。
+        // 全局 compositor WindowMode 已删除，这里只是普通 keymap pending 前缀。
+        "C-w" => { "Window"
+            "C-w" | "w" => rotate_view,
+            "C-s" | "s" => hsplit,
+            "C-v" | "v" => vsplit,
+            "C-t" | "t" => transpose_view,
+            "f" => goto_file_hsplit,
+            "F" => goto_file_vsplit,
+            "C-q" | "q" => wclose,
+            "C-o" | "o" => wonly,
+            "C-h" | "h" | "left" => jump_view_left,
+            "C-j" | "j" | "down" => jump_view_down,
+            "C-k" | "k" | "up" => jump_view_up,
+            "C-l" | "l" | "right" => jump_view_right,
+            "H" => swap_view_left,
+            "J" => swap_view_down,
+            "K" => swap_view_up,
+            "L" => swap_view_right,
+            "n" => { "New split scratch buffer"
+                "C-s" | "s" => hsplit_new,
+                "C-v" | "v" => vsplit_new,
+            },
+        },
+
         // move under <space>c
         "C-c" => toggle_comments,
 
