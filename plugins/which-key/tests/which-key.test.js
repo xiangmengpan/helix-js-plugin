@@ -137,8 +137,8 @@ test('config schema 默认 popup 模式，且声明 popup 尺寸 / popup_positio
   const { schema } = load({}).schema;
   assert.equal(schema.mode.default, 'popup');
   assert.deepEqual(schema.mode.options, ['popup', 'box', 'line', 'status']);
-  assert.equal(schema.popup_width.default, 91);
-  assert.equal(schema.popup_height.default, 9);
+  assert.equal(schema.popup_width.default, 98);
+  assert.equal(schema.popup_height.default, 18);
   assert.equal(schema.popup_width_pct.default, 0);
   assert.equal(schema.popup_height_pct.default, 0);
   assert.equal(schema.popup_position.default, 'bottom');
@@ -601,7 +601,7 @@ test('单页 Pane 提示：C-f 不关闭提示', () => {
   assert.equal(cap.closes.length, before, '单页时 C-f 不应关闭 Pane 提示');
 });
 
-test('popup 默认最大 91×9；百分比与绝对值取更小值', () => {
+test('popup 默认最大 98×18；百分比与绝对值取更小值', () => {
   const many = Array.from({ length: 20 }, (_, i) => ({
     keys: 'k' + i,
     doc: 'cmd' + i + ' ' + 'x'.repeat(200),
@@ -610,8 +610,8 @@ test('popup 默认最大 91×9；百分比与绝对值取更小值', () => {
     viewport: [200, 50],
   });
   cap.hint({ title: 'g', entries: many });
-  assert.equal(cap.popup.width, 91);
-  assert.equal(cap.popup.height, 9);
+  assert.equal(cap.popup.width, 98);
+  assert.equal(cap.popup.height, 18);
 
   const pct = load(
     {

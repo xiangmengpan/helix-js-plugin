@@ -464,8 +464,8 @@ async fn which_key_plugin_zh_hints() -> anyhow::Result<()> {
     let rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 120, 30));
     let joined = rows.join("\n");
     assert!(
-        joined.contains("焦") && joined.contains("换"),
-        "Pane 模式中文键位表(首屏:聚焦/交换…): {joined:?}"
+        joined.contains("焦") && joined.contains("化"),
+        "Pane 模式中文键位表: {joined:?}"
     );
     // space G → DAP 子菜单。引擎里它的标题是 "Debug (experimental)"(default.rs),
     // 不是 "Debug" —— 前缀键表写错标题就丢掉前缀,退回单键匹配,
@@ -479,8 +479,8 @@ async fn which_key_plugin_zh_hints() -> anyhow::Result<()> {
     // ⇒ 断言取首屏里 DAP 独有的字(`续`/`栈`),而 `断点`/`单步` 已落到第二页。
     // 判别力不变:若前缀标题对不上而退回单键匹配,这几个字会变成别人的中文。
     assert!(
-        joined.contains("续") && joined.contains("调"),
-        "DAP 子菜单中文说明(首屏:继续 / 启动调试…): {joined:?}"
+        joined.contains("续") && joined.contains("栈"),
+        "DAP 子菜单中文说明(首屏:继续 / 切换栈帧…): {joined:?}"
     );
     Ok(())
 }

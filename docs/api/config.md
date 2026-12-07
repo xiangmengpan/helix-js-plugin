@@ -162,8 +162,8 @@ helix.setup({
       avoid_panels: true, // 自动躲开 dapui/filetree 等插件面板(见下)
       mode: "popup", // popup=浮层+分页 / box=旧 autoinfo 浮层 / line / status
       popup_position: "bottom", // bottom=贴底居中(默认) / center=屏幕正中
-      popup_width: 91, // 最大总宽度(含边框)
-      popup_height: 9, // 最大总高度(含边框)
+      popup_width: 98, // 最大总宽度(含边框；默认保持旧行为)
+      popup_height: 18, // 最大总高度(含边框；默认保持旧行为)
       popup_width_pct: 0, // >0: 再按屏宽百分比限制(与 popup_width 取更小值)
       popup_height_pct: 0, // >0: 再按屏高百分比限制(与 popup_height 取更小值)
       max_lines: 18, // box 模式的行数上限(0=不限);popup 模式不截断

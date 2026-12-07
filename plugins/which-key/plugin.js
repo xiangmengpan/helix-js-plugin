@@ -25,8 +25,8 @@ helix.define_config("which-key", {
     doc: "popup=居中浮层+分页(默认,LazyVim 风格) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏",
   },
   max_lines: { type: "number", default: 18, doc: "box 模式最多几行(0=不限);popup 模式不截断（分页显示全部）" },
-  popup_width: { type: "number", default: 91, doc: "popup 模式浮层总宽度上限(含边框)；会 clamp 到视口" },
-  popup_height: { type: "number", default: 9, doc: "popup 模式浮层总高度上限(含边框)；会 clamp 到视口" },
+  popup_width: { type: "number", default: 98, doc: "popup 模式浮层总宽度上限(含边框)；会 clamp 到视口" },
+  popup_height: { type: "number", default: 18, doc: "popup 模式浮层总高度上限(含边框)；会 clamp 到视口" },
   popup_width_pct: { type: "number", default: 0, doc: ">0 时额外用屏宽百分比作为宽度上限（与 popup_width 取更小值）" },
   popup_height_pct: { type: "number", default: 0, doc: ">0 时额外用屏高百分比作为高度上限（与 popup_height 取更小值）" },
   popup_position: {
@@ -77,8 +77,8 @@ const DEFAULT_CFG = {
   avoid_panels: true,
   mode: "popup",
   max_lines: 18,
-  popup_width: 91,
-  popup_height: 9,
+  popup_width: 98,
+  popup_height: 18,
   popup_width_pct: 0,
   popup_height_pct: 0,
   popup_position: "bottom",
@@ -644,30 +644,30 @@ function current_cfg() {
 
   function show_popup_view(cfg, title, items, extra, keepPaneMode) {
     const [vw, vh] = helix.viewport ? helix.viewport() : [80, 24];
-    const maxWidth = resolve_max_dim(cfg, "popup_width", "popup_width_pct", vw, 91);
-    const maxHeight = resolve_max_dim(cfg, "popup_height", "popup_height_pct", vh, 9);
+    const maxWidth = resolve_max_dim(cfg, "popup_width", "popup_width_pct", vw, 98);
+    const maxHeight = resolve_max_dim(cfg, "popup_height", "popup_height_pct", vh, 18);
     // 宽度按内容自适应：总宽不超过 popup_width / 百分比上限；左右至少留 4 列边距。
     const maxContentW = Math.max(1, maxWidth - 2);
-    const layoutMaxW = Math.max(1, Math.min(maxContentW, Math.max(1, vw - 8)));
+    const layoutMaxW = Math.max(12, Math.min(maxContentW, Math.max(1, vw - 8)));
     const rows = layout_rows(items || [], layoutMaxW);
     const extras = (extra || []).map((s) => String(s));
     let contentW = Math.max(16, display_width(title) + 2);
     for (const row of rows) contentW = Math.max(contentW, row_width(row));
     for (const line of extras) contentW = Math.max(contentW, display_width(line));
     const width = Math.max(
-      1,
+      12,
       Math.min(maxWidth, Math.max(1, vw - 2), contentW + 2),
     );
     // 高度 = 内容行 + 边框(2) + footer(1)；popup_height / 百分比只作上限。
     const contentRows = rows.length + extras.length;
     // 小终端再压一层：最多占 60% 高度，避免 40×20 时几乎全屏（多出的分页）。
     const height = Math.max(
-      1,
+      5,
       Math.min(
         maxHeight,
         contentRows + 3,
-        Math.max(1, vh - 3),
-        Math.max(1, Math.floor(vh * 0.6)),
+        Math.max(5, vh - 3),
+        Math.max(5, Math.floor(vh * 0.6)),
       ),
     );
     popup_view.title = title;
