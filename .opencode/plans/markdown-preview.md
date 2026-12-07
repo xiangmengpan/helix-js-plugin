@@ -111,13 +111,14 @@ fn markdown_preview(cx: &mut Context) -> anyhow::Result<()> {
 
 ### 5. 键位
 
-- 命令：`:markdown-preview`。
-- 可选键位（写进 `~/.config/helix/init.js`）：
+- 命令：`:markdown-preview` / `:md-preview`。
+- `init.js` 顶层**不支持** `helix.map`（实测 bootstrap 会报 `not a callable function`）。
+  需要键位时在插件里绑定：
   ```js
   helix.map("normal", "space m p", "markdown-preview");
   ```
-  若 `helix.map` 不接受 typed command 名字，则用 `":markdown-preview<ret>"`。
-- 如果不需要键位，只保留命令。
+  或在默认 keymap 里绑定 `":markdown-preview<ret>"`。
+- 默认只保留命令，不引入全局键位。
 
 ## 文件清单
 
