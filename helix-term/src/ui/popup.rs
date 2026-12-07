@@ -59,7 +59,11 @@ pub struct Popup<T: Component> {
     position: Option<Position>,
     area: Rect,
     position_bias: Open,
-    scroll_half_pages: usize,
+    /// 绝对滚动行（内容坐标）。resize/内容变化时只在 render 里 clamp，
+    /// 不再用“半页计数 × 页高”重算（那会被布局预渲染的巨大视口重置）。
+    scroll: usize,
+    /// 上一帧内区高度的一半，作为 PageUp/PageDown 的步长。
+    half_page: usize,
     auto_close: bool,
     ignore_escape_key: bool,
     id: &'static str,
@@ -70,6 +74,9 @@ pub struct Popup<T: Component> {
     delegate_unhandled: bool,
     /// 打开该层时保留 `Pane` 平级模式（which-key 的底部提示层用；默认 false）。
     keep_pane_mode: bool,
+    /// floating 布局时用内容的 required_size 计算可滚动高度（默认 false；
+    /// 只有 Markdown 预览这类“固定视口 + 长内容”的浮层需要）。
+    scrollable: bool,
 }
 
 impl<T: Component> Popup<T> {
@@ -79,7 +86,8 @@ impl<T: Component> Popup<T> {
             position: None,
             position_bias: Open::Below,
             area: Rect::new(0, 0, 0, 0),
-            scroll_half_pages: 0,
+            scroll: 0,
+            half_page: 1,
             auto_close: false,
             ignore_escape_key: false,
             id,
@@ -87,6 +95,7 @@ impl<T: Component> Popup<T> {
             layout: PopupLayout::Anchor,
             delegate_unhandled: false,
             keep_pane_mode: false,
+            scrollable: false,
         }
     }
 
@@ -178,11 +187,11 @@ impl<T: Component> Popup<T> {
     }
 
     pub fn scroll_half_page_down(&mut self) {
-        self.scroll_half_pages += 1;
+        self.scroll = self.scroll.saturating_add(self.half_page.max(1));
     }
 
     pub fn scroll_half_page_up(&mut self) {
-        self.scroll_half_pages = self.scroll_half_pages.saturating_sub(1);
+        self.scroll = self.scroll.saturating_sub(self.half_page.max(1));
     }
 
     /// Toggles the Popup's scrollbar.
@@ -190,6 +199,13 @@ impl<T: Component> Popup<T> {
     /// already has its own.
     pub fn with_scrollbar(mut self, enable_scrollbar: bool) -> Self {
         self.has_scrollbar = enable_scrollbar;
+        self
+    }
+
+    /// floating 浮层：用内容 required_size 的高度计算外层滚动范围。
+    /// 默认 false（child_height = 视口高度，不产生滚动）。
+    pub fn scrollable(mut self, yes: bool) -> Self {
+        self.scrollable = yes;
         self
     }
 
@@ -289,7 +305,16 @@ impl<T: Component> Popup<T> {
         // 边框沿用 Anchor 判定(popup_border 配置);太小不画;画在框内不占外框
         let render_borders = editor.popup_border() && total_w > 3 && total_h > 3;
         let border = u16::from(render_borders);
+        let inner_w = total_w.saturating_sub(border * 2);
         let inner_h = total_h.saturating_sub(border * 2);
+        let child_height = if self.scrollable {
+            self.contents
+                .required_size((inner_w, inner_h))
+                .map(|(_, h)| h)
+                .unwrap_or(inner_h)
+        } else {
+            inner_h
+        };
         // 居中:x=(vw-w)/2(不足时 saturating 防下溢)
         let area = Rect::new(
             viewport.width.saturating_sub(total_w) / 2,
@@ -299,9 +324,8 @@ impl<T: Component> Popup<T> {
         );
         RenderInfo {
             area,
-            // 内容区 = 框去边框;child_height 供外层滚动计算(浮层内容由 JS 侧 scroll 自理,
-            // 固定视口内不产生外层滚动)
-            child_height: inner_h,
+            // 内容区 = 框去边框;scrollable 时 child_height 取内容高度供外层滚动。
+            child_height,
             render_borders,
             is_menu: false,
         }
@@ -537,11 +561,9 @@ impl<T: Component> Component for Popup<T> {
         let border = usize::from(render_borders);
 
         let max_offset = child_height.saturating_sub(inner.height) as usize;
-        let half_page_size = (inner.height / 2) as usize;
-        let scroll = max_offset.min(self.scroll_half_pages * half_page_size);
-        self.scroll_half_pages = scroll
-            .checked_div(half_page_size)
-            .unwrap_or(self.scroll_half_pages);
+        self.half_page = (inner.height as usize / 2).max(1);
+        let scroll = self.scroll.min(max_offset);
+        self.scroll = scroll;
         cx.scroll = Some(scroll);
         self.contents.render(inner, surface, cx);
 
