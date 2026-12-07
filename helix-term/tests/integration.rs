@@ -20,6 +20,7 @@ mod test {
     mod buffer_order;
     mod buffer_text;
     mod command_line;
+    mod commandline_plugin_render;
     mod commands;
     mod content;
     mod filetree;

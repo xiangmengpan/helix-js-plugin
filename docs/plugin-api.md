@@ -550,6 +550,7 @@ helix.set_completion_render(fn)                 // fn(ctx) -> 行内容数组|�
 helix.set_diagnostic_icons({...})               // 诊断标记列图标(gutter)
 helix.set_component_render(id, fn)              // 组件外观 JS 绘制
 helix.set_picker_render(fn)                     // 整块 picker 外观 JS 绘制(null = 回退)
+helix.set_prompt_render(fn)                     // 整块 `:` 命令行外观 JS 绘制(null = 回退)
 helix.get_component_state(id)                   // 组件状态读取
 helix.set_keymap_hint(fn)                       // which-key 提示
 helix.set_theme({ scope: color | {fg,bg,modifiers} })

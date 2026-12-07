@@ -337,3 +337,33 @@ helix.set_keymap_hint((ctx) => ({
 `helix.set_picker_render(null)` 清空；插件卸载时按属主自动清空。优先级：旧的
 `set_component_render(id)` / 默认 `set_component_render(0)` 优先于整块 picker 渲染器。
 详见 [`api/picker-theme.md`](picker-theme.md)。
+
+### `helix.set_prompt_render(fn)`
+
+`:` 命令行的**整块**外观由 JS 绘制；核心仍负责输入编辑、补全、历史、doc 与按键。
+只对命令模式启用（`/` 搜索等走原生）。回调收到：
+
+```ts
+{
+  width: number; height: number;
+  prefix: string;              // ":" / "/" …
+  line: string;                // 不含前缀的输入
+  cursor: number;              // 光标前的显示列宽
+  suggestion: string | null;   // 空行时的历史建议
+  doc: string | null;          // 当前输入的首行 doc
+  completions: { text: string; style: string | null; doc: string | null }[];
+  selected: number | null;
+}
+```
+
+返回 `helix.draw.done()` 或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退原生
+`Prompt`。`helix.set_prompt_render(null)` 清空；插件卸载时按属主自动清空。
+渲染器采用透明合成：只写带 style 的格子，未绘制的区域保留编辑器内容。
+
+`plugins/commandline` 的配置写在 `init.js`：
+
+```js
+helix.setup({
+  plugins: { commandline: { max_rows: 8, show_docs: true } },
+});
+```

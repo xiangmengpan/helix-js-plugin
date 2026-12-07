@@ -264,6 +264,33 @@ interface KeymapHintCtx {
   entries: KeymapHintEntry[];
 }
 
+/** `set_prompt_render` 回调收到的一条补全候选。 */
+interface PromptCompletion {
+  text: string;
+  /** 主题 scope（如 `ui.text.directory`）；null = `ui.text`。 */
+  style: string | null;
+  /** 候选自身的首行说明。 */
+  doc: string | null;
+}
+
+/** `set_prompt_render` 回调收到的命令行状态快照。 */
+interface PromptRenderCtx {
+  width: number;
+  height: number;
+  /** 提示前缀：`:` / `/` … */
+  prefix: string;
+  /** 当前输入行（不含前缀）。 */
+  line: string;
+  /** 光标前的显示列宽。 */
+  cursor: number;
+  /** 空行时的历史建议。 */
+  suggestion: string | null;
+  /** 当前输入的首行 doc。 */
+  doc: string | null;
+  completions: PromptCompletion[];
+  selected: number | null;
+}
+
 /** `set_picker_render` 回调收到的 picker 状态快照。 */
 interface PickerRenderCtx {
   width: number;
@@ -1363,6 +1390,15 @@ interface Helix {
    */
   set_picker_render(
     fn: ((ctx: PickerRenderCtx) => (string | StyledText)[] | DrawSentinel) | null,
+  ): void;
+
+  /**
+   * 注册**整块 `:` 命令行**渲染器（null = 清空并回退原生 Prompt）。
+   *
+   * 核心保留输入/补全/历史/doc/按键；插件只画外观。只对命令模式启用。
+   */
+  set_prompt_render(
+    fn: ((ctx: PromptRenderCtx) => (string | StyledText)[] | DrawSentinel) | null,
   ): void;
 
   // ── 界面定制 ──
