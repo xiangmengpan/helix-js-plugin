@@ -46,6 +46,24 @@ function cut(s, width) {
   return helix.text.truncate(String(s), Math.max(0, width));
 }
 
+/**
+ * 取字符串的**尾部**，最多 `width` 个显示列；返回可见文本和左侧被丢掉的列数。
+ * 长查询时显示尾部，光标才能一直跟在正在输入的文字后面。
+ */
+function tail_fit(s, width) {
+  const chars = Array.from(String(s));
+  let total = 0;
+  for (const ch of chars) total += dw(ch);
+  let drop = Math.max(0, total - Math.max(0, width));
+  let offset = 0;
+  let start = 0;
+  while (start < chars.length && offset < drop) {
+    offset += dw(chars[start]);
+    start++;
+  }
+  return { text: chars.slice(start).join(""), offset };
+}
+
 // ── 路径：存绝对、看相对 ────────────────────────────────────────────────
 function cwd_now() {
   return guard(() => String(helix.cwd() || "").replace(/\/$/, ""), "");
@@ -288,17 +306,28 @@ function render_picker(ctx) {
 
   helix.draw.rect(0, 0, w, h, {
     border: "round",
-    title: [{ text: " picker" + (title ? " · " + title : "") + " ", style: "ui.picker.header" }],
-    style: "ui.popup",
+    title: [{ text: " picker" + (title ? " · " + title : "") + " ", style: "ui.text" }],
+    style: "ui.virtual",
     fill: "ui.background",
   });
 
-  const cursor_col = Math.max(0, Math.min(Number(ctx && ctx.prompt_cursor) || 0, Math.max(0, list_w - 1)));
+  // 内容裁到边框内区：查询/列表/滚动条/底栏即使宽度算错也画不到边框上。
+  helix.draw.push_clip(1, 1, Math.max(1, w - 2), Math.max(1, h - 2));
+
+  const prompt = String((ctx && ctx.query) || "");
+  const prompt_cursor = Number(ctx && ctx.prompt_cursor) || 0;
+  // 留 2 列给 "> "、1 列给光标；剩下的才给查询文本。
+  const prompt_w = Math.max(0, list_w - 3);
+  const prompt_view = tail_fit(prompt, prompt_w);
   helix.draw.text(2, 1, [
     { text: "> ", style: "ui.virtual" },
-    { text: String((ctx && ctx.query) || ""), style: "ui.text" },
+    { text: prompt_view.text, style: "ui.text" },
   ], { maxWidth: list_w });
-  helix.draw.text(4 + cursor_col, 1, "▏", { style: "ui.text.focus", maxWidth: 1 });
+  const cursor_x = Math.max(
+    2,
+    Math.min(4 + Math.max(0, prompt_cursor - prompt_view.offset), Math.max(2, w - 3)),
+  );
+  helix.draw.text(cursor_x, 1, "▏", { style: "ui.text.focus", maxWidth: 1 });
   helix.draw.hline(1, 2, Math.max(0, w - 2), { style: "ui.virtual" });
 
   if (rows.length === 0) {
@@ -340,6 +369,7 @@ function render_picker(ctx) {
   if (dw(footer) > list_w) footer = "[" + count + "]";
   helix.draw.text(2, h - 2, footer, { style: "ui.virtual", maxWidth: list_w });
 
+  helix.draw.pop();
   return helix.draw.done();
 }
 
