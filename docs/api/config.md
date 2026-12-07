@@ -162,7 +162,10 @@ helix.setup({
       avoid_panels: true, // 自动躲开 dapui/filetree 等插件面板(见下)
       mode: "popup", // popup=浮层+分页 / box=旧 autoinfo 浮层 / line / status
       popup_position: "bottom", // bottom=贴底居中(默认) / center=屏幕正中
-      popup_height: 18, // popup 模式**高度上限**；实际按内容收缩并 clamp 到视口
+      popup_width: 91, // 最大总宽度(含边框)
+      popup_height: 9, // 最大总高度(含边框)
+      popup_width_pct: 0, // >0: 再按屏宽百分比限制(与 popup_width 取更小值)
+      popup_height_pct: 0, // >0: 再按屏高百分比限制(与 popup_height 取更小值)
       max_lines: 18, // box 模式的行数上限(0=不限);popup 模式不截断
     },
   },
@@ -245,7 +248,7 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 | `[plugins.filetree]` | `show_hidden` / `filter` / `git_status` / `persist` / `max_panels` / `close_on_esc`（详见 [`superpowers/specs/2026-11-02-filetree-search-design.md`](../superpowers/specs/2026-11-02-filetree-search-design.md) §12） |
 | `[plugins.statusline]` | `left` / `center` / `right`(段名数组)· `zones`(比例数组) |
 | `[plugins.terminal]` | `shell` / `float_size` / `vterm_size` / `hterm_size` |
-| `[plugins.which-key]` | `position` / `language` / `show_docs` / `avoid_panels` / `mode` / `popup_position` / `max_lines` / `popup_height` / `show_scope_keys` |
+| `[plugins.which-key]` | `position` / `language` / `show_docs` / `avoid_panels` / `mode` / `popup_position` / `max_lines` / `popup_width` / `popup_height` / `popup_width_pct` / `popup_height_pct` / `show_scope_keys` |
 
 ### 6.1 `[plugins.statusline]` —— 内容、位置
 

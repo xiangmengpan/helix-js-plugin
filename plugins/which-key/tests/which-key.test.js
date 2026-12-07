@@ -133,13 +133,26 @@ test('config schema 声明了 language(枚举 zh-CN / en,默认 zh-CN)', () => {
   assert.equal(schema.position.default, 'bottom-right');
 });
 
-test('config schema 默认 popup 模式，且声明 popup_height / popup_position', () => {
+test('config schema 默认 popup 模式，且声明 popup 尺寸 / popup_position', () => {
   const { schema } = load({}).schema;
   assert.equal(schema.mode.default, 'popup');
   assert.deepEqual(schema.mode.options, ['popup', 'box', 'line', 'status']);
-  assert.equal(schema.popup_height.default, 18);
+  assert.equal(schema.popup_width.default, 91);
+  assert.equal(schema.popup_height.default, 9);
+  assert.equal(schema.popup_width_pct.default, 0);
+  assert.equal(schema.popup_height_pct.default, 0);
   assert.equal(schema.popup_position.default, 'bottom');
   assert.deepEqual(schema.popup_position.options, ['bottom', 'center']);
+});
+
+test('resolve_max_dim：绝对值与百分比取更小值', () => {
+  const { exported } = load({});
+  const dim = exported.resolve_max_dim;
+  assert.equal(dim({ popup_width: 91, popup_width_pct: 0 }, 'popup_width', 'popup_width_pct', 200, 91), 91);
+  assert.equal(dim({ popup_width: 91, popup_width_pct: 45 }, 'popup_width', 'popup_width_pct', 200, 91), 90);
+  assert.equal(dim({ popup_width: 91, popup_width_pct: 45 }, 'popup_width', 'popup_width_pct', 100, 91), 45);
+  assert.equal(dim({ popup_height: 9, popup_height_pct: 18 }, 'popup_height', 'popup_height_pct', 50, 9), 9);
+  assert.equal(dim({ popup_height: 9, popup_height_pct: 18 }, 'popup_height', 'popup_height_pct', 32, 9), 5);
 });
 
 test('默认(没写 language)= zh-CN:中文说明', () => {
@@ -586,6 +599,34 @@ test('单页 Pane 提示：C-f 不关闭提示', () => {
   const before = cap.closes.length;
   assert.equal(cap.popup.onKey({ name: 'f', ctrl: true }), 'handled');
   assert.equal(cap.closes.length, before, '单页时 C-f 不应关闭 Pane 提示');
+});
+
+test('popup 默认最大 91×9；百分比与绝对值取更小值', () => {
+  const many = Array.from({ length: 20 }, (_, i) => ({
+    keys: 'k' + i,
+    doc: 'cmd' + i + ' ' + 'x'.repeat(200),
+  }));
+  const cap = load({ mode: 'popup', min_entries: 1, language: 'en' }, null, {
+    viewport: [200, 50],
+  });
+  cap.hint({ title: 'g', entries: many });
+  assert.equal(cap.popup.width, 91);
+  assert.equal(cap.popup.height, 9);
+
+  const pct = load(
+    {
+      mode: 'popup',
+      min_entries: 1,
+      language: 'en',
+      popup_width_pct: 45,
+      popup_height_pct: 18,
+    },
+    null,
+    { viewport: [100, 32] },
+  );
+  pct.hint({ title: 'g', entries: many });
+  assert.equal(pct.popup.width, 45);
+  assert.equal(pct.popup.height, 5);
 });
 
 test('popup 模式：单条目不再隐藏', () => {
