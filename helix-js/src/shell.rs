@@ -1054,7 +1054,7 @@ pub fn pump_jobs() -> Result<()> {
     IN_PUMP.with(|f| f.set(true));
     let res = (|| {
         // 先跑到期的 `helix.defer` 任务（它们可能再排 promise，下面的 run_jobs 会接着泵）。
-        crate::host::with_state_or_init(|st| crate::defer::pump_due(st))?;
+        crate::host::with_state_or_init(crate::defer::pump_due)?;
         crate::state::with_engine(|engine| {
             engine
                 .run_jobs()
