@@ -368,6 +368,8 @@ function current_cfg() {
     "space /": "全局搜索", "space k": "悬停", "space r": "重命名符号",
     "space h": "选择引用", "space c": "切换注释", "space C": "块注释",
     "space ?": "命令面板",
+    // K / A-c 没有短中文时回退 49/33 列的英文,会把 popup 从 4 列挤回 2 列。
+    "space K": "显示当前层全部键位", "space A-c": "整行注释/取消注释",
     // ── space G 前缀(DAP 调试) ──
     // 必须写全 "space G <键>":Debug 子菜单里的 l/v/c/i/t/s 都是单键,
     // 少了前缀就会退回下面的单键匹配,显示成别的前缀里的中文(如 v → 进入选择模式)。

@@ -677,6 +677,30 @@ test('Window 菜单 box 模式同样不串味', () => {
   assert.deepEqual(map(out.text), { 'C-s, s': '下分屏' });
 });
 
+test('space 菜单的 K / A-c 有中文映射，不再用长英文把列数从 4 压回 2', () => {
+  // 引擎里 K=keys_help(49 列)、A-c=toggle_line_comments(33 列)。缺中文映射时
+  // 两条英文分别撑宽两列，3 列需要 111 > 91-2，只能退成 2 列。
+  const entries = Array.from({ length: 27 }, (_, i) => ({
+    keys: 'k' + i,
+    doc: 'cmd' + i,
+  }));
+  entries.push({ keys: 'K', doc: 'Show the full keymap of the current layer (:keys)' });
+  entries.push({ keys: 'A-c', doc: 'Line comment/uncomment selections' });
+  const cap = load(
+    { mode: 'popup', popup_width: 91, popup_height: 18, min_entries: 1, language: 'zh-CN' },
+    null,
+    { viewport: [200, 50] },
+  );
+  cap.hint({ title: 'space', prefix: 'space', entries });
+  const text = renderLines(cap).join('\n');
+  assert.ok(text.includes('显示当前层全部键位'), text);
+  assert.ok(text.includes('整行注释/取消注释'), text);
+  assert.ok(!text.includes('Show the full keymap'), text);
+  assert.ok(!text.includes('Line comment/uncomment'), text);
+  // 补映射后 29 条能排 4 列 → 8 行 → 高 11；缺映射时是 2 列 → 15 行 → 高 18。
+  assert.ok(cap.popup.height < 15, `应恢复到多列，实得高度 ${cap.popup.height}`);
+});
+
 test('LazyVim 外观：圆角边框 + 标题 + 键/说明双色', () => {
   const cap = load(
     { mode: 'popup', popup_height: 8, min_entries: 1, language: 'en' },
