@@ -302,7 +302,7 @@ function render_picker(ctx) {
   helix.draw.hline(1, 2, Math.max(0, w - 2), { style: "ui.virtual" });
 
   if (rows.length === 0) {
-    const msg = total === 0 ? "loading …" : "no matches";
+    const msg = ctx && ctx.running ? "loading …" : "no matches";
     helix.draw.text(2, list_top, "  " + msg, {
       style: "ui.virtual",
       maxWidth: list_w,
