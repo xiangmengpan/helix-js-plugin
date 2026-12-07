@@ -6386,15 +6386,12 @@ fn transpose_view(cx: &mut Context) {
 fn hsplit(_cx: &mut Context) {
     // 叶=窗口:无参分裂 → 下侧同 doc 新叶
     crate::job::dispatch_blocking(move |editor, compositor, mut _js| {
-        if let Some(doc_id) = editor.tree.try_get(editor.tree.focus).map(|v| v.doc) {
-            compositor.open_buffer_leaf(
-                editor,
-                doc_id,
-                crate::ui::layout::SplitDir::V,
-                false,
-                None,
-            );
-        }
+        compositor.split_active_leaf(
+            editor,
+            crate::ui::layout::SplitDir::V,
+            crate::compositor::SplitKind::CurrentDoc,
+            None,
+        );
     });
 }
 
@@ -6405,15 +6402,12 @@ fn hsplit_new(_cx: &mut Context) {
 fn vsplit(_cx: &mut Context) {
     // 叶=窗口:无参分裂 → 右侧同 doc 新叶
     crate::job::dispatch_blocking(move |editor, compositor, mut _js| {
-        if let Some(doc_id) = editor.tree.try_get(editor.tree.focus).map(|v| v.doc) {
-            compositor.open_buffer_leaf(
-                editor,
-                doc_id,
-                crate::ui::layout::SplitDir::H,
-                false,
-                None,
-            );
-        }
+        compositor.split_active_leaf(
+            editor,
+            crate::ui::layout::SplitDir::H,
+            crate::compositor::SplitKind::CurrentDoc,
+            None,
+        );
     });
 }
 
@@ -6446,8 +6440,7 @@ fn open_path_leaf_aware(cx: &mut Context, path: &Path, action: Action) {
 /// 新建空 scratch 文档到新叶(取代 :vsplit-new 的 core 树分裂)。
 fn new_scratch_leaf(dir: crate::ui::layout::SplitDir) {
     crate::job::dispatch_blocking(move |editor, compositor, mut _js| {
-        let doc_id = editor.create_scratch_document();
-        compositor.open_buffer_leaf(editor, doc_id, dir, false, None);
+        compositor.split_active_leaf(editor, dir, crate::compositor::SplitKind::Scratch, None);
     });
 }
 

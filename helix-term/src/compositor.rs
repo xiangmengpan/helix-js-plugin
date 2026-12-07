@@ -38,6 +38,19 @@ pub(crate) enum PanePrefix {
     Scroll,
 }
 
+/// `split_active_leaf` 要往新叶里放什么。
+///
+/// 统一分屏入口只描述"内容来源"，不描述具体键位：
+/// - `CurrentDoc`：当前活动叶的 doc（`hsplit`/`vsplit`、Pane `d`/`v`）
+/// - `Scratch`：新建 scratch doc（`*_new`、Pane `n`）
+/// - `Area`：整区域/根组按固定尺寸切（Pane `D`/`R`）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SplitKind {
+    CurrentDoc,
+    Scratch,
+    Area { size: u16 },
+}
+
 use crate::job::Jobs;
 use crate::ui::picker;
 use crate::ui::plugin_panel::PanelSide;
@@ -2263,6 +2276,33 @@ impl Compositor {
         leaf
     }
 
+    /// 统一分屏入口：`hsplit` / `vsplit`、`:hsplit` / `:vsplit`、Pane `d/v/n/D/R`
+    /// 都走这里，避免"命令一套、模式一套"的重复实现。
+    ///
+    /// 返回新叶 id（没有可用的 doc 时 `None`）。
+    pub fn split_active_leaf(
+        &mut self,
+        editor: &mut Editor,
+        dir: crate::ui::layout::SplitDir,
+        kind: SplitKind,
+        js: Option<&mut helix_js::host::JsHost>,
+    ) -> Option<u64> {
+        let doc_id = match kind {
+            SplitKind::Scratch => editor.create_scratch_document(),
+            SplitKind::CurrentDoc | SplitKind::Area { .. } => {
+                editor.tree.try_get(editor.tree.focus).map(|v| v.doc)?
+            }
+        };
+        match kind {
+            SplitKind::Area { size } => {
+                self.open_buffer_leaf_at(editor, doc_id, None, dir, false, size, js)
+            }
+            SplitKind::CurrentDoc | SplitKind::Scratch => {
+                self.open_buffer_leaf(editor, doc_id, dir, false, js)
+            }
+        }
+    }
+
     pub fn zoom_leaf(&mut self, id: u64, js: Option<&mut helix_js::host::JsHost>) {
         self.main_tree.zoom(id);
         self.sync_layout_cache(js);
@@ -2910,39 +2950,15 @@ impl Compositor {
     /// 创建后保持模式可连续操作。
     fn window_mode_split(&mut self, c: char, cx: &mut Context) {
         use crate::ui::layout::SplitDir;
-        if c == 'D' || c == 'R' {
-            let dir = if c == 'D' { SplitDir::V } else { SplitDir::H };
-            let size = if c == 'D' { 12 } else { 40 };
-            // 与 `d`/`r` 一致：同一份 doc 再开一个窗口（不是新空 buffer）
-            let doc_id = match cx.editor.tree.try_get(cx.editor.tree.focus).map(|v| v.doc) {
-                Some(d) => d,
-                None => return,
-            };
-            self.open_buffer_leaf_at(
-                cx.editor,
-                doc_id,
-                None,
-                dir,
-                false,
-                size,
-                cx.js.as_deref_mut(),
-            );
-            return;
-        }
-        if c == 'n' {
-            let dir = SplitDir::V;
-            let doc_id = cx.editor.create_scratch_document();
-            self.open_buffer_leaf(cx.editor, doc_id, dir, false, cx.js.as_deref_mut());
-        } else {
-            let dir = match c {
-                'v' => SplitDir::H,
-                's' => SplitDir::V,
-                _ => unreachable!(),
-            };
-            if let Some(doc_id) = cx.editor.tree.try_get(cx.editor.tree.focus).map(|v| v.doc) {
-                self.open_buffer_leaf(cx.editor, doc_id, dir, false, cx.js.as_deref_mut());
-            }
-        }
+        let (dir, kind) = match c {
+            'n' => (SplitDir::V, SplitKind::Scratch),
+            's' => (SplitDir::V, SplitKind::CurrentDoc),
+            'v' => (SplitDir::H, SplitKind::CurrentDoc),
+            'D' => (SplitDir::V, SplitKind::Area { size: 12 }),
+            'R' => (SplitDir::H, SplitKind::Area { size: 40 }),
+            _ => unreachable!(),
+        };
+        self.split_active_leaf(cx.editor, dir, kind, cx.js.as_deref_mut());
     }
 
     /// 窗口模式:关闭活动窗口。优先关闭覆盖层(layers)中的终端/面板浮层;

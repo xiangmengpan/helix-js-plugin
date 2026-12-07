@@ -694,6 +694,91 @@ async fn pane_mode_cap_d_splits_full_width() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 单 app 快照：右侧 50/50 分屏。
+///
+/// 每个测试只建 **一个** `Application`：`JOB_QUEUE` 按 tokio runtime 初始化一次，
+/// 同 test 里建两个 app 会让第二个 app 的 `dispatch_blocking` 回调进错队列。
+async fn assert_split_geometry(
+    keys: &str,
+    expected: fn(helix_view::graphics::Rect) -> helix_view::graphics::Rect,
+) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello\n")?;
+
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, keys).await?;
+    assert_eq!(app.compositor.layout_tree().leaf_ids().len(), 2);
+
+    let vid = app
+        .compositor
+        .layout_tree()
+        .active_view_id()
+        .expect("分屏后活动叶应为 BufferLeaf");
+    let doc = app.editor.tree.get(vid).doc;
+    assert_eq!(
+        app.editor.document(doc).unwrap().text().to_string(),
+        "hello\n",
+        "新叶应显示当前 doc"
+    );
+
+    let area = app.compositor.area();
+    render_rows(&mut app, area);
+    let active = app.compositor.layout_tree().active();
+    let rect = app
+        .compositor
+        .layout_tree()
+        .leaf_rect(active)
+        .expect("新叶有几何");
+    assert_eq!(rect, expected(area));
+    Ok(())
+}
+
+/// 编辑器树区域：底部状态栏占 1 行（`Compositor::render` 的 `tree_area`）。
+fn pane_area(area: helix_view::graphics::Rect) -> helix_view::graphics::Rect {
+    area.clip_bottom(1)
+}
+
+fn right_half(area: helix_view::graphics::Rect) -> helix_view::graphics::Rect {
+    let area = pane_area(area);
+    helix_view::graphics::Rect::new(
+        area.x + area.width / 2,
+        area.y,
+        area.width - area.width / 2,
+        area.height,
+    )
+}
+
+fn bottom_half(area: helix_view::graphics::Rect) -> helix_view::graphics::Rect {
+    let area = pane_area(area);
+    helix_view::graphics::Rect::new(
+        area.x,
+        area.y + area.height / 2,
+        area.width,
+        area.height - area.height / 2,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pane_mode_right_split_geometry() -> anyhow::Result<()> {
+    assert_split_geometry("<C-p>v", right_half).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn window_menu_right_split_geometry() -> anyhow::Result<()> {
+    assert_split_geometry("<space>wv", right_half).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pane_mode_bottom_split_geometry() -> anyhow::Result<()> {
+    assert_split_geometry("<C-p>d", bottom_half).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn window_menu_bottom_split_geometry() -> anyhow::Result<()> {
+    assert_split_geometry("<space>ws", bottom_half).await
+}
+
 /// 组级操作：`pane.list()` 里有组条目；整组最小化后兄弟占满整个区域。
 #[tokio::test(flavor = "multi_thread")]
 async fn groups_are_listed_and_can_be_minimized() -> anyhow::Result<()> {
