@@ -4065,6 +4065,37 @@ const WRITE_NO_CODE_ACTIONS_FLAG: Flag = Flag {
     ..Flag::DEFAULT
 };
 
+/// 打开当前 buffer 的只读 Markdown 预览（弹窗，可滚动）。
+fn markdown_preview(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let (_, doc) = current_ref!(cx.editor);
+    let title = doc
+        .path()
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "[scratch]".into());
+    let text = doc.text().to_string();
+
+    let call: job::Callback = Callback::EditorCompositor(Box::new(
+        move |editor: &mut Editor, compositor: &mut Compositor, _js| {
+            let content = ui::MarkdownPreview::new(title, text, editor.syn_loader.clone());
+            let popup = ui::Popup::new("markdown-preview", content)
+                .floating(Some(124), None, None)
+                .scrollable(true)
+                .with_scrollbar(false);
+            compositor.replace_or_push("markdown-preview", popup);
+        },
+    ));
+    cx.jobs.callback(async move { Ok(call) });
+    Ok(())
+}
+
 pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "exit",
@@ -5542,6 +5573,14 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         aliases: &[],
         doc: "Close the most recently opened plugin side panel.",
         fun: panel_close,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
+        name: "markdown-preview",
+        aliases: &["md-preview"],
+        doc: "Open a rendered Markdown preview of the current buffer.",
+        fun: markdown_preview,
         completer: CommandCompleter::none(),
         signature: Signature::DEFAULT,
     },
