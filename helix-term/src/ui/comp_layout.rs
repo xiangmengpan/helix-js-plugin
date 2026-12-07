@@ -550,6 +550,60 @@ impl DiffRenderer {
     }
 }
 
+/// 透明渲染器：只写有显式 style 的 span，**不清空 area**。
+///
+/// 用于“浮层只覆盖底部一块、其余仍是编辑器”的场景（命令行浮层）。
+/// 没有 style 的 span 视为透明：只推进 x，不写格子。
+pub struct TransparentRenderer;
+
+impl TransparentRenderer {
+    pub fn render(
+        &mut self,
+        lines: &[StyledLine],
+        area: helix_view::graphics::Rect,
+        surface: &mut tui::buffer::Buffer,
+        theme: &helix_view::Theme,
+    ) {
+        let default_fg = theme.get("ui.text").fg;
+        let default_bg = theme.get("ui.background").bg;
+        let resolve = |mut style: Style| -> Style {
+            if style.fg.is_none() {
+                style.fg = default_fg;
+            }
+            if style.bg.is_none() {
+                style.bg = default_bg;
+            }
+            style
+        };
+        let width = area.width as usize;
+        let max_rows = area.height as usize;
+        for (y, line) in lines.iter().take(max_rows).enumerate() {
+            let mut x = 0usize;
+            for span in &line.spans {
+                let Some(scope) = span.style.as_ref() else {
+                    x += span.text.width();
+                    continue;
+                };
+                let style = resolve(theme.get(scope));
+                for g in span.text.graphemes(true) {
+                    let gw = g.width();
+                    if gw == 0 {
+                        continue;
+                    }
+                    if x + gw > width {
+                        break;
+                    }
+                    surface.set_grapheme(area.x + x as u16, area.y + y as u16, g, gw, style);
+                    x += gw;
+                }
+                if x >= width {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,6 +641,34 @@ mod tests {
 
     fn line(t: &str) -> StyledLine {
         StyledLine::plain(t)
+    }
+    #[test]
+    fn transparent_renderer_keeps_untouched_cells() {
+        use helix_view::graphics::Rect;
+        use tui::buffer::Buffer as Surface;
+
+        let area = Rect::new(0, 0, 6, 1);
+        let mut surface = Surface::empty(area);
+        surface[(0, 0)].set_symbol("X");
+
+        let lines = vec![StyledLine {
+            spans: vec![
+                TextSpan {
+                    text: "  ".into(),
+                    style: None,
+                },
+                TextSpan {
+                    text: "ab".into(),
+                    style: Some("ui.text".into()),
+                },
+            ],
+        }];
+        let theme = helix_view::Theme::default();
+        TransparentRenderer.render(&lines, area, &mut surface, &theme);
+
+        assert_eq!(&*surface[(0, 0)].symbol, "X", "未绘制的格子保持编辑器内容");
+        assert_eq!(&*surface[(2, 0)].symbol, "a");
+        assert_eq!(&*surface[(3, 0)].symbol, "b");
     }
 
     /// 回归:DiffRenderer 按 grapheme 显示列宽写格——宽字符(此处中)占 2 格,

@@ -1,0 +1,193 @@
+//! 整块命令行渲染钩子（`helix.set_prompt_render`）。
+//!
+//! 与 picker / which-key 同一思路：**核心算状态，插件画界面**。
+//! 核心保留输入编辑、补全、历史、doc 计算与按键；插件只负责把
+//! `PromptRenderState` 画成命令行浮层。插件未加载/抛错/返回空 ⇒ 回退原生
+//! `Prompt` 渲染。
+
+use boa_engine::object::builtins::JsArray;
+use boa_engine::object::ObjectInitializer;
+use boa_engine::property::Attribute;
+use boa_engine::{Context, JsString, JsValue};
+
+use crate::types::Content;
+
+/// 一条补全候选。只含显示所需的事实。
+#[derive(Debug, Clone, Default)]
+pub struct PromptCompletion {
+    /// 候选文本（要插入输入行的内容）
+    pub text: String,
+    /// 可选主题 scope（如 `ui.text.directory`），None = `ui.text`
+    pub style: Option<String>,
+    /// 候选自身的简要说明（首行），通常只有命令候选有
+    pub doc: Option<String>,
+}
+
+/// 一帧命令行的状态。
+#[derive(Debug, Clone, Default)]
+pub struct PromptRenderState {
+    /// 提示前缀：`:` / `/` / `pipe:` …
+    pub prefix: String,
+    /// 当前输入行（不含前缀）
+    pub line: String,
+    /// 光标前的显示列宽
+    pub cursor: u16,
+    /// 空行时的历史建议
+    pub suggestion: Option<String>,
+    /// 当前输入对应的 doc（首行）
+    pub doc: Option<String>,
+    /// 补全候选
+    pub completions: Vec<PromptCompletion>,
+    /// 当前选中的候选下标
+    pub selected: Option<usize>,
+    /// 可用区域
+    pub width: u16,
+    pub height: u16,
+}
+
+/// `helix.set_prompt_render(fn | null)`：注册/清空整块命令行渲染器。
+pub(crate) fn js_set_prompt_render(
+    _this: &JsValue,
+    args: &[JsValue],
+    _context: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let arg = args.first().cloned().unwrap_or(JsValue::null());
+    let clear = arg.is_null_or_undefined();
+    if !clear && arg.as_callable().is_none() {
+        return Err(crate::js_err(
+            "set_prompt_render: render must be a function or null",
+        ));
+    }
+    if !clear {
+        crate::permissions::bind_callback(crate::permissions::CbKey::hook(
+            crate::permissions::CB_HOOK_PROMPT_RENDER,
+        ));
+    }
+    crate::state::with_prompt_render_hook_current(|h| *h = if clear { None } else { Some(arg) });
+    Ok(JsValue::undefined())
+}
+
+/// 是否注册了命令行渲染器（只查注册表，不执行 JS）。
+pub fn has_prompt_render() -> bool {
+    crate::state::try_with_prompt_render_hook(|h| h.is_some()).unwrap_or(false)
+}
+
+/// 调插件渲染器；无 hook / 返回空 / 抛错 ⇒ `None`（调用方回退原生）。
+pub fn render_prompt(state: &PromptRenderState, width: u16, height: u16) -> Option<Content> {
+    if !has_prompt_render() {
+        return None;
+    }
+    let hook = crate::state::try_with_prompt_render_hook(|h| h.clone())??;
+    let func = hook
+        .as_callable()
+        .and_then(boa_engine::object::builtins::JsFunction::from_object)?;
+    crate::state::with_engine(|engine| {
+        let undefined = JsValue::undefined();
+
+        let completions = JsArray::new(engine).ok()?;
+        for completion in &state.completions {
+            let item = ObjectInitializer::new(engine)
+                .property(
+                    JsString::from("text"),
+                    JsValue::from(JsString::from(completion.text.clone())),
+                    Attribute::all(),
+                )
+                .property(
+                    JsString::from("style"),
+                    completion
+                        .style
+                        .clone()
+                        .map(|s| JsValue::from(JsString::from(s)))
+                        .unwrap_or_else(JsValue::null),
+                    Attribute::all(),
+                )
+                .property(
+                    JsString::from("doc"),
+                    completion
+                        .doc
+                        .clone()
+                        .map(|s| JsValue::from(JsString::from(s)))
+                        .unwrap_or_else(JsValue::null),
+                    Attribute::all(),
+                )
+                .build();
+            if completions.push(JsValue::from(item), engine).is_err() {
+                return None;
+            }
+        }
+
+        let opt_str = |v: &Option<String>| {
+            v.clone()
+                .map(|s| JsValue::from(JsString::from(s)))
+                .unwrap_or_else(JsValue::null)
+        };
+        let ctx = ObjectInitializer::new(engine)
+            .property(
+                JsString::from("width"),
+                JsValue::from(width as u32),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("height"),
+                JsValue::from(height as u32),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("prefix"),
+                JsValue::from(JsString::from(state.prefix.clone())),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("line"),
+                JsValue::from(JsString::from(state.line.clone())),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("cursor"),
+                JsValue::from(state.cursor as u32),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("suggestion"),
+                opt_str(&state.suggestion),
+                Attribute::all(),
+            )
+            .property(JsString::from("doc"), opt_str(&state.doc), Attribute::all())
+            .property(
+                JsString::from("completions"),
+                JsValue::from(completions),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("selected"),
+                state
+                    .selected
+                    .map(|i| JsValue::from(i as u32))
+                    .unwrap_or_else(JsValue::null),
+                Attribute::all(),
+            )
+            .build();
+
+        let ret = crate::permissions::with_callback_owner(
+            &crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_PROMPT_RENDER),
+            || func.call(&undefined, &[JsValue::from(ctx)], engine),
+        );
+        let ret = match ret {
+            Ok(v) => v,
+            Err(err) => {
+                crate::log::error("prompt", &format!("render: {err:?}"));
+                return None;
+            }
+        };
+        if ret.is_null_or_undefined() {
+            return None;
+        }
+        match crate::popup::content_from_value(&ret, engine, 0, "prompt") {
+            Ok(content) => Some(content),
+            Err(err) => {
+                crate::log::error("prompt", &format!("render: {err:#}"));
+                None
+            }
+        }
+    })
+}

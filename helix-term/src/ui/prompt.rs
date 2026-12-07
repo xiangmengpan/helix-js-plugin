@@ -21,6 +21,14 @@ use helix_view::{
     Editor,
 };
 
+/// doc 的首个非空行（命令行候选/输入提示只显示一行）。
+fn first_doc_line(doc: &str) -> Option<String> {
+    doc.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.to_string())
+}
+
 type PromptCharHandler = Box<dyn Fn(&mut Prompt, char, &Context)>;
 
 pub type Completion = (RangeFrom<usize>, Span<'static>);
@@ -47,6 +55,10 @@ pub struct Prompt {
     pub doc_fn: DocFn,
     next_char_handler: Option<PromptCharHandler>,
     language: Option<(&'static str, Arc<ArcSwap<syntax::Loader>>)>,
+    /// 是否允许整块 JS 渲染（默认 false；只在 `:` 命令模式打开）
+    plugin_render: bool,
+    /// 上一帧是否由 JS 渲染成功（成功时隐藏终端光标，由插件画 `▏`）
+    js_render_ok: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,6 +115,8 @@ impl Prompt {
             doc_fn: Box::new(|_| None),
             next_char_handler: None,
             language: None,
+            plugin_render: false,
+            js_render_ok: false,
         }
     }
 
@@ -135,6 +149,12 @@ impl Prompt {
 
     pub fn line(&self) -> &String {
         &self.line
+    }
+
+    /// 允许 JS 整块渲染命令行（`:set_prompt_render` 注册时生效）。
+    pub fn with_plugin_render(mut self, on: bool) -> Self {
+        self.plugin_render = on;
+        self
     }
 
     pub fn with_history_register(&mut self, history_register: Option<char>) -> &mut Self {
@@ -602,6 +622,81 @@ impl Prompt {
     }
 }
 
+impl Prompt {
+    /// 尝试用 JS 渲染整块命令行；成功返回 true。
+    fn render_plugin(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) -> bool {
+        // 小终端/极窄时交给原生，避免命令行把编辑区占满。
+        if area.height < 5 || area.width < 24 {
+            return false;
+        }
+        if !helix_js::prompt_render::has_prompt_render() {
+            return false;
+        }
+        let state = self.plugin_state(area, cx);
+        let Some(content) = helix_js::prompt_render::render_prompt(&state, area.width, area.height)
+        else {
+            return false;
+        };
+        let lines = ui::comp_layout::render(content, (area.width, area.height));
+        ui::comp_layout::TransparentRenderer.render(&lines, area, surface, &cx.editor.theme);
+        true
+    }
+
+    fn plugin_state(
+        &mut self,
+        area: Rect,
+        cx: &mut Context,
+    ) -> helix_js::prompt_render::PromptRenderState {
+        use helix_js::prompt_render::{PromptCompletion, PromptRenderState};
+
+        let theme = &cx.editor.theme;
+        // 只映射主题**显式定义**的 scope：未定义的 scope 会回退成默认 Style，
+        // 不能拿来和普通命令候选（同样是默认 Style）比较。
+        let dir_style = theme.try_get_exact("ui.text.directory");
+        let symlink_style = theme.try_get_exact("ui.text.symlink");
+
+        let completions = self
+            .completion
+            .iter()
+            .map(|(_, span)| {
+                let style = if dir_style == Some(span.style) {
+                    Some("ui.text.directory".to_string())
+                } else if symlink_style == Some(span.style) {
+                    Some("ui.text.symlink".to_string())
+                } else {
+                    None
+                };
+                let doc = (self.doc_fn)(&span.content).and_then(|d| first_doc_line(d.as_ref()));
+                PromptCompletion {
+                    text: span.content.to_string(),
+                    style,
+                    doc,
+                }
+            })
+            .collect();
+
+        let doc = (self.doc_fn)(&self.line).and_then(|d| first_doc_line(d.as_ref()));
+        let suggestion = if self.line.is_empty() {
+            self.first_history_completion(cx.editor)
+                .map(|s| s.to_string())
+        } else {
+            None
+        };
+
+        PromptRenderState {
+            prefix: self.prompt.to_string(),
+            line: self.line.clone(),
+            cursor: self.line[..self.cursor].width() as u16,
+            suggestion,
+            doc,
+            completions,
+            selected: self.selection,
+            width: area.width,
+            height: area.height,
+        }
+    }
+}
+
 impl Component for Prompt {
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         let event = match event {
@@ -766,10 +861,18 @@ impl Component for Prompt {
     }
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
+        if self.plugin_render && self.render_plugin(area, surface, cx) {
+            self.js_render_ok = true;
+            return;
+        }
+        self.js_render_ok = false;
         self.render_prompt(area, surface, cx)
     }
 
     fn cursor(&self, area: Rect, editor: &Editor) -> (Option<Position>, CursorKind) {
+        if self.js_render_ok {
+            return (None, CursorKind::Hidden);
+        }
         let area = area
             .clip_left(self.prompt.len() as u16)
             .clip_right(if self.prompt.is_empty() { 2 } else { 0 });

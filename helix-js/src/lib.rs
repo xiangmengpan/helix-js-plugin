@@ -21,6 +21,7 @@ pub mod picker;
 pub mod picker_render;
 mod popup;
 pub mod proc_stats;
+pub mod prompt_render;
 mod register;
 mod var_api;
 // pty.rs 是纯 POSIX 实现(openpt / ioctl / winsize + 裸 fd):只在 unix 编译。

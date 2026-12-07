@@ -212,6 +212,9 @@ pub struct HostState {
     /// 整块 picker 渲染器（`helix.set_picker_render`）。单例钩子。
     pub(crate) picker_render_hook: RefCell<Option<JsValue>>,
 
+    /// 整块命令行渲染器（`helix.set_prompt_render`）。单例钩子。
+    pub(crate) prompt_render_hook: RefCell<Option<JsValue>>,
+
     /// 组件节点事件处理器(1b-3b:原 thread_local `Option<&'static mut …>` + leak)
     pub(crate) node_handlers: RefCell<HashMap<(u64, String), NodeHandlers>>,
 
@@ -425,6 +428,7 @@ impl JsHost {
             popups: RefCell::new(HashMap::new()),
             keymap_hint_hook: RefCell::new(None),
             picker_render_hook: RefCell::new(None),
+            prompt_render_hook: RefCell::new(None),
             node_handlers: RefCell::new(HashMap::new()),
             buffer_icon_hook: RefCell::new(None),
             completion_icon_hook: RefCell::new(None),

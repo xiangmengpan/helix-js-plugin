@@ -1791,6 +1791,14 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Root,
+        "set_prompt_render",
+        1,
+        crate::prompt_render::js_set_prompt_render,
+        "js_set_prompt_render",
+        &[],
+    ),
+    e(
+        Target::Root,
         "close_popup",
         1,
         crate::popup::js_close_popup,

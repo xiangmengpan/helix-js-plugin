@@ -1344,6 +1344,51 @@ fn picker_render_hook() {
     assert!(!crate::picker_render::has_picker_render());
 }
 
+/// 整块命令行渲染器：注册/调用/清空；状态原样喂给 JS。
+#[test]
+fn prompt_render_hook() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    assert!(!crate::prompt_render::has_prompt_render());
+
+    load_script(
+        r#"
+        helix.set_prompt_render((ctx) => [
+            ctx.prefix + ctx.line + " " + ctx.cursor + " " +
+            ctx.completions[0].text + ":" + ctx.completions[0].doc +
+            " sel=" + ctx.selected
+        ]);
+        "#,
+    )
+    .unwrap();
+    assert!(crate::prompt_render::has_prompt_render());
+
+    let state = crate::prompt_render::PromptRenderState {
+        prefix: ":".into(),
+        line: "sp".into(),
+        cursor: 2,
+        suggestion: None,
+        doc: Some("typed".into()),
+        completions: vec![crate::prompt_render::PromptCompletion {
+            text: "split".into(),
+            style: None,
+            doc: Some("horizontal".into()),
+        }],
+        selected: Some(0),
+        width: 80,
+        height: 20,
+    };
+    match crate::prompt_render::render_prompt(&state, 80, 20).unwrap() {
+        crate::types::Content::Lines(lines) => {
+            assert_eq!(lines[0].spans[0].text, ":sp 2 split:horizontal sel=0");
+        }
+        other => panic!("expected Lines, got {other:?}"),
+    }
+
+    load_script(r#"helix.set_prompt_render(null);"#).unwrap();
+    assert!(!crate::prompt_render::has_prompt_render());
+}
+
 /// keymap 前缀提示:set_keymap_hint 回调 → keymap_hint 调用;null/无注册 → None
 #[test]
 fn keymap_hint_hook() {

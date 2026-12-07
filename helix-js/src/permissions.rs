@@ -154,6 +154,8 @@ pub(crate) const CB_HOOK_STATUSLINE_SEGMENT: u8 = 15;
 pub(crate) const CB_DAP: u8 = 16;
 /// 整块 picker 渲染器（`helix.set_picker_render`）：单例钩子，同上。
 pub(crate) const CB_HOOK_PICKER_RENDER: u8 = 17;
+/// 整块命令行渲染器（`helix.set_prompt_render`）：单例钩子，同上。
+pub(crate) const CB_HOOK_PROMPT_RENDER: u8 = 18;
 
 impl CbKey {
     pub(crate) fn kind(&self) -> u8 {
