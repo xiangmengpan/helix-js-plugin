@@ -132,6 +132,7 @@ pub(crate) fn open_picker(
     helix_js::set_picker_state(&format!("{} js_id={render_id}", picker.state_summary()));
     compositor.push(Box::new(overlaid(
         picker
+            .with_title(source.to_string())
             .with_js_render_id(render_id)
             .with_js_key_source(source.to_string()),
     )));

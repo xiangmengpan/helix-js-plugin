@@ -1783,6 +1783,14 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Root,
+        "set_picker_render",
+        1,
+        crate::picker_render::js_set_picker_render,
+        "js_set_picker_render",
+        &[],
+    ),
+    e(
+        Target::Root,
         "close_popup",
         1,
         crate::popup::js_close_popup,

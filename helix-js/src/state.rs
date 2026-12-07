@@ -273,6 +273,18 @@ pub(crate) fn try_with_keymap_hint_hook<T>(f: impl FnOnce(&mut Option<JsValue>) 
     crate::host::try_with_host_ref(|h| f(&mut h.keymap_hint_hook.borrow_mut()))
 }
 
+/// 整块 picker 渲染器槽（单例钩子）。
+pub(crate) fn with_picker_render_hook_current<T>(f: impl FnOnce(&mut Option<JsValue>) -> T) -> T {
+    crate::host::with_host_ref_or_init(|h| f(&mut h.picker_render_hook.borrow_mut()))
+}
+
+/// 查询类入口：无宿主直接返回 `None`，不得为了回答而建宿主。
+pub(crate) fn try_with_picker_render_hook<T>(
+    f: impl FnOnce(&mut Option<JsValue>) -> T,
+) -> Option<T> {
+    crate::host::try_with_host_ref(|h| f(&mut h.picker_render_hook.borrow_mut()))
+}
+
 /// 访问 STATUSLINE_HOOK：同上（内容泄漏）
 pub(crate) fn with_statusline_hook<T>(
     st: &HostState,

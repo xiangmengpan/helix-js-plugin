@@ -3084,6 +3084,7 @@ fn global_search(cx: &mut Context) {
             }
         },
     )
+    .with_title("search")
     .with_preview(
         |_editor,
          _js,
@@ -3597,6 +3598,7 @@ struct PathStyleConfig {
     directory_style: Style,
     number_style: Style,
     colon_style: Style,
+    modified_style: Style,
 }
 
 impl PathStyleConfig {
@@ -3605,6 +3607,7 @@ impl PathStyleConfig {
             directory_style: theme.get("ui.text.directory"),
             number_style: theme.get("constant.numeric.integer"),
             colon_style: theme.get("punctuation"),
+            modified_style: theme.get("diff.delta"),
         }
     }
 
@@ -3636,14 +3639,43 @@ impl PathStyleConfig {
 }
 
 fn buffer_picker(cx: &mut Context) {
-    let current = view!(cx.editor).doc;
-
     struct BufferMeta<'a> {
         id: DocumentId,
         path: Option<Cow<'a, Path>>,
         is_modified: bool,
-        is_current: bool,
         focused_at: std::time::Instant,
+    }
+
+    fn buffer_cell<'a>(meta: &'a BufferMeta, config: &'a PathStyleConfig) -> Cell<'a> {
+        let mut spans = Vec::new();
+        match meta.path.as_deref() {
+            Some(path) => {
+                if let Some(name) = path.file_name() {
+                    spans.push(Span::raw(name.to_string_lossy().into_owned()));
+                }
+                if let Some(dirs) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    spans.push(Span::raw("  "));
+                    spans.push(Span::styled(
+                        format!("{}{}", dirs.display(), std::path::MAIN_SEPARATOR),
+                        config.directory_style,
+                    ));
+                }
+            }
+            None => spans.push(Span::raw(SCRATCH_BUFFER_NAME)),
+        }
+        if meta.is_modified {
+            spans.push(Span::styled("  ●", config.modified_style));
+        }
+        Cell::from(Spans::from(spans))
+    }
+
+    fn buffer_filter<'a>(meta: &'a BufferMeta, _: &'a PathStyleConfig) -> Cell<'a> {
+        Cell::from(
+            meta.path
+                .as_deref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        )
     }
 
     let new_meta = |doc: &Document| BufferMeta {
@@ -3653,7 +3685,6 @@ fn buffer_picker(cx: &mut Context) {
             .map(ToOwned::to_owned)
             .map(helix_stdx::path::get_relative_path),
         is_modified: doc.is_modified(),
-        is_current: doc.id() == current,
         focused_at: doc.focused_at,
     };
 
@@ -3667,22 +3698,7 @@ fn buffer_picker(cx: &mut Context) {
     // mru
     items.sort_unstable_by_key(|item| std::cmp::Reverse(item.focused_at));
 
-    let columns = [
-        PickerColumn::new("id", |meta: &BufferMeta, _| meta.id.to_string().into()),
-        PickerColumn::new("flags", |meta: &BufferMeta, _| {
-            let mut flags = String::new();
-            if meta.is_modified {
-                flags.push('+');
-            }
-            if meta.is_current {
-                flags.push('*');
-            }
-            flags.into()
-        }),
-        PickerColumn::new("path", |meta: &BufferMeta, config: &PathStyleConfig| {
-            config.stylize(meta.path.as_deref(), None)
-        }),
-    ];
+    let columns = [PickerColumn::new("path", buffer_cell).with_filter_text(buffer_filter)];
 
     let initial_cursor = if cx
         .editor
@@ -3699,13 +3715,15 @@ fn buffer_picker(cx: &mut Context) {
 
     let picker = Picker::new(
         columns,
-        2,
+        0,
         items,
         PathStyleConfig::new(&cx.editor.theme),
         |cx, meta, action| {
             cx.editor.switch(meta.id, action);
         },
     )
+    .with_title("buffers")
+    .truncate_start(false)
     .with_initial_cursor(initial_cursor)
     .with_preview(|editor, _js, meta| {
         let doc = &editor.documents.get(&meta.id)?;
@@ -3725,7 +3743,47 @@ fn jumplist_picker(cx: &mut Context) {
         selection: Selection,
         line_start: usize,
         text: String,
-        is_current: bool,
+    }
+
+    fn jump_path_cell<'a>(item: &'a JumpMeta, config: &'a PathStyleConfig) -> Cell<'a> {
+        let mut spans = Vec::new();
+        match item.path.as_deref() {
+            Some(path) => {
+                if let Some(name) = path.file_name() {
+                    spans.push(Span::raw(name.to_string_lossy().into_owned()));
+                }
+                spans.push(Span::styled(":", config.colon_style));
+                spans.push(Span::styled(
+                    (item.line_start + 1).to_string(),
+                    config.number_style,
+                ));
+                if let Some(dirs) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    spans.push(Span::raw("  "));
+                    spans.push(Span::styled(
+                        format!("{}{}", dirs.display(), std::path::MAIN_SEPARATOR),
+                        config.directory_style,
+                    ));
+                }
+            }
+            None => {
+                spans.push(Span::raw(SCRATCH_BUFFER_NAME));
+                spans.push(Span::styled(":", config.colon_style));
+                spans.push(Span::styled(
+                    (item.line_start + 1).to_string(),
+                    config.number_style,
+                ));
+            }
+        }
+        Cell::from(Spans::from(spans))
+    }
+
+    fn jump_path_filter<'a>(item: &'a JumpMeta, _: &'a PathStyleConfig) -> Cell<'a> {
+        let path = item
+            .path
+            .as_deref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Cell::from(format!("{path}:{}", item.line_start + 1))
     }
 
     for (view, _) in cx.editor.tree.views_mut() {
@@ -3735,7 +3793,7 @@ fn jumplist_picker(cx: &mut Context) {
         }
     }
 
-    let new_meta = |view: &View, doc_id: DocumentId, selection: Selection| {
+    let new_meta = |_view: &View, doc_id: DocumentId, selection: Selection| {
         let doc = doc!(cx.editor, &doc_id);
         let text = doc.text().slice(..);
         let contents = selection
@@ -3754,33 +3812,17 @@ fn jumplist_picker(cx: &mut Context) {
             selection,
             line_start,
             text: contents,
-            is_current: view.doc == doc_id,
         }
     };
 
     let columns = [
-        ui::PickerColumn::new("id", |item: &JumpMeta, _| item.id.to_string().into()),
-        ui::PickerColumn::new("path", |item: &JumpMeta, config: &PathStyleConfig| {
-            config.stylize(item.path.as_deref(), Some(item.line_start))
-        }),
-        ui::PickerColumn::new("flags", |item: &JumpMeta, _| {
-            let mut flags = Vec::new();
-            if item.is_current {
-                flags.push("*");
-            }
-
-            if flags.is_empty() {
-                "".into()
-            } else {
-                format!(" ({})", flags.join("")).into()
-            }
-        }),
+        ui::PickerColumn::new("path", jump_path_cell).with_filter_text(jump_path_filter),
         ui::PickerColumn::new("contents", |item: &JumpMeta, _| item.text.as_str().into()),
     ];
 
     let picker = Picker::new(
         columns,
-        1, // path
+        0, // path
         cx.editor.tree.views().flat_map(|(view, _)| {
             view.jumps
                 .iter()
@@ -3798,6 +3840,8 @@ fn jumplist_picker(cx: &mut Context) {
             }
         },
     )
+    .with_title("jumplist")
+    .truncate_start(false)
     .with_preview(|editor, _js, meta| {
         let doc = &editor.documents.get(&meta.id)?;
         let line = meta.selection.primary().cursor_line(doc.text().slice(..));
@@ -3832,11 +3876,11 @@ fn changed_file_picker(cx: &mut Context) {
     let columns = [
         PickerColumn::new("change", |change: &FileChange, data: &FileChangeData| {
             match change {
-                FileChange::Untracked { .. } => Span::styled("+ untracked", data.style_untracked),
-                FileChange::Modified { .. } => Span::styled("~ modified", data.style_modified),
-                FileChange::Conflict { .. } => Span::styled("x conflict", data.style_conflict),
-                FileChange::Deleted { .. } => Span::styled("- deleted", data.style_deleted),
-                FileChange::Renamed { .. } => Span::styled("> renamed", data.style_renamed),
+                FileChange::Untracked { .. } => Span::styled("+", data.style_untracked),
+                FileChange::Modified { .. } => Span::styled("~", data.style_modified),
+                FileChange::Conflict { .. } => Span::styled("!", data.style_conflict),
+                FileChange::Deleted { .. } => Span::styled("-", data.style_deleted),
+                FileChange::Renamed { .. } => Span::styled("→", data.style_renamed),
             }
             .into()
         }),
@@ -3853,7 +3897,7 @@ fn changed_file_picker(cx: &mut Context) {
                 FileChange::Conflict { path } => display_path(path),
                 FileChange::Deleted { path } => display_path(path),
                 FileChange::Renamed { from_path, to_path } => {
-                    format!("{} -> {}", display_path(from_path), display_path(to_path))
+                    format!("{} → {}", display_path(from_path), display_path(to_path))
                 }
             }
             .into()
@@ -3884,6 +3928,7 @@ fn changed_file_picker(cx: &mut Context) {
             }
         },
     )
+    .with_title("changes")
     .with_preview(|_editor, _js, meta| Some((meta.path().into(), None)));
     let injector = picker.injector();
 
@@ -4053,7 +4098,8 @@ pub fn command_palette(cx: &mut Context) {
                         doc.append_changes_to_history(view);
                     }
                 }
-            });
+            })
+            .with_title("commands");
             compositor.push(Box::new(overlaid(picker)));
         },
     ));

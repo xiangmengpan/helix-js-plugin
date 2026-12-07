@@ -3332,6 +3332,13 @@ fn orphan_hooks(st: &HostState) -> usize {
         crate::state::with_keymap_hint_hook_current(|h| *h = None);
         removed += 1;
     }
+    if crate::state::with_picker_render_hook_current(|h| h.is_some())
+        && crate::permissions::callback_owner(&K::hook(crate::permissions::CB_HOOK_PICKER_RENDER))
+            .is_none()
+    {
+        crate::state::with_picker_render_hook_current(|h| *h = None);
+        removed += 1;
+    }
     // 外部状态栏段是**按名字**的回调(同 picker 源),属主走了就删 —— 否则卸载后的插件
     // 还能继续往状态栏上画(每帧跑着已死插件的代码)。
     let segments: Vec<String> =
@@ -3577,6 +3584,10 @@ fn reclaim_owned_callbacks(
             }
             crate::permissions::CB_HOOK_KEYMAP_HINT => {
                 crate::state::with_keymap_hint_hook_current(|h| *h = None);
+                report.hooks += 1;
+            }
+            crate::permissions::CB_HOOK_PICKER_RENDER => {
+                crate::state::with_picker_render_hook_current(|h| *h = None);
                 report.hooks += 1;
             }
             crate::permissions::CB_NODE => {

@@ -2,6 +2,29 @@
 
 > 详细参考。总览见 [`docs/plugin-api.md`](../plugin-api.md)。
 
+## 内置 picker 的 JS 渲染层(`helix.set_picker_render`)
+
+内置 picker 默认由 `plugins/picker` 插件绘制外观；核心仍负责 nucleo 匹配、分页、预览、模态键和数据源。
+
+```js
+helix.set_picker_render((ctx) => {
+  // ctx = {
+  //   width, height,
+  //   title, query, prompt_cursor,
+  //   matched, total, cursor, offset,
+  //   running, preview,
+  //   rows: [["cell1", "cell2"], ...],
+  // }
+  return helix.draw.done();   // 或返回 RenderLine[]
+});
+```
+
+- 回调拿到的是**当前可见窗口**；`cursor - offset` 是选中行下标。
+- `preview` 只表示该 picker 支持预览；是否打开由核心控制，插件底栏据此显示 `C-t`。
+- 插件抛错 / 返回空 / 未注册 ⇒ 核心回退 Rust 原生 picker。
+- `helix.set_picker_render(null)` 清空；`:plugin-unload <owner>` 也会按属主自动清空。
+- 预览内容仍由核心渲染（语法高亮/大文件缓存保留），插件只画 picker 本身。
+
 ## Picker 选择器(helix.picker)
 
 插件定义数据源,调起**原生 Picker**(nucleo fzf 模糊匹配/滚动/预览/键位全核心,与 `:files`/`:grep` 同款 UI)。
@@ -22,11 +45,11 @@ helix.picker.run("files");
 - **行格式**:数组 `[c1, c2]`(cells = payload)或 `{ cells: [...], payload: [...] }`(cells 展示,payload 传给 preview/action——如 buffers 源藏 buffer id)。
 - **路径 payload 一律存绝对路径**:`read_tree(".")` / `rg` 给的是相对路径,直接当 payload 存
   就等于把 cwd 钉进条目里 —— `:cd` 之后 `preview`/`action` 会指错文件。用
-  `helix.cwd() + "/" + p` 现拼(见 `plugins/examples/picker.js` 的 `toAbs`);
+  `helix.cwd() + "/" + p` 现拼(见 `plugins/picker/plugin.js` 的 `to_abs`);
   想显示成短的就把相对形式放 `cells`、绝对路径放 `payload`(见上面 files 源)。
 - `items` 支持 Promise:`helix.read_tree(".")` / `helix.run_async("rg ...")` 直接返回。
 - 回退语义:源未定义/行宽不匹配 → 状态栏报错;items 空 → 打开空列表;action/preview 抛错 → 忽略;preview null → 无预览。
-- 四个常用源(files/grep/buffers/symbols)是**JS 侧**用 `helix.picker.define` 定义的,示例在 `plugins/examples/picker.js`;
+- 常用源(files/grep/buffers/symbols/changes)是**JS 侧**用 `helix.picker.define` 定义的,实现在 `plugins/picker/plugin.js`;
   核心(`helix-js/src/picker.rs`)只提供**源注册表 + 分发**(`define`/`run`/`invoke_action`/`invoke_preview`),不含任何数据源。
 
 ```js

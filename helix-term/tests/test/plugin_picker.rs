@@ -124,7 +124,7 @@ async fn plugin_picker_run_unknown_source_errors() -> anyhow::Result<()> {
     Ok(())
 }
 
-// 模板冒烟：加载仓库 plugins/examples/picker.js（4 源 define 全部执行，捕获 API 拼写/形状错误），
+// 冒烟：加载仓库 plugins/picker/plugin.js（源 define 全部执行，捕获 API 拼写/形状错误），
 // 经 helper 命令跑 buffers 源（唯一不依赖 cwd 的源——files/grep 走 read_tree(".")/rg，测 cwd 扫仓库不可控）：
 // items → OpenPicker 推层 → Enter → action focus_buffer → 层关闭；全程无 Error 状态。
 #[tokio::test(flavor = "multi_thread")]
@@ -137,7 +137,7 @@ async fn plugin_picker_builtin_plugin_buffers_source() -> anyhow::Result<()> {
         &helper,
         r#"helix.register_command("pick-buffers", () => helix.picker.run("buffers"));"#,
     )?;
-    let picker_js = repo_plugin("examples/picker.js");
+    let picker_js = repo_plugin("picker/plugin.js");
     let picker_type = std::any::type_name::<Overlay<Picker<PickerRow, ()>>>();
     test_key_sequences(
         &mut AppBuilder::new().with_file(file, None).build()?,
@@ -174,6 +174,7 @@ async fn plugin_picker_builtin_plugin_buffers_source() -> anyhow::Result<()> {
                     assert_status_not_error(&app.editor);
                 }),
             ),
+            (Some(":plugin-unload picker<ret>"), None),
         ],
         false,
     )
@@ -394,6 +395,8 @@ async fn plugin_picker_preview_callback_runs() -> anyhow::Result<()> {
                     assert!(app.compositor.has_component(picker_type), "picker 应已打开");
                 }),
             ),
+            // 默认预览关闭；显式打开后 preview 回调才会跑
+            (Some("<C-t>"), None),
             // 关掉 picker,回到普通编辑态
             (Some("<esc>"), None),
             // 读计数器:preview 至少被调过一次,且拿到的是选中行的载荷

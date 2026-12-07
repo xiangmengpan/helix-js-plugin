@@ -95,7 +95,7 @@
 
 ### ① picker 的大列表过滤 → 核心 `helix.fuzzy`（会话式）
 
-新增 `helix.fuzzy.session(items)` / `run(id, query, opts)` / `drop(id)`，`picker-ui` 在
+新增 `helix.fuzzy.session(items)` / `run(id, query, opts)` / `drop(id)`，`picker` 插件在
 `all.length >= core_match_min`（默认 1000）时切过去。**7.35ms → 1.96ms（3.75×）**，进入阈值。
 
 这条路踩了两个坑，都是量出来才发现的，记在这里防止下次重犯：

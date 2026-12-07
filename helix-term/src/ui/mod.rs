@@ -236,6 +236,15 @@ pub struct FilePickerData {
 }
 type FilePicker = Picker<PathBuf, FilePickerData>;
 
+/// 显示是“文件名优先”，过滤仍按完整相对路径。
+fn file_picker_filter_text<'a>(
+    item: &'a PathBuf,
+    data: &'a FilePickerData,
+) -> tui::widgets::Cell<'a> {
+    let path = item.strip_prefix(&data.root).unwrap_or(item);
+    tui::widgets::Cell::from(path.to_string_lossy().into_owned())
+}
+
 pub fn file_picker(editor: &Editor, root: PathBuf) -> FilePicker {
     use ignore::WalkBuilder;
     use std::time::Instant;
@@ -277,25 +286,31 @@ pub fn file_picker(editor: &Editor, root: PathBuf) -> FilePicker {
         });
     log::debug!("file_picker init {:?}", Instant::now().duration_since(now));
 
-    let columns = [PickerColumn::new(
-        "path",
-        |item: &PathBuf, data: &FilePickerData| {
+    let columns = [
+        PickerColumn::new("path", |item: &PathBuf, data: &FilePickerData| {
             let path = item.strip_prefix(&data.root).unwrap_or(item);
-            let mut spans = Vec::with_capacity(3);
-            if let Some(dirs) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                spans.extend([
-                    Span::styled(dirs.to_string_lossy(), data.directory_style),
-                    Span::styled(std::path::MAIN_SEPARATOR_STR, data.directory_style),
-                ]);
-            }
             let filename = path
                 .file_name()
                 .expect("normalized paths can't end in `..`")
-                .to_string_lossy();
+                .to_string_lossy()
+                .into_owned();
+            let mut spans = Vec::with_capacity(3);
             spans.push(Span::raw(filename));
+            if let Some(dirs) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                spans.push(Span::raw("  "));
+                spans.push(Span::styled(
+                    format!(
+                        "{}{}",
+                        dirs.to_string_lossy(),
+                        std::path::MAIN_SEPARATOR_STR
+                    ),
+                    data.directory_style,
+                ));
+            }
             Spans::from(spans).into()
-        },
-    )];
+        })
+        .with_filter_text(file_picker_filter_text),
+    ];
     let picker = Picker::new(columns, 0, [], data, move |cx, path: &PathBuf, action| {
         if let Err(e) = cx.editor.open(path, action) {
             let err = if let Some(err) = e.source() {
@@ -306,6 +321,8 @@ pub fn file_picker(editor: &Editor, root: PathBuf) -> FilePicker {
             cx.editor.set_error(err);
         }
     })
+    .with_title("files")
+    .truncate_start(false)
     .with_preview(|_editor, _js, path| Some((path.as_path().into(), None)));
     let injector = picker.injector();
     let timeout = std::time::Instant::now() + std::time::Duration::from_millis(30);
@@ -377,6 +394,8 @@ pub fn file_explorer(root: PathBuf, editor: &Editor) -> Result<FileExplorer, std
             }
         },
     )
+    .with_title("explorer")
+    .truncate_start(false)
     .with_preview(|_editor, _js, (path, _is_dir)| Some((path.as_path().into(), None)));
 
     Ok(picker)

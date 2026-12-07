@@ -1,0 +1,516 @@
+// picker/plugin.js —— 内置 picker 的默认插件渲染层。
+//
+// 架构（与 which-key 同一模式）：
+//   核心算 picker 状态（匹配/分页/预览/键位）
+//   → helix.set_picker_render(fn)
+//   → 本插件画整个 picker（圆角浮层/标题/查询行/列表/滚动条/底栏）
+//
+// 核心没有注册渲染器、插件抛错、或卸载后 ⇒ 自动回退 Rust 原生 picker。
+//
+// 同时合并旧 picker-ui / examples/picker.js 的源定义：
+//   files / buffers / grep / symbols / changes
+// 命令保留 :pick · :pick-files · :pick-buffers · :pick-grep · :pick-symbols ·
+// :pick-changes · :pick-diag。默认键位仍走核心命令；本插件源是可选入口。
+
+let renderer_on = false;
+let open_count = 0;
+let last_source = "";
+let last_count = 0;
+let buffer_items = [];
+
+helix.plugin("picker", {
+  deps: [],
+  version: "0.2",
+  schema_version: 1,
+  permissions: { process: true, fs_read: true },
+  onUnload: () => {
+    if (renderer_on) guard(() => helix.set_picker_render(null));
+    renderer_on = false;
+  },
+});
+
+function guard(fn, fallback) {
+  try {
+    return fn();
+  } catch (e) {
+    return fallback;
+  }
+}
+function say(msg) {
+  guard(() => helix.echo(msg));
+}
+function dw(s) {
+  return helix.text.width(String(s));
+}
+function cut(s, width) {
+  return helix.text.truncate(String(s), Math.max(0, width));
+}
+
+// ── 路径：存绝对、看相对 ────────────────────────────────────────────────
+function cwd_now() {
+  return guard(() => String(helix.cwd() || "").replace(/\/$/, ""), "");
+}
+function to_abs(p, prefix) {
+  const s = String(p).replace(/^\.\//, "");
+  const is_abs =
+    s.startsWith("/") || /^[A-Za-z]:[\\/]/.test(s) || s.startsWith("\\\\");
+  if (is_abs) return s;
+  if (!prefix) return s;
+  return helix.path_join ? helix.path_join(prefix, s) : prefix + "/" + s;
+}
+let cwd_view = "";
+function refresh_cwd_view() {
+  cwd_view = cwd_now();
+}
+function view(p) {
+  const s = String(p);
+  if (cwd_view && s.startsWith(cwd_view + "/")) return s.slice(cwd_view.length + 1);
+  return s.replace(/^\.\//, "");
+}
+function files_only(entries) {
+  return (Array.isArray(entries) ? entries : []).filter(
+    (e) => typeof e === "string" || !e || !e.is_dir
+  );
+}
+function normalize(entries, prefix) {
+  const base = prefix === undefined ? cwd_now() : prefix;
+  return (Array.isArray(entries) ? entries : [])
+    .map((x) => (typeof x === "string" ? x : x && (x.path || x.name) ? x.path || x.name : null))
+    .filter((x) => typeof x === "string" && x.length > 0)
+    .map((x) => to_abs(x, base));
+}
+
+// ── 渲染 ──────────────────────────────────────────────────────────────────
+function path_spans(path) {
+  const s = String(path || "");
+  const i = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+  if (i < 0) return [{ text: s, style: "ui.text" }];
+  return [
+    { text: s.slice(0, i + 1), style: "ui.text.directory" },
+    { text: s.slice(i + 1), style: "ui.text" },
+  ];
+}
+
+function split_name_dir(cell) {
+  const s = String(cell || "");
+  const i = s.indexOf("  ");
+  if (i < 0) return [s, ""];
+  return [s.slice(0, i), s.slice(i + 2)];
+}
+
+function severity_style(sev) {
+  switch (String(sev).toUpperCase()) {
+    case "ERROR":
+      return "error";
+    case "WARN":
+      return "warning";
+    case "INFO":
+      return "info";
+    case "HINT":
+      return "hint";
+    default:
+      return "ui.text";
+  }
+}
+
+function status_style(ch) {
+  switch (String(ch).trim()) {
+    case "~":
+      return "diff.delta";
+    case "+":
+      return "diff.plus";
+    case "-":
+      return "diff.minus";
+    case "→":
+    case ">":
+      return "diff.delta.moved";
+    case "!":
+    case "x":
+      return "diff.delta.conflict";
+    default:
+      return "ui.text";
+  }
+}
+
+function generic_cell_spans(cell) {
+  return [{ text: String(cell || ""), style: "ui.text" }];
+}
+
+function cell_spans(title, cells) {
+  const t = String(title || "").toLowerCase();
+  const c = (i) => String((cells && cells[i]) || "");
+
+  if (t === "files" || t === "explorer" || t === "buffers") {
+    let [name, dir] = split_name_dir(c(0));
+    if (!dir && name) {
+      // 插件源 files 的 cells 是完整相对路径（过滤用）；显示时改成文件名优先。
+      const s = name;
+      const i = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+      if (i >= 0 && i < s.length - 1) {
+        name = s.slice(i + 1);
+        dir = s.slice(0, i + 1);
+      }
+    }
+    const out = [{ text: name, style: "ui.text" }];
+    if (dir) out.push({ text: "  " + dir, style: "ui.text.directory" });
+    return [out];
+  }
+
+  if (t === "jumplist") {
+    const [name, dir] = split_name_dir(c(0));
+    const out = [{ text: name, style: "ui.text" }];
+    if (dir) out.push({ text: "  " + dir, style: "ui.text.directory" });
+    if (c(1)) out.push({ text: "  " + c(1), style: "ui.virtual" });
+    return [out];
+  }
+
+  if (t === "changes") {
+    let raw = c(0).trim() || "?";
+    let path = c(1);
+    if (!path) {
+      const sp = c(0).indexOf("  ");
+      if (sp >= 0) {
+        raw = c(0).slice(0, sp).trim();
+        path = c(0).slice(sp + 2);
+      }
+    }
+    const glyph = raw || "?";
+    const out = [{ text: glyph, style: status_style(glyph) }];
+    if (path) {
+      out.push({ text: "  " });
+      out.push(...path_spans(path));
+    }
+    return [out];
+  }
+
+  if (t === "diagnostics" || t === "workspace diagnostics") {
+    const workspace = t.includes("workspace");
+    const sev = c(0);
+    const path = workspace ? c(1) : "";
+    const msg = workspace ? c(2) : c(1);
+    const src = workspace ? c(3) : c(2);
+    const code = workspace ? c(4) : c(3);
+    const out = [{ text: sev, style: severity_style(sev) }];
+    if (path) {
+      out.push({ text: "  " });
+      out.push(...path_spans(path));
+    }
+    if (msg) out.push({ text: "  " + msg, style: "ui.text" });
+    if (src || code) {
+      const tag = src + (code ? (src ? "(" : "") + code + (src ? ")" : "") : "");
+      if (tag) out.push({ text: "  [" + tag + "]", style: "ui.virtual" });
+    }
+    return [out];
+  }
+
+  if (t === "symbols" || t === "workspace symbols" || t === "tags" || t === "workspace tags") {
+    if ((cells || []).length === 1) {
+      const [name, kind] = split_name_dir(c(0));
+      const out = [{ text: name, style: "ui.text" }];
+      if (kind) out.push({ text: "  " + kind, style: "ui.virtual" });
+      return [out];
+    }
+    const kind = c(0);
+    const name = c(1);
+    const container = c(2);
+    const path = c(3);
+    const out = [];
+    if (kind) out.push({ text: kind, style: "ui.virtual" });
+    if (name) out.push({ text: (out.length ? "  " : "") + name, style: "ui.text" });
+    if (container) out.push({ text: "  " + container, style: "ui.virtual" });
+    if (path) {
+      out.push({ text: "  " });
+      out.push(...path_spans(path));
+    }
+    return [out];
+  }
+
+  if (t === "commands") {
+    const out = [{ text: c(0), style: "ui.text" }];
+    if (c(1)) out.push({ text: "  " + c(1), style: "ui.virtual" });
+    if (c(2)) out.push({ text: "  " + c(2), style: "ui.virtual" });
+    return [out];
+  }
+
+  if (t === "search") {
+    return [[...path_spans(c(0)), { text: "  " + c(1), style: "ui.virtual" }]];
+  }
+
+  if (t === "locations") {
+    return [path_spans(c(0))];
+  }
+
+  // 通用：第一列正常，其余弱化
+  const out = [];
+  for (let i = 0; i < (cells || []).length; i++) {
+    if (!c(i)) continue;
+    if (out.length) out.push({ text: "  " });
+    out.push({ text: c(i), style: i === 0 ? "ui.text" : "ui.virtual" });
+  }
+  return [out];
+}
+
+function fit_spans(spans, width) {
+  const out = [];
+  let left = Math.max(0, width);
+  for (const s of spans || []) {
+    if (left <= 0) break;
+    const text = cut(s.text, left);
+    if (!text) continue;
+    out.push({ text, style: s.style });
+    left -= dw(text);
+  }
+  return out;
+}
+
+function join_cell_spans(per_cell) {
+  const out = [];
+  for (let i = 0; i < per_cell.length; i++) {
+    if (i) out.push({ text: "  ", style: "ui.virtual" });
+    out.push(...per_cell[i]);
+  }
+  return out;
+}
+
+function render_picker(ctx) {
+  const w = Math.max(1, Number(ctx && ctx.width) || 1);
+  const h = Math.max(1, Number(ctx && ctx.height) || 1);
+  const title = String((ctx && ctx.title) || "");
+  const rows = Array.isArray(ctx && ctx.rows) ? ctx.rows : [];
+  const matched = Number(ctx && ctx.matched) || 0;
+  const total = Number(ctx && ctx.total) || 0;
+  const cursor = Number(ctx && ctx.cursor) || 0;
+  const offset = Number(ctx && ctx.offset) || 0;
+  const list_top = 3;
+  const list_h = Math.max(0, h - 5);
+  const list_w = Math.max(1, w - 4);
+  const selected = cursor - offset;
+
+  helix.draw.rect(0, 0, w, h, {
+    border: "round",
+    title: [{ text: " picker" + (title ? " · " + title : "") + " ", style: "ui.picker.header" }],
+    style: "ui.popup",
+    fill: "ui.background",
+  });
+
+  const cursor_col = Math.max(0, Math.min(Number(ctx && ctx.prompt_cursor) || 0, Math.max(0, list_w - 1)));
+  helix.draw.text(2, 1, [
+    { text: "> ", style: "ui.virtual" },
+    { text: String((ctx && ctx.query) || ""), style: "ui.text" },
+  ], { maxWidth: list_w });
+  helix.draw.text(4 + cursor_col, 1, "▏", { style: "ui.text.focus", maxWidth: 1 });
+  helix.draw.hline(1, 2, Math.max(0, w - 2), { style: "ui.virtual" });
+
+  if (rows.length === 0) {
+    const msg = total === 0 ? "loading …" : "no matches";
+    helix.draw.text(2, list_top, "  " + msg, {
+      style: "ui.virtual",
+      maxWidth: list_w,
+    });
+  }
+
+  for (let i = 0; i < rows.length && i < list_h; i++) {
+    const y = list_top + i;
+    const is_sel = i === selected;
+    if (is_sel) {
+      helix.draw.fill(1, y, Math.max(1, w - 2), 1, { style: "ui.selection" });
+    }
+    const per_cell = cell_spans(title, rows[i]);
+    const spans = [
+      { text: is_sel ? "▸ " : "  ", style: is_sel ? "ui.text.focus" : "ui.virtual" },
+      ...fit_spans(join_cell_spans(per_cell), list_w),
+    ];
+    helix.draw.text(2, y, spans, { maxWidth: list_w });
+  }
+
+  if (matched > list_h && list_h > 0) {
+    const max = Math.max(1, matched - list_h);
+    const pos = Math.min(list_h - 1, Math.round((offset / max) * (list_h - 1)));
+    helix.draw.vline(w - 2, list_top, list_h, { ch: "│", style: "ui.virtual" });
+    helix.draw.text(w - 2, list_top + pos, "█", { style: "ui.text" });
+  }
+
+  const count = (ctx && ctx.running ? "running " : "") + matched + "/" + total;
+  let footer = "[" + count + "]  ↑↓ 移动 · Enter 打开 · Esc 关闭";
+  if (ctx && ctx.preview) footer += " · C-t 预览";
+  if (dw(footer) > list_w) {
+    footer = "[" + count + "]  ↑↓ · Enter · Esc";
+    if (ctx && ctx.preview) footer += " · C-t";
+  }
+  if (dw(footer) > list_w) footer = "[" + count + "]";
+  helix.draw.text(2, h - 2, footer, { style: "ui.virtual", maxWidth: list_w });
+
+  return helix.draw.done();
+}
+
+// ── 源 ────────────────────────────────────────────────────────────────────
+helix.picker.define("files", {
+  columns: ["path"],
+  items: () => {
+    const prefix = cwd_now();
+    return helix.read_tree(".").then((entries) => {
+      const rows = files_only(entries).map((e) => {
+        const rel = String((e && (e.path || e.name)) || "").replace(/^\.\//, "");
+        return { cells: [rel], payload: [to_abs(rel, prefix)] };
+      });
+      last_count = rows.length;
+      return rows;
+    });
+  },
+  preview: (row) => ({ path: row[0], line: 0 }),
+  action: (row) => helix.open_file(row[0], {}),
+});
+
+helix.picker.define("buffers", {
+  columns: ["name"],
+  items: () => {
+    const raw = guard(() => (helix.buffer && helix.buffer.list ? helix.buffer.list() : []), []);
+    buffer_items = (Array.isArray(raw) ? raw : [])
+      .map((b) => (b && (b.name || b.path) ? { id: b.id, label: String(b.name || b.path) } : null))
+      .filter((x) => x !== null);
+    last_count = buffer_items.length;
+    return buffer_items.map((x) => ({ cells: [x.label], payload: [String(x.id)] }));
+  },
+  action: (row) => {
+    const id = Number(row[0]);
+    return guard(() => helix.buffer.focus(id), false);
+  },
+});
+
+helix.picker.define("grep", {
+  columns: ["match"],
+  items: () =>
+    helix
+      .run_async("rg -n --no-heading -g '!target' -g '!.git' .")
+      .then((out) => {
+        const rows = [];
+        for (const line of String(out).split("\n")) {
+          if (!line) continue;
+          const m = /^(.*?):(\d+):(.*)$/.exec(line);
+          if (!m) continue;
+          const rel = m[1].replace(/^\.\//, "");
+          rows.push({
+            cells: [rel + ":" + m[2] + "  " + m[3]],
+            payload: [to_abs(rel, cwd_now()), String(Number(m[2]) - 1)],
+          });
+        }
+        last_count = rows.length;
+        return rows;
+      })
+      .catch((e) => {
+        if (e && /^exit 1/.test(String(e.message))) return [];
+        throw e;
+      }),
+  preview: (row) => ({ path: row[0], line: Number(row[1]) }),
+  action: (row) => helix.open_file(row[0], { row: Number(row[1]), col: 0 }),
+});
+
+helix.picker.define("symbols", {
+  columns: ["symbol"],
+  items: () =>
+    helix.lsp.document_symbols().then((syms) => {
+      const rows = [];
+      (function walk(list) {
+        for (const x of list || []) {
+          const line = x.range ? x.range.start.line : 0;
+          rows.push({
+            cells: [String(x.name || "") + "  " + String(x.kind == null ? "" : x.kind)],
+            payload: [String(x.name || ""), String(line)],
+          });
+          if (x.children) walk(x.children);
+        }
+      })(syms || []);
+      last_count = rows.length;
+      return rows;
+    }),
+  action: (row) => helix.set_cursor(Number(row[1]), 0),
+});
+
+helix.picker.define("changes", {
+  columns: ["change"],
+  items: () =>
+    helix.run_async("git status --porcelain=v1").then((out) => {
+      const rows = [];
+      for (const line of String(out).split("\n")) {
+        if (!line || line.length < 3) continue;
+        const xy = line.slice(0, 2);
+        const rest = line.slice(3);
+        let glyph = "~";
+        if (xy === "??") glyph = "+";
+        else if (xy.includes("D")) glyph = "-";
+        else if (xy.includes("R")) glyph = "→";
+        else if (xy.includes("U") || xy.includes("C")) glyph = "!";
+        const path = rest.includes(" -> ") ? rest.split(" -> ").pop() : rest;
+        rows.push({ cells: [glyph + "  " + path], payload: [path] });
+      }
+      last_count = rows.length;
+      return rows;
+    }),
+  action: (row) => helix.open_file(row[0], {}),
+});
+
+const SOURCE_NAMES = ["files", "buffers", "grep", "symbols", "changes"];
+
+function open_source(name) {
+  const src = SOURCE_NAMES.includes(name) ? name : "files";
+  last_source = src;
+  open_count++;
+  refresh_cwd_view();
+  const ok = guard(() => {
+    helix.picker.run(src);
+    return true;
+  }, false);
+  if (!ok) say("picker: 打开 " + src + " 失败");
+}
+
+helix.register_command("pick", () => {
+  const a = helix.command_args();
+  open_source(String((a && a[0]) || "").trim() || "files");
+});
+helix.register_command("pick-files", () => open_source("files"));
+helix.register_command("pick-buffers", () => open_source("buffers"));
+helix.register_command("pick-grep", () => open_source("grep"));
+helix.register_command("pick-symbols", () => open_source("symbols"));
+helix.register_command("pick-changes", () => open_source("changes"));
+helix.register_command("picker-files", () => open_source("files"));
+helix.register_command("picker-buffers", () => open_source("buffers"));
+helix.register_command("picker-grep", () => open_source("grep"));
+helix.register_command("picker-symbols", () => open_source("symbols"));
+helix.register_command("picker-changes", () => open_source("changes"));
+
+helix.register_command("pick-diag", () => {
+  say(
+    "pick-diag: renderer=" +
+      (renderer_on ? "on" : "off") +
+      " sources=" +
+      SOURCE_NAMES.join(",") +
+      " opens=" +
+      open_count +
+      " last=" +
+      (last_source || "-") +
+      " all=" +
+      last_count
+  );
+});
+
+// ── 注册 / 卸载 ───────────────────────────────────────────────────────────
+if (helix.set_picker_render) {
+  renderer_on = guard(() => {
+    helix.set_picker_render(render_picker);
+    return true;
+  }, false);
+}
+
+// ============================ node 自检导出 ============================
+// 只导出纯逻辑（路径/行拆分/样式映射）；engine 加载时 `module` 未定义。
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    to_abs,
+    view,
+    normalize,
+    files_only,
+    split_name_dir,
+    severity_style,
+    status_style,
+  };
+}

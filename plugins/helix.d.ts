@@ -264,6 +264,23 @@ interface KeymapHintCtx {
   entries: KeymapHintEntry[];
 }
 
+/** `set_picker_render` 回调收到的 picker 状态快照。 */
+interface PickerRenderCtx {
+  width: number;
+  height: number;
+  title: string;
+  query: string;
+  /** 查询光标在 `> ` 之后的显示列宽。 */
+  prompt_cursor: number;
+  matched: number;
+  total: number;
+  cursor: number;
+  offset: number;
+  running: boolean;
+  preview: boolean;
+  rows: string[][];
+}
+
 /** `buffer.text` 的可选半开范围；缺省端点为文档开头/结尾。 */
 interface BufferTextRange {
   start?: BufferSelectionPosition;
@@ -1338,6 +1355,16 @@ interface Helix {
     opts?: { pure?: boolean },
   ): void;
 
+  /**
+   * 注册**整块内置 picker** 的渲染器（null = 清空并回退 Rust 原生渲染）。
+   *
+   * 核心仍负责匹配/分页/预览/模态键；插件只画外观。回调返回 `helix.draw.done()`
+   * 或行数组；抛错/返回空时核心自动回退。
+   */
+  set_picker_render(
+    fn: ((ctx: PickerRenderCtx) => (string | StyledText)[] | DrawSentinel) | null,
+  ): void;
+
   // ── 界面定制 ──
   /**
    * 状态栏钩子。返回 `null` = 隐藏；返回 `string` = 单行纯文本；
@@ -1754,7 +1781,7 @@ interface Helix {
    *
    *  为什么用它:5000 行的手写 JS 打分是 7.1ms/按键,进程内约 0.3ms（2026-10-21 横评）。
    *  排序规则是 nucleo 的（与下面"手写子序列打分"不完全相同）⇒ 小列表维持原来的手感,
-   *  大列表才切过来（picker-ui 的 `core_match_min`,默认 1000）。 */
+   *  大列表才切过来（旧 picker-ui 的 `core_match_min`,默认 1000）。 */
   fuzzy: {
     /** 建**会话**:把条目交一次（之后每次查询只传 query）。
      *

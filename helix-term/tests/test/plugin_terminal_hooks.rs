@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use helix_term::application::Application;
 use helix_term::compositor::PaneMode;
+use helix_term::ui::{js_picker::PickerRow, overlay::Overlay, picker::Picker};
 use helix_view::current_ref;
 use helix_view::input::parse_macro;
 use tokio_stream::wrappers::UnboundedReceiverStream;
@@ -792,7 +793,7 @@ async fn picker_ui_opens() -> anyhow::Result<()> {
     let _cwd = CwdScope::enter(dir.path()).await;
 
     let root = repo_root();
-    let plugin = root.join("plugins/picker-ui/plugin.js");
+    let plugin = root.join("plugins/picker/plugin.js");
     assert!(plugin.is_file(), "仓库里应有 {}", plugin.display());
 
     let mut app = AppBuilder::new().build()?;
@@ -804,7 +805,15 @@ async fn picker_ui_opens() -> anyhow::Result<()> {
         .unwrap_or_default();
     assert!(!loaded.contains("error"), "插件应加载成功,实得 {loaded}");
 
-    pump(&mut app, ":pick<ret>").await?;
+    let picker_type = std::any::type_name::<Overlay<Picker<PickerRow, ()>>>();
+    pump_until(
+        &mut app,
+        ":pick<ret>",
+        Duration::from_secs(10),
+        "picker open",
+        |app| app.compositor.has_component(picker_type),
+    )
+    .await?;
     pump(&mut app, "<esc>").await?;
     pump(&mut app, ":pick-diag<ret>").await?;
     let d = app
@@ -812,10 +821,13 @@ async fn picker_ui_opens() -> anyhow::Result<()> {
         .get_status()
         .map(|(s, _)| s.clone())
         .unwrap_or_default();
+    assert!(d.contains("renderer=on"), "插件渲染器应已注册,实得 {d}");
     assert!(d.contains("opens=1"), "应开过一次,实得 {d}");
-    assert!(d.contains("open=closed"), "Esc 后应已关闭,实得 {d}");
-    // 数据源确实取到了东西(read_tree 的形状若不符,这里会暴露 ✓)
-    assert!(!d.contains("all=0"), "应取到文件条目,实得 {d}");
+    assert!(
+        d.contains("sources=") && d.contains("files"),
+        "源表应含 files,实得 {d}"
+    );
+    pump(&mut app, ":plugin-unload picker<ret>").await?;
     Ok(())
 }
 

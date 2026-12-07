@@ -8,6 +8,7 @@
 use super::*;
 
 use helix_term::application::Application;
+use helix_term::ui::{js_picker::PickerRow, overlay::Overlay, picker::Picker};
 
 /// 整个 60×20 视口拼成文本(去掉行尾空白,便于 `contains`)
 fn screen(app: &mut Application) -> String {
@@ -245,7 +246,7 @@ async fn scroll_container_reaches_the_surface() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// **真实插件样板 ②**:`picker-ui` 的 render 全部改用 `helix.draw.*`
+/// **真实插件样板 ②**:`picker` 的 render 全部改用 `helix.draw.*`
 /// (外框 rect / 查询行 text / 分隔 hline / 选中行 fill / 列表 push_scroll / 滚动条 vline)
 #[tokio::test(flavor = "multi_thread")]
 async fn picker_ui_draws_with_draw_api() -> anyhow::Result<()> {
@@ -257,16 +258,25 @@ async fn picker_ui_draws_with_draw_api() -> anyhow::Result<()> {
     let _cwd = CwdScope::enter(dir.path()).await;
 
     let root = repo_root();
-    let plugin = root.join("plugins/picker-ui/plugin.js");
+    let plugin = root.join("plugins/picker/plugin.js");
     assert!(plugin.is_file(), "仓库里应有 {}", plugin.display());
 
     let mut app = AppBuilder::new().build()?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
-    pump(&mut app, ":pick<ret>").await?;
+
+    let picker_type = std::any::type_name::<Overlay<Picker<PickerRow, ()>>>();
+    pump_until(
+        &mut app,
+        ":pick<ret>",
+        std::time::Duration::from_secs(10),
+        "picker open",
+        |app| app.compositor.has_component(picker_type),
+    )
+    .await?;
 
     let text = screen(&mut app);
-    assert!(text.contains("╭ picker · files"), "圆角外框 + 标题: {text}");
-    assert!(text.contains("> _"), "查询行(带光标): {text}");
+    assert!(text.contains("picker · files"), "圆角外框 + 标题: {text}");
+    assert!(text.contains("> ▏"), "查询行(带光标): {text}");
     assert!(text.contains('▸'), "选中行标记: {text}");
     assert!(
         text.contains("Enter") && text.contains("Esc"),
@@ -292,6 +302,7 @@ async fn picker_ui_draws_with_draw_api() -> anyhow::Result<()> {
 
     pump(&mut app, "<esc>").await?;
     assert!(!screen(&mut app).contains("╭ picker"), "Esc 关闭弹层");
+    pump(&mut app, ":plugin-unload picker<ret>").await?;
     Ok(())
 }
 

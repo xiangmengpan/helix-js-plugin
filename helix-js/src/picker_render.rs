@@ -1,0 +1,184 @@
+//! 整块 picker 渲染钩子（`helix.set_picker_render`）。
+//!
+//! 与 which-key 的 `set_keymap_hint` 同一思路：**核心算状态，插件画界面**。
+//! 区别只是 picker 的 payload 更大（标题/查询/可见行/选中/滚动偏移）。
+//!
+//! 引擎仍留在核心（nucleo 匹配、分页、预览、模态键、列过滤）；插件只负责把
+//! `PickerRenderState` 画成圆角浮层。插件未加载/抛错/返回空 ⇒ 调用方回退 Rust
+//! 原生渲染。
+
+use boa_engine::object::builtins::JsArray;
+use boa_engine::object::ObjectInitializer;
+use boa_engine::property::Attribute;
+use boa_engine::{Context, JsString, JsValue};
+
+use crate::types::Content;
+
+/// 一帧 picker 的状态。只含**事实**，不含主题/渲染策略。
+#[derive(Debug, Clone, Default)]
+pub struct PickerRenderState {
+    /// picker 名称（`files` / `buffers` / `diagnostics` …）
+    pub title: String,
+    /// 当前查询原文
+    pub query: String,
+    /// 查询光标在 `> ` 之后的显示列宽
+    pub prompt_cursor: u16,
+    /// 命中数
+    pub matched: usize,
+    /// 总数
+    pub total: usize,
+    /// 全局选中下标
+    pub cursor: usize,
+    /// 可见窗口起点
+    pub offset: usize,
+    /// 后台仍在注入条目
+    pub running: bool,
+    /// 该 picker 是否支持预览（不代表预览已打开）
+    pub preview: bool,
+    /// 当前可见行；每行是各列的纯文本
+    pub rows: Vec<Vec<String>>,
+}
+
+/// `helix.set_picker_render(fn | null)`：注册/清空整块 picker 渲染器。
+///
+/// - `null` / `undefined` ⇒ 清空
+/// - 非函数 ⇒ 报错（与 `set_component_render` 一致）
+/// - 注册时绑定当前插件属主，`:plugin-unload` 自动清空
+pub(crate) fn js_set_picker_render(
+    _this: &JsValue,
+    args: &[JsValue],
+    _context: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let arg = args.first().cloned().unwrap_or(JsValue::null());
+    let clear = arg.is_null_or_undefined();
+    if !clear && arg.as_callable().is_none() {
+        return Err(crate::js_err(
+            "set_picker_render: render must be a function or null",
+        ));
+    }
+    if !clear {
+        crate::permissions::bind_callback(crate::permissions::CbKey::hook(
+            crate::permissions::CB_HOOK_PICKER_RENDER,
+        ));
+    }
+    crate::state::with_picker_render_hook_current(|h| *h = if clear { None } else { Some(arg) });
+    Ok(JsValue::undefined())
+}
+
+/// 是否注册了整块 picker 渲染器（只查注册表，不执行 JS）。
+pub fn has_picker_render() -> bool {
+    crate::state::try_with_picker_render_hook(|h| h.is_some()).unwrap_or(false)
+}
+
+/// 调插件渲染器；无 hook / 返回空 / 抛错 ⇒ `None`（调用方回退 Rust）。
+pub fn render_picker(state: &PickerRenderState, width: u16, height: u16) -> Option<Content> {
+    if !has_picker_render() {
+        return None;
+    }
+    let hook = crate::state::try_with_picker_render_hook(|h| h.clone())??;
+    let func = hook
+        .as_callable()
+        .and_then(boa_engine::object::builtins::JsFunction::from_object)?;
+    crate::state::with_engine(|engine| {
+        let undefined = JsValue::undefined();
+        let rows = JsArray::new(engine).ok()?;
+        for row in &state.rows {
+            let cells = JsArray::new(engine).ok()?;
+            for cell in row {
+                if cells
+                    .push(JsValue::from(JsString::from(cell.clone())), engine)
+                    .is_err()
+                {
+                    return None;
+                }
+            }
+            if rows.push(JsValue::from(cells), engine).is_err() {
+                return None;
+            }
+        }
+        let ctx = ObjectInitializer::new(engine)
+            .property(
+                JsString::from("width"),
+                JsValue::from(width as u32),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("height"),
+                JsValue::from(height as u32),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("title"),
+                JsValue::from(JsString::from(state.title.clone())),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("query"),
+                JsValue::from(JsString::from(state.query.clone())),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("prompt_cursor"),
+                JsValue::from(state.prompt_cursor as u32),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("matched"),
+                JsValue::from(state.matched as u32),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("total"),
+                JsValue::from(state.total as u32),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("cursor"),
+                JsValue::from(state.cursor as u32),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("offset"),
+                JsValue::from(state.offset as u32),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("running"),
+                JsValue::from(state.running),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("preview"),
+                JsValue::from(state.preview),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("rows"),
+                JsValue::from(rows),
+                Attribute::all(),
+            )
+            .build();
+
+        let ret = crate::permissions::with_callback_owner(
+            &crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_PICKER_RENDER),
+            || func.call(&undefined, &[JsValue::from(ctx)], engine),
+        );
+        let ret = match ret {
+            Ok(v) => v,
+            Err(err) => {
+                crate::log::error("picker", &format!("render: {err:?}"));
+                return None;
+            }
+        };
+        if ret.is_null_or_undefined() {
+            return None;
+        }
+        match crate::popup::content_from_value(&ret, engine, 0, "picker") {
+            Ok(content) => Some(content),
+            Err(err) => {
+                crate::log::error("picker", &format!("render: {err:#}"));
+                None
+            }
+        }
+    })
+}

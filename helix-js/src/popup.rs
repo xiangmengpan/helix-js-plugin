@@ -1336,7 +1336,7 @@ fn parse_line_item(
 
 /// 把 render 回调返回值转成 Content：数组 → Lines（旧行 API）；单对象（含 type）→ Tree。
 /// 数组也是对象，数组判断在前。what 用于错误消息（如 "popup 3" / "completion row"）。
-fn content_from_value(
+pub(crate) fn content_from_value(
     value: &JsValue,
     engine: &mut Context,
     id: u64,

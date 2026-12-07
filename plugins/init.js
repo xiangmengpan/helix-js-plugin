@@ -17,7 +17,7 @@ function safe_load(p) {
 safe_load("tutor");
 safe_load("plugin-manager");
 safe_load("dashboard"); // 启动屏(LazyVim 风格,buffer 式)—— 已验证"离开即解绑" ✓
-safe_load("picker-ui"); // JS 自绘 picker(策略外移至插件,机制留核心)
+safe_load("picker"); // 内置 picker 的默认插件渲染层(策略外移,机制留核心)
 safe_load("terminal");
 safe_load("statusline");
 safe_load("dapui");       // 调试 UI(变量树/REPL/断点/状态栏段);右侧面板,命中时自动开
@@ -34,7 +34,6 @@ safe_load("filetree");
 // helix.map("normal", "space-t", "hterm-root");  // 底部整宽终端（跨整个区域）
 // helix.map("normal", "space-T", "vterm-root");  // 右侧整高终端
 
-// 可选：picker.js 内置选择器源（files/grep/buffers/symbols）——默认不加载，需要时取消注释：
-// helix.load("examples/picker.js");   // 模板,非功能插件
-// helix.map("normal", "space-f", () => helix.picker.run("files"));  // 文件选择
-// helix.map("normal", "space-g", () => helix.picker.run("grep"));   // 全文搜索
+// picker 插件已默认加载；如需把默认键改成插件源（可选）：
+// helix.map("normal", "space-f", () => helix.picker.run("files"));
+// helix.map("normal", "space-g", () => helix.picker.run("grep"));

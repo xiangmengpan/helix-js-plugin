@@ -357,6 +357,8 @@ async fn filetree_find_command_opens_from_picker() -> anyhow::Result<()> {
     //
     // 判据用**右侧预览**：picker 的候选行不在这条渲染路径里（`render_rows` 只拿到浮层骨架），
     // 但预览显示的是"选中项的内容"，`console.log(1)` 正是 setup 里 src/main.js 的正文。
+    // picker 默认不显示预览；先 C-t 打开，再用预览内容判断选中项
+    pump(&mut app, "<C-t>").await?;
     pump(&mut app, "main").await?;
     wait_frame(
         &mut app,

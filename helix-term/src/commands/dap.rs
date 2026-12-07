@@ -58,6 +58,7 @@ fn thread_picker(
                 thread_states,
                 move |cx, thread, _action| callback_fn(cx.editor, thread),
             )
+            .with_title("dap threads")
             .with_preview(move |editor, _js, thread| {
                 let frames = editor
                     .debug_adapters
@@ -335,7 +336,8 @@ fn dispatch_one(editor: &mut Editor, jobs: &mut Jobs, intent: DapIntent) {
                             let _ = cx.editor.registers.write('+', vec![val.clone()]);
                             cx.editor
                                 .set_status(format!("已复制 {} = {}", row.name, val));
-                        });
+                        })
+                        .with_title("dap variables");
                         // `overlaid`：做成**浮层**（与配置 picker 同一种观感），
                         // 而不是塞满整个编辑器区域的面板。
                         compositor.replace_or_push("dap-variables", overlaid(picker));
@@ -1671,7 +1673,8 @@ pub fn dap_sessions(cx: &mut Context) {
         cx.editor.debug_adapters.set_active_client(*id);
         cx.editor
             .set_status(format!("Active debug session: {}", label.trim()));
-    });
+    })
+    .with_title("dap sessions");
     cx.push_layer(Box::new(picker))
 }
 
@@ -1900,6 +1903,7 @@ pub fn dap_switch_stack_frame(cx: &mut Context) {
             jump_to_stack_frame(cx.editor, frame);
         },
     )
+    .with_title("stack frames")
     .with_preview(move |_editor, _js, (_index, frame)| {
         frame.source.as_ref().and_then(|source| {
             source.path.as_ref().map(|path| {
@@ -3010,7 +3014,8 @@ pub fn typed_sessions(cx: &mut crate::compositor::Context) {
                     cx.editor.debug_adapters.set_active_client(*id);
                     cx.editor
                         .set_status(format!("Active debug session: {}", label.trim()));
-                });
+                })
+                .with_title("dap sessions");
                 compositor.push(Box::new(picker));
             },
         ));

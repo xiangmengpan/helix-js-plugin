@@ -70,7 +70,7 @@ helix.open_popup({
 | `done()` | **必须 `return`**;它把本帧 op 交给宿主 |
 
 > **完整样板**(两个真实插件,照着抄):
-> - `plugins/picker-ui/plugin.js` —— **弹窗**:圆角外框 + 标题、多段样式的查询行、`hline`
+> - `plugins/picker/plugin.js` —— **内置 picker 渲染器**:圆角外框 + 标题、查询行、列表、底栏
 >   分隔、`fill` 打选中行底色、`push_scroll` 装列表(滚动只改 `dy`)、`vline` 画滚动条、状态行;
 > - `plugins/filetree/plugin.js` —— **侧边面板骨架**:头(根名 + 开关标记)+ 分隔线 +
 >   `push_scroll` 装的滚动树(缩进/图标/选中底色/当前文件标记),窗口与滚动位置由两个
@@ -314,3 +314,25 @@ helix.set_keymap_hint((ctx) => ({
 **优缺点**：优点：组件外观全定制(标题条/标签条);提示位置可配;null 隐藏;所有
 `helix.map` 绑定自动出现，不需要 which-key 逐插件配置。局限：网格渲染留 Rust(JS
 只能画行级内容);提示回调只在前缀 pending 时调用，不是每帧。
+
+### `helix.set_picker_render(fn)`
+
+内置 picker 的**整块**外观由 JS 绘制；核心仍负责匹配、分页、预览、模态键和数据源。回调收到：
+
+```ts
+{
+  width: number; height: number;
+  title: string;
+  query: string;
+  prompt_cursor: number;
+  matched: number; total: number;
+  cursor: number; offset: number;
+  running: boolean;
+  preview: boolean;
+  rows: string[][];
+}
+```
+
+返回 `helix.draw.done()` 或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退 Rust 原生 picker。
+`helix.set_picker_render(null)` 清空；插件卸载时按属主自动清空。详见
+[`api/picker-theme.md`](picker-theme.md)。

@@ -212,6 +212,7 @@ fn diag_picker(
     cx: &Context,
     diagnostics: impl IntoIterator<Item = (Uri, Vec<(lsp::Diagnostic, DiagnosticProvider)>)>,
     format: DiagnosticsFormat,
+    title: &'static str,
 ) -> DiagnosticsPicker {
     // TODO: drop current_path comparison and instead use workspace: bool flag?
 
@@ -251,41 +252,33 @@ fn diag_picker(
         error: cx.editor.theme.get("error"),
     };
 
-    let mut columns = vec![
-        ui::PickerColumn::new(
-            "severity",
-            |item: &PickerDiagnostic, styles: &DiagnosticStyles| {
-                match item.diag.severity {
-                    Some(DiagnosticSeverity::HINT) => Span::styled("HINT", styles.hint),
-                    Some(DiagnosticSeverity::INFORMATION) => Span::styled("INFO", styles.info),
-                    Some(DiagnosticSeverity::WARNING) => Span::styled("WARN", styles.warning),
-                    Some(DiagnosticSeverity::ERROR) => Span::styled("ERROR", styles.error),
-                    _ => Span::raw(""),
-                }
-                .into()
-            },
-        ),
-        ui::PickerColumn::new("source", |item: &PickerDiagnostic, _| {
-            item.diag.source.as_deref().unwrap_or("").into()
-        }),
-        ui::PickerColumn::new("code", |item: &PickerDiagnostic, _| {
-            match item.diag.code.as_ref() {
-                Some(NumberOrString::Number(n)) => n.to_string().into(),
-                Some(NumberOrString::String(s)) => s.as_str().into(),
-                None => "".into(),
+    let has_source = flat_diag
+        .iter()
+        .any(|d| d.diag.source.as_deref().is_some_and(|s| !s.is_empty()));
+    let has_code = flat_diag.iter().any(|d| match d.diag.code.as_ref() {
+        Some(NumberOrString::Number(_)) => true,
+        Some(NumberOrString::String(s)) => !s.is_empty(),
+        None => false,
+    });
+
+    let mut columns = vec![ui::PickerColumn::new(
+        "severity",
+        |item: &PickerDiagnostic, styles: &DiagnosticStyles| {
+            match item.diag.severity {
+                Some(DiagnosticSeverity::HINT) => Span::styled("HINT", styles.hint),
+                Some(DiagnosticSeverity::INFORMATION) => Span::styled("INFO", styles.info),
+                Some(DiagnosticSeverity::WARNING) => Span::styled("WARN", styles.warning),
+                Some(DiagnosticSeverity::ERROR) => Span::styled("ERROR", styles.error),
+                _ => Span::raw(""),
             }
-        }),
-        ui::PickerColumn::new("message", |item: &PickerDiagnostic, _| {
-            item.diag.message.as_str().into()
-        }),
-    ];
-    let mut primary_column = 3; // message
+            .into()
+        },
+    )];
 
     if format == DiagnosticsFormat::ShowSourcePath {
-        columns.insert(
-            // between message code and message
-            3,
-            ui::PickerColumn::new("path", |item: &PickerDiagnostic, _| {
+        columns.push(ui::PickerColumn::new(
+            "path",
+            |item: &PickerDiagnostic, _| {
                 if let Some(path) = item.location.uri.as_path() {
                     path::get_truncated_path(path)
                         .to_string_lossy()
@@ -294,9 +287,31 @@ fn diag_picker(
                 } else {
                     Default::default()
                 }
-            }),
-        );
-        primary_column += 1;
+            },
+        ));
+    }
+
+    columns.push(ui::PickerColumn::new(
+        "message",
+        |item: &PickerDiagnostic, _| item.diag.message.as_str().into(),
+    ));
+    let primary_column = columns.len() - 1; // message
+
+    if has_source {
+        columns.push(ui::PickerColumn::new(
+            "source",
+            |item: &PickerDiagnostic, _| item.diag.source.as_deref().unwrap_or("").into(),
+        ));
+    }
+    if has_code {
+        columns.push(ui::PickerColumn::new(
+            "code",
+            |item: &PickerDiagnostic, _| match item.diag.code.as_ref() {
+                Some(NumberOrString::Number(n)) => n.to_string().into(),
+                Some(NumberOrString::String(s)) => s.as_str().into(),
+                None => "".into(),
+            },
+        ));
     }
 
     Picker::new(
@@ -311,6 +326,7 @@ fn diag_picker(
                 .immediately_show_diagnostic(doc, view.id);
         },
     )
+    .with_title(title)
     .with_preview(move |_editor, _js, diag| location_to_file_location(&diag.location))
     .truncate_start(false)
 }
@@ -441,6 +457,7 @@ pub fn symbol_picker(cx: &mut Context) {
                     jump_to_location(cx.editor, &item.location, action);
                 },
             )
+            .with_title("symbols")
             .with_preview(move |_editor, _js, item| location_to_file_location(&item.location))
             .truncate_start(false);
 
@@ -567,6 +584,7 @@ pub fn workspace_symbol_picker(cx: &mut Context) {
             jump_to_location(cx.editor, &item.location, action);
         },
     )
+    .with_title("workspace symbols")
     .with_preview(|_editor, _js, item| location_to_file_location(&item.location))
     .with_dynamic_query(get_symbols, None)
     .truncate_start(false);
@@ -578,7 +596,12 @@ pub fn diagnostics_picker(cx: &mut Context) {
     let doc = doc!(cx.editor);
     if let Some(uri) = doc.uri() {
         let diagnostics = cx.editor.diagnostics.get(&uri).cloned().unwrap_or_default();
-        let picker = diag_picker(cx, [(uri, diagnostics)], DiagnosticsFormat::HideSourcePath);
+        let picker = diag_picker(
+            cx,
+            [(uri, diagnostics)],
+            DiagnosticsFormat::HideSourcePath,
+            "diagnostics",
+        );
         cx.push_layer(Box::new(overlaid(picker)));
     }
 }
@@ -586,7 +609,12 @@ pub fn diagnostics_picker(cx: &mut Context) {
 pub fn workspace_diagnostics_picker(cx: &mut Context) {
     // TODO not yet filtered by LanguageServerFeature, need to do something similar as Document::shown_diagnostics here for all open documents
     let diagnostics = cx.editor.diagnostics.clone();
-    let picker = diag_picker(cx, diagnostics, DiagnosticsFormat::ShowSourcePath);
+    let picker = diag_picker(
+        cx,
+        diagnostics,
+        DiagnosticsFormat::ShowSourcePath,
+        "workspace diagnostics",
+    );
     cx.push_layer(Box::new(overlaid(picker)));
 }
 
@@ -941,6 +969,7 @@ fn goto_impl(editor: &mut Editor, compositor: &mut Compositor, locations: Vec<Lo
             let picker = Picker::new(columns, 0, locations, cwdir, |cx, location, action| {
                 jump_to_location(cx.editor, location, action)
             })
+            .with_title("locations")
             .with_preview(|_editor, _js, location| location_to_file_location(location));
             compositor.push(Box::new(overlaid(picker)));
         }

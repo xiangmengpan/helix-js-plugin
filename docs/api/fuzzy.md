@@ -27,7 +27,7 @@ helix.fuzzy.drop(sid);                       // 弹窗关闭 / 换数据源
 
 | 形状 | 5000 条 / 次 | 说明 |
 |---|---|---|
-| 手写 JS 打分（picker-ui 旧路径） | 7.1 ms | 每次按键都跑 |
+| 手写 JS 打分（旧 picker-ui 路径） | 7.1 ms | 每次按键都跑 |
 | `filter(query, items)` 一次性 | **11.0 ms** | 5000 个字符串逐项过边界，**比打分本身还贵** |
 | `session` + `run` | **2.0 ms** | 条目只搬一次；其中 nucleo 打分约 1.4ms |
 
@@ -38,7 +38,7 @@ helix.fuzzy.drop(sid);                       // 弹窗关闭 / 换数据源
 | 条目数 | 建议 |
 |---|---|
 | < ~1000 | 手写打分够用（排序手感也更接近插件自己的规则） |
-| ≥ ~1000 | 用本 API（`picker-ui` 的 `core_match_min` 默认 1000） |
+| ≥ ~1000 | 用本 API（旧 `picker-ui` 的 `core_match_min` 默认 1000） |
 
 ## 局限
 

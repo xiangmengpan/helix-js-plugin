@@ -47,7 +47,7 @@ plugins/
 | `tutor` | `:tutor`(教程;打开随软件分发的内容,不绑定路径) | ✅ |
 | `plugin-manager` | `:plugin`（插件管理器的 JS 侧实现：list/status/install/remove/update/pin/unpin/reload/doctor） | ✅ |
 | `dashboard` | `:dashboard` `:dashboard-close` `:dashboard-diag`(LazyVim 风格启动屏) | ✅ |
-| `picker-ui` | `:pick*` 系列(JS 自绘 picker:`:pick` `:pick-close` `:pick-core` `:pick-core-draw` `:pick-default-draw` `:pick-diag`) | ✅ |
+| `picker` | 内置 picker 的默认 JS 渲染层(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`) | ✅ |
 | `terminal` | `:term` `:vterm` `:hterm` `:term-list` `:term-close` `:term-save`(浮动/分屏终端) | ✅ |
 | `statusline` | 状态栏三段分栏(`set_statusline`):`cpu`/`mem`(本进程,跨平台)· 诊断 · git · LSP 进度 | ✅ |
 | `dapui` | DAP 前端:`:dapui-focus tree\|bottom` · 变量/监视树(右)+ REPL/Output/断点三页(底);键位以**作用域**声明(`[plugins.dapui.keys]` 可改) | ✅ |
@@ -141,12 +141,14 @@ node 侧注入最小 `global.helix` 桩即可直接 require —— 例子见 `pl
 ## 8. 改这个目录时的五个坑(都踩过)
 
 1. **镜像漂移**:`plugins/` 是源,`<runtime>/plugins` 与 `~/.config/helix/plugins` 是**副本** ⇒
-   改了源没同步 = "改了却不生效"。真实事故:`picker-ui` 的一处改动就是这么一直没生效的。
+   改了源没同步 = "改了却不生效"。真实事故:`picker` 的一处改动就是这么一直没生效的。
    → 用 `sync_runtime.sh` 同步,或让 `cargo xtask api-check` 替你查(它会逐文件比;脚本本体在
      `plugins/tools/check_api_surface.mjs`,xtask 只是它的门禁入口,CI 也跑这一条)。
 2. **`deps` 的时序反直觉**:依赖在本脚本 `eval` **之后**才加载(见 §5)。
-3. **每帧路径别引 JS**:实测 JS 自绘 picker ≈ **3.2 ms/帧/个可见 picker** = 60fps 预算的 **19.2%**
-   ⇒ 核心渲染仍是默认路径;判定清单见 [`docs/plugin-vs-core.md`](../docs/plugin-vs-core.md)。
+3. **每帧路径别引 JS**:实测 **release** JS 自绘 picker ≈ **0.125 ms/帧/个可见 picker** = 60fps 预算的 **0.75%**
+   (旧的 debug 3.2ms 数字已作废)。`picker` 插件是**默认加载**的渲染层,只在 picker 打开时付这个成本;
+   编辑路径不付。若在慢机器/大列表上觉得卡,`:plugin-unload picker` 会回退核心 Rust 渲染。
+   判定清单见 [`docs/plugin-vs-core.md`](../docs/plugin-vs-core.md)。
 4. **改了 API 忘了改 `helix.d.ts`**:d.ts 是**手工维护**的 ⇒ 加/改/删 API 后跑 §6 的对账脚本。
 5. **在加载时缓存 cwd**:cwd 是**可变**的(`:cd` / `:lcd` / `:pop-directory` 会真 chdir),
    而插件的模块状态活到进程结束。旧写法 `helix.run("pwd")` 只能在加载时问一次 —— 之后

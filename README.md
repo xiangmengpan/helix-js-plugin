@@ -433,7 +433,7 @@ DRY_RUN=1 sh contrib/install-plugins.sh
 |---|---|
 | `filetree/` | Side file tree panel: navigate + **`/` find** (name/path, `Tab` for the whole repo) · **`G` content search** · `>` filter expressions (globs / git / diagnostics) · `?` keys · up to two panels |
 | `dapui/` | DAP front-end: variables/watches tree (right), REPL/Output/breakpoints tabs (bottom); keys declared as a scope |
-| `picker-ui/` | JS-drawn picker (`:pick*`): files/grep/buffers/symbols over an arbitrary source |
+| `picker/` | Default JS renderer for built-in pickers + files/grep/buffers/symbols/changes sources |
 | `dashboard/` | LazyVim-style start screen (`:dashboard`) |
 | `terminal/` | Terminal commands (:term/:vterm/:hterm), panel management |
 | `statusline/` | Statusline: three zones with `cpu`/`mem` (this process, cross-platform), diagnostics, git, LSP progress; per-zone segment lists in `[plugins.statusline]` |
@@ -441,7 +441,7 @@ DRY_RUN=1 sh contrib/install-plugins.sh
 | `arsenal/` | Overlay marketplace window (`:arsenal`) — replaces the deprecated server-manager |
 | `tutor/` | `:tutor` — the tutorial (**the first feature moved out of core into a plugin**; content lives in `runtime/tutor`, the plugin opens it without binding a path) |
 | `plugin-manager/` | `:plugin list\|status\|install\|remove\|update\|pin\|unpin\|reload\|doctor` — the plugin manager (**moved out of core**); it also provides the `helix.plugin.*` API |
-| `examples/` | `picker.js` (defines the files/grep/buffers/symbols picker sources), `lsp-hover.js`, `tabbar/` (layout tab bar demo) |
+| `examples/` | `lsp-hover.js`, `tabbar/` (layout tab bar demo); picker sources moved to `plugins/picker/plugin.js` |
 
 Note: a failing plugin no longer takes down the whole entry — `init.js` wraps loads so one bad
 plugin reports an error and the rest still load.

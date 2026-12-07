@@ -227,7 +227,7 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 ## 5. 什么时候**读**到新值,取决于插件自己
 
 - **每次现取**(`helix.get_config` 写在 render / 命令回调里):`:config-reload` 后**立即生效**。
-  现状:which-key、statusline、dashboard、picker-ui、terminal(每次开终端时取)。
+  现状:which-key、statusline、dashboard、picker、terminal(每次开终端时取)。
 - **加载时缓存一份**(模块顶层 `const CFG = helix.get_config(...)`):改完配置要 `:plugin-reload`
   脚本才会重取。现状:filetree(以及示例 `examples/tabbar`)。
 - 特例:`icons` 走 `helix.setup({ icons: { theme, glyph_set } })`，核心直接应用，`:config-reload` 后生效；
@@ -243,7 +243,6 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 |---|---|
 | `[plugins.dashboard]` | `enabled` / `logo` / `width` / `height` |
 | `[plugins.filetree]` | `show_hidden` / `filter` / `git_status` / `persist` / `max_panels` / `close_on_esc`（详见 [`superpowers/specs/2026-11-02-filetree-search-design.md`](../superpowers/specs/2026-11-02-filetree-search-design.md) §12） |
-| `[plugins.picker-ui]` | `max_items` / `width` / `height` |
 | `[plugins.statusline]` | `left` / `center` / `right`(段名数组)· `zones`(比例数组) |
 | `[plugins.terminal]` | `shell` / `float_size` / `vterm_size` / `hterm_size` |
 | `[plugins.which-key]` | `position` / `language` / `show_docs` / `avoid_panels` / `mode` / `popup_position` / `max_lines` / `popup_height` / `show_scope_keys` |

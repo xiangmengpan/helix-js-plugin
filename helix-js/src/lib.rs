@@ -18,6 +18,7 @@ mod objects;
 mod objects_api;
 mod pane_shared_api;
 pub mod picker;
+pub mod picker_render;
 mod popup;
 pub mod proc_stats;
 mod register;

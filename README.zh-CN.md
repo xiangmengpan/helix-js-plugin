@@ -403,7 +403,7 @@ DRY_RUN=1 sh contrib/install-plugins.sh
 |---|---|
 | `filetree/` | 侧边文件树:导航 + **`/` 按名搜索**(`Tab` 切全库)· **`G` 内容搜索** · `>` 过滤表达式(glob/git/诊断)· `?` 键位 · 最多两个面板 |
 | `dapui/` | DAP 前端:变量/监视树(右)+ REPL/Output/断点三页(底);键位以作用域声明 |
-| `picker-ui/` | JS 自绘 picker(`:pick*`):files/grep/buffers/symbols 任意源 |
+| `picker/` | 内置 picker 的默认 JS 渲染层 + files/grep/buffers/symbols/changes 源 |
 | `dashboard/` | LazyVim 风格启动屏(`:dashboard`) |
 | `terminal/` | 终端命令(:term/:vterm/:hterm)、面板管理 |
 | `statusline/` | 状态栏三段分栏:`cpu`/`mem`(本进程,跨平台)、诊断、git、LSP 进度;分区段名可在 `[plugins.statusline]` 配 |
@@ -411,7 +411,7 @@ DRY_RUN=1 sh contrib/install-plugins.sh
 | `arsenal/` | 浮层市场窗(`:arsenal`)—— 取代已废弃的 server-manager |
 | `tutor/` | `:tutor` 教程(**第一个从核心搬进插件的功能**;内容在 `runtime/tutor`,插件打开它且**不绑定路径**) |
 | `plugin-manager/` | `:plugin list\|status\|install\|remove\|update\|pin\|unpin\|reload\|doctor` 插件管理器(**已从核心搬出**);并对外提供 `helix.plugin.*` API |
-| `examples/` | `picker.js`(定义 files/grep/buffers/symbols 四个 picker 源)、`lsp-hover.js`、`tabbar/`(布局标签条示范) |
+| `examples/` | `lsp-hover.js`、`tabbar/`(布局标签条示范);picker 源已并入 `plugins/picker/plugin.js` |
 
 说明:某个插件加载失败**不会再拖垮整个入口** —— `init.js` 用包装逐条加载,一个坏了报错后其余照常。
 

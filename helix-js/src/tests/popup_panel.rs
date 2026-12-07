@@ -972,7 +972,7 @@ fn el_new_opts_parse() {
 fn bench_picker_frame() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
-    // 模拟 picker-ui 的**真实**渲染器:30 行 × 3 列 + 每行样式读取 + 选中标记
+    // 模拟 picker 插件的**真实**渲染器:30 行 × 3 列 + 每行样式读取 + 选中标记
     load_script(
         r#"
 helix.set_component_render(0, function (_focus, ctx) {
@@ -1302,6 +1302,46 @@ fn component_render_supports_dirty_null_reuse() {
         format!("{err}").contains("无变化"),
         "错误信息应点明脏协议语义: {err}"
     );
+}
+
+/// 整块 picker 渲染器：注册/调用/清空；状态原样喂给 JS。
+#[test]
+fn picker_render_hook() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    assert!(!crate::picker_render::has_picker_render());
+
+    load_script(
+        r#"
+        helix.set_picker_render((ctx) => [
+            ctx.title + " " + ctx.matched + "/" + ctx.total + " " + ctx.rows[0][0]
+        ]);
+        "#,
+    )
+    .unwrap();
+    assert!(crate::picker_render::has_picker_render());
+
+    let state = crate::picker_render::PickerRenderState {
+        title: "files".into(),
+        query: "conf".into(),
+        prompt_cursor: 4,
+        matched: 3,
+        total: 10,
+        cursor: 1,
+        offset: 0,
+        running: false,
+        preview: true,
+        rows: vec![vec!["config.md  docs/api/".into()]],
+    };
+    match crate::picker_render::render_picker(&state, 80, 20).unwrap() {
+        crate::types::Content::Lines(lines) => {
+            assert_eq!(lines[0].spans[0].text, "files 3/10 config.md  docs/api/");
+        }
+        other => panic!("expected Lines, got {other:?}"),
+    }
+
+    load_script(r#"helix.set_picker_render(null);"#).unwrap();
+    assert!(!crate::picker_render::has_picker_render());
 }
 
 /// keymap 前缀提示:set_keymap_hint 回调 → keymap_hint 调用;null/无注册 → None

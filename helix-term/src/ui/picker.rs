@@ -41,8 +41,12 @@ use std::{
 
 use crate::ui::{Prompt, PromptEvent};
 use helix_core::{
-    char_idx_at_visual_offset, fuzzy::MATCHER, movement::Direction,
-    text_annotations::TextAnnotations, unicode::segmentation::UnicodeSegmentation, Position,
+    char_idx_at_visual_offset,
+    fuzzy::MATCHER,
+    movement::Direction,
+    text_annotations::TextAnnotations,
+    unicode::{segmentation::UnicodeSegmentation, width::UnicodeWidthStr},
+    Position,
 };
 use helix_view::{
     editor::Action,
@@ -210,6 +214,9 @@ pub(crate) type ColumnFormatFn<T, D> = for<'a> fn(&'a T, &'a D) -> Cell<'a>;
 pub struct Column<T, D> {
     name: Arc<str>,
     format: ColumnFormatFn<T, D>,
+    /// 过滤文本；`None` ⇒ 用 `format`（保持既有行为）。
+    /// 用于“显示文件名优先、过滤仍按完整路径”。
+    filter_text: Option<ColumnFormatFn<T, D>>,
     /// Whether the column should be passed to nucleo for matching and filtering.
     /// `DynamicPicker` uses this so that the dynamic column (for example regex in
     /// global search) is not used for filtering twice.
@@ -222,9 +229,16 @@ impl<T, D> Column<T, D> {
         Self {
             name: name.into(),
             format,
+            filter_text: None,
             filter: true,
             hidden: false,
         }
+    }
+
+    /// 让 nucleo 用另一段文本匹配（显示与过滤分离）。
+    pub fn with_filter_text(mut self, format: ColumnFormatFn<T, D>) -> Self {
+        self.filter_text = Some(format);
+        self
     }
 
     /// A column which does not display any contents
@@ -234,6 +248,7 @@ impl<T, D> Column<T, D> {
         Self {
             name: name.into(),
             format,
+            filter_text: None,
             filter: false,
             hidden: true,
         }
@@ -256,7 +271,9 @@ impl<T, D> Column<T, D> {
     }
 
     fn format_text<'a>(&self, item: &'a T, data: &'a D) -> Cow<'a, str> {
-        let text: String = self.format(item, data).content.into();
+        let text: String = (self.filter_text.unwrap_or(self.format))(item, data)
+            .content
+            .into();
         text.into()
     }
 }
@@ -280,8 +297,10 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     prompt: Prompt,
     query: PickerQuery,
 
-    /// Whether to show the preview panel (default true)
+    /// Whether to show the preview panel (default false; `C-t` toggles)
     show_preview: bool,
+    /// picker 名称（`files` / `buffers` …）；JS 整块渲染器用它画标题
+    title: Option<String>,
     /// Constraints for tabular formatting
     widths: Vec<Constraint>,
 
@@ -419,7 +438,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             prompt,
             query,
             truncate_start: true,
-            show_preview: true,
+            show_preview: false,
+            title: None,
             callback_fn: Box::new(callback_fn),
             default_action: Action::Replace,
             completion_height: 0,
@@ -462,6 +482,12 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     pub fn truncate_start(mut self, truncate_start: bool) -> Self {
         self.truncate_start = truncate_start;
+        self
+    }
+
+    /// 设置 picker 名称；JS 整块渲染器用 `picker · <title>` 作为标题。
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
         self
     }
 
@@ -574,6 +600,22 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             1
         } else {
             0
+        }
+    }
+
+    /// 80% × 70% 居中浮层；极小终端 clamp 到可用区域。
+    fn popup_area(area: Rect) -> Rect {
+        let width = ((area.width as u32 * 80 / 100) as u16)
+            .max(40)
+            .min(area.width);
+        let height = ((area.height as u32 * 70 / 100) as u16)
+            .max(10)
+            .min(area.height);
+        Rect {
+            x: area.x + area.width.saturating_sub(width) / 2,
+            y: area.y + area.height.saturating_sub(height) / 2,
+            width,
+            height,
         }
     }
 
@@ -764,6 +806,53 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             self.cursor = self
                 .cursor
                 .min(snapshot.matched_item_count().saturating_sub(1))
+        }
+
+        // ★ 整块 JS 渲染器（`helix.set_picker_render`）：有则画完直接返回。
+        // 没有/失败 ⇒ 继续走下面的 Rust 原生路径（fallback）。
+        let js_content = if helix_js::picker_render::has_picker_render() {
+            const JS_BLOCK: Block<'_> = Block::bordered();
+            let js_inner = JS_BLOCK.inner(area);
+            // border(2) + prompt(1) + separator(1) + footer(1)
+            let js_rows = js_inner.height.saturating_sub(3) as u32;
+            let offset = self.cursor - (self.cursor % std::cmp::max(1, js_rows));
+            let end = offset
+                .saturating_add(js_rows)
+                .min(snapshot.matched_item_count());
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            for item in snapshot.matched_items(offset..end) {
+                let mut cells = Vec::new();
+                for column in self.columns.iter().filter(|column| !column.hidden) {
+                    let text: String = column.format(item.data, &self.editor_data).content.into();
+                    cells.push(text);
+                }
+                rows.push(cells);
+            }
+            let prompt_cursor = self.prompt.line()[..self.prompt.position()].width() as u16;
+            let state = helix_js::picker_render::PickerRenderState {
+                title: self.title.clone().unwrap_or_default(),
+                query: self.prompt.line().clone(),
+                prompt_cursor,
+                matched: snapshot.matched_item_count() as usize,
+                total: snapshot.item_count() as usize,
+                cursor: self.cursor as usize,
+                offset: offset as usize,
+                running: status.running || self.matcher.active_injectors() > 0,
+                preview: self.file_fn.is_some(),
+                rows,
+            };
+            helix_js::picker_render::render_picker(&state, area.width, area.height)
+        } else {
+            None
+        };
+
+        if let Some(content) = js_content {
+            let background = cx.editor.theme.get("ui.background");
+            surface.clear_with(area, background);
+            let lines = crate::ui::comp_layout::render(content, (area.width, area.height));
+            let mut dr = crate::ui::comp_layout::DiffRenderer;
+            dr.render(&lines, area, surface, &cx.editor.theme);
+            return;
         }
 
         let text_style = cx.editor.theme.get("ui.text");
@@ -1025,14 +1114,16 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         let directory = cx.editor.theme.get("ui.text.directory");
         surface.clear_with(area, background);
 
-        const BLOCK: Block<'_> = Block::bordered();
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title(" preview ");
 
         // calculate the inner area inside the box
-        let inner = BLOCK.inner(area);
+        let inner = block.inner(area);
         // 1 column gap on either side
         let margin = Margin::horizontal(1);
         let inner = inner.inner(margin);
-        BLOCK.render(area, surface);
+        block.render(area, surface);
 
         // 字段级借用:`cx.editor` 共享、`cx.js` 独占(两者互不相干)
         if let Some((preview, range)) = self.get_preview(cx.editor, cx.js.as_deref_mut()) {
@@ -1171,20 +1262,21 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
         // |         | |         |
         // +---------+ +---------+
 
+        let popup = Self::popup_area(area);
         let render_preview =
-            self.show_preview && self.file_fn.is_some() && area.width > MIN_AREA_WIDTH_FOR_PREVIEW;
+            self.show_preview && self.file_fn.is_some() && popup.width > MIN_AREA_WIDTH_FOR_PREVIEW;
 
         let picker_width = if render_preview {
-            area.width / 2
+            popup.width * 55 / 100
         } else {
-            area.width
+            popup.width
         };
 
-        let picker_area = area.with_width(picker_width);
+        let picker_area = popup.with_width(picker_width);
         self.render_picker(picker_area, surface, cx);
 
         if render_preview {
-            let preview_area = area.clip_left(picker_width);
+            let preview_area = popup.clip_left(picker_width);
             self.render_preview(preview_area, surface, cx);
         }
     }
@@ -1347,26 +1439,39 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
     }
 
     fn cursor(&self, area: Rect, editor: &Editor) -> (Option<Position>, CursorKind) {
+        // 整块 JS 渲染器自己画 `▏` 光标；核心不再放终端光标。
+        if helix_js::picker_render::has_picker_render() {
+            return (None, CursorKind::Hidden);
+        }
+
+        let popup = Self::popup_area(area);
+        let render_preview =
+            self.show_preview && self.file_fn.is_some() && popup.width > MIN_AREA_WIDTH_FOR_PREVIEW;
+        let picker_width = if render_preview {
+            popup.width * 55 / 100
+        } else {
+            popup.width
+        };
+        let picker_area = popup.with_width(picker_width);
+
         let block = Block::bordered();
-        // calculate the inner area inside the box
-        let inner = block.inner(area);
+        let inner = block.inner(picker_area);
 
         // prompt area
-        let render_preview =
-            self.show_preview && self.file_fn.is_some() && area.width > MIN_AREA_WIDTH_FOR_PREVIEW;
-
-        let picker_width = if render_preview {
-            area.width / 2
-        } else {
-            area.width
-        };
-        let area = inner.clip_left(1).with_height(1).with_width(picker_width);
+        let area = inner.clip_left(1).with_height(1);
 
         self.prompt.cursor(area, editor)
     }
 
     fn required_size(&mut self, (width, height): (u16, u16)) -> Option<(u16, u16)> {
-        self.completion_height = height.saturating_sub(4 + self.header_height());
+        let popup = Self::popup_area(Rect::new(0, 0, width, height));
+        self.completion_height = if helix_js::picker_render::has_picker_render() {
+            // border(2) + prompt(1) + separator(1) + footer(1)
+            popup.height.saturating_sub(5)
+        } else {
+            // Rust fallback: border(2) + prompt(1) + separator(1) + optional header
+            popup.height.saturating_sub(4 + self.header_height())
+        };
         Some((width, height))
     }
 
@@ -1382,3 +1487,38 @@ impl<T: 'static + Send + Sync, D> Drop for Picker<T, D> {
 }
 
 type PickerCallback<T> = Box<dyn Fn(&mut Context, &T, Action)>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn display_only<'a>(item: &&'a str, _: &'a ()) -> Cell<'a> {
+        Cell::from(*item)
+    }
+
+    fn filter_text<'a>(item: &&'a str, _: &'a ()) -> Cell<'a> {
+        Cell::from(format!("full:{item}"))
+    }
+
+    #[test]
+    fn column_filter_text_is_separate_from_display() {
+        let column = Column::<&str, ()>::new("path", display_only).with_filter_text(filter_text);
+        let item = "short";
+        let text: String = column.format(&item, &()).content.into();
+        assert_eq!(text, "short");
+        assert_eq!(column.format_text(&item, &()), "full:short");
+    }
+
+    #[test]
+    fn popup_area_is_centered_and_clamped() {
+        let area = Rect::new(0, 0, 100, 32);
+        let popup = Picker::<(), ()>::popup_area(area);
+        assert_eq!((popup.width, popup.height), (80, 22));
+        assert_eq!((popup.x, popup.y), (10, 5));
+
+        let tiny = Rect::new(0, 0, 30, 8);
+        let popup = Picker::<(), ()>::popup_area(tiny);
+        assert_eq!((popup.width, popup.height), (30, 8));
+        assert_eq!((popup.x, popup.y), (0, 0));
+    }
+}

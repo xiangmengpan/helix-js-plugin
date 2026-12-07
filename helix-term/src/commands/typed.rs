@@ -2235,7 +2235,8 @@ fn lsp_workspace_command(
                         move |cx, (ls_id, command), _action| {
                             cx.editor.execute_lsp_command(command.clone(), *ls_id);
                         },
-                    );
+                    )
+                    .with_title("commands");
                     compositor.push(Box::new(overlaid(picker)))
                 },
             ));
@@ -6624,7 +6625,8 @@ fn server_panel(cx: &mut compositor::Context) -> anyhow::Result<()> {
                             .editor
                             .set_error(format!("server '{}': {e:#}", spec.name)),
                     }
-                });
+                })
+                .with_title("servers");
                 compositor.push(Box::new(overlaid(picker)));
             }));
         Ok::<_, anyhow::Error>(call)

@@ -123,7 +123,7 @@
 
 ### 弹窗 / 组件树 / 面板 / 界面定制
 
-`helix.open_popup`(模态层,onKey 三态)、`helix.el` 组件树(text/row/col/scroll/button/input,焦点系统 + 引擎权威 input)、`helix.open_panel`(布局叶子)/`close_panel`/`move_panel`;`helix.set_statusline`、`set_buffer_icon`、`set_completion_icon`(kind 列图标)、`set_completion_render`(候选行 JS 渲染,回退原生两列)、`set_diagnostic_icons`、`set_component_render`(组件外观)、`get_component_state`、`set_keymap_hint`(which-key)。
+`helix.open_popup`(模态层,onKey 三态)、`helix.el` 组件树(text/row/col/scroll/button/input,焦点系统 + 引擎权威 input)、`helix.open_panel`(布局叶子)/`close_panel`/`move_panel`;`helix.set_statusline`、`set_buffer_icon`、`set_completion_icon`(kind 列图标)、`set_completion_render`(候选行 JS 渲染,回退原生两列)、`set_diagnostic_icons`、`set_component_render`(组件外观)、`set_picker_render`(整块内置 picker 外观)、`get_component_state`、`set_keymap_hint`(which-key)。
 
 - 优点:声明式树 + 焦点;input 引擎权威;渲染脏格 diff;补全/组件外观全可定制且回退安全。
 - 局限:scroll O(内容);无树内点击命中;面板无节点焦点;completion 行钩子每帧每行(勿跑重逻辑)。
@@ -272,7 +272,7 @@ helix.statusline_segment("dap", ctx);   // → 段函数结果，原样当段用
 用户 `<config>/runtime/icons/<name>.toml`；`:config-reload` 会重新应用。旧的
 `setup.plugins.icons.nerd_font` 仅作兼容映射。见 [`api/config.md`](api/config.md)。
 
-`helix.picker.define/run`(定义数据源,调起**原生 Picker**:nucleo 模糊匹配/滚动/预览/核心键位(插件可用源的 onKey 认领**核心不认识的**键);行格式数组或 `{cells, payload}` 分离;四个常用源 files/grep/buffers/symbols **本身就是 JS**(`plugins/examples/picker.js` 用 `helix.picker.define` 定义);核心只提供**注册表 + 分发**与**原生 UI**(nucleo 模糊匹配/滚动/预览/键位));`helix.set_theme`(scope 级实时覆盖)/`reset_theme`/`get_style`/`theme_info`/`set_theme_name`/`on("theme-change")`。
+`helix.picker.define/run`(定义数据源,调起**原生 Picker**:nucleo 模糊匹配/滚动/预览/核心键位(插件可用源的 onKey 认领**核心不认识的**键);行格式数组或 `{cells, payload}` 分离;常用源 files/grep/buffers/symbols/changes **本身就是 JS**(`plugins/picker/plugin.js` 用 `helix.picker.define` 定义);核心只提供**注册表 + 分发**与**原生 UI**(nucleo 模糊匹配/滚动/预览/键位));`helix.set_theme`(scope 级实时覆盖)/`reset_theme`/`get_style`/`theme_info`/`set_theme_name`/`on("theme-change")`。
 
 - 优点:picker 性能原生 + 插件可定义任意源;主题覆盖即时生效。
 - 局限:picker 候选一次性返回;无旋钮透传;预览仅文件;主题颜色不支持引用 scope;`onKey` 只能**加**键,不能**改**核心键。
@@ -549,6 +549,7 @@ helix.set_completion_icon(fn)                   // fn(kindNum) -> 图标字符(k
 helix.set_completion_render(fn)                 // fn(ctx) -> 行内容数组|组件树(补全菜单行钩子)
 helix.set_diagnostic_icons({...})               // 诊断标记列图标(gutter)
 helix.set_component_render(id, fn)              // 组件外观 JS 绘制
+helix.set_picker_render(fn)                     // 整块 picker 外观 JS 绘制(null = 回退)
 helix.get_component_state(id)                   // 组件状态读取
 helix.set_keymap_hint(fn)                       // which-key 提示
 helix.set_theme({ scope: color | {fg,bg,modifiers} })

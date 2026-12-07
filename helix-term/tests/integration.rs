@@ -27,6 +27,7 @@ mod test {
     mod movement;
     mod objects;
     mod pane_modes;
+    mod picker_plugin_render;
     mod plugin;
     mod plugin_async;
     mod plugin_components;

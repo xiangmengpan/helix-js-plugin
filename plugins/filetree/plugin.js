@@ -526,7 +526,7 @@ function git_letter(x, y) {
 // - `line` 是 **0 起始**（与 `helix.open_file({row})` 同口径）；rg 给的是 1 起始，这里减 1
 // - 只认 `type: "match"` 事件（`begin`/`end`/`summary`/`context` 全跳过）
 // - 不用 `path:line:text` 的 `split(":")`：Windows 上 `C:\\repo\\a.rs:12:x` 会被切错
-//   （`plugins/examples/picker.js:40` 就是这个写法，Unix 对 / Windows 错）
+//   （`plugins/picker/plugin.js` 的 to_abs 已避开这个写法，Unix / Windows 都对）
 function grep_groups(raw, root, limits) {
   const max_files = (limits && limits.files) || 500;
   const max_matches = (limits && limits.matches) || 2000;
