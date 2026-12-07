@@ -163,6 +163,50 @@ async fn picker_plugin_preview_defaults_off_and_ctrl_t_opens() -> anyhow::Result
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn picker_plugin_preview_scrolls_with_ctrl_e_f() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    let body: String = (0..120).map(|i| format!("line-{i:03}\n")).collect();
+    std::fs::write(&file, body)?;
+
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    load_picker(&mut app).await?;
+
+    let picker_type =
+        std::any::type_name::<Overlay<Picker<PathBuf, helix_term::ui::FilePickerData>>>();
+    pump_until(
+        &mut app,
+        &format!(":open {}<ret>", dir.path().display()),
+        Duration::from_secs(10),
+        "file picker open",
+        |app| app.compositor.has_component(picker_type),
+    )
+    .await?;
+
+    pump(&mut app, "<C-t>").await?;
+    let text = screen(&mut app);
+    assert!(text.contains("line-000"), "预览应从文件头开始: {text}");
+    assert!(
+        text.contains("preview · C-e/C-y"),
+        "标题应提示可滚动: {text}"
+    );
+
+    // 翻一页：文件头应移出预览。
+    pump(&mut app, "<C-f>").await?;
+    let text = screen(&mut app);
+    assert!(!text.contains("line-000"), "C-f 应向下滚动预览: {text}");
+
+    // 往回翻：文件头重新出现。
+    pump(&mut app, "<C-b>").await?;
+    let text = screen(&mut app);
+    assert!(text.contains("line-000"), "C-b 应滚回文件头: {text}");
+
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":plugin-unload picker<ret>").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn picker_plugin_unload_falls_back_to_rust() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");

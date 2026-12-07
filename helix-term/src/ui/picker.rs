@@ -15,6 +15,7 @@ use crate::{
 };
 use futures_util::future::BoxFuture;
 use helix_event::AsyncHook;
+use helix_view::input::MouseEventKind;
 use nucleo::pattern::{CaseMatching, Normalization};
 use nucleo::{Config, Nucleo};
 use thiserror::Error;
@@ -299,6 +300,10 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
 
     /// Whether to show the preview panel (default false; `C-t` toggles)
     show_preview: bool,
+    /// 预览滚动偏移（行）：相对“居中到匹配行”的位移，0 = 跟随匹配。
+    preview_scroll: isize,
+    /// 上一帧预览内区高度（C-f/C-b 的翻页步长；0 = 1 行）。
+    preview_height: u16,
     /// picker 名称（`files` / `buffers` …）；JS 整块渲染器用它画标题
     title: Option<String>,
     /// 上一帧是否真的由整块 JS 渲染器画成功；失败回退 Rust 时不能隐藏终端光标。
@@ -441,6 +446,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             query,
             truncate_start: true,
             show_preview: false,
+            preview_scroll: 0,
+            preview_height: 0,
             title: None,
             js_render_ok: std::cell::Cell::new(false),
             callback_fn: Box::new(callback_fn),
@@ -557,6 +564,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     /// Move the cursor by a number of lines, either down (`Forward`) or up (`Backward`)
     pub fn move_by(&mut self, amount: u32, direction: Direction) {
+        self.preview_scroll = 0;
         let len = self.matcher.snapshot().matched_item_count();
 
         if len == 0 {
@@ -587,6 +595,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     /// Move the cursor to the first entry
     pub fn to_start(&mut self) {
         self.cursor = 0;
+        self.preview_scroll = 0;
     }
 
     /// Move the cursor to the last entry
@@ -596,6 +605,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             .snapshot()
             .matched_item_count()
             .saturating_sub(1);
+        self.preview_scroll = 0;
     }
 
     pub fn selection(&self) -> Option<&T> {
@@ -620,12 +630,24 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         }
     }
 
-    /// 80% × 70% 居中浮层；极小终端 clamp 到可用区域。
-    fn popup_area(area: Rect) -> Rect {
-        let width = ((area.width as u32 * 80 / 100) as u16)
+    /// 是否真的画预览面板：配置打开 + 有文件回调 + 基础浮层够宽。
+    fn wants_preview(&self, area: Rect) -> bool {
+        self.show_preview
+            && self.file_fn.is_some()
+            && Self::popup_area(area, false).width > MIN_AREA_WIDTH_FOR_PREVIEW
+    }
+
+    /// 预览时 90% × 90%，否则 80% × 70%；居中，极小终端 clamp 到可用区域。
+    fn popup_area(area: Rect, preview: bool) -> Rect {
+        let (width_pct, height_pct) = if preview {
+            (90u32, 90u32)
+        } else {
+            (80u32, 70u32)
+        };
+        let width = ((area.width as u32 * width_pct / 100) as u16)
             .max(40)
             .min(area.width);
-        let height = ((area.height as u32 * 70 / 100) as u16)
+        let height = ((area.height as u32 * height_pct / 100) as u16)
             .max(10)
             .min(area.height);
         Rect {
@@ -636,8 +658,31 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         }
     }
 
+    /// 左右分栏宽度：预览时 picker 占一半。
+    fn picker_width(popup: Rect, preview: bool) -> u16 {
+        if preview {
+            popup.width / 2
+        } else {
+            popup.width
+        }
+    }
+
+    /// 预览是否处于可滚动状态（C-t 打开且有文件预览回调）。
+    fn preview_active(&self) -> bool {
+        self.show_preview && self.file_fn.is_some()
+    }
+
+    fn preview_page(&self) -> isize {
+        self.preview_height.max(1) as isize
+    }
+
+    fn scroll_preview(&mut self, lines: isize) {
+        self.preview_scroll = self.preview_scroll.saturating_add(lines);
+    }
+
     pub fn toggle_preview(&mut self) {
         self.show_preview = !self.show_preview;
+        self.preview_scroll = 0;
     }
 
     fn prompt_handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
@@ -656,6 +701,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         }
         // If the query has meaningfully changed, reset the cursor to the top of the results.
         self.cursor = 0;
+        self.preview_scroll = 0;
         // Have nucleo reparse each changed column.
         for (i, column) in self
             .columns
@@ -1134,14 +1180,19 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
-            .title(" preview ");
+            .title(" preview · C-e/C-y ");
 
         // calculate the inner area inside the box
         let inner = block.inner(area);
         // 1 column gap on either side
         let margin = Margin::horizontal(1);
         let inner = inner.inner(margin);
+        self.preview_height = inner.height;
         block.render(area, surface);
+
+        // `get_preview` 会可变借用 self（preview_cache），滚动量的回写要等借用结束。
+        let preview_scroll = self.preview_scroll;
+        let mut scroll_adjust = 0isize;
 
         // 字段级借用:`cx.editor` 共享、`cx.js` 独占(两者互不相干)
         if let Some((preview, range)) = self.get_preview(cx.editor, cx.js.as_deref_mut()) {
@@ -1203,6 +1254,24 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 } else {
                     offset.anchor = start;
                 }
+            }
+
+            // 预览滚动：在“居中到匹配行”之后整体平移 preview_scroll 行。
+            // 靠到文件头/尾时把溢出的量吸收回 preview_scroll，反向按键立即生效。
+            if preview_scroll != 0 {
+                let text = doc.text().slice(..);
+                let anchor_char = offset.anchor.min(text.len_chars().saturating_sub(1));
+                let anchor_line = text.char_to_line(anchor_char) as isize;
+                let target = anchor_line + preview_scroll;
+                let max_top = (text.len_lines() as isize - inner.height as isize).max(0);
+                let clamped = target.clamp(0, max_top);
+                // 布局期可能用一个巨大的临时视口预渲染（height > 文件行数）：
+                // 那一帧的 max_top=0，不能把有效的滚动量“吸收”掉。
+                if inner.height as usize <= text.len_lines() {
+                    scroll_adjust = clamped - target;
+                }
+                offset.anchor = text.line_to_char(clamped as usize);
+                offset.vertical_offset = 0;
             }
 
             let loader = cx.editor.syn_loader.load();
@@ -1268,6 +1337,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 decorations,
             );
         }
+        self.preview_scroll += scroll_adjust;
     }
 }
 
@@ -1280,15 +1350,11 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
         // |         | |         |
         // +---------+ +---------+
 
-        let popup = Self::popup_area(area);
-        let render_preview =
-            self.show_preview && self.file_fn.is_some() && popup.width > MIN_AREA_WIDTH_FOR_PREVIEW;
+        let preview = self.wants_preview(area);
+        let popup = Self::popup_area(area, preview);
+        let render_preview = preview;
 
-        let picker_width = if render_preview {
-            popup.width * 55 / 100
-        } else {
-            popup.width
-        };
+        let picker_width = Self::picker_width(popup, preview);
 
         let picker_area = popup.with_width(picker_width);
         self.render_picker(picker_area, surface, cx);
@@ -1300,15 +1366,22 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
     }
 
     fn handle_event(&mut self, event: &Event, ctx: &mut Context) -> EventResult {
-        // TODO: keybinds for scrolling preview
-
         let key_event = match event {
             Event::Key(event) => *event,
             Event::Paste(..) => return self.prompt_handle_event(event, ctx),
             Event::Resize(..) => return EventResult::Consumed(None),
             // Picker is a modal and should consume mouse events so clicks don't fall
-            // through to the editor underneath
-            Event::Mouse(_) => return EventResult::Consumed(None),
+            // through to the editor underneath. 滚轮在预览打开时滚动预览。
+            Event::Mouse(mouse) => {
+                if self.preview_active() {
+                    match mouse.kind {
+                        MouseEventKind::ScrollDown => self.scroll_preview(3),
+                        MouseEventKind::ScrollUp => self.scroll_preview(-3),
+                        _ => {}
+                    }
+                }
+                return EventResult::Consumed(None);
+            }
             _ => return EventResult::Ignored(None),
         };
 
@@ -1410,6 +1483,20 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
             ctrl!('t') => {
                 self.toggle_preview();
             }
+            ctrl!('e') if self.preview_active() => {
+                self.scroll_preview(1);
+            }
+            ctrl!('y') if self.preview_active() => {
+                self.scroll_preview(-1);
+            }
+            ctrl!('f') if self.preview_active() => {
+                let page = self.preview_page();
+                self.scroll_preview(page);
+            }
+            ctrl!('b') if self.preview_active() => {
+                let page = self.preview_page();
+                self.scroll_preview(-page);
+            }
             _ => {
                 // S4:核心**不认识的**键 => 先问插件 onKey;插件不认则照旧进查询框
                 // D3 打字安全阀:纯字符输入(无 Ctrl/Alt 的 Char)**永不**交给插件
@@ -1463,14 +1550,9 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
             return (None, CursorKind::Hidden);
         }
 
-        let popup = Self::popup_area(area);
-        let render_preview =
-            self.show_preview && self.file_fn.is_some() && popup.width > MIN_AREA_WIDTH_FOR_PREVIEW;
-        let picker_width = if render_preview {
-            popup.width * 55 / 100
-        } else {
-            popup.width
-        };
+        let preview = self.wants_preview(area);
+        let popup = Self::popup_area(area, preview);
+        let picker_width = Self::picker_width(popup, preview);
         let picker_area = popup.with_width(picker_width);
 
         let block = Block::bordered();
@@ -1483,7 +1565,8 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
     }
 
     fn required_size(&mut self, (width, height): (u16, u16)) -> Option<(u16, u16)> {
-        let popup = Self::popup_area(Rect::new(0, 0, width, height));
+        let area = Rect::new(0, 0, width, height);
+        let popup = Self::popup_area(area, self.wants_preview(area));
         self.completion_height = if self.use_full_picker_renderer() {
             // border(2) + prompt(1) + separator(1) + footer(1)
             popup.height.saturating_sub(5)
@@ -1531,13 +1614,24 @@ mod tests {
     #[test]
     fn popup_area_is_centered_and_clamped() {
         let area = Rect::new(0, 0, 100, 32);
-        let popup = Picker::<(), ()>::popup_area(area);
+        let popup = Picker::<(), ()>::popup_area(area, false);
         assert_eq!((popup.width, popup.height), (80, 22));
         assert_eq!((popup.x, popup.y), (10, 5));
 
         let tiny = Rect::new(0, 0, 30, 8);
-        let popup = Picker::<(), ()>::popup_area(tiny);
+        let popup = Picker::<(), ()>::popup_area(tiny, false);
         assert_eq!((popup.width, popup.height), (30, 8));
         assert_eq!((popup.x, popup.y), (0, 0));
+    }
+
+    #[test]
+    fn popup_area_grows_and_splits_for_preview() {
+        let area = Rect::new(0, 0, 100, 32);
+        let popup = Picker::<(), ()>::popup_area(area, true);
+        assert_eq!((popup.width, popup.height), (90, 28));
+        assert_eq!((popup.x, popup.y), (5, 2));
+
+        assert_eq!(Picker::<(), ()>::picker_width(popup, true), 45);
+        assert_eq!(Picker::<(), ()>::picker_width(popup, false), 90);
     }
 }
