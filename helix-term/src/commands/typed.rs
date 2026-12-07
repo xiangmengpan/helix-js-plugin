@@ -7172,7 +7172,8 @@ pub(super) fn command_mode(cx: &mut Context) {
                 cx.editor.set_error(err.to_string());
             }
         },
-    );
+    )
+    .with_plugin_render(true);
     prompt.doc_fn = Box::new(command_line_doc);
 
     // Calculate initial completion
