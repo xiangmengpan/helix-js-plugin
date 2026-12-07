@@ -24,6 +24,8 @@ helix.set_picker_render((ctx) => {
 - 插件抛错 / 返回空 / 未注册 ⇒ 核心回退 Rust 原生 picker。
 - `helix.set_picker_render(null)` 清空；`:plugin-unload <owner>` 也会按属主自动清空。
 - 预览内容仍由核心渲染（语法高亮/大文件缓存保留），插件只画 picker 本身。
+- 优先级：`set_component_render(id)` / 默认 `set_component_render(0)` 的旧式列表渲染器
+  优先于 `set_picker_render`；都没有时才回退 Rust。
 
 ## Picker 选择器(helix.picker)
 

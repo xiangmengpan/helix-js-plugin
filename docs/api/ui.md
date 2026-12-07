@@ -334,5 +334,6 @@ helix.set_keymap_hint((ctx) => ({
 ```
 
 返回 `helix.draw.done()` 或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退 Rust 原生 picker。
-`helix.set_picker_render(null)` 清空；插件卸载时按属主自动清空。详见
-[`api/picker-theme.md`](picker-theme.md)。
+`helix.set_picker_render(null)` 清空；插件卸载时按属主自动清空。优先级：旧的
+`set_component_render(id)` / 默认 `set_component_render(0)` 优先于整块 picker 渲染器。
+详见 [`api/picker-theme.md`](picker-theme.md)。

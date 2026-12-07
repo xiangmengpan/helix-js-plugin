@@ -301,6 +301,8 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     show_preview: bool,
     /// picker 名称（`files` / `buffers` …）；JS 整块渲染器用它画标题
     title: Option<String>,
+    /// 上一帧是否真的由整块 JS 渲染器画成功；失败回退 Rust 时不能隐藏终端光标。
+    js_render_ok: std::cell::Cell<bool>,
     /// Constraints for tabular formatting
     widths: Vec<Constraint>,
 
@@ -440,6 +442,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             truncate_start: true,
             show_preview: false,
             title: None,
+            js_render_ok: std::cell::Cell::new(false),
             callback_fn: Box::new(callback_fn),
             default_action: Action::Replace,
             completion_height: 0,
@@ -478,6 +481,20 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     /// 供后续渲染分支使用(本片暂无读取者 ✓)
     pub fn js_render_id(&self) -> Option<u64> {
         self.js_render_id
+    }
+
+    /// 是否有**按实例/默认**注册的旧式列表渲染器（`set_component_render`）。
+    /// 这类渲染器只接管列表内容，核心仍画 chrome；优先级高于全局整块渲染器。
+    fn has_instance_js_renderer(&self) -> bool {
+        match self.js_render_id {
+            Some(id) => helix_js::has_component_render(id) || helix_js::has_component_render(0),
+            None => helix_js::has_component_render(0),
+        }
+    }
+
+    /// 本帧是否走全局整块 JS picker 渲染器。
+    fn use_full_picker_renderer(&self) -> bool {
+        !self.has_instance_js_renderer() && helix_js::picker_render::has_picker_render()
     }
 
     pub fn truncate_start(mut self, truncate_start: bool) -> Self {
@@ -810,7 +827,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
         // ★ 整块 JS 渲染器（`helix.set_picker_render`）：有则画完直接返回。
         // 没有/失败 ⇒ 继续走下面的 Rust 原生路径（fallback）。
-        let js_content = if helix_js::picker_render::has_picker_render() {
+        let js_content = if self.use_full_picker_renderer() {
             const JS_BLOCK: Block<'_> = Block::bordered();
             let js_inner = JS_BLOCK.inner(area);
             // border(2) + prompt(1) + separator(1) + footer(1)
@@ -845,6 +862,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         } else {
             None
         };
+        self.js_render_ok.set(js_content.is_some());
 
         if let Some(content) = js_content {
             let background = cx.editor.theme.get("ui.background");
@@ -1439,8 +1457,9 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
     }
 
     fn cursor(&self, area: Rect, editor: &Editor) -> (Option<Position>, CursorKind) {
-        // 整块 JS 渲染器自己画 `▏` 光标；核心不再放终端光标。
-        if helix_js::picker_render::has_picker_render() {
+        // 整块 JS 渲染器自己画 `▏`；只有它**真的画成功**时才隐藏终端光标。
+        // 渲染器抛错回退 Rust 时仍要显示 prompt 光标，否则输入框没有光标。
+        if self.js_render_ok.get() {
             return (None, CursorKind::Hidden);
         }
 
@@ -1465,11 +1484,11 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
 
     fn required_size(&mut self, (width, height): (u16, u16)) -> Option<(u16, u16)> {
         let popup = Self::popup_area(Rect::new(0, 0, width, height));
-        self.completion_height = if helix_js::picker_render::has_picker_render() {
+        self.completion_height = if self.use_full_picker_renderer() {
             // border(2) + prompt(1) + separator(1) + footer(1)
             popup.height.saturating_sub(5)
         } else {
-            // Rust fallback: border(2) + prompt(1) + separator(1) + optional header
+            // Rust fallback（含旧式列表渲染器）: border(2) + prompt(1) + separator(1) + header
             popup.height.saturating_sub(4 + self.header_height())
         };
         Some((width, height))

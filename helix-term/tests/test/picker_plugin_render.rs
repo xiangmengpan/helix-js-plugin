@@ -1,6 +1,7 @@
 use super::*;
 use helix_term::application::Application;
 use helix_term::ui::{overlay::Overlay, picker::Picker};
+use helix_view::graphics::CursorKind;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -75,6 +76,59 @@ async fn picker_plugin_buffer_picker_has_no_id_flags() -> anyhow::Result<()> {
     );
     pump(&mut app, "<esc>").await?;
     pump(&mut app, ":plugin-unload picker<ret>").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn picker_plugin_buffer_picker_matches_scratch_name() -> anyhow::Result<()> {
+    // AppBuilder::new() 默认就是 scratch buffer。
+    let mut app = AppBuilder::new().build()?;
+    load_picker(&mut app).await?;
+    pump(&mut app, "<space>b").await?;
+
+    let text = screen(&mut app);
+    assert!(text.contains("[scratch]"), "初始列表应显示 scratch: {text}");
+    pump(&mut app, "scratch").await?;
+    let text = screen(&mut app);
+    assert!(
+        text.contains("[scratch]"),
+        "scratch buffer 应按名字命中过滤: {text}"
+    );
+
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":plugin-unload picker<ret>").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn picker_js_renderer_failure_keeps_rust_cursor_visible() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello\n")?;
+    let plugin = dir.path().join("bad-picker.js");
+    std::fs::write(
+        &plugin,
+        r#"
+        helix.plugin("bad-picker", { deps: [] });
+        helix.set_picker_render(() => { throw new Error("boom"); });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
+    pump(&mut app, "<space>b").await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 110, 30);
+    // 强制渲染一帧，让渲染器失败并触发 Rust fallback。
+    let _ = render_rows(&mut app, area);
+    let (pos, kind) = app.compositor.cursor(area, &app.editor);
+    assert!(
+        pos.is_some() && kind != CursorKind::Hidden,
+        "JS 渲染器失败后 Rust fallback 应显示 prompt 光标, got pos={pos:?} kind={kind:?}"
+    );
+
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":plugin-unload bad-picker<ret>").await?;
     Ok(())
 }
 

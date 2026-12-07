@@ -3674,7 +3674,7 @@ fn buffer_picker(cx: &mut Context) {
             meta.path
                 .as_deref()
                 .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .unwrap_or_else(|| SCRATCH_BUFFER_NAME.to_string()),
         )
     }
 
@@ -3782,7 +3782,7 @@ fn jumplist_picker(cx: &mut Context) {
             .path
             .as_deref()
             .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .unwrap_or_else(|| SCRATCH_BUFFER_NAME.to_string());
         Cell::from(format!("{path}:{}", item.line_start + 1))
     }
 
