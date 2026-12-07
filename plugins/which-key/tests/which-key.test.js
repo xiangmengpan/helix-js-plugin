@@ -583,6 +583,34 @@ test('popup 模式：底部分页、C-f/C-b 翻页、其他键 close+ignore', ()
   assert.ok(cap.closes.length >= 1, '非翻页键应 close_popup 后透传');
 });
 
+test('popup footer 固定在底行：末页不足一页也补空行', () => {
+  const entries = Array.from({ length: 6 }, (_, i) => ({
+    keys: 'k' + i,
+    doc: 'cmd' + i,
+  }));
+  const cap = load(
+    { mode: 'popup', popup_width: 16, popup_height: 7, min_entries: 1, language: 'en' },
+    null,
+    { viewport: [80, 24] },
+  );
+  cap.hint({ title: 'g', prefix: 'g', entries });
+
+  const first = renderLines(cap);
+  assert.equal(first.length, 5, '第一页 = 4 行内容 + footer');
+  // footer 用弱化色
+  const tree = renderTree(cap);
+  assert.equal(
+    tree.children[tree.children.length - 1].opts.style,
+    'ui.text.inactive',
+    'footer 应使用 ui.text.inactive',
+  );
+
+  assert.equal(cap.popup.onKey({ name: 'f', ctrl: true }), 'handled');
+  const second = renderLines(cap);
+  assert.equal(second.length, 5, '末页 = 2 行内容 + 2 空行 + footer');
+  assert.ok(second.at(-1).includes('2/2'), second.join('\n'));
+});
+
 test('单页 Pane 提示：C-f 不关闭提示', () => {
   const pm = {
     keymap: () => ({
@@ -639,7 +667,7 @@ test('popup 模式：单条目不再隐藏', () => {
     hide: true,
   });
   const lines = renderLines(cap);
-  assert.deepEqual(lines, ['d  debug', 'Esc 关闭']);
+  assert.deepEqual(lines, ['d  debug', '', 'Esc 关闭']);
 });
 
 test('Window 菜单：C-w/space w 用正确中文，不回退根键位', () => {

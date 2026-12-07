@@ -717,7 +717,11 @@ function current_cfg() {
         } else {
           footer = display_width("Esc 关闭") <= innerW ? "Esc 关闭" : "Esc";
         }
-        children.push(helix.el("text", footer, { style: "ui.virtual" }));
+        // body 不满一页时补空行：footer 固定在浮层最后一行，不能跟着内容上移。
+        while (children.length < popup_view.page_size) {
+          children.push(helix.el("text", "", { style: "ui.virtual" }));
+        }
+        children.push(helix.el("text", footer, { style: "ui.text.inactive" }));
         return helix.el("box", children, {
           border: "round",
           title: [{ text: " " + truncate_to(String(title), Math.max(1, w - 6)) + " ", style: "ui.text" }],
