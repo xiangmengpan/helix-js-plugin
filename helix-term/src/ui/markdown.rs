@@ -7,10 +7,11 @@ use tui::{
 
 use std::sync::Arc;
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use helix_core::{
     syntax::{self, HighlightEvent, OverlayHighlights},
+    unicode::width::{UnicodeWidthChar, UnicodeWidthStr},
     RopeSlice, Syntax,
 };
 use helix_view::{
@@ -170,15 +171,125 @@ impl Markdown {
     }
 
     pub fn parse(&self, theme: Option<&Theme>) -> tui::text::Text<'_> {
-        fn push_line<'a>(spans: &mut Vec<Span<'a>>, lines: &mut Vec<Spans<'a>>) {
+        fn push_line<'a>(
+            spans: &mut Vec<Span<'a>>,
+            lines: &mut Vec<Spans<'a>>,
+            quote_depth: usize,
+            quote_style: Style,
+        ) {
             let spans = std::mem::take(spans);
             if !spans.is_empty() {
-                lines.push(Spans::from(spans));
+                let mut out = Vec::with_capacity(spans.len() + 1);
+                if quote_depth > 0 {
+                    out.push(Span::styled("│ ".repeat(quote_depth), quote_style));
+                }
+                out.extend(spans);
+                lines.push(Spans::from(out));
             }
+        }
+
+        fn truncate_width(s: &str, width: usize) -> String {
+            let mut out = String::new();
+            let mut used = 0usize;
+            for ch in s.chars() {
+                let w = ch.width().unwrap_or(0);
+                if used + w > width {
+                    break;
+                }
+                out.push(ch);
+                used += w;
+            }
+            out
+        }
+
+        fn pad_cell(cell: &str, width: usize, align: Alignment) -> String {
+            let w = cell.width();
+            if w >= width {
+                return cell.to_string();
+            }
+            let pad = width - w;
+            match align {
+                Alignment::Right => format!("{}{}", " ".repeat(pad), cell),
+                Alignment::Center => {
+                    let left = pad / 2;
+                    format!("{}{}{}", " ".repeat(left), cell, " ".repeat(pad - left))
+                }
+                _ => format!("{}{}", cell, " ".repeat(pad)),
+            }
+        }
+
+        fn render_table<'a>(
+            alignments: &[Alignment],
+            rows: &[Vec<String>],
+            text_style: Style,
+            border_style: Style,
+            header_style: Style,
+        ) -> Vec<Spans<'a>> {
+            let cols = alignments
+                .len()
+                .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+            if cols == 0 || rows.is_empty() {
+                return Vec::new();
+            }
+            let cells: Vec<Vec<String>> = rows
+                .iter()
+                .map(|row| {
+                    (0..cols)
+                        .map(|i| {
+                            truncate_width(row.get(i).map(String::as_str).unwrap_or("").trim(), 40)
+                        })
+                        .collect()
+                })
+                .collect();
+            let mut widths = vec![0usize; cols];
+            for row in &cells {
+                for (i, cell) in row.iter().enumerate() {
+                    widths[i] = widths[i].max(cell.width());
+                }
+            }
+            let row_spans = |row: &[String], style: Style| -> Spans<'a> {
+                let mut spans: Vec<Span<'a>> = Vec::new();
+                for (i, cell) in row.iter().enumerate() {
+                    if i > 0 {
+                        spans.push(Span::styled(" │ ", border_style));
+                    }
+                    let align = alignments.get(i).copied().unwrap_or(Alignment::Left);
+                    spans.push(Span::styled(pad_cell(cell, widths[i], align), style));
+                }
+                Spans::from(spans)
+            };
+
+            let mut out: Vec<Spans<'a>> = Vec::new();
+            if let Some(header) = cells.first() {
+                out.push(row_spans(header, header_style));
+                let mut sep: Vec<Span<'a>> = Vec::new();
+                for (i, w) in widths.iter().enumerate() {
+                    if i > 0 {
+                        sep.push(Span::styled("─┼─", border_style));
+                    }
+                    sep.push(Span::styled("─".repeat(*w), border_style));
+                }
+                out.push(Spans::from(sep));
+            }
+            for row in cells.iter().skip(1) {
+                out.push(row_spans(row, text_style));
+            }
+            out.push(Spans::default());
+            out
+        }
+
+        #[derive(Default)]
+        struct TableState {
+            alignments: Vec<Alignment>,
+            rows: Vec<Vec<String>>,
+            row: Vec<String>,
+            cell: String,
         }
 
         let mut options = Options::empty();
         options.insert(Options::ENABLE_STRIKETHROUGH);
+        options.insert(Options::ENABLE_TABLES);
+        options.insert(Options::ENABLE_TASKLISTS);
         let parser = Parser::new_ext(&self.contents, options);
 
         // TODO: if possible, render links as terminal hyperlinks: https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
@@ -186,6 +297,8 @@ impl Markdown {
         let mut spans = Vec::new();
         let mut lines = Vec::new();
         let mut list_stack = Vec::new();
+        let mut quote_depth = 0usize;
+        let mut table: Option<TableState> = None;
 
         let get_indent = |level: usize| {
             if level < 1 {
@@ -201,6 +314,8 @@ impl Markdown {
         let numbered_list_style = get_theme(Self::NUMBERED_LIST_STYLE);
         let unnumbered_list_style = get_theme(Self::UNNUMBERED_LIST_STYLE);
         let rule_style = get_theme(Self::RULE_STYLE);
+        let quote_style = get_theme("ui.text.inactive");
+        let header_style = text_style.add_modifier(Modifier::BOLD);
         let heading_styles: Vec<Style> = Self::HEADING_STYLES
             .iter()
             .map(|key| get_theme(key))
@@ -224,20 +339,89 @@ impl Markdown {
         });
 
         for event in parser {
+            let in_table_cell = table.is_some() && tags.iter().any(|t| matches!(t, Tag::TableCell));
             match event {
-                Event::Start(Tag::List(list)) => {
-                    // if the list stack is not empty this is a sub list, in that
-                    // case we need to push the current line before proceeding
-                    if !list_stack.is_empty() {
-                        push_line(&mut spans, &mut lines);
+                // ── 表格 ──
+                Event::Start(Tag::Table(alignments)) => {
+                    table = Some(TableState {
+                        alignments: alignments.clone(),
+                        ..Default::default()
+                    });
+                    tags.push(Tag::Table(alignments));
+                }
+                Event::Start(Tag::TableHead) => {
+                    if let Some(t) = table.as_mut() {
+                        t.row.clear();
                     }
-
+                    tags.push(Tag::TableHead);
+                }
+                Event::Start(Tag::TableRow) => {
+                    if let Some(t) = table.as_mut() {
+                        t.row.clear();
+                    }
+                    tags.push(Tag::TableRow);
+                }
+                Event::Start(Tag::TableCell) => {
+                    if let Some(t) = table.as_mut() {
+                        t.cell.clear();
+                    }
+                    tags.push(Tag::TableCell);
+                }
+                Event::End(TagEnd::TableCell) => {
+                    tags.pop();
+                    if let Some(t) = table.as_mut() {
+                        t.row.push(std::mem::take(&mut t.cell));
+                    }
+                }
+                Event::End(TagEnd::TableHead) | Event::End(TagEnd::TableRow) => {
+                    tags.pop();
+                    if let Some(t) = table.as_mut() {
+                        if !t.row.is_empty() {
+                            let row = std::mem::take(&mut t.row);
+                            t.rows.push(row);
+                        }
+                    }
+                }
+                Event::End(TagEnd::Table) => {
+                    tags.pop();
+                    if let Some(t) = table.take() {
+                        lines.extend(render_table(
+                            &t.alignments,
+                            &t.rows,
+                            text_style,
+                            rule_style,
+                            header_style,
+                        ));
+                    }
+                }
+                // ── 引用块 ──
+                Event::Start(Tag::BlockQuote(kind)) => {
+                    quote_depth += 1;
+                    tags.push(Tag::BlockQuote(kind));
+                }
+                Event::End(TagEnd::BlockQuote(_)) => {
+                    tags.pop();
+                    quote_depth = quote_depth.saturating_sub(1);
+                    if quote_depth == 0 {
+                        lines.push(Spans::default());
+                    }
+                }
+                // ── 任务列表 ──
+                Event::TaskListMarker(checked) => {
+                    spans.push(Span::styled(
+                        if checked { "[x] " } else { "[ ] " },
+                        unnumbered_list_style,
+                    ));
+                }
+                // ── 列表 ──
+                Event::Start(Tag::List(list)) => {
+                    if !list_stack.is_empty() {
+                        push_line(&mut spans, &mut lines, quote_depth, quote_style);
+                    }
                     list_stack.push(list);
                 }
                 Event::End(TagEnd::List(_)) => {
                     list_stack.pop();
-
-                    // whenever top-level list closes, empty line
                     if list_stack.is_empty() {
                         lines.push(Spans::default());
                     }
@@ -249,15 +433,13 @@ impl Markdown {
 
                     tags.push(Tag::Item);
 
-                    // get the appropriate bullet for the current list
                     let (bullet, bullet_style) = list_stack
                         .last()
-                        .unwrap_or(&None) // use the '- ' bullet in case the list stack would be empty
+                        .unwrap_or(&None)
                         .map_or((String::from("• "), unnumbered_list_style), |number| {
                             (format!("{}. ", number), numbered_list_style)
                         });
 
-                    // increment the current list number if there is one
                     if let Some(v) = list_stack.last_mut().unwrap_or(&mut None).as_mut() {
                         *v += 1;
                     }
@@ -268,8 +450,6 @@ impl Markdown {
                 Event::Start(tag) => {
                     tags.push(tag);
                     if spans.is_empty() && !list_stack.is_empty() {
-                        // TODO: could push indent + 2 or 3 spaces to align with
-                        // the rest of the list.
                         spans.push(Span::from(get_indent(list_stack.len())));
                     }
                 }
@@ -280,12 +460,11 @@ impl Markdown {
                         | TagEnd::Paragraph
                         | TagEnd::CodeBlock
                         | TagEnd::Item => {
-                            push_line(&mut spans, &mut lines);
+                            push_line(&mut spans, &mut lines, quote_depth, quote_style);
                         }
                         _ => (),
                     }
 
-                    // whenever heading, code block or paragraph closes, empty line
                     match tag {
                         TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::CodeBlock => {
                             lines.push(Spans::default());
@@ -294,7 +473,11 @@ impl Markdown {
                     }
                 }
                 Event::Text(text) => {
-                    if let Some(Tag::CodeBlock(kind)) = tags.last() {
+                    if in_table_cell {
+                        if let Some(t) = table.as_mut() {
+                            t.cell.push_str(&text);
+                        }
+                    } else if let Some(Tag::CodeBlock(kind)) = tags.last() {
                         let language = match kind {
                             CodeBlockKind::Fenced(language) => language,
                             CodeBlockKind::Indented => "",
@@ -328,31 +511,42 @@ impl Markdown {
                     }
                 }
                 Event::Code(text) | Event::Html(text) => {
-                    spans.push(Span::styled(text, code_style));
+                    if in_table_cell {
+                        if let Some(t) = table.as_mut() {
+                            t.cell.push_str(&text);
+                        }
+                    } else {
+                        spans.push(Span::styled(text, code_style));
+                    }
                 }
                 Event::SoftBreak | Event::HardBreak => {
-                    push_line(&mut spans, &mut lines);
-                    if !list_stack.is_empty() {
-                        // TODO: could push indent + 2 or 3 spaces to align with
-                        // the rest of the list.
-                        spans.push(Span::from(get_indent(list_stack.len())));
+                    if in_table_cell {
+                        if let Some(t) = table.as_mut() {
+                            t.cell.push(' ');
+                        }
+                    } else {
+                        push_line(&mut spans, &mut lines, quote_depth, quote_style);
+                        if !list_stack.is_empty() {
+                            spans.push(Span::from(get_indent(list_stack.len())));
+                        }
                     }
                 }
                 Event::Rule => {
-                    lines.push(Spans::from(Span::styled("───", rule_style)));
+                    let mut line: Vec<Span> = Vec::new();
+                    if quote_depth > 0 {
+                        line.push(Span::styled("│ ".repeat(quote_depth), quote_style));
+                    }
+                    line.push(Span::styled("───", rule_style));
+                    lines.push(Spans::from(line));
                     lines.push(Spans::default());
                 }
-                // TaskListMarker(bool) true if checked
                 _ => {
                     log::warn!("unhandled markdown event {:?}", event);
                 }
             }
-            // build up a vec of Paragraph tui widgets
         }
 
-        if !spans.is_empty() {
-            lines.push(Spans::from(spans));
-        }
+        push_line(&mut spans, &mut lines, quote_depth, quote_style);
 
         // if last line is empty, remove it
         if let Some(line) = lines.last() {
@@ -388,5 +582,57 @@ impl Component for Markdown {
         let (width, height) = crate::ui::text::required_size(&contents, max_text_width);
 
         Some((width + padding, height + padding))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helix_core::syntax::Loader;
+
+    fn render(md: &str) -> Vec<String> {
+        let loader = Arc::new(ArcSwap::from_pointee(
+            Loader::new(helix_core::config::default_lang_config()).unwrap(),
+        ));
+        let markdown = Markdown::new(md.to_string(), loader);
+        markdown
+            .parse(None)
+            .lines
+            .iter()
+            .map(|line| {
+                line.0
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn renders_pipe_table_with_header_separator_and_cells() {
+        let lines = render("| Name | Value |\n|---|---|\n| a | 1 |\n| bb | 22 |\n");
+        let text = lines.join("\n");
+        assert!(text.contains("Name"), "{text}");
+        assert!(text.contains("Value"), "{text}");
+        assert!(text.contains("│"), "应画列分隔线: {text}");
+        assert!(text.contains("─┼─"), "应画表头分隔线: {text}");
+        assert!(text.contains("bb"), "{text}");
+        assert!(text.contains("22"), "{text}");
+    }
+
+    #[test]
+    fn renders_task_list_markers() {
+        let lines = render("- [x] done\n- [ ] todo\n");
+        let text = lines.join("\n");
+        assert!(text.contains("[x] done"), "{text}");
+        assert!(text.contains("[ ] todo"), "{text}");
+    }
+
+    #[test]
+    fn renders_blockquote_prefix() {
+        let lines = render("> quoted line\n");
+        let text = lines.join("\n");
+        assert!(text.lines().any(|l| l.starts_with("│ ")), "{text}");
+        assert!(text.contains("quoted line"), "{text}");
     }
 }
