@@ -510,6 +510,9 @@ impl DiffRenderer {
         let blank = resolve(Style::default());
         // 全量：先清区域（背景），再写内容——无跨帧状态，外部清空 surface 后必然完整重画
         for y in 0..max_rows {
+            // 区域左边界若落在 buffer 里宽字符的第二格上，先清掉第一格：
+            // 否则 diff 会把它当成影子格跳过，新写的边框进不了终端。
+            surface.unshadow_left(area.x, area.y + y as u16);
             for x in 0..width {
                 let cell = &mut surface[(area.x + x as u16, area.y + y as u16)];
                 cell.reset();

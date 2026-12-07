@@ -321,6 +321,24 @@ impl Buffer {
         )
     }
 
+    /// 若 `(x - 1, y)` 是一个宽字符的第一格，把它清成空格（保留样式）。
+    ///
+    /// 往 `(x, y)` 写窄字符会覆盖该宽字符的第二格。终端无法只显示半个宽字；
+    /// 第一格若保持不动，[`Buffer::diff`] 会按“前一个宽字符的影子格”跳过 `x`，
+    /// 新写的内容（典型是浮层左边框 `│`）就永远发不到终端，看起来像边框
+    /// 被中文吃掉了。这里先把第一格清成空格，让两格都进入 diff。
+    #[inline]
+    pub fn unshadow_left(&mut self, x: u16, y: u16) {
+        if x <= self.area.left() || !self.in_bounds(x, y) {
+            return;
+        }
+        let index = self.index_of(x, y);
+        let prev = &mut self.content[index - 1];
+        if prev.width() == 2 {
+            prev.set_symbol(" ");
+        }
+    }
+
     /// Print a string, starting at the position (x, y)
     pub fn set_string(&mut self, x: u16, y: u16, string: &str, style: Style) {
         self.set_stringn(x, y, string, usize::MAX, style);
@@ -341,6 +359,8 @@ impl Buffer {
         if !self.in_bounds(x, y) {
             return (x, y);
         }
+
+        self.unshadow_left(x, y);
 
         let mut index = self.index_of(x, y);
         let mut x_offset = x as usize;
@@ -380,6 +400,7 @@ impl Buffer {
     /// grapheme).
     #[inline]
     pub fn set_grapheme(&mut self, x: u16, y: u16, grapheme: &str, width: usize, style: Style) {
+        self.unshadow_left(x, y);
         let index = self.index_of(x, y);
         let cell = &mut self.content[index];
         cell.set_symbol_with_width(grapheme, width as u8);
@@ -400,6 +421,7 @@ impl Buffer {
     /// and that the whole run fits inside the buffer area.
     #[inline]
     pub fn set_tab(&mut self, x: u16, y: u16, tab: &str, style: Style) {
+        self.unshadow_left(x, y);
         let mut index = self.index_of(x, y);
         for (i, ch) in tab.char_indices() {
             let cell = &mut self.content[index];
@@ -428,6 +450,8 @@ impl Buffer {
         if !self.in_bounds(x, y) || width == 0 {
             return (x, y);
         }
+
+        self.unshadow_left(x, y);
 
         let mut index = self.index_of(x, y);
         let mut rendered_width = 0;
@@ -994,6 +1018,50 @@ mod tests {
             diff,
             vec![(1, 0, &cell("─")), (2, 0, &cell("称")), (4, 0, &cell("号")),]
         );
+    }
+
+    /// 覆盖宽字符的**第二格**时，第一格必须一起清空，否则 diff 会把新内容
+    /// 当成影子格跳过（浮层左边框压在中文第二格上的经典现象）。
+    #[test]
+    fn buffer_overwriting_wide_tail_blanks_head() {
+        let area = Rect::new(0, 0, 10, 1);
+        let mut buf = Buffer::empty(area);
+        buf.set_stringn(0, 0, "a中b", 10, Style::default());
+        assert_eq!(&*buf[(1, 0)].symbol, "中");
+        assert_eq!(&*buf[(2, 0)].symbol, " ");
+
+        buf.set_grapheme(2, 0, "│", 1, Style::default());
+        assert_eq!(&*buf[(1, 0)].symbol, " ", "宽字符第一格应被清空");
+        assert_eq!(&*buf[(2, 0)].symbol, "│");
+    }
+
+    #[test]
+    fn buffer_diff_reports_unshadowed_wide_head() {
+        let area = Rect::new(0, 0, 10, 1);
+        let mut prev = Buffer::empty(area);
+        prev.set_stringn(0, 0, "a中b", 10, Style::default());
+        let mut next = prev.clone();
+        next.set_grapheme(2, 0, "│", 1, Style::default());
+
+        let diff = prev.diff(&next);
+        assert!(
+            diff.iter().any(|(x, _, c)| *x == 1 && &*c.symbol == " "),
+            "第一格清空必须进 diff: {diff:?}"
+        );
+        assert!(
+            diff.iter().any(|(x, _, c)| *x == 2 && &*c.symbol == "│"),
+            "第二格新内容必须进 diff: {diff:?}"
+        );
+    }
+
+    #[test]
+    fn buffer_set_string_starting_in_wide_shadow() {
+        let area = Rect::new(0, 0, 10, 1);
+        let mut buf = Buffer::empty(area);
+        buf.set_stringn(0, 0, "中", 10, Style::default());
+        buf.set_stringn(2, 0, "x", 10, Style::default());
+        assert_eq!(&*buf[(1, 0)].symbol, " ");
+        assert_eq!(&*buf[(2, 0)].symbol, "x");
     }
 
     #[test]
