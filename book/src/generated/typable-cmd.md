@@ -106,8 +106,8 @@
 | `:sort` | Sort ranges in selection. |
 | `:reflow` | Hard-wrap the current selection of lines to a given width. |
 | `:tree-sitter-subtree`, `:ts-subtree` | Display the smallest tree-sitter subtree that spans the primary selection, primarily for debugging queries. |
-| `:config-reload` | Refresh user config. |
-| `:config-open` | Open the user config.toml file. |
+| `:config-reload` | Refresh user config (setup only). `:config-reload all` also reloads init.js and plugins. |
+| `:config-open` | Open the user init.js (or config.toml if init.js is absent). |
 | `:config-open-workspace` | Open the workspace config.toml file. |
 | `:config-check` | Validate config.toml, init.js setup, and the language loader without applying changes. |
 | `:config-explain` | Explain the final value and source of a config path, e.g. :config-explain editor.scrolloff. |
@@ -134,9 +134,11 @@
 | `:workspace-trust` | Allow language servers and local config for the current workspace. |
 | `:workspace-untrust` | Revoke the current workspace's trust grant or exclusion. |
 | `:workspace-exclude` | Mark the current workspace as never-prompt. Never prompts for trust again. |
+| `:layout` | Save/load named layouts (save <name>|load <name>|list|delete <name>). |
 | `:plugin-reload` | Reload all loaded JavaScript plugins. |
 | `:plugin-unload` | Unload a single JavaScript plugin (its commands/keymaps/hooks/theme overrides go away). |
 | `:plugin-load` | Load a JavaScript plugin file. |
 | `:server` | Manage LSP/DAP/linter/formatter servers (list|search|install|update|remove|status); sources from [server-manager.registry] config. |
 | `:js-permission` | Plugin capabilities (C-2): list | allow <plugin> <cap> | deny <plugin> <cap>. Caps: process, fs_read, fs_write. |
 | `:panel-close` | Close the most recently opened plugin side panel. |
+| `:markdown-preview`, `:md-preview` | Open a rendered Markdown preview of the current buffer. |
