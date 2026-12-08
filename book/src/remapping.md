@@ -1,8 +1,8 @@
 ## Key remapping
 
-Helix currently supports one-way key remapping through a simple TOML configuration
-file. (More powerful solutions such as rebinding via commands will be
-available in the future).
+Helix currently supports one-way key remapping through `init.js`. (More powerful solutions such
+as rebinding via commands will be available in the future.) Legacy `config.toml` uses the same
+tables under `[keys.*]` and is only read when no `init.js` exists.
 
 There are three kinds of commands that can be used in keymaps:
 
@@ -22,52 +22,63 @@ There are three kinds of commands that can be used in keymaps:
   command sequences are executed. Modifier keys (e.g. Alt+o) can be used
   like `"<A-o>"`, e.g. `"@miw<A-o>"`
 
-To remap keys, create a `config.toml` file in your `helix` configuration
-directory (default `~/.config/helix` on Linux systems) with a structure like
-this:
+To remap keys, put a `setup.keys` object in `init.js` in your `helix` configuration
+directory (default `~/.config/helix` on Linux systems):
 
-> 💡 To set a modifier + key as a keymap, type `A-X = ...` or  `C-X = ...` for Alt + X or Ctrl + X. Combine with Shift using a dash, e.g. `C-S-esc`. 
+> 💡 To set a modifier + key as a keymap, type `A-X` or `C-X` for Alt + X or Ctrl + X. Combine with Shift using a dash, e.g. `C-S-esc`.
 > Within macros, wrap them in `<>`, e.g. `<A-X>` and `<C-X>` to distinguish from the `A` or `C` keys.
 
-```toml
-# At most one section each of 'keys.normal', 'keys.insert' and 'keys.select'
-[keys.normal]
-C-s = ":w" # Maps Ctrl-s to the typable command :w which is an alias for :write (save file)
-C-o = ":open ~/.config/helix/config.toml" # Maps Ctrl-o to opening of the helix config file
-a = "move_char_left" # Maps the 'a' key to the move_char_left command
-w = "move_line_up" # Maps the 'w' key move_line_up
-"C-S-esc" = "extend_line" # Maps Ctrl-Shift-Escape to extend_line
-g = { a = "code_action" } # Maps `ga` to show possible code actions
-"ret" = ["open_below", "normal_mode"] # Maps the enter key to open_below then re-enter normal mode
-"A-x" = "@x<A-d>" # Maps Alt-x to a macro selecting the whole line and deleting it without yanking it
-
-[keys.insert]
-"A-x" = "normal_mode"     # Maps Alt-X to enter normal mode
-j = { k = "normal_mode" } # Maps `jk` to exit insert mode
+```js
+helix.setup({
+  keys: {
+    normal: {
+      "C-s": ":w", // Maps Ctrl-s to the typable command :w, an alias for :write (save file)
+      "C-o": ":open ~/.config/helix/init.js", // Maps Ctrl-o to opening the config file
+      a: "move_char_left", // Maps the 'a' key to the move_char_left command
+      w: "move_line_up", // Maps the 'w' key to move_line_up
+      "C-S-esc": "extend_line", // Maps Ctrl-Shift-Escape to extend_line
+      g: { a: "code_action" }, // Maps `ga` to show possible code actions
+      ret: ["open_below", "normal_mode"], // Maps the enter key to open_below then re-enter normal mode
+      "A-x": "@x<A-d>", // Maps Alt-x to a macro selecting the whole line and deleting it without yanking it
+    },
+    insert: {
+      "A-x": "normal_mode", // Maps Alt-X to enter normal mode
+      j: { k: "normal_mode" }, // Maps `jk` to exit insert mode
+    },
+  },
+});
 ```
+
+The legacy `config.toml` equivalent uses the same values under `[keys.normal]` /
+`[keys.insert]` tables.
 
 ## Minor modes
 
 Minor modes are accessed by pressing a key (usually from normal mode), giving access to dedicated bindings. Bindings
 can be modified or added by nesting definitions.
 
-```toml
-[keys.insert.j]
-k = "normal_mode" # Maps `jk` to exit insert mode
-
-[keys.normal.g]
-a = "code_action" # Maps `ga` to show possible code actions
-
-# invert `j` and `k` in view mode
-[keys.normal.z]
-j = "scroll_up"
-k = "scroll_down"
-
-# create a new minor mode bound to `+`
-[keys.normal."+"]
-m = ":run-shell-command make"
-c = ":run-shell-command cargo build"
-t = ":run-shell-command cargo test"
+```js
+helix.setup({
+  keys: {
+    insert: {
+      j: { k: "normal_mode" }, // Maps `jk` to exit insert mode
+    },
+    normal: {
+      g: { a: "code_action" }, // Maps `ga` to show possible code actions
+      // invert `j` and `k` in view mode
+      z: {
+        j: "scroll_up",
+        k: "scroll_down",
+      },
+      // create a new minor mode bound to `+`
+      "+": {
+        m: ":run-shell-command make",
+        c: ":run-shell-command cargo build",
+        t: ":run-shell-command cargo test",
+      },
+    },
+  },
+});
 ```
 
 ## Special keys and modifiers
@@ -81,10 +92,15 @@ The super key is encoded with prefixes `Meta-`, `Cmd-` or `Win-`. These are all 
 super modifier - binding a key with a `Win-` modifier will mean it can be used with the
 Windows/Linux key or the Command key.
 
-```toml
-[keys.normal]
-C-s = ":write" # Ctrl and 's' to write
-Cmd-s = ":write" # Cmd or Win or Meta and 's' to write
+```js
+helix.setup({
+  keys: {
+    normal: {
+      "C-s": ":write", // Ctrl and 's' to write
+      "Cmd-s": ":write", // Cmd or Win or Meta and 's' to write
+    },
+  },
+});
 ```
 
 Special keys are encoded as follows:
@@ -114,11 +130,16 @@ Keys can be disabled by binding them to the `no_op` command.
 
 All other keys such as `?`, `!`, `-` etc. can be used literally:
 
-```toml
-[keys.normal]
-"?" = ":write"
-"!" = ":write"
-"-" = ":write"
+```js
+helix.setup({
+  keys: {
+    normal: {
+      "?": ":write",
+      "!": ":write",
+      "-": ":write",
+    },
+  },
+});
 ```
 
 Note: `-` can't be used when combined with a modifier, for example `Alt` + `-` should be written as `A-minus`. `A--` is not accepted.

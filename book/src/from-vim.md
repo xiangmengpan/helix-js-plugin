@@ -131,9 +131,14 @@ Helix allows [some limited movement in `insert` mode](https://docs.helix-editor.
 Unlike Vim, under Helix, the cursor shape is the same (block) in insert mode and normal mode by default.
 This can be adjusted in configuration:
 
-```toml
-[editor.cursor-shape]
-insert = "bar"
+```js
+helix.setup({
+  editor: {
+    "cursor-shape": {
+      insert: "bar",
+    },
+  },
+});
 ```
 
 > TODO: Mention textobjects, surround, registers

@@ -72,7 +72,7 @@ These configuration keys are available:
 | `rulers`              | Overrides the `editor.rulers` config key for the language. |
 | `path-completion`     | Overrides the `editor.path-completion` config key for the language. |
 | `word-completion`     | Overrides the [`editor.word-completion`](./editor.md#editorword-completion-section) configuration for the language. |
-| `workspace-lsp-roots`     | Directories (relative to the workspace root) that stop the upward root search early. Meant for project-specific hard overrides in a local `.helix/config.toml`; |
+| `workspace-lsp-roots`     | Directories (relative to the workspace root) that stop the upward root search early. Meant for project-specific hard overrides in `languages.toml` (a legacy local `.helix/config.toml` also works only when no user-level `init.js` exists); |
 | `persistent-diagnostic-sources` | An array of LSP diagnostic sources assumed unchanged when the language server resends the same set of diagnostics. Helix can track the position for these diagnostics internally instead. Useful for diagnostics that are recomputed on save.
 | `rainbow-brackets` | Overrides the `editor.rainbow-brackets` config key for the language |
 | `code-actions-on-save`    | List of LSP code actions to be run in order on save, for example `["source.organizeImports"]` |
@@ -93,8 +93,9 @@ This is the model Helix uses:
   nested root markers and whether you want the inner or outer one is project
   specific. For these situations, use `workspace-lsp-roots` to stop the search
   early in a particular directory.
-- `workspace-lsp-roots` is meant to be set in the **project-specific** config:
-  `$PROJECT/.helix/config.toml`.
+- `workspace-lsp-roots` is meant to be set in the **project-specific** `languages.toml`
+  (`$PROJECT/.helix/languages.toml`, or the language entry in your user `languages.toml`).
+  A legacy `$PROJECT/.helix/config.toml` is only read when no user-level `init.js` exists.
 
 Interaction with `required-root-patterns` (a language_server configuration key):
 

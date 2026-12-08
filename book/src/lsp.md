@@ -32,11 +32,11 @@ keys are listed below.
 
 ## Configuration
 
-The [`[editor.lsp]`](./editor.md#editorlsp-section) section of `config.toml`
-toggles LSP behaviour — `display-inlay-hints`, `auto-signature-help`,
-`auto-document-highlight`, `snippets`, and `enable` to disable LSP entirely. How
-much diagnostic detail is shown inline at the cursor is configured separately in
-[`[editor.inline-diagnostics]`](./editor.md#editorinline-diagnostics-section).
+The [`editor.lsp`](./editor.md#editorlsp-section) section of `helix.setup({...})` in
+`init.js` (legacy: `[editor.lsp]` in `config.toml`) toggles LSP behaviour — `display-inlay-hints`,
+`auto-signature-help`, `auto-document-highlight`, `snippets`, and `enable` to disable LSP
+entirely. How much diagnostic detail is shown inline at the cursor is configured separately in
+[`editor.inline-diagnostics`](./editor.md#editorinline-diagnostics-section).
 
 Which server(s) a language uses, the server's command and arguments, and any
 language-specific settings are configured in `languages.toml` (see

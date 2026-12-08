@@ -25,6 +25,11 @@
 - [`[editor.word-completion]` Section](#editorword-completion-section)
 - [`[editor.workspace-trust]` Section](#editorworkspace-trust-section)
 
+> **Configuration entry point**: in this fork these keys go under
+> `helix.setup({ editor: {...} })` in `init.js`. The `[editor]` / `[editor.*]` headings below are
+> the legacy `config.toml` tables (only read when `init.js` does not exist); the key names and
+> nesting are identical, just written as JS objects.
+
 ### `[editor]` Section
 
 | Key | Description | Default |
@@ -56,7 +61,7 @@
 | `bufferline` | Renders a line at the top of the editor displaying open buffers. Can be `always`, `never` or `multiple` (only shown if more than one buffer is in use) | `"never"` |
 | `color-modes` | Whether to color the mode indicator with different colors depending on the mode itself | `false` |
 | `text-width` | Maximum line length. Used for the `:reflow` command and soft-wrapping if `soft-wrap.wrap-at-text-width` is set | `80` |
-| `workspace-lsp-roots` | Directories relative to the workspace root that are treated as LSP roots. Should only be set in `.helix/config.toml` | `[]` |
+| `workspace-lsp-roots` | Directories relative to the workspace root that are treated as LSP roots. Meant for a project-local `.helix/config.toml` (legacy; ignored when a user-level `init.js` exists; prefer the language-level key in `languages.toml`). | `[]` |
 | `default-line-ending` | The line ending to use for new documents. Can be `native`, `lf`, `crlf`, `ff`, `cr` or `nel`. `native` uses the platform's native line ending (`crlf` on Windows, otherwise `lf`). | `"native"` |
 | `insert-final-newline` | Whether to automatically insert a trailing line-ending on write if missing | `true` |
 | `atomic-save` | Whether to use atomic operations to write documents to disk. This prevents data loss if the editor is interrupted while writing the file, but may confuse some file watching/hot reloading programs. | `true` |
@@ -476,17 +481,22 @@ Options for navigating and editing using tab key.
 
 Due to lack of support for S-tab in some terminals, the default keybindings don't fully embrace smart-tab editing experience. If you enjoy smart-tab navigation and a terminal that supports the [Enhanced Keyboard protocol](https://github.com/helix-editor/helix/wiki/Terminal-Support#enhanced-keyboard-protocol), consider setting extra keybindings:
 
-```toml
-[keys.normal]
-tab = "move_parent_node_end"
-S-tab = "move_parent_node_start"
-
-[keys.insert]
-S-tab = "move_parent_node_start"
-
-[keys.select]
-tab = "extend_parent_node_end"
-S-tab = "extend_parent_node_start"
+```js
+helix.setup({
+  keys: {
+    normal: {
+      tab: "move_parent_node_end",
+      "S-tab": "move_parent_node_start",
+    },
+    insert: {
+      "S-tab": "move_parent_node_start",
+    },
+    select: {
+      tab: "extend_parent_node_end",
+      "S-tab": "extend_parent_node_start",
+    },
+  },
+});
 ```
 
 ### `[editor.inline-diagnostics]` Section

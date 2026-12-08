@@ -1,17 +1,23 @@
 ## Themes
 
-To use a theme add `theme = "<name>"` to the top of your [`config.toml`](./configuration.md) file, or select it during runtime using `:theme <name>`.
+To use a theme add `theme: "<name>"` to `helix.setup({...})` in your
+[`init.js`](./configuration.md), or select it during runtime using `:theme <name>`.
 
 Separate themes can be configured for light and dark modes. On terminals supporting [mode 2031 dark/light detection](https://github.com/contour-terminal/contour/blob/master/docs/vt-extensions/color-palette-update-notifications.md), the theme mode is detected from the terminal.
 
-```toml
-[theme]
-dark = "catppuccin_frappe"
-light = "catppuccin_latte"
-## Optional. Used if the terminal doesn't declare a preference.
-## Defaults to the theme set for `dark` if not specified.
-# fallback = "catppuccin_frappe"
+```js
+helix.setup({
+  theme: {
+    dark: "catppuccin_frappe",
+    light: "catppuccin_latte",
+    // Optional. Used if the terminal doesn't declare a preference.
+    // Defaults to the theme set for `dark` if not specified.
+    // fallback: "catppuccin_frappe",
+  },
+});
 ```
+
+Legacy `config.toml` (only read when `init.js` does not exist) uses the `[theme]` table.
 
 ## Creating a theme
 

@@ -438,18 +438,24 @@ with modal editors.
 | `End`                                       | Move to line end            | `goto_line_end_newline`  |
 
 As you become more comfortable with modal editing, you may want to disable some
-insert mode bindings. You can do this by editing your `config.toml` file.
+insert mode bindings. You can do this in `init.js` (legacy `config.toml` uses the
+`[keys.insert]` table):
 
-```toml
-[keys.insert]
-up = "no_op"
-down = "no_op"
-left = "no_op"
-right = "no_op"
-pageup = "no_op"
-pagedown = "no_op"
-home = "no_op"
-end = "no_op"
+```js
+helix.setup({
+  keys: {
+    insert: {
+      up: "no_op",
+      down: "no_op",
+      left: "no_op",
+      right: "no_op",
+      pageup: "no_op",
+      pagedown: "no_op",
+      home: "no_op",
+      end: "no_op",
+    },
+  },
+});
 ```
 
 ## Select / extend mode

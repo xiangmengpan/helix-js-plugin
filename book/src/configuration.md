@@ -1,13 +1,44 @@
 # Configuration
 
-To override global configuration parameters, create a `config.toml` file located in your config directory:
+The main configuration entry point is `init.js` in your configuration directory:
+
+- Linux and Mac: `~/.config/helix/init.js`
+- Windows: `%AppData%\helix\init.js`
+
+Declarative settings live in a top-level `helix.setup({...})` call, which is applied before the
+editor is created:
+
+```js
+helix.setup({
+  theme: "onedark",
+  editor: {
+    "line-number": "relative",
+    mouse: false,
+  },
+  keys: {
+    normal: { "C-s": ":write" },
+  },
+  plugins: {
+    filetree: { show_hidden: true },
+  },
+});
+```
+
+The rest of this chapter lists the available keys; in `init.js` they go under `setup.editor`,
+`setup.theme`, `setup.keys`, `setup.plugins`, and so on.
+
+> 💡 `:config-open` opens `init.js` (or legacy `config.toml` when no `init.js` exists).
+> `:config-migrate write` can generate `init.js` from the current configuration.
+
+## Legacy `config.toml`
+
+`config.toml` is only read **when `init.js` does not exist**. It lives in the same configuration
+directory:
 
 - Linux and Mac: `~/.config/helix/config.toml`
 - Windows: `%AppData%\helix\config.toml`
 
-> 💡 You can easily open the config file by typing `:config-open` within Helix normal mode.
-
-Example config:
+The equivalent `config.toml` for the example above is:
 
 ```toml
 theme = "onedark"
@@ -54,17 +85,21 @@ hidden = false
 max-size = 10485760
 ```
 
-You can use a custom configuration file by specifying it with the `-c` or
-`--config` command line argument, for example `hx -c path/to/custom-config.toml`.
+With the legacy `config.toml` path, you can use a custom file by specifying it with the `-c` or
+`--config` command line argument, for example `hx -c path/to/custom-config.toml`. When `init.js`
+exists it is the only config entry point and this file is not read.
 You can reload the config file by issuing the `:config-reload` command. Alternatively, on Unix operating systems, you can reload it by sending the USR1
 signal to the Helix process, such as by using the command `pkill -USR1 hx`.
 
 Finally, you can have a `config.toml` and a `languages.toml` local to a project by putting it under a `.helix` directory in your repository.
 Its settings will be merged with the configuration directory and the built-in configuration.
+A workspace `.helix/config.toml` is legacy as well: it is ignored when a user-level `init.js`
+exists. `languages.toml` (including the workspace copy) is still loaded alongside `init.js`.
 
 ## Plugin configuration
 
-Plugins declare their own keys (`helix.define_config`) and they live under
+Plugins declare their own keys (`helix.define_config`) and users override them under
+`helix.setup({ plugins: { "<plugin-name>": {...} } })`. In legacy `config.toml` the same table is
 `[plugins.<plugin-name>]`. Plugin keys keep the **exact** names the plugin declared (usually
 `snake_case` — unlike `[editor]`, which is `kebab-case`), and a misspelled key is reported
 (`filetree.show_hiden: not declared in define_config (ignored)`) instead of being silently
@@ -74,7 +109,7 @@ Plugins that snapshot their config when they load only pick up new values after
 `:plugin-reload`; `:config-reload` alone re-validates and is enough for plugins that read on
 use. `filetree` is a snapshot-at-load plugin.
 
-### `[plugins.filetree]`
+### `setup.plugins.filetree` (legacy `[plugins.filetree]`)
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -85,15 +120,22 @@ use. `filetree` is a snapshot-at-load plugin.
 | `close_on_esc` | boolean | `true` | `true`: `Esc` closes the panel. `false`: `Esc` only returns focus to the editor and keeps the panel — use `q` to close. Handy when the tree is a permanent left column. |
 | `persist` | boolean | `false` | Remember the filter expression and the expanded directories **per root** and restore them next time. Written to `filetree-state.json` next to the user plugin root (`<config-dir>/plugins/`); `false` = nothing is written. |
 
-```toml
-[plugins.filetree]
-show_hidden = true
-git_status = true
-filter = "!*.lock"
-close_on_esc = false
-max_panels = 2
-persist = true
+```js
+helix.setup({
+  plugins: {
+    filetree: {
+      show_hidden: true,
+      git_status: true,
+      filter: "!*.lock",
+      close_on_esc: false,
+      max_panels: 2,
+      persist: true,
+    },
+  },
+});
 ```
+
+Legacy `config.toml` uses `[plugins.filetree]` with the same keys.
 
 Commands: `:filetree` (toggle), `:filetree-open [dir]` (second panel; root = the given dir or the
 current file's directory), `:filetree-reveal`, `:filetree-find` (native picker over `rg --files`),
