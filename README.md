@@ -19,12 +19,14 @@
 A deeply modified fork of [Helix editor](https://github.com/helix-editor/helix) (a Kakoune/Neovim-inspired editor written in Rust). Core changes:
 
 1. **JS plugin system**: embedded boa JavaScript engine — plugins can register commands, render UI components, listen to events, and take over keymap hints
-2. **zellij-style flat modes**: `C-g` Locked / `C-p` Pane from any leaf focus, with `r` resize and `y` scroll prefixes inside Pane — replaces the old single global `C-w` mode
+2. **zellij-style flat modes**: `C-g` Locked / `C-p` Pane from any leaf focus, with `r` resize and `y` scroll prefixes inside Pane — replaces the old single global `C-w` window mode (the `C-w` keymap menu itself remains, see below)
 3. **Terminal enhancements**: native terminal panels (engine is now `alacritty_terminal`: real reflow, mouse reporting, bracketed paste, CJK/combining chars; Esc → scroll mode, scrollback buffer, yank, hook APIs, state persistence)
 4. **Pluginized keymap hints**: which-key Chinese hints, configurable position, replacing the built-in Info
-5. **Plugin key scopes**: a panel/popup declares its keys as data — remappable from `[plugins.<name>.keys]`,
-   visible in `?` / `:keys` / `:which-key`, and wired into the input layer (global prefixes pass through,
-   `Esc` blurs, the statusline `layers` badge names the layer)
+5. **Plugin key scopes**: a panel/popup declares its keys as data — remappable from
+   `setup.plugins.<name>.keys`, visible in `?` / `:keys` / `:which-key`, and wired into the input
+   layer (global prefixes pass through, `Esc` blurs, the statusline `layers` badge names the layer)
+6. **Markdown preview**: `:markdown-preview-float` renders from the cursor's block in a scrollable
+   popup; `:markdown-preview-pane` keeps a live right-side preview that follows the cursor
 
 Upstream Helix docs: [Website](https://helix-editor.com) · [Documentation](https://docs.helix-editor.com/) · [Keymap](https://docs.helix-editor.com/keymap.html)
 
@@ -38,20 +40,21 @@ mode's own prefix returns to Normal.**
 
 | Mode | Prefix | Keys inside |
 |---|---|---|
-| **Pane** | `C-p` | `h j k l` focus · `H J K L` swap · `p`/`P`/`Tab` next/prev pane · `n` new split, `d` down, `r` right · `x` close · `f` fullscreen · `z` minimize · `w`/`e` float/unfloat · `i` pin · `s` stack with sibling |
-| **Resize** | `C-n` | `h j k l` grow that way · `H J K L` shrink · `=`/`-` width ∓5% (adjusts the float's size when the active pane floats) |
-| **Move** | `C-h` | `h j k l` swap with the directional neighbour (moves the float when floating) |
-| **Scroll** | `C-y` | `j`/`k` line · `d`/`u` half page · `C-f`/`C-b`, `h`/`l` page |
+| **Pane** | `C-p` | `h j k l` focus · `H J K L` swap (a floating pane is nudged instead) · `p`/`P`/`Tab` cycle panes/stack · `n` new scratch split · `d` down split · `v` right split · `D`/`R` split the whole area (bottom/right) · `r` resize prefix · `y` scroll prefix · `=` equalize · `a` jump-label focus · `T` full-width terminal · `b` put current buffer in this pane · `c` content menu · `x` close/hide · `X` destroy non-buffer content · `f` fullscreen · `z` minimize · `w`/`e` float/unfloat · `i` pin · `s` stack with sibling |
 | **Locked** | `C-g` | every key except `C-g` goes straight to the focused pane |
 
-- `Esc` exits a mode; the statusline shows `PANE`/`RESIZE`/`MOVE`/`SCROLL`/`LOCKED` plus a Chinese keymap hint
+- `Enter` / `Esc` / `C-p` exits a mode; the statusline shows `PANE` / `LOCKED` plus a Chinese keymap hint
+- Inside Pane, `r` enters the resize sub-prefix (`hjkl` grow, `HJKL` shrink, `=`/`+`/`-` adjust)
+  and `y` enters the scroll sub-prefix (`j`/`k` 3 lines, `d`/`u` half page, `f`/`b` page, `PgUp`/`PgDn`).
+  The old top-level `C-n` / `C-y` entries are gone; `C-h` only remains as a compatibility enter/exit key.
 - Interception rule: prefixes **pass through** in insert mode / terminal passthrough (`C-h` is delete-word in insert).
   The one exception is `C-g` — always intercepted, otherwise you could never enter Locked from a terminal passthrough
-- The old global `C-w` is **deleted** (`C-w` in insert mode is still the editor's delete-word);
-  upstream's `Space w` window subtree remains
+- The old global compositor `C-w` **window mode** is still deleted (`C-w` in insert mode is the editor's
+  delete-word). Normal-mode `C-w` is restored as an ordinary keymap prefix for the upstream Window menu,
+  sharing the same tree as `space w`.
 - Closing a terminal goes through Pane mode's `x` (Esc switches to normal scroll mode, `i` back to insert)
 
-**Sidebar rail** — `open_panel({ side:"left"|"right", rail:true })` pins a panel (e.g. filetree) to the screen edge at full height; window-mode splits/swap/minimize/zoom never touch it (`C-p h/l` focuses it, browsing keys go to the panel, `Esc`/`C-\`/`C-p h/l` return to the editor area).
+**Sidebar rail** — `open_panel({ side:"left"|"right", rail:true })` pins a tool panel to the screen edge at full height; window-mode splits/swap/minimize/zoom never touch it (`C-p h/l` focuses it, browsing keys go to the panel, `Esc`/`C-\`/`C-p h/l` return to the editor area). The built-in filetree uses an ordinary split panel instead, because it supports two panels at once.
 
 - **Window = leaf** (LayoutTree): every window is a leaf showing one view of a buffer; terminal/panel/BufferLeaf are all leaves under the same window mode. The leaf that owns the view routes editing to it (`tree.focus` follows leaf focus), so same-doc multi-leaf editing stays in sync.
 - `:vsplit`/`:hsplit` (with or without a path), `gf`, `:vsplit-new`/`:hsplit-new` all create **new leaves** (the old helix view-tree splitting is retired; startup leftovers are auto-adopted into leaves).
@@ -91,19 +94,25 @@ if (hit.command) { helix.run_command(hit.command); return "handled"; }
 switch (hit.action) { case "close": /* … */ }
 ```
 
-Users remap them in their own plugin table — no plugin source edit, no restart:
+Users remap them from `init.js` — no plugin source edit, no restart:
 
-```toml
-[plugins.filetree]
-show_hidden = false            # ordinary plugin options live here too
-
-[plugins.filetree.keys]        # main scope: scope name = plugin name
-"q"   = ":filetree"
-"C-s" = ":filetree-find"       # resolved after plugins load, so plugin commands work
-
-[plugins.filetree.keys.help]   # extra scope: `filetree.help` (the `?` help popup)
-"esc" = ":filetree"
+```js
+helix.setup({
+  plugins: {
+    filetree: {
+      show_hidden: false,           // ordinary plugin options live here too
+      keys: {                       // main scope: scope name = plugin name
+        q: ":filetree",
+        "C-s": ":filetree-find",    // resolved after plugins load, so plugin commands work
+        help: { esc: ":filetree" }, // extra scope: `filetree.help` (the `?` help popup)
+      },
+    },
+  },
+});
 ```
+
+Legacy `config.toml` (only read when `init.js` does not exist) uses nested tables:
+`[plugins.filetree]`, `[plugins.filetree.keys]`, `[plugins.filetree.keys.help]`.
 
 - One source of truth: `?` help, `:keys` (its plugin-scope section), `:which-key` and the config
   table all read the same declaration.
@@ -240,8 +249,10 @@ helix.set_keymap_hint((ctx) => ({
 
 ### Plugin configuration
 
-Every plugin declares its own options; users override them in `config.toml` under `[plugins.<name>]`.
-Core merges defaults, validates types and rebuilds the result — plugins never parse config files.
+Every plugin declares its own options; users override them from `init.js` under
+`helix.setup({ plugins: { <name>: {...} } })`. Core merges defaults, validates types and
+rebuilds the result — plugins never parse config files. Legacy `config.toml`
+(`[plugins.<name>]`) is only read when `init.js` does not exist.
 
 ```js
 // plugin side: declare once, at load time
@@ -253,13 +264,14 @@ const cfg = helix.get_config("filetree") || {};   // defaults + user overrides (
 helix.get_config_docs("filetree");                // [{key, type, default, doc}] for settings UIs
 ```
 
-```toml
-# user side
-[plugins.filetree]
-show_hidden = true
-
-[plugins.which-key]
-position = "center"
+```js
+// user side: init.js
+helix.setup({
+  plugins: {
+    filetree: { show_hidden: true },
+    "which-key": { position: "center" },
+  },
+});
 ```
 
 - Types: `boolean` / `number` / `string` / `enum` (`options`); no nested objects or arrays.

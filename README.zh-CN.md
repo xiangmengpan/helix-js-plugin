@@ -19,11 +19,13 @@
 基于 [Helix 编辑器](https://github.com/helix-editor/helix)(Rust 编写的 Kakoune/Neovim 风格编辑器)的深度魔改分支,核心变化:
 
 1. **JS 插件系统**:内置 boa 嵌入式 JS 引擎,插件可以注册命令、渲染 UI 组件、监听事件、接管快捷键提示
-2. **zellij 式平级模式**:五个平级模式(`C-g`/`C-p`/`C-n`/`C-h`/`C-y`),任意叶子焦点下可用;已取代旧的全局 `C-w` 单模式
+2. **zellij 式平级模式**:两个平级模式(`C-p` Pane / `C-g` Locked),任意叶子焦点下可用;resize/scroll 收进 Pane 内的 `r`/`y` 子前缀,已取代旧的全局 `C-w` 单模式
 3. **终端增强**:原生终端面板(引擎换成 `alacritty_terminal`:真实 reflow、鼠标上报、括号粘贴、CJK/组合字符;Esc 切滚动模式、滚动缓冲、复制、钩子 API、状态持久化)
 4. **快捷键提示插件化**:which-key 中文提示,位置可配置,替代内置 Info
-5. **插件键位作用域**:面板/弹窗的键位是**声明式数据** —— 用户可在 `[plugins.<插件名>.keys]` 改键,
+5. **插件键位作用域**:面板/弹窗的键位是**声明式数据** —— 用户可在 `init.js` 的 `setup.plugins.<插件名>.keys` 改键,
    `?` / `:keys` / `:which-key` 读同一份表,并接进输入层(全局前缀可穿透、Esc 回焦点、状态栏 `layers` 段显示层名)
+6. **Markdown 预览**:`:markdown-preview-float` 从光标所在块打开可滚动浮层;
+   `:markdown-preview-pane` 在右侧开一个跟随光标的实时预览
 
 原版 Helix 文档:[官网](https://helix-editor.com) · [文档](https://docs.helix-editor.com/) · [键位表](https://docs.helix-editor.com/keymap.html)
 
@@ -36,18 +38,18 @@
 
 | 模式 | 前缀 | 模式内键 |
 |---|---|---|
-| **Pane** | `C-p` | `h j k l` 聚焦 · `H J K L` 交换 · `p`/`P`/`Tab` 切下一个/上一个窗 · `n`新分屏 `d`下分 `r`右分 · `x` 关闭 · `f` 全屏 · `z` 最小化 · `w`/`e` 浮动/收回 · `i` pin · `s` 与兄弟窗堆叠 |
-| **Resize** | `C-n` | `h j k l` 向该方向增大 · `H J K L` 减小 · `=`/`-` 宽度 ∓5%(活动窗是浮窗时则改浮窗尺寸) |
-| **Move** | `C-h` | `h j k l` 与方向邻居交换(浮窗则搬位置) |
-| **Scroll** | `C-y` | `j`/`k` 行 · `d`/`u` 半页 · `C-f`/`C-b`、`h`/`l` 整页 |
+| **Pane** | `C-p` | `h j k l` 聚焦 · `H J K L` 交换(浮窗则平移) · `p`/`P`/`Tab` 切下一个/上一个窗 · `n` 新 scratch 分屏 · `d` 下分 · `v` 右分 · `D`/`R` 在整个区域上切(贴底/贴右) · `r` resize 子前缀 · `y` scroll 子前缀 · `=` 均分 · `a` 标签聚焦 · `T` 整宽终端 · `b` 当前 buffer 放入此 pane · `c` 内容菜单 · `x` 关闭/隐藏 · `X` 销毁非 buffer 内容 · `f` 全屏 · `z` 最小化 · `w`/`e` 浮动/收回 · `i` pin · `s` 与兄弟窗堆叠 |
 | **Locked** | `C-g` | 除 `C-g` 外全部按键原样交给当前窗口 |
 
-- `Enter` 或 `Esc` 退模式：`Enter` = **进入当前窗格**（焦点留在 `h j k l` 刚选中的窗口，直接继续编辑）；
-  状态栏显示 `PANE`/`RESIZE`/`MOVE`/`SCROLL`/`LOCKED`，并有中文键位提示
+- `Enter` / `Esc` / `C-p` 退模式：`Enter` = **进入当前窗格**（焦点留在 `h j k l` 刚选中的窗口，直接继续编辑）；
+  状态栏显示 `PANE` / `LOCKED`，并有中文键位提示
+- Pane 内按 `r` 进入 resize 子前缀（`hjkl` 增大、`HJKL` 减小、`=`/`+`/`-` 调整），
+  按 `y` 进入 scroll 子前缀（`j`/`k` 3 行、`d`/`u` 半页、`f`/`b` 整页、`PgUp`/`PgDn`）。
+  旧的顶层 `C-n` / `C-y` 入口已删除；`C-h` 只保留为进/出 Pane 的兼容键。
 - 拦截规则:前缀键在 insert / 终端直通时**放行给叶子**(`C-h` 在 insert 里是删词);
   唯一例外是 `C-g` —— 它在所有状态下都拦,否则从终端直通里进不了 Locked
-- 旧的全局 `C-w` **已删除**(insert 模式的 `C-w` 仍是编辑器删词命令);
-  上游的 `Space w` 窗口子树保留
+- 旧的全局 compositor `C-w` 窗口模式**仍已删除**(insert 模式的 `C-w` 仍是编辑器删词命令);
+  normal 模式的 `C-w` 已恢复为普通 keymap 前缀，打开上游 Window 菜单，与 `space w` 共用同一棵树
 - 终端关闭统一走 Pane 模式 `x`(Esc 切 normal 滚动模式,i 回 insert)
 
 ### JS 插件系统
@@ -83,19 +85,25 @@ if (hit.command) { helix.run_command(hit.command); return "handled"; }
 switch (hit.action) { case "close": /* … */ }
 ```
 
-用户在**插件自己的表**里改键 —— 不改插件源码、不重启:
+用户从 `init.js` 改键 —— 不改插件源码、不重启:
 
-```toml
-[plugins.filetree]
-show_hidden = false            # 普通插件配置也在这张表里
-
-[plugins.filetree.keys]        # 主作用域:scope 名 = 插件名
-"q"   = ":filetree"
-"C-s" = ":filetree-find"       # 命令在插件加载后解析 ⇒ 插件自己的命令能直接写
-
-[plugins.filetree.keys.help]   # 辅助作用域:`filetree.help`(`?` 帮助弹层)
-"esc" = ":filetree"
+```js
+helix.setup({
+  plugins: {
+    filetree: {
+      show_hidden: false,           // 普通插件配置也在这里
+      keys: {                       // 主作用域:scope 名 = 插件名
+        q: ":filetree",
+        "C-s": ":filetree-find",    // 命令在插件加载后解析 ⇒ 插件自己的命令能直接写
+        help: { esc: ":filetree" }, // 辅助作用域:`filetree.help`(`?` 帮助弹层)
+      },
+    },
+  },
+});
 ```
+
+legacy `config.toml`(仅在不存在 `init.js` 时读取)用嵌套表:
+`[plugins.filetree]`、`[plugins.filetree.keys]`、`[plugins.filetree.keys.help]`。
 
 - 单一来源:`?` 帮助、`:keys` 的「插件作用域」段、`:which-key`、配置表读的是同一份声明。
 - 给 `open_panel` / `open_popup` 传 `scope`,该层占着键盘时状态栏 `layers` 段显示 `FILETREE`
@@ -229,8 +237,9 @@ helix.set_keymap_hint((ctx) => ({
 
 ### 插件配置
 
-每个插件声明自己的配置项,用户在 `config.toml` 的 `[plugins.<name>]` 段覆盖;
-默认值合并、类型校验、重建都由核心负责 —— 插件不自己解析配置文件。
+每个插件声明自己的配置项,用户从 `init.js` 的
+`helix.setup({ plugins: { <name>: {...} } })` 覆盖;默认值合并、类型校验、重建都由核心负责 ——
+插件不自己解析配置文件。legacy `config.toml`(`[plugins.<name>]`)仅在不存在 `init.js` 时读取。
 
 ```js
 // 插件侧:加载时声明一次
@@ -242,13 +251,14 @@ const cfg = helix.get_config("filetree") || {};   // 默认值 + 用户覆盖(�
 helix.get_config_docs("filetree");                // [{key, type, default, doc}] 可自建设置面板
 ```
 
-```toml
-# 用户侧
-[plugins.filetree]
-show_hidden = true
-
-[plugins.which-key]
-position = "center"
+```js
+// 用户侧:init.js
+helix.setup({
+  plugins: {
+    filetree: { show_hidden: true },
+    "which-key": { position: "center" },
+  },
+});
 ```
 
 - 类型只有 `boolean` / `number` / `string` / `enum`(`options`);不支持嵌套对象/数组。
