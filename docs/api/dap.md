@@ -105,7 +105,7 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
 ## 状态栏 / 面板
 
 - 状态栏:段名 **`dap`** 由内置插件 `dapui` 注册(`helix.register_statusline_segment`),
-  把它写进 `[plugins.statusline] left/center/right` 即显示。
+  把它写进 `setup.plugins.statusline.left/center/right`（legacy `[plugins.statusline]`）即显示。
 - 面板:内置插件 `dapui` —— **右侧**面板是变量树(`:dapui`,面板内 `t` 切线程 / `f` 切栈帧);
   **底部**面板是 `REPL / Output / Breakpoints` 三 tab(`:dapui-repl` / `:dapui-output` /
   `:dapui-breakpoints`,面板内 `Tab` 循环、`1/2/3` 直达)。
@@ -141,38 +141,53 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
   3. 右侧树头部一行 Locals 摘要：`#1 ⏸ t1  │ a=2 b=3 s=5`。
 - **多会话**：树里每个会话一个节点（`▾ #2 ⏸ t1 (当前)` / `▸ #1 ⏸ t5`），当前会话展开、
   其余折叠；选中别的会话按 **`Enter`** 直接切过去（不必记 `S` 弹层），展开它也能看栈帧。
-  `[plugins.dapui] show_all_sessions = false` 或只有单会话时保持老样子（帧直接铺在顶层）。
+  `setup.plugins.dapui show_all_sessions = false` 或只有单会话时保持老样子（帧直接铺在顶层）。
 - **dapui 面板**只在**有会话**时出现（`auto_open`），命中即开；正常退出（exit 0）自动全部收起，**异常退出**则保留底部并切到 `Output`（崩溃信息在那儿）；
   面板里只保留"跟选中项有关"的键：`j k h l g G` 导航/展开、`Enter` 跳转、`w W` 监视、
   `d` 删监视、`e` 设值、`y` 复制、`/` 过滤、`q` 关、`Esc` 回编辑器 —— 其余键**一律冒泡**给同一张表。
   （`inline_values` 仍是实验项、默认关：`set_virtual_text` 只能插在列 0，会把代码右移；Locals 走树头部摘要。）
 - **真只读**：`:read-only`（当前 buffer）/ `:read-only all`（全部打开的 buffer）切换**强制只读**；
   闸门在 `Document::apply`（命令编辑 / 插件 `doc.insert` / LSP code action 全覆盖）+ `:write`。
-  调试联动：`[plugins.dapui] readonly_on_stop = "off"|"doc"|"all"`（继续/结束时自动解除，
+  调试联动：`setup.plugins.dapui readonly_on_stop = "off"|"doc"|"all"`（继续/结束时自动解除，
   只撤销自己置的那次，不会解开你手动的只读）。JS 侧对应 `helix.set_readonly(on, all?)`。
-- **调试视角**：`[plugins.dapui] perspective = true` —— 命中时记住当前布局（`helix.layout.get()`），
+- **调试视角**：`setup.plugins.dapui perspective = true` —— 命中时记住当前布局（`helix.layout.get()`），
   继续/结束时原样恢复（`restore()`），不覆盖你此刻的布局。
-### 自定义调试键：`[keys.debug]`
+### 自定义调试键：`setup.keys.debug`（legacy `[keys.debug]`）
 
-调试键表（暂停时接管的那一张）现在**可以用配置覆盖**——语法与 `[keys.normal]` 完全一致，
-写在引擎内置表**之上**合并（只写你要改/加的键）：
+调试键表（暂停时接管的那一张）现在**可以用配置覆盖**——语法与 `setup.keys.normal`
+（legacy `[keys.normal]`）完全一致，写在引擎内置表**之上**合并（只写你要改/加的键）：
+
+```js
+helix.setup({
+  keys: {
+    debug: {
+      "A-1": "@:dapui-focus tree<ret>",   // 暂停时一键跳进变量树
+      "A-2": "@:dapui-focus bottom<ret>", // 暂停时一键跳到底部面板
+      i: "dap_step_in",                   // 例：把 i 也变成单步进入（代价：暂停时按 i 不能进插入）
+    },
+  },
+});
+```
+
+legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 
 ```toml
 [keys.debug]
-"A-1" = "@:dapui-focus tree<ret>"     # 暂停时一键跳进变量树
-"A-2" = "@:dapui-focus bottom<ret>"   # 暂停时一键跳到底部面板
-"i"   = "dap_step_in"                 # 例：把 i 也变成单步进入（代价：暂停时按 i 不能进插入）
+"A-1" = "@:dapui-focus tree<ret>"
+"A-2" = "@:dapui-focus bottom<ret>"
+"i"   = "dap_step_in"
 ```
 
-- 生效范围：**只影响"暂停时的接管"**；不暂停时 `[keys.normal]` 那套照旧。
-- 覆盖关系：`[keys.debug]` 里的同名键**替换**内置（如 `"s" = "dap_next"`），新键**追加**。
+- 生效范围：**只影响"暂停时的接管"**；不暂停时 `normal` 那套照旧。
+- 覆盖关系：`debug` 里的同名键**替换**内置（如 `"s" = "dap_next"`），新键**追加**。
 - 提示自动跟随：which-key 的 `Debug ▸ …` 会显示你加的键（提示直接读合并后的表）。
 - `:config-reload` 即刻生效（表在 `Config::load` 时重建）。
 
-> 注：`[keys.debug]` 是**唯一**的非 `Mode` 段名。写错其它名字（如 `[keys.nromal]`）会被
-> **警告并忽略那一段**，其余配置照常生效（以前会让整份 config 报 `Invalid mode`）。
+> 注：`keys.debug`（legacy `[keys.debug]`）是**唯一**的非 `Mode` 段名。写错其它名字
+> （如 `keys.nromal`）会被**警告并忽略那一段**，其余配置照常生效
+> （以前会让整份 config 报 `Invalid mode`）。
 
-### `[plugins.dapui]` 全部配置
+### `setup.plugins.dapui` 全部配置
 
 | 键 | 默认 | 作用 |
 |---|---|---|
@@ -230,7 +245,7 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
   注意 `q` 在 REPL 页是**普通字符**（要能输入），关面板用 `:dapui-close`。
   补全走 DAP 的 `completions` 请求（lldb-dap 支持），候选条画在提示行上一行 `[2/7] …`；
   lldb 会把文档塞进 `label`（`s -- int &`）并塞一个空候选，两者都已处理。
-- **断点可见**：断点行首会画标记 —— `●` 已验证 / `◯` 未验证（`[plugins.dapui] breakpoint_marks = false` 可关；
+- **断点可见**：断点行首会画标记 —— `●` 已验证 / `◯` 未验证（`setup.plugins.dapui breakpoint_marks = false` 可关；
   实现只能插在列 0，所以该行文字会右移约 2 格）。
 - **REPL**：`Esc` 在**有输入时先清输入**（gdb 里 `C-c` 的手感），清空后再按才回编辑器。
 - **复制帧位置**：树里选中栈帧按 `y` = 复制 `file:line`（贴 issue/聊天用）；变量上 `y` 仍复制值。
@@ -240,9 +255,9 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
   worker 线程 push + `request_redraw` 唤醒，主线程在 `pump_term_events` 里 drain 成事件）。
 - **协议流水**：`:debug-log [N|clear]` 把最近 N 条 DAP 收发放进临时 buffer
   （环形缓冲保留 500 条，不需要 `-vv`、不用翻 `helm.log`）。
-- 默认显示哪些面板：`[plugins.dapui] auto_open`（右侧树）· `auto_open_bottom = "off"|"repl"|"output"|"breakpoints"`。
+- 默认显示哪些面板：`setup.plugins.dapui auto_open`（右侧树）· `auto_open_bottom = "off"|"repl"|"output"|"breakpoints"`。
   (为什么不是 Picker:核心合同规定纯字符键永不交给 picker 的 `onKey`,那三键在 picker 里收不到。)
-  配置见 `[plugins.dapui]`(`panel_size` / `bottom_size` / `auto_open` / `auto_open_repl` /
+  配置见 `setup.plugins.dapui`(`panel_size` / `bottom_size` / `auto_open` / `auto_open_repl` /
   `inline_values` / `highlight_current_line` / `current_line_scope` / `max_depth` / `max_nodes`)。
 - 编辑器内:命中时**高亮当前执行行**(默认开,scope `dap.current-line`,主题没定义时按
   `ui.cursorline.primary` 的底色派生)+ 行尾内联值(默认关)。
@@ -310,13 +325,20 @@ build = "cargo build"
 | 两个之间来回 | `:dapui-focus`（不带参数） | 两个都开着时**轮换**：树 ↔ 底 |
 | 任意叶子 | `C-p` + `h/j/k/l` | 窗口模式（与其它 pane 一致） |
 
-也可以自己绑一个键，例如 `config.toml`：
+也可以自己绑一个键，例如 `init.js`：
 
-```toml
-[keys.normal]
-"A-1" = ":dapui-focus tree<ret>"
-"A-2" = ":dapui-focus bottom<ret>"
+```js
+helix.setup({
+  keys: {
+    normal: {
+      "A-1": ":dapui-focus tree<ret>",
+      "A-2": ":dapui-focus bottom<ret>",
+    },
+  },
+});
 ```
+
+legacy `config.toml`（仅在不存在 `init.js` 时读取）用 `[keys.normal]` 表。
 
 ## 调试不通时先看这两条
 

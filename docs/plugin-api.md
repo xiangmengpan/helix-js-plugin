@@ -87,7 +87,7 @@
 `helix.define_config(name, {key: {type, default, doc}})`(脚本加载时声明)、`helix.get_config(name)`(默认值 + 用户 `setup.plugins.<name>` 覆盖,只读)、`helix.get_config_docs(name)`(键/类型/默认值/说明,自建设置面板用)。类型只有 `boolean`/`number`/`string`/`enum`/`array`(`array` 可带 `items: "boolean"|"number"|"string"` 逐元素校验,第几项/实际类型会进错误串);写错回退默认值并报错,**拼错的键也报错**(不静默)。
 
 - 优点:声明式 + 类型校验;插件 load / reload / 懒加载后自动重建(装完插件不会读到 null);用户覆盖走 `init.js` 的 `setup.plugins`（legacy 为 `config.toml`），不用改插件。
-- 局限:只支持标量(无嵌套对象/数组);只读、无写入 API(改了走 `:config-reload`);`[plugins]` 顶层键暂无读取入口。
+- 局限:只支持标量(无嵌套对象/数组);只读、无写入 API(改了走 `:config-reload`);`setup.plugins`（legacy `[plugins]`）顶层键暂无读取入口。
 
 → 详细见 [`api/config.md`](api/config.md)
 
@@ -216,10 +216,11 @@ if (hit && hit.action === "close") { close_panel(); return "handled"; }
 if (hit && hit.command) { helix.run_command(hit.command); return "handled"; }
 ```
 
-* 用户可用 `[plugins.filetree.keys]` 覆盖（值写成 `":命令"`，键名用核心写法 `esc`/`C-s`）：
-  **覆盖优先于插件声明**，且 `:config-reload` 即生效。命令在插件加载后才解析，所以
-  `":filetree-find"` 这种**插件自己的命令**也能直接写（解析期只校验键名）。
-  一个插件的**多个作用域**用嵌套表表达：`[plugins.filetree.keys.help]` ⇒ scope 名 `filetree.help`。
+* 用户可在 `init.js` 的 `setup.plugins.filetree.keys`（legacy `[plugins.filetree.keys]`）覆盖
+  （值写成 `":命令"`，键名用核心写法 `esc`/`C-s`）：**覆盖优先于插件声明**，且 `:config-reload`
+  即生效。命令在插件加载后才解析，所以 `":filetree-find"` 这种**插件自己的命令**也能直接写
+  （解析期只校验键名）。一个插件的**多个作用域**用嵌套对象表达：
+  `setup.plugins.filetree.keys.help`（legacy `[plugins.filetree.keys.help]`）⇒ scope 名 `filetree.help`。
 * 提示只有一份：`helix.keymap.hints(scope)` = `?` 帮助 = `:keys` 的"插件作用域"段。
 * **`active_scope()`（B 阶段）**：当前占着键盘的插件作用域名。两个消费方：
   ① which-key 的 `:which-key` 据此弹出**当前插件层**的键位表；
@@ -248,7 +249,7 @@ if (hit && hit.command) { helix.run_command(hit.command); return "handled"; }
 ```js
 // 注册方（比如 dapui）
 helix.register_statusline_segment("dap", (ctx) => (dapRunning ? { text: "#1 ⏸", style: "error" } : null));
-// 用户配置：[plugins.statusline] right = ["position", "dap"]
+// 用户配置：setup.plugins.statusline.right = ["position", "dap"]（legacy [plugins.statusline]）
 
 // 渲染方（statusline 插件内部，由它自己调）
 helix.statusline_segment("dap", ctx);   // → 段函数结果，原样当段用

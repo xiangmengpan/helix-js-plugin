@@ -18,6 +18,9 @@
 | `selection-change` | 选区变化(帧级节流) | `(docId, {count, primary})` |
 | `component-event` | 组件鼠标事件 | `(id, {kind, x, y})`(返回 true 消费) |
 | `term-open/term-mode-change/term-exit/term-close/term-resize/term-title/term-key` | 终端系 | `(ptyId, ...)`(term-key 返回 normal/pass/consume/minimize/close) |
+| `content-open` / `content-close` / `content-focus` / `content-blur` | 内容协议：内容打开/关闭/焦点变化 | `(doc, ev)`，`ev.content_id` / `ev.kind` / `ev.pane_id` / `ev.title` |
+| `pane-content-change` | pane 的内容被替换 | `(doc, ev)`，字段同上 |
+| `pane-mode-change` | 平级 pane 模式切换（Pane / Locked，含 `C-p r` / `C-p y` 子前缀标题） | `(mode, payload)`，`payload.mode` 同第一个参数 |
 | `layout-change` | 布局变更后(分屏/关闭/浮窗/堆叠/raise/pin/embed;唯一汇聚点是 `Compositor::sync_layout_cache`) | `(kind, doc)`,`kind` 缺省时为 **`null`**(形状**恒定**,见文末) |
 | `startup` | 初始文件处理之后(启动完成) | `(doc, payload)`,见下方「startup 的 payload」 |
 

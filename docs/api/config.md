@@ -73,7 +73,7 @@ helix.setup({
 - `:config-explain` 支持 `editor` / `keys` / `theme` / `icons` / `plugins` / `logging`。
   `init.js` 模式下来源为 `init.js` / `内置默认`；legacy 模式下才可能显示
   受信任 workspace `.helix/config.toml` 或全局 `config.toml`。
-  `logging` 与 `editor.workspace-trust` 只认用户级配置；workspace 的 `[plugins]` 会整段替换全局。
+  `logging` 与 `editor.workspace-trust` 只认用户级配置；legacy workspace `[plugins]` 会整段替换全局。
   `languages` / `language-servers` / `grammars` / `use-grammars` 由独立 loader 合并，暂不支持逐项解释。
 - 同时存在 `config.toml` 与 `init.js` 时，`:config-check` 会明确提示
   `config.toml` 已被忽略。
@@ -127,8 +127,9 @@ helix.setup({
 });
 ```
 
-插件在加载时**声明**自己的配置项,用户在 `config.toml` 的 `[plugins.<name>]` 段**覆盖**;
-默认值的注入、类型校验、以及"插件(重)加载后重建合并结果"都由核心负责。
+插件在加载时**声明**自己的配置项,用户在 `init.js` 的 `setup.plugins.<name>` **覆盖**
+(legacy `config.toml` 的 `[plugins.<name>]`);默认值的注入、类型校验、以及
+"插件(重)加载后重建合并结果"都由核心负责。
 
 ## 1. 声明(插件侧,加载时一次)
 
@@ -141,8 +142,8 @@ helix.define_config("filetree", {
 });
 ```
 
-- `name`:必填非空字符串,即 `config.toml` 里 `[plugins.<name>]` 的段名(须是合法 TOML 键:
-  字母/数字/`_`/`-`)。
+- `name`:必填非空字符串,即 `setup.plugins.<name>` 的键名(legacy TOML 里是
+  `[plugins.<name>]` 的段名;须是合法 TOML 键:字母/数字/`_`/`-`)。
 - 每个字段:`type`(必填,`boolean` / `number` / `string` / `enum` / `array`)、`default`、`doc`;
   `enum` 需要额外的 `options` 数组;`array` 可带 `items: "boolean"|"number"|"string"` 逐元素校验
   (不写 `items` = 只要求"是数组";错误串会点到**第几项**)。
@@ -174,11 +175,12 @@ helix.setup({
 
 没有 `init.js` 时，旧 `config.toml` 的 `[plugins.<name>]` 仍按下面的字段/表语义读取。
 
-三种形态：
+四种形态：
 
 | `mode` | 浮层 | 状态栏 | 适用 |
 |---|---|---|---|
-| `box`（默认） | 完整键位表（`max_lines` 收口 + 避让面板） | — | 想要"看一眼全部键" |
+| `popup`（默认） | LazyVim 风格浮层；内容超出高度时分页，`C-f`/`C-b`（`PageDown`/`PageUp` 别名）翻页，`Esc` 关闭；`popup_position` 选 `bottom`（默认贴底）或 `center` | — | 想要完整键位表又不挡编辑区 |
+| `box` | 完整键位表（`max_lines` 收口 + 避让面板） | — | 旧行为；想要"看一眼全部键" |
 | `line`（推荐） | **1 行，只列键名**（`f F e . b j …`） | 一行带说明的摘要（`Space ▸ f 文件选择器 · …`） | 常用：不挡内容，且**不会被别的消息吞掉** |
 | `status` | 不画（核心 `{ hide: true }`） | 一行带说明的摘要 | 极致干净，但状态栏是共享消息位，可能被 dap/LSP 的消息盖掉 |
 
@@ -190,7 +192,7 @@ helix.setup({
 不重叠的角(首选仍是 `position`,其次另外三个角,全重叠时取重叠面积最小的)。
 不开就是老行为 —— 固定 `position`,在 dapui 面板开着时会被糊住。
 
-- `[plugins]` 的**顶层键**是全局插件设置(如 `plugin_dir`),不是某个插件的配置。
+- `setup.plugins`（legacy `[plugins]`）的**顶层键**是全局插件设置(如 `plugin_dir`),不是某个插件的配置。
 - 类型 / 枚举写错:该键报错并回退默认值,其余键照常生效 ——
   `filetree.refresh_ms: 期望 number，得到 string（用默认值）`。
 - **拼错的键**会明确报出来:`filetree.show_hiden: 未在 define_config 中声明（已忽略）`。
@@ -248,20 +250,27 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 | `[plugins.filetree]` | `show_hidden` / `filter` / `git_status` / `persist` / `max_panels` / `close_on_esc`（详见 [`superpowers/specs/2026-11-02-filetree-search-design.md`](../superpowers/specs/2026-11-02-filetree-search-design.md) §12） |
 | `[plugins.statusline]` | `left` / `center` / `right`(段名数组)· `zones`(比例数组) |
 | `[plugins.terminal]` | `shell` / `float_size` / `vterm_size` / `hterm_size` |
-| `[plugins.which-key]` | `position` / `language` / `show_docs` / `avoid_panels` / `mode` / `popup_position` / `max_lines` / `popup_width` / `popup_height` / `popup_width_pct` / `popup_height_pct` / `show_scope_keys` |
+| `[plugins.which-key]` | `position` / `language` / `show_docs` / `avoid_panels` / `mode` / `popup_position` / `max_lines` / `popup_width` / `popup_height` / `popup_width_pct` / `popup_height_pct` / `show_scope_keys` / `min_entries` / `sort_by_frecency` / `keys_help_command` / `on_debug_hint` |
 
-### 6.1 `[plugins.statusline]` —— 内容、位置
+### 6.1 `setup.plugins.statusline`（legacy `[plugins.statusline]`）—— 内容、位置
 
 三个区各一个**段名数组**(顺序即显示顺序),段间由核心插 1 空格 gap:
 
-```toml
-[plugins.statusline]
-# 默认 = LazyVim / lualine 风格：
-left    = ["layers", "mode", "git", "file", "modified"]
-center  = []
-right   = ["diagnostics", "filetype", "position", "percent"]
-zones   = [1, 3, 2]   # 放不下时的压缩权重(**注册时读一次** ⇒ 改后需 :plugin-reload)
+```js
+helix.setup({
+  plugins: {
+    statusline: {
+      // 默认 = LazyVim / lualine 风格：
+      left: ["layers", "mode", "git", "file", "modified"],
+      center: [],
+      right: ["diagnostics", "filetype", "position", "percent"],
+      zones: [1, 3, 2], // 放不下时的压缩权重(**注册时读一次** ⇒ 改后需 :plugin-reload)
+    },
+  },
+});
 ```
+
+legacy `config.toml` 同名字段写在 `[plugins.statusline]`。
 
 statusline 固定**平直**，没有 `╭ ╮` / powerline 端帽（`corners` 字段已删除）。
 
@@ -292,9 +301,26 @@ statusline 固定**平直**，没有 `╭ ╮` / powerline 端帽（`corners` �
 - **外部段**:其他插件可用 `helix.register_statusline_segment(name, fn)` 注册段，把 `name` 写进上面
   任一列表即生效；**内置段名优先**(同名时内置实现生效)，未注册的名字显示红字 `!名字`。
 
-### 6.2 `[plugins.<插件名>.keys]` —— 插件面板/弹窗的键位
+### 6.2 `setup.plugins.<插件名>.keys`（legacy `[plugins.<插件名>.keys]`）—— 插件面板/弹窗的键位
 
-键位写在**插件自己的配置表里**（不是 `[keys]`，那个命名空间归核心模式）：
+键位写在**插件自己的配置表里**（不是 `keys`，那个命名空间归核心模式）。`init.js` 写法：
+
+```js
+helix.setup({
+  plugins: {
+    filetree: {
+      show_hidden: false,          // 普通配置键，照旧
+      keys: {                      // 主作用域：scope 名 = 插件名
+        q: ":filetree-toggle",
+        "C-s": ":filetree-focus-editor",
+        help: { esc: ":filetree-help-close" }, // 辅助作用域：`filetree.help`
+      },
+    },
+  },
+});
+```
+
+legacy `config.toml`（仅在不存在 `init.js` 时读取）等价写法：
 
 ```toml
 [plugins.filetree]
@@ -311,17 +337,19 @@ show_hidden = false            # 普通配置键，照旧
 - 值写 `":命令"`（或裸命令名，或用宏 `"@:命令<ret>"`），**覆盖优先于插件声明**；`:config-reload` 即生效。
   命令**在插件加载之后**才解析（配置解析期只校验键名）⇒ 直接写插件自己的命令是合法的；
   真没有这个命令（插件没启用 / 拼错）会在启动后提示一次。
-- 键名用**核心的键位写法**（`esc`、`C-s`、`S-Tab`、`j`）—— 与 `[keys.normal]` 同一套解析。
+- 键名用**核心的键位写法**（`esc`、`C-s`、`S-Tab`、`j`）—— 与 `setup.keys.normal`（legacy `[keys.normal]`）同一套解析。
 - 只支持**单键**（多键序列会警告并跳过）。
 - 解析期不校验"有没有这个插件"（插件在 config 之后才加载）⇒ `[plugins.ghost.keys]` 会在启动后提示一次；
   已注册的作用域名见 `:keys` 末尾的「插件作用域」段。
-- 一个插件可以有**多个作用域**：`[plugins.<名>.keys.<子名>]` ⇒ scope 名 `<名>.<子名>`
+- 一个插件可以有**多个作用域**：`setup.plugins.<名>.keys.<子名>`
+  （legacy `[plugins.<名>.keys.<子名>]`）⇒ scope 名 `<名>.<子名>`
   （filetree 的 `?` 帮助就是这么声明"Esc=关闭"而不是 blur 的）。
-- `[keys.<任何名字>]` 现在只认 `normal`/`insert`/`select`/`debug`，其余在**解析期**就警告。
+- `keys.<任何名字>`（legacy `[keys.<任何名字>]`）现在只认 `normal`/`insert`/`select`/`debug`，
+  其余在**解析期**就警告。
 
 ## 7. 已知限制
 
-- **`zones` 是注册态**(且现在只当"放不下时的压缩权重"):`[plugins.statusline] zones` 只在
+- **`zones` 是注册态**(且现在只当"放不下时的压缩权重"):`setup.plugins.statusline.zones`（legacy `[plugins.statusline]`）只在
   `set_statusline` 注册时读一次 ⇒ 改比例要
   `:plugin-reload`;同段的 `left/center/right` 是每帧读,`:config-reload` 即时生效。
 - **声明了却没人读的键已清零(2026-10-23)**:`filetree.show_hidden` 与 `examples/tabbar.max_labels` 已接线;
@@ -329,7 +357,7 @@ show_hidden = false            # 普通配置键，照旧
   定时器)与 `examples/tabbar.show_dirty`(布局快照 `leafs` 里没有逐叶子的 buffer id)。写了会报
   `未在 define_config 中声明（已忽略）`,不会静默生效。
 - 校验/告警一次只显示一条(见 §2)。
-- `[plugins]` 顶层键目前只被捕获、没有读取入口(不存在 `get_config("")` 这种用法)。
+- `setup.plugins`（legacy `[plugins]`）顶层键目前只被捕获、没有读取入口(不存在 `get_config("")` 这种用法)。
 - 不支持带点号的段(`[plugins.a.b]` 不是 `a` 的嵌套配置,`a` 只有 schema 时 `b` 会被当未知段忽略)。
 
 ## 8. 实现位置

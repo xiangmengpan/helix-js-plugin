@@ -129,5 +129,7 @@ JS 泵回 → **行内进度**(受管下载行显示 `pct%`)+ **底栏进度条*
 
 arsenal 行 = 内置 registry(`runtime/server-manager-builtin.toml`,7 条)+ config.toml `[server-manager.registry.*]` + 独立配方文件
 (`~/.config/helix/server-manager-recipes.toml`,复制自仓库 `contrib/server-manager-recipes.toml`),
-同名后源覆盖前源。仓库文件覆盖 50+ 语言:包管理器 Tool(npm/pip3/gem/dotnet)一键可装,
+**server-manager 的 `[server-manager]` 段是独立从 config.toml 读取的，不受 `init.js` 接管** ——
+即使 `init.js` 存在，这段仍写在 `config.toml`（或改用独立配方文件）；同名后源覆盖前源。
+仓库文件覆盖 50+ 语言:包管理器 Tool(npm/pip3/gem/dotnet)一键可装,
 `url=""` 占位条目显示 no source 并按 description 引导。改配方文件即生效(每次操作前重读),零重编译。

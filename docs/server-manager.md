@@ -109,6 +109,9 @@ erlang/elixir/lua/r/julia/nim/clojure/latex/powershell/hcl/markdown/perl):
 
 ## 配置(config.toml)
 
+> server-manager 的 `[server-manager]` 段**独立从 `config.toml` 读取**，不受 `init.js` 配置入口接管；
+> 也可以改用 `~/.config/helix/server-manager-recipes.toml`。
+
 ```toml
 [server-manager]
 mirror = ""   # https 下载前缀改写(如 https://ghproxy.com/);file:// 与本地路径原样

@@ -130,7 +130,7 @@ installed/local）、`/` 搜索、`Enter` 动作菜单、`t` 批量标记、`x` 
 - 诊断用独立的 `DiagnosticProvider::Linter` ⇒ **不会**把 LSP 的诊断清掉；
 - 只挂到**已打开**的文件；命令没找到时会明说（不会假装"0 条问题"）。
 
-> 想保存即跑：`[keys.normal]` 里绑一条 `":lint<ret>"`，或等后续 `lint-on-save`。
+> 想保存即跑：在 `setup.keys.normal`（legacy `[keys.normal]`）里绑一条 `":lint<ret>"`，或等后续 `lint-on-save`。
 
 ## 内置配方覆盖面（约 50 条）
 

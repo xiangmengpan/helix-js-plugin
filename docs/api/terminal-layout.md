@@ -22,7 +22,7 @@ helix.term_clear(id);                // 清屏
 helix.set_terminal_mode(id, "floating");  // dock|fullscreen|floating|minimized
 ```
 
-### 可配置项（`config.toml` 的 `[plugins.terminal]`）
+### 可配置项（`init.js` 的 `setup.plugins.terminal`；legacy 为 `config.toml` 的 `[plugins.terminal]`）
 
 需要内置 `terminal` 插件被加载；改完 `:config-reload` 即可（不必重启）。
 

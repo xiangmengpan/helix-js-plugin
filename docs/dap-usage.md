@@ -69,13 +69,13 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 > 普通/平级模式下想看完整键位：**`:keys`**（也可 `<space>K`）。注意 `<space>?` 是**命令面板**，不是键位表。
 
 > **编辑照常**：`i` 是插入、`d` 是删除。这些调试键**只在暂停时**接管，运行中完全不抢。
-> 想改键：`[keys.debug]`（见 §6.2）。
+> 想改键：`init.js` 的 `setup.keys.debug`（legacy `[keys.debug]`，见 §6.3）。
 
 ### 2.2 快速入口：`F9` 断点 · `<space>G` 菜单
 
 | 想做的事 | 最短路径 |
 |---|---|
-| 打断点/取消 | **`F9`**（或 `[keys.normal]` 里自绑 `"A-b" = ":debug-toggle-breakpoint"`） |
+| 打断点/取消 | **`F9`**（或在 `setup.keys.normal` 里自绑 `"A-b" = ":debug-toggle-breakpoint"`；legacy `[keys.normal]`） |
 | 启动 | **`:debug-start`**（无参数 ⇒ 配置 picker） |
 | 其它调试动作 | 暂停时直接按（§2.1）；**没暂停**时才用 `<space>G …` 菜单 |
 
@@ -159,7 +159,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 ▸ #1 ⏸ t456 = lldb-dap  ← 折叠的，Enter 切过去
 ```
 
-`S` 也能切（弹层选择）。关掉某一页用 `[plugins.dapui] show_all_sessions = false` 回到"只画当前会话"。
+`S` 也能切（弹层选择）。关掉某一页用 `setup.plugins.dapui.show_all_sessions = false`（legacy `[plugins.dapui]`）回到"只画当前会话"。
 
 ### 3.7 程序崩了 / 输出在哪
 
@@ -231,7 +231,19 @@ env      = { RUST_BACKTRACE = "1" }
 
 ## 6. 配置
 
-### 6.1 `[plugins.dapui]`
+### 6.1 `setup.plugins.dapui`（legacy `[plugins.dapui]`）
+
+```js
+helix.setup({
+  plugins: {
+    dapui: {
+      auto_open: true,
+      panel_size: 40,
+      labels: "zh-CN",
+    },
+  },
+});
+```
 
 | 键 | 默认 | 作用 |
 |---|---|---|
@@ -263,7 +275,7 @@ env      = { RUST_BACKTRACE = "1" }
 helix.setup({
   plugins: {
     "which-key": {
-      mode: "status",        // popup=底部浮层+分页 / box=完整浮层 / line=1 行 / status=只写状态栏
+      mode: "status",        // popup=底部浮层+分页(默认) / box=完整浮层 / line=1 行 / status=只写状态栏
       min_entries: 2,        // 当前层子键少于这个数就不弹
       sort_by_frecency: true,
       keys_help_command: ":keys",
@@ -273,24 +285,40 @@ helix.setup({
 });
 ```
 
-- **每次命中都会推一次 `Debug` 键位表** —— `box` 模式下就是每次停下弹一个框。
-  嫌挡视线就 `on_debug_hint = "off"`（想看键位随时按 `?`）或 `"status"`（只在状态栏一行）。
+- **每次命中都会推一次 `Debug` 键位表** —— 默认 `on_debug_hint = "status"` 只在状态栏写一行；
+  改成 `"full"` 才会按 `mode`（`popup`/`box` 等）画浮层，`"off"` 则完全不显示
+  （想看键位随时按 `?`）。
 - 前缀菜单（`space`/`g`/`m`…）走 `mode`；`status` 模式下也只在状态栏写一行摘要。
 - 层徽标（`DEBUG`，与 `PANE`/`LOCKED`/… 同在 `layers` 段）由 `statusline` 插件显示；dapui 的 `dap` 段只报会话
   （`#1 ⏸ t1`），不会重复。
 
-### 6.3 自定义调试键：`[keys.debug]`
+### 6.3 自定义调试键：`setup.keys.debug`
+
+```js
+helix.setup({
+  keys: {
+    debug: {
+      "A-1": "@:dapui-focus tree<ret>",   // 暂停时一键进变量树
+      "A-2": "@:dapui-focus bottom<ret>", // 暂停时一键进底部面板
+      s: "dap_next",                      // 改内置键（例：s 改成跳过）
+      i: "dap_step_in",                   // 加新键（代价：暂停时 i 不能进插入）
+    },
+  },
+});
+```
+
+legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 
 ```toml
 [keys.debug]
-"A-1" = "@:dapui-focus tree<ret>"     # 暂停时一键进变量树
-"A-2" = "@:dapui-focus bottom<ret>"   # 暂停时一键进底部面板
-"s"   = "dap_next"                    # 改内置键（例：s 改成跳过）
-"i"   = "dap_step_in"                 # 加新键（代价：暂停时 i 不能进插入）
+"A-1" = "@:dapui-focus tree<ret>"
+"A-2" = "@:dapui-focus bottom<ret>"
+"s"   = "dap_next"
+"i"   = "dap_step_in"
 ```
 
-- 语法与 `[keys.normal]` 完全一致；在**内置表之上合并**（同名替换、新键追加）
-- 只影响"暂停时的接管"；不暂停时 `[keys.normal]` 那套照旧
+- 语法与 `setup.keys.normal`（legacy `[keys.normal]`）完全一致；在**内置表之上合并**（同名替换、新键追加）
+- 只影响"暂停时的接管"；不暂停时 `normal` 那套照旧
 - which-key 的 `Debug ▸ …` 提示**自动跟随**
 - `:config-reload` 即刻生效
 
@@ -300,7 +328,7 @@ helix.setup({
 :read-only        " 当前 buffer 切换强制只读（i/a/d/粘贴/插件编辑/LSP 改写全部被拒）
 :read-only all    " 所有打开的 buffer
 ```
-调试期自动只读：`[plugins.dapui] readonly_on_stop = "doc" | "all"`（默认 `off`，gdb 式不锁文件）。
+调试期自动只读：`setup.plugins.dapui.readonly_on_stop = "doc" | "all"`（legacy `[plugins.dapui]`；默认 `off`，gdb 式不锁文件）。
 
 ---
 
@@ -317,7 +345,7 @@ helix.setup({
 | `Globals`/`Registers` 展开是空的 | 会标 `(empty)`；adapter 不报数量时它仍会列出来（无法事先判断） |
 | `<space>G` 之后按 `j` 不动 | 已修：菜单改成**不 sticky**（按完一个动作就退出，不会一直吞键）|
 | 配置里写 `":cmd<ret>"` 启动就报 `Bad config` | 核心命令**不带** `<ret>`（`<ret>` 只在 `@...` 按键序列里用）：`"A-b" = ":debug-toggle-breakpoint"`。报错信息现在会直接提示这一点 |
-| 暂停时 `i` 是插入，不是单步 | 设计如此：单步进入是 **`s`**（gdb 约定）。想改：`[keys.debug]` 里写 `"i" = "dap_step_in"` |
+| 暂停时 `i` 是插入，不是单步 | 设计如此：单步进入是 **`s`**（gdb 约定）。想改：`setup.keys.debug`（legacy `[keys.debug]`）里写 `"i" = "dap_step_in"` |
 | 断点打上了但不生效 | 行首是 `◯`（未验证）：① 会话没启动 ② 那个模块没加载（`dlopen` 后才验证）③ 代码改了没重建 → 按 `r` |
 | 单步跳的行号不对 | 跑的是**旧二进制**（DWARF 行号表过期）→ `r`（会重建）；或编译没开 `-g` |
 | `:debug-start` 报 `Command not provided` | 该语言模板没有 adapter 命令（node 没探测到 js-debug）→ 按提示在 `languages.toml` 配 `command/args` |
@@ -334,7 +362,7 @@ helix.setup({
 | 变量只显示 200 个 | 分页：下面一行 `… 更多（start=200，按 l 加载）`，按 `l` 继续 |
 | `… （adapter 不支持分页…）` | 该 adapter 忽略 `start`，只能取到这一页 |
 | 状态栏消息一闪就没了 | 面板/插件也会写状态栏；关键信息看 `:debug-log` 或 Output |
-| 配置里写错 `[keys.xxx]` | 只会**警告并忽略那一段**（其余配置照常） |
+| 配置里写错 `keys.xxx`（legacy `[keys.xxx]`） | 只会**警告并忽略那一段**（其余配置照常） |
 
 ---
 
@@ -350,6 +378,6 @@ helix.setup({
 回面板      A-1 树 · A-2 底部 · :dapui-focus tree|bottom
 底部页      REPL(补全/历史/多行/C-l) · Output(流式构建/程序输出) · Breakpoints(d/c/l/e/Enter)
 诊断        :debug-log [N|clear] · :debug-sessions
-只读        :read-only [all] · [plugins.dapui] readonly_on_stop = "off"|"doc"|"all"
-改键        [keys.debug]（合并到内置表；提示自动跟随）
+只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"
+改键        setup.keys.debug（legacy [keys.debug]；合并到内置表，提示自动跟随）
 ```

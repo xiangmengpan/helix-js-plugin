@@ -20,8 +20,8 @@
 | [`plugin-vs-core.md`](plugin-vs-core.md) | 该插件化 vs 该留核心的判定清单 |
 | [`plugin-isolation.md`](plugin-isolation.md) | 第三方插件隔离设计方案（**未实现**） |
 | [`api/plugin.md`](api/plugin.md) | `:plugin` 管理器的 9 个操作与插件生命周期 |
-| [`api/config.md`](api/config.md) | 插件配置：`define_config` · `[plugins.<名>]` · `[plugins.<名>.keys]` |
-| [`config-precedence.md`](config-precedence.md) | 配置优先级：`config.toml` ↔ JS · `:config-reload` vs `:plugin-reload` |
+| [`api/config.md`](api/config.md) | 插件配置：`define_config` · `setup.plugins.<名>` · `setup.plugins.<名>.keys`（legacy `config.toml`） |
+| [`config-precedence.md`](config-precedence.md) | 配置优先级：`init.js setup` ↔ 运行期 JS · `:config-reload` vs `:plugin-reload` |
 | [`../plugins/helix.d.ts`](../plugins/helix.d.ts) | 类型定义（编辑器补全用） |
 
 ## 三、API 参考
@@ -63,6 +63,7 @@
 | 文档 | 内容 |
 |---|---|
 | [`dap-usage.md`](dap-usage.md) | DAP 调试使用说明 |
+| [`markdown-preview.md`](markdown-preview.md) | `:markdown-preview-float` / `:markdown-preview-pane` 预览 |
 | [`arsenal.md`](arsenal.md) | `:arsenal` 工具市场 |
 | [`server-manager.md`](server-manager.md) | **已废弃**：`:server` 前端已由 arsenal 取代；注册表 / 安装后端仍在用 |
 | [`releases.md`](releases.md) | 发布流程 |

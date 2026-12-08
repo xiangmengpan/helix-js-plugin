@@ -11,7 +11,7 @@
 `helix.keymap` 命名空间里有两套东西：
 
 - `list` / `lookup` / `layers`：**核心 keymap**，也就是 `:keys` 看到的那张表，
-  包含默认键位、用户 `[keys.*]` 覆盖和插件 `helix.map` 绑定。
+  包含默认键位、用户 `init.js` 的 `setup.keys.*` 覆盖（legacy `[keys.*]`）和插件 `helix.map` 绑定。
 - `scope` / `resolve` / `hints` / `scope_entries` / `unregister` / `active_scope`：
   **面板/弹窗的插件作用域键位**，只服务 `open_panel` / `open_popup` 的单键声明。
 
@@ -113,7 +113,7 @@ helix.keymap.scope_entries("filetree")
 // → [{ keys:"g", doc:"跳到顶部", command:null, owner:"filetree" }, ...]
 ```
 
-- 顺序与 `hints()` 一致：用户 `[plugins.<name>.keys]` 覆盖在前，插件声明表去重。
+- 顺序与 `hints()` 一致：用户 `setup.plugins.<name>.keys`（legacy `[plugins.<name>.keys]`）覆盖在前，插件声明表去重。
 - `command` 非空表示该键被用户覆盖成了命令；`action` 形式不在这个字段里。
 - `owner` 是 scope 注册者，便于 which-key 分组。
 - 仍然只支持单键 scope，不支持 `gg` 这类序列。
