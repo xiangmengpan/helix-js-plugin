@@ -525,7 +525,7 @@ pub(crate) fn with_theme_owners<T>(
 /// 键位属主((mode,key) → 插件名;`helix.map` 写,卸载读)
 pub(crate) fn with_keymap_owners<T>(
     st: &HostState,
-    f: impl FnOnce(&mut HashMap<(String, String), String>) -> T,
+    f: impl FnOnce(&mut HashMap<(String, String, String), String>) -> T,
 ) -> T {
     f(&mut st.keymap_owners.borrow_mut())
 }

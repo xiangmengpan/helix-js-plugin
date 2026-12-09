@@ -2036,6 +2036,20 @@ impl Document {
             .unwrap_or_else(|| self.config.load().path_completion)
     }
 
+    /// 第一个已初始化的语言服务器（`Arc`，供 `tokio::spawn` 的异步任务持有）。
+    ///
+    /// `helix.lsp.request` 需要 `'static` future，而 `language_servers()` 借的是
+    /// `&self`；这里把 `Arc` 克隆出来。
+    pub fn first_language_server(&self) -> Option<Arc<helix_lsp::Client>> {
+        self.language_config()?
+            .language_servers
+            .iter()
+            .find_map(|features| {
+                let ls = self.language_servers.get(&features.name)?;
+                ls.is_initialized().then(|| ls.clone())
+            })
+    }
+
     /// maintains the order as configured in the language_servers TOML array
     pub fn language_servers(&self) -> impl Iterator<Item = &helix_lsp::Client> {
         self.language_config().into_iter().flat_map(move |config| {

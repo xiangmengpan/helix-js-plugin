@@ -98,12 +98,26 @@ for (const layer of layers) {
 
 因此 `helix.keymap.*` 读到的是当前运行时表，不是启动时的旧快照。
 
+## 局部键位（filetype / buffer）
+
+```js
+helix.map("normal", "K", "rust-doc", { filetype: "rust" });
+helix.map("normal", "gd", "my-goto", { buffer: "/abs/path/main.rs" });
+helix.map("normal", "gd", "my-goto", { buffer: 12 });       // doc id
+helix.map("normal", "K", "", { filetype: "rust", unbind: true });
+```
+
+- 优先级：`buffer` > `filetype` > 全局；局部层只覆盖它声明的键，其余键仍回落到全局。
+- `filetype` 匹配 `doc.language_name()`（如 `rust` / `toml`），不是扩展名。
+- `buffer` 接受绝对路径或数字 doc id；buffer 关闭后该层自动回收。
+- `filetype` 与 `buffer` 互斥（同一次调用）。
+- 多键前缀仍按"起手那一层"解析：局部 `gd` 不会吞掉全局 `gg`。
+
 ## 限制
 
-- 只读；绑定/解绑仍用 `helix.map(mode, key, command)`。
+- `helix.keymap.list/lookup/layers` 只展开**全局**表（局部层暂不列入快照）。
 - 不暴露 `KeyTrie` / `KeyEvent` 裸对象，只给展开后的字符串与元数据。
-- 没有 buffer-local / window-local keymap；核心 keymap 仍是 per-mode 全局表。
-- 原生命令的执行不在这里，见 [`commands.md`](./commands.md) 的 Phase 3b 说明。
+- 原生命令的执行见 [`commands.md`](./commands.md)。
 
 
 ## 插件作用域结构化查询

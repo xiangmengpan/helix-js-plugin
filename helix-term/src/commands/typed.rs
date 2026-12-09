@@ -3446,6 +3446,52 @@ fn js_log_clear(
     Ok(())
 }
 
+/// `:js <expr>` —— 在活动插件宿主里求值，结果写状态栏。
+///
+/// 用户手输 ⇒ 信任上下文（`permissions::with_user_context`），fs/process 不询问。
+/// 引擎不能已借出 ⇒ 只在命令边界执行（命令行本来就是）。
+fn js_eval(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let expr = args.first().unwrap_or("").trim();
+    if expr.is_empty() {
+        return Err(anyhow!("用法: :js <expression>（例 :js helix.cwd()）"));
+    }
+    let out = helix_js::with_user_context(|| match cx.js.as_deref_mut() {
+        Some(host) => host.eval(expr),
+        None => helix_js::eval_active(expr),
+    });
+    match out {
+        Ok(text) => cx.editor.set_status(format!("= {text}")),
+        Err(err) => return Err(anyhow!("{err}")),
+    }
+    Ok(())
+}
+
+/// `:js-advice` —— 列出当前的 native advice / override（谁 advise 了谁）。
+fn js_advice(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let rows = match cx.js.as_deref() {
+        Some(host) => helix_js::advice::summary(host.state()),
+        None => Vec::new(),
+    };
+    if rows.is_empty() {
+        cx.editor.set_status("js-advice: 没有 advice / override");
+        return Ok(());
+    }
+    let mut text = String::from("native command advice\n");
+    for (command, phase, owner) in rows {
+        text.push_str(&format!(
+            "  {command:<28} {phase:<9} {}\n",
+            owner.as_deref().unwrap_or("<no owner>")
+        ));
+    }
+    show_scratch(cx, &text)
+}
+
 fn open_log(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());
@@ -5360,6 +5406,29 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         },
     },
     TypableCommand {
+        name: "js",
+        aliases: &[],
+        doc: "Evaluate a JavaScript expression in the plugin host and echo the result. Runs with user (trusted) permissions.",
+        fun: js_eval,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (1, Some(1)),
+            raw_after: Some(0),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "js-advice",
+        aliases: &[],
+        doc: "List native command advice/overrides (command, phase, owner).",
+        fun: js_advice,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
         name: "js-log",
         aliases: &[],
         doc: "Open the plugin log in a scratch buffer. Optional level (error|warn|info|debug) = at least that severe.",
@@ -5581,10 +5650,13 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "plugin-reload",
         aliases: &[],
-        doc: "Reload all loaded JavaScript plugins.",
+        doc: "Reload JavaScript plugins. With <name>: only that plugin (deps are not reloaded).",
         fun: plugin_reload,
         completer: CommandCompleter::none(),
-        signature: Signature::DEFAULT,
+        signature: Signature {
+            positionals: (0, Some(1)),
+            ..Signature::DEFAULT
+        },
     },
     TypableCommand {
         name: "plugin-unload",
@@ -6299,7 +6371,7 @@ pub(crate) fn apply_ui_requests(
                         }
                     };
                     helix_js::host::push_message(format!(
-                        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} providers / {} popups / {} panels",
+                        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} providers / {} advice / {} popups / {} panels",
                         report.name,
                         report.commands,
                         report.handlers,
@@ -6309,6 +6381,7 @@ pub(crate) fn apply_ui_requests(
                         report.themes,
                         report.vars,
                         report.providers,
+                        report.advice,
                         report.popups,
                         report.panels
                     ));
@@ -6452,13 +6525,61 @@ pub(crate) fn parse_plugin_binding(
 
 fn plugin_reload(
     cx: &mut compositor::Context,
-    _args: Args,
+    args: Args,
     event: PromptEvent,
 ) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());
     }
-    reload_plugins(cx.js.as_deref_mut(), cx.editor)
+    match args.first() {
+        None => reload_plugins(cx.js.as_deref_mut(), cx.editor),
+        Some(name) => reload_plugin_one(cx.js.as_deref_mut(), cx.editor, name),
+    }
+}
+
+/// `:plugin-reload <name>` —— 只重载一个插件。
+fn reload_plugin_one(
+    mut js: Option<&mut helix_js::host::JsHost>,
+    editor: &mut Editor,
+    name: &str,
+) -> anyhow::Result<()> {
+    let reloaded = match js.as_mut() {
+        Some(host) => {
+            let st = host.state();
+            helix_js::reload_one(&st, name)
+        }
+        None => {
+            let st = helix_js::host::state_handle_or_init();
+            helix_js::reload_one(&st, name)
+        }
+    };
+    match reloaded {
+        Ok(()) => {
+            let msgs = helix_js::take_messages();
+            if !msgs.is_empty() {
+                editor.set_status(msgs.join(" "));
+            }
+            if helix_js::take_theme_dirty() {
+                let overrides = helix_js::theme_overrides();
+                apply_theme_overrides(editor, Some(&overrides));
+            }
+            let cfg_errors = match js.as_deref() {
+                Some(host) => host.refresh_plugin_configs(),
+                None => helix_js::refresh_plugin_configs_or_init(),
+            };
+            apply_ui_requests(js, helix_js::take_ui_requests())?;
+            for e in cfg_errors {
+                editor.set_error(e);
+            }
+            editor.set_status(format!("plugin '{name}' reloaded"));
+            Ok(())
+        }
+        Err(err) => {
+            editor.set_error(format!("plugin-reload '{name}': {err}"));
+            apply_ui_requests(js, helix_js::take_ui_requests())?;
+            Ok(())
+        }
+    }
 }
 
 /// 热重载共享逻辑：reload_all → drain 消息/主题/UI 请求（:plugin-reload 与 :plugin reload 共用）
@@ -6841,7 +6962,7 @@ fn plugin_unload(
         }
     };
     helix_js::host::push_message(format!(
-        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} providers / {} popups / {} panels",
+        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} providers / {} advice / {} popups / {} panels",
         report.name,
         report.commands,
         report.handlers,
@@ -6851,6 +6972,7 @@ fn plugin_unload(
         report.themes,
         report.vars,
         report.providers,
+        report.advice,
         report.popups,
         report.panels
     ));

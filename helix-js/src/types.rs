@@ -6,6 +6,46 @@ use crate::picker::RowSpec;
 
 /// 一次文档变更的 (旧文本坐标, 新文本坐标)，均为 char 索引；doc-change 事件窗口内合并后序列化。
 pub type DocChange = ((usize, usize), (usize, usize));
+
+/// `helix.command.run` 要执行的原生命令种类。
+///
+/// 原生命令分两类：keymap 里的 static 命令（`move_char_left`）与 `:` 后面的
+/// typed 命令（`write`）。两者都在 `MappableCommand` 里，但解析表不同。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeCommandKind {
+    /// 先查 static，再查 typed（缺省）
+    Auto,
+    /// 只查 static；找不到就报错（不静默降到同名 typed）
+    Static,
+    /// 只查 typed（含 alias）
+    Typed,
+}
+
+/// `helix.set_option(path, value)` 入队的运行时配置写入。
+///
+/// 路径相对 `editor` 段（`"line-number"` / `"soft-wrap.enable"`）；值先转成 JSON
+/// 文本，由 Application 反序列化到 `EditorConfig`（`deny_unknown_fields` 会拒绝拼错）。
+#[derive(Debug, Clone)]
+pub struct SetOptionReq {
+    pub path: String,
+    /// `serde_json::to_string(value)`
+    pub value: String,
+}
+
+/// `helix.command.run("write")` 入队的原生命令。
+///
+/// **为什么入队**：native 命令需要完整的 `commands::Context`（含 `Jobs`），而
+/// `apply_ui_requests` 只有 `&mut JsHost`。由 Application 在命令边界用真实
+/// Context 执行（见 `Application::drain_native_commands`）。
+#[derive(Debug, Clone)]
+pub struct NativeCommandReq {
+    pub name: String,
+    /// typed 命令的参数串（`""` / `None` = 无参）
+    pub args: Option<String>,
+    pub kind: NativeCommandKind,
+    /// true = 跳过 advice（advice 的 `runOriginal` 用，避免无限递归）
+    pub raw: bool,
+}
 // ── UiRequest 的具名 payload(B-2)────────────────────────────────────────
 //
 // 每个变体的字段结构在此**各有一个名字**(`<变体>Req`),`UiRequest` 只负责"是哪件事"。
@@ -247,6 +287,9 @@ pub struct MapKeyReq {
     pub owner: Option<String>,
     /// 单条绑定覆盖说明；字符串命令默认取命令注册表 doc，inline 函数可用 options.doc。
     pub doc: Option<String>,
+    /// 局部作用域：`None` = 全局；`filetype:<语言名>`；`buffer:<绝对路径>` / `buffer:#<id>`。
+    /// 解析与优先级见 `helix-term/src/keymap.rs::Keymaps::get_for_doc`。
+    pub scope: Option<String>,
 }
 
 /// 打开原生终端面板：view_id 是面板 id（open_terminal 返回值，term_feed 按它路由），
@@ -1425,6 +1468,9 @@ pub struct PluginPermissions {
     /// 写文件(`write_file` 与插件自身文件的写入)
     #[serde(default)]
     pub fs_write: bool,
+    /// 驱动编辑器：执行原生命令、advice / override native 命令
+    #[serde(default)]
+    pub editor: bool,
 }
 
 impl PluginPermissions {
@@ -1439,6 +1485,7 @@ impl PluginPermissions {
             "process" => self.process,
             "fs_read" => self.fs_read,
             "fs_write" => self.fs_write,
+            "editor" => self.editor,
             _ => false,
         }
     }

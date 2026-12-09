@@ -42,6 +42,7 @@ pub(crate) fn handle_map_key(
         unbind,
         owner,
         doc,
+        scope,
     }: MapKeyReq,
 ) -> anyhow::Result<()> {
     // 键序列解析在 job 之前（可失败 → 调用方 set_error），闭包只捕获 owned 数据。
@@ -58,7 +59,12 @@ pub(crate) fn handle_map_key(
         };
         if unbind {
             // 解绑(dashboard 关屏时用)—— 真正的"摘叶",不是绑到 no_op ✗
-            view.keymaps.remove_binding(mode, &keys);
+            match scope.as_deref() {
+                Some(scope) if !scope.is_empty() => {
+                    view.keymaps.remove_local_binding(scope, mode, &keys)
+                }
+                _ => view.keymaps.remove_binding(mode, &keys),
+            }
             if let Some(js) = js {
                 js.cache_keymaps(&crate::keymap::serialize_keymaps());
             }
@@ -80,8 +86,15 @@ pub(crate) fn handle_map_key(
                 }
             }
         }
-        view.keymaps
-            .insert_binding_owned(mode, &keys, cmd, owner.as_deref());
+        match scope.as_deref() {
+            Some(scope) if !scope.is_empty() => {
+                view.keymaps
+                    .insert_local_binding(scope, mode, &keys, cmd, owner.as_deref())
+            }
+            _ => view
+                .keymaps
+                .insert_binding_owned(mode, &keys, cmd, owner.as_deref()),
+        }
         if let Some(js) = js {
             js.cache_keymaps(&crate::keymap::serialize_keymaps());
         }

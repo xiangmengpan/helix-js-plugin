@@ -9,7 +9,7 @@ use boa_engine::{Context, JsNativeError, JsString, JsValue};
 
 use crate::state::WakeSender;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LspMethod {
     Hover,
     Completion,
@@ -23,6 +23,11 @@ pub enum LspMethod {
     CodeActions,
     /// 执行选中的 code action(action JSON 走 params)
     ExecuteCodeAction,
+    /// 任意 LSP 请求（插件逃生通道）：method + 原始 params。
+    Custom {
+        method: String,
+        params: serde_json::Value,
+    },
 }
 
 #[derive(Debug)]
@@ -70,7 +75,8 @@ fn enqueue_lsp_request(
         _ => None,
     };
     // 各方法专属参数(校验失败 → TypeError,不入队)
-    let params: Option<serde_json::Value> = match method {
+    let params: Option<serde_json::Value> = match &method {
+        LspMethod::Custom { params, .. } => Some(params.clone()),
         LspMethod::Rename => {
             let name: String = args
                 .first()
@@ -179,6 +185,30 @@ pub(crate) fn js_lsp_execute_code_action(
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     enqueue_lsp_request(LspMethod::ExecuteCodeAction, args, ctx)
+}
+
+/// `helix.lsp.request(method, params?)` —— 任意 LSP 请求，Promise<原始 JSON | null>。
+pub(crate) fn js_lsp_request(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let method: String = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err("helix.lsp.request: method must be a string"))?;
+    if method.is_empty() {
+        return Err(crate::js_err("helix.lsp.request: method must not be empty"));
+    }
+    let params = match args.get(1) {
+        Some(v) if !v.is_null_or_undefined() => v
+            .to_json(ctx)
+            .map_err(|e| crate::js_err(format!("helix.lsp.request: params must be JSON: {e}")))?
+            .unwrap_or(serde_json::Value::Null),
+        _ => serde_json::Value::Null,
+    };
+    enqueue_lsp_request(LspMethod::Custom { method, params }, &[], ctx)
 }
 
 /// LSP 响应（helix-term 泵回结果用；与 ASYNC_EVENTS 同款 WakeSender 通道）

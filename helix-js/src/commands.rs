@@ -669,7 +669,7 @@ fn bind_manifest_keymaps(ctx: &mut Context, name: &str, manifest: &PluginStaticM
             continue;
         }
         let st = crate::host::host_state(ctx);
-        let slot = (km.mode.clone(), km.key.clone());
+        let slot = (String::new(), km.mode.clone(), km.key.clone());
         let already_bound = st
             .keymap_bindings
             .borrow()
@@ -698,6 +698,7 @@ fn bind_manifest_keymaps(ctx: &mut Context, name: &str, manifest: &PluginStaticM
                 unbind: false,
                 owner: Some(name.to_string()),
                 doc,
+                scope: None,
             }));
     }
 }
@@ -934,6 +935,7 @@ pub(crate) fn js_plugin(
                 process: flag("process"),
                 fs_read: flag("fs_read"),
                 fs_write: flag("fs_write"),
+                editor: flag("editor"),
             });
         }
     }
@@ -1428,16 +1430,64 @@ pub(crate) fn js_map(
     // 字符串命令默认带注册表 doc；inline 函数在上面的 options.doc 里已写进 command_docs。
     let doc = doc.or_else(|| crate::commands::command_doc(&command));
 
-    // 第 4 个可选参数:{ unbind: true } ⇒ 摘掉这条绑定(dashboard 关屏时用)✓
+    // 第 4 个可选参数:{ unbind: true } / { filetype: "rust" } / { buffer: "path" } ✓
     let unbind = options
+        .as_ref()
         .and_then(|o| o.get(JsString::from("unbind"), context).ok())
         .and_then(|v| v.as_boolean())
         .unwrap_or(false);
 
-    // 键位属主:按 (mode, key) 记,`:plugin-unload` 靠它对每条绑定入队解绑
+    // 局部作用域（A3）：filetype 优先于? 不 —— 两者都写是歧义，直接报错。
+    let filetype = match options
+        .as_ref()
+        .map(|o| o.get(JsString::from("filetype"), context))
+    {
+        Some(Ok(v)) if !v.is_undefined() && !v.is_null() => {
+            let ft: String = v
+                .try_js_into(context)
+                .map_err(|_| crate::js_err("helix.map: options.filetype must be a string"))?;
+            if ft.is_empty() {
+                return Err(crate::js_err(
+                    "helix.map: options.filetype must not be empty",
+                ));
+            }
+            Some(ft)
+        }
+        _ => None,
+    };
+    let buffer = match options
+        .as_ref()
+        .map(|o| o.get(JsString::from("buffer"), context))
+    {
+        Some(Ok(v)) if !v.is_undefined() && !v.is_null() => {
+            if v.is_string() {
+                Some(format!(
+                    "buffer:{}",
+                    v.try_js_into::<String>(context).map_err(|_| {
+                        crate::js_err("helix.map: options.buffer must be a path string or doc id")
+                    })?
+                ))
+            } else if let Some(id) = v.as_number() {
+                Some(format!("buffer:#{}", id as u64))
+            } else {
+                return Err(crate::js_err(
+                    "helix.map: options.buffer must be a path string or doc id",
+                ));
+            }
+        }
+        _ => None,
+    };
+    if filetype.is_some() && buffer.is_some() {
+        return Err(crate::js_err(
+            "helix.map: options.filetype and options.buffer are mutually exclusive",
+        ));
+    }
+    let scope = buffer.or_else(|| filetype.map(|ft| format!("filetype:{ft}")));
+
+    // 键位属主:按 (scope, mode, key) 记,`:plugin-unload` 靠它对每条绑定入队解绑
     let owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
     let st = crate::host::host_state(context);
-    let slot = (mode.clone(), key.clone());
+    let slot = (scope.clone().unwrap_or_default(), mode.clone(), key.clone());
     // 重放用：记下命令名（`keymap_owners` 只有属主，重建键位表时不够用）
     st.keymap_bindings.borrow_mut().remove(&slot);
     if !unbind {
@@ -1468,6 +1518,7 @@ pub(crate) fn js_map(
             unbind,
             owner: owner.clone(),
             doc: doc.clone(),
+            scope,
         }));
     Ok(JsValue::undefined())
 }
@@ -1570,7 +1621,10 @@ pub(crate) fn js_by_path(
 }
 
 /// 把 CommandContext 转成 JS 对象 { doc: { path, text }, cursor: { row, col }, selection: { anchor: {row,col}, head: {row,col} } }
-fn ctx_to_js(ctx: &CommandContext, engine: &mut Context) -> boa_engine::JsResult<JsValue> {
+pub(crate) fn ctx_to_js(
+    ctx: &CommandContext,
+    engine: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
     let doc = doc_to_js(ctx, engine)?;
     let anchor = ObjectInitializer::new(engine)
         .property(
@@ -3439,6 +3493,8 @@ pub struct UnloadReport {
     pub vars: usize,
     /// 回收的 `helix.content` provider 数
     pub providers: usize,
+    /// 回收的 native advice / override 条数（`helix.command.advise` 等）
+    pub advice: usize,
 }
 
 /// 由脚本 key 推出属主名(与 `reload_all` 同一规则:`a/plugin.js` → `a`,`x/y.js` → `y`)
@@ -3489,6 +3545,7 @@ pub fn unload_plugin(st: &HostState, name: &str) -> UnloadReport {
     report.scripts = forget_owned_scripts(name);
     report.vars = st.vars.borrow_mut().remove_owner(name);
     report.providers = crate::content_api::remove_owner(st, name);
+    report.advice = crate::advice::drop_owner(st, name);
     // lazy 状态：命令桩已随属主回收，这里只需清标记（否则重装后不会重新注册）
     crate::state::forget_lazy_plugin(st, name);
 
@@ -3620,14 +3677,23 @@ fn reclaim_owned_callbacks(
 ///
 /// 只有属主记录(`keymap_owners`)不够：重建需要**命令名**才知道要绑什么；
 /// 单条 `{doc}` 覆盖也必须一起记，否则 reload 后说明会退回命令注册表。
-pub type PluginKeyBinding = (String, String, String, Option<String>, Option<String>);
+/// `(scope, mode, key, command, owner, doc)`；scope 空串 = 全局。
+pub type PluginKeyBinding = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+);
 
 pub fn plugin_key_bindings(st: &HostState) -> Vec<PluginKeyBinding> {
     st.keymap_bindings
         .borrow()
         .iter()
-        .map(|((mode, key), (command, owner, doc))| {
+        .map(|((scope, mode, key), (command, owner, doc))| {
             (
+                scope.clone(),
                 mode.clone(),
                 key.clone(),
                 command.clone(),
@@ -3641,8 +3707,8 @@ pub fn plugin_key_bindings(st: &HostState) -> Vec<PluginKeyBinding> {
 /// 4) 该插件的每条键位入队解绑(term 侧 `remove_binding` 是真摘叶),返回条数
 fn unbind_owned_keymaps(st: &HostState, name: &str) -> usize {
     // 4) 键位:该插件的每条绑定都入队解绑(term 侧 remove_binding 是真摘叶)
-    let keys: Vec<(String, String)> = crate::state::with_keymap_owners(st, |m| {
-        let mine: Vec<(String, String)> = m
+    let keys: Vec<(String, String, String)> = crate::state::with_keymap_owners(st, |m| {
+        let mine: Vec<(String, String, String)> = m
             .iter()
             .filter(|(_, owner)| owner.as_str() == name)
             .map(|(k, _)| k.clone())
@@ -3652,7 +3718,7 @@ fn unbind_owned_keymaps(st: &HostState, name: &str) -> usize {
         }
         mine
     });
-    for (mode, key) in &keys {
+    for (scope, mode, key) in &keys {
         UI_REQUESTS
             .get()
             .unwrap()
@@ -3665,6 +3731,7 @@ fn unbind_owned_keymaps(st: &HostState, name: &str) -> usize {
                 unbind: true,
                 owner: Some(name.to_string()),
                 doc: None,
+                scope: (!scope.is_empty()).then(|| scope.clone()),
             }));
     }
     keys.len()
@@ -3714,6 +3781,72 @@ fn forget_owned_scripts(name: &str) -> usize {
         });
     }
     stale.len()
+}
+
+/// 只重载一个插件（`:plugin-reload <name>`）。
+///
+/// 语义：先按属主 `unload_plugin`（跑 `onUnload`、回收命令/事件/键位/advice…），
+/// 再把该插件名下的脚本从磁盘重读、重新 eval。**不自动重载依赖**（与 Emacs
+/// `load-file` 一致）；需要依赖也更新时用全量 `:plugin-reload`。
+pub fn reload_one(st: &HostState, name: &str) -> Result<()> {
+    crate::init();
+    let scripts: Vec<(String, String)> = crate::host::with_loaded_scripts(|s| {
+        s.iter()
+            .filter(|(k, _)| owner_of_script_key(k).as_deref() == Some(name))
+            .cloned()
+            .collect()
+    });
+    if scripts.is_empty() {
+        return Err(anyhow!("plugin-reload: '{name}' 没有已加载的脚本"));
+    }
+
+    unload_plugin(st, name);
+
+    // unload 会把清单里的条目摘掉；重新登记，保证下一次 reload / unload 仍认得它。
+    crate::host::with_loaded_scripts(|s| {
+        for (key, src) in &scripts {
+            if !s.iter().any(|(k, _)| k == key) {
+                s.push((key.clone(), src.clone()));
+            }
+        }
+    });
+
+    let mut errors: Vec<String> = Vec::new();
+    for (key, recorded) in &scripts {
+        let disk_src = if Path::new(key).is_absolute() {
+            std::fs::read_to_string(key).ok()
+        } else {
+            crate::state::resolve_plugin_path(key)
+                .filter(|p| p.is_file())
+                .and_then(|p| std::fs::read_to_string(p).ok())
+        };
+        let src = disk_src.as_deref().unwrap_or(recorded);
+        let owner = crate::permissions::plugin_name_from_key(key).or_else(|| {
+            std::path::Path::new(key)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+        });
+        let prev_owner = owner
+            .as_deref()
+            .map(|o| crate::permissions::set_current_owner(Some(o)));
+        let result = crate::state::with_engine(|engine| -> Result<()> {
+            eval_wrapped(engine, src)
+                .map(|_| ())
+                .map_err(|e| anyhow!("plugin reload '{key}' failed: {e}"))?;
+            Ok(())
+        });
+        if let Some(prev) = prev_owner {
+            crate::permissions::restore_owner(prev);
+        }
+        if let Err(e) = result {
+            errors.push(format!("{e}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow!("{}", errors.join("; ")))
+    }
 }
 
 /// 对**当前已知的所有属主**逐个 `unload_plugin`(`reload_all` 复用同一份清理逻辑)。
@@ -3848,7 +3981,8 @@ mod plugin_binding_record_tests {
 
         let recorded = plugin_key_bindings(&st);
         assert_eq!(recorded.len(), 1, "应记下一条: {recorded:?}");
-        let (mode, key, command, owner, doc) = recorded[0].clone();
+        let (scope, mode, key, command, owner, doc) = recorded[0].clone();
+        assert_eq!(scope, "", "默认绑定是全局作用域");
         assert_eq!((mode.as_str(), key.as_str()), ("normal", "gn"));
         assert_eq!(command, "wclose", "必须记下**命令名**（重放要用）");
         assert_eq!(
@@ -3863,9 +3997,9 @@ mod plugin_binding_record_tests {
         let recorded = plugin_key_bindings(&st);
         let gp = recorded
             .iter()
-            .find(|(_, key, _, _, _)| key == "gp")
+            .find(|(_, _, key, _, _, _)| key == "gp")
             .expect("gp recorded");
-        assert_eq!(gp.4.as_deref(), Some("重放说明"), "单条 doc 覆盖必须可重放");
+        assert_eq!(gp.5.as_deref(), Some("重放说明"), "单条 doc 覆盖必须可重放");
 
         // unbind ⇒ 记录一起清掉（否则 config-reload 会把已删的绑定又装回去）
         let _ = crate::take_ui_requests();

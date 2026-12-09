@@ -501,6 +501,41 @@ impl Client {
         }
     }
 
+    /// **任意 LSP 请求**（插件逃生通道）：`method` + 原始 params。
+    ///
+    /// 与 `call_with_timeout` 同一套请求 id / channel / timeout；区别只是 method
+    /// 不在编译期由 `R::METHOD` 决定。响应按原始 JSON 返回（不解析成 Rust 类型）。
+    pub fn raw_request(
+        &self,
+        method: String,
+        params: Value,
+    ) -> impl Future<Output = Result<Value>> {
+        let server_tx = self.server_tx.clone();
+        let id = self.next_request_id();
+        let request = jsonrpc::MethodCall {
+            jsonrpc: Some(jsonrpc::Version::V2),
+            id: id.clone(),
+            method,
+            params: Self::value_into_params(params),
+        };
+        let (tx, mut rx) = channel::<Result<Value>>(1);
+        let sent = server_tx
+            .send(Payload::Request {
+                chan: tx,
+                value: request,
+            })
+            .map_err(|e| Error::Other(e.into()));
+        let timeout_secs = self.req_timeout;
+        async move {
+            use std::time::Duration;
+            sent?;
+            tokio::time::timeout(Duration::from_secs(timeout_secs), rx.recv())
+                .await
+                .map_err(|_| Error::Timeout(id))?
+                .ok_or(Error::StreamClosed)?
+        }
+    }
+
     /// Send a RPC notification to the language server.
     pub fn notify<R: lsp::notification::Notification>(&self, params: R::Params)
     where

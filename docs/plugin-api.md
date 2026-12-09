@@ -296,7 +296,8 @@ helix.statusline_segment("dap", ctx);   // → 段函数结果，原样当段用
 `helix.window.*`（ref/describe/focus/set_buffer/selection/set_selection）与
 `helix.pane.ref/describe`，并用窗口快照打通 buffer↔window↔pane 关系。Phase 3 增加
 `helix.command.list/get/define/override/run`：native 命令可列出/查询，JS 命令可定义、
-覆盖和执行；native 命令的 `run`/`override` 留给 Phase 3b。Phase 4 增加
+覆盖和执行；`run` 也接受 native 命令（入队，命令边界执行）。`advise/unadvise/override_native/advice_list`
+给命令加 before/after 或替换（`runOriginal()` 以 raw 重新入队）。Phase 4 增加
 `helix.keymap.list/lookup/layers`：只读展开核心 keymap，支持按模式/键序列查询、
 按 owner 分层统计；写绑定仍走 `helix.map`。Phase 5 增加
 `helix.var.get/set/unset/list/ref`：`global` / `buffer` / `window` / `pane` /
@@ -345,7 +346,7 @@ terminal/panel 返回 null。
 
 ### LSP
 
-`helix.lsp.hover/completion/goto_definition/document_symbols`(查询)+ `format/rename/code_actions/execute_code_action`(编辑,自动应用)。返回 LSP 协议原始 JSON;失败 resolve null 不悬挂;超时(默认 20s)reject。
+`helix.lsp.hover/completion/goto_definition/document_symbols`(查询)+ `format/rename/code_actions/execute_code_action`(编辑,自动应用)+ `request(method, params?)`(任意 LSP 请求的逃生通道)。返回 LSP 协议原始 JSON;失败 resolve null 不悬挂;超时(默认 20s)reject。
 
 - 优点:查询/编辑全链路;`path` 便利字段;版本校验(rename)。
 - 局限:execute 冻结主线程;format 不校验版本。
@@ -453,7 +454,15 @@ helix.term_list()                        // [{view_id, cmd}] 当前终端
 helix.term_close(view_id)                // 按 id 关闭终端
 helix.term_resize(id, rows, cols)               // pty TIOCSWINSZ,Unix
 helix.on(event, fn)                             // 21 个事件见下方"命名空间与事件索引"
-helix.map(mode, key, commandOrFn)
+helix.map(mode, key, commandOrFn)                // options: { doc?, unbind?, filetype?, buffer? }
+helix.cmd(name, args?)                          // 执行 native 命令（入队，命令边界执行）
+helix.key(name)                                 // 只执行 static 命令
+helix.command.advise(name, { before?, after? }) -> id
+helix.command.unadvise(name, id) -> boolean
+helix.command.override_native(name, fn)         // fn(ctx, runOriginal)
+helix.command.advice_list()                     // [{command, phase, owner}]
+helix.get_option(path)                          // editor.* 运行时配置
+helix.set_option(path, value)                   // 入队，下一帧生效
 helix.set_cursor(row, col)
 helix.set_selection(ar, ac, hr, hc)
 helix.set_input_value(popup_id, node_id, value)   // 强制改 input 值(光标置末尾)
@@ -473,6 +482,7 @@ helix.lsp.format() -> Promise                    // → {applied:true} | null(�
 helix.lsp.rename(newName) -> Promise             // → {applied:true,files:n} | null(自动应用)
 helix.lsp.code_actions([{ row, col }]) -> Promise // → CodeAction[] | null
 helix.lsp.execute_code_action(action) -> Promise // → {applied:true} | null(自动应用)
+helix.lsp.request(method, params?) -> Promise     // → 任意 LSP 请求的原始 JSON | null
 helix.el(type, arg, opts)                       // text|row|col|scroll|button|input
 helix.open_terminal({ cmd, side, size, onExit? }) -> view_id
 helix.set_terminal_mode(view_id, "dock"|"fullscreen"|"floating"|"minimized")
@@ -672,6 +682,7 @@ helix.plugin("my-plugin", {
 | `process` | `helix.run` / `helix.run_async` / `helix.spawn` / **`helix.open_terminal`** / **`helix.server.*`**(list/search/install/update/remove/status/doctor/log/task/rows) | 调 git / rg / 起 shell 终端;**安装/升级/卸载工具**(下载 + 写盘 + 改写 `languages.toml`,rows 还会探测版本起子进程) |
 | `fs_read` | `helix.read_file` / `helix.read_file_async` / `helix.read_dir` / **`helix.stat_async` / `helix.glob_async` / `helix.read_tree` / `helix.watch`** | 读配置、列目录、读项目文件;监听文件变化 |
 | `fs_write` | `helix.write_file` / `helix.write_file_async` / `helix.write_plugin_file` / **`helix.copy_plugin_file`** / **`helix.remove_plugin_file`** | 写缓存/状态文件、插件自更新、安装带二进制资源的插件 |
+| `editor` | `helix.command.run`(native) / `helix.cmd` / `helix.key` / `helix.command.advise` / `unadvise` / `override_native` / `helix.set_option` | 调核心命令、给命令加前后逻辑、在指定条件下拦截命令、运行时改 `editor.*` |
 
 `helix.write_plugin_file` 是**限域**写作(只能写自己插件目录下的相对路径),但仍属 `fs_write`。
 `helix.copy_plugin_file(src, rel)` 是同一限域下的**字节级**复制（需要 `fs_read` + `fs_write`），
@@ -695,7 +706,7 @@ helix.plugin("my-plugin", {
 
 ```
 :js-permission list                     // 声明 / 待授权 / 已记住的决定(已允许·已拒绝)
-:js-permission allow <plugin> <cap>     // 记住"允许"(cap ∈ process / fs_read / fs_write)
+:js-permission allow <plugin> <cap>     // 记住"允许"(cap ∈ process / fs_read / fs_write / editor)
 :js-permission deny  <plugin> <cap>     // 记住"拒绝"
 ```
 
@@ -724,7 +735,7 @@ async function refreshGit(path) {
 }
 ```
 
-`helix.permissions()` 返回 `{ process, fs_read, fs_write }`,语义 = "**不问就放行吗**":
+`helix.permissions()` 返回 `{ process, fs_read, fs_write, editor }`,语义 = "**不问就放行吗**":
 内置插件三项都是 `true`;其余看 `permissions` 声明或**已记住的决定**
 (未声明 / 未决定 ⇒ `false`,因为那次调用会被问一次;无属主 ⇒ 全 `false`)。
 

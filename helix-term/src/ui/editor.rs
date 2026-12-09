@@ -1046,7 +1046,21 @@ impl EditorView {
         }
 
         self.pseudo_pending.extend(self.keymaps.pending());
-        let key_result = self.keymaps.get(mode, event);
+        let (doc_id, doc_path, filetype) = {
+            let (_, doc) = current_ref!(cxt.editor);
+            (
+                Some(doc.id().as_u64()),
+                doc.path().map(|p| p.to_string_lossy().into_owned()),
+                doc.language_name().map(str::to_string),
+            )
+        };
+        let key_result = self.keymaps.get_for_doc(
+            mode,
+            event,
+            doc_id,
+            doc_path.as_deref(),
+            filetype.as_deref(),
+        );
         cxt.editor.autoinfo = self.keymaps.sticky().and_then(|node| node.hint_info());
 
         let mut execute_command = |command: &commands::MappableCommand| {

@@ -1,11 +1,10 @@
-# API:命令注册表（Phase 3）
+# API:命令注册表
 
 > 详细参考。总览见 [`docs/plugin-api.md`](../plugin-api.md)。
 >
-> **状态**：Phase 3 提供 native 命令的只读清单，以及 JS 命令的
-> `define` / `override` / `run`。native 命令的执行（`run`）和覆盖
-> （`override`）还没有开放，属于 Phase 3b；不要把它当成“所有 Rust 命令
-> 都能从 JS 动态替换”。
+> **状态**：native 命令可 `list` / `get` / **`run`**（入队，命令边界执行），
+> 并可 `advise` / `override_native`。JS 命令仍走 `define` / `override` / `run`。
+> 同步 `around` 不在本版本（`runOriginal()` 是重新入队，见下）。
 
 ## 目标
 
@@ -59,41 +58,66 @@ helix.command.override("my-command", (ctx) => {
 - 函数参数收到的 `ctx` 与 `helix.register_command` 一致；
 - 命令的 owner 绑定与插件卸载回收沿用现有实现。
 
-## 执行 JS 命令
+## 执行命令
 
 ```js
+// JS 命令：同步执行
 helix.command.run("my-command");
+helix.command.run("my-command", { path: "/tmp/a.txt", text: "abc" });
 
-helix.command.run("my-command", {
-  path: "/tmp/a.txt",
-  text: "abc",
-  cursor: 1,
-  selection: 1,
+// native 命令：入队，命令边界执行（不等待完成）
+helix.command.run("write");
+helix.command.run("write", { args: "a.txt" });
+helix.command.run("move_char_left");           // static
+helix.key("normal_mode");                       // 只要 static 时
+helix.cmd("open", "src/main.rs");               // typed + args 语法糖
+```
+
+native 命令需要完整的 `commands::Context`（含 `Jobs`），`apply_ui_requests`
+拿不到；所以它是**入队**，由 `Application::drain_native_commands` 在命令边界
+用真实 Context 执行：
+
+- 结果/错误进状态栏 + `:js-log`；
+- 深度上限 8，防插件互相触发导致无限循环；
+- 需要"调用自身"时用 `{ raw: true }`（跳过 advice）。
+
+## advice / override native
+
+```js
+const id = helix.command.advise("write", {
+  before: (ctx) => helix.log("about to write " + ctx.path),
+  after: (ctx, { ok }) => helix.log("write ok=" + ok),
+});
+
+helix.command.unadvise("write", id);
+
+helix.command.override_native("write", (ctx, runOriginal) => {
+  if (ctx.text.trim() === "") {
+    helix.echo("refuse to write empty file");
+    return;
+  }
+  runOriginal();   // 原命令以 raw 重新入队，下一拍执行
 });
 ```
 
-`run` 只执行 JS 命令。native 命令（例如 `write`、`open`）暂时会明确报错：
-
-```text
-helix.command.run: native command 'write' cannot be run through
-helix.command.run yet (Phase 3b)
-```
-
-原因是 native 命令需要完整的 `commands::Context`（含 `Jobs`），而当前
-`apply_ui_requests` 只有 `Option<&mut JsHost>`，不能安全地构造它。Phase 3b
-会在 Application 层加一个命令执行器，而不是改 `apply_ui_requests` 的签名。
+- `before` 按注册顺序，`after` 逆序；单个回调抛错只进 `:js-log`/状态栏。
+- `override` 每命令一个；替换后不再执行原命令（除非回调自己调 `runOriginal()`）。
+- `runOriginal()` **不是同步 around**：它把原命令入队，当前 JS 栈退出后执行。
+- `:js-advice` 列出当前的 advice / override。
+- 需要 `editor` 能力（`:js-permission`）；内置插件自动放行。
 
 ## 与旧 API 的关系
 
 - `helix.register_command(name, fn, doc?)` 保持原行为；
 - `helix.run_command(name, ctx?)` 仍然只运行 JS 命令；
 - `helix.command.define` 是 `register_command` 的带返回值封装；
-- `helix.command.run` 是 `run_command` 的带 native 检查的封装；
+- `helix.command.run` 支持 native（入队）与 JS 命令（同步）；
 - `helix.command.list` 不会列出 `helix.map` 生成的隐藏 `__mapped_*` 命令。
 
 ## 限制
 
-- native 命令只能 `list` / `get`，不能 `run` / `override`（Phase 3b）；
+- native 命令的 `run` 是**异步**的（下一拍执行），不能靠返回值拿结果；
+- `override_native` 没有同步 around；需要"执行原命令之后再做事"用 `after`；
 - 不暴露 `MappableCommand` / `TypableCommand` / keymap 内部结构；
 - 没有命令参数补全、命令历史或动态重绑能力；
 - 没有 native 命令的 `owner`（它们不属于某个插件）；

@@ -39,6 +39,20 @@ await helix.lsp.execute_code_action(actions[0]); // → { applied: true } 或 nu
 - 无 server/能力不支持/请求失败/协议错误 → resolve null;超时 = 语言服务器 `timeout` 配置(默认 20s)到时 reject `Error`——promise 不悬挂。
 - format 不校验文档版本(插件用 await 时序控制);rename 校验版本(过期 → null);format 仅全文档。
 
+### 任意 LSP 请求（逃生通道）
+
+```js
+const hints = await helix.lsp.request("textDocument/inlayHint", {
+  textDocument: { uri },
+  range,
+});
+```
+
+- 第一个参是 method 字符串（原样发给 server）；第二个是原始 params（JSON 可序列化）。
+- 不走 capabilities / `LanguageServerFeature` 白名单；没有已初始化的 server → `null`。
+- 响应是 LSP 协议原始 JSON；超时/连接错误 → `reject(Error)`。
+- 用于还没封装成固定方法的特性（inlay hint、code lens、自定义扩展）。
+
 ### 空/错语义
 
 | 情形 | 行为 |

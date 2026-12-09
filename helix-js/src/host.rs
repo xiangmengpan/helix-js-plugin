@@ -34,8 +34,8 @@
 pub(crate) type ComponentStateMap = HashMap<u64, Box<dyn Fn(u64) -> String>>;
 
 use crate::types::{
-    CursorRequest, DecorationRequest, DocSnapshot, Edit, NodeHandlers, PopupCallbacks,
-    TermCallbacks, UiRequest,
+    CursorRequest, DecorationRequest, DocSnapshot, Edit, NativeCommandReq, NodeHandlers,
+    PopupCallbacks, TermCallbacks, UiRequest,
 };
 use boa_engine::builtins::promise::ResolvingFunctions;
 use boa_engine::{Context, JsValue};
@@ -82,6 +82,17 @@ pub struct HostState {
     pub(crate) windows: RefCell<String>,
     /// 原生命令元数据 JSON（启动时注入一次；`helix.command.*` 读取）。
     pub(crate) native_commands: RefCell<String>,
+    /// 待执行的**原生命令**队列（`helix.command.run` / `helix.cmd` 产生）。
+    ///
+    /// 入队而不是当场执行：native 命令需要 `commands::Context`（含 `Jobs`），
+    /// JS 回调里拿不到；由 Application 在命令边界 drain。
+    pub(crate) native_command_queue: RefCell<Vec<NativeCommandReq>>,
+    /// `helix.set_option` 的待写入队列（Application 在命令边界应用）。
+    pub(crate) option_writes: RefCell<Vec<crate::types::SetOptionReq>>,
+    /// `editor` 段配置的 JSON 快照（`helix.get_option` 同步读取）。
+    pub(crate) config_snapshot: RefCell<String>,
+    /// 原生命令的 advice / override 注册表。
+    pub(crate) advice: RefCell<crate::advice::AdviceRegistry>,
     /// 核心 keymap 展开快照 JSON；`helix.keymap.list/lookup/layers` 读取。
     pub(crate) keymaps: RefCell<String>,
     /// 内容提供者注册表（`helix.content.register_provider`）。核心不硬编码插件键位。
@@ -138,10 +149,10 @@ pub struct HostState {
     ///
     /// 比 `keymap_owners` 多存了命令名：`:config-reload` 会重建键位表，
     /// 重建后要**重放**插件的 `helix.map`（早先是"启动快照"，改完必须重启才生效）。
-    pub(crate) keymap_bindings: RefCell<HashMap<(String, String), KeymapBindingRecord>>,
+    pub(crate) keymap_bindings: RefCell<HashMap<(String, String, String), KeymapBindingRecord>>,
 
     /// 键位绑定的属主((mode, key) → 插件名)。卸载时对每条入队 `MapKey{unbind}`。
-    pub(crate) keymap_owners: RefCell<HashMap<(String, String), String>>,
+    pub(crate) keymap_owners: RefCell<HashMap<(String, String, String), String>>,
 
     /// manifest 的 `onUnload` 回调(插件名 → 函数)。**不放进 `PluginManifest`**:那个结构体
     /// 派生了 `PartialEq/Eq`,塞 `JsValue` 会破掉(`JsValue` 无 `Eq`)。
@@ -389,6 +400,10 @@ impl JsHost {
             buffers: RefCell::new(String::new()),
             windows: RefCell::new(String::new()),
             native_commands: RefCell::new(String::new()),
+            native_command_queue: RefCell::new(Vec::new()),
+            option_writes: RefCell::new(Vec::new()),
+            config_snapshot: RefCell::new(String::new()),
+            advice: RefCell::new(crate::advice::AdviceRegistry::default()),
             keymaps: RefCell::new(String::new()),
             content_providers: RefCell::new(Vec::new()),
             folds: RefCell::new(String::new()),
@@ -959,6 +974,36 @@ impl JsHost {
         crate::state::cache_native_commands(self.state(), json);
     }
 
+    /// 取走待执行的原生命令（Application 在命令边界调用）。
+    pub fn take_native_commands(&self) -> Vec<NativeCommandReq> {
+        std::mem::take(&mut *self.native_command_queue.borrow_mut())
+    }
+
+    /// 取走待应用的运行时选项写入。
+    pub fn take_option_writes(&self) -> Vec<crate::types::SetOptionReq> {
+        std::mem::take(&mut *self.option_writes.borrow_mut())
+    }
+
+    /// 推 `editor` 段配置的 JSON 快照（启动 / config-reload / set_option 后）。
+    pub fn cache_config(&mut self, json: &str) {
+        *self.config_snapshot.borrow_mut() = json.to_string();
+    }
+
+    /// `:js <expr>` —— 在**这个宿主**的引擎里求值并返回字符串结果。
+    ///
+    /// 只在命令/事件边界调用（引擎不能已经借出）；对象结果用 `toString`
+    /// （要 JSON 就自己写 `JSON.stringify(...)`）。
+    pub fn eval(&mut self, expr: &str) -> Result<String, String> {
+        let mut engine = self.engine.borrow_mut();
+        let value = engine
+            .eval(boa_engine::Source::from_bytes(expr))
+            .map_err(|e| format!("{e}"))?;
+        value
+            .to_string(&mut engine)
+            .map(|s| s.to_std_string_escaped())
+            .map_err(|e| format!("{e}"))
+    }
+
     /// 启动、config reload、插件 MapKey 后推核心 keymap 快照。
     pub fn cache_keymaps(&mut self, json: &str) {
         crate::state::cache_keymaps(self.state(), json);
@@ -1339,6 +1384,19 @@ pub(crate) fn with_engine<T>(f: impl FnOnce(&mut Context) -> T) -> T {
             "helix-js: engine used again while already borrowed \
              (同一线程在 JS 调用树内重入;见 commands.rs 里 helix.load 的注释)"
         ),
+    })
+}
+
+/// `:js <expr>` 的宿主无关入口（`cx.js` 缺失时兜底；多数场景用 [`JsHost::eval`]）。
+pub fn eval_active(expr: &str) -> Result<String, String> {
+    with_engine(|engine| {
+        let value = engine
+            .eval(boa_engine::Source::from_bytes(expr))
+            .map_err(|e| format!("{e}"))?;
+        value
+            .to_string(engine)
+            .map(|s| s.to_std_string_escaped())
+            .map_err(|e| format!("{e}"))
     })
 }
 

@@ -89,6 +89,8 @@ pub const CAP_PROCESS: &str = "process";
 pub const CAP_FS_READ: &str = "fs_read";
 /// 能力名:写文件(`write_file` 与插件自身文件的写入)
 pub const CAP_FS_WRITE: &str = "fs_write";
+/// 能力名:驱动编辑器 —— 执行原生命令、给命令加 advice / override。
+pub const CAP_EDITOR: &str = "editor";
 
 /// 授权状态(C-2):记住的决定 + 待询问列表。按宿主隔离。
 #[derive(Debug, Default)]
@@ -287,6 +289,20 @@ pub(crate) fn set_current_owner(name: Option<&str>) -> Option<String> {
         s.current = name.map(str::to_string);
         prev
     })
+}
+
+/// `:js <expr>` 的信任上下文：用户**手输**的表达式不受插件 manifest 约束。
+/// 执行期间把属主临时设为内置的 `user`（fs/process 全部放行）。
+pub fn with_user_context<T>(f: impl FnOnce() -> T) -> T {
+    let prev = with_state(|s| {
+        let prev = s.current.clone();
+        s.current = Some("user".to_string());
+        s.builtin.entry("user".to_string()).or_insert(true);
+        prev
+    });
+    let out = f();
+    with_state(|s| s.current = prev);
+    out
 }
 
 /// 恢复属主
@@ -763,6 +779,11 @@ pub(crate) fn js_permissions(
                 flag(CAP_FS_WRITE),
                 Attribute::all(),
             )
+            .property(
+                JsString::from(CAP_EDITOR),
+                flag(CAP_EDITOR),
+                Attribute::all(),
+            )
             .build(),
     ))
 }
@@ -793,6 +814,7 @@ mod tests {
             process,
             fs_read,
             fs_write,
+            editor: false,
         }
     }
 
@@ -869,6 +891,7 @@ mod tests {
             process: false,
             fs_read: true,
             fs_write: false,
+            editor: false,
         };
         assert!(only_read.allows(CAP_FS_READ));
         assert!(!only_read.allows(CAP_FS_WRITE));

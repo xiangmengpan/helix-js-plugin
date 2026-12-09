@@ -113,6 +113,8 @@
 | `:config-explain` | Explain the final value and source of a config path, e.g. :config-explain editor.scrolloff. |
 | `:config-migrate` | Preview helix.setup({...}) for the current config, or write it to init.js with `write`. |
 | `:log-open` | Open the helix log file. |
+| `:js` | Evaluate a JavaScript expression in the plugin host and echo the result. Runs with user (trusted) permissions. |
+| `:js-advice` | List native command advice/overrides (command, phase, owner). |
 | `:js-log` | Open the plugin log in a scratch buffer. Optional level (error|warn|info|debug) = at least that severe. |
 | `:js-log-clear` | Clear the plugin log buffer. |
 | `:insert-output` | Run shell command, inserting output before each selection. |
@@ -135,7 +137,7 @@
 | `:workspace-untrust` | Revoke the current workspace's trust grant or exclusion. |
 | `:workspace-exclude` | Mark the current workspace as never-prompt. Never prompts for trust again. |
 | `:layout` | Save/load named layouts (save <name>|load <name>|list|delete <name>). |
-| `:plugin-reload` | Reload all loaded JavaScript plugins. |
+| `:plugin-reload` | Reload JavaScript plugins. With <name>: only that plugin (deps are not reloaded). |
 | `:plugin-unload` | Unload a single JavaScript plugin (its commands/keymaps/hooks/theme overrides go away). |
 | `:plugin-load` | Load a JavaScript plugin file. |
 | `:server` | Manage LSP/DAP/linter/formatter servers (list|search|install|update|remove|status); sources from [server-manager.registry] config. |

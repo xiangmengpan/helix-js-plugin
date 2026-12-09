@@ -372,6 +372,13 @@ pub struct Keymaps {
     /// 说清"被谁抢了"。与 `helix-js` 的 `keymap_owners`（按 `(mode, 原始键串)` 记、
     /// 只服务 `:plugin-unload` 的解绑）是两份数据：这里要的是**解析后**的键序列。
     owners: std::sync::Mutex<HashMap<(Mode, Vec<KeyEvent>), String>>,
+    /// `filetype:<语言>` 局部键位（A3）。值是该作用域下每个 mode 的 trie。
+    local_filetype: std::sync::Mutex<HashMap<String, HashMap<Mode, KeyTrie>>>,
+    /// `buffer:<path>` / `buffer:#<id>` 局部键位。
+    local_buffer: std::sync::Mutex<HashMap<String, HashMap<Mode, KeyTrie>>>,
+    /// `(doc_id, mode, filetype)` → 合并后的 trie（全局 + filetype + buffer）。
+    /// 局部绑定变更时整体清空（键位变更是低频操作）。
+    merged_cache: std::sync::Mutex<HashMap<(u64, Mode, Option<String>), Arc<KeyTrie>>>,
 }
 
 /// 一条可枚举的 keymap 绑定（`:keys` 与 JS `helix.keymap.*` 共用）。
@@ -403,6 +410,9 @@ impl Keymaps {
             state: Vec::new(),
             sticky: None,
             owners: std::sync::Mutex::new(HashMap::new()),
+            local_filetype: std::sync::Mutex::new(HashMap::new()),
+            local_buffer: std::sync::Mutex::new(HashMap::new()),
+            merged_cache: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -417,6 +427,17 @@ impl Keymaps {
     }
 
     /// 同上，但记下**属主**（插件名）并在 `:keys` 里标注。
+    /// 把一条 `keys → command` 包成链式 `KeyTrie`（前缀节点用 `node_name` 标属主）。
+    fn binding_trie(keys: &[KeyEvent], command: MappableCommand, node_name: &str) -> KeyTrie {
+        let mut trie = KeyTrie::MappableCommand(command);
+        for key in keys.iter().rev() {
+            let mut map = IndexMap::new();
+            map.insert(*key, trie);
+            trie = KeyTrie::Node(KeyTrieNode::new(node_name, map));
+        }
+        trie
+    }
+
     pub fn insert_binding_owned(
         &self,
         mode: Mode,
@@ -424,15 +445,9 @@ impl Keymaps {
         command: MappableCommand,
         owner: Option<&str>,
     ) {
-        let mut trie = KeyTrie::MappableCommand(command);
         // 插件前缀可读性：有 owner 用插件名，否则留空由提示层显示 [prefix]。
         // 以前统一叫 "plugin-map"，which-key 所有插件前缀都长一样。
-        let node_name = owner.unwrap_or("");
-        for key in keys.iter().rev() {
-            let mut map = IndexMap::new();
-            map.insert(*key, trie);
-            trie = KeyTrie::Node(KeyTrieNode::new(node_name, map));
-        }
+        let trie = Self::binding_trie(keys, command, owner.unwrap_or(""));
         let mut current = (**self.map.load()).clone();
         merge_keys(&mut current, HashMap::from([(mode, trie)]));
         self.map.store(Arc::new(current.clone()));
@@ -452,6 +467,199 @@ impl Keymaps {
         }
         crate::keymap::set_runtime_keymaps(&current);
         crate::keymap::set_plugin_owner(mode, &crate::keymap::sequence_label(keys), owner);
+    }
+
+    /// 插入一条**局部**绑定（`filetype:<语言>` / `buffer:<路径|#id>`）。
+    ///
+    /// 局部层只覆盖它声明的键，其余键仍回落到全局（合并 trie，不是整体替换）。
+    pub fn insert_local_binding(
+        &self,
+        scope: &str,
+        mode: Mode,
+        keys: &[KeyEvent],
+        command: MappableCommand,
+        owner: Option<&str>,
+    ) {
+        let trie = Self::binding_trie(keys, command, owner.unwrap_or(""));
+        if let Some(ft) = scope.strip_prefix("filetype:") {
+            let mut map = self
+                .local_filetype
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            merge_local(&mut map, ft, mode, trie);
+        } else if let Some(buf) = scope.strip_prefix("buffer:") {
+            let mut map = self.local_buffer.lock().unwrap_or_else(|e| e.into_inner());
+            merge_local(&mut map, buf, mode, trie);
+        } else {
+            log::warn!("insert_local_binding: 未知 scope {scope:?}（忽略）");
+            return;
+        }
+        self.clear_merged_cache();
+    }
+
+    /// 摘除一条局部绑定（不存在 ⇒ 幂等）。
+    pub fn remove_local_binding(&self, scope: &str, mode: Mode, keys: &[KeyEvent]) {
+        if let Some(ft) = scope.strip_prefix("filetype:") {
+            let mut map = self
+                .local_filetype
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(modes) = map.get_mut(ft) {
+                if let Some(trie) = modes.get_mut(&mode) {
+                    Self::remove_from_trie(trie, keys);
+                }
+                if modes.get(&mode).is_some_and(trie_is_empty) {
+                    modes.remove(&mode);
+                }
+                if modes.is_empty() {
+                    map.remove(ft);
+                }
+            }
+        } else if let Some(buf) = scope.strip_prefix("buffer:") {
+            let mut map = self.local_buffer.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(modes) = map.get_mut(buf) {
+                if let Some(trie) = modes.get_mut(&mode) {
+                    Self::remove_from_trie(trie, keys);
+                }
+                if modes.get(&mode).is_some_and(trie_is_empty) {
+                    modes.remove(&mode);
+                }
+                if modes.is_empty() {
+                    map.remove(buf);
+                }
+            }
+        }
+        self.clear_merged_cache();
+    }
+
+    /// buffer 关闭时清掉它的局部键位（`buffer:#<id>` 与 `buffer:<path>` 都清）。
+    pub fn drop_buffer_scope(&self, id: u64, path: Option<&str>) {
+        let mut map = self.local_buffer.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&format!("#{id}"));
+        if let Some(path) = path {
+            map.remove(path);
+        }
+        drop(map);
+        self.clear_merged_cache();
+    }
+
+    fn clear_merged_cache(&self) {
+        self.merged_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    /// 是否有任何局部键位（`get_for_doc` 的快路径判断）。
+    pub fn has_local_scopes(&self) -> bool {
+        self.has_local()
+    }
+
+    /// 回收已关闭 buffer 的局部键位（路径或 `#id` 两种 scope）。
+    /// 返回是否真的删了东西（调用方据此刷新 `:keys` 快照）。
+    pub fn prune_buffer_scopes(
+        &self,
+        open_ids: &std::collections::HashSet<u64>,
+        open_paths: &std::collections::HashSet<String>,
+    ) -> bool {
+        let mut map = self.local_buffer.lock().unwrap_or_else(|e| e.into_inner());
+        let before = map.len();
+        map.retain(|scope, _| match scope.strip_prefix('#') {
+            Some(id) => id
+                .parse::<u64>()
+                .map(|id| open_ids.contains(&id))
+                .unwrap_or(false),
+            None => open_paths.contains(scope),
+        });
+        let changed = map.len() != before;
+        drop(map);
+        if changed {
+            self.clear_merged_cache();
+        }
+        changed
+    }
+
+    fn has_local(&self) -> bool {
+        !self
+            .local_filetype
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+            || !self
+                .local_buffer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+    }
+
+    /// 取 `(全局 + filetype + buffer)` 合并后的 trie（按 doc 缓存）。
+    fn merged_for(
+        &self,
+        doc_id: Option<u64>,
+        doc_path: Option<&str>,
+        filetype: Option<&str>,
+        mode: Mode,
+    ) -> Arc<KeyTrie> {
+        let cache_key = (doc_id.unwrap_or(0), mode, filetype.map(str::to_string));
+        if let Some(hit) = self
+            .merged_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&cache_key)
+            .cloned()
+        {
+            return hit;
+        }
+
+        let global = self.map.load();
+        let mut trie = global
+            .get(&mode)
+            .cloned()
+            .unwrap_or_else(|| KeyTrie::Node(KeyTrieNode::default()));
+
+        if let Some(ft) = filetype {
+            if let Some(local) = self
+                .local_filetype
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(ft)
+                .and_then(|m| m.get(&mode))
+                .cloned()
+            {
+                trie.merge_nodes(local);
+            }
+        }
+        if let Some(id) = doc_id {
+            if let Some(local) = self
+                .local_buffer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&format!("#{id}"))
+                .and_then(|m| m.get(&mode))
+                .cloned()
+            {
+                trie.merge_nodes(local);
+            }
+        }
+        if let Some(path) = doc_path {
+            if let Some(local) = self
+                .local_buffer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(path)
+                .and_then(|m| m.get(&mode))
+                .cloned()
+            {
+                trie.merge_nodes(local);
+            }
+        }
+
+        let trie = Arc::new(trie);
+        self.merged_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(cache_key, trie.clone());
+        trie
     }
 
     /// 查一条完整键序列当前绑的是什么（覆盖检测用；不存在 ⇒ `None`）
@@ -662,54 +870,28 @@ impl Keymaps {
     /// key cancels pending keystrokes. If there are no pending keystrokes but a
     /// sticky node is in use, it will be cleared.
     pub fn get(&mut self, mode: Mode, key: KeyEvent) -> KeymapResult {
-        // TODO: remove the sticky part and look up manually
-        let keymaps = &*self.map();
+        let keymaps = self.map.load();
         let keymap = &keymaps[&mode];
+        resolve_key(&mut self.state, &mut self.sticky, key, keymap)
+    }
 
-        if key!(Esc) == key {
-            if !self.state.is_empty() {
-                // Note that Esc is not included here
-                return KeymapResult::Cancelled(self.state.drain(..).collect());
-            }
-            self.sticky = None;
+    /// 带 **buffer / filetype 局部层**的查询（A3）。
+    ///
+    /// 合并顺序：全局 → `filetype:<语言>` → `buffer:<路径|#id>`（后者覆盖前者）。
+    /// 只有存在局部绑定时才付合并/缓存成本；没有就是 `get`。
+    pub fn get_for_doc(
+        &mut self,
+        mode: Mode,
+        key: KeyEvent,
+        doc_id: Option<u64>,
+        doc_path: Option<&str>,
+        filetype: Option<&str>,
+    ) -> KeymapResult {
+        if !self.has_local() {
+            return self.get(mode, key);
         }
-
-        let first = self.state.first().unwrap_or(&key);
-        let trie_node = match self.sticky {
-            Some(ref trie) => Cow::Owned(KeyTrie::Node(trie.clone())),
-            None => Cow::Borrowed(keymap),
-        };
-
-        let trie = match trie_node.search(&[*first]) {
-            Some(KeyTrie::MappableCommand(ref cmd)) => {
-                return KeymapResult::Matched(cmd.clone());
-            }
-            Some(KeyTrie::Sequence(ref cmds)) => {
-                return KeymapResult::MatchedSequence(cmds.clone());
-            }
-            None => return KeymapResult::NotFound,
-            Some(t) => t,
-        };
-
-        self.state.push(key);
-        match trie.search(&self.state[1..]) {
-            Some(KeyTrie::Node(map)) => {
-                if map.is_sticky {
-                    self.state.clear();
-                    self.sticky = Some(map.clone());
-                }
-                KeymapResult::Pending(map.clone())
-            }
-            Some(KeyTrie::MappableCommand(cmd)) => {
-                self.state.clear();
-                KeymapResult::Matched(cmd.clone())
-            }
-            Some(KeyTrie::Sequence(cmds)) => {
-                self.state.clear();
-                KeymapResult::MatchedSequence(cmds.clone())
-            }
-            None => KeymapResult::Cancelled(self.state.drain(..).collect()),
-        }
+        let merged = self.merged_for(doc_id, doc_path, filetype, mode);
+        resolve_key(&mut self.state, &mut self.sticky, key, &merged)
     }
 
     /// 把当前 keymap 展平成可枚举的绑定列表（只读，不碰 `state`/`sticky`）。
@@ -924,6 +1106,81 @@ pub fn note_new_override(id: &str) -> bool {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(id.to_string())
+}
+
+/// 单键解析（`Keymaps::get` 与 `get_for_doc` 共用）。
+///
+/// 拆成自由函数是为了避开 `self.map` 的 guard 与 `&mut self` 的借用冲突：
+/// 调用方只把 `state`/`sticky` 两个字段借进来，`keymap` 来自独立的 guard。
+fn resolve_key(
+    state: &mut Vec<KeyEvent>,
+    sticky: &mut Option<KeyTrieNode>,
+    key: KeyEvent,
+    keymap: &KeyTrie,
+) -> KeymapResult {
+    if key!(Esc) == key {
+        if !state.is_empty() {
+            // Note that Esc is not included here
+            return KeymapResult::Cancelled(state.drain(..).collect());
+        }
+        *sticky = None;
+    }
+
+    let first = state.first().unwrap_or(&key);
+    let trie_node = match sticky {
+        Some(trie) => Cow::Owned(KeyTrie::Node(trie.clone())),
+        None => Cow::Borrowed(keymap),
+    };
+
+    let trie = match trie_node.search(&[*first]) {
+        Some(KeyTrie::MappableCommand(cmd)) => {
+            return KeymapResult::Matched(cmd.clone());
+        }
+        Some(KeyTrie::Sequence(cmds)) => {
+            return KeymapResult::MatchedSequence(cmds.clone());
+        }
+        None => return KeymapResult::NotFound,
+        Some(t) => t,
+    };
+
+    state.push(key);
+    match trie.search(&state[1..]) {
+        Some(KeyTrie::Node(map)) => {
+            if map.is_sticky {
+                state.clear();
+                *sticky = Some(map.clone());
+            }
+            KeymapResult::Pending(map.clone())
+        }
+        Some(KeyTrie::MappableCommand(cmd)) => {
+            state.clear();
+            KeymapResult::Matched(cmd.clone())
+        }
+        Some(KeyTrie::Sequence(cmds)) => {
+            state.clear();
+            KeymapResult::MatchedSequence(cmds.clone())
+        }
+        None => KeymapResult::Cancelled(state.drain(..).collect()),
+    }
+}
+
+/// 把一条局部绑定合并进 `scope → mode → trie` 表（同键覆盖）。
+fn merge_local(
+    map: &mut HashMap<String, HashMap<Mode, KeyTrie>>,
+    scope: &str,
+    mode: Mode,
+    trie: KeyTrie,
+) {
+    let modes = map.entry(scope.to_string()).or_default();
+    let entry = modes
+        .entry(mode)
+        .or_insert_with(|| KeyTrie::Node(KeyTrieNode::default()));
+    entry.merge_nodes(trie);
+}
+
+/// 空的 trie 节点（`remove_binding` 之后整节点回收用）。
+fn trie_is_empty(trie: &KeyTrie) -> bool {
+    matches!(trie, KeyTrie::Node(node) if node.map.is_empty())
 }
 
 pub fn merge_keys(dst: &mut HashMap<Mode, KeyTrie>, mut delta: HashMap<Mode, KeyTrie>) {

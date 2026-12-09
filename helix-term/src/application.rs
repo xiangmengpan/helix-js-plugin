@@ -258,6 +258,8 @@ impl Application {
         js_host.cache_native_commands(&crate::commands::serialize_native_commands());
         // 核心 keymap 快照：启动时一次；config reload / 插件 MapKey 后刷新。
         js_host.cache_keymaps(&crate::keymap::serialize_keymaps());
+        // `helix.get_option` 的快照要在 init.js 之前就有（加载期查询/写入都不该拿到空表）。
+        js_host.cache_config(&serde_json::to_string(&config.load().editor)?);
 
         #[cfg(not(feature = "integration"))]
         {
@@ -346,6 +348,9 @@ impl Application {
         for e in crate::commands::typed::apply_key_scope_overrides(Some(&js_host), &config.load()) {
             editor.set_error(e);
         }
+
+        // `helix.get_option` 的同步数据源：`editor` 段 JSON 快照。
+        js_host.cache_config(&serde_json::to_string(&config.load().editor)?);
 
         // 隐藏内容描述符：必须在插件加载之后（provider 已注册）读取。
         // 只恢复“菜单入口”，不恢复终端屏幕/面板内部状态。
@@ -499,10 +504,137 @@ impl Application {
         Ok(app)
     }
 
+    /// 执行 JS 通过 `helix.command.run` / `helix.cmd` / `helix.key` 入队的原生命令。
+    ///
+    /// **为什么在 Application 而不在 `apply_ui_requests`**：native 命令需要完整的
+    /// `commands::Context`（含 `Jobs`），`apply_ui_requests` 拿不到；在这里 `self.editor`
+    /// / `self.jobs` / `self.compositor` / `self.js_host` 同时可用。
+    ///
+    /// 深度上限 8：防止插件在命令里再触发自身（A→B→A）导致无限循环。
+    fn drain_native_commands(&mut self) {
+        for _ in 0..8 {
+            let reqs = match self.js_host.as_deref_mut() {
+                Some(host) => host.take_native_commands(),
+                None => break,
+            };
+            if reqs.is_empty() {
+                break;
+            }
+            for req in reqs {
+                let Some(cmd) = crate::commands::MappableCommand::resolve_native(
+                    &req.name,
+                    req.args.as_deref(),
+                    req.kind,
+                ) else {
+                    self.editor
+                        .set_error(format!("helix.command.run: no such command '{}'", req.name));
+                    continue;
+                };
+                log::debug!("plugin native command: {}", req.name);
+                let mut cx = crate::commands::Context {
+                    register: None,
+                    count: None,
+                    editor: &mut self.editor,
+                    callback: Vec::new(),
+                    on_next_key_callback: None,
+                    jobs: &mut self.jobs,
+                    js: self.js_host.as_deref_mut(),
+                };
+                if req.raw {
+                    crate::commands::with_advice_suppressed(|| cmd.execute(&mut cx));
+                } else {
+                    cmd.execute(&mut cx);
+                }
+                let callbacks = std::mem::take(&mut cx.callback);
+                drop(cx);
+                if !callbacks.is_empty() {
+                    let mut comp_cx = crate::compositor::Context {
+                        editor: &mut self.editor,
+                        jobs: &mut self.jobs,
+                        scroll: None,
+                        js: self.js_host.as_deref_mut(),
+                    };
+                    for cb in callbacks {
+                        cb(&mut self.compositor, &mut comp_cx);
+                    }
+                }
+                if let Err(err) = crate::commands::typed::apply_ui_requests(
+                    self.js_host.as_deref_mut(),
+                    helix_js::take_ui_requests(),
+                ) {
+                    self.editor.set_error(err.to_string());
+                }
+            }
+        }
+    }
+
+    /// 应用 `helix.set_option` 入队的运行时配置写入（只改 `editor.*`）。
+    fn apply_option_writes(&mut self) {
+        let writes = match self.js_host.as_deref_mut() {
+            Some(host) => host.take_option_writes(),
+            None => return,
+        };
+        for write in writes {
+            if let Err(err) = self.apply_option_write(&write) {
+                self.editor
+                    .set_error(format!("set_option '{}': {err}", write.path));
+            }
+        }
+    }
+
+    fn apply_option_write(&mut self, write: &helix_js::SetOptionReq) -> anyhow::Result<()> {
+        let old = self.config.load().editor.clone();
+        let mut value = serde_json::to_value(&old)?;
+        let new_value: serde_json::Value = serde_json::from_str(&write.value)?;
+        helix_js::options::apply_json_path(&mut value, &write.path, new_value)
+            .map_err(anyhow::Error::msg)?;
+        // deny_unknown_fields 在这里兜底：拼错/类型不符都会反序列化失败
+        let new_editor: helix_view::editor::Config = serde_json::from_value(value)?;
+
+        let mut app_config = (*self.config.load().clone()).clone();
+        app_config.editor = new_editor;
+        self.config.store(Arc::new(app_config));
+        self.editor.refresh_config(&old);
+        if let Err(err) = self
+            .terminal
+            .reconfigure((&self.config.load().editor).into())
+        {
+            self.editor.set_error(err.to_string());
+        }
+        if let Some(host) = self.js_host.as_deref_mut() {
+            host.cache_config(&serde_json::to_string(&self.config.load().editor)?);
+        }
+        Ok(())
+    }
+
     /// JS 插件异步事件泵：worker 结果 → 主线程 JS 回调 → 应用回调入队的编辑/消息。
     /// 返回 true 表示消费了事件（调用方据此决定是否强制重绘）。
     /// 幂等：drain 到空队列，重复调用为 no-op。
     fn pump_term_events(&mut self) -> bool {
+        // 局部键位回收：buffer 关闭后它那层 `buffer:` scope 不能留给下一个同 id 文档。
+        // 只在确实有局部 buffer 键位时才做（绝大多数会话没有，省掉每帧遍历）。
+        if self
+            .compositor
+            .find::<ui::EditorView>()
+            .is_some_and(|view| view.keymaps.has_local_scopes())
+        {
+            let open_ids: std::collections::HashSet<u64> = self
+                .editor
+                .documents
+                .values()
+                .map(|d| d.id().as_u64())
+                .collect();
+            let open_paths: std::collections::HashSet<String> = self
+                .editor
+                .documents
+                .values()
+                .filter_map(|d| d.path().map(|p| p.to_string_lossy().into_owned()))
+                .collect();
+            if let Some(view) = self.compositor.find::<ui::EditorView>() {
+                view.keymaps.prune_buffer_scopes(&open_ids, &open_paths);
+            }
+        }
+
         // 插件主题覆盖（独立于 term 事件：set_theme/reset_theme 置位即应用，即使无进程事件）
         let theme_changed = if helix_js::take_theme_dirty() {
             let overrides = helix_js::theme_overrides();
@@ -609,6 +741,8 @@ impl Application {
             ) {
                 self.editor.set_error(err.to_string());
             }
+            self.drain_native_commands();
+            self.apply_option_writes();
             return theme_changed;
         }
         let mut error = None;
@@ -744,6 +878,8 @@ impl Application {
         ) {
             self.editor.set_error(err.to_string());
         }
+        self.drain_native_commands();
+        self.apply_option_writes();
         true
     }
 
@@ -1129,7 +1265,7 @@ impl Application {
                     }
                 };
                 let mut replayed = 0usize;
-                for (mode, key, command, owner, doc) in bindings {
+                for (scope, mode, key, command, owner, doc) in bindings {
                     match crate::commands::typed::parse_plugin_binding(
                         &mode,
                         &key,
@@ -1137,10 +1273,20 @@ impl Application {
                         doc.as_deref(),
                     ) {
                         Ok((m, keys, cmd)) => {
-                            rebuilt.insert_binding_owned(m, &keys, cmd, owner.as_deref());
+                            if scope.is_empty() {
+                                rebuilt.insert_binding_owned(m, &keys, cmd, owner.as_deref());
+                            } else {
+                                rebuilt.insert_local_binding(
+                                    &scope,
+                                    m,
+                                    &keys,
+                                    cmd,
+                                    owner.as_deref(),
+                                );
+                            }
                             replayed += 1;
                         }
-                        Err(e) => log::warn!("重放插件键位 {mode} {key:?} 失败: {e}"),
+                        Err(e) => log::warn!("重放插件键位 {scope} {mode} {key:?} 失败: {e}"),
                     }
                 }
                 if let Some(view) = self.compositor.find::<ui::EditorView>() {
@@ -1157,6 +1303,9 @@ impl Application {
 
             // Store new config
             self.config.store(Arc::new(default_config));
+            if let Some(host) = self.js_host.as_deref_mut() {
+                host.cache_config(&serde_json::to_string(&self.config.load().editor)?);
+            }
             Ok(())
         };
 
@@ -2179,6 +2328,39 @@ type LspFuture = Pin<Box<dyn Future<Output = Result<Option<serde_json::Value>, S
 fn handle_lsp_request(editor: &Editor, req: helix_js::LspRequest) {
     use helix_core::syntax::config::LanguageServerFeature;
 
+    // 任意 LSP 请求（`helix.lsp.request`）：不走 capabilities/feature 白名单。
+    if let helix_js::LspMethod::Custom { method, params } = &req.method {
+        let (_, doc) = current_ref!(editor);
+        let Some(client) = doc.first_language_server() else {
+            let st = helix_js::host::state_handle_or_init();
+            let _ = helix_js::resolve_lsp(&st, req.id, Ok(None));
+            return;
+        };
+        let method = method.clone();
+        let params = params.clone();
+        let future: LspFuture = Box::pin(async move {
+            match client.raw_request(method, params).await {
+                Ok(value) => Ok(Some(value)),
+                Err(e) => Err(e.to_string()),
+            }
+        });
+        let id = req.id;
+        let tx = helix_js::lsp_result_tx();
+        tokio::spawn(async move {
+            let result = match future.await {
+                Ok(Some(json)) => Ok(Some(json.to_string())),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(helix_js::LspResult {
+                id,
+                result,
+                apply: None,
+            });
+        });
+        return;
+    }
+
     let (feature, kind) = match req.method {
         helix_js::LspMethod::Hover => (LanguageServerFeature::Hover, LspReqKind::Hover),
         helix_js::LspMethod::Completion => {
@@ -2199,6 +2381,8 @@ fn handle_lsp_request(editor: &Editor, req: helix_js::LspRequest) {
         helix_js::LspMethod::ExecuteCodeAction => {
             return handle_lsp_execute_code_action(editor, req);
         }
+        // Custom 已在上面单独处理
+        helix_js::LspMethod::Custom { .. } => return,
     };
 
     let (view, doc) = current_ref!(editor);

@@ -214,6 +214,24 @@ where
 
 use helix_view::{align_view, Align};
 
+thread_local! {
+    /// `>0` = 当前正在执行 `raw` 原生命令（override 的 `runOriginal`），跳过 advice。
+    static ADVICE_SUPPRESS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// 当前是否处于"跳过 advice"的 raw 执行中。
+pub fn advice_suppressed() -> bool {
+    ADVICE_SUPPRESS.with(|c| c.get() > 0)
+}
+
+/// 在"跳过 advice"的作用域内执行（可嵌套）。
+pub fn with_advice_suppressed<T>(f: impl FnOnce() -> T) -> T {
+    ADVICE_SUPPRESS.with(|c| c.set(c.get() + 1));
+    let out = f();
+    ADVICE_SUPPRESS.with(|c| c.set(c.get().saturating_sub(1)));
+    out
+}
+
 /// MappableCommands are commands that can be bound to keys, executable in
 /// normal, insert or select mode.
 ///
@@ -261,6 +279,43 @@ macro_rules! static_commands {
 
 impl MappableCommand {
     pub fn execute(&self, cx: &mut Context) {
+        let name = self.name().to_string();
+        // advice 开关：raw 执行（override 的 runOriginal）完全绕过，避免无限递归。
+        let mut advice_ctx: Option<helix_js::CommandContext> = None;
+        if !advice_suppressed() {
+            if let Some(js) = cx.js.as_deref() {
+                if helix_js::advice::has_any(js, &name) {
+                    // 只有真的有 advice 时才付"克隆所有 buffer 快照"的代价
+                    advice_ctx = Some(typed::command_context(cx.editor));
+                }
+            }
+        }
+        if let Some(snapshot) = advice_ctx.as_ref() {
+            if let Some(js) = cx.js.as_deref() {
+                helix_js::advice::run_before(js, &name, snapshot);
+                if helix_js::advice::has_override(js, &name) {
+                    // override 取代原命令；runOriginal() 会以 raw 入队，下一次边界执行
+                    let native_args = match self {
+                        Self::Typable { args, .. } => Some(args.as_str()),
+                        _ => None,
+                    };
+                    helix_js::advice::run_override(js, &name, snapshot, native_args);
+                    helix_js::advice::run_after(js, &name, snapshot, true);
+                    return;
+                }
+            }
+        }
+
+        self.execute_inner(cx);
+
+        if let Some(snapshot) = advice_ctx.as_ref() {
+            if let Some(js) = cx.js.as_deref() {
+                helix_js::advice::run_after(js, &name, snapshot, true);
+            }
+        }
+    }
+
+    fn execute_inner(&self, cx: &mut Context) {
         match &self {
             Self::Typable { name, args, doc: _ } => {
                 // D-2 收尾:嵌套的命令上下文**带上宿主** ——
@@ -327,6 +382,39 @@ impl MappableCommand {
             Self::Static { doc, .. } => doc,
             Self::Macro { name, .. } => name,
         }
+    }
+
+    /// 把 JS 的 `helix.command.run` 请求解析成可执行命令。
+    ///
+    /// * `Auto`：先查 keymap 的 static 命令，再查 `:` typed 命令（含 alias）；
+    /// * `Static` / `Typed`：只查对应表（显式选择，避免同名歧义）。
+    ///
+    /// 返回 `None` = 名字不存在；调用方负责报错。
+    pub fn resolve_native(
+        name: &str,
+        args: Option<&str>,
+        kind: helix_js::NativeCommandKind,
+    ) -> Option<Self> {
+        use helix_js::NativeCommandKind;
+
+        if matches!(kind, NativeCommandKind::Auto | NativeCommandKind::Static) {
+            if let Some(cmd) = Self::STATIC_COMMAND_LIST
+                .iter()
+                .find(|cmd| cmd.name() == name)
+            {
+                return Some(cmd.clone());
+            }
+        }
+        if matches!(kind, NativeCommandKind::Auto | NativeCommandKind::Typed) {
+            if let Some(cmd) = typed::TYPABLE_COMMAND_MAP.get(name) {
+                return Some(Self::Typable {
+                    name: cmd.name.to_string(),
+                    args: args.unwrap_or("").to_string(),
+                    doc: cmd.doc.to_string(),
+                });
+            }
+        }
+        None
     }
 
     #[rustfmt::skip]

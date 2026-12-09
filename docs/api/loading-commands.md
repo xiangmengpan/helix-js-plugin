@@ -8,6 +8,7 @@
 - `init.js` 的顶层代码在真实 JS 宿主中执行；bootstrap 预解析只识别顶层字面量 `helix.setup(...)`。**`helix.start` 目前没有运行期实现**，启动逻辑直接写顶层，或用 `helix.load` 导入插件。
 - `:config-reload` 只重读 `helix.setup`；要重跑 `init.js` 顶层代码和插件脚本，用 `:plugin-reload` 或 `:config-reload all`。
 - `:plugin-load <path>` 可手动加载任意文件；`:plugin-reload`（或 `:plugin reload`）清空全部插件状态并按加载顺序重跑（模块文件重读磁盘）。
+- `:plugin-reload <name>` 只重载该插件：先跑 `onUnload` 并回收它的命令/事件/键位/advice，再从磁盘重读脚本。**不自动重载依赖**（与 Emacs `load-file` 一致）。
 - 每个插件在**独立 IIFE 作用域**求值：顶层 `let`/`const` 不跨插件共享；`helix` 全局对象除外。
 - 插件间共享状态只能通过 `helix.*` API（命令、事件、导出）或你自己的外部文件。
 
@@ -33,6 +34,17 @@ mod.helper();                       // 42
 **优缺点**
 - 优点：init.js 单一入口清晰；懒加载减少启动开销；IIFE 隔离防止插件互相污染。
 - 局限：跨插件状态只能走 `helix.*` API（无共享作用域）；**boa 0.21 嵌套 eval 污染**——依赖必须用 `helix.plugin` 的 `deps` 声明，不要在回调里 `helix.load` 未缓存脚本（见 plugin-api §4 已知限制）。
+
+### 开发闭环：`:js` / `:js-advice`
+
+```text
+:js helix.get_option("line-number")
+:js (() => { const d = helix.by_path("a.txt"); return d ? d.text.length : null })()
+```
+
+- 在活动宿主里求值，结果写状态栏（`= <toString>`）；异常 message 回显、完整栈进 `:js-log`。
+- 用户手输 ⇒ 信任上下文（fs/process 不询问）；引擎不能已借出，所以只能在命令边界执行。
+- `:js-advice` 列出当前的 native advice / override（命令 / 相位 / 属主）。
 
 ### `helix.run_command(name, ctx?)`
 

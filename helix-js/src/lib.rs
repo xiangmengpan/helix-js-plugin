@@ -38,6 +38,9 @@ pub use state::{set_key_frecency_source, snapshot_stats, snapshot_wanted, Snapsh
 mod theme;
 mod types;
 
+pub mod advice;
+pub mod options;
+
 pub mod config;
 pub mod cursor;
 pub mod dap;
@@ -103,7 +106,7 @@ pub fn refresh_plugin_configs_or_init() -> Vec<String> {
     errors
 }
 // `:layout` 类型化命令用的 Rust 层入口(与 helix.layout.* 共用内核与目录)
-pub use host::set_editor_version;
+pub use host::{eval_active, set_editor_version};
 // `pub use state::*` 换成本文件里的显式清单后,原先被 glob 顺带带出的 `pub(crate)`
 // 项(如 `state::with_terms` / `host::with_engine`)不再出现在 crate 根,单元测试改成
 // 从各自模块导入(`src/tests/mod.rs`)。
@@ -113,7 +116,7 @@ pub use host::set_editor_version;
 // (本轮亲手踩过:members=0,报成"d.ts 多出一堆")。
 pub use permissions::{
     decide as decide_permission, decisions as permission_decisions, manifests as plugin_manifests,
-    pending as pending_permissions,
+    pending as pending_permissions, with_user_context,
 };
 pub use theme::*;
 pub use types::DocChange;

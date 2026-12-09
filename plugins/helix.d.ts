@@ -976,6 +976,8 @@ interface PluginStaticManifest {
     process?: boolean;
     fs_read?: boolean;
     fs_write?: boolean;
+    /** 执行原生命令 / advice / override native 命令 */
+    editor?: boolean;
   };
   activationEvents?: PluginActivationEvent[];
   contributes?: PluginContributions;
@@ -1002,7 +1004,12 @@ interface PluginStaticManifestInfo {
   min_editor: string | null;
   deps: string[];
   /** `plugin.json` 的能力清单；未声明 → `null`。 */
-  permissions: { process: boolean; fs_read: boolean; fs_write: boolean } | null;
+  permissions: {
+    process: boolean;
+    fs_read: boolean;
+    fs_write: boolean;
+    editor: boolean;
+  } | null;
   /** `activationEvents` 原文（如 `onCommand:filetree`）。 */
   activation_events: string[];
   /** `contributes.commands` 的命令名（本阶段只读）。 */
@@ -1167,7 +1174,13 @@ interface Helix {
    * 声明了则看声明或已记住的决定(未决定 ⇒ `false`,因为那次调用会被问一次)。
    * 用途:插件据此**降级**(例如没有 `process` 就不去调 git,而不是先失败一次)。
    */
-  permissions(): { process: boolean; fs_read: boolean; fs_write: boolean };
+  permissions(): {
+    process: boolean;
+    fs_read: boolean;
+    fs_write: boolean;
+    /** 执行原生命令 / advice / override native 命令 */
+    editor: boolean;
+  };
   /**
    * 启动期声明式配置（编辑器创建前应用）。
    *
@@ -1197,7 +1210,14 @@ interface Helix {
     mode: Mode,
     key: string,
     commandOrFn: string | (() => void),
-    options?: { doc?: string; unbind?: boolean },
+    options?: {
+      doc?: string;
+      unbind?: boolean;
+      /** 只在该语言（`doc.language_name()`，如 "rust"）的 buffer 生效 */
+      filetype?: string;
+      /** 只在该 buffer 生效：绝对路径或数字 doc id */
+      buffer?: string | number;
+    },
   ): void;
   /** 加载插件/脚本，返回 `helix.export` 的值（缓存）。
    *  若目标 manifest 只声明 `onCommand:`（阶段 1 懒加载），本次只注册命令桩，
@@ -1572,11 +1592,12 @@ interface Helix {
     ): void;
   };
 
-  /** 命令注册表（Phase 3）。
+  /** 命令注册表。
    *
-   *  native 命令（static/typed）由 Rust 在启动时注入，只读；
-   *  JS 命令通过 `define` 注册、`override` 替换。native 命令暂时不能
-   *  通过 `run` 执行（Phase 3b），也不能 `override`。 */
+   *  native 命令（static/typed）由 Rust 在启动时注入；
+   *  JS 命令通过 `define` 注册、`override` 替换。
+   *  `run` 现在也接受 native 命令：**入队**，在命令边界执行（不等待完成）。
+   */
   command: {
     /** native + JS 命令；隐藏的 `__mapped_*` 不列出 */
     list(): CommandInfo[];
@@ -1584,11 +1605,53 @@ interface Helix {
     get(name: string): CommandInfo | null;
     /** 注册新的 JS 命令；name 与 native/已有 JS 命令冲突时 throw */
     define(name: string, fn: (ctx: CommandContext) => void, doc?: string): CommandInfo;
-    /** 替换已有 JS 命令的实现；native 命令不可 override */
+    /** 替换已有 JS 命令的实现；native 命令请用 `override_native` */
     override(name: string, fn: (ctx: CommandContext) => void, doc?: string): CommandInfo;
-    /** 执行 JS 命令；native 命令暂不支持，会 throw（Phase 3b） */
-    run(name: string, ctx?: CommandContext): void;
+    /**
+     * 执行命令（native 或 JS）。
+     * - JS 命令：同步执行；
+     * - native 命令：**入队**，返回 `{queued:true,...}`，在下一个命令边界执行。
+     * - `options.args` / `options.kind` / `options.raw`（跳过 advice）。
+     */
+    run(
+      name: string,
+      ctxOrOptions?:
+        | CommandContext
+        | { args?: string | string[]; kind?: "auto" | "static" | "typed"; raw?: boolean },
+    ): void | { queued: true; name: string; kind: string };
+    /**
+     * 给 native/JS 命令加 before/after（Emacs advice 的对应物）。
+     * 返回 id，用于 `unadvise`；多个 before 按注册顺序，after 逆序。
+     */
+    advise(
+      name: string,
+      handlers: { before?: (ctx: CommandContext) => void; after?: (ctx: CommandContext, info: { ok: boolean }) => void },
+    ): number;
+    /** 删除一条 advice / override；返回是否真的删了。 */
+    unadvise(name: string, id: number): boolean;
+    /**
+     * 覆盖 native 命令。`fn` 收到 `(ctx, runOriginal)`；调用 `runOriginal()` 会把
+     * 原命令以 raw 入队（下一个命令边界执行，不再触发 advice）。
+     * 每个命令只允许一个 override。
+     */
+    override_native(
+      name: string,
+      fn: (ctx: CommandContext, runOriginal: () => void) => void,
+    ): number;
+    /** 当前 advice / override 清单。 */
+    advice_list(): { command: string; phase: "before" | "after" | "override"; owner: string | null }[];
   };
+  /** 执行 native 命令的语法糖（等价于 `command.run(name, { args })`）。 */
+  cmd(
+    name: string,
+    argsOrOptions?: string | string[] | { args?: string | string[]; kind?: "auto" | "static" | "typed"; raw?: boolean },
+  ): { queued: true; name: string; kind: string };
+  /** 执行 static（keymap）命令的语法糖：`helix.key("move_char_left")`。 */
+  key(name: string): { queued: true; name: string; kind: string };
+  /** 读 `editor.*` 运行时配置（未知路径 → null）。 */
+  get_option(path: string): unknown;
+  /** 写 `editor.*` 运行时配置（入队，下一帧生效；未知路径 throw）。 */
+  set_option(path: string, value: unknown): void;
 
   /** 内容提供者（Phase B）。
    *
@@ -2131,6 +2194,8 @@ interface Helix {
     rename(newName: string): Promise<{ applied: true; files: number } | null>; // 自动应用
     code_actions(pos: { row: number; col: number }[]): Promise<unknown[] | null>;
     execute_code_action(action: unknown): Promise<{ applied: true } | null>; // 自动应用
+    /** 任意 LSP 请求（逃生通道）：原始 JSON 参数 → 原始 JSON 响应（无 server → null）。 */
+    request(method: string, params?: unknown): Promise<unknown | null>;
   };
 
   // ── Picker ──
