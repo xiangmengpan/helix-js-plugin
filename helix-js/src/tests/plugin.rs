@@ -2507,7 +2507,7 @@ fn manifest_keymaps_bind_before_load_and_activate() {
     // 属主表也记了，:plugin-unload 能解绑
     let st = crate::host::state_handle_or_init();
     let owner = crate::state::with_keymap_owners(&st, |m| {
-        m.get(&("normal".to_string(), "space e".to_string()))
+        m.get(&(String::new(), "normal".to_string(), "space e".to_string()))
             .cloned()
     });
     assert_eq!(owner.as_deref(), Some("demo"));

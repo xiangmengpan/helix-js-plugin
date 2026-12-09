@@ -56,6 +56,7 @@ mod test {
     mod plugin_palette;
     mod plugin_panel;
     mod plugin_panel_focus;
+    mod plugin_parity;
     mod plugin_paste;
     mod plugin_permissions;
     mod plugin_picker;
