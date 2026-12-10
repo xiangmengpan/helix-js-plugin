@@ -23,6 +23,10 @@ mason 式工具管理器:统一注册表 + 下载安装/升级/卸载(mirror 支
 :server remove <name>
 :server unmanage <name>         # 停用/恢复某"本地已有"工具的自动挂接(toggle)
 :server status                  # 受管/本机已有统计/版本/运行时挂接数量
+:server registry update [src]   # Mason registry → 本地生成配方（显式联网）
+:server registry check [src]    # 只报告，不写文件
+:server registry status         # 生成文件/条数/来源/时间
+:server registry clear          # 删除生成文件
 ```
 
 JS API:`helix.server.list/search/install/update/remove/status`(经
@@ -145,6 +149,42 @@ rust-analyzer/gopls/pyright/clangd/debugpy/black/prettier）：
 或 `install <name> <version>` 给；sha256 空 = 跳过校验）；其余为**惰性占位**
 （install 报"下载源未配置"）——真实 URL 是 OS 相关数据，经 recipes 文件同名条目提供。
 单条覆盖即可，不再支持用 `config_dir/runtime/server-manager-builtin.toml` 整文件覆盖。
+
+## Mason registry（可选，显式更新）
+
+`:server registry update` 把 [mason-registry](https://github.com/mason-org/mason-registry)
+的 **LSP** 元数据转换成我们的 `[server-manager.registry.*]`，写到：
+
+```text
+~/.local/share/helix/server-manager-mason.toml
+```
+
+启动时**不联网**，只读这个生成文件；没有它就等于没有 Mason 配方。
+
+```text
+:server registry update            # 默认 GitHub 最新 registry
+:server registry update <path>     # 离线：本地 registry.json / zip
+:server registry check  [path]     # 只看报告，不写
+:server registry status            # 路径 / 条数 / 来源 / sha256 / 生成时间
+:server registry clear             # 删除生成文件
+```
+
+优先级：
+
+```text
+内置 curated < Mason 生成 < config.toml（legacy）< server-manager-recipes.toml（用户）
+```
+
+限制（v1）：
+
+- 只收 **LSP**；Mason 的 DAP/formatter/linter 元数据不全，不自动迁；
+- 只收 zip / tar.gz / 单文件 gz；`tar.xz`（如 zls）、zstd、7z 暂跳过；
+- 裸二进制（marksman 等）暂跳过；
+- 语言显示名映射不到 Helix id 的跳过；
+- 只补内置空缺 + `url = ""` 占位，不覆盖内置已有真实源的配方；
+- 能模板化成 `{version}` 的配方支持 `:server update <name> <version>`；
+  固定 URL 的配方升级需重新跑 `:server registry update`；
+- 生成文件头记录来源、时间、`registry.json` 的 sha256；Mason registry 是 Apache-2.0。
 
 ## health 联动
 

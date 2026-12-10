@@ -3472,6 +3472,8 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）用 `[keys.normal]`
 | **`:server log [name] [n]`** | 把 `helix.log` 里该 server 相关的尾部开成 buffer（默认 300 行） |
 | **`:server update check`** | 问**上游**有没有新版本（`latest` 源，缓存 24h）；之后 arsenal / `:server panel` 的 `▲` 才准 |
 | **`:server sync [check] [prune]`** | 按 `.helix/servers.toml` 对齐：装缺的、刷新挂接；`check` 只看差异，`prune` 额外卸掉多余的 |
+| **`:server registry update [src]`** | 把 Mason registry 的 LSP 转成本地生成配方（显式联网；`src` 可本地 json/zip） |
+| **`:server registry check/status/clear`** | 只报告 / 看生成元数据 / 删除生成文件 |
 | `:server` / `:server panel` / `:server ui` | 打开**市场窗**（= `:arsenal`；无插件时回退原生 picker） |
 | **`:lint [name]`** | 跑**已装的 linter 配方**（当前文件语言），把输出变成编辑器诊断 |
 
