@@ -9,6 +9,9 @@
 use std::path::PathBuf;
 
 pub(crate) mod archive;
+// B2 接线前这些入口只在测试里用；接线后删掉 allow。
+#[allow(dead_code)]
+pub(crate) mod attach;
 pub(crate) mod download;
 pub(crate) mod install;
 pub(crate) mod langs_toml;
