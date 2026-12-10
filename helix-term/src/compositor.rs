@@ -2475,6 +2475,16 @@ impl Compositor {
 
     /// 切到下一个/上一个叶子(按树中序环绕)。zellij 的 `p` / `Tab`。
     fn window_mode_cycle_focus(&mut self, forward: bool, cx: &mut Context) {
+        self.cycle_focus(forward, cx.editor, cx.js.as_deref_mut());
+    }
+
+    /// 按树中序循环聚焦；供 Pane 模式与上游 `rotate_view` 共用。
+    pub fn cycle_focus(
+        &mut self,
+        forward: bool,
+        editor: &mut Editor,
+        js: Option<&mut helix_js::host::JsHost>,
+    ) {
         let ids = self.main_tree.leaf_ids();
         if ids.len() < 2 {
             return;
@@ -2487,7 +2497,8 @@ impl Compositor {
             (pos + ids.len() - 1) % ids.len()
         };
         self.main_tree.focus(ids[next]);
-        self.sync_editor_focus(cx.editor);
+        self.sync_editor_focus(editor);
+        self.sync_layout_cache(js);
     }
 
     /// 方向 resize(C-h/l 宽度 ∓5%;C-j/k 高度 ∓5%)。`sign` 取反即反方向。
@@ -2973,6 +2984,15 @@ impl Compositor {
     /// 窗口模式:关闭活动窗口。优先关闭覆盖层(layers)中的终端/面板浮层;
     /// 否则关闭布局树活动叶子(编辑器叶子 id=0 不可关)。
     fn window_mode_close(&mut self, cx: &mut Context) {
+        self.close_active_leaf(cx.editor, cx.js.as_deref_mut());
+    }
+
+    /// 关闭活动叶；供 Pane 模式 `x` 与上游 `wclose` 共用。
+    pub fn close_active_leaf(
+        &mut self,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) {
         let layer_has_term = self
             .layers
             .iter()
@@ -2988,20 +3008,20 @@ impl Compositor {
                 !t.contains("::plugin_terminal::PluginTerminal")
                     && !t.contains("::plugin_panel::PluginPanel")
             });
-            self.sync_layout_cache(cx.js.as_deref_mut());
+            self.sync_layout_cache(js);
             return;
         }
         let a = self.main_tree.active();
         if a != 0 {
             if self.main_tree.is_rail(a) {
-                self.close_rail(a, cx.js.as_deref_mut());
-                self.sync_editor_focus(cx.editor);
+                self.close_rail(a, js.as_deref_mut());
+                self.sync_editor_focus(editor);
             } else if self.main_tree.view_id_of(a).is_some() {
-                self.remove_buffer_leaf(cx.editor, a, cx.js.as_deref_mut());
+                self.remove_buffer_leaf(editor, a, js.as_deref_mut());
             } else {
-                self.remove_leaf(a, cx.js.as_deref_mut());
+                self.remove_leaf(a, js.as_deref_mut());
             }
-            self.sync_editor_focus(cx.editor);
+            self.sync_editor_focus(editor);
         }
     }
 

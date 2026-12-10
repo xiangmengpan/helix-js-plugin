@@ -19,7 +19,7 @@
 基于 [Helix 编辑器](https://github.com/helix-editor/helix)(Rust 编写的 Kakoune/Neovim 风格编辑器)的深度魔改分支,核心变化:
 
 1. **JS 插件系统**:内置 boa 嵌入式 JS 引擎,插件可以注册命令、渲染 UI 组件、监听事件、接管快捷键提示
-2. **zellij 式平级模式**:两个平级模式(`C-w` Pane / `C-g` Locked),任意叶子焦点下可用;resize/scroll 收进 Pane 内的 `r`/`y` 子前缀;`C-w` 与上游 Window 前缀一致,`C-p` 保留为兼容别名,`space w` 仍是旧 keymap Window 菜单
+2. **zellij 式平级模式**:两个平级模式(`C-w` Pane / `C-g` Locked),任意叶子焦点下可用;resize/scroll 收进 Pane 内的 `r`/`y` 子前缀;`C-w` 与上游 Window 前缀一致,`C-p` 保留为兼容别名,`space w` 仍是 Window 菜单(命令已改为走 compositor 布局树)
 3. **终端增强**:原生终端面板(引擎换成 `alacritty_terminal`:真实 reflow、鼠标上报、括号粘贴、CJK/组合字符;Esc 切滚动模式、滚动缓冲、复制、钩子 API、状态持久化)
 4. **快捷键提示插件化**:which-key 中文提示,位置可配置,替代内置 Info
 5. **插件键位作用域**:面板/弹窗的键位是**声明式数据** —— 用户可在 `init.js` 的 `setup.plugins.<插件名>.keys` 改键,

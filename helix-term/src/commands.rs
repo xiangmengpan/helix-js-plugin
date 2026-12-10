@@ -57,7 +57,6 @@ use helix_view::{
     input::KeyEvent,
     keyboard::KeyCode,
     theme::Style,
-    tree,
     view::View,
     Document, DocumentId, Editor, ViewId,
 };
@@ -6474,43 +6473,66 @@ fn save_selection(cx: &mut Context) {
 }
 
 fn rotate_view(cx: &mut Context) {
-    cx.editor.focus_next()
+    cx.callback.push(Box::new(|compositor, cx| {
+        compositor.cycle_focus(true, cx.editor, cx.js.as_deref_mut());
+    }));
 }
 
 fn rotate_view_reverse(cx: &mut Context) {
-    cx.editor.focus_prev()
+    cx.callback.push(Box::new(|compositor, cx| {
+        compositor.cycle_focus(false, cx.editor, cx.js.as_deref_mut());
+    }));
+}
+
+/// 上游 Window 菜单的方向聚焦：委托 compositor 布局树（BufferLeaf），
+/// 不再走 core view tree，避免嵌套 split 下焦点与几何不同步。
+fn jump_leaf_dir(cx: &mut Context, dir: crate::ui::layout::SplitDir, first: bool) {
+    cx.callback.push(Box::new(move |compositor, cx| {
+        let active = compositor.layout_tree().active();
+        let scope = cx.editor.config().focus_scope;
+        compositor.focus_leaf_dir(active, dir, first, scope, cx.js.as_deref_mut());
+        compositor.sync_editor_focus(cx.editor);
+    }));
+}
+
+fn swap_leaf_dir(cx: &mut Context, dir: crate::ui::layout::SplitDir, first: bool) {
+    cx.callback.push(Box::new(move |compositor, cx| {
+        let active = compositor.layout_tree().active();
+        compositor.swap_leaf_dir(active, dir, first, cx.js.as_deref_mut());
+        compositor.sync_editor_focus(cx.editor);
+    }));
 }
 
 fn jump_view_right(cx: &mut Context) {
-    cx.editor.focus_direction(tree::Direction::Right)
+    jump_leaf_dir(cx, crate::ui::layout::SplitDir::H, false)
 }
 
 fn jump_view_left(cx: &mut Context) {
-    cx.editor.focus_direction(tree::Direction::Left)
+    jump_leaf_dir(cx, crate::ui::layout::SplitDir::H, true)
 }
 
 fn jump_view_up(cx: &mut Context) {
-    cx.editor.focus_direction(tree::Direction::Up)
+    jump_leaf_dir(cx, crate::ui::layout::SplitDir::V, true)
 }
 
 fn jump_view_down(cx: &mut Context) {
-    cx.editor.focus_direction(tree::Direction::Down)
+    jump_leaf_dir(cx, crate::ui::layout::SplitDir::V, false)
 }
 
 fn swap_view_right(cx: &mut Context) {
-    cx.editor.swap_split_in_direction(tree::Direction::Right)
+    swap_leaf_dir(cx, crate::ui::layout::SplitDir::H, false)
 }
 
 fn swap_view_left(cx: &mut Context) {
-    cx.editor.swap_split_in_direction(tree::Direction::Left)
+    swap_leaf_dir(cx, crate::ui::layout::SplitDir::H, true)
 }
 
 fn swap_view_up(cx: &mut Context) {
-    cx.editor.swap_split_in_direction(tree::Direction::Up)
+    swap_leaf_dir(cx, crate::ui::layout::SplitDir::V, true)
 }
 
 fn swap_view_down(cx: &mut Context) {
-    cx.editor.swap_split_in_direction(tree::Direction::Down)
+    swap_leaf_dir(cx, crate::ui::layout::SplitDir::V, false)
 }
 
 fn transpose_view(cx: &mut Context) {
@@ -6579,15 +6601,9 @@ fn new_scratch_leaf(dir: crate::ui::layout::SplitDir) {
 }
 
 fn wclose(cx: &mut Context) {
-    if cx.editor.tree.views().count() == 1 {
-        if let Err(err) = typed::buffers_remaining_impl(cx.editor) {
-            cx.editor.set_error(err.to_string());
-            return;
-        }
-    }
-    let view_id = view!(cx.editor).id;
-    // close current split
-    cx.editor.close(view_id);
+    cx.callback.push(Box::new(|compositor, cx| {
+        compositor.close_active_leaf(cx.editor, cx.js.as_deref_mut());
+    }));
 }
 
 fn wonly(cx: &mut Context) {

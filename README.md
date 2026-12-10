@@ -19,7 +19,7 @@
 A deeply modified fork of [Helix editor](https://github.com/helix-editor/helix) (a Kakoune/Neovim-inspired editor written in Rust). Core changes:
 
 1. **JS plugin system**: embedded boa JavaScript engine — plugins can register commands, render UI components, listen to events, and take over keymap hints
-2. **zellij-style flat modes**: `C-g` Locked / `C-w` Pane from any leaf focus, with `r` resize and `y` scroll prefixes inside Pane — the `C-w` prefix now matches upstream; `C-p` remains as a legacy alias, and `space w` still opens the old keymap Window menu
+2. **zellij-style flat modes**: `C-g` Locked / `C-w` Pane from any leaf focus, with `r` resize and `y` scroll prefixes inside Pane — the `C-w` prefix now matches upstream; `C-p` remains as a legacy alias, and `space w` still opens the Window menu (now routed through the compositor layout tree)
 3. **Terminal enhancements**: native terminal panels (engine is now `alacritty_terminal`: real reflow, mouse reporting, bracketed paste, CJK/combining chars; Esc → scroll mode, scrollback buffer, yank, hook APIs, state persistence)
 4. **Pluginized keymap hints**: which-key Chinese hints, configurable position, replacing the built-in Info
 5. **Plugin key scopes**: a panel/popup declares its keys as data — remappable from

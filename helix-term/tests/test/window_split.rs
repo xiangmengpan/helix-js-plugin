@@ -346,3 +346,29 @@ async fn nested_split_second_bufferleaf_statusline_active() -> anyhow::Result<()
     );
     Ok(())
 }
+
+// `space w` 的上游 Window 菜单也必须走 compositor 布局树：
+// 嵌套/多 split 下与 `C-w h/j/k/l` 一致，而不是 core view tree。
+#[tokio::test(flavor = "multi_thread")]
+async fn space_w_focus_and_close_use_layout_tree() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let a = dir.path().join("a.txt");
+    std::fs::write(&a, "AAA\n")?;
+    let mut app = AppBuilder::new().with_file(a, None).build()?;
+    pump(&mut app, ":vsplit<ret>").await?;
+    assert_eq!(app.compositor.layout_tree().active(), 1, "split 后右侧");
+
+    pump(&mut app, "<space>wh").await?;
+    assert_eq!(app.compositor.layout_tree().active(), 0, "space w h 回左叶");
+
+    pump(&mut app, "<space>wl").await?;
+    assert_eq!(app.compositor.layout_tree().active(), 1, "space w l 回右叶");
+
+    pump(&mut app, "<space>wq").await?;
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids().len(),
+        1,
+        "space w q 关闭活动 BufferLeaf"
+    );
+    Ok(())
+}

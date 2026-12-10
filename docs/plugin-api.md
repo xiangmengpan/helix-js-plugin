@@ -2884,7 +2884,7 @@ Pane 内用前缀继续操作：`r` 进入 resize 前缀（`hjkl` 放大、`HJKL
 
 Scroll 滚的是**活动叶子的视口**：终端叶子 → 回看缓冲；编辑器叶子 / `BufferLeaf`
 → 只搬 `view_offset`、**不动光标**（`commands::scroll_view`）。
-normal 模式的 `C-w` 是 compositor Pane 模式前缀（`C-p` 保留为兼容别名）；旧 keymap Window 菜单仍可通过 `space w` 使用。`layout_fix(id, true)` 固定叶子(免疫交换/关闭/最小化)。
+normal 模式的 `C-w` 是 compositor Pane 模式前缀（`C-p` 保留为兼容别名）；`space w` 仍打开 Window 菜单，但其焦点/交换/关闭命令已改为走 compositor 布局树。`layout_fix(id, true)` 固定叶子(免疫交换/关闭/最小化)。
 
 ##### 组（容器节点）：整宽/整高切分与组级操作
 
