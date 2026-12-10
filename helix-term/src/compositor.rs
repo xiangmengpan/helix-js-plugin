@@ -1797,7 +1797,7 @@ impl Compositor {
         }
     }
 
-    /// 打开 `C-w c` 内容菜单：隐藏的非 buffer 内容 + 当前可见非 buffer 内容 + provider。
+    /// 打开 `C-w c` 内容菜单：隐藏的非 buffer 内容 + 恢复项 + provider。
     pub fn open_content_menu(&mut self, cx: &mut Context) {
         use crate::ui::content_menu::{ContentMenu, ContentMenuEntry};
         use crate::ui::displayable::ContentKind;
@@ -1812,22 +1812,6 @@ impl Compositor {
             }
             entries.push(ContentMenuEntry::Hidden {
                 id,
-                title: entry.title.clone(),
-                kind: entry.kind,
-            });
-        }
-        for pane in self.main_tree.leaf_ids() {
-            if pane == 0 {
-                continue;
-            }
-            let Some(entry) = self.main_tree.content_entry_of(pane) else {
-                continue;
-            };
-            if entry.kind == ContentKind::Buffer || entry.kind == ContentKind::Editor {
-                continue;
-            }
-            entries.push(ContentMenuEntry::Visible {
-                pane,
                 title: entry.title.clone(),
                 kind: entry.kind,
             });
@@ -1871,10 +1855,6 @@ impl Compositor {
         match entry {
             ContentMenuEntry::Hidden { id, .. } => {
                 self.restore_hidden_content(id, cx.editor, cx.js.as_deref_mut());
-            }
-            ContentMenuEntry::Visible { pane, .. } => {
-                self.focus_leaf(pane, cx.js.as_deref_mut());
-                self.sync_editor_focus(cx.editor);
             }
             ContentMenuEntry::Provider(provider) => {
                 match crate::commands::typed::run_plugin_command(cx, &provider.command, &[]) {

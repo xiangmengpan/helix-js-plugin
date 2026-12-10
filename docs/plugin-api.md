@@ -909,7 +909,7 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 | `C-w b` | 把当前 buffer 放进活动 pane（替换内容；旧 buffer 只关 View） |
 | `C-w q` | 关闭 pane：buffer 关 View，终端/面板销毁 |
 | `C-w o` | 最小化其它 pane（仅保留当前；`z` 还原） |
-| `C-w c` | 内容菜单：隐藏内容 + 当前可见非 buffer 内容 + 已注册 provider |
+| `C-w c` | Picker 风格内容菜单（输入过滤）：`◌` 本会话隐藏内容 · `+` provider · `↺` 上次会话恢复项 |
 | `C-w x` | 隐藏支持隐藏的内容（目前仅原生终端）；buffer 用 `C-w q` 关 View，panel 拒绝 |
 | `C-w X` | 销毁非 buffer 内容；buffer 拒绝并提示 `:bc` |
 
@@ -1023,7 +1023,7 @@ helix.on("content-open", (doc, ev) => {
 | `C-w X` | 销毁活动 pane 的非 buffer 内容；buffer 拒绝 |
 | provider 插件卸载 | 回收 provider；对应内容按 owner 销毁 |
 
-隐藏内容可通过 `C-w c` 重新挂回活动 pane；活动 pane 是主编辑器时会先切一个新 pane。
+隐藏内容可通过 `C-w c` 搜索并选择（`◌` 项）重新挂回活动 pane；活动 pane 是主编辑器时会先切一个新 pane。
 
 #### 隐藏内容跨重启：只恢复“入口”，不恢复现场
 
@@ -1047,7 +1047,7 @@ helix.on("content-open", (doc, ev) => {
 
 **恢复的是什么：**
 
-- 重启并加载插件后，`C-w c` 菜单里会出现 `恢复 <kind> · <title>` 项；
+- 重启并加载插件后，`C-w c` 菜单里会出现 `↺ <kind> · <title>  (上次会话)` 项；
   选中它等价于重新执行该 provider 的命令（`:filetree` / `:hterm` 等）。
 - 菜单入口保留上次隐藏时的 kind/标题用于辨认；provider 仍注册且命令存在时才会出现。
 

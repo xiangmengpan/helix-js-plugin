@@ -4,6 +4,8 @@
 
 use helix_view::graphics::{CursorKind, Rect};
 use tui::buffer::Buffer as Surface;
+use tui::text::Span;
+use tui::widgets::{Block, BorderType, Widget};
 
 use crate::compositor::{Component, Context, Event, EventResult};
 use crate::ui::content::ContentId;
@@ -15,11 +17,6 @@ use helix_js::content_api::ContentProviderInfo;
 pub enum ContentMenuEntry {
     Hidden {
         id: ContentId,
-        title: String,
-        kind: ContentKind,
-    },
-    Visible {
-        pane: u64,
         title: String,
         kind: ContentKind,
     },
@@ -37,13 +34,10 @@ impl ContentMenuEntry {
     fn label(&self) -> String {
         match self {
             ContentMenuEntry::Hidden { title, kind, .. } => {
-                format!("隐藏 {} · {}", kind.as_str(), title)
-            }
-            ContentMenuEntry::Visible { title, kind, .. } => {
-                format!("当前 {} · {}", kind.as_str(), title)
+                format!("◌  {} · {}", kind.as_str(), title)
             }
             ContentMenuEntry::Provider(p) => format!(
-                "打开 {} · {}{}",
+                "+  {} · {}{}",
                 p.kind,
                 p.title,
                 p.default_key
@@ -55,7 +49,7 @@ impl ContentMenuEntry {
                 kind,
                 title,
             } => format!(
-                "恢复 {} · {}{}",
+                "↺  {} · {}{}  (上次会话)",
                 kind,
                 title,
                 provider
@@ -89,11 +83,26 @@ pub(crate) fn restored_entries(
 pub struct ContentMenu {
     entries: Vec<ContentMenuEntry>,
     cursor: usize,
+    query: String,
 }
 
 impl ContentMenu {
     pub fn new(entries: Vec<ContentMenuEntry>) -> Self {
-        Self { entries, cursor: 0 }
+        Self {
+            entries,
+            cursor: 0,
+            query: String::new(),
+        }
+    }
+
+    fn matches(&self) -> Vec<usize> {
+        let query = self.query.to_lowercase();
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| query.is_empty() || entry.label().to_lowercase().contains(&query))
+            .map(|(index, _)| index)
+            .collect()
     }
 
     fn move_up(&mut self) {
@@ -103,19 +112,27 @@ impl ContentMenu {
     }
 
     fn move_down(&mut self) {
-        if self.cursor + 1 < self.entries.len() {
+        if self.cursor + 1 < self.matches().len() {
             self.cursor += 1;
         }
     }
 
     fn selected(&self) -> Option<ContentMenuEntry> {
-        self.entries.get(self.cursor).cloned()
+        let matches = self.matches();
+        matches
+            .get(self.cursor)
+            .and_then(|index| self.entries.get(*index))
+            .cloned()
+    }
+
+    fn reset_query(&mut self) {
+        self.cursor = 0;
     }
 }
 
 impl Component for ContentMenu {
     fn handle_event(&mut self, event: &Event, _cx: &mut Context) -> EventResult {
-        use helix_view::input::KeyCode;
+        use helix_view::input::{KeyCode, KeyModifiers};
         let Event::Key(key) = event else {
             return EventResult::Consumed(None);
         };
@@ -123,6 +140,11 @@ impl Component for ContentMenu {
             KeyCode::Esc => EventResult::Consumed(Some(Box::new(|compositor, _cx| {
                 compositor.pop();
             }))),
+            KeyCode::Backspace => {
+                self.query.pop();
+                self.reset_query();
+                EventResult::Consumed(None)
+            }
             KeyCode::Char('k') | KeyCode::Up => {
                 self.move_up();
                 EventResult::Consumed(None)
@@ -140,6 +162,15 @@ impl Component for ContentMenu {
                     compositor.run_content_menu_entry(entry, cx);
                 })))
             }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.query.push(c);
+                self.reset_query();
+                EventResult::Consumed(None)
+            }
             _ => EventResult::Consumed(None),
         }
     }
@@ -148,57 +179,108 @@ impl Component for ContentMenu {
         let width = self
             .entries
             .iter()
-            .map(|e| e.label().chars().count() as u16 + 4)
+            .map(|entry| entry.label().chars().count() as u16 + 6)
             .max()
-            .unwrap_or(20)
-            .clamp(20, viewport.0.max(20));
-        let height = (self.entries.len() as u16 + 2).clamp(3, viewport.1.max(3));
+            .unwrap_or(24)
+            .max(24)
+            .min(viewport.0.max(1));
+        let height = (self.entries.len() as u16 + 4)
+            .max(4)
+            .min(viewport.1.max(1));
         Some((width, height))
     }
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
         let theme = &cx.editor.theme;
-        let bg = theme
-            .try_get("ui.menu")
-            .unwrap_or_else(|| theme.get("ui.text"));
-        let selected = theme.get("ui.menu.selected");
-        let width = area.width.min(
-            self.entries
-                .iter()
-                .map(|e| e.label().chars().count() as u16 + 4)
-                .max()
-                .unwrap_or(20)
-                .max(20),
-        );
-        let height = (self.entries.len() as u16 + 2).min(area.height).max(3);
+        let bg = theme.get("ui.background");
+        let text = theme.get("ui.text");
+        let dim = theme.get("ui.text.inactive");
+        let selected = theme.get("ui.text.focus");
+
+        let width = self
+            .entries
+            .iter()
+            .map(|entry| entry.label().chars().count() as u16 + 6)
+            .max()
+            .unwrap_or(24)
+            .max(24)
+            .min(area.width.max(24));
+        let matches = self.matches();
+        let height = (matches.len() as u16 + 4).max(4).min(area.height.max(4));
         let rect = Rect::new(
             area.x + area.width.saturating_sub(width) / 2,
             area.y + area.height.saturating_sub(height) / 2,
             width,
             height,
         );
+
+        if rect.width < 4 || rect.height < 4 {
+            return;
+        }
         surface.clear_with(rect, bg);
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title(Span::styled(" 内容 ", text));
+        let inner = block.inner(rect);
+        block.render(rect, surface);
+
+        // prompt + count
+        let count = format!("{}/{}", matches.len(), self.entries.len());
         surface.set_stringn(
-            rect.x + 1,
-            rect.y,
-            " 内容 ",
-            rect.width.saturating_sub(2) as usize,
-            theme.get("ui.text"),
+            inner.x + 1,
+            inner.y,
+            &format!("> {}", self.query),
+            inner.width.saturating_sub(count.len() as u16 + 2) as usize,
+            text,
         );
-        let visible = rect.height.saturating_sub(2) as usize;
+        surface.set_stringn(
+            inner.right().saturating_sub(count.len() as u16),
+            inner.y,
+            &count,
+            count.len().min(inner.width as usize),
+            dim,
+        );
+
+        // separator
+        let border = BorderType::line_symbols(BorderType::Plain).horizontal;
+        for x in inner.left()..inner.right() {
+            if let Some(cell) = surface.get_mut(x, inner.y + 1) {
+                cell.set_symbol(border).set_style(dim);
+            }
+        }
+
+        let visible = inner.height.saturating_sub(2) as usize;
         let scroll = self.cursor.saturating_sub(visible.saturating_sub(1));
-        for (row, entry) in self.entries.iter().skip(scroll).take(visible).enumerate() {
+        if matches.is_empty() {
+            if visible > 0 {
+                surface.set_stringn(
+                    inner.x + 1,
+                    inner.y + 2,
+                    "没有匹配",
+                    inner.width.saturating_sub(2) as usize,
+                    dim,
+                );
+            }
+            return;
+        }
+        if visible == 0 {
+            return;
+        }
+        for (row, index) in matches.iter().skip(scroll).take(visible).enumerate() {
+            let y = inner.y + 2 + row as u16;
             let style = if scroll + row == self.cursor {
                 selected
             } else {
-                bg
+                text
             };
-            let y = rect.y + 1 + row as u16;
+            if scroll + row == self.cursor {
+                surface.set_style(Rect::new(inner.x, y, inner.width, 1), selected);
+            }
             surface.set_stringn(
-                rect.x + 1,
+                inner.x + 1,
                 y,
-                &entry.label(),
-                rect.width.saturating_sub(2) as usize,
+                &self.entries[*index].label(),
+                inner.width.saturating_sub(2) as usize,
                 style,
             );
         }
@@ -217,7 +299,6 @@ impl Component for ContentMenu {
     }
 }
 
-/// 仅用于给 `split_leaf` 占位；随后立刻被 `replace_content` 销毁。
 pub(crate) struct ContentPlaceholder;
 
 impl Component for ContentPlaceholder {
@@ -278,9 +359,35 @@ mod tests {
                 assert_eq!(provider.id, "filetree");
                 assert_eq!(kind, "panel");
                 assert_eq!(title, "文件树");
-                assert!(entries[0].label().contains("恢复 panel · 文件树"));
+                let label = entries[0].label();
+                assert!(label.contains("↺  panel · 文件树"), "{label}");
+                assert!(label.contains("(上次会话)"), "{label}");
             }
             other => panic!("expected restored entry, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn content_menu_filters_by_query() {
+        let entries = vec![
+            ContentMenuEntry::Hidden {
+                id: ContentId::from_u64(1),
+                title: "build".into(),
+                kind: ContentKind::Terminal,
+            },
+            ContentMenuEntry::Hidden {
+                id: ContentId::from_u64(2),
+                title: "zsh".into(),
+                kind: ContentKind::Terminal,
+            },
+        ];
+        let mut menu = ContentMenu::new(entries);
+        assert_eq!(menu.matches().len(), 2);
+        menu.query = "zsh".into();
+        assert_eq!(menu.matches().len(), 1);
+        assert!(menu.selected().unwrap().label().contains("zsh"));
+        menu.query = "nope".into();
+        assert!(menu.matches().is_empty());
+        assert!(menu.selected().is_none());
     }
 }
