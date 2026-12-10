@@ -5,7 +5,6 @@
 
 [server-manager.mason]
 entries = 93
-generated-unix = 1796912882
 sha256 = "1d8183e8d08a49e35f49fb77d07e116c6c61ecd95858b529f73827445a31f3dc"
 skipped = 515
 source = "mason-registry snapshot"

@@ -217,6 +217,16 @@ impl AssetKind {
 const ALLOW_RAW: bool = true;
 
 pub(crate) fn convert(raw: &[u8], source: &str) -> Result<Conversion> {
+    convert_with(raw, source, true)
+}
+
+/// 生成编译期快照：省略生成时间，避免每次重建都产生无意义 diff。
+#[cfg(test)]
+pub(crate) fn convert_snapshot(raw: &[u8], source: &str) -> Result<Conversion> {
+    convert_with(raw, source, false)
+}
+
+fn convert_with(raw: &[u8], source: &str, include_timestamp: bool) -> Result<Conversion> {
     let json = registry_json(raw)?;
     let sha256 = sha256_hex(&json);
     let packages: Vec<Package> =
@@ -242,15 +252,17 @@ pub(crate) fn convert(raw: &[u8], source: &str) -> Result<Conversion> {
 
     let mut meta = toml::Table::new();
     meta.insert("source".into(), toml::Value::String(source.to_string()));
-    meta.insert(
-        "generated-unix".into(),
-        toml::Value::Integer(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs() as i64,
-        ),
-    );
+    if include_timestamp {
+        meta.insert(
+            "generated-unix".into(),
+            toml::Value::Integer(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as i64,
+            ),
+        );
+    }
     meta.insert("sha256".into(), toml::Value::String(sha256.clone()));
     meta.insert(
         "entries".into(),
@@ -457,10 +469,31 @@ fn version_and_tag(tag: &str) -> Option<(String, String)> {
 
 /// 把 `file` 里的 `{{version}}` / Jinja 过滤转成 `{version}`。
 fn template_file(file: &str, version: &str) -> String {
-    let mut out = render_text(file, version);
-    // 若文件名里直接嵌了版本，改成占位符，便于 :server update。
-    if version.len() >= 3 {
-        out = out.replace(version, "{version}");
+    let out = render_text(file, version);
+    // 只替换被分隔符包围的版本片段，避免把无关的 `2024` 子串也换掉。
+    replace_version_token(&out, version)
+}
+
+fn replace_version_token(text: &str, version: &str) -> String {
+    if version.len() < 3 || !text.contains(version) {
+        return text.to_string();
+    }
+    let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < text.len() {
+        if text[index..].starts_with(version) {
+            let prev = text[..index].chars().next_back();
+            let next = text[index + version.len()..].chars().next();
+            if boundary(prev) && boundary(next) {
+                out.push_str("{version}");
+                index += version.len();
+                continue;
+            }
+        }
+        let ch = text[index..].chars().next().expect("char");
+        out.push(ch);
+        index += ch.len_utf8();
     }
     out
 }
@@ -641,11 +674,23 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
     }
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     std::fs::write(&tmp, text).with_context(|| format!("写 {}", tmp.display()))?;
-    if path.exists() {
-        std::fs::remove_file(path).with_context(|| format!("替换 {}", path.display()))?;
+    if !path.exists() {
+        std::fs::rename(&tmp, path).with_context(|| format!("rename {}", path.display()))?;
+        return Ok(());
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("rename {}", path.display()))?;
-    Ok(())
+    // 先备份旧文件；rename 失败时恢复，避免失败把旧缓存弄丢。
+    let backup = path.with_extension(format!("bak.{}", std::process::id()));
+    std::fs::rename(path, &backup).with_context(|| format!("备份 {}", path.display()))?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&backup);
+            Ok(())
+        }
+        Err(err) => {
+            let _ = std::fs::rename(&backup, path);
+            Err(err).with_context(|| format!("rename {}", path.display()))
+        }
+    }
 }
 
 /// 读生成文件的 `[server-manager.mason]` 元数据。
@@ -688,6 +733,28 @@ mod tests {
         assert!(out.toml.contains("v{version}/demo-{version}.zip"));
         assert!(out.toml.contains("strip = 0"));
         toml::from_str::<toml::Value>(&out.toml).expect("valid toml");
+    }
+
+    #[test]
+    fn version_substitution_stays_on_token_boundary() {
+        assert_eq!(
+            template_file("tool-2024-linux", "2024"),
+            "tool-{version}-linux"
+        );
+        assert_eq!(template_file("tool-x2024", "2024"), "tool-x2024");
+    }
+
+    #[test]
+    fn snapshot_omits_generated_timestamp() {
+        let out = convert_snapshot(
+            br#"[{"name":"demo","languages":["Meson"],"categories":["LSP"],
+                 "source":{"id":"pkg:github/a/b@v1.0.0",
+                   "asset":[{"target":"linux_x64","file":"d.zip","bin":"d"}]},
+                 "bin":{"d":"{{source.asset.bin}}"}}]"#,
+            "snapshot",
+        )
+        .unwrap();
+        assert!(!out.toml.contains("generated-unix"));
     }
 
     #[test]
@@ -813,7 +880,7 @@ mod tests {
         let source = std::env::var("MASON_REGISTRY").expect("MASON_REGISTRY");
         let out = std::env::var("MASON_SNAPSHOT_OUT").expect("MASON_SNAPSHOT_OUT");
         let raw = std::fs::read(source).expect("read registry");
-        let conversion = convert(&raw, "mason-registry snapshot").expect("convert");
+        let conversion = convert_snapshot(&raw, "mason-registry snapshot").expect("convert");
         std::fs::write(out, conversion.toml).expect("write snapshot");
     }
 
