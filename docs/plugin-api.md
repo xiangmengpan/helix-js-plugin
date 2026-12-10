@@ -4247,8 +4247,9 @@ helix.dialog.panel({
   有描述/状态列时应显式给宽）。
 - 上下文里给 **`width`**（内容区列宽）：`render` / `header` / `footer` / `status` 都拿到它，
   多列排版与右对齐靠它；
-- **`on_key(key, ctx)`** 的 `ctx` 是 `{index, label, value, query, searching, width}` ——
-  "对当前行做动作"不需要自己维护游标；
+- **`on_key(key, ctx)`**：第一个参数是键名字符串；`ctx` 是
+  `{index, label, value, query, searching, width, shift, ctrl, alt}` ——
+  "对当前行做动作"不需要自己维护游标；修饰键也在这里（不要在字符串 `key` 上读 `.shift`）。
 - `items` 传**函数**时，核心每次渲染用它 + 当前查询重算列表 ⇒ 不需要重开弹窗；
 - 面板里**所有**未消费的键都进 `on_key`（`i`/`x`/`u`/`v`… 这些动作键不用改核心）；
 - `search` 打开时，未进搜索的字符键同样会进 `on_key`（不会误吞）。

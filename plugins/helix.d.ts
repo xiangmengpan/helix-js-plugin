@@ -1995,6 +1995,10 @@ interface Helix {
           query: string;
           searching: boolean;
           width: number;
+          /** Shift 是否按下（Tab 反向、C 大写等） */
+          shift: boolean;
+          ctrl: boolean;
+          alt: boolean;
         },
       ) => "close" | void;
       on_cancel?: () => void;

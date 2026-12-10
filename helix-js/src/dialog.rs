@@ -20,6 +20,8 @@
 //!   （`js_surface::node_key`），根本不经过弹窗的 onKey。所以这里的 Esc/Enter 由
 //!   `PluginPopup::handle_event` 在节点路由**之前**问一次（`native_dialog_key`）。
 
+use boa_engine::object::ObjectInitializer;
+use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue};
 
 /// 弹窗种类。`Prompt` 有输入行，`Confirm` 只有一行提示。
@@ -590,8 +592,9 @@ pub fn native_dialog_content_env(popup_id: u64) -> Option<crate::types::Content>
 pub fn native_dialog_key(
     st: &crate::host::HostState,
     popup_id: u64,
-    key: &str,
+    key: &crate::types::PluginKey,
 ) -> Option<(DialogKey, Option<JsValue>, Option<JsValue>)> {
+    let name = key.name.as_str();
     let dlg = crate::state::with_popups(st, |p| {
         p.get(&popup_id)
             .and_then(|cb| cb.native.as_ref().map(NativeDialog::clone_shallow))
@@ -607,7 +610,7 @@ pub fn native_dialog_key(
         // 搜索框：`/` 进入，字符/退格编辑，Enter/Esc 退出（**不关层、不提交**）
         if dlg.search {
             if sel.searching {
-                match key {
+                match name {
                     "Esc" => {
                         sel.searching = false;
                         set_select_state(st, popup_id, sel);
@@ -634,14 +637,14 @@ pub fn native_dialog_key(
                     _ => return Some((DialogKey::Nav, submit, cancel)),
                 }
             }
-            if key == "/" {
+            if name == "/" {
                 sel.searching = true;
                 set_select_state(st, popup_id, sel);
                 return Some((DialogKey::Nav, submit, cancel));
             }
         }
 
-        match key {
+        match name {
             "Esc" => return Some((DialogKey::Cancel, submit, cancel)),
             "j" | "Down" => {
                 if len > 0 {
@@ -704,7 +707,20 @@ pub fn native_dialog_key(
             }
             // 其余键：交给插件的 `on_key`（返回 "close" ⇒ 关层不提交）
             _ => {
-                if let Some(out) = extra_key(st, popup_id, key) {
+                let index = sel.cursor;
+                let label = items.get(index).map(|(l, _)| l.clone()).unwrap_or_default();
+                let value = items.get(index).map(|(_, v)| v.clone()).unwrap_or_default();
+                if let Some(out) = extra_key(
+                    st,
+                    popup_id,
+                    key,
+                    index,
+                    &label,
+                    &value,
+                    &sel.query,
+                    sel.searching,
+                    dlg.width,
+                ) {
                     return Some((out, submit, cancel));
                 }
                 return Some((DialogKey::Nav, submit, cancel));
@@ -712,7 +728,7 @@ pub fn native_dialog_key(
         }
     }
 
-    match key {
+    match name {
         "Esc" => Some((DialogKey::Cancel, submit, cancel)),
         "Enter" => {
             let value = match dlg.kind {
@@ -727,9 +743,22 @@ pub fn native_dialog_key(
     }
 }
 
-/// 把列表未消费的键交给插件的 `on_key(key)`：返回 `"close"` ⇒ `DialogKey::Cancel`，
+/// 把列表未消费的键交给插件的 `on_key(key, ctx)`：返回 `"close"` ⇒ `DialogKey::Cancel`，
 /// 插件自己做了事（如 arsenal 的 `i` 看信息）⇒ `None`（当 Nav 处理，层保留）。
-fn extra_key(st: &crate::host::HostState, popup_id: u64, key: &str) -> Option<DialogKey> {
+///
+/// 第一个参数保持字符串（兼容已有插件），第二个参数给当前游标/查询/修饰键。
+#[allow(clippy::too_many_arguments)]
+fn extra_key(
+    st: &crate::host::HostState,
+    popup_id: u64,
+    key: &crate::types::PluginKey,
+    index: usize,
+    label: &str,
+    value: &str,
+    query: &str,
+    searching: bool,
+    width: u16,
+) -> Option<DialogKey> {
     use boa_engine::object::builtins::JsFunction;
 
     let f = crate::state::with_popups(st, |p| {
@@ -738,9 +767,59 @@ fn extra_key(st: &crate::host::HostState, popup_id: u64, key: &str) -> Option<Di
     })?;
     let func = f.as_callable().and_then(JsFunction::from_object)?;
     let ret = crate::state::with_engine(|engine| {
+        let ctx = ObjectInitializer::new(engine)
+            .property(
+                JsString::from("index"),
+                JsValue::new(index as f64),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("label"),
+                JsValue::from(JsString::from(label)),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("value"),
+                JsValue::from(JsString::from(value)),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("query"),
+                JsValue::from(JsString::from(query)),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("searching"),
+                JsValue::from(searching),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("width"),
+                JsValue::new(width as f64),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("shift"),
+                JsValue::from(key.shift),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("ctrl"),
+                JsValue::from(key.ctrl),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("alt"),
+                JsValue::from(key.alt),
+                Attribute::all(),
+            )
+            .build();
         func.call(
             &JsValue::undefined(),
-            &[JsValue::from(JsString::from(key))],
+            &[
+                JsValue::from(JsString::from(key.name.as_str())),
+                JsValue::from(ctx),
+            ],
             engine,
         )
         .ok()

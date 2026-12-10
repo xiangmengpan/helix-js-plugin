@@ -1605,3 +1605,87 @@ fn open_popup_accepts_bottom_position() {
         "未知 position 应报错"
     );
 }
+
+#[test]
+fn dialog_panel_on_key_receives_cursor_and_modifiers() {
+    let _g = crate::tests::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    crate::init();
+    load_script(
+        r#"
+        globalThis.__dk = null;
+        globalThis.__dindex = -1;
+        globalThis.__dvalue = "";
+        globalThis.__dctrl = false;
+        globalThis.__dshift = false;
+        globalThis.__did = helix.dialog.panel({
+          title: "t",
+          items: [{label: "a", value: "a"}, {label: "b", value: "b"}],
+          on_pick: () => {},
+          on_key: (k, ctx) => {
+            globalThis.__dk = k;
+            globalThis.__dindex = ctx.index;
+            globalThis.__dvalue = ctx.value;
+            globalThis.__dctrl = ctx.ctrl;
+            globalThis.__dshift = ctx.shift;
+            return "close";
+          },
+        });
+        "#,
+    )
+    .unwrap();
+    let id = crate::host::with_engine(|e| {
+        e.eval(boa_engine::Source::from_bytes("globalThis.__did"))
+            .unwrap()
+            .to_number(e)
+            .unwrap() as u64
+    });
+    let key = |name: &str, shift: bool, ctrl: bool| crate::types::PluginKey {
+        name: name.to_string(),
+        shift,
+        ctrl,
+        alt: false,
+    };
+    // j 由核心处理:游标 0 -> 1
+    let _ = crate::host::with_state_or_init(|st| {
+        crate::native_dialog_key(st, id, &key("j", false, false))
+    });
+    // 动作键:i 应拿到当前游标 + 修饰键
+    let _ = crate::host::with_state_or_init(|st| {
+        crate::native_dialog_key(st, id, &key("i", true, true))
+    });
+    let (idx, value, ctrl, shift, name) = crate::host::with_engine(|e| {
+        let idx = e
+            .eval(boa_engine::Source::from_bytes("globalThis.__dindex"))
+            .unwrap()
+            .to_number(e)
+            .unwrap();
+        let value = e
+            .eval(boa_engine::Source::from_bytes("globalThis.__dvalue"))
+            .unwrap()
+            .to_string(e)
+            .unwrap()
+            .to_std_string_escaped();
+        let ctrl = e
+            .eval(boa_engine::Source::from_bytes("globalThis.__dctrl"))
+            .unwrap()
+            .to_boolean();
+        let shift = e
+            .eval(boa_engine::Source::from_bytes("globalThis.__dshift"))
+            .unwrap()
+            .to_boolean();
+        let name = e
+            .eval(boa_engine::Source::from_bytes("globalThis.__dk"))
+            .unwrap()
+            .to_string(e)
+            .unwrap()
+            .to_std_string_escaped();
+        (idx, value, ctrl, shift, name)
+    });
+    assert_eq!(idx, 1.0, "ctx.index 应是当前游标");
+    assert_eq!(value, "b", "ctx.value 应是当前行");
+    assert!(ctrl, "ctx.ctrl 应保留");
+    assert!(shift, "ctx.shift 应保留");
+    assert_eq!(name, "i");
+}

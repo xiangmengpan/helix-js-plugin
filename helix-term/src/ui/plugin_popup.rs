@@ -74,7 +74,7 @@ impl PluginPopup {
     ) -> Option<EventResult> {
         let id = self.surface.id;
         let (action, submit, cancel) = cx
-            .with_js(|h| helix_js::native_dialog_key(h.state(), id, &key.name))
+            .with_js(|h| helix_js::native_dialog_key(h.state(), id, &key))
             .flatten()?;
         // 列表里移动游标/勾选：只消费按键，下一帧重绘（不关层）
         if matches!(action, helix_js::DialogKey::Nav) {
