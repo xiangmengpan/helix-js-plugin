@@ -25,8 +25,9 @@ A deeply modified fork of [Helix editor](https://github.com/helix-editor/helix) 
 5. **Plugin key scopes**: a panel/popup declares its keys as data — remappable from
    `setup.plugins.<name>.keys`, visible in `?` / `:keys` / `:which-key`, and wired into the input
    layer (global prefixes pass through, `Esc` blurs, the statusline `layers` badge names the layer)
-6. **Markdown preview**: `:markdown-preview-float` renders from the cursor's block in a scrollable
-   popup; `:markdown-preview-pane` keeps a live right-side preview that follows the cursor
+6. **Markdown preview**: `:markdown-preview-float` renders the whole document in a scrollable popup
+   scrolled to the cursor's block; `:markdown-preview-pane` keeps a live right-side preview that
+   follows the cursor
 
 Upstream Helix docs: [Website](https://helix-editor.com) · [Documentation](https://docs.helix-editor.com/) · [Keymap](https://docs.helix-editor.com/keymap.html)
 

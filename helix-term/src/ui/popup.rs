@@ -63,6 +63,8 @@ pub struct Popup<T: Component> {
     /// 绝对滚动行（内容坐标）。resize/内容变化时只在 render 里 clamp，
     /// 不再用“半页计数 × 页高”重算（那会被布局预渲染的巨大视口重置）。
     scroll: usize,
+    /// 是否已经应用过内容的 `initial_scroll`（只应用第一帧）。
+    scroll_initialized: bool,
     /// 上一帧内区高度的一半，作为 PageUp/PageDown 的步长。
     half_page: usize,
     auto_close: bool,
@@ -88,6 +90,7 @@ impl<T: Component> Popup<T> {
             position_bias: Open::Below,
             area: Rect::new(0, 0, 0, 0),
             scroll: 0,
+            scroll_initialized: false,
             half_page: 1,
             auto_close: false,
             ignore_escape_key: false,
@@ -606,6 +609,13 @@ impl<T: Component> Component for Popup<T> {
             Widget::render(Block::bordered(), area, surface);
         }
         let border = usize::from(render_borders);
+
+        if !self.scroll_initialized {
+            if let Some(initial) = self.contents.initial_scroll(inner) {
+                self.scroll = initial;
+            }
+            self.scroll_initialized = true;
+        }
 
         let max_offset = child_height.saturating_sub(inner.height) as usize;
         self.half_page = (inner.height as usize / 2).max(1);

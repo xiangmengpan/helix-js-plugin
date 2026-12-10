@@ -24,7 +24,7 @@
 4. **快捷键提示插件化**:which-key 中文提示,位置可配置,替代内置 Info
 5. **插件键位作用域**:面板/弹窗的键位是**声明式数据** —— 用户可在 `init.js` 的 `setup.plugins.<插件名>.keys` 改键,
    `?` / `:keys` / `:which-key` 读同一份表,并接进输入层(全局前缀可穿透、Esc 回焦点、状态栏 `layers` 段显示层名)
-6. **Markdown 预览**:`:markdown-preview-float` 从光标所在块打开可滚动浮层;
+6. **Markdown 预览**:`:markdown-preview-float` 在可滚动浮层中渲染整篇文档并定位到光标所在块;
    `:markdown-preview-pane` 在右侧开一个跟随光标的实时预览
 
 原版 Helix 文档:[官网](https://helix-editor.com) · [文档](https://docs.helix-editor.com/) · [键位表](https://docs.helix-editor.com/keymap.html)

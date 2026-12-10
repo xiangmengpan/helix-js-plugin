@@ -316,6 +316,12 @@ pub trait Component: Any + AnyComponent {
         None
     }
 
+    /// 首次渲染时内容希望占用的滚动行（例如 Markdown 预览定位到光标块）。
+    /// 外层滚动容器（`Popup`）只在第一帧采用该值，之后完全交给用户滚动。
+    fn initial_scroll(&mut self, _area: Rect) -> Option<usize> {
+        None
+    }
+
     fn type_name(&self) -> &'static str {
         std::any::type_name::<Self>()
     }

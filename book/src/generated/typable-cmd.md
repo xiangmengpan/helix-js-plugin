@@ -143,5 +143,5 @@
 | `:server` | Manage LSP/DAP/linter/formatter servers (list|search|install|update|remove|status); sources from [server-manager.registry] config. |
 | `:js-permission` | Plugin capabilities (C-2): list | allow <plugin> <cap> | deny <plugin> <cap>. Caps: process, fs_read, fs_write. |
 | `:panel-close` | Close the most recently opened plugin side panel. |
-| `:markdown-preview-float` | Open a rendered Markdown preview popup from the cursor's block. |
+| `:markdown-preview-float` | Open a rendered Markdown preview popup, initially scrolled to the cursor's block. |
 | `:markdown-preview-pane` | Toggle a right-side live Markdown preview pane. |

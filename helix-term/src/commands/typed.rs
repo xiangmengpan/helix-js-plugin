@@ -4111,7 +4111,7 @@ const WRITE_NO_CODE_ACTIONS_FLAG: Flag = Flag {
     ..Flag::DEFAULT
 };
 
-/// 打开当前 buffer 的只读 Markdown 浮层预览（模态，从光标所在块开始）。
+/// 打开当前 buffer 的只读 Markdown 浮层预览（模态，初始滚动到光标所在块）。
 fn markdown_preview_float(
     cx: &mut compositor::Context,
     _args: Args,
@@ -4135,15 +4135,14 @@ fn markdown_preview_float(
 
     let call: job::Callback = Callback::EditorCompositor(Box::new(
         move |editor: &mut Editor, compositor: &mut Compositor, _js| {
-            let start = ui::Markdown::block_start_for(&text, byte);
-            let slice = text[start.min(text.len())..].to_string();
-            let content = ui::MarkdownPreview::new(
+            let mut content = ui::MarkdownPreview::new(
                 title,
-                slice,
+                text,
                 editor.syn_loader.clone(),
                 &editor.theme,
                 "Esc 关闭 · j/k · PgUp/PgDn",
             );
+            content.scroll_to_source(byte);
             let popup = ui::Popup::new("markdown-preview-float", content)
                 .floating(Some(124), None, None)
                 .scrollable(true)
@@ -5702,7 +5701,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "markdown-preview-float",
         aliases: &[],
-        doc: "Open a rendered Markdown preview popup from the cursor's block.",
+        doc: "Open a rendered Markdown preview popup, initially scrolled to the cursor's block.",
         fun: markdown_preview_float,
         completer: CommandCompleter::none(),
         signature: Signature::DEFAULT,

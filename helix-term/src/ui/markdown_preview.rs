@@ -14,13 +14,23 @@ use crate::ui::Markdown;
 
 /// 只读 Markdown 预览：圆角框 + 文件名标题 + 底部提示。
 ///
-/// `scroll = None` 时使用外层 `cx.scroll`（float 的 Popup 管理滚动）；
-/// `scroll = Some(n)` 时用本地滚动（pane 跟随光标，固定 0）。
+/// 始终持有整篇文档，光标位置只用来决定初始滚动行：
+/// - float：由外层 `Popup` 通过 `initial_scroll` 取得“光标块对应的视觉行”；
+/// - pane：`internal_scroll = true`，每次渲染按光标块重新定位。
 pub struct MarkdownPreview {
     title: String,
     text: tui::text::Text<'static>,
+    /// `(源 byte offset, 渲染后逻辑行)`，按源 offset 升序。
+    source_lines: Vec<(usize, usize)>,
     footer: String,
-    scroll: Option<usize>,
+    /// 光标所在块对应的渲染逻辑行。
+    anchor_line: Option<usize>,
+    /// `(内容宽度, 该锚点行之前的视觉行数)` 缓存。
+    anchor_scroll: Option<(u16, usize)>,
+    /// `(内容宽度, 整篇文本的 wrap 尺寸)` 缓存，避免每帧重新排版整篇文档。
+    size_cache: Option<(u16, (u16, u16))>,
+    /// pane 自行滚动；float 保持 `false`，把滚动交给 `Popup`。
+    internal_scroll: bool,
 }
 
 impl MarkdownPreview {
@@ -31,18 +41,73 @@ impl MarkdownPreview {
         theme: &helix_view::Theme,
         footer: impl Into<String>,
     ) -> Self {
-        let text = Markdown::new(contents, loader).parse(Some(theme));
+        let (text, source_lines) =
+            Markdown::new(contents, loader).parse_with_source_map(Some(theme));
         Self {
             title,
             text,
+            source_lines,
             footer: footer.into(),
-            scroll: None,
+            anchor_line: None,
+            anchor_scroll: None,
+            size_cache: None,
+            internal_scroll: false,
         }
     }
 
-    pub fn set_scroll(&mut self, line: usize) {
-        self.scroll = Some(line);
+    pub fn with_internal_scroll(mut self) -> Self {
+        self.internal_scroll = true;
+        self
     }
+
+    /// 把光标源 offset 映射到光标所在块的渲染逻辑行。
+    pub fn scroll_to_source(&mut self, byte: usize) {
+        let line = self
+            .source_lines
+            .iter()
+            .rev()
+            .find(|(source, _)| *source <= byte)
+            .map(|(_, line)| *line)
+            .unwrap_or(0)
+            .min(self.text.lines.len().saturating_sub(1));
+        if self.anchor_line != Some(line) {
+            self.anchor_line = Some(line);
+            self.anchor_scroll = None;
+        }
+    }
+
+    fn anchored_scroll(&mut self, width: u16) -> Option<usize> {
+        let line = self.anchor_line?;
+        if let Some((cached_width, scroll)) = self.anchor_scroll {
+            if cached_width == width {
+                return Some(scroll);
+            }
+        }
+        let mut prefix = self.text.clone();
+        prefix.lines.truncate(line);
+        let scroll = wrapped_height(&prefix, width);
+        self.anchor_scroll = Some((width, scroll));
+        Some(scroll)
+    }
+}
+
+fn wrapped_height(text: &tui::text::Text, width: u16) -> usize {
+    if width == 0 {
+        return 0;
+    }
+    Paragraph::new(text)
+        .wrap(Wrap { trim: false })
+        .required_size(width)
+        .1 as usize
+}
+
+fn wrapped_size(text: &tui::text::Text, width: u16) -> (u16, u16) {
+    if width == 0 {
+        return (0, 0);
+    }
+    Paragraph::new(text)
+        .wrap(Wrap { trim: false })
+        .required_size(width)
 }
 
 impl Component for MarkdownPreview {
@@ -69,7 +134,12 @@ impl Component for MarkdownPreview {
         }
 
         let content_area = inner.inner(Margin::all(1));
-        let scroll = self.scroll.unwrap_or_else(|| cx.scroll.unwrap_or_default()) as u16;
+        let content_width = content_area.width;
+        let scroll = if self.internal_scroll {
+            self.anchored_scroll(content_width).unwrap_or_default()
+        } else {
+            cx.scroll.unwrap_or_default()
+        } as u16;
         let par = Paragraph::new(&self.text)
             .wrap(Wrap { trim: false })
             .scroll((scroll, 0));
@@ -79,8 +149,33 @@ impl Component for MarkdownPreview {
     fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {
         // 外框 2 + Markdown margin 2。
         let max_text_width = viewport.0.saturating_sub(4).min(120);
-        let (w, h) = crate::ui::text::required_size(&self.text, max_text_width);
-        Some((w.saturating_add(4), h.saturating_add(4)))
+        let (w, h) = match self.size_cache {
+            Some((width, size)) if width == max_text_width => size,
+            _ => {
+                let size = wrapped_size(&self.text, max_text_width);
+                self.size_cache = Some((max_text_width, size));
+                size
+            }
+        };
+        let mut height = h as usize;
+        if !self.internal_scroll {
+            // 光标在文末附近时，留出足够尾部空白，让锚点块仍能滚到视口第一行。
+            if let Some(anchor) = self.anchored_scroll(max_text_width) {
+                let content_height = viewport.1.saturating_sub(4) as usize;
+                height = height.max(anchor.saturating_add(content_height));
+            }
+        }
+        Some((
+            w.saturating_add(4),
+            u16::try_from(height.saturating_add(4)).unwrap_or(u16::MAX),
+        ))
+    }
+
+    fn initial_scroll(&mut self, area: Rect) -> Option<usize> {
+        if self.internal_scroll {
+            return None;
+        }
+        self.anchored_scroll(area.width.saturating_sub(4))
     }
 
     fn handle_event(&mut self, event: &Event, _cx: &mut Context) -> EventResult {
@@ -128,23 +223,14 @@ impl Component for MarkdownPreview {
     }
 }
 
-/// 右侧实时预览 pane：跟随当前焦点 buffer 的光标，从光标所在块开始渲染。
+/// 右侧实时预览 pane：整篇解析，跟随当前焦点 buffer 的光标滚动到对应块。
 pub struct MarkdownPreviewPanel {
-    block_cache: Option<BlockCache>,
     state: Option<PanelState>,
-}
-
-struct BlockCache {
-    doc_id: helix_view::DocumentId,
-    version: i32,
-    text: String,
-    starts: Vec<usize>,
 }
 
 struct PanelState {
     doc_id: helix_view::DocumentId,
     version: i32,
-    start: usize,
     theme: String,
     title: String,
     preview: MarkdownPreview,
@@ -152,10 +238,7 @@ struct PanelState {
 
 impl MarkdownPreviewPanel {
     pub fn new() -> Self {
-        Self {
-            block_cache: None,
-            state: None,
-        }
+        Self { state: None }
     }
 
     fn title_for(doc: &helix_view::Document) -> String {
@@ -204,59 +287,25 @@ impl Component for MarkdownPreviewPanel {
         };
         let (doc_id, version, byte, title, theme_name) = meta;
 
-        let need_text = self
-            .block_cache
-            .as_ref()
-            .is_none_or(|c| c.doc_id != doc_id || c.version != version);
-        if need_text {
+        let need_preview = self.state.as_ref().is_none_or(|s| {
+            s.doc_id != doc_id || s.version != version || s.theme != theme_name || s.title != title
+        });
+        if need_preview {
             let Some(doc) = cx.editor.documents.get(&doc_id) else {
                 return self.render_placeholder(area, surface, cx.editor);
             };
             let text = doc.text().to_string();
-            let starts = Markdown::block_starts(&text);
-            self.block_cache = Some(BlockCache {
-                doc_id,
-                version,
-                text,
-                starts,
-            });
-        }
-
-        let (start, slice) = {
-            let Some(cache) = self.block_cache.as_ref() else {
-                return;
-            };
-            let start = cache
-                .starts
-                .iter()
-                .rev()
-                .find(|&&s| s <= byte)
-                .copied()
-                .unwrap_or(0);
-            let slice = cache.text[start.min(cache.text.len())..].to_string();
-            (start, slice)
-        };
-
-        let need_preview = self.state.as_ref().is_none_or(|s| {
-            s.doc_id != doc_id
-                || s.version != version
-                || s.start != start
-                || s.theme != theme_name
-                || s.title != title
-        });
-        if need_preview {
-            let mut preview = MarkdownPreview::new(
+            let preview = MarkdownPreview::new(
                 title.clone(),
-                slice,
+                text,
                 cx.editor.syn_loader.clone(),
                 &cx.editor.theme,
                 "跟随光标",
-            );
-            preview.set_scroll(0);
+            )
+            .with_internal_scroll();
             self.state = Some(PanelState {
                 doc_id,
                 version,
-                start,
                 theme: theme_name,
                 title,
                 preview,
@@ -264,6 +313,7 @@ impl Component for MarkdownPreviewPanel {
         }
 
         if let Some(state) = self.state.as_mut() {
+            state.preview.scroll_to_source(byte);
             state.preview.render(area, surface, cx);
         }
     }

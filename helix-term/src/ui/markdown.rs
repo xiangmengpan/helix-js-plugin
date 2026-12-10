@@ -206,6 +206,17 @@ impl Markdown {
     }
 
     pub fn parse(&self, theme: Option<&Theme>) -> tui::text::Text<'static> {
+        self.parse_with_source_map(theme).0
+    }
+
+    /// 解析整篇 Markdown，并返回 `(源 byte offset, 渲染后逻辑行)` 映射。
+    ///
+    /// 映射按源 offset 升序；同一 offset 的多个事件只保留最早渲染行。
+    /// 预览用它把光标位置换算成初始滚动行，避免从块首切片而丢掉光标前的内容。
+    pub fn parse_with_source_map(
+        &self,
+        theme: Option<&Theme>,
+    ) -> (tui::text::Text<'static>, Vec<(usize, usize)>) {
         fn push_line<'a>(
             spans: &mut Vec<Span<'a>>,
             lines: &mut Vec<Spans<'a>>,
@@ -325,12 +336,13 @@ impl Markdown {
         options.insert(Options::ENABLE_STRIKETHROUGH);
         options.insert(Options::ENABLE_TABLES);
         options.insert(Options::ENABLE_TASKLISTS);
-        let parser = Parser::new_ext(&self.contents, options);
+        let parser = Parser::new_ext(&self.contents, options).into_offset_iter();
 
         // TODO: if possible, render links as terminal hyperlinks: https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
         let mut tags = Vec::new();
         let mut spans = Vec::new();
         let mut lines = Vec::new();
+        let mut source_lines = vec![(0usize, 0usize)];
         let mut list_stack = Vec::new();
         let mut quote_depth = 0usize;
         let mut table: Option<TableState> = None;
@@ -358,7 +370,7 @@ impl Markdown {
 
         // Transform text in `<code>` blocks into `Event::Code`
         let mut in_code = false;
-        let parser = parser.filter_map(|event| match event {
+        let parser = parser.filter_map(|(event, range)| match event {
             Event::Html(tag)
                 if tag.starts_with("<code") && matches!(tag.chars().nth(5), Some(' ' | '>')) =>
             {
@@ -369,11 +381,23 @@ impl Markdown {
                 in_code = false;
                 None
             }
-            Event::Text(text) if in_code => Some(Event::Code(text)),
-            _ => Some(event),
+            Event::Text(text) if in_code => Some((Event::Code(text), range)),
+            _ => Some((event, range)),
         });
 
-        for event in parser {
+        for (event, range) in parser {
+            if matches!(
+                &event,
+                Event::Start(Tag::Heading { .. })
+                    | Event::Start(Tag::Paragraph)
+                    | Event::Start(Tag::Item)
+                    | Event::Start(Tag::CodeBlock(_))
+                    | Event::Start(Tag::Table(_))
+                    | Event::Start(Tag::BlockQuote(_))
+                    | Event::Rule
+            ) {
+                source_lines.push((range.start, lines.len()));
+            }
             let in_table_cell = table.is_some() && tags.iter().any(|t| matches!(t, Tag::TableCell));
             match event {
                 // ── 表格 ──
@@ -590,7 +614,9 @@ impl Markdown {
             }
         }
 
-        Text::from(lines)
+        source_lines.sort_unstable_by_key(|&(source, line)| (source, line));
+        source_lines.dedup_by_key(|(source, _)| *source);
+        (Text::from(lines), source_lines)
     }
 }
 
@@ -669,6 +695,35 @@ mod tests {
         let text = lines.join("\n");
         assert!(text.lines().any(|l| l.starts_with("│ ")), "{text}");
         assert!(text.contains("quoted line"), "{text}");
+    }
+
+    #[test]
+    fn source_map_points_each_block_at_its_rendered_line() {
+        let loader = Arc::new(ArcSwap::from_pointee(
+            Loader::new(helix_core::config::default_lang_config()).unwrap(),
+        ));
+        let md = "# Top\n\nfirst paragraph\n\n## Target\n\nTARGET-BODY\n";
+        let (text, map) = Markdown::new(md.to_string(), loader).parse_with_source_map(None);
+        let line_for = |offset: usize| {
+            map.iter()
+                .rev()
+                .find(|(source, _)| *source <= offset)
+                .map(|(_, line)| *line)
+                .unwrap()
+        };
+        let rendered = |line: usize| {
+            text.lines[line]
+                .0
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        };
+
+        let heading = line_for(md.find("## Target").unwrap());
+        assert_eq!(rendered(heading), "Target");
+        let body = line_for(md.find("TARGET-BODY").unwrap());
+        assert_eq!(rendered(body), "TARGET-BODY");
+        assert!(body > heading, "正文行应在标题之后");
     }
 }
 

@@ -130,6 +130,12 @@ async fn markdown_preview_float_starts_at_cursor_block() -> anyhow::Result<()> {
         "应从光标块开始: {first:?}"
     );
     assert!(!first.contains("filler-"), "不应从文件头开始: {first:?}");
+
+    // 整篇渲染：光标前的内容仍可向上滚回。
+    pump(&mut app, "g").await?;
+    let text = screen(&mut app);
+    assert!(text.contains("Top"), "g 应滚回文首: {text}");
+    assert!(text.contains("filler-00"), "光标前内容应可见: {text}");
     Ok(())
 }
 
@@ -166,6 +172,18 @@ async fn markdown_preview_pane_follows_cursor_and_toggles() -> anyhow::Result<()
     assert!(
         right.contains("TAIL-PARAGRAPH"),
         "pane 应跟随光标: {right:?}"
+    );
+
+    // 光标移回上方时，pane 也应显示光标之前的内容。
+    pump(&mut app, ":goto 3<ret>").await?;
+    let rows = render_rows(&mut app, area);
+    let right: String = rows
+        .iter()
+        .map(|row| row.chars().skip(60).collect::<String>())
+        .collect();
+    assert!(
+        right.contains("first paragraph"),
+        "pane 应能回到光标前的内容: {right:?}"
     );
 
     // 编辑器仍可输入：pane 是非模态的。
