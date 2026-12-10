@@ -1422,14 +1422,18 @@ mod tests {
     }
 
     #[test]
-    fn aliased_modes_are_same_in_default_keymap() {
+    fn cw_is_input_router_prefix_and_space_w_keeps_window_menu() {
         let keymaps = Keymaps::default().map();
         let root = keymaps.get(&Mode::Normal).unwrap();
-        // C-w 与 Space-w 是上游的同一棵 Window 子树（全局 compositor WindowMode 已删）。
-        assert_eq!(
-            root.search(&[key!(' '), key!('w')]).unwrap(),
-            root.search(&["C-w".parse::<KeyEvent>().unwrap()]).unwrap(),
-            "Mismatch for window mode on `Space-w` and `Ctrl-w`"
+        // C-w 已由 input_router 接管为 Pane 模式前缀，不再在 Normal keymap 里；
+        // Space-w 仍是上游 Window 菜单。
+        assert!(
+            root.search(&["C-w".parse::<KeyEvent>().unwrap()]).is_none(),
+            "C-w should be handled by input_router, not the Normal keymap"
+        );
+        assert!(
+            root.search(&[key!(' '), key!('w')]).is_some(),
+            "Space-w should still open the Window menu"
         );
         assert_eq!(
             root.search(&[key!('z')]).unwrap(),

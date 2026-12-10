@@ -17,7 +17,7 @@ pub enum EventResult {
 
 /// pane 操作只有两档：普通/锁定。
 ///
-/// `C-p` 进入 `Pane`，`C-g` 进入 `Locked`。尺寸调整与滚动不再占用独立
+/// `C-w` 进入 `Pane`，`C-g` 进入 `Locked`。尺寸调整与滚动不再占用独立
 /// 顶层模式，而是 `Pane` 内部的前缀：`r` 进入 resize，`y` 进入 scroll。
 /// 旧的 `C-n` / `C-y` 顶层入口已删除；`C-h` 仅保留为进/出 Pane 的兼容键。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -342,7 +342,7 @@ pub trait Component: Any + AnyComponent {
     ///
     /// 普通弹窗/菜单要求“弹窗出现时退出平级模式”，否则路由先被 `pane_mode_key`
     /// 吃掉、弹窗收不到键。但 which-key 的底部提示层是**非模态展示**：它打开时
-    /// 不能把 Pane 模式踢掉，否则 `C-p` 之后的快捷键全部失效，提示也永远停在 C-p。
+    /// 不能把 Pane 模式踢掉，否则 `C-w` 之后的快捷键全部失效，提示也永远停在 C-w。
     fn keep_pane_mode(&self) -> bool {
         false
     }
@@ -381,7 +381,7 @@ pub struct Compositor {
     pub(crate) pane_mode: PaneMode,
     /// `Pane` 内部前缀：resize / scroll
     pub(crate) pane_prefix: PanePrefix,
-    /// `C-p a` 激活的标签聚焦状态；`None` = 不在标签选择中
+    /// `C-w a` 激活的标签聚焦状态；`None` = 不在标签选择中
     pane_labels: Option<crate::ui::pane_labels::PaneLabels>,
     /// 最近一帧主区域（标签按这里的几何绘制）
     tree_area: Rect,
@@ -981,46 +981,36 @@ impl Compositor {
         self.main_tree.active_leaf_scope()
     }
 
-    /// 活动窗口类型与路径(状态栏窗口图标用):editor/buffer 带文件路径,terminal/panel 无
+    /// 活动窗口类型与路径(状态栏窗口图标用):editor/buffer 带文件路径,terminal/panel 无。
+    ///
+    /// **必须按 active 叶子的组件类型判断**，不能 `find_leaf_id::<BufferLeaf>` 取第一个：
+    /// 多个 split 时第一个 BufferLeaf 不一定是当前焦点。
     fn active_leaf_info(&mut self, cx: &mut Context) -> (&'static str, Option<String>) {
         let active = self.main_tree.active();
-        if active == 0 {
-            let (_, doc) = current_ref!(cx.editor);
-            return (
-                "editor",
-                doc.path().map(|p| p.to_string_lossy().into_owned()),
-            );
-        }
-        if let Some(id) = self
-            .main_tree
-            .find_leaf_id::<crate::ui::BufferLeaf>(|_| true)
-        {
-            if id == active {
+        match self.main_tree.component_kind_of(active).unwrap_or("") {
+            "EditorView" => {
+                let (_, doc) = current_ref!(cx.editor);
+                (
+                    "editor",
+                    doc.path().map(|p| p.to_string_lossy().into_owned()),
+                )
+            }
+            "BufferLeaf" => {
                 let path = self
                     .main_tree
-                    .find_component::<crate::ui::BufferLeaf>()
-                    .and_then(|bl| {
-                        let vid = bl.view_id;
-                        if !cx.editor.tree.contains(vid) {
-                            return None;
-                        }
+                    .active_view_id()
+                    .filter(|vid| cx.editor.tree.contains(*vid))
+                    .and_then(|vid| {
                         let doc = cx.editor.tree.get(vid).doc;
                         cx.editor
                             .document(doc)
                             .and_then(|d| d.path().map(|p| p.to_string_lossy().into_owned()))
                     });
-                return ("buffer", path);
+                ("buffer", path)
             }
+            "PluginTerminal" => ("terminal", None),
+            _ => ("panel", None),
         }
-        if let Some(id) = self
-            .main_tree
-            .find_leaf_id::<crate::ui::plugin_terminal::PluginTerminal>(|_| true)
-        {
-            if id == active {
-                return ("terminal", None);
-            }
-        }
-        ("panel", None)
     }
 
     pub fn cursor(&self, area: Rect, editor: &Editor) -> (Option<Position>, CursorKind) {
@@ -1448,7 +1438,7 @@ impl Compositor {
         }
     }
 
-    /// `C-p b`：把当前编辑器 buffer 放进活动 pane（替换当前内容）。
+    /// `C-w b`：把当前编辑器 buffer 放进活动 pane（替换当前内容）。
     ///
     /// 旧 buffer 内容只关 View，Document 留在 bufferline；持久终端/面板被替换时
     /// 保持隐藏，不销毁 pty/面板状态。
@@ -1459,7 +1449,7 @@ impl Compositor {
     ) -> bool {
         let pane = self.main_tree.active();
         if pane == 0 {
-            editor.set_status("当前是主编辑器 pane；先聚焦到其他 pane 再 C-p b");
+            editor.set_status("当前是主编辑器 pane；先聚焦到其他 pane 再 C-w b");
             return false;
         }
         let Some(doc_id) = editor.tree.try_get(editor.tree.focus).map(|v| v.doc) else {
@@ -1610,7 +1600,7 @@ impl Compositor {
         Ok(())
     }
 
-    /// `C-p x`：关闭活动 pane。buffer 只关 View；持久终端/面板只隐藏，pane 消失。
+    /// `C-w x`：关闭活动 pane。buffer 只关 View；持久终端/面板只隐藏，pane 消失。
     pub fn hide_active_pane(
         &mut self,
         editor: &mut Editor,
@@ -1644,7 +1634,7 @@ impl Compositor {
                 self.sync_editor_focus(editor);
                 self.persist_hidden_content_state(js.as_deref());
                 self.sync_layout_cache(js);
-                editor.set_status("内容已隐藏；C-p c 可恢复（C-p X 才会销毁）");
+                editor.set_status("内容已隐藏；C-w c 可恢复（C-w X 才会销毁）");
             }
             Some(_) => {
                 self.remove_leaf(pane, js);
@@ -1654,7 +1644,7 @@ impl Compositor {
         }
     }
 
-    /// `C-p X`：销毁活动 pane 的非 buffer 内容。buffer 内容拒绝并指向 `:bc`。
+    /// `C-w X`：销毁活动 pane 的非 buffer 内容。buffer 内容拒绝并指向 `:bc`。
     pub fn kill_active_content(
         &mut self,
         editor: &mut Editor,
@@ -1684,7 +1674,7 @@ impl Compositor {
     /// 启动时（插件加载完成之后）读取隐藏内容描述符。
     ///
     /// 只保留仍有已注册 provider + 命令的项；缺失的 provider 记 warn 后跳过。
-    /// 这里**不创建内容**：恢复发生在用户从 `C-p c` 选中对应项时。
+    /// 这里**不创建内容**：恢复发生在用户从 `C-w c` 选中对应项时。
     pub fn load_hidden_content_state(&mut self, js: Option<&helix_js::host::JsHost>) {
         use crate::ui::hidden_state;
 
@@ -1787,7 +1777,7 @@ impl Compositor {
         }
     }
 
-    /// 打开 `C-p c` 内容菜单：隐藏的非 buffer 内容 + 当前可见非 buffer 内容 + provider。
+    /// 打开 `C-w c` 内容菜单：隐藏的非 buffer 内容 + 当前可见非 buffer 内容 + provider。
     pub fn open_content_menu(&mut self, cx: &mut Context) {
         use crate::ui::content_menu::{ContentMenu, ContentMenuEntry};
         use crate::ui::displayable::ContentKind;
@@ -1913,7 +1903,7 @@ impl Compositor {
         if entry.kind == crate::ui::displayable::ContentKind::Buffer
             || entry.kind == crate::ui::displayable::ContentKind::Editor
         {
-            editor.set_status("buffer 内容请在 bufferline / C-p b 中处理");
+            editor.set_status("buffer 内容请在 bufferline / C-w b 中处理");
             return;
         }
         let provider_id = {
@@ -2259,7 +2249,7 @@ impl Compositor {
     /// 开一个 buffer 叶，**在指定的组/根上切**（而不是切当前窗口）。
     ///
     /// `target = None` ⇒ 整窗切一刀：`dir = V, new_first = false` 就是
-    /// "新窗口贴在底边、横跨整宽"（Pane 模式 `C-p D`）。
+    /// "新窗口贴在底边、横跨整宽"（Pane 模式 `C-w D`）。
     #[allow(clippy::too_many_arguments)] // 与 split_* 同一族原语
     pub fn open_buffer_leaf_at(
         &mut self,
@@ -2565,7 +2555,7 @@ impl Compositor {
     /// 只在 `Pane` 内切换 resize/scroll 子前缀。
     ///
     /// 必须同时更新 JS 快照（`helix.pane_mode.keymap()`）并刷新提示，
-    /// 否则 which-key 的弹层标题会一直停在 `C-p`。
+    /// 否则 which-key 的弹层标题会一直停在 `C-w`。
     fn set_pane_prefix(&mut self, prefix: PanePrefix, cx: &mut Context) {
         if self.pane_prefix == prefix {
             return;
@@ -2629,7 +2619,7 @@ impl Compositor {
         else {
             return;
         };
-        // 标题可能是动态的（"Debug"/"C-p r"…）⇒ 交给 JS 时给 `&str`，`Info` 的 title 用 `Cow`
+        // 标题可能是动态的（"Debug"/"C-w r"…）⇒ 交给 JS 时给 `&str`，`Info` 的 title 用 `Cow`
         let key: &str = title.as_str();
         // `keymap_hint` 返回 `KeymapHint`（which-key 的 line 模式会回 `Hide`：自己 echo）
         let builtin = || {
@@ -2927,7 +2917,7 @@ impl Compositor {
         crate::commands::scroll_view(cx.editor, view_id, n, direction);
     }
 
-    /// `C-p T`：在**整窗底边**开一个终端。
+    /// `C-w T`：在**整窗底边**开一个终端。
     ///
     /// 核心不起 pty（那是 JS 侧的活：`helix.open_terminal` 里 spawn worker），
     /// 所以这里做一次**尽力而为**的命令派发：内置 terminal 插件注册的 `hterm-root`
@@ -2946,7 +2936,7 @@ impl Compositor {
             // `Ok(false)` = 没有这个命令（插件没加载）—— `run_command` 对未注册的名字
             // 返回的是 Ok(false) 而不是 Err，不区分就会变成"按了没反应"。
             Some(Ok(false)) => cx.editor.set_status(
-                "整宽终端需要内置 terminal 插件：:plugin-load terminal（之后 C-p T，或直接 :hterm-root）",
+                "整宽终端需要内置 terminal 插件：:plugin-load terminal（之后 C-w T，或直接 :hterm-root）",
             ),
             Some(Ok(true)) => {
                 // 插件的命令把请求入队了 ⇒ 在**命令边界**统一应用（与 typed 命令同一条路）
@@ -2959,7 +2949,7 @@ impl Compositor {
                 "整宽终端打不开：{e}（需要内置 terminal 插件：:plugin-load terminal，或直接 :hterm-root）"
             )),
             None => cx.editor.set_status(
-                "没有 JS 宿主：:plugin-load terminal 之后 C-p T 才有整宽终端（或 :hterm-root）",
+                "没有 JS 宿主：:plugin-load terminal 之后 C-w T 才有整宽终端（或 :hterm-root）",
             ),
         }
     }

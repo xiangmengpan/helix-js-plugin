@@ -283,7 +283,7 @@ helix.statusline_segment("dap", ctx);   // → 段函数结果，原样当段用
 
 ### 终端与布局树
 
-`helix.open_terminal`(原生 pty 面板)/`term_write/feed/kill/list/close/resize/clear/save`/`set_terminal_mode`(dock/fullscreen/floating/minimized)/`term_state`(跨会话持久化);布局:`buffer_open`(开新叶)/`pane.close`/`pane.zoom`/`pane.unzoom`/`pane.resize`/`layout.*`/`pane.focus`/`layout.get`/`layout.restore`;窗口管理走 compositor 层的**zellij 式平级模式**(`C-g` Locked / `C-p` Pane;Pane 内 `r` resize、`y` scroll、`v` 垂直切分;旧 `C-n`/`C-y` 已删，`C-h` 仅兼容进/出 Pane；旧全局 `C-w` 单模式已删，但 normal 模式 `C-w` 仍作为上游 Window 菜单前缀保留，与 `space w` 同树),模式与键位表对插件可见:`helix.pane_mode.current()/keymap()` + `pane-mode-change` 事件;`helix.pane.list()` 给出统一 pane 清单(含浮窗)。`open_panel({side:"left"/"right", rail:true})` 注册**侧栏 rail**(贴边全高、不被窗口分割;`layout.get` 叶子带 `rail` 标记)。**filetree 用的是普通分屏面板(不是 rail)** —— 它要靠 `:filetree-open` 同时挂两个(rail 全局只能有一条)。
+`helix.open_terminal`(原生 pty 面板)/`term_write/feed/kill/list/close/resize/clear/save`/`set_terminal_mode`(dock/fullscreen/floating/minimized)/`term_state`(跨会话持久化);布局:`buffer_open`(开新叶)/`pane.close`/`pane.zoom`/`pane.unzoom`/`pane.resize`/`layout.*`/`pane.focus`/`layout.get`/`layout.restore`;窗口管理走 compositor 层的**zellij 式平级模式**(`C-g` Locked / `C-w` Pane;Pane 内 `r` resize、`y` scroll、`v` 垂直切分;旧 `C-n`/`C-y` 已删，`C-h` 仅兼容进/出 Pane；`C-w` 与上游 Window 前缀一致，`C-p` 保留为兼容别名，`space w` 仍打开旧 keymap Window 菜单),模式与键位表对插件可见:`helix.pane_mode.current()/keymap()` + `pane-mode-change` 事件;`helix.pane.list()` 给出统一 pane 清单(含浮窗)。`open_panel({side:"left"/"right", rail:true})` 注册**侧栏 rail**(贴边全高、不被窗口分割;`layout.get` 叶子带 `rail` 标记)。**filetree 用的是普通分屏面板(不是 rail)** —— 它要靠 `:filetree-open` 同时挂两个(rail 全局只能有一条)。
 
 - 优点:原生 pty(引擎为 `alacritty_terminal`:真实 reflow、鼠标上报、括号粘贴、CJK/组合字符);四种显示模式;滚动缓冲;zellij 式平级模式 + 多浮窗;layout_fix;布局可还原。
 - 局限:OSC 4/10/11 查颜色与 OSC52 **读**剪贴板未接;PTY 仅 Unix。堆叠组**已**进 `layout.get()`(重启可还原)。
@@ -308,8 +308,8 @@ helix.statusline_segment("dap", ctx);   // → 段函数结果，原样当段用
 
 ### 内容协议（Phase C）
 
-Phase B 把内容协议变成真正的 `pane -> ContentId` 内容表：`C-p b/c/x/X` 分别放入
-buffer、打开内容菜单、关闭 pane、销毁非 buffer 内容；核心不硬编码 `C-p g`/`C-p t`，
+Phase B 把内容协议变成真正的 `pane -> ContentId` 内容表：`C-w b/c/x/X` 分别放入
+buffer、打开内容菜单、关闭 pane、销毁非 buffer 内容；核心不硬编码 `C-w g`/`C-w t`，
 terminal/filetree 通过 `helix.content.register_provider({id,title,kind,default_key,command})`
 注册 provider，未加载时对应键和菜单项不存在。`:pane-close`/`:content-close` 与 `:bc`
 严格区分。
@@ -906,18 +906,18 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 
 | 键 | 作用 |
 |---|---|
-| `C-p b` | 把当前 buffer 放进活动 pane（替换内容；旧 buffer 只关 View） |
-| `C-p c` | 内容菜单：隐藏内容 + 当前可见非 buffer 内容 + 已注册 provider |
-| `C-p x` | 关闭 pane；buffer 只关 View，持久终端/面板隐藏 |
-| `C-p X` | 销毁非 buffer 内容；buffer 拒绝并提示 `:bc` |
+| `C-w b` | 把当前 buffer 放进活动 pane（替换内容；旧 buffer 只关 View） |
+| `C-w c` | 内容菜单：隐藏内容 + 当前可见非 buffer 内容 + 已注册 provider |
+| `C-w x` | 关闭 pane；buffer 只关 View，持久终端/面板隐藏 |
+| `C-w X` | 销毁非 buffer 内容；buffer 拒绝并提示 `:bc` |
 
-`:pane-close` 等价于 `C-p x`，`:content-close` 等价于 `C-p X`。
-`C-p x` 不会杀掉 buffer：Document 仍在 bufferline 和 buffer picker 里，可用
-`C-p b` 放回新 pane。
+`:pane-close` 等价于 `C-w x`，`:content-close` 等价于 `C-w X`。
+`C-w x` 不会杀掉 buffer：Document 仍在 bufferline 和 buffer picker 里，可用
+`C-w b` 放回新 pane。
 
 #### ContentProvider
 
-核心**不硬编码** `C-p g` / `C-p t`。terminal、filetree 等插件自己注册 provider：
+核心**不硬编码** `C-w g` / `C-w t`。terminal、filetree 等插件自己注册 provider：
 
 ```js
 helix.content.register_provider({
@@ -978,8 +978,8 @@ helix.pane.set_buffer(target, refA);
 - `paneId` 不能是 `0`（主编辑器）、`rail` 或 `fixed` pane；目标 pane 的
   `editor` 内容不能替换。
 - 若该 buffer 已在目标 pane 显示，只聚焦该 pane 并返回 `true`（no-op，不重建 View）。
-- 旧内容处理与 `C-p b` 一致：旧 buffer 只关闭它的 View（Document 留在 bufferline）；
-  旧持久终端/面板隐藏（可用 `C-p c` 恢复）；其余非持久内容销毁。
+- 旧内容处理与 `C-w b` 一致：旧 buffer 只关闭它的 View（Document 留在 bufferline）；
+  旧持久终端/面板隐藏（可用 `C-w c` 恢复）；其余非持久内容销毁。
 - 目标 pane 不存在 / buffer 引用过期（`gen` 不匹配）或不是 `kind:"buffer"` 时：
   JS 参数层直接 throw；主线程应用阶段失败则写状态栏错误。
 - **不共享 `ContentId`**：每个 pane 仍拥有自己的内容对象，只是多个 View 指向同一
@@ -1016,11 +1016,11 @@ helix.on("content-open", (doc, ev) => {
 | 操作 | 结果 |
 |---|---|
 | `:bc` / `:bc!` | 关闭 Document；所有显示它的 View/pane 内容清理；bufferline 移除 |
-| `C-p x` | 关闭 View/pane；buffer Document 保留，持久非 buffer 内容隐藏 |
-| `C-p X` | 销毁活动 pane 的非 buffer 内容；buffer 拒绝 |
+| `C-w x` | 关闭 View/pane；buffer Document 保留，持久非 buffer 内容隐藏 |
+| `C-w X` | 销毁活动 pane 的非 buffer 内容；buffer 拒绝 |
 | provider 插件卸载 | 回收 provider；对应内容按 owner 销毁 |
 
-隐藏内容可通过 `C-p c` 重新挂回活动 pane；活动 pane 是主编辑器时会先切一个新 pane。
+隐藏内容可通过 `C-w c` 重新挂回活动 pane；活动 pane 是主编辑器时会先切一个新 pane。
 
 #### 隐藏内容跨重启：只恢复“入口”，不恢复现场
 
@@ -1044,7 +1044,7 @@ helix.on("content-open", (doc, ev) => {
 
 **恢复的是什么：**
 
-- 重启并加载插件后，`C-p c` 菜单里会出现 `恢复 <kind> · <title>` 项；
+- 重启并加载插件后，`C-w c` 菜单里会出现 `恢复 <kind> · <title>` 项；
   选中它等价于重新执行该 provider 的命令（`:filetree` / `:hterm` 等）。
 - 菜单入口保留上次隐藏时的 kind/标题用于辨认；provider 仍注册且命令存在时才会出现。
 
@@ -1061,7 +1061,7 @@ helix.on("content-open", (doc, ev) => {
 - 只有 owner 能匹配到“已注册 + 有命令”的 provider 的内容才写；
   `buffer` / `editor` / `picker` 永不写。
 - 按 provider 去重：同一个 provider 的多个隐藏实例只保留第一个描述符。
-- 内容被重新显示、`C-p X` 销毁或对应 provider 被打开后，本会话会标记为
+- 内容被重新显示、`C-w X` 销毁或对应 provider 被打开后，本会话会标记为
   已消费，并从所有 session 分组移除；
   provider 插件卸载时也会清掉不再有恢复入口的描述符；空状态删除文件。
   没有 JS 宿主时跳过写盘。
@@ -1524,7 +1524,7 @@ helix.set_option("soft-wrap.enable", true);  // 嵌套字段用 .
 | `term-open/term-mode-change/term-exit/term-close/term-resize/term-title/term-key` | 终端系 | `(ptyId, ...)`(term-key 返回 normal/pass/consume/minimize/close) |
 | `content-open` / `content-close` / `content-focus` / `content-blur` | 内容协议：内容打开/关闭/焦点变化 | `(doc, ev)`，`ev.content_id` / `ev.kind` / `ev.pane_id` / `ev.title` |
 | `pane-content-change` | pane 的内容被替换 | `(doc, ev)`，字段同上 |
-| `pane-mode-change` | 平级 pane 模式切换（Pane / Locked，含 `C-p r` / `C-p y` 子前缀标题） | `(mode, payload)`，`payload.mode` 同第一个参数 |
+| `pane-mode-change` | 平级 pane 模式切换（Pane / Locked，含 `C-w r` / `C-w y` 子前缀标题） | `(mode, payload)`，`payload.mode` 同第一个参数 |
 | `layout-change` | 布局变更后(分屏/关闭/浮窗/堆叠/raise/pin/embed;唯一汇聚点是 `Compositor::sync_layout_cache`) | `(kind, doc)`,`kind` 缺省时为 **`null`**(形状**恒定**,见文末) |
 | `startup` | 初始文件处理之后(启动完成) | `(doc, payload)`,见下方「startup 的 payload」 |
 
@@ -2871,7 +2871,7 @@ const local = ev.y - p.area.y;   // 组件级鼠标坐标 → 面板内第几行
 
 窗口管理走 compositor 层的 **zellij 式平级模式**(任意叶子焦点可用,详见
 [`../arsenal.md`](arsenal.md) 同级的 `docs/` 下的模式说明):
-`C-g` Locked / `C-p` Pane。
+`C-g` Locked / `C-w` Pane。
 
 Pane 内用前缀继续操作：`r` 进入 resize 前缀（`hjkl` 放大、`HJKL` 缩小、`=`/`+`/`-` 调整），
 `y` 进入 scroll 前缀（`j/k` 3 行、`d/u` 半页、`f/b`/`PgUp`/`PgDn` 整页）。
@@ -2884,7 +2884,7 @@ Pane 内用前缀继续操作：`r` 进入 resize 前缀（`hjkl` 放大、`HJKL
 
 Scroll 滚的是**活动叶子的视口**：终端叶子 → 回看缓冲；编辑器叶子 / `BufferLeaf`
 → 只搬 `view_offset`、**不动光标**（`commands::scroll_view`）。
-旧的全局 compositor `C-w` 单模式**已删除**；normal 模式的 `C-w` 仍作为上游 Window 菜单前缀保留（与 `space w` 同树）。`layout_fix(id, true)` 固定叶子(免疫交换/关闭/最小化)。
+normal 模式的 `C-w` 是 compositor Pane 模式前缀（`C-p` 保留为兼容别名）；旧 keymap Window 菜单仍可通过 `space w` 使用。`layout_fix(id, true)` 固定叶子(免疫交换/关闭/最小化)。
 
 ##### 组（容器节点）：整宽/整高切分与组级操作
 
@@ -2932,7 +2932,7 @@ helix.pane.minimize(g.id, true); // 整组折成底部一条横条，兄弟占�
   `helix.pane.focus_dir(id, dir)` 也遵守这个开关。
 - 堆叠的成员可以是**组**：`0 | (b/c)` 里把 0 与"那一排"叠成一个 tab（Pane 模式 `s`，
   `p`/`P` 轮转）；轮转后组占**同一块区域**（零映射不变），焦点落到组内第一个叶子。
-- `C-p T`：请 terminal 插件在整窗底边开终端（内部派发 `hterm-root`）。插件没加载时
+- `C-w T`：请 terminal 插件在整窗底边开终端（内部派发 `hterm-root`）。插件没加载时
   状态栏直接说去哪儿开，不会静默失败。
 - `get_layout()`/`layout.restore()` 的树节点带 `id`；老 dump 没有 `id` 时 restore 会重新分配，
   并把 `next_group` 抬到最大已用 id 之上（不会撞）。
@@ -3399,7 +3399,7 @@ build = "cargo build"
 | 底部面板 | `:dapui-focus bottom` | 没开就按上次的页打开（REPL/Output/Breakpoints） |
 | 底部指定页 | `:dapui-breakpoints` / `:dapui-repl` / `:dapui-output` | 已开 = 切页 + 聚焦 |
 | 两个之间来回 | `:dapui-focus`（不带参数） | 两个都开着时**轮换**：树 ↔ 底 |
-| 任意叶子 | `C-p` + `h/j/k/l` | 窗口模式（与其它 pane 一致） |
+| 任意叶子 | `C-w` + `h/j/k/l` | 窗口模式（与其它 pane 一致） |
 
 也可以自己绑一个键，例如 `init.js`：
 
@@ -4030,7 +4030,7 @@ helix.keymap.*   active_scope, hints, layers, list, lookup, resolve, scope, scop
 helix.var.*   get, list, ref, set, unset
                 //   global / buffer / window / pane / content 五层 JS 变量
 helix.content.*   buffer, close, describe, get, list, providers, register_provider, unregister_provider
-                //   terminal/filetree 等 provider 动态声明 C-p 默认键
+                //   terminal/filetree 等 provider 动态声明 C-w 默认键
 helix.dialog.*   confirm, panel, prompt, select   // 核心弹窗(确认 / 文本输入 / 列表 / 面板)
                 //   scope / resolve / hints / unregister 四个成员
 helix.fuzzy.*   drop, run, session

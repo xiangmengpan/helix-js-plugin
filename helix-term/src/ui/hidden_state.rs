@@ -1,7 +1,7 @@
 //! 隐藏内容描述符的跨重启持久化。
 //!
 //! 这里**只存描述符**（provider / kind / title），不存 live `ContentId`、
-//! pty、终端屏幕或面板内部状态。恢复时由 `C-p c` 菜单调用 provider 命令，
+//! pty、终端屏幕或面板内部状态。恢复时由 `C-w c` 菜单调用 provider 命令，
 //! 创建一份全新的内容；等价于用户重新执行 `:filetree` / `:hterm`。
 //!
 //! 设计取舍：

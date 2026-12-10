@@ -34,7 +34,7 @@ async fn feed(app: &mut Application, macro_str: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// C-w / space w 是同一棵 Window 菜单；which-key 的中文必须按前缀查表，
+/// `space w` 仍是上游 Window 菜单；which-key 的中文必须按前缀查表，
 /// 不能回退到根键位（C-s→保存选择、w→前进一词）。
 #[tokio::test(flavor = "multi_thread")]
 async fn which_key_window_menu_uses_prefixed_chinese() -> anyhow::Result<()> {
@@ -49,7 +49,7 @@ async fn which_key_window_menu_uses_prefixed_chinese() -> anyhow::Result<()> {
     pump(&mut app, &format!(":plugin-load {}<ret>", wk.display())).await?;
 
     let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
-    for keys in ["<C-w>", "<space>w"] {
+    for keys in ["<space>w"] {
         pump(&mut app, keys).await?;
         let screen = render_rows(&mut app, area).concat();
         let compact: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
@@ -71,6 +71,36 @@ async fn which_key_window_menu_uses_prefixed_chinese() -> anyhow::Result<()> {
         );
         pump(&mut app, "<esc>").await?;
     }
+    Ok(())
+}
+
+/// `C-w` 已迁到 Pane 模式前缀：which-key/内置提示应显示 Pane 中文表，
+/// 不再显示旧的 Window 菜单。
+#[tokio::test(flavor = "multi_thread")]
+async fn which_key_cw_shows_pane_hints() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("wk-pane.txt");
+    std::fs::write(&file, "x\n")?;
+    let wk = repo_plugin("which-key/plugin.js");
+    if !wk.exists() {
+        return Ok(());
+    }
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, &format!(":plugin-load {}<ret>", wk.display())).await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
+    pump(&mut app, "<C-w>").await?;
+    let screen = render_rows(&mut app, area).concat();
+    let compact: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("聚焦"),
+        "C-w 应显示 Pane 中文提示: {screen:?}"
+    );
+    assert!(
+        !compact.contains("下一个窗口"),
+        "C-w 不应再显示 Window 菜单: {screen:?}"
+    );
+    pump(&mut app, "<esc>").await?;
     Ok(())
 }
 

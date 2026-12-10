@@ -915,7 +915,7 @@ fn keys_help(cx: &mut Context) {
         }
     } else {
         text.push_str(
-            "// 当前模式的完整键位（递归展开，缩进 = 层级；改键在 config.toml 的 [keys.*]）\n             // 关掉这页：`:bc`；想看别的层：进那个模式（如 C-p）再 `:keys`\n\n",
+            "// 当前模式的完整键位（递归展开，缩进 = 层级；改键在 config.toml 的 [keys.*]）\n             // 关掉这页：`:bc`；想看别的层：进那个模式（如 C-w）再 `:keys`\n\n",
         );
         let mode = cx.editor.mode();
         let tree = crate::keymap::runtime_keymap(mode);

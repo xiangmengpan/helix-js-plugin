@@ -1033,7 +1033,7 @@ impl LayoutTree {
     }
 
     /// 把 pane 从布局里摘掉，但**保留内容**（隐藏）。返回被摘下的内容 id。
-    /// 用于 `C-p x` 关闭持久终端/面板：pane 消失，内容仍可恢复。
+    /// 用于 `C-w x` 关闭持久终端/面板：pane 消失，内容仍可恢复。
     pub fn detach_pane(&mut self, id: u64) -> Option<ContentId> {
         if id == 0 || self.fixed.contains(&id) || self.rail == Some(id) {
             return None;

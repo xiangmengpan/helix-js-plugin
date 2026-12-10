@@ -325,3 +325,24 @@ async fn split_focus_keeps_statusline_active() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+// 多个 BufferLeaf 时，active_leaf_info 必须看当前 active 叶子，而不是第一个。
+// 回归：`:vsplit` 后再 `:hsplit`，底部第二个 BufferLeaf 聚焦时状态栏变暗。
+#[tokio::test(flavor = "multi_thread")]
+async fn nested_split_second_bufferleaf_statusline_active() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let a = dir.path().join("a.txt");
+    std::fs::write(&a, "AAA\n")?;
+    let mut app = AppBuilder::new().with_file(a, None).build()?;
+    pump(&mut app, ":vsplit<ret>").await?;
+    pump(&mut app, ":hsplit<ret>").await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 100, 30);
+    let rows = render_rows(&mut app, area);
+    let statusline = &rows[area.height as usize - 1];
+    assert!(
+        statusline.contains("NOR"),
+        "第二个 BufferLeaf 聚焦时状态栏也应为 active: {statusline:?}"
+    );
+    Ok(())
+}

@@ -1,4 +1,4 @@
-//! `C-p c` 内容菜单：列出隐藏的非 buffer 内容与已注册 provider。
+//! `C-w c` 内容菜单：列出隐藏的非 buffer 内容与已注册 provider。
 //!
 //! 只做选择/转发；真正的 attach/focus/命令执行由 `Compositor` 完成。
 
@@ -47,7 +47,7 @@ impl ContentMenuEntry {
                 p.kind,
                 p.title,
                 p.default_key
-                    .map(|c| format!("  (C-p {c})"))
+                    .map(|c| format!("  (C-w {c})"))
                     .unwrap_or_default()
             ),
             ContentMenuEntry::Restored {
@@ -60,7 +60,7 @@ impl ContentMenuEntry {
                 title,
                 provider
                     .default_key
-                    .map(|c| format!("  (C-p {c})"))
+                    .map(|c| format!("  (C-w {c})"))
                     .unwrap_or_default()
             ),
         }

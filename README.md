@@ -19,7 +19,7 @@
 A deeply modified fork of [Helix editor](https://github.com/helix-editor/helix) (a Kakoune/Neovim-inspired editor written in Rust). Core changes:
 
 1. **JS plugin system**: embedded boa JavaScript engine — plugins can register commands, render UI components, listen to events, and take over keymap hints
-2. **zellij-style flat modes**: `C-g` Locked / `C-p` Pane from any leaf focus, with `r` resize and `y` scroll prefixes inside Pane — replaces the old single global `C-w` window mode (the `C-w` keymap menu itself remains, see below)
+2. **zellij-style flat modes**: `C-g` Locked / `C-w` Pane from any leaf focus, with `r` resize and `y` scroll prefixes inside Pane — the `C-w` prefix now matches upstream; `C-p` remains as a legacy alias, and `space w` still opens the old keymap Window menu
 3. **Terminal enhancements**: native terminal panels (engine is now `alacritty_terminal`: real reflow, mouse reporting, bracketed paste, CJK/combining chars; Esc → scroll mode, scrollback buffer, yank, hook APIs, state persistence)
 4. **Pluginized keymap hints**: which-key Chinese hints, configurable position, replacing the built-in Info
 5. **Plugin key scopes**: a panel/popup declares its keys as data — remappable from
@@ -41,21 +41,21 @@ mode's own prefix returns to Normal.**
 
 | Mode | Prefix | Keys inside |
 |---|---|---|
-| **Pane** | `C-p` | `h j k l` focus · `H J K L` swap (a floating pane is nudged instead) · `p`/`P`/`Tab` cycle panes/stack · `n` new scratch split · `d` down split · `v` right split · `D`/`R` split the whole area (bottom/right) · `r` resize prefix · `y` scroll prefix · `=` equalize · `a` jump-label focus · `T` full-width terminal · `b` put current buffer in this pane · `c` content menu · `x` close/hide · `X` destroy non-buffer content · `f` fullscreen · `z` minimize · `w`/`e` float/unfloat · `i` pin · `s` stack with sibling |
+| **Pane** | `C-w` | `h j k l` focus · `H J K L` swap (a floating pane is nudged instead) · `p`/`P`/`Tab` cycle panes/stack · `n` new scratch split · `d` down split · `v` right split · `D`/`R` split the whole area (bottom/right) · `r` resize prefix · `y` scroll prefix · `=` equalize · `a` jump-label focus · `T` full-width terminal · `b` put current buffer in this pane · `c` content menu · `x` close/hide · `X` destroy non-buffer content · `f` fullscreen · `z` minimize · `w`/`e` float/unfloat · `i` pin · `s` stack with sibling |
 | **Locked** | `C-g` | every key except `C-g` goes straight to the focused pane |
 
-- `Enter` / `Esc` / `C-p` exits a mode; the statusline shows `PANE` / `LOCKED` plus a Chinese keymap hint
+- `Enter` / `Esc` / `C-w` exits a mode; the statusline shows `PANE` / `LOCKED` plus a Chinese keymap hint
 - Inside Pane, `r` enters the resize sub-prefix (`hjkl` grow, `HJKL` shrink, `=`/`+`/`-` adjust)
   and `y` enters the scroll sub-prefix (`j`/`k` 3 lines, `d`/`u` half page, `f`/`b` page, `PgUp`/`PgDn`).
   The old top-level `C-n` / `C-y` entries are gone; `C-h` only remains as a compatibility enter/exit key.
-- Interception rule: prefixes **pass through** in insert mode / terminal passthrough (`C-h` is delete-word in insert).
+- Interception rule: prefixes **pass through** in insert mode / terminal passthrough (`C-h` / `C-w` keep their insert-mode editing bindings).
   The one exception is `C-g` — always intercepted, otherwise you could never enter Locked from a terminal passthrough
-- The old global compositor `C-w` **window mode** is still deleted (`C-w` in insert mode is the editor's
-  delete-word). Normal-mode `C-w` is restored as an ordinary keymap prefix for the upstream Window menu,
-  sharing the same tree as `space w`.
+- Normal-mode `C-w` is the **Pane mode prefix** (aligned with upstream's Window prefix); `C-p` remains
+  as a legacy alias. In insert mode `C-w` is still the editor's delete-word, and `space w` still opens
+  the upstream keymap Window menu.
 - Closing a terminal goes through Pane mode's `x` (Esc switches to normal scroll mode, `i` back to insert)
 
-**Sidebar rail** — `open_panel({ side:"left"|"right", rail:true })` pins a tool panel to the screen edge at full height; window-mode splits/swap/minimize/zoom never touch it (`C-p h/l` focuses it, browsing keys go to the panel, `Esc`/`C-\`/`C-p h/l` return to the editor area). The built-in filetree uses an ordinary split panel instead, because it supports two panels at once.
+**Sidebar rail** — `open_panel({ side:"left"|"right", rail:true })` pins a tool panel to the screen edge at full height; window-mode splits/swap/minimize/zoom never touch it (`C-w h/l` focuses it, browsing keys go to the panel, `Esc`/`C-\`/`C-w h/l` return to the editor area). The built-in filetree uses an ordinary split panel instead, because it supports two panels at once.
 
 - **Window = leaf** (LayoutTree): every window is a leaf showing one view of a buffer; terminal/panel/BufferLeaf are all leaves under the same window mode. The leaf that owns the view routes editing to it (`tree.focus` follows leaf focus), so same-doc multi-leaf editing stays in sync.
 - `:vsplit`/`:hsplit` (with or without a path), `gf`, `:vsplit-new`/`:hsplit-new` all create **new leaves** (the old helix view-tree splitting is retired; startup leftovers are auto-adopted into leaves).
@@ -93,7 +93,7 @@ helix.keymap.scope("filetree", {
     j:     { action: "down",  desc: "move down" },
   },
   extends:     "panel",                 // optional preset: q / Esc / ? / / / j k / g
-  passthrough: [":", "C-w", "C-p"],     // global prefixes always go back to the editor
+  passthrough: [":", "C-w", "C-w"],     // global prefixes always go back to the editor
   esc:         "blur",                  // plugin ignored Esc ⇒ focus returns, panel stays
 });
 
@@ -173,7 +173,7 @@ helix.pane.zoom(id); helix.pane.unzoom();
 helix.pane.minimize(id, true); helix.pane.equalize(id); helix.pane.fix(id, true);
 helix.pane.float(id); helix.pane.embed(id); helix.pane.raise(id); helix.pane.pin(id, true);
 
-// ── stack.* (programmatic side of `C-p s`; groups are always **two** panes) ──
+// ── stack.* (programmatic side of `C-w s`; groups are always **two** panes) ──
 helix.stack.list();                   // → [{anchor, members}]
 helix.stack.create(id);               // stack with the **sibling** pane (non-sibling = no-op)
 helix.stack.activate(id, member);     // make `member` the shown one

@@ -7,7 +7,7 @@
 //! ```text
 //! 栈顶  Transient(Ask)        命令行/picker（由 compositor 的 layers 决定，本文件只管徽标占位）
 //!       Transient(DebugPaused) 会话暂停 ⇒ dap_keymap()，未绑定的键**让下层**
-//!       PaneAction(PaneMode)   C-p/h/g ⇒ pane 键位，未绑定的键吞掉（Locked 全让）
+//!       PaneAction(PaneMode)   C-w/h/g ⇒ pane 键位，未绑定的键吞掉（Locked 全让）
 //! 栈底  Editing(Mode)         永驻（keymap 按 Mode 取表，本文件不参与）
 //! ```
 //!
@@ -219,7 +219,8 @@ fn prefix_mode(key: &KeyEvent) -> Option<PaneMode> {
     }
     match key.code {
         KeyCode::Char('g') => Some(PaneMode::Locked),
-        KeyCode::Char('p') => Some(PaneMode::Pane),
+        // `C-w` 与上游 Window 前缀一致；`C-p` 保留为兼容别名。
+        KeyCode::Char('w') | KeyCode::Char('p') => Some(PaneMode::Pane),
         _ => None,
     }
 }
@@ -328,8 +329,8 @@ pub fn hints(pane: PaneMode, debug_paused: bool) -> Option<(String, Vec<(String,
 
 /// 同 [`hints`]，但把平级模式的**子前缀**（resize/scroll）也算进去。
 ///
-/// `C-p` 只是入口；`r`/`y` 进入子前缀后，which-key/Info 必须显示子表，
-/// 否则用户会看到“按什么都是 C-p”。（旧实现只传 `PaneMode`，把子前缀丢了。）
+/// `C-w` 只是入口；`r`/`y` 进入子前缀后，which-key/Info 必须显示子表，
+/// 否则用户会看到“按什么都是 C-w”。（旧实现只传 `PaneMode`，把子前缀丢了。）
 pub(crate) fn hints_with_prefix(
     pane: PaneMode,
     debug_paused: bool,
@@ -366,8 +367,8 @@ pub fn pane_hints(mode: PaneMode) -> (&'static str, Vec<(&'static str, &'static 
 
 /// 平级模式 + 子前缀的键位表。
 ///
-/// 标题直接写成用户实际按的序列（`C-p`、`C-p r`、`C-p y`），不再给子前缀
-/// 复用 `C-p` 的标题。这样 which-key 的弹层标题与内容天然一致。
+/// 标题直接写成用户实际按的序列（`C-w`、`C-w r`、`C-w y`），不再给子前缀
+/// 复用 `C-w` 的标题。这样 which-key 的弹层标题与内容天然一致。
 pub(crate) fn pane_hints_with_prefix(
     mode: PaneMode,
     prefix: PanePrefix,
@@ -380,7 +381,7 @@ pub(crate) fn pane_hints_with_prefix(
         ),
         PaneMode::Pane => match prefix {
             PanePrefix::None => (
-                "C-p",
+                "C-w",
                 vec![
                     ("h j k l", "聚焦(左/下/上/右)", true),
                     ("H J K L", "交换", true),
@@ -401,11 +402,11 @@ pub(crate) fn pane_hints_with_prefix(
                     ("w / e", "浮动 / 收回平铺", true),
                     ("i", "pin(浮动时置顶)", true),
                     ("s", "堆叠(与兄弟窗合并)", true),
-                    ("Enter / Esc / C-p", "退出并进入当前窗格", true),
+                    ("Enter / Esc / C-w", "退出并进入当前窗格", true),
                 ],
             ),
             PanePrefix::Resize => (
-                "C-p r",
+                "C-w r",
                 vec![
                     ("h / l", "宽度 -5% / +5%", true),
                     ("j / k", "高度 -5% / +5%", true),
@@ -417,7 +418,7 @@ pub(crate) fn pane_hints_with_prefix(
                 ],
             ),
             PanePrefix::Scroll => (
-                "C-p y",
+                "C-w y",
                 vec![
                     ("j / k", "向下 / 向上 3 行", true),
                     ("d / u", "向下 / 向上半页(12 行)", true),
@@ -519,26 +520,26 @@ mod tests {
         }
     }
 
-    /// Pane 的子前缀必须有自己的标题/表，不能再复用 `C-p`。
+    /// Pane 的子前缀必须有自己的标题/表，不能再复用 `C-w`。
     #[test]
     fn pane_subprefix_hints_switch() {
         let (title, entries) = pane_hints_with_prefix(PaneMode::Pane, PanePrefix::Resize);
-        assert_eq!(title, "C-p r");
+        assert_eq!(title, "C-w r");
         assert!(
             entries.iter().any(|(k, _, _)| *k == "h / l"),
             "resize 表缺 h/l: {entries:?}"
         );
 
         let (title, entries) = pane_hints_with_prefix(PaneMode::Pane, PanePrefix::Scroll);
-        assert_eq!(title, "C-p y");
+        assert_eq!(title, "C-w y");
         assert!(
             entries.iter().any(|(k, _, _)| *k == "PgDn / PgUp"),
             "scroll 表缺 PgDn/PgUp: {entries:?}"
         );
 
-        // 主表仍是 C-p；子前缀不会泄漏到其他模式。
+        // 主表仍是 C-w；子前缀不会泄漏到其他模式。
         let (title, _) = pane_hints_with_prefix(PaneMode::Pane, PanePrefix::None);
-        assert_eq!(title, "C-p");
+        assert_eq!(title, "C-w");
         let (title, _) = pane_hints_with_prefix(PaneMode::Locked, PanePrefix::Resize);
         assert_eq!(title, "C-g");
     }
@@ -655,7 +656,7 @@ mod tests {
         assert_eq!(
             plan_layered(PaneMode::Normal, false, true, ctrl_p, true),
             Plan::Terminal,
-            "直通时 C-p 也让路（与旧行为一致）"
+            "直通时 C-w 也让路（与旧行为一致）"
         );
         assert_eq!(
             plan_layered(PaneMode::Normal, false, true, ctrl_g, true),
@@ -672,7 +673,7 @@ mod tests {
         assert!(!entries.is_empty());
         // 暂停 + 在 Pane 模式：键先归 Pane ⇒ 提示也是 Pane
         let (title3, _) = hints(PaneMode::Pane, true).expect("应有提示");
-        assert_eq!(title3, "C-p", "此刻键归平级模式，提示必须跟着它");
+        assert_eq!(title3, "C-w", "此刻键归平级模式，提示必须跟着它");
         assert!(hints(PaneMode::Normal, false).is_none());
     }
 

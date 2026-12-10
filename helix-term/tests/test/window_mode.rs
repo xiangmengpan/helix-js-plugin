@@ -405,3 +405,19 @@ async fn window_mode_creates_splits_v_s_n() -> anyhow::Result<()> {
     assert!(doc.path().is_none(), "n 创建空 scratch 且活动");
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cw_prefix_toggles_pane_mode() -> anyhow::Result<()> {
+    let mut app = AppBuilder::new().build()?;
+    pump(&mut app, "<C-w>").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane, "C-w 进 Pane");
+    pump(&mut app, "<esc>").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Normal, "Esc 退模式");
+    pump(&mut app, "<C-w><C-w>").await?;
+    assert_eq!(
+        app.compositor.pane_mode(),
+        PaneMode::Normal,
+        "模式内再按 C-w 退出"
+    );
+    Ok(())
+}

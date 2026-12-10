@@ -1,4 +1,4 @@
-//! 阶段①:zellij 式平级模式(`C-g` Locked / `C-p` Pane；Pane 内 `r` Resize /
+//! 阶段①:zellij 式平级模式(`C-g` Locked / `C-w` Pane；Pane 内 `r` Resize /
 //! `y` Scroll)的集成测试。旧的全局 compositor `C-w` 单模式已在 ①-3 删除；
 //! normal 模式 `C-w` 仍作为上游 Window 菜单前缀存在（与 `space w` 同树），
 //! insert 模式的 `C-w` 仍是删词命令。
@@ -301,12 +301,12 @@ async fn each_pane_mode_shows_its_keymap_hint() -> anyhow::Result<()> {
     assert!(app.editor.autoinfo.is_none(), "初始无提示");
 
     pump(&mut app, "<C-p>").await?;
-    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-p");
+    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-w");
 
     // Pane 内部子前缀：r → resize，y → scroll；标题必须是子表，不再复用 C-p。
     pump(&mut app, "r").await?;
     let resize = app.editor.autoinfo.as_ref().unwrap();
-    assert_eq!(resize.title.as_ref(), "C-p r");
+    assert_eq!(resize.title.as_ref(), "C-w r");
     assert!(
         resize.text.contains("h / l"),
         "resize 表应包含 h/l，实际: {:?}",
@@ -314,11 +314,11 @@ async fn each_pane_mode_shows_its_keymap_hint() -> anyhow::Result<()> {
     );
 
     pump(&mut app, "<esc>").await?;
-    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-p");
+    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-w");
 
     pump(&mut app, "y").await?;
     let scroll = app.editor.autoinfo.as_ref().unwrap();
-    assert_eq!(scroll.title.as_ref(), "C-p y");
+    assert_eq!(scroll.title.as_ref(), "C-w y");
     assert!(
         scroll.text.contains("PgDn"),
         "scroll 表应包含 PgDn，实际: {:?}",
@@ -326,7 +326,7 @@ async fn each_pane_mode_shows_its_keymap_hint() -> anyhow::Result<()> {
     );
 
     pump(&mut app, "<esc>").await?; // 子前缀 → Pane
-    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-p");
+    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-w");
 
     pump(&mut app, "<C-h>").await?; // 旧 Move 键退出 Pane
     assert!(app.editor.autoinfo.is_none(), "C-h 退出 Pane 后提示消失");
@@ -349,7 +349,7 @@ async fn each_pane_mode_shows_its_keymap_hint() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 回归:`C-n`/`C-p` 是 helix 的**补全键**,不能在有输入态层(命令行/选择器)时被模式抢走。
+/// 回归:`C-n`/`C-w` 是 helix 的**补全键**,不能在有输入态层(命令行/选择器)时被模式抢走。
 /// 曾经漏过:insert 豁免盖不住命令行——那时编辑器不是 `Insert` 模式。
 #[tokio::test(flavor = "multi_thread")]
 async fn completion_keys_not_stolen_by_prefixes() -> anyhow::Result<()> {
@@ -505,7 +505,7 @@ async fn pane_mode_prefix_toggle_and_esc_exit() -> anyhow::Result<()> {
 /// 按键立刻回到编辑器/面板。
 ///
 /// 回归:此前 `Enter` 落到 `pane_mode_key` 的 `_ => {}` 被静默吞掉 —— 用户 `C-p h`
-/// 选好窗格后按 `Enter` 什么也没发生,只能猜着按 `Esc`/`C-p`。
+/// 选好窗格后按 `Enter` 什么也没发生,只能猜着按 `Esc`/`C-w`。
 #[tokio::test(flavor = "multi_thread")]
 async fn enter_confirms_and_enters_the_focused_pane() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
@@ -585,9 +585,9 @@ async fn legacy_c_n_c_y_removed_but_c_h_still_toggles_pane() -> anyhow::Result<(
     // Pane 内的 C-n/C-y 也不应再切子前缀；标题仍是 C-p。
     pump(&mut app, "<C-n>").await?;
     assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
-    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-p");
+    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-w");
     pump(&mut app, "<C-y>").await?;
-    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-p");
+    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-w");
 
     pump(&mut app, "<C-h>").await?;
     assert_eq!(app.compositor.pane_mode(), PaneMode::Normal);
@@ -657,7 +657,7 @@ async fn pane_mode_cap_d_splits_full_width() -> anyhow::Result<()> {
     std::fs::write(&file, "hello\n")?;
     let mut app = AppBuilder::new().with_file(&file, None).build()?;
 
-    // ed1 | ed2（两次叶子切分；`C-p` 是开关键，进模式后直接按后续键）
+    // ed1 | ed2（两次叶子切分；`C-w` 是开关键，进模式后直接按后续键）
     pump(&mut app, "<C-p>v").await?;
     pump(&mut app, "h").await?; // 焦点回左叶
     pump(&mut app, "v").await?; // 左叶再切一次 → 三个窗口

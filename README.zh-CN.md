@@ -19,7 +19,7 @@
 基于 [Helix 编辑器](https://github.com/helix-editor/helix)(Rust 编写的 Kakoune/Neovim 风格编辑器)的深度魔改分支,核心变化:
 
 1. **JS 插件系统**:内置 boa 嵌入式 JS 引擎,插件可以注册命令、渲染 UI 组件、监听事件、接管快捷键提示
-2. **zellij 式平级模式**:两个平级模式(`C-p` Pane / `C-g` Locked),任意叶子焦点下可用;resize/scroll 收进 Pane 内的 `r`/`y` 子前缀,已取代旧的全局 `C-w` 单模式
+2. **zellij 式平级模式**:两个平级模式(`C-w` Pane / `C-g` Locked),任意叶子焦点下可用;resize/scroll 收进 Pane 内的 `r`/`y` 子前缀;`C-w` 与上游 Window 前缀一致,`C-p` 保留为兼容别名,`space w` 仍是旧 keymap Window 菜单
 3. **终端增强**:原生终端面板(引擎换成 `alacritty_terminal`:真实 reflow、鼠标上报、括号粘贴、CJK/组合字符;Esc 切滚动模式、滚动缓冲、复制、钩子 API、状态持久化)
 4. **快捷键提示插件化**:which-key 中文提示,位置可配置,替代内置 Info
 5. **插件键位作用域**:面板/弹窗的键位是**声明式数据** —— 用户可在 `init.js` 的 `setup.plugins.<插件名>.keys` 改键,
@@ -38,18 +38,18 @@
 
 | 模式 | 前缀 | 模式内键 |
 |---|---|---|
-| **Pane** | `C-p` | `h j k l` 聚焦 · `H J K L` 交换(浮窗则平移) · `p`/`P`/`Tab` 切下一个/上一个窗 · `n` 新 scratch 分屏 · `d` 下分 · `v` 右分 · `D`/`R` 在整个区域上切(贴底/贴右) · `r` resize 子前缀 · `y` scroll 子前缀 · `=` 均分 · `a` 标签聚焦 · `T` 整宽终端 · `b` 当前 buffer 放入此 pane · `c` 内容菜单 · `x` 关闭/隐藏 · `X` 销毁非 buffer 内容 · `f` 全屏 · `z` 最小化 · `w`/`e` 浮动/收回 · `i` pin · `s` 与兄弟窗堆叠 |
+| **Pane** | `C-w` | `h j k l` 聚焦 · `H J K L` 交换(浮窗则平移) · `p`/`P`/`Tab` 切下一个/上一个窗 · `n` 新 scratch 分屏 · `d` 下分 · `v` 右分 · `D`/`R` 在整个区域上切(贴底/贴右) · `r` resize 子前缀 · `y` scroll 子前缀 · `=` 均分 · `a` 标签聚焦 · `T` 整宽终端 · `b` 当前 buffer 放入此 pane · `c` 内容菜单 · `x` 关闭/隐藏 · `X` 销毁非 buffer 内容 · `f` 全屏 · `z` 最小化 · `w`/`e` 浮动/收回 · `i` pin · `s` 与兄弟窗堆叠 |
 | **Locked** | `C-g` | 除 `C-g` 外全部按键原样交给当前窗口 |
 
-- `Enter` / `Esc` / `C-p` 退模式：`Enter` = **进入当前窗格**（焦点留在 `h j k l` 刚选中的窗口，直接继续编辑）；
+- `Enter` / `Esc` / `C-w` 退模式：`Enter` = **进入当前窗格**（焦点留在 `h j k l` 刚选中的窗口，直接继续编辑）；
   状态栏显示 `PANE` / `LOCKED`，并有中文键位提示
 - Pane 内按 `r` 进入 resize 子前缀（`hjkl` 增大、`HJKL` 减小、`=`/`+`/`-` 调整），
   按 `y` 进入 scroll 子前缀（`j`/`k` 3 行、`d`/`u` 半页、`f`/`b` 整页、`PgUp`/`PgDn`）。
   旧的顶层 `C-n` / `C-y` 入口已删除；`C-h` 只保留为进/出 Pane 的兼容键。
-- 拦截规则:前缀键在 insert / 终端直通时**放行给叶子**(`C-h` 在 insert 里是删词);
+- 拦截规则:前缀键在 insert / 终端直通时**放行给叶子**(`C-h` / `C-w` 保持插入模式原有的编辑语义);
   唯一例外是 `C-g` —— 它在所有状态下都拦,否则从终端直通里进不了 Locked
-- 旧的全局 compositor `C-w` 窗口模式**仍已删除**(insert 模式的 `C-w` 仍是编辑器删词命令);
-  normal 模式的 `C-w` 已恢复为普通 keymap 前缀，打开上游 Window 菜单，与 `space w` 共用同一棵树
+- normal 模式的 `C-w` 是 **Pane 模式前缀**（与上游 Window 前缀一致）；`C-p` 保留为兼容别名。
+  insert 模式的 `C-w` 仍是编辑器删词命令，`space w` 仍打开上游 keymap Window 菜单。
 - 终端关闭统一走 Pane 模式 `x`(Esc 切 normal 滚动模式,i 回 insert)
 
 ### JS 插件系统
@@ -80,7 +80,7 @@ helix.keymap.scope("filetree", {
     j:      { action: "down",  desc: "下移" },
   },
   extends:     "panel",                 // 可选预设:q / Esc / ? / / / j k / g
-  passthrough: [":", "C-w", "C-p"],     // 这些全局前缀永远交回编辑器
+  passthrough: [":", "C-w", "C-w"],     // 这些全局前缀永远交回编辑器
   esc:         "blur",                  // 插件没消费 Esc ⇒ 回焦点、面板保留
 });
 
@@ -157,7 +157,7 @@ helix.pane.zoom(id); helix.pane.unzoom();
 helix.pane.minimize(id, true); helix.pane.equalize(id); helix.pane.fix(id, true);
 helix.pane.float(id); helix.pane.embed(id); helix.pane.raise(id); helix.pane.pin(id, true);
 
-// ── stack.*(`C-p s` 的编程接口;**组恒为 2 个 pane**)──
+// ── stack.*(`C-w s` 的编程接口;**组恒为 2 个 pane**)──
 helix.stack.list();                   // → [{anchor, members}]
 helix.stack.create(id);               // 与**兄弟窗**建组(非兄弟 = 无效操作)
 helix.stack.activate(id, member);     // 让 member 成为当前显示的那个
