@@ -910,6 +910,22 @@ url = "{}"
 
     /// 内置配方数据化:文件加载、order 保序、占位与动态版本标志语义与旧硬编码一致
     #[test]
+    fn mason_snapshot_fills_placeholders() {
+        let _m = sm_lock();
+        let specs = registry::builtin_specs();
+        for name in ["mesonlsp", "zls"] {
+            let spec = specs
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("快照应包含 {name}"));
+            assert!(spec.is_installable(), "{name} 应可安装");
+        }
+        // curated 里 clangd 是占位；快照应把它补成可安装。
+        let clangd = specs.iter().find(|s| s.name == "clangd").unwrap();
+        assert!(clangd.is_installable(), "clangd 占位应被快照填充");
+    }
+
+    #[test]
     fn builtin_recipes_loaded_from_toml_keep_semantics() {
         let _m = sm_lock();
         let specs = registry::curated_specs();
