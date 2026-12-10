@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "colibri";
             const default_dark_theme = "colibri";
-            window.path_to_searchindex_js = "searchindex-684fb5b8.js";
+            window.path_to_searchindex_js = "searchindex-74c1758d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-c2fa7ea4.js"></script>
+        <script src="toc-949aefb4.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -187,14 +187,15 @@
 <ul>
 <li>Language servers (LSP)</li>
 <li>Debug adapters (DAP)</li>
-<li>Local workspace configuration (<code>.helix/config.toml</code>, <code>.helix/languages.toml</code>)</li>
+<li>Local workspace configuration (<code>.helix/languages.toml</code>, and legacy <code>.helix/config.toml</code> when no
+user-level <code>init.js</code> exists)</li>
 <li>Git integration (filters and other commands in a repository’s <code>.git/config</code>)</li>
 </ul>
 <p>To protect against malicious projects (a checked-out PR, a freshly cloned
 repository, etc.) Helix gates these behind explicit per-workspace trust.
 By default language servers start automatically (their binaries come from
 <code>$PATH</code>, not from the workspace) and debug adapters may be launched, but
-loading <code>.helix/config.toml</code> or <code>.helix/languages.toml</code> and trusting a
+loading <code>.helix/languages.toml</code> (or legacy <code>.helix/config.toml</code> when no user <code>init.js</code> exists) and trusting a
 repository’s <code>.git/config</code> requires opting in. Note that debug adapters
 are never started automatically — you launch them yourself — but the same
 trust level still gates whether they may run. The model is intentionally
@@ -229,8 +230,8 @@ not loaded. Run `:workspace-trust` to re-allow.
 </code></pre>
 <p>In the stale state, language servers continue to run (they use the
 globally-configured binaries on <code>$PATH</code>, which are unchanged), but
-<code>.helix/config.toml</code> and <code>.helix/languages.toml</code> are not loaded. Run
-<code>:workspace-trust</code> again to re-pin the new hash.</p>
+<code>.helix/languages.toml</code> (and legacy <code>.helix/config.toml</code> when no user <code>init.js</code> exists) is not
+loaded. Run <code>:workspace-trust</code> again to re-pin the new hash.</p>
 <h2 id="storage"><a class="header" href="#storage">Storage</a></h2>
 <p>Trust grants live in <code>data_dir()/workspace_trust/</code>, one small file per
 workspace. The filename is the SHA-256 of the workspace’s absolute path;
@@ -260,6 +261,9 @@ instances — different workspaces never write the same file.</p>
 </table>
 </div>
 <h3 id="recommended-setups"><a class="header" href="#recommended-setups">Recommended setups</a></h3>
+<p>The snippets below use the legacy <code>config.toml</code> table. In <code>init.js</code> the same values go under
+<code>helix.setup({ editor: { "workspace-trust": {...} } })</code> (only the user-level <code>init.js</code> is read;
+workspace <code>init.js</code> is not).</p>
 <p><strong>Default: trust servers, prompt before loading workspace config.</strong></p>
 <pre><code class="language-toml">[editor.workspace-trust]
 level = "servers"
@@ -268,8 +272,8 @@ prompt = true
 <p>Language servers start automatically in every workspace — their binaries
 come from <code>$PATH</code> and are not workspace-controlled — and debug adapters
 you launch are allowed to run. The modal only appears when opening a file
-in a workspace whose <code>.helix/config.toml</code> or <code>.helix/languages.toml</code> would
-unlock something. Trust everything else with one keystroke per workspace,
+in a workspace whose <code>.helix/languages.toml</code> (or legacy <code>.helix/config.toml</code> when no user <code>init.js</code>
+exists) would unlock something. Trust everything else with one keystroke per workspace,
 deny with another.</p>
 <p><strong>Maximum security: never prompt, trust each workspace by hand.</strong></p>
 <pre><code class="language-toml">[editor.workspace-trust]
@@ -286,8 +290,8 @@ deliberate action than dismiss a dialog.</p>
 <p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"></path></svg>Warning</p>
 <p><code>level = "insecure"</code> is highly discouraged. It implicitly trusts every
 workspace you open, which defeats the protection entirely: a
-checked-out PR with a malicious <code>.helix/config.toml</code> would get its
-configuration loaded and any language server it defines launched, with
+checked-out PR with a malicious <code>.helix/languages.toml</code> (or legacy
+<code>.helix/config.toml</code>) would get its configuration loaded and any language server it defines launched, with
 no prompt and no indicator. Only set this if you accept full
 responsibility for what’s in every project directory you <code>cd</code> into.</p>
 </blockquote>

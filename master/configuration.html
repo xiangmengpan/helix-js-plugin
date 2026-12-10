@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "colibri";
             const default_dark_theme = "colibri";
-            window.path_to_searchindex_js = "searchindex-684fb5b8.js";
+            window.path_to_searchindex_js = "searchindex-74c1758d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-c2fa7ea4.js"></script>
+        <script src="toc-949aefb4.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -183,15 +183,41 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="configuration"><a class="header" href="#configuration">Configuration</a></h1>
-<p>To override global configuration parameters, create a <code>config.toml</code> file located in your config directory:</p>
+<p>The main configuration entry point is <code>init.js</code> in your configuration directory:</p>
+<ul>
+<li>Linux and Mac: <code>~/.config/helix/init.js</code></li>
+<li>Windows: <code>%AppData%\helix\init.js</code></li>
+</ul>
+<p>Declarative settings live in a top-level <code>helix.setup({...})</code> call, which is applied before the
+editor is created:</p>
+<pre><code class="language-js">helix.setup({
+  theme: "onedark",
+  editor: {
+    "line-number": "relative",
+    mouse: false,
+  },
+  keys: {
+    normal: { "C-s": ":write" },
+  },
+  plugins: {
+    filetree: { show_hidden: true },
+  },
+});
+</code></pre>
+<p>The rest of this chapter lists the available keys; in <code>init.js</code> they go under <code>setup.editor</code>,
+<code>setup.theme</code>, <code>setup.keys</code>, <code>setup.plugins</code>, and so on.</p>
+<blockquote>
+<p>💡 <code>:config-open</code> opens <code>init.js</code> (or legacy <code>config.toml</code> when no <code>init.js</code> exists).
+<code>:config-migrate write</code> can generate <code>init.js</code> from the current configuration.</p>
+</blockquote>
+<h2 id="legacy-configtoml"><a class="header" href="#legacy-configtoml">Legacy <code>config.toml</code></a></h2>
+<p><code>config.toml</code> is only read <strong>when <code>init.js</code> does not exist</strong>. It lives in the same configuration
+directory:</p>
 <ul>
 <li>Linux and Mac: <code>~/.config/helix/config.toml</code></li>
 <li>Windows: <code>%AppData%\helix\config.toml</code></li>
 </ul>
-<blockquote>
-<p>💡 You can easily open the config file by typing <code>:config-open</code> within Helix normal mode.</p>
-</blockquote>
-<p>Example config:</p>
+<p>The equivalent <code>config.toml</code> for the example above is:</p>
 <pre><code class="language-toml">theme = "onedark"
 
 [editor]
@@ -235,14 +261,18 @@ hidden = false
 # 默认 10 MiB；`0` = 不限制。只认用户级 config：workspace 的 `.helix/config.toml` 里写这个**不生效**。
 max-size = 10485760
 </code></pre>
-<p>You can use a custom configuration file by specifying it with the <code>-c</code> or
-<code>--config</code> command line argument, for example <code>hx -c path/to/custom-config.toml</code>.
+<p>With the legacy <code>config.toml</code> path, you can use a custom file by specifying it with the <code>-c</code> or
+<code>--config</code> command line argument, for example <code>hx -c path/to/custom-config.toml</code>. When <code>init.js</code>
+exists it is the only config entry point and this file is not read.
 You can reload the config file by issuing the <code>:config-reload</code> command. Alternatively, on Unix operating systems, you can reload it by sending the USR1
 signal to the Helix process, such as by using the command <code>pkill -USR1 hx</code>.</p>
 <p>Finally, you can have a <code>config.toml</code> and a <code>languages.toml</code> local to a project by putting it under a <code>.helix</code> directory in your repository.
-Its settings will be merged with the configuration directory and the built-in configuration.</p>
+Its settings will be merged with the configuration directory and the built-in configuration.
+A workspace <code>.helix/config.toml</code> is legacy as well: it is ignored when a user-level <code>init.js</code>
+exists. <code>languages.toml</code> (including the workspace copy) is still loaded alongside <code>init.js</code>.</p>
 <h2 id="plugin-configuration"><a class="header" href="#plugin-configuration">Plugin configuration</a></h2>
-<p>Plugins declare their own keys (<code>helix.define_config</code>) and they live under
+<p>Plugins declare their own keys (<code>helix.define_config</code>) and users override them under
+<code>helix.setup({ plugins: { "&lt;plugin-name&gt;": {...} } })</code>. In legacy <code>config.toml</code> the same table is
 <code>[plugins.&lt;plugin-name&gt;]</code>. Plugin keys keep the <strong>exact</strong> names the plugin declared (usually
 <code>snake_case</code> — unlike <code>[editor]</code>, which is <code>kebab-case</code>), and a misspelled key is reported
 (<code>filetree.show_hiden: not declared in define_config (ignored)</code>) instead of being silently
@@ -250,7 +280,7 @@ dropped.</p>
 <p>Plugins that snapshot their config when they load only pick up new values after
 <code>:plugin-reload</code>; <code>:config-reload</code> alone re-validates and is enough for plugins that read on
 use. <code>filetree</code> is a snapshot-at-load plugin.</p>
-<h3 id="pluginsfiletree"><a class="header" href="#pluginsfiletree"><code>[plugins.filetree]</code></a></h3>
+<h3 id="setuppluginsfiletree-legacy-pluginsfiletree"><a class="header" href="#setuppluginsfiletree-legacy-pluginsfiletree"><code>setup.plugins.filetree</code> (legacy <code>[plugins.filetree]</code>)</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -266,14 +296,20 @@ use. <code>filetree</code> is a snapshot-at-load plugin.</p>
 </tbody>
 </table>
 </div>
-<pre><code class="language-toml">[plugins.filetree]
-show_hidden = true
-git_status = true
-filter = "!*.lock"
-close_on_esc = false
-max_panels = 2
-persist = true
+<pre><code class="language-js">helix.setup({
+  plugins: {
+    filetree: {
+      show_hidden: true,
+      git_status: true,
+      filter: "!*.lock",
+      close_on_esc: false,
+      max_panels: 2,
+      persist: true,
+    },
+  },
+});
 </code></pre>
+<p>Legacy <code>config.toml</code> uses <code>[plugins.filetree]</code> with the same keys.</p>
 <p>Commands: <code>:filetree</code> (toggle), <code>:filetree-open [dir]</code> (second panel; root = the given dir or the
 current file’s directory), <code>:filetree-reveal</code>, <code>:filetree-find</code> (native picker over <code>rg --files</code>),
 <code>:filetree-search &lt;query&gt;</code> (content search).</p>

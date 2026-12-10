@@ -37,10 +37,10 @@
             const path_to_root = "";
             const default_light_theme = "colibri";
             const default_dark_theme = "colibri";
-            window.path_to_searchindex_js = "searchindex-684fb5b8.js";
+            window.path_to_searchindex_js = "searchindex-74c1758d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-c2fa7ea4.js"></script>
+        <script src="toc-949aefb4.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -809,6 +809,10 @@ To jump backward in the jumplist, use <code>Ctrl-o</code>; to go forward, use <c
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="keymap-1"><a href="#keymap-1" class="header">Keymap</a></h1>
 <h2 id="keymap"><a class="header" href="#keymap">Keymap</a></h2>
+<blockquote>
+<p>Plugins can bind keys globally or per filetype/buffer with <code>helix.map(..., { filetype })</code> /
+<code>{ buffer }</code>. See <a href="#javascript-plugins">JavaScript plugins</a>.</p>
+</blockquote>
 <ul>
 <li><a href="#normal-mode">Normal mode</a>
 <ul>
@@ -1325,16 +1329,22 @@ with modal editors.</p>
 </table>
 </div>
 <p>As you become more comfortable with modal editing, you may want to disable some
-insert mode bindings. You can do this by editing your <code>config.toml</code> file.</p>
-<pre><code class="language-toml">[keys.insert]
-up = "no_op"
-down = "no_op"
-left = "no_op"
-right = "no_op"
-pageup = "no_op"
-pagedown = "no_op"
-home = "no_op"
-end = "no_op"
+insert mode bindings. You can do this in <code>init.js</code> (legacy <code>config.toml</code> uses the
+<code>[keys.insert]</code> table):</p>
+<pre><code class="language-js">helix.setup({
+  keys: {
+    insert: {
+      up: "no_op",
+      down: "no_op",
+      left: "no_op",
+      right: "no_op",
+      pageup: "no_op",
+      pagedown: "no_op",
+      home: "no_op",
+      end: "no_op",
+    },
+  },
+});
 </code></pre>
 <h2 id="select--extend-mode"><a class="header" href="#select--extend-mode">Select / extend mode</a></h2>
 <p>Accessed by typing <code>v</code> in <a href="#normal-mode">normal mode</a>.</p>
@@ -1422,9 +1432,14 @@ See the documentation page on <a href="#pickers">pickers</a> for more info.
 <p>The <code>--</code> flag specifies the end of flags. All arguments after <code>--</code> are treated as positional arguments: <code>:open -- -a.txt</code> opens a file called <code>-a.txt</code>.</p>
 <h2 id="expansions"><a class="header" href="#expansions">Expansions</a></h2>
 <p>Expansions are patterns that Helix recognizes and replaces within the command line. Helix recognizes anything starting with a percent token (<code>%</code>) as an expansion, for example <code>%sh{echo hi!}</code>. Expansions are particularly useful when used in commands like <code>:echo</code> or <code>:noop</code> for executing simple scripts. For example:</p>
-<pre><code class="language-toml">[keys.normal]
-# Print the current line's git blame information to the statusline.
-space.B = ":echo %sh{git blame -L %{cursor_line},+1 %{buffer_name}}"
+<pre><code class="language-js">helix.setup({
+  keys: {
+    normal: {
+      // Print the current line's git blame information to the statusline.
+      "space.B": ":echo %sh{git blame -L %{cursor_line},+1 %{buffer_name}}",
+    },
+  },
+});
 </code></pre>
 <p>Expansions take the form <code>%[&lt;kind&gt;]&lt;open&gt;&lt;contents&gt;&lt;close&gt;</code>. In <code>%sh{echo hi!}</code>, for example, the kind is <code>sh</code> - the shell expansion - and the contents are “echo hi!”, with <code>{</code> and <code>}</code> acting as opening and closing delimiters. The following open/close characters are recognized as expansion delimiter pairs: <code>(</code>/<code>)</code>, <code>[</code>/<code>]</code>, <code>{</code>/<code>}</code> and <code>&lt;</code>/<code>&gt;</code>. Plus the single characters <code>'</code>, <code>"</code> or <code>|</code> may be used instead: <code>%{cursor_line}</code> is equivalent to <code>%&lt;cursor_line&gt;</code>, <code>%[cursor_line]</code> or <code>%|cursor_line|</code>.</p>
 <p>To escape a percent character instead of treating it as an expansion, use two percent characters consecutively. To execute a shell command like <code>date -u +'%Y-%m-%d'</code>, double the percent characters: <code>:echo %sh{date -u +'%%Y-%%m-%%d'}</code>.</p>
@@ -1597,13 +1612,15 @@ space.B = ":echo %sh{git blame -L %{cursor_line},+1 %{buffer_name}}"
 <tr><td><code>:sort</code></td><td>Sort ranges in selection.</td></tr>
 <tr><td><code>:reflow</code></td><td>Hard-wrap the current selection of lines to a given width.</td></tr>
 <tr><td><code>:tree-sitter-subtree</code>, <code>:ts-subtree</code></td><td>Display the smallest tree-sitter subtree that spans the primary selection, primarily for debugging queries.</td></tr>
-<tr><td><code>:config-reload</code></td><td>Refresh user config.</td></tr>
-<tr><td><code>:config-open</code></td><td>Open the user config.toml file.</td></tr>
+<tr><td><code>:config-reload</code></td><td>Refresh user config (setup only). <code>:config-reload all</code> also reloads init.js and plugins.</td></tr>
+<tr><td><code>:config-open</code></td><td>Open the user init.js (or config.toml if init.js is absent).</td></tr>
 <tr><td><code>:config-open-workspace</code></td><td>Open the workspace config.toml file.</td></tr>
 <tr><td><code>:config-check</code></td><td>Validate config.toml, init.js setup, and the language loader without applying changes.</td></tr>
 <tr><td><code>:config-explain</code></td><td>Explain the final value and source of a config path, e.g. :config-explain editor.scrolloff.</td></tr>
 <tr><td><code>:config-migrate</code></td><td>Preview helix.setup({…}) for the current config, or write it to init.js with <code>write</code>.</td></tr>
 <tr><td><code>:log-open</code></td><td>Open the helix log file.</td></tr>
+<tr><td><code>:js</code></td><td>Evaluate a JavaScript expression in the plugin host and echo the result. Runs with user (trusted) permissions.</td></tr>
+<tr><td><code>:js-advice</code></td><td>List native command advice/overrides (command, phase, owner).</td></tr>
 <tr><td><code>:js-log</code></td><td>Open the plugin log in a scratch buffer. Optional level (error</td></tr>
 <tr><td><code>:js-log-clear</code></td><td>Clear the plugin log buffer.</td></tr>
 <tr><td><code>:insert-output</code></td><td>Run shell command, inserting output before each selection.</td></tr>
@@ -1625,12 +1642,15 @@ space.B = ":echo %sh{git blame -L %{cursor_line},+1 %{buffer_name}}"
 <tr><td><code>:workspace-trust</code></td><td>Allow language servers and local config for the current workspace.</td></tr>
 <tr><td><code>:workspace-untrust</code></td><td>Revoke the current workspace’s trust grant or exclusion.</td></tr>
 <tr><td><code>:workspace-exclude</code></td><td>Mark the current workspace as never-prompt. Never prompts for trust again.</td></tr>
-<tr><td><code>:plugin-reload</code></td><td>Reload all loaded JavaScript plugins.</td></tr>
+<tr><td><code>:layout</code></td><td>Save/load named layouts (save <name></name></td></tr>
+<tr><td><code>:plugin-reload</code></td><td>Reload JavaScript plugins. With <name>: only that plugin (deps are not reloaded).</name></td></tr>
 <tr><td><code>:plugin-unload</code></td><td>Unload a single JavaScript plugin (its commands/keymaps/hooks/theme overrides go away).</td></tr>
 <tr><td><code>:plugin-load</code></td><td>Load a JavaScript plugin file.</td></tr>
 <tr><td><code>:server</code></td><td>Manage LSP/DAP/linter/formatter servers (list</td></tr>
 <tr><td><code>:js-permission</code></td><td>Plugin capabilities (C-2): list</td></tr>
 <tr><td><code>:panel-close</code></td><td>Close the most recently opened plugin side panel.</td></tr>
+<tr><td><code>:markdown-preview-float</code></td><td>Open a rendered Markdown preview popup from the cursor’s block.</td></tr>
+<tr><td><code>:markdown-preview-pane</code></td><td>Toggle a right-side live Markdown preview pane.</td></tr>
 </tbody>
 </table>
 </div>
@@ -1781,8 +1801,8 @@ space.B = ":echo %sh{git blame -L %{cursor_line},+1 %{buffer_name}}"
 <tr><td><code>extend_to_file_start</code></td><td>Extend to line number <code>&lt;n&gt;</code> else file start</td><td>select: <code>gg</code></td></tr>
 <tr><td><code>extend_to_file_end</code></td><td>Extend to file end</td><td></td></tr>
 <tr><td><code>goto_file</code></td><td>Goto files/URLs in selections</td><td>normal: <code>gf</code>, select: <code>gf</code></td></tr>
-<tr><td><code>goto_file_hsplit</code></td><td>Goto files in selections (hsplit)</td><td>normal: <code>&lt;space&gt;wf</code>, select: <code>&lt;space&gt;wf</code></td></tr>
-<tr><td><code>goto_file_vsplit</code></td><td>Goto files in selections (vsplit)</td><td>normal: <code>&lt;space&gt;wF</code>, select: <code>&lt;space&gt;wF</code></td></tr>
+<tr><td><code>goto_file_hsplit</code></td><td>Goto files in selections (hsplit)</td><td>normal: <code>&lt;C-w&gt;f</code>, <code>&lt;space&gt;wf</code>, select: <code>&lt;C-w&gt;f</code>, <code>&lt;space&gt;wf</code></td></tr>
+<tr><td><code>goto_file_vsplit</code></td><td>Goto files in selections (vsplit)</td><td>normal: <code>&lt;C-w&gt;F</code>, <code>&lt;space&gt;wF</code>, select: <code>&lt;C-w&gt;F</code>, <code>&lt;space&gt;wF</code></td></tr>
 <tr><td><code>goto_reference</code></td><td>Goto references</td><td>normal: <code>gr</code>, select: <code>gr</code></td></tr>
 <tr><td><code>goto_window_top</code></td><td>Goto window top</td><td>normal: <code>gt</code>, select: <code>gt</code></td></tr>
 <tr><td><code>goto_window_center</code></td><td>Goto window center</td><td>normal: <code>gc</code>, select: <code>gc</code></td></tr>
@@ -1877,23 +1897,23 @@ space.B = ":echo %sh{git blame -L %{cursor_line},+1 %{buffer_name}}"
 <tr><td><code>jump_forward</code></td><td>Jump forward on jumplist</td><td>normal: <code>&lt;C-i&gt;</code>, <code>&lt;tab&gt;</code>, select: <code>&lt;C-i&gt;</code>, <code>&lt;tab&gt;</code></td></tr>
 <tr><td><code>jump_backward</code></td><td>Jump backward on jumplist</td><td>normal: <code>&lt;C-o&gt;</code>, select: <code>&lt;C-o&gt;</code></td></tr>
 <tr><td><code>save_selection</code></td><td>Save current selection to jumplist</td><td>normal: <code>&lt;C-s&gt;</code>, select: <code>&lt;C-s&gt;</code></td></tr>
-<tr><td><code>jump_view_right</code></td><td>Jump to right split</td><td>normal: <code>&lt;space&gt;wl</code>, <code>&lt;space&gt;w&lt;C-l&gt;</code>, <code>&lt;space&gt;w&lt;right&gt;</code>, select: <code>&lt;space&gt;wl</code>, <code>&lt;space&gt;w&lt;C-l&gt;</code>, <code>&lt;space&gt;w&lt;right&gt;</code></td></tr>
-<tr><td><code>jump_view_left</code></td><td>Jump to left split</td><td>normal: <code>&lt;space&gt;wh</code>, <code>&lt;space&gt;w&lt;C-h&gt;</code>, <code>&lt;space&gt;w&lt;left&gt;</code>, select: <code>&lt;space&gt;wh</code>, <code>&lt;space&gt;w&lt;C-h&gt;</code>, <code>&lt;space&gt;w&lt;left&gt;</code></td></tr>
-<tr><td><code>jump_view_up</code></td><td>Jump to split above</td><td>normal: <code>&lt;space&gt;wk</code>, <code>&lt;space&gt;w&lt;up&gt;</code>, <code>&lt;space&gt;w&lt;C-k&gt;</code>, select: <code>&lt;space&gt;wk</code>, <code>&lt;space&gt;w&lt;up&gt;</code>, <code>&lt;space&gt;w&lt;C-k&gt;</code></td></tr>
-<tr><td><code>jump_view_down</code></td><td>Jump to split below</td><td>normal: <code>&lt;space&gt;wj</code>, <code>&lt;space&gt;w&lt;C-j&gt;</code>, <code>&lt;space&gt;w&lt;down&gt;</code>, select: <code>&lt;space&gt;wj</code>, <code>&lt;space&gt;w&lt;C-j&gt;</code>, <code>&lt;space&gt;w&lt;down&gt;</code></td></tr>
-<tr><td><code>swap_view_right</code></td><td>Swap with right split</td><td>normal: <code>&lt;space&gt;wL</code>, select: <code>&lt;space&gt;wL</code></td></tr>
-<tr><td><code>swap_view_left</code></td><td>Swap with left split</td><td>normal: <code>&lt;space&gt;wH</code>, select: <code>&lt;space&gt;wH</code></td></tr>
-<tr><td><code>swap_view_up</code></td><td>Swap with split above</td><td>normal: <code>&lt;space&gt;wK</code>, select: <code>&lt;space&gt;wK</code></td></tr>
-<tr><td><code>swap_view_down</code></td><td>Swap with split below</td><td>normal: <code>&lt;space&gt;wJ</code>, select: <code>&lt;space&gt;wJ</code></td></tr>
-<tr><td><code>transpose_view</code></td><td>Transpose splits</td><td>normal: <code>&lt;space&gt;wt</code>, <code>&lt;space&gt;w&lt;C-t&gt;</code>, select: <code>&lt;space&gt;wt</code>, <code>&lt;space&gt;w&lt;C-t&gt;</code></td></tr>
-<tr><td><code>rotate_view</code></td><td>Goto next window</td><td>normal: <code>&lt;space&gt;ww</code>, <code>&lt;space&gt;w&lt;C-w&gt;</code>, select: <code>&lt;space&gt;ww</code>, <code>&lt;space&gt;w&lt;C-w&gt;</code></td></tr>
+<tr><td><code>jump_view_right</code></td><td>Jump to right split</td><td>normal: <code>&lt;C-w&gt;l</code>, <code>&lt;space&gt;wl</code>, <code>&lt;C-w&gt;&lt;C-l&gt;</code>, <code>&lt;C-w&gt;&lt;right&gt;</code>, <code>&lt;space&gt;w&lt;C-l&gt;</code>, <code>&lt;space&gt;w&lt;right&gt;</code>, select: <code>&lt;C-w&gt;l</code>, <code>&lt;space&gt;wl</code>, <code>&lt;C-w&gt;&lt;C-l&gt;</code>, <code>&lt;C-w&gt;&lt;right&gt;</code>, <code>&lt;space&gt;w&lt;C-l&gt;</code>, <code>&lt;space&gt;w&lt;right&gt;</code></td></tr>
+<tr><td><code>jump_view_left</code></td><td>Jump to left split</td><td>normal: <code>&lt;C-w&gt;h</code>, <code>&lt;space&gt;wh</code>, <code>&lt;C-w&gt;&lt;C-h&gt;</code>, <code>&lt;C-w&gt;&lt;left&gt;</code>, <code>&lt;space&gt;w&lt;C-h&gt;</code>, <code>&lt;space&gt;w&lt;left&gt;</code>, select: <code>&lt;C-w&gt;h</code>, <code>&lt;space&gt;wh</code>, <code>&lt;C-w&gt;&lt;C-h&gt;</code>, <code>&lt;C-w&gt;&lt;left&gt;</code>, <code>&lt;space&gt;w&lt;C-h&gt;</code>, <code>&lt;space&gt;w&lt;left&gt;</code></td></tr>
+<tr><td><code>jump_view_up</code></td><td>Jump to split above</td><td>normal: <code>&lt;C-w&gt;k</code>, <code>&lt;C-w&gt;&lt;up&gt;</code>, <code>&lt;space&gt;wk</code>, <code>&lt;C-w&gt;&lt;C-k&gt;</code>, <code>&lt;space&gt;w&lt;up&gt;</code>, <code>&lt;space&gt;w&lt;C-k&gt;</code>, select: <code>&lt;C-w&gt;k</code>, <code>&lt;C-w&gt;&lt;up&gt;</code>, <code>&lt;space&gt;wk</code>, <code>&lt;C-w&gt;&lt;C-k&gt;</code>, <code>&lt;space&gt;w&lt;up&gt;</code>, <code>&lt;space&gt;w&lt;C-k&gt;</code></td></tr>
+<tr><td><code>jump_view_down</code></td><td>Jump to split below</td><td>normal: <code>&lt;C-w&gt;j</code>, <code>&lt;space&gt;wj</code>, <code>&lt;C-w&gt;&lt;C-j&gt;</code>, <code>&lt;C-w&gt;&lt;down&gt;</code>, <code>&lt;space&gt;w&lt;C-j&gt;</code>, <code>&lt;space&gt;w&lt;down&gt;</code>, select: <code>&lt;C-w&gt;j</code>, <code>&lt;space&gt;wj</code>, <code>&lt;C-w&gt;&lt;C-j&gt;</code>, <code>&lt;C-w&gt;&lt;down&gt;</code>, <code>&lt;space&gt;w&lt;C-j&gt;</code>, <code>&lt;space&gt;w&lt;down&gt;</code></td></tr>
+<tr><td><code>swap_view_right</code></td><td>Swap with right split</td><td>normal: <code>&lt;C-w&gt;L</code>, <code>&lt;space&gt;wL</code>, select: <code>&lt;C-w&gt;L</code>, <code>&lt;space&gt;wL</code></td></tr>
+<tr><td><code>swap_view_left</code></td><td>Swap with left split</td><td>normal: <code>&lt;C-w&gt;H</code>, <code>&lt;space&gt;wH</code>, select: <code>&lt;C-w&gt;H</code>, <code>&lt;space&gt;wH</code></td></tr>
+<tr><td><code>swap_view_up</code></td><td>Swap with split above</td><td>normal: <code>&lt;C-w&gt;K</code>, <code>&lt;space&gt;wK</code>, select: <code>&lt;C-w&gt;K</code>, <code>&lt;space&gt;wK</code></td></tr>
+<tr><td><code>swap_view_down</code></td><td>Swap with split below</td><td>normal: <code>&lt;C-w&gt;J</code>, <code>&lt;space&gt;wJ</code>, select: <code>&lt;C-w&gt;J</code>, <code>&lt;space&gt;wJ</code></td></tr>
+<tr><td><code>transpose_view</code></td><td>Transpose splits</td><td>normal: <code>&lt;C-w&gt;t</code>, <code>&lt;space&gt;wt</code>, <code>&lt;C-w&gt;&lt;C-t&gt;</code>, <code>&lt;space&gt;w&lt;C-t&gt;</code>, select: <code>&lt;C-w&gt;t</code>, <code>&lt;space&gt;wt</code>, <code>&lt;C-w&gt;&lt;C-t&gt;</code>, <code>&lt;space&gt;w&lt;C-t&gt;</code></td></tr>
+<tr><td><code>rotate_view</code></td><td>Goto next window</td><td>normal: <code>&lt;C-w&gt;w</code>, <code>&lt;space&gt;ww</code>, <code>&lt;C-w&gt;&lt;C-w&gt;</code>, <code>&lt;space&gt;w&lt;C-w&gt;</code>, select: <code>&lt;C-w&gt;w</code>, <code>&lt;space&gt;ww</code>, <code>&lt;C-w&gt;&lt;C-w&gt;</code>, <code>&lt;space&gt;w&lt;C-w&gt;</code></td></tr>
 <tr><td><code>rotate_view_reverse</code></td><td>Goto previous window</td><td></td></tr>
-<tr><td><code>hsplit</code></td><td>Horizontal bottom split</td><td>normal: <code>&lt;space&gt;ws</code>, <code>&lt;space&gt;w&lt;C-s&gt;</code>, select: <code>&lt;space&gt;ws</code>, <code>&lt;space&gt;w&lt;C-s&gt;</code></td></tr>
-<tr><td><code>hsplit_new</code></td><td>Horizontal bottom split scratch buffer</td><td>normal: <code>&lt;space&gt;wns</code>, <code>&lt;space&gt;wn&lt;C-s&gt;</code>, select: <code>&lt;space&gt;wns</code>, <code>&lt;space&gt;wn&lt;C-s&gt;</code></td></tr>
-<tr><td><code>vsplit</code></td><td>Vertical right split</td><td>normal: <code>&lt;space&gt;wv</code>, <code>&lt;space&gt;w&lt;C-v&gt;</code>, select: <code>&lt;space&gt;wv</code>, <code>&lt;space&gt;w&lt;C-v&gt;</code></td></tr>
-<tr><td><code>vsplit_new</code></td><td>Vertical right split scratch buffer</td><td>normal: <code>&lt;space&gt;wnv</code>, <code>&lt;space&gt;wn&lt;C-v&gt;</code>, select: <code>&lt;space&gt;wnv</code>, <code>&lt;space&gt;wn&lt;C-v&gt;</code></td></tr>
-<tr><td><code>wclose</code></td><td>Close window</td><td>normal: <code>&lt;space&gt;wq</code>, <code>&lt;space&gt;w&lt;C-q&gt;</code>, select: <code>&lt;space&gt;wq</code>, <code>&lt;space&gt;w&lt;C-q&gt;</code></td></tr>
-<tr><td><code>wonly</code></td><td>Close windows except current</td><td>normal: <code>&lt;space&gt;wo</code>, <code>&lt;space&gt;w&lt;C-o&gt;</code>, select: <code>&lt;space&gt;wo</code>, <code>&lt;space&gt;w&lt;C-o&gt;</code></td></tr>
+<tr><td><code>hsplit</code></td><td>Horizontal bottom split</td><td>normal: <code>&lt;C-w&gt;s</code>, <code>&lt;space&gt;ws</code>, <code>&lt;C-w&gt;&lt;C-s&gt;</code>, <code>&lt;space&gt;w&lt;C-s&gt;</code>, select: <code>&lt;C-w&gt;s</code>, <code>&lt;space&gt;ws</code>, <code>&lt;C-w&gt;&lt;C-s&gt;</code>, <code>&lt;space&gt;w&lt;C-s&gt;</code></td></tr>
+<tr><td><code>hsplit_new</code></td><td>Horizontal bottom split scratch buffer</td><td>normal: <code>&lt;C-w&gt;ns</code>, <code>&lt;space&gt;wns</code>, <code>&lt;C-w&gt;n&lt;C-s&gt;</code>, <code>&lt;space&gt;wn&lt;C-s&gt;</code>, select: <code>&lt;C-w&gt;ns</code>, <code>&lt;space&gt;wns</code>, <code>&lt;C-w&gt;n&lt;C-s&gt;</code>, <code>&lt;space&gt;wn&lt;C-s&gt;</code></td></tr>
+<tr><td><code>vsplit</code></td><td>Vertical right split</td><td>normal: <code>&lt;C-w&gt;v</code>, <code>&lt;space&gt;wv</code>, <code>&lt;C-w&gt;&lt;C-v&gt;</code>, <code>&lt;space&gt;w&lt;C-v&gt;</code>, select: <code>&lt;C-w&gt;v</code>, <code>&lt;space&gt;wv</code>, <code>&lt;C-w&gt;&lt;C-v&gt;</code>, <code>&lt;space&gt;w&lt;C-v&gt;</code></td></tr>
+<tr><td><code>vsplit_new</code></td><td>Vertical right split scratch buffer</td><td>normal: <code>&lt;C-w&gt;nv</code>, <code>&lt;space&gt;wnv</code>, <code>&lt;C-w&gt;n&lt;C-v&gt;</code>, <code>&lt;space&gt;wn&lt;C-v&gt;</code>, select: <code>&lt;C-w&gt;nv</code>, <code>&lt;space&gt;wnv</code>, <code>&lt;C-w&gt;n&lt;C-v&gt;</code>, <code>&lt;space&gt;wn&lt;C-v&gt;</code></td></tr>
+<tr><td><code>wclose</code></td><td>Close window</td><td>normal: <code>&lt;C-w&gt;q</code>, <code>&lt;space&gt;wq</code>, <code>&lt;C-w&gt;&lt;C-q&gt;</code>, <code>&lt;space&gt;w&lt;C-q&gt;</code>, select: <code>&lt;C-w&gt;q</code>, <code>&lt;space&gt;wq</code>, <code>&lt;C-w&gt;&lt;C-q&gt;</code>, <code>&lt;space&gt;w&lt;C-q&gt;</code></td></tr>
+<tr><td><code>wonly</code></td><td>Close windows except current</td><td>normal: <code>&lt;C-w&gt;o</code>, <code>&lt;space&gt;wo</code>, <code>&lt;C-w&gt;&lt;C-o&gt;</code>, <code>&lt;space&gt;w&lt;C-o&gt;</code>, select: <code>&lt;C-w&gt;o</code>, <code>&lt;space&gt;wo</code>, <code>&lt;C-w&gt;&lt;C-o&gt;</code>, <code>&lt;space&gt;w&lt;C-o&gt;</code></td></tr>
 <tr><td><code>select_register</code></td><td>Select register</td><td>normal: <code>"</code>, select: <code>"</code></td></tr>
 <tr><td><code>insert_register</code></td><td>Insert register</td><td>insert: <code>&lt;C-r&gt;</code></td></tr>
 <tr><td><code>copy_between_registers</code></td><td>Copy between two registers</td><td></td></tr>
@@ -1970,6 +1990,10 @@ space.B = ":echo %sh{git blame -L %{cursor_line},+1 %{buffer_name}}"
 </div>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="language-servers"><a class="header" href="#language-servers">Language servers</a></h1>
+<blockquote>
+<p>Plugins can send raw requests (<code>helix.lsp.request</code>) and register a server for an existing
+language at runtime (<code>helix.lsp.register_server</code>). See <a href="#javascript-plugins">JavaScript plugins</a>.</p>
+</blockquote>
 <p>Helix has built-in support for the <a href="https://microsoft.github.io/language-server-protocol/">Language Server Protocol</a>, providing
 IDE-like features — diagnostics, completion, goto-definition, rename and more,
 for any language that has a server configured. Language servers are separate
@@ -2003,11 +2027,11 @@ keys are listed below.</p>
 </table>
 </div>
 <h2 id="configuration"><a class="header" href="#configuration">Configuration</a></h2>
-<p>The <a href="#editorlsp-section"><code>[editor.lsp]</code></a> section of <code>config.toml</code>
-toggles LSP behaviour — <code>display-inlay-hints</code>, <code>auto-signature-help</code>,
-<code>auto-document-highlight</code>, <code>snippets</code>, and <code>enable</code> to disable LSP entirely. How
-much diagnostic detail is shown inline at the cursor is configured separately in
-<a href="#editorinline-diagnostics-section"><code>[editor.inline-diagnostics]</code></a>.</p>
+<p>The <a href="#editorlsp-section"><code>editor.lsp</code></a> section of <code>helix.setup({...})</code> in
+<code>init.js</code> (legacy: <code>[editor.lsp]</code> in <code>config.toml</code>) toggles LSP behaviour — <code>display-inlay-hints</code>,
+<code>auto-signature-help</code>, <code>auto-document-highlight</code>, <code>snippets</code>, and <code>enable</code> to disable LSP
+entirely. How much diagnostic detail is shown inline at the cursor is configured separately in
+<a href="#editorinline-diagnostics-section"><code>editor.inline-diagnostics</code></a>.</p>
 <p>Which server(s) a language uses, the server’s command and arguments, and any
 language-specific settings are configured in <code>languages.toml</code> (see
 <a href="#language-server-configuration">Language Server configuration</a>). A
@@ -2380,14 +2404,15 @@ Languages</a> guide for more language configuration information.</p>
 <ul>
 <li>Language servers (LSP)</li>
 <li>Debug adapters (DAP)</li>
-<li>Local workspace configuration (<code>.helix/config.toml</code>, <code>.helix/languages.toml</code>)</li>
+<li>Local workspace configuration (<code>.helix/languages.toml</code>, and legacy <code>.helix/config.toml</code> when no
+user-level <code>init.js</code> exists)</li>
 <li>Git integration (filters and other commands in a repository’s <code>.git/config</code>)</li>
 </ul>
 <p>To protect against malicious projects (a checked-out PR, a freshly cloned
 repository, etc.) Helix gates these behind explicit per-workspace trust.
 By default language servers start automatically (their binaries come from
 <code>$PATH</code>, not from the workspace) and debug adapters may be launched, but
-loading <code>.helix/config.toml</code> or <code>.helix/languages.toml</code> and trusting a
+loading <code>.helix/languages.toml</code> (or legacy <code>.helix/config.toml</code> when no user <code>init.js</code> exists) and trusting a
 repository’s <code>.git/config</code> requires opting in. Note that debug adapters
 are never started automatically — you launch them yourself — but the same
 trust level still gates whether they may run. The model is intentionally
@@ -2422,8 +2447,8 @@ not loaded. Run `:workspace-trust` to re-allow.
 </code></pre>
 <p>In the stale state, language servers continue to run (they use the
 globally-configured binaries on <code>$PATH</code>, which are unchanged), but
-<code>.helix/config.toml</code> and <code>.helix/languages.toml</code> are not loaded. Run
-<code>:workspace-trust</code> again to re-pin the new hash.</p>
+<code>.helix/languages.toml</code> (and legacy <code>.helix/config.toml</code> when no user <code>init.js</code> exists) is not
+loaded. Run <code>:workspace-trust</code> again to re-pin the new hash.</p>
 <h2 id="storage"><a class="header" href="#storage">Storage</a></h2>
 <p>Trust grants live in <code>data_dir()/workspace_trust/</code>, one small file per
 workspace. The filename is the SHA-256 of the workspace’s absolute path;
@@ -2453,6 +2478,9 @@ instances — different workspaces never write the same file.</p>
 </table>
 </div>
 <h3 id="recommended-setups"><a class="header" href="#recommended-setups">Recommended setups</a></h3>
+<p>The snippets below use the legacy <code>config.toml</code> table. In <code>init.js</code> the same values go under
+<code>helix.setup({ editor: { "workspace-trust": {...} } })</code> (only the user-level <code>init.js</code> is read;
+workspace <code>init.js</code> is not).</p>
 <p><strong>Default: trust servers, prompt before loading workspace config.</strong></p>
 <pre><code class="language-toml">[editor.workspace-trust]
 level = "servers"
@@ -2461,8 +2489,8 @@ prompt = true
 <p>Language servers start automatically in every workspace — their binaries
 come from <code>$PATH</code> and are not workspace-controlled — and debug adapters
 you launch are allowed to run. The modal only appears when opening a file
-in a workspace whose <code>.helix/config.toml</code> or <code>.helix/languages.toml</code> would
-unlock something. Trust everything else with one keystroke per workspace,
+in a workspace whose <code>.helix/languages.toml</code> (or legacy <code>.helix/config.toml</code> when no user <code>init.js</code>
+exists) would unlock something. Trust everything else with one keystroke per workspace,
 deny with another.</p>
 <p><strong>Maximum security: never prompt, trust each workspace by hand.</strong></p>
 <pre><code class="language-toml">[editor.workspace-trust]
@@ -2479,8 +2507,8 @@ deliberate action than dismiss a dialog.</p>
 <p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"></path></svg>Warning</p>
 <p><code>level = "insecure"</code> is highly discouraged. It implicitly trusts every
 workspace you open, which defeats the protection entirely: a
-checked-out PR with a malicious <code>.helix/config.toml</code> would get its
-configuration loaded and any language server it defines launched, with
+checked-out PR with a malicious <code>.helix/languages.toml</code> (or legacy
+<code>.helix/config.toml</code>) would get its configuration loaded and any language server it defines launched, with
 no prompt and no indicator. Only set this if you accept full
 responsibility for what’s in every project directory you <code>cd</code> into.</p>
 </blockquote>
@@ -2666,8 +2694,13 @@ single width selection.</p>
 <p>Helix allows <a href="https://docs.helix-editor.com/keymap.html#insert-mode">some limited movement in <code>insert</code> mode</a> without switching to <code>normal</code> mode.</p>
 <p>Unlike Vim, under Helix, the cursor shape is the same (block) in insert mode and normal mode by default.
 This can be adjusted in configuration:</p>
-<pre><code class="language-toml">[editor.cursor-shape]
-insert = "bar"
+<pre><code class="language-js">helix.setup({
+  editor: {
+    "cursor-shape": {
+      insert: "bar",
+    },
+  },
+});
 </code></pre>
 <blockquote>
 <p>TODO: Mention textobjects, surround, registers</p>
@@ -2722,15 +2755,41 @@ insert = "bar"
 </div>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="configuration-2"><a class="header" href="#configuration-2">Configuration</a></h1>
-<p>To override global configuration parameters, create a <code>config.toml</code> file located in your config directory:</p>
+<p>The main configuration entry point is <code>init.js</code> in your configuration directory:</p>
+<ul>
+<li>Linux and Mac: <code>~/.config/helix/init.js</code></li>
+<li>Windows: <code>%AppData%\helix\init.js</code></li>
+</ul>
+<p>Declarative settings live in a top-level <code>helix.setup({...})</code> call, which is applied before the
+editor is created:</p>
+<pre><code class="language-js">helix.setup({
+  theme: "onedark",
+  editor: {
+    "line-number": "relative",
+    mouse: false,
+  },
+  keys: {
+    normal: { "C-s": ":write" },
+  },
+  plugins: {
+    filetree: { show_hidden: true },
+  },
+});
+</code></pre>
+<p>The rest of this chapter lists the available keys; in <code>init.js</code> they go under <code>setup.editor</code>,
+<code>setup.theme</code>, <code>setup.keys</code>, <code>setup.plugins</code>, and so on.</p>
+<blockquote>
+<p>💡 <code>:config-open</code> opens <code>init.js</code> (or legacy <code>config.toml</code> when no <code>init.js</code> exists).
+<code>:config-migrate write</code> can generate <code>init.js</code> from the current configuration.</p>
+</blockquote>
+<h2 id="legacy-configtoml"><a class="header" href="#legacy-configtoml">Legacy <code>config.toml</code></a></h2>
+<p><code>config.toml</code> is only read <strong>when <code>init.js</code> does not exist</strong>. It lives in the same configuration
+directory:</p>
 <ul>
 <li>Linux and Mac: <code>~/.config/helix/config.toml</code></li>
 <li>Windows: <code>%AppData%\helix\config.toml</code></li>
 </ul>
-<blockquote>
-<p>💡 You can easily open the config file by typing <code>:config-open</code> within Helix normal mode.</p>
-</blockquote>
-<p>Example config:</p>
+<p>The equivalent <code>config.toml</code> for the example above is:</p>
 <pre><code class="language-toml">theme = "onedark"
 
 [editor]
@@ -2774,14 +2833,18 @@ hidden = false
 # 默认 10 MiB；`0` = 不限制。只认用户级 config：workspace 的 `.helix/config.toml` 里写这个**不生效**。
 max-size = 10485760
 </code></pre>
-<p>You can use a custom configuration file by specifying it with the <code>-c</code> or
-<code>--config</code> command line argument, for example <code>hx -c path/to/custom-config.toml</code>.
+<p>With the legacy <code>config.toml</code> path, you can use a custom file by specifying it with the <code>-c</code> or
+<code>--config</code> command line argument, for example <code>hx -c path/to/custom-config.toml</code>. When <code>init.js</code>
+exists it is the only config entry point and this file is not read.
 You can reload the config file by issuing the <code>:config-reload</code> command. Alternatively, on Unix operating systems, you can reload it by sending the USR1
 signal to the Helix process, such as by using the command <code>pkill -USR1 hx</code>.</p>
 <p>Finally, you can have a <code>config.toml</code> and a <code>languages.toml</code> local to a project by putting it under a <code>.helix</code> directory in your repository.
-Its settings will be merged with the configuration directory and the built-in configuration.</p>
+Its settings will be merged with the configuration directory and the built-in configuration.
+A workspace <code>.helix/config.toml</code> is legacy as well: it is ignored when a user-level <code>init.js</code>
+exists. <code>languages.toml</code> (including the workspace copy) is still loaded alongside <code>init.js</code>.</p>
 <h2 id="plugin-configuration"><a class="header" href="#plugin-configuration">Plugin configuration</a></h2>
-<p>Plugins declare their own keys (<code>helix.define_config</code>) and they live under
+<p>Plugins declare their own keys (<code>helix.define_config</code>) and users override them under
+<code>helix.setup({ plugins: { "&lt;plugin-name&gt;": {...} } })</code>. In legacy <code>config.toml</code> the same table is
 <code>[plugins.&lt;plugin-name&gt;]</code>. Plugin keys keep the <strong>exact</strong> names the plugin declared (usually
 <code>snake_case</code> — unlike <code>[editor]</code>, which is <code>kebab-case</code>), and a misspelled key is reported
 (<code>filetree.show_hiden: not declared in define_config (ignored)</code>) instead of being silently
@@ -2789,7 +2852,7 @@ dropped.</p>
 <p>Plugins that snapshot their config when they load only pick up new values after
 <code>:plugin-reload</code>; <code>:config-reload</code> alone re-validates and is enough for plugins that read on
 use. <code>filetree</code> is a snapshot-at-load plugin.</p>
-<h3 id="pluginsfiletree"><a class="header" href="#pluginsfiletree"><code>[plugins.filetree]</code></a></h3>
+<h3 id="setuppluginsfiletree-legacy-pluginsfiletree"><a class="header" href="#setuppluginsfiletree-legacy-pluginsfiletree"><code>setup.plugins.filetree</code> (legacy <code>[plugins.filetree]</code>)</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -2805,14 +2868,20 @@ use. <code>filetree</code> is a snapshot-at-load plugin.</p>
 </tbody>
 </table>
 </div>
-<pre><code class="language-toml">[plugins.filetree]
-show_hidden = true
-git_status = true
-filter = "!*.lock"
-close_on_esc = false
-max_panels = 2
-persist = true
+<pre><code class="language-js">helix.setup({
+  plugins: {
+    filetree: {
+      show_hidden: true,
+      git_status: true,
+      filter: "!*.lock",
+      close_on_esc: false,
+      max_panels: 2,
+      persist: true,
+    },
+  },
+});
 </code></pre>
+<p>Legacy <code>config.toml</code> uses <code>[plugins.filetree]</code> with the same keys.</p>
 <p>Commands: <code>:filetree</code> (toggle), <code>:filetree-open [dir]</code> (second panel; root = the given dir or the
 current file’s directory), <code>:filetree-reveal</code>, <code>:filetree-find</code> (native picker over <code>rg --files</code>),
 <code>:filetree-search &lt;query&gt;</code> (content search).</p>
@@ -2852,6 +2921,12 @@ file/directory · <code>m</code> rename · <code>d</code> delete · <code>P</cod
 <li><a href="#editorword-completion-section"><code>[editor.word-completion]</code> Section</a></li>
 <li><a href="#editorworkspace-trust-section"><code>[editor.workspace-trust]</code> Section</a></li>
 </ul>
+<blockquote>
+<p><strong>Configuration entry point</strong>: in this fork these keys go under
+<code>helix.setup({ editor: {...} })</code> in <code>init.js</code>. The <code>[editor]</code> / <code>[editor.*]</code> headings below are
+the legacy <code>config.toml</code> tables (only read when <code>init.js</code> does not exist); the key names and
+nesting are identical, just written as JS objects.</p>
+</blockquote>
 <h3 id="editor-section"><a class="header" href="#editor-section"><code>[editor]</code> Section</a></h3>
 <div class="table-wrapper">
 <table>
@@ -2886,7 +2961,7 @@ file/directory · <code>m</code> rename · <code>d</code> delete · <code>P</cod
 <tr><td><code>bufferline</code></td><td>Renders a line at the top of the editor displaying open buffers. Can be <code>always</code>, <code>never</code> or <code>multiple</code> (only shown if more than one buffer is in use)</td><td><code>"never"</code></td></tr>
 <tr><td><code>color-modes</code></td><td>Whether to color the mode indicator with different colors depending on the mode itself</td><td><code>false</code></td></tr>
 <tr><td><code>text-width</code></td><td>Maximum line length. Used for the <code>:reflow</code> command and soft-wrapping if <code>soft-wrap.wrap-at-text-width</code> is set</td><td><code>80</code></td></tr>
-<tr><td><code>workspace-lsp-roots</code></td><td>Directories relative to the workspace root that are treated as LSP roots. Should only be set in <code>.helix/config.toml</code></td><td><code>[]</code></td></tr>
+<tr><td><code>workspace-lsp-roots</code></td><td>Directories relative to the workspace root that are treated as LSP roots. Meant for a project-local <code>.helix/config.toml</code> (legacy; ignored when a user-level <code>init.js</code> exists; prefer the language-level key in <code>languages.toml</code>).</td><td><code>[]</code></td></tr>
 <tr><td><code>default-line-ending</code></td><td>The line ending to use for new documents. Can be <code>native</code>, <code>lf</code>, <code>crlf</code>, <code>ff</code>, <code>cr</code> or <code>nel</code>. <code>native</code> uses the platform’s native line ending (<code>crlf</code> on Windows, otherwise <code>lf</code>).</td><td><code>"native"</code></td></tr>
 <tr><td><code>insert-final-newline</code></td><td>Whether to automatically insert a trailing line-ending on write if missing</td><td><code>true</code></td></tr>
 <tr><td><code>atomic-save</code></td><td>Whether to use atomic operations to write documents to disk. This prevents data loss if the editor is interrupted while writing the file, but may confuse some file watching/hot reloading programs.</td><td><code>true</code></td></tr>
@@ -3296,16 +3371,21 @@ wrap-indicator = ""  # set wrap-indicator to "" to hide it
 </table>
 </div>
 <p>Due to lack of support for S-tab in some terminals, the default keybindings don’t fully embrace smart-tab editing experience. If you enjoy smart-tab navigation and a terminal that supports the <a href="https://github.com/helix-editor/helix/wiki/Terminal-Support#enhanced-keyboard-protocol">Enhanced Keyboard protocol</a>, consider setting extra keybindings:</p>
-<pre><code class="language-toml">[keys.normal]
-tab = "move_parent_node_end"
-S-tab = "move_parent_node_start"
-
-[keys.insert]
-S-tab = "move_parent_node_start"
-
-[keys.select]
-tab = "extend_parent_node_end"
-S-tab = "extend_parent_node_start"
+<pre><code class="language-js">helix.setup({
+  keys: {
+    normal: {
+      tab: "move_parent_node_end",
+      "S-tab": "move_parent_node_start",
+    },
+    insert: {
+      "S-tab": "move_parent_node_start",
+    },
+    select: {
+      tab: "extend_parent_node_end",
+      "S-tab": "extend_parent_node_start",
+    },
+  },
+});
 </code></pre>
 <h3 id="editorinline-diagnostics-section"><a class="header" href="#editorinline-diagnostics-section"><code>[editor.inline-diagnostics]</code> Section</a></h3>
 <p>Options for rendering diagnostics inside the text like shown below</p>
@@ -3400,15 +3480,20 @@ trusted = ["~/src/github.com/me/*"]
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="themes-1"><a href="#themes-1" class="header">Themes</a></h1>
 <h2 id="themes"><a class="header" href="#themes">Themes</a></h2>
-<p>To use a theme add <code>theme = "&lt;name&gt;"</code> to the top of your <a href="#configuration-2"><code>config.toml</code></a> file, or select it during runtime using <code>:theme &lt;name&gt;</code>.</p>
+<p>To use a theme add <code>theme: "&lt;name&gt;"</code> to <code>helix.setup({...})</code> in your
+<a href="#configuration-2"><code>init.js</code></a>, or select it during runtime using <code>:theme &lt;name&gt;</code>.</p>
 <p>Separate themes can be configured for light and dark modes. On terminals supporting <a href="https://github.com/contour-terminal/contour/blob/master/docs/vt-extensions/color-palette-update-notifications.md">mode 2031 dark/light detection</a>, the theme mode is detected from the terminal.</p>
-<pre><code class="language-toml">[theme]
-dark = "catppuccin_frappe"
-light = "catppuccin_latte"
-## Optional. Used if the terminal doesn't declare a preference.
-## Defaults to the theme set for `dark` if not specified.
-# fallback = "catppuccin_frappe"
+<pre><code class="language-js">helix.setup({
+  theme: {
+    dark: "catppuccin_frappe",
+    light: "catppuccin_latte",
+    // Optional. Used if the terminal doesn't declare a preference.
+    // Defaults to the theme set for `dark` if not specified.
+    // fallback: "catppuccin_frappe",
+  },
+});
 </code></pre>
+<p>Legacy <code>config.toml</code> (only read when <code>init.js</code> does not exist) uses the <code>[theme]</code> table.</p>
 <h2 id="creating-a-theme"><a class="header" href="#creating-a-theme">Creating a theme</a></h2>
 <p>Create a file with the name of your theme as the file name (i.e <code>mytheme.toml</code>) and place it in your <code>themes</code> directory (i.e <code>~/.config/helix/themes</code> or <code>%AppData%\helix\themes</code> on Windows). The directory might have to be created beforehand.</p>
 <blockquote>
@@ -3884,9 +3969,9 @@ See also <a href="https://github.com/helix-editor/helix/issues/2380">#2380</a></
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="key-remapping-1"><a href="#key-remapping-1" class="header">Key remapping</a></h1>
 <h2 id="key-remapping"><a class="header" href="#key-remapping">Key remapping</a></h2>
-<p>Helix currently supports one-way key remapping through a simple TOML configuration
-file. (More powerful solutions such as rebinding via commands will be
-available in the future).</p>
+<p>Helix currently supports one-way key remapping through <code>init.js</code>. (More powerful solutions such
+as rebinding via commands will be available in the future.) Legacy <code>config.toml</code> uses the same
+tables under <code>[keys.*]</code> and is only read when no <code>init.js</code> exists.</p>
 <p>There are three kinds of commands that can be used in keymaps:</p>
 <ul>
 <li>Static commands: commands like <code>move_char_right</code> which are usually bound to
@@ -3905,47 +3990,57 @@ are not allowed in keybinding sequences due to limitations in the way that
 command sequences are executed. Modifier keys (e.g. Alt+o) can be used
 like <code>"&lt;A-o&gt;"</code>, e.g. <code>"@miw&lt;A-o&gt;"</code></li>
 </ul>
-<p>To remap keys, create a <code>config.toml</code> file in your <code>helix</code> configuration
-directory (default <code>~/.config/helix</code> on Linux systems) with a structure like
-this:</p>
+<p>To remap keys, put a <code>setup.keys</code> object in <code>init.js</code> in your <code>helix</code> configuration
+directory (default <code>~/.config/helix</code> on Linux systems):</p>
 <blockquote>
-<p>💡 To set a modifier + key as a keymap, type <code>A-X = ...</code> or  <code>C-X = ...</code> for Alt + X or Ctrl + X. Combine with Shift using a dash, e.g. <code>C-S-esc</code>.
+<p>💡 To set a modifier + key as a keymap, type <code>A-X</code> or <code>C-X</code> for Alt + X or Ctrl + X. Combine with Shift using a dash, e.g. <code>C-S-esc</code>.
 Within macros, wrap them in <code>&lt;&gt;</code>, e.g. <code>&lt;A-X&gt;</code> and <code>&lt;C-X&gt;</code> to distinguish from the <code>A</code> or <code>C</code> keys.</p>
 </blockquote>
-<pre><code class="language-toml"># At most one section each of 'keys.normal', 'keys.insert' and 'keys.select'
-[keys.normal]
-C-s = ":w" # Maps Ctrl-s to the typable command :w which is an alias for :write (save file)
-C-o = ":open ~/.config/helix/config.toml" # Maps Ctrl-o to opening of the helix config file
-a = "move_char_left" # Maps the 'a' key to the move_char_left command
-w = "move_line_up" # Maps the 'w' key move_line_up
-"C-S-esc" = "extend_line" # Maps Ctrl-Shift-Escape to extend_line
-g = { a = "code_action" } # Maps `ga` to show possible code actions
-"ret" = ["open_below", "normal_mode"] # Maps the enter key to open_below then re-enter normal mode
-"A-x" = "@x&lt;A-d&gt;" # Maps Alt-x to a macro selecting the whole line and deleting it without yanking it
-
-[keys.insert]
-"A-x" = "normal_mode"     # Maps Alt-X to enter normal mode
-j = { k = "normal_mode" } # Maps `jk` to exit insert mode
+<pre><code class="language-js">helix.setup({
+  keys: {
+    normal: {
+      "C-s": ":w", // Maps Ctrl-s to the typable command :w, an alias for :write (save file)
+      "C-o": ":open ~/.config/helix/init.js", // Maps Ctrl-o to opening the config file
+      a: "move_char_left", // Maps the 'a' key to the move_char_left command
+      w: "move_line_up", // Maps the 'w' key to move_line_up
+      "C-S-esc": "extend_line", // Maps Ctrl-Shift-Escape to extend_line
+      g: { a: "code_action" }, // Maps `ga` to show possible code actions
+      ret: ["open_below", "normal_mode"], // Maps the enter key to open_below then re-enter normal mode
+      "A-x": "@x&lt;A-d&gt;", // Maps Alt-x to a macro selecting the whole line and deleting it without yanking it
+    },
+    insert: {
+      "A-x": "normal_mode", // Maps Alt-X to enter normal mode
+      j: { k: "normal_mode" }, // Maps `jk` to exit insert mode
+    },
+  },
+});
 </code></pre>
+<p>The legacy <code>config.toml</code> equivalent uses the same values under <code>[keys.normal]</code> /
+<code>[keys.insert]</code> tables.</p>
 <h2 id="minor-modes-1"><a class="header" href="#minor-modes-1">Minor modes</a></h2>
 <p>Minor modes are accessed by pressing a key (usually from normal mode), giving access to dedicated bindings. Bindings
 can be modified or added by nesting definitions.</p>
-<pre><code class="language-toml">[keys.insert.j]
-k = "normal_mode" # Maps `jk` to exit insert mode
-
-[keys.normal.g]
-a = "code_action" # Maps `ga` to show possible code actions
-
-# invert `j` and `k` in view mode
-[keys.normal.z]
-j = "scroll_up"
-k = "scroll_down"
-
-# create a new minor mode bound to `+`
-[keys.normal."+"]
-m = ":run-shell-command make"
-c = ":run-shell-command cargo build"
-t = ":run-shell-command cargo test"
+<pre><code class="language-js">helix.setup({
+  keys: {
+    insert: {
+      j: { k: "normal_mode" }, // Maps `jk` to exit insert mode
+    },
+    normal: {
+      g: { a: "code_action" }, // Maps `ga` to show possible code actions
+      // invert `j` and `k` in view mode
+      z: {
+        j: "scroll_up",
+        k: "scroll_down",
+      },
+      // create a new minor mode bound to `+`
+      "+": {
+        m: ":run-shell-command make",
+        c: ":run-shell-command cargo build",
+        t: ":run-shell-command cargo test",
+      },
+    },
+  },
+});
 </code></pre>
 <h2 id="special-keys-and-modifiers"><a class="header" href="#special-keys-and-modifiers">Special keys and modifiers</a></h2>
 <p>Ctrl, Shift and Alt modifiers are encoded respectively with the prefixes <code>C-</code>, <code>S-</code> and <code>A-</code>.</p>
@@ -3955,9 +4050,14 @@ supports the <a href="https://github.com/helix-editor/helix/wiki/Terminal-Suppor
 The super key is encoded with prefixes <code>Meta-</code>, <code>Cmd-</code> or <code>Win-</code>. These are all synonyms for the
 super modifier - binding a key with a <code>Win-</code> modifier will mean it can be used with the
 Windows/Linux key or the Command key.</p>
-<pre><code class="language-toml">[keys.normal]
-C-s = ":write" # Ctrl and 's' to write
-Cmd-s = ":write" # Cmd or Win or Meta and 's' to write
+<pre><code class="language-js">helix.setup({
+  keys: {
+    normal: {
+      "C-s": ":write", // Ctrl and 's' to write
+      "Cmd-s": ":write", // Cmd or Win or Meta and 's' to write
+    },
+  },
+});
 </code></pre>
 <p>Special keys are encoded as follows:</p>
 <div class="table-wrapper">
@@ -3989,10 +4089,15 @@ Cmd-s = ":write" # Cmd or Win or Meta and 's' to write
 </div>
 <p>Keys can be disabled by binding them to the <code>no_op</code> command.</p>
 <p>All other keys such as <code>?</code>, <code>!</code>, <code>-</code> etc. can be used literally:</p>
-<pre><code class="language-toml">[keys.normal]
-"?" = ":write"
-"!" = ":write"
-"-" = ":write"
+<pre><code class="language-js">helix.setup({
+  keys: {
+    normal: {
+      "?": ":write",
+      "!": ":write",
+      "-": ":write",
+    },
+  },
+});
 </code></pre>
 <p>Note: <code>-</code> can’t be used when combined with a modifier, for example <code>Alt</code> + <code>-</code> should be written as <code>A-minus</code>. <code>A--</code> is not accepted.</p>
 <div style="break-before: page; page-break-before: always;"></div>
@@ -4069,7 +4174,7 @@ language-servers = [ "mylang-lsp" ]
 <tr><td><code>rulers</code></td><td>Overrides the <code>editor.rulers</code> config key for the language.</td></tr>
 <tr><td><code>path-completion</code></td><td>Overrides the <code>editor.path-completion</code> config key for the language.</td></tr>
 <tr><td><code>word-completion</code></td><td>Overrides the <a href="#editorword-completion-section"><code>editor.word-completion</code></a> configuration for the language.</td></tr>
-<tr><td><code>workspace-lsp-roots</code></td><td>Directories (relative to the workspace root) that stop the upward root search early. Meant for project-specific hard overrides in a local <code>.helix/config.toml</code>;</td></tr>
+<tr><td><code>workspace-lsp-roots</code></td><td>Directories (relative to the workspace root) that stop the upward root search early. Meant for project-specific hard overrides in <code>languages.toml</code> (a legacy local <code>.helix/config.toml</code> also works only when no user-level <code>init.js</code> exists);</td></tr>
 <tr><td><code>persistent-diagnostic-sources</code></td><td>An array of LSP diagnostic sources assumed unchanged when the language server resends the same set of diagnostics. Helix can track the position for these diagnostics internally instead. Useful for diagnostics that are recomputed on save.</td></tr>
 <tr><td><code>rainbow-brackets</code></td><td>Overrides the <code>editor.rainbow-brackets</code> config key for the language</td></tr>
 <tr><td><code>code-actions-on-save</code></td><td>List of LSP code actions to be run in order on save, for example <code>["source.organizeImports"]</code></td></tr>
@@ -4091,8 +4196,9 @@ the workspace root).</li>
 nested root markers and whether you want the inner or outer one is project
 specific. For these situations, use <code>workspace-lsp-roots</code> to stop the search
 early in a particular directory.</li>
-<li><code>workspace-lsp-roots</code> is meant to be set in the <strong>project-specific</strong> config:
-<code>$PROJECT/.helix/config.toml</code>.</li>
+<li><code>workspace-lsp-roots</code> is meant to be set in the <strong>project-specific</strong> <code>languages.toml</code>
+(<code>$PROJECT/.helix/languages.toml</code>, or the language entry in your user <code>languages.toml</code>).
+A legacy <code>$PROJECT/.helix/config.toml</code> is only read when no user-level <code>init.js</code> exists.</li>
 </ul>
 <p>Interaction with <code>required-root-patterns</code> (a language_server configuration key):</p>
 <ul>
@@ -4278,6 +4384,106 @@ use-grammars = { only = [ "rust", "c", "cpp" ] }
 use-grammars = { except = [ "yaml", "json" ] }
 </code></pre>
 <p>When omitted, all grammars are fetched and built.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="javascript-plugins"><a class="header" href="#javascript-plugins">JavaScript plugins</a></h1>
+<p>This fork embeds a JavaScript engine (boa). Plugins are plain <code>.js</code> files loaded from the
+configuration directory or a plugin root; <code>init.js</code> is the only startup entry point.</p>
+<p>The full API reference lives in the repository at <code>docs/plugin-api.md</code>. This page is a map of
+what plugins can do and where to start.</p>
+<h2 id="loading"><a class="header" href="#loading">Loading</a></h2>
+<pre><code class="language-js">// ~/.config/helix/init.js
+helix.load("filetree");             // &lt;plugin-root&gt;/filetree/plugin.js
+helix.lazy("git.js", "git-status"); // load on first :git-status
+helix.plugin("my-plugin", { deps: ["icons"] });
+</code></pre>
+<ul>
+<li>Plugin roots are searched in order; a user directory can shadow a bundled plugin.</li>
+<li><code>:plugin-load &lt;path&gt;</code> loads an ad-hoc file; <code>:plugin-reload [name]</code> reloads one plugin or all.</li>
+<li><code>:plugin-unload &lt;name&gt;</code> reclaims the plugin’s commands, events, keys, advice and runtime
+LSP servers before running its <code>onUnload</code>.</li>
+</ul>
+<h2 id="commands-1"><a class="header" href="#commands-1">Commands</a></h2>
+<pre><code class="language-js">helix.register_command("my-cmd", (ctx) =&gt; {
+  ctx.doc.replace(0, 0, 0, 0, "// header\n");
+}, "Insert a header");
+
+// Call core commands (native): queued, executed at the next command boundary
+helix.command.run("write");
+helix.cmd("open", "src/main.rs");
+helix.key("normal_mode");
+
+// Emacs-style advice around any command
+helix.command.advise("write", {
+  before: (ctx) =&gt; helix.log("writing " + ctx.path),
+  after: (ctx, { ok }) =&gt; helix.log("ok=" + ok),
+});
+
+helix.command.override_native("write", (ctx, runOriginal) =&gt; {
+  if (ctx.text.trim() === "") return; // refuse
+  runOriginal();                      // re-queued as a raw command
+});
+</code></pre>
+<p><code>run</code> is asynchronous in the sense that native commands execute at the next command boundary.
+<code>runOriginal()</code> is not a synchronous <code>around</code>; use <code>after</code> if the logic must run after the
+original command.</p>
+<h2 id="keymaps"><a class="header" href="#keymaps">Keymaps</a></h2>
+<pre><code class="language-js">helix.map("normal", "K", "my-command");                 // global
+helix.map("normal", "gd", "my-goto", { filetype: "rust" });
+helix.map("normal", "gd", "my-goto", { buffer: "/abs/path/main.rs" });
+</code></pre>
+<p>Resolution order is buffer &gt; filetype &gt; global. Local layers only override the keys they
+declare; other prefixes still fall back to the global map. <code>filetype</code> matches the document’s
+language name (<code>rust</code>, <code>toml</code>, …), not its extension.</p>
+<p>Panels and popups can declare their own single-key scopes with <code>helix.keymap.scope(...)</code>;
+see the “Plugin key scopes” section in the repository README.</p>
+<h2 id="events"><a class="header" href="#events">Events</a></h2>
+<p><code>helix.on(event, fn)</code> covers document (<code>save</code>, <code>doc-change</code>, <code>buffer-open</code>), editor
+(<code>mode-change</code>, <code>cwd-change</code>, <code>layout-change</code>), diagnostics, selection, terminal and
+<code>component-event</code>. <code>component-event</code> receives <code>click</code>, <code>hover</code> and <code>drag</code> with surface-local
+coordinates.</p>
+<h2 id="runtime-options"><a class="header" href="#runtime-options">Runtime options</a></h2>
+<pre><code class="language-js">helix.get_option("line-number");             // "absolute"
+helix.set_option("line-number", "relative"); // global, applied on the next frame
+helix.set_option("soft-wrap.enable", true);
+</code></pre>
+<p>Only <code>editor.*</code> is supported. <code>set_option</code> is queued and validated against the config schema;
+unknown keys or wrong types report an error. There are no buffer-local options.</p>
+<h2 id="lsp"><a class="header" href="#lsp">LSP</a></h2>
+<pre><code class="language-js">await helix.lsp.request("textDocument/inlayHint", { textDocument, range });
+
+helix.lsp.register_server({
+  name: "my-ls",
+  command: "my-ls",
+  args: ["--stdio"],
+  filetypes: ["foo"],        // or language: "foo"
+  root_markers: [".foo-root"],
+});
+helix.lsp.unregister_server("my-ls");
+</code></pre>
+<p>The language (and its tree-sitter grammar) must already exist. Registering starts the server for
+open documents of that language; unregistering removes it and stops the client. Runtime
+registrations are re-applied after <code>:config-reload</code>.</p>
+<h2 id="ui"><a class="header" href="#ui">UI</a></h2>
+<p><code>helix.el(type, ...)</code> builds a component tree (<code>text</code> / <code>row</code> / <code>col</code> / <code>scroll</code> / <code>box</code> /
+<code>button</code> / <code>input</code>). Nodes with an <code>id</code> support focus and mouse interaction; clicking a
+<code>button</code> triggers <code>onPress</code>, and the surface also emits <code>component-event</code> first (returning
+<code>true</code> from a handler intercepts the click).</p>
+<p>Reusable builders are bundled as a library plugin:</p>
+<pre><code class="language-js">const w = helix.load("widgets");
+w.list(items, { label: (it) =&gt; it.name, onSelect: (it) =&gt; open(it) });
+w.table(rows, ["name", "status"], { onSelect: (row) =&gt; open(row) });
+w.form(fields, { onSubmit: (values) =&gt; save(values) });
+w.tabs(pages, active, { onSelect: (page, i) =&gt; setActive(i) });
+</code></pre>
+<h2 id="development-loop"><a class="header" href="#development-loop">Development loop</a></h2>
+<pre><code class="language-text">:js helix.get_option("line-number")   evaluate an expression in the plugin host
+:js-advice                            list native advice / overrides
+:plugin-reload &lt;name&gt;                 reload one plugin (deps are not reloaded)
+:js-log [level]                       inspect plugin errors
+</code></pre>
+<p><code>:js</code> runs with user (trusted) permissions. Native command execution, advice, runtime options
+and runtime LSP server registration require the <code>editor</code> capability; third-party plugins are
+asked once and can be granted with <code>:js-permission allow &lt;plugin&gt; editor</code>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="guides"><a class="header" href="#guides">Guides</a></h1>
 <p>This section contains guides for adding new languages to Helix: language and

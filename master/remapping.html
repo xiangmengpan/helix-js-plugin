@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "colibri";
             const default_dark_theme = "colibri";
-            window.path_to_searchindex_js = "searchindex-684fb5b8.js";
+            window.path_to_searchindex_js = "searchindex-74c1758d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-c2fa7ea4.js"></script>
+        <script src="toc-949aefb4.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -183,9 +183,9 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h2 id="key-remapping"><a class="header" href="#key-remapping">Key remapping</a></h2>
-<p>Helix currently supports one-way key remapping through a simple TOML configuration
-file. (More powerful solutions such as rebinding via commands will be
-available in the future).</p>
+<p>Helix currently supports one-way key remapping through <code>init.js</code>. (More powerful solutions such
+as rebinding via commands will be available in the future.) Legacy <code>config.toml</code> uses the same
+tables under <code>[keys.*]</code> and is only read when no <code>init.js</code> exists.</p>
 <p>There are three kinds of commands that can be used in keymaps:</p>
 <ul>
 <li>Static commands: commands like <code>move_char_right</code> which are usually bound to
@@ -204,47 +204,57 @@ are not allowed in keybinding sequences due to limitations in the way that
 command sequences are executed. Modifier keys (e.g. Alt+o) can be used
 like <code>"&lt;A-o&gt;"</code>, e.g. <code>"@miw&lt;A-o&gt;"</code></li>
 </ul>
-<p>To remap keys, create a <code>config.toml</code> file in your <code>helix</code> configuration
-directory (default <code>~/.config/helix</code> on Linux systems) with a structure like
-this:</p>
+<p>To remap keys, put a <code>setup.keys</code> object in <code>init.js</code> in your <code>helix</code> configuration
+directory (default <code>~/.config/helix</code> on Linux systems):</p>
 <blockquote>
-<p>💡 To set a modifier + key as a keymap, type <code>A-X = ...</code> or  <code>C-X = ...</code> for Alt + X or Ctrl + X. Combine with Shift using a dash, e.g. <code>C-S-esc</code>.
+<p>💡 To set a modifier + key as a keymap, type <code>A-X</code> or <code>C-X</code> for Alt + X or Ctrl + X. Combine with Shift using a dash, e.g. <code>C-S-esc</code>.
 Within macros, wrap them in <code>&lt;&gt;</code>, e.g. <code>&lt;A-X&gt;</code> and <code>&lt;C-X&gt;</code> to distinguish from the <code>A</code> or <code>C</code> keys.</p>
 </blockquote>
-<pre><code class="language-toml"># At most one section each of 'keys.normal', 'keys.insert' and 'keys.select'
-[keys.normal]
-C-s = ":w" # Maps Ctrl-s to the typable command :w which is an alias for :write (save file)
-C-o = ":open ~/.config/helix/config.toml" # Maps Ctrl-o to opening of the helix config file
-a = "move_char_left" # Maps the 'a' key to the move_char_left command
-w = "move_line_up" # Maps the 'w' key move_line_up
-"C-S-esc" = "extend_line" # Maps Ctrl-Shift-Escape to extend_line
-g = { a = "code_action" } # Maps `ga` to show possible code actions
-"ret" = ["open_below", "normal_mode"] # Maps the enter key to open_below then re-enter normal mode
-"A-x" = "@x&lt;A-d&gt;" # Maps Alt-x to a macro selecting the whole line and deleting it without yanking it
-
-[keys.insert]
-"A-x" = "normal_mode"     # Maps Alt-X to enter normal mode
-j = { k = "normal_mode" } # Maps `jk` to exit insert mode
+<pre><code class="language-js">helix.setup({
+  keys: {
+    normal: {
+      "C-s": ":w", // Maps Ctrl-s to the typable command :w, an alias for :write (save file)
+      "C-o": ":open ~/.config/helix/init.js", // Maps Ctrl-o to opening the config file
+      a: "move_char_left", // Maps the 'a' key to the move_char_left command
+      w: "move_line_up", // Maps the 'w' key to move_line_up
+      "C-S-esc": "extend_line", // Maps Ctrl-Shift-Escape to extend_line
+      g: { a: "code_action" }, // Maps `ga` to show possible code actions
+      ret: ["open_below", "normal_mode"], // Maps the enter key to open_below then re-enter normal mode
+      "A-x": "@x&lt;A-d&gt;", // Maps Alt-x to a macro selecting the whole line and deleting it without yanking it
+    },
+    insert: {
+      "A-x": "normal_mode", // Maps Alt-X to enter normal mode
+      j: { k: "normal_mode" }, // Maps `jk` to exit insert mode
+    },
+  },
+});
 </code></pre>
+<p>The legacy <code>config.toml</code> equivalent uses the same values under <code>[keys.normal]</code> /
+<code>[keys.insert]</code> tables.</p>
 <h2 id="minor-modes"><a class="header" href="#minor-modes">Minor modes</a></h2>
 <p>Minor modes are accessed by pressing a key (usually from normal mode), giving access to dedicated bindings. Bindings
 can be modified or added by nesting definitions.</p>
-<pre><code class="language-toml">[keys.insert.j]
-k = "normal_mode" # Maps `jk` to exit insert mode
-
-[keys.normal.g]
-a = "code_action" # Maps `ga` to show possible code actions
-
-# invert `j` and `k` in view mode
-[keys.normal.z]
-j = "scroll_up"
-k = "scroll_down"
-
-# create a new minor mode bound to `+`
-[keys.normal."+"]
-m = ":run-shell-command make"
-c = ":run-shell-command cargo build"
-t = ":run-shell-command cargo test"
+<pre><code class="language-js">helix.setup({
+  keys: {
+    insert: {
+      j: { k: "normal_mode" }, // Maps `jk` to exit insert mode
+    },
+    normal: {
+      g: { a: "code_action" }, // Maps `ga` to show possible code actions
+      // invert `j` and `k` in view mode
+      z: {
+        j: "scroll_up",
+        k: "scroll_down",
+      },
+      // create a new minor mode bound to `+`
+      "+": {
+        m: ":run-shell-command make",
+        c: ":run-shell-command cargo build",
+        t: ":run-shell-command cargo test",
+      },
+    },
+  },
+});
 </code></pre>
 <h2 id="special-keys-and-modifiers"><a class="header" href="#special-keys-and-modifiers">Special keys and modifiers</a></h2>
 <p>Ctrl, Shift and Alt modifiers are encoded respectively with the prefixes <code>C-</code>, <code>S-</code> and <code>A-</code>.</p>
@@ -254,9 +264,14 @@ supports the <a href="https://github.com/helix-editor/helix/wiki/Terminal-Suppor
 The super key is encoded with prefixes <code>Meta-</code>, <code>Cmd-</code> or <code>Win-</code>. These are all synonyms for the
 super modifier - binding a key with a <code>Win-</code> modifier will mean it can be used with the
 Windows/Linux key or the Command key.</p>
-<pre><code class="language-toml">[keys.normal]
-C-s = ":write" # Ctrl and 's' to write
-Cmd-s = ":write" # Cmd or Win or Meta and 's' to write
+<pre><code class="language-js">helix.setup({
+  keys: {
+    normal: {
+      "C-s": ":write", // Ctrl and 's' to write
+      "Cmd-s": ":write", // Cmd or Win or Meta and 's' to write
+    },
+  },
+});
 </code></pre>
 <p>Special keys are encoded as follows:</p>
 <div class="table-wrapper">
@@ -288,10 +303,15 @@ Cmd-s = ":write" # Cmd or Win or Meta and 's' to write
 </div>
 <p>Keys can be disabled by binding them to the <code>no_op</code> command.</p>
 <p>All other keys such as <code>?</code>, <code>!</code>, <code>-</code> etc. can be used literally:</p>
-<pre><code class="language-toml">[keys.normal]
-"?" = ":write"
-"!" = ":write"
-"-" = ":write"
+<pre><code class="language-js">helix.setup({
+  keys: {
+    normal: {
+      "?": ":write",
+      "!": ":write",
+      "-": ":write",
+    },
+  },
+});
 </code></pre>
 <p>Note: <code>-</code> can’t be used when combined with a modifier, for example <code>Alt</code> + <code>-</code> should be written as <code>A-minus</code>. <code>A--</code> is not accepted.</p>
 

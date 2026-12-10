@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "colibri";
             const default_dark_theme = "colibri";
-            window.path_to_searchindex_js = "searchindex-684fb5b8.js";
+            window.path_to_searchindex_js = "searchindex-74c1758d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-c2fa7ea4.js"></script>
+        <script src="toc-949aefb4.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -183,6 +183,10 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h2 id="keymap"><a class="header" href="#keymap">Keymap</a></h2>
+<blockquote>
+<p>Plugins can bind keys globally or per filetype/buffer with <code>helix.map(..., { filetype })</code> /
+<code>{ buffer }</code>. See <a href="./plugins.html">JavaScript plugins</a>.</p>
+</blockquote>
 <ul>
 <li><a href="#normal-mode">Normal mode</a>
 <ul>
@@ -699,16 +703,22 @@ with modal editors.</p>
 </table>
 </div>
 <p>As you become more comfortable with modal editing, you may want to disable some
-insert mode bindings. You can do this by editing your <code>config.toml</code> file.</p>
-<pre><code class="language-toml">[keys.insert]
-up = "no_op"
-down = "no_op"
-left = "no_op"
-right = "no_op"
-pageup = "no_op"
-pagedown = "no_op"
-home = "no_op"
-end = "no_op"
+insert mode bindings. You can do this in <code>init.js</code> (legacy <code>config.toml</code> uses the
+<code>[keys.insert]</code> table):</p>
+<pre><code class="language-js">helix.setup({
+  keys: {
+    insert: {
+      up: "no_op",
+      down: "no_op",
+      left: "no_op",
+      right: "no_op",
+      pageup: "no_op",
+      pagedown: "no_op",
+      home: "no_op",
+      end: "no_op",
+    },
+  },
+});
 </code></pre>
 <h2 id="select--extend-mode"><a class="header" href="#select--extend-mode">Select / extend mode</a></h2>
 <p>Accessed by typing <code>v</code> in <a href="#normal-mode">normal mode</a>.</p>
