@@ -222,11 +222,11 @@ async fn window_mode_x_closes_layer_terminal() -> anyhow::Result<()> {
     ));
     let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();
     assert!(app.compositor.has_component(term_type), "层中终端存在");
-    // C-p 进 Pane 模式(active=0 编辑器,非 insert)→ x 关闭层中终端
-    pump(&mut app, "<C-p>x").await?;
+    // C-p 进 Pane 模式(active=0 编辑器,非 insert)→ q 关闭层中终端
+    pump(&mut app, "<C-p>q").await?;
     assert!(
         !app.compositor.has_component(term_type),
-        "窗口模式 x 关闭 layers 中的终端"
+        "窗口模式 q 关闭 layers 中的终端"
     );
     // 布局树不受影响(编辑器仍在)
     assert_eq!(app.compositor.layout_tree().active(), 0);

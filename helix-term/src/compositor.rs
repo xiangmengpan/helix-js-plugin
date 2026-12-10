@@ -1656,6 +1656,20 @@ impl Compositor {
         editor: &mut Editor,
         mut js: Option<&mut helix_js::host::JsHost>,
     ) {
+        let layer_ui = self.layers.iter().any(|l| {
+            let t = l.type_name();
+            t.contains("::plugin_terminal::PluginTerminal")
+                || t.contains("::plugin_panel::PluginPanel")
+        });
+        if layer_ui {
+            self.layers.retain(|l| {
+                let t = l.type_name();
+                !t.contains("::plugin_terminal::PluginTerminal")
+                    && !t.contains("::plugin_panel::PluginPanel")
+            });
+            self.sync_layout_cache(js);
+            return;
+        }
         let pane = self.main_tree.active();
         let kind = self.main_tree.content_kind_of(pane);
         match kind {
@@ -2819,7 +2833,8 @@ impl Compositor {
                         || t.contains("::plugin_panel::PluginPanel")
                 });
                 if layer_ui {
-                    self.window_mode_close(cx);
+                    cx.editor
+                        .set_status("浮层内容不支持隐藏；C-w q 关闭，C-w X 销毁");
                 } else {
                     self.hide_active_pane(cx.editor, cx.js.as_deref_mut());
                 }
