@@ -170,43 +170,8 @@ impl Markdown {
         }
     }
 
-    /// Markdown 块起点（源 byte offset）：标题/段落/列表项/代码块/表格/引用。
-    /// 用于“从光标所在块开始渲染”，不依赖渲染后的行号。
-    pub fn block_starts(contents: &str) -> Vec<usize> {
-        let mut options = Options::empty();
-        options.insert(Options::ENABLE_STRIKETHROUGH);
-        options.insert(Options::ENABLE_TABLES);
-        options.insert(Options::ENABLE_TASKLISTS);
-        let mut starts = vec![0];
-        for (event, range) in Parser::new_ext(contents, options).into_offset_iter() {
-            if matches!(
-                event,
-                Event::Start(Tag::Heading { .. })
-                    | Event::Start(Tag::Paragraph)
-                    | Event::Start(Tag::Item)
-                    | Event::Start(Tag::CodeBlock(_))
-                    | Event::Start(Tag::Table(_))
-                    | Event::Start(Tag::BlockQuote(_))
-            ) {
-                starts.push(range.start);
-            }
-        }
-        starts.sort_unstable();
-        starts.dedup();
-        starts
-    }
-
-    /// 找到 `offset` 之前（含）最近的块起点。
-    pub fn block_start_for(contents: &str, offset: usize) -> usize {
-        Self::block_starts(contents)
-            .into_iter()
-            .rev()
-            .find(|&start| start <= offset)
-            .unwrap_or(0)
-    }
-
     pub fn parse(&self, theme: Option<&Theme>) -> tui::text::Text<'static> {
-        self.parse_with_source_map(theme).0
+        self.parse_impl(theme, false).0
     }
 
     /// 解析整篇 Markdown，并返回 `(源 byte offset, 渲染后逻辑行)` 映射。
@@ -216,6 +181,28 @@ impl Markdown {
     pub fn parse_with_source_map(
         &self,
         theme: Option<&Theme>,
+    ) -> (tui::text::Text<'static>, Vec<(usize, usize)>) {
+        self.parse_impl(theme, true)
+    }
+
+    /// 块起点事件：与预览的 source map 保持一致。
+    fn is_block_start(event: &Event) -> bool {
+        matches!(
+            event,
+            Event::Start(Tag::Heading { .. })
+                | Event::Start(Tag::Paragraph)
+                | Event::Start(Tag::Item)
+                | Event::Start(Tag::CodeBlock(_))
+                | Event::Start(Tag::Table(_))
+                | Event::Start(Tag::BlockQuote(_))
+                | Event::Rule
+        )
+    }
+
+    fn parse_impl(
+        &self,
+        theme: Option<&Theme>,
+        collect_source_map: bool,
     ) -> (tui::text::Text<'static>, Vec<(usize, usize)>) {
         fn push_line<'a>(
             spans: &mut Vec<Span<'a>>,
@@ -342,7 +329,11 @@ impl Markdown {
         let mut tags = Vec::new();
         let mut spans = Vec::new();
         let mut lines = Vec::new();
-        let mut source_lines = vec![(0usize, 0usize)];
+        let mut source_lines = if collect_source_map {
+            vec![(0usize, 0usize)]
+        } else {
+            Vec::new()
+        };
         let mut list_stack = Vec::new();
         let mut quote_depth = 0usize;
         let mut table: Option<TableState> = None;
@@ -386,16 +377,7 @@ impl Markdown {
         });
 
         for (event, range) in parser {
-            if matches!(
-                &event,
-                Event::Start(Tag::Heading { .. })
-                    | Event::Start(Tag::Paragraph)
-                    | Event::Start(Tag::Item)
-                    | Event::Start(Tag::CodeBlock(_))
-                    | Event::Start(Tag::Table(_))
-                    | Event::Start(Tag::BlockQuote(_))
-                    | Event::Rule
-            ) {
+            if collect_source_map && Self::is_block_start(&event) {
                 source_lines.push((range.start, lines.len()));
             }
             let in_table_cell = table.is_some() && tags.iter().any(|t| matches!(t, Tag::TableCell));
@@ -614,8 +596,10 @@ impl Markdown {
             }
         }
 
-        source_lines.sort_unstable_by_key(|&(source, line)| (source, line));
-        source_lines.dedup_by_key(|(source, _)| *source);
+        if collect_source_map {
+            source_lines.sort_unstable_by_key(|&(source, line)| (source, line));
+            source_lines.dedup_by_key(|(source, _)| *source);
+        }
         (Text::from(lines), source_lines)
     }
 }
@@ -725,38 +709,32 @@ mod tests {
         assert_eq!(rendered(body), "TARGET-BODY");
         assert!(body > heading, "正文行应在标题之后");
     }
-}
-
-#[cfg(test)]
-mod block_tests {
-    use super::Markdown;
 
     #[test]
-    fn block_starts_cover_headings_paragraphs_and_code() {
-        let md = "# A\n\npara\n\n```rust\nfn x() {}\n```\n\n## B\n";
-        let starts = Markdown::block_starts(md);
-        assert!(starts.contains(&0));
-        assert!(starts.contains(&md.find("para").unwrap()));
-        assert!(starts.contains(&md.find("```rust").unwrap()));
-        assert!(starts.contains(&md.find("## B").unwrap()));
-        assert!(
-            starts.windows(2).all(|w| w[0] <= w[1]),
-            "starts must be sorted"
-        );
-    }
+    fn source_map_covers_list_quote_code_and_table() {
+        let loader = Arc::new(ArcSwap::from_pointee(
+            Loader::new(helix_core::config::default_lang_config()).unwrap(),
+        ));
+        let md = "- item one\n\n> quoted line\n\n```rust\nfn x() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
+        let (text, map) = Markdown::new(md.to_string(), loader).parse_with_source_map(None);
+        let line_for = |offset: usize| {
+            map.iter()
+                .rev()
+                .find(|(source, _)| *source <= offset)
+                .map(|(_, line)| *line)
+                .unwrap()
+        };
+        let rendered = |line: usize| {
+            text.lines[line]
+                .0
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        };
 
-    #[test]
-    fn block_start_for_offset_picks_enclosing_block() {
-        let md = "# A\n\nfirst paragraph\n\n## B\n\nsecond paragraph\n";
-        let target = md.find("second").unwrap();
-        assert_eq!(
-            Markdown::block_start_for(md, target),
-            md.find("second").unwrap()
-        );
-        let inside = md.find("first").unwrap() + 2;
-        assert_eq!(
-            Markdown::block_start_for(md, inside),
-            md.find("first").unwrap()
-        );
+        assert!(rendered(line_for(md.find("item one").unwrap())).contains("item one"));
+        assert!(rendered(line_for(md.find("quoted line").unwrap())).contains("quoted line"));
+        assert!(rendered(line_for(md.find("fn x()").unwrap())).contains("fn x()"));
+        assert!(rendered(line_for(md.find("| A |").unwrap())).contains('A'));
     }
 }

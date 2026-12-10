@@ -13,7 +13,7 @@
 
 `helix-term/src/ui/markdown.rs`：
 
-- `Markdown::block_starts` / `block_start_for` 保留，用于单测与旧调用。
+- 删除旧的 `Markdown::block_starts` / `block_start_for`；块起点判断统一为 `parse_with_source_map` 内部的 `is_block_start`。
 - `Markdown::parse_with_source_map` 在 `pulldown-cmark` 的 `into_offset_iter` 事件流里记录
   Heading/Paragraph/Item/CodeBlock/Table/BlockQuote/Rule 的 `(源 byte offset, 当前渲染行)`。
 - `parse` 仍返回 `Text<'static>`，内部复用 `parse_with_source_map`。

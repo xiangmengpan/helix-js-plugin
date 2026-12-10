@@ -14,14 +14,14 @@ use crate::ui::Markdown;
 
 /// 只读 Markdown 预览：圆角框 + 文件名标题 + 底部提示。
 ///
-/// 始终持有整篇文档，光标位置只用来决定初始滚动行：
-/// - float：由外层 `Popup` 通过 `initial_scroll` 取得“光标块对应的视觉行”；
+/// 始终持有整篇文档；光标位置只决定滚动锚点：
+/// - float：首帧由外层 `Popup` 通过 `initial_scroll` 应用一次；
 /// - pane：`internal_scroll = true`，每次渲染按光标块重新定位。
 pub struct MarkdownPreview {
     title: String,
     text: tui::text::Text<'static>,
     /// `(源 byte offset, 渲染后逻辑行)`，按源 offset 升序。
-    source_lines: Vec<(usize, usize)>,
+    source_map: Vec<(usize, usize)>,
     footer: String,
     /// 光标所在块对应的渲染逻辑行。
     anchor_line: Option<usize>,
@@ -41,12 +41,11 @@ impl MarkdownPreview {
         theme: &helix_view::Theme,
         footer: impl Into<String>,
     ) -> Self {
-        let (text, source_lines) =
-            Markdown::new(contents, loader).parse_with_source_map(Some(theme));
+        let (text, source_map) = Markdown::new(contents, loader).parse_with_source_map(Some(theme));
         Self {
             title,
             text,
-            source_lines,
+            source_map,
             footer: footer.into(),
             anchor_line: None,
             anchor_scroll: None,
@@ -62,12 +61,12 @@ impl MarkdownPreview {
 
     /// 把光标源 offset 映射到光标所在块的渲染逻辑行。
     pub fn scroll_to_source(&mut self, byte: usize) {
-        let line = self
-            .source_lines
-            .iter()
-            .rev()
-            .find(|(source, _)| *source <= byte)
-            .map(|(_, line)| *line)
+        let index = self
+            .source_map
+            .partition_point(|(source, _)| *source <= byte);
+        let line = index
+            .checked_sub(1)
+            .map(|i| self.source_map[i].1)
             .unwrap_or(0)
             .min(self.text.lines.len().saturating_sub(1));
         if self.anchor_line != Some(line) {
@@ -83,8 +82,10 @@ impl MarkdownPreview {
                 return Some(scroll);
             }
         }
-        let mut prefix = self.text.clone();
-        prefix.lines.truncate(line);
+        let line = line.min(self.text.lines.len());
+        let prefix = tui::text::Text {
+            lines: self.text.lines[..line].to_vec(),
+        };
         let scroll = wrapped_height(&prefix, width);
         self.anchor_scroll = Some((width, scroll));
         Some(scroll)
@@ -92,13 +93,7 @@ impl MarkdownPreview {
 }
 
 fn wrapped_height(text: &tui::text::Text, width: u16) -> usize {
-    if width == 0 {
-        return 0;
-    }
-    Paragraph::new(text)
-        .wrap(Wrap { trim: false })
-        .required_size(width)
-        .1 as usize
+    wrapped_size(text, width).1 as usize
 }
 
 fn wrapped_size(text: &tui::text::Text, width: u16) -> (u16, u16) {
@@ -265,7 +260,7 @@ impl MarkdownPreviewPanel {
 
 impl Component for MarkdownPreviewPanel {
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
-        let meta = {
+        let (doc_id, version, byte, title, theme_name, text) = {
             let view_id = cx.editor.tree.focus;
             let Some(view) = cx.editor.tree.try_get(view_id) else {
                 return self.render_placeholder(area, surface, cx.editor);
@@ -274,27 +269,23 @@ impl Component for MarkdownPreviewPanel {
             let Some(doc) = cx.editor.documents.get(&doc_id) else {
                 return self.render_placeholder(area, surface, cx.editor);
             };
-            let text = doc.text();
-            let pos = doc.selection(view_id).primary().cursor(text.slice(..));
-            let byte = text.char_to_byte(pos);
-            (
-                doc_id,
-                doc.version(),
-                byte,
-                Self::title_for(doc),
-                cx.editor.theme.name().to_string(),
-            )
+            let doc_text = doc.text();
+            let pos = doc.selection(view_id).primary().cursor(doc_text.slice(..));
+            let byte = doc_text.char_to_byte(pos);
+            let version = doc.version();
+            let title = Self::title_for(doc);
+            let theme_name = cx.editor.theme.name().to_string();
+            let need_preview = self.state.as_ref().is_none_or(|s| {
+                s.doc_id != doc_id
+                    || s.version != version
+                    || s.theme != theme_name
+                    || s.title != title
+            });
+            let text = need_preview.then(|| doc_text.to_string());
+            (doc_id, version, byte, title, theme_name, text)
         };
-        let (doc_id, version, byte, title, theme_name) = meta;
 
-        let need_preview = self.state.as_ref().is_none_or(|s| {
-            s.doc_id != doc_id || s.version != version || s.theme != theme_name || s.title != title
-        });
-        if need_preview {
-            let Some(doc) = cx.editor.documents.get(&doc_id) else {
-                return self.render_placeholder(area, surface, cx.editor);
-            };
-            let text = doc.text().to_string();
+        if let Some(text) = text {
             let preview = MarkdownPreview::new(
                 title.clone(),
                 text,
@@ -332,5 +323,25 @@ impl Component for MarkdownPreviewPanel {
         _editor: &helix_view::Editor,
     ) -> (Option<helix_core::Position>, CursorKind) {
         (None, CursorKind::Hidden)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrapped_height;
+
+    #[test]
+    fn wrapped_height_matches_paragraph_wrap_for_ascii() {
+        let text = tui::text::Text::from("abcdefghij");
+        assert_eq!(wrapped_height(&text, 4), 3);
+    }
+
+    #[test]
+    fn wrapped_height_accounts_for_cjk_width() {
+        let text = tui::text::Text::from("中".repeat(10));
+        assert!(
+            wrapped_height(&text, 4) >= 5,
+            "10 个全角字符在 4 列宽下应至少 5 行"
+        );
     }
 }
