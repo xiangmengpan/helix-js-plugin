@@ -292,7 +292,6 @@ url = "{}"
     }
 
     #[test]
-    #[test]
     fn toml_url_escapes_windows_paths() {
         // 回归：`file://C:\Users\x\a.tar.gz` 直接塞进 TOML 会被当成 unicode 转义而解析失败
         let win = Path::new(r"C:\Users\runner\a.tar.gz");
@@ -690,10 +689,6 @@ url = "{}"
         std::fs::create_dir_all(&src).unwrap();
         write_sh(&src, name, &format!("#!/bin/sh\necho {name} 1.0\n"));
         install_from_local_dir_for_test(name, &src).unwrap();
-    }
-
-    fn count(text: &str, sub: &str) -> usize {
-        text.matches(sub).count()
     }
 
     // ---- T4:config 段(mirror + registry.<name> 扩展配方) ----
