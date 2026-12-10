@@ -19,7 +19,7 @@
 //       update 恒弹输入(升级重询,记忆锁不死换版入口);C/Shift+C 清版本记忆;
 //       bin/source 供信息弹窗显示命令路径与下载源。
 
-// permissions: arsenal 会调 helix.server.*(下载/安装/卸载受管工具 + 改写 languages.toml)。
+// permissions: arsenal 会调 helix.server.*(下载/安装/卸载受管工具 + 运行时挂接)。
 // 这些 API 自 2026-10 起受 `process` 能力检查(内置插件本就 grandfathered,显式声明是为了
 // 让 manifest 与事实一致 —— 用户层同名覆盖时按第三方对待,声明才不会被询问)。
 helix.plugin("arsenal", {
@@ -94,7 +94,7 @@ const S = {
   vinputs: {},
   busy: null, // 批量进度 { task_id, items, idx, done, fail, pct };非空 = 任务在跑
   row_busy: {}, // name → { phase, pct };行状态优先显示(进度覆写)
-  lang: null, wiring: null,
+  lang: null,
 };
 
 // 下载/任务事件 → S.row_busy / S.busy;kind 见 helix.server.task 事件约定
@@ -109,14 +109,6 @@ function on_task_event(ev) {
     b.pct = ev.total > 0 ? Math.floor((100 * ev.bytes) / ev.total) : null;
     S.row_busy[ev.name] = b;
     S.busy.pct = b.pct;
-    return;
-  }
-  if (ev.kind === "wiring") {
-    try { S.wiring = JSON.parse(ev.msg || "{}"); } catch (e) { S.wiring = {}; }
-    const w = S.wiring || {};
-    helix.echo("arsenal: languages.toml " + (w.written ? "updated" : "unchanged") +
-      ((w.servers || []).length ? " · wired " + w.servers.length : "") +
-      ((w.conflicts || []).length ? " · " + w.conflicts.length + " 处需手动接线" : ""));
     return;
   }
   if (ev.kind === "canceled") {
@@ -204,7 +196,8 @@ function fetch_rows() {
   helix.server.rows((rows) => {
     S.rows = rows || [];
     S.loaded = true;
-    if (S.sel >= S.rows.length) S.sel = Math.max(0, S.rows.length - 1);
+    const n = visible(S.query).length;
+    if (S.sel >= n) S.sel = Math.max(0, n - 1);
   });
 }
 
@@ -411,12 +404,17 @@ function panel_spec() {
     header: ({ width }) => header_spans(width),
     footer: ({ width }) => footer_text(width),
     on_key: (key, ctx) => {
-      // 游标行由核心给出；把它同步到 `S.sel`，动作函数（x/u/i/v/t/C…）不用改
-      if (ctx && typeof ctx.index === "number") S.sel = ctx.index;
-      const cur = ctx && ctx.value ? row_by_name(ctx.value) : selected_row();
+      // 第一个参数是键名字符串；ctx 给当前游标/查询/修饰键（核心在 native_dialog_key 里构造）。
+      const mods = ctx || {};
+      if (mods.ctrl || mods.alt) return;
+      if (typeof mods.index === "number") S.sel = mods.index;
+      const cur = mods.value ? row_by_name(mods.value) : selected_row();
       if (!cur) return;
-      const r = handle_action_key(key, cur);
-      return r;
+      const name = typeof key === "string" ? key : key && key.name;
+      return handle_action_key(
+        { name, shift: !!mods.shift, ctrl: !!mods.ctrl, alt: !!mods.alt },
+        cur,
+      );
     },
     on_pick: (values) => {
       const name = values && values[0];
@@ -509,13 +507,13 @@ function open_version_input(r, op) {
 /// `x` 的确认弹层。
 ///
 /// 为什么要确认(2026-10):原实现单键即 `run_action("remove")`,手滑就卸载掉受管安装
-/// (并改写 languages.toml),没有撤销。弹层里 Enter/y 确认、Esc/n 取消。
+/// (并移除运行时挂接),没有撤销。弹层里 Enter/y 确认、Esc/n 取消。
 function open_remove_confirm(r) {
   const op = r.local ? "unmanage" : "remove";
   const W = 62;
   const line1 =
     op === "remove"
-      ? "remove managed install? (languages.toml entry is rewritten)"
+      ? "uninstall managed tool? (runtime attachment is removed)"
       : "stop auto-wiring this local tool? (it stays on PATH)";
   helix.open_popup({
     layer: LAYERS.confirm,
@@ -757,10 +755,31 @@ function copy_bin(r) {
   catch (e) { helix.echo("arsenal: copy failed: " + e); }
 }
 function update_all() {
-  const items = S.rows.filter((r) => r.upgradable && r.installed && !r.local)
-    .map((r) => ({ op: "update", name: r.name, version: S.vinputs[r.name] }));
-  if (!items.length) { helix.echo("arsenal: nothing to update"); return; }
+  const items = [];
+  const skipped = [];
+  for (const r of S.rows) {
+    if (!(r.upgradable && r.installed && !r.local)) continue;
+    // needs_version 的升级必须逐行弹版本输入；批量里没有安全默认值，跳过。
+    if (r.needs_version) {
+      skipped.push(r.name);
+      continue;
+    }
+    items.push({ op: "update", name: r.name });
+  }
+  if (!items.length) {
+    helix.echo(
+      "arsenal: nothing to update" +
+        (skipped.length ? " — " + skipped.length + " need an explicit version (run individually)" : ""),
+    );
+    return;
+  }
   begin_task(items);
+  if (skipped.length) {
+    helix.echo(
+      "arsenal: updating " + items.length + "; skipped " + skipped.length +
+        " needing explicit version",
+    );
+  }
 }
 function open_version_picker(op) {
   const r = selected_row();
@@ -782,6 +801,8 @@ function open_arsenal() {
     return;
   }
   S.query = "";
+  S.sel = 0;
+  S.marks.clear();
   fetch_rows();
   S.popup = helix.dialog.panel(panel_spec());
 }

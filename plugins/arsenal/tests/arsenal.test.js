@@ -646,3 +646,26 @@ test('M-f:批级 error(name 空)对剩余项逐个补 error 终态并收尾 busy
   assert.ok(last.includes('batch done 0/2'), '汇总应有: ' + last);
   assert.ok(last.includes('black2'), '剩余项 black2 应出现在失败名单: ' + last);
 });
+
+test('U:跳过 needs_version，只提交可批量升级', () => {
+  S.rows = [
+    { ...NV_MANAGED, upgradable: true },
+    { ...FIXED, installed: true, upgradable: true, version: '1.0' },
+  ];
+  M.update_all();
+  assert.equal(calls.tasks.length, 1, '应只提交一个任务');
+  assert.deepEqual(calls.tasks[0].items, [{ op: 'update', name: 'gopls' }]);
+  assert.ok(
+    calls.echo.some((m) => m.includes('skipped 1')),
+    '应提示跳过需要显式版本的行',
+  );
+});
+
+test('panel_spec.on_key:Ctrl/Alt 不触发动作', () => {
+  S.rows = [{ ...FIXED, installed: true }];
+  S.sel = 0;
+  const spec = M.panel_spec();
+  spec.on_key('x', { index: 0, value: 'gopls', ctrl: true });
+  spec.on_key('x', { index: 0, value: 'gopls', alt: true });
+  assert.equal(calls.popups.length, 0, 'Ctrl/Alt+x 不应打开 remove 确认');
+});
