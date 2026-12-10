@@ -102,6 +102,8 @@ flate2 = "1"
 tar = "0.4"
 zip = "2"
 sha2 = "0.11"
+lzma-rs = "0.3"
+zstd = "0.13"
 
 # config
 toml.workspace = true

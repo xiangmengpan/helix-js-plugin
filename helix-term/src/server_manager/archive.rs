@@ -47,23 +47,55 @@ pub(crate) fn extract_bytes(
             let Some(name) = single_name else {
                 return Err(anyhow!("gzip 内容不是 tar,且未给单文件目标名"));
             };
-            let dest = out_dir.join(name);
-            if let Some(p) = dest.parent() {
-                std::fs::create_dir_all(p)?;
-            }
-            std::fs::write(&dest, &dec)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))?;
-            }
-            Ok(())
+            write_single(&dec, out_dir, name)
+        }
+    } else if raw.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]) {
+        let mut dec = Vec::new();
+        lzma_rs::xz_decompress(&mut std::io::Cursor::new(raw), &mut dec)
+            .map_err(|e| anyhow!("xz 解压失败: {e:?}"))?;
+        if is_tar_bytes(&dec) {
+            extract_tar_bytes(&dec, out_dir, strip)
+        } else {
+            let Some(name) = single_name else {
+                return Err(anyhow!("xz 内容不是 tar,且未给单文件目标名"));
+            };
+            write_single(&dec, out_dir, name)
+        }
+    } else if raw.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        let dec =
+            zstd::stream::decode_all(std::io::Cursor::new(raw)).with_context(|| "zstd 解压失败")?;
+        if is_tar_bytes(&dec) {
+            extract_tar_bytes(&dec, out_dir, strip)
+        } else {
+            let Some(name) = single_name else {
+                return Err(anyhow!("zstd 内容不是 tar,且未给单文件目标名"));
+            };
+            write_single(&dec, out_dir, name)
         }
     } else if raw.starts_with(b"PK") {
         extract_zip_bytes(raw, out_dir, strip)
-    } else {
+    } else if is_tar_bytes(raw) {
         extract_tar_bytes(raw, out_dir, strip)
+    } else if let Some(name) = single_name {
+        // 裸二进制（GitHub release 里常见的无扩展名资产）
+        write_single(raw, out_dir, name)
+    } else {
+        Err(anyhow!("不支持的归档格式(不是 zip/tar/gzip/xz/zstd)"))
     }
+}
+
+fn write_single(raw: &[u8], out_dir: &Path, name: &str) -> Result<()> {
+    let dest = out_dir.join(name);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&dest, raw)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn is_tar_bytes(b: &[u8]) -> bool {
@@ -123,4 +155,55 @@ pub(crate) fn strip_path(name: &str, strip: usize) -> String {
     }
     parts.drain(..strip);
     parts.join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn tar_with(name: &str, content: &[u8]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder.append_data(&mut header, name, content).unwrap();
+        builder.into_inner().unwrap()
+    }
+
+    fn extract(name: &str, payload: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join(name);
+        std::fs::write(&archive, payload).unwrap();
+        let out = dir.path().join("out");
+        install_payload(&archive, &out, 0, "tool").unwrap();
+        (dir, out.join("tool"))
+    }
+
+    #[test]
+    fn installs_raw_binary() {
+        let (_dir, bin) = extract("tool", b"#!/bin/sh\necho raw\n");
+        assert_eq!(
+            std::fs::read_to_string(&bin).unwrap(),
+            "#!/bin/sh\necho raw\n"
+        );
+    }
+
+    #[test]
+    fn installs_xz_tar() {
+        let tar = tar_with("tool", b"#!/bin/sh\necho xz\n");
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut Cursor::new(&tar), &mut xz).unwrap();
+        let (_dir, bin) = extract("tool.tar.xz", &xz);
+        assert!(std::fs::read_to_string(&bin).unwrap().contains("echo xz"));
+    }
+
+    #[test]
+    fn installs_zstd_tar() {
+        let tar = tar_with("tool", b"#!/bin/sh\necho zstd\n");
+        let zstd = zstd::stream::encode_all(Cursor::new(&tar), 3).unwrap();
+        let (_dir, bin) = extract("tool.tar.zst", &zstd);
+        assert!(std::fs::read_to_string(&bin).unwrap().contains("echo zstd"));
+    }
 }

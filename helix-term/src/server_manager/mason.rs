@@ -184,8 +184,10 @@ const TARGETS: &[&str] = &[
 enum AssetKind {
     Zip,
     TarGz,
+    TarXz,
+    TarZst,
     Gz,
-    /// 裸二进制（v1 跳过；M3 支持安装后再打开）
+    /// 裸二进制（非归档；直接落盘 + chmod）
     Raw,
 }
 
@@ -195,6 +197,10 @@ impl AssetKind {
         let lower = file.to_ascii_lowercase();
         if lower.ends_with(".tar.gz") {
             Some(Self::TarGz)
+        } else if lower.ends_with(".tar.xz") {
+            Some(Self::TarXz)
+        } else if lower.ends_with(".tar.zst") {
+            Some(Self::TarZst)
         } else if lower.ends_with(".zip") {
             Some(Self::Zip)
         } else if lower.ends_with(".gz") {
@@ -208,7 +214,7 @@ impl AssetKind {
 }
 
 /// v1：裸二进制暂时不生成（安装器还不支持原样落盘）。
-const ALLOW_RAW: bool = false;
+const ALLOW_RAW: bool = true;
 
 pub(crate) fn convert(raw: &[u8], source: &str) -> Result<Conversion> {
     let json = registry_json(raw)?;
@@ -497,8 +503,9 @@ fn pick_bin(
         .map(|b| b.strip_prefix("exec:").unwrap_or(b))
         .map(|b| b.replace("{{version}}", version))
         .or_else(|| {
-            // 裸二进制：bin 就是文件名
-            (!file.contains('.')).then(|| file.to_string())
+            // 裸二进制：bin 就是文件名（无扩展名或 .exe）
+            let base = file.rsplit('/').next().unwrap_or(file);
+            (!base.contains('.') || base.ends_with(".exe")).then(|| file.to_string())
         });
 
     let Some(rel) = rel else {
@@ -694,13 +701,13 @@ mod tests {
     }
 
     #[test]
-    fn skips_xz_and_unknown_source() {
+    fn skips_unsupported_format_and_unknown_source() {
         let out = convert_json(
             r#"[{
-              "name": "xz-ls", "languages": ["Zig"], "categories": ["LSP"],
-              "source": {"id": "pkg:github/acme/xz@v1.0.0",
-                "asset": [{"target": "linux_x64", "file": "xz.tar.xz", "bin": "xz"}]},
-              "bin": {"xz": "{{source.asset.bin}}"}
+              "name": "bz2-ls", "languages": ["Zig"], "categories": ["LSP"],
+              "source": {"id": "pkg:github/acme/bz2@v1.0.0",
+                "asset": [{"target": "linux_x64", "file": "bz2.tar.bz2", "bin": "bz2"}]},
+              "bin": {"bz2": "{{source.asset.bin}}"}
             },{
               "name": "npm-ls", "languages": ["Rust"], "categories": ["LSP"],
               "source": {"id": "pkg:npm/npm-ls@1.0.0"}
@@ -709,6 +716,26 @@ mod tests {
         assert_eq!(out.report.converted, 0);
         assert_eq!(out.report.reasons.get("format"), Some(&1));
         assert_eq!(out.report.reasons.get("not-github"), Some(&1));
+    }
+
+    #[test]
+    fn converts_xz_and_raw_assets() {
+        let out = convert_json(
+            r#"[{
+              "name": "xz-ls", "languages": ["Zig"], "categories": ["LSP"],
+              "source": {"id": "pkg:github/acme/xz@v1.0.0",
+                "asset": [{"target": "linux_x64", "file": "xz.tar.xz", "bin": "xz"}]},
+              "bin": {"xz": "{{source.asset.bin}}"}
+            },{
+              "name": "raw-ls", "languages": ["Lua"], "categories": ["LSP"],
+              "source": {"id": "pkg:github/acme/raw@v2.0.0",
+                "asset": [{"target": "linux_x64", "file": "raw-linux-x64"}]},
+              "bin": {"raw-ls": "{{source.asset.file}}"}
+            }]"#,
+        );
+        assert_eq!(out.report.converted, 2, "{}", out.toml);
+        assert!(out.toml.contains("xz.tar.xz"));
+        assert!(out.toml.contains("bin = \"raw-linux-x64\""));
     }
 
     #[test]
@@ -772,7 +799,7 @@ mod tests {
         );
         assert!(out.report.converted > 0);
         assert!(out.report.names.iter().any(|n| n == "mesonlsp"));
-        assert!(!out.report.names.iter().any(|n| n == "zls"));
+        assert!(out.report.names.iter().any(|n| n == "zls"));
         toml::from_str::<toml::Value>(&out.toml).expect("valid toml");
     }
 

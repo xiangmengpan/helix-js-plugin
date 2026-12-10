@@ -178,8 +178,8 @@ rust-analyzer/gopls/pyright/clangd/debugpy/black/prettier）：
 限制（v1）：
 
 - 只收 **LSP**；Mason 的 DAP/formatter/linter 元数据不全，不自动迁；
-- 只收 zip / tar.gz / 单文件 gz；`tar.xz`（如 zls）、zstd、7z 暂跳过；
-- 裸二进制（marksman 等）暂跳过；
+- 只收 zip / tar.gz / tar.xz / tar.zst / 单文件 gz / 裸二进制；
+  7z、vsix、jar、phar 暂跳过；
 - 语言显示名映射不到 Helix id 的跳过；
 - 只补内置空缺 + `url = ""` 占位，不覆盖内置已有真实源的配方；
 - 能模板化成 `{version}` 的配方支持 `:server update <name> <version>`；
