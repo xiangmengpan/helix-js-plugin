@@ -99,7 +99,7 @@ impl NativeDialog {
             DialogKind::Confirm => "Enter 确认 · Esc 取消",
             DialogKind::SelectOne => "j/k 移动 · Enter 选中 · Esc 取消",
             DialogKind::SelectMany => "j/k 移动 · Space 勾选 · Enter 确认 · Esc 取消",
-            DialogKind::Panel => "j/k 移动 · Enter 选中 · Esc 取消",
+            DialogKind::Panel => "j/k 移动 · Enter 执行 · Esc 清查询/关闭 · q 关闭",
         }
     }
 }
@@ -125,6 +125,8 @@ pub enum DialogKey {
     Submit(String),
     /// 列表提交（带选中项的回调值；单选取当前游标那一项）
     SubmitMany(Vec<String>),
+    /// 面板提交：调用 `on_pick` 执行动作，但**保留当前层**（arsenal 主窗）。
+    Pick(Vec<String>),
     /// 取消
     Cancel,
     /// 已消费但不关闭（列表里移动游标 / 勾选）—— 调用方只需重绘
@@ -601,6 +603,7 @@ pub fn native_dialog_key(
     })?;
     let submit = dlg.on_submit.clone();
     let cancel = dlg.on_cancel.clone();
+    let is_panel = dlg.kind == DialogKind::Panel;
 
     if dlg.kind.is_select() {
         let items = resolve_items(st, popup_id, &dlg);
@@ -613,14 +616,26 @@ pub fn native_dialog_key(
                 match name {
                     "Esc" => {
                         sel.searching = false;
+                        if is_panel {
+                            // panel 的 Esc 是“清过滤回全量”，不是仅退出输入。
+                            sel.query.clear();
+                        }
+                        sel.cursor = 0;
                         set_select_state(st, popup_id, sel);
                         return Some((DialogKey::Nav, submit, cancel));
                     }
                     "Enter" => {
                         sel.searching = false;
                         sel.cursor = 0;
+                        let values = selected_values(&dlg, &items, &sel);
                         set_select_state(st, popup_id, sel);
-                        return Some((DialogKey::Nav, submit, cancel));
+                        let action = if is_panel {
+                            // panel 的 Enter 直接执行当前行，但主窗不关。
+                            DialogKey::Pick(values)
+                        } else {
+                            DialogKey::Nav
+                        };
+                        return Some((action, submit, cancel));
                     }
                     "Backspace" => {
                         sel.query.pop();
@@ -645,7 +660,16 @@ pub fn native_dialog_key(
         }
 
         match name {
+            // panel 有查询时 Esc 先清过滤；再按一次才关窗。
+            "Esc" if is_panel && !sel.query.is_empty() => {
+                sel.query.clear();
+                sel.cursor = 0;
+                set_select_state(st, popup_id, sel);
+                return Some((DialogKey::Nav, submit, cancel));
+            }
             "Esc" => return Some((DialogKey::Cancel, submit, cancel)),
+            // panel 的 q 等同于关闭（搜索态里 q 仍是查询字符，不会走到这里）。
+            "q" if is_panel => return Some((DialogKey::Cancel, submit, cancel)),
             "j" | "Down" => {
                 if len > 0 {
                     sel.cursor = if dlg.wrap {
@@ -687,23 +711,13 @@ pub fn native_dialog_key(
                 return Some((DialogKey::Nav, submit, cancel));
             }
             "Enter" => {
-                let values: Vec<String> = if dlg.kind.multi() {
-                    let picks = if sel.picked.is_empty() {
-                        Vec::new()
-                    } else {
-                        sel.picked.iter().copied().collect()
-                    };
-                    picks
-                        .into_iter()
-                        .filter_map(|i| items.get(i).map(|(_, v)| v.clone()))
-                        .collect()
+                let values = selected_values(&dlg, &items, &sel);
+                let action = if is_panel {
+                    DialogKey::Pick(values)
                 } else {
-                    items
-                        .get(sel.cursor)
-                        .map(|(_, v)| vec![v.clone()])
-                        .unwrap_or_default()
+                    DialogKey::SubmitMany(values)
                 };
-                return Some((DialogKey::SubmitMany(values), submit, cancel));
+                return Some((action, submit, cancel));
             }
             // 其余键：交给插件的 `on_key`（返回 "close" ⇒ 关层不提交）
             _ => {
@@ -740,6 +754,26 @@ pub fn native_dialog_key(
             Some((DialogKey::Submit(value), submit, cancel))
         }
         _ => None,
+    }
+}
+
+/// 当前列表选区要回传给 `on_pick` 的值（多选取勾选，单选取游标）。
+fn selected_values(
+    dlg: &NativeDialog,
+    items: &[(String, String)],
+    sel: &SelectState,
+) -> Vec<String> {
+    if dlg.kind.multi() {
+        sel.picked
+            .iter()
+            .copied()
+            .filter_map(|i| items.get(i).map(|(_, v)| v.clone()))
+            .collect()
+    } else {
+        items
+            .get(sel.cursor)
+            .map(|(_, v)| vec![v.clone()])
+            .unwrap_or_default()
     }
 }
 

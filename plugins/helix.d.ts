@@ -1978,10 +1978,11 @@ interface Helix {
       header?: (ctx: { width: number }) => string | (string | { text: string; style?: string })[];
       /** 脚注（`({width}) => string`）；搜索中会被查询串取代 */
       footer?: (ctx: { width: number }) => string;
-      /** 启用 `/` 搜索框（字符进查询、Enter/Esc 退出搜索） */
+      /** 启用 `/` 搜索框：字符进查询；Enter 执行当前行并保留主窗，Esc 清查询回全量。 */
       search?: boolean;
       wrap?: boolean;
       width?: number;
+      /** 执行当前行动作；与 `select` 不同，panel 的 `on_pick` **不关闭主窗**。 */
       on_pick: (values: string[]) => void;
       /** 列表没消费的键（面板的动作键都在这层）；返回 `"close"` 关层。
        *  第二参给出"按在哪一行"以及当前查询 —— 插件据此决定对哪一行做动作。 */

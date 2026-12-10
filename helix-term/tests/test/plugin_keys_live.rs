@@ -849,8 +849,7 @@ async fn core_dialog_panel_header_footer_search() -> anyhow::Result<()> {
         );
         assert!(screen.contains("/py"), "脚注应显示查询串:\n{screen}");
     }
-    // Enter 退出搜索（不提交），再 Enter 选中
-    feed(&mut app, "<ret>").await?;
+    // panel 的 Enter 直接提交当前过滤项，且主窗保留（Pick 不关层）。
     feed(&mut app, "<ret>").await?;
     let status = app
         .editor
@@ -861,6 +860,32 @@ async fn core_dialog_panel_header_footer_search() -> anyhow::Result<()> {
         status.contains("open:pyright"),
         "应选中过滤后的唯一项: {status:?}"
     );
+    {
+        let area = helix_view::graphics::Rect::new(0, 0, 100, 24);
+        let screen = super::helpers::render_rows(&mut app, area).join("\n");
+        assert!(screen.contains("arsenal"), "提交后面板应保留:\n{screen}");
+    }
+
+    // 提交后 query 仍在；Esc 应只清过滤，第二次 q 才关窗。
+    feed(&mut app, "<esc>").await?;
+    {
+        let area = helix_view::graphics::Rect::new(0, 0, 100, 24);
+        let screen = super::helpers::render_rows(&mut app, area).join("\n");
+        assert!(
+            screen.contains("rust-analyzer"),
+            "Esc 应清空过滤并回全量列表:\n{screen}"
+        );
+        assert!(screen.contains("arsenal"), "Esc 清过滤不应关窗:\n{screen}");
+    }
+    feed(&mut app, "q").await?;
+    {
+        let area = helix_view::graphics::Rect::new(0, 0, 100, 24);
+        let screen = super::helpers::render_rows(&mut app, area).join("\n");
+        assert!(
+            !screen.contains("search · Enter act"),
+            "q 应关闭 panel:\n{screen}"
+        );
+    }
 
     let _ = app.close().await;
     Ok(())

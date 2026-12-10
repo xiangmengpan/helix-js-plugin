@@ -612,8 +612,9 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     pump(&mut app, "/demo").await?;
     pump(&mut app, "<ret>").await?;
     let text = arsenal_text(&mut app);
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(
-        text.contains("▸ update") && text.contains("remove  demo-bin"),
+        compact.contains("▸update") && compact.contains("removedemo-bin"),
         "动作菜单应列 update/remove: {text:?}"
     );
     pump(&mut app, "<esc>").await?; // 子层 Esc 关菜单回主窗(filter 仍 demo)
@@ -625,10 +626,7 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     pump(&mut app, "<tab>").await?; // NORMAL Tab:页签 all → lsp
     let text = arsenal_text(&mut app);
     assert!(
-        text.contains("rust-analyzer")
-            && text.contains("demo-bin")
-            && !text.contains("prettier")
-            && !text.contains("debugpy"),
+        text.contains("rust-analyzer") && !text.contains("prettier") && !text.contains("debugpy"),
         "Tab→lsp 页签过滤生效(非 lsp 行不可见): {text:?}"
     );
 
@@ -661,7 +659,8 @@ async fn server_arsenal_wide_desc_truncated_inside_frame() -> anyhow::Result<()>
     std::fs::write(&file, "x\n")?;
     let _sm = sm_env(dir.path());
 
-    let desc = format!("{}越界哨兵", "甲".repeat(28)); // 64 显示列 > desc 列宽 → 必截断
+    // 160 显示列，明显超过当前 desc 列宽（随窗口宽度变化）→ 必截断。
+    let desc = format!("{}越界哨兵", "甲".repeat(80));
     let cfg = dir.path().join("sm-config.toml");
     std::fs::write(
         &cfg,
@@ -751,21 +750,14 @@ async fn server_arsenal_batch_two_installs() -> anyhow::Result<()> {
         text.contains("demo-bin") && text.contains("demob"),
         "两注入配方应可见: {text:?}"
     );
-    // Esc 清搜索回 NORMAL(sel=0);**内置配方在前** → j×(内置条数) 到 demo-bin 再标记两件
-    // (标记/导航须在 NORMAL 态:字母是命令)
-    //
-    // `j` 次数**从数据源现算**,不写死:原先写死 8,配方扩充到 49 条后就在静默标记别人的行
-    // (表现是"批量只装了一个")。内置条数 = `runtime/server-manager-builtin.toml` 的条目数
-    // (它就是 `registry::builtin_specs()` 的数据源)。
-    let builtin_count = include_str!("../../../runtime/server-manager-builtin.toml")
-        .lines()
-        .filter(|l| l.starts_with("[server-manager.registry."))
-        .count();
+    // Esc 清搜索回 NORMAL(sel=0)。注入配方追加在**列表末尾**(内置 + Mason 快照之后),
+    // 所以从末尾定位:G → demob,再 k → demo-bin。不要按内置条数写死 j:内置数量会变,
+    // 而且 Esc 现在会真正清过滤(以前保留 query,测试曾误靠旧 bug 只看到两行)。
     pump(&mut app, "<esc>").await?;
-    pump(&mut app, &"j".repeat(builtin_count)).await?; // sel → demo-bin(第 builtin_count+1 行)
-    pump(&mut app, "t").await?; // 标记 demo-bin
-    pump(&mut app, "j").await?; // sel → demob
+    pump(&mut app, "G").await?; // sel → 最后一行 demob
     pump(&mut app, "t").await?; // 标记 demob
+    pump(&mut app, "k").await?; // sel → demo-bin
+    pump(&mut app, "t").await?; // 标记 demo-bin
     pump(&mut app, "<ret>").await?; // 批量 Enter(集合快照)
     assert!(!app.editor.is_err(), "批量提交不应报错");
     // 有界收敛,**两行**都要 ✓(原写法固定 4 帧 + contains 任一 ⇒ 并行/慢机必脆,

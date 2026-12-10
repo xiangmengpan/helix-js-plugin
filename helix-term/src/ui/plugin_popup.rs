@@ -91,7 +91,7 @@ impl PluginPopup {
             // 本来就是 `None` ⇒ 不切回来就 fail-closed（症状："filetree: undefined"）。
             let res = helix_js::with_popup_owner(id, || match &action {
                 helix_js::DialogKey::Submit(v) => helix_js::dialog::call_dialog_callback(&cb, v),
-                helix_js::DialogKey::SubmitMany(vs) => {
+                helix_js::DialogKey::SubmitMany(vs) | helix_js::DialogKey::Pick(vs) => {
                     helix_js::dialog::call_dialog_callback_values(&cb, vs)
                 }
                 // 取消：回调不带参数（插件侧签名是 `on_cancel: () => …`）
@@ -101,6 +101,11 @@ impl PluginPopup {
             if let Err(e) = res {
                 cx.editor.set_error(e);
             }
+        }
+        // `Pick`：执行动作但保留当前层（arsenal 主窗 / 安装进度），只触发重绘。
+        if matches!(action, helix_js::DialogKey::Pick(_)) {
+            helix_event::request_redraw();
+            return Some(EventResult::Consumed(None));
         }
         // 与 onKey 返回 "close" 完全一致：先通知 JS，再移除层，最后刷状态栏
         let layer = self.layer;

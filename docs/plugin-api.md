@@ -4223,7 +4223,7 @@ layout-change 的投递时机有两种模式(`[editor] js-layout-change-batch`,�
 ```js
 helix.dialog.panel({
   title: "arsenal",
-  search: true,                         // `/` 进搜索，字符进查询，Enter/Esc 退出搜索
+  search: true,                         // `/` 进搜索；Enter 执行当前行，Esc 清查询回全量
   width: 96,                            // 可选：内容区目标宽度（省略=按 items 标签估）
   wrap: true,
   items: (q) => rows.filter((r) => r.name.includes(q)),   // 函数形式：按查询重算
@@ -4253,3 +4253,7 @@ helix.dialog.panel({
 - `items` 传**函数**时，核心每次渲染用它 + 当前查询重算列表 ⇒ 不需要重开弹窗；
 - 面板里**所有**未消费的键都进 `on_key`（`i`/`x`/`u`/`v`… 这些动作键不用改核心）；
 - `search` 打开时，未进搜索的字符键同样会进 `on_key`（不会误吞）。
+- **`on_pick` 与 `select` 不同**：panel 的 `on_pick` 执行动作后**保留当前层**
+  （安装进度/动作菜单仍叠在主窗上）；`select` 的 `on_pick` 仍会关闭选择层。
+- 搜索态 **Enter** 提交当前行（等同主窗 Enter）；**Esc** 清空 query 并回到全量列表；
+  非搜索态 query 未清时 Esc 也先清 query，再按一次才关窗；非搜索态 `q` 直接关窗。
