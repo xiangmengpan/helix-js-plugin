@@ -410,6 +410,14 @@ pub struct Compositor {
     hidden_session: String,
 }
 
+/// 状态栏是否按“聚焦”样式渲染。
+///
+/// 主 EditorView（`editor`）和 split 出来的 BufferLeaf（`buffer`）都算聚焦；
+/// terminal / panel 聚焦时状态栏仍显示编辑器文档，保持 `ui.statusline.inactive`。
+fn statusline_focused(active_leaf_type: &str) -> bool {
+    matches!(active_leaf_type, "editor" | "buffer")
+}
+
 impl Compositor {
     pub fn new(area: Rect) -> Self {
         // ★ 初始尺寸也要推给 JS —— 此前只在 `resize()` 里推 ✗,
@@ -899,8 +907,8 @@ impl Compositor {
         // 全局状态栏：永远屏幕最底 1 行
         let statusline_area = area.clip_top(area.height.saturating_sub(1)).clip_bottom(1);
         let spinners = crate::ui::ProgressSpinners::default();
-        let is_focused = self.main_tree.active() == 0;
         let (active_leaf_type, active_leaf_path) = self.active_leaf_info(cx);
+        let is_focused = statusline_focused(active_leaf_type);
         let (view, doc) = current_ref!(cx.editor);
         // 输入层徽标（栈序）同步给插件（`helix.input_badges()`）：which-key 的 line 提示要用
         let terminal_insert = self.terminal_passthrough();

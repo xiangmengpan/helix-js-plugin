@@ -303,3 +303,25 @@ async fn bufferline_clamped_to_editor_leaf() -> anyhow::Result<()> {
     let _ = b;
     Ok(())
 }
+
+// 状态栏聚焦判断：split 出来的 BufferLeaf 也是编辑器 pane，状态栏应保持 active
+// 样式（mode 指示可见），不能因为叶子 id != 0 而被当成 inactive。
+#[tokio::test(flavor = "multi_thread")]
+async fn split_focus_keeps_statusline_active() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let a = dir.path().join("a.txt");
+    std::fs::write(&a, "AAA\n")?;
+    let mut app = AppBuilder::new().with_file(a, None).build()?;
+    pump(&mut app, ":vsplit<ret>").await?;
+    // 显式聚焦右侧 BufferLeaf，退出 window mode。
+    pump(&mut app, "<C-p>l<esc>").await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 80, 30);
+    let rows = render_rows(&mut app, area);
+    let statusline = &rows[area.height as usize - 1];
+    assert!(
+        statusline.contains("NOR"),
+        "聚焦 BufferLeaf 时状态栏应为 active（显示模式）: {statusline:?}"
+    );
+    Ok(())
+}
