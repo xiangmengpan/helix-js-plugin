@@ -150,6 +150,19 @@ enum Targets {
     Many(Vec<String>),
 }
 
+fn known_targets(asset: &Asset) -> Vec<String> {
+    let Some(targets) = asset.target.as_ref() else {
+        return Vec::new();
+    };
+    let list = match targets {
+        Targets::One(one) => vec![one.clone()],
+        Targets::Many(many) => many.clone(),
+    };
+    list.into_iter()
+        .filter(|t| TARGETS.contains(&t.as_str()))
+        .collect()
+}
+
 /// 我们认识的 Mason target。策略与 `registry::platform_targets()` 一致，
 /// 但这里是全平台集合（生成文件要跨平台）。
 const TARGETS: &[&str] = &[
@@ -298,6 +311,24 @@ fn convert_package(
     });
 
     let bin_map = package.bin.as_ref();
+    // 严格模式：只要某个**已知平台**的资产格式不支持，就整包跳过。
+    // 避免生成 zls 这种「只有 Windows zip、Linux 是 tar.xz」的配方：
+    // 否则 Linux 用户会看到可装，install 时才发现没有当前平台资产。
+    for asset in &assets {
+        let targets = known_targets(asset);
+        if targets.is_empty() {
+            continue;
+        }
+        let Some(file) = asset.file.as_ref().and_then(FileSpec::main) else {
+            return Err("format");
+        };
+        let Some(kind) = AssetKind::of(file) else {
+            return Err("format");
+        };
+        if kind == AssetKind::Raw && !ALLOW_RAW {
+            return Err("format");
+        }
+    }
     let mut asset_rows = Vec::new();
     let mut first_bin: Option<(String, String)> = None;
     for asset in assets {
@@ -740,6 +771,8 @@ mod tests {
             out.report.converted, out.report.skipped, out.report.reasons
         );
         assert!(out.report.converted > 0);
+        assert!(out.report.names.iter().any(|n| n == "mesonlsp"));
+        assert!(!out.report.names.iter().any(|n| n == "zls"));
         toml::from_str::<toml::Value>(&out.toml).expect("valid toml");
     }
 
