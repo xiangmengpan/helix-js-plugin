@@ -52,14 +52,15 @@ pub fn user_lang_loader(trust: &WorkspaceTrust) -> Result<Loader, LanguageLoader
 }
 
 /// 在 `languages.toml`（含受信任 workspace）之上叠加 init.js 的
-/// `helix.setup({ languages, "language-servers" })`。
+/// `helix.setup({ languages, "language-servers" })`，返回合并后的
+/// [`Configuration`]（尚未编译成 [`Loader`]）。
 ///
 /// 叠加发生在文件合并之后 ⇒ init.js 优先。普通 grammar 仍按 `languages.toml`
 /// 的 `[[grammar]]` / `[grammar]` 处理；本函数只改语言/服务器定义，不负责安装。
-pub fn user_lang_loader_with_setup(
+pub fn user_lang_config_with_setup(
     trust: &WorkspaceTrust,
     setup: Option<&serde_json::Value>,
-) -> Result<Loader, LanguageLoaderError> {
+) -> Result<Configuration, LanguageLoaderError> {
     let mut config_val = helix_loader::config::user_lang_config(trust)
         .map_err(LanguageLoaderError::DeserializeError)?;
 
@@ -68,7 +69,11 @@ pub fn user_lang_loader_with_setup(
             .map_err(LanguageLoaderError::InvalidSetup)?;
     }
 
-    let config = config_val.clone().try_into().map_err(|e| {
+    config_from_toml(config_val)
+}
+
+fn config_from_toml(config_val: toml::Value) -> Result<Configuration, LanguageLoaderError> {
+    config_val.clone().try_into().map_err(|e| {
         if let Some(languages) = config_val.get("language").and_then(|v| v.as_array()) {
             for lang in languages.iter() {
                 let res: Result<LanguageConfiguration, _> = lang.clone().try_into();
@@ -82,7 +87,15 @@ pub fn user_lang_loader_with_setup(
             }
         }
         LanguageLoaderError::ConfigError(e, String::new())
-    })?;
+    })
+}
+
+/// 语言配置 loader：`user_lang_config_with_setup` 的 [`Loader`] 版本。
+pub fn user_lang_loader_with_setup(
+    trust: &WorkspaceTrust,
+    setup: Option<&serde_json::Value>,
+) -> Result<Loader, LanguageLoaderError> {
+    let config = user_lang_config_with_setup(trust, setup)?;
     Loader::new(config).map_err(LanguageLoaderError::LoaderError)
 }
 
@@ -197,5 +210,43 @@ mod tests {
             "languages": []
         }))
         .is_err());
+    }
+
+    #[test]
+    fn config_with_setup_applies_language_overlay() {
+        let base: toml::Value = toml::from_str(
+            r#"
+            [[language]]
+            name = "rust"
+            scope = "source.rust"
+            file-types = ["rs"]
+            comment-token = "//"
+            "#,
+        )
+        .unwrap();
+        let setup = json!({
+            "languages": {
+                "rust": { "language-servers": ["ra"] },
+                "zig": { "scope": "source.zig", "file-types": ["zig"] }
+            },
+            "language-servers": {
+                "ra": { "command": "rust-analyzer" }
+            }
+        });
+
+        let merged = helix_loader::config::apply_setup_overlay(base, &setup).unwrap();
+        let config = config_from_toml(merged).unwrap();
+
+        let rust = config
+            .language
+            .iter()
+            .find(|language| language.language_id == "rust")
+            .unwrap();
+        assert_eq!(rust.language_servers[0].name, "ra");
+        assert_eq!(config.language_server["ra"].command, "rust-analyzer");
+        assert!(config
+            .language
+            .iter()
+            .any(|language| language.language_id == "zig"));
     }
 }
