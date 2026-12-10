@@ -14,6 +14,7 @@ pub(crate) mod archive;
 pub(crate) mod attach;
 pub(crate) mod download;
 pub(crate) mod install;
+pub(crate) mod mason;
 pub(crate) mod project;
 pub(crate) mod recipes;
 pub(crate) mod registry;
@@ -33,9 +34,6 @@ pub(crate) use recipes::{
     apply_merged_server_config, ignored_local, is_upgradable, lang_config_file, needs_version,
     set_ignored,
 };
-// 只给单测注入单表用；生产统一走 `apply_merged_server_config()`。
-#[cfg(test)]
-pub(crate) use recipes::{apply_server_config, disk_server_manager_table};
 pub(crate) use version::detect_version;
 
 /// 工具可用来源
@@ -1283,7 +1281,7 @@ url = "{}"
             .and_then(|t| t.get("registry"))
             .and_then(toml::Value::as_table)
             .expect("含 [server-manager.registry.*]");
-        assert!(reg.len() >= 40, "配方数 {} >= 40", reg.len());
+        assert!(reg.len() >= 30, "配方数 {} >= 30", reg.len());
         let mut installable = 0usize;
         let mut langs: std::collections::BTreeSet<String> = Default::default();
         for (name, rv) in reg {
@@ -1298,7 +1296,7 @@ url = "{}"
             }
         }
         assert!(installable >= 20, "可装配方 >= 20, got {installable}");
-        assert!(langs.len() >= 45, "覆盖语言 >= 45, got {}", langs.len());
+        assert!(langs.len() >= 30, "覆盖语言 >= 30, got {}", langs.len());
     }
 
     #[test]

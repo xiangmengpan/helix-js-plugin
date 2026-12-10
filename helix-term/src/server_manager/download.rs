@@ -199,6 +199,32 @@ fn download_agent() -> ureq::Agent {
     builder.build()
 }
 
+/// 读取 URL 到内存（小文件：Mason registry 约 75KB / JSON 553KB）。
+///
+/// 与 `download_to` 共用代理；调用方给总超时（registry 用 30s，避免主线程卡几分钟）。
+pub(crate) fn fetch_bytes(url: &str, timeout: std::time::Duration) -> Result<Vec<u8>> {
+    if let Some(path) = url.strip_prefix("file://") {
+        return std::fs::read(path).with_context(|| format!("read {path}"));
+    }
+    use std::io::Read as _;
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout(timeout);
+    if let Some(proxy) = proxy_from_env() {
+        builder = builder.proxy(proxy);
+    }
+    let resp = builder
+        .build()
+        .get(url)
+        .call()
+        .with_context(|| format!("fetch {url}"))?;
+    let mut out = Vec::new();
+    resp.into_reader()
+        .read_to_end(&mut out)
+        .with_context(|| format!("read {url}"))?;
+    Ok(out)
+}
+
 /// 下载 URL 到 dest(file:// 本地复制;https 经 ureq;遵循 mirror)。
 /// progress(bytes, total) 节流回调;total 未知为 None;file:// 复制完成后回调一次(总大小)。
 pub(crate) fn download_to(

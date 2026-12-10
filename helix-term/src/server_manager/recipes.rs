@@ -62,24 +62,35 @@ pub(crate) struct Settings {
     pub attach_local: bool,
 }
 
-/// config.toml 作底，`server-manager-recipes.toml` 的 `[server-manager]` 覆盖。
-///
-/// - `mirror` / `attach-local`：recipes 优先；
-/// - `registry.*`：config.toml 作底，recipes 同名覆盖；
-/// - 两者都没有 ⇒ `None`（内置配方仍然可用）。
-pub(crate) fn merged_server_manager_table() -> Option<toml::Table> {
-    let mut out = disk_server_manager_table();
-    let Some(recipes) = recipes_file_table() else {
-        return out;
+/// Mason registry 生成的只读层（data dir；`SM_MASON_REGISTRY` 覆写）。
+pub(crate) fn mason_registry_file() -> PathBuf {
+    if let Ok(path) = std::env::var("SM_MASON_REGISTRY") {
+        return PathBuf::from(path);
+    }
+    helix_loader::data_dir().join("server-manager-mason.toml")
+}
+
+/// 读生成文件的 `[server-manager]` 表；没有/坏文件 ⇒ None。
+fn mason_registry_table() -> Option<toml::Table> {
+    let text = std::fs::read_to_string(mason_registry_file()).ok()?;
+    let value: toml::Value = toml::from_str(&text).ok()?;
+    value
+        .get("server-manager")
+        .and_then(toml::Value::as_table)
+        .cloned()
+}
+
+fn merge_server_manager_table(base: &mut Option<toml::Table>, over: Option<&toml::Table>) {
+    let Some(over) = over else {
+        return;
     };
-    let table = out.get_or_insert_with(toml::Table::new);
-    if let Some(value) = recipes.get("mirror") {
-        table.insert("mirror".to_string(), value.clone());
+    let table = base.get_or_insert_with(toml::Table::new);
+    for key in ["mirror", "attach-local"] {
+        if let Some(value) = over.get(key) {
+            table.insert(key.to_string(), value.clone());
+        }
     }
-    if let Some(value) = recipes.get("attach-local") {
-        table.insert("attach-local".to_string(), value.clone());
-    }
-    if let Some(registry) = recipes.get("registry").and_then(toml::Value::as_table) {
+    if let Some(registry) = over.get("registry").and_then(toml::Value::as_table) {
         let mut merged = table
             .get("registry")
             .and_then(toml::Value::as_table)
@@ -90,6 +101,17 @@ pub(crate) fn merged_server_manager_table() -> Option<toml::Table> {
         }
         table.insert("registry".to_string(), toml::Value::Table(merged));
     }
+}
+
+/// 合并顺序：Mason 生成 < config.toml（legacy）< 用户 recipes。
+///
+/// - `mirror` / `attach-local`：recipes 优先；
+/// - `registry.*`：后源同名覆盖；
+/// - 全都没有 ⇒ `None`（内置配方仍然可用）。
+pub(crate) fn merged_server_manager_table() -> Option<toml::Table> {
+    let mut out = mason_registry_table();
+    merge_server_manager_table(&mut out, disk_server_manager_table().as_ref());
+    merge_server_manager_table(&mut out, recipes_file_table().as_ref());
     out
 }
 
@@ -256,5 +278,80 @@ pub(crate) fn abs_bin(bin: &Path) -> PathBuf {
         bin.to_path_buf()
     } else {
         std::path::absolute(bin).unwrap_or_else(|_| bin.to_path_buf())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(text: &str) -> toml::Table {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn merge_order_is_mason_then_config_then_recipes() {
+        let mason = table(
+            r#"
+            [registry.from-mason]
+            url = "mason"
+
+            [registry.both]
+            url = "mason"
+            "#,
+        );
+        let config = table(
+            r#"
+            mirror = "config"
+            attach-local = false
+
+            [registry.from-config]
+            url = "config"
+
+            [registry.both]
+            url = "config"
+            "#,
+        );
+        let recipes = table(
+            r#"
+            mirror = "recipes"
+            attach-local = true
+
+            [registry.from-recipes]
+            url = "recipes"
+
+            [registry.both]
+            url = "recipes"
+            "#,
+        );
+
+        let mut merged = Some(mason);
+        merge_server_manager_table(&mut merged, Some(&config));
+        merge_server_manager_table(&mut merged, Some(&recipes));
+
+        let merged = merged.unwrap();
+        let registry = merged
+            .get("registry")
+            .and_then(toml::Value::as_table)
+            .unwrap();
+        assert!(registry.contains_key("from-mason"));
+        assert!(registry.contains_key("from-config"));
+        assert!(registry.contains_key("from-recipes"));
+        assert_eq!(
+            registry
+                .get("both")
+                .and_then(toml::Value::as_table)
+                .and_then(|t| t.get("url"))
+                .and_then(toml::Value::as_str),
+            Some("recipes")
+        );
+        assert_eq!(
+            merged.get("mirror").and_then(toml::Value::as_str),
+            Some("recipes")
+        );
+        assert_eq!(
+            merged.get("attach-local").and_then(toml::Value::as_bool),
+            Some(true)
+        );
     }
 }
