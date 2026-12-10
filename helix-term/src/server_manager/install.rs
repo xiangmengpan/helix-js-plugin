@@ -7,11 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use super::archive::install_payload;
+use super::attach;
 use super::download::{download_to, mirror_url, sha256_hex, symlink_file, DL_PROGRESS};
-use super::langs_toml::{
-    apply_server_config, disk_server_manager_table, ignored_local, rewrite_languages_toml,
-    set_ignored,
-};
+use super::recipes::{apply_server_config, disk_server_manager_table, ignored_local, set_ignored};
 use super::registry;
 use super::version::expand_template;
 use super::Availability;
@@ -346,14 +344,12 @@ pub fn update(name: &str, version: &str) -> Result<()> {
     install(name, version)
 }
 
-/// 卸载:删受管目录 + bin 软链,并重写 languages.toml 标记段移除其条目
-/// (languages.toml 失败时卸载仍完成,报错提示)
+/// 卸载:删受管目录 + bin 软链;挂接由下一帧 `reconcile_language_overlays` 摘除。
 pub fn remove(name: &str) -> Result<()> {
     let spec = registry::get(name).ok_or_else(|| anyhow!("unknown server '{name}'"))?;
     remove_adhoc(name, &spec.bin_name)?;
-    rewrite_languages_toml()
-        .map(|_| ())
-        .map_err(|e| anyhow!("server '{name}' 已卸载,但语言挂接未更新: {e:#}"))
+    attach::mark_dirty();
+    Ok(())
 }
 
 /// 卸载内核(测试/adhoc)
@@ -413,8 +409,8 @@ pub fn run_task(
                 };
                 progress("downloading", None, None);
                 install(name, &ver)?;
-                progress("writing config", None, None);
-                rewrite_languages_toml()?;
+                progress("applying config", None, None);
+                attach::mark_dirty();
                 Ok(format!("installed '{name}' {ver}"))
             }
             "update" => {
@@ -444,8 +440,8 @@ pub fn run_task(
                 };
                 progress("downloading", None, None);
                 update(name, &ver)?;
-                progress("writing config", None, None);
-                rewrite_languages_toml()?;
+                progress("applying config", None, None);
+                attach::mark_dirty();
                 Ok(format!("updated '{name}' {ver}"))
             }
             "remove" => {
@@ -463,16 +459,13 @@ pub fn run_task(
                 }
             }
             "unmanage" => {
-                // 仅本机已有(local)可停/恢复自动挂接;受管用 remove,缺失报错
+                // 停用/恢复自动挂接（受管与本地都适用；受管卸载仍用 remove）
                 match availability(name) {
-                    Availability::Managed => {
-                        Err(anyhow!("server '{name}' 是受管安装,用 remove 卸载"))
-                    }
                     Availability::Missing => Err(anyhow!("server '{name}' 未安装/不在 PATH")),
-                    Availability::Local(_) => {
+                    Availability::Managed | Availability::Local(_) => {
                         let on = !ignored_local().contains(&name.to_string());
                         set_ignored(name, on)?;
-                        rewrite_languages_toml()?;
+                        attach::mark_dirty();
                         Ok(if on {
                             format!("'{name}' 已停用挂接")
                         } else {

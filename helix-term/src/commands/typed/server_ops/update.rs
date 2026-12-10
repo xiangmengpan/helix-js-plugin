@@ -50,10 +50,10 @@ pub(super) fn run(editor: &mut Editor, arg: Option<&str>) -> anyhow::Result<()> 
         }
     }
     if updated > 0 {
-        let _ = server_manager::rewrite_languages_toml();
+        server_manager::attach::mark_dirty();
     }
     if failed.is_empty() {
-        editor.set_status(format!("updated {updated} server(s);重启后生效"));
+        editor.set_status(format!("updated {updated} server(s)"));
     } else {
         editor.set_error(format!(
             "server update: updated {updated}, failed {} ({})",

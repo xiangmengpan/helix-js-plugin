@@ -316,7 +316,6 @@ async fn server_arsenal_task_install_background_file_source() -> anyhow::Result<
     std::fs::write(&file, "x\n")?;
     let managed = dir.path().join("managed");
     let user_langs = dir.path().join("user-languages.toml");
-    let langs = managed.join("languages.toml");
     let _sm = [
         EnvGuard::new("SM_MANAGED_DIR", managed.to_string_lossy().into_owned()),
         EnvGuard::new("SM_LANGS_TOML", user_langs.to_string_lossy().into_owned()),
@@ -404,28 +403,13 @@ async fn server_arsenal_task_install_background_file_source() -> anyhow::Result<
         "phase 应先于 done, got: {seq}"
     );
 
-    // 状态收敛:受管 bin 落盘(软链)→ 目标存在;languages.toml 出现受管 [language-server.demo-bin]
+    // 状态收敛:受管 bin 落盘(软链)→ 目标存在。
+    // 方案 B：语言挂接不再写 languages.toml，由运行时 reconcile 从注册表叠加。
     let bin = managed.join("bin").join(fixture_bin("demo-bin"));
     assert!(
         bin.exists(),
         "managed/bin/demo-bin 应已安装: {}",
         bin.display()
-    );
-    let langs_text =
-        std::fs::read_to_string(&langs).map_err(|e| anyhow::anyhow!("读 languages.toml: {e}"))?;
-    assert!(
-        langs_text.contains("[language-server.demo-bin]"),
-        "languages.toml 应有受管 language-server 段, got: {langs_text}"
-    );
-    assert!(
-        langs_text.contains(
-            &managed
-                .join("bin")
-                .join(fixture_bin("demo-bin"))
-                .display()
-                .to_string()
-        ),
-        "command 应指向受管绝对路径, got: {langs_text}"
     );
     Ok(())
 }

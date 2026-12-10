@@ -49,18 +49,10 @@ pub(super) fn run(
         return Err(e);
     }
     server_manager::clear_error(name);
-    let rw = server_manager::rewrite_languages_toml()?;
-    let mut msg = format!(
+    server_manager::attach::mark_dirty();
+    editor.set_status(format!(
         "installed '{name}' {version} -> {}",
         spec.bin_path().display()
-    );
-    if rw.written {
-        msg.push_str(" | 语言挂接已更新(重启后生效)");
-    }
-    if !rw.conflicts.is_empty() {
-        msg.push_str(" | 提示: ");
-        msg.push_str(&rw.conflicts.join("; "));
-    }
-    editor.set_status(msg);
+    ));
     Ok(())
 }

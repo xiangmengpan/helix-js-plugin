@@ -16,7 +16,7 @@ use helix_core::syntax::config::{
     LanguageServerConfiguration, LanguageServerFeatures,
 };
 
-use super::langs_toml::{abs_bin, disk_server_manager_table, is_ignored};
+use super::recipes::{abs_bin, disk_server_manager_table, is_ignored};
 use super::registry::{self, Kind};
 use super::{apply_server_config, availability, Availability};
 
@@ -65,6 +65,29 @@ pub(crate) fn mark_dirty() {
 
 pub(crate) fn take_dirty() -> bool {
     DIRTY.swap(false, Ordering::AcqRel)
+}
+
+/// 旧版本把受管挂接写进 `managed/languages.toml`；方案 B 不再读取它。
+///
+/// 启动时改名备份（不删数据）；挂接信息由注册表 + 已装状态重建。
+pub(crate) fn migrate_legacy_generated_file() {
+    let path = helix_loader::managed_lang_config_file();
+    if !path.is_file() {
+        return;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let backup = path.with_file_name(format!("languages.toml.bak.{stamp}"));
+    match std::fs::rename(&path, &backup) {
+        Ok(()) => log::info!(
+            "server-manager: migrated {} -> {}",
+            path.display(),
+            backup.display()
+        ),
+        Err(err) => log::warn!("server-manager: cannot migrate {}: {err}", path.display()),
+    }
 }
 
 /// 读取注册表与可用性，生成「期望挂接集合」。

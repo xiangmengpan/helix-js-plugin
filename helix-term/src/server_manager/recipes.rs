@@ -1,0 +1,199 @@
+//! server-manager 的配方读取、忽略名单与版本判断。
+//!
+//! 方案 B 起这里**不再生成 `languages.toml`**；语言挂接在 `attach.rs` 里
+//! 以纯内存方式叠加到 `Configuration`。本模块只保留数据面：
+//! config/recipes 读取、`ignored.txt`、`needs-version`/`is-upgradable`。
+
+use std::path::{Path, PathBuf};
+
+use super::download::set_mirror;
+use super::install::managed_root;
+use super::registry;
+use anyhow::{anyhow, Result};
+
+/// 从磁盘 config.toml 取 [server-manager] 段(与 plugin manifest 同哲学:磁盘为源)。
+/// SM_SERVER_CONFIG 可覆写读取路径(与 SM_MANAGED_DIR/SM_LANGS_TOML 同哲学:
+/// 集成测试用 env 指向临时 config,生产不设该 env 零影响)。
+pub fn disk_server_manager_table() -> Option<toml::Table> {
+    let text = std::fs::read_to_string(
+        std::env::var("SM_SERVER_CONFIG")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(helix_loader::config_file_opt)?,
+    )
+    .ok()?;
+    let v: toml::Value = toml::from_str(&text).ok()?;
+    v.get("server-manager")
+        .and_then(toml::Value::as_table)
+        .cloned()
+}
+
+/// 独立配方文件(与代码解耦的数据;config_dir/server-manager-recipes.toml,
+/// 测试/演示可经 SM_SERVER_RECIPES 覆写)。结构同 config.toml 的
+/// `[server-manager.registry.<name>]`(文件顶层即 [server-manager])。
+pub fn recipes_file_table() -> Option<toml::Table> {
+    let path = std::env::var("SM_SERVER_RECIPES")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| helix_loader::config_dir().join("server-manager-recipes.toml"));
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: toml::Value = toml::from_str(&text).ok()?;
+    v.get("server-manager")
+        .and_then(toml::Value::as_table)
+        .cloned()
+}
+
+/// 解析一个 registry 表(表名 → 配方表)为 (name, Spec) 列表
+pub(crate) fn parse_registry_table(reg: &toml::Table) -> Result<Vec<(String, registry::Spec)>> {
+    let mut out = Vec::new();
+    for (name, v) in reg {
+        let tbl = v
+            .as_table()
+            .ok_or_else(|| anyhow!("[server-manager.registry.{name}] 需是表"))?;
+        out.push((name.clone(), registry::parse_ext_recipe(name, tbl)?));
+    }
+    Ok(out)
+}
+
+/// 从 [server-manager] 段读入 mirror + 扩展配方(registry.`<name>`)；随后合并
+/// 独立配方文件(server-manager-recipes.toml,后者同名覆盖)。dir 覆写 v1 未支持。
+pub fn apply_server_config(cfg: Option<&toml::Table>) -> Result<()> {
+    set_mirror("");
+    let mut by_name: std::collections::BTreeMap<String, registry::Spec> =
+        std::collections::BTreeMap::new();
+    if let Some(cfg) = cfg {
+        if let Some(m) = cfg.get("mirror").and_then(toml::Value::as_str) {
+            set_mirror(m);
+        }
+        if cfg.get("dir").is_some() {
+            // v1 忽略 dir 覆写(默认受管目录;环境 SM_MANAGED_DIR 可测)
+        }
+        if let Some(reg) = cfg.get("registry").and_then(toml::Value::as_table) {
+            for (name, spec) in parse_registry_table(reg)? {
+                by_name.insert(name, spec);
+            }
+        }
+    }
+    if let Some(rec) = recipes_file_table() {
+        if let Some(reg) = rec.get("registry").and_then(toml::Value::as_table) {
+            for (name, spec) in parse_registry_table(reg)? {
+                by_name.insert(name, spec); // 配方文件同名覆盖 config
+            }
+        }
+    }
+    registry::set_ext(by_name.into_values().collect());
+    Ok(())
+}
+
+/// 旧版生成文件的路径（`managed/languages.toml`）。
+///
+/// 方案 B 不再读取/写入；启动时由 `attach::migrate_legacy_generated_file`
+/// 改名备份。保留此函数供 `:server status`/`doctor` 展示迁移位置。
+pub fn lang_config_file() -> PathBuf {
+    helix_loader::managed_lang_config_file()
+}
+
+/// 已安装的 registry 配方(managed/bin 在位)
+/// 受管已装且 detected 版本串不含配方 version → 可升级。
+/// detect_version 返回 `<bin> --version` 首行整串,常带工具名前缀
+/// (如 "rust-analyzer 2024-09-16"),故用"包含"判定同版;不做 semver。
+/// 这个受管 server 有没有"更新的版本可用"。
+///
+/// 三个来源按可信度排序：
+/// 1. 配方**钉了** version（`spec.version`）⇒ 已装（记录值或 `--version` 探测）与它不同就是可升级；
+/// 2. 配方没钉版本（动态版本，如 rust-analyzer）⇒ 看 `:server update check` 拉到的
+///    **上游最新版**缓存（24h 有效）；有缓存且 ≠ 已装 ⇒ 可升级；
+/// 3. 都没有 ⇒ 不知道（**不**谎报可升级）。
+pub fn is_upgradable(spec: &registry::Spec) -> bool {
+    let recorded = super::install::installed_version(&spec.name);
+    let detected = spec.version_detected();
+    // **先信检测值**：状态列显示的就是 `detected`（`handle_server_list_rows` 里
+    // `strip_bin_prefix(version_detected())`）。若这里先信安装记录，就会出现
+    // 「行里显示 9.9、却按记录 1.0.0 判为不可升级」的自相矛盾（集成测试
+    // `server_arsenal_ui_smoke` 的 ▲ 断言就是钉这条）。检测失败时才退回记录。
+    let have = detected.clone().or_else(|| recorded.clone());
+    match spec.version.as_deref() {
+        Some(want) => have.is_some_and(|v| !v.contains(want)),
+        None => {
+            let Some(latest) = super::install::latest_version(&spec.name) else {
+                return false; // 没查过上游 ⇒ 不知道
+            };
+            match have {
+                Some(v) => !v.contains(&latest) && latest != v,
+                None => false,
+            }
+        }
+    }
+}
+
+/// 安装/更新是否需要用户显式提供版本:archive 下载源 url 含 {version} 占位
+/// 且配方未固定 version(config 扩展解析已强制 {version} 配 version,故 true 只可能
+/// 来自内置活配方,如 rust-analyzer;Tool 类与无占位 url 恒 false)。
+pub fn needs_version(spec: &registry::Spec) -> bool {
+    match &spec.install {
+        registry::Install::Archive {
+            url_template,
+            assets,
+            ..
+        } => {
+            (url_template.contains("{version}")
+                || assets.iter().any(|a| a.url.contains("{version}")))
+                && spec.version.is_none()
+        }
+        // Tool（pip/npm/cargo/go）：args 里写 `{version}` 才算需要版本
+        registry::Install::Tool { args, .. } => {
+            args.iter().any(|a| a.contains("{version}")) && spec.version.is_none()
+        }
+    }
+}
+
+/// 本地停用挂接名单(managed_root/ignored.txt,每行一个配方名)
+pub(crate) fn ignored_path() -> PathBuf {
+    managed_root().join("ignored.txt")
+}
+
+pub fn ignored_local() -> Vec<String> {
+    std::fs::read_to_string(ignored_path())
+        .map(|t| {
+            t.lines()
+                .map(str::to_string)
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn is_ignored(name: &str) -> bool {
+    ignored_local().iter().any(|n| n == name)
+}
+
+/// 设/清本地忽略并返回最新名单
+pub fn set_ignored(name: &str, ignored: bool) -> Result<Vec<String>> {
+    let mut list = ignored_local();
+    let pos = list.iter().position(|n| n == name);
+    match (ignored, pos) {
+        (true, None) => list.push(name.to_string()),
+        (false, Some(i)) => {
+            list.remove(i);
+        }
+        _ => {}
+    }
+    std::fs::create_dir_all(managed_root())?;
+    std::fs::write(
+        ignored_path(),
+        format!(
+            "{}
+",
+            list.join("\n")
+        ),
+    )?;
+    Ok(list)
+}
+
+pub(crate) fn abs_bin(bin: &Path) -> PathBuf {
+    if bin.is_absolute() {
+        bin.to_path_buf()
+    } else {
+        std::path::absolute(bin).unwrap_or_else(|_| bin.to_path_buf())
+    }
+}

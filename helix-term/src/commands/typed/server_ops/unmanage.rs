@@ -7,20 +7,17 @@ pub(super) fn run(editor: &mut Editor, arg: Option<&str>) -> anyhow::Result<()> 
         return Err(anyhow!("usage: server unmanage <name>"));
     };
     match server_manager::availability(name) {
-        Availability::Local(_) => {
+        Availability::Local(_) | Availability::Managed => {
             let on = !server_manager::ignored_local().contains(&name.to_string());
-            // set_ignored + rewrite 整 op 持写锁
+            // set_ignored 整 op 持写锁；挂接由下一帧 reconcile 摘除/恢复。
             let _op = server_manager::op_lock();
             server_manager::set_ignored(name, on)?;
-            let _ = server_manager::rewrite_languages_toml();
+            server_manager::attach::mark_dirty();
             editor.set_status(if on {
-                format!("'{name}' 已停用自动挂接(本地工具保留);server unmanage {name} 恢复")
+                format!("'{name}' 已停用挂接;server unmanage {name} 恢复")
             } else {
-                format!("'{name}' 已恢复自动挂接")
+                format!("'{name}' 已恢复挂接")
             });
-        }
-        Availability::Managed => {
-            return Err(anyhow!("server '{name}' 是受管安装,用 remove 卸载"));
         }
         Availability::Missing => {
             return Err(anyhow!("server '{name}' 未安装/不在 PATH"));

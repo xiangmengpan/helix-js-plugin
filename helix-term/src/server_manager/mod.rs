@@ -4,7 +4,7 @@
 //! - 注册表:内置 ServerSpec 常量 + config 扩展(T4)
 //! - 受管目录 `~/.local/share/helix/managed/<name>`(T1 默认;T4 可配)
 //! - archive 配方:mirror URL 改写 + sha256 校验 + tar.gz/zip 解压 + managed/bin 软链
-//! - languages.toml 标记段自动写(T3)
+//! - 语言挂接：运行时叠加到 `Configuration`（方案 B；不再生成 languages.toml）
 
 use std::path::PathBuf;
 
@@ -14,8 +14,8 @@ pub(crate) mod archive;
 pub(crate) mod attach;
 pub(crate) mod download;
 pub(crate) mod install;
-pub(crate) mod langs_toml;
 pub(crate) mod project;
+pub(crate) mod recipes;
 pub(crate) mod registry;
 pub(crate) mod version;
 
@@ -29,15 +29,11 @@ pub(crate) use install::{
     availability, clear_error, fetch_latest, file_lock, install, installed_version, is_installed,
     last_error, managed_root, record_error, remove, run_task, update,
 };
-pub(crate) use langs_toml::{
+pub(crate) use recipes::{
     apply_server_config, disk_server_manager_table, ignored_local, is_upgradable, lang_config_file,
-    needs_version, rewrite_languages_toml, set_ignored,
+    needs_version, set_ignored,
 };
 pub(crate) use version::detect_version;
-
-pub const MANAGED_HEADER: &str = "# >>> helix-managed";
-
-pub const MANAGED_FOOTER: &str = "# <<< helix-managed";
 
 /// 工具可用来源
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +58,7 @@ mod tests {
     use super::archive::*;
     use super::download::*;
     use super::install::*;
-    use super::langs_toml::*;
+    use super::recipes::*;
     use super::version::*;
     use super::*;
     use std::{io::Write as _, path::Path};
@@ -700,214 +696,6 @@ url = "{}"
         text.matches(sub).count()
     }
 
-    #[test]
-    fn langs_rewrite_from_empty_builds_section_idempotent() {
-        let _m = sm_lock();
-        let root = tmp_root();
-        let (_langs, _a, _b, _gp) = sm_env(&root);
-        install_fake("rust-analyzer");
-        let rw = rewrite_languages_toml().unwrap();
-        assert!(rw.written);
-        assert_eq!(rw.servers, vec!["rust-analyzer"]);
-        assert!(rw.conflicts.is_empty());
-        let text = std::fs::read_to_string(&rw.path).unwrap();
-        assert_eq!(count(&text, "# >>> helix-managed"), 1);
-        assert_eq!(count(&text, "# <<< helix-managed"), 1);
-        assert!(text.contains("[language-server.rust-analyzer]"));
-        assert!(text.contains("command = \"/"));
-        assert!(
-            text.contains("[[language]]\nname = \"rust\"\nlanguage-servers = [\"rust-analyzer\"]")
-        );
-        toml::from_str::<toml::Value>(&text).expect("生成文本可解析");
-        // 幂等:再次重写文本一致
-        let rw2 = rewrite_languages_toml().unwrap();
-        assert_eq!(text, std::fs::read_to_string(&rw2.path).unwrap());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn langs_user_content_preserved_and_section_replaced() {
-        let _m = sm_lock();
-        let root = tmp_root();
-        let (langs, _ga, _gb, _gp) = sm_env(&root);
-        let existing = "# 用户注释\n[[language]]\nname = \"haskell\"\nscope = \"source.haskell\"\n\n\
-            # >>> helix-managed\n[language-server.rust-analyzer]\ncommand = \"/old/stale/path\"\n\n\
-            [[language]]\nname = \"rust\"\nlanguage-servers = [\"rust-analyzer\"]\n# <<< helix-managed\n\n\
-            [[language]]\nname = \"toml\"\ncomment-token = \"#\"\n";
-        std::fs::write(&langs, existing).unwrap();
-        install_fake("rust-analyzer");
-        let rw = rewrite_languages_toml().unwrap();
-        let generated = std::fs::read_to_string(&rw.path).unwrap();
-        let user = std::fs::read_to_string(&langs).unwrap();
-        // 用户内容仍在用户文件里，旧托管段被剥离
-        assert!(user.contains("# 用户注释"));
-        assert!(user.contains("scope = \"source.haskell\""));
-        assert!(user.contains("comment-token = \"#\""));
-        assert!(!user.contains("/old/stale/path"));
-        assert!(!user.contains("# >>> helix-managed"));
-        // 生成段只在 managed 文件里
-        assert!(!generated.contains("# 用户注释"));
-        assert!(generated.contains("[language-server.rust-analyzer]"));
-        assert_eq!(count(&generated, "# >>> helix-managed"), 1);
-        assert_eq!(count(&generated, "# <<< helix-managed"), 1);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn langs_conflict_user_defined_language_skipped_with_hint() {
-        let _m = sm_lock();
-        let root = tmp_root();
-        let (langs, _ga, _gb, _gp) = sm_env(&root);
-        let existing = "[[language]]\nname = \"rust\"\nroots = [\"my-own-root\"]\n";
-        std::fs::write(&langs, existing).unwrap();
-        install_fake("rust-analyzer");
-        let rw = rewrite_languages_toml().unwrap();
-        let text = std::fs::read_to_string(&rw.path).unwrap();
-        assert_eq!(
-            count(&text, "name = \"rust\""),
-            0,
-            "用户已自定义 rust → 生成层不再写同名条目"
-        );
-        assert!(
-            text.contains("[language-server.rust-analyzer]"),
-            "server 表仍生成供手动引用"
-        );
-        assert_eq!(rw.conflicts.len(), 1);
-        assert!(rw.conflicts[0].contains("rust-analyzer"));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn langs_dap_debugpy_emits_debugger_block() {
-        let _m = sm_lock();
-        let root = tmp_root();
-        let (_langs, _a, _b, _gp) = sm_env(&root);
-        install_fake("debugpy");
-        let rw = rewrite_languages_toml().unwrap();
-        assert!(rw.servers.is_empty(), "Dap 不进 language-server 表");
-        let text = std::fs::read_to_string(&rw.path).unwrap();
-        assert!(text.contains("[[language]]\nname = \"python\""));
-        assert!(text.contains("debugger = { name = \"debugpy\""));
-        assert!(text.contains("transport = \"stdio\""));
-        assert!(text.contains("templates = [{ name = \"launch\""));
-        toml::from_str::<toml::Value>(&text).expect("生成文本可解析");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn langs_bad_user_toml_and_unbalanced_marker_abort() {
-        let _m = sm_lock();
-        let root = tmp_root();
-        let (langs, _ga, _gb, _gp) = sm_env(&root);
-        let p = &langs;
-        // 语法坏(无标记)→ 报错不改写
-        std::fs::write(p, "this is not toml {{{\n[[language]\n").unwrap();
-        let err = rewrite_languages_toml().unwrap_err().to_string();
-        assert!(err.contains("语法错误"), "{err}");
-        assert_eq!(
-            std::fs::read_to_string(p).unwrap(),
-            "this is not toml {{{\n[[language]\n"
-        );
-        // 只有单边标记 → 报错不改写
-        std::fs::write(p, "# >>> helix-managed\nx = 1\n").unwrap();
-        let err = rewrite_languages_toml().unwrap_err().to_string();
-        assert!(err.contains("不完整"), "{err}");
-        assert_eq!(
-            std::fs::read_to_string(p).unwrap(),
-            "# >>> helix-managed\nx = 1\n"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn langs_remove_clears_entry() {
-        let _m = sm_lock();
-        let root = tmp_root();
-        let (_langs, _a, _b, _gp) = sm_env(&root);
-        install_fake("rust-analyzer");
-        rewrite_languages_toml().unwrap();
-        remove("rust-analyzer").unwrap();
-        assert!(!managed_dir("rust-analyzer").exists());
-        let text = std::fs::read_to_string(root.join("languages.toml")).unwrap_or_default();
-        assert!(!text.contains("rust-analyzer"), "条目已清:{text}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn langs_user_own_server_table_not_duplicated() {
-        let _m = sm_lock();
-        let root = tmp_root();
-        let (langs, _ga, _gb, _gp) = sm_env(&root);
-        let existing = "[language-server.rust-analyzer]\ncommand = \"/mine/custom/ra\"\n";
-        std::fs::write(&langs, existing).unwrap();
-        install_fake("rust-analyzer");
-        let rw = rewrite_languages_toml().unwrap();
-        let generated = std::fs::read_to_string(&rw.path).unwrap();
-        let user = std::fs::read_to_string(&langs).unwrap();
-        assert_eq!(
-            count(&generated, "[language-server.rust-analyzer]"),
-            0,
-            "用户自带同名 → 生成层不重复写表头"
-        );
-        assert!(user.contains("/mine/custom/ra"), "用户 command 保留");
-        assert!(rw.servers.is_empty(), "用户自带同名 → 不再生成表");
-        assert!(generated.contains("language-servers = [\"rust-analyzer\"]"));
-        toml::from_str::<toml::Value>(&generated).expect("生成层可解析");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// 关键合并语义验证:生成的 languages.toml 经 helix-loader 真实合并逻辑
-    /// (merge_toml_values depth 3 → Configuration)后,rust 挂上 rust-analyzer 且
-    /// command 指向受管绝对路径;python 获得 debugpy debugger。
-    #[test]
-    fn langs_loader_merge_resolves_managed_servers() {
-        let _m = sm_lock();
-        let root = tmp_root();
-        let (_langs, _a, _b, _gp) = sm_env(&root);
-        install_fake("rust-analyzer");
-        install_fake("debugpy");
-        rewrite_languages_toml().unwrap();
-        let file_text = std::fs::read_to_string(root.join("languages.toml")).unwrap();
-        let user: toml::Value = toml::from_str(&file_text).unwrap();
-        let merged =
-            helix_loader::merge_toml_values(helix_loader::config::default_lang_config(), user, 3);
-        let conf: helix_core::syntax::config::Configuration = merged.try_into().unwrap();
-        let ra = conf
-            .language_server
-            .get("rust-analyzer")
-            .expect("rust-analyzer 表存在");
-        assert_eq!(
-            ra.command,
-            managed_bin("rust-analyzer").to_string_lossy(),
-            "command 被覆写为受管绝对路径"
-        );
-        let rust = conf
-            .language
-            .iter()
-            .find(|l| l.language_id == "rust")
-            .expect("builtin rust 条目与生成条目合并");
-        assert!(rust
-            .language_servers
-            .iter()
-            .any(|f| f.name == "rust-analyzer"));
-        let py = conf
-            .language
-            .iter()
-            .find(|l| l.language_id == "python")
-            .expect("python 语言存在");
-        let dap = py.debugger.as_ref().expect("python 获得 debugger");
-        assert_eq!(dap.name, "debugpy");
-        // debugpy 的 adapter 不是那个 console script（`python3 -m debugpy.adapter`），
-        // 所以配方给了 `dap-cmd` ⇒ 这里断言"用的是它"，而不是受管 bin 路径
-        assert_eq!(dap.command, "python3", "debugpy 用 dap-cmd 的 command");
-        assert_eq!(
-            dap.args,
-            vec!["-m", "debugpy.adapter"],
-            "debugpy 用 dap-cmd 的 args"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     // ---- T4:config 段(mirror + registry.<name> 扩展配方) ----
 
     #[test]
@@ -948,17 +736,9 @@ url = "{}"
         // 经 ext 源真实安装(版本默认取配方 version)
         install("my-ls", spec.version.as_deref().unwrap()).unwrap();
         assert!(managed_bin("my-ls").exists(), "bin 软链已建");
-        // languages.toml 重建含 my-ls 条目
-        let rw = rewrite_languages_toml().unwrap();
-        assert!(rw.servers.iter().any(|n| n == "my-ls"));
-        let text = std::fs::read_to_string(&rw.path).unwrap();
-        assert!(text.contains("[language-server.my-ls]"));
-        assert!(text.contains("language-servers = [\"my-ls\"]"));
-        // registry 路径 remove:清目录 + 重写生成层
+        // registry 路径 remove:清目录 + 标脏（挂接由 reconcile 重算）
         remove("my-ls").unwrap();
         assert!(!managed_bin("my-ls").exists());
-        let text = std::fs::read_to_string(root.join("languages.toml")).unwrap_or_default();
-        assert!(!text.contains("my-ls"), "条目已清:{text}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1080,36 +860,6 @@ url = "{}"
         // 受管优先
         install_fake("rust-analyzer");
         assert_eq!(availability("rust-analyzer"), Availability::Managed);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn local_server_writes_path_command_and_ignore_removes_it() {
-        let _m = sm_lock();
-        let root = tmp_root();
-        let (_langs, _a, _b, _p) = sm_env(&root);
-        let bin_dir = fake_local_bin(&root, "rust-analyzer");
-        let _bin = EnvGuard::new("SM_PATH", bin_dir.to_string_lossy().into_owned());
-        // languages.toml 对本地 server 写绝对 PATH command 并挂接 rust
-        let rw = rewrite_languages_toml().unwrap();
-        let text = std::fs::read_to_string(&rw.path).unwrap();
-        assert!(text.contains("[language-server.rust-analyzer]"), "{text}");
-        let cmd = bin_dir.join("rust-analyzer").to_string_lossy().into_owned();
-        assert!(
-            text.contains(&format!("command = \"{cmd}\"")),
-            "本地 server command=PATH 绝对路径:\n{text}"
-        );
-        assert!(rw.servers.is_empty(), "local 不计入受管报告");
-        // unmanage(忽略)→ 重建后无该 server;恢复后回来
-        set_ignored("rust-analyzer", true).unwrap();
-        assert!(ignored_local().contains(&"rust-analyzer".to_string()));
-        rewrite_languages_toml().unwrap();
-        let text = std::fs::read_to_string(root.join("languages.toml")).unwrap_or_default();
-        assert!(!text.contains("rust-analyzer"), "忽略后不再挂接:\n{text}");
-        set_ignored("rust-analyzer", false).unwrap();
-        rewrite_languages_toml().unwrap();
-        let text = std::fs::read_to_string(root.join("languages.toml")).unwrap();
-        assert!(text.contains("[language-server.rust-analyzer]"), "恢复挂接");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1591,47 +1341,6 @@ url = "{}"
             out.msg
         );
         assert!(!events.is_empty(), "阶段事件照发");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// 装了 formatter ⇒ languages.toml 里要写 `formatter = { command, args }`
-    /// （早先 `match kind` 只有 Lsp/Dap，formatter 走 `_ => {}`，装完什么都不写）。
-    #[test]
-    fn formatter_is_wired_into_languages_toml() {
-        let _m = sm_lock();
-        let root = tmp_root();
-        let langs = root.join("languages.toml");
-        let _md = EnvGuard::new(
-            "SM_MANAGED_DIR",
-            root.join("managed").to_string_lossy().into_owned(),
-        );
-        let _lt = EnvGuard::new("SM_LANGS_TOML", langs.to_string_lossy().into_owned());
-        apply_server_config(None).unwrap();
-
-        // 伪造"black 已受管"：managed/<name>/ + managed/bin/<bin> 软链
-        let spec = registry::get("black").expect("内置配方应有 black");
-        let dir = root.join("managed").join(&spec.name);
-        std::fs::create_dir_all(&dir).unwrap();
-        let bin = root.join("managed").join("bin").join(&spec.bin_name);
-        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        let fake = dir.join(&spec.bin_name);
-        std::fs::write(&fake, b"#!/bin/sh\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let _ = std::fs::remove_file(&bin);
-            std::os::unix::fs::symlink(&fake, &bin).unwrap();
-        }
-
-        let out = langs_toml::rewrite_languages_toml().expect("rewrite");
-        assert!(out.written, "应写了生成层 languages.toml");
-        let text = std::fs::read_to_string(root.join("managed").join("languages.toml")).unwrap();
-        assert!(
-            text.contains("formatter = { command ="),
-            "formatter 必须写进 [[language]]: {text}"
-        );
-        assert!(text.contains("\"-q\""), "format-args 应写进 args: {text}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

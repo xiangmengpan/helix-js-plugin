@@ -6825,20 +6825,12 @@ fn server_panel(cx: &mut compositor::Context) -> anyhow::Result<()> {
                     match result {
                         Ok(()) => {
                             let verb = if already { "updated" } else { "installed" };
-                            let mut msg = format!(
+                            server_manager::attach::mark_dirty();
+                            cx.editor.set_status(format!(
                                 "{verb} '{}' {version} -> {}",
                                 spec.name,
                                 spec.bin_path().display()
-                            );
-                            if let Ok(rw) = server_manager::rewrite_languages_toml() {
-                                if rw.written {
-                                    msg.push_str(" | 语言挂接已更新(重启后生效)");
-                                }
-                                if !rw.conflicts.is_empty() {
-                                    msg.push_str(&format!(" | 提示: {}", rw.conflicts.join("; ")));
-                                }
-                            }
-                            cx.editor.set_status(msg);
+                            ));
                         }
                         Err(e) => cx
                             .editor
