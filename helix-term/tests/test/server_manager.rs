@@ -837,3 +837,78 @@ async fn server_recipes_file_visible_in_editor() -> anyhow::Result<()> {
     .await?;
     Ok(())
 }
+
+/// 方案 B：受管工具在启动时**运行时挂接**进 Loader（不再生成 languages.toml）。
+///
+/// - `SM_TEST_ATTACH=1` 打开集成测试里的挂接（默认关闭，避免进程级 env 互相污染）；
+/// - 伪造 `managed/bin/demo-bin` + 一条 `kind=lsp, languages=["meson"]` 的扩展配方；
+/// - 打开一个 `meson.build`，断言 Loader 里有 `[language-server.demo-bin]`
+///   且 meson 的 `language_servers` 已追加它。
+///
+/// 只挂到 meson，避免影响并行跑的其他语言用例；`lsp.enable=false`（测试默认）
+/// 不会真的启动这个假二进制。
+#[tokio::test(flavor = "multi_thread")]
+async fn managed_attach_applies_at_startup() -> anyhow::Result<()> {
+    let _sm_guard = SERVER_MANAGER_TEST_LOCK.lock().await;
+
+    let dir = tempfile::tempdir()?;
+    let managed = dir.path().join("managed");
+    let bin_dir = managed.join("bin");
+    std::fs::create_dir_all(&bin_dir)?;
+    let bin = bin_dir.join("demo-bin");
+    std::fs::write(&bin, "#!/bin/sh\nexit 0\n")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
+    }
+
+    let cfg = dir.path().join("sm-config.toml");
+    std::fs::write(
+        &cfg,
+        r#"
+[server-manager.registry.demo-bin]
+kind = "lsp"
+languages = ["meson"]
+bin = "demo-bin"
+version = "1.0.0"
+url = ""
+description = "attach test fixture"
+"#,
+    )?;
+
+    let _env = [
+        EnvGuard::new("SM_MANAGED_DIR", managed.to_string_lossy().into_owned()),
+        EnvGuard::new("SM_SERVER_CONFIG", cfg.to_string_lossy().into_owned()),
+        EnvGuard::new("SM_SERVER_RECIPES", String::new()),
+        EnvGuard::new("SM_PATH", String::new()),
+        EnvGuard::new("SM_TEST_ATTACH", "1".to_string()),
+    ];
+
+    let file = dir.path().join("meson.build");
+    std::fs::write(&file, "project('attach-test')\n")?;
+
+    let app = AppBuilder::new().with_file(file, None).build()?;
+    let loader = app.editor.syn_loader.load();
+
+    let meson = loader
+        .language_configs()
+        .find(|cfg| cfg.language_id == "meson")
+        .expect("meson 语言应存在");
+    assert!(
+        meson
+            .language_servers
+            .iter()
+            .any(|server| server.name == "demo-bin"),
+        "meson 应挂上 demo-bin: {:?}",
+        meson.language_servers
+    );
+
+    let server = loader
+        .language_server_configs()
+        .get("demo-bin")
+        .expect("应生成 [language-server.demo-bin]");
+    assert_eq!(server.command, bin.to_string_lossy());
+
+    Ok(())
+}
