@@ -107,6 +107,7 @@ function reset() {
   S.kind = 'all';
   S.query = '';
   S.sel = 0;
+  S.lang = null;
   S.marks = new Set();
   S.menu = null;
   S.vinput = null;
@@ -226,6 +227,59 @@ test('页签过滤生效:kind 过滤 rows', () => {
   assert.deepEqual(M.visible().map((r) => r.name), ['ra']);
   M.handle_action_key({ name: 'Tab' }); // dap
   assert.deepEqual(M.visible().map((r) => r.name), ['dbg']);
+});
+
+test('l 两次 + Tab 到空页签后仍能继续切页签（不吞键）', () => {
+  S.loaded = true;
+  S.rows = [
+    { ...FIXED, name: 'py-lsp', languages: ['python'], installed: true, local: false, version: '1' },
+    { ...FIXED, name: 'rs-lsp', languages: ['rust'], installed: true, local: false, version: '1' },
+  ];
+  const spec = M.panel_spec();
+  const ctx = (value) => ({ index: 0, value, query: '', searching: false });
+
+  spec.on_key('l', ctx('py-lsp'));
+  assert.equal(S.lang, 'python');
+  spec.on_key('l', ctx('py-lsp'));
+  assert.equal(S.lang, 'rust', '第二次 l 切到 rust');
+
+  spec.on_key('Tab', ctx('rs-lsp'));
+  assert.equal(S.kind, 'lsp');
+  spec.on_key('Tab', ctx('rs-lsp'));
+  assert.equal(S.kind, 'dap');
+  assert.equal(M.visible().length, 0, 'dap 下没有 rust 行');
+
+  // 关键回归：当前行不存在时 Tab 仍应切换页签（旧实现被 `if (!cur) return` 吞掉）。
+  spec.on_key('Tab', ctx(''));
+  assert.equal(S.kind, 'linter', '空列表时 Tab 不应被吞');
+  spec.on_key('l', ctx(''));
+  assert.equal(S.lang, null, '空列表时 l 仍应继续循环语言');
+});
+
+test('footer 随当前行动作/标记/空列表变化', () => {
+  S.loaded = true;
+  S.rows = [
+    { ...FIXED, name: 'ins', installed: false, installable: true },
+    { ...FIXED, name: 'mgd', installed: true, local: false, version: '1' },
+    { ...FIXED, name: 'loc', installed: true, local: true, version: null },
+    { ...FIXED, name: 'none', installed: false, installable: false, source: '' },
+  ];
+  S.sel = 0;
+  assert.match(M.footer_text(120), /Enter install/);
+  S.sel = 1;
+  assert.match(M.footer_text(120), /Enter actions.*u update.*x remove/);
+  S.sel = 2;
+  assert.match(M.footer_text(120), /Enter actions.*x unmanage/);
+  S.sel = 3;
+  assert.match(M.footer_text(120), /Enter info/);
+
+  S.marks = new Set(['ins']);
+  assert.match(M.footer_text(120), /1 marked.*Enter batch/);
+  S.marks = new Set();
+  S.rows = [];
+  assert.match(M.footer_text(120), /no servers/);
+  S.loaded = false;
+  assert.match(M.footer_text(120), /loading servers/);
 });
 
 // ────────────────────────── 版本/动作/批量链路(文案英文,语义不变) ──────────────────────────

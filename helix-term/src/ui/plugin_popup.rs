@@ -237,9 +237,10 @@ impl Component for PluginPopup {
             return;
         }
         // 核心弹窗（`helix.dialog.*`）：内容由核心给，跳过 JS render
+        let native_area = (area.width, area.height);
         let native = cx
-            .with_js(|h| helix_js::native_dialog_content(h.state(), id))
-            .unwrap_or_else(|| helix_js::native_dialog_content_env(id));
+            .with_js(|h| helix_js::native_dialog_content(h.state(), id, native_area))
+            .unwrap_or_else(|| helix_js::native_dialog_content_env(id, native_area));
         match native {
             Some(content) => self
                 .surface

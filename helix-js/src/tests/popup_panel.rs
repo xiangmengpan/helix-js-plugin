@@ -348,6 +348,35 @@ fn popup_default_keys_and_validation() {
 }
 
 #[test]
+fn dialog_panel_height_is_70pct_of_viewport() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let old = crate::state::viewport();
+    crate::set_viewport(120, 40);
+    let _ = take_ui_requests();
+
+    load_script(
+        r#"
+        helix.dialog.panel({
+          title: "h",
+          items: [{ label: "a", value: "a" }],
+          on_pick: () => {},
+        });
+        "#,
+    )
+    .unwrap();
+    let reqs = take_ui_requests();
+    match &reqs[0] {
+        UiRequest::OpenPopup(OpenPopupReq { height, .. }) => {
+            assert_eq!(*height, Some(28), "panel 高度应为视口 70%（120×40 → 28）");
+        }
+        other => panic!("expected OpenPopup, got {other:?}"),
+    }
+
+    crate::set_viewport(old.0, old.1);
+}
+
+#[test]
 fn popup_size_position() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();

@@ -5,7 +5,7 @@
 > 用户 recipes 文件),后台执行走 `helix.server.task`(见
 > [plugin-api.md](plugin-api.md))。
 
-mason 式工具市场:自绘窗框浮层主窗(居中 78%×75%,英文界面),页签式分类
+mason 式工具市场:自绘窗框浮层主窗(高度 70%,与 picker 一致,英文界面),页签式分类
 (LSP/DAP/Linter/Formatter…)、`/` 模态搜索、标记批量、版本输入、行内/底栏实时
 进度;安装/升级/卸载动作直接落到 server-manager 的受管目录，并在下一帧刷新运行时挂接，
 `:arsenal` 即点即装。UI 改版规格:docs/superpowers/specs/2026-09-07-arsenal-ui-v2-design.md。
@@ -17,13 +17,16 @@ mason 式工具市场:自绘窗框浮层主窗(居中 78%×75%,英文界面),页
 helix.load("arsenal"); // 裸名 → arsenal/plugin.js
 ```
 
-- `:arsenal` 打开市场窗(自绘边框+标题头+页签条的浮层主窗)。**窗尺寸固定**为
-  终端约 78%×75%(设计规格里的 `+/-` 尺寸调整未实现——引擎侧 popup 无创建后
-  调尺寸 API)。若全局 config 开了 `popup-border = "all"`,容器会在自绘框外再画
-  一圈双框(JS 无法探测/关闭,介意可设 `popup-border = "none"`)。
+- `:arsenal` 打开市场窗(核心 `dialog.panel` 的圆角浮层)。**高度固定为视口的
+  70%**(与 picker 非预览态一致);宽度为 `min(110, 终端宽 - 8)`。若全局 config
+  开了 `popup-border = "all"`,容器会在自绘框外再画一圈双框(JS 无法探测/关闭,
+  介意可设 `popup-border = "none"`)。
 - 行布局(按**显示列宽**计算,CJK/全角双宽不越界):名称列 + 描述列(伸缩,
-  超长以 `…` 截断)+ 状态列(右锚贴框);顶框嵌标题与计数,页签条在标题下,
-  底部为动作键位提示或批量进度条。
+  超长以 `…` 截断)+ 状态列(右锚贴框);顶框嵌标题与计数,页签条在标题下。
+- 底部提示随当前内容变化:未装行显示 `Enter install`,受管行显示
+  `Enter actions · u update · x remove`,本机行显示 `x unmanage`,有标记时显示
+  批量提示,空列表显示 `no matches`;任务进行中显示进度条。
+- 过滤/切页签后列表为空时,`Tab`/`l`/`r`/`Esc`/`q` 仍然有效,不会“卡住”。
 - 界面文案与行描述全英文;任务失败原因透传后端错误文案(可能含中文,非 arsenal 文案)。
 
 ## 键位表

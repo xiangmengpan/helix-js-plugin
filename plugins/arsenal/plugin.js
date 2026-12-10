@@ -33,6 +33,7 @@ helix.plugin("arsenal", {
     S.busy = null;
     S.row_busy = {};
     S.marks.clear();
+    S.lang = null;
   },
 });
 
@@ -352,7 +353,8 @@ function row_spans(r, cursor, width) {
     { text: "  " + stTxt, style: sel },
   ];
 }
-// 脚注：busy 进度条 > 版本选择提示 > 常规帮助（窄窗换短版，防截断丢尾部键位）。
+// 脚注：busy 进度条 > 标记批量 > 当前行可用动作 > 空列表/加载中。
+// 同一行内容随选中行、标记数、过滤结果变化；窄窗自动换短版，防尾部键位被截断。
 // 搜索中的 `/查询` 由核心弹层自己显示，这里不管。
 function footer_text(W, cur) {
   const b = S.busy;
@@ -365,9 +367,47 @@ function footer_text(W, cur) {
   }
   if (cur && cur.stuck) return cur.stuck;
   const wide = (W || 200) >= 96;
+  const exit = S.query ? "Esc clear · q close" : "Esc/q close";
+  const row = cur || selected_row();
+
+  if (S.marks.size) {
+    return wide
+      ? S.marks.size + " marked · Enter batch · t unmark · / search · Tab tabs · " + exit
+      : S.marks.size + " marked · Enter batch · t unmark · q close";
+  }
+  if (!row) {
+    if (S.query) {
+      return wide
+        ? "no matches · Esc clear · l lang · Tab tabs · r refresh · q close"
+        : "no matches · Esc clear · q close";
+    }
+    if (!S.loaded) {
+      return wide ? "loading servers… · r refresh · Esc/q close" : "loading servers…";
+    }
+    return wide
+      ? "no servers · r refresh · l lang · Tab tabs · q close"
+      : "no servers · r refresh · q close";
+  }
+
+  const acts = row_actions(row);
+  if (acts.some((a) => a.op === "install")) {
+    return wide
+      ? "Enter install · v version · i info · t mark · / search · l lang · Tab tabs · " + exit
+      : "Enter install · v ver · i · t · / · q";
+  }
+  if (acts.some((a) => a.op === "update")) {
+    return wide
+      ? "Enter actions · u update · x remove · v version · i info · t mark · / search · Tab tabs · " + exit
+      : "Enter act · u upd · x rm · i · t · q";
+  }
+  if (acts.some((a) => a.op === "unmanage")) {
+    return wide
+      ? "Enter actions · x unmanage · i info · t mark · / search · Tab tabs · " + exit
+      : "Enter act · x unmanage · i · t · q";
+  }
   return wide
-    ? "jk · / search · Enter act · v ver · u/U upd · d doctor · L log · y copy · l lang · i · t · x · Esc"
-    : "↑↓/jk · / search · Enter act · i info · t mark · x rm · u upd · r ref · Esc/q";
+    ? "Enter info · i info · t mark · / search · l lang · Tab tabs · " + exit
+    : "Enter info · i · t · / · q";
 }
 
 /// 空列表文案(纯函数,便于测):**加载完**才说"没有服务器",否则说 loading ——
@@ -409,7 +449,8 @@ function panel_spec() {
       if (mods.ctrl || mods.alt) return;
       if (typeof mods.index === "number") S.sel = mods.index;
       const cur = mods.value ? row_by_name(mods.value) : selected_row();
-      if (!cur) return;
+      // 当前行可为空：Tab/l/r/U 等全局键仍必须传到 handle_action_key，
+      // 否则过滤到空页签后所有按键都会被这里吞掉（表现为“卡死”）。
       const name = typeof key === "string" ? key : key && key.name;
       return handle_action_key(
         { name, shift: !!mods.shift, ctrl: !!mods.ctrl, alt: !!mods.alt },
@@ -803,6 +844,7 @@ function open_arsenal() {
   S.query = "";
   S.sel = 0;
   S.marks.clear();
+  S.lang = null;
   fetch_rows();
   S.popup = helix.dialog.panel(panel_spec());
 }

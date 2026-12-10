@@ -523,6 +523,11 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     // ~24 行、内置有 49 条 ⇒ 注入行**必然在可视区之外**，不能要求同帧同时出现。
     // 两段断言：① 首帧有内置行；② `/`-搜索过滤到注入行（顺带覆盖搜索模态本身）。
     assert!(text.contains("rust-analyzer"), "内置配方行可见: {text:?}");
+    // 动态 footer：未安装行应给 install 提示（高度 70% 由 helix-js 单测钉住）。
+    assert!(
+        text.contains("Enter install"),
+        "未安装行 footer 应给 install 提示: {text:?}"
+    );
     pump(&mut app, "/demo-bin").await?;
     let filtered = arsenal_text(&mut app);
     assert!(

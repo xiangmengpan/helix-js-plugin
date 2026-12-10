@@ -161,12 +161,18 @@ fn content(
     st: &crate::host::HostState,
     popup_id: u64,
     dlg: &NativeDialog,
+    area: (u16, u16),
 ) -> crate::types::Content {
     use crate::types::CompNode;
 
+    // 浮层实际区域可能比声明值小（小终端/测试夹具）⇒ 内容按真实区域收缩，
+    // 否则 footer 会被 Scroll 挤出屏幕。
+    let width = dlg.width.min(area.0).max(1);
+    let height = dlg.height.min(area.1).max(1);
+
     // 列表弹窗：走"可滚动行 + 提示"那条分支
     if dlg.kind.is_select() {
-        return select_content(st, popup_id, dlg);
+        return select_content(st, popup_id, dlg, area);
     }
 
     let mut children: Vec<CompNode> = Vec::new();
@@ -175,7 +181,7 @@ fn content(
         children.push(CompNode::Input {
             value,
             cursor,
-            width: Some(dlg.width.saturating_sub(4)),
+            width: Some(width.saturating_sub(4)),
             id: dlg.input_id.clone(),
             flex: None,
             multiline: false,
@@ -199,8 +205,8 @@ fn content(
             style: None,
         }],
         style: None,
-        width: Some(dlg.width),
-        height: Some(dlg.height),
+        width: Some(width),
+        height: Some(height),
         flex: None,
     })
 }
@@ -441,7 +447,8 @@ pub(crate) fn js_dialog_panel(
             .filter(|w| *w > 0)
             .or(Some(widest).filter(|w| *w > 0)),
     );
-    // 面板高度：头部 + 列表（最多 10 行）+ 脚注 + 边框，**再夹回视口**
+    // 面板高度：与 picker 非预览态一致（视口 70%），再夹回视口。
+    // 之前是 10 + min(items,10)，在 40 行终端只有 20 行，列表区太矮。
     let (_, vh) = {
         let (vw, vh) = crate::state::viewport();
         if vw == 0 || vh == 0 {
@@ -450,7 +457,8 @@ pub(crate) fn js_dialog_panel(
             (vw, vh)
         }
     };
-    let height = ((10 + items.len().min(10)) as u16)
+    let height = ((vh as u32 * 70 / 100) as u16)
+        .max(10)
         .min(vh.saturating_sub(4))
         .max(6);
 
@@ -564,12 +572,13 @@ fn open(args: &[JsValue], ctx: &mut Context, kind: DialogKind) -> JsResult<JsVal
 pub fn native_dialog_content(
     st: &crate::host::HostState,
     popup_id: u64,
+    area: (u16, u16),
 ) -> Option<crate::types::Content> {
     let dlg = crate::state::with_popups(st, |p| {
         p.get(&popup_id)
             .and_then(|cb| cb.native.as_ref().map(NativeDialog::clone_shallow))
     })?;
-    Some(content(st, popup_id, &dlg))
+    Some(content(st, popup_id, &dlg, area))
 }
 
 /// 当前登记的核心弹窗 id（调试用）
@@ -583,9 +592,9 @@ pub fn native_dialog_ids(st: &crate::host::HostState) -> Vec<u64> {
 }
 
 /// `native_dialog_content` 的**环境宿主**版本（布局期 `required_size` 拿不到 Context）。
-pub fn native_dialog_content_env(popup_id: u64) -> Option<crate::types::Content> {
+pub fn native_dialog_content_env(popup_id: u64, area: (u16, u16)) -> Option<crate::types::Content> {
     let st = crate::host::state_handle_or_init();
-    native_dialog_content(&st, popup_id)
+    native_dialog_content(&st, popup_id, area)
 }
 
 /// 按键入口：`Esc` = 取消、`Enter` = 提交（**在节点路由之前**问，见模块注释）。
@@ -608,7 +617,7 @@ pub fn native_dialog_key(
     if dlg.kind.is_select() {
         let items = resolve_items(st, popup_id, &dlg);
         let len = items.len();
-        let mut sel = select_state(st, popup_id, len, &dlg.initial_picked);
+        let mut sel = clamped_select_state(st, popup_id, len, &dlg.initial_picked);
 
         // 搜索框：`/` 进入，字符/退格编辑，Enter/Esc 退出（**不关层、不提交**）
         if dlg.search {
@@ -883,21 +892,42 @@ fn set_select_state(st: &crate::host::HostState, popup_id: u64, state: SelectSta
     st.dialog_select.borrow_mut().insert(popup_id, state);
 }
 
+/// 读取列表状态，并把越界游标夹回合法范围。
+///
+/// 页签/语言过滤会让 `items` 数量变化；插件改了过滤条件但核心游标不会自动重算。
+/// 不夹取时可能出现“没有选中行”，Enter 静默无效，看起来像卡住。
+fn clamped_select_state(
+    st: &crate::host::HostState,
+    popup_id: u64,
+    len: usize,
+    initial: &[usize],
+) -> SelectState {
+    let mut sel = select_state(st, popup_id, len, initial);
+    if sel.cursor >= len {
+        sel.cursor = len.saturating_sub(1);
+        set_select_state(st, popup_id, sel.clone());
+    }
+    sel
+}
+
 /// 列表弹窗的渲染：一组行 + 提示。行样式沿用面板惯例（`ui.selection` = 游标）。
 fn select_content(
     st: &crate::host::HostState,
     popup_id: u64,
     dlg: &NativeDialog,
+    area: (u16, u16),
 ) -> crate::types::Content {
     use crate::types::{CompNode, TextSpan};
 
     if dlg.kind == DialogKind::Panel {
-        return panel_content(st, popup_id, dlg);
+        return panel_content(st, popup_id, dlg, area);
     }
 
+    let width = dlg.width.min(area.0).max(1);
+    let height = dlg.height.min(area.1).max(1);
     let items = resolve_items(st, popup_id, dlg);
-    let sel = select_state(st, popup_id, items.len(), &dlg.initial_picked);
-    let body = (dlg.height as usize).saturating_sub(3).max(1);
+    let sel = clamped_select_state(st, popup_id, items.len(), &dlg.initial_picked);
+    let body = (height as usize).saturating_sub(3).max(1);
     let rows = list_rows(dlg, &items, &sel, body);
 
     let hint = if dlg.kind.multi() {
@@ -929,8 +959,8 @@ fn select_content(
             style: None,
         }],
         style: None,
-        width: Some(dlg.width),
-        height: Some(dlg.height),
+        width: Some(width),
+        height: Some(height),
         flex: None,
     })
 }
@@ -942,15 +972,18 @@ fn panel_content(
     st: &crate::host::HostState,
     popup_id: u64,
     dlg: &NativeDialog,
+    area: (u16, u16),
 ) -> crate::types::Content {
     use crate::types::{CompNode, TextSpan};
 
-    let inner_w = dlg.width.saturating_sub(2);
+    let width = dlg.width.min(area.0).max(1);
+    let height = dlg.height.min(area.1).max(1);
+    let inner_w = width.saturating_sub(2);
 
     let items = resolve_items(st, popup_id, dlg);
-    let sel = select_state(st, popup_id, items.len(), &dlg.initial_picked);
+    let sel = clamped_select_state(st, popup_id, items.len(), &dlg.initial_picked);
     // 内容区 = 外框高 - 边框(2) - 头部(1) - 脚注(1) - gap
-    let body = (dlg.height as usize).saturating_sub(4).max(1);
+    let body = (height as usize).saturating_sub(4).max(1);
     let rows = list_rows(dlg, &items, &sel, body);
 
     // 头部：插件自定义行优先，否则退化成"标题左 / status 右"
@@ -1020,8 +1053,8 @@ fn panel_content(
             style: None,
         }],
         style: None,
-        width: Some(dlg.width),
-        height: Some(dlg.height),
+        width: Some(width),
+        height: Some(height),
         flex: None,
     })
 }
