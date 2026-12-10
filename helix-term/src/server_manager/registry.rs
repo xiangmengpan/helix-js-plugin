@@ -195,32 +195,17 @@ impl Spec {
     }
 }
 
-/// 内置注册表(v1 子集)。配方为"惰性占位":下载源留空 = install 报"未配置"
-/// (避免无校验/误装);真实 URL/版本/校验是 OS 相关数据,经
-/// `[server-manager.registry.<name>]` config 扩展(T4)提供可跑源。
-/// M5→数据化:内置配方已迁至 `runtime/server-manager-builtin.toml`(改数据不改代码;
-/// 可在 config_dir/runtime/ 放同名文件整体覆盖,失败回退嵌入版本)。
+/// 内置注册表。配方为"惰性占位":下载源留空 = install 报"未配置"
+/// (避免无校验/误装);真实 URL/版本/校验由 `server-manager-recipes.toml`
+/// 的同名条目覆盖。
+///
+/// 方案 C：不再读取 `config_dir/runtime/server-manager-builtin.toml` 整文件覆盖；
+/// 单条覆盖走用户 recipes 文件，避免出现第二个隐藏来源。
 pub(crate) fn builtin_specs() -> Vec<Spec> {
-    // 优先 runtime_dirs 中的可覆盖数据文件;解析失败则回退编译期嵌入。
-    // 单测(cfg(test))只用嵌入副本:避免开发机 config_dir/runtime 的个人覆盖影响断言;
-    // 生产/集成仍允许整体覆盖。
-    let mut text = BUILTIN_RECIPES_TOML.to_string();
-    if !cfg!(test) {
-        for dir in helix_loader::runtime_dirs() {
-            let path = dir.join("server-manager-builtin.toml");
-            if let Ok(t) = std::fs::read_to_string(&path) {
-                if parse_builtin_recipes(&t).is_ok() {
-                    text = t;
-                    break;
-                }
-                log::warn!("{} 解析失败,回退嵌入内置配方", path.to_string_lossy());
-            }
-        }
-    }
-    parse_builtin_recipes(&text).expect("内置配方 TOML 解析失败")
+    parse_builtin_recipes(BUILTIN_RECIPES_TOML).expect("内置配方 TOML 解析失败")
 }
 
-/// 内置配方嵌入副本(packaging 兜底:runtime 目录缺失时仍可用)
+/// 内置配方嵌入副本
 const BUILTIN_RECIPES_TOML: &str = include_str!("../../../runtime/server-manager-builtin.toml");
 
 /// 解析内置配方文件:按 `order`(缺省向后)排序,保证 arsenal 行序稳定
