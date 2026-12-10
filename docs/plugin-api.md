@@ -308,10 +308,10 @@ helix.statusline_segment("dap", ctx);   // → 段函数结果，原样当段用
 
 ### 内容协议（Phase C）
 
-Phase B 把内容协议变成真正的 `pane -> ContentId` 内容表：`C-w b/c/x/X` 分别放入
-buffer、打开内容菜单、关闭 pane、销毁非 buffer 内容；核心不硬编码 `C-w g`/`C-w t`，
+Phase B 把内容协议变成真正的 `pane -> ContentId` 内容表：`C-w b/c/q/x/X` 分别放入
+buffer、打开内容菜单、关闭 pane、隐藏持久内容、销毁非 buffer 内容；核心不硬编码 `C-w g`/`C-w t`，
 terminal/filetree 通过 `helix.content.register_provider({id,title,kind,default_key,command})`
-注册 provider，未加载时对应键和菜单项不存在。`:pane-close`/`:content-close` 与 `:bc`
+注册 provider，未加载时对应键和菜单项不存在。`:pane-close`（关闭）/`:content-hide`（隐藏）/`:content-close`（销毁）与 `:bc`
 严格区分。
 
 Phase C 把内容表暴露给 JS：`helix.pane.content()` 查询当前内容，
@@ -898,7 +898,7 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 
 - `LayoutTree` 不再持有 `components: HashMap<u64, Box<dyn Component>>`，
   内容本体与元数据都在 `ContentRegistry`，pane 只保存 `ContentId`。
-- 内容可以没有 pane 指向（隐藏），例如关闭 pane 后的持久终端/面板。
+- 内容可以没有 pane 指向（隐藏）；目前只有原生终端声明 `PERSISTENT`，面板关闭即销毁。
 - buffer 仍是 `BufferLeaf` 显示的一个 `View`，不是 `Document`；`Document` 的生死由
   `:bc` / `:bc!` 管理。
 
@@ -907,12 +907,15 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 | 键 | 作用 |
 |---|---|
 | `C-w b` | 把当前 buffer 放进活动 pane（替换内容；旧 buffer 只关 View） |
+| `C-w q` | 关闭 pane：buffer 关 View，终端/面板销毁 |
+| `C-w o` | 最小化其它 pane（仅保留当前；`z` 还原） |
 | `C-w c` | 内容菜单：隐藏内容 + 当前可见非 buffer 内容 + 已注册 provider |
-| `C-w x` | 关闭 pane；buffer 只关 View，持久终端/面板隐藏 |
+| `C-w x` | 隐藏支持隐藏的内容（目前仅原生终端）；buffer 用 `C-w q` 关 View，panel 拒绝 |
 | `C-w X` | 销毁非 buffer 内容；buffer 拒绝并提示 `:bc` |
 
-`:pane-close` 等价于 `C-w x`，`:content-close` 等价于 `C-w X`。
-`C-w x` 不会杀掉 buffer：Document 仍在 bufferline 和 buffer picker 里，可用
+`:pane-close` 等价于 `C-w q`（关闭），`:content-hide` 等价于 `C-w x`（隐藏，不销毁），
+`:content-close` 等价于 `C-w X`（销毁）。
+buffer 的关闭用 `C-w q`：Document 仍在 bufferline 和 buffer picker 里，可用
 `C-w b` 放回新 pane。
 
 #### ContentProvider
@@ -1016,7 +1019,7 @@ helix.on("content-open", (doc, ev) => {
 | 操作 | 结果 |
 |---|---|
 | `:bc` / `:bc!` | 关闭 Document；所有显示它的 View/pane 内容清理；bufferline 移除 |
-| `C-w x` | 关闭 View/pane；buffer Document 保留，持久非 buffer 内容隐藏 |
+| `C-w x` | 隐藏持久内容（目前仅终端）；buffer/panel 拒绝，不偷偷销毁 |
 | `C-w X` | 销毁活动 pane 的非 buffer 内容；buffer 拒绝 |
 | provider 插件卸载 | 回收 provider；对应内容按 owner 销毁 |
 

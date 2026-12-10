@@ -87,8 +87,8 @@ async fn window_mode_close_minimize_zoom() -> anyhow::Result<()> {
     pump(&mut app, "<C-p>m<esc>").await?;
     assert!(app.compositor.layout_tree().zoomed().is_none(), "再 f 还原");
     // 关闭
-    pump(&mut app, "<C-p>x<esc>").await?;
-    assert!(!app.compositor.has_component(panel_type), "x 关闭面板叶子");
+    pump(&mut app, "<C-p>q<esc>").await?;
+    assert!(!app.compositor.has_component(panel_type), "q 关闭面板叶子");
     Ok(())
 }
 
@@ -185,12 +185,12 @@ async fn window_mode_fixed_leaf_immune() -> anyhow::Result<()> {
         app.compositor.layout_tree().is_fixed(fixed_id),
         "fixed 标记生效"
     );
-    // 模式内 x 不关闭 fixed 叶子
-    pump(&mut app, "<C-p>x<esc>").await?;
+    // 模式内 q 不关闭 fixed 叶子
+    pump(&mut app, "<C-p>q<esc>").await?;
     let panel_type = std::any::type_name::<helix_term::ui::PluginPanel>();
     assert!(
         app.compositor.has_component(panel_type),
-        "fixed 叶子不被 x 关闭"
+        "fixed 叶子不被 q 关闭"
     );
     // dump 输出 fixed 字段
     let dump = app.compositor.layout_tree().dump();

@@ -1611,20 +1611,16 @@ impl Compositor {
         Ok(())
     }
 
-    /// `C-w x`：关闭活动 pane。buffer 只关 View；持久终端/面板只隐藏，pane 消失。
+    /// `C-w x`：隐藏支持隐藏的内容（目前只有原生终端）。
+    /// buffer 关闭请用 `C-w q`；panel 等非持久内容拒绝隐藏。
     pub fn hide_active_pane(
         &mut self,
         editor: &mut Editor,
-        mut js: Option<&mut helix_js::host::JsHost>,
+        js: Option<&mut helix_js::host::JsHost>,
     ) {
         let pane = self.main_tree.active();
         if pane == 0 {
             editor.set_status("主编辑器 pane 不能关闭");
-            return;
-        }
-        if self.main_tree.is_rail(pane) {
-            self.close_rail(pane, js.as_deref_mut());
-            self.sync_editor_focus(editor);
             return;
         }
         let kind = self.main_tree.content_kind_of(pane);
@@ -1635,10 +1631,10 @@ impl Compositor {
         });
         match kind {
             Some(crate::ui::displayable::ContentKind::Buffer) => {
-                self.remove_buffer_leaf(editor, pane, js);
+                editor.set_status("buffer 不支持隐藏；C-w q 关闭 View（文档留在 bufferline）");
             }
             Some(crate::ui::displayable::ContentKind::Editor) => {
-                editor.set_status("主编辑器 pane 不能关闭");
+                editor.set_status("主编辑器 pane 不能隐藏");
             }
             Some(_) if persistent => {
                 self.main_tree.detach_pane(pane);
@@ -1648,8 +1644,7 @@ impl Compositor {
                 editor.set_status("内容已隐藏；C-w c 可恢复（C-w X 才会销毁）");
             }
             Some(_) => {
-                self.remove_leaf(pane, js);
-                self.sync_editor_focus(editor);
+                editor.set_status("当前内容不支持隐藏；C-w q 关闭，C-w X 销毁");
             }
             None => {}
         }
@@ -3017,23 +3012,17 @@ impl Compositor {
     pub fn only_active_leaf(
         &mut self,
         editor: &mut Editor,
-        mut js: Option<&mut helix_js::host::JsHost>,
+        js: Option<&mut helix_js::host::JsHost>,
     ) {
         let active = self.main_tree.active();
-        let ids = self.main_tree.leaf_ids();
-        for id in ids {
-            if id == active {
-                continue;
-            }
-            // 主编辑器叶子(id=0)不能被 remove；最小化它，让活动叶占满区域。
-            if id == 0 {
-                self.main_tree.set_minimized(0, true);
-            } else {
-                self.close_leaf_clean(editor, id, js.as_deref_mut());
+        for id in self.main_tree.leaf_ids() {
+            if id != active {
+                self.main_tree.set_minimized(id, true);
             }
         }
         self.sync_editor_focus(editor);
         self.sync_layout_cache(js);
+        editor.set_status("其它 pane 已最小化（z 还原）");
     }
 
     /// 在 Pane 模式里执行一条 commands 层命令（用于上游 `f`/`F` 的 goto-file split）。
@@ -3081,6 +3070,10 @@ impl Compositor {
             return;
         }
         let a = self.main_tree.active();
+        if a == 0 {
+            editor.set_status("主编辑器 pane 不能关闭");
+            return;
+        }
         if a != 0 {
             if self.main_tree.is_rail(a) {
                 self.close_rail(a, js.as_deref_mut());

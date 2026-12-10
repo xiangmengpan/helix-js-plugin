@@ -241,7 +241,7 @@ async fn pane_mode_stack_and_rotate() -> anyhow::Result<()> {
     );
 
     // 关掉锚 → 组解散,剩余成员恢复为普通 pane
-    pump(&mut app, "<C-p>x").await?;
+    pump(&mut app, "<C-p>q").await?;
     assert!(
         !app.compositor.layout_tree().is_stacked(0),
         "摘掉成员 → 组解散"

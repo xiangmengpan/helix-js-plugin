@@ -6,7 +6,8 @@
 | `:quit!`, `:q!` | Force close the current view, ignoring unsaved changes. |
 | `:open`, `:o`, `:edit`, `:e` | Open a file from disk into the current view. |
 | `:buffer-close`, `:bc`, `:bclose` | Close the current buffer. |
-| `:pane-close` | Close the active pane; persistent content is hidden, buffer documents stay open. |
+| `:pane-close` | Close the active pane (buffer view closes, terminal/panel is destroyed). Use :content-hide to keep a terminal. |
+| `:content-hide` | Hide the active persistent content (native terminal); buffers/panels are refused. |
 | `:content-close` | Destroy the active non-buffer content; buffers must use :buffer-close. |
 | `:buffer-close!`, `:bc!`, `:bclose!` | Close the current buffer forcefully, ignoring unsaved changes. |
 | `:buffer-close-others`, `:bco`, `:bcloseother` | Close all buffers but the currently focused one. |

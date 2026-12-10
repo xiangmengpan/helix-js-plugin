@@ -274,12 +274,12 @@ async fn test_reload_all_with_split_jumplist() -> anyhow::Result<()> {
         .with_file(file.path(), None)
         .build()?;
 
-    // 叶模型:窗口切换/关闭走 window mode;末段 C-p x 关闭 BufferLeaf,
+    // 叶模型:窗口切换/关闭走 window mode;末段 C-p q 关闭 BufferLeaf,
     // 等价原 wq——同样触发被关 view 的 doc_revisions 同步(核心不 panic)。
     pump(&mut app, ":hsplit<ret>]<space>%2Gms/:rla<ret>%J").await?;
     helpers::assert_status_not_error(&app.editor);
     // 关闭 BufferLeaf(活动叶=下侧新叶):触发被关 view 的 doc_revisions 同步
-    pump(&mut app, "<C-p>x<esc>").await?;
+    pump(&mut app, "<C-p>q<esc>").await?;
     helpers::assert_status_not_error(&app.editor);
     let (_, doc) = current_ref!(app.editor);
     assert_eq!(

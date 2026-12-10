@@ -47,9 +47,22 @@ async fn pane_close_keeps_buffer_document_and_x_refuses_buffer() -> anyhow::Resu
         .values()
         .any(|d| d.path() == Some(path.as_path())));
 
-    // C-p x：只关 View，Document 仍在 bufferline。
+    // C-p x：buffer 不支持隐藏，不应偷偷关掉。
     pump(&mut app, "<esc>").await?;
     pump(&mut app, "<C-p>x").await?;
+    assert_eq!(
+        app.compositor.layout_tree().active(),
+        1,
+        "x 不应关闭 buffer 叶"
+    );
+    let status = status_text(&app);
+    assert!(
+        status.contains("不支持隐藏"),
+        "buffer x 应明确拒绝，实际: {status:?}"
+    );
+
+    // C-p q：只关 View，Document 仍在 bufferline。
+    pump(&mut app, "q").await?;
     assert_eq!(
         app.compositor.layout_tree().active(),
         0,
@@ -543,7 +556,7 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
     );
 
     // 清理：关闭目标 pane，A 仍由 pane1 显示，B 仍在 bufferline。
-    pump(&mut app, "<esc><C-p>x").await?;
+    pump(&mut app, "<esc><C-p>q").await?;
     assert_eq!(app.compositor.layout_tree().leaf_ids(), vec![0, first_leaf]);
     assert_eq!(
         app.editor.tree.views().count(),

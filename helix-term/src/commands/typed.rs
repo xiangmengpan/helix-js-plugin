@@ -3555,6 +3555,20 @@ fn pane_close(
         return Ok(());
     }
     crate::job::dispatch_blocking(|editor, compositor, js| {
+        compositor.close_active_leaf(editor, js);
+    });
+    Ok(())
+}
+
+fn content_hide(
+    _cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::job::dispatch_blocking(|editor, compositor, js| {
         compositor.hide_active_pane(editor, js);
     });
     Ok(())
@@ -4264,8 +4278,16 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "pane-close",
         aliases: &[],
-        doc: "Close the active pane; persistent content is hidden, buffer documents stay open.",
+        doc: "Close the active pane (buffer view closes, terminal/panel is destroyed). Use :content-hide to keep a terminal.",
         fun: pane_close,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
+        name: "content-hide",
+        aliases: &[],
+        doc: "Hide the active persistent content (native terminal); buffers/panels are refused.",
+        fun: content_hide,
         completer: CommandCompleter::none(),
         signature: Signature::DEFAULT,
     },

@@ -58,9 +58,9 @@ async fn vsplit_creates_controllable_same_doc_leaf() -> anyhow::Result<()> {
 
     // 5) 清理:模式内聚焦右叶(l)再 x 关闭 → 回 1 叶;doc 不被关闭(remove_empty_scratch
     //    经 tree.traverse 仍见 leaf0 的 view 显示同一 doc)
-    pump(&mut app, "<C-p>lx<esc>").await?;
+    pump(&mut app, "<C-p>lq<esc>").await?;
     let types = app.compositor.layout_tree().leaf_types();
-    assert_eq!(types.len(), 1, "x 关闭 BufferLeaf 后回单叶: {types:?}");
+    assert_eq!(types.len(), 1, "q 关闭 BufferLeaf 后回单叶: {types:?}");
     assert_eq!(app.editor.documents.len(), 1, "关闭一叶不关文档");
     // 关闭后编辑仍命中该 doc(leaf0)
     pump(&mut app, "izzz<esc>").await?;
@@ -187,7 +187,7 @@ async fn split_close_stress_no_panic() -> anyhow::Result<()> {
         pump(&mut app, "i<esc>").await?; // BufferLeaf 活动,进/退 insert 保状态干净
         pump(&mut app, "<C-p>k<esc>").await?; // 聚焦原叶
         pump(&mut app, "gg").await?;
-        pump(&mut app, "<C-p>j<esc>x<esc>").await?; // 聚焦下叶并关闭
+        pump(&mut app, "<C-p>j<esc>q<esc>").await?; // 聚焦下叶并关闭
         let _ = i;
     }
     pump(&mut app, "gg<esc>").await?;
@@ -208,7 +208,7 @@ async fn closing_scratch_leaf_drops_orphan_scratch_doc() -> anyhow::Result<()> {
     pump(&mut app, "<C-p>n<esc>").await?;
     assert_eq!(app.editor.documents.len(), 2, "scratch + a.txt");
     // 关闭承载空 scratch 的叶(BufferLeaf 活动)→ scratch 文档应随之销毁(无其他 view 引用)
-    pump(&mut app, "<C-p>x<esc>").await?;
+    pump(&mut app, "<C-p>q<esc>").await?;
     assert_eq!(
         app.editor.documents.len(),
         1,
@@ -218,7 +218,7 @@ async fn closing_scratch_leaf_drops_orphan_scratch_doc() -> anyhow::Result<()> {
     pump(&mut app, "<C-p>n<esc>").await?;
     pump(&mut app, "idata<esc>").await?; // scratch 写内容 → modified
     assert_eq!(app.editor.documents.len(), 2);
-    pump(&mut app, "<C-p>x<esc>").await?;
+    pump(&mut app, "<C-p>q<esc>").await?;
     assert_eq!(
         app.editor.documents.len(),
         2,
