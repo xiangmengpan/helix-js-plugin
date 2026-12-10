@@ -151,7 +151,7 @@ async fn pane_mode_float_toggle_and_pin() -> anyhow::Result<()> {
     split_right_panel(&mut app); // active = 1
     assert_eq!(app.compositor.layout_tree().floating(), None, "初始不浮动");
 
-    pump(&mut app, "<C-p>w").await?;
+    pump(&mut app, "<C-p>e").await?;
     assert_eq!(
         app.compositor.layout_tree().floating(),
         Some(1),
@@ -178,7 +178,7 @@ async fn pane_mode_float_toggle_and_pin() -> anyhow::Result<()> {
 async fn float_keys_resize_and_move_the_float() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
     split_right_panel(&mut app);
-    pump(&mut app, "<C-p>w").await?;
+    pump(&mut app, "<C-p>e").await?;
 
     let before = app.compositor.layout_tree().floats();
     let (w0, h0, x0, y0) = (before[0].w, before[0].h, before[0].x, before[0].y);
@@ -212,7 +212,7 @@ async fn pane_mode_stack_and_rotate() -> anyhow::Result<()> {
     assert_eq!(app.compositor.layout_tree().active(), 1);
 
     // 锚 = 活动叶(1),所以组是 [1, 0]
-    pump(&mut app, "<C-p>s").await?;
+    pump(&mut app, "<C-p>S").await?;
     assert!(
         app.compositor.layout_tree().is_stacked(1),
         "s 建组,锚 = 活动叶"
@@ -233,7 +233,7 @@ async fn pane_mode_stack_and_rotate() -> anyhow::Result<()> {
     assert_eq!(app.compositor.layout_tree().stack_members(1), vec![1, 0]);
 
     // 已在组里 → 幂等
-    pump(&mut app, "s").await?;
+    pump(&mut app, "S").await?;
     assert_eq!(
         app.compositor.layout_tree().stack_members(1),
         vec![1, 0],
@@ -980,7 +980,7 @@ async fn stack_a_leaf_with_a_group_and_rotate() -> anyhow::Result<()> {
         Some(helix_term::ui::layout::NodeKind::Group)
     );
 
-    pump(&mut app, "s").await?; // 与组建堆叠
+    pump(&mut app, "S").await?; // 与组建堆叠
     assert!(app.compositor.layout_tree().is_stacked(0));
     assert_eq!(app.compositor.layout_tree().stack_members(0), vec![0, grp]);
     render_rows(&mut app, area);
@@ -1063,6 +1063,79 @@ async fn focus_scope_group_does_not_cross_group_boundary() -> anyhow::Result<()>
         app2.compositor.layout_tree().active(),
         0,
         "focus-scope=geometry：跨到组外的 0"
+    );
+    Ok(())
+}
+
+/// 上游 Window 键对齐：`s` 下分、`q` 关闭、`w` rotate、`e` 浮动。
+#[tokio::test(flavor = "multi_thread")]
+async fn pane_mode_upstream_window_keys() -> anyhow::Result<()> {
+    let mut app = AppBuilder::new().build()?;
+    split_right_panel(&mut app); // 0 | 1, active = 1
+    assert_eq!(app.compositor.layout_tree().active(), 1);
+    assert_eq!(app.compositor.layout_tree().leaf_ids().len(), 2);
+
+    pump(&mut app, "<C-w>s").await?; // 下分
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids().len(),
+        3,
+        "C-w s 应下分"
+    );
+
+    pump(&mut app, "q").await?; // 关闭活动叶(仍在 Pane 模式)
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids().len(),
+        2,
+        "C-w q 应关闭活动叶"
+    );
+
+    let before = app.compositor.layout_tree().active();
+    pump(&mut app, "w").await?; // rotate
+    assert_ne!(
+        app.compositor.layout_tree().active(),
+        before,
+        "C-w w 应切到下一个窗口"
+    );
+
+    let before_float = app.compositor.layout_tree().floating();
+    pump(&mut app, "e").await?; // 浮动/收回
+    assert_ne!(
+        app.compositor.layout_tree().floating(),
+        before_float,
+        "C-w e 应切换浮动态"
+    );
+    Ok(())
+}
+
+/// 上游 `o`（only）与 `t`（transpose）。
+#[tokio::test(flavor = "multi_thread")]
+async fn pane_mode_only_and_transpose() -> anyhow::Result<()> {
+    let mut app = AppBuilder::new().build()?;
+    split_right_panel(&mut app); // 0 | 1, active = 1
+    let area = app.compositor.area();
+    render_rows(&mut app, area);
+    let left = app.compositor.layout_tree().leaf_rect(0).expect("0 有几何");
+    let right = app.compositor.layout_tree().leaf_rect(1).expect("1 有几何");
+    assert!(left.x < right.x && left.y == right.y, "初始左右分屏");
+
+    pump(&mut app, "<C-w>t").await?;
+    render_rows(&mut app, area);
+    let top = app.compositor.layout_tree().leaf_rect(0).expect("0 有几何");
+    let bottom = app.compositor.layout_tree().leaf_rect(1).expect("1 有几何");
+    assert!(
+        top.y < bottom.y && top.x == bottom.x,
+        "C-w t 应交换切分方向（上下）"
+    );
+
+    pump(&mut app, "o").await?; // only 保留活动叶
+    assert_eq!(
+        app.compositor.layout_tree().active(),
+        1,
+        "C-w o 后活动叶不变"
+    );
+    assert!(
+        app.compositor.layout_tree().minimized_ids().contains(&0),
+        "主编辑器叶子应让位（本 fork 不能 remove id=0）"
     );
     Ok(())
 }

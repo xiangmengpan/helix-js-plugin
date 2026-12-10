@@ -464,7 +464,7 @@ async fn which_key_plugin_zh_hints() -> anyhow::Result<()> {
     let rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 120, 30));
     let joined = rows.join("\n");
     assert!(
-        joined.contains("焦") && joined.contains("化"),
+        joined.contains("焦") && joined.contains("rotate"),
         "Pane 模式中文键位表: {joined:?}"
     );
     // space G → DAP 子菜单。引擎里它的标题是 "Debug (experimental)"(default.rs),

@@ -82,9 +82,9 @@ async fn window_mode_close_minimize_zoom() -> anyhow::Result<()> {
     );
     // 回面板叶子,最大化往返
     pump(&mut app, "<C-p>l<esc>").await?;
-    pump(&mut app, "<C-p>f<esc>").await?;
+    pump(&mut app, "<C-p>m<esc>").await?;
     assert!(app.compositor.layout_tree().zoomed() == Some(1), "f 最大化");
-    pump(&mut app, "<C-p>f<esc>").await?;
+    pump(&mut app, "<C-p>m<esc>").await?;
     assert!(app.compositor.layout_tree().zoomed().is_none(), "再 f 还原");
     // 关闭
     pump(&mut app, "<C-p>x<esc>").await?;
@@ -330,9 +330,9 @@ async fn zoom_unzoom_restores_tree_render() -> anyhow::Result<()> {
         Box::new(PluginPanel::new(1, PanelSide::Right, false)),
         None,
     );
-    pump(&mut app, "<C-p>f<esc>").await?;
+    pump(&mut app, "<C-p>m<esc>").await?;
     assert_eq!(app.compositor.layout_tree().zoomed(), Some(1));
-    pump(&mut app, "<C-p>f<esc>").await?;
+    pump(&mut app, "<C-p>m<esc>").await?;
     assert!(app.compositor.layout_tree().zoomed().is_none());
     let rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 120, 30));
     let r0 = &rows[0];
@@ -407,17 +407,18 @@ async fn window_mode_creates_splits_v_s_n() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cw_prefix_toggles_pane_mode() -> anyhow::Result<()> {
+async fn cw_prefix_enters_pane_and_rotates_inside() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
     pump(&mut app, "<C-w>").await?;
     assert_eq!(app.compositor.pane_mode(), PaneMode::Pane, "C-w 进 Pane");
-    pump(&mut app, "<esc>").await?;
-    assert_eq!(app.compositor.pane_mode(), PaneMode::Normal, "Esc 退模式");
-    pump(&mut app, "<C-w><C-w>").await?;
+    // 上游语义：模式内 C-w 是 rotate，不是退出。
+    pump(&mut app, "<C-w>").await?;
     assert_eq!(
         app.compositor.pane_mode(),
-        PaneMode::Normal,
-        "模式内再按 C-w 退出"
+        PaneMode::Pane,
+        "模式内 C-w 应保持 Pane（rotate）"
     );
+    pump(&mut app, "<esc>").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Normal, "Esc 退模式");
     Ok(())
 }

@@ -653,6 +653,17 @@ impl Compositor {
             if allow_prefix && !terminal_insert && self.handle_legacy_pane_prefix(*key, cx) {
                 return true;
             }
+            // 上游 `C-w` 在 Window 模式内是 rotate；这里显式保留该语义。
+            // 退出改 Esc/Enter；`C-p` 兼容别名仍可同键进出。
+            if allow_prefix
+                && !terminal_insert
+                && self.pane_mode == PaneMode::Pane
+                && key.modifiers.contains(KeyModifiers::CONTROL)
+                && key.code == KeyCode::Char('w')
+            {
+                self.pane_cycle_or_stack(true, cx);
+                return true;
+            }
             match crate::input_router::plan_layered(
                 self.pane_mode,
                 cx.editor.is_debug_paused(),
@@ -2805,6 +2816,7 @@ impl Compositor {
                 self.put_current_buffer_in_pane(cx.editor, cx.js.as_deref_mut());
             }
             Some('c') => self.open_content_menu(cx),
+            Some('q') => self.window_mode_close(cx),
             Some('x') => {
                 let layer_ui = self.layers.iter().any(|l| {
                     let t = l.type_name();
@@ -2818,7 +2830,19 @@ impl Compositor {
                 }
             }
             Some('X') => self.kill_active_content(cx.editor, cx.js.as_deref_mut()),
-            Some('f') => self.window_mode_zoom(cx.js.as_deref_mut()),
+            Some('o') => self.only_active_leaf(cx.editor, cx.js.as_deref_mut()),
+            Some('t') => {
+                if self.main_tree.transpose_active() {
+                    self.sync_layout_cache(cx.js.as_deref_mut());
+                }
+            }
+            Some('f') => {
+                self.run_command_in_pane(crate::commands::MappableCommand::goto_file_hsplit, cx)
+            }
+            Some('F') => {
+                self.run_command_in_pane(crate::commands::MappableCommand::goto_file_vsplit, cx)
+            }
+            Some('m') => self.window_mode_zoom(cx.js.as_deref_mut()),
             Some('z') => self.window_mode_minimize(cx.js.as_deref_mut()),
             Some('r') => self.set_pane_prefix(PanePrefix::Resize, cx),
             Some('y') => self.set_pane_prefix(PanePrefix::Scroll, cx),
@@ -2839,12 +2863,13 @@ impl Compositor {
                     cx.editor.set_status("按标签聚焦 pane，Esc 取消");
                 }
             }
-            Some('w') | Some('e') => {
+            Some('w') => self.pane_cycle_or_stack(true, cx),
+            Some('e') => {
                 let id = self.main_tree.active();
                 self.main_tree.float_toggle(id);
                 let now = self.main_tree.is_leaf_floating(id);
                 cx.editor.set_status(if now {
-                    "浮动 pane(再按 w/e 收回平铺)".to_string()
+                    "浮动 pane(再按 e 收回平铺)".to_string()
                 } else {
                     "已收回平铺".to_string()
                 });
@@ -2863,7 +2888,8 @@ impl Compositor {
                     cx.editor.set_status("pin 只对浮动 pane 有意义(w/e 先浮动)");
                 }
             }
-            Some('s') => {
+            Some('s') => self.window_mode_split('s', cx),
+            Some('S') => {
                 let id = self.main_tree.active();
                 if self.main_tree.stack_new_with_sibling(id).is_some() {
                     self.sync_layout_cache(cx.js.as_deref_mut());
@@ -2985,6 +3011,49 @@ impl Compositor {
     /// 否则关闭布局树活动叶子(编辑器叶子 id=0 不可关)。
     fn window_mode_close(&mut self, cx: &mut Context) {
         self.close_active_leaf(cx.editor, cx.js.as_deref_mut());
+    }
+
+    /// 只保留活动叶（上游 `wonly`）。
+    pub fn only_active_leaf(
+        &mut self,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) {
+        let active = self.main_tree.active();
+        let ids = self.main_tree.leaf_ids();
+        for id in ids {
+            if id == active {
+                continue;
+            }
+            // 主编辑器叶子(id=0)不能被 remove；最小化它，让活动叶占满区域。
+            if id == 0 {
+                self.main_tree.set_minimized(0, true);
+            } else {
+                self.close_leaf_clean(editor, id, js.as_deref_mut());
+            }
+        }
+        self.sync_editor_focus(editor);
+        self.sync_layout_cache(js);
+    }
+
+    /// 在 Pane 模式里执行一条 commands 层命令（用于上游 `f`/`F` 的 goto-file split）。
+    fn run_command_in_pane(&mut self, cmd: crate::commands::MappableCommand, cx: &mut Context) {
+        let callbacks = {
+            let mut command_cx = crate::commands::Context {
+                register: None,
+                count: None,
+                editor: cx.editor,
+                callback: Vec::new(),
+                on_next_key_callback: None,
+                jobs: cx.jobs,
+                js: cx.js.as_deref_mut(),
+            };
+            cmd.execute(&mut command_cx);
+            command_cx.callback
+        };
+        for callback in callbacks {
+            callback(self, cx);
+        }
     }
 
     /// 关闭活动叶；供 Pane 模式 `x` 与上游 `wclose` 共用。

@@ -38,10 +38,10 @@
 
 | 模式 | 前缀 | 模式内键 |
 |---|---|---|
-| **Pane** | `C-w` | `h j k l` 聚焦 · `H J K L` 交换(浮窗则平移) · `p`/`P`/`Tab` 切下一个/上一个窗 · `n` 新 scratch 分屏 · `d` 下分 · `v` 右分 · `D`/`R` 在整个区域上切(贴底/贴右) · `r` resize 子前缀 · `y` scroll 子前缀 · `=` 均分 · `a` 标签聚焦 · `T` 整宽终端 · `b` 当前 buffer 放入此 pane · `c` 内容菜单 · `x` 关闭/隐藏 · `X` 销毁非 buffer 内容 · `f` 全屏 · `z` 最小化 · `w`/`e` 浮动/收回 · `i` pin · `s` 与兄弟窗堆叠 |
+| **Pane** | `C-w` | `h j k l` 聚焦 · `H J K L` 交换(浮窗则平移) · `w` rotate · `p`/`P`/`Tab` 切下一个/上一个窗 · `s` 下分 · `v` 右分 · `S` 与兄弟窗堆叠 · `n` 新 scratch 分屏 · `D`/`R` 在整个区域上切(贴底/贴右) · `q` 关闭 · `o` 只保留当前 pane · `t` 交换切分方向 · `f`/`F` goto file 下分/右分 · `r` resize 子前缀 · `y` scroll 子前缀 · `=` 均分 · `a` 标签聚焦 · `T` 整宽终端 · `b` 当前 buffer 放入此 pane · `c` 内容菜单 · `x` 关闭/隐藏 · `X` 销毁非 buffer 内容 · `m` 全屏 · `z` 最小化 · `e` 浮动/收回 · `i` pin |
 | **Locked** | `C-g` | 除 `C-g` 外全部按键原样交给当前窗口 |
 
-- `Enter` / `Esc` / `C-w` 退模式：`Enter` = **进入当前窗格**（焦点留在 `h j k l` 刚选中的窗口，直接继续编辑）；
+- `Enter` / `Esc` 退模式（Pane 内 `C-w` 是 rotate；`C-p` 仍是兼容的进/出别名）：`Enter` = **进入当前窗格**（焦点留在 `h j k l` 刚选中的窗口，直接继续编辑）；
   状态栏显示 `PANE` / `LOCKED`，并有中文键位提示
 - Pane 内按 `r` 进入 resize 子前缀（`hjkl` 增大、`HJKL` 减小、`=`/`+`/`-` 调整），
   按 `y` 进入 scroll 子前缀（`j`/`k` 3 行、`d`/`u` 半页、`f`/`b` 整页、`PgUp`/`PgDn`）。
@@ -157,7 +157,7 @@ helix.pane.zoom(id); helix.pane.unzoom();
 helix.pane.minimize(id, true); helix.pane.equalize(id); helix.pane.fix(id, true);
 helix.pane.float(id); helix.pane.embed(id); helix.pane.raise(id); helix.pane.pin(id, true);
 
-// ── stack.*(`C-w s` 的编程接口;**组恒为 2 个 pane**)──
+// ── stack.*(`C-w S` 的编程接口;**组恒为 2 个 pane**)──
 helix.stack.list();                   // → [{anchor, members}]
 helix.stack.create(id);               // 与**兄弟窗**建组(非兄弟 = 无效操作)
 helix.stack.activate(id, member);     // 让 member 成为当前显示的那个

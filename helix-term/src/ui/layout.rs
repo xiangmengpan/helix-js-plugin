@@ -1298,6 +1298,41 @@ impl LayoutTree {
     }
 
     /// 这个 id 在树里是什么（叶子 / 组 / 不存在）。
+    /// 交换活动叶所属最近组的切分方向（上游 `transpose_view`）。
+    pub fn transpose_active(&mut self) -> bool {
+        fn path(node: &LayoutNode, target: u64, out: &mut Vec<u64>) -> bool {
+            match node {
+                LayoutNode::Leaf { id } => *id == target,
+                LayoutNode::Split {
+                    id, first, second, ..
+                } => {
+                    if path(first, target, out) || path(second, target, out) {
+                        out.push(*id);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        }
+        let active = self.active();
+        let mut path_ids = Vec::new();
+        if !path(&self.root, active, &mut path_ids) {
+            return false;
+        }
+        let Some(group_id) = path_ids.first().copied() else {
+            return false;
+        };
+        let Some(LayoutNode::Split { dir, .. }) = find_node_mut(&mut self.root, group_id) else {
+            return false;
+        };
+        *dir = match *dir {
+            SplitDir::H => SplitDir::V,
+            SplitDir::V => SplitDir::H,
+        };
+        true
+    }
+
     pub fn node_kind(&self, id: u64) -> Option<NodeKind> {
         match find_node(&self.root, id)? {
             LayoutNode::Leaf { .. } => Some(NodeKind::Leaf),

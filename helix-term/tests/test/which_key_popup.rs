@@ -153,8 +153,8 @@ async fn which_key_popup_keeps_pane_mode() -> anyhow::Result<()> {
         "Esc 应回到 Pane 主表"
     );
 
-    // 再按 C-w 才退出 Pane。
-    pump(&mut app, "<C-w>").await?;
+    // C-w 在 Pane 内是 rotate；退出用兼容别名 C-p（或 Esc）。
+    pump(&mut app, "<C-p>").await?;
     assert_eq!(app.compositor.pane_mode(), PaneMode::Normal);
     Ok(())
 }

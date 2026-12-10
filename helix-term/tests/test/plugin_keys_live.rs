@@ -97,8 +97,8 @@ async fn which_key_cw_shows_pane_hints() -> anyhow::Result<()> {
         "C-w 应显示 Pane 中文提示: {screen:?}"
     );
     assert!(
-        !compact.contains("下一个窗口"),
-        "C-w 不应再显示 Window 菜单: {screen:?}"
+        compact.contains("rotate") && !compact.contains("Window"),
+        "C-w 应显示 Pane 表而不是 Window 菜单: {screen:?}"
     );
     pump(&mut app, "<esc>").await?;
     Ok(())

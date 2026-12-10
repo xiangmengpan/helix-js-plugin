@@ -41,10 +41,10 @@ mode's own prefix returns to Normal.**
 
 | Mode | Prefix | Keys inside |
 |---|---|---|
-| **Pane** | `C-w` | `h j k l` focus · `H J K L` swap (a floating pane is nudged instead) · `p`/`P`/`Tab` cycle panes/stack · `n` new scratch split · `d` down split · `v` right split · `D`/`R` split the whole area (bottom/right) · `r` resize prefix · `y` scroll prefix · `=` equalize · `a` jump-label focus · `T` full-width terminal · `b` put current buffer in this pane · `c` content menu · `x` close/hide · `X` destroy non-buffer content · `f` fullscreen · `z` minimize · `w`/`e` float/unfloat · `i` pin · `s` stack with sibling |
+| **Pane** | `C-w` | `h j k l` focus · `H J K L` swap (a floating pane is nudged instead) · `w` rotate · `p`/`P`/`Tab` cycle panes/stack · `s` down split · `v` right split · `S` stack with sibling · `n` new scratch split · `D`/`R` split the whole area (bottom/right) · `q` close · `o` only this pane · `t` transpose split · `f`/`F` goto file down/right split · `r` resize prefix · `y` scroll prefix · `=` equalize · `a` jump-label focus · `T` full-width terminal · `b` put current buffer in this pane · `c` content menu · `x` close/hide · `X` destroy non-buffer content · `m` fullscreen · `z` minimize · `e` float/unfloat · `i` pin |
 | **Locked** | `C-g` | every key except `C-g` goes straight to the focused pane |
 
-- `Enter` / `Esc` / `C-w` exits a mode; the statusline shows `PANE` / `LOCKED` plus a Chinese keymap hint
+- `Enter` / `Esc` exits a mode (`C-w` inside Pane is rotate; `C-p` remains a legacy enter/exit alias); the statusline shows `PANE` / `LOCKED` plus a Chinese keymap hint
 - Inside Pane, `r` enters the resize sub-prefix (`hjkl` grow, `HJKL` shrink, `=`/`+`/`-` adjust)
   and `y` enters the scroll sub-prefix (`j`/`k` 3 lines, `d`/`u` half page, `f`/`b` page, `PgUp`/`PgDn`).
   The old top-level `C-n` / `C-y` entries are gone; `C-h` only remains as a compatibility enter/exit key.
@@ -173,7 +173,7 @@ helix.pane.zoom(id); helix.pane.unzoom();
 helix.pane.minimize(id, true); helix.pane.equalize(id); helix.pane.fix(id, true);
 helix.pane.float(id); helix.pane.embed(id); helix.pane.raise(id); helix.pane.pin(id, true);
 
-// ── stack.* (programmatic side of `C-w s`; groups are always **two** panes) ──
+// ── stack.* (programmatic side of `C-w S`; groups are always **two** panes) ──
 helix.stack.list();                   // → [{anchor, members}]
 helix.stack.create(id);               // stack with the **sibling** pane (non-sibling = no-op)
 helix.stack.activate(id, member);     // make `member` the shown one
