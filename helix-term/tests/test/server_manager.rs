@@ -853,9 +853,12 @@ async fn managed_attach_applies_at_startup() -> anyhow::Result<()> {
 
     let dir = tempfile::tempdir()?;
     let managed = dir.path().join("managed");
-    let bin_dir = managed.join("bin");
-    std::fs::create_dir_all(&bin_dir)?;
-    let bin = bin_dir.join("demo-bin");
+    std::fs::create_dir_all(&managed)?;
+
+    // 本机 PATH 里的工具（不是受管安装）：只有 recipes 里的 attach-local = true 才会挂接。
+    let local_bin_dir = dir.path().join("localbin");
+    std::fs::create_dir_all(&local_bin_dir)?;
+    let bin = local_bin_dir.join("demo-bin");
     std::fs::write(&bin, "#!/bin/sh\nexit 0\n")?;
     #[cfg(unix)]
     {
@@ -863,10 +866,17 @@ async fn managed_attach_applies_at_startup() -> anyhow::Result<()> {
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
     }
 
-    let cfg = dir.path().join("sm-config.toml");
+    // 关键：**没有 config.toml**（SM_SERVER_CONFIG 指向一个空文件），
+    // 设置与配方都只来自 server-manager-recipes.toml。
+    let empty_cfg = dir.path().join("config.toml");
+    std::fs::write(&empty_cfg, "")?;
+    let recipes = dir.path().join("server-manager-recipes.toml");
     std::fs::write(
-        &cfg,
+        &recipes,
         r#"
+[server-manager]
+attach-local = true
+
 [server-manager.registry.demo-bin]
 kind = "lsp"
 languages = ["meson"]
@@ -879,9 +889,9 @@ description = "attach test fixture"
 
     let _env = [
         EnvGuard::new("SM_MANAGED_DIR", managed.to_string_lossy().into_owned()),
-        EnvGuard::new("SM_SERVER_CONFIG", cfg.to_string_lossy().into_owned()),
-        EnvGuard::new("SM_SERVER_RECIPES", String::new()),
-        EnvGuard::new("SM_PATH", String::new()),
+        EnvGuard::new("SM_SERVER_CONFIG", empty_cfg.to_string_lossy().into_owned()),
+        EnvGuard::new("SM_SERVER_RECIPES", recipes.to_string_lossy().into_owned()),
+        EnvGuard::new("SM_PATH", local_bin_dir.to_string_lossy().into_owned()),
         EnvGuard::new("SM_TEST_ATTACH", "1".to_string()),
     ];
 
