@@ -13,6 +13,7 @@
 //! `SurfaceOpts` 或调用方显式传入。这样加第四个 JS 组件时,复制的是"调用顺序",不是 200 行。
 
 use helix_view::graphics::Rect;
+use helix_view::input::{MouseEvent, MouseEventKind};
 
 use crate::commands::typed::{
     apply_cursor_requests, apply_plugin_decorations, apply_plugin_edits, apply_ui_requests,
@@ -59,6 +60,16 @@ pub(crate) struct JsSurface {
     pub focusables: Vec<String>,
     /// 最近一次布局出的行(按 viewport 裁好)
     pub lines: Vec<StyledLine>,
+    /// 最近一次 render 的组件树（鼠标命中用；行 API / draw ops ⇒ None）
+    tree: Option<helix_js::CompNode>,
+    /// `tree` 的命中矩形（懒计算；render 后置 None，首次鼠标事件才建表）
+    hit_map: Option<Vec<(String, Rect)>>,
+    /// 最近一次布局的 viewport（命中坐标空间）
+    viewport: (u16, u16),
+    /// 最近一次 `render_lines` 的屏幕区域（把鼠标坐标换算到 surface 本地）
+    area: Option<Rect>,
+    /// 悬停节点去重（Moved 每帧都来，避免重复派发 component-event）
+    last_hover: Option<String>,
     /// 脏格 diff 渲染器(只重绘变化格)
     diff: DiffRenderer,
 }
@@ -70,6 +81,11 @@ impl JsSurface {
             focus: None,
             focusables: Vec::new(),
             lines: Vec::new(),
+            tree: None,
+            hit_map: None,
+            viewport: (0, 0),
+            area: None,
+            last_hover: None,
             diff: Default::default(),
         }
     }
@@ -120,6 +136,14 @@ impl JsSurface {
     ) {
         match rendered {
             Ok(content) => {
+                self.viewport = viewport;
+                self.tree = match &content {
+                    helix_js::Content::Tree(node) => Some(node.clone()),
+                    _ => None,
+                };
+                self.hit_map = None;
+                // 重新渲染后旧 hover 可能指向已消失/换位的节点
+                self.last_hover = None;
                 if opts.collect_focusables {
                     self.focusables.clear();
                     if let helix_js::Content::Tree(node) = &content {
@@ -141,13 +165,106 @@ impl JsSurface {
                 }
                 self.lines = comp_layout::render(content, viewport)
             }
-            Err(err) => self.lines = vec![opts.error_line(&err)],
+            Err(err) => {
+                self.tree = None;
+                self.hit_map = None;
+                self.last_hover = None;
+                self.lines = vec![opts.error_line(&err)];
+            }
         }
     }
 
     /// 把 `lines` 画到 area(脏格 diff:只重绘变化格)
     pub fn render_lines(&mut self, area: Rect, surface: &mut Surface, theme: &Theme) {
+        self.area = Some(area);
         self.diff.render(&self.lines, area, surface, theme);
+    }
+
+    /// 屏幕坐标 → 本 surface 内的命中节点 id（无树/越界 ⇒ `None`）。
+    pub fn hit_test_screen(&mut self, column: u16, row: u16) -> Option<String> {
+        let area = self.area?;
+        if column < area.x
+            || row < area.y
+            || column >= area.x.saturating_add(area.width)
+            || row >= area.y.saturating_add(area.height)
+        {
+            return None;
+        }
+        if self.hit_map.is_none() {
+            let map = self
+                .tree
+                .as_ref()
+                .map(|node| comp_layout::hit_map(node, self.viewport))
+                .unwrap_or_default();
+            self.hit_map = Some(map);
+        }
+        comp_layout::hit_map_at(
+            self.hit_map.as_deref().unwrap_or_default(),
+            column.saturating_sub(area.x),
+            row.saturating_sub(area.y),
+        )
+    }
+
+    /// 鼠标：点击命中节点 → 设焦点 + onPress；Moved/Drag → `component-event`
+    /// （`hover` / `drag`，坐标为 surface 本地坐标）。
+    ///
+    /// 返回 `Some(Consumed)` 表示点击被消费；`Moved`/`Drag` 不消费（编辑器仍能
+    /// 处理正文鼠标），只把事件透给 JS。
+    pub fn mouse(
+        &mut self,
+        mouse: &MouseEvent,
+        cx: &mut Context,
+        opts: SurfaceOpts,
+    ) -> Option<EventResult> {
+        let area = self.area?;
+        if mouse.column < area.x
+            || mouse.row < area.y
+            || mouse.column >= area.x.saturating_add(area.width)
+            || mouse.row >= area.y.saturating_add(area.height)
+        {
+            return None;
+        }
+        let x = mouse.column.saturating_sub(area.x);
+        let y = mouse.row.saturating_sub(area.y);
+
+        match mouse.kind {
+            MouseEventKind::Down(_) => {
+                if cx.js_emit_component_event(self.id, "click", x, y) {
+                    return Some(EventResult::Consumed(None));
+                }
+                let id = self.hit_test_screen(mouse.column, mouse.row)?;
+                // 只有可聚焦节点（button/input）能 onPress；Text 的 id 不派发。
+                if !self.focusables.contains(&id) {
+                    return Some(EventResult::Consumed(None));
+                }
+                self.focus = Some(id.clone());
+                match cx.js_dispatch_node_event(self.id, &id, None) {
+                    Ok(()) => {
+                        drain_light(cx);
+                        Some(EventResult::Consumed(None))
+                    }
+                    Err(err) => {
+                        drain_light(cx);
+                        cx.editor.set_error(format!("{err}"));
+                        Some(EventResult::Consumed(None))
+                    }
+                }
+            }
+            MouseEventKind::Moved => {
+                let id = self.hit_test_screen(mouse.column, mouse.row);
+                if id != self.last_hover {
+                    self.last_hover = id;
+                    let _ = cx.js_emit_component_event(self.id, "hover", x, y);
+                }
+                let _ = opts;
+                None
+            }
+            MouseEventKind::Drag(_) => {
+                let _ = cx.js_emit_component_event(self.id, "drag", x, y);
+                None
+            }
+            _ => None,
+        }
     }
 
     /// Tab/Shift-Tab:焦点在可聚焦节点间循环(`back` = 反向)。

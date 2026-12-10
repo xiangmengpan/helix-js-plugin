@@ -2,6 +2,7 @@
 //! 样式名不在此解析（helix-js 只透传字符串），由调用方经 theme.get 映射。
 
 use helix_js::{CompNode, Content, StyledLine, TextSpan};
+use helix_view::graphics::Rect;
 
 /// 统一入口：
 /// - `Lines` 原样返回（旧行 API）；
@@ -602,6 +603,358 @@ impl TransparentRenderer {
             }
         }
     }
+}
+
+fn spans_width(spans: &[TextSpan]) -> u16 {
+    spans
+        .iter()
+        .map(|s| s.text.chars().count() as u16)
+        .fold(0u16, |acc, w| acc.saturating_add(w))
+}
+
+fn node_id(node: &CompNode) -> Option<&str> {
+    match node {
+        CompNode::Text { id, .. } => id.as_deref(),
+        CompNode::Button { id, .. } => Some(id),
+        CompNode::Input { id, .. } => Some(id),
+        _ => None,
+    }
+}
+
+/// 一个节点的**可视尺寸**（用于鼠标命中；与 `layout` 的常规路径一致，
+/// `flex`/超长换行做近似 —— 表格/列表这类 `Col→Row→Button` 是精确的）。
+fn measure(node: &CompNode, viewport: (u16, u16)) -> (u16, u16) {
+    match node {
+        CompNode::Text {
+            spans, width, wrap, ..
+        } => {
+            let limit = width.unwrap_or(viewport.0).min(viewport.0);
+            let total = spans_width(spans);
+            let w = if width.is_some() {
+                limit
+            } else {
+                total.min(limit)
+            };
+            let h = if *wrap && limit > 0 && total > limit {
+                total.div_ceil(limit).max(1)
+            } else {
+                1
+            };
+            (w, h)
+        }
+        CompNode::Button { label, width, .. } => {
+            // 与 `layout` 的 Button 分支一致：渲染成 `[ label ]`，label 受
+            // `width`（label 上限）与 viewport-2 约束；总宽再 +4。
+            let limit = width.unwrap_or(u16::MAX).min(viewport.0.saturating_sub(2)) as usize;
+            let used = (spans_width(label) as usize).min(limit);
+            let total = (2usize + used + 2).min(viewport.0 as usize) as u16;
+            (total, 1)
+        }
+        CompNode::Input {
+            value,
+            cursor,
+            width,
+            multiline,
+            ..
+        } => {
+            let limit = width.unwrap_or(u16::MAX).min(viewport.0) as usize;
+            if *multiline {
+                // 与 `layout` 的多行 input 一致：cursor 所在行插 `|`，每行截到 limit。
+                let lines: Vec<&str> = value.split('\n').collect();
+                let mut remaining = (*cursor).min(value.chars().count());
+                let mut w = 0usize;
+                for line in &lines {
+                    let llen = line.chars().count();
+                    let extra = usize::from(remaining <= llen);
+                    w = w.max((llen + extra).min(limit));
+                    if remaining <= llen {
+                        break;
+                    }
+                    remaining = remaining.saturating_sub(llen + 1);
+                }
+                (
+                    (w.min(viewport.0 as usize)) as u16,
+                    lines.len().max(1) as u16,
+                )
+            } else {
+                // 单行只画到 `value + |`，不补满 width。
+                let w = (value.chars().count().saturating_add(1)).min(limit);
+                (w as u16, 1)
+            }
+        }
+        CompNode::Row { children, gap, .. } => {
+            let mut w = 0u16;
+            let mut h = 0u16;
+            for (i, child) in children.iter().enumerate() {
+                if i > 0 {
+                    w = w.saturating_add(*gap);
+                }
+                let (cw, ch) = measure(child, viewport);
+                w = w.saturating_add(cw).min(viewport.0);
+                h = h.max(ch);
+                if w >= viewport.0 {
+                    break;
+                }
+            }
+            (w.min(viewport.0), h.min(viewport.1))
+        }
+        CompNode::Col { children, gap, .. } => {
+            let mut w = 0u16;
+            let mut h = 0u16;
+            for (i, child) in children.iter().enumerate() {
+                if i > 0 {
+                    h = h.saturating_add(*gap);
+                }
+                let (cw, ch) = measure(child, viewport);
+                w = w.max(cw);
+                h = h.saturating_add(ch);
+                if h >= viewport.1 {
+                    break;
+                }
+            }
+            (w.min(viewport.0), h.min(viewport.1))
+        }
+        CompNode::Box {
+            children,
+            border,
+            width,
+            height,
+            ..
+        } => {
+            let pad: u16 = if *border == helix_js::draw::BorderKind::None {
+                0
+            } else {
+                2
+            };
+            let outer_w = width.unwrap_or(viewport.0).min(viewport.0);
+            let inner_w = outer_w.saturating_sub(pad).max(1);
+            let inner_h = height.map(|h| h.saturating_sub(pad)).unwrap_or(viewport.1);
+            let (_, measured_h) = measure(
+                &CompNode::Col {
+                    children: children.clone(),
+                    gap: 0,
+                    flex: None,
+                },
+                (inner_w, inner_h),
+            );
+            let outer_h = height
+                .unwrap_or(measured_h.saturating_add(pad))
+                .min(viewport.1);
+            (outer_w, outer_h)
+        }
+        CompNode::Scroll {
+            children, height, ..
+        } => {
+            let (_, content_h) = measure(
+                &CompNode::Col {
+                    children: children.clone(),
+                    gap: 0,
+                    flex: None,
+                },
+                (viewport.0, 1000),
+            );
+            (viewport.0, (*height).min(content_h).min(viewport.1))
+        }
+    }
+}
+
+fn place(node: &CompNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Vec<(String, Rect)>) {
+    let (w, h) = measure(node, viewport);
+    if w == 0 || h == 0 {
+        return;
+    }
+    if let Some(id) = node_id(node) {
+        out.push((
+            id.to_string(),
+            Rect {
+                x: origin.0,
+                y: origin.1,
+                width: w,
+                height: h,
+            },
+        ));
+    }
+    match node {
+        CompNode::Row { children, gap, .. } => {
+            let mut x = origin.0;
+            for child in children {
+                let (cw, _) = measure(child, (viewport.0.saturating_sub(x - origin.0), viewport.1));
+                place(
+                    child,
+                    (x, origin.1),
+                    (viewport.0.saturating_sub(x - origin.0).max(cw), viewport.1),
+                    out,
+                );
+                x = x.saturating_add(cw).saturating_add(*gap);
+                if x >= origin.0.saturating_add(viewport.0) {
+                    break;
+                }
+            }
+        }
+        CompNode::Col { children, gap, .. } => {
+            let mut y = origin.1;
+            for child in children {
+                let (_, ch) = measure(child, (viewport.0, viewport.1.saturating_sub(y - origin.1)));
+                place(
+                    child,
+                    (origin.0, y),
+                    (viewport.0, viewport.1.saturating_sub(y - origin.1).max(ch)),
+                    out,
+                );
+                y = y.saturating_add(ch).saturating_add(*gap);
+                if y >= origin.1.saturating_add(viewport.1) {
+                    break;
+                }
+            }
+        }
+        CompNode::Box {
+            children, border, ..
+        } => {
+            let pad: u16 = if *border == helix_js::draw::BorderKind::None {
+                0
+            } else {
+                2
+            };
+            let inner_origin = (
+                origin.0.saturating_add(pad / 2),
+                origin.1.saturating_add(pad / 2),
+            );
+            let inner_view = (w.saturating_sub(pad).max(1), h.saturating_sub(pad).max(1));
+            // `layout` 把 Box 的子节点按 Col（gap 0）纵向堆叠，不是叠在同一原点。
+            let start = out.len();
+            let mut y = inner_origin.1;
+            for child in children {
+                let (_, ch) = measure(
+                    child,
+                    (
+                        inner_view.0,
+                        inner_view.1.saturating_sub(y - inner_origin.1),
+                    ),
+                );
+                place(child, (inner_origin.0, y), inner_view, out);
+                y = y.saturating_add(ch);
+            }
+            // 固定 height 的 Box 会把超出内容裁掉；命中也不能落到框外。
+            clip_new_rects(
+                out,
+                start,
+                Rect {
+                    x: inner_origin.0,
+                    y: inner_origin.1,
+                    width: inner_view.0,
+                    height: inner_view.1,
+                },
+            );
+        }
+        CompNode::Scroll {
+            children,
+            height,
+            offset,
+        } => {
+            // 与 `layout` 的 Scroll 分支一致：offset=Some(off) 跳过 off 行；
+            // offset=None 显示最后 height 行。只放可见子节点，并把矩形裁到 Scroll 区域。
+            let visible_h = measure(node, viewport).1;
+            if visible_h == 0 {
+                return;
+            }
+            let heights: Vec<u16> = children
+                .iter()
+                .map(|child| measure(child, (viewport.0, visible_h)).1)
+                .collect();
+            let total: u16 = heights
+                .iter()
+                .copied()
+                .fold(0u16, |acc, h| acc.saturating_add(h));
+            let skip = match offset {
+                Some(off) => (*off).min(total),
+                None => total.saturating_sub(visible_h),
+            };
+            let clip = Rect {
+                x: origin.0,
+                y: origin.1,
+                width: w,
+                height: visible_h.min(*height).min(viewport.1),
+            };
+            let start = out.len();
+            let mut line = 0u16;
+            for (child, ch) in children.iter().zip(heights.iter()) {
+                let child_start = line;
+                line = line.saturating_add(*ch);
+                if line <= skip {
+                    continue;
+                }
+                if child_start >= skip.saturating_add(visible_h) {
+                    break;
+                }
+                let dy = child_start.saturating_sub(skip);
+                let remaining_h = visible_h.saturating_sub(dy);
+                place(
+                    child,
+                    (origin.0, origin.1.saturating_add(dy)),
+                    (viewport.0, remaining_h),
+                    out,
+                );
+            }
+            clip_new_rects(out, start, clip);
+        }
+        _ => {}
+    }
+}
+
+/// 把 `out[start..]` 的矩形裁到 `clip`，空矩形丢弃。
+fn clip_new_rects(out: &mut Vec<(String, Rect)>, start: usize, clip: Rect) {
+    if start >= out.len() {
+        return;
+    }
+    let clip_x1 = clip.x.saturating_add(clip.width);
+    let clip_y1 = clip.y.saturating_add(clip.height);
+    let mut kept = Vec::with_capacity(out.len() - start);
+    for (id, r) in out.drain(start..) {
+        let x0 = r.x.max(clip.x);
+        let y0 = r.y.max(clip.y);
+        let x1 = r.x.saturating_add(r.width).min(clip_x1);
+        let y1 = r.y.saturating_add(r.height).min(clip_y1);
+        if x1 > x0 && y1 > y0 {
+            kept.push((
+                id,
+                Rect {
+                    x: x0,
+                    y: y0,
+                    width: x1 - x0,
+                    height: y1 - y0,
+                },
+            ));
+        }
+    }
+    out.extend(kept);
+}
+
+/// 在已算好的 hit map 里找最内层命中（`JsSurface` 每帧缓存一份，避免每次鼠标移动重建）。
+pub fn hit_map_at(map: &[(String, Rect)], x: u16, y: u16) -> Option<String> {
+    map.iter()
+        .rev()
+        .find(|(_, r)| {
+            x >= r.x
+                && y >= r.y
+                && x < r.x.saturating_add(r.width)
+                && y < r.y.saturating_add(r.height)
+        })
+        .map(|(id, _)| id.clone())
+}
+
+/// 树里所有带 `id` 的节点的屏幕矩形（相对 surface 左上角）。
+pub fn hit_map(node: &CompNode, viewport: (u16, u16)) -> Vec<(String, Rect)> {
+    let mut out = Vec::new();
+    place(node, (0, 0), viewport, &mut out);
+    out
+}
+
+/// 命中 `(x, y)` 的**最内层**节点 id（后序节点覆盖先序；无命中 ⇒ `None`）。
+pub fn hit_test(node: &CompNode, viewport: (u16, u16), x: u16, y: u16) -> Option<String> {
+    if x >= viewport.0 || y >= viewport.1 {
+        return None;
+    }
+    hit_map_at(&hit_map(node, viewport), x, y)
 }
 
 #[cfg(test)]
@@ -1474,5 +1827,188 @@ mod box_tests {
         assert_eq!(ids, vec!["b1".to_string()]);
         let lines = layout(&node, (20, 10));
         assert!(joined(&lines, 1).contains("ok"));
+    }
+}
+
+#[cfg(test)]
+mod hit_tests {
+    use super::*;
+    use helix_js::draw::BorderKind;
+    use helix_js::TextSpan;
+
+    fn button(id: &str, label: &str) -> CompNode {
+        CompNode::Button {
+            label: vec![TextSpan {
+                text: label.into(),
+                style: None,
+            }],
+            width: None,
+            id: id.into(),
+            flex: None,
+        }
+    }
+
+    #[test]
+    fn col_hits_each_button() {
+        let node = CompNode::Col {
+            children: vec![button("a", "aa"), button("b", "bb")],
+            gap: 0,
+            flex: None,
+        };
+        assert_eq!(hit_test(&node, (10, 5), 0, 0).as_deref(), Some("a"));
+        assert_eq!(hit_test(&node, (10, 5), 0, 1).as_deref(), Some("b"));
+        assert_eq!(hit_test(&node, (10, 5), 0, 2), None);
+        assert_eq!(hit_test(&node, (10, 5), 9, 0), None);
+    }
+
+    #[test]
+    fn row_hits_by_column() {
+        let node = CompNode::Row {
+            children: vec![button("a", "aa"), button("b", "bb")],
+            gap: 1,
+            flex: None,
+        };
+        // 按钮渲染成 `[ aa ]`（宽 6），不是 label 宽度 2
+        assert_eq!(hit_test(&node, (10, 5), 0, 0).as_deref(), Some("a"));
+        assert_eq!(hit_test(&node, (10, 5), 5, 0).as_deref(), Some("a"));
+        assert_eq!(hit_test(&node, (10, 5), 6, 0), None, "gap 不是命中区");
+        assert_eq!(hit_test(&node, (10, 5), 7, 0).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn box_offsets_children_by_border() {
+        let node = CompNode::Box {
+            children: vec![button("b", "ok")],
+            border: BorderKind::Round,
+            title: Vec::new(),
+            style: None,
+            width: Some(8),
+            height: Some(4),
+            flex: None,
+        };
+        // 边框占 1 格：内层从 (1,1) 开始
+        assert_eq!(hit_test(&node, (20, 10), 0, 0), None);
+        assert_eq!(hit_test(&node, (20, 10), 1, 1).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn innermost_id_wins() {
+        let node = CompNode::Box {
+            children: vec![CompNode::Col {
+                children: vec![button("inner", "x")],
+                gap: 0,
+                flex: None,
+            }],
+            border: BorderKind::Round,
+            title: Vec::new(),
+            style: None,
+            width: Some(10),
+            height: Some(5),
+            flex: None,
+        };
+        // Box 没有 id ⇒ 命中的是内层 button
+        assert_eq!(hit_test(&node, (20, 10), 1, 1).as_deref(), Some("inner"));
+    }
+
+    #[test]
+    fn text_with_id_is_hittable() {
+        let node = CompNode::Text {
+            spans: vec![TextSpan {
+                text: "hello".into(),
+                style: None,
+            }],
+            width: None,
+            id: Some("note".into()),
+            flex: None,
+            wrap: false,
+        };
+        assert_eq!(hit_test(&node, (20, 3), 3, 0).as_deref(), Some("note"));
+        assert_eq!(hit_test(&node, (20, 3), 6, 0), None);
+    }
+
+    #[test]
+    fn button_label_is_clickable() {
+        let node = button("run", "run");
+        // `[ run ]` = 7 列；点 label 中间（x=3）必须命中
+        assert_eq!(hit_test(&node, (20, 3), 3, 0).as_deref(), Some("run"));
+        assert_eq!(hit_test(&node, (20, 3), 6, 0).as_deref(), Some("run"));
+        assert_eq!(hit_test(&node, (20, 3), 7, 0), None);
+    }
+
+    #[test]
+    fn box_stacks_children() {
+        let node = CompNode::Box {
+            children: vec![button("a", "a"), button("b", "b")],
+            border: BorderKind::Round,
+            title: Vec::new(),
+            style: None,
+            width: Some(12),
+            height: Some(6),
+            flex: None,
+        };
+        // 边框 1 格：两个按钮应在 y=1 / y=2，而不是同一行
+        assert_eq!(hit_test(&node, (20, 10), 1, 1).as_deref(), Some("a"));
+        assert_eq!(hit_test(&node, (20, 10), 1, 2).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn fixed_height_box_clips_children() {
+        let node = CompNode::Box {
+            children: vec![button("a", "a"), button("b", "b")],
+            border: BorderKind::Round,
+            title: Vec::new(),
+            style: None,
+            width: Some(12),
+            // 外高 3 ⇒ 内高 1：第二个按钮被裁掉
+            height: Some(3),
+            flex: None,
+        };
+        assert_eq!(hit_test(&node, (20, 10), 1, 1).as_deref(), Some("a"));
+        assert_eq!(hit_test(&node, (20, 10), 1, 2), None, "框外不命中");
+    }
+
+    #[test]
+    fn scroll_offset_maps_visible_rows() {
+        let node = CompNode::Scroll {
+            children: vec![button("a", "a"), button("b", "b"), button("c", "c")],
+            height: 2,
+            offset: Some(1),
+        };
+        // offset=1 ⇒ 显示 b,c；点第一行应是 b，不是 a
+        assert_eq!(hit_test(&node, (10, 10), 0, 0).as_deref(), Some("b"));
+        assert_eq!(hit_test(&node, (10, 10), 0, 1).as_deref(), Some("c"));
+        assert_eq!(hit_test(&node, (10, 10), 0, 2), None, "scroll 外不命中");
+    }
+
+    #[test]
+    fn scroll_without_offset_shows_last_rows() {
+        let node = CompNode::Scroll {
+            children: vec![button("a", "a"), button("b", "b"), button("c", "c")],
+            height: 2,
+            offset: None,
+        };
+        assert_eq!(hit_test(&node, (10, 10), 0, 0).as_deref(), Some("b"));
+        assert_eq!(hit_test(&node, (10, 10), 0, 1).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn input_width_matches_rendered_text() {
+        let input = CompNode::Input {
+            value: "x".into(),
+            cursor: 1,
+            width: Some(20),
+            id: "i".into(),
+            flex: None,
+            multiline: false,
+        };
+        let node = CompNode::Row {
+            children: vec![input, button("b", "bb")],
+            gap: 1,
+            flex: None,
+        };
+        // input 实际只画 "x|"（2 列），button 从 x=3 开始；不是从 21
+        assert_eq!(hit_test(&node, (30, 5), 0, 0).as_deref(), Some("i"));
+        assert_eq!(hit_test(&node, (30, 5), 2, 0), None, "gap");
+        assert_eq!(hit_test(&node, (30, 5), 3, 0).as_deref(), Some("b"));
     }
 }

@@ -143,6 +143,15 @@ impl Component for PluginPanel {
     }
 
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+        // 鼠标：点击命中节点 → 焦点 + onPress；Moved/Drag → component-event。
+        // 放在 insert 模式让路之前：点面板上的按钮/输入框不该被"正在打字"挡住。
+        if let Event::Mouse(mouse) = event {
+            let opts = self.opts();
+            return self
+                .surface
+                .mouse(mouse, cx, opts)
+                .unwrap_or(EventResult::Ignored(None));
+        }
         // **编辑器在 insert 模式 ⇒ 非模态面板完全让路**（面板没有节点持焦点时）。
         //
         // 面板设计上就是"未映射键穿透给编辑器"（见 `helix.keymap.scope` 的 passthrough），

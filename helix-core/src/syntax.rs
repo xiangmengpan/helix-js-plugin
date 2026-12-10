@@ -12,7 +12,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use arc_swap::{ArcSwap, Guard};
-use config::{Configuration, FileType, LanguageConfiguration, LanguageServerConfiguration};
+use config::{
+    Configuration, FileType, LanguageConfiguration, LanguageServerConfiguration,
+    LanguageServerFeatures,
+};
 use foldhash::HashSet;
 use helix_loader::grammar::get_language;
 use helix_stdx::rope::RopeSliceExt as _;
@@ -466,6 +469,96 @@ impl Loader {
         &self.language_server_configs
     }
 
+    /// 扩展名（不带点）→ 语言 id。运行时注册 server 时按 filetypes 反查语言用。
+    pub fn language_id_for_extension(&self, extension: &str) -> Option<&str> {
+        let lang = self.languages_by_extension.get(extension)?;
+        Some(&self.language(*lang).config.language_id)
+    }
+
+    /// 在现有 loader 上**追加**一个运行时语言服务器（插件 `helix.lsp.register_server`）。
+    ///
+    /// 只给**已存在**的语言挂 server（tree-sitter grammar 不能运行时新增）。
+    /// 返回新 loader；调用方负责 `ArcSwap::store` 并让打开的文档重新检测语言。
+    pub fn with_runtime_server(
+        &self,
+        language_id: &str,
+        server_name: &str,
+        config: LanguageServerConfiguration,
+    ) -> Result<Self, String> {
+        if self.language_server_configs.contains_key(server_name) {
+            return Err(format!("language server '{server_name}' already exists"));
+        }
+        let language = self
+            .language_for_name(language_id.to_string())
+            .ok_or_else(|| format!("unknown language '{language_id}'"))?;
+        let features = LanguageServerFeatures {
+            name: server_name.to_string(),
+            ..Default::default()
+        };
+
+        let mut languages = Vec::with_capacity(self.languages.len());
+        for (idx, data) in self.languages.iter().enumerate() {
+            let mut cfg = (*data.config).clone();
+            if idx == language.idx() {
+                cfg.language_servers.push(features.clone());
+            }
+            languages.push(LanguageData::new(cfg));
+        }
+        let mut language_server_configs = self.language_server_configs.clone();
+        language_server_configs.insert(server_name.to_string(), config);
+
+        Ok(Self {
+            languages,
+            languages_by_extension: self.languages_by_extension.clone(),
+            languages_by_shebang: self.languages_by_shebang.clone(),
+            languages_glob_matcher: self.languages_glob_matcher.clone(),
+            language_server_configs,
+            scopes: ArcSwap::from(self.scopes.load_full()),
+        })
+    }
+
+    /// 摘掉一个运行时注册的 server（`helix.lsp.unregister_server`）。
+    ///
+    /// 不存在 ⇒ 幂等返回 `Ok`（返回新 loader 与原内容等价）。
+    pub fn without_runtime_server(&self, server_name: &str) -> Result<Self, String> {
+        if !self.language_server_configs.contains_key(server_name) {
+            return Ok(self.clone_for_rebuild());
+        }
+        let mut languages = Vec::with_capacity(self.languages.len());
+        for data in &self.languages {
+            let mut cfg = (*data.config).clone();
+            cfg.language_servers.retain(|s| s.name != server_name);
+            languages.push(LanguageData::new(cfg));
+        }
+        let mut language_server_configs = self.language_server_configs.clone();
+        language_server_configs.remove(server_name);
+        Ok(Self {
+            languages,
+            languages_by_extension: self.languages_by_extension.clone(),
+            languages_by_shebang: self.languages_by_shebang.clone(),
+            languages_glob_matcher: self.languages_glob_matcher.clone(),
+            language_server_configs,
+            scopes: ArcSwap::from(self.scopes.load_full()),
+        })
+    }
+
+    /// 复制一份 loader（缓存丢弃；带运行时 server）。供 Application 在其上增量注册。
+    pub fn clone_for_rebuild(&self) -> Self {
+        let languages = self
+            .languages
+            .iter()
+            .map(|data| LanguageData::new((*data.config).clone()))
+            .collect();
+        Self {
+            languages,
+            languages_by_extension: self.languages_by_extension.clone(),
+            languages_by_shebang: self.languages_by_shebang.clone(),
+            languages_glob_matcher: self.languages_glob_matcher.clone(),
+            language_server_configs: self.language_server_configs.clone(),
+            scopes: ArcSwap::from(self.scopes.load_full()),
+        }
+    }
+
     pub fn scopes(&self) -> Guard<Arc<Vec<String>>> {
         self.scopes.load()
     }
@@ -498,7 +591,7 @@ impl LanguageLoader for Loader {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct FileTypeGlob {
     glob: globset::Glob,
     language: Language,
@@ -510,7 +603,7 @@ impl FileTypeGlob {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct FileTypeGlobMatcher {
     matcher: globset::GlobSet,
     file_types: Vec<FileTypeGlob>,

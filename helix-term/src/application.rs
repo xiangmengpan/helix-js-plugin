@@ -90,6 +90,8 @@ pub struct Application {
     /// 的新会话里也要有数据（此前只有布局变更后才写缓存 ⇒ 刚启动时 `:layout save` 报
     /// "还没有布局快照"）。这里只写缓存、不发 `layout-change` 事件。
     layout_cache_primed: bool,
+    /// 已合并进当前 `syntax::Loader` 的运行时 LSP server 名（注册/注销/重载后做差集）。
+    applied_lsp_servers: std::collections::HashSet<String>,
     /// 选区数上次值(selection-change 变化检测)
     last_selection_count: usize,
 
@@ -162,6 +164,15 @@ struct CliStartupFacts {
 /// —— 后者在 `hx <目录>` / `--tutor` / 管道三种情况下都会漏判。
 fn startup_open_paths(f: &CliStartupFacts) -> usize {
     f.files + usize::from(f.load_tutor) + usize::from(!f.stdin_is_tty)
+}
+
+/// 某个 server 名当前挂在哪些语言上（注销前收集，用于只刷新受影响文档）。
+fn languages_with_server(loader: &helix_core::syntax::Loader, name: &str) -> Vec<String> {
+    loader
+        .language_configs()
+        .filter(|cfg| cfg.language_servers.iter().any(|s| s.name == name))
+        .map(|cfg| cfg.language_id.clone())
+        .collect()
 }
 
 impl Application {
@@ -498,6 +509,7 @@ impl Application {
             last_cursor: None,
             last_selection_count: 0,
             layout_cache_primed: false,
+            applied_lsp_servers: std::collections::HashSet::new(),
             js_host: Some(js_host),
         };
 
@@ -579,6 +591,202 @@ impl Application {
                 self.editor
                     .set_error(format!("set_option '{}': {err}", write.path));
             }
+        }
+    }
+
+    /// 同步 `helix.lsp.register_server` / `unregister_server` 到 `syntax::Loader`。
+    ///
+    /// 注册/注销是低频操作：只在宿主标脏（或 `force`）时跑。变更后只让**受影响语言**
+    /// 的文档重新绑定语言配置并尝试启动/关闭 server。
+    fn sync_runtime_lsp_servers(&mut self, force: bool) {
+        let dirty = match self.js_host.as_deref_mut() {
+            Some(host) => host.take_lsp_servers_dirty(),
+            None => false,
+        };
+        if !force && !dirty {
+            return;
+        }
+        let servers = match self.js_host.as_deref() {
+            Some(host) => host.runtime_servers(),
+            None => Vec::new(),
+        };
+
+        use std::collections::HashSet;
+        let desired: HashSet<String> = servers.iter().map(|s| s.name.clone()).collect();
+        let mut loader = (*self.editor.syn_loader.load_full()).clone_for_rebuild();
+        let mut changed = false;
+        let mut next_applied = self.applied_lsp_servers.clone();
+        let mut touched_languages: HashSet<String> = HashSet::new();
+        let mut removed_servers: Vec<String> = Vec::new();
+
+        // 1) 注销：只处理**运行时真正加进去**的名字（applied），绝不碰 languages.toml 的同名项
+        for name in self
+            .applied_lsp_servers
+            .iter()
+            .filter(|n| !desired.contains(*n))
+        {
+            for language in languages_with_server(&loader, name) {
+                touched_languages.insert(language);
+            }
+            match loader.without_runtime_server(name) {
+                Ok(new) => {
+                    loader = new;
+                    changed = true;
+                    removed_servers.push(name.clone());
+                }
+                Err(err) => self
+                    .editor
+                    .set_error(format!("lsp.unregister_server '{name}': {err}")),
+            }
+            next_applied.remove(name);
+        }
+
+        // 2) 注册：desired 里还没应用过的
+        for req in &servers {
+            if next_applied.contains(&req.name) {
+                continue;
+            }
+            if loader.language_server_configs().contains_key(&req.name) {
+                // 与 languages.toml 同名：不能当成"我们的"，否则 unregister 会删配置项
+                self.editor.set_error(format!(
+                    "lsp.register_server '{}': a language server with this name already exists (languages.toml?)",
+                    req.name
+                ));
+                next_applied.remove(&req.name);
+                continue;
+            }
+            let language = req.language.clone().or_else(|| {
+                req.filetypes.iter().find_map(|ft| {
+                    loader
+                        .language_id_for_extension(ft.trim_start_matches('.'))
+                        .map(str::to_string)
+                })
+            });
+            let Some(language) = language else {
+                self.editor.set_error(format!(
+                    "lsp.register_server '{}': no known language for filetypes {:?}",
+                    req.name, req.filetypes
+                ));
+                next_applied.remove(&req.name);
+                continue;
+            };
+            let environment = match serde_json::from_value(req.environment.clone()) {
+                Ok(environment) => environment,
+                Err(err) => {
+                    self.editor.set_error(format!(
+                        "lsp.register_server '{}': environment must be a string map: {err}",
+                        req.name
+                    ));
+                    next_applied.remove(&req.name);
+                    continue;
+                }
+            };
+            let required_root_patterns = if req.root_markers.is_empty() {
+                None
+            } else {
+                match serde_json::from_value(serde_json::Value::Array(
+                    req.root_markers
+                        .iter()
+                        .map(|m| serde_json::Value::String(m.clone()))
+                        .collect(),
+                )) {
+                    Ok(patterns) => Some(patterns),
+                    Err(err) => {
+                        self.editor.set_error(format!(
+                            "lsp.register_server '{}': bad root_markers: {err}",
+                            req.name
+                        ));
+                        next_applied.remove(&req.name);
+                        continue;
+                    }
+                }
+            };
+            let config = helix_core::syntax::config::LanguageServerConfiguration {
+                command: req.command.clone(),
+                args: req.args.clone(),
+                environment,
+                config: req.config.clone(),
+                timeout: req.timeout,
+                required_root_patterns,
+            };
+            match loader.with_runtime_server(&language, &req.name, config) {
+                Ok(new) => {
+                    loader = new;
+                    changed = true;
+                    touched_languages.insert(language);
+                    next_applied.insert(req.name.clone());
+                }
+                Err(err) => {
+                    self.editor.set_error(format!(
+                        "lsp.register_server '{}' ({language}): {err}",
+                        req.name
+                    ));
+                    next_applied.remove(&req.name);
+                }
+            }
+        }
+
+        if !changed {
+            self.applied_lsp_servers = next_applied;
+            return;
+        }
+
+        let loader = Arc::new(loader);
+        self.editor.syn_loader.store(loader.clone());
+
+        // 只更新受影响语言的文档；用手动语言配置（不重新按路径检测，避免覆盖 :set-language）
+        let ids: Vec<_> = self.editor.documents.values().map(|d| d.id()).collect();
+        for id in &ids {
+            let language_id = match self.editor.documents.get(id) {
+                Some(doc) => doc.language_name().map(str::to_string),
+                None => continue,
+            };
+            let Some(language_id) = language_id else {
+                continue;
+            };
+            if !touched_languages.contains(&language_id) {
+                continue;
+            }
+            let config = loader
+                .language_configs()
+                .find(|c| c.language_id == language_id)
+                .cloned()
+                .map(Arc::new);
+            if let Some(doc) = self.editor.documents.get_mut(id) {
+                doc.set_language(config, &loader);
+            }
+        }
+        for id in &ids {
+            let touched = self
+                .editor
+                .documents
+                .get(id)
+                .and_then(|doc| doc.language_name())
+                .is_some_and(|name| touched_languages.contains(name));
+            if touched {
+                self.editor.launch_language_servers(*id);
+            }
+        }
+        for name in removed_servers {
+            self.shutdown_language_server(&name);
+        }
+        self.applied_lsp_servers = next_applied;
+    }
+
+    /// 注销后真正停掉 client（只移配置不够；否则进程会挂到编辑器退出）。
+    fn shutdown_language_server(&mut self, name: &str) {
+        let ids: Vec<_> = self
+            .editor
+            .language_servers
+            .iter_clients()
+            .filter(|client| client.name() == name)
+            .map(|client| client.id())
+            .collect();
+        for id in ids {
+            if let Some(client) = self.editor.language_servers.get_by_id(id) {
+                client.force_shutdown();
+            }
+            self.editor.language_servers.remove_by_id(id);
         }
     }
 
@@ -743,6 +951,7 @@ impl Application {
             }
             self.drain_native_commands();
             self.apply_option_writes();
+            self.sync_runtime_lsp_servers(false);
             return theme_changed;
         }
         let mut error = None;
@@ -880,6 +1089,7 @@ impl Application {
         }
         self.drain_native_commands();
         self.apply_option_writes();
+        self.sync_runtime_lsp_servers(false);
         true
     }
 
@@ -1311,6 +1521,9 @@ impl Application {
 
         match refresh_config() {
             Ok(_) => {
+                // 新 loader 不包含运行时注册的 server；清掉 applied 后强制重放。
+                self.applied_lsp_servers.clear();
+                self.sync_runtime_lsp_servers(true);
                 self.editor.set_status("Config refreshed");
             }
             Err(err) => {

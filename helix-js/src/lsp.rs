@@ -211,6 +211,168 @@ pub(crate) fn js_lsp_request(
     enqueue_lsp_request(LspMethod::Custom { method, params }, &[], ctx)
 }
 
+fn opt_string_field(
+    obj: &boa_engine::JsObject,
+    key: &str,
+    ctx: &mut Context,
+    api: &str,
+) -> boa_engine::JsResult<Option<String>> {
+    let value = obj.get(JsString::from(key), ctx)?;
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    value
+        .try_js_into(ctx)
+        .map(Some)
+        .map_err(|_| crate::js_err(format!("{api}: {key} must be a string")))
+}
+
+fn string_array_field(
+    obj: &boa_engine::JsObject,
+    key: &str,
+    ctx: &mut Context,
+    api: &str,
+) -> boa_engine::JsResult<Vec<String>> {
+    let value = obj.get(JsString::from(key), ctx)?;
+    if value.is_undefined() || value.is_null() {
+        return Ok(Vec::new());
+    }
+    let arr = value
+        .as_object()
+        .ok_or_else(|| crate::js_err(format!("{api}: {key} must be an array of strings")))?;
+    let len: usize = arr
+        .get(JsString::from("length"), ctx)?
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err(format!("{api}: {key} must be an array of strings")))?;
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        let item: String = arr
+            .get(i as u32, ctx)?
+            .try_js_into(ctx)
+            .map_err(|_| crate::js_err(format!("{api}: {key}[{i}] must be a string")))?;
+        out.push(item);
+    }
+    Ok(out)
+}
+
+/// `helix.lsp.register_server({...})` —— 给已有语言挂一个运行时 server。
+pub(crate) fn js_lsp_register_server(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let api = "helix.lsp.register_server";
+    let obj = args
+        .first()
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| crate::js_err(format!("{api}: first argument must be an object")))?;
+    let name = opt_string_field(&obj, "name", ctx, api)?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| crate::js_err(format!("{api}: name is required")))?;
+    let command = opt_string_field(&obj, "command", ctx, api)?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| crate::js_err(format!("{api}: command is required")))?;
+    let language = opt_string_field(&obj, "language", ctx, api)?.filter(|s| !s.is_empty());
+    let filetypes = string_array_field(&obj, "filetypes", ctx, api)?;
+    if language.is_none() && filetypes.is_empty() {
+        return Err(crate::js_err(format!(
+            "{api}: provide `language` or at least one `filetypes` entry"
+        )));
+    }
+    let args_list = string_array_field(&obj, "args", ctx, api)?;
+    let root_markers = string_array_field(&obj, "root_markers", ctx, api)?;
+    let environment = {
+        let v = obj.get(JsString::from("environment"), ctx)?;
+        if v.is_undefined() || v.is_null() {
+            serde_json::Value::Object(serde_json::Map::new())
+        } else {
+            v.to_json(ctx)
+                .map_err(|e| crate::js_err(format!("{api}: environment must be an object: {e}")))?
+                .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
+        }
+    };
+    if let Some(map) = environment.as_object() {
+        if let Some((key, _)) = map.iter().find(|(_, value)| !value.is_string()) {
+            return Err(crate::js_err(format!(
+                "{api}: environment['{key}'] must be a string"
+            )));
+        }
+    }
+    let timeout = obj
+        .get(JsString::from("timeout"), ctx)?
+        .as_number()
+        .filter(|n| *n > 0.0)
+        .map(|n| n as u64)
+        .unwrap_or(20);
+    let config = {
+        let v = obj.get(JsString::from("config"), ctx)?;
+        if v.is_undefined() || v.is_null() {
+            None
+        } else {
+            v.to_json(ctx).map_err(|e| {
+                crate::js_err(format!("{api}: config must be JSON-serializable: {e}"))
+            })?
+        }
+    };
+
+    let st = crate::host::host_state(ctx);
+    let owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
+    {
+        let mut servers = st.runtime_servers.borrow_mut();
+        servers.retain(|s| s.name != name);
+        servers.push(crate::types::RuntimeServerReq {
+            owner,
+            name: name.clone(),
+            command,
+            args: args_list,
+            language,
+            filetypes,
+            root_markers,
+            environment,
+            timeout,
+            config,
+        });
+    }
+    st.lsp_servers_dirty.set(true);
+    Ok(JsValue::from(JsString::from(name)))
+}
+
+/// `helix.lsp.unregister_server(name)` -> boolean
+pub(crate) fn js_lsp_unregister_server(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let api = "helix.lsp.unregister_server";
+    let name: String = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err(format!("{api}: name must be a string")))?;
+    let st = crate::host::host_state(ctx);
+    let before = st.runtime_servers.borrow().len();
+    st.runtime_servers.borrow_mut().retain(|s| s.name != name);
+    let removed = st.runtime_servers.borrow().len() != before;
+    if removed {
+        st.lsp_servers_dirty.set(true);
+    }
+    Ok(JsValue::from(removed))
+}
+
+/// 按插件属主回收运行时 server（`:plugin-unload` / `:plugin-reload`）。
+/// 返回清掉的条数；有变化时置 dirty，让 Application 从 loader 里摘掉。
+pub fn drop_runtime_servers_owned(st: &HostState, owner: &str) -> usize {
+    let before = st.runtime_servers.borrow().len();
+    st.runtime_servers
+        .borrow_mut()
+        .retain(|s| s.owner.as_deref() != Some(owner));
+    let removed = before - st.runtime_servers.borrow().len();
+    if removed > 0 {
+        st.lsp_servers_dirty.set(true);
+    }
+    removed
+}
+
 /// LSP 响应（helix-term 泵回结果用；与 ASYNC_EVENTS 同款 WakeSender 通道）
 #[derive(Debug)]
 pub struct LspResult {

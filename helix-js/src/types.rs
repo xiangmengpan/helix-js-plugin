@@ -21,6 +21,28 @@ pub enum NativeCommandKind {
     Typed,
 }
 
+/// `helix.lsp.register_server({...})` 的运行时语言服务器定义。
+///
+/// 只给**已存在**的语言挂 server（tree-sitter grammar 不能运行时新增）。
+/// Application 在命令边界把它合并进 `syntax::Loader` 并重启受影响的文档。
+#[derive(Debug, Clone)]
+pub struct RuntimeServerReq {
+    /// 注册它的插件（`:plugin-unload` 按属主回收；`None` = 无主/内部调用）
+    pub owner: Option<String>,
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// 语言 id（`rust` / `toml`）；缺省时按 filetypes 的第一个扩展名反查。
+    pub language: Option<String>,
+    pub filetypes: Vec<String>,
+    pub root_markers: Vec<String>,
+    /// 环境变量对象（`{"KEY": "VALUE"}`）
+    pub environment: serde_json::Value,
+    pub timeout: u64,
+    /// 服务器自定义配置（原样写进 `LanguageServerConfiguration.config`）
+    pub config: Option<serde_json::Value>,
+}
+
 /// `helix.set_option(path, value)` 入队的运行时配置写入。
 ///
 /// 路径相对 `editor` 段（`"line-number"` / `"soft-wrap.enable"`）；值先转成 JSON

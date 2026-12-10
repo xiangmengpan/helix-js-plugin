@@ -2196,6 +2196,24 @@ interface Helix {
     execute_code_action(action: unknown): Promise<{ applied: true } | null>; // 自动应用
     /** 任意 LSP 请求（逃生通道）：原始 JSON 参数 → 原始 JSON 响应（无 server → null）。 */
     request(method: string, params?: unknown): Promise<unknown | null>;
+    /**
+     * 给**已有语言**挂一个运行时 server（grammar 不能运行时新增）。
+     * `language` 缺省时按 `filetypes` 的第一个扩展名反查；重复 name 覆盖。
+     * 需要 `editor` 能力。
+     */
+    register_server(options: {
+      name: string;
+      command: string;
+      args?: string[];
+      language?: string;
+      filetypes?: string[];
+      root_markers?: string[];
+      environment?: Record<string, string>;
+      timeout?: number;
+      config?: unknown;
+    }): string;
+    /** 注销运行时 server；返回是否删掉了。 */
+    unregister_server(name: string): boolean;
   };
 
   // ── Picker ──

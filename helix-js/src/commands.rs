@@ -3546,6 +3546,8 @@ pub fn unload_plugin(st: &HostState, name: &str) -> UnloadReport {
     report.vars = st.vars.borrow_mut().remove_owner(name);
     report.providers = crate::content_api::remove_owner(st, name);
     report.advice = crate::advice::drop_owner(st, name);
+    // 运行时 LSP server 也按属主回收（否则插件卸载后仍会为后续文档启动）
+    crate::lsp::drop_runtime_servers_owned(st, name);
     // lazy 状态：命令桩已随属主回收，这里只需清标记（否则重装后不会重新注册）
     crate::state::forget_lazy_plugin(st, name);
 

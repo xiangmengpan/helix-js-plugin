@@ -369,6 +369,22 @@ pub static API: &[Entry] = &[
         &[],
     ),
     e(
+        Target::Ns("lsp"),
+        "register_server",
+        1,
+        crate::lsp::js_lsp_register_server,
+        "js_lsp_register_server",
+        &[crate::permissions::CAP_EDITOR],
+    ),
+    e(
+        Target::Ns("lsp"),
+        "unregister_server",
+        1,
+        crate::lsp::js_lsp_unregister_server,
+        "js_lsp_unregister_server",
+        &[crate::permissions::CAP_EDITOR],
+    ),
+    e(
         Target::Ns("picker"),
         "define",
         2,

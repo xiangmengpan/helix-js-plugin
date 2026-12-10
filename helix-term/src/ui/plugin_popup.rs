@@ -146,6 +146,13 @@ impl PluginPopup {
 
 impl Component for PluginPopup {
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+        // 鼠标：点击命中节点 → 焦点 + onPress；Moved/Drag → component-event
+        if let Event::Mouse(mouse) = event {
+            return self
+                .surface
+                .mouse(mouse, cx, OPTS)
+                .unwrap_or(EventResult::Ignored(None));
+        }
         // 粘贴:焦点在 input → 批量插入整段 + 一次 onChange;否则忽略(冒泡给编辑器正文粘贴)
         if let Event::Paste(contents) = event {
             return self

@@ -89,6 +89,10 @@ pub struct HostState {
     pub(crate) native_command_queue: RefCell<Vec<NativeCommandReq>>,
     /// `helix.set_option` 的待写入队列（Application 在命令边界应用）。
     pub(crate) option_writes: RefCell<Vec<crate::types::SetOptionReq>>,
+    /// 运行时注册的语言服务器（持久；`:config-reload` 后 Application 会重新套用）。
+    pub(crate) runtime_servers: RefCell<Vec<crate::types::RuntimeServerReq>>,
+    /// `runtime_servers` 变了（注册/注销）⇒ Application 需要同步 loader。
+    pub(crate) lsp_servers_dirty: Cell<bool>,
     /// `editor` 段配置的 JSON 快照（`helix.get_option` 同步读取）。
     pub(crate) config_snapshot: RefCell<String>,
     /// 原生命令的 advice / override 注册表。
@@ -402,6 +406,8 @@ impl JsHost {
             native_commands: RefCell::new(String::new()),
             native_command_queue: RefCell::new(Vec::new()),
             option_writes: RefCell::new(Vec::new()),
+            runtime_servers: RefCell::new(Vec::new()),
+            lsp_servers_dirty: Cell::new(false),
             config_snapshot: RefCell::new(String::new()),
             advice: RefCell::new(crate::advice::AdviceRegistry::default()),
             keymaps: RefCell::new(String::new()),
@@ -982,6 +988,16 @@ impl JsHost {
     /// 取走待应用的运行时选项写入。
     pub fn take_option_writes(&self) -> Vec<crate::types::SetOptionReq> {
         std::mem::take(&mut *self.option_writes.borrow_mut())
+    }
+
+    /// 当前所有运行时语言服务器注册（持久；Application 用来重放/同步）。
+    pub fn runtime_servers(&self) -> Vec<crate::types::RuntimeServerReq> {
+        self.runtime_servers.borrow().clone()
+    }
+
+    /// 注册/注销后置脏；Application 每帧检查一次。
+    pub fn take_lsp_servers_dirty(&self) -> bool {
+        self.lsp_servers_dirty.replace(false)
     }
 
     /// 推 `editor` 段配置的 JSON 快照（启动 / config-reload / set_option 后）。
