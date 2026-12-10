@@ -15,6 +15,7 @@ mod doctor;
 mod install;
 mod list;
 mod log;
+mod mason_registry;
 mod remove;
 mod search;
 mod status;
@@ -51,8 +52,9 @@ pub(crate) fn server_op(
         "doctor" => doctor::run(editor, arg),
         "log" => log::run(editor, arg, arg2),
         "sync" => sync::run(editor, arg, arg2),
+        "registry" => mason_registry::run(editor, arg, arg2),
         other => Err(anyhow!(
-            "unknown server subcommand '{other}'(list|search|install|update|remove|unmanage|status|doctor|log|sync|panel)"
+            "unknown server subcommand '{other}'(list|search|install|update|remove|unmanage|status|doctor|log|sync|registry|panel)"
         )),
     }
 }

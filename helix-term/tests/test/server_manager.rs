@@ -922,3 +922,74 @@ description = "attach test fixture"
 
     Ok(())
 }
+
+// Mason registry 显式更新：check 不写、update 写、status 读元数据、clear 删除。
+#[tokio::test(flavor = "multi_thread")]
+async fn server_registry_update_check_status_clear() -> anyhow::Result<()> {
+    let _sm_guard = SERVER_MANAGER_TEST_LOCK.lock().await;
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("meson.build");
+    std::fs::write(&file, "project('registry-test')\n")?;
+    let _sm = sm_env(dir.path());
+
+    let out = dir.path().join("server-manager-mason.toml");
+    let _mason = EnvGuard::new("SM_MASON_REGISTRY", out.to_string_lossy().into_owned());
+
+    let fixture = dir.path().join("registry.json");
+    std::fs::write(
+        &fixture,
+        r#"[{
+          "name": "demo-mason",
+          "description": "fixture",
+          "homepage": "https://example.com",
+          "languages": ["Meson"],
+          "categories": ["LSP"],
+          "source": {"id": "pkg:github/acme/demo@v1.0.0",
+                     "asset": [{"target": "linux_x64", "file": "demo.zip", "bin": "demo"}]},
+          "bin": {"demo": "{{source.asset.bin}}"}
+        }]"#,
+    )?;
+    let fixture_arg = fixture.to_string_lossy().into_owned();
+
+    test_key_sequences(
+        &mut AppBuilder::new().with_file(file, None).build()?,
+        vec![
+            (
+                Some(&format!(":server registry check {fixture_arg}<ret>")),
+                Some(&|app| {
+                    assert!(!out.exists(), "check 不应写文件");
+                    let (status, _) = app.editor.get_status().unwrap();
+                    assert!(status.as_ref().contains("1 条"), "got: {status}");
+                }),
+            ),
+            (
+                Some(&format!(":server registry update {fixture_arg}<ret>")),
+                Some(&|_app| {
+                    assert!(out.is_file(), "update 应写生成文件");
+                    let text = std::fs::read_to_string(&out).unwrap();
+                    assert!(text.contains("[server-manager.registry.demo-mason]"));
+                }),
+            ),
+            (
+                Some(":server registry status<ret>"),
+                Some(&|app| {
+                    let (status, _) = app.editor.get_status().unwrap();
+                    assert!(status.as_ref().contains("1 条"), "got: {status}");
+                    assert!(status.as_ref().contains("registry.json"), "got: {status}");
+                }),
+            ),
+            (
+                Some(":server registry clear<ret>"),
+                Some(&|_app| {
+                    assert!(!out.exists(), "clear 应删除生成文件");
+                }),
+            ),
+            (Some(":q!<ret>"), None),
+        ],
+        true,
+    )
+    .await?;
+
+    Ok(())
+}

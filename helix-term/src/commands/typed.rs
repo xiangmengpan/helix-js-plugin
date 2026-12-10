@@ -5677,7 +5677,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "server",
         aliases: &[],
-        doc: "Manage LSP/DAP/linter/formatter servers (list|search|install|update|remove|status); sources from [server-manager.registry] config.",
+        doc: "Manage LSP/DAP/linter/formatter servers (list|search|install|update|remove|status|registry); sources from server-manager-recipes.toml.",
         fun: server,
         completer: CommandCompleter::none(),
         // 0 个位置参数 = 打开市场窗（`:server` / `:server panel` / `:server ui`）
