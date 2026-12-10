@@ -55,8 +55,69 @@ pub(crate) fn parse_registry_table(reg: &toml::Table) -> Result<Vec<(String, reg
     Ok(out)
 }
 
+/// server-manager 的运行时设置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Settings {
+    pub mirror: Option<String>,
+    pub attach_local: bool,
+}
+
+/// config.toml 作底，`server-manager-recipes.toml` 的 `[server-manager]` 覆盖。
+///
+/// - `mirror` / `attach-local`：recipes 优先；
+/// - `registry.*`：config.toml 作底，recipes 同名覆盖；
+/// - 两者都没有 ⇒ `None`（内置配方仍然可用）。
+pub(crate) fn merged_server_manager_table() -> Option<toml::Table> {
+    let mut out = disk_server_manager_table();
+    let Some(recipes) = recipes_file_table() else {
+        return out;
+    };
+    let table = out.get_or_insert_with(toml::Table::new);
+    if let Some(value) = recipes.get("mirror") {
+        table.insert("mirror".to_string(), value.clone());
+    }
+    if let Some(value) = recipes.get("attach-local") {
+        table.insert("attach-local".to_string(), value.clone());
+    }
+    if let Some(registry) = recipes.get("registry").and_then(toml::Value::as_table) {
+        let mut merged = table
+            .get("registry")
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default();
+        for (name, value) in registry {
+            merged.insert(name.clone(), value.clone());
+        }
+        table.insert("registry".to_string(), toml::Value::Table(merged));
+    }
+    out
+}
+
+/// 生产路径：用合并后的表刷新 registry（mirror + 扩展配方）。
+pub(crate) fn apply_merged_server_config() -> Result<()> {
+    apply_server_config(merged_server_manager_table().as_ref())
+}
+
+pub(crate) fn settings() -> Settings {
+    let table = merged_server_manager_table();
+    Settings {
+        mirror: table
+            .as_ref()
+            .and_then(|table| table.get("mirror"))
+            .and_then(toml::Value::as_str)
+            .map(str::to_string),
+        attach_local: table
+            .as_ref()
+            .and_then(|table| table.get("attach-local"))
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false),
+    }
+}
+
 /// 从 [server-manager] 段读入 mirror + 扩展配方(registry.`<name>`)；随后合并
 /// 独立配方文件(server-manager-recipes.toml,后者同名覆盖)。dir 覆写 v1 未支持。
+///
+/// 生产路径请用 `apply_merged_server_config()`；本函数保留给测试注入单表。
 pub fn apply_server_config(cfg: Option<&toml::Table>) -> Result<()> {
     set_mirror("");
     let mut by_name: std::collections::BTreeMap<String, registry::Spec> =

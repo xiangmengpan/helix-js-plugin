@@ -18,10 +18,8 @@ pub(crate) fn handle_server_list_rows(
     js: &mut Option<&mut helix_js::host::JsHost>,
     ServerListRowsReq { id }: ServerListRowsReq,
 ) -> anyhow::Result<()> {
-    // 面板行数据:同步算好回投(无 editor 依赖);config 扩展配方先重读
-    if let Err(e) =
-        server_manager::apply_server_config(server_manager::disk_server_manager_table().as_ref())
-    {
+    // 面板行数据:同步算好回投(无 editor 依赖);config.toml + recipes 配方先重读
+    if let Err(e) = server_manager::apply_merged_server_config() {
         log::error!("server rows config: {e:#}");
     }
     let rows: Vec<helix_js::ServerRow> = server_manager::registry::all()

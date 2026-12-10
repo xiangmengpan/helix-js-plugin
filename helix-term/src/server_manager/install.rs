@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::archive::install_payload;
 use super::attach;
 use super::download::{download_to, mirror_url, sha256_hex, symlink_file, DL_PROGRESS};
-use super::recipes::{apply_server_config, disk_server_manager_table, ignored_local, set_ignored};
+use super::recipes::{apply_merged_server_config, ignored_local, set_ignored};
 use super::registry;
 use super::version::expand_template;
 use super::Availability;
@@ -382,8 +382,8 @@ pub fn run_task(
     version: Option<&str>,
     mut progress: impl FnMut(&str, Option<u64>, Option<u64>) + Send,
 ) -> TaskOutcome {
-    // 每个 op 先重读 config(保持与 :server 一致;lib 测试无 CONFIG_FILE → None=清空扩展)
-    let _ = apply_server_config(disk_server_manager_table().as_ref());
+    // 每个 op 先重读 config.toml + recipes（recipes 优先；lib 测试无 CONFIG_FILE → None）
+    let _ = apply_merged_server_config();
     let out = (|| -> Result<String> {
         match op {
             "install" => {

@@ -31,7 +31,7 @@ pub(crate) fn server_op(
     arg: Option<&str>,
     arg2: Option<&str>,
 ) -> anyhow::Result<()> {
-    server_manager::apply_server_config(server_manager::disk_server_manager_table().as_ref())
+    server_manager::apply_merged_server_config()
         .map_err(|e| anyhow!("config [server-manager]: {e:#}"))?;
     match sub {
         "list" => list::run(editor),

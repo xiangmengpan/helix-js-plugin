@@ -16,9 +16,9 @@ use helix_core::syntax::config::{
     LanguageServerConfiguration, LanguageServerFeatures,
 };
 
-use super::recipes::{abs_bin, disk_server_manager_table, is_ignored};
+use super::recipes::{abs_bin, apply_merged_server_config, is_ignored, settings};
 use super::registry::{self, Kind};
-use super::{apply_server_config, availability, Availability};
+use super::{availability, Availability};
 
 /// 挂接来源（用于展示与 debug，不参与 `apply()` 的决策）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,14 +101,9 @@ pub(crate) fn migrate_legacy_generated_file() {
 /// 默认只收受管安装（`Managed`）；`[server-manager] attach-local = true` 时才收
 /// PATH 里已有的 `Local` 工具。`ignored.txt` 对两者都生效。
 pub(crate) fn desired() -> Vec<Attachment> {
-    let cfg = disk_server_manager_table();
-    // 启动/health 也可能调用；先载入 config 里的扩展配方与 mirror。
-    let _ = apply_server_config(cfg.as_ref());
-    let attach_local = cfg
-        .as_ref()
-        .and_then(|table| table.get("attach-local"))
-        .and_then(toml::Value::as_bool)
-        .unwrap_or(false);
+    // 启动/health 也可能调用；先载入 config.toml + recipes 的扩展配方与 mirror。
+    let _ = apply_merged_server_config();
+    let attach_local = settings().attach_local;
 
     let mut out = Vec::new();
     for spec in registry::all() {

@@ -30,9 +30,12 @@ pub(crate) use install::{
     last_error, managed_root, record_error, remove, run_task, update,
 };
 pub(crate) use recipes::{
-    apply_server_config, disk_server_manager_table, ignored_local, is_upgradable, lang_config_file,
-    needs_version, set_ignored,
+    apply_merged_server_config, ignored_local, is_upgradable, lang_config_file, needs_version,
+    set_ignored,
 };
+// 只给单测注入单表用；生产统一走 `apply_merged_server_config()`。
+#[cfg(test)]
+pub(crate) use recipes::{apply_server_config, disk_server_manager_table};
 pub(crate) use version::detect_version;
 
 /// 工具可用来源
