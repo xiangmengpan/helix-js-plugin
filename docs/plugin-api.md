@@ -338,7 +338,7 @@ terminal/panel 返回 null。
 
 ### server 管理(非插件特性;JS 可镜像调用)
 
-`:server list/search/panel/install/update/remove/status/doctor/log`(mason 式 LSP/DAP/linter/formatter 管理器):统一注册表 + mirror/sha256 下载安装,自动更新 `managed/languages.toml` 生成层（不再改写用户 `languages.toml`）。JS API `helix.server.list/search/install/update/remove/status/doctor/log`(经 `UiRequest::ServerOp`,单向,结果看状态栏或打开对应 buffer)+ `helix.server.rows(cb)`(行回传)/`helix.server.task(items,cb)`(入队后台任务,phase/progress/done 事件泵回)——arsenal 浮层市场窗(见下)即基于 rows/task 的典型用法。
+`:server list/search/panel/install/update/remove/status/doctor/log`(mason 式 LSP/DAP/linter/formatter 管理器):统一注册表 + mirror/sha256 下载安装,安装后把工具运行时挂接进语言配置（不再生成 `managed/languages.toml`）。JS API `helix.server.list/search/install/update/remove/status/doctor/log`(经 `UiRequest::ServerOp`,单向,结果看状态栏或打开对应 buffer)+ `helix.server.rows(cb)`(行回传)/`helix.server.task(items,cb)`(入队后台任务,phase/progress/done 事件泵回)——arsenal 浮层市场窗(见下)即基于 rows/task 的典型用法。
 
 - 优点:注册表/受管目录单一;浮层市场窗(arsenal)提供即搜/分类/标记批量/版本输入/进度;命令行族可脚本化。
 - 局限:JS 单向调用结果看状态栏;版本需显式输入(下载源含 `{version}` 且未固定 version 时);运行中语言配置需重启加载。
@@ -3446,14 +3446,14 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）用 `[keys.normal]`
 > | **`:server`**（无参）/ `:server panel` / `:server ui` / **`:arsenal`** | **同一个市场窗**（arsenal 插件；插件没加载时回退到核心原生 picker）|
 > | `:server <op> [args]` | **命令行**（`install/update/remove/status/doctor/log/sync/lint/…`），适合脚本与精确操作 |
 >
-> 数据完全共用：同一份 registry 配方、同一个 `managed/` 目录、同一份生成的语言挂接。
+> 数据完全共用：同一份 registry 配方、同一个 `managed/` 目录、同一份运行时挂接。
 > 换句话说：**menu = arsenal，命令 = `:server <op>`** —— 名字不同是因为一个是 UI、一个是命令面。
 
 > 装、卸、升级、**自检**、按项目对齐。配方来源 `[server-manager.registry]`
 > （内置在 `runtime/server-manager-builtin.toml`，可按名字覆盖）。
-> 受管目录：data dir 下的 `helix/managed/`（`bin/<name>` 软链）。生成的语言挂接写在
-> `managed/languages.toml`，由 loader 在用户 `languages.toml` 之后合并；用户的
-> `languages.toml` 不再被安装/卸载修改。
+> 受管目录：data dir 下的 `helix/managed/`（`bin/<name>` 软链）。方案 B 起不再生成
+> `managed/languages.toml`：受管工具由 `attach::desired()` 在启动/安装/卸载后**运行时**
+> 叠加进语言配置；用户的 `languages.toml` 始终是手写配置，永远优先。
 
 #### 命令
 
@@ -3461,28 +3461,29 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）用 `[keys.normal]`
 |---|---|
 | `:server list` | 已装 / 本机已有 / 可装 |
 | `:server search <kw>` | 按名字/语言过滤配方 |
-| `:server install <name> [version]` | 安装（zip/tar.* + sha256 校验），装完**自动更新生成的语言挂接** |
+| `:server install <name> [version]` | 安装（zip/tar.* + sha256 校验），装完**立即运行时挂接** |
 | `:server update [name]` | 升级受管项（省略 = 全部） |
-| `:server remove <name>` | 卸载受管项（并从生成语言挂接中移除） |
+| `:server remove <name>` | 卸载受管项（并停掉对应 client） |
 | `:server unmanage <name>` | 本机已有、不再自动挂接（不卸载） |
-| `:server status` | 计数 / 受管目录 / 生成语言挂接路径；**有失败记录时开 buffer** 显示"上次失败" |
+| `:server status` | 计数 / 受管目录 / 运行时挂接数量；**有失败记录时开 buffer** 显示"上次失败" |
 | **`:server doctor [name]`** | 自检：可执行 / 可执行位 / **有没有被某个语言引用** |
 | **`:server log [name] [n]`** | 把 `helix.log` 里该 server 相关的尾部开成 buffer（默认 300 行） |
 | **`:server update check`** | 问**上游**有没有新版本（`latest` 源，缓存 24h）；之后 arsenal / `:server panel` 的 `▲` 才准 |
-| **`:server sync [check] [prune]`** | 按 `.helix/servers.toml` 对齐：装缺的、重写配置；`check` 只看差异，`prune` 额外卸掉多余的 |
+| **`:server sync [check] [prune]`** | 按 `.helix/servers.toml` 对齐：装缺的、刷新挂接；`check` 只看差异，`prune` 额外卸掉多余的 |
 | `:server` / `:server panel` / `:server ui` | 打开**市场窗**（= `:arsenal`；无插件时回退原生 picker） |
 | **`:lint [name]`** | 跑**已装的 linter 配方**（当前文件语言），把输出变成编辑器诊断 |
 
 #### 装完会不会自动生效？
 
-| kind | 行为 |
+| kind | 行为（全部**立即生效，无需重启**） |
 |---|---|
-| `lsp` | 写 `[language-server.<name>]` + `[[language]] language-servers = [...]` ✅ |
-| `dap` | 写 `[[language]] debugger = {...}` ✅ |
-| `formatter` | 写 `[[language]] formatter = { command, args }`（args 来自配方的 `format-args`）✅ |
-| `linter` | 不写语言挂接；用 **`:lint`** 手动跑（见下）。`:server doctor` 会说明接线方式 |
+| `lsp` | 运行时插入 `[language-server.<name>]`，并**追加**到目标语言的 `language-servers`（不替换） ✅ |
+| `dap` | 目标语言没有 `debugger` 时补上 ✅ |
+| `formatter` | 目标语言没有 `formatter` 时补上（args 来自配方的 `format-args`）✅ |
+| `linter` | 不挂接；用 **`:lint`** 手动跑（见下）。`:server doctor` 会说明接线方式 |
 
-> 用户已在 `languages.toml` 里自定义了某语言 ⇒ 不覆盖，只在 `conflicts` 里给手动接法。
+> 用户已显式配置（同名 server 的绝对路径 command / 已有 debugger / 已有 formatter）⇒ **不覆盖**，
+> 只记 skipped；用户手写配置永远优先。
 
 #### 项目级"期望状态"：`.helix/servers.toml`
 
@@ -3499,7 +3500,7 @@ rust-analyzer = "2025-07-01"
 
 ```vim
 :server sync check   " 只报告差异，不动磁盘
-:server sync         " 装缺的 + 重写语言挂接
+:server sync         " 装缺的 + 刷新运行时挂接
 :server sync prune   " 额外卸掉"装了但清单里没有"的受管 server
 ```
 
@@ -3507,7 +3508,8 @@ rust-analyzer = "2025-07-01"
 
 - **失败留存**：`install/update` 失败会写 `managed/last-error.json`，`:server status` / `doctor` 直接显示（不再只在状态栏闪一下）。
 - **跨进程锁**：`managed/install.lock`（flock）。两个 hx 同时装/卸 ⇒ 后一个明确报"另一个 hx 正在安装"。
-- **重启生效**：生成语言挂接的改动在下次启动 hx 时生效（`server install` 的状态栏会提示）。
+- **立即生效**：安装/卸载/`unmanage` 后由 application 的 reconcile 刷新语言配置并起停 client。
+- **本地工具默认不挂接**：`[server-manager] attach-local = true` 才会把 PATH 里已有的配方也接上。
 
 #### 配方字段（`[server-manager.registry.<name>]`）
 
@@ -3520,7 +3522,7 @@ url = "https://…"              # 或逐平台 asset[]（Mason 形状）
 sha256 = "…"                   # 有 url 时应给
 strip = 1
 cmd = "…"                      # 或 Tool 安装（走包管理器）
-format-args = ["-q", "-"]      # 仅 formatter：写进 formatter.args
+format-args = ["-q", "-"]      # 仅 formatter：写进运行时 formatter.args
 lint-cmd = "ruff check --output-format=concise %{file_path_absolute}"   # 仅 linter：`:lint` 跑它
 dap-cmd = ["python3", "-m", "debugpy.adapter"]  # 仅 dap：显式启动命令（首元素=command）
 latest = "github:owner/repo"   # 可选：上游最新版来源（GitHub releases/latest 的 tag，
@@ -3580,8 +3582,9 @@ installed/local）、`/` 搜索、`Enter` 动作菜单、`t` 批量标记、`x` 
 | Formatter | ruff-format · black · prettier · stylua · taplo-fmt · goimports · yamlfmt · sqlfluff · cmake-format | rustfmt · gofmt · shfmt · clang-format · rubocop · php-cs-fixer · ktlint · dart · zig |
 | Linter | ruff · eslint · yamllint · markdownlint · golangci-lint · typos | shellcheck（系统包）· hadolint |
 
-**占位条目不是死的**：只要本机已经有那个可执行文件，生成语言挂接照样会把
-它接上（`local`）；占位只是"不替你下载"。
+**占位条目不是死的**：本机已有可执行文件时会识别为 `local`；设置
+`[server-manager] attach-local = true` 后运行时挂接会把它接上（否则只用于
+`languages.toml` 里已经引用的裸命令）。占位只是"不替你下载"。
 
 ---
 

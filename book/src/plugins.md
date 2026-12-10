@@ -100,6 +100,10 @@ The language (and its tree-sitter grammar) must already exist. Registering start
 open documents of that language; unregistering removes it and stops the client. Runtime
 registrations are re-applied after `:config-reload`.
 
+Tools installed with `:server install` are attached the same way: server-manager no longer
+generates `languages.toml`, it overlays the installed recipes onto the language config at
+startup and after every install/remove. User-written configuration always wins.
+
 ## UI
 
 `helix.el(type, ...)` builds a component tree (`text` / `row` / `col` / `scroll` / `box` /

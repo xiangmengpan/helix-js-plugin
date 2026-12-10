@@ -360,6 +360,14 @@ cargo integration-test
 - **风险**:纯搬家;43 个 arm 全部有集成测试覆盖(context 里已确认 377 条含 plugin_* 各族)。
 
 
+### ☑ 方案 B · server-manager 改为运行时挂接(2026-12-10 完成)
+
+- `langs_toml.rs` 的生成器/标记段/冲突检测全部删除，改名 `recipes.rs`(199 行：配方读取、
+  `ignored.txt`、版本判断)；新增 `attach.rs`(508 行：`desired()`/`apply()`/dirty/migration)。
+- `languages.toml` 不再由 server-manager 生成；启动时把旧 `managed/languages.toml` 改名为
+  `.bak.<时间戳>`，由注册表 + 已装状态在 `Application::reconcile_language_overlays` 里重建。
+- 安装/卸载/`unmanage` 只 `attach::mark_dirty()`；当前会话即时生效，不再要求重启。
+
 ### ☑ G8b · `server_manager` 按职责拆成 7 个模块(2026-10-17 完成)
 
 - **结果**:`helix-term/src/server_manager/`

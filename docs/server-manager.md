@@ -1,7 +1,7 @@
-> **已废弃(2026-09-11)**:`plugins/features/server-manager/index.js` 已**删除**。
+> **前端已删除(2026-09-11)**:`plugins/features/server-manager/index.js` 已移除，
 > 功能由浮层市场窗 **arsenal**(`:arsenal`)取代。
-> 本文档保留作**后端**说明 —— 注册表(`[server-manager.registry.*]`)与安装/更新/版本
-> 求解这套后端**仍在使用**,arsenal 复用的就是它(相关测试仍在 `server_manager/mod.rs`)。
+> 本文档保留作**后端**说明 —— 注册表(`[server-manager.registry.*]`)、安装/更新/版本
+> 求解与运行时语言挂接**仍在使用**,arsenal 复用的就是它。
 
 # Server Manager(`:server`)——LSP/DAP/linter/formatter 统一管理
 
@@ -9,8 +9,8 @@
 > 设计规格:docs/superpowers/specs/2026-09-05-server-manager-design.md
 
 mason 式工具管理器:统一注册表 + 下载安装/升级/卸载(mirror 支持 + sha256 校验)+
-自动把受管 LSP/DAP 接进 `managed/languages.toml`(生成层),开箱即用。
-用户的 `languages.toml` 不再被安装/卸载改写。
+把受管/可用工具**运行时挂接**进语言配置(方案 B;不再生成 `managed/languages.toml`)。
+装完/卸载后当前会话即时生效；用户的 `languages.toml` 始终是手写配置。
 
 ## 命令族
 
@@ -18,12 +18,11 @@ mason 式工具管理器:统一注册表 + 下载安装/升级/卸载(mirror 支
 :server list                    # 全部配方 + 安装状态
 :server search <kw>             # 按名称/语言过滤
 :server panel                   # 原生 picker 面板(输入即过滤;Enter=install/update)
-:server-manager                 # JS rail 面板(:server-manager 插件;j/k Enter x r q)
 :server install <name> [version]
 :server update [name]           # 无 name = 更新全部已装
 :server remove <name>
 :server unmanage <name>         # 停用/恢复某"本地已有"工具的自动挂接(toggle)
-:server status                  # 受管/本机已有统计/版本/生成语言挂接路径
+:server status                  # 受管/本机已有统计/版本/运行时挂接数量
 ```
 
 JS API:`helix.server.list/search/install/update/remove/status`(经
@@ -40,10 +39,10 @@ upgradable/bin/source/needs_version(完整说明见 arsenal 文档)。
 
 ## 并发写互斥
 
-> managed/ 与生成语言挂接的**写流共用一把锁**(`server_manager::OP_LOCK`),任意两个
+> managed/ 的**写流共用一把锁**(`server_manager::OP_LOCK`),任意两个
 > 不会交错:后台 `helix.server.task` worker 批次(`commands/server_tasks.rs::run_batch` 整批
 > 持锁)与主线程 `:server install/update/remove/unmanage` 写臂、`:server panel` Enter
-> 分支(各含整 op 与 rewrite)。
+> 分支(各含整 op)。
 > 锁防坏但不防等:后台任务下载中(分钟级)主线程同步写命令会阻塞到其结束——**后台任务
 > 进行中建议等完成后再用 :server 写命令**。
 
@@ -68,10 +67,11 @@ homepage = "https://example.com"
   受管已装 → 提示用 update;缺失才真正下载安装。
 - `server update`:只升级受管安装;local 报"不走 server manager 升级"。
 - `server remove`:只卸载受管;local 报错并提示用 `unmanage`。
-- 生成语言挂接重建会把 local server 也挂接(写实际 PATH 绝对路径),
-  环境变量 `SM_PATH` 可覆写探测路径列表(空 = 禁用;测试用)。
-- `server unmanage <name>`:把该 local 加入停用名单(`<managed>/ignored.txt`),
-  重建后不再挂接;再跑一次恢复。用户语言已在标记外自定义时本就跳过挂接。
+- 默认**不自动挂接** local 工具（避免 PATH 里恰好有 black/prettier 就静默改变 `:format`）。
+  `[server-manager] attach-local = true` 时才会把 PATH 里已有的配方接上（command 用绝对路径）；
+  `SM_PATH` 可覆写探测路径列表（空 = 禁用；测试用）。
+- `server unmanage <name>`:把该工具（local 或受管）加入停用名单(`<managed>/ignored.txt`),
+  reconcile 后不再挂接;再跑一次恢复。`remove` 才是卸载受管项。
 
 ## 独立配方文件(50+ 语言)
 
@@ -86,7 +86,7 @@ fsharp/c-sharp/go/rust/python/c/cpp 等 + java/kotlin/swift/scala/dart/zig/haske
 erlang/elixir/lua/r/julia/nim/clojure/latex/powershell/hcl/markdown/perl):
 
 - `cmd = "npm|pip3|gem|dotnet"` + args:包管理器 Tool,一键可装(需对应运行时 node/python/
-  ruby/dotnet + 网络/镜像;产物落 `managed/<name>/bin`,自动更新生成语言挂接)。
+  ruby/dotnet + 网络/镜像;产物落 `managed/<name>/bin`,下次 reconcile 自动挂接)。
 - `url = ""`:说明型占位(需官方安装器/平台资产),列表显示 no source,`description` 给安装引导。
 
 增删配方 = 编辑该文件追加/删除一段,零重编译。
@@ -97,15 +97,12 @@ erlang/elixir/lua/r/julia/nim/clojure/latex/powershell/hcl/markdown/perl):
   `~/.local/share/helix/managed/`）
   - `<name>/` 安装产物;`bin/<name>` 可执行软链(把 `<managed>/bin` 加入 PATH
     后终端里也能直接用)
-  - `languages.toml`：server-manager 生成的受管语言挂接，loader 在用户
-    `languages.toml` 之后合并
-  - 测试可用环境变量 `SM_MANAGED_DIR` 覆写根目录、`SM_LANGS_TOML` 覆写
-    用户 languages.toml 路径(勿在生产使用)
-- 用户的 `languages.toml`：只存手写内容，安装/卸载**不再改写**。旧版本留下的
-  `# >>> helix-managed` … `# <<< helix-managed` 标记段会在下一次 install/update/
-  remove 时迁移移除，生成内容转到 `managed/languages.toml`。
-  **语言已被你自定义时,管理器不生成该语言条目**(避免覆盖),只提示手动挂接
-  `language-servers`/`debugger`。
+  - ~~`languages.toml`~~：方案 B 起**不再生成**；旧文件在启动时改名为
+    `languages.toml.bak.<时间戳>`，挂接由注册表 + 已装状态重建。
+  - 测试可用环境变量 `SM_MANAGED_DIR` 覆写根目录(勿在生产使用)
+- 用户的 `languages.toml`：只存手写内容，安装/卸载**从不改写**。
+  旧版本留下的 `# >>> helix-managed` … `# <<< helix-managed` 标记段不再读取；
+  用户显式配置永远优先（同名 server 写了绝对路径/自定义 debugger/formatter 就不覆盖）。
 
 ## 配置(config.toml)
 
@@ -127,13 +124,13 @@ strip = 1         # 解压剥离的顶层目录数
 bin = "rust-analyzer"        # 解压后相对可执行路径(相对解压根)
 bin-name = "rust-analyzer"   # managed/bin 下的链接名(默认 = 配方名)
 version = "2024-09-16"       # install/update 使用的版本
-kind = "lsp"      # lsp | dap | linter | formatter(默认 lsp;dap 生成 [[language]] debugger)
-languages = ["rust"]   # 挂接的语言(生成 [[language]] 条目引用)
+kind = "lsp"      # lsp | dap | linter | formatter(默认 lsp;dap 运行时补 debugger)
+languages = ["rust"]   # 挂接的语言(运行时追加到该语言的 language-servers/debugger/formatter)
 ```
 
-安装/卸载自动重写 `managed/languages.toml` 生成层;**重启编辑器后新 LSP/DAP 生效**
-(运行时语言配置在启动时加载)。已装再 `install` 会报错提示改走 `update`;
-`remove` 正在使用的 server 只删配置,不杀进程,重启后不再启动。
+安装/卸载后由 `Application::reconcile_language_overlays` **运行时**刷新语言配置：
+新 LSP/DAP/formatter 立即生效，卸载会 `shutdown` 对应 client，不需要重启。
+已装再 `install` 会报错提示改走 `update`；`remove` 只卸载受管项（`unmanage` 是停用挂接）。
 
 内置注册表(数据文件 `runtime/server-manager-builtin.toml`,可放
 `config_dir/runtime/server-manager-builtin.toml` 整体覆盖;条目:
@@ -145,5 +142,6 @@ rust-analyzer/gopls/pyright/clangd/debugpy/black/prettier):
 
 ## health 联动
 
-`hx --health` 的语言行若检测到"语言 server 缺失且注册表有可装配方(未装)",
-会附一行 `✘ 可经 server manager 安装:server install <name>`。
+`hx --health` 读取的语言配置同样叠加了 server-manager 的运行时挂接，
+因此受管工具会显示 ✓；若语言 server 缺失且注册表有可装配方(未装)，会附一行
+`✘ 可经 server manager 安装:server install <name>`。

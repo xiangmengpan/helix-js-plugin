@@ -58,7 +58,7 @@
 | [`dap-usage.md`](dap-usage.md) | DAP 调试使用说明 |
 | [`markdown-preview.md`](markdown-preview.md) | `:markdown-preview-float` / `:markdown-preview-pane` 预览 |
 | [`arsenal.md`](arsenal.md) | `:arsenal` 工具市场 |
-| [`server-manager.md`](server-manager.md) | **已废弃**：`:server` 前端已由 arsenal 取代；注册表 / 安装后端仍在用 |
+| [`server-manager.md`](server-manager.md) | `:server` 后端：注册表、安装/升级/卸载、运行时语言挂接（前端市场窗见 arsenal） |
 | [`releases.md`](releases.md) | 发布流程 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 贡献指南 |
 | [`vision.md`](vision.md) | 项目愿景（上游） |
