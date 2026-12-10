@@ -90,8 +90,13 @@ pub struct Application {
     /// 的新会话里也要有数据（此前只有布局变更后才写缓存 ⇒ 刚启动时 `:layout save` 报
     /// "还没有布局快照"）。这里只写缓存、不发 `layout-change` 事件。
     layout_cache_primed: bool,
-    /// 已合并进当前 `syntax::Loader` 的运行时 LSP server 名（注册/注销/重载后做差集）。
+    /// 已合并进当前 `syntax::Loader` 的**插件注册** LSP server 名（注册/注销/重载后做差集）。
     applied_lsp_servers: std::collections::HashSet<String>,
+    /// 方案 B：`languages.toml` + init.js setup 的**原始**语言配置（不含受管/插件挂接）。
+    /// 每次 reconcile 都从它重建，卸载/禁用天然正确。
+    base_lang_config: helix_core::syntax::config::Configuration,
+    /// 已生效的受管挂接（LSP/DAP/formatter），用于与 `attach::desired()` 做差集。
+    applied_managed: Vec<crate::server_manager::attach::Attachment>,
     /// 选区数上次值(selection-change 变化检测)
     last_selection_count: usize,
 
@@ -175,6 +180,22 @@ fn languages_with_server(loader: &helix_core::syntax::Loader, name: &str) -> Vec
         .collect()
 }
 
+/// 从已编译的 `Loader` 反推 `Configuration`（方案 B 的 base 快照）。
+fn loader_to_configuration(
+    loader: &helix_core::syntax::Loader,
+) -> helix_core::syntax::config::Configuration {
+    helix_core::syntax::config::Configuration {
+        language: loader.language_configs().cloned().collect(),
+        language_server: loader.language_server_configs().clone(),
+    }
+}
+
+/// 集成测试默认不挂接：`SM_MANAGED_DIR` / `SM_SERVER_CONFIG` 是进程级 env，
+/// 并行用例会互相污染。需要端到端验证时显式设 `SM_TEST_ATTACH=1`。
+fn managed_attach_enabled() -> bool {
+    !cfg!(feature = "integration") || std::env::var_os("SM_TEST_ATTACH").is_some()
+}
+
 impl Application {
     pub fn new(
         args: Args,
@@ -226,6 +247,27 @@ impl Application {
             handlers,
             workspace_trust,
         );
+
+        // 方案 B：受管工具的运行时挂接。必须在 `load_configured_theme`（它会给
+        // 当前 loader 设置主题 scopes）与打开 `args.files`（会立刻起 LSP）之前完成。
+        // 集成测试默认关闭：`SM_MANAGED_DIR` 是进程级 env，不能让并行用例互相污染。
+        let base_lang_config = loader_to_configuration(&editor.syn_loader.load());
+        let mut applied_managed = Vec::new();
+        if managed_attach_enabled() {
+            let mut conf = base_lang_config.clone();
+            let report = crate::server_manager::attach::apply(
+                &mut conf,
+                &crate::server_manager::attach::desired(),
+            );
+            match syntax::Loader::new(conf) {
+                Ok(loader) => {
+                    editor.syn_loader.store(Arc::new(loader));
+                    applied_managed = report.attached;
+                }
+                Err(err) => log::warn!("server-manager attach: {err}"),
+            }
+        }
+
         Self::load_configured_theme(&mut editor, &config.load(), &mut terminal, theme_mode);
 
         // 启动时也把"可忽略但要说一声"的配置问题显示出来（如未知的 `[keys.debug]`）——
@@ -497,7 +539,7 @@ impl Application {
         ])
         .context("build signal handler")?;
 
-        let app = Self {
+        let mut app = Self {
             compositor,
             terminal,
             editor,
@@ -510,8 +552,13 @@ impl Application {
             last_selection_count: 0,
             layout_cache_primed: false,
             applied_lsp_servers: std::collections::HashSet::new(),
+            base_lang_config,
+            applied_managed,
             js_host: Some(js_host),
         };
+
+        // 首帧前重放 init.js 注册的运行时 server（受管挂接已在上面应用过）。
+        app.reconcile_language_overlays(true);
 
         Ok(app)
     }
@@ -594,65 +641,73 @@ impl Application {
         }
     }
 
-    /// 同步 `helix.lsp.register_server` / `unregister_server` 到 `syntax::Loader`。
+    /// 方案 B：从 base（languages.toml + init.js setup）重新计算语言配置，
+    /// 叠加受管挂接与插件运行时 server，再只重挂受影响语言的文档。
     ///
-    /// 注册/注销是低频操作：只在宿主标脏（或 `force`）时跑。变更后只让**受影响语言**
-    /// 的文档重新绑定语言配置并尝试启动/关闭 server。
-    fn sync_runtime_lsp_servers(&mut self, force: bool) {
-        let dirty = match self.js_host.as_deref_mut() {
+    /// 低频操作：只在受管写操作、插件注册/注销、`:config-reload`（`force`）时跑。
+    fn reconcile_language_overlays(&mut self, force: bool) {
+        let js_dirty = match self.js_host.as_deref_mut() {
             Some(host) => host.take_lsp_servers_dirty(),
             None => false,
         };
-        if !force && !dirty {
+        let managed_dirty = crate::server_manager::attach::take_dirty();
+        if !force && !js_dirty && !managed_dirty {
             return;
         }
+
+        let old_loader = self.editor.syn_loader.load_full();
         let servers = match self.js_host.as_deref() {
             Some(host) => host.runtime_servers(),
             None => Vec::new(),
         };
 
         use std::collections::HashSet;
-        let desired: HashSet<String> = servers.iter().map(|s| s.name.clone()).collect();
-        let mut loader = (*self.editor.syn_loader.load_full()).clone_for_rebuild();
-        let mut changed = false;
-        let mut next_applied = self.applied_lsp_servers.clone();
+
+        // ① base + ② 受管挂接（纯内存）
+        let mut conf = self.base_lang_config.clone();
+        let atts = if managed_attach_enabled() {
+            crate::server_manager::attach::desired()
+        } else {
+            Vec::new()
+        };
+        let report = crate::server_manager::attach::apply(&mut conf, &atts);
+        let mut loader = match syntax::Loader::new(conf) {
+            Ok(loader) => loader,
+            Err(err) => {
+                self.editor
+                    .set_error(format!("language config: {err} (保留旧配置)"));
+                return;
+            }
+        };
+        loader.set_scopes(self.editor.theme.scopes().to_vec());
+
         let mut touched_languages: HashSet<String> = HashSet::new();
         let mut removed_servers: Vec<String> = Vec::new();
 
-        // 1) 注销：只处理**运行时真正加进去**的名字（applied），绝不碰 languages.toml 的同名项
-        for name in self
-            .applied_lsp_servers
-            .iter()
-            .filter(|n| !desired.contains(*n))
-        {
-            for language in languages_with_server(&loader, name) {
-                touched_languages.insert(language);
-            }
-            match loader.without_runtime_server(name) {
-                Ok(new) => {
-                    loader = new;
-                    changed = true;
-                    removed_servers.push(name.clone());
+        // 受管挂接的差集：新增/变更 ⇒ 重挂语言；消失的 LSP ⇒ 停 client
+        for old in &self.applied_managed {
+            if !report.attached.iter().any(|new| new == old) {
+                touched_languages.insert(old.language.clone());
+                if old.kind == crate::server_manager::registry::Kind::Lsp {
+                    removed_servers.push(old.name.clone());
                 }
-                Err(err) => self
-                    .editor
-                    .set_error(format!("lsp.unregister_server '{name}': {err}")),
             }
-            next_applied.remove(name);
+        }
+        for new in &report.attached {
+            if !self.applied_managed.iter().any(|old| old == new) {
+                touched_languages.insert(new.language.clone());
+            }
         }
 
-        // 2) 注册：desired 里还没应用过的
+        // ③ 插件运行时注册：每次都从 base 重放，避免与受管挂接互相踩
+        let mut next_applied = HashSet::new();
         for req in &servers {
-            if next_applied.contains(&req.name) {
-                continue;
-            }
             if loader.language_server_configs().contains_key(&req.name) {
-                // 与 languages.toml 同名：不能当成"我们的"，否则 unregister 会删配置项
+                // 与 languages.toml / 受管配方同名：不能当成"插件的"，否则注销会误删
                 self.editor.set_error(format!(
-                    "lsp.register_server '{}': a language server with this name already exists (languages.toml?)",
+                    "lsp.register_server '{}': a language server with this name already exists (languages.toml or server-manager?)",
                     req.name
                 ));
-                next_applied.remove(&req.name);
                 continue;
             }
             let language = req.language.clone().or_else(|| {
@@ -667,7 +722,6 @@ impl Application {
                     "lsp.register_server '{}': no known language for filetypes {:?}",
                     req.name, req.filetypes
                 ));
-                next_applied.remove(&req.name);
                 continue;
             };
             let environment = match serde_json::from_value(req.environment.clone()) {
@@ -677,7 +731,6 @@ impl Application {
                         "lsp.register_server '{}': environment must be a string map: {err}",
                         req.name
                     ));
-                    next_applied.remove(&req.name);
                     continue;
                 }
             };
@@ -696,7 +749,6 @@ impl Application {
                             "lsp.register_server '{}': bad root_markers: {err}",
                             req.name
                         ));
-                        next_applied.remove(&req.name);
                         continue;
                     }
                 }
@@ -712,7 +764,6 @@ impl Application {
             match loader.with_runtime_server(&language, &req.name, config) {
                 Ok(new) => {
                     loader = new;
-                    changed = true;
                     touched_languages.insert(language);
                     next_applied.insert(req.name.clone());
                 }
@@ -721,15 +772,23 @@ impl Application {
                         "lsp.register_server '{}' ({language}): {err}",
                         req.name
                     ));
-                    next_applied.remove(&req.name);
                 }
             }
         }
 
-        if !changed {
-            self.applied_lsp_servers = next_applied;
-            return;
+        // 插件 server 被注销：用**旧** loader 找它挂过的语言
+        for name in self
+            .applied_lsp_servers
+            .iter()
+            .filter(|name| !next_applied.contains(*name))
+        {
+            for language in languages_with_server(&old_loader, name) {
+                touched_languages.insert(language);
+            }
+            removed_servers.push(name.clone());
         }
+        removed_servers.sort_unstable();
+        removed_servers.dedup();
 
         let loader = Arc::new(loader);
         self.editor.syn_loader.store(loader.clone());
@@ -770,6 +829,7 @@ impl Application {
         for name in removed_servers {
             self.shutdown_language_server(&name);
         }
+        self.applied_managed = report.attached;
         self.applied_lsp_servers = next_applied;
     }
 
@@ -951,7 +1011,7 @@ impl Application {
             }
             self.drain_native_commands();
             self.apply_option_writes();
-            self.sync_runtime_lsp_servers(false);
+            self.reconcile_language_overlays(false);
             return theme_changed;
         }
         let mut error = None;
@@ -1089,7 +1149,7 @@ impl Application {
         }
         self.drain_native_commands();
         self.apply_option_writes();
-        self.sync_runtime_lsp_servers(false);
+        self.reconcile_language_overlays(false);
         true
     }
 
@@ -1416,17 +1476,21 @@ impl Application {
             // Update the syntax language loader before setting the theme. Setting the theme will
             // call `Loader::set_scopes` which must be done before the documents are re-parsed for
             // the sake of locals highlighting.
-            let lang_loader = helix_core::config::user_lang_loader_with_setup(
+            // 方案 B：base 只含 languages.toml + init.js setup；受管/插件挂接由
+            // `reconcile_language_overlays` 在主题设置之后重建。
+            self.base_lang_config = helix_core::config::user_lang_config_with_setup(
                 &self.editor.workspace_trust,
                 default_config.init_language_setup.as_ref(),
             )?;
-            self.editor.syn_loader.store(Arc::new(lang_loader));
+            let base_loader = syntax::Loader::new(self.base_lang_config.clone())?;
+            self.editor.syn_loader.store(Arc::new(base_loader));
             Self::load_configured_theme(
                 &mut self.editor,
                 &default_config,
                 &mut self.terminal,
                 self.theme_mode,
             );
+            self.reconcile_language_overlays(true);
 
             // Re-parse any open documents with the new language config.
             let lang_loader = self.editor.syn_loader.load();
@@ -1521,9 +1585,6 @@ impl Application {
 
         match refresh_config() {
             Ok(_) => {
-                // 新 loader 不包含运行时注册的 server；清掉 applied 后强制重放。
-                self.applied_lsp_servers.clear();
-                self.sync_runtime_lsp_servers(true);
                 self.editor.set_status("Config refreshed");
             }
             Err(err) => {
