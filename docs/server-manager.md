@@ -172,8 +172,13 @@ rust-analyzer/gopls/pyright/clangd/debugpy/black/prettier）：
 优先级：
 
 ```text
-内置 curated < Mason 生成 < config.toml（legacy）< server-manager-recipes.toml（用户）
+内置 curated < 编译期 Mason 快照 < 数据目录 Mason 更新层
+  < config.toml（legacy）< server-manager-recipes.toml（用户）
 ```
+
+仓库随版本编译了一份 `runtime/server-manager-mason.toml` 快照（当前 93 条 LSP），
+新装用户离线也能看到 Mason 的 LSP。`:server registry update` 写到数据目录并覆盖快照；
+`:server registry clear` 删除更新层、回退到编译快照。
 
 限制（v1）：
 

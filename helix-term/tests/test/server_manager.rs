@@ -115,7 +115,7 @@ async fn server_negative_paths() -> anyhow::Result<()> {
         &mut AppBuilder::new().with_file(file, None).build()?,
         vec![
             (
-                Some(":server install clangd<ret>"),
+                Some(":server install jdtls<ret>"),
                 Some(&|app| {
                     let (status, _) = app.editor.get_status().unwrap();
                     assert!(

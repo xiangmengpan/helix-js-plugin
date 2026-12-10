@@ -222,7 +222,7 @@ pub(crate) fn convert(raw: &[u8], source: &str) -> Result<Conversion> {
     let packages: Vec<Package> =
         serde_json::from_slice(&json).context("解析 Mason registry.json")?;
     let ids = helix_language_ids();
-    let builtin: BTreeMap<String, bool> = registry::builtin_specs()
+    let builtin: BTreeMap<String, bool> = registry::curated_specs()
         .into_iter()
         .map(|spec| (spec.name.clone(), spec.is_installable()))
         .collect();
@@ -801,6 +801,16 @@ mod tests {
         assert!(out.report.names.iter().any(|n| n == "mesonlsp"));
         assert!(out.report.names.iter().any(|n| n == "zls"));
         toml::from_str::<toml::Value>(&out.toml).expect("valid toml");
+    }
+
+    #[test]
+    #[ignore = "维护者生成 runtime/server-manager-mason.toml 快照"]
+    fn write_snapshot() {
+        let source = std::env::var("MASON_REGISTRY").expect("MASON_REGISTRY");
+        let out = std::env::var("MASON_SNAPSHOT_OUT").expect("MASON_SNAPSHOT_OUT");
+        let raw = std::fs::read(source).expect("read registry");
+        let conversion = convert(&raw, "mason-registry snapshot").expect("convert");
+        std::fs::write(out, conversion.toml).expect("write snapshot");
     }
 
     #[test]

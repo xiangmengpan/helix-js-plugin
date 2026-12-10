@@ -880,7 +880,7 @@ url = "{}"
         let _m = sm_lock();
         // M5:内置配方补展示数据(arsenal 行/信息弹窗显示)——缺描述/主页=遗漏
         // 8 = 7 原有 + `lldb-dap`(DAP 重构 P0-T4:让 Rust 开箱能选到一个真实存在的 adapter)
-        let specs = registry::builtin_specs();
+        let specs = registry::curated_specs();
         // 配方已扩充到"常用 20+ 语言 × lsp/dap/linter/formatter"。
         // 这里不再钉死总数（数据会增长），只要求：不为空、名字唯一、必有 description/homepage。
         assert!(
@@ -912,7 +912,7 @@ url = "{}"
     #[test]
     fn builtin_recipes_loaded_from_toml_keep_semantics() {
         let _m = sm_lock();
-        let specs = registry::builtin_specs();
+        let specs = registry::curated_specs();
         let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
         // order 字段保序：rust-analyzer 必须首位（arsenal 的 sel0/导航依赖它）
         assert_eq!(
