@@ -9,7 +9,7 @@
 > 设计规格:docs/superpowers/specs/2026-09-05-server-manager-design.md
 
 mason 式工具管理器:统一注册表 + 下载安装/升级/卸载(mirror 支持 + sha256 校验)+
-把受管/可用工具**运行时挂接**进语言配置(方案 B;不再生成 `managed/languages.toml`)。
+把受管工具（可选含 PATH 里已有的 local）**运行时挂接**进语言配置(方案 B;不再生成 `managed/languages.toml`)。
 装完/卸载后当前会话即时生效；用户的 `languages.toml` 始终是手写配置。
 
 ## 命令族
@@ -63,8 +63,10 @@ homepage = "https://example.com"
 注册表配方按 `bin-name` 在 PATH 中探测(排除受管 bin 目录自身):已存在则标记
 **本机已有(local)**,三态显示(✓ 受管 / ⊙ 本机 / - 未装):
 
-- `server install <name>`:本机已有 → 提示"本地已可用",**不下载**直接使用;
+- `server install <name>`:本机已有 → 提示"本地已可用",**不下载**;
   受管已装 → 提示用 update;缺失才真正下载安装。
+  （内置 `languages.toml` 已引用的裸命令仍可直接用；未被引用的 local 工具是否
+  自动挂接取决于 `attach-local`。）
 - `server update`:只升级受管安装;local 报"不走 server manager 升级"。
 - `server remove`:只卸载受管;local 报错并提示用 `unmanage`。
 - 默认**不自动挂接** local 工具（避免 PATH 里恰好有 black/prettier 就静默改变 `:format`）。
