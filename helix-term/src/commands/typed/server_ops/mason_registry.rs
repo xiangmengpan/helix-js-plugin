@@ -4,6 +4,39 @@ use super::*;
 
 use server_manager::mason;
 
+pub(crate) fn run_async(
+    cx: &mut crate::compositor::Context,
+    op: Option<&str>,
+    source: Option<&str>,
+) -> anyhow::Result<()> {
+    match op {
+        Some("update") | Some("check") => {
+            let dry_run = op == Some("check");
+            let source = source.map(str::to_string);
+            cx.jobs.callback(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    let (bytes, source) = mason::load_registry(source.as_deref())?;
+                    mason::convert(&bytes, &source)
+                })
+                .await
+                .map_err(|err| anyhow!("Mason registry 任务失败: {err}"))?;
+                let call: crate::job::Callback =
+                    crate::job::Callback::Editor(Box::new(move |editor| match result {
+                        Ok(conversion) => apply_conversion(editor, conversion, dry_run),
+                        Err(err) => editor.set_error(format!("mason registry: {err:#}")),
+                    }));
+                Ok(call)
+            });
+            Ok(())
+        }
+        Some("status") => status(cx.editor),
+        Some("clear") => clear(cx.editor),
+        _ => Err(anyhow!(
+            "usage: server registry update|check|status|clear [source]"
+        )),
+    }
+}
+
 pub(super) fn run(
     editor: &mut Editor,
     op: Option<&str>,
@@ -23,6 +56,20 @@ pub(super) fn run(
 fn update(editor: &mut Editor, source: Option<&str>, dry_run: bool) -> anyhow::Result<()> {
     let (bytes, source) = mason::load_registry(source)?;
     let conversion = mason::convert(&bytes, &source)?;
+    apply_conversion_checked(editor, conversion, dry_run)
+}
+
+fn apply_conversion(editor: &mut Editor, conversion: mason::Conversion, dry_run: bool) {
+    if let Err(err) = apply_conversion_checked(editor, conversion, dry_run) {
+        editor.set_error(format!("mason registry: {err:#}"));
+    }
+}
+
+fn apply_conversion_checked(
+    editor: &mut Editor,
+    conversion: mason::Conversion,
+    dry_run: bool,
+) -> anyhow::Result<()> {
     let summary = conversion.report.summary();
     if dry_run {
         editor.set_status(format!("mason registry: {summary}（未写入）"));

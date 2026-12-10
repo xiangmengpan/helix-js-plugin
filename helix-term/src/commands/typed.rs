@@ -6717,6 +6717,9 @@ fn server(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyho
     if sub == "panel" || sub == "ui" {
         return server_ui(cx);
     }
+    if sub == "registry" {
+        return server_ops::registry_async(cx, args.get(1), args.get(2));
+    }
     server_op(cx.editor, sub, args.get(1), args.get(2))
 }
 

@@ -15,7 +15,7 @@ mod doctor;
 mod install;
 mod list;
 mod log;
-mod mason_registry;
+pub(super) mod mason_registry;
 mod remove;
 mod search;
 mod status;
@@ -57,6 +57,15 @@ pub(crate) fn server_op(
             "unknown server subcommand '{other}'(list|search|install|update|remove|unmanage|status|doctor|log|sync|registry|panel)"
         )),
     }
+}
+
+/// registry update/check 走后台 job（下载/转换不阻塞主线程）。
+pub(crate) fn registry_async(
+    cx: &mut crate::compositor::Context,
+    op: Option<&str>,
+    source: Option<&str>,
+) -> anyhow::Result<()> {
+    mason_registry::run_async(cx, op, source)
 }
 
 /// 版本解析:显式参数 > 配方固定 version > 报错(要求显式给版本)。
