@@ -61,6 +61,12 @@ Rust 提供底层服务(布局树、pty、网格、绘制原语、状态机),JS 
 - **快捷键提示**:`helix.set_keymap_hint(fn)` → which-key 中文提示,返回 `{text, position}` 指定位置
 - **鼠标交互**:`helix.on("component-event", ...)` → 点击组件交给 JS 决策
 - **终端钩子**:term-key/close/open/exit/title/resize/mode-change + `term_state` 持久化
+- **原生命令与 advice**:`helix.command.run` / `helix.cmd` / `helix.key` 执行核心命令;
+  `helix.command.advise` / `override_native` 加前后逻辑
+- **局部键位**:`helix.map(..., { filetype: "rust" })` 或 `{ buffer: "/abs/path" | id }`
+- **开发闭环**:`:js <expr>` / `:js-advice` / `:plugin-reload <name>`;`get_option` / `set_option` 运行期改 `editor.*`
+- **LSP**:`helix.lsp.request(method, params)` 任意请求;`register_server` / `unregister_server` 给已有语言挂运行时 server
+- **鼠标与 widgets**:带 `id` 的节点支持 click/hover/drag 与 `onPress`;`helix.load("widgets")` 提供 `list`/`table`/`form`/`tabs`
 
 ### 插件键位作用域
 
@@ -268,7 +274,7 @@ helix.setup({
   `:plugin-reload`)都会重建 —— 已加载插件的 `get_config` 不会是 `null`。
 - **现取**(写在 render / 命令回调里)⇒ `:config-reload` 立即生效;模块顶层缓存一份 ⇒
   改完要 `:plugin-reload` 才看到新值。
-- 细节:[`docs/api/config.md`](docs/api/config.md);与 JS 键位的优先级:
+- 细节:[`docs/plugin-api.md`](docs/plugin-api.md#46-插件配置);与 JS 键位的优先级:
   [`docs/config-precedence.md`](docs/config-precedence.md)。
 
 ### 终端钩子
@@ -318,6 +324,8 @@ helix.on("selection-change", (docId, { count, primary }) => { ... });
 |---|---|---|---|
 | `register_command(name, fn, doc?)` | 注册 `:name` 命令 | 一个命令 = 一次撤销;UI 请求命令边界自动应用 | 主线程同步执行,重活请用异步 API |
 | `run_command(name, ctx?)` | 程序化调插件命令 | 脚本化/懒加载桩底座 | 只能调已注册的插件命令 |
+| `command.run(name, opts?)` / `cmd` / `key` | 执行原生命令 | 组合已有编辑/`:` 命令 | 入队,下个命令边界执行 |
+| `command.advise` / `override_native` | 前后逻辑/覆盖原生命令 | 不改 Rust 就能包保存/移动/打开 | `runOriginal()` 是入队,不是同步 around |
 | `echo(text)` | 状态栏消息 | 简单直观 | 无历史(覆盖式) |
 
 **文档编辑与选区**
@@ -380,7 +388,7 @@ helix.on("selection-change", (docId, { count, primary }) => { ... });
 
 **插件管理**:`helix.plugin(name, {deps})` 声明加载依赖;`helix.plugin.install(path|git-url)`(manifest 追踪 + 依赖解析 + 装后加载)`update`(git pull,失败保留旧版)`remove`。优点:来源追踪、卸载、更新、依赖递归、循环检测;命令面 `:plugin install/update/pin/unpin/remove/status`。局限:JS API 结果走状态栏(fire-and-forget);pin 仅 git 源。
 
-**LSP**:`helix.lsp.hover/completion/document_symbols/workspace_symbols/format/rename/code_actions/execute_code_action`(见 [api/lsp.md](docs/api/lsp.md))。优点:查询/编辑全链路,失败 resolve null 不悬挂。局限:block_on 冻结主线程(code_action 执行)。
+**LSP**:`helix.lsp.hover/completion/document_symbols/workspace_symbols/format/rename/code_actions/execute_code_action` + `request(method, params)`(任意请求)+ `register_server` / `unregister_server`(给已有语言挂运行时 server;见 [plugin-api.md LSP](docs/plugin-api.md#414-lsp))。优点:查询/编辑全链路,失败 resolve null 不悬挂。局限:block_on 冻结主线程(code_action 执行)。
 
 ## 📦 内置插件与两层模型
 
@@ -442,7 +450,7 @@ cargo build --release
 
 - **全部文档**:[`docs/README.md`](docs/README.md)(索引:使用手册 / 历史归档)
 - **插件布局与命名**:[`docs/plugin-layout.md`](docs/plugin-layout.md)(目录 · 入口 · 依赖 · 两层覆盖 · 分发)
-- **插件 API**:[`docs/plugin-api.md`](docs/plugin-api.md)(总览与索引)· [`docs/api/`](docs/api/)(分域详细:说明/示例/优缺点)
+- **插件 API**:[`docs/plugin-api.md`](docs/plugin-api.md)(单文件:总览 + 分域详细 + 速查索引)
 - **类型定义**:[`plugins/helix.d.ts`](plugins/helix.d.ts)(编辑器补全用)
 - 本 fork 设计文档:`docs/superpowers/specs/2026-08-15-js-ui-rendering-design.md`(JS 视图层分层)
 - 交接记录:[`docs/superpowers/handoff/2026-08-14.md`](docs/superpowers/handoff/2026-08-14.md)(窗口模式/终端/插件演进)

@@ -29,7 +29,7 @@
 | **状态栏内容** | ✅ **插件**(可整体替换) | 已是现状;核心保留上游默认作 fallback |
 | **模式机(模式栈 / 前缀)** | 机制 ❌ 核心 / 策略 ✅ 插件 | 机制 = 模式栈;策略 = 每个模式有哪些键(插件可推) |
 | **终端模拟** | ❌ **核心** | 它是**能力**,不是策略 |
-| **安装期依赖求解** | ❌ **不做**(核心与插件都不做) | 只有加载期 `deps` 有真实需求;git 源仅 HEAD 一个版本 ⇒ 版本求解是纯负担(见 `plugin-api.md` §4) |
+| **安装期依赖求解** | ❌ **不做**(核心与插件都不做) | 只有加载期 `deps` 有真实需求;git 源仅 HEAD 一个版本 ⇒ 版本求解是纯负担(见 `plugin-api.md` §5) |
 | **插件间共享状态** | ❌ **不做** | 共享即隐式耦合,且重载时的清理时机无法定义;显式做法 = `deps` 依赖一个中间插件,或写插件根下的文件 |
 
 ## 三、四条红线(每条对应一次真实事故)
@@ -76,7 +76,7 @@ Q3 已有两份实现?  是 → 先合并,再判定
 | 每帧 JS 渲染 **0.125 ms**(release;30 行 × 3 列 + 每行样式读取)= 预算 **0.75%** | `cd tools/engine-bench && cargo run --release -- run --scenario render` |
 | 「响应慢 10 多秒」的根因 = **每帧**做状态馈送 + 组件渲染 | 修复提交 `f54f0fb10`(加廉价探针守卫) |
 | 堆叠 pane:旁表表示 **~10 处**改动 vs `LayoutNode` 加变体 **~67 处**匹配点 | `docs/superpowers/specs/2026-09-11-helix-zellij-modes-design.md` 附录 A |
-| `sync_layout_cache()` **37 处**调用 / 仅 **10 处**设种类 | 实测 grep(与 `docs/api/events.md` 一致) |
+| `sync_layout_cache()` **37 处**调用 / 仅 **10 处**设种类 | 实测 grep(与 `docs/plugin-api.md` §4.7 一致) |
 | 内置 picker 的**渲染层与可选源**定义在插件侧 | `plugins/picker/plugin.js` |
 | 核心功能盘点:除状态栏外**没有**「该搬的功能」 | `docs/plugin-layout.md` |
 
@@ -84,4 +84,4 @@ Q3 已有两份实现?  是 → 先合并,再判定
 
 - [`plugin-layout.md`](plugin-layout.md) —— 布局 / 插件的机制边界
 - [`plugin-api.md`](plugin-api.md) —— 插件 API 与已知限制
-- [`api/events.md`](api/events.md) —— 事件形状(`layout-change` 的形状陷阱已于 2026-10-13 统一为 `(kind|null, doc)`)
+- [`plugin-api.md` §4.7](plugin-api.md#47-事件) —— 事件形状(`layout-change` 的形状陷阱已于 2026-10-13 统一为 `(kind|null, doc)`)

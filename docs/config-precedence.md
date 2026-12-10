@@ -18,14 +18,17 @@
 |---|---|---|---|---|
 | **键位** | `setup.keys.<mode>` | `helix.map(mode, key, cmd)` | **运行期 JS**（写入同一个 Keymaps；同序列覆盖，状态栏提示一次，`:keys` 标 `←插件 名字`） | setup 重新求值；插件加载时重新注册 |
 | **主题** | `setup.theme` | `helix.set_theme_name()` / `helix.set_theme(scopes)` | **运行期 JS**（后调者覆盖） | 回落 `setup.theme` |
+| **`editor.*`** | `setup.editor` | `helix.set_option(path, value)`（运行期，**仅全局**） | **运行期 JS**（下一帧生效；`get_option` 读快照） | 回落 `setup.editor` |
 | **插件设置** | `setup.plugins.<name>` | `helix.define_config(schema)` 只声明默认值/类型，无写入入口 | 只有一个来源：**setup 的值 + JS 的默认值** | 保留 |
 | **插件面板/弹层键位** | `setup.plugins.<名>.keys`（辅助作用域 `.子名`） | `helix.keymap.scope(name, …)` | **用户 setup**（`resolve()` 先查覆盖，再查声明） | setup 的在；插件声明随插件重载重建 |
 | **状态栏 / 图标 / 补全 UI / 面板** | —— | `set_statusline` / `set_*_icon` / `set_completion_render` / `open_panel` | JS | 插件重跑时重新注册 |
 
 ## 3. 只有一条路的三个例外
 
-1. **`editor.*`（62 个字段）**：运行期没有 JS 写入口（没有 `set_option` 之类的 API），
-   只能写 `setup.editor`。好处是内部仍走 `ConfigRaw` 的 `deny_unknown_fields`，键名写错直接报错。
+1. **`editor.*`**：`setup.editor` 是**启动初值**；运行期可用 `helix.set_option(path, value)`
+   改**全局**值（下一帧生效，未知键/类型不符会报错），`helix.get_option(path)` 读当前快照。
+   仍不支持 buffer-local 选项；需要按文件类型/项目切换时，在插件里用 `filetype`/`buffer` 局部键位
+   或直接改显式 API（例如 `set_readonly`）。
 2. **`setup.plugins.<name>`**：是插件配置的**唯一**用户通道。JS 只声明 schema 与默认值，
    **不提供写回**——别为它加第二个入口（否则又变成两份实现，见 `plugin-vs-core.md` 的 R3）。
 3. **`setup.theme` 的初始值**：首帧要用，运行期插件还没跑。
@@ -46,15 +49,16 @@
 |---|---:|---:|---:|
 | `:config-reload` | ✅ | ❌ | ❌ |
 | `:config-reload all` | ✅ | ✅ | ✅ |
-| `:plugin-reload` | ❌ | ✅ | ✅ |
+| `:plugin-reload` / `:plugin-reload <name>` | ❌ | ✅（`<name>` 只重跑目标插件） | ✅（`<name>` 不重载依赖） |
 
 - 只改声明式配置（`editor` / `theme` / `icons` / `plugins.*` / `keys`）⇒ `:config-reload`
 - 改 `init.js` 顶层的 `helix.load` / `helix.map` / `register_command` / `define_config` ⇒ `:plugin-reload`
+  （只改一个插件用 `:plugin-reload <name>`；它的依赖不会自动重载）
 - 两类都改 ⇒ `:config-reload all`
 
 ## 6. 相关
 
-- [`docs/api/config.md`](api/config.md) —— `helix.setup` / 诊断 / 迁移命令
+- [`docs/plugin-api.md` §4.6](plugin-api.md#46-插件配置) —— `helix.setup` / 诊断 / 迁移命令
 - [`docs/plugin-api.md`](plugin-api.md) —— `helix.map` / `set_theme` / `define_config` 的签名与局限
 - [`docs/superpowers/specs/2026-08-15-plugin-config-design.md`](superpowers/specs/2026-08-15-plugin-config-design.md) —— 插件配置（schema + 合并校验）的设计
 - [`docs/plugin-vs-core.md`](plugin-vs-core.md) —— R3「别留两套实现」红线

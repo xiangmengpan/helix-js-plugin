@@ -3871,7 +3871,7 @@ helix.term_kill(id)
 helix.term_list()                        // [{view_id, cmd}] 当前终端
 helix.term_close(view_id)                // 按 id 关闭终端
 helix.term_resize(id, rows, cols)               // pty TIOCSWINSZ,Unix
-helix.on(event, fn)                             // 21 个事件见下方"命名空间与事件索引"
+helix.on(event, fn)                             // 36 个事件见下方"命名空间与事件索引"
 helix.map(mode, key, commandOrFn)                // options: { doc?, unbind?, filetype?, buffer? }
 helix.cmd(name, args?)                          // 执行 native 命令（入队，命令边界执行）
 helix.key(name)                                 // 只执行 static 命令
@@ -4068,7 +4068,7 @@ helix.text.*   pad, truncate, width
 漏检查/换错能力都会红)。本文件这一半的三个判据:
 ① 本文件里出现的 `helix.X` / `helix.ns.X` 都必须在注册表(或**插件补的名字**白名单)里;
 ② 注册表 154 个成员每个都要有条目(全名或出现在上面的命名空间索引块里);
-③ 21 个事件都要出现。漂移 ⇒ 退出码 1 ⇒ CI 红。
+③ 36 个事件都要出现。漂移 ⇒ 退出码 1 ⇒ CI 红。
 
 所以**改 API 时请顺手跑一次 `cargo xtask api-check`**;新增"插件补的名字"时,把它加进
 `check_doc_surface.mjs` 的 `PLUGIN_PROVIDED` 白名单(那是文档有权提到、注册表里没有的

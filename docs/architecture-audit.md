@@ -781,7 +781,7 @@ cargo clippy --workspace --all-targets -- -W clippy::too_many_lines | grep -c "t
   - Rust:`StartupPayload { hdr, open_paths }`;`Application::new` 在 `args` 被消费前取三个事实,
     纯函数 `startup_open_paths()` 求和(带单测,5 种启动方式逐条断言);
   - `plugins/dashboard/plugin.js`:`if (doc?.path) return; if (ev?.open_paths > 0) return;`
-  - `plugins/helix.d.ts`(`EventStartup.open_paths`)+ `docs/api/events.md`(5 行对照表)。
+  - `plugins/helix.d.ts`(`EventStartup.open_paths`)+ `docs/plugin-api.md` §4.7(5 行对照表)。
 - **验证**:helix-js 的 dashboard 测试新增第 ③ 例(无路径 + `open_paths=1` ⇒ 不弹);
   payload 形状测试断言 3 个键;`--workspace --lib` 718 passed / 0 failed;377 集成测试不变;
   api-check 三段不变(134 / 20 / 15 —— `open_paths` 是 payload 字段,不是新成员)。
@@ -859,7 +859,7 @@ cargo clippy --workspace --all-targets -- -W clippy::too_many_lines | grep -c "t
 ### 12.5 C 批(插件 API 空档,8 项)
 
 2026-10-19 完成,见 `docs/superpowers/plans/2026-10-19-c-gaps.md`(本地计划)+ 各 commit。
-一句话:**`docs/plugin-api.md` §4 现在没有一行是"待办"** —— 每条不是 ✅ 已支持(带回归测试名),
+一句话:**`docs/plugin-api.md` §5 现在没有一行是"待办"** —— 每条不是 ✅ 已支持(带回归测试名),
 就是 ❌ 判定不做(带理由),要么是真实的已知限制。
 
 | 项 | 结果 |

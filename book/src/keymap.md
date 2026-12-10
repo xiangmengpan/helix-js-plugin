@@ -1,5 +1,8 @@
 ## Keymap
 
+> Plugins can bind keys globally or per filetype/buffer with `helix.map(..., { filetype })` /
+> `{ buffer }`. See [JavaScript plugins](./plugins.md).
+
 - [Normal mode](#normal-mode)
   - [Movement](#movement)
   - [Changes](#changes)

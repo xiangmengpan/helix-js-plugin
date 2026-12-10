@@ -15,39 +15,32 @@
 
 | 文档 | 内容 |
 |---|---|
-| [`plugin-api.md`](plugin-api.md) | **插件 API 总览与索引** —— 从这里进（含 `helix.keymap.*`） |
+| [`plugin-api.md`](plugin-api.md) | **单文件 API 参考**：配置 · 命令 · 键位 · 事件 · UI/鼠标 · 对象 · 进程/终端 · LSP/DAP · 生命周期 · 限制与速查 |
 | [`plugin-layout.md`](plugin-layout.md) | **布局与命名约定**：一个插件 = 一个目录 + `plugin.js` · 入口 · `deps` · 覆盖 · 分发 |
 | [`plugin-vs-core.md`](plugin-vs-core.md) | 该插件化 vs 该留核心的判定清单 |
 | [`plugin-isolation.md`](plugin-isolation.md) | 第三方插件隔离设计方案（**未实现**） |
-| [`api/plugin.md`](api/plugin.md) | `:plugin` 管理器的 9 个操作与插件生命周期 |
-| [`api/config.md`](api/config.md) | 插件配置：`define_config` · `setup.plugins.<名>` · `setup.plugins.<名>.keys`（legacy `config.toml`） |
 | [`config-precedence.md`](config-precedence.md) | 配置优先级：`init.js setup` ↔ 运行期 JS · `:config-reload` vs `:plugin-reload` |
 | [`../plugins/helix.d.ts`](../plugins/helix.d.ts) | 类型定义（编辑器补全用） |
 
 ## 三、API 参考
 
-按域拆分（签名 / 示例 / 优缺点）：
+插件 API 已合并为**一个文件**：[`plugin-api.md`](plugin-api.md)。按主题跳转：
 
-| 文档 | 域 |
+| 主题 | 章节 |
 |---|---|
-| [`api/commands.md`](api/commands.md) | 命令注册与执行 |
-| [`api/config.md`](api/config.md) | 配置 |
-| [`api/content.md`](api/content.md) | 文档内容读写 |
-| [`api/dap.md`](api/dap.md) | DAP 调试 |
-| [`api/editing.md`](api/editing.md) | 编辑操作 |
-| [`api/events.md`](api/events.md) | 事件 |
-| [`api/fuzzy.md`](api/fuzzy.md) | 模糊匹配 |
-| [`api/keymap.md`](api/keymap.md) | 键位 |
-| [`api/loading-commands.md`](api/loading-commands.md) | 命令加载 |
-| [`api/lsp.md`](api/lsp.md) | LSP |
-| [`api/objects.md`](api/objects.md) | 对象模型 |
-| [`api/picker-theme.md`](api/picker-theme.md) | Picker 主题 |
-| [`api/plugin.md`](api/plugin.md) | 插件生命周期 |
-| [`api/process-fs.md`](api/process-fs.md) | 进程与文件系统 |
-| [`api/server.md`](api/server.md) | LSP/DAP server 管理 |
-| [`api/terminal-layout.md`](api/terminal-layout.md) | 终端与布局 |
-| [`api/ui.md`](api/ui.md) | UI / 面板 |
-| [`api/var.md`](api/var.md) | 变量 |
+| 架构 / 执行模型 | [§1](plugin-api.md#1-架构与执行模型) |
+| 加载、生命周期、命令 | [§4.1](plugin-api.md#41-加载生命周期与命令) · [§4.2](plugin-api.md#42-命令注册表) |
+| 键位（全局 + `filetype`/`buffer` 局部） | [§4.3](plugin-api.md#43-键位) |
+| 编辑 / 内容 / 选区 | [§4.4](plugin-api.md#44-编辑与选区) · [§4.5](plugin-api.md#45-内容协议与文档内容) |
+| 插件配置 / `init.js setup` / `set_option` | [§4.6](plugin-api.md#46-插件配置) |
+| 事件 | [§4.7](plugin-api.md#47-事件) |
+| UI / 面板 / 鼠标命中 / widgets | [§4.8](plugin-api.md#48-ui面板与鼠标) |
+| 对象模型 / picker / 变量 | [§4.9](plugin-api.md#49-统一对象模型) · [§4.10](plugin-api.md#410-picker-与主题) · [§4.11](plugin-api.md#411-变量) |
+| 进程 / 文件 / 终端 / 布局 | [§4.12](plugin-api.md#412-进程与文件系统) · [§4.13](plugin-api.md#413-终端与布局) |
+| LSP / DAP / server | [§4.14](plugin-api.md#414-lsp) · [§4.15](plugin-api.md#415-dap) · [§4.16](plugin-api.md#416-server-管理) |
+| 生命周期 / 卸载回收 / manifest | [§4.18](plugin-api.md#418-插件生命周期) |
+| 已知限制 / 能力模型 / 速查索引 | [§5](plugin-api.md#5-已知限制) · [§6](plugin-api.md#6-api-速查索引) |
+| `widgets` 组件库 | [§4.8](plugin-api.md#48-ui面板与鼠标) |
 
 ## 四、架构与实现
 

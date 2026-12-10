@@ -1,5 +1,8 @@
 # Language servers
 
+> Plugins can send raw requests (`helix.lsp.request`) and register a server for an existing
+> language at runtime (`helix.lsp.register_server`). See [JavaScript plugins](./plugins.md).
+
 Helix has built-in support for the [Language Server Protocol][lsp], providing
 IDE-like features — diagnostics, completion, goto-definition, rename and more,
 for any language that has a server configured. Language servers are separate

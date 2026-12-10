@@ -7,7 +7,7 @@
 > | 内置层 | `<runtime>/plugins/` | 由 `contrib/install-plugins.sh` 从本目录装入 |
 > | 用户层 | `~/.config/helix/plugins/` | **同名目录整体覆盖内置层**(不是逐文件覆盖)|
 >
-> 插件 **API 手册**在 [`docs/plugin-api.md`](../docs/plugin-api.md) 与 [`docs/api/`](../docs/api/)(按域分文件);
+> 插件 **API 手册**在 [`docs/plugin-api.md`](../docs/plugin-api.md)(单文件:总览 + 分域详细);
 > 本文件只讲**这个目录本身**:约定 / 清单 / 工具 / 坑。
 
 ## 1. 目录约定
@@ -54,6 +54,7 @@ plugins/
 | `filetree` | `:filetree` `:filetree-open` `:filetree-reveal` `:filetree-find` `:filetree-search`（侧边文件树面板（**普通分屏，非 rail**）；`/` 按名搜索（Tab 切全库）· `G` 内容搜索树 · `>` 过滤表达式（glob / git 谓词）· `?` 键位 · `:filetree-find` 原生 picker · `:filetree-search <词>` 直接内容搜；配置 `show_hidden`/`filter`/`git_status`/`persist`/`max_panels`/`close_on_esc`；键位可在 **`[plugins.filetree.keys]`** 改；支持**两个面板**（`:filetree-open`）） | ✅ |
 | `which-key` | 按键提示(`set_keymap_hint` 接管原生 Info,含中文说明);`:which-key` 与任何前缀键提示都会带上**当前插件作用域**的键位 | ❌ 需自己加一行 |
 | `arsenal` | `:arsenal`(工具市场窗,server 管理前端) | ❌ 需自己加一行 |
+| `widgets` | 库插件：`helix.load("widgets")` 返回 `list` / `table` / `form` / `tabs` / `button` / `row` / `col` / `box`（基于 `helix.el` 的组件树构造器） | ❌ 按需 `helix.load` |
 
 每个插件的细节(键位、设计取舍、已知天花板)写在**该插件 `plugin.js` 的文件头注释**里 —— 就近维护,不在本文件重复。
 
@@ -84,7 +85,7 @@ plugins/
 | 把本目录装成**内置层** | **`cargo xtask install-plugins [<runtime>] [--dry-run]`**（跨平台）· 旧路径 `sh contrib/install-plugins.sh` 仍可用（薄封装） |
 | 同步到**用户层** | **`cargo xtask sync-runtime`**（跨平台）· 旧路径 `plugins/tools/sync_runtime.sh` 仍可用。只更新**已有**文件,不新建 —— 首次安装用上面那条 |
 | 让某个插件**开机加载** | 在自己的 `~/.config/helix/init.js` 里加一行 `safe_load("<name>")` |
-| 装**第三方**插件 | `:plugin install <path\|git-url>`(管理链/来源追踪见 [`docs/api/plugin.md`](../docs/api/plugin.md)) |
+| 装**第三方**插件 | `:plugin install <path\|git-url>`(管理链/来源追踪见 [`docs/plugin-api.md`](../docs/plugin-api.md#418-插件生命周期)) |
 | 用户**覆盖**某个内置插件 | 在 `~/.config/helix/plugins/<name>/` 放自己的版本(整目录覆盖) |
 
 ## 5. 写一个插件(最小骨架)
@@ -99,7 +100,7 @@ helix.register_command("my-cmd", (ctx) => {               // :my-cmd;第三个�
 helix.export({ helper: () => {} });                        // 可选:供别的插件 helix.load 取用
 ```
 
-- `ctx` 是**只读快照** + 编辑队列(越界会 clamp;快照坐标跨 `await` 会过期)——见 [`docs/api/editing.md`](../docs/api/editing.md)
+- `ctx` 是**只读快照** + 编辑队列(越界会 clamp;快照坐标跨 `await` 会过期)——见 [`docs/plugin-api.md`](../docs/plugin-api.md#44-编辑与选区)
 - 依赖用**插件名**:`helix.plugin("x", { deps: ["other-plugin"] })`。
   ⚠️ **依赖在本脚本 `eval` 之后才加载** ⇒ 顶层代码不能假定依赖已执行(要放到回调/命令里用)
 - 类型:`plugins/helix.d.ts`。改完跑 `tsc --noEmit -p plugins/jsconfig.json`(见 §6)
@@ -172,7 +173,7 @@ node 侧注入最小 `global.helix` 桩即可直接 require —— 例子见 `pl
 | 文档 | 内容 |
 |---|---|
 | [`docs/plugin-api.md`](../docs/plugin-api.md) | 插件 API 总览与索引(**从这里进**) |
-| [`docs/api/`](../docs/api/) | 按域详细:plugin · events · loading-commands · config · ui · editing · lsp · terminal-layout · picker-theme · process-fs |
+| [`docs/plugin-api.md`](../docs/plugin-api.md) | 单文件 API 参考（架构/加载/命令/键位/配置/事件/UI/对象/进程/终端/LSP/DAP/server/变量/限制/速查） |
 | [`docs/plugin-layout.md`](../docs/plugin-layout.md) | 本目录的约定与迁移史(§3 约定 / §8 分发) |
 | [`docs/plugin-vs-core.md`](../docs/plugin-vs-core.md) | 什么该插件化、什么该留核心(三闸门 + 四条红线) |
 | [`docs/guide/`](../docs/guide/) | 教程 01–10(概览 → 启动/按键/编辑/渲染 → 深入 core/view/term/lsp) |

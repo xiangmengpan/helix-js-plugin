@@ -70,6 +70,15 @@ Rust provides low-level services (layout tree, pty, grid, draw primitives, state
 - **Keymap hints**: `helix.set_keymap_hint(fn)` → which-key Chinese hints, return `{text, position}` to pick position
 - **Mouse interaction**: `helix.on("component-event", ...)` → clicks delegated to JS
 - **Terminal hooks**: term-key/close/open/exit/title/resize/mode-change + `term_state` persistence
+- **Native commands & advice**: `helix.command.run` / `helix.cmd` / `helix.key` execute core commands;
+  `helix.command.advise` / `override_native` add before/after logic (Emacs-style advice)
+- **Scoped keymaps**: `helix.map(..., { filetype: "rust" })` or `{ buffer: "/abs/path" | id }`
+- **Live loop**: `:js <expr>` / `:js-advice` / `:plugin-reload <name>`; `get_option` / `set_option`
+  change `editor.*` at runtime
+- **LSP**: `helix.lsp.request(method, params)` for any request; `register_server` / `unregister_server`
+  add a server to an existing language at runtime
+- **Mouse & widgets**: id-bearing nodes support click/hover/drag and `onPress`;
+  `helix.load("widgets")` returns reusable `list` / `table` / `form` / `tabs` builders
 
 ### Plugin key scopes
 
@@ -281,7 +290,7 @@ helix.setup({
   (`helix.load` / `:plugin-load` / `:plugin-reload`) — `get_config` is never `null` for a loaded plugin.
 - Read it per use (inside render / command callbacks) to pick up `:config-reload` immediately;
   capture it at module level and you need `:plugin-reload` to see new values.
-- Details: [`docs/api/config.md`](docs/api/config.md) · precedence vs JS keymaps:
+- Details: [`docs/plugin-api.md`](docs/plugin-api.md#46-插件配置) · precedence vs JS keymaps:
   [`docs/config-precedence.md`](docs/config-precedence.md).
 
 ### Terminal hooks
@@ -330,6 +339,8 @@ helix.on("selection-change", (docId, { count, primary }) => { ... });
 |---|---|---|---|
 | `register_command(name, fn, doc?)` | register `:name` command | one command = one undo; UI requests applied at command boundary | synchronous on main thread; use async for heavy work |
 | `run_command(name, ctx?)` | call plugin command programmatically | scripting / lazy-stub base | only registered plugin commands |
+| `command.run(name, opts?)` / `cmd` / `key` | run native core commands | compose existing editing/`:` commands | queued; executes at the next command boundary |
+| `command.advise` / `override_native` | before/after/override native commands | wrap save/move/open without Rust edits | `runOriginal()` is queued, not synchronous around |
 | `echo(text)` | status bar message | simple | no history (overwrite) |
 
 **Document editing & selection**
@@ -362,15 +373,16 @@ helix.on("selection-change", (docId, { count, primary }) => { ... });
 
 **Event hooks** `on(event, fn)`: `save` `mode-change` `buffer-open` `buffer-close` `doc-change` (with merged ranges) `theme-change` `lsp-diagnostics` `cursor-move` `selection-change` + terminal family (`term-open/mode-change/exit/close/resize/title/key`) `component-event`. Pros: multiple handlers run in order; a throwing handler doesn't block the flow. Cons: `doc` is a read-only snapshot + edit queue.
 
-**Keybindings (global)** `map(mode, key, command|fn)`: rebinding overwrites — and that override is now
-reported once, with `:keys` marking the entry `←plugin <name>`; multi-key sequences & modifiers;
-callbacks auto-register as hidden commands. Cons: JS bindings are not persisted (plugins re-register
+**Keybindings (global + local)** `map(mode, key, command|fn, { filetype?, buffer? })`: rebinding
+overwrites — reported once, with `:keys` marking the entry `←plugin <name>`; multi-key sequences &
+modifiers; callbacks auto-register as hidden commands. `filetype` matches `doc.language_name()`;
+`buffer` accepts an absolute path or doc id. Cons: JS bindings are not persisted (plugins re-register
 at startup); `:config-reload` rebuilds the table and replays them.
 
 **Key scopes (panels/popups)** `keymap.scope/resolve/hints/unregister/active_scope` — see
 [Plugin key scopes](#plugin-key-scopes). Cons: single keys only.
 
-**Popups/Panels/Component tree**: `open_popup` (overlay modal; onKey returns close/handled/ignore) `open_panel` (side panel, layout-tree leaf) `close_panel` `move_panel` `el` (row/col/scroll/button/input). Pros: render + layout engine separated, dirty-cell diff; input is engine-authoritative (onChange auto callback). Cons: repeated open_popup replaces the previous one.
+**Popups/Panels/Component tree**: `open_popup` (overlay modal; onKey returns close/handled/ignore) `open_panel` (side panel, layout-tree leaf) `close_panel` `move_panel` `el` (row/col/scroll/box/button/input). Mouse: click/hover/drag on id-bearing nodes (click → focus + `onPress`; `component-event` sees the raw kind/coords). `helix.load("widgets")` provides `list`/`table`/`form`/`tabs`. Pros: render + layout engine separated, dirty-cell diff; input is engine-authoritative (onChange auto callback). Cons: repeated open_popup replaces the previous one; flex/wrapped hit geometry is approximate.
 
 **Icons** `icons.file/dir/mode/diagnostic/git/completion/sys/enabled` — the table lives in core, so
 plugins need no `deps`; `setup.icons.glyph_set = "ascii"` (or `enabled(false)`) turns nerd-font
@@ -408,9 +420,9 @@ width helpers keep CJK alignment right. Cons: you own the layout math (no auto-w
 
 **Plugin management**: `helix.plugin(name, {deps})` declares load deps; `helix.plugin.install(path|git-url)` (manifest tracking + dep resolution + post-install load) `update` (git pull, keeps old on failure) `remove`. Pros: source tracking, uninstall, update, recursive deps, cycle detection; CLI via `:plugin install/update/pin/unpin/remove/status`. Cons: JS API results via status bar (fire-and-forget); pin is git-only.
 
-**LSP**: `helix.lsp.hover/completion/document_symbols/workspace_symbols/format/rename/code_actions/execute_code_action` (see [api/lsp.md](docs/api/lsp.md)). Pros: full query/edit chain, resolves null on failure instead of hanging. Cons: block_on freezes main thread (execute_code_action).
-Full API index (signatures, pros/cons, every namespace): [`docs/plugin-api.md`](docs/plugin-api.md) ·
-per-domain detail in [`docs/api/`](docs/api/). Event list: [`docs/api/events.md`](docs/api/events.md).
+**LSP**: `helix.lsp.hover/completion/document_symbols/workspace_symbols/format/rename/code_actions/execute_code_action` + `request(method, params)` (any raw request) + `register_server` / `unregister_server` (runtime server for an existing language; see [plugin-api.md LSP](docs/plugin-api.md#414-lsp)). Pros: full query/edit chain, resolves null on failure instead of hanging. Cons: block_on freezes main thread (execute_code_action).
+Full API reference (single file: concepts, per-domain signatures/examples/pros & cons, quick index):
+[`docs/plugin-api.md`](docs/plugin-api.md). Event list: [`§4.7`](docs/plugin-api.md#47-事件).
 
 ## 📦 Bundled plugins & the two-layer model
 
@@ -475,7 +487,7 @@ cargo build --release
 
 - **All docs**: [`docs/README.md`](docs/README.md) (index: usage manual vs. historical archive)
 - **Plugin layout & naming**: [`docs/plugin-layout.md`](docs/plugin-layout.md) (folders · entry point · deps · the two-layer override · distribution)
-- **Plugin API**: [`docs/plugin-api.md`](docs/plugin-api.md) (overview & index) · [`docs/api/`](docs/api/) (per-domain detail: signatures/examples/pros & cons)
+- **Plugin API**: [`docs/plugin-api.md`](docs/plugin-api.md) (single file: overview + per-domain detail + quick index)
 - **Type definitions**: [`plugins/helix.d.ts`](plugins/helix.d.ts) (for editor autocomplete)
 - JS view-layer design: `docs/superpowers/specs/2026-08-15-js-ui-rendering-design.md`
 - Handoff log: [`docs/superpowers/handoff/2026-08-14.md`](docs/superpowers/handoff/2026-08-14.md) (window mode / terminal / plugin evolution)
