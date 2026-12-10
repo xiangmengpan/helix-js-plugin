@@ -457,14 +457,19 @@ fn version_and_tag(tag: &str) -> Option<(String, String)> {
 
 /// 把 `file` 里的 `{{version}}` / Jinja 过滤转成 `{version}`。
 fn template_file(file: &str, version: &str) -> String {
-    let mut out = file
-        .replace("{{version}}", "{version}")
-        .replace("{{ version }}", "{version}")
-        .replace("{{ version | strip_prefix \"v\" }}", "{version}")
-        .replace("{{version | strip_prefix \"v\"}}", "{version}")
-        .replace("{{ version | strip_prefix \"lsp-v\" }}", "{version}")
-        .replace("{{version | strip_prefix \"lsp-v\"}}", "{version}");
-    // 其余 Jinja 表达式在生成时求值（求不了就按 version 处理）。
+    let mut out = render_text(file, version);
+    // 若文件名里直接嵌了版本，改成占位符，便于 :server update。
+    if version.len() >= 3 {
+        out = out.replace(version, "{version}");
+    }
+    out
+}
+
+/// 把 Jinja 版本表达式求值成**具体字符串**（用于 `asset.bin` 的路径）。
+fn render_text(text: &str, version: &str) -> String {
+    let mut out = text
+        .replace("{{version}}", version)
+        .replace("{{ version }}", version);
     while let Some(start) = out.find("{{") {
         let Some(rel_end) = out[start + 2..].find("}}") else {
             break;
@@ -473,10 +478,6 @@ fn template_file(file: &str, version: &str) -> String {
         let inner = out[start + 2..end].trim();
         let value = eval_expr(inner, version);
         out.replace_range(start..end + 2, &value);
-    }
-    // 若文件名里直接嵌了版本，改成占位符，便于 :server update。
-    if version.len() >= 3 {
-        out = out.replace(version, "{version}");
     }
     out
 }
@@ -501,11 +502,11 @@ fn pick_bin(
 ) -> Option<(String, String)> {
     let rel = asset_bin
         .map(|b| b.strip_prefix("exec:").unwrap_or(b))
-        .map(|b| b.replace("{{version}}", version))
+        .map(|b| template_file(b, version))
         .or_else(|| {
             // 裸二进制：bin 就是文件名（无扩展名或 .exe）
             let base = file.rsplit('/').next().unwrap_or(file);
-            (!base.contains('.') || base.ends_with(".exe")).then(|| file.to_string())
+            (!base.contains('.') || base.ends_with(".exe")).then(|| template_file(file, version))
         });
 
     let Some(rel) = rel else {
@@ -516,7 +517,10 @@ fn pick_bin(
         }
         let (key, value) = map.iter().next()?;
         if value.contains("asset.file") {
-            return Some((key.clone(), file.to_string()));
+            if !matches!(AssetKind::of(file), Some(AssetKind::Raw)) {
+                return None;
+            }
+            return Some((key.clone(), template_file(file, version)));
         }
         return None;
     };

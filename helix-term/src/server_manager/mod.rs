@@ -66,6 +66,40 @@ mod tests {
 
     use anyhow::Result;
 
+    #[test]
+    fn install_expands_version_in_bin_path() {
+        let _m = sm_lock();
+        let root = tmp_root();
+        let (_langs, _ga, _gb, _gp) = sm_env(&root);
+        let arc = root.join("demo-ver.tar.gz");
+        let sha = make_tar_gz(&arc, "demo-bin").unwrap();
+        let cfg = format!(
+            r#"
+[server-manager.registry.demo-ver]
+url = "{}"
+version = "1.0.0"
+strip = 0
+bin-name = "demo-bin"
+bin = "demo-bin-{{version}}/demo-bin"
+sha256 = "{sha}"
+languages = ["demo"]
+"#,
+            toml_url(&arc)
+        );
+        let tbl: toml::Table = toml::from_str(&cfg).unwrap();
+        let sm = tbl
+            .get("server-manager")
+            .and_then(toml::Value::as_table)
+            .unwrap();
+        apply_server_config(Some(sm)).unwrap();
+        install("demo-ver", "1.0.0").unwrap();
+        assert!(
+            managed_bin("demo-bin").exists(),
+            "bin 路径里的 {{version}} 应展开"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// **端到端**:逐平台资产配方的**真实安装**。
     /// 此前只测了解析/选择/消费点 —— 而"选了资产之后能不能装、bin 能不能链上"没测过。
     /// 用 `file://` 假源(现成的 `make_tar_gz`)避免依赖网络。

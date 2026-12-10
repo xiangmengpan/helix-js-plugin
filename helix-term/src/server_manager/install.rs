@@ -167,7 +167,10 @@ pub(crate) fn install_spec(spec: &registry::Spec, version: &str) -> Result<()> {
                 ));
             }
             let url = mirror_url(&url);
-            install_adhoc(name, &spec.bin_name, bin_eff, *strip, &url, sha256)
+            // 生成配方可能把版本嵌在可执行路径里（如 `foo-{version}`）；
+            // 与 URL 一样在安装时展开。
+            let bin_eff = expand_template(bin_eff, version);
+            install_adhoc(name, &spec.bin_name, &bin_eff, *strip, &url, sha256)
         }
         registry::Install::Tool { cmd, args } => {
             if cmd.is_empty() {

@@ -5,7 +5,7 @@
 
 [server-manager.mason]
 entries = 93
-generated-unix = 1796911987
+generated-unix = 1796912882
 sha256 = "1d8183e8d08a49e35f49fb77d07e116c6c61ecd95858b529f73827445a31f3dc"
 skipped = 515
 source = "mason-registry snapshot"
@@ -365,7 +365,7 @@ target = "win_x64"
 url = "https://github.com/CircleCI-Public/circleci-yaml-language-server/releases/download/{version}/windows-amd64-lsp.exe"
 
 [server-manager.registry.clangd]
-bin = "clangd_23.1.0/bin/clangd"
+bin = "clangd_{version}/bin/clangd"
 bin-name = "clangd"
 description = """
 clangd understands your C++ code and adds smart features to your editor: code completion, compile errors,
@@ -382,22 +382,22 @@ strip = 0
 version = "23.1.0"
 
 [[server-manager.registry.clangd.asset]]
-bin = "clangd_23.1.0/bin/clangd"
+bin = "clangd_{version}/bin/clangd"
 target = "darwin_x64"
 url = "https://github.com/clangd/clangd/releases/download/{version}/clangd-mac-{version}.zip"
 
 [[server-manager.registry.clangd.asset]]
-bin = "clangd_23.1.0/bin/clangd"
+bin = "clangd_{version}/bin/clangd"
 target = "darwin_arm64"
 url = "https://github.com/clangd/clangd/releases/download/{version}/clangd-mac-{version}.zip"
 
 [[server-manager.registry.clangd.asset]]
-bin = "clangd_23.1.0/bin/clangd"
+bin = "clangd_{version}/bin/clangd"
 target = "linux_x64_gnu"
 url = "https://github.com/clangd/clangd/releases/download/{version}/clangd-linux-{version}.zip"
 
 [[server-manager.registry.clangd.asset]]
-bin = "clangd_23.1.0/bin/clangd.exe"
+bin = "clangd_{version}/bin/clangd.exe"
 target = "win_x64"
 url = "https://github.com/clangd/clangd/releases/download/{version}/clangd-windows-{version}.zip"
 
@@ -811,7 +811,7 @@ target = "linux_arm64"
 url = "https://github.com/remoteoss/dexter/releases/download/v{version}/dexter_Linux_arm64.tar.gz"
 
 [server-manager.registry.docker-language-server]
-bin = "docker-language-server-darwin-amd64-{{version}}"
+bin = "docker-language-server-darwin-amd64-{version}"
 bin-name = "docker-language-server"
 description = "Language server for Dockerfiles, Compose files, and Bake files."
 homepage = "https://github.com/docker/docker-language-server"
@@ -822,42 +822,42 @@ strip = 0
 version = "0.20.2"
 
 [[server-manager.registry.docker-language-server.asset]]
-bin = "docker-language-server-darwin-amd64-{{version}}"
+bin = "docker-language-server-darwin-amd64-{version}"
 target = "darwin_x64"
 url = "https://github.com/docker/docker-language-server/releases/download/v{version}/docker-language-server-darwin-amd64-{version}"
 
 [[server-manager.registry.docker-language-server.asset]]
-bin = "docker-language-server-darwin-arm64-{{version}}"
+bin = "docker-language-server-darwin-arm64-{version}"
 target = "darwin_arm64"
 url = "https://github.com/docker/docker-language-server/releases/download/v{version}/docker-language-server-darwin-arm64-{version}"
 
 [[server-manager.registry.docker-language-server.asset]]
-bin = "docker-language-server-linux-arm64-{{version}}"
+bin = "docker-language-server-linux-arm64-{version}"
 target = "linux_arm64_gnu"
 url = "https://github.com/docker/docker-language-server/releases/download/v{version}/docker-language-server-linux-arm64-{version}"
 
 [[server-manager.registry.docker-language-server.asset]]
-bin = "docker-language-server-linux-arm64-{{version}}"
+bin = "docker-language-server-linux-arm64-{version}"
 target = "linux_arm64_musl"
 url = "https://github.com/docker/docker-language-server/releases/download/v{version}/docker-language-server-linux-arm64-{version}"
 
 [[server-manager.registry.docker-language-server.asset]]
-bin = "docker-language-server-linux-amd64-{{version}}"
+bin = "docker-language-server-linux-amd64-{version}"
 target = "linux_x64_gnu"
 url = "https://github.com/docker/docker-language-server/releases/download/v{version}/docker-language-server-linux-amd64-{version}"
 
 [[server-manager.registry.docker-language-server.asset]]
-bin = "docker-language-server-linux-amd64-{{version}}"
+bin = "docker-language-server-linux-amd64-{version}"
 target = "linux_x64_musl"
 url = "https://github.com/docker/docker-language-server/releases/download/v{version}/docker-language-server-linux-amd64-{version}"
 
 [[server-manager.registry.docker-language-server.asset]]
-bin = "docker-language-server-windows-arm64-{{version}}.exe"
+bin = "docker-language-server-windows-arm64-{version}.exe"
 target = "win_arm64"
 url = "https://github.com/docker/docker-language-server/releases/download/v{version}/docker-language-server-windows-arm64-{version}.exe"
 
 [[server-manager.registry.docker-language-server.asset]]
-bin = "docker-language-server-windows-amd64-{{version}}.exe"
+bin = "docker-language-server-windows-amd64-{version}.exe"
 target = "win_x64"
 url = "https://github.com/docker/docker-language-server/releases/download/v{version}/docker-language-server-windows-amd64-{version}.exe"
 
@@ -1049,7 +1049,7 @@ target = "win_arm64"
 url = "https://github.com/nolanderc/glsl_analyzer/releases/download/v{version}/aarch64-windows.zip"
 
 [server-manager.registry.gn-language-server]
-bin = 'gn-language-server-{{ version | strip_prefix "v" }}-darwin-aarch64'
+bin = "gn-language-server-{version}-darwin-aarch64"
 bin-name = "gn-language-server"
 description = "A language server for GN, the build configuration language used in Chromium, Fuchsia, and other projects."
 homepage = "https://github.com/google/gn-language-server"
@@ -1060,17 +1060,17 @@ strip = 0
 version = "1.16.0"
 
 [[server-manager.registry.gn-language-server.asset]]
-bin = 'gn-language-server-{{ version | strip_prefix "v" }}-darwin-aarch64'
+bin = "gn-language-server-{version}-darwin-aarch64"
 target = "darwin_arm64"
 url = "https://github.com/google/gn-language-server/releases/download/v{version}/gn-language-server-{version}-darwin-aarch64"
 
 [[server-manager.registry.gn-language-server.asset]]
-bin = 'gn-language-server-{{ version | strip_prefix "v" }}-linux-x86_64'
+bin = "gn-language-server-{version}-linux-x86_64"
 target = "linux_x64"
 url = "https://github.com/google/gn-language-server/releases/download/v{version}/gn-language-server-{version}-linux-x86_64"
 
 [[server-manager.registry.gn-language-server.asset]]
-bin = 'gn-language-server-{{ version | strip_prefix "v" }}-windows-x86_64.exe'
+bin = "gn-language-server-{version}-windows-x86_64.exe"
 target = "win_x64"
 url = "https://github.com/google/gn-language-server/releases/download/v{version}/gn-language-server-{version}-windows-x86_64.exe"
 
@@ -1361,7 +1361,7 @@ target = "win_arm64"
 url = "https://github.com/Hessesian/kmp-lsp/releases/download/v{version}/kmp-lsp-windows-aarch64.zip"
 
 [server-manager.registry.laravel-ls]
-bin = "laravel-ls-{{version}}-linux-amd64"
+bin = "laravel-ls-{version}-linux-amd64"
 bin-name = "laravel-ls"
 description = "Laravel Language Server written in go."
 homepage = "https://github.com/laravel-ls/laravel-ls"
@@ -1372,27 +1372,27 @@ strip = 0
 version = "0.1.0"
 
 [[server-manager.registry.laravel-ls.asset]]
-bin = "laravel-ls-{{version}}-linux-amd64"
+bin = "laravel-ls-{version}-linux-amd64"
 target = "linux_x64_gnu"
 url = "https://github.com/laravel-ls/laravel-ls/releases/download/v{version}/laravel-ls-{version}-linux-amd64"
 
 [[server-manager.registry.laravel-ls.asset]]
-bin = "laravel-ls-{{version}}-windows-amd64"
+bin = "laravel-ls-{version}-windows-amd64"
 target = "win_x64"
 url = "https://github.com/laravel-ls/laravel-ls/releases/download/v{version}/laravel-ls-{version}-windows-amd64"
 
 [[server-manager.registry.laravel-ls.asset]]
-bin = "laravel-ls-{{version}}-darwin-amd64"
+bin = "laravel-ls-{version}-darwin-amd64"
 target = "darwin_x64"
 url = "https://github.com/laravel-ls/laravel-ls/releases/download/v{version}/laravel-ls-{version}-darwin-amd64"
 
 [[server-manager.registry.laravel-ls.asset]]
-bin = "laravel-ls-{{version}}-darwin-arm64"
+bin = "laravel-ls-{version}-darwin-arm64"
 target = "darwin_arm64"
 url = "https://github.com/laravel-ls/laravel-ls/releases/download/v{version}/laravel-ls-{version}-darwin-arm64"
 
 [server-manager.registry.laravel_lsp]
-bin = "server-{{version}}-arm64-darwin"
+bin = "server-{version}-arm64-darwin"
 bin-name = "laravel-lsp"
 description = "The Laravel language server."
 homepage = "https://github.com/laravel/lsp"
@@ -1406,27 +1406,27 @@ strip = 0
 version = "0.0.32"
 
 [[server-manager.registry.laravel_lsp.asset]]
-bin = "server-{{version}}-arm64-darwin"
+bin = "server-{version}-arm64-darwin"
 target = "darwin_arm64"
 url = "https://github.com/laravel/lsp/releases/download/v{version}/server-{version}-arm64-darwin"
 
 [[server-manager.registry.laravel_lsp.asset]]
-bin = "server-{{version}}-x64-darwin"
+bin = "server-{version}-x64-darwin"
 target = "darwin_x64"
 url = "https://github.com/laravel/lsp/releases/download/v{version}/server-{version}-x64-darwin"
 
 [[server-manager.registry.laravel_lsp.asset]]
-bin = "server-{{version}}-arm64-linux"
+bin = "server-{version}-arm64-linux"
 target = "linux_arm64"
 url = "https://github.com/laravel/lsp/releases/download/v{version}/server-{version}-arm64-linux"
 
 [[server-manager.registry.laravel_lsp.asset]]
-bin = "server-{{version}}-x64-linux"
+bin = "server-{version}-x64-linux"
 target = "linux_x64"
 url = "https://github.com/laravel/lsp/releases/download/v{version}/server-{version}-x64-linux"
 
 [[server-manager.registry.laravel_lsp.asset]]
-bin = "server-{{version}}-x64-win32.exe"
+bin = "server-{version}-x64-win32.exe"
 target = "win_x64"
 url = "https://github.com/laravel/lsp/releases/download/v{version}/server-{version}-x64-win32.exe"
 
@@ -1472,7 +1472,7 @@ target = "win_x64"
 url = "https://github.com/redhat-developer/vscode-xml/releases/download/{version}/lemminx-win32.zip"
 
 [server-manager.registry.ltex-ls-plus]
-bin = "ltex-ls-plus-19.0.0/bin/ltex-ls-plus"
+bin = "ltex-ls-plus-{version}/bin/ltex-ls-plus"
 bin-name = "ltex-ls-plus"
 description = """
 LTeX Language Server+: LSP language server for LanguageTool 🔍✔️ with support for LaTeX 🎓, Markdown 📝, and others.
@@ -1488,32 +1488,32 @@ strip = 0
 version = "19.0.0"
 
 [[server-manager.registry.ltex-ls-plus.asset]]
-bin = "ltex-ls-plus-19.0.0/bin/ltex-ls-plus"
+bin = "ltex-ls-plus-{version}/bin/ltex-ls-plus"
 target = "linux_arm64_gnu"
 url = "https://github.com/ltex-plus/ltex-ls-plus/releases/download/{version}/ltex-ls-plus-{version}-linux-aarch64.tar.gz"
 
 [[server-manager.registry.ltex-ls-plus.asset]]
-bin = "ltex-ls-plus-19.0.0/bin/ltex-ls-plus"
+bin = "ltex-ls-plus-{version}/bin/ltex-ls-plus"
 target = "linux_x64_gnu"
 url = "https://github.com/ltex-plus/ltex-ls-plus/releases/download/{version}/ltex-ls-plus-{version}-linux-x64.tar.gz"
 
 [[server-manager.registry.ltex-ls-plus.asset]]
-bin = "ltex-ls-plus-19.0.0/bin/ltex-ls-plus"
+bin = "ltex-ls-plus-{version}/bin/ltex-ls-plus"
 target = "darwin_arm64"
 url = "https://github.com/ltex-plus/ltex-ls-plus/releases/download/{version}/ltex-ls-plus-{version}-mac-aarch64.tar.gz"
 
 [[server-manager.registry.ltex-ls-plus.asset]]
-bin = "ltex-ls-plus-19.0.0/bin/ltex-ls-plus"
+bin = "ltex-ls-plus-{version}/bin/ltex-ls-plus"
 target = "darwin_x64"
 url = "https://github.com/ltex-plus/ltex-ls-plus/releases/download/{version}/ltex-ls-plus-{version}-mac-x64.tar.gz"
 
 [[server-manager.registry.ltex-ls-plus.asset]]
-bin = "ltex-ls-plus-19.0.0/bin/ltex-ls-plus.bat"
+bin = "ltex-ls-plus-{version}/bin/ltex-ls-plus.bat"
 target = "win_x64"
 url = "https://github.com/ltex-plus/ltex-ls-plus/releases/download/{version}/ltex-ls-plus-{version}-windows-x64.zip"
 
 [[server-manager.registry.ltex-ls-plus.asset]]
-bin = "ltex-ls-plus-19.0.0/bin/ltex-ls-plus.bat"
+bin = "ltex-ls-plus-{version}/bin/ltex-ls-plus.bat"
 target = "win_arm64"
 url = "https://github.com/ltex-plus/ltex-ls-plus/releases/download/{version}/ltex-ls-plus-{version}-windows-aarch64.zip"
 
@@ -1554,7 +1554,7 @@ target = "win_x64"
 url = "https://github.com/JohnnyMorganz/luau-lsp/releases/download/{version}/luau-lsp-win64.zip"
 
 [server-manager.registry.markdown-oxide]
-bin = "markdown-oxide-0.25.12-x86_64-apple-darwin/markdown-oxide"
+bin = "markdown-oxide-{version}-x86_64-apple-darwin/markdown-oxide"
 bin-name = "markdown-oxide"
 description = """
 Markdown language server with advanced linking support made to be completely compatible with Obsidian; An Obsidian
@@ -1568,27 +1568,27 @@ strip = 0
 version = "0.25.12"
 
 [[server-manager.registry.markdown-oxide.asset]]
-bin = "markdown-oxide-0.25.12-x86_64-apple-darwin/markdown-oxide"
+bin = "markdown-oxide-{version}-x86_64-apple-darwin/markdown-oxide"
 target = "darwin_x64"
 url = "https://github.com/feel-ix-343/markdown-oxide/releases/download/v{version}/markdown-oxide-{version}-x86_64-apple-darwin.tar.gz"
 
 [[server-manager.registry.markdown-oxide.asset]]
-bin = "markdown-oxide-0.25.12-aarch64-apple-darwin/markdown-oxide"
+bin = "markdown-oxide-{version}-aarch64-apple-darwin/markdown-oxide"
 target = "darwin_arm64"
 url = "https://github.com/feel-ix-343/markdown-oxide/releases/download/v{version}/markdown-oxide-{version}-aarch64-apple-darwin.tar.gz"
 
 [[server-manager.registry.markdown-oxide.asset]]
-bin = "markdown-oxide-0.25.12-x86_64-unknown-linux-gnu/markdown-oxide"
+bin = "markdown-oxide-{version}-x86_64-unknown-linux-gnu/markdown-oxide"
 target = "linux_x64_gnu"
 url = "https://github.com/feel-ix-343/markdown-oxide/releases/download/v{version}/markdown-oxide-{version}-x86_64-unknown-linux-gnu.tar.gz"
 
 [[server-manager.registry.markdown-oxide.asset]]
-bin = "markdown-oxide-0.25.12-aarch64-unknown-linux-gnu/markdown-oxide"
+bin = "markdown-oxide-{version}-aarch64-unknown-linux-gnu/markdown-oxide"
 target = "linux_arm64_gnu"
 url = "https://github.com/feel-ix-343/markdown-oxide/releases/download/v{version}/markdown-oxide-{version}-aarch64-unknown-linux-gnu.tar.gz"
 
 [[server-manager.registry.markdown-oxide.asset]]
-bin = "markdown-oxide-0.25.12-x86_64-pc-windows-gnu/markdown-oxide.exe"
+bin = "markdown-oxide-{version}-x86_64-pc-windows-gnu/markdown-oxide.exe"
 target = "win_x64"
 url = "https://github.com/feel-ix-343/markdown-oxide/releases/download/v{version}/markdown-oxide-{version}-x86_64-pc-windows-gnu.zip"
 
@@ -3015,7 +3015,7 @@ target = "win_x64"
 url = "https://github.com/kristoff-it/superhtml/releases/download/v{version}/x86_64-windows.zip"
 
 [server-manager.registry.symfony-lsp]
-bin = "symfony-lsp-0.24.2-macos-arm64/symfony-lsp"
+bin = "symfony-lsp-{version}-macos-arm64/symfony-lsp"
 bin-name = "symfony-lsp"
 description = "A language server for Symfony applications."
 homepage = "https://github.com/symfony/language-tools"
@@ -3032,27 +3032,27 @@ strip = 0
 version = "0.24.2"
 
 [[server-manager.registry.symfony-lsp.asset]]
-bin = "symfony-lsp-0.24.2-macos-arm64/symfony-lsp"
+bin = "symfony-lsp-{version}-macos-arm64/symfony-lsp"
 target = "darwin_arm64"
 url = "https://github.com/symfony/language-tools/releases/download/v{version}/symfony-lsp-{version}-macos-arm64.tar.gz"
 
 [[server-manager.registry.symfony-lsp.asset]]
-bin = "symfony-lsp-0.24.2-macos-x64/symfony-lsp"
+bin = "symfony-lsp-{version}-macos-x64/symfony-lsp"
 target = "darwin_x64"
 url = "https://github.com/symfony/language-tools/releases/download/v{version}/symfony-lsp-{version}-macos-x64.tar.gz"
 
 [[server-manager.registry.symfony-lsp.asset]]
-bin = "symfony-lsp-0.24.2-linux-arm64/symfony-lsp"
+bin = "symfony-lsp-{version}-linux-arm64/symfony-lsp"
 target = "linux_arm64"
 url = "https://github.com/symfony/language-tools/releases/download/v{version}/symfony-lsp-{version}-linux-arm64.tar.gz"
 
 [[server-manager.registry.symfony-lsp.asset]]
-bin = "symfony-lsp-0.24.2-linux-x64/symfony-lsp"
+bin = "symfony-lsp-{version}-linux-x64/symfony-lsp"
 target = "linux_x64"
 url = "https://github.com/symfony/language-tools/releases/download/v{version}/symfony-lsp-{version}-linux-x64.tar.gz"
 
 [[server-manager.registry.symfony-lsp.asset]]
-bin = "symfony-lsp-0.24.2-windows-x64/symfony-lsp.exe"
+bin = "symfony-lsp-{version}-windows-x64/symfony-lsp.exe"
 target = "win_x64"
 url = "https://github.com/symfony/language-tools/releases/download/v{version}/symfony-lsp-{version}-windows-x64.zip"
 
@@ -3478,7 +3478,7 @@ target = "win_x64"
 url = "https://github.com/opentofu/tofu-ls/releases/download/v{version}/tofu-ls_Windows_x86_64.tar.gz"
 
 [server-manager.registry.tombi]
-bin = 'tombi-cli-{{ version | strip_prefix "v" }}-x86_64-apple-darwin/tombi'
+bin = "tombi-cli-{version}-x86_64-apple-darwin/tombi"
 bin-name = "tombi"
 description = """
 TOML Formatter / Linter / Language Server
@@ -3491,22 +3491,22 @@ strip = 0
 version = "1.11.4"
 
 [[server-manager.registry.tombi.asset]]
-bin = 'tombi-cli-{{ version | strip_prefix "v" }}-x86_64-apple-darwin/tombi'
+bin = "tombi-cli-{version}-x86_64-apple-darwin/tombi"
 target = "darwin_x64"
 url = "https://github.com/tombi-toml/tombi/releases/download/v{version}/tombi-cli-{version}-x86_64-apple-darwin.tar.gz"
 
 [[server-manager.registry.tombi.asset]]
-bin = 'tombi-cli-{{ version | strip_prefix "v" }}-aarch64-apple-darwin/tombi'
+bin = "tombi-cli-{version}-aarch64-apple-darwin/tombi"
 target = "darwin_arm64"
 url = "https://github.com/tombi-toml/tombi/releases/download/v{version}/tombi-cli-{version}-aarch64-apple-darwin.tar.gz"
 
 [[server-manager.registry.tombi.asset]]
-bin = 'tombi-cli-{{ version | strip_prefix "v" }}-x86_64-unknown-linux-musl/tombi'
+bin = "tombi-cli-{version}-x86_64-unknown-linux-musl/tombi"
 target = "linux_x64"
 url = "https://github.com/tombi-toml/tombi/releases/download/v{version}/tombi-cli-{version}-x86_64-unknown-linux-musl.tar.gz"
 
 [[server-manager.registry.tombi.asset]]
-bin = 'tombi-cli-{{ version | strip_prefix "v" }}-aarch64-unknown-linux-musl/tombi'
+bin = "tombi-cli-{version}-aarch64-unknown-linux-musl/tombi"
 target = "linux_arm64"
 url = "https://github.com/tombi-toml/tombi/releases/download/v{version}/tombi-cli-{version}-aarch64-unknown-linux-musl.tar.gz"
 
