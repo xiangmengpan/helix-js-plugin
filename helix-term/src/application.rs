@@ -190,12 +190,6 @@ fn loader_to_configuration(
     }
 }
 
-/// 集成测试默认不挂接：`SM_MANAGED_DIR` / `SM_SERVER_CONFIG` 是进程级 env，
-/// 并行用例会互相污染。需要端到端验证时显式设 `SM_TEST_ATTACH=1`。
-fn managed_attach_enabled() -> bool {
-    !cfg!(feature = "integration") || std::env::var_os("SM_TEST_ATTACH").is_some()
-}
-
 impl Application {
     pub fn new(
         args: Args,
@@ -251,12 +245,12 @@ impl Application {
         // 方案 B：受管工具的运行时挂接。必须在 `load_configured_theme`（它会给
         // 当前 loader 设置主题 scopes）与打开 `args.files`（会立刻起 LSP）之前完成。
         // 集成测试默认关闭：`SM_MANAGED_DIR` 是进程级 env，不能让并行用例互相污染。
-        if managed_attach_enabled() {
+        if crate::server_manager::attach::enabled() {
             crate::server_manager::attach::migrate_legacy_generated_file();
         }
         let base_lang_config = loader_to_configuration(&editor.syn_loader.load());
         let mut applied_managed = Vec::new();
-        if managed_attach_enabled() {
+        if crate::server_manager::attach::enabled() {
             let mut conf = base_lang_config.clone();
             let report = crate::server_manager::attach::apply(
                 &mut conf,
@@ -668,7 +662,7 @@ impl Application {
 
         // ① base + ② 受管挂接（纯内存）
         let mut conf = self.base_lang_config.clone();
-        let atts = if managed_attach_enabled() {
+        let atts = if crate::server_manager::attach::enabled() {
             crate::server_manager::attach::desired()
         } else {
             Vec::new()

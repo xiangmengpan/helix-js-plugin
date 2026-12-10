@@ -33,8 +33,21 @@ pub(super) fn run(editor: &mut Editor) -> anyhow::Result<()> {
             last_errors.push(format!("{}{when}: {msg}", spec.name));
         }
     }
+    let attachments = server_manager::attach::desired();
+    let mut lsp = 0usize;
+    let mut dap = 0usize;
+    let mut fmt = 0usize;
+    for a in &attachments {
+        match a.kind {
+            server_manager::registry::Kind::Lsp => lsp += 1,
+            server_manager::registry::Kind::Dap => dap += 1,
+            server_manager::registry::Kind::Formatter => fmt += 1,
+            server_manager::registry::Kind::Linter => {}
+        }
+    }
+    let ignored = server_manager::ignored_local();
     let msg = format!(
-        "server-manager: {}/{} 受管/配方;本机已有 {};managed dir: {}\n已装(受管): {}\n本机: {}\n生成的语言挂接: {}",
+        "server-manager: {}/{} 受管/配方;本机已有 {};managed dir: {}\n已装(受管): {}\n本机: {}\n运行时挂接: {} 条（LSP {} / DAP {} / fmt {}）;ignored: {}\n旧生成文件: {}（启动时已迁移为 .bak）",
         managed_rows.len(),
         all.len(),
         local_rows.len(),
@@ -48,6 +61,15 @@ pub(super) fn run(editor: &mut Editor) -> anyhow::Result<()> {
             "(无)".to_string()
         } else {
             local_rows.join(", ")
+        },
+        attachments.len(),
+        lsp,
+        dap,
+        fmt,
+        if ignored.is_empty() {
+            "(无)".to_string()
+        } else {
+            ignored.join(", ")
         },
         server_manager::lang_config_file().display()
     );

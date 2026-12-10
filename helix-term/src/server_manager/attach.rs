@@ -67,6 +67,12 @@ pub(crate) fn take_dirty() -> bool {
     DIRTY.swap(false, Ordering::AcqRel)
 }
 
+/// 集成测试默认不挂接：`SM_MANAGED_DIR` / `SM_SERVER_CONFIG` 是进程级 env，
+/// 并行用例会互相污染。需要端到端验证时显式设 `SM_TEST_ATTACH=1`。
+pub(crate) fn enabled() -> bool {
+    !cfg!(feature = "integration") || std::env::var_os("SM_TEST_ATTACH").is_some()
+}
+
 /// 旧版本把受管挂接写进 `managed/languages.toml`；方案 B 不再读取它。
 ///
 /// 启动时改名备份（不删数据）；挂接信息由注册表 + 已装状态重建。

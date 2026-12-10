@@ -10,6 +10,15 @@ use termina::{
     Terminal as _,
 };
 
+/// 方案 B：把已装工具的运行时挂接叠加到 health 读取的 `Configuration` 上。
+/// 这样 `hx --health` 与编辑器实际生效的语言配置一致（不能只看手写 languages.toml）。
+fn apply_managed_overlay(conf: &mut helix_core::syntax::config::Configuration) {
+    if crate::server_manager::attach::enabled() {
+        let _ =
+            crate::server_manager::attach::apply(conf, &crate::server_manager::attach::desired());
+    }
+}
+
 #[derive(Copy, Clone)]
 pub enum TsFeature {
     Highlight,
@@ -185,6 +194,7 @@ fn languages(selection: Option<HashSet<String>>) -> std::io::Result<()> {
             default_lang_config()
         }
     };
+    apply_managed_overlay(&mut syn_loader_conf);
 
     let mut headings = vec!["Language", "Language servers", "Debug adapter", "Formatter"];
 
@@ -317,7 +327,7 @@ pub fn language(lang_str: String) -> std::io::Result<()> {
     let mut stdout = stdout.lock();
 
     let trust = helix_loader::workspace_trust::WorkspaceTrust::fully_trusted();
-    let syn_loader_conf = match user_lang_config(&trust) {
+    let mut syn_loader_conf = match user_lang_config(&trust) {
         Ok(conf) => conf,
         Err(err) => {
             let stderr = std::io::stderr();
@@ -333,6 +343,7 @@ pub fn language(lang_str: String) -> std::io::Result<()> {
             default_lang_config()
         }
     };
+    apply_managed_overlay(&mut syn_loader_conf);
 
     let lang = match syn_loader_conf
         .language

@@ -63,7 +63,7 @@ pub(super) fn run(editor: &mut Editor, name: Option<&str>) -> anyhow::Result<()>
     let langs_path = read_langs_path();
     let eff = effective(editor);
     let mut lines: Vec<String> = vec![format!(
-        "// server doctor —— 读的是 {}",
+        "// server doctor —— 语言配置: {} + 运行时挂接",
         langs_path.display()
     )];
     let mut problems = 0usize;
@@ -131,13 +131,13 @@ fn kind_name(k: registry::Kind) -> &'static str {
     }
 }
 
-/// 报告头里显示的那个路径（`:server` 会往这里写）。
+/// 报告头里显示的用户 `languages.toml` 路径（可能不存在）。
 ///
 /// 注意：**判断"有没有被引用"用的是 `effective()`（已加载的语言配置）**，
-/// 而不是读文件 —— 很多人没有 `~/.config/helix/languages.toml`，
-/// adapter/formatter 全来自发行版自带那份，只看用户文件会误报。
+/// 它包含内置配置 + 用户配置 + server-manager 的运行时挂接；
+/// 只看用户文件会误报。
 fn read_langs_path() -> PathBuf {
-    server_manager::lang_config_file()
+    helix_loader::lang_config_file()
 }
 
 fn check_spec(spec: &registry::Spec, eff: &Effective) -> Vec<Check> {
