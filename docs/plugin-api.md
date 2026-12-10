@@ -3449,8 +3449,10 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）用 `[keys.normal]`
 > 数据完全共用：同一份 registry 配方、同一个 `managed/` 目录、同一份运行时挂接。
 > 换句话说：**menu = arsenal，命令 = `:server <op>`** —— 名字不同是因为一个是 UI、一个是命令面。
 
-> 装、卸、升级、**自检**、按项目对齐。配方来源 `[server-manager.registry]`
-> （内置在 `runtime/server-manager-builtin.toml`，可按名字覆盖）。
+> 装、卸、升级、**自检**、按项目对齐。用户入口只有
+> `~/.config/helix/server-manager-recipes.toml`：`[server-manager]`（`mirror` /
+> `attach-local`）+ `[server-manager.registry.*]`。内置配方在
+> `runtime/server-manager-builtin.toml`，recipes 同名条目覆盖。
 > 受管目录：data dir 下的 `helix/managed/`（`bin/<name>` 软链）。方案 B 起不再生成
 > `managed/languages.toml`：受管工具由 `attach::desired()` 在启动/安装/卸载后**运行时**
 > 叠加进语言配置；用户的 `languages.toml` 始终是手写配置，永远优先。

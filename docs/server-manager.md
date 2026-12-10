@@ -75,12 +75,12 @@ homepage = "https://example.com"
 - `server unmanage <name>`:把该工具（local 或受管）加入停用名单(`<managed>/ignored.txt`),
   reconcile 后不再挂接;再跑一次恢复。`remove` 才是卸载受管项。
 
-## 独立配方文件(50+ 语言)
+## 用户配方文件（唯一入口，50+ 语言）
 
-数据与代码解耦:把仓库 `contrib/server-manager-recipes.toml` 复制到
-`~/.config/helix/server-manager-recipes.toml`(测试/开发可用 `SM_SERVER_RECIPES` 覆写),
-`:server`/arsenal 自动加载其配方(结构同 config.toml 的 `[server-manager.registry.<name>]`,
-同名覆盖内置/config,不重复;文件在每次 server 操作前重读,改完即生效)。
+把仓库 `contrib/server-manager-recipes.toml` 复制到
+`~/.config/helix/server-manager-recipes.toml`（测试/开发可用 `SM_SERVER_RECIPES` 覆写）。
+文件顶层是 `[server-manager]`：设置写这里，配方写 `[server-manager.registry.<name>]`。
+同名覆盖内置与 `config.toml`（legacy），不重复；文件在每次 server 操作前重读，改完即生效。
 
 文件含 44 条配方、连同内置共覆盖 **52 种语言**(ts/js/tsx/jsx/bash/json(c)/css/scss/less/
 html/yaml/toml/dockerfile/sql/graphql/vue/svelte/elm/php/astro/prisma/ruby/cmake/fortran/
@@ -106,19 +106,18 @@ erlang/elixir/lua/r/julia/nim/clojure/latex/powershell/hcl/markdown/perl):
   旧版本留下的 `# >>> helix-managed` … `# <<< helix-managed` 标记段不再读取；
   用户显式配置永远优先（同名 server 写了绝对路径/自定义 debugger/formatter 就不覆盖）。
 
-## 配置(config.toml)
+## 配置：一个用户文件
 
-> server-manager 的 `[server-manager]` 段**独立从 `config.toml` 读取**，不受 `init.js` 配置入口接管；
-> 也可以改用 `~/.config/helix/server-manager-recipes.toml`。
+server-manager 的用户入口只有 **`~/.config/helix/server-manager-recipes.toml`**：
+设置（`mirror` / `attach-local`）与配方都写在这里。**没有 `config.toml` 也能完整使用**。
 
 ```toml
+# ~/.config/helix/server-manager-recipes.toml
+
 [server-manager]
-mirror = ""   # https 下载前缀改写(如 https://ghproxy.com/);file:// 与本地路径原样
+mirror = ""            # https 下载前缀改写(如 https://ghproxy.com/);file:// 与本地路径原样
+attach-local = false   # true = 把 PATH 里已有的工具也自动挂接(默认只挂 managed/)
 
-# url_template 支持占位:{version}(由配方 version/install 参数提供)、{os}/{arch}、
-# {triple}(rust 常用 target,见 rust_triple());单文件 .gz release 直接解码安装
-
-# 用户扩展配方(v1:archive 类;url 含 {version} 时必填 version)
 [server-manager.registry.rust-analyzer]
 url = "https://github.com/rust-lang/rust-analyzer/releases/download/{version}/rust-analyzer-x86_64-unknown-linux-gnu.gz"
 sha256 = ""       # 空 = 跳过校验(下载仍可用;建议填以保障完整性)
@@ -130,17 +129,22 @@ kind = "lsp"      # lsp | dap | linter | formatter(默认 lsp;dap 运行时补 d
 languages = ["rust"]   # 挂接的语言(运行时追加到该语言的 language-servers/debugger/formatter)
 ```
 
+`url_template` 支持 `{version}` / `{os}` / `{arch}` / `{triple}`；单文件 `.gz` release
+直接解码安装。
+
+优先级（同名覆盖）：**recipes 文件 > `config.toml` > 内置**。
+`config.toml [server-manager]` 仍作为 legacy fallback 读取（不推荐；新配置请写 recipes 文件）。
+
 安装/卸载后由 `Application::reconcile_language_overlays` **运行时**刷新语言配置：
 新 LSP/DAP/formatter 立即生效，卸载会 `shutdown` 对应 client，不需要重启。
 已装再 `install` 会报错提示改走 `update`；`remove` 只卸载受管项（`unmanage` 是停用挂接）。
 
-内置注册表(数据文件 `runtime/server-manager-builtin.toml`,可放
-`config_dir/runtime/server-manager-builtin.toml` 整体覆盖;条目:
-rust-analyzer/gopls/pyright/clangd/debugpy/black/prettier):
-**rust-analyzer** 已带真实源模板(`{triple}` 自动展开,version 由 config version
-或 `install <name> <version>` 给;sha256 空 = 跳过校验);其余为**惰性占位**
-(install 报"下载源未配置")——真实 URL 是 OS 相关数据,经
-`[server-manager.registry.<name>]` 提供(镜像场景本就该配自己的源/校验)。
+内置注册表（`runtime/server-manager-builtin.toml`，编译进二进制；条目:
+rust-analyzer/gopls/pyright/clangd/debugpy/black/prettier）：
+**rust-analyzer** 已带真实源模板（`{triple}` 自动展开，version 由 recipes version
+或 `install <name> <version>` 给；sha256 空 = 跳过校验）；其余为**惰性占位**
+（install 报"下载源未配置"）——真实 URL 是 OS 相关数据，经 recipes 文件同名条目提供。
+单条覆盖即可，不再支持用 `config_dir/runtime/server-manager-builtin.toml` 整文件覆盖。
 
 ## health 联动
 

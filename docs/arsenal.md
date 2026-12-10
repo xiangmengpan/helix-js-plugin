@@ -2,7 +2,7 @@
 
 > 插件:`plugins/arsenal/plugin.js`(`safe_load("arsenal")` 后可用,`:arsenal` 打开)。
 > 数据与动作和 [server-manager.md](server-manager.md) 同一套注册表(内置 7 配方 +
-> config 扩展 + 独立配方文件),后台执行走 `helix.server.task`(见
+> 用户 recipes 文件),后台执行走 `helix.server.task`(见
 > [plugin-api.md](plugin-api.md))。
 
 mason 式工具市场:自绘窗框浮层主窗(居中 78%×75%,英文界面),页签式分类
@@ -62,7 +62,7 @@ helix.load("features/arsenal/index.js");
 ## 版本输入(needs_version)
 
 需显式版本的前提:配方下载源 url 含 `{version}` 占位**且配方未固定 version**
-(内置 `rust-analyzer` 是唯一活例子;config 扩展解析已强制 `{version}` 必须配
+(内置 `rust-analyzer` 是唯一活例子;recipes 扩展解析已强制 `{version}` 必须配
 `version` → 恒不需要)。
 
 - **install** 无该行版本记忆 → 弹窗取版本,Enter 提交并**记忆**(批量复用免重输)。
@@ -88,8 +88,9 @@ description homepage`。
 - **状态列**:受管 `✓ 版本` / 可升级 `▲ 版本` / 本机 `local`(不检测本机版本——避免打开/刷新时对每个 PATH 工具 spawn `--version` 卡 UI;受管才探测版本,`detect_version` 带 2s 超时 + mtime 缓存)/ 未装 `–` /
   无下载源 `no source`;任务运行中显示该行 `pct% 阶段`。
 - `bin`(命令路径)与 `source`(下载源)在 `i` 信息弹窗展示。
-- `description`/`homepage` 显示在行描述列与信息弹窗。内置 7 配方(`runtime/server-manager-builtin.toml`,可在
-  `config_dir/runtime/` 整体覆盖)与独立配方文件(contrib)均带英文描述 + 官方主页;config 扩展配方可选配置:
+- `description`/`homepage` 显示在行描述列与信息弹窗。内置 49 条配方
+  (`runtime/server-manager-builtin.toml`)与用户 recipes 文件(contrib)均可带描述 + 官方主页;
+  用户配方可选配置:
 
 ```toml
 [server-manager.registry.my-ls]
@@ -127,9 +128,11 @@ JS 泵回 → **行内进度**(受管下载行显示 `pct%`)+ **底栏进度条*
 
 ## 配方从哪来(50+ 语言)
 
-arsenal 行 = 内置 registry(`runtime/server-manager-builtin.toml`,7 条)+ config.toml `[server-manager.registry.*]` + 独立配方文件
-(`~/.config/helix/server-manager-recipes.toml`,复制自仓库 `contrib/server-manager-recipes.toml`),
-**server-manager 的 `[server-manager]` 段是独立从 config.toml 读取的，不受 `init.js` 接管** ——
-即使 `init.js` 存在，这段仍写在 `config.toml`（或改用独立配方文件）；同名后源覆盖前源。
+arsenal 行 = 内置 registry（编译进 hx，49 条）+ 用户 recipes 文件
+`~/.config/helix/server-manager-recipes.toml`（复制自仓库
+`contrib/server-manager-recipes.toml`）：
+`[server-manager]` 写 `mirror` / `attach-local`，`[server-manager.registry.*]` 写配方。
+`config.toml [server-manager]` 仅作 legacy fallback（低优先，不推荐），
+**不需要 `config.toml` 也能完整使用**；同名 recipes 覆盖 config.toml 与内置。
 仓库文件覆盖 50+ 语言:包管理器 Tool(npm/pip3/gem/dotnet)一键可装,
 `url=""` 占位条目显示 no source 并按 description 引导。改配方文件即生效(每次操作前重读),零重编译。
