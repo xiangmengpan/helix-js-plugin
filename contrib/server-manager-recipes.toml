@@ -1,20 +1,16 @@
-# server-manager 独立配方文件(数据与代码解耦)。
-# 结构同 config.toml 的 [server-manager.registry.<name>];被 apply_server_config 自动加载。
-# 位置:复制到 ~/.config/helix/server-manager-recipes.toml(测试/开发可用 SM_SERVER_RECIPES 覆写)。
-# 安装方式:
-#   - cmd(npm/pip3/gem/dotnet):包管理器 Tool,产物落 managed/<name>/bin,一键可装(需对应运行时+网络/镜像);
-#   - cmd="":说明型 Tool 占位(非包管理器安装),列表显示 no source,按 description 引导;
-#   - url="":说明型占位(需官方安装器/平台资产);url 含 {version} 而 version 留空时设 needs-version = true。
-# 内置配方在 runtime/server-manager-builtin.toml(源文件;可在 config_dir/runtime/ 整体覆盖);
-# 本文件同名条目会覆盖内置(不重复)。
+# server-manager 用户配方文件（唯一用户入口）。
+# 位置：~/.config/helix/server-manager-recipes.toml（测试/开发可用 SM_SERVER_RECIPES 覆写）。
+# 结构：
+#   [server-manager]                  设置：mirror / attach-local
+#   [server-manager.registry.<name>]  安装配方：kind / languages / url 或 cmd / ...
+# 优先级：本文件 > config.toml（legacy fallback）> 内置（runtime/server-manager-builtin.toml，编译进 hx）。
+# 同名条目覆盖内置；内置已有的配方不要重复。
+# 例外：内置只是 url = "" 占位、而本文件提供真实下载源的条目可以保留（例如 csharp-ls / solargraph）。
+# 文件在每次 :server 操作前重读，改完即生效。
 
-[server-manager.registry.typescript-language-server]
-kind = "lsp"
-cmd = "npm"
-args = ["install", "--prefix", "{prefix}", "typescript-language-server"]
-languages = ["typescript", "tsx", "javascript", "jsx"]
-description = "TypeScript/JavaScript language server"
-homepage = "https://github.com/typescript-language-server/typescript-language-server"
+[server-manager]
+# mirror = "https://ghproxy.com/"   # https 下载前缀改写
+# attach-local = false              # true = PATH 里已有的工具也自动挂接
 
 [server-manager.registry.bash-language-server]
 kind = "lsp"
@@ -48,14 +44,6 @@ languages = ["css", "scss", "less"]
 description = "CSS/SCSS/LESS language server (VSCode)"
 homepage = "https://github.com/microsoft/vscode"
 
-[server-manager.registry.yaml-language-server]
-kind = "lsp"
-cmd = "npm"
-args = ["install", "--prefix", "{prefix}", "yaml-language-server"]
-languages = ["yaml"]
-description = "YAML language server"
-homepage = "https://github.com/redhat-developer/yaml-language-server"
-
 [server-manager.registry.dockerfile-language-server]
 kind = "lsp"
 cmd = "npm"
@@ -64,23 +52,6 @@ bin-name = "dockerfile-language-server"
 languages = ["dockerfile"]
 description = "Dockerfile language server"
 homepage = "https://github.com/rcjsuen/dockerfile-language-server"
-
-[server-manager.registry.intelephense]
-kind = "lsp"
-cmd = "npm"
-args = ["install", "--prefix", "{prefix}", "intelephense"]
-languages = ["php"]
-description = "PHP language server (intelephense, free for personal use)"
-homepage = "https://intelephense.com"
-
-[server-manager.registry.pyright]
-kind = "lsp"
-cmd = "npm"
-args = ["install", "--prefix", "{prefix}", "pyright"]
-bin-name = "pyright-langserver"
-languages = ["python"]
-description = "Python type checker/language server (Microsoft; overrides the built-in lazy recipe to an installable one)"
-homepage = "https://github.com/microsoft/pyright"
 
 [server-manager.registry.vue-language-server]
 kind = "lsp"
@@ -115,15 +86,6 @@ bin-name = "graphql-lsp"
 languages = ["graphql"]
 description = "GraphQL language server"
 homepage = "https://github.com/graphql/graphql-language-service"
-
-[server-manager.registry.taplo]
-kind = "lsp"
-cmd = "npm"
-args = ["install", "--prefix", "{prefix}", "@taplo/cli"]
-bin-name = "taplo"
-languages = ["toml"]
-description = "TOML language server (taplo)"
-homepage = "https://github.com/tamasfe/taplo"
 
 [server-manager.registry.prisma-language-server]
 kind = "lsp"
@@ -167,14 +129,6 @@ languages = ["python"]
 description = "Python LSP (Jedi, needs pip3)"
 homepage = "https://github.com/pappasam/jedi-language-server"
 
-[server-manager.registry.cmake-language-server]
-kind = "lsp"
-cmd = "pip3"
-args = ["install", "--target", "{prefix}", "cmake-language-server"]
-languages = ["cmake"]
-description = "CMake language server (needs pip3)"
-homepage = "https://github.com/regen100/cmake-language-server"
-
 [server-manager.registry.fortls]
 kind = "lsp"
 cmd = "pip3"
@@ -207,20 +161,6 @@ languages = ["c-sharp"]
 description = "C# language server csharp-ls (needs dotnet SDK; omnisharp recommended for full experience)"
 homepage = "https://github.com/razzmatazz/csharp-language-server"
 
-[server-manager.registry.jdtls]
-kind = "lsp"
-url = ""
-languages = ["java"]
-description = "Java LSP (Eclipse JDT LS) — install: download the eclipse.jdt.ls release and set up a launcher, or use your IDE's built-in"
-homepage = "https://github.com/eclipse-jdtls/eclipse.jdt.ls"
-
-[server-manager.registry.kotlin-language-server]
-kind = "lsp"
-url = ""
-languages = ["kotlin"]
-description = "Kotlin LSP (needs JVM) — install: download the zip from fwcd/kotlin-language-server releases"
-homepage = "https://github.com/fwcd/kotlin-language-server"
-
 [server-manager.registry.sourcekit-lsp]
 kind = "lsp"
 url = ""
@@ -234,20 +174,6 @@ url = ""
 languages = ["scala"]
 description = "Scala LSP (Metals) — install: coursier cs launch metals"
 homepage = "https://scalameta.org/metals"
-
-[server-manager.registry.dart-analysis-server]
-kind = "lsp"
-url = ""
-languages = ["dart"]
-description = "Dart LSP — ships with the Dart SDK (dart language-server), or flutter"
-homepage = "https://dart.dev/tools"
-
-[server-manager.registry.zls]
-kind = "lsp"
-url = ""
-languages = ["zig"]
-description = "Zig LSP (zls) — download the platform asset from zigtools/zls releases"
-homepage = "https://github.com/zigtools/zls"
 
 [server-manager.registry.haskell-language-server]
 kind = "lsp"
@@ -281,36 +207,6 @@ bin-name = "elixir-ls"
 needs-version = true
 # 单资产(全平台同一个 zip):根目录就是 language_server.sh + lib/ ⇒ strip=0
 url = "https://github.com/elixir-lsp/elixir-ls/releases/download/v{version}/elixir-ls-v{version}.zip"
-
-[server-manager.registry.lua-language-server]
-kind = "lsp"
-languages = ["lua"]
-description = "Lua LSP (LuaLS) — 官方 release 资产;版本填 3.x(不带 v)。已验证 3.19.2"
-homepage = "https://github.com/LuaLS/lua-language-server"
-strip = 0
-bin = "bin/lua-language-server"
-needs-version = true
-# 归档无顶层 wrapper(bin/ 直接在根)⇒ strip=0;各平台文件名不同 ⇒ 逐平台资产
-[[server-manager.registry.lua-language-server.asset]]
-target = "linux_x64"
-url = "https://github.com/LuaLS/lua-language-server/releases/download/{version}/lua-language-server-{version}-linux-x64.tar.gz"
-
-[[server-manager.registry.lua-language-server.asset]]
-target = "linux_arm64"
-url = "https://github.com/LuaLS/lua-language-server/releases/download/{version}/lua-language-server-{version}-linux-arm64.tar.gz"
-
-[[server-manager.registry.lua-language-server.asset]]
-target = "darwin_x64"
-url = "https://github.com/LuaLS/lua-language-server/releases/download/{version}/lua-language-server-{version}-darwin-x64.tar.gz"
-
-[[server-manager.registry.lua-language-server.asset]]
-target = "darwin_arm64"
-url = "https://github.com/LuaLS/lua-language-server/releases/download/{version}/lua-language-server-{version}-darwin-arm64.tar.gz"
-
-[[server-manager.registry.lua-language-server.asset]]
-target = "win_x64"
-url = "https://github.com/LuaLS/lua-language-server/releases/download/{version}/lua-language-server-{version}-win32-x64.zip"
-bin = "bin/lua-language-server.exe"
 
 [server-manager.registry.languageserver-r]
 kind = "lsp"
@@ -434,13 +330,6 @@ url = "https://releases.hashicorp.com/terraform-ls/{version}/terraform-ls_{versi
 target = "win_x64"
 url = "https://releases.hashicorp.com/terraform-ls/{version}/terraform-ls_{version}_windows_amd64.zip"
 bin = "terraform-ls.exe"
-
-[server-manager.registry.marksman]
-kind = "lsp"
-url = ""
-languages = ["markdown"]
-description = "Markdown LSP (marksman) — download the platform asset from artempyanykh/marksman releases"
-homepage = "https://github.com/artempyanykh/marksman"
 
 [server-manager.registry.perl-language-server]
 kind = "lsp"
