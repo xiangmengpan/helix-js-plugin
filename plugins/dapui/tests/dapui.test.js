@@ -351,7 +351,7 @@ test('auto_open 不抢焦点(默认),focus_on_auto_open = true 才抢', async ()
     focused.every((id) => id === 0),
     `焦点必须留在编辑器（不能被面板抢走）: ${JSON.stringify(focused)}`,
   );
-  assert.equal(a.calls.panels.length, 1, '面板照样打开');
+  assert.equal(a.calls.panels.length, 2, 'full 布局打开右栏 + 底部');
 
   focused.length = 0;
   const b = mk({ auto_open: true, focus_on_auto_open: true });
@@ -376,7 +376,7 @@ test('命中停止 ⇒ 自动开右侧面板 + 树里出现栈帧/作用域', as
   calls.handlers['dap-stopped']();
   await tick();
   await tick();
-  assert.equal(calls.panels.length, 1, 'auto_open ⇒ 开一次面板');
+  assert.equal(calls.panels.length, 2, 'auto_open ⇒ full 布局开右栏 + 底部');
   assert.equal(calls.panels[0].side, 'right', '变量树在右侧');
   const labels = api.T.nodes.map((n) => n.label);
   assert.ok(labels.some((l) => l.includes('main')), `应有栈帧: ${JSON.stringify(labels)}`);
@@ -1035,8 +1035,9 @@ test('栈帧分组:无源码的折叠成"系统帧"一行,当前帧永远第一�
   calls.handlers['dap-stopped']();
   await tick();
   await tick();
-  const labels = api.T.roots.map((n) => n.label);
-  assert.match(labels[0], /add/, '当前帧第一');
+  const callstack = api.T.roots.find((n) => n.id === 'callstack');
+  const labels = (callstack ? callstack.children : []).map((n) => n.label);
+  assert.match(labels[0], /add/, '当前帧在 Call Stack 第一');
   assert.ok(
     labels.some((l) => /system frames/.test(l)),
     `默认英文标签下应有系统帧分组: ${JSON.stringify(labels)}`,
@@ -1838,4 +1839,96 @@ test('迟到的 stack_frames 不覆盖 continued 后的状态', async () => {
   await tick();
   assert.equal(api.T.ctx, null, 'continued 之后旧帧响应必须丢弃');
   assert.equal(api.T.nodes.length, 0, '树不应被旧响应重新填充');
+});
+
+// ── 布局 preset / 右侧 section ──
+
+const one_frame = () => [{ id: 11, name: 'main', source: '/tmp/m.rs', line: 1, column: 0 }];
+
+test('layout preset: full 开右栏+底部, compact 只右栏, console 只底部', async () => {
+  const want = [
+    ['full', 2, 'right'],
+    ['compact', 1, 'right'],
+    ['console', 1, 'bottom'],
+  ];
+  for (const [layout, count, firstSide] of want) {
+    const { calls, api } = load({
+      cfg: { layout, max_depth: 0 },
+      sessions: () => [stopped],
+      frames: one_frame,
+      scopes: () => [],
+    });
+    calls.handlers['dap-stopped']();
+    await tick();
+    await tick();
+    assert.equal(api.layout_name(), layout);
+    assert.equal(calls.panels.length, count, `${layout} 面板数`);
+    assert.equal(calls.panels[0].side, firstSide, `${layout} 第一块位置`);
+    if (layout === 'full') {
+      assert.equal(calls.panels[1].side, 'bottom');
+      assert.equal(api.B.tab, 'output', 'full 默认 Output 页');
+    }
+    if (layout === 'compact') assert.equal(api.B.panel_id, null);
+    if (layout === 'console') assert.equal(api.T.panel_id, null);
+  }
+});
+
+test(':dapui-layout 在 full/compact/console 间循环', async () => {
+  const { calls, api } = load({
+    cfg: { layout: 'full', max_depth: 0 },
+    sessions: () => [stopped],
+    frames: one_frame,
+    scopes: () => [],
+  });
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  assert.equal(api.layout_name(), 'full');
+
+  calls.commands['dapui-layout']();
+  assert.equal(api.layout_name(), 'compact');
+  assert.ok(calls.closed.length >= 1, 'full→compact 应关掉底部');
+
+  calls.commands['dapui-layout']();
+  assert.equal(api.layout_name(), 'console');
+  assert.equal(api.T.panel_id, null, 'console 只留底部');
+  assert.equal(api.B.tab, 'output');
+
+  calls.commands['dapui-layout']();
+  assert.equal(api.layout_name(), 'full');
+});
+
+test('右栏 section: Call Stack / Variables 可用 Tab 跳转', async () => {
+  const { calls, api } = load({
+    cfg: { layout: 'compact', max_depth: 0 },
+    sessions: () => [stopped],
+    frames: one_frame,
+    scopes: () => [{ name: 'Locals', variablesReference: 7 }],
+  });
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+
+  const sections = api.T.nodes.filter((n) => n.section).map((n) => n.label);
+  assert.deepEqual(sections, ['Call Stack', 'Variables']);
+
+  assert.equal(api.key_tree({ name: 'Tab' }), 'handled');
+  assert.equal(api.T.nodes[api.T.cursor].label, 'Variables');
+  assert.equal(api.key_tree({ name: 'S-Tab' }), 'handled');
+  assert.equal(api.T.nodes[api.T.cursor].label, 'Call Stack');
+});
+
+test('open_on = "start" 在会话创建时展开 full 布局', async () => {
+  const { calls } = load({
+    cfg: { layout: 'full', open_on: 'start' },
+    sessions: () => [stopped],
+    frames: one_frame,
+    scopes: () => [],
+  });
+  calls.handlers['dap-session']({ kind: 'created', id: 1 });
+  await tick();
+  await tick();
+  assert.equal(calls.panels.length, 2, '会话一创建就打开右栏 + 底部');
+  assert.equal(calls.panels[0].side, 'right');
+  assert.equal(calls.panels[1].side, 'bottom');
 });

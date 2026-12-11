@@ -73,6 +73,24 @@ helix.define_config("dapui", {
     doc: "树顶那行 `a=2 b=3` 摘要（默认关：展开 Locals 就有同样的信息，省一行）",
   },
   bottom_size: { type: "number", default: 12, doc: "底部 REPL/Output 面板高度(行)" },
+  layout: {
+    type: "enum",
+    default: "full",
+    options: ["full", "compact", "console"],
+    doc: "调试工作区布局：full=右栏+底部 Console / compact=只有右栏 / console=只有底部",
+  },
+  open_on: {
+    type: "enum",
+    default: "first_stop",
+    options: ["first_stop", "start"],
+    doc: "何时展开 dapui 布局：首次命中停止 / 会话创建时",
+  },
+  bottom_page: {
+    type: "enum",
+    default: "output",
+    options: ["output", "repl", "breakpoints"],
+    doc: "底部 Console 默认页（Output / REPL / Breakpoints）",
+  },
   auto_open: { type: "boolean", default: true, doc: "首次命中停止时自动打开变量树面板" },
   focus_on_auto_open: {
     type: "boolean",
@@ -142,6 +160,114 @@ function bool_opt(key, fallback) {
 function num(key, fallback) {
   const n = Math.floor(Number(cfg()[key]));
   return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+// ============================ 布局 preset ============================
+
+/** `:dapui-layout` 的本次运行覆盖（配置仍作为默认）。 */
+const LAYOUT = { override: null };
+
+function layout_name() {
+  const want = LAYOUT.override || String(cfg().layout || "full");
+  return ["full", "compact", "console"].includes(want) ? want : "full";
+}
+
+function bottom_page_cfg() {
+  // 老配置优先：`auto_open_bottom` 是显式页选择；新 `bottom_page` 是它的替代。
+  const legacy = cfg().auto_open_bottom;
+  if (legacy && legacy !== "off") return legacy;
+  if (cfg().auto_open_repl) return "repl";
+  return cfg().bottom_page || "output";
+}
+
+function has_session() {
+  try {
+    return (helix.dap.sessions() || []).length > 0;
+  } catch (e) {
+    return false;
+  }
+}
+
+/** 当前 active 的是不是 debug 工作区（核心 layout 快照带 workspace）。 */
+function in_debug_workspace() {
+  try {
+    if (!helix.layout || !helix.layout.get) return true; // 老核心/测试夹具
+    const dump = helix.layout.get();
+    // 老快照没有 workspace 字段 ⇒ 保持旧行为（不再额外判断）。
+    if (!dump || dump.workspace === undefined) return true;
+    return dump.workspace === "debug";
+  } catch (e) {
+    return true;
+  }
+}
+
+/** 按 layout preset 补齐/收起面板；返回是否至少有一块面板在场。 */
+function apply_layout(auto) {
+  // 老配置 `auto_open = false` 的语义：不自动开树；只尊重显式的底部页。
+  if (cfg().auto_open === false) {
+    const page = cfg().auto_open_bottom;
+    if (page && page !== "off") {
+      if (B.panel_id === null) open_bottom(page, auto);
+      return B.panel_id !== null;
+    }
+    if (cfg().auto_open_repl) {
+      if (B.panel_id === null) open_bottom("repl", auto);
+      return B.panel_id !== null;
+    }
+    return false;
+  }
+
+  const layout = layout_name();
+  if (layout === "console") {
+    if (T.panel_id !== null) close_tree();
+    if (B.panel_id === null) open_bottom(bottom_page_cfg(), auto);
+    return B.panel_id !== null;
+  }
+  if (layout === "compact") {
+    if (B.panel_id !== null) close_bottom();
+    if (T.panel_id === null) open_tree(auto);
+    return T.panel_id !== null;
+  }
+  // full
+  if (T.panel_id === null) open_tree(auto);
+  if (B.panel_id === null) open_bottom(bottom_page_cfg(), auto);
+  return T.panel_id !== null || B.panel_id !== null;
+}
+
+/** 顶层面板 section 之间跳转（Tab / S-Tab）。 */
+function jump_section(dir) {
+  const sections = [];
+  T.nodes.forEach((n, i) => {
+    if (n.section) sections.push(i);
+  });
+  if (sections.length === 0) return "ignore";
+  let target;
+  if (dir > 0) target = sections.find((i) => i > T.cursor);
+  else target = [...sections].reverse().find((i) => i < T.cursor);
+  if (target === undefined) target = dir > 0 ? sections[0] : sections[sections.length - 1];
+  T.cursor = target;
+  return "handled";
+}
+
+/** 在树里按 id 找节点（跨 session 包装）。 */
+function find_by_id(list, id) {
+  for (const node of list || []) {
+    if (node.id === id) return node;
+    const hit = find_by_id(node.children, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function variables_group_node() {
+  return find_by_id(T.roots, "variables");
+}
+
+/** 把一棵子树整体下移 d 层（多会话包装时用）。 */
+function bump_depth(node, d) {
+  node.depth = (node.depth || 0) + d;
+  for (const child of node.children || []) bump_depth(child, d);
+  return node;
 }
 
 // ============================ 状态 ============================
@@ -394,6 +520,9 @@ function session_badge() {
 const LABELS = {
   en: {
     watches: "Watches",
+    callStack: "Call Stack",
+    variables: "Variables",
+    running: "running…",
     systemFrames: (n) => `… +${n} system frames`,
     noSource: "(no source)",
     expensive: "expensive",
@@ -408,6 +537,9 @@ const LABELS = {
   },
   "zh-CN": {
     watches: "监视",
+    callStack: "调用栈",
+    variables: "变量",
+    running: "运行中…",
     systemFrames: (n) => `… 还有 ${n} 个系统帧`,
     noSource: "(无源码)",
     expensive: "expensive",
@@ -471,6 +603,8 @@ function load_roots(opts) {
   }
   if (session.state !== "stopped") {
     T.ctx = null;
+    T.roots = [{ id: "running", depth: 0, kind: "note", label: L().running, value: "" }];
+    flatten();
     return;
   }
   const thread = keep.thread !== undefined && keep.thread !== null ? keep.thread : session.thread;
@@ -563,7 +697,7 @@ function load_roots(opts) {
       };
       const frameNode = (f) => ({
         id: "f" + f.id,
-        depth: 0,
+        depth: 1,
         kind: "frame",
         // 名字后面加 `()`：一眼区分"函数"和"变量"
         label: labelOf(f),
@@ -576,22 +710,47 @@ function load_roots(opts) {
         expanded: false,
       });
       const limit = maxFrames > 0 ? maxFrames : withSource.length;
-      let roots = [frameNode(current)]
+      const frameRoots = [frameNode(current)]
         .concat(withSource.slice(0, limit).map(frameNode));
       if (withoutSource.length > 0) {
-        roots.push({
+        frameRoots.push({
           id: "sysframes",
-          depth: 0,
+          depth: 1,
           kind: "note",
           label: L().systemFrames(withoutSource.length),
           value: "",
           expandable: true,
           expanded: false,
-          children: withoutSource.map((f) => ({ ...frameNode(f), depth: 1 })),
+          children: withoutSource.map((f) => ({ ...frameNode(f), depth: 2 })),
         });
       }
+
+      // 单个面板里的 section：Call Stack / Variables（Watch 单独在最上面）。
+      const callstack = {
+        id: "callstack",
+        depth: 0,
+        kind: "group",
+        section: true,
+        label: L().callStack,
+        value: "",
+        expandable: true,
+        expanded: true,
+        children: frameRoots,
+      };
+      const variables = {
+        id: "variables",
+        depth: 0,
+        kind: "group",
+        section: true,
+        label: L().variables,
+        value: "",
+        expandable: true,
+        expanded: true,
+        children: [],
+      };
+      let roots = [callstack, variables];
+
       // ── 多会话：每个会话一个节点（当前展开，其余折叠）──
-      // 单会话时保持原来的"帧直接铺在顶层"（零回归）。
       const allSessions = helix.dap.sessions() || [];
       if (cfg().show_all_sessions !== false && allSessions.length > 1) {
         const head = (sess) =>
@@ -628,7 +787,7 @@ function load_roots(opts) {
             session: session.id,
             expandable: true,
             expanded: true,
-            children: roots.map((r) => ({ ...r, depth: 1 })),
+            children: [bump_depth(callstack, 1), bump_depth(variables, 1)],
           },
           ...others,
         ];
@@ -640,6 +799,7 @@ function load_roots(opts) {
           id: "watches",
           depth: 0,
           kind: "group",
+          section: true,
           label: `${L().watches} (${T.watches.length})`,
           value: "",
           expandable: true,
@@ -653,30 +813,36 @@ function load_roots(opts) {
         T.roots = roots;
       }
       flatten();
-      const currentRoot = roots.find((r) => r.frame === T.ctx.frame);
+      // 光标停在当前帧（section 头不抢默认光标）
+      const frameIdx = T.nodes.findIndex((n) => n.frame === T.ctx.frame);
+      if (frameIdx >= 0) T.cursor = frameIdx;
       helix.dap
         .scopes(T.ctx.frame)
         .then((scopes) => {
-          if (!currentRoot) return;
-          currentRoot.children = map_scopes(scopes, currentRoot);
-          currentRoot.loaded = true;
-          T.cache[currentRoot.id] = currentRoot.children;
-          currentRoot.expanded = true;
+          if (epoch !== T.epoch || !T.ctx) return;
+          variables.children = map_scopes(scopes, variables);
+          if (variables.children.length === 0) {
+            variables.children = [
+              { id: "variables/empty", depth: 1, kind: "note", label: L().empty, value: "" },
+            ];
+          }
+          variables.loaded = true;
+          variables.expanded = true;
           flatten();
           const depth = Math.max(0, Math.floor(Number(cfg().max_depth) || 0));
           if (depth >= 2) {
-            const first = currentRoot.children[0];
+            const first = variables.children[0];
             if (first) expand_node(first, depth - 1);
           }
           // 自动展开了 Locals ⇒ 变量进了缓存 ⇒ 立刻把内联值画上（别等下一次刷新）
           apply_inline_values();
         })
         .catch((e) => {
-          if (!currentRoot) return;
-          currentRoot.children = [
-            { id: "serr", depth: 1, label: "!! " + err_msg(e), value: "", error: true },
+          if (epoch !== T.epoch || !T.ctx) return;
+          variables.children = [
+            { id: "variables/err", depth: 1, label: "!! " + err_msg(e), value: "", error: true },
           ];
-          currentRoot.expanded = true;
+          variables.expanded = true;
           flatten();
         });
     })
@@ -1032,7 +1198,7 @@ function render_tree(focus, ctx) {
     helix.draw.text(
       0,
       h - 1,
-      helix.text.truncate(" j/k 移动 · l/Enter 展开 · w 监视 · e 设值 · y 复制 · / 过滤 · q 关", w),
+      helix.text.truncate(" j/k 移动 · Tab 切节 · l/Enter 展开 · w 监视 · e 设值 · y 复制 · / 过滤 · q 关", w),
       { style: "ui.help" },
     );
   }
@@ -1268,6 +1434,8 @@ const TREE_KEYS = {
   h: { action: "collapse", desc: "折叠" },
   g: { action: "top", desc: "到顶" },
   G: { action: "bottom", desc: "到底" },
+  Tab: { action: "next-section", desc: "下一节" },
+  "S-Tab": { action: "prev-section", desc: "上一节" },
   w: { action: "watch", desc: "监视选中变量" },
   W: { action: "clear-watches", desc: "清空监视" },
   "/": { action: "search", desc: "搜索变量（名字或值）" },
@@ -1304,7 +1472,8 @@ function tree_scope_action(key) {
     q: "close",
     Up: "up", k: "up", Down: "down", j: "down",
     Enter: "expand", Right: "expand", l: "expand", Left: "collapse", h: "collapse",
-    g: "top", G: "bottom", w: "watch", W: "clear-watches",
+    g: "top", G: "bottom", Tab: "next-section", "S-Tab": "prev-section",
+    w: "watch", W: "clear-watches",
     "/": "search", n: "next-match", N: "prev-match", y: "yank",
     d: "delete-watch", e: "edit-value",
   };
@@ -1353,6 +1522,10 @@ function key_tree(key, doc) {
     case "bottom":
       T.cursor = Math.max(0, T.nodes.length - 1);
       return "handled";
+    case "next-section":
+      return jump_section(1);
+    case "prev-section":
+      return jump_section(-1);
     // ── 与选中项有关、编辑器里没有的动作 ──
     case "watch":
       add_watch(doc);
@@ -2315,8 +2488,8 @@ function refresh_decorations() {
 /** 当前帧 Locals 的一行摘要（`a=2 b=3`）：树头部显示 + 内联值共用。 */
 function locals_summary(limit) {
   if (!T.ctx) return "";
-  const frameRoot = T.roots.find((r) => r.frame && r.frame === T.ctx.frame);
-  const scopes = (frameRoot && (T.cache[frameRoot.id] || frameRoot.children)) || [];
+  const group = variables_group_node();
+  const scopes = (group && group.children) || [];
   const locals = find_scope_by_name(scopes, "locals");
   const vars = (locals && (T.cache[locals.id] || locals.children)) || [];
   return vars
@@ -2361,8 +2534,8 @@ function apply_inline_values() {
   const path = T.ctx && T.ctx.source;
   if (!path || !cfg().inline_values) return;
   const row = T.ctx.line || 0;
-  const frameRoot = T.roots.find((r) => r.frame && r.frame === T.ctx.frame);
-  const scopes = (frameRoot && (T.cache[frameRoot.id] || frameRoot.children)) || [];
+  const group = variables_group_node();
+  const scopes = (group && group.children) || [];
   const locals = find_scope_by_name(scopes, "locals");
   const vars = (locals && (T.cache[locals.id] || locals.children)) || [];
   const text = vars
@@ -2475,6 +2648,20 @@ helix.on("dap-session", (payload) => {
   for (const key of Array.from(OUT_PARTIAL.keys())) {
     if (Number(key.slice(0, key.indexOf(":"))) === sid) OUT_PARTIAL.delete(key);
   }
+  // open_on = "start"：会话一创建就把调试布局展开，显示 running 状态。
+  if (cfg().open_on === "start" && in_debug_workspace()) {
+    const opened = apply_layout(true);
+    if (opened && cfg().focus_on_auto_open !== true) focus_editor();
+    load_roots();
+  }
+});
+
+helix.on("workspace-change", (payload) => {
+  if (!payload) return;
+  if (payload.active === "debug") {
+    // 面板本来就留在 debug tree；回到调试工作区只需要刷新行首标记。
+    refresh_breakpoint_marks();
+  }
 });
 
 helix.on("dap-stopped", (payload) => {
@@ -2488,16 +2675,12 @@ helix.on("dap-stopped", (payload) => {
   apply_readonly();
   refresh_breakpoint_marks();
   // 自动打开**不抢焦点**：命中那一刻你要的是继续看代码/按 step，不是先按 Esc 逃出来。
-  // （面板照样开、照样跟着刷新；要进去操作：`Esc` 反向不成立 —— 用 `C-\`/`C-4` 进面板，
-  //   或 `:dapui` 明确打开。见 §17.2。）
-  if (cfg().auto_open !== false) {
-    const steal = cfg().focus_on_auto_open === true; // 默认 false
-    if (T.panel_id === null) open_tree(true);
-    if (!steal) focus_editor();
+  // 面板只在 debug 工作区里展开，避免在 user 布局里误开调试面板。
+  if (in_debug_workspace()) {
+    const opened = apply_layout(true);
+    if (opened && cfg().focus_on_auto_open !== true) focus_editor();
   }
   load_roots();
-  const bottom = cfg().auto_open_bottom || (cfg().auto_open_repl ? "repl" : "off");
-  if (bottom && bottom !== "off") open_bottom(bottom, true);
 });
 
 /** 事件属于"当前 active 会话"吗？（多会话 / 重启时旧会话的收尾事件不能动新会话的装饰） */
@@ -2657,6 +2840,32 @@ helix.register_command("dapui-focus", () => {
 }, "焦点送进 dapui 面板（无参数在两个面板间轮换；tree|bottom 指定）");
 
 helix.register_command(
+  "dapui-layout",
+  () => {
+    const args = helix.command_args() || [];
+    const want = String(args[0] || "").trim();
+    const order = ["full", "compact", "console"];
+    let next = want;
+    if (!order.includes(next)) {
+      if (want) {
+        say(`未知布局 ${want}（full|compact|console）`);
+        return;
+      }
+      const cur = layout_name();
+      next = order[(order.indexOf(cur) + 1) % order.length];
+    }
+    if (has_session() && !in_debug_workspace()) {
+      say("先 space G w 切到调试工作区");
+      return;
+    }
+    LAYOUT.override = next;
+    apply_layout(false);
+    say(`dapui layout: ${next}`);
+  },
+  "切换 dapui 布局：full|compact|console",
+);
+
+helix.register_command(
   "dapui-close",
   () => {
     close_tree();
@@ -2672,6 +2881,9 @@ helix.register_statusline_segment("dap", statusline_segment);
 
 helix.export({
   popup_box,
+  layout_name,
+  apply_layout,
+  jump_section,
   open_tree,
   close_tree,
   toggle_tree,
