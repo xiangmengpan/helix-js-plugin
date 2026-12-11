@@ -251,7 +251,7 @@ impl UiOp {
                 }
             }
             UiOp::FocusPanel { id } => {
-                if !compositor.focus_panel_by_id(id, js.as_deref_mut()) {
+                if !compositor.focus_panel_by_id(editor, id, js.as_deref_mut()) {
                     editor.set_error("focus_panel: 没有这个面板");
                 }
             }

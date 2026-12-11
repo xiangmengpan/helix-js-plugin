@@ -80,6 +80,11 @@ impl PluginPanel {
         self.surface.id
     }
 
+    /// 绑定的键位作用域名（`open_panel({scope})`）；按属主清理时作为 owner 的兜底。
+    pub(crate) fn scope(&self) -> Option<&str> {
+        self.scope.as_deref()
+    }
+
     /// 移动面板到另一侧（move_panel 请求；side 白名单在 JS 侧已校验）。
     /// compositor 每帧枚举面板重排，改后自动生效。
     pub(crate) fn set_side(&mut self, side: PanelSide) {

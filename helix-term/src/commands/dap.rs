@@ -719,6 +719,15 @@ struct LaunchEntry {
     cfg: dap_config::LaunchConfig,
 }
 
+/// `space G w`：在 user / debug 工作区之间切换。
+pub fn debug_workspace_toggle(_cx: &mut Context) {
+    crate::job::dispatch_blocking(move |editor, compositor, js| {
+        if !compositor.toggle_debug_workspace(editor, js) {
+            editor.set_status("没有调试工作区（先 :debug-start）");
+        }
+    });
+}
+
 pub fn dap_launch(cx: &mut Context) {
     // 多会话：不再拒绝第二个调试器（新会话会成为 `active`；用 `:debug-sessions` 切换）。
     let (configs, warnings) = load_launch_configs(cx.editor);

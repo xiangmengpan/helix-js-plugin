@@ -723,6 +723,7 @@ impl MappableCommand {
         dap_switch_thread, "Switch current thread",
         dap_switch_stack_frame, "Switch stack frame",
         dap_sessions, "Switch debug session",
+        debug_workspace_toggle, "Toggle debug/user workspace",
         dap_enable_exceptions, "Enable exception breakpoints",
         dap_disable_exceptions, "Disable exception breakpoints",
         shell_pipe, "Pipe selections through shell command",

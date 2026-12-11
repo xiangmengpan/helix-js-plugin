@@ -2796,6 +2796,39 @@ fn debug_start(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
     dap_start_impl(cx, name.as_deref(), None, Some(args), release)
 }
 
+/// `:debug-workspace [user|debug|toggle]`：在 user / debug 工作区之间切换。
+fn debug_workspace(
+    _cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let target = args.first().map(|s| s.to_string());
+    crate::job::dispatch_blocking(move |editor, compositor, js| match target.as_deref() {
+        None | Some("") | Some("toggle") => {
+            if !compositor.toggle_debug_workspace(editor, js) {
+                editor.set_status("没有调试工作区（先 :debug-start）");
+            }
+        }
+        Some("user") => {
+            if !compositor.switch_to_user(editor, js) {
+                editor.set_status("没有调试工作区（先 :debug-start）");
+            }
+        }
+        Some("debug") => {
+            if !compositor.switch_to_debug(editor, js) {
+                editor.set_status("没有调试工作区（先 :debug-start）");
+            }
+        }
+        Some(other) => editor.set_error(format!(
+            "debug-workspace: 未知目标 '{other}'（user|debug|toggle）"
+        )),
+    });
+    Ok(())
+}
+
 /// `:debug-build [--release]`：按项目检测 / launch 配置里的 `build` 跑一次构建（不启动会话）。
 fn debug_build(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
@@ -5175,6 +5208,17 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         completer: CommandCompleter::none(),
         signature: Signature {
             positionals: (0, None),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "debug-workspace",
+        aliases: &["dbg-ws"],
+        doc: "Switch between the user and debug workspaces (user|debug|toggle).",
+        fun: debug_workspace,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(1)),
             ..Signature::DEFAULT
         },
     },

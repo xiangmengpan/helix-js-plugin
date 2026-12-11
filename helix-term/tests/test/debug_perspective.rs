@@ -71,6 +71,32 @@ async fn debug_session_enters_workspace_and_restores_view() -> anyhow::Result<()
         "调试期间主编辑器显示调试源码"
     );
 
+    // 切回原工作区：原分屏/原文档回来（走命令）。
+    helpers::pump(&mut app, ":debug-workspace user<ret>").await?;
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids(),
+        leaves_before,
+        "切回 user ⇒ 原分屏回来"
+    );
+    assert_eq!(
+        canonical_doc(&mut app),
+        original_doc,
+        "切回 user ⇒ 主编辑器恢复原文档"
+    );
+
+    // 再切回调试工作区（走 space G w 菜单）。
+    helpers::pump(&mut app, "<space>Gw").await?;
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids(),
+        vec![0],
+        "切回 debug ⇒ 调试布局"
+    );
+    assert_eq!(
+        canonical_doc(&mut app),
+        debug_doc,
+        "切回 debug ⇒ 停止文件回来"
+    );
+
     app.editor.debug_adapters.remove_client(id);
     helpers::pump(&mut app, "<esc>").await?;
 
@@ -79,15 +105,22 @@ async fn debug_session_enters_workspace_and_restores_view() -> anyhow::Result<()
         leaves_before,
         "会话结束 ⇒ 分屏布局恢复"
     );
+    assert_eq!(
+        canonical_doc(&mut app),
+        original_doc,
+        "会话结束 ⇒ 主编辑器恢复原文档"
+    );
+
+    Ok(())
+}
+
+/// 当前 active 树里未被 BufferLeaf 认领的规范 view 的 doc。
+fn canonical_doc(app: &mut Application) -> helix_view::DocumentId {
     let claimed = app.compositor.layout_tree().claimed_view_ids();
-    let canonical = app
-        .editor
+    app.editor
         .tree
         .views()
         .find(|(view, _)| !claimed.contains(&view.id))
-        .map(|(view, _)| view)
-        .expect("主编辑器应有一个未认领 view");
-    assert_eq!(canonical.doc, original_doc, "主编辑器恢复原文档");
-
-    Ok(())
+        .map(|(view, _)| view.doc)
+        .expect("主编辑器应有一个未认领 view")
 }

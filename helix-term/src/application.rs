@@ -1886,6 +1886,17 @@ impl Application {
                 helix_event::request_redraw();
             }
             EditorEvent::DebuggerEvent((id, payload)) => {
+                // 命中停止时若人在原工作区：先切回调试工作区，再让 handler 跳源码。
+                if let helix_dap::Payload::Event(event) = &payload {
+                    if event.event == "stopped" {
+                        self.compositor.ensure_debug_perspective(
+                            &mut self.editor,
+                            self.js_host.as_deref_mut(),
+                        );
+                        self.compositor
+                            .switch_to_debug(&mut self.editor, self.js_host.as_deref_mut());
+                    }
+                }
                 let needs_render = self.editor.handle_debugger_message(id, payload).await;
                 if needs_render {
                     self.render().await;

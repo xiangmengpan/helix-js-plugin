@@ -246,6 +246,7 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
                 "v" => dap_variables,
                 "K" => dap_eval_under_cursor_key,
                 "R" => dap_run_to_cursor_key,
+                "w" => debug_workspace_toggle,
                 "?" => debug_help,
             },
             "w" => { "Window"
@@ -498,10 +499,12 @@ mod dap_keymap_tests {
         let g = space.unwrap().search(&[key!('G')]).expect("space G 存在");
         let mut paused = keys_of(&super::dap_keymap());
         let mut menu = keys_of(g);
-        menu.retain(|k| k != "l"); // 菜单多一个 launch
+        // 菜单多 `l`(launch) 与 `w`(workspace toggle)：`w` 不进暂停表，
+        // 否则会抢走 word motion；暂停层是 Pass，`space` 仍能落到普通模式打开菜单。
+        menu.retain(|k| k != "l" && k != "w");
         paused.sort();
         menu.sort();
-        assert_eq!(paused, menu, "两边键集必须一致（菜单只多 `l`）");
+        assert_eq!(paused, menu, "两边键集必须一致（菜单只多 `l`/`w`）");
     }
 
     /// 表本身钉住：删/加键必须是有意的（gdb 式单键，无两键序列）。
