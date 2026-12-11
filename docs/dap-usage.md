@@ -65,7 +65,8 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | `n` | 单步跳过 | `s` | 单步进入 |
 | `o` | 单步跳出 | `c` | 继续 |
 | `p` | 暂停 | `T` | 结束会话 |
-| `r` | 重启（**先重建**） | `b` | 切换断点 |
+| `D` | 断开（进程继续跑，attach 用） | `r` | 重启（**先重建**） |
+| `b` | 切换断点 | | |
 | `t` | 切线程 | `f` | 切栈帧 |
 | `S` | 切会话 | `v` | 变量**弹层**（浮层列表：`名字 / 值 / 类型` 三列、回车复制值、可 `/` 过滤；寄存器不列）|
 | `R` | 跑到光标 | `K` | 光标下标识符求值 |
@@ -84,6 +85,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 打断点/取消 | **`F9`**（或在 `setup.keys.normal` 里自绑 `"A-b" = ":debug-toggle-breakpoint"`；legacy `[keys.normal]`） |
 | 启动 | **`:debug-start`**（无参数 ⇒ 配置 picker） |
 | 切回原布局 / 回到调试布局 | **`:debug-workspace`** 或 **`<space>G w`** |
+| 断开但保留进程 | **`:debug-detach`** 或 `D`（attach 场景） |
 | 其它调试动作 | 暂停时直接按（§2.1）；**没暂停**时才用 `<space>G …` 菜单 |
 
 `<space>G` 是**一次性**菜单：按完一个动作立刻回到普通模式，**不会**卡住、
@@ -148,6 +150,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 类型 | 怎么做 |
 |---|---|
 | 条件断点 | 光标行 `C-c` → 输入 `i > 100`（Breakpoints 页也有 `c`） |
+| 命中条件 | Breakpoints 页 `h` → 输入 `5`（命中第 5 次才停） |
 | 日志断点（不暂停，只打印） | `C-l` → 输入 `i={i}` 之类 |
 | 异常断点 | `e` 打开过滤器勾选（`E` 全关）；`◯` 说明未验证，后面会带 adapter 给的原因 |
 | 断点是否生效 | 行号左边的 **`●`** = adapter 已验证；**`◯`** = 还没验证（未启动会话 / 模块没加载）|
@@ -388,14 +391,14 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 
 ```
 起步        F9 打断点（或 <space>G b）· :debug-start（无参=选配置）
-暂停时      n 跳过 · s 进入 · o 跳出 · c 继续 · p 暂停 · T 结束 · r 重启(重建)
+暂停时      n 跳过 · s 进入 · o 跳出 · c 继续 · p 暂停 · T 结束 · D 断开 · r 重启(重建)
             b 断点 · C-c 条件 · C-l 日志 · t 线程 · f 帧 · S 会话
             R 跑到光标 · K 光标求值 · ? 速查
 树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · e 设值 · y 复制 · / 过滤
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom（A-1/A-2 是示例，需自己绑）
-底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(d/c/l/e/Enter)
+底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(d/c/l/h/e/Enter)
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"
 改键        setup.keys.debug（legacy [keys.debug]；合并到内置表，提示自动跟随）
