@@ -1932,3 +1932,20 @@ test('open_on = "start" 在会话创建时展开 full 布局', async () => {
   assert.equal(calls.panels[0].side, 'right');
   assert.equal(calls.panels[1].side, 'bottom');
 });
+
+test('断点页:h 改命中条件(把 condition/log 原样带上)', async () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    breakpoints: [{ path: '/tmp/a.rs', line: 3, verified: true, condition: 'x>1', hit: '5' }],
+  });
+  api.open_bottom('breakpoints');
+  api.key_breakpoints({ name: 'h' });
+  type_into(calls.popup, { backspace: true }); // 清掉预填的 5
+  type_into(calls.popup, '10');
+  press_enter(calls.popup);
+  await tick();
+  assert.deepEqual(calls.setbp, [
+    ['/tmp/a.rs', 3, { condition: 'x>1', log: null, hit: '10' }],
+  ]);
+});

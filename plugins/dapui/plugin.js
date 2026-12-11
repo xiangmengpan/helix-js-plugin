@@ -1930,6 +1930,7 @@ function bp_parts(b) {
     where: `${path_tail(b.path, 2)}:${b.line + 1}`,
     cond: b.condition ? b.condition : "",
     log: b.log ? b.log : "",
+    hit: b.hit ? b.hit : "",
     note: !b.verified && b.message ? b.message : "",
   };
 }
@@ -1945,6 +1946,7 @@ function bp_spans(b, cols, selected) {
   ];
   if (p.cond) spans.push({ text: "  条件: " + helix.text.truncate(p.cond, cols.cond), style: dim });
   else if (p.log) spans.push({ text: "  日志: " + helix.text.truncate(p.log, cols.log), style: dim });
+  if (p.hit) spans.push({ text: "  命中: " + helix.text.truncate(p.hit, cols.hit), style: dim });
   if (p.note) spans.push({ text: "  !" + p.note, style: selected ? "ui.selection" : "error" });
   return spans;
 }
@@ -2057,11 +2059,13 @@ function bp_columns(list, w) {
   let where = 0;
   let cond = 0;
   let log = 0;
+  let hit = 0;
   for (const b of list) {
     const p = bp_parts(b);
     where = Math.max(where, helix.text.width(p.where));
     if (p.cond) cond = Math.max(cond, helix.text.width(p.cond));
     if (p.log) log = Math.max(log, helix.text.width(p.log));
+    if (p.hit) hit = Math.max(hit, helix.text.width(p.hit));
   }
   const maxWhere = Math.max(12, Math.floor(w * 0.45));
   const room = Math.max(8, w - Math.min(where, maxWhere) - 12);
@@ -2069,6 +2073,7 @@ function bp_columns(list, w) {
     where: Math.min(where, maxWhere),
     cond: Math.min(cond, room),
     log: Math.min(log, room),
+    hit: Math.min(hit, room),
   };
 }
 
@@ -2077,7 +2082,7 @@ function set_bp_field(b, field, value) {
   const opts = {
     condition: field === "condition" ? value || null : b.condition || null,
     log: field === "log" ? value || null : b.log || null,
-    hit: b.hit || null,
+    hit: field === "hit" ? value || null : b.hit || null,
   };
   helix.dap
     .set_breakpoint(b.path, b.line, opts)
@@ -2148,7 +2153,7 @@ function render_bottom(focus, ctx) {
         });
       }
     }
-    helix.draw.text(0, h - 1, helix.text.truncate("d 删 · c 条件 · l 日志 · e 异常 · Enter 跳转 · Esc 回编辑器", w), {
+    helix.draw.text(0, h - 1, helix.text.truncate("d 删 · c 条件 · l 日志 · h 命中 · e 异常 · Enter 跳转 · Esc 回编辑器", w), {
       style: "ui.help",
     });
   } else {
@@ -2167,7 +2172,7 @@ function render_bottom(focus, ctx) {
   return helix.draw.done();
 }
 
-/** 断点 tab 的键位：j/k/g/G 移动 · Enter 跳转 · d 删 · c 条件 · l 日志。 */
+/** 断点 tab 的键位：j/k/g/G 移动 · Enter 跳转 · d 删 · c 条件 · l 日志 · h 命中。 */
 function key_breakpoints(key) {
   const list = bp_list();
   if (B.bp_cursor >= list.length) B.bp_cursor = Math.max(0, list.length - 1);
@@ -2240,6 +2245,14 @@ function key_breakpoints(key) {
       if (!b) return say("没有断点");
       ask_text(`日志消息 ${short_path(b.path)}:${b.line + 1}`, b.log || "", (v) =>
         set_bp_field(b, "log", v),
+      );
+      return "handled";
+    }
+    case "h": {
+      const b = current();
+      if (!b) return say("没有断点");
+      ask_text(`命中条件 ${short_path(b.path)}:${b.line + 1}`, b.hit || "", (v) =>
+        set_bp_field(b, "hit", v),
       );
       return "handled";
     }
@@ -2794,7 +2807,7 @@ helix.on("dap-output", (payload) => {
 helix.register_command("dapui", () => toggle_tree(), "开/关右侧变量树");
 helix.register_command("dapui-repl", () => open_bottom("repl"), "底部切到 REPL 页（求值输入框）");
 helix.register_command("dapui-output", () => open_bottom("output"), "底部切到 Output 页（构建/程序输出）");
-helix.register_command("dapui-breakpoints", () => open_bottom("breakpoints"), "底部切到断点页（d 删 · c 条件 · l 日志 · Enter 跳转）");
+helix.register_command("dapui-breakpoints", () => open_bottom("breakpoints"), "底部切到断点页（d 删 · c 条件 · l 日志 · h 命中 · Enter 跳转）");
 /**
  * 把焦点送进 dapui 面板（auto_open 不再抢焦点之后，这是"进面板"的显式入口）。
  *
