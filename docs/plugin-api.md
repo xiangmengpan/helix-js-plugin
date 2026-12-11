@@ -3267,12 +3267,12 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 | `auto_open_bottom` | `"off"` | 旧配置：显式底部页，优先于 `bottom_page` |
 | `auto_open_repl` | `false` | （旧）等价于 `auto_open_bottom = "repl"` |
 | `focus_on_auto_open` | `false` | 自动开面板时**抢焦点**（默认不抢，你继续按调试键） |
-| `panel_size` | `34` | 右侧树宽度（列） |
+| `panel_size` | `40` | 右侧树宽度（列） |
 | `max_frames` | `20` | 树里最多列几个"有源码"的栈帧（无源码折成一行） |
 | `max_depth` | `2` | 停止时自动展开到第几层（0=全折叠） |
 | `max_nodes` | `2000` | 树节点上限（超出截断） |
 | `show_all_sessions` | `true` | 多会话并排（当前展开、其余折叠，`Enter` 切换） |
-| `breakpoint_marks` | `true` | 断点行首画 `●`/`◯` |
+| `breakpoint_marks` | `false` | 断点行首画 `●`/`◯`（默认关：核心 gutter 已画） |
 | `inline_values` | `false` | （实验）Locals 写成行首虚拟文本（会右移） |
 | `highlight_current_line` | `true` | 高亮当前执行行 |
 | `current_line_scope` | `"dap.current-line"` | 用哪个主题 scope 画当前行 |
