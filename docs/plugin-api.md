@@ -1514,6 +1514,7 @@ helix.set_option("soft-wrap.enable", true);  // 嵌套字段用 .
 | `pane-content-change` | pane 的内容被替换 | `(doc, ev)`，字段同上 |
 | `pane-mode-change` | 平级 pane 模式切换（Pane / Locked，含 `C-w r` / `C-w y` 子前缀标题） | `(mode, payload)`，`payload.mode` 同第一个参数 |
 | `layout-change` | 布局变更后(分屏/关闭/浮窗/堆叠/raise/pin/embed;唯一汇聚点是 `Compositor::sync_layout_cache`) | `(kind, doc)`,`kind` 缺省时为 **`null`**(形状**恒定**,见文末) |
+| `workspace-change` | user/debug 工作区切换（创建/切换/销毁调试工作区） | `{ active: "user" \| "debug", debug_exists: boolean }` |
 | `startup` | 初始文件处理之后(启动完成) | `(doc, payload)`,见下方「startup 的 payload」 |
 
 ##### `cwd-change`：别在加载时缓存 cwd
@@ -2932,7 +2933,7 @@ helix.pane.minimize(g.id, true); // 整组折成底部一条横条，兄弟占�
 ##### 布局序列化
 
 ```js
-const layout = helix.layout.get();  // { tree, active, zoomed, minimized, floats, leafs } | null
+const layout = helix.layout.get();  // { tree, active, zoomed, minimized, floats, leafs, dock?, workspace } | null
 helix.layout.restore(layout);       // 真重建:按 dump 重塑布局树 + 浮窗槽位
 ```
 
@@ -3218,6 +3219,8 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
   `:debug-workspace`（或 `space G w`）在两者间切换，各自记住主编辑器文档/光标/滚动。
   停止时若人在 user 布局，会先切回 debug 再跳源码；最后一个会话结束后收掉 debug 树，
   回到 user（分屏、终端、面板、文档都原样恢复）。旧 dapui 的 stop 级 `perspective` 已删除。
+  dapui 通过 `helix.layout.get().workspace`（`"user"|"debug"`）判断当前工作区，并用
+  `workspace-change` 事件跟进切换。
 ##### 自定义调试键：`setup.keys.debug`（legacy `[keys.debug]`）
 
 调试键表（暂停时接管的那一张）现在**可以用配置覆盖**——语法与 `setup.keys.normal`
@@ -3257,8 +3260,11 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 
 | 键 | 默认 | 作用 |
 |---|---|---|
-| `auto_open` | `true` | 命中停止时自动开右侧变量树 |
-| `auto_open_bottom` | `"off"` | 同时开底部并切到该页：`off`/`repl`/`output`/`breakpoints` |
+| `layout` | `"full"` | 调试工作区布局：`full`=右栏+底部 / `compact`=只有右栏 / `console`=只有底部 |
+| `open_on` | `"first_stop"` | 展开时机：`first_stop` / `start` |
+| `bottom_page` | `"output"` | 底部默认页：`output` / `repl` / `breakpoints` |
+| `auto_open` | `true` | 旧开关：`false` = 不自动展开（兼容旧配置） |
+| `auto_open_bottom` | `"off"` | 旧配置：显式底部页，优先于 `bottom_page` |
 | `auto_open_repl` | `false` | （旧）等价于 `auto_open_bottom = "repl"` |
 | `focus_on_auto_open` | `false` | 自动开面板时**抢焦点**（默认不抢，你继续按调试键） |
 | `panel_size` | `34` | 右侧树宽度（列） |
@@ -3322,10 +3328,12 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
   worker 线程 push + `request_redraw` 唤醒，主线程在 `pump_term_events` 里 drain 成事件）。
 - **协议流水**：`:debug-log [N|clear]` 把最近 N 条 DAP 收发放进临时 buffer
   （环形缓冲保留 500 条，不需要 `-vv`、不用翻 `helm.log`）。
-- 默认显示哪些面板：`setup.plugins.dapui auto_open`（右侧树）· `auto_open_bottom = "off"|"repl"|"output"|"breakpoints"`。
+- 默认显示哪些面板：`setup.plugins.dapui layout = "full"|"compact"|"console"`，底部页由
+  `bottom_page = "output"|"repl"|"breakpoints"` 决定；`:dapui-layout` 可在本次运行内切换。
   (为什么不是 Picker:核心合同规定纯字符键永不交给 picker 的 `onKey`,那三键在 picker 里收不到。)
-  配置见 `setup.plugins.dapui`(`panel_size` / `bottom_size` / `auto_open` / `auto_open_repl` /
-  `inline_values` / `highlight_current_line` / `current_line_scope` / `max_depth` / `max_nodes`)。
+  配置见 `setup.plugins.dapui`(`layout` / `open_on` / `bottom_page` / `panel_size` / `bottom_size` /
+  `auto_open` / `auto_open_repl` / `inline_values` / `highlight_current_line` / `current_line_scope` /
+  `max_depth` / `max_nodes`)。
 - 编辑器内:命中时**高亮当前执行行**(默认开,scope `dap.current-line`,主题没定义时按
   `ui.cursorline.primary` 的底色派生)+ 行尾内联值(默认关)。
 
@@ -3920,7 +3928,7 @@ helix.pane.move_into(id, {at?, dir?, size?})     // 事后修形:把 pane/整组
                                                  // size: **绝对单元格数**(缺省 10);拒绝搬 rail/dock/根组
 helix.pane.focus_panel(id)                      // **面板实例 id**(open_panel 的返回值)
                                                  // 面板在 inactive 的 debug 工作区时，自动切过去再聚焦
-helix.layout.get()                              // {tree, active, zoomed} | null
+helix.layout.get()                              // {tree, active, zoomed, workspace: "user"|"debug"} | null
 helix.layout.restore(layoutObj)                 // 仅写缓存
 // ── 文档/构建期常见但此前漏记的(本次对账补上)──
 helix.viewport()                                // [宽, 高] 列数/行数(居中/铺满用)
@@ -4033,10 +4041,10 @@ helix.server.*   doctor, install, list, log, remove, rows, search, status, task,
 helix.draw.*   braille, done, fill, hline, pop, push_clip, push_scroll, rect, text, vline
 helix.text.*   pad, truncate, width
 
-事件(36 个):
+事件(37 个):
   buffer-close, buffer-open, component-event, cursor-move, cwd-change
   content-blur, content-close, content-focus, content-open, doc-change,
-  layout-change, lsp-diagnostics, mode-change, pane-content-change,
+  layout-change, workspace-change, lsp-diagnostics, mode-change, pane-content-change,
   pane-mode-change, save, selection-change, startup
   dap-breakpoint, dap-breakpoints, dap-continued, dap-exited, dap-output, dap-progress
   dap-session, dap-stopped, dap-terminated, dap-thread

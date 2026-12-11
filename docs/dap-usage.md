@@ -48,6 +48,8 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
   `:debug-workspace` 或 `space G w` 可随时切回原布局看代码/改文件，再切回调试布局时
   停止文件与 dapui 状态还在。命中停止时如果人在原布局，会自动切回调试布局再跳行；
   最后一个会话结束后回到原布局（分屏、终端、面板、文档、光标、滚动位置都恢复）
+- **默认布局**：`layout = "full"`，即右侧 Sessions/Call Stack/Variables/Watch + 底部
+  Output/REPL/Breakpoints；`:dapui-layout compact|console` 可切换成只有右栏/只有底部
 - 会话**期间打开的源文件**（单步跳进去的、`> 系统帧` 里的）在会话结束后会**关掉**
   —— 只关"本次会话新开、且你没改过"的；你自己原先开着的文件不动
 - `:debug-log` 复用**同一个**临时 buffer（敲几次都只有一个）
@@ -93,6 +95,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 键 | 动作 |
 |---|---|
 | `j k h l g G` | 树内上下移动 / 展开 / 折叠 / 首尾 |
+| `Tab` / `S-Tab` | Call Stack / Variables / Watch section 间跳转 |
 | `Enter` | 展开节点；选中别的会话 = **切过去** |
 | `w` / `W` | 加监视（单行有选中文本则预填）/ 清空监视 |
 | `d` | 删掉当前这条监视 |
@@ -114,10 +117,13 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 
 | 想去 | 命令 / 键 |
 |---|---|
-| 右侧变量树 | `:dapui-focus tree` 或 **`A-1`** |
-| 底部面板 | `:dapui-focus bottom` 或 **`A-2`** |
+| 右侧变量树 | `:dapui-focus tree`（`A-1` 是**示例**，需自己绑） |
+| 底部面板 | `:dapui-focus bottom`（`A-2` 是**示例**，需自己绑） |
 | 底部指定页 | `:dapui-repl` / `:dapui-output` / `:dapui-breakpoints` |
-| 两个都关 | `:dapui-close`；树开/关 = `:dapui` 或 `A-d` |
+| 切换布局 | `:dapui-layout [full\|compact\|console]` |
+| 两个都关 | `:dapui-close`；树开/关 = `:dapui` |
+
+> `A-1` / `A-2` / `A-d` **不是默认键**；文档里只作为 `setup.keys.debug` / `setup.keys.normal` 的写法示例。
 
 ---
 
@@ -253,8 +259,11 @@ helix.setup({
 
 | 键 | 默认 | 作用 |
 |---|---|---|
-| `auto_open` | `true` | 命中时自动开右侧树 |
-| `auto_open_bottom` | `"off"` | 同时开底部：`off`/`repl`/`output`/`breakpoints` |
+| `layout` | `"full"` | 调试工作区布局：`full`=右栏+底部 / `compact`=只有右栏 / `console`=只有底部 |
+| `open_on` | `"first_stop"` | 展开时机：首次命中停止 / `start`=会话创建时 |
+| `bottom_page` | `"output"` | 底部默认页：`output` / `repl` / `breakpoints` |
+| `auto_open` | `true` | 旧开关：`false` = 不自动展开（兼容旧配置） |
+| `auto_open_bottom` | `"off"` | 旧配置：显式底部页，优先于 `bottom_page` |
 | `focus_on_auto_open` | `false` | 自动开面板时抢焦点（默认不抢，你好继续按调试键） |
 | `panel_size` | `40` | 树宽（列） |
 | `labels` | `"en"` | 分组名语言：`en`（Watches/Locals/Globals…）或 `"zh-CN"`（监视/局部/全局…） |
@@ -313,6 +322,8 @@ helix.setup({
   },
 });
 ```
+
+> `A-1` / `A-2` 只是**示例**，默认没有绑定；默认入口是 `:dapui-focus tree|bottom`。
 
 legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 
@@ -380,10 +391,11 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 暂停时      n 跳过 · s 进入 · o 跳出 · c 继续 · p 暂停 · T 结束 · r 重启(重建)
             b 断点 · C-c 条件 · C-l 日志 · t 线程 · f 帧 · S 会话
             R 跑到光标 · K 光标求值 · ? 速查
-树/面板     jk hl gG 导航 · Enter(切会话/展开) · w 监视 · W 清空 · e 设值 · y 复制 · / 过滤
+树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · e 设值 · y 复制 · / 过滤
             q 关 · Esc 回编辑器
-回面板      A-1 树 · A-2 底部 · :dapui-focus tree|bottom
-底部页      REPL(补全/历史/多行/C-l) · Output(流式构建/程序输出) · Breakpoints(d/c/l/e/Enter)
+布局        :dapui-layout full|compact|console · space G w 切 user/debug 工作区
+回面板      :dapui-focus tree|bottom（A-1/A-2 是示例，需自己绑）
+底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(d/c/l/e/Enter)
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"
 改键        setup.keys.debug（legacy [keys.debug]；合并到内置表，提示自动跟随）
