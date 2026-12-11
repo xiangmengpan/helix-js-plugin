@@ -1924,7 +1924,7 @@ helix.set_keymap_hint((ctx) => ({
 {
   title: string;
   mode: "normal" | "insert" | "select" | null;
-  prefix: string | null;   // 空白分隔，例如 "g" / "C-w" / "space w" / "space G s"
+  prefix: string | null;   // 空白分隔，例如 "g" / "C-w" / "space w" / "space G b"
   entries: {
     keys: string;
     doc: string;           // 无 doc 时回退命令名；空前缀回退 [prefix]
@@ -3199,7 +3199,8 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
   | `?` | 键位速查 | | |
 
   **编辑完全照常**（`i` 还是插入、`d` 还是删除）；运行中这些键不接管（`n` 就是"下一个匹配"）。
-  `<space>G` 是同一张表的**菜单形态**（暂停时用不到，但 `l` 启动/断点/会话这类不暂停也能做的动作在里头）。
+  `<space>G` 是**会话级精简菜单**（`l` 启动 / `w` 工作区 / `b` 断点 / `p` 暂停 / `S` 会话 / `T` 结束 / `D` 断开 / `?` 完整表）；
+单步/变量/条件断点在暂停时由 `dap_keymap()` 自动接管，不重复放进菜单。
 - **命中后的三件事**（gdb 里"你看得见自己在哪"）：
   1. 状态栏：`add  —  Thread 1  /path/hello.c:4`（函数 + 线程 + 位置）；
   2. 光标与视口**跟到停止行并居中**（只在你当前 buffer 就是它时移动，不抢 buffer）；

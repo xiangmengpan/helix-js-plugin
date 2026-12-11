@@ -88,9 +88,18 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 断开但保留进程 | **`:debug-detach`** 或 `D`（attach 场景） |
 | 其它调试动作 | 暂停时直接按（§2.1）；**没暂停**时才用 `<space>G …` 菜单 |
 
-`<space>G` 是**一次性**菜单：按完一个动作立刻回到普通模式，**不会**卡住、
-也不会吞掉 `j/k` 之类的移动键。它比暂停接管表多 **`l` = 启动** 与
-**`w` = 工作区切换**（`w` 不占暂停键表，避免抢 word motion；暂停时 `<space>` 会落回普通模式）。
+`<space>G` 是**一次性、会话级**菜单：按完一个动作立刻回到普通模式，**不会**卡住、
+也不会吞掉 `j/k` 之类的移动键。
+
+| 键 | 动作 | 键 | 动作 |
+|---|---|---|---|
+| `l` | 启动 / attach | `w` | 切 debug / user 工作区 |
+| `b` | 断点开关 | `p` | 暂停运行中的会话 |
+| `S` | 会话列表 | `T` | 结束会话 |
+| `D` | 断开（进程继续） | `?` | 完整调试键表 |
+
+单步、变量、条件断点等只在**暂停**时有意义，暂停时 `n/s/o/c/p/...` 已经自动接管，
+不需要再从菜单按一遍；完整表随时按 `?` 或 `:keys`。
 
 ### 2.3 面板里（焦点在树/底部时）
 
@@ -294,11 +303,12 @@ helix.setup({
 helix.setup({
   plugins: {
     "which-key": {
-      mode: "status",        // popup=底部浮层+分页(默认) / box=完整浮层 / line=1 行 / status=只写状态栏
-      min_entries: 2,        // 当前层子键少于这个数就不弹
+      mode: "popup",             // 普通编辑：popup=底部浮层+分页 / box / line / status
+      debug_workspace_mode: "status", // 进入 debug 工作区后强制 status(默认)，不挡 dapui/代码
+      min_entries: 2,            // 当前层子键少于这个数就不弹
       sort_by_frecency: true,
       keys_help_command: ":keys",
-      on_debug_hint: "off",  // off 不弹 / status 只写状态栏 / full 按 mode 画
+      on_debug_hint: "status",   // 暂停提示：off / status / full
     },
   },
 });
@@ -308,6 +318,9 @@ helix.setup({
   改成 `"full"` 才会按 `mode`（`popup`/`box` 等）画浮层，`"off"` 则完全不显示
   （想看键位随时按 `?`）。
 - 前缀菜单（`space`/`g`/`m`…）走 `mode`；`status` 模式下也只在状态栏写一行摘要。
+- **debug 工作区自动降级**：`debug_workspace_mode` 默认 `"status"`。进入 debug 工作区后，
+  右侧 dapui + 底部 Console 已经占掉大半屏，前缀菜单不再画 popup，只写状态栏一行；
+  回到 user 工作区自动恢复 `mode`。完整表仍可 `?`/`:keys` 主动查看。
 - 层徽标（`DEBUG`，与 `PANE`/`LOCKED`/… 同在 `layers` 段）由 `statusline` 插件显示；dapui 的 `dap` 段只报会话
   （`#1 ⏸ t1`），不会重复。
 
@@ -399,6 +412,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 布局        :dapui-layout full|compact|console · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom（A-1/A-2 是示例，需自己绑）
 底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(d/c/l/h/e/Enter)
+提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表按 ? / :keys
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"
 改键        setup.keys.debug（legacy [keys.debug]；合并到内置表，提示自动跟随）
