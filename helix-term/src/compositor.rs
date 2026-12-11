@@ -1602,7 +1602,10 @@ impl Compositor {
                 editor.set_status("主编辑器 pane 不能隐藏");
             }
             Some(_) => {
-                self.main_tree.detach_pane(pane);
+                if self.main_tree.detach_pane(pane).is_none() {
+                    editor.set_status("当前 pane 固定/侧栏，不能隐藏；C-w q 可关闭");
+                    return;
+                }
                 self.sync_editor_focus(editor);
                 self.sync_layout_cache(js);
                 editor.set_status("内容已隐藏；space B 可恢复/销毁");
@@ -1656,7 +1659,8 @@ impl Compositor {
             return;
         }
         let active = self.main_tree.active();
-        let pane = if active == 0 {
+        let created = active == 0;
+        let pane = if created {
             let Some(new_pane) = self.split_leaf(
                 crate::ui::layout::SplitDir::H,
                 false,
@@ -1679,8 +1683,9 @@ impl Compositor {
                 }
             }
         }
-        // 旧 buffer 内容销毁；旧非 buffer 内容隐藏。
-        self.main_tree.replace_content(pane, id, old_is_buffer);
+        // 新建 pane 的占位组件必须销毁；旧 buffer 内容销毁；旧非 buffer 内容隐藏。
+        self.main_tree
+            .replace_content(pane, id, old_is_buffer || created);
         self.main_tree.focus(pane);
         self.sync_editor_focus(editor);
         self.emit_content_event(editor, js.as_deref_mut(), "content-open", id);

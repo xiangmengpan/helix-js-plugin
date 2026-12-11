@@ -146,7 +146,7 @@ async fn terminal_pane_x_hides_and_menu_restores() -> anyhow::Result<()> {
 
     // 回到 Normal，打开 ibuffer，过滤到 terminal 行后 Enter 恢复。
     pump(&mut app, "<esc>").await?;
-    pump(&mut app, "<space>b").await?;
+    pump(&mut app, "<space>B").await?;
     pump(&mut app, "/terminal<ret>").await?;
     pump(&mut app, "<ret>").await?;
     let active = app.compositor.layout_tree().active();
@@ -155,6 +155,10 @@ async fn terminal_pane_x_hides_and_menu_restores() -> anyhow::Result<()> {
         app.compositor.layout_tree().content_kind_of(active),
         Some(helix_term::ui::displayable::ContentKind::Terminal),
         "ibuffer 应把隐藏终端挂回活动 pane"
+    );
+    assert!(
+        app.compositor.layout_tree().hidden_content_ids().is_empty(),
+        "恢复后不应残留 ContentPlaceholder 等隐藏内容"
     );
     Ok(())
 }

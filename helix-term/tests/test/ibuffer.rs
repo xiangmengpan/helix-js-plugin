@@ -1,4 +1,4 @@
-//! `space b` ibuffer 集成测试：列表、隐藏内容销毁、标记批量关闭。
+//! `space B` ibuffer 集成测试：列表、隐藏内容销毁、标记批量关闭。
 
 use helix_term::application::Application;
 use helix_view::input::parse_macro;
