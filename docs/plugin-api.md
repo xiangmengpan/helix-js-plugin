@@ -3214,8 +3214,9 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
   闸门在 `Document::apply`（命令编辑 / 插件 `doc.insert` / LSP code action 全覆盖）+ `:write`。
   调试联动：`setup.plugins.dapui readonly_on_stop = "off"|"doc"|"all"`（继续/结束时自动解除，
   只撤销自己置的那次，不会解开你手动的只读）。JS 侧对应 `helix.set_readonly(on, all?)`。
-- **调试视角**：`setup.plugins.dapui perspective = true` —— 命中时记住当前布局（`helix.layout.get()`），
-  继续/结束时原样恢复（`restore()`），不覆盖你此刻的布局。
+- **调试工作区（核心）**：有调试会话时，核心会把布局收拢成「主编辑器 + dapui」，
+  整个会话期间保持不动；最后一个会话结束后恢复进入前的布局、焦点、主编辑器文档/光标/滚动。
+  这是**会话级**行为，不再由 dapui 在每次 `continue` 时恢复布局（旧 `perspective` 已删除）。
 ##### 自定义调试键：`setup.keys.debug`（legacy `[keys.debug]`）
 
 调试键表（暂停时接管的那一张）现在**可以用配置覆盖**——语法与 `setup.keys.normal`
@@ -3269,7 +3270,8 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 | `highlight_current_line` | `true` | 高亮当前执行行 |
 | `current_line_scope` | `"dap.current-line"` | 用哪个主题 scope 画当前行 |
 | `readonly_on_stop` | `"off"` | 命中时强制只读：`off`/`doc`/`all` |
-| `perspective` | `false` | 借走布局、继续/结束时还原 |
+
+> `perspective` 已弃用：布局由核心的调试工作区统一管理（会话级进出），这个键不再生效。
 
 - **零配置配方**：C/C++/Rust/Go 走 `dap_build` 自动检测+构建（`:debug-start` 不带参数即可）。
   脚本语言（`.py/.js/.ts`）会被当成 "program = 当前文件"，但**适配器命令要自己配**：
