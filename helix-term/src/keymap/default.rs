@@ -230,6 +230,7 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
                 "l" => dap_launch,
                 "r" => dap_restart,
                 "T" => dap_terminate,
+                "D" => dap_detach,
                 "c" => dap_continue,
                 "p" => dap_pause,
                 "n" => dap_next,
@@ -423,6 +424,7 @@ pub fn dap_keymap() -> KeyTrie {
     keymap!({ "Debug" sticky=true
         "r" => dap_restart,
         "T" => dap_terminate,
+        "D" => dap_detach,
         "c" => dap_continue,
         "p" => dap_pause,
         "n" => dap_next,
@@ -513,8 +515,8 @@ mod dap_keymap_tests {
         assert_eq!(
             keys_of(&super::dap_keymap()),
             vec![
-                "r", "T", "c", "p", "n", "s", "o", "t", "f", "S", "b", "C-c", "C-l", "e", "E", "v",
-                "K", "R", "?"
+                "r", "T", "D", "c", "p", "n", "s", "o", "t", "f", "S", "b", "C-c", "C-l", "e", "E",
+                "v", "K", "R", "?"
             ]
         );
     }

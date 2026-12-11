@@ -2696,6 +2696,17 @@ fn debug_terminate(
     Ok(())
 }
 
+fn debug_detach(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::dap_detach_impl(cx.editor, cx.jobs);
+    }
+    Ok(())
+}
+
 fn debug_restart(
     cx: &mut compositor::Context,
     _args: Args,
@@ -5116,6 +5127,14 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         aliases: &["dbgq"],
         doc: "Terminate the debug session.",
         fun: debug_terminate,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
+        name: "debug-detach",
+        aliases: &["dbgd"],
+        doc: "Detach the debugger but keep the debuggee running.",
+        fun: debug_detach,
         completer: CommandCompleter::none(),
         signature: Signature::DEFAULT,
     },

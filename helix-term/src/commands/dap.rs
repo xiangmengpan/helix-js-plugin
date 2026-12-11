@@ -6,7 +6,10 @@ use crate::{
 };
 use dap::{StackFrame, Thread, ThreadStates};
 use helix_core::syntax::config::{DebugConfigCompletion, DebugTemplate};
-use helix_dap::{self as dap, requests::TerminateArguments};
+use helix_dap::{
+    self as dap,
+    requests::{DisconnectArguments, TerminateArguments},
+};
 use helix_view::editor::Breakpoint;
 
 use serde_json::{json, to_value, Value};
@@ -1735,6 +1738,44 @@ pub fn dap_terminate(cx: &mut Context) {
     } else {
         teardown_session(cx.editor, active);
     }
+}
+
+/// `D` / `:debug-detach`：断开调试器，但**不终止被调试进程**（attach 场景）。
+///
+/// 与 `dap_terminate` 的区别只在 `terminateDebuggee: false`；会话本身仍从 registry 移除，
+/// UI 走同一条 `dap-terminated` 收尾。
+pub fn dap_detach(cx: &mut Context) {
+    dap_detach_impl(cx.editor, cx.jobs);
+}
+
+/// `dap_detach` 的 editor/jobs 版：typed command（compositor::Context）与静态命令共用。
+pub fn dap_detach_impl(editor: &mut Editor, jobs: &mut Jobs) {
+    let active = match editor.debug_adapters.active_id() {
+        Some(id) => id,
+        None => {
+            editor.set_status("没有活动调试会话");
+            return;
+        }
+    };
+    if let Some(public) = editor.debug_adapters.public_id(active) {
+        editor.emit_dap_event(
+            "dap-terminated",
+            serde_json::json!({ "id": public, "restart": serde_json::Value::Null }),
+        );
+    }
+    editor.close_debug_opened_docs();
+    let Some(debugger) = editor.debug_adapters.get_client_mut(active) else {
+        return;
+    };
+    let request = debugger.disconnect(Some(DisconnectArguments {
+        restart: Some(false),
+        terminate_debuggee: Some(false),
+        suspend_debuggee: None,
+    }));
+    editor.set_status("Detached (process keeps running)");
+    dap_callback(jobs, request, move |editor, _compositor, _response: ()| {
+        teardown_session(editor, Some(active));
+    });
 }
 
 /// 结束一条会话后的统一收尾（`T` 与 Terminated 两条路径一致）。
