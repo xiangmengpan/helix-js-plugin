@@ -308,8 +308,8 @@ helix.statusline_segment("dap", ctx);   // → 段函数结果，原样当段用
 
 ### 内容协议（Phase C）
 
-Phase B 把内容协议变成真正的 `pane -> ContentId` 内容表：`C-w b/c/q/x/X` 分别放入
-buffer、打开隐藏内容菜单、关闭 pane、隐藏持久内容、销毁非 buffer 内容；核心不硬编码 `C-w g`/`C-w t`，
+Phase B 把内容协议变成真正的 `pane -> ContentId` 内容表：`C-w b/q/x/X` 分别放入
+buffer、关闭 pane、隐藏非 buffer 内容、销毁非 buffer 内容；核心不硬编码 `C-w g`/`C-w t`，
 terminal/filetree 通过 `helix.content.register_provider({id,title,kind,default_key,command})`
 注册 provider，未加载时对应键和 `space p` 菜单项不存在。`:pane-close`（关闭）/`:content-hide`（隐藏）/`:content-close`（销毁）与 `:bc`
 严格区分。
@@ -898,7 +898,7 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 
 - `LayoutTree` 不再持有 `components: HashMap<u64, Box<dyn Component>>`，
   内容本体与元数据都在 `ContentRegistry`，pane 只保存 `ContentId`。
-- 内容可以没有 pane 指向（隐藏）；目前只有原生终端声明 `PERSISTENT`，面板关闭即销毁。
+- 内容可以没有 pane 指向（隐藏）；终端/面板都可以隐藏，`space b` 统一管理。
 - buffer 仍是 `BufferLeaf` 显示的一个 `View`，不是 `Document`；`Document` 的生死由
   `:bc` / `:bc!` 管理。
 
@@ -909,15 +909,34 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 | `C-w b` | 把当前 buffer 放进活动 pane（替换内容；旧 buffer 只关 View） |
 | `C-w q` | 关闭 pane：buffer 关 View，终端/面板销毁 |
 | `C-w o` | 最小化其它 pane（仅保留当前；`z` 还原） |
-| `C-w c` | Picker 风格隐藏内容菜单（输入过滤）：只列 `◌` 本会话隐藏内容 |
+| `space b` | ibuffer：buffer + 可见/隐藏内容；Enter 打开/恢复，`k` 关闭/销毁 |
 | `space p` | provider 菜单：列出插件注册的可打开内容，Enter 执行其命令 |
-| `C-w x` | 隐藏支持隐藏的内容（目前仅原生终端）；buffer 用 `C-w q` 关 View，panel 拒绝 |
+| `C-w x` | 隐藏活动 pane 的终端/面板（buffer 拒绝；组件与 pty 保留） |
 | `C-w X` | 销毁非 buffer 内容；buffer 拒绝并提示 `:bc` |
 
-`:pane-close` 等价于 `C-w q`（关闭），`:content-hide` 等价于 `C-w x`（隐藏，不销毁），
+`:pane-close` 等价于 `C-w q`（关闭），`:content-hide` 等价于 `C-w x`（隐藏任意非 buffer 内容），
 `:content-close` 等价于 `C-w X`（销毁）。
 buffer 的关闭用 `C-w q`：Document 仍在 bufferline 和 buffer picker 里，可用
 `C-w b` 放回新 pane。
+
+#### ibuffer（`space b`）
+
+| 键 | 作用 |
+|---|---|
+| `n` / `p`、`↓` / `↑`、`Tab` / `S-Tab` | 移动 |
+| `Enter` | buffer 切换；隐藏内容恢复；可见内容聚焦 |
+| `C-s` / `C-v` | buffer 分屏打开 |
+| `k` / `K` | 关闭当前 buffer（修改时拒绝）/ 强制关闭；内容行销毁 |
+| `d` / `m` / `u` / `t` / `U` | 标记 / 取消 / 反转 / 全清 |
+| `x` / `X` | 执行标记（修改 buffer 跳过）/ 强制执行 |
+| `% m` / `% n` / `% u` | 标记当前组 / 正则标记 / 正则取消 |
+| `s n` / `s r` / `s k` / `s s` | 名称 / 最近 / 类型 / 大小排序 |
+| `T` | 折叠/展开当前组 |
+| `/` | 过滤输入（Enter 保留，Esc 清空） |
+| `g` | 刷新 |
+| `q` / `Esc` | 关闭 |
+
+`space B` 保留原生 buffer picker（nucleo 模糊匹配 + 预览）。
 
 #### ContentProvider
 
@@ -985,7 +1004,7 @@ helix.pane.set_buffer(target, refA);
   `editor` 内容不能替换。
 - 若该 buffer 已在目标 pane 显示，只聚焦该 pane 并返回 `true`（no-op，不重建 View）。
 - 旧内容处理与 `C-w b` 一致：旧 buffer 只关闭它的 View（Document 留在 bufferline）；
-  旧持久终端/面板隐藏（可用 `C-w c` 恢复）；其余非持久内容销毁。
+  旧终端/面板隐藏（可用 `space b` 恢复/销毁）；旧 buffer 只关 View。
 - 目标 pane 不存在 / buffer 引用过期（`gen` 不匹配）或不是 `kind:"buffer"` 时：
   JS 参数层直接 throw；主线程应用阶段失败则写状态栏错误。
 - **不共享 `ContentId`**：每个 pane 仍拥有自己的内容对象，只是多个 View 指向同一
@@ -1022,18 +1041,18 @@ helix.on("content-open", (doc, ev) => {
 | 操作 | 结果 |
 |---|---|
 | `:bc` / `:bc!` | 关闭 Document；所有显示它的 View/pane 内容清理；bufferline 移除 |
-| `C-w x` | 隐藏持久内容（目前仅终端）；buffer/panel 拒绝，不偷偷销毁 |
+| `C-w x` | 隐藏活动 pane 的终端/面板（buffer 拒绝） |
 | `C-w X` | 销毁活动 pane 的非 buffer 内容；buffer 拒绝 |
 | provider 插件卸载 | 回收 provider；对应内容按 owner 销毁 |
 
-隐藏内容可通过 `C-w c` 搜索并选择（`◌` 项）重新挂回活动 pane；活动 pane 是主编辑器时会先切一个新 pane。
+隐藏内容在 `space b` ibuffer 里显示为 `◌` 行：`Enter` 挂回活动 pane（活动 pane 是主编辑器时先新开分屏），`k`/`x` 销毁。
 
 #### 隐藏内容的生命周期
 
 隐藏内容只在**当前会话**有效：
 
 - `C-w x` / `:content-hide` 把内容从布局摘下来，组件与 pty 保留；
-- `C-w c` 列出当前存活的隐藏内容，选中后挂回活动 pane；
+- `space b` 列出当前存活的隐藏内容，`Enter` 挂回、`k` 销毁；
 - 重启后隐藏内容不恢复：不写描述符、不读旧状态，终端 pty 也不会回来。
 - 旧版本留下的 `<data_dir>/hidden-content.json` 会在启动时改名为
   `hidden-content.json.bak`，不再参与任何逻辑。

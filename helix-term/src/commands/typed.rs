@@ -4286,7 +4286,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "content-hide",
         aliases: &[],
-        doc: "Hide the active persistent content (native terminal); buffers/panels are refused.",
+        doc: "Hide the active non-buffer content (terminal/panel); buffers are refused.",
         fun: content_hide,
         completer: CommandCompleter::none(),
         signature: Signature::DEFAULT,

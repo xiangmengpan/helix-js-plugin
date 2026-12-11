@@ -38,7 +38,7 @@
 
 | 模式 | 前缀 | 模式内键 |
 |---|---|---|
-| **Pane** | `C-w` | `h j k l` 聚焦 · `H J K L` 交换(浮窗则平移) · `w` rotate · `p`/`P`/`Tab` 切下一个/上一个窗 · `s` 下分 · `v` 右分 · `S` 与兄弟窗堆叠 · `n` 新 scratch 分屏 · `D`/`R` 在整个区域上切(贴底/贴右) · `q` 关闭 pane(buffer 关 View,终端/面板销毁) · `o` 最小化其它 pane · `t` 交换切分方向 · `f`/`F` goto file 下分/右分 · `r` resize 子前缀 · `y` scroll 子前缀 · `=` 均分 · `a` 标签聚焦 · `T` 整宽终端 · `b` 当前 buffer 放入此 pane · `c` 隐藏内容菜单 · `x` 隐藏(仅原生终端;其它内容拒绝) · `X` 销毁非 buffer 内容 · `m` 全屏 · `z` 最小化 · `e` 浮动/收回 · `i` pin |
+| **Pane** | `C-w` | `h j k l` 聚焦 · `H J K L` 交换(浮窗则平移) · `w` rotate · `p`/`P`/`Tab` 切下一个/上一个窗 · `s` 下分 · `v` 右分 · `S` 与兄弟窗堆叠 · `n` 新 scratch 分屏 · `D`/`R` 在整个区域上切(贴底/贴右) · `q` 关闭 pane(buffer 关 View,终端/面板销毁) · `o` 最小化其它 pane · `t` 交换切分方向 · `f`/`F` goto file 下分/右分 · `r` resize 子前缀 · `y` scroll 子前缀 · `=` 均分 · `a` 标签聚焦 · `T` 整宽终端 · `b` 当前 buffer 放入此 pane · `x` 隐藏终端/面板(buffer 拒绝) · `X` 销毁非 buffer 内容 · `m` 全屏 · `z` 最小化 · `e` 浮动/收回 · `i` pin |
 | **Locked** | `C-g` | 除 `C-g` 外全部按键原样交给当前窗口 |
 
 - `Enter` / `Esc` 退模式（Pane 内 `C-w` 是 rotate；`C-p` 仍是兼容的进/出别名）：`Enter` = **进入当前窗格**（焦点留在 `h j k l` 刚选中的窗口，直接继续编辑）；

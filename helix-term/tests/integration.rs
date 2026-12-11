@@ -25,6 +25,7 @@ mod test {
     mod content;
     mod filetree;
     mod folding;
+    mod ibuffer;
     mod markdown_preview;
     mod movement;
     mod objects;

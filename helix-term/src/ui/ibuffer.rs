@@ -1,0 +1,913 @@
+//! ibuffer 风格的内容管理器：buffer + 可见/隐藏的非 buffer 内容。
+//!
+//! 不是 Picker：需要的分组、标记、批量操作和过滤输入都放在这个组件里。
+//! provider 不进入列表（见 `space p`）。
+
+use std::collections::HashSet;
+
+use grep_matcher::Matcher;
+use grep_regex::RegexMatcherBuilder;
+use helix_core::unicode::width::{UnicodeWidthChar, UnicodeWidthStr};
+use helix_view::{
+    graphics::{CursorKind, Rect},
+    input::{KeyCode, KeyModifiers},
+    DocumentId,
+};
+use tui::{
+    buffer::Buffer as Surface,
+    text::Span,
+    widgets::{Block, BorderType, Widget},
+};
+
+use crate::compositor::{Component, Context, Event, EventResult};
+use crate::ui::content::ContentId;
+use crate::ui::displayable::ContentKind;
+
+/// 稳定行标识：buffer 用 DocumentId，内容用 ContentId。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IbufferKey {
+    Buffer(DocumentId),
+    Content(ContentId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IbufferGroup {
+    Buffers,
+    Terminals,
+    Panels,
+    Other,
+}
+
+impl IbufferGroup {
+    const ALL: [IbufferGroup; 4] = [
+        IbufferGroup::Buffers,
+        IbufferGroup::Terminals,
+        IbufferGroup::Panels,
+        IbufferGroup::Other,
+    ];
+
+    fn rank(self) -> u8 {
+        match self {
+            IbufferGroup::Buffers => 0,
+            IbufferGroup::Terminals => 1,
+            IbufferGroup::Panels => 2,
+            IbufferGroup::Other => 3,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            IbufferGroup::Buffers => "Buffers",
+            IbufferGroup::Terminals => "Terminals",
+            IbufferGroup::Panels => "Panels",
+            IbufferGroup::Other => "Other",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IbufferSort {
+    Recent,
+    Name,
+    Kind,
+    Size,
+}
+
+impl Default for IbufferSort {
+    fn default() -> Self {
+        Self::Recent
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct IbufferItem {
+    pub key: IbufferKey,
+    pub name: String,
+    pub kind: ContentKind,
+    pub info: String,
+    pub modified: bool,
+    pub visible: bool,
+    pub current: bool,
+    /// 越小越新：buffer 用 focused_at.elapsed()，内容用 MAX - ContentId。
+    pub recent: u64,
+    pub size: usize,
+    pub group: IbufferGroup,
+}
+
+impl IbufferItem {
+    fn search_text(&self) -> String {
+        format!("{} {} {}", self.name, self.info, self.kind.as_str())
+    }
+
+    fn is_buffer(&self) -> bool {
+        matches!(self.key, IbufferKey::Buffer(_))
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct IbufferState {
+    pub sort: IbufferSort,
+    pub filter: String,
+    pub collapsed: HashSet<IbufferGroup>,
+    pub marks: HashSet<IbufferKey>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IbufferOpenMode {
+    Replace,
+    HorizontalSplit,
+    VerticalSplit,
+}
+
+#[derive(Debug, Clone)]
+pub enum IbufferAction {
+    Open {
+        key: IbufferKey,
+        mode: IbufferOpenMode,
+    },
+    Kill {
+        key: IbufferKey,
+        force: bool,
+    },
+    Execute {
+        force: bool,
+        keys: Vec<IbufferKey>,
+    },
+    Refresh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputMode {
+    None,
+    Filter,
+    MarkRegex { unmark: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prefix {
+    Mark,
+    Sort,
+}
+
+#[derive(Clone, Copy)]
+enum Row {
+    Header(IbufferGroup, usize),
+    Item(usize),
+}
+
+pub struct Ibuffer {
+    items: Vec<IbufferItem>,
+    state: IbufferState,
+    cursor: usize,
+    scroll: usize,
+    input: InputMode,
+    mark_text: String,
+    prefix: Option<Prefix>,
+}
+
+impl Ibuffer {
+    pub fn new(mut items: Vec<IbufferItem>, mut state: IbufferState) -> Self {
+        sort_items(&mut items, state.sort);
+        let alive: HashSet<IbufferKey> = items.iter().map(|item| item.key).collect();
+        state.marks.retain(|key| alive.contains(key));
+        Self {
+            items,
+            state,
+            cursor: 0,
+            scroll: 0,
+            input: InputMode::None,
+            mark_text: String::new(),
+            prefix: None,
+        }
+    }
+
+    fn filter_active(&self) -> bool {
+        !self.state.filter.is_empty()
+    }
+
+    fn item_matches(&self, item: &IbufferItem) -> bool {
+        if self.state.filter.is_empty() {
+            return true;
+        }
+        let needle = self.state.filter.to_lowercase();
+        item.search_text().to_lowercase().contains(&needle)
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for group in IbufferGroup::ALL {
+            let matching: Vec<usize> = self
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.group == group && self.item_matches(item))
+                .map(|(index, _)| index)
+                .collect();
+            if matching.is_empty() {
+                continue;
+            }
+            rows.push(Row::Header(group, matching.len()));
+            if self.filter_active() || !self.state.collapsed.contains(&group) {
+                rows.extend(matching.into_iter().map(Row::Item));
+            }
+        }
+        rows
+    }
+
+    fn visible_items(&self) -> Vec<usize> {
+        self.rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Item(index) => Some(index),
+                Row::Header(..) => None,
+            })
+            .collect()
+    }
+
+    fn selected_item(&self) -> Option<&IbufferItem> {
+        let index = *self.visible_items().get(self.cursor)?;
+        self.items.get(index)
+    }
+
+    fn selected_group(&self) -> Option<IbufferGroup> {
+        self.selected_item().map(|item| item.group)
+    }
+
+    fn clamp_cursor(&mut self) {
+        let len = self.visible_items().len();
+        if len == 0 {
+            self.cursor = 0;
+            self.scroll = 0;
+        } else if self.cursor >= len {
+            self.cursor = len - 1;
+        }
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        self.clamp_cursor();
+        let len = self.visible_items().len();
+        if len == 0 {
+            return;
+        }
+        let next = (self.cursor as isize + delta).clamp(0, len as isize - 1) as usize;
+        self.cursor = next;
+    }
+
+    fn toggle_mark(&mut self) {
+        let Some(key) = self.selected_item().map(|item| item.key) else {
+            return;
+        };
+        if !self.state.marks.remove(&key) {
+            self.state.marks.insert(key);
+        }
+    }
+
+    fn unmark(&mut self) {
+        if let Some(key) = self.selected_item().map(|item| item.key) {
+            self.state.marks.remove(&key);
+        }
+    }
+
+    fn clear_marks(&mut self) {
+        self.state.marks.clear();
+    }
+
+    fn mark_group(&mut self) {
+        let Some(group) = self.selected_group() else {
+            return;
+        };
+        for item in &self.items {
+            if item.group == group {
+                self.state.marks.insert(item.key);
+            }
+        }
+    }
+
+    fn apply_mark_regex(&mut self, unmark: bool, ctx: &mut Context) {
+        let pattern = std::mem::take(&mut self.mark_text);
+        let matcher = match RegexMatcherBuilder::new().build(&pattern) {
+            Ok(matcher) => matcher,
+            Err(err) => {
+                ctx.editor.set_error(format!("正则无效: {err}"));
+                return;
+            }
+        };
+        for item in &self.items {
+            let text = item.search_text();
+            if matcher.is_match(text.as_bytes()).unwrap_or(false) {
+                if unmark {
+                    self.state.marks.remove(&item.key);
+                } else {
+                    self.state.marks.insert(item.key);
+                }
+            }
+        }
+    }
+
+    fn sort_by(&mut self, sort: IbufferSort) {
+        self.state.sort = sort;
+        sort_items(&mut self.items, sort);
+        self.cursor = 0;
+        self.scroll = 0;
+    }
+
+    fn close(&self) -> EventResult {
+        EventResult::Consumed(Some(Box::new(|compositor, _cx| {
+            compositor.pop();
+        })))
+    }
+
+    fn action(&self, action: IbufferAction) -> EventResult {
+        let state = self.state.clone();
+        EventResult::Consumed(Some(Box::new(move |compositor, cx| {
+            compositor.pop();
+            compositor.run_ibuffer_action(action, state, cx.editor, cx.js.as_deref_mut());
+        })))
+    }
+
+    fn open_selected(&self, mode: IbufferOpenMode) -> EventResult {
+        let Some(key) = self.selected_item().map(|item| item.key) else {
+            return EventResult::Consumed(None);
+        };
+        self.action(IbufferAction::Open { key, mode })
+    }
+
+    fn kill_selected(&self, force: bool) -> EventResult {
+        let Some(key) = self.selected_item().map(|item| item.key) else {
+            return EventResult::Consumed(None);
+        };
+        self.action(IbufferAction::Kill { key, force })
+    }
+
+    fn execute_marks(&self, force: bool) -> EventResult {
+        if self.state.marks.is_empty() {
+            return EventResult::Consumed(None);
+        }
+        let keys = self.state.marks.iter().copied().collect();
+        self.action(IbufferAction::Execute { force, keys })
+    }
+
+    fn collapse_selected(&mut self) {
+        if let Some(group) = self.selected_group() {
+            if !self.state.collapsed.remove(&group) {
+                self.state.collapsed.insert(group);
+            }
+            self.cursor = 0;
+            self.scroll = 0;
+        }
+    }
+
+    fn handle_input(
+        &mut self,
+        key: &helix_view::input::KeyEvent,
+        ctx: &mut Context,
+    ) -> EventResult {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return EventResult::Consumed(None);
+        }
+        match (self.input, key.code) {
+            (InputMode::Filter, KeyCode::Esc) => {
+                self.state.filter.clear();
+                self.input = InputMode::None;
+                self.cursor = 0;
+                self.scroll = 0;
+            }
+            (InputMode::Filter, KeyCode::Enter) => {
+                self.input = InputMode::None;
+                self.cursor = 0;
+                self.scroll = 0;
+            }
+            (InputMode::Filter, KeyCode::Backspace) => {
+                self.state.filter.pop();
+                self.cursor = 0;
+                self.scroll = 0;
+            }
+            (InputMode::Filter, KeyCode::Char(c)) => {
+                self.state.filter.push(c);
+                self.cursor = 0;
+                self.scroll = 0;
+            }
+            (InputMode::MarkRegex { .. }, KeyCode::Esc) => {
+                self.input = InputMode::None;
+                self.mark_text.clear();
+            }
+            (InputMode::MarkRegex { unmark }, KeyCode::Enter) => {
+                self.input = InputMode::None;
+                self.apply_mark_regex(unmark, ctx);
+            }
+            (InputMode::MarkRegex { .. }, KeyCode::Backspace) => {
+                self.mark_text.pop();
+            }
+            (InputMode::MarkRegex { .. }, KeyCode::Char(c)) => {
+                self.mark_text.push(c);
+            }
+            _ => {}
+        }
+        EventResult::Consumed(None)
+    }
+
+    fn handle_prefix(
+        &mut self,
+        prefix: Prefix,
+        key: &helix_view::input::KeyEvent,
+        ctx: &mut Context,
+    ) -> EventResult {
+        let ch = match key.code {
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                c
+            }
+            KeyCode::Esc => return EventResult::Consumed(None),
+            _ => return EventResult::Consumed(None),
+        };
+        match prefix {
+            Prefix::Sort => match ch {
+                'n' => self.sort_by(IbufferSort::Name),
+                'r' => self.sort_by(IbufferSort::Recent),
+                'k' => self.sort_by(IbufferSort::Kind),
+                's' => self.sort_by(IbufferSort::Size),
+                _ => ctx
+                    .editor
+                    .set_status("排序: n 名称 / r 最近 / k 类型 / s 大小"),
+            },
+            Prefix::Mark => match ch {
+                'm' => self.mark_group(),
+                'n' => {
+                    self.mark_text.clear();
+                    self.input = InputMode::MarkRegex { unmark: false };
+                }
+                'u' => {
+                    self.mark_text.clear();
+                    self.input = InputMode::MarkRegex { unmark: true };
+                }
+                _ => ctx
+                    .editor
+                    .set_status("标记: m 当前组 / n 正则标记 / u 正则取消"),
+            },
+        }
+        EventResult::Consumed(None)
+    }
+
+    fn handle_normal(&mut self, key: &helix_view::input::KeyEvent) -> EventResult {
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.close(),
+            KeyCode::Char('n') | KeyCode::Down if !ctrl => {
+                self.move_by(1);
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('p') | KeyCode::Up if !ctrl => {
+                self.move_by(-1);
+                EventResult::Consumed(None)
+            }
+            KeyCode::Tab if shift => {
+                self.move_by(-1);
+                EventResult::Consumed(None)
+            }
+            KeyCode::Tab => {
+                self.move_by(1);
+                EventResult::Consumed(None)
+            }
+            KeyCode::PageDown => {
+                self.move_by(10);
+                EventResult::Consumed(None)
+            }
+            KeyCode::PageUp => {
+                self.move_by(-10);
+                EventResult::Consumed(None)
+            }
+            KeyCode::Enter => self.open_selected(IbufferOpenMode::Replace),
+            KeyCode::Char('s') if ctrl => self.open_selected(IbufferOpenMode::HorizontalSplit),
+            KeyCode::Char('v') if ctrl => self.open_selected(IbufferOpenMode::VerticalSplit),
+            KeyCode::Char('k') if !ctrl => self.kill_selected(false),
+            KeyCode::Char('K') if !ctrl => self.kill_selected(true),
+            KeyCode::Char('d') | KeyCode::Char('m') if !ctrl => {
+                self.toggle_mark();
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('u') if !ctrl => {
+                self.unmark();
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('T') if !ctrl => {
+                self.collapse_selected();
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('t') if !ctrl => {
+                let Some(key) = self.selected_item().map(|item| item.key) else {
+                    return EventResult::Consumed(None);
+                };
+                if !self.state.marks.remove(&key) {
+                    self.state.marks.insert(key);
+                }
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('U') if !ctrl => {
+                self.clear_marks();
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('x') if !ctrl => self.execute_marks(false),
+            KeyCode::Char('X') if !ctrl => self.execute_marks(true),
+            KeyCode::Char('%') if !ctrl => {
+                self.prefix = Some(Prefix::Mark);
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('s') if !ctrl => {
+                self.prefix = Some(Prefix::Sort);
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('/') if !ctrl => {
+                self.input = InputMode::Filter;
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('g') if !ctrl => self.action(IbufferAction::Refresh),
+            _ => EventResult::Consumed(None),
+        }
+    }
+}
+
+impl Component for Ibuffer {
+    fn handle_event(&mut self, event: &Event, ctx: &mut Context) -> EventResult {
+        let key = match event {
+            Event::Key(key) => *key,
+            Event::Paste(text) => {
+                if self.input == InputMode::Filter {
+                    self.state.filter.push_str(&text.replace(['\n', '\r'], " "));
+                    self.cursor = 0;
+                    self.scroll = 0;
+                    return EventResult::Consumed(None);
+                }
+                if matches!(self.input, InputMode::MarkRegex { .. }) {
+                    self.mark_text.push_str(&text.replace(['\n', '\r'], " "));
+                    return EventResult::Consumed(None);
+                }
+                return EventResult::Consumed(None);
+            }
+            Event::Mouse(_) | Event::Resize(..) => return EventResult::Consumed(None),
+            _ => return EventResult::Ignored(None),
+        };
+
+        if self.input != InputMode::None {
+            return self.handle_input(&key, ctx);
+        }
+        if let Some(prefix) = self.prefix.take() {
+            return self.handle_prefix(prefix, &key, ctx);
+        }
+        self.handle_normal(&key)
+    }
+
+    fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {
+        Some(viewport)
+    }
+
+    fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
+        let theme = &cx.editor.theme;
+        let bg = theme.get("ui.background");
+        let text = theme.get("ui.text");
+        let dim = theme.get("ui.text.inactive");
+        let selected = theme.get("ui.text.focus");
+
+        let popup = popup_area(area);
+        if popup.width < 24 || popup.height < 6 {
+            return;
+        }
+
+        surface.clear_with(popup, bg);
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title(Span::styled(" ibuffer ", text));
+        let inner = block.inner(popup);
+        block.render(popup, surface);
+        if inner.width < 10 || inner.height < 5 {
+            return;
+        }
+
+        let rows = self.rows();
+        let selected_item = self.visible_items().get(self.cursor).copied();
+        let selected_row = selected_item.and_then(|index| {
+            rows.iter()
+                .position(|row| matches!(row, Row::Item(i) if *i == index))
+        });
+
+        let footer_y = inner.bottom().saturating_sub(1);
+        let body_top = inner.y + 3;
+        let body_height = footer_y.saturating_sub(body_top) as usize;
+        if let Some(row) = selected_row {
+            if row < self.scroll {
+                self.scroll = row;
+            } else if body_height > 0 && row >= self.scroll + body_height {
+                self.scroll = row + 1 - body_height;
+            }
+        }
+        if rows.len() <= body_height {
+            self.scroll = 0;
+        } else if self.scroll + body_height > rows.len() {
+            self.scroll = rows.len() - body_height;
+        }
+
+        // query / count
+        let count = format!("{}/{}", self.visible_items().len(), self.items.len());
+        let query = match self.input {
+            InputMode::Filter => format!("> /{}", self.state.filter),
+            InputMode::MarkRegex { unmark } => {
+                format!("% {} {}", if unmark { "u" } else { "n" }, self.mark_text)
+            }
+            InputMode::None => "> / 过滤".to_string(),
+        };
+        surface.set_stringn(
+            inner.x + 1,
+            inner.y,
+            &query,
+            inner.width.saturating_sub(count.len() as u16 + 2) as usize,
+            if self.input == InputMode::None {
+                dim
+            } else {
+                text
+            },
+        );
+        surface.set_stringn(
+            inner.right().saturating_sub(count.len() as u16),
+            inner.y,
+            &count,
+            count.len().min(inner.width as usize),
+            dim,
+        );
+
+        // separator
+        let line = BorderType::line_symbols(BorderType::Plain).horizontal;
+        for x in inner.left()..inner.right() {
+            if let Some(cell) = surface.get_mut(x, inner.y + 1) {
+                cell.set_symbol(line).set_style(dim);
+            }
+        }
+
+        // column widths
+        let marker_w = 2usize;
+        let kind_w = 9usize.min(inner.width as usize / 5).max(6);
+        let name_w = ((inner.width as usize * 30 / 100).max(12))
+            .min((inner.width as usize).saturating_sub(marker_w + kind_w + 6));
+        let info_w = (inner.width as usize)
+            .saturating_sub(marker_w + name_w + kind_w + 5)
+            .max(4);
+        let name_x = inner.x + 1 + marker_w as u16;
+        let kind_x = name_x + name_w as u16 + 1;
+        let info_x = kind_x + kind_w as u16 + 1;
+
+        surface.set_stringn(
+            inner.x + 1,
+            inner.y + 2,
+            &format!(
+                "{:<marker_w$}{} {} {}",
+                "",
+                pad("名称", name_w),
+                pad("类型", kind_w),
+                "路径 / 标题",
+                marker_w = marker_w
+            ),
+            inner.width.saturating_sub(2) as usize,
+            dim,
+        );
+
+        let body = &rows[self.scroll.min(rows.len())..];
+        for (offset, row) in body.iter().take(body_height).enumerate() {
+            let y = body_top + offset as u16;
+            match *row {
+                Row::Header(group, count) => {
+                    let collapsed = self.state.collapsed.contains(&group);
+                    let marker = if collapsed && !self.filter_active() {
+                        "▶"
+                    } else {
+                        "▼"
+                    };
+                    let line = pad(
+                        &format!("{marker} {} ({count})", group.title()),
+                        inner.width.saturating_sub(2) as usize,
+                    );
+                    surface.set_stringn(
+                        inner.x + 1,
+                        y,
+                        &line,
+                        inner.width.saturating_sub(2) as usize,
+                        dim,
+                    );
+                }
+                Row::Item(index) => {
+                    let item = &self.items[index];
+                    let is_selected = selected_item == Some(index);
+                    let marked = self.state.marks.contains(&item.key);
+                    let marker = if marked {
+                        '*'
+                    } else if item.current || item.visible {
+                        '▸'
+                    } else if item.is_buffer() {
+                        ' '
+                    } else {
+                        '◌'
+                    };
+                    let name = if item.modified {
+                        format!("{} ●", item.name)
+                    } else {
+                        item.name.clone()
+                    };
+                    let line = pad(
+                        &format!(
+                            "{marker:<marker_w$} {} {} {}",
+                            pad(&name, name_w),
+                            pad(item.kind.as_str(), kind_w),
+                            truncate(&item.info, info_w),
+                            marker_w = marker_w
+                        ),
+                        inner.width.saturating_sub(2) as usize,
+                    );
+                    let style = if is_selected { selected } else { text };
+                    if is_selected {
+                        surface.set_style(Rect::new(inner.x, y, inner.width, 1), selected);
+                    }
+                    surface.set_stringn(
+                        name_x.saturating_sub(marker_w as u16 + 1),
+                        y,
+                        &line,
+                        inner.width.saturating_sub(2) as usize,
+                        style,
+                    );
+                    let _ = (name_x, kind_x, info_x);
+                }
+            }
+        }
+
+        // footer
+        let buffers = self.items.iter().filter(|item| item.is_buffer()).count();
+        let hidden = self
+            .items
+            .iter()
+            .filter(|item| !item.is_buffer() && !item.visible)
+            .count();
+        let visible = self
+            .items
+            .iter()
+            .filter(|item| !item.is_buffer() && item.visible)
+            .count();
+        let footer = format!(
+            "{buffers} buffers · {hidden} hidden · {visible} visible · {} marked   Enter 打开/恢复  k 关闭  d 标记  x 执行  / 过滤  q 退出",
+            self.state.marks.len()
+        );
+        surface.set_stringn(
+            inner.x + 1,
+            footer_y,
+            &truncate(&footer, inner.width.saturating_sub(2) as usize),
+            inner.width.saturating_sub(2) as usize,
+            dim,
+        );
+    }
+
+    fn cursor(
+        &self,
+        _area: Rect,
+        _editor: &helix_view::Editor,
+    ) -> (Option<helix_core::Position>, CursorKind) {
+        (None, CursorKind::Hidden)
+    }
+
+    fn type_name(&self) -> &'static str {
+        "Ibuffer"
+    }
+}
+
+fn popup_area(area: Rect) -> Rect {
+    let width = ((area.width as u32 * 80 / 100) as u16)
+        .max(40)
+        .min(area.width);
+    let height = ((area.height as u32 * 70 / 100) as u16)
+        .max(10)
+        .min(area.height);
+    Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
+fn sort_items(items: &mut [IbufferItem], sort: IbufferSort) {
+    items.sort_by(|a, b| {
+        a.group
+            .rank()
+            .cmp(&b.group.rank())
+            .then_with(|| match sort {
+                IbufferSort::Recent => a.recent.cmp(&b.recent),
+                IbufferSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                IbufferSort::Kind => a.kind.as_str().cmp(b.kind.as_str()),
+                IbufferSort::Size => b.size.cmp(&a.size),
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
+}
+
+fn truncate(s: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if UnicodeWidthStr::width(s) <= width {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cw > width.saturating_sub(1) {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    out.push('…');
+    out
+}
+
+fn pad(s: &str, width: usize) -> String {
+    let mut out = truncate(s, width);
+    let used = UnicodeWidthStr::width(out.as_str());
+    out.push_str(&" ".repeat(width.saturating_sub(used)));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: u64, name: &str, group: IbufferGroup, kind: ContentKind) -> IbufferItem {
+        IbufferItem {
+            key: IbufferKey::Content(ContentId::from_u64(id)),
+            name: name.to_string(),
+            kind,
+            info: String::new(),
+            modified: false,
+            visible: false,
+            current: false,
+            recent: u64::MAX - id,
+            size: 0,
+            group,
+        }
+    }
+
+    #[test]
+    fn filter_matches_name_info_and_kind() {
+        let items = vec![
+            item(1, "zsh", IbufferGroup::Terminals, ContentKind::Terminal),
+            item(2, "文件树", IbufferGroup::Panels, ContentKind::Panel),
+        ];
+        let mut ib = Ibuffer::new(items, IbufferState::default());
+        assert_eq!(ib.visible_items().len(), 2);
+        ib.state.filter = "zsh".into();
+        assert_eq!(ib.visible_items().len(), 1);
+        ib.state.filter = "panel".into();
+        assert_eq!(ib.visible_items().len(), 1);
+        ib.state.filter = "nope".into();
+        assert!(ib.visible_items().is_empty());
+    }
+
+    #[test]
+    fn sort_by_name_within_groups() {
+        let items = vec![
+            item(2, "b", IbufferGroup::Terminals, ContentKind::Terminal),
+            item(1, "a", IbufferGroup::Terminals, ContentKind::Terminal),
+            item(3, "panel", IbufferGroup::Panels, ContentKind::Panel),
+        ];
+        let ib = Ibuffer::new(
+            items,
+            IbufferState {
+                sort: IbufferSort::Name,
+                ..Default::default()
+            },
+        );
+        let names: Vec<_> = ib
+            .visible_items()
+            .into_iter()
+            .map(|index| ib.items[index].name.as_str())
+            .collect();
+        assert_eq!(names, vec!["a", "b", "panel"]);
+    }
+
+    #[test]
+    fn collapsed_group_hides_items_but_keeps_header() {
+        let items = vec![
+            item(1, "zsh", IbufferGroup::Terminals, ContentKind::Terminal),
+            item(2, "panel", IbufferGroup::Panels, ContentKind::Panel),
+        ];
+        let mut state = IbufferState::default();
+        state.collapsed.insert(IbufferGroup::Terminals);
+        let ib = Ibuffer::new(items, state);
+        let rows = ib.rows();
+        assert!(matches!(rows[0], Row::Header(IbufferGroup::Terminals, 1)));
+        let visible = ib.visible_items();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(ib.items[visible[0]].name, "panel");
+    }
+}

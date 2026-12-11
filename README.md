@@ -41,7 +41,7 @@ mode's own prefix returns to Normal.**
 
 | Mode | Prefix | Keys inside |
 |---|---|---|
-| **Pane** | `C-w` | `h j k l` focus · `H J K L` swap (a floating pane is nudged instead) · `w` rotate · `p`/`P`/`Tab` cycle panes/stack · `s` down split · `v` right split · `S` stack with sibling · `n` new scratch split · `D`/`R` split the whole area (bottom/right) · `q` close pane (buffer view / destroy terminal+panel) · `o` minimize other panes · `t` transpose split · `f`/`F` goto file down/right split · `r` resize prefix · `y` scroll prefix · `=` equalize · `a` jump-label focus · `T` full-width terminal · `b` put current buffer in this pane · `c` hidden-content menu · `x` hide (native terminal only; others refused) · `X` destroy non-buffer content · `m` fullscreen · `z` minimize · `e` float/unfloat · `i` pin |
+| **Pane** | `C-w` | `h j k l` focus · `H J K L` swap (a floating pane is nudged instead) · `w` rotate · `p`/`P`/`Tab` cycle panes/stack · `s` down split · `v` right split · `S` stack with sibling · `n` new scratch split · `D`/`R` split the whole area (bottom/right) · `q` close pane (buffer view / destroy terminal+panel) · `o` minimize other panes · `t` transpose split · `f`/`F` goto file down/right split · `r` resize prefix · `y` scroll prefix · `=` equalize · `a` jump-label focus · `T` full-width terminal · `b` put current buffer in this pane · `x` hide terminal/panel (buffer refused) · `X` destroy non-buffer content · `m` fullscreen · `z` minimize · `e` float/unfloat · `i` pin |
 | **Locked** | `C-g` | every key except `C-g` goes straight to the focused pane |
 
 - `Enter` / `Esc` exits a mode (`C-w` inside Pane is rotate; `C-p` remains a legacy enter/exit alias); the statusline shows `PANE` / `LOCKED` plus a Chinese keymap hint

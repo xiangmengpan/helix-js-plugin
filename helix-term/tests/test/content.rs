@@ -144,17 +144,17 @@ async fn terminal_pane_x_hides_and_menu_restores() -> anyhow::Result<()> {
         "持久终端应留在隐藏内容表里"
     );
 
-    // 先确保回到 Normal，再进 Pane 开内容菜单；第一项是隐藏终端，Enter 恢复。
+    // 回到 Normal，打开 ibuffer，过滤到 terminal 行后 Enter 恢复。
     pump(&mut app, "<esc>").await?;
-    pump(&mut app, "<C-p>").await?;
-    pump(&mut app, "c").await?;
+    pump(&mut app, "<space>b").await?;
+    pump(&mut app, "/terminal<ret>").await?;
     pump(&mut app, "<ret>").await?;
     let active = app.compositor.layout_tree().active();
     assert_ne!(active, 0, "从主编辑器恢复内容时应新开 pane");
     assert_eq!(
         app.compositor.layout_tree().content_kind_of(active),
         Some(helix_term::ui::displayable::ContentKind::Terminal),
-        "内容菜单应把隐藏终端挂回活动 pane"
+        "ibuffer 应把隐藏终端挂回活动 pane"
     );
     Ok(())
 }
@@ -241,18 +241,6 @@ async fn provider_key_and_menu_are_dynamic() -> anyhow::Result<()> {
     assert!(
         status.contains("provider-ran"),
         "provider 菜单选择后应运行命令，实际状态: {status:?}"
-    );
-    // provider 已迁走：C-w c 只列隐藏内容，不列 provider。
-    pump(&mut app, "<C-p>c").await?;
-    let status = app
-        .editor
-        .status_msg
-        .as_ref()
-        .map(|(text, _)| text.to_string())
-        .unwrap_or_default();
-    assert!(
-        status.contains("没有隐藏内容"),
-        "C-w c 不应再列 provider，实际状态: {status:?}"
     );
     Ok(())
 }

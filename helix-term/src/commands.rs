@@ -527,6 +527,7 @@ impl MappableCommand {
         file_explorer_in_current_directory, "Open file explorer at current working directory",
         code_action, "Perform code action",
         buffer_picker, "Open buffer picker",
+        ibuffer, "Open ibuffer (buffers + contents)",
         provider_picker, "Open provider menu (plugin content entrypoints)",
         jumplist_picker, "Open jumplist picker",
         symbol_picker, "Open symbol picker",
@@ -3822,6 +3823,13 @@ fn buffer_picker(cx: &mut Context) {
         Some((meta.id.into(), lines))
     });
     cx.push_layer(Box::new(overlaid(picker)));
+}
+
+/// `space b`：ibuffer（buffer + 可见/隐藏内容）。
+fn ibuffer(cx: &mut Context) {
+    cx.callback.push(Box::new(|compositor, cx| {
+        compositor.open_ibuffer(cx.editor, cx.js.as_deref_mut());
+    }));
 }
 
 /// `space p`：列出插件注册的 provider，Enter 执行它声明的命令。

@@ -1487,7 +1487,7 @@ impl Compositor {
         self.sync_editor_focus(editor);
         self.sync_layout_cache(js);
         if hide_old {
-            editor.set_status("旧内容已隐藏；C-w c 可恢复");
+            editor.set_status("旧内容已隐藏；space b 可恢复/销毁");
         }
         true
     }
@@ -1509,7 +1509,7 @@ impl Compositor {
         editor: &mut Editor,
         mut js: Option<&mut helix_js::host::JsHost>,
     ) -> Result<(), String> {
-        use crate::ui::displayable::{ContentCaps, ContentKind};
+        use crate::ui::displayable::ContentKind;
 
         if pane == 0 || self.main_tree.component(pane).is_none() {
             return Err("pane.set_buffer: 目标 pane 不存在或是主编辑器".into());
@@ -1567,11 +1567,8 @@ impl Compositor {
                 }
             }
         }
-        let destroy_old = !matches!(
-            old,
-            Some((kind, caps))
-                if kind != ContentKind::Buffer && caps.contains(ContentCaps::PERSISTENT)
-        );
+        // 旧 buffer 内容随 View 关闭一起销毁；旧非 buffer 内容隐藏。
+        let destroy_old = matches!(old.map(|(kind, _)| kind), Some(ContentKind::Buffer));
         let new_id = self
             .main_tree
             .insert_content(Box::new(crate::ui::BufferLeaf { view_id: vid }));
@@ -1584,8 +1581,9 @@ impl Compositor {
         Ok(())
     }
 
-    /// `C-w x`：隐藏支持隐藏的内容（目前只有原生终端）。
-    /// buffer 关闭请用 `C-w q`；panel 等非持久内容拒绝隐藏。
+    /// `C-w x`：隐藏活动 pane 的非 buffer 内容。
+    ///
+    /// buffer 关闭请用 `C-w q`；终端/面板都只 detach，组件状态与 pty 保留。
     pub fn hide_active_pane(
         &mut self,
         editor: &mut Editor,
@@ -1596,27 +1594,18 @@ impl Compositor {
             editor.set_status("主编辑器 pane 不能关闭");
             return;
         }
-        let kind = self.main_tree.content_kind_of(pane);
-        let persistent = self.main_tree.content_entry_of(pane).is_some_and(|entry| {
-            entry
-                .caps
-                .contains(crate::ui::displayable::ContentCaps::PERSISTENT)
-        });
-        match kind {
+        match self.main_tree.content_kind_of(pane) {
             Some(crate::ui::displayable::ContentKind::Buffer) => {
                 editor.set_status("buffer 不支持隐藏；C-w q 关闭 View（文档留在 bufferline）");
             }
             Some(crate::ui::displayable::ContentKind::Editor) => {
                 editor.set_status("主编辑器 pane 不能隐藏");
             }
-            Some(_) if persistent => {
+            Some(_) => {
                 self.main_tree.detach_pane(pane);
                 self.sync_editor_focus(editor);
                 self.sync_layout_cache(js);
-                editor.set_status("内容已隐藏；C-w c 可恢复（C-w X 才会销毁）");
-            }
-            Some(_) => {
-                editor.set_status("当前内容不支持隐藏；C-w q 关闭，C-w X 销毁");
+                editor.set_status("内容已隐藏；space b 可恢复/销毁");
             }
             None => {}
         }
@@ -1649,51 +1638,6 @@ impl Compositor {
         self.sync_editor_focus(editor);
     }
 
-    /// 打开 `C-w c` 隐藏内容菜单：本会话隐藏的非 buffer 内容 + 上次会话恢复项。
-    ///
-    /// 插件 provider 的入口在 `space p`，不再混进这个菜单。
-    pub fn open_content_menu(&mut self, cx: &mut Context) {
-        use crate::ui::content_menu::{ContentMenu, ContentMenuEntry};
-        use crate::ui::displayable::ContentKind;
-
-        let mut entries = Vec::new();
-        for id in self.main_tree.hidden_content_ids() {
-            let Some(entry) = self.main_tree.contents().get(id) else {
-                continue;
-            };
-            if entry.kind == ContentKind::Buffer || entry.kind == ContentKind::Editor {
-                continue;
-            }
-            entries.push(ContentMenuEntry::Hidden {
-                id,
-                title: entry.title.clone(),
-                kind: entry.kind,
-            });
-        }
-        if entries.is_empty() {
-            cx.editor
-                .set_status("没有隐藏内容；C-w x 可隐藏持久终端（插件 provider 见 space p）");
-            return;
-        }
-        // 内容菜单是模态层：先退出 Pane，否则 Enter/Esc 会被 Pane 路由吞掉。
-        self.set_pane_mode(PaneMode::Normal, cx);
-        self.push(Box::new(ContentMenu::new(entries)));
-    }
-
-    /// 执行内容菜单选择（菜单层已先关闭）。
-    pub fn run_content_menu_entry(
-        &mut self,
-        entry: crate::ui::content_menu::ContentMenuEntry,
-        cx: &mut Context,
-    ) {
-        use crate::ui::content_menu::ContentMenuEntry;
-        match entry {
-            ContentMenuEntry::Hidden { id, .. } => {
-                self.restore_hidden_content(id, cx.editor, cx.js.as_deref_mut());
-            }
-        }
-    }
-
     /// 把隐藏内容挂回活动 pane；活动 pane 是主编辑器时先切一个新 pane。
     pub fn restore_hidden_content(
         &mut self,
@@ -1716,7 +1660,7 @@ impl Compositor {
             let Some(new_pane) = self.split_leaf(
                 crate::ui::layout::SplitDir::H,
                 false,
-                Box::new(crate::ui::content_menu::ContentPlaceholder),
+                Box::new(crate::ui::placeholder::ContentPlaceholder),
                 js.as_deref_mut(),
             ) else {
                 editor.set_error("无法为新内容创建 pane");
@@ -1726,17 +1670,211 @@ impl Compositor {
         } else {
             active
         };
-        let old_persistent = self.main_tree.content_entry_of(pane).is_some_and(|entry| {
-            entry.kind != crate::ui::displayable::ContentKind::Buffer
-                && entry
-                    .caps
-                    .contains(crate::ui::displayable::ContentCaps::PERSISTENT)
-        });
-        self.main_tree.replace_content(pane, id, !old_persistent);
+        let old_is_buffer = self.main_tree.content_kind_of(pane)
+            == Some(crate::ui::displayable::ContentKind::Buffer);
+        if old_is_buffer {
+            if let Some(old_vid) = self.main_tree.view_id_of(pane) {
+                if editor.tree.contains(old_vid) {
+                    editor.close(old_vid);
+                }
+            }
+        }
+        // 旧 buffer 内容销毁；旧非 buffer 内容隐藏。
+        self.main_tree.replace_content(pane, id, old_is_buffer);
         self.main_tree.focus(pane);
         self.sync_editor_focus(editor);
         self.emit_content_event(editor, js.as_deref_mut(), "content-open", id);
         self.sync_layout_cache(js);
+    }
+
+    /// `space b`：打开 ibuffer（buffer + 可见/隐藏内容）。
+    pub fn open_ibuffer(&mut self, editor: &mut Editor, js: Option<&mut helix_js::host::JsHost>) {
+        self.open_ibuffer_with(editor, js, crate::ui::ibuffer::IbufferState::default());
+    }
+
+    /// 带状态重开（保留排序/过滤/折叠/标记）。
+    pub fn open_ibuffer_with(
+        &mut self,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+        state: crate::ui::ibuffer::IbufferState,
+    ) {
+        self.prune_stale_buffer_contents(editor, js.as_deref_mut());
+        let items = self.ibuffer_items(editor);
+        let ibuffer = crate::ui::ibuffer::Ibuffer::new(items, state);
+        self.push(Box::new(crate::ui::overlay::overlaid(ibuffer)));
+    }
+
+    fn ibuffer_items(&self, editor: &Editor) -> Vec<crate::ui::ibuffer::IbufferItem> {
+        use crate::ui::displayable::ContentKind;
+        use crate::ui::ibuffer::{IbufferGroup, IbufferItem, IbufferKey};
+
+        let current_doc = editor.tree.try_get(editor.tree.focus).map(|view| view.doc);
+        let mut items = Vec::new();
+
+        for doc in editor.documents.values() {
+            let rel = doc.path().map(helix_stdx::path::get_relative_path);
+            let name = rel
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| helix_view::document::SCRATCH_BUFFER_NAME.to_string());
+            let info = rel
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            items.push(IbufferItem {
+                key: IbufferKey::Buffer(doc.id()),
+                name,
+                kind: ContentKind::Buffer,
+                info,
+                modified: doc.is_modified(),
+                visible: editor.tree.views().any(|(view, _)| view.doc == doc.id()),
+                current: current_doc == Some(doc.id()),
+                recent: doc.focused_at.elapsed().as_millis() as u64,
+                size: doc.text().len_lines(),
+                group: IbufferGroup::Buffers,
+            });
+        }
+
+        for entry in self.main_tree.contents().entries() {
+            if matches!(
+                entry.kind,
+                ContentKind::Buffer | ContentKind::Editor | ContentKind::Picker
+            ) {
+                continue;
+            }
+            let pane = self.main_tree.pane_of_content(entry.id);
+            let group = match entry.kind {
+                ContentKind::Terminal => IbufferGroup::Terminals,
+                ContentKind::Panel => IbufferGroup::Panels,
+                _ => IbufferGroup::Other,
+            };
+            items.push(IbufferItem {
+                key: IbufferKey::Content(entry.id),
+                name: entry.title.clone(),
+                kind: entry.kind,
+                info: pane
+                    .map(|pane| format!("pane {pane}"))
+                    .unwrap_or_else(|| "hidden · 隐藏".to_string()),
+                modified: false,
+                visible: pane.is_some(),
+                current: pane == Some(self.main_tree.active()),
+                recent: u64::MAX - entry.id.as_u64(),
+                size: 0,
+                group,
+            });
+        }
+
+        items
+    }
+
+    /// 执行 ibuffer 动作；除“打开”外都会重开列表以刷新快照。
+    pub fn run_ibuffer_action(
+        &mut self,
+        action: crate::ui::ibuffer::IbufferAction,
+        mut state: crate::ui::ibuffer::IbufferState,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) {
+        use crate::ui::ibuffer::{IbufferAction, IbufferKey, IbufferOpenMode};
+
+        let mut reopen = true;
+        match action {
+            IbufferAction::Open { key, mode } => {
+                reopen = false;
+                match key {
+                    IbufferKey::Buffer(doc_id) => {
+                        let action = match mode {
+                            IbufferOpenMode::Replace => helix_view::editor::Action::Replace,
+                            IbufferOpenMode::HorizontalSplit => {
+                                helix_view::editor::Action::HorizontalSplit
+                            }
+                            IbufferOpenMode::VerticalSplit => {
+                                helix_view::editor::Action::VerticalSplit
+                            }
+                        };
+                        editor.switch(doc_id, action);
+                        self.sync_editor_focus(editor);
+                    }
+                    IbufferKey::Content(content_id) => {
+                        if let Some(pane) = self.main_tree.pane_of_content(content_id) {
+                            self.focus_leaf(pane, js.as_deref_mut());
+                            self.sync_editor_focus(editor);
+                        } else {
+                            self.restore_hidden_content(content_id, editor, js.as_deref_mut());
+                        }
+                    }
+                }
+            }
+            IbufferAction::Kill { key, force } => {
+                let result = match key {
+                    IbufferKey::Buffer(doc_id) => match editor.close_document(doc_id, force) {
+                        Ok(()) => Ok(()),
+                        Err(helix_view::editor::CloseError::BufferModified(name)) => {
+                            Err(format!("{name} 已修改；K 强制关闭"))
+                        }
+                        Err(helix_view::editor::CloseError::DoesNotExist) => {
+                            Err("buffer 不存在".to_string())
+                        }
+                        Err(helix_view::editor::CloseError::SaveError(err)) => {
+                            Err(format!("保存失败: {err}"))
+                        }
+                    },
+                    IbufferKey::Content(content_id) => {
+                        self.close_content_by_id(content_id, editor, js.as_deref_mut())
+                    }
+                };
+                match result {
+                    Ok(()) => {
+                        state.marks.remove(&key);
+                        editor.set_status("已关闭");
+                    }
+                    Err(err) => editor.set_error(format!("关闭失败: {err}")),
+                }
+            }
+            IbufferAction::Execute { force, keys } => {
+                let mut closed = 0usize;
+                let mut destroyed = 0usize;
+                let mut skipped = 0usize;
+                let mut failed = 0usize;
+                for key in keys {
+                    match key {
+                        IbufferKey::Buffer(doc_id) => match editor.close_document(doc_id, force) {
+                            Ok(()) => {
+                                closed += 1;
+                                state.marks.remove(&key);
+                            }
+                            Err(helix_view::editor::CloseError::BufferModified(_)) => {
+                                skipped += 1;
+                            }
+                            Err(_) => {
+                                failed += 1;
+                            }
+                        },
+                        IbufferKey::Content(content_id) => {
+                            match self.close_content_by_id(content_id, editor, js.as_deref_mut()) {
+                                Ok(()) => {
+                                    destroyed += 1;
+                                    state.marks.remove(&key);
+                                }
+                                Err(_) => {
+                                    failed += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                editor.set_status(format!(
+                    "关闭 {closed} buffer · 销毁 {destroyed} 内容 · 跳过 {skipped} 修改 · 失败 {failed}"
+                ));
+            }
+            IbufferAction::Refresh => {}
+        }
+
+        if reopen {
+            self.open_ibuffer_with(editor, js, state);
+        }
     }
 
     /// 内容协议事件：从内容表读取元数据，构造 term 侧上下文后泵给 JS。
@@ -1778,7 +1916,7 @@ impl Compositor {
         editor: &mut Editor,
         mut js: Option<&mut helix_js::host::JsHost>,
     ) -> Result<(), String> {
-        use crate::ui::displayable::{ContentCaps, ContentKind};
+        use crate::ui::displayable::ContentKind;
 
         if pane == 0 || self.main_tree.component(pane).is_none() {
             return Err("pane.set_content: 目标 pane 不存在或是主编辑器".into());
@@ -1812,11 +1950,8 @@ impl Compositor {
                 }
             }
         }
-        let destroy_old = !matches!(
-            old,
-            Some((kind, caps))
-                if kind != ContentKind::Buffer && caps.contains(ContentCaps::PERSISTENT)
-        );
+        // 旧 buffer 内容随 View 关闭一起销毁；旧非 buffer 内容隐藏。
+        let destroy_old = matches!(old.map(|(kind, _)| kind), Some(ContentKind::Buffer));
         self.main_tree.replace_content(pane, id, destroy_old);
         self.main_tree.focus(pane);
         self.sync_editor_focus(editor);
@@ -2547,7 +2682,6 @@ impl Compositor {
             Some('b') => {
                 self.put_current_buffer_in_pane(cx.editor, cx.js.as_deref_mut());
             }
-            Some('c') => self.open_content_menu(cx),
             Some('q') => self.window_mode_close(cx),
             Some('x') => self.hide_active_pane(cx.editor, cx.js.as_deref_mut()),
             Some('X') => self.kill_active_content(cx.editor, cx.js.as_deref_mut()),

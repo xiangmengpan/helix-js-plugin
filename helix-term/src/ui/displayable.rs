@@ -13,8 +13,8 @@ use bitflags::bitflags;
 use crate::compositor::{Component, Context};
 use helix_view::ViewId;
 
-/// 稳定内容类别。与 `Component::type_name()` 解耦，供后续 `pane.list()` /
-/// `C-w c` / JS API 使用。
+/// 稳定内容类别。与 `Component::type_name()` 解耦，供 `pane.list()` /
+/// `space b` ibuffer 与 JS API 使用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContentKind {
     /// 主编辑器叶子（leaf 0）
@@ -52,8 +52,6 @@ bitflags! {
         const SCROLLABLE = 1 << 1;
         const SEARCHABLE = 1 << 2;
         const CLOSABLE   = 1 << 3;
-        /// 关闭 pane 后保留内容（可恢复）
-        const PERSISTENT = 1 << 4;
         const SPLITTABLE = 1 << 5;
     }
 }
@@ -178,6 +176,6 @@ mod tests {
             .contains(ContentCaps::EDITABLE));
         assert!(ContentMeta::of(&terminal)
             .caps
-            .contains(ContentCaps::PERSISTENT));
+            .contains(ContentCaps::CLOSABLE));
     }
 }

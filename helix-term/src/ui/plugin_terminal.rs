@@ -1181,7 +1181,7 @@ impl Displayable for PluginTerminal {
     }
 
     fn capabilities(&self) -> ContentCaps {
-        ContentCaps::SCROLLABLE | ContentCaps::CLOSABLE | ContentCaps::PERSISTENT
+        ContentCaps::SCROLLABLE | ContentCaps::CLOSABLE
     }
 
     fn owner(&self) -> Option<String> {
