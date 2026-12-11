@@ -124,3 +124,77 @@ fn canonical_doc(app: &mut Application) -> helix_view::DocumentId {
         .map(|(view, _)| view.doc)
         .expect("主编辑器应有一个未认领 view")
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_workspaces_clears_insert_mode() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let a = dir.path().join("a.txt");
+    std::fs::write(&a, "AAA\n")?;
+
+    let mut app = AppBuilder::new().with_file(a.as_path(), None).build()?;
+    helpers::run_event_loop_until_idle(&mut app).await;
+
+    let id = insert_fake_session(&mut app)?;
+    helpers::pump(&mut app, "<esc>").await?;
+    helpers::pump(&mut app, ":debug-workspace user<ret>").await?;
+
+    helpers::pump(&mut app, "i").await?;
+    assert_eq!(
+        app.editor.mode(),
+        helix_view::document::Mode::Insert,
+        "先在 user 工作区进入 Insert"
+    );
+
+    assert!(app.compositor.switch_to_debug(&mut app.editor, None));
+    assert_eq!(
+        app.editor.mode(),
+        helix_view::document::Mode::Normal,
+        "切换工作区必须退出 Insert"
+    );
+
+    app.editor.debug_adapters.remove_client(id);
+    helpers::pump(&mut app, "<esc>").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_back_prunes_stale_debug_buffer_leaf() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, "AAA\n")?;
+    std::fs::write(&b, "BBB\n")?;
+
+    let mut app = AppBuilder::new().with_file(a.as_path(), None).build()?;
+    helpers::run_event_loop_until_idle(&mut app).await;
+
+    let id = insert_fake_session(&mut app)?;
+    helpers::pump(&mut app, "<esc>").await?;
+
+    // 在 debug 工作区打开 b，并切出一个分屏（BufferLeaf）。
+    app.editor.open(&b, helix_view::editor::Action::Replace)?;
+    helpers::pump(&mut app, ":vsplit<ret>").await?;
+    let split_vid = {
+        let tree = app.compositor.layout_tree();
+        tree.leaf_ids()
+            .into_iter()
+            .filter(|id| *id != 0)
+            .find_map(|id| tree.view_id_of(id))
+    }
+    .expect("debug 分屏应有 view");
+
+    // 切回 user，再把 debug 分屏的 view 关掉：debug tree 里留下 stale BufferLeaf。
+    helpers::pump(&mut app, ":debug-workspace user<ret>").await?;
+    app.editor.close(split_vid);
+
+    // 切回 debug：必须先 prune，否则 focus 会指向已删除的 view。
+    assert!(app.compositor.switch_to_debug(&mut app.editor, None));
+    assert!(
+        app.editor.tree.contains(app.editor.tree.focus),
+        "focus 不能指向已删除的 view"
+    );
+
+    app.editor.debug_adapters.remove_client(id);
+    helpers::pump(&mut app, "<esc>").await?;
+    Ok(())
+}

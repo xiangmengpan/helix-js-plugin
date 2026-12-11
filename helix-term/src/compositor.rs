@@ -1181,7 +1181,14 @@ impl Compositor {
             return;
         }
 
-        let user_view = self.capture_canonical_view(editor);
+        // 进入前先把当前树里的 stale BufferLeaf 清掉，再退出 Insert：
+        // 否则自动切到 debug 后继续输入会写进调试源码。
+        self.prune_stale_buffer_contents(editor, js.as_deref_mut());
+        editor.enter_normal_mode();
+
+        let Some(user_view) = self.capture_canonical_view(editor) else {
+            return;
+        };
 
         // 用户可能在启动调试前就手动开着 dapui 面板：先关掉，让插件在首次 stop 时
         // 按调试布局重新打开；否则旧面板留在 user tree 里，`T.panel_id` 会指错树。
@@ -1198,11 +1205,12 @@ impl Compositor {
         self.inactive_workspace = Some(StoredWorkspace {
             kind: WorkspaceKind::User,
             tree: user_tree,
-            view: user_view,
+            view: Some(user_view),
         });
         self.active_workspace = WorkspaceKind::Debug;
-        // 旧标签指向 user tree 的叶子 ⇒ 直接作废。
+        // 旧标签/前缀指向 user tree 的叶子 ⇒ 直接作废。
         self.pane_labels = None;
+        self.pane_prefix = PanePrefix::None;
         self.sync_editor_focus(editor);
         self.sync_layout_cache(js.as_deref_mut());
     }
@@ -1258,7 +1266,17 @@ impl Compositor {
             return false;
         }
 
-        let leaving_view = self.capture_canonical_view(editor);
+        // 当前树可能有在其他工作区被 `:bc` 关掉后留下的 stale BufferLeaf；
+        // 先清掉再捕获，避免把 dead view 的 focus/selection 存进快照。
+        self.prune_stale_buffer_contents(editor, js.as_deref_mut());
+        // 切工作区等于换“当前编辑器”：和 `Editor::focus` 一样退出 Insert，
+        // 否则自动切回 debug 后继续输入会写进调试源码。
+        editor.enter_normal_mode();
+
+        let Some(leaving_view) = self.capture_canonical_view(editor) else {
+            self.inactive_workspace = Some(other);
+            return false;
+        };
         let Some(editor_component) = self.main_tree.take_editor() else {
             self.inactive_workspace = Some(other);
             return false;
@@ -1274,10 +1292,13 @@ impl Compositor {
         self.inactive_workspace = Some(StoredWorkspace {
             kind: self.active_workspace,
             tree: old_tree,
-            view: leaving_view,
+            view: Some(leaving_view),
         });
         self.active_workspace = target;
         self.pane_labels = None;
+        self.pane_prefix = PanePrefix::None;
+        // 目标树也可能有 stale BufferLeaf（inactive 期间文档被关掉）。
+        self.prune_stale_buffer_contents(editor, js.as_deref_mut());
         self.sync_editor_focus(editor);
         self.sync_layout_cache(js.as_deref_mut());
         true

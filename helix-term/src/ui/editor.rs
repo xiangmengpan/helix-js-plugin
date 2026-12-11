@@ -135,16 +135,24 @@ impl EditorView {
 
         // Set DAP highlights, if needed.
         if let Some(frame) = editor.current_stack_frame() {
-            let dap_line = frame.line.saturating_sub(1);
-            let style = theme.get("ui.highlight.frameline");
-            let line_decoration = move |renderer: &mut TextRenderer, pos: LinePos| {
-                if pos.doc_line != dap_line {
-                    return;
-                }
-                renderer.set_style(Rect::new(inner.x, pos.visual_line, inner.width, 1), style);
-            };
+            // 双工作区下 user tree 也可能在渲染：只给当前帧真正的源文件画执行行，
+            // 否则会在别的文件上按相同行号画出假高亮（gutter 的执行指示也是按 path 判的）。
+            let frame_path = frame
+                .source
+                .as_ref()
+                .and_then(|source| source.path.as_deref());
+            if doc.path().is_some() && frame_path == doc.path() {
+                let dap_line = frame.line.saturating_sub(1);
+                let style = theme.get("ui.highlight.frameline");
+                let line_decoration = move |renderer: &mut TextRenderer, pos: LinePos| {
+                    if pos.doc_line != dap_line {
+                        return;
+                    }
+                    renderer.set_style(Rect::new(inner.x, pos.visual_line, inner.width, 1), style);
+                };
 
-            decorations.add_decoration(line_decoration);
+                decorations.add_decoration(line_decoration);
+            }
         }
 
         let syntax_highlighter =

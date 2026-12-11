@@ -2809,17 +2809,17 @@ fn debug_workspace(
     crate::job::dispatch_blocking(move |editor, compositor, js| match target.as_deref() {
         None | Some("") | Some("toggle") => {
             if !compositor.toggle_debug_workspace(editor, js) {
-                editor.set_status("没有调试工作区（先 :debug-start）");
+                crate::commands::dap::set_workspace_switch_error(editor, compositor);
             }
         }
         Some("user") => {
             if !compositor.switch_to_user(editor, js) {
-                editor.set_status("没有调试工作区（先 :debug-start）");
+                crate::commands::dap::set_workspace_switch_error(editor, compositor);
             }
         }
         Some("debug") => {
             if !compositor.switch_to_debug(editor, js) {
-                editor.set_status("没有调试工作区（先 :debug-start）");
+                crate::commands::dap::set_workspace_switch_error(editor, compositor);
             }
         }
         Some(other) => editor.set_error(format!(

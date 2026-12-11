@@ -719,11 +719,20 @@ struct LaunchEntry {
     cfg: dap_config::LaunchConfig,
 }
 
+/// 工作区切换失败时的提示：区分“没有调试工作区”和“有工作区但当前没有可用的编辑器 view”。
+pub(crate) fn set_workspace_switch_error(editor: &mut Editor, compositor: &Compositor) {
+    if compositor.has_debug_workspace() {
+        editor.set_status("无法切换工作区（没有可用的编辑器 view）");
+    } else {
+        editor.set_status("没有调试工作区（先 :debug-start）");
+    }
+}
+
 /// `space G w`：在 user / debug 工作区之间切换。
 pub fn debug_workspace_toggle(_cx: &mut Context) {
     crate::job::dispatch_blocking(move |editor, compositor, js| {
         if !compositor.toggle_debug_workspace(editor, js) {
-            editor.set_status("没有调试工作区（先 :debug-start）");
+            set_workspace_switch_error(editor, compositor);
         }
     });
 }
