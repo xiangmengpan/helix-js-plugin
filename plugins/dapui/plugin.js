@@ -2658,9 +2658,18 @@ helix.on("dap-session", (payload) => {
 
 helix.on("workspace-change", (payload) => {
   if (!payload) return;
-  if (payload.active === "debug") {
-    // 面板本来就留在 debug tree；回到调试工作区只需要刷新行首标记。
-    refresh_breakpoint_marks();
+  if (payload.active !== "debug") return;
+  // 面板本来就留在 debug tree；回到调试工作区只刷新行首标记。
+  refresh_breakpoint_marks();
+  // 两边都被关掉时按 preset 补回调试布局（有 stop 上下文，或 open_on=start）。
+  if (
+    has_session() &&
+    (T.ctx || cfg().open_on === "start") &&
+    T.panel_id === null &&
+    B.panel_id === null
+  ) {
+    const opened = apply_layout(false);
+    if (opened && cfg().focus_on_auto_open !== true) focus_editor();
   }
 });
 
