@@ -219,35 +219,20 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             "g" => changed_file_picker,
             "a" => code_action,
             "'" => last_picker,
-            // 调试键位菜单（与暂停时的接管表是**同一张表**，见下 `dap_keymap()`；
-            // 有单测 `dap_keymap_matches_space_g` 钉住两者一致）。
-            // **不 sticky**：按完一个动作立刻回到普通模式 —— 否则菜单会一直挂着，
-            // 未绑定的键（j/k/…）被吞掉，感觉"按了 space G 之后什么都动不了"。
-            // `K` = Keys：当前层的**完整**键位表（`:keys` 的键位入口；
-            // which-key 提示里"还有 N 个（:keys 看全部）"就是它）
+            // 调试**会话级**菜单：单步/变量/条件断点等只在暂停时有意义，
+            // 那时 `dap_keymap()` 已经自动接管，不需要在这里重复一遍。
+            // 菜单只留不暂停也要做的动作，which-key 的浮层因此短很多（不挡 dapui/代码）。
+            // **不 sticky**：按完一个动作立刻回到普通模式。
+            // `?` = 完整调试键表（含暂停时才用的单步/变量等）。
             "K" => keys_help,
             "G" => { "Debug" sticky=false
                 "l" => dap_launch,
-                "r" => dap_restart,
+                "w" => debug_workspace_toggle,
+                "b" => dap_toggle_breakpoint,
+                "p" => dap_pause,
+                "S" => dap_sessions,
                 "T" => dap_terminate,
                 "D" => dap_detach,
-                "c" => dap_continue,
-                "p" => dap_pause,
-                "n" => dap_next,
-                "s" => dap_step_in,
-                "o" => dap_step_out,
-                "t" => dap_switch_thread,
-                "f" => dap_switch_stack_frame,
-                "S" => dap_sessions,
-                "b" => dap_toggle_breakpoint,
-                "C-c" => dap_edit_condition,
-                "C-l" => dap_edit_log,
-                "e" => dap_enable_exceptions,
-                "E" => dap_disable_exceptions,
-                "v" => dap_variables,
-                "K" => dap_eval_under_cursor_key,
-                "R" => dap_run_to_cursor_key,
-                "w" => debug_workspace_toggle,
                 "?" => debug_help,
             },
             "w" => { "Window"
@@ -486,9 +471,9 @@ mod dap_keymap_tests {
         root.entries().into_iter().map(|(k, _)| k).collect()
     }
 
-    /// 暂停接管表 ⊆ `space G` 菜单，且菜单只多一个 `l`（launch）。
+    /// `space G` 是精简的会话级菜单；暂停接管表包含它（除 `l`/`w`）。
     #[test]
-    fn dap_keymap_matches_space_g() {
+    fn space_g_menu_is_compact_session_level_menu() {
         let maps = super::default();
         let menu = maps
             .get(&helix_view::document::Mode::Normal)
@@ -499,14 +484,30 @@ mod dap_keymap_tests {
         let space = menu.search(&[space_key]);
         assert!(space.is_some(), "应有 space 前缀");
         let g = space.unwrap().search(&[key!('G')]).expect("space G 存在");
-        let mut paused = keys_of(&super::dap_keymap());
         let mut menu = keys_of(g);
-        // 菜单多 `l`(launch) 与 `w`(workspace toggle)：`w` 不进暂停表，
-        // 否则会抢走 word motion；暂停层是 Pass，`space` 仍能落到普通模式打开菜单。
-        menu.retain(|k| k != "l" && k != "w");
-        paused.sort();
         menu.sort();
-        assert_eq!(paused, menu, "两边键集必须一致（菜单只多 `l`/`w`）");
+        let expected: Vec<String> = ["?", "D", "S", "T", "b", "l", "p", "w"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(menu, expected, "space G 只保留会话级动作");
+
+        // 暂停表是菜单的超集（菜单没有的单步/变量键在暂停时仍可用）。
+        let paused = keys_of(&super::dap_keymap());
+        for key in ["l", "w"] {
+            assert!(
+                !paused.iter().any(|k| k == key),
+                "{key} 只属于菜单，不抢暂停键"
+            );
+        }
+        for key in ["b", "S", "T", "D", "?"] {
+            assert!(paused.iter().any(|k| k == key), "{key} 应在暂停表里");
+        }
+        for key in [
+            "r", "c", "n", "s", "o", "t", "f", "C-c", "C-l", "e", "E", "v", "K", "R",
+        ] {
+            assert!(paused.iter().any(|k| k == key), "暂停时 {key} 应仍可用");
+        }
     }
 
     /// 表本身钉住：删/加键必须是有意的（gdb 式单键，无两键序列）。
