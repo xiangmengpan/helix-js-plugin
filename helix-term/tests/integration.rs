@@ -23,6 +23,7 @@ mod test {
     mod commandline_plugin_render;
     mod commands;
     mod content;
+    mod debug_perspective;
     mod filetree;
     mod folding;
     mod ibuffer;

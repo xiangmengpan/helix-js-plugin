@@ -197,6 +197,11 @@ impl Registry {
             .collect()
     }
 
+    /// 是否至少有一条**已就绪**的会话（调试工作区据此进出，不分配 Vec）。
+    pub fn has_sessions(&self) -> bool {
+        self.inner.values().any(|client| client.is_some())
+    }
+
     pub fn active_id(&self) -> Option<DebugAdapterId> {
         self.current_client_id
     }

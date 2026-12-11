@@ -400,6 +400,23 @@ pub struct Compositor {
     last_debug_paused: bool,
     /// 上一次已通知的内容；focus 变化时触发 on_blur/on_focus 与事件
     last_focused_content: Option<crate::ui::content::ContentId>,
+    /// 调试工作区快照（进入调试时保存，最后一个会话结束后恢复）
+    debug_perspective: Option<DebugPerspective>,
+}
+
+/// 进入调试前的编辑器状态。
+struct DebugPerspective {
+    /// `main_tree.dump()` 的 JSON（恢复时原样交给 `restore`）
+    layout: serde_json::Value,
+    /// 主编辑器（未认领 view）的状态；退出时连文档/光标/滚动一起还原
+    view: Option<SavedEditorView>,
+}
+
+struct SavedEditorView {
+    id: helix_view::ViewId,
+    view: helix_view::view::View,
+    selection: helix_core::Selection,
+    offset: helix_view::view::ViewPosition,
 }
 
 /// 状态栏是否按“聚焦”样式渲染。
@@ -432,6 +449,7 @@ impl Compositor {
             layout_change_stash: None,
             layout_change_batch: false,
             pending_layout_changes: Vec::new(),
+            debug_perspective: None,
         }
     }
 
@@ -1079,6 +1097,163 @@ impl Compositor {
     /// 设置主编辑器（布局树的 id=0 叶子；替换原来的 push EditorView）
     pub fn set_main_editor(&mut self, component: Box<dyn Component>) {
         self.main_tree.set_editor(component);
+    }
+
+    /// 进入调试工作区：保存布局 + 主编辑器 view，然后把布局收拢成单编辑器叶。
+    ///
+    /// **会话级**：只在有调试会话时调用一次；`continue` 不恢复、不重开。
+    /// 用户原来的分屏/终端/面板仍活在 `hidden_panes` / `contents` 里（隐藏），
+    /// 由最后一个会话结束时的 `release_debug_perspective` 恢复。
+    pub fn ensure_debug_perspective(
+        &mut self,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) {
+        if self.debug_perspective.is_some() || !editor.debug_adapters.has_sessions() {
+            return;
+        }
+
+        // 主编辑器是"未被 BufferLeaf 认领的规范 view"。分屏时焦点可能在其他叶，
+        // 但收拢后只有这个 view 会被主编辑器渲染 ⇒ 快照要记住它。
+        let claimed = self.main_tree.claimed_view_ids();
+        // 没有未认领 view 时不要收拢：主编辑器叶会没有东西可画（宁可保持原布局）。
+        let Some(canonical) = editor
+            .tree
+            .views()
+            .find(|(view, _)| !claimed.contains(&view.id))
+            .map(|(view, _)| view.id)
+        else {
+            return;
+        };
+
+        let saved = (|| {
+            let view = editor.tree.try_get(canonical)?.clone();
+            let doc = editor.document(view.doc)?;
+            Some(SavedEditorView {
+                id: canonical,
+                selection: doc.selection(canonical).clone(),
+                offset: doc.view_offset(canonical),
+                view,
+            })
+        })();
+
+        // 用户可能在启动调试前就手动开着 dapui 面板：先关掉，让插件在首次 stop 时
+        // 按调试布局重新打开；否则面板被收拢隐藏后 `T.panel_id` 还指着一个不在树里的 id。
+        self.close_panels_owned_by("dapui", editor, js.as_deref_mut());
+
+        let layout = serde_json::to_value(self.main_tree.dump()).unwrap_or(serde_json::Value::Null);
+
+        self.main_tree.collapse_to_editor();
+        // 旧标签指向已隐藏的叶子 ⇒ 直接作废，别让下一次按键落到看不见的 pane。
+        self.pane_labels = None;
+        self.debug_perspective = Some(DebugPerspective {
+            layout,
+            view: saved,
+        });
+        self.sync_editor_focus(editor);
+        self.sync_layout_cache(js.as_deref_mut());
+    }
+
+    /// 退出调试工作区：关掉调试期间新开的叶，恢复布局与主编辑器 view。
+    ///
+    /// 幂等：没有快照时是 no-op。恢复失败只记日志，不 panic、不强行关用户文档。
+    pub fn release_debug_perspective(
+        &mut self,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) {
+        let Some(saved) = self.debug_perspective.take() else {
+            return;
+        };
+        if editor.debug_adapters.has_sessions() {
+            // 还有别的会话：把快照放回去，等最后一个会话结束再恢复。
+            self.debug_perspective = Some(saved);
+            return;
+        }
+
+        // 1) 当前树里非 0 的叶子只可能是调试期间新开的（原布局的叶子已被收拢隐藏）。
+        self.close_debug_leaves(editor, js.as_deref_mut());
+
+        // 2) 布局几何 / 浮窗 / 堆叠 / dock 回到进入前。
+        if let Err(err) = self.main_tree.restore(&saved.layout) {
+            log::warn!("debug perspective: 恢复布局失败: {err}");
+        }
+
+        // 3) 主编辑器 view 的文档 / 光标 / 滚动。
+        if let Some(view) = saved.view {
+            let view_id = view.id;
+            let doc_id = view.view.doc;
+            if editor.tree.contains(view_id) {
+                if editor.documents.contains_key(&doc_id) {
+                    *editor.tree.get_mut(view_id) = view.view;
+                    if let Some(doc) = editor.document_mut(doc_id) {
+                        doc.set_selection(view_id, view.selection);
+                        doc.set_view_offset(view_id, view.offset);
+                    }
+                }
+                editor.tree.focus = view_id;
+            }
+        }
+
+        self.sync_editor_focus(editor);
+        self.sync_layout_cache(js);
+    }
+
+    /// 关闭指定插件属主的面板（用于进入调试前重置 dapui 的旧面板）。
+    fn close_panels_owned_by(
+        &mut self,
+        owner: &str,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) {
+        use crate::ui::plugin_panel::PluginPanel;
+        let leaves: Vec<u64> = self
+            .main_tree
+            .leaf_ids()
+            .into_iter()
+            .filter(|id| *id != 0)
+            .filter(|id| {
+                self.main_tree
+                    .content_entry_of(*id)
+                    .and_then(|entry| entry.owner.as_deref())
+                    == Some(owner)
+            })
+            .collect();
+        for leaf in leaves {
+            if let Some(panel) = self
+                .main_tree
+                .component(leaf)
+                .and_then(|c| c.as_any().downcast_ref::<PluginPanel>())
+            {
+                helix_js::close_panel_state(panel.id());
+            }
+            self.close_leaf_clean(editor, leaf, js.as_deref_mut());
+        }
+    }
+
+    /// 关闭调试工作区树里所有非主编辑器叶（面板先清 JS 状态，buffer 叶同步关 view）。
+    fn close_debug_leaves(
+        &mut self,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) {
+        use crate::ui::plugin_panel::PluginPanel;
+        let leaves: Vec<u64> = self
+            .main_tree
+            .leaf_ids()
+            .into_iter()
+            .filter(|id| *id != 0)
+            .collect();
+        for leaf in leaves {
+            if let Some(panel) = self
+                .main_tree
+                .component(leaf)
+                .and_then(|c| c.as_any().downcast_ref::<PluginPanel>())
+            {
+                helix_js::close_panel_state(panel.id());
+            }
+            self.close_leaf_clean(editor, leaf, js.as_deref_mut());
+        }
     }
 
     /// 把活动叶子按方向切分，新叶子挂 component（new_first=false：右/下侧）；返回新叶子 id

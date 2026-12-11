@@ -887,6 +887,10 @@ impl Application {
     /// 返回 true 表示消费了事件（调用方据此决定是否强制重绘）。
     /// 幂等：drain 到空队列，重复调用为 no-op。
     fn pump_term_events(&mut self) -> bool {
+        // 调试工作区：有会话就进入（先把布局收拢，dapui 本轮才可能开面板）。
+        // 用**会话级**判断而不是事件：spawn 失败/多会话/重启都不会漏掉恢复。
+        self.compositor
+            .ensure_debug_perspective(&mut self.editor, self.js_host.as_deref_mut());
         // 局部键位回收：buffer 关闭后它那层 `buffer:` scope 不能留给下一个同 id 文档。
         // 只在确实有局部 buffer 键位时才做（绝大多数会话没有，省掉每帧遍历）。
         if self
@@ -1017,6 +1021,9 @@ impl Application {
             ) {
                 self.editor.set_error(err.to_string());
             }
+            // 最后一个会话已结束 ⇒ 恢复进入调试前的布局/视图（dapui 的关闭请求已应用）。
+            self.compositor
+                .release_debug_perspective(&mut self.editor, self.js_host.as_deref_mut());
             self.drain_native_commands();
             self.apply_option_writes();
             self.reconcile_language_overlays(false);
@@ -1155,6 +1162,9 @@ impl Application {
         ) {
             self.editor.set_error(err.to_string());
         }
+        // 最后一个会话已结束 ⇒ 恢复进入调试前的布局/视图（dapui 的关闭请求已应用）。
+        self.compositor
+            .release_debug_perspective(&mut self.editor, self.js_host.as_deref_mut());
         self.drain_native_commands();
         self.apply_option_writes();
         self.reconcile_language_overlays(false);

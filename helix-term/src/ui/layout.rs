@@ -95,6 +95,12 @@ pub struct LayoutTree {
     /// rail(侧栏轨道)叶子:恒为 root 的直接子叶(H 分屏边缘侧,占全高)。
     /// 不参与分裂/换位/最小化/放大等窗口操作;窗口操作只发生在 main 子树。
     rail: Option<u64>,
+    /// 调试工作区收拢时暂时移出树、但**保留 pane id** 的内容。
+    ///
+    /// 与普通隐藏内容（只留在 `contents`）的区别：这里保留「原来在哪个 pane」，
+    /// `restore(dump)` 才能按 dump 把它们挂回原位置；`claimed_view_ids` 也要
+    /// 把其中的 BufferLeaf view 算进来，避免主编辑器重复渲染。
+    hidden_panes: std::collections::HashMap<u64, ContentId>,
 }
 
 /// 堆叠组(阶段②)。
@@ -284,6 +290,7 @@ impl Default for LayoutTree {
             fixed: Default::default(),
             dock: None,
             rail: None,
+            hidden_panes: Default::default(),
             leaf_rects: Default::default(),
             group_rects: Default::default(),
             rects_dirty: false,
@@ -897,8 +904,16 @@ impl LayoutTree {
     }
 
     /// 当前未被任何 pane 挂载的内容 id。
+    ///
+    /// 调试工作区收拢时移出的原 pane 仍算「有归属」（在 `hidden_panes` 旁表里），
+    /// 不能出现在 ibuffer 的隐藏内容列表中，否则用户可能把原终端/面板销毁掉。
     pub fn hidden_content_ids(&self) -> Vec<ContentId> {
-        self.contents.hidden(&self.pane_content)
+        if self.hidden_panes.is_empty() {
+            return self.contents.hidden(&self.pane_content);
+        }
+        let mut attached = self.pane_content.clone();
+        attached.extend(self.hidden_panes.iter().map(|(id, cid)| (*id, *cid)));
+        self.contents.hidden(&attached)
     }
 
     /// 某叶子的组件类型名(取末段,如 `PluginTerminal`/`PluginPanel`/`EditorView`)。
@@ -1048,6 +1063,9 @@ impl LayoutTree {
         }
         // 关闭浮动 pane：残留槽位会让事件路由指向已删叶子 → 全部 Ignored → 程序僵死
         self.floats.retain(|f| f.id != id);
+        if self.dock == Some(id) {
+            self.dock = None;
+        }
         // 堆叠：摘掉成员；锚被摘则换 key，剩 1 个则解散（该成员恢复为普通 pane）
         self.stack_remove_member(id);
         // 最小化条目：被关掉的叶子、以及已经空了的组条目都清掉
@@ -1888,7 +1906,13 @@ impl LayoutTree {
     /// 连同它占的分支一起收敛;全部叶子都没了则报错(不把树搞空)。
     pub fn restore(&mut self, dump: &serde_json::Value) -> anyhow::Result<()> {
         use std::collections::HashSet;
-        let live: HashSet<u64> = self.pane_content.keys().copied().collect();
+        let live: HashSet<u64> = self
+            .pane_content
+            .iter()
+            .chain(self.hidden_panes.iter())
+            .filter(|(_, cid)| self.contents.get(**cid).is_some())
+            .map(|(pane, _)| *pane)
+            .collect();
 
         fn parse(node: &serde_json::Value, live: &HashSet<u64>) -> Option<LayoutNode> {
             match node.get("type").and_then(|t| t.as_str()) {
@@ -2014,6 +2038,11 @@ impl LayoutTree {
             .and_then(|v| live_of(Some(v)))
             .unwrap_or(first);
         self.zoomed = live_of(dump.get("zoomed").and_then(|v| v.as_u64()));
+        // 底部停靠叶：老 dump 没有这个字段 ⇒ None。只接受仍存在的叶子。
+        self.dock = dump
+            .get("dock")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| live_of(Some(v)));
         // minimized 老 dump 是单个数字，新 dump 是数组 —— 两种都吃
         let min_ids: Vec<u64> = match dump.get("minimized") {
             Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_u64()).collect(),
@@ -2024,6 +2053,21 @@ impl LayoutTree {
             .into_iter()
             .filter(|id| find_node(&self.root, *id).is_some())
             .collect();
+
+        // 调试工作区收拢时移出的 pane：dump 重建后把内容挂回 pane_content。
+        // 不在 dump 里的（调试期间新开/用户又关掉的）继续留在旁表，等下一次 restore。
+        let hidden = std::mem::take(&mut self.hidden_panes);
+        for (id, cid) in hidden {
+            if self.contents.get(cid).is_none() {
+                // 插件重载/内容销毁后旁表可能指向死 id：直接丢掉，别挂回去。
+                continue;
+            }
+            if find_node(&self.root, id).is_some() {
+                self.pane_content.insert(id, cid);
+            } else {
+                self.hidden_panes.insert(id, cid);
+            }
+        }
         Ok(())
     }
 
@@ -2088,7 +2132,41 @@ impl LayoutTree {
             floats: self.floats.clone(),
             stacks: self.stacks.values().cloned().collect(),
             leafs,
+            dock: self.dock,
         }
+    }
+
+    /// 把布局收拢成**单个主编辑器叶**（调试工作区用）。
+    ///
+    /// 只改树结构，**不销毁** `pane_content` / `contents`：原来的终端、面板、
+    /// BufferLeaf 仍然活着，只是暂时不在树里；`restore(dump)` 会按 `live` 把它们
+    /// 重建回原来的位置（现存逻辑就是按 `pane_content.keys()` 判断存活）。
+    pub fn collapse_to_editor(&mut self) {
+        // 把非编辑器叶的「pane id -> 内容」搬进旁表：它们不再参与渲染/命中/关闭，
+        // 但 restore 仍能按 dump 的重建路径把它们挂回去。
+        let hidden: Vec<(u64, ContentId)> = self
+            .pane_content
+            .iter()
+            .filter(|(id, _)| **id != 0)
+            .map(|(id, cid)| (*id, *cid))
+            .collect();
+        for (id, cid) in hidden {
+            self.pane_content.remove(&id);
+            self.hidden_panes.insert(id, cid);
+        }
+
+        self.root = LayoutNode::Leaf { id: 0 };
+        self.active = 0;
+        self.zoomed = None;
+        self.floats.clear();
+        self.stacks.clear();
+        self.minimized.clear();
+        self.fixed.clear();
+        self.rail = None;
+        self.dock = None;
+        self.leaf_rects.clear();
+        self.group_rects.clear();
+        self.rects_dirty = true;
     }
 
     /// 渲染：每个叶子在自己的矩形里渲染组件；缩放时只有被缩放的叶子渲染；
@@ -2493,13 +2571,13 @@ impl LayoutTree {
     /// 所有 BufferLeaf 叶子持有的 view id（EditorView 渲染需排除，防双画）。
     pub fn claimed_view_ids(&self) -> Vec<helix_view::ViewId> {
         use crate::ui::buffer_leaf::BufferLeaf;
+        // 树内 + 调试工作区收拢时旁表的 BufferLeaf：两者都不能被主 EditorView 重复渲染。
         self.pane_content
-            .keys()
-            .filter(|id| {
-                self.component(**id)
-                    .is_some_and(|c| c.as_any().downcast_ref::<BufferLeaf>().is_some())
-            })
-            .filter_map(|id| self.view_id_of(*id))
+            .values()
+            .chain(self.hidden_panes.values())
+            .filter_map(|cid| self.contents.component(*cid))
+            .filter_map(|c| c.as_any().downcast_ref::<BufferLeaf>())
+            .map(|buffer| buffer.view_id)
             .collect()
     }
 
@@ -2935,6 +3013,9 @@ pub struct LayoutDump {
     pub stacks: Vec<StackGroup>,
     /// 叶子扁平列表（树序；测试/JS 读 fixed 用）
     pub leafs: Vec<LeafInfo>,
+    /// 底部停靠叶（`register_dock_bottom`）。老 dump 没有该字段 ⇒ None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dock: Option<u64>,
 }
 
 /// 叶子信息（dump 的 leafs 元素）
@@ -3985,6 +4066,43 @@ mod rail_tests {
             json["tree"],
             "树形状(含 ratio 与 first/second 次序)"
         );
+    }
+
+    /// 调试工作区：收拢成单编辑器叶后，隐藏的组件仍然活着；restore 能把它们带回来。
+    #[test]
+    fn collapse_to_editor_keeps_hidden_contents_and_restores_dock() {
+        let mut t = base();
+        let a = t
+            .split_side(
+                0,
+                SplitDir::H,
+                false,
+                Box::new(PluginTerminal::new(1, 1, 80)),
+            )
+            .unwrap();
+        let dock = t.register_dock_bottom(Box::new(PluginTerminal::new(2, 2, 80)), 0.3);
+        let json = serde_json::to_value(t.dump()).unwrap();
+        let ids = t.leaf_ids();
+        assert!(t.is_dock(dock));
+
+        t.collapse_to_editor();
+        assert_eq!(t.leaf_ids(), vec![0], "收拢后只剩主编辑器叶");
+        assert!(t.component(a).is_none(), "隐藏的叶子不在树里");
+        assert!(
+            t.hidden_panes.contains_key(&a),
+            "组件必须仍活着（终端 pty / 面板状态不能销毁）"
+        );
+        assert!(t.hidden_panes.contains_key(&dock));
+        assert!(
+            t.hidden_content_ids().is_empty(),
+            "原 pane 仍算有归属，不能进 ibuffer 的隐藏列表"
+        );
+
+        t.restore(&json).unwrap();
+        assert_eq!(t.leaf_ids(), ids, "恢复后叶子集合与树序一致");
+        assert!(t.component(a).is_some(), "隐藏的组件重新挂回");
+        assert!(t.hidden_panes.is_empty(), "旁表已清空");
+        assert!(t.is_dock(dock), "dock 字段随 dump 往返");
     }
 
     /// 堆叠组也要随 dump 往返(否则重启/restore 后堆叠丢失,两个 pane 变回独立)
