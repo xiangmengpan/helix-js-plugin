@@ -1797,7 +1797,9 @@ impl Compositor {
         }
     }
 
-    /// 打开 `C-w c` 内容菜单：隐藏的非 buffer 内容 + 恢复项 + provider。
+    /// 打开 `C-w c` 隐藏内容菜单：本会话隐藏的非 buffer 内容 + 上次会话恢复项。
+    ///
+    /// 插件 provider 的入口在 `space p`，不再混进这个菜单。
     pub fn open_content_menu(&mut self, cx: &mut Context) {
         use crate::ui::content_menu::{ContentMenu, ContentMenuEntry};
         use crate::ui::displayable::ContentKind;
@@ -1822,22 +1824,10 @@ impl Compositor {
             .map(|host| helix_js::content_api::providers(host.state()))
             .unwrap_or_default();
         let restored = crate::ui::content_menu::restored_entries(&self.restored_hidden, &providers);
-        let mut restored_ids = std::collections::HashSet::new();
-        for entry in restored {
-            if let ContentMenuEntry::Restored { provider, .. } = &entry {
-                restored_ids.insert(provider.id.clone());
-            }
-            entries.push(entry);
-        }
-        for provider in providers {
-            if restored_ids.contains(&provider.id) {
-                continue; // 上次会话的恢复项已经占据这个 provider 的菜单位置
-            }
-            entries.push(ContentMenuEntry::Provider(provider));
-        }
+        entries.extend(restored);
         if entries.is_empty() {
             cx.editor
-                .set_status("没有可切换的内容；插件可用 helix.content.register_provider 注册");
+                .set_status("没有隐藏内容；C-w x 可隐藏持久终端（插件 provider 见 space p）");
             return;
         }
         // 内容菜单是模态层：先退出 Pane，否则 Enter/Esc 会被 Pane 路由吞掉。
@@ -1855,18 +1845,6 @@ impl Compositor {
         match entry {
             ContentMenuEntry::Hidden { id, .. } => {
                 self.restore_hidden_content(id, cx.editor, cx.js.as_deref_mut());
-            }
-            ContentMenuEntry::Provider(provider) => {
-                match crate::commands::typed::run_plugin_command(cx, &provider.command, &[]) {
-                    Ok(true) => {}
-                    Ok(false) => cx.editor.set_error(format!(
-                        "provider '{}' 的命令 '{}' 未注册",
-                        provider.id, provider.command
-                    )),
-                    Err(err) => cx
-                        .editor
-                        .set_error(format!("provider '{}' 运行失败: {err}", provider.id)),
-                }
             }
             ContentMenuEntry::Restored { provider, .. } => {
                 let result = crate::commands::typed::run_plugin_command(cx, &provider.command, &[]);

@@ -270,7 +270,9 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             },
             "y" => yank_to_clipboard,
             "Y" => yank_main_selection_to_clipboard,
-            "p" => paste_clipboard_after,
+            // `space p` = 插件 provider 菜单（provider 不存在时回退为原来的
+            // clipboard paste；`space P` 仍是从剪贴板粘贴到选区前）。
+            "p" => provider_picker,
             "P" => paste_clipboard_before,
             "R" => replace_selections_with_clipboard,
             "/" => global_search,

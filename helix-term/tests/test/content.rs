@@ -229,8 +229,8 @@ async fn provider_key_and_menu_are_dynamic() -> anyhow::Result<()> {
     );
     pump(&mut app, "<esc>").await?;
 
-    // 菜单也能列出并运行 provider。
-    pump(&mut app, "<C-p>c").await?;
+    // `space p` provider 菜单也能列出并运行 provider。
+    pump(&mut app, "<space>p").await?;
     pump(&mut app, "<ret>").await?;
     let status = app
         .editor
@@ -240,7 +240,19 @@ async fn provider_key_and_menu_are_dynamic() -> anyhow::Result<()> {
         .unwrap_or_default();
     assert!(
         status.contains("provider-ran"),
-        "内容菜单选择 provider 应运行命令，实际状态: {status:?}"
+        "provider 菜单选择后应运行命令，实际状态: {status:?}"
+    );
+    // provider 已迁走：C-w c 只列隐藏内容，不列 provider。
+    pump(&mut app, "<C-p>c").await?;
+    let status = app
+        .editor
+        .status_msg
+        .as_ref()
+        .map(|(text, _)| text.to_string())
+        .unwrap_or_default();
+    assert!(
+        status.contains("没有隐藏内容"),
+        "C-w c 不应再列 provider，实际状态: {status:?}"
     );
     Ok(())
 }

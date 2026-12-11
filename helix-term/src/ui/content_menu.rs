@@ -1,5 +1,6 @@
-//! `C-w c` 内容菜单：列出隐藏的非 buffer 内容与已注册 provider。
+//! `C-w c` 隐藏内容菜单：列出本会话隐藏的非 buffer 内容与上次会话恢复项。
 //!
+//! provider 入口已迁到 `space p`；本菜单只负责隐藏内容的挂回。
 //! 只做选择/转发；真正的 attach/focus/命令执行由 `Compositor` 完成。
 
 use helix_view::graphics::{CursorKind, Rect};
@@ -20,7 +21,6 @@ pub enum ContentMenuEntry {
         title: String,
         kind: ContentKind,
     },
-    Provider(ContentProviderInfo),
     /// 上次会话留下的隐藏内容描述符：没有 live ContentId，选中时跑 provider 命令
     /// 创建全新内容。`kind`/`title` 仅用于菜单文案。
     Restored {
@@ -36,14 +36,6 @@ impl ContentMenuEntry {
             ContentMenuEntry::Hidden { title, kind, .. } => {
                 format!("◌  {} · {}", kind.as_str(), title)
             }
-            ContentMenuEntry::Provider(p) => format!(
-                "+  {} · {}{}",
-                p.kind,
-                p.title,
-                p.default_key
-                    .map(|c| format!("  (C-w {c})"))
-                    .unwrap_or_default()
-            ),
             ContentMenuEntry::Restored {
                 provider,
                 kind,

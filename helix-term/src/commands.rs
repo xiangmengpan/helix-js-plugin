@@ -527,6 +527,7 @@ impl MappableCommand {
         file_explorer_in_current_directory, "Open file explorer at current working directory",
         code_action, "Perform code action",
         buffer_picker, "Open buffer picker",
+        provider_picker, "Open provider menu (plugin content entrypoints)",
         jumplist_picker, "Open jumplist picker",
         symbol_picker, "Open symbol picker",
         syntax_symbol_picker, "Open symbol picker from syntax information",
@@ -3820,6 +3821,60 @@ fn buffer_picker(cx: &mut Context) {
         });
         Some((meta.id.into(), lines))
     });
+    cx.push_layer(Box::new(overlaid(picker)));
+}
+
+/// `space p`：列出插件注册的 provider，Enter 执行它声明的命令。
+///
+/// provider 不是 buffer；它只是“可打开内容”的入口名片。没有 provider 时回退到
+/// 原来的 `space p`（从系统剪贴板粘贴），避免空插件环境丢键。
+fn provider_picker(cx: &mut Context) {
+    use helix_js::content_api::ContentProviderInfo;
+
+    let providers = cx
+        .js
+        .as_deref()
+        .map(|host| helix_js::content_api::providers(host.state()))
+        .unwrap_or_default();
+    if providers.is_empty() {
+        paste_clipboard_after(cx);
+        return;
+    }
+
+    let columns = [
+        PickerColumn::new("provider", |p: &ContentProviderInfo, _| {
+            p.title.clone().into()
+        })
+        .with_filter_text(|p: &ContentProviderInfo, _| {
+            Cell::from(format!("{} {} {} {}", p.id, p.title, p.kind, p.command))
+        }),
+        PickerColumn::new("kind", |p: &ContentProviderInfo, _| p.kind.clone().into()),
+        PickerColumn::new("key", |p: &ContentProviderInfo, _| {
+            p.default_key
+                .map(|c| format!("C-w {c}"))
+                .unwrap_or_else(|| "-".to_string())
+                .into()
+        }),
+        PickerColumn::new("command", |p: &ContentProviderInfo, _| {
+            p.command.clone().into()
+        }),
+    ];
+
+    let picker = Picker::new(columns, 0, providers, (), |cx, provider, _action| {
+        match crate::commands::typed::run_plugin_command(cx, &provider.command, &[]) {
+            Ok(true) => {}
+            Ok(false) => cx.editor.set_error(format!(
+                "provider '{}' 的命令 '{}' 未注册",
+                provider.id, provider.command
+            )),
+            Err(err) => cx
+                .editor
+                .set_error(format!("provider '{}' 运行失败: {err}", provider.id)),
+        }
+    })
+    .with_title("providers")
+    .truncate_start(false);
+
     cx.push_layer(Box::new(overlaid(picker)));
 }
 

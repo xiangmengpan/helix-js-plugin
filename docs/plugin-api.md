@@ -309,9 +309,9 @@ helix.statusline_segment("dap", ctx);   // → 段函数结果，原样当段用
 ### 内容协议（Phase C）
 
 Phase B 把内容协议变成真正的 `pane -> ContentId` 内容表：`C-w b/c/q/x/X` 分别放入
-buffer、打开内容菜单、关闭 pane、隐藏持久内容、销毁非 buffer 内容；核心不硬编码 `C-w g`/`C-w t`，
+buffer、打开隐藏内容菜单、关闭 pane、隐藏持久内容、销毁非 buffer 内容；核心不硬编码 `C-w g`/`C-w t`，
 terminal/filetree 通过 `helix.content.register_provider({id,title,kind,default_key,command})`
-注册 provider，未加载时对应键和菜单项不存在。`:pane-close`（关闭）/`:content-hide`（隐藏）/`:content-close`（销毁）与 `:bc`
+注册 provider，未加载时对应键和 `space p` 菜单项不存在。`:pane-close`（关闭）/`:content-hide`（隐藏）/`:content-close`（销毁）与 `:bc`
 严格区分。
 
 Phase C 把内容表暴露给 JS：`helix.pane.content()` 查询当前内容，
@@ -909,7 +909,8 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 | `C-w b` | 把当前 buffer 放进活动 pane（替换内容；旧 buffer 只关 View） |
 | `C-w q` | 关闭 pane：buffer 关 View，终端/面板销毁 |
 | `C-w o` | 最小化其它 pane（仅保留当前；`z` 还原） |
-| `C-w c` | Picker 风格内容菜单（输入过滤）：`◌` 本会话隐藏内容 · `+` provider · `↺` 上次会话恢复项 |
+| `C-w c` | Picker 风格隐藏内容菜单（输入过滤）：`◌` 本会话隐藏内容 · `↺` 上次会话恢复项 |
+| `space p` | provider 菜单：列出插件注册的可打开内容，Enter 执行其命令 |
 | `C-w x` | 隐藏支持隐藏的内容（目前仅原生终端）；buffer 用 `C-w q` 关 View，panel 拒绝 |
 | `C-w X` | 销毁非 buffer 内容；buffer 拒绝并提示 `:bc` |
 
@@ -932,11 +933,13 @@ helix.content.register_provider({
 });
 ```
 
-- 只有插件加载后才存在对应默认键和菜单项；未加载 => 键不绑定、菜单不出现。
+- 只有插件加载后才存在对应默认键和 `space p` 菜单项；未加载 => 键不绑定、菜单不出现。
 - `id` 重复、`default_key` 与其它 provider 冲突、占用核心 Pane 键都会 throw。
 - `helix.content.unregister_provider(id)` 注销自己的 provider。
 - `helix.content.providers()` 返回当前 provider 列表。
 - 插件卸载按 owner 自动回收 provider；已打开的内容按内容 owner 清理。
+- `space p` 原本是 `paste_clipboard_after`：有 provider 时打开 provider 菜单，
+  没有 provider 时回退为剪贴板粘贴；`space P` 仍是 `paste_clipboard_before`。
 
 #### JS 查询/切换（Phase C）
 
@@ -2909,10 +2912,10 @@ helix.pane.minimize(g.id, true); // 整组折成底部一条横条，兄弟占�
 - `pane.list()` 里组条目的 `kind` 是 `"group"`、`place` 是 `"group"`，带 `children`（直接子节点）
   与 `leaves`（组内全部叶子）以及 `area`（包围盒，与鼠标坐标同一坐标系）。
 - 键盘：Pane 模式里 `d`/`v` 切**当前窗口**（水平/垂直），`D`/`R` 在**整个区域**上切（新窗贴底边/右边）。
-- 内容：`b` 把当前 buffer 放进活动 pane，`c` 打开内容菜单，`x` 关闭 pane（buffer 只关
+- 内容：`b` 把当前 buffer 放进活动 pane，`c` 打开隐藏内容菜单，`x` 关闭 pane（buffer 只关
   View，持久终端/面板隐藏），`X` 销毁非 buffer 内容（buffer 拒绝并提示 `:bc`）。
   核心不硬编码 `g`/`t`；filetree/terminal 插件通过 `helix.content.register_provider`
-  声明默认键，未加载时对应键不存在。
+  声明默认键和 `space p` 菜单项，未加载时对应键不存在。
 - 现成命令（内置 terminal 插件）：`:hterm-root` = 底部**整宽**终端，`:vterm-root` = 右侧**整高**终端
   （都是 `open_terminal({..., at:"root"})`）。想一键化在 `plugins/init.js` 里加一行
   `helix.map("normal", "space-t", "hterm-root")`。
