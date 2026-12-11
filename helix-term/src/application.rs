@@ -402,11 +402,22 @@ impl Application {
         // `helix.get_option` 的同步数据源：`editor` 段 JSON 快照。
         js_host.cache_config(&serde_json::to_string(&config.load().editor)?);
 
-        // 隐藏内容描述符：必须在插件加载之后（provider 已注册）读取。
-        // 只恢复“菜单入口”，不恢复终端屏幕/面板内部状态。
-        // integration 构建跳过：与插件加载同理，不能读开发机的真实 data dir 污染测试。
+        // 跨重启隐藏恢复已删除：旧描述符文件只做一次改名，后续启动不再读取。
+        // integration 构建跳过：不能碰开发机的真实 data dir。
         #[cfg(not(feature = "integration"))]
-        compositor.load_hidden_content_state(Some(&js_host));
+        {
+            let legacy = helix_loader::data_dir().join("hidden-content.json");
+            if legacy.exists() {
+                let backup = legacy.with_extension("json.bak");
+                if let Err(err) = std::fs::rename(&legacy, &backup) {
+                    log::warn!(
+                        "hidden-content: 旧文件改名失败 {} -> {}: {err}",
+                        legacy.display(),
+                        backup.display()
+                    );
+                }
+            }
+        }
 
         if args.load_tutor {
             let path = helix_loader::runtime_file(Path::new("tutor"));

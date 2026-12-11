@@ -6,7 +6,6 @@ pub mod content_menu;
 pub mod displayable;
 mod document;
 pub(crate) mod editor;
-pub mod hidden_state;
 mod info;
 pub mod js_picker;
 pub mod js_surface;

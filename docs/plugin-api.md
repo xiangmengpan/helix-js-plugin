@@ -909,7 +909,7 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 | `C-w b` | 把当前 buffer 放进活动 pane（替换内容；旧 buffer 只关 View） |
 | `C-w q` | 关闭 pane：buffer 关 View，终端/面板销毁 |
 | `C-w o` | 最小化其它 pane（仅保留当前；`z` 还原） |
-| `C-w c` | Picker 风格隐藏内容菜单（输入过滤）：`◌` 本会话隐藏内容 · `↺` 上次会话恢复项 |
+| `C-w c` | Picker 风格隐藏内容菜单（输入过滤）：只列 `◌` 本会话隐藏内容 |
 | `space p` | provider 菜单：列出插件注册的可打开内容，Enter 执行其命令 |
 | `C-w x` | 隐藏支持隐藏的内容（目前仅原生终端）；buffer 用 `C-w q` 关 View，panel 拒绝 |
 | `C-w X` | 销毁非 buffer 内容；buffer 拒绝并提示 `:bc` |
@@ -1028,59 +1028,22 @@ helix.on("content-open", (doc, ev) => {
 
 隐藏内容可通过 `C-w c` 搜索并选择（`◌` 项）重新挂回活动 pane；活动 pane 是主编辑器时会先切一个新 pane。
 
-#### 隐藏内容跨重启：只恢复“入口”，不恢复现场
+#### 隐藏内容的生命周期
 
-隐藏的 **provider 内容**（如 filetree / terminal）会把一个**描述符**写到
-`<data_dir>/hidden-content.json`（通常 `~/.local/share/helix/hidden-content.json`）：
+隐藏内容只在**当前会话**有效：
 
-```json
-{
-  "version": 2,
-  "sessions": {
-    "12345-1760000000000-0": [
-      { "provider": "filetree", "kind": "panel", "title": "panel 3" },
-      { "provider": "terminal", "kind": "terminal", "title": "zsh" }
-    ]
-  }
-}
-```
-
-每个进程只写自己的 session 分组，启动时合并所有分组；旧 v1 平表会作为
-`legacy` 分组合并读取。读改写带短文件锁，避免两个 app 同时隐藏/恢复时后写覆盖前写。
-
-**恢复的是什么：**
-
-- 重启并加载插件后，`C-w c` 菜单里会出现 `↺ <kind> · <title>  (上次会话)` 项；
-  选中它等价于重新执行该 provider 的命令（`:filetree` / `:hterm` 等）。
-- 菜单入口保留上次隐藏时的 kind/标题用于辨认；provider 仍注册且命令存在时才会出现。
-
-**明确不恢复什么：**
-
-- 不恢复 `ContentId`、pane 位置/尺寸、焦点或布局。
-- 不恢复终端屏幕、scrollback、pty 进程、shell 历史或工作目录。
-- 不恢复面板内部状态（filetree 展开目录、滚动位置、过滤条件等）。
-- 不恢复 buffer/editor/picker 内容；buffer 的 canonical 状态始终是 bufferline/Document。
-
-**写入与清理：**
-
-- 只在隐藏/显示/销毁等变更点写盘（不在渲染或每帧路径写）。
-- 只有 owner 能匹配到“已注册 + 有命令”的 provider 的内容才写；
-  `buffer` / `editor` / `picker` 永不写。
-- 按 provider 去重：同一个 provider 的多个隐藏实例只保留第一个描述符。
-- 内容被重新显示、`C-w X` 销毁或对应 provider 被打开后，本会话会标记为
-  已消费，并从所有 session 分组移除；
-  provider 插件卸载时也会清掉不再有恢复入口的描述符；空状态删除文件。
-  没有 JS 宿主时跳过写盘。
-- 未注册的 provider 在启动时记 warn 后跳过；不会崩溃。文件损坏/版本不认识时
-  按空状态处理，同样只记 warn。
+- `C-w x` / `:content-hide` 把内容从布局摘下来，组件与 pty 保留；
+- `C-w c` 列出当前存活的隐藏内容，选中后挂回活动 pane；
+- 重启后隐藏内容不恢复：不写描述符、不读旧状态，终端 pty 也不会回来。
+- 旧版本留下的 `<data_dir>/hidden-content.json` 会在启动时改名为
+  `hidden-content.json.bak`，不再参与任何逻辑。
 
 #### 限制
 
 - 内容不能跨 pane 共享；一个 `ContentId` 同一时间只挂一个 pane。
   需要“同一个 buffer 出现在多个 pane”时用 `helix.pane.set_buffer`：它建**独立
   View**，不是共享 `ContentId`。
-- 跨重启只恢复 provider 菜单入口；终端/面板现场状态不跨会话。
-- 同一个 provider 的多个隐藏实例跨重启后会收敛成一个恢复入口。
+- 隐藏内容只在当前会话有效，重启后不恢复。
 - `content` 已可通过统一对象模型取得稳定引用。
 - 终端网格、编辑器文本区仍未暴露给 JS 绘制。
 

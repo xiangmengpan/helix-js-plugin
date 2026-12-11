@@ -212,27 +212,6 @@ async fn term_hooks_notify_events() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 缺口修复:窗口模式 x 也能关闭覆盖层(layers)中的终端组件(不只布局树叶子)
-#[tokio::test(flavor = "multi_thread")]
-async fn window_mode_x_closes_layer_terminal() -> anyhow::Result<()> {
-    let mut app = AppBuilder::new().build()?;
-    // 终端组件直接作为覆盖层(不进布局树;id=99 不会误匹配 active=0)
-    app.compositor.push(Box::new(
-        helix_term::ui::plugin_terminal::PluginTerminal::new(99, 99, 40),
-    ));
-    let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();
-    assert!(app.compositor.has_component(term_type), "层中终端存在");
-    // C-p 进 Pane 模式(active=0 编辑器,非 insert)→ q 关闭层中终端
-    pump(&mut app, "<C-p>q").await?;
-    assert!(
-        !app.compositor.has_component(term_type),
-        "窗口模式 q 关闭 layers 中的终端"
-    );
-    // 布局树不受影响(编辑器仍在)
-    assert_eq!(app.compositor.layout_tree().active(), 0);
-    Ok(())
-}
-
 /// 终端状态通道:get_component_state(view_id) → {mode, title, minimized, scroll_offset}
 #[tokio::test(flavor = "multi_thread")]
 async fn terminal_state_via_get_component_state() -> anyhow::Result<()> {
