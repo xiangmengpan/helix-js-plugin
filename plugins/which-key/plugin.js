@@ -24,6 +24,12 @@ helix.define_config("which-key", {
     options: ["popup", "box", "line", "status"],
     doc: "popup=居中浮层+分页(默认,LazyVim 风格) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏",
   },
+  debug_workspace_mode: {
+    type: "enum",
+    default: "status",
+    options: ["popup", "box", "line", "status"],
+    doc: "在 debug 工作区里强制使用的提示形态（默认 status：dapui/代码区已占满，提示只写状态栏）",
+  },
   max_lines: { type: "number", default: 18, doc: "box 模式最多几行(0=不限);popup 模式不截断（分页显示全部）" },
   popup_width: { type: "number", default: 98, doc: "popup 模式浮层总宽度上限(含边框)；会 clamp 到视口" },
   popup_height: { type: "number", default: 18, doc: "popup 模式浮层总高度上限(含边框)；会 clamp 到视口" },
@@ -76,6 +82,7 @@ const DEFAULT_CFG = {
   show_docs: true,
   avoid_panels: true,
   mode: "popup",
+  debug_workspace_mode: "status",
   max_lines: 18,
   popup_width: 98,
   popup_height: 18,
@@ -98,6 +105,16 @@ let SCOPE_CACHE;
 function current_cfg() {
   if (CFG_CACHE) return CFG_CACHE;
   return Object.assign({}, DEFAULT_CFG, helix.get_config("which-key") || {});
+}
+
+/** 当前是否在核心的 debug 工作区。拿不到 layout（旧宿主）时按 false 处理。 */
+function in_debug_workspace() {
+  try {
+    const layout = helix.layout && helix.layout.get ? helix.layout.get() : null;
+    return !!(layout && layout.workspace === "debug");
+  } catch (e) {
+    return false;
+  }
 }
 
 (function () {
@@ -864,6 +881,11 @@ function current_cfg() {
 
   function render_impl(ctx) {
     const cfg = current_cfg();
+    // debug 工作区：右侧 dapui + 底部 Console 已占掉大半屏，前缀菜单的 popup
+    // 一定会盖住代码/dapui；这里自动降级成 status（默认），完整表仍可 `?`/`:keys`。
+    if (in_debug_workspace() && cfg.debug_workspace_mode) {
+      cfg.mode = cfg.debug_workspace_mode;
+    }
     const paused_debug = is_paused_debug_hint(ctx);
     // Debug 的 off/status 策略不画浮层。这里只负责关掉上一个前缀留下的 popup，
     // 然后落到下面统一的 Debug 策略分支；不能让 render_popup 再把它打开。

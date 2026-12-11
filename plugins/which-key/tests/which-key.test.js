@@ -47,6 +47,7 @@ function load(cfg, pane_mode, opts) {
     register_command: (name, fn, doc) => {
       cap.command = { name, fn, doc };
     },
+    layout: o.layout ? { get: () => o.layout } : undefined,
     open_popup: (opts) => {
       cap.popup = opts;
       return 1;
@@ -137,6 +138,8 @@ test('config schema 默认 popup 模式，且声明 popup 尺寸 / popup_positio
   const { schema } = load({}).schema;
   assert.equal(schema.mode.default, 'popup');
   assert.deepEqual(schema.mode.options, ['popup', 'box', 'line', 'status']);
+  assert.equal(schema.debug_workspace_mode.default, 'status');
+  assert.deepEqual(schema.debug_workspace_mode.options, ['popup', 'box', 'line', 'status']);
   assert.equal(schema.popup_width.default, 98);
   assert.equal(schema.popup_height.default, 18);
   assert.equal(schema.popup_width_pct.default, 0);
@@ -311,6 +314,26 @@ test('mode = "status" ⇒ 完全不出浮层({hide:true}),只有状态栏', () =
   const cap = load({ mode: 'status' }, undefined, { pane: { list: () => [] } });
   assert.deepEqual(cap.hint({ title: 'Goto', entries }), { hide: true });
   assert.match(cap.echoes[0], /Goto ▸ d 跳转定义/);
+});
+
+test('debug 工作区：debug_workspace_mode 覆盖 mode；普通工作区仍用 popup', () => {
+  const entries = [{ keys: 'l', doc: 'Launch' }];
+  let cap = load(
+    { mode: 'popup', debug_workspace_mode: 'status' },
+    undefined,
+    { layout: { workspace: 'debug' } },
+  );
+  assert.deepEqual(cap.hint({ title: 'Debug', prefix: 'space G', entries }), { hide: true });
+  assert.match(cap.echoes[0], /Debug ▸ l 启动/, `应只写状态栏: ${cap.echoes}`);
+  assert.equal(cap.popup, null, 'debug 工作区不应打开浮层');
+
+  cap = load(
+    { mode: 'popup', debug_workspace_mode: 'status' },
+    undefined,
+    { layout: { workspace: 'user' } },
+  );
+  cap.hint({ title: 'Debug', prefix: 'space G', entries });
+  assert.ok(cap.popup, '普通工作区仍应走 popup');
 });
 
 test('position 取自配置;没有 entries 时返回 null', () => {
