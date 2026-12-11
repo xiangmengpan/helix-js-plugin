@@ -3214,9 +3214,10 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
   闸门在 `Document::apply`（命令编辑 / 插件 `doc.insert` / LSP code action 全覆盖）+ `:write`。
   调试联动：`setup.plugins.dapui readonly_on_stop = "off"|"doc"|"all"`（继续/结束时自动解除，
   只撤销自己置的那次，不会解开你手动的只读）。JS 侧对应 `helix.set_readonly(on, all?)`。
-- **调试工作区（核心）**：有调试会话时，核心会把布局收拢成「主编辑器 + dapui」，
-  整个会话期间保持不动；最后一个会话结束后恢复进入前的布局、焦点、主编辑器文档/光标/滚动。
-  这是**会话级**行为，不再由 dapui 在每次 `continue` 时恢复布局（旧 `perspective` 已删除）。
+- **调试工作区（核心，双布局树）**：调试会话使用独立的 debug 布局树，原 user 布局树**保留**；
+  `:debug-workspace`（或 `space G w`）在两者间切换，各自记住主编辑器文档/光标/滚动。
+  停止时若人在 user 布局，会先切回 debug 再跳源码；最后一个会话结束后收掉 debug 树，
+  回到 user（分屏、终端、面板、文档都原样恢复）。旧 dapui 的 stop 级 `perspective` 已删除。
 ##### 自定义调试键：`setup.keys.debug`（legacy `[keys.debug]`）
 
 调试键表（暂停时接管的那一张）现在**可以用配置覆盖**——语法与 `setup.keys.normal`
@@ -3918,6 +3919,7 @@ helix.pane.move_into(id, {at?, dir?, size?})     // 事后修形:把 pane/整组
                                                  // at: "root"(缺省)/"active"/组 id;dir: bottom(缺省)/top/left/right
                                                  // size: **绝对单元格数**(缺省 10);拒绝搬 rail/dock/根组
 helix.pane.focus_panel(id)                      // **面板实例 id**(open_panel 的返回值)
+                                                 // 面板在 inactive 的 debug 工作区时，自动切过去再聚焦
 helix.layout.get()                              // {tree, active, zoomed} | null
 helix.layout.restore(layoutObj)                 // 仅写缓存
 // ── 文档/构建期常见但此前漏记的(本次对账补上)──
