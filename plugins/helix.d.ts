@@ -899,6 +899,7 @@ type EventPayload =
 type EventName =
   | "startup"
   | "layout-change"
+  | "workspace-change"
   | "save"
   | "mode-change"
   | "cwd-change"
@@ -1239,6 +1240,8 @@ interface Helix {
   on(event: "startup", fn: (doc: Doc, payload: EventStartup) => void): void;
   /** `layout-change` 的形状恒定:`kind` 缺省时是 **null**(不是"没有第一参"),`doc` 恒在第二参;第三参是具名 payload。 */
   on(event: "layout-change", fn: (kind: string | null, doc: Doc, payload: EventLayoutChange) => void): void;
+  /** `workspace-change`: user/debug 工作区切换（dapui 据此应用/暂停调试布局）。 */
+  on(event: "workspace-change", fn: (payload: { active: "user" | "debug"; debug_exists: boolean }) => void): void;
   /** `save`:文档已保存(`:w`) */
   on(event: "save", fn: (doc: Doc, payload: EventDoc) => void): void;
   /** `mode-change`:`mode` = normal | insert | select */
@@ -2098,6 +2101,7 @@ interface Helix {
   };
   /** 布局序列化 */
   layout: {
+    /** 当前布局快照；额外带 `workspace: "user" | "debug"`。 */
     get(): unknown;
     restore(layout: unknown): void;
     /** 把当前布局存成命名会话(还没渲染过一帧 → 抛错) */

@@ -1132,6 +1132,20 @@ impl Compositor {
                 .is_some_and(|w| w.kind == WorkspaceKind::Debug)
     }
 
+    /// 工作区切换/创建/销毁后通知插件（dapui 据此应用/暂停调试布局）。
+    fn emit_workspace_change(&self, editor: &mut Editor) {
+        editor.emit_dap_event(
+            "workspace-change",
+            serde_json::json!({
+                "active": match self.active_workspace {
+                    WorkspaceKind::User => "user",
+                    WorkspaceKind::Debug => "debug",
+                },
+                "debug_exists": self.has_debug_workspace(),
+            }),
+        );
+    }
+
     /// 捕获 active 树的**规范 view**（未被 BufferLeaf 认领的那个）的文档/光标/滚动。
     fn capture_canonical_view(&self, editor: &Editor) -> Option<SavedEditorView> {
         let claimed = self.main_tree.claimed_view_ids();
@@ -1213,6 +1227,7 @@ impl Compositor {
         self.pane_prefix = PanePrefix::None;
         self.sync_editor_focus(editor);
         self.sync_layout_cache(js.as_deref_mut());
+        self.emit_workspace_change(editor);
     }
 
     /// 切到原工作区。没有调试工作区时返回 false。
@@ -1301,6 +1316,7 @@ impl Compositor {
         self.prune_stale_buffer_contents(editor, js.as_deref_mut());
         self.sync_editor_focus(editor);
         self.sync_layout_cache(js.as_deref_mut());
+        self.emit_workspace_change(editor);
         true
     }
 
@@ -1335,6 +1351,7 @@ impl Compositor {
         self.main_tree.clear_external_claimed();
         self.sync_editor_focus(editor);
         self.sync_layout_cache(js);
+        self.emit_workspace_change(editor);
     }
 
     /// 关闭指定插件属主的面板（用于进入调试前重置 dapui 的旧面板）。
@@ -3477,7 +3494,17 @@ impl Compositor {
     pub(crate) fn sync_layout_cache(&mut self, mut js: Option<&mut helix_js::host::JsHost>) {
         self.sync_panes_cache(js.as_deref_mut());
         let dump = self.main_tree.dump();
-        let json = serde_json::to_string(&dump).unwrap_or_default();
+        let mut value = serde_json::to_value(&dump).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "workspace".to_string(),
+                serde_json::json!(match self.active_workspace {
+                    WorkspaceKind::User => "user",
+                    WorkspaceKind::Debug => "debug",
+                }),
+            );
+        }
+        let json = value.to_string();
         if let Some(st) = js.as_deref().map(|h| h.state()) {
             helix_js::cache_layout(st, &json);
         }

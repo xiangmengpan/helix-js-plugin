@@ -11,7 +11,7 @@ use boa_engine::{Context, JsString, JsValue, Source};
 /// 事件名白名单：helix.on 只接受这些事件。
 /// 通知型（save/buffer-*/theme-* 等）用 emit_event；终端钩子（term-*）用 emit_hook，
 /// 其中 term-key/term-close 的返回值参与决策（见 emit_term_key / emit_hook）。
-pub(crate) const EVENT_WHITELIST: [&str; 36] = [
+pub(crate) const EVENT_WHITELIST: [&str; 37] = [
     "save",
     "mode-change",
     "cwd-change", // 工作目录真的变了（:cd / :lcd / :pop-directory）——插件据此重取根目录
@@ -37,6 +37,7 @@ pub(crate) const EVENT_WHITELIST: [&str; 36] = [
     "content-blur",
     "pane-content-change",
     "layout-change",
+    "workspace-change", // user/debug 工作区切换（dapui 据此应用/暂停调试布局）
     "startup", // 启动完成（发在 application.rs 的初始文件处理之后；由插件自行判断“是否空白无名 buffer”）
     "dap-session",
     "dap-stopped",
