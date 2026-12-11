@@ -1492,35 +1492,6 @@ test('断点页:未验证时把 adapter 的 message 也显示出来', () => {
   assert.equal(parts.where, 'tmp/a.c:1', '路径取末两段 + 行号 +1');
 });
 
-test('perspective:停止时存布局,继续时恢复(只恢复一次)', async () => {
-  const { calls } = load({
-    cfg: { auto_open: false, perspective: true },
-    sessions: () => [stopped],
-    layout_get: () => '{"tree":"saved"}',
-  });
-  calls.handlers['dap-stopped']();
-  await tick();
-  assert.deepEqual(calls.layout, ['get'], '停止 ⇒ 存布局');
-  calls.handlers['dap-stopped']();
-  await tick();
-  assert.deepEqual(calls.layout, ['get'], '重复停止不重复存');
-  calls.handlers['dap-continued']();
-  await tick();
-  assert.deepEqual(calls.layout, ['get', 'restore:{"tree":"saved"}'], '继续 ⇒ 恢复');
-  calls.handlers['dap-continued']();
-  await tick();
-  assert.equal(calls.layout.length, 2, '已经恢复过就不再动');
-});
-
-test('perspective = false ⇒ 完全不碰布局', async () => {
-  const { calls } = load({ cfg: { auto_open: false, perspective: false }, sessions: () => [stopped] });
-  calls.handlers['dap-stopped']();
-  await tick();
-  calls.handlers['dap-continued']();
-  await tick();
-  assert.deepEqual(calls.layout, []);
-});
-
 test('readonly_on_stop:停止上锁 / 继续解锁(走 :read-only,不重复置位)', async () => {
   const { calls, api } = load({
     cfg: { auto_open: false, max_depth: 0, readonly_on_stop: 'all' },
@@ -1830,11 +1801,10 @@ test('ask_multi / ask_choice 委托核心列表（窗口化与键位都在核心
   assert.equal(picked, 'x');
 });
 
-test('onUnload:撤销只读/布局/装饰并清状态', async () => {
+test('onUnload:撤销只读/装饰并清状态', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, perspective: true, readonly_on_stop: 'all' },
+    cfg: { auto_open: false, readonly_on_stop: 'all' },
     sessions: () => [stopped],
-    layout_get: () => '{"tree":"saved"}',
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [],
   });
@@ -1849,7 +1819,6 @@ test('onUnload:撤销只读/布局/装饰并清状态', async () => {
     ['readonly:true:all', 'readonly:false:all'],
     'onUnload 应撤销只读'
   );
-  assert.deepEqual(calls.layout, ['get', 'restore:{"tree":"saved"}'], 'onUnload 应恢复布局');
   assert.equal(api.T.ctx, null, 'onUnload 应清 ctx');
 });
 

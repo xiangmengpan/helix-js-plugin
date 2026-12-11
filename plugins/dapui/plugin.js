@@ -19,9 +19,9 @@ helix.plugin("dapui", {
   // adapter 子进程由核心 `helix.dap.launch` 起，插件自己不 spawn ⇒ 不需要 process。
   permissions: { fs_read: true, fs_write: true },
   onUnload: () => {
-    // 核心只按属主回收命令/事件/面板/键位；只读、布局、虚拟文本必须自己回滚。
+    // 核心只按属主回收命令/事件/面板/键位；只读、虚拟文本必须自己回滚。
+    // 布局由核心的调试工作区负责（会话级进出），插件不再碰布局。
     clear_readonly();
-    restore_perspective();
     clear_decorations();
     T.ctx = null;
     T.epoch++;
@@ -94,7 +94,7 @@ helix.define_config("dapui", {
   perspective: {
     type: "boolean",
     default: false,
-    doc: "停止时记住当前布局，继续/结束时自动恢复（调试视角）",
+    doc: "已弃用：布局由核心的调试工作区统一管理（会话级进出），此键不再生效",
   },
   readonly_on_stop: {
     type: "enum",
@@ -167,31 +167,6 @@ const T = {
   /** 异步请求代次：`continued/terminated/新 stop` 递增，迟到的栈帧响应直接丢弃 */
   epoch: 0,
 };
-
-/** 调试视角：停止时记住布局 JSON，继续/结束时恢复。 */
-const PERSP = { saved: null };
-
-/** 停止：借走布局（`helix.layout.get()` 的返回值原样存着，退出时回灌）。 */
-function apply_perspective() {
-  if (!cfg().perspective || PERSP.saved) return;
-  try {
-    PERSP.saved = helix.layout.get();
-  } catch (e) {
-    PERSP.saved = null;
-  }
-}
-
-/** 继续/结束：把布局还回去（只在真存过时动手，别覆盖用户此刻的布局）。 */
-function restore_perspective() {
-  if (!PERSP.saved) return;
-  const saved = PERSP.saved;
-  PERSP.saved = null;
-  try {
-    helix.layout.restore(saved);
-  } catch (e) {
-    /* 布局恢复失败不该影响调试本身 */
-  }
-}
 
 /** 面板是否由我们自动打开（终止/退出时负责关掉，别留一个空树）。 */
 const AUTO = { tree: false, bottom: false };
@@ -2511,7 +2486,6 @@ helix.on("dap-stopped", (payload) => {
     SKIP.total = 0;
   }
   apply_readonly();
-  apply_perspective();
   refresh_breakpoint_marks();
   // 自动打开**不抢焦点**：命中那一刻你要的是继续看代码/按 step，不是先按 Esc 逃出来。
   // （面板照样开、照样跟着刷新；要进去操作：`Esc` 反向不成立 —— 用 `C-\`/`C-4` 进面板，
@@ -2537,7 +2511,6 @@ helix.on("dap-continued", (payload) => {
   if (!is_active_event(payload)) return;
   T.epoch++;
   clear_readonly();
-  restore_perspective();
   refresh_breakpoint_marks();
   clear_decorations();
   T.ctx = null;
@@ -2548,7 +2521,6 @@ helix.on("dap-terminated", (payload) => {
   if (!is_active_event(payload)) return;
   T.epoch++;
   clear_readonly();
-  restore_perspective();
   refresh_breakpoint_marks();
   clear_decorations();
   T.ctx = null;
@@ -2719,8 +2691,6 @@ helix.export({
   is_active_event,
   apply_readonly,
   clear_readonly,
-  apply_perspective,
-  restore_perspective,
   watches_load,
   watches_save,
   refresh_breakpoint_marks,
