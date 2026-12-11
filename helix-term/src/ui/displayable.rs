@@ -14,7 +14,7 @@ use crate::compositor::{Component, Context};
 use helix_view::ViewId;
 
 /// 稳定内容类别。与 `Component::type_name()` 解耦，供 `pane.list()` /
-/// `space b` ibuffer 与 JS API 使用。
+/// `space B` ibuffer 与 JS API 使用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContentKind {
     /// 主编辑器叶子（leaf 0）

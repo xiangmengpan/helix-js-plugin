@@ -208,9 +208,9 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             "F" => file_picker_in_current_directory,
             "e" => file_explorer,
             "." => file_explorer_in_current_buffer_directory,
-            "b" => ibuffer,
-            // 原生 buffer picker（nucleo 模糊匹配/预览）保留为大写别名。
-            "B" => buffer_picker,
+            "b" => buffer_picker,
+            // ibuffer（buffer + 可见/隐藏内容）放在大写 B。
+            "B" => ibuffer,
             "j" => jumplist_picker,
             "s" => lsp_or_syntax_symbol_picker,
             "S" => lsp_or_syntax_workspace_symbol_picker,

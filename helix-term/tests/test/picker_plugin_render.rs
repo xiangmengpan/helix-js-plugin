@@ -65,7 +65,7 @@ async fn picker_plugin_buffer_picker_has_no_id_flags() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().with_file(&a, None).build()?;
     pump(&mut app, &format!(":open {}<ret>", b.display())).await?;
     load_picker(&mut app).await?;
-    pump(&mut app, "<space>B").await?;
+    pump(&mut app, "<space>b").await?;
 
     let text = screen(&mut app);
     assert!(text.contains("picker · buffers"), "标题: {text}");
@@ -84,7 +84,7 @@ async fn picker_plugin_buffer_picker_matches_scratch_name() -> anyhow::Result<()
     // AppBuilder::new() 默认就是 scratch buffer。
     let mut app = AppBuilder::new().build()?;
     load_picker(&mut app).await?;
-    pump(&mut app, "<space>B").await?;
+    pump(&mut app, "<space>b").await?;
 
     let text = screen(&mut app);
     assert!(text.contains("[scratch]"), "初始列表应显示 scratch: {text}");
@@ -116,7 +116,7 @@ async fn picker_js_renderer_failure_keeps_rust_cursor_visible() -> anyhow::Resul
 
     let mut app = AppBuilder::new().with_file(&file, None).build()?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
-    pump(&mut app, "<space>B").await?;
+    pump(&mut app, "<space>b").await?;
 
     let area = helix_view::graphics::Rect::new(0, 0, 110, 30);
     // 强制渲染一帧，让渲染器失败并触发 Rust fallback。

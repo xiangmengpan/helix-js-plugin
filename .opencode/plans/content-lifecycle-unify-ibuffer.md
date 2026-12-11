@@ -5,7 +5,7 @@
 > 分两步：
 >
 > 1. **最小清理**：删遗留 layers 特判、删跨重启恢复、明确 `C-w b` 替换语义。
-> 2. **彻底简化**：统一隐藏/替换语义、退役 `PERSISTENT`、`space b` 改成 ibuffer、删除 `C-w c`。
+> 2. **彻底简化**：统一隐藏/替换语义、退役 `PERSISTENT`、`space B` 改成 ibuffer、删除 `C-w c`。
 >
 > 相关文件：`helix-term/src/compositor.rs`、`helix-term/src/commands/typed.rs`、
 > `helix-term/src/commands.rs`、`helix-term/src/ui/`、`helix-term/src/application.rs`、
@@ -35,7 +35,7 @@ X    强制销毁这个内容
 管理入口：
 
 ```text
-space b   ibuffer：buffer + 可见内容 + 隐藏内容
+space B   ibuffer：buffer + 可见内容 + 隐藏内容
 space p   provider 菜单
 C-w c     删除
 ```
@@ -174,7 +174,7 @@ C-w c     删除
 - 不再需要解释“为什么终端能藏、面板不能”。
 - `C-w b` 替换不再偷偷杀死终端。
 
-## 2.2 `space b` 改为 ibuffer
+## 2.2 `space B` 改为 ibuffer
 
 设计目标：
 
@@ -268,7 +268,7 @@ Enter 打开/恢复   k 关闭/销毁   d 标记   x 执行   / 过滤   ? 帮�
   - 先保存 state → pop → 执行 → 需要时 reopen 刷新。
   - `Enter` 打开后不重开；`k/x/g` 执行后重开。
 - `Compositor::open_ibuffer(editor, js)` 构建条目并 push。
-- 新增 `ibuffer` MappableCommand，替换 `buffer_picker` 的 `space b` 绑定。
+- 新增 `ibuffer` MappableCommand，替换 `buffer_picker` 的 `space B` 绑定。
 - 可选 `:ibuffer` typed 命令；`last_picker` 暂不支持 ibuffer。
 
 ### 2.2.7 删除 `C-w c`
@@ -281,20 +281,20 @@ Enter 打开/恢复   k 关闭/销毁   d 标记   x 执行   / 过滤   ? 帮�
   - 删除 `open_content_menu`、`run_content_menu_entry`。
   - 删除 Pane 模式 `Some('c')`。
 - `input_router.rs`：删除 `c` 提示。
-- 文档：`C-w c` 从键位表移除；隐藏内容统一由 `space b` 管理。
+- 文档：`C-w c` 从键位表移除；隐藏内容统一由 `space B` 管理。
 
 ## 2.3 文档同步
 
 - `README.md` / `README.zh-CN.md`
   - Pane 行删除 `c`，`x` 描述改为“隐藏任意非 buffer 内容”。
-  - 增加 `space b` ibuffer 描述。
+  - 增加 `space B` ibuffer 描述。
 - `docs/plugin-api.md`
   - 删除 `C-w c` 行与内容菜单章节。
   - `C-w x` / `:content-hide` 改为“隐藏任意非 buffer 内容”。
   - 删除 `hidden-content.json`、`↺`、跨会话恢复整节。
   - 生命周期表按最终心智模型重写。
   - `pane.set_buffer` / `pane.set_content` 的旧内容处理改为“非 buffer 隐藏”。
-  - `space b` 增加 ibuffer 键位表。
+  - `space B` 增加 ibuffer 键位表。
   - provider 段保持 `space p`。
 - `docs/typable-cmd.md`（如涉及）同步 `:content-hide` 描述。
 
@@ -308,7 +308,7 @@ Enter 打开/恢复   k 关闭/销毁   d 标记   x 执行   / 过滤   ? 帮�
 
 ### 集成
 
-1. `C-w x` 隐藏面板/终端，`space b` 出现 `◌` 行。
+1. `C-w x` 隐藏面板/终端，`space B` 出现 `◌` 行。
 2. `Enter` 恢复隐藏内容；活动 pane 是主编辑器时新开分屏。
 3. `k` 销毁隐藏终端；pty 结束。
 4. `d` + `x` 关闭未修改 buffer；修改 buffer 被跳过并提示。
@@ -361,7 +361,7 @@ cargo test -p helix-term --features integration --test integration \
    - 插件 API/文档/测试需要同步；旧插件如果读 caps 会少一个 bit。
    - 这是内部协议，当前只有 terminal 使用。
 5. **删除 `C-w c`**
-   - 肌肉记忆会断；状态栏与文档明确指向 `space b`。
+   - 肌肉记忆会断；状态栏与文档明确指向 `space B`。
    - 可保留 `:content-list` 作为 ibuffer 的 typed 别名，降低脚本迁移成本。
 6. **旧数据**
    - `hidden-content.json` 改名 `.bak`，不删除；用户可手动清理。
@@ -370,8 +370,8 @@ cargo test -p helix-term --features integration --test integration \
 
 手工：
 
-1. `C-w x` 隐藏终端/面板 → `space b` 出现 `◌` 行 → `Enter` 恢复。
-2. `space b` 中 `k` 销毁隐藏终端；pty 结束。
+1. `C-w x` 隐藏终端/面板 → `space B` 出现 `◌` 行 → `Enter` 恢复。
+2. `space B` 中 `k` 销毁隐藏终端；pty 结束。
 3. `d` 标记多个 buffer，`x` 关闭；修改 buffer 提示跳过。
 4. `% m` 标记所有 terminal，`x` 批量销毁。
 5. `/term` 过滤、`T` 折叠、`s n` 排序。

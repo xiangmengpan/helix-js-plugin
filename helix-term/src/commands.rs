@@ -3825,7 +3825,7 @@ fn buffer_picker(cx: &mut Context) {
     cx.push_layer(Box::new(overlaid(picker)));
 }
 
-/// `space b`：ibuffer（buffer + 可见/隐藏内容）。
+/// `space B`：ibuffer（buffer + 可见/隐藏内容）。
 fn ibuffer(cx: &mut Context) {
     cx.callback.push(Box::new(|compositor, cx| {
         compositor.open_ibuffer(cx.editor, cx.js.as_deref_mut());

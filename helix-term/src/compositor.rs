@@ -1487,7 +1487,7 @@ impl Compositor {
         self.sync_editor_focus(editor);
         self.sync_layout_cache(js);
         if hide_old {
-            editor.set_status("旧内容已隐藏；space b 可恢复/销毁");
+            editor.set_status("旧内容已隐藏；space B 可恢复/销毁");
         }
         true
     }
@@ -1605,7 +1605,7 @@ impl Compositor {
                 self.main_tree.detach_pane(pane);
                 self.sync_editor_focus(editor);
                 self.sync_layout_cache(js);
-                editor.set_status("内容已隐藏；space b 可恢复/销毁");
+                editor.set_status("内容已隐藏；space B 可恢复/销毁");
             }
             None => {}
         }
@@ -1687,7 +1687,7 @@ impl Compositor {
         self.sync_layout_cache(js);
     }
 
-    /// `space b`：打开 ibuffer（buffer + 可见/隐藏内容）。
+    /// `space B`：打开 ibuffer（buffer + 可见/隐藏内容）。
     pub fn open_ibuffer(&mut self, editor: &mut Editor, js: Option<&mut helix_js::host::JsHost>) {
         self.open_ibuffer_with(editor, js, crate::ui::ibuffer::IbufferState::default());
     }

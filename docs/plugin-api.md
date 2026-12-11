@@ -898,7 +898,7 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 
 - `LayoutTree` 不再持有 `components: HashMap<u64, Box<dyn Component>>`，
   内容本体与元数据都在 `ContentRegistry`，pane 只保存 `ContentId`。
-- 内容可以没有 pane 指向（隐藏）；终端/面板都可以隐藏，`space b` 统一管理。
+- 内容可以没有 pane 指向（隐藏）；终端/面板都可以隐藏，`space B` 统一管理。
 - buffer 仍是 `BufferLeaf` 显示的一个 `View`，不是 `Document`；`Document` 的生死由
   `:bc` / `:bc!` 管理。
 
@@ -909,7 +909,7 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 | `C-w b` | 把当前 buffer 放进活动 pane（替换内容；旧 buffer 只关 View） |
 | `C-w q` | 关闭 pane：buffer 关 View，终端/面板销毁 |
 | `C-w o` | 最小化其它 pane（仅保留当前；`z` 还原） |
-| `space b` | ibuffer：buffer + 可见/隐藏内容；Enter 打开/恢复，`k` 关闭/销毁 |
+| `space B` | ibuffer：buffer + 可见/隐藏内容；Enter 打开/恢复，`k` 关闭/销毁 |
 | `space p` | provider 菜单：列出插件注册的可打开内容，Enter 执行其命令 |
 | `C-w x` | 隐藏活动 pane 的终端/面板（buffer 拒绝；组件与 pty 保留） |
 | `C-w X` | 销毁非 buffer 内容；buffer 拒绝并提示 `:bc` |
@@ -919,7 +919,7 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 buffer 的关闭用 `C-w q`：Document 仍在 bufferline 和 buffer picker 里，可用
 `C-w b` 放回新 pane。
 
-#### ibuffer（`space b`）
+#### ibuffer（`space B`）
 
 | 键 | 作用 |
 |---|---|
@@ -936,7 +936,7 @@ buffer 的关闭用 `C-w q`：Document 仍在 bufferline 和 buffer picker 里�
 | `g` | 刷新 |
 | `q` / `Esc` | 关闭 |
 
-`space B` 保留原生 buffer picker（nucleo 模糊匹配 + 预览）。
+`space b` 保留原生 buffer picker（nucleo 模糊匹配 + 预览）。
 
 #### ContentProvider
 
@@ -1004,7 +1004,7 @@ helix.pane.set_buffer(target, refA);
   `editor` 内容不能替换。
 - 若该 buffer 已在目标 pane 显示，只聚焦该 pane 并返回 `true`（no-op，不重建 View）。
 - 旧内容处理与 `C-w b` 一致：旧 buffer 只关闭它的 View（Document 留在 bufferline）；
-  旧终端/面板隐藏（可用 `space b` 恢复/销毁）；旧 buffer 只关 View。
+  旧终端/面板隐藏（可用 `space B` 恢复/销毁）；旧 buffer 只关 View。
 - 目标 pane 不存在 / buffer 引用过期（`gen` 不匹配）或不是 `kind:"buffer"` 时：
   JS 参数层直接 throw；主线程应用阶段失败则写状态栏错误。
 - **不共享 `ContentId`**：每个 pane 仍拥有自己的内容对象，只是多个 View 指向同一
@@ -1045,14 +1045,14 @@ helix.on("content-open", (doc, ev) => {
 | `C-w X` | 销毁活动 pane 的非 buffer 内容；buffer 拒绝 |
 | provider 插件卸载 | 回收 provider；对应内容按 owner 销毁 |
 
-隐藏内容在 `space b` ibuffer 里显示为 `◌` 行：`Enter` 挂回活动 pane（活动 pane 是主编辑器时先新开分屏），`k`/`x` 销毁。
+隐藏内容在 `space B` ibuffer 里显示为 `◌` 行：`Enter` 挂回活动 pane（活动 pane 是主编辑器时先新开分屏），`k`/`x` 销毁。
 
 #### 隐藏内容的生命周期
 
 隐藏内容只在**当前会话**有效：
 
 - `C-w x` / `:content-hide` 把内容从布局摘下来，组件与 pty 保留；
-- `space b` 列出当前存活的隐藏内容，`Enter` 挂回、`k` 销毁；
+- `space B` 列出当前存活的隐藏内容，`Enter` 挂回、`k` 销毁；
 - 重启后隐藏内容不恢复：不写描述符、不读旧状态，终端 pty 也不会回来。
 - 旧版本留下的 `<data_dir>/hidden-content.json` 会在启动时改名为
   `hidden-content.json.bak`，不再参与任何逻辑。

@@ -22,7 +22,7 @@ async fn ibuffer_lists_current_buffer() -> anyhow::Result<()> {
     std::fs::write(&file, "hello\n")?;
     let mut app = AppBuilder::new().with_file(file, None).build()?;
 
-    pump(&mut app, "<space>b").await?;
+    pump(&mut app, "<space>B").await?;
     let text = screen(&mut app);
     assert!(text.contains("ibuffer"), "应打开 ibuffer: {text}");
     assert!(text.contains("ibuffer.txt"), "应列出当前 buffer: {text}");
@@ -65,7 +65,7 @@ async fn ibuffer_kills_hidden_terminal() -> anyhow::Result<()> {
         "隐藏终端仍在内容表"
     );
 
-    pump(&mut app, "<esc><space>b").await?;
+    pump(&mut app, "<esc><space>B").await?;
     pump(&mut app, "/terminal<ret>").await?;
     let text = screen(&mut app);
     assert!(text.contains("terminal"), "ibuffer 应显示隐藏终端: {text}");
@@ -110,7 +110,7 @@ async fn ibuffer_restores_hidden_panel() -> anyhow::Result<()> {
         "panel 应进入隐藏内容"
     );
 
-    pump(&mut app, "<esc><space>b").await?;
+    pump(&mut app, "<esc><space>B").await?;
     pump(&mut app, "/hidden<ret>").await?;
     pump(&mut app, "<ret>").await?;
     let active = app.compositor.layout_tree().active();
@@ -134,7 +134,7 @@ async fn ibuffer_marks_and_closes_buffer() -> anyhow::Result<()> {
     pump(&mut app, &format!(":open {}<ret>", b.display())).await?;
     let before = app.editor.documents.len();
 
-    pump(&mut app, "<space>b").await?;
+    pump(&mut app, "<space>B").await?;
     pump(&mut app, "d").await?;
     pump(&mut app, "x").await?;
 
