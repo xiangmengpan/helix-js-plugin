@@ -229,6 +229,10 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
                 "l" => dap_launch,
                 "w" => debug_workspace_toggle,
                 "b" => dap_toggle_breakpoint,
+                "C-c" => dap_edit_condition,
+                "C-l" => dap_edit_log,
+                "e" => dap_enable_exceptions,
+                "E" => dap_disable_exceptions,
                 "p" => dap_pause,
                 "S" => dap_sessions,
                 "T" => dap_terminate,
@@ -403,8 +407,10 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
 
 /// 暂停时接管的调试键（**唯一来源**）。
 ///
-/// 比 `space G` 菜单少一个 `l`（launch）：① 暂停时没有"启动"可做；② 面板里 `l` 是"展开节点"
-/// （j/k/h/l 树导航），保留它才不会出现"同键异义"。菜单仍是这些键的超集。
+/// 这是**暂停时的完整表**；`space G` 只是会话级子集（启动/工作区/断点条件/
+/// 异常过滤/暂停/会话/结束/断开）。暂停时单步、变量、切帧等都在这里自动接管。
+/// 不含 `l`/`w`：暂停时没有"启动"可做；面板里 `l` 是"展开节点"（j/k/h/l 树导航），
+/// 保留它才不会出现"同键异义"。
 pub fn dap_keymap() -> KeyTrie {
     keymap!({ "Debug" sticky=true
         "r" => dap_restart,
@@ -486,10 +492,12 @@ mod dap_keymap_tests {
         let g = space.unwrap().search(&[key!('G')]).expect("space G 存在");
         let mut menu = keys_of(g);
         menu.sort();
-        let expected: Vec<String> = ["?", "D", "S", "T", "b", "l", "p", "w"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let expected: Vec<String> = [
+            "?", "C-c", "C-l", "D", "E", "S", "T", "b", "e", "l", "p", "w",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         assert_eq!(menu, expected, "space G 只保留会话级动作");
 
         // 暂停表是菜单的超集（菜单没有的单步/变量键在暂停时仍可用）。
@@ -500,12 +508,10 @@ mod dap_keymap_tests {
                 "{key} 只属于菜单，不抢暂停键"
             );
         }
-        for key in ["b", "S", "T", "D", "?"] {
+        for key in ["b", "C-c", "C-l", "e", "E", "p", "S", "T", "D", "?"] {
             assert!(paused.iter().any(|k| k == key), "{key} 应在暂停表里");
         }
-        for key in [
-            "r", "c", "n", "s", "o", "t", "f", "C-c", "C-l", "e", "E", "v", "K", "R",
-        ] {
+        for key in ["r", "c", "n", "s", "o", "t", "f", "v", "K", "R"] {
             assert!(paused.iter().any(|k| k == key), "暂停时 {key} 应仍可用");
         }
     }

@@ -453,7 +453,7 @@ async fn which_key_plugin_zh_hints() -> anyhow::Result<()> {
     pump(&mut app, "<space>G").await?;
     let rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 160, 30));
     let joined = rows.join("\n");
-    // DAP 菜单已精简为**会话级** 8 项：启动 / 工作区 / 断点 / 暂停 / 会话 / 结束 / 断开 / 完整表。
+    // DAP 菜单已精简为**会话级** 12 项：启动 / 工作区 / 断点 / 条件 / 日志 / 异常 / 暂停 / 会话 / 结束 / 断开 / 完整表。
     // 断言取其中 DAP 独有的字（启动/会话）；若前缀标题对不上而退回单键匹配，
     // 这些字会变成别人的中文。
     assert!(
