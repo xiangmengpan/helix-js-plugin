@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "colibri";
             const default_dark_theme = "colibri";
-            window.path_to_searchindex_js = "searchindex-74c1758d.js";
+            window.path_to_searchindex_js = "searchindex-dac14d43.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-949aefb4.js"></script>
@@ -1512,7 +1512,8 @@ See the documentation page on <a href="#pickers">pickers</a> for more info.
 <tr><td><code>:quit!</code>, <code>:q!</code></td><td>Force close the current view, ignoring unsaved changes.</td></tr>
 <tr><td><code>:open</code>, <code>:o</code>, <code>:edit</code>, <code>:e</code></td><td>Open a file from disk into the current view.</td></tr>
 <tr><td><code>:buffer-close</code>, <code>:bc</code>, <code>:bclose</code></td><td>Close the current buffer.</td></tr>
-<tr><td><code>:pane-close</code></td><td>Close the active pane; persistent content is hidden, buffer documents stay open.</td></tr>
+<tr><td><code>:pane-close</code></td><td>Close the active pane (buffer view closes, terminal/panel is destroyed). Use :content-hide to keep a terminal.</td></tr>
+<tr><td><code>:content-hide</code></td><td>Hide the active persistent content (native terminal); buffers/panels are refused.</td></tr>
 <tr><td><code>:content-close</code></td><td>Destroy the active non-buffer content; buffers must use :buffer-close.</td></tr>
 <tr><td><code>:buffer-close!</code>, <code>:bc!</code>, <code>:bclose!</code></td><td>Close the current buffer forcefully, ignoring unsaved changes.</td></tr>
 <tr><td><code>:buffer-close-others</code>, <code>:bco</code>, <code>:bcloseother</code></td><td>Close all buffers but the currently focused one.</td></tr>
@@ -1649,7 +1650,7 @@ See the documentation page on <a href="#pickers">pickers</a> for more info.
 <tr><td><code>:server</code></td><td>Manage LSP/DAP/linter/formatter servers (list</td></tr>
 <tr><td><code>:js-permission</code></td><td>Plugin capabilities (C-2): list</td></tr>
 <tr><td><code>:panel-close</code></td><td>Close the most recently opened plugin side panel.</td></tr>
-<tr><td><code>:markdown-preview-float</code></td><td>Open a rendered Markdown preview popup from the cursor’s block.</td></tr>
+<tr><td><code>:markdown-preview-float</code></td><td>Open a rendered Markdown preview popup, initially scrolled to the cursor’s block.</td></tr>
 <tr><td><code>:markdown-preview-pane</code></td><td>Toggle a right-side live Markdown preview pane.</td></tr>
 </tbody>
 </table>
@@ -4463,6 +4464,9 @@ helix.lsp.unregister_server("my-ls");
 <p>The language (and its tree-sitter grammar) must already exist. Registering starts the server for
 open documents of that language; unregistering removes it and stops the client. Runtime
 registrations are re-applied after <code>:config-reload</code>.</p>
+<p>Tools installed with <code>:server install</code> are attached the same way: server-manager no longer
+generates <code>languages.toml</code>, it overlays the installed recipes onto the language config at
+startup and after every install/remove. User-written configuration always wins.</p>
 <h2 id="ui"><a class="header" href="#ui">UI</a></h2>
 <p><code>helix.el(type, ...)</code> builds a component tree (<code>text</code> / <code>row</code> / <code>col</code> / <code>scroll</code> / <code>box</code> /
 <code>button</code> / <code>input</code>). Nodes with an <code>id</code> support focus and mouse interaction; clicking a

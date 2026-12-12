@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "colibri";
             const default_dark_theme = "colibri";
-            window.path_to_searchindex_js = "searchindex-74c1758d.js";
+            window.path_to_searchindex_js = "searchindex-dac14d43.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-949aefb4.js"></script>
@@ -201,7 +201,8 @@
 <tr><td><code>:quit!</code>, <code>:q!</code></td><td>Force close the current view, ignoring unsaved changes.</td></tr>
 <tr><td><code>:open</code>, <code>:o</code>, <code>:edit</code>, <code>:e</code></td><td>Open a file from disk into the current view.</td></tr>
 <tr><td><code>:buffer-close</code>, <code>:bc</code>, <code>:bclose</code></td><td>Close the current buffer.</td></tr>
-<tr><td><code>:pane-close</code></td><td>Close the active pane; persistent content is hidden, buffer documents stay open.</td></tr>
+<tr><td><code>:pane-close</code></td><td>Close the active pane (buffer view closes, terminal/panel is destroyed). Use :content-hide to keep a terminal.</td></tr>
+<tr><td><code>:content-hide</code></td><td>Hide the active persistent content (native terminal); buffers/panels are refused.</td></tr>
 <tr><td><code>:content-close</code></td><td>Destroy the active non-buffer content; buffers must use :buffer-close.</td></tr>
 <tr><td><code>:buffer-close!</code>, <code>:bc!</code>, <code>:bclose!</code></td><td>Close the current buffer forcefully, ignoring unsaved changes.</td></tr>
 <tr><td><code>:buffer-close-others</code>, <code>:bco</code>, <code>:bcloseother</code></td><td>Close all buffers but the currently focused one.</td></tr>
@@ -338,7 +339,7 @@
 <tr><td><code>:server</code></td><td>Manage LSP/DAP/linter/formatter servers (list</td></tr>
 <tr><td><code>:js-permission</code></td><td>Plugin capabilities (C-2): list</td></tr>
 <tr><td><code>:panel-close</code></td><td>Close the most recently opened plugin side panel.</td></tr>
-<tr><td><code>:markdown-preview-float</code></td><td>Open a rendered Markdown preview popup from the cursor’s block.</td></tr>
+<tr><td><code>:markdown-preview-float</code></td><td>Open a rendered Markdown preview popup, initially scrolled to the cursor’s block.</td></tr>
 <tr><td><code>:markdown-preview-pane</code></td><td>Toggle a right-side live Markdown preview pane.</td></tr>
 </tbody>
 </table>

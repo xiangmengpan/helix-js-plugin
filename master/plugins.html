@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "colibri";
             const default_dark_theme = "colibri";
-            window.path_to_searchindex_js = "searchindex-74c1758d.js";
+            window.path_to_searchindex_js = "searchindex-dac14d43.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-949aefb4.js"></script>
@@ -260,6 +260,9 @@ helix.lsp.unregister_server("my-ls");
 <p>The language (and its tree-sitter grammar) must already exist. Registering starts the server for
 open documents of that language; unregistering removes it and stops the client. Runtime
 registrations are re-applied after <code>:config-reload</code>.</p>
+<p>Tools installed with <code>:server install</code> are attached the same way: server-manager no longer
+generates <code>languages.toml</code>, it overlays the installed recipes onto the language config at
+startup and after every install/remove. User-written configuration always wins.</p>
 <h2 id="ui"><a class="header" href="#ui">UI</a></h2>
 <p><code>helix.el(type, ...)</code> builds a component tree (<code>text</code> / <code>row</code> / <code>col</code> / <code>scroll</code> / <code>box</code> /
 <code>button</code> / <code>input</code>). Nodes with an <code>id</code> support focus and mouse interaction; clicking a
