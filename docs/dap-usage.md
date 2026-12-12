@@ -321,6 +321,8 @@ port = 5678
 - 映射同时用于：栈帧源码路径、停止行跳转、断点事件回填、发送断点前的反向转换、
   `:dapui-modules` / `:dapui-loaded-sources` 里可打开的源码路径
 - `pathMappings` / `substitutePath` 只给编辑器用，启动前会从 adapter 参数里移除
+- DAP `startDebugging` 起的**子会话默认继承父会话的映射**（栈帧/断点/modules/loadedSources
+  同样生效）；子会话配置里显式写了 `pathMappings` 或 `substitutePath` 时以子会话为准
 - 不映射 `program` / `cwd`：这两个字段仍按配置原样发送
 
 ---

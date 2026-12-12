@@ -703,6 +703,15 @@ impl Editor {
                                 return true;
                             }
                         };
+                        // 子会话默认继承父会话的源码映射；子配置显式带映射则以子为准。
+                        let inherited_mappings = debugger.path_mappings();
+                        let child_mappings = dap::PathMapping::inherit_for_child(
+                            &inherited_mappings,
+                            &arguments.configuration,
+                        );
+                        // `pathMappings` 只给编辑器；别原样发给 adapter。
+                        let child_args =
+                            dap::PathMapping::strip_launch_args(&arguments.configuration);
 
                         let result = self
                             .debug_adapters
@@ -727,11 +736,12 @@ impl Editor {
                                 return true;
                             }
                         };
+                        client.set_path_mappings(child_mappings);
 
                         let relaunch_resp = if let ConnectionType::Launch = arguments.request {
-                            client.launch(arguments.configuration).await
+                            client.launch(child_args).await
                         } else {
-                            client.attach(arguments.configuration).await
+                            client.attach(child_args).await
                         };
                         if let Err(err) = relaunch_resp {
                             self.set_error(format!("Failed to start debugging session: {:?}", err));

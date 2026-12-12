@@ -56,6 +56,17 @@ impl PathMapping {
         out
     }
 
+    /// 子调试会话（DAP `startDebugging`）的映射：子配置显式给了
+    /// `pathMappings` / `substitutePath` 就以子为准，否则继承父会话。
+    pub fn inherit_for_child(parent: &[Self], child_args: &Value) -> Vec<Self> {
+        let own = Self::from_launch_args(child_args);
+        if own.is_empty() {
+            parent.to_vec()
+        } else {
+            own
+        }
+    }
+
     /// 删掉编辑器侧映射字段，避免把非 DAP 标准字段原样塞给 adapter。
     pub fn strip_launch_args(args: &Value) -> Value {
         let mut clean = args.clone();
@@ -352,6 +363,11 @@ impl Client {
     /// 安装源码路径映射。必须在 `handle()` 之前调用，句柄才会共享同一份映射。
     pub fn set_path_mappings(&mut self, mappings: Vec<PathMapping>) {
         self.path_mappings = Arc::new(mappings);
+    }
+
+    /// 当前会话的映射（`startDebugging` 子会话继承用）。
+    pub fn path_mappings(&self) -> Vec<PathMapping> {
+        self.path_mappings.as_ref().clone()
     }
 
     pub fn to_local_path(&self, path: &std::path::Path) -> PathBuf {
@@ -1244,6 +1260,25 @@ mod path_mapping_tests {
             PathBuf::from("/application/main.rs"),
             "/app 不能匹配 /application"
         );
+    }
+
+    #[test]
+    fn child_sessions_inherit_or_override_mappings() {
+        let parent = vec![mapping("/app", "/home/me/proj")];
+
+        // 子会话没写映射 ⇒ 继承父会话
+        let inherited = PathMapping::inherit_for_child(&parent, &json!({ "program": "/app/a" }));
+        assert_eq!(inherited, parent);
+
+        // 子会话显式写了 ⇒ 以子为准（不合并）
+        let own = PathMapping::inherit_for_child(
+            &parent,
+            &json!({ "pathMappings": { "/other": "/tmp/other" } }),
+        );
+        assert_eq!(own, vec![mapping("/other", "/tmp/other")]);
+
+        // 两边都没有 ⇒ 空（行为不变）
+        assert!(PathMapping::inherit_for_child(&[], &json!({})).is_empty());
     }
 
     #[test]

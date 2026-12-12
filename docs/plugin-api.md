@@ -3161,7 +3161,8 @@ env = { RUST_BACKTRACE = "1" }
 **明确不支持**（遇到就报错，不静默忽略）：`preLaunchTask` / `compounds` / `inputs`。
 `launch.json` 的 `type`（adapter 名）会被解析成对应语言的 `[language.debugger]`。
 
-远程/容器调试可用 `pathMappings` / `substitutePath` 把 adapter 路径映射到本地；
+远程/容器调试可用 `pathMappings` / `substitutePath` 把 adapter 路径映射到本地
+（DAP `startDebugging` 子会话默认继承父会话映射；子会话显式配置优先）；
 完整示例与边界见 `docs/dap-usage.md` §4.3。映射字段启动前会从 adapter 参数里移除。
 
 `:debug-start`（或 `<space>G l`）的 Picker 里能看到合并结果，`来源` 列即 `toml`/`json`/`lang`。
