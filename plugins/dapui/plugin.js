@@ -1542,7 +1542,7 @@ function render_tree(focus, ctx) {
     helix.draw.text(
       0,
       h - 1,
-      helix.text.truncate(" j/k 移动 · Tab 切节 · l/Enter 展开 · w 监视 · B 数据断点 · e 设值 · y 复制 · / 过滤 · q 关", w),
+      helix.text.truncate(" j/k 移动 · Tab 切节 · l/Enter 展开 · w 监视 · B 数据断点 · O 源码 · e 设值 · y 复制 · / 过滤 · q 关", w),
       { style: "ui.help" },
     );
   }
@@ -1799,6 +1799,7 @@ const TREE_KEYS = {
   M: { action: "modules", desc: "查看已加载模块", desc_en: "loaded modules" },
   L: { action: "loaded-sources", desc: "查看已加载源码", desc_en: "loaded sources" },
   I: { action: "disassemble", desc: "反汇编当前帧", desc_en: "disassemble current frame" },
+  O: { action: "source", desc: "打开 adapter 源码", desc_en: "open adapter source" },
   "/": { action: "search", desc: "搜索变量（名字或值）", desc_en: "search variables (name or value)" },
   n: { action: "next-match", desc: "下一个匹配（仅在搜索中）", desc_en: "next match (while searching)" },
   N: { action: "prev-match", desc: "上一个匹配（仅在搜索中）", desc_en: "previous match (while searching)" },
@@ -2085,6 +2086,7 @@ function open_disassembly(session, address) {
   if (!address) return say("没有反汇编地址");
   let instructions = [];
   let cursor = 0;
+  let center = address;
   let loading = true;
   let error = "";
   let popup_id = 0;
@@ -2095,12 +2097,13 @@ function open_disassembly(session, address) {
       /* ignore */
     }
   };
-  const fetch = () => {
+  const fetch = (target) => {
+    center = String(target || center || address || "").trim();
     loading = true;
     error = "";
     helix.dap
       .request("disassemble", {
-        memoryReference: address,
+        memoryReference: center,
         offset: 0,
         instructionOffset: -8,
         instructionCount: DISASM_COUNT,
@@ -2110,7 +2113,7 @@ function open_disassembly(session, address) {
         instructions = (r && r.instructions) || [];
         loading = false;
         if (instructions.length === 0) error = "(没有反汇编结果)";
-        const at = instructions.findIndex((it) => same_instr(it.address, address));
+        const at = instructions.findIndex((it) => same_instr(it.address, center));
         cursor = at >= 0 ? at : 0;
       })
       .catch((e) => {
@@ -2118,7 +2121,22 @@ function open_disassembly(session, address) {
         error = err_msg(e);
       });
   };
-  fetch();
+  const page = (dir) => {
+    if (instructions.length === 0) return fetch(address);
+    const step = Math.max(1, Math.floor(DISASM_COUNT / 2));
+    const at = Math.max(0, Math.min(instructions.length - 1, cursor + dir * step));
+    const target = instructions[at] && instructions[at].address;
+    if (target) fetch(target);
+  };
+  const follow_ip = () => {
+    frame_instruction_pointer(session)
+      .then((ip) => {
+        if (ip) fetch(ip);
+        else say("当前帧没有 instructionPointerReference");
+      })
+      .catch((e) => say("取指令地址失败: " + err_msg(e)));
+  };
+  fetch(address);
   popup_id = helix.open_popup({
     render: () => {
       const lines = [];
@@ -2150,14 +2168,14 @@ function open_disassembly(session, address) {
           helix.el(
             "text",
             `${instructions.length ? `${cursor + 1}/${instructions.length} · ` : ""}` +
-              "Enter 指令断点 · o 源码 · r 刷新 · Esc 关闭",
+              "Enter 指令断点 · o 源码 · n/p 翻页 · i 跟随 IP · r 刷新 · Esc 关闭",
             { style: "ui.help" },
           ),
         );
       }
       return helix.el("col", lines, {
         border: "round",
-        title: ` disassembly ${address} `,
+        title: ` disassembly ${center} `,
       });
     },
     onKey: (k) => {
@@ -2179,8 +2197,21 @@ function open_disassembly(session, address) {
         cursor = Math.max(0, instructions.length - 1);
         return "handled";
       }
+      if (name === "n" || name === "PageDown") {
+        page(1);
+        return "handled";
+      }
+      if (name === "p" || name === "PageUp") {
+        page(-1);
+        return "handled";
+      }
+      if (name === "i") {
+        follow_ip();
+        return "handled";
+      }
       if (name === "r") {
-        fetch();
+        const it = instructions[cursor];
+        fetch((it && it.address) || center);
         return "handled";
       }
       if (name === "Enter") {
@@ -2268,7 +2299,7 @@ function hexdump_lines(bytes, base) {
 
 const MEMORY_VIEW = 14;
 
-/** 内存查看器：`j/k` 滚动、`a` 换地址、`w` 写内存（adapter 支持时）、`r` 刷新。 */
+/** 内存查看器：`j/k` 滚动、`n/p` 翻页、`a` 换地址、`w` 写内存（adapter 支持时）、`r` 刷新。 */
 function open_memory(session, address, count) {
   if (!session) return say("没有调试会话");
   if (!(session.caps && session.caps.memory)) {
@@ -2326,6 +2357,13 @@ function open_memory(session, address, count) {
         state.error = err_msg(e);
       });
   };
+  const page = (dir) => {
+    const base = parse_address(state.actual);
+    if (base === null) return say("地址不是十六进制");
+    const step = Math.max(16, state.bytes.length || state.count);
+    state.address = "0x" + (base + dir * step).toString(16);
+    fetch();
+  };
   const write = () => {
     if (!(session.caps && session.caps.writeMemory)) {
       return say("这个 adapter 不支持写内存");
@@ -2375,7 +2413,7 @@ function open_memory(session, address, count) {
         lines.push(
           helix.el(
             "text",
-            `${state.bytes.length} 字节 · j/k 滚动 · a 地址 · w 写内存 · r 刷新 · Esc 关闭`,
+            `${state.bytes.length} 字节 · j/k 滚动 · n/p 翻页 · a 地址 · w 写内存 · r 刷新 · Esc 关闭`,
             { style: "ui.help" },
           ),
         );
@@ -2403,6 +2441,14 @@ function open_memory(session, address, count) {
       }
       if (name === "G") {
         state.scroll = rows;
+        return "handled";
+      }
+      if (name === "n" || name === "PageDown") {
+        page(1);
+        return "handled";
+      }
+      if (name === "p" || name === "PageUp") {
+        page(-1);
         return "handled";
       }
       if (name === "r") {
@@ -2647,6 +2693,9 @@ function key_tree(key, doc) {
       return "handled";
     case "disassemble":
       cmd_disassemble();
+      return "handled";
+    case "source":
+      helix.run_command("debug-source");
       return "handled";
     case "loaded-sources":
       open_loaded_sources_picker();

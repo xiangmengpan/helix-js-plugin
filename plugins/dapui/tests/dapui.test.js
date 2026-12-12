@@ -2944,3 +2944,46 @@ test('断点页 L：breakpointLocations 选列后写入断点', async () => {
   assert.equal(calls.setbp[0][2].column, 9);
   assert.equal(calls.setbp[0][2].condition, 'x>1');
 });
+
+test('反汇编：n/p 翻页按当前窗口中心重拉', async () => {
+  const session = { ...stopped, caps: { disassemble: true } };
+  const ins = Array.from({ length: 120 }, (_, i) => ({
+    address: '0x' + (1000 + i * 4).toString(16),
+    instruction: 'nop',
+  }));
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [session],
+    request: (method, params) => {
+      if (method === 'disassemble') return { instructions: ins };
+      return { value: params && params.value };
+    },
+  });
+  api.open_disassembly(session, '0x3e8');
+  await tick();
+  assert.equal(calls.reqs.at(-1)[1].memoryReference, '0x3e8');
+  calls.popup.onKey({ name: 'n' });
+  await tick();
+  // 120 条窗口、每次前进半窗口(60 条) ⇒ 1000 + 60*4 = 1240 = 0x4d8
+  assert.equal(calls.reqs.at(-1)[1].memoryReference, '0x4d8');
+});
+
+test('内存：n/p 按当前地址翻页', async () => {
+  const session = { ...stopped, caps: { memory: true } };
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [session],
+    request: (method, params) => {
+      if (method === 'readMemory') {
+        return { address: params.memoryReference, data: api.b64_encode([0, 1, 2, 3]) };
+      }
+      return {};
+    },
+  });
+  api.open_memory(session, '0x1000', 16);
+  await tick();
+  assert.equal(calls.reqs.at(-1)[1].memoryReference, '0x1000');
+  calls.popup.onKey({ name: 'n' });
+  await tick();
+  assert.equal(calls.reqs.at(-1)[1].memoryReference, '0x1010');
+});

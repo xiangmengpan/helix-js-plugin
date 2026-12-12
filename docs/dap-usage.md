@@ -130,7 +130,8 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | `B` | 给选中的变量加/删数据断点（`dataBreakpointInfo` + `setDataBreakpoints`；adapter 支持时；嵌套变量按完整路径持久化） |
 | `M` | 查看已加载模块（`modules`；adapter 支持时） |
 | `L` | 查看已加载源码（`loadedSources`；adapter 支持时）；断点页里 `L` = 查当前断点的多个位置（`breakpointLocations`） |
-| `I` | 反汇编当前帧（`disassemble`；adapter 支持时） |
+| `I` | 反汇编当前帧（`disassemble`；adapter 支持时）；弹层里 `n/p` 翻页、`i` 跟随当前 IP |
+| `O` | 打开 adapter 提供的源码（`:debug-source`） |
 | `d` | 删掉当前这条监视 |
 | `e` | 给当前变量**设值**（`setVariable`） |
 | `y` | 复制值；在**栈帧**节点上复制 `file:line` |
@@ -538,7 +539,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
             R 跑到光标 · K 光标求值(hover) · ? 速查
             :debug-step-granularity line|statement|instruction · :debug-step-in-targets · :debug-goto-targets
             :debug-breakpoint-locations · :debug-source
-树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · B 数据断点 · M 模块 · L 源码 · I 反汇编 · e 设值 · y 复制 · / 过滤
+树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · B 数据断点 · M 模块 · L 源码 · I 反汇编 · O adapter 源码 · e 设值 · y 复制 · / 过滤
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
