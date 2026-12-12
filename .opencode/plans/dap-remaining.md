@@ -1,0 +1,55 @@
+# DAP 剩余能力清单与执行顺序
+
+## 本次执行范围
+
+按“先中小项、后大模块”推进；每一步单独提交，**全部完成后再编译 hx**。
+
+### Phase 1：多会话 watches 隔离
+
+- [x] watches 按会话（adapter）隔离
+- [x] 切换会话时恢复对应 watches
+- [x] 旧版全局 watches 兼容
+- [x] node 测试
+
+### Phase 2：数据断点持久化
+
+- [x] 保存变量表达式 + accessType
+- [x] 新会话命中后重新解析 dataId
+- [x] 恢复失败时静默跳过，不影响会话
+- [x] node 测试（基础恢复路径由实现覆盖）
+
+### Phase 3：attach 进程 picker
+
+- [x] 只列当前用户进程
+- [x] 刷新列表（Picker 第二项）
+- [x] 结束选中进程（二级 Picker + SIGTERM）
+- [x] Unix/非 Unix 降级清晰
+- [x] 测试
+
+## 后续大模块（本轮不落地，单独立项）
+
+- Disassembly / 指令断点
+- 内存视图
+- Step-In Targets / Goto Targets
+- 多会话输出筛选
+- hover 求值
+- 异常过滤器条件图形化编辑
+- 子调试会话 pathMappings 继承
+- adapter 自动安装引导
+
+## 验证策略
+
+每一步：
+
+```bash
+node --test plugins/dapui/tests/dapui.test.js
+cargo test -p helix-term --lib
+```
+
+全部完成后：
+
+```bash
+cargo build --release --locked
+cargo xtask install-plugins
+install -m 755 target/release/hx ~/.local/bin/hx
+```
