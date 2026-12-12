@@ -834,7 +834,11 @@ test('状态栏段:无会话 ⇒ null;停止 ⇒ #id ⏸ t<thread>', () => {
 });
 
 test('状态栏段:停止时带线程', () => {
-  const { api } = load({ cfg: {}, sessions: () => [stopped] });
+  const { api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    layout_get: () => ({ workspace: 'user' }),
+  });
   const seg = api.statusline_segment();
   assert.equal(
     seg.text,
@@ -845,7 +849,11 @@ test('状态栏段:停止时带线程', () => {
 });
 
 test('状态栏段:status_style=compact 只报会话+线程', () => {
-  const { api } = load({ cfg: { status_style: 'compact' }, sessions: () => [stopped] });
+  const { api } = load({
+    cfg: { status_style: 'compact' },
+    sessions: () => [stopped],
+    layout_get: () => ({ workspace: 'user' }),
+  });
   assert.equal(api.statusline_segment().text, '#1 \uf04c t1');
 });
 
@@ -941,7 +949,7 @@ test('断点页:l 改日志消息(空串 = 清除该项)', async () => {
   assert.deepEqual(calls.setbp, [['/tmp/a.rs', 0, { condition: 'n>2', log: null, hit: null }]]);
 });
 
-test(':dapui-focus 无参数:两个面板都开 ⇒ 轮换(树 ↔ 底)', () => {
+test(':dapui-focus 无参数:编辑器 → 树 → 底 → 编辑器', () => {
   const focused = [];
   const { calls, api } = load({
     cfg: {},
@@ -951,14 +959,13 @@ test(':dapui-focus 无参数:两个面板都开 ⇒ 轮换(树 ↔ 底)', () => 
   });
   api.open_tree();            // 树 id 1
   api.open_bottom('output');  // 底 id 2
+  api.focus_editor();
+  focused.length = 0;
   calls.commands['dapui-focus']();
   calls.commands['dapui-focus']();
   calls.commands['dapui-focus']();
-  assert.deepEqual(
-    focused.filter((x) => typeof x === 'string'),
-    ['panel:2', 'panel:1', 'panel:2'],
-    '第一次从树轮换到底,再回树',
-  );
+  calls.commands['dapui-focus']();
+  assert.deepEqual(focused, ['panel:1', 'panel:2', 0, 'panel:1'], '编辑器→树→底→编辑器→树');
 });
 
 test(':dapui-focus bottom|tree:直达指定面板(没开就开)', () => {

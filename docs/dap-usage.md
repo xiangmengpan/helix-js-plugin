@@ -353,8 +353,8 @@ helix.setup({
   debug 工作区里的 `DEBUG` 不再重复显示；user 工作区暂停时仍显示 `DEBUG`。
 - 优先级：`debug_workspace_mode` 会覆盖 `mode`，也会覆盖 `on_debug_hint = "full"`；
   想在该工作区保持 full，把 `debug_workspace_mode` 设为 `"popup"` 或 `"box"`。
-- 层徽标（`DEBUG`，与 `PANE`/`LOCKED`/… 同在 `layers` 段）由 `statusline` 插件显示；dapui 的 `dap` 段只报会话
-  （`#1 ⏸ t1`），不会重复。
+- 层徽标（`DEBUG`，与 `PANE`/`LOCKED`/… 同在 `layers` 段）由 `statusline` 插件显示；
+  dapui 的 `dap` 段只在 **user 工作区**报会话（`#1 ⏸ t1`），debug 工作区由 `DBG(...)` 统一表达。
 
 ### 6.3 自定义调试键：`setup.keys.debug`
 
@@ -371,7 +371,8 @@ helix.setup({
 });
 ```
 
-> `A-1` / `A-2` 只是**示例**，默认没有绑定；默认入口是 `:dapui-focus tree|bottom`。
+> `A-1` / `A-2` 只是**示例**，默认没有绑定；默认入口是 `:dapui-focus tree|bottom`，
+> 无参数或 `F6` 会在编辑器 → 树 → 底之间循环。
 
 legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 
@@ -442,7 +443,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · e 设值 · y 复制 · / 过滤
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · space G w 切 user/debug 工作区
-回面板      :dapui-focus tree|bottom（A-1/A-2 是示例，需自己绑）
+回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
 底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / d / c / l / h / e / Enter)
 提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表按 ? / :keys
 诊断        :debug-log [N|clear] · :debug-sessions

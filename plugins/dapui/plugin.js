@@ -1728,7 +1728,7 @@ function key_tree(key, doc) {
 
 /** 右栏宽度：保留至少 60 列给编辑器；小屏自动收窄。 */
 function tree_width() {
-  const want = num("panel_size", 34);
+  const want = num("panel_size", 40);
   let vw = 120;
   try {
     const vp = helix.viewport ? helix.viewport() : null;
@@ -2356,8 +2356,10 @@ function render_bottom(focus, ctx) {
     .map((t) => (B.tab === t ? "▸" : " ") + (t === "repl" ? "REPL" : t === "output" ? "Output" : "Breakpoints"))
     .join("  ");
   helix.draw.text(0, 0, tab_bar, { style: "ui.text" });
-  const badge = session_badge();
-  if (badge.length + 8 < w) {
+  // 树开着时树头已经有会话 badge；底部只在树关闭或多会话时重复显示。
+  const sessCount = (helix.dap.sessions() || []).length;
+  const badge = T.panel_id === null || sessCount > 1 ? session_badge() : "";
+  if (badge && badge.length + 8 < w) {
     helix.draw.text(w - badge.length - 1, 0, badge, { style: "ui.virtual" });
   }
   helix.draw.hline(0, 1, w, { style: "ui.virtual" });
@@ -2775,6 +2777,9 @@ function reason_label(reason) {
 }
 
 function statusline_segment() {
+  // debug 工作区的状态已经由 statusline `layers` 的 `DBG(...)` 统一表达；
+  // 这里只服务 user 工作区（例如 auto-switch 关掉时的暂停）。
+  if (in_debug_workspace()) return null;
   // 层徽标由 `statusline` 插件的 `layers` 段统一显示（`\uf188 DEBUG`）——
   // 这里**只报会话**，否则 `[DEBUG]` 会出现两次。
   const session = active_session();
@@ -3235,18 +3240,9 @@ helix.register_command("dapui-focus", () => {
     return;
   }
 
-  if (!has_tree && !has_bottom) {
-    open_tree();
-    return;
-  }
-  if (has_tree && !has_bottom) return focus_tree();
-  if (!has_tree && has_bottom) return focus_bottom();
-  // 两个都开着：轮换（上一次去的是树 ⇒ 这次去底部）
-  last_panel = last_panel === "tree" ? "bottom" : "tree";
-  return last_panel === "tree" ? focus_tree() : focus_bottom();
+  // 无参数：编辑器 → 树 → 底 → 编辑器（与 F6 同一循环）。
+  return focus_cycle();
 }, "焦点送进 dapui 面板（无参数在两个面板间轮换；tree|bottom 指定）");
-
-helix.register_command("dapui-focus-cycle", () => focus_cycle(), "F6：编辑器/变量树/底部循环聚焦");
 
 /** 单行/多行结果的只读浮层：y 复制，Esc/q 关闭。 */
 function show_eval(result) {
@@ -3340,7 +3336,7 @@ helix.register_command(
 );
 
 // F6 全局绑定：面板焦点时 key_tree/key_bottom 也会先处理；编辑器焦点时走这里。
-if (helix.map) helix.map("normal", "F6", "dapui-focus-cycle");
+if (helix.map) helix.map("normal", "F6", "dapui-focus");
 
 
 helix.register_statusline_segment("dap", statusline_segment);

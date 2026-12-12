@@ -3398,7 +3398,7 @@ build = "cargo build"
 | 右侧变量树 | `:dapui-focus tree` | 没开就开，已开只聚焦 |
 | 底部面板 | `:dapui-focus bottom` | 没开就按上次的页打开（REPL/Output/Breakpoints） |
 | 底部指定页 | `:dapui-breakpoints` / `:dapui-repl` / `:dapui-output` | 已开 = 切页 + 聚焦 |
-| 两个之间来回 | `:dapui-focus`（不带参数） | 两个都开着时**轮换**：树 ↔ 底 |
+| 焦点循环 | `:dapui-focus`（不带参数）/ `F6` | 编辑器 → 树 → 底 → 编辑器；面板没开时按需补开 |
 | 任意叶子 | `C-w` + `h/j/k/l` | 窗口模式（与其它 pane 一致） |
 
 也可以自己绑一个键，例如 `init.js`：
