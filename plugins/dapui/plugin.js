@@ -24,6 +24,7 @@ helix.plugin("dapui", {
     clear_readonly();
     clear_decorations();
     T.ctx = null;
+    T.fnBreakpoints = [];
     T.epoch++;
     reset_tree();
     T.panel_id = null;
@@ -299,6 +300,8 @@ const T = {
   lastStopText: "",
   /** 监视表达式(跨停止保留,只在本进程内) */
   watches: [],
+  /** 函数断点表达式（DAP setFunctionBreakpoints） */
+  fnBreakpoints: [],
   /** 变量树过滤串（`/` 设置；空 = 不过滤） */
   filter: "",
   /** 上次 `dap-exited` 的退出码（`terminated` 时决定要不要留着 Output） */
@@ -2049,6 +2052,17 @@ function repl_eval() {
     });
 }
 
+/** 把函数断点表推给 adapter；没有会话就等 created/dap-session。 */
+function send_function_breakpoints(force) {
+  if (!has_session() || !helix.dap || !helix.dap.request) return;
+  if (!force && T.fnBreakpoints.length === 0) return;
+  helix.dap
+    .request("setFunctionBreakpoints", {
+      breakpoints: T.fnBreakpoints.map((name) => ({ name })),
+    })
+    .catch((e) => say("设置函数断点失败: " + err_msg(e)));
+}
+
 // ============================ 断点持久化 ============================
 
 let BP_LOADED = false;
@@ -2070,6 +2084,7 @@ function breakpoints_save() {
   if (!path || typeof helix.write_file !== "function") return;
   try {
     const list = (helix.dap.list_breakpoints() || []).map((b) => ({
+      kind: "file",
       path: b.path,
       line: b.line,
       condition: b.condition || null,
@@ -2077,6 +2092,7 @@ function breakpoints_save() {
       log: b.log || null,
       enabled: b.enabled !== false,
     }));
+    for (const name of T.fnBreakpoints) list.push({ kind: "function", name });
     helix.write_file(path, JSON.stringify(list, null, 2) + "\n");
   } catch (e) {
     /* 只读工作区/权限不足：静默，别打断调试 */
@@ -2106,7 +2122,13 @@ function breakpoints_load() {
   BP_LOADING = true;
   try {
     for (const b of list || []) {
-      if (!b || typeof b.path !== "string") continue;
+      if (!b) continue;
+      if (b.kind === "function") {
+        const name = String(b.name || "").trim();
+        if (name && !T.fnBreakpoints.includes(name)) T.fnBreakpoints.push(name);
+        continue;
+      }
+      if (typeof b.path !== "string") continue;
       helix.dap.set_breakpoint(b.path, Number(b.line) || 0, {
         condition: b.condition || null,
         hit: b.hit || null,
@@ -2126,12 +2148,28 @@ function breakpoints_load() {
 // 所以 d/c/l 在 picker 里根本收不到。底部面板的 onKey 收全部键 ⇒ 放这里。
 
 function bp_list() {
-  const list = helix.dap.list_breakpoints() || [];
-  return list.slice().sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line));
+  const files = (helix.dap.list_breakpoints() || []).map((b) => ({ ...b, kind: "file" }));
+  const funcs = T.fnBreakpoints.map((name, i) => ({
+    kind: "function",
+    path: "(functions)",
+    name,
+    line: i,
+    verified: false,
+    enabled: true,
+    condition: null,
+    hit: null,
+    log: null,
+  }));
+  return funcs.concat(files).sort((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line,
+  );
 }
 
 /** 断点行 = 若干段样式（图标 / 位置 / 条件 / 日志），由 `render_bp_row` 按列拼。 */
 function bp_parts(b) {
+  if (b.kind === "function") {
+    return { mark: "ƒ", where: b.name, cond: "", log: "", hit: "", note: "" };
+  }
   return {
     mark: b.enabled === false ? "⊘" : b.verified ? "●" : "◯",
     // 路径取**末两段**（`src/a.c`）：既紧凑又能区分同名文件
@@ -2147,12 +2185,21 @@ function bp_parts(b) {
 function bp_spans(b, cols, selected) {
   const p = bp_parts(b);
   const disabled = b.enabled === false;
+  const isFn = b.kind === "function";
   const base = selected ? "ui.selection" : disabled ? "ui.virtual" : null;
   const dim = selected ? "ui.selection" : "ui.virtual";
   const spans = [
     {
       text: " " + p.mark + " ",
-      style: selected ? "ui.selection" : disabled ? "ui.virtual" : b.verified ? "ui.text" : "error",
+      style: selected
+        ? "ui.selection"
+        : disabled
+          ? "ui.virtual"
+          : isFn
+            ? "ui.text"
+            : b.verified
+              ? "ui.text"
+              : "error",
     },
     { text: helix.text.pad(p.where, cols.where), style: base },
   ];
@@ -2365,7 +2412,7 @@ function render_bottom(focus, ctx) {
         });
       }
     }
-    helix.draw.text(0, h - 1, helix.text.truncate("d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · e 异常 · Enter 跳转 · Esc 回编辑器", w), {
+    helix.draw.text(0, h - 1, helix.text.truncate("a 函数断点 · d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · e 异常 · Enter 跳转 · Esc 回编辑器", w), {
       style: "ui.help",
     });
   } else {
@@ -2389,6 +2436,17 @@ function key_breakpoints(key) {
   const list = bp_list();
   if (B.bp_cursor >= list.length) B.bp_cursor = Math.max(0, list.length - 1);
   const current = () => list[B.bp_cursor];
+  if (key.name === "a") {
+    ask_text("函数断点", "", (v) => {
+      const name = String(v || "").trim();
+      if (!name) return say("函数名不能为空");
+      if (!T.fnBreakpoints.includes(name)) T.fnBreakpoints.push(name);
+      breakpoints_save();
+      send_function_breakpoints();
+      say(`函数断点: ${name}`);
+    });
+    return "handled";
+  }
   switch (key.name) {
     case "k":
     case "Up":
@@ -2428,12 +2486,22 @@ function key_breakpoints(key) {
     case "Enter": {
       const b = current();
       if (!b) return say("没有断点");
+      if (b.kind === "function") return say("函数断点没有源码位置");
       helix.open_file(b.path, { row: b.line });
       return "handled";
     }
     case "d": {
       const b = current();
       if (!b) return say("没有断点");
+      if (b.kind === "function") {
+        T.fnBreakpoints = T.fnBreakpoints.filter((n) => n !== b.name);
+        breakpoints_save();
+        send_function_breakpoints(true);
+        const left = bp_list().length;
+        if (B.bp_cursor >= left) B.bp_cursor = Math.max(0, left - 1);
+        say(`已删函数断点 ${b.name}`);
+        return "handled";
+      }
       helix.dap
         .remove_breakpoint(b.path, b.line)
         .then(() => {
@@ -2447,6 +2515,7 @@ function key_breakpoints(key) {
     case "c": {
       const b = current();
       if (!b) return say("没有断点");
+      if (b.kind === "function") return say("函数断点不支持条件");
       ask_text(`条件 ${short_path(b.path)}:${b.line + 1}`, b.condition || "", (v) =>
         set_bp_field(b, "condition", v),
       );
@@ -2455,6 +2524,7 @@ function key_breakpoints(key) {
     case "l": {
       const b = current();
       if (!b) return say("没有断点");
+      if (b.kind === "function") return say("函数断点不支持日志");
       ask_text(`日志消息 ${short_path(b.path)}:${b.line + 1}`, b.log || "", (v) =>
         set_bp_field(b, "log", v),
       );
@@ -2463,6 +2533,7 @@ function key_breakpoints(key) {
     case "h": {
       const b = current();
       if (!b) return say("没有断点");
+      if (b.kind === "function") return say("函数断点不支持命中条件");
       ask_text(`命中条件 ${short_path(b.path)}:${b.line + 1}`, b.hit || "", (v) =>
         set_bp_field(b, "hit", v),
       );
@@ -2473,6 +2544,7 @@ function key_breakpoints(key) {
     case "t": {
       const b = current();
       if (!b) return say("没有断点");
+      if (b.kind === "function") return say("函数断点请用 a/d 添加或删除");
       const enabled = b.enabled === false;
       helix.dap
         .set_breakpoint(b.path, b.line, {
@@ -2948,6 +3020,7 @@ helix.on("dap-session", (payload) => {
     if (Number(key.slice(0, key.indexOf(":"))) === sid) OUT_PARTIAL.delete(key);
   }
   // open_on = "start"：会话一创建就把调试布局展开，显示 running 状态。
+  if (payload.kind === "created") send_function_breakpoints();
   if (cfg().open_on === "start" && in_debug_workspace()) {
     const opened = apply_layout(true);
     if (opened && cfg().focus_on_auto_open !== true) focus_editor();
@@ -3101,7 +3174,25 @@ helix.on("dap-output", (payload) => {
 helix.register_command("dapui", () => toggle_tree(), "开/关右侧变量树");
 helix.register_command("dapui-repl", () => open_bottom("repl"), "底部切到 REPL 页（求值输入框）");
 helix.register_command("dapui-output", () => open_bottom("output"), "底部切到 Output 页（构建/程序输出）");
-helix.register_command("dapui-breakpoints", () => open_bottom("breakpoints"), "底部切到断点页（d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · Enter 跳转）");
+helix.register_command("dapui-breakpoints", () => open_bottom("breakpoints"), "底部切到断点页（a 函数断点 · d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · Enter 跳转）");
+helix.register_command("dapui-function-breakpoint", () => {
+  let name = "";
+  try {
+    name = (helix.command_args() || []).join(" ").trim();
+  } catch (e) {
+    /* ignore */
+  }
+  const add = (v) => {
+    const n = String(v || "").trim();
+    if (!n) return;
+    if (!T.fnBreakpoints.includes(n)) T.fnBreakpoints.push(n);
+    breakpoints_save();
+    send_function_breakpoints();
+    say(`函数断点: ${n}`);
+  };
+  if (name) add(name);
+  else ask_text("函数断点", "", add);
+}, "添加函数断点（DAP setFunctionBreakpoints）");
 /**
  * 把焦点送进 dapui 面板（auto_open 不再抢焦点之后，这是"进面板"的显式入口）。
  *

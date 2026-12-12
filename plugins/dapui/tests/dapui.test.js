@@ -2020,3 +2020,20 @@ test(':dapui-eval 求值结果进弹层（带类型与复制提示）', async ()
   assert.match(text, /i32/);
   assert.match(text, /复制/);
 });
+
+test('函数断点:a / :dapui-function-breakpoint 添加并推送 setFunctionBreakpoints', async () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    args: ['my_fn'],
+  });
+  await calls.commands['dapui-function-breakpoint']();
+  await tick();
+  assert.deepEqual(api.T.fnBreakpoints, ['my_fn']);
+  assert.deepEqual(calls.reqs, [
+    ['setFunctionBreakpoints', { breakpoints: [{ name: 'my_fn' }] }],
+  ]);
+  const row = api.bp_list().find((b) => b.kind === 'function');
+  assert.equal(row.name, 'my_fn');
+  assert.equal(api.bp_parts(row).mark, 'ƒ');
+});

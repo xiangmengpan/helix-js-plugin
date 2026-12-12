@@ -179,6 +179,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 异常断点 | `e` 打开过滤器勾选（`E` 全关）；`◯` 说明未验证，后面会带 adapter 给的原因 |
 | 断点是否生效 | 行号左边的 **`●`** = adapter 已验证；**`◯`** = 还没验证（未启动会话 / 模块没加载）|
 | 临时关掉断点 | Breakpoints 页 `Space` / `t`：保留条件/命中/日志，只停止发送给 adapter；`⊘` = 已禁用 |
+| 函数断点 | Breakpoints 页 `a` 输入函数名，或 `:dapui-function-breakpoint my_fn`；`ƒ` 标记，`d` 删除 |
 | 断点页长什么样 | `● multi/main.c:9`（路径取末两段）右跟 `条件: v>0` / `日志: i={i}`；未验证的后面带 adapter 的原因 |
 
 ### 3.4 多线程 / 多协程
@@ -442,7 +443,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom（A-1/A-2 是示例，需自己绑）
-底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(d/c/l/h/e/Enter)
+底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / d / c / l / h / e / Enter)
 提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表按 ? / :keys
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"
