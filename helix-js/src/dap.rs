@@ -175,6 +175,28 @@ fn opt_number_arg(
     }
 }
 
+fn opt_i64_arg(
+    args: &[JsValue],
+    idx: usize,
+    ctx: &mut Context,
+    api: &str,
+    field: &str,
+) -> boa_engine::JsResult<Option<i64>> {
+    match args.get(idx) {
+        None => Ok(None),
+        Some(v) if v.is_null_or_undefined() => Ok(None),
+        Some(v) => {
+            let n: f64 = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{api}: '{field}' must be a number")))?;
+            if !n.is_finite() {
+                return Err(crate::js_err(format!("{api}: '{field}' must be finite")));
+            }
+            Ok(Some(n as i64))
+        }
+    }
+}
+
 // ============================ 同步快照 ============================
 
 fn snapshot(ctx: &mut Context, json: &str, api: &str) -> JsValue {
@@ -617,6 +639,175 @@ pub(crate) fn js_dap_exception_info(
         params.insert("id".into(), Value::from(n));
     }
     Ok(enqueue(ctx, "exception_info", Value::Object(params)))
+}
+
+/// `disassemble(memoryReference, count, offset?, instructionOffset?, id?)`
+pub(crate) fn js_dap_disassemble(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.disassemble";
+    let memory_reference = opt_string(args, 0, ctx, API, "memoryReference")?
+        .ok_or_else(|| crate::js_err(format!("{API}: 'memoryReference' is required")))?;
+    let count = req_number(args, 1, ctx, API, "count")?;
+    let mut params = serde_json::Map::new();
+    params.insert("memoryReference".into(), Value::from(memory_reference));
+    params.insert("count".into(), Value::from(count));
+    if let Some(n) = opt_number_arg(args, 2, ctx, API, "offset")? {
+        params.insert("offset".into(), Value::from(n));
+    }
+    if let Some(n) = opt_i64_arg(args, 3, ctx, API, "instructionOffset")? {
+        params.insert("instructionOffset".into(), Value::from(n));
+    }
+    if let Some(n) = opt_number_arg(args, 4, ctx, API, "id")? {
+        params.insert("id".into(), Value::from(n));
+    }
+    Ok(enqueue(ctx, "disassemble", Value::Object(params)))
+}
+
+/// `read_memory(memoryReference, count, offset?, id?)`
+pub(crate) fn js_dap_read_memory(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.read_memory";
+    let memory_reference = opt_string(args, 0, ctx, API, "memoryReference")?
+        .ok_or_else(|| crate::js_err(format!("{API}: 'memoryReference' is required")))?;
+    let count = req_number(args, 1, ctx, API, "count")?;
+    let mut params = serde_json::Map::new();
+    params.insert("memoryReference".into(), Value::from(memory_reference));
+    params.insert("count".into(), Value::from(count));
+    if let Some(n) = opt_number_arg(args, 2, ctx, API, "offset")? {
+        params.insert("offset".into(), Value::from(n));
+    }
+    if let Some(n) = opt_number_arg(args, 3, ctx, API, "id")? {
+        params.insert("id".into(), Value::from(n));
+    }
+    Ok(enqueue(ctx, "read_memory", Value::Object(params)))
+}
+
+/// `write_memory(memoryReference, data, offset?, allowPartial?, id?)`
+pub(crate) fn js_dap_write_memory(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.write_memory";
+    let memory_reference = opt_string(args, 0, ctx, API, "memoryReference")?
+        .ok_or_else(|| crate::js_err(format!("{API}: 'memoryReference' is required")))?;
+    let data = opt_string(args, 1, ctx, API, "data")?
+        .ok_or_else(|| crate::js_err(format!("{API}: 'data' is required")))?;
+    let mut params = serde_json::Map::new();
+    params.insert("memoryReference".into(), Value::from(memory_reference));
+    params.insert("data".into(), Value::from(data));
+    if let Some(n) = opt_number_arg(args, 2, ctx, API, "offset")? {
+        params.insert("offset".into(), Value::from(n));
+    }
+    if let Some(v) = args.get(3) {
+        if !v.is_null_or_undefined() {
+            let b: bool = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{API}: 'allowPartial' must be a boolean")))?;
+            params.insert("allowPartial".into(), Value::Bool(b));
+        }
+    }
+    if let Some(n) = opt_number_arg(args, 4, ctx, API, "id")? {
+        params.insert("id".into(), Value::from(n));
+    }
+    Ok(enqueue(ctx, "write_memory", Value::Object(params)))
+}
+
+/// `data_breakpoint_info(reference, name, frame?, id?)`
+pub(crate) fn js_dap_data_breakpoint_info(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.data_breakpoint_info";
+    let reference = opt_number_arg(args, 0, ctx, API, "reference")?;
+    let name = opt_string(args, 1, ctx, API, "name")?
+        .ok_or_else(|| crate::js_err(format!("{API}: 'name' is required")))?;
+    let mut params = serde_json::Map::new();
+    params.insert("name".into(), Value::from(name));
+    if let Some(n) = reference {
+        params.insert("reference".into(), Value::from(n));
+    }
+    if let Some(n) = opt_number_arg(args, 2, ctx, API, "frame")? {
+        params.insert("frame".into(), Value::from(n));
+    }
+    if let Some(n) = opt_number_arg(args, 3, ctx, API, "id")? {
+        params.insert("id".into(), Value::from(n));
+    }
+    Ok(enqueue(ctx, "data_breakpoint_info", Value::Object(params)))
+}
+
+/// 通用：`set_*breakpoints(list, id?)` 的入队。
+fn enqueue_breakpoint_list(
+    ctx: &mut Context,
+    args: &[JsValue],
+    kind: &str,
+    api: &str,
+    field: &str,
+) -> boa_engine::JsResult<JsValue> {
+    let Some(v) = args.first() else {
+        return Err(crate::js_err(format!("{api}: '{field}' is required")));
+    };
+    if !v.as_object().is_some_and(|o| o.is_array()) {
+        return Err(crate::js_err(format!("{api}: '{field}' must be an array")));
+    }
+    let mut params = serde_json::Map::new();
+    params.insert(field.into(), to_json(v, ctx, api)?);
+    if let Some(n) = opt_number_arg(args, 1, ctx, api, "id")? {
+        params.insert("id".into(), Value::from(n));
+    }
+    Ok(enqueue(ctx, kind, Value::Object(params)))
+}
+
+/// `set_data_breakpoints(list, id?)`
+pub(crate) fn js_dap_set_data_breakpoints(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    enqueue_breakpoint_list(
+        ctx,
+        args,
+        "set_data_breakpoints",
+        "helix.dap.set_data_breakpoints",
+        "breakpoints",
+    )
+}
+
+/// `set_function_breakpoints(list, id?)`
+pub(crate) fn js_dap_set_function_breakpoints(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    enqueue_breakpoint_list(
+        ctx,
+        args,
+        "set_function_breakpoints",
+        "helix.dap.set_function_breakpoints",
+        "breakpoints",
+    )
+}
+
+/// `set_instruction_breakpoints(list, id?)`
+pub(crate) fn js_dap_set_instruction_breakpoints(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    enqueue_breakpoint_list(
+        ctx,
+        args,
+        "set_instruction_breakpoints",
+        "helix.dap.set_instruction_breakpoints",
+        "breakpoints",
+    )
 }
 
 /// `breakpoint_locations(path, row, opts?)`：查询某行所有断点位置。
@@ -1266,6 +1457,48 @@ mod tests {
         assert_eq!(reqs[3].params["frame"], serde_json::json!(11));
         assert_eq!(reqs[4].kind, "exception_info");
         assert_eq!(reqs[4].params["thread"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn low_level_typed_apis_queue_requests() {
+        let st = crate::host::state_handle_or_init();
+        let _ = take_requests(&st);
+        eval(
+            r#"helix.dap.disassemble("0x1000", 16, 0, -8);
+               helix.dap.read_memory("0x1000", 32, 4);
+               helix.dap.write_memory("0x1000", "AA==", 0, true);
+               helix.dap.data_breakpoint_info(100, "x", 11);
+               helix.dap.set_data_breakpoints([{dataId: "d"}, {dataId: "e", accessType: "write"}]);
+               helix.dap.set_function_breakpoints([{name: "f"}]);
+               helix.dap.set_instruction_breakpoints([{instructionReference: "0x1"}]);"#,
+        )
+        .expect("调用不抛");
+        let reqs = take_requests(&st);
+        assert_eq!(reqs.len(), 7);
+        assert_eq!(reqs[0].kind, "disassemble");
+        assert_eq!(reqs[0].params["memoryReference"], "0x1000");
+        assert_eq!(reqs[0].params["count"], serde_json::json!(16));
+        assert_eq!(reqs[0].params["offset"], serde_json::json!(0));
+        assert_eq!(reqs[0].params["instructionOffset"], serde_json::json!(-8));
+        assert_eq!(reqs[1].kind, "read_memory");
+        assert_eq!(reqs[1].params["count"], serde_json::json!(32));
+        assert_eq!(reqs[1].params["offset"], serde_json::json!(4));
+        assert_eq!(reqs[2].kind, "write_memory");
+        assert_eq!(reqs[2].params["data"], "AA==");
+        assert_eq!(reqs[2].params["allowPartial"], serde_json::json!(true));
+        assert_eq!(reqs[3].kind, "data_breakpoint_info");
+        assert_eq!(reqs[3].params["reference"], serde_json::json!(100));
+        assert_eq!(reqs[3].params["name"], "x");
+        assert_eq!(reqs[3].params["frame"], serde_json::json!(11));
+        assert_eq!(reqs[4].kind, "set_data_breakpoints");
+        assert_eq!(reqs[4].params["breakpoints"][1]["dataId"], "e");
+        assert_eq!(reqs[5].kind, "set_function_breakpoints");
+        assert_eq!(reqs[5].params["breakpoints"][0]["name"], "f");
+        assert_eq!(reqs[6].kind, "set_instruction_breakpoints");
+        assert_eq!(
+            reqs[6].params["breakpoints"][0]["instructionReference"],
+            "0x1"
+        );
     }
 
     #[test]

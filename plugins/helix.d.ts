@@ -666,6 +666,23 @@ interface DapNamespace {
    */
   variables(reference: number, id?: number, start?: number, count?: number): Promise<DapVariable[]>;
   eval(expr: string, frame?: number, id?: number): Promise<{ result: string; type?: string | null; variablesReference: number }>;
+  /** 反汇编（`disassemble`）；instructionOffset 可为负（当前地址之前）。 */
+  disassemble(
+    memoryReference: string,
+    count: number,
+    offset?: number,
+    instructionOffset?: number,
+    id?: number,
+  ): Promise<{ address: string; instruction: string; symbol?: string | null; location?: { path?: string | null } | null; line?: number | null; column?: number | null }[]>;
+  /** 读内存（`readMemory`）；`data` 是 base64。 */
+  read_memory(memoryReference: string, count: number, offset?: number, id?: number): Promise<{ address: string; data: string; unreadableBytes?: number | null }>;
+  /** 写内存（`writeMemory`）；`data` 是 base64。 */
+  write_memory(memoryReference: string, data: string, offset?: number, allowPartial?: boolean, id?: number): Promise<{ bytesWritten?: number | null; offset?: number | null }>;
+  /** 数据断点信息（`dataBreakpointInfo`）；reference 可为 null。 */
+  data_breakpoint_info(reference: number | null, name: string, frame?: number, id?: number): Promise<{ dataId?: string | null; description: string; accessTypes?: string[] | null; canPersist?: boolean | null }>;
+  set_data_breakpoints(breakpoints: { dataId: string; accessType?: string; condition?: string; hitCondition?: string }[], id?: number): Promise<unknown>;
+  set_function_breakpoints(breakpoints: { name: string; condition?: string; hitCondition?: string }[], id?: number): Promise<unknown>;
+  set_instruction_breakpoints(breakpoints: { instructionReference: string; offset?: number; condition?: string; hitCondition?: string }[], id?: number): Promise<unknown>;
   /** 模块列表（`modules`）；路径已按 `pathMappings` 映射到本地。 */
   modules(
     start?: number,

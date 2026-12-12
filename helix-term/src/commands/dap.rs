@@ -3611,6 +3611,155 @@ async fn run_dap_request(
                 Err(e) => DapOutcome::err(format!("set_expression 失败: {e}")),
             }
         }
+        "disassemble" => {
+            let memory_reference = params
+                .get("memoryReference")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let count = params.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            let offset = params
+                .get("offset")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            let instruction_offset = params.get("instructionOffset").and_then(|v| v.as_i64());
+            match handle
+                .disassemble(memory_reference, count, offset, instruction_offset)
+                .await
+            {
+                Ok(instructions) => DapOutcome::json(
+                    instructions
+                        .into_iter()
+                        .map(|ins| {
+                            json!({
+                                "address": ins.address,
+                                "instruction": ins.instruction,
+                                "symbol": ins.symbol,
+                                "location": ins.location.and_then(|s| s.path).map(|p| json!({"path": p.to_string_lossy()})),
+                                "line": ins.line,
+                                "column": ins.column,
+                                "endLine": ins.end_line,
+                                "endColumn": ins.end_column,
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                Err(e) => DapOutcome::err(format!("disassemble 失败: {e}")),
+            }
+        }
+        "read_memory" => {
+            let memory_reference = params
+                .get("memoryReference")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let count = params.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            let offset = params
+                .get("offset")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            match handle.read_memory(memory_reference, count, offset).await {
+                Ok(r) => DapOutcome::json(json!({
+                    "address": r.address,
+                    "data": r.data,
+                    "unreadableBytes": r.unreadable_bytes,
+                })),
+                Err(e) => DapOutcome::err(format!("read_memory 失败: {e}")),
+            }
+        }
+        "write_memory" => {
+            let memory_reference = params
+                .get("memoryReference")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let data = params
+                .get("data")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let offset = params
+                .get("offset")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            let allow_partial = params.get("allowPartial").and_then(|v| v.as_bool());
+            match handle
+                .write_memory(memory_reference, data, offset, allow_partial)
+                .await
+            {
+                Ok(r) => DapOutcome::json(json!({
+                    "bytesWritten": r.bytes_written,
+                    "offset": r.offset,
+                })),
+                Err(e) => DapOutcome::err(format!("write_memory 失败: {e}")),
+            }
+        }
+        "data_breakpoint_info" => {
+            let reference = params
+                .get("reference")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            let name = params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let frame = params
+                .get("frame")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            match handle.data_breakpoint_info(reference, name, frame).await {
+                Ok(r) => DapOutcome::json(json!({
+                    "dataId": r.data_id,
+                    "description": r.description,
+                    "accessTypes": r.access_types,
+                    "canPersist": r.can_persist,
+                })),
+                Err(e) => DapOutcome::err(format!("data_breakpoint_info 失败: {e}")),
+            }
+        }
+        "set_data_breakpoints" => {
+            let list = match serde_json::from_value::<Vec<dap::requests::DataBreakpoint>>(
+                params.get("breakpoints").cloned().unwrap_or_default(),
+            ) {
+                Ok(v) => v,
+                Err(e) => return DapOutcome::err(format!("set_data_breakpoints: {e}")),
+            };
+            match handle.set_data_breakpoints(list).await {
+                Ok(bps) => DapOutcome::json(
+                    serde_json::to_value(bps).unwrap_or(serde_json::Value::Null),
+                ),
+                Err(e) => DapOutcome::err(format!("set_data_breakpoints 失败: {e}")),
+            }
+        }
+        "set_function_breakpoints" => {
+            let list = match serde_json::from_value::<Vec<dap::requests::FunctionBreakpoint>>(
+                params.get("breakpoints").cloned().unwrap_or_default(),
+            ) {
+                Ok(v) => v,
+                Err(e) => return DapOutcome::err(format!("set_function_breakpoints: {e}")),
+            };
+            match handle.set_function_breakpoints(list).await {
+                Ok(bps) => DapOutcome::json(
+                    serde_json::to_value(bps).unwrap_or(serde_json::Value::Null),
+                ),
+                Err(e) => DapOutcome::err(format!("set_function_breakpoints 失败: {e}")),
+            }
+        }
+        "set_instruction_breakpoints" => {
+            let list = match serde_json::from_value::<Vec<dap::requests::InstructionBreakpoint>>(
+                params.get("breakpoints").cloned().unwrap_or_default(),
+            ) {
+                Ok(v) => v,
+                Err(e) => return DapOutcome::err(format!("set_instruction_breakpoints: {e}")),
+            };
+            match handle.set_instruction_breakpoints(list).await {
+                Ok(bps) => DapOutcome::json(
+                    serde_json::to_value(bps).unwrap_or(serde_json::Value::Null),
+                ),
+                Err(e) => DapOutcome::err(format!("set_instruction_breakpoints 失败: {e}")),
+            }
+        }
         "modules" => {
             let start = params
                 .get("start")

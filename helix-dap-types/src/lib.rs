@@ -865,6 +865,244 @@ pub mod requests {
 
     #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
     #[serde(rename_all = "camelCase")]
+    pub struct DisassembleArguments {
+        pub memory_reference: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub offset: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub instruction_offset: Option<i64>,
+        pub instruction_count: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub resolve_symbols: Option<bool>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DisassembledInstruction {
+        pub address: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub instruction_bytes: Option<String>,
+        pub instruction: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub symbol: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub location: Option<super::Source>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub line: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub column: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub end_line: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub end_column: Option<usize>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DisassembleResponse {
+        #[serde(default)]
+        pub instructions: Vec<DisassembledInstruction>,
+    }
+
+    #[derive(Debug)]
+    pub enum Disassemble {}
+
+    impl Request for Disassemble {
+        type Arguments = DisassembleArguments;
+        type Result = DisassembleResponse;
+        const COMMAND: &'static str = "disassemble";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ReadMemoryArguments {
+        pub memory_reference: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub offset: Option<usize>,
+        pub count: usize,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ReadMemoryResponse {
+        pub address: String,
+        pub data: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub unreadable_bytes: Option<usize>,
+    }
+
+    #[derive(Debug)]
+    pub enum ReadMemory {}
+
+    impl Request for ReadMemory {
+        type Arguments = ReadMemoryArguments;
+        type Result = ReadMemoryResponse;
+        const COMMAND: &'static str = "readMemory";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct WriteMemoryArguments {
+        pub memory_reference: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub offset: Option<usize>,
+        pub data: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub allow_partial: Option<bool>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct WriteMemoryResponse {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub bytes_written: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub offset: Option<usize>,
+    }
+
+    #[derive(Debug)]
+    pub enum WriteMemory {}
+
+    impl Request for WriteMemory {
+        type Arguments = WriteMemoryArguments;
+        type Result = WriteMemoryResponse;
+        const COMMAND: &'static str = "writeMemory";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DataBreakpointInfoArguments {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub variables_reference: Option<usize>,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub frame_id: Option<usize>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DataBreakpointInfoResponse {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub data_id: Option<String>,
+        #[serde(default)]
+        pub description: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub access_types: Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub can_persist: Option<bool>,
+    }
+
+    #[derive(Debug)]
+    pub enum DataBreakpointInfo {}
+
+    impl Request for DataBreakpointInfo {
+        type Arguments = DataBreakpointInfoArguments;
+        type Result = DataBreakpointInfoResponse;
+        const COMMAND: &'static str = "dataBreakpointInfo";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DataBreakpoint {
+        pub data_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub access_type: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub condition: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub hit_condition: Option<String>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SetDataBreakpointsArguments {
+        pub breakpoints: Vec<DataBreakpoint>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SetDataBreakpointsResponse {
+        #[serde(default)]
+        pub breakpoints: Vec<super::Breakpoint>,
+    }
+
+    #[derive(Debug)]
+    pub enum SetDataBreakpoints {}
+
+    impl Request for SetDataBreakpoints {
+        type Arguments = SetDataBreakpointsArguments;
+        type Result = SetDataBreakpointsResponse;
+        const COMMAND: &'static str = "setDataBreakpoints";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct FunctionBreakpoint {
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub condition: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub hit_condition: Option<String>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SetFunctionBreakpointsArguments {
+        pub breakpoints: Vec<FunctionBreakpoint>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SetFunctionBreakpointsResponse {
+        #[serde(default)]
+        pub breakpoints: Vec<super::Breakpoint>,
+    }
+
+    #[derive(Debug)]
+    pub enum SetFunctionBreakpoints {}
+
+    impl Request for SetFunctionBreakpoints {
+        type Arguments = SetFunctionBreakpointsArguments;
+        type Result = SetFunctionBreakpointsResponse;
+        const COMMAND: &'static str = "setFunctionBreakpoints";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct InstructionBreakpoint {
+        pub instruction_reference: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub offset: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub condition: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub hit_condition: Option<String>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SetInstructionBreakpointsArguments {
+        pub breakpoints: Vec<InstructionBreakpoint>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SetInstructionBreakpointsResponse {
+        #[serde(default)]
+        pub breakpoints: Vec<super::Breakpoint>,
+    }
+
+    #[derive(Debug)]
+    pub enum SetInstructionBreakpoints {}
+
+    impl Request for SetInstructionBreakpoints {
+        type Arguments = SetInstructionBreakpointsArguments;
+        type Result = SetInstructionBreakpointsResponse;
+        const COMMAND: &'static str = "setInstructionBreakpoints";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
     pub struct ModulesArguments {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub start_module: Option<usize>,

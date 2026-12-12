@@ -45,6 +45,7 @@ function make_host(opts) {
     reads: [],
     writes: [],
     ran_async: [],
+    typed: [],
   };
   const host = {
     plugin(name, opts) {
@@ -246,6 +247,61 @@ function make_host(opts) {
         const v = o.request ? o.request('exceptionInfo', params) : {};
         return Promise.resolve(v);
       },
+      disassemble: (reference, count, offset, instructionOffset) => {
+        const params = {
+          memoryReference: reference,
+          offset: offset || 0,
+          instructionOffset: instructionOffset || 0,
+          instructionCount: count,
+          resolveSymbols: true,
+        };
+        calls.reqs.push(['disassemble', params]);
+        calls.typed.push('disassemble');
+        const v = o.request ? o.request('disassemble', params) : [];
+        return Promise.resolve(v).then((r) => (r && r.instructions) || r || []);
+      },
+      read_memory: (reference, count, offset) => {
+        const params = { memoryReference: reference, offset: offset || 0, count };
+        calls.reqs.push(['readMemory', params]);
+        calls.typed.push('read_memory');
+        const v = o.request ? o.request('readMemory', params) : {};
+        return Promise.resolve(v);
+      },
+      write_memory: (reference, data, offset) => {
+        const params = { memoryReference: reference, offset: offset || 0, data };
+        calls.reqs.push(['writeMemory', params]);
+        calls.typed.push('write_memory');
+        const v = o.request ? o.request('writeMemory', params) : {};
+        return Promise.resolve(v);
+      },
+      data_breakpoint_info: (reference, name, frame) => {
+        const params = { variablesReference: reference, name, frameId: frame };
+        calls.reqs.push(['dataBreakpointInfo', params]);
+        calls.typed.push('data_breakpoint_info');
+        const v = o.request ? o.request('dataBreakpointInfo', params) : {};
+        return Promise.resolve(v);
+      },
+      set_data_breakpoints: (breakpoints) => {
+        const params = { breakpoints };
+        calls.reqs.push(['setDataBreakpoints', params]);
+        calls.typed.push('set_data_breakpoints');
+        const v = o.request ? o.request('setDataBreakpoints', params) : [];
+        return Promise.resolve(v).then((r) => (r && r.breakpoints) || r || []);
+      },
+      set_function_breakpoints: (breakpoints) => {
+        const params = { breakpoints };
+        calls.reqs.push(['setFunctionBreakpoints', params]);
+        calls.typed.push('set_function_breakpoints');
+        const v = o.request ? o.request('setFunctionBreakpoints', params) : [];
+        return Promise.resolve(v).then((r) => (r && r.breakpoints) || r || []);
+      },
+      set_instruction_breakpoints: (breakpoints) => {
+        const params = { breakpoints };
+        calls.reqs.push(['setInstructionBreakpoints', params]);
+        calls.typed.push('set_instruction_breakpoints');
+        const v = o.request ? o.request('setInstructionBreakpoints', params) : [];
+        return Promise.resolve(v).then((r) => (r && r.breakpoints) || r || []);
+      },
       request: (method, params) => {
         calls.reqs.push([method, params]);
         const v = o.request ? o.request(method, params) : { value: params && params.value };
@@ -298,6 +354,19 @@ function make_host(opts) {
       list_breakpoints: () => o.breakpoints || [],
     },
   };
+  if (o.noTypedDap) {
+    for (const name of [
+      'disassemble',
+      'read_memory',
+      'write_memory',
+      'data_breakpoint_info',
+      'set_data_breakpoints',
+      'set_function_breakpoints',
+      'set_instruction_breakpoints',
+    ]) {
+      delete host.dap[name];
+    }
+  }
   return { host, calls };
 }
 
@@ -3159,4 +3228,70 @@ test('断点页 y：复制 path:line:col', () => {
   api.open_bottom('breakpoints');
   api.key_breakpoints({ name: 'y' });
   assert.equal(calls.regs.at(-1), '/tmp/a.c:4:7');
+});
+
+test('反汇编/内存/断点类走 typed API', async () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    request: (method) => {
+      if (method === 'disassemble') return { instructions: [{ address: '0x1', instruction: 'nop' }] };
+      if (method === 'readMemory') return { address: '0x1', data: 'AA==' };
+      if (method === 'dataBreakpointInfo') return { dataId: 'd', description: 'x' };
+      return { breakpoints: [] };
+    },
+  });
+  const ins = await api.dap_disassemble('0x1', 2, 0, -8);
+  assert.equal(ins[0].instruction, 'nop');
+  const mem = await api.dap_read_memory('0x1', 8, 0);
+  assert.equal(mem.data, 'AA==');
+  await api.dap_write_memory('0x1', 'AA==', 0);
+  const info = await api.dap_data_breakpoint_info(100, 'x', 11);
+  assert.equal(info.dataId, 'd');
+  await api.dap_set_data_breakpoints([{ dataId: 'd' }]);
+  await api.dap_set_function_breakpoints([{ name: 'f' }]);
+  await api.dap_set_instruction_breakpoints([{ instructionReference: '0x1' }]);
+  assert.deepEqual(calls.typed, [
+    'disassemble',
+    'read_memory',
+    'write_memory',
+    'data_breakpoint_info',
+    'set_data_breakpoints',
+    'set_function_breakpoints',
+    'set_instruction_breakpoints',
+  ]);
+});
+
+test('旧二进制缺 typed API 时回退 request', async () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    noTypedDap: true,
+    request: (method) => {
+      if (method === 'disassemble') return { instructions: [{ address: '0x1', instruction: 'nop' }] };
+      if (method === 'readMemory') return { address: '0x1', data: 'AA==' };
+      if (method === 'dataBreakpointInfo') return { dataId: 'd', description: 'x' };
+      return { breakpoints: [] };
+    },
+  });
+  const ins = await api.dap_disassemble('0x1', 2, 0, -8);
+  assert.equal(ins[0].instruction, 'nop');
+  await api.dap_read_memory('0x1', 8, 0);
+  await api.dap_write_memory('0x1', 'AA==', 0);
+  await api.dap_data_breakpoint_info(100, 'x', 11);
+  await api.dap_set_data_breakpoints([{ dataId: 'd' }]);
+  await api.dap_set_function_breakpoints([{ name: 'f' }]);
+  await api.dap_set_instruction_breakpoints([{ instructionReference: '0x1' }]);
+  assert.deepEqual(
+    calls.reqs.map(([m]) => m),
+    [
+      'disassemble',
+      'readMemory',
+      'writeMemory',
+      'dataBreakpointInfo',
+      'setDataBreakpoints',
+      'setFunctionBreakpoints',
+      'setInstructionBreakpoints',
+    ],
+  );
 });

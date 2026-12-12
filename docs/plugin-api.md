@@ -3096,7 +3096,7 @@ helix.register_command("lsp-hover", async () => {
 > [`docs/superpowers/specs/2026-10-25-dap-api-p1.md`](superpowers/specs/2026-10-25-dap-api-p1.md)。
 
 三条入口:**同步快照**(`sessions`/`configs`/`list_breakpoints`,零 IO)、
-**Promise**(其余 19 个,失败即 reject)、**事件**(9 个 `dap-*`)。
+**Promise**(其余 36 个,失败即 reject)、**事件**(9 个 `dap-*`)。
 
 - `row`/`line` 一律 **0 起始**(与 `helix.lsp.*` / `set_virtual_text` 一致);DAP 协议的 1 起始换算在内核里。
 - `id` 省略 = **当前活动会话**;没有会话时**reject**,不静默返回 null。
@@ -3135,6 +3135,13 @@ helix.on("dap-stopped", async (e) => {
 | `set_variable(reference, name, value, id?)` | 设置变量值(`setVariable`) |
 | `completions(text, column, frame?, id?)` | 表达式补全(`completions`) → `[{label,text?,sortText?,detail?}]` |
 | `exception_info(thread, id?)` | 异常详情(`exceptionInfo`) → `{exceptionId,description?,breakMode?,details?}` |
+| `disassemble(memoryReference, count, offset?, instructionOffset?, id?)` | 反汇编(`disassemble`) → `[{address,instruction,symbol?,location?,line?,column?}]`；`instructionOffset` 可为负 |
+| `read_memory(memoryReference, count, offset?, id?)` | 读内存(`readMemory`) → `{address,data,unreadableBytes?}`；`data` 为 base64 |
+| `write_memory(memoryReference, data, offset?, allowPartial?, id?)` | 写内存(`writeMemory`) → `{bytesWritten?,offset?}`；`data` 为 base64 |
+| `data_breakpoint_info(reference, name, frame?, id?)` | 数据断点信息(`dataBreakpointInfo`) → `{dataId?,description,accessTypes?,canPersist?}` |
+| `set_data_breakpoints(breakpoints, id?)` | 设置数据断点(`setDataBreakpoints`)，整表替换；元素 `{dataId,accessType?,condition?,hitCondition?}` |
+| `set_function_breakpoints(breakpoints, id?)` | 设置函数断点(`setFunctionBreakpoints`)，整表替换；元素 `{name,condition?,hitCondition?}` |
+| `set_instruction_breakpoints(breakpoints, id?)` | 设置指令断点(`setInstructionBreakpoints`)，整表替换；元素 `{instructionReference,offset?,condition?,hitCondition?}` |
 | `breakpoint_locations(path, row, opts?)` | 查询某行所有断点位置（`breakpointLocations`）→ `[{line,column?,end_line?,end_column?}]`；`row` 0 起始、`column` 1 起始 |
 | `set_expression(expr, value, frame?, id?)` | 给表达式赋值(`setExpression`) → `{value,type?,variablesReference}`；监视表达式/`obj.field` 等没有 `variablesReference` 的 lvalue 用它 |
 | `reverse_continue(id?)` | 反向继续(`reverseContinue`，需 `supportsStepBack`) |
@@ -4122,7 +4129,7 @@ helix.dialog.*   confirm, panel, prompt, select   // 核心弹窗(确认 / 文�
 helix.fuzzy.*   drop, run, session
 helix.picker.*   define, run
 helix.lsp.*   code_actions, completion, document_symbols, execute_code_action, format, goto_definition, hover, rename
-helix.dap.*   attach, breakpoint_locations, clear_breakpoints, completions, configs, continue, eval, exception_info, launch, list_breakpoints, loaded_sources, modules, next, pause, remove_breakpoint, request, restart, reverse_continue, scopes, sessions, set_breakpoint, set_exception_breakpoints, set_expression, set_variable, stack_frames, step_in, step_out, switch_session, terminate, terminate_threads, threads, variables
+helix.dap.*   attach, breakpoint_locations, clear_breakpoints, completions, configs, continue, data_breakpoint_info, disassemble, eval, exception_info, launch, list_breakpoints, loaded_sources, modules, next, pause, read_memory, remove_breakpoint, request, restart, reverse_continue, scopes, sessions, set_breakpoint, set_data_breakpoints, set_exception_breakpoints, set_expression, set_function_breakpoints, set_instruction_breakpoints, set_variable, stack_frames, step_in, step_out, switch_session, terminate, terminate_threads, threads, variables, write_memory
 helix.server.*   doctor, install, list, log, remove, rows, search, status, task, update
 helix.draw.*   braille, done, fill, hline, pop, push_clip, push_scroll, rect, text, vline
 helix.text.*   pad, truncate, width

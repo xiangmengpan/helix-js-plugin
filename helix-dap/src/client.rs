@@ -1262,6 +1262,122 @@ impl DapHandle {
             .await
     }
 
+    /// 反汇编（后台任务用句柄版）。
+    pub async fn disassemble(
+        &self,
+        memory_reference: String,
+        instruction_count: usize,
+        offset: Option<usize>,
+        instruction_offset: Option<i64>,
+    ) -> Result<Vec<requests::DisassembledInstruction>> {
+        let response = self
+            .request::<requests::Disassemble>(requests::DisassembleArguments {
+                memory_reference,
+                offset,
+                instruction_offset,
+                instruction_count,
+                resolve_symbols: Some(true),
+            })
+            .await?;
+        let mut instructions = response.instructions;
+        for ins in &mut instructions {
+            if let Some(location) = &mut ins.location {
+                if let Some(path) = location.path.take() {
+                    location.path = Some(self.to_local_path(&path));
+                }
+            }
+        }
+        Ok(instructions)
+    }
+
+    /// 读内存（后台任务用句柄版）。
+    pub async fn read_memory(
+        &self,
+        memory_reference: String,
+        count: usize,
+        offset: Option<usize>,
+    ) -> Result<requests::ReadMemoryResponse> {
+        self.request::<requests::ReadMemory>(requests::ReadMemoryArguments {
+            memory_reference,
+            offset,
+            count,
+        })
+        .await
+    }
+
+    /// 写内存（后台任务用句柄版）。
+    pub async fn write_memory(
+        &self,
+        memory_reference: String,
+        data: String,
+        offset: Option<usize>,
+        allow_partial: Option<bool>,
+    ) -> Result<requests::WriteMemoryResponse> {
+        self.request::<requests::WriteMemory>(requests::WriteMemoryArguments {
+            memory_reference,
+            offset,
+            data,
+            allow_partial,
+        })
+        .await
+    }
+
+    /// 数据断点信息。
+    pub async fn data_breakpoint_info(
+        &self,
+        variables_reference: Option<usize>,
+        name: String,
+        frame_id: Option<usize>,
+    ) -> Result<requests::DataBreakpointInfoResponse> {
+        self.request::<requests::DataBreakpointInfo>(
+            requests::DataBreakpointInfoArguments {
+                variables_reference,
+                name,
+                frame_id,
+            },
+        )
+        .await
+    }
+
+    /// 设置数据断点（整表替换）。
+    pub async fn set_data_breakpoints(
+        &self,
+        breakpoints: Vec<requests::DataBreakpoint>,
+    ) -> Result<Vec<Breakpoint>> {
+        let response = self
+            .request::<requests::SetDataBreakpoints>(requests::SetDataBreakpointsArguments {
+                breakpoints,
+            })
+            .await?;
+        Ok(response.breakpoints)
+    }
+
+    /// 设置函数断点（整表替换）。
+    pub async fn set_function_breakpoints(
+        &self,
+        breakpoints: Vec<requests::FunctionBreakpoint>,
+    ) -> Result<Vec<Breakpoint>> {
+        let response = self
+            .request::<requests::SetFunctionBreakpoints>(
+                requests::SetFunctionBreakpointsArguments { breakpoints },
+            )
+            .await?;
+        Ok(response.breakpoints)
+    }
+
+    /// 设置指令断点（整表替换）。
+    pub async fn set_instruction_breakpoints(
+        &self,
+        breakpoints: Vec<requests::InstructionBreakpoint>,
+    ) -> Result<Vec<Breakpoint>> {
+        let response = self
+            .request::<requests::SetInstructionBreakpoints>(
+                requests::SetInstructionBreakpointsArguments { breakpoints },
+            )
+            .await?;
+        Ok(response.breakpoints)
+    }
+
     /// 取 adapter 源码（后台任务用句柄版）。
     pub async fn source(
         &self,

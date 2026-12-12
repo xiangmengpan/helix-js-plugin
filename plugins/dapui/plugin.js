@@ -622,11 +622,7 @@ function restore_data_breakpoints(session) {
         const name = path[path.length - 1];
         let info = null;
         try {
-          info = await helix.dap.request("dataBreakpointInfo", {
-            variablesReference: ref,
-            name,
-            frameId: frame,
-          });
+          info = await dap_data_breakpoint_info(ref, name, frame);
         } catch (e) {
           data_bp_skip(sid, path, err_msg(e));
           continue;
@@ -645,9 +641,9 @@ function restore_data_breakpoints(session) {
       }
       if (list.length === 0) return;
       DATA_BPS.set(sid, list);
-      await helix.dap.request("setDataBreakpoints", {
-        breakpoints: list.map((b) => ({ dataId: b.dataId, accessType: b.accessType })),
-      });
+      await dap_set_data_breakpoints(
+        list.map((b) => ({ dataId: b.dataId, accessType: b.accessType })),
+      );
     })
     .catch(() => {
       /* best effort：不打断停止流程 */
@@ -1838,6 +1834,67 @@ function dap_exception_info(thread) {
   return helix.dap.request("exceptionInfo", { threadId: thread });
 }
 
+function dap_disassemble(reference, count, offset, instructionOffset) {
+  if (helix.dap.disassemble) {
+    return helix.dap.disassemble(reference, count, offset, instructionOffset);
+  }
+  return helix.dap
+    .request("disassemble", {
+      memoryReference: reference,
+      offset: offset || 0,
+      instructionOffset: instructionOffset || 0,
+      instructionCount: count,
+      resolveSymbols: true,
+    })
+    .then((r) => (r && r.instructions) || []);
+}
+
+function dap_read_memory(reference, count, offset) {
+  if (helix.dap.read_memory) return helix.dap.read_memory(reference, count, offset);
+  return helix.dap.request("readMemory", {
+    memoryReference: reference,
+    offset: offset || 0,
+    count,
+  });
+}
+
+function dap_write_memory(reference, data, offset) {
+  if (helix.dap.write_memory) return helix.dap.write_memory(reference, data, offset);
+  return helix.dap.request("writeMemory", {
+    memoryReference: reference,
+    offset: offset || 0,
+    data,
+  });
+}
+
+function dap_data_breakpoint_info(reference, name, frame) {
+  if (helix.dap.data_breakpoint_info) {
+    return helix.dap.data_breakpoint_info(reference, name, frame);
+  }
+  return helix.dap.request("dataBreakpointInfo", {
+    variablesReference: reference,
+    name,
+    frameId: frame,
+  });
+}
+
+function dap_set_data_breakpoints(list) {
+  if (helix.dap.set_data_breakpoints) return helix.dap.set_data_breakpoints(list);
+  return helix.dap.request("setDataBreakpoints", { breakpoints: list });
+}
+
+function dap_set_function_breakpoints(list) {
+  if (helix.dap.set_function_breakpoints) return helix.dap.set_function_breakpoints(list);
+  return helix.dap.request("setFunctionBreakpoints", { breakpoints: list });
+}
+
+function dap_set_instruction_breakpoints(list) {
+  if (helix.dap.set_instruction_breakpoints) {
+    return helix.dap.set_instruction_breakpoints(list);
+  }
+  return helix.dap.request("setInstructionBreakpoints", { breakpoints: list });
+}
+
 /** DAP `details` 可能是对象（ExceptionDetails）或字符串。 */
 function exception_details_text(info) {
   const d = info && info.details;
@@ -2079,12 +2136,7 @@ function toggle_data_breakpoint(node) {
   if (!path) return say("请选中变量树里的变量（监视变量不支持数据断点）");
   const sid = session.id;
   const frame = T.ctx && T.ctx.frame !== undefined && T.ctx.frame !== null ? T.ctx.frame : undefined;
-  helix.dap
-    .request("dataBreakpointInfo", {
-      variablesReference: node.parent_ref || 0,
-      name: node.label,
-      frameId: frame,
-    })
+  dap_data_breakpoint_info(node.parent_ref || 0, node.label, frame)
     .then((info) => {
       if (!active_session() || active_session().id !== sid) return say("会话已切换，忽略");
       if (!info || !info.dataId) {
@@ -2139,10 +2191,9 @@ function toggle_data_breakpoint(node) {
 }
 
 function data_bp_apply(sid, list, msg) {
-  helix.dap
-    .request("setDataBreakpoints", {
-      breakpoints: list.map((b) => ({ dataId: b.dataId, accessType: b.accessType })),
-    })
+  dap_set_data_breakpoints(
+      list.map((b) => ({ dataId: b.dataId, accessType: b.accessType })),
+    )
     .then(() => {
       DATA_BPS.set(sid, list);
       say(msg);
@@ -2172,10 +2223,9 @@ function send_instruction_breakpoints(session, msg) {
   if (!session) return;
   if (!(session.caps && session.caps.instructionBreakpoints)) return;
   const specs = instr_specs_for(session);
-  helix.dap
-    .request("setInstructionBreakpoints", {
-      breakpoints: specs.map((s) => ({ instructionReference: String(s.address) })),
-    })
+  dap_set_instruction_breakpoints(
+      specs.map((s) => ({ instructionReference: String(s.address) })),
+    )
     .then(() => {
       if (msg) say(msg);
     })
@@ -2245,16 +2295,8 @@ function open_disassembly(session, address) {
     center = String(target || center || address || "").trim();
     loading = true;
     error = "";
-    helix.dap
-      .request("disassemble", {
-        memoryReference: center,
-        offset: 0,
-        instructionOffset: -8,
-        instructionCount: DISASM_COUNT,
-        resolveSymbols: true,
-      })
-      .then((r) => {
-        instructions = (r && r.instructions) || [];
+    dap_disassemble(center, DISASM_COUNT, 0, -8).then((list) => {
+      instructions = list || [];
         loading = false;
         if (instructions.length === 0) error = "(没有反汇编结果)";
         const at = instructions.findIndex((it) => same_instr(it.address, center));
@@ -2483,13 +2525,7 @@ function open_memory(session, address, count) {
   const fetch = () => {
     state.loading = true;
     state.error = "";
-    helix.dap
-      .request("readMemory", {
-        memoryReference: state.address,
-        offset: 0,
-        count: state.count,
-      })
-      .then((r) => {
+    dap_read_memory(state.address, state.count, 0).then((r) => {
         state.actual = (r && r.address) || state.address;
         state.bytes = b64_decode((r && r.data) || "");
         state.loading = false;
@@ -2524,11 +2560,7 @@ function open_memory(session, address, count) {
         bytes.push(Number.parseInt(hex.slice(i, i + 2), 16));
       }
       helix.dap
-        .request("writeMemory", {
-          memoryReference: String(addr),
-          offset: 0,
-          data: b64_encode(bytes),
-        })
+        dap_write_memory(String(addr), b64_encode(bytes), 0)
         .then(() => {
           say(`已写入 ${bytes.length} 字节`);
           state.address = String(addr);
@@ -3309,10 +3341,7 @@ function repl_eval() {
 function send_function_breakpoints(force) {
   if (!has_session() || !helix.dap || !helix.dap.request) return;
   if (!force && T.fnBreakpoints.length === 0) return;
-  helix.dap
-    .request("setFunctionBreakpoints", {
-      breakpoints: T.fnBreakpoints.map((name) => ({ name })),
-    })
+  dap_set_function_breakpoints(T.fnBreakpoints.map((name) => ({ name })))
     .catch((e) => say("设置函数断点失败: " + err_msg(e)));
 }
 
@@ -5404,6 +5433,13 @@ helix.export({
   open_memory,
   b64_decode,
   b64_encode,
+  dap_disassemble,
+  dap_read_memory,
+  dap_write_memory,
+  dap_data_breakpoint_info,
+  dap_set_data_breakpoints,
+  dap_set_function_breakpoints,
+  dap_set_instruction_breakpoints,
   hexdump_lines,
   open_modules_picker,
   open_loaded_sources_picker,
