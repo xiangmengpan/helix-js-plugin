@@ -592,6 +592,8 @@ const B = {
   scroll: 0,
   /** Output 过滤串（空 = 不过滤） */
   out_filter: "",
+  /** Output 会话过滤（null = 全部；否则只看该 sid + 全局构建输出） */
+  out_session: null,
   /** 断点 tab 的光标（在 `bp_list()` 里的下标） */
   bp_cursor: 0,
 };
@@ -2374,12 +2376,33 @@ function output_push(text, style, sid) {
   if (B.follow) B.scroll = 0;
 }
 
-/// 当前应该显示的输出：当前会话 + 全局（id 0，构建/启动器输出）。
-/// 没有活动会话时保留全部 —— 进程刚退出还要能回看崩溃输出。
+/// 当前应该显示的输出：默认全部（含全局 id 0 的构建/启动器输出）；
+/// 选定会话后只看 `out_session` + 全局。
 function visible_output() {
-  const s = active_session();
-  if (!s) return B.output;
-  return B.output.filter((e) => e.sid === 0 || e.sid === s.id);
+  if (B.out_session === null || B.out_session === undefined) return B.output;
+  return B.output.filter((e) => e.sid === 0 || e.sid === B.out_session);
+}
+
+/** 可在 Output 页切换的会话 id（现有会话 + 缓冲里出现过的）。 */
+function output_session_ids() {
+  const ids = new Set();
+  for (const s of helix.dap.sessions() || []) {
+    if (s && s.id !== undefined && s.id !== null) ids.add(s.id);
+  }
+  for (const e of B.output) {
+    if (e.sid) ids.add(e.sid);
+  }
+  return [...ids].sort((a, b) => a - b);
+}
+
+/** `s`：全部 → 会话 #1 → #2 → … → 全部。 */
+function cycle_output_session() {
+  const options = [null, ...output_session_ids()];
+  const at = options.indexOf(B.out_session);
+  B.out_session = options[(at + 1) % options.length];
+  B.scroll = 0;
+  B.follow = true;
+  say(B.out_session === null ? "输出: 全部" : `输出: 会话 #${B.out_session}`);
 }
 
 /** 当前会话输出再按 `/` 过滤串筛选（大小写不敏感）。 */
@@ -2841,8 +2864,16 @@ function set_bp_field(b, field, value) {
 function render_bottom(focus, ctx) {
   const { w, h } = panel_box(focus, ctx, 80, num("bottom_size", 12));
   // ① tab 条：手绘（面板没有 tab 原语）
+  const out_label =
+    B.out_session === null || B.out_session === undefined
+      ? "Output·all"
+      : `Output·#${B.out_session}`;
   const tab_bar = ["repl", "output", "breakpoints"]
-    .map((t) => (B.tab === t ? "▸" : " ") + (t === "repl" ? "REPL" : t === "output" ? "Output" : "Breakpoints"))
+    .map(
+      (t) =>
+        (B.tab === t ? "▸" : " ") +
+        (t === "repl" ? "REPL" : t === "output" ? out_label : "Breakpoints"),
+    )
     .join("  ");
   helix.draw.text(0, 0, tab_bar, { style: "ui.text" });
   // 树开着时树头已经有会话 badge；底部只在树关闭或多会话时重复显示。
@@ -3345,8 +3376,11 @@ function key_bottom(key) {
     }
   }
 
-  // Output tab：滚动 / 搜索 / 复制
+  // Output tab：滚动 / 搜索 / 复制 / 会话过滤
   switch (key.name) {
+    case "s":
+      cycle_output_session();
+      return "handled";
     case "/":
       ask_text("过滤输出", B.out_filter || "", (v) => {
         B.out_filter = String(v || "").trim();
@@ -3830,6 +3864,17 @@ helix.on("dap-terminated", (payload) => {
   reset_tree();
   // 会话没了 ⇒ 树没有栈帧可看，收掉；**异常退出**才把底部（Output）留着给你看输出
   output_flush();
+  // 正过滤的会话结束 ⇒ 回「全部」（输出仍留在缓冲里可回看）
+  if (
+    payload &&
+    payload.id !== undefined &&
+    payload.id !== null &&
+    B.out_session === payload.id
+  ) {
+    B.out_session = null;
+    B.scroll = 0;
+    B.follow = true;
+  }
   const crashed = T.exit !== null && T.exit !== 0;
   close_auto_opened(crashed);
   T.exit = null;
@@ -3891,8 +3936,8 @@ helix.on("startup", () => {
 helix.on("dap-output", (payload) => {
   if (!payload) return;
   const style = payload.category === "stderr" ? "error" : null;
-  // 逐行喂（adapter 的输出块里可能有多行，也可能只有半行）；按会话 id 分桶，
-  // 多会话时切到哪个会话就只看哪个会话的输出（构建输出 id=0，永远可见）。
+  // 逐行喂（adapter 的输出块里可能有多行，也可能只有半行）；按会话 id 分桶。
+  // 默认全部可见；Output 页按 `s` 只看一个会话（构建输出 id=0 始终可见）。
   output_feed(payload.output, payload.category, style, payload.id || 0);
   // 构建输出是**流式**来的：第一行到达就把底部切到 Output（否则用户看不到进度，
   // 会以为 `:debug-start` 卡死）。只在还没开面板时动，不抢焦点。
@@ -3911,6 +3956,38 @@ helix.on("dap-output", (payload) => {
 helix.register_command("dapui", () => toggle_tree(), "开/关右侧变量树");
 helix.register_command("dapui-repl", () => open_bottom("repl"), "底部切到 REPL 页（求值输入框）");
 helix.register_command("dapui-output", () => open_bottom("output"), "底部切到 Output 页（构建/程序输出）");
+helix.register_command(
+  "dapui-output-session",
+  () => {
+    let arg = "";
+    try {
+      arg = String((helix.command_args() || [])[0] || "").trim();
+    } catch (e) {
+      /* 拿不到参数就当没给 */
+    }
+    if (!arg) {
+      cycle_output_session();
+      return;
+    }
+    if (arg === "all" || arg === "0") {
+      B.out_session = null;
+      B.scroll = 0;
+      B.follow = true;
+      say("输出: 全部");
+      return;
+    }
+    const sid = Number(arg);
+    if (!Number.isFinite(sid)) {
+      say("用法: :dapui-output-session [all|<id>]");
+      return;
+    }
+    B.out_session = sid;
+    B.scroll = 0;
+    B.follow = true;
+    say(`输出: 会话 #${sid}`);
+  },
+  "Output 页按会话过滤：:dapui-output-session [all|<id>]",
+);
 helix.register_command("dapui-breakpoints", () => open_bottom("breakpoints"), "底部切到断点页（a 函数断点 · d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · Enter 跳转）");
 helix.register_command("dapui-exception-condition", () => {
   const args = helix.command_args() || [];

@@ -214,6 +214,9 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 ### 3.7 程序崩了 / 输出在哪
 
 - **每条会话的 Output 是独立的**：新会话一建就把上一轮的输出清掉（不会看到上次残留）
+- Output 默认汇总**全部会话 + 构建输出**；按 `s` 循环 `全部 → #1 → #2 → 全部`，
+  或用 `:dapui-output-session [all|<id>]`。被过滤的会话结束时自动回「全部」，
+  它的输出仍留在缓冲里可回看；构建输出（id=0）在任何过滤下都可见。
 - 正常调试期：底部 **Output** 页（构建输出是**流式**的，第一行就自动切过去；
   多行输出按行拆开、CRLF 归一，最后半行会等下一块拼上或会话结束时刷出）
 - 程序**异常退出**：面板会保留 Output 并报 `进程退出码 N`
@@ -508,7 +511,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
-底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / d / c(数据断点改访问类型) / l / h / e / E 异常条件 / Enter)
+底部页      Output(流式构建/程序输出·默认 · s 会话过滤 · / 文本过滤) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / d / c(数据断点改访问类型) / l / h / e / E 异常条件 / Enter)
 提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表按 ? / :keys
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"

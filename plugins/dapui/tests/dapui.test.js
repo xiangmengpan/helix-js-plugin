@@ -792,24 +792,68 @@ test('Output: 多行块按行拆开、半行拼接、环形上限', () => {
   assert.equal(api.B.follow, true, 'G 回尾部并恢复跟随');
 });
 
-test('Output: 多会话按 id 隔离，构建输出（id=0）全局可见', () => {
-  let active = { ...stopped, id: 1 };
+test('Output: 默认全部会话；s 循环过滤；构建输出（id=0）始终可见', () => {
+  const first = { ...stopped, id: 1 };
   const other = { ...stopped, id: 2, active: false };
-  const { calls, api } = load({ cfg: {}, sessions: () => [active, other] });
+  const { calls, api } = load({ cfg: {}, sessions: () => [first, other] });
   api.open_bottom('output');
   calls.handlers['dap-output']({ id: 1, output: 'one\n' });
   calls.handlers['dap-output']({ id: 2, output: 'two\n' });
   calls.handlers['dap-output']({ id: 0, category: 'build', output: 'build\n' });
-  assert.deepEqual(api.visible_output().map((l) => l.text), ['one', 'build']);
+  assert.deepEqual(api.visible_output().map((l) => l.text), ['one', 'two', 'build']);
+  assert.equal(api.B.out_session, null);
 
-  // 切到另一个会话 ⇒ 只换掉会话行，构建输出仍在
-  active = { ...other, active: true };
+  // s：全部 → #1 → #2 → 全部；构建输出始终在
+  api.key_bottom({ name: 's' });
+  assert.equal(api.B.out_session, 1);
+  assert.deepEqual(api.visible_output().map((l) => l.text), ['one', 'build']);
+  api.key_bottom({ name: 's' });
+  assert.equal(api.B.out_session, 2);
   assert.deepEqual(api.visible_output().map((l) => l.text), ['two', 'build']);
+  api.key_bottom({ name: 's' });
+  assert.equal(api.B.out_session, null);
+  assert.deepEqual(api.visible_output().map((l) => l.text), ['one', 'two', 'build']);
+
+  // 切活动会话不再隐含改变输出过滤
+  first.active = false;
+  other.active = true;
+  assert.deepEqual(api.visible_output().map((l) => l.text), ['one', 'two', 'build']);
 
   // 新会话 created 只清它自己的旧行，不碰别的
   calls.handlers['dap-session']({ kind: 'created', id: 2 });
-  assert.deepEqual(api.visible_output().map((l) => l.text), ['build']);
-  assert.ok(api.B.output.some((l) => l.text === 'one'));
+  assert.deepEqual(api.visible_output().map((l) => l.text), ['one', 'build']);
+});
+
+test('Output: 会话结束自动回「全部」；命令可指定 all|id', () => {
+  const first = { ...stopped, id: 1, active: false };
+  const second = { ...stopped, id: 2, active: true };
+  const { calls, api } = load({ cfg: {}, sessions: () => [first, second] });
+  calls.handlers['dap-output']({ id: 1, output: 'one\n' });
+  calls.handlers['dap-output']({ id: 2, output: 'two\n' });
+  api.open_bottom('output');
+  api.B.out_session = 2;
+  assert.deepEqual(api.visible_output().map((l) => l.text), ['two']);
+
+  calls.handlers['dap-terminated']({ id: 2 });
+  assert.equal(api.B.out_session, null, '被过滤的会话结束 ⇒ 回全部');
+  assert.ok(
+    api.B.output.some((l) => l.text === 'two'),
+    '结束会话的输出仍保留可回看',
+  );
+
+  // 指定不存在的会话：只显示全局构建输出；再按 s 回到全部
+  api.B.out_session = 99;
+  assert.deepEqual(api.visible_output(), []);
+  api.key_bottom({ name: 's' });
+  assert.equal(api.B.out_session, null);
+
+  const cmd = load({ cfg: {}, args: ['2'], sessions: () => [stopped] });
+  cmd.calls.commands['dapui-output-session']();
+  assert.equal(cmd.api.B.out_session, 2);
+  const all = load({ cfg: {}, args: ['all'], sessions: () => [stopped] });
+  all.api.B.out_session = 2;
+  all.calls.commands['dapui-output-session']();
+  assert.equal(all.api.B.out_session, null);
 });
 
 test('底部面板挂 dapui 作用域', () => {
