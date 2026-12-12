@@ -216,6 +216,36 @@ function make_host(opts) {
         calls.exprs.push([expr, value, frame]);
         return Promise.resolve({ value, type: 'i32', variablesReference: 0 });
       },
+      modules: (start, count) => {
+        const params = { startModule: start, moduleCount: count };
+        calls.reqs.push(['modules', params]);
+        const v = o.request ? o.request('modules', params) : [];
+        return Promise.resolve(v).then((r) => (r && r.modules) || r || []);
+      },
+      loaded_sources: () => {
+        const params = {};
+        calls.reqs.push(['loadedSources', params]);
+        const v = o.request ? o.request('loadedSources', params) : [];
+        return Promise.resolve(v).then((r) => (r && r.sources) || r || []);
+      },
+      set_variable: (reference, name, value) => {
+        const params = { variablesReference: reference, name, value };
+        calls.reqs.push(['setVariable', params]);
+        const v = o.request ? o.request('setVariable', params) : { value };
+        return Promise.resolve(v);
+      },
+      completions: (text, column, frame) => {
+        const params = { text, column, frameId: frame };
+        calls.reqs.push(['completions', params]);
+        const v = o.request ? o.request('completions', params) : [];
+        return Promise.resolve(v).then((r) => (r && r.targets) || r || []);
+      },
+      exception_info: (thread) => {
+        const params = { threadId: thread };
+        calls.reqs.push(['exceptionInfo', params]);
+        const v = o.request ? o.request('exceptionInfo', params) : {};
+        return Promise.resolve(v);
+      },
       request: (method, params) => {
         calls.reqs.push([method, params]);
         const v = o.request ? o.request(method, params) : { value: params && params.value };

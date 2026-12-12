@@ -863,6 +863,152 @@ pub mod requests {
         pub breakpoints: Option<Vec<Breakpoint>>,
     }
 
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ModulesArguments {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub start_module: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub module_count: Option<usize>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ModulesResponse {
+        pub modules: Vec<super::Module>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub total_modules: Option<usize>,
+    }
+
+    #[derive(Debug)]
+    pub enum Modules {}
+
+    impl Request for Modules {
+        type Arguments = ModulesArguments;
+        type Result = ModulesResponse;
+        const COMMAND: &'static str = "modules";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    pub struct LoadedSourcesArguments {}
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct LoadedSourcesResponse {
+        pub sources: Vec<super::Source>,
+    }
+
+    #[derive(Debug)]
+    pub enum LoadedSources {}
+
+    impl Request for LoadedSources {
+        type Arguments = LoadedSourcesArguments;
+        type Result = LoadedSourcesResponse;
+        const COMMAND: &'static str = "loadedSources";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SetVariableArguments {
+        pub variables_reference: usize,
+        pub name: String,
+        pub value: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub format: Option<ValueFormat>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SetVariableResponse {
+        pub value: String,
+        #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+        pub ty: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub presentation_hint: Option<super::VariablePresentationHint>,
+        #[serde(default)]
+        pub variables_reference: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub named_variables: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub indexed_variables: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub memory_reference: Option<String>,
+    }
+
+    #[derive(Debug)]
+    pub enum SetVariable {}
+
+    impl Request for SetVariable {
+        type Arguments = SetVariableArguments;
+        type Result = SetVariableResponse;
+        const COMMAND: &'static str = "setVariable";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CompletionsArguments {
+        pub text: String,
+        pub column: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub frame_id: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub line: Option<usize>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CompletionItem {
+        pub label: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub text: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub sort_text: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub detail: Option<String>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CompletionsResponse {
+        pub targets: Vec<CompletionItem>,
+    }
+
+    #[derive(Debug)]
+    pub enum Completions {}
+
+    impl Request for Completions {
+        type Arguments = CompletionsArguments;
+        type Result = CompletionsResponse;
+        const COMMAND: &'static str = "completions";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ExceptionInfoArguments {
+        pub thread_id: ThreadId,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ExceptionInfoResponse {
+        pub exception_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub description: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub break_mode: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub details: Option<Value>,
+    }
+
+    #[derive(Debug)]
+    pub enum ExceptionInfo {}
+
+    impl Request for ExceptionInfo {
+        type Arguments = ExceptionInfoArguments;
+        type Result = ExceptionInfoResponse;
+        const COMMAND: &'static str = "exceptionInfo";
+    }
+
     #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct SetExpressionArguments {

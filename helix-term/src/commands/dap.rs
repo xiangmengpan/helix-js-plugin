@@ -3611,6 +3611,115 @@ async fn run_dap_request(
                 Err(e) => DapOutcome::err(format!("set_expression 失败: {e}")),
             }
         }
+        "modules" => {
+            let start = params
+                .get("start")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            let count = params
+                .get("count")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            match handle.modules(start, count).await {
+                Ok(modules) => DapOutcome::json(
+                    modules
+                        .into_iter()
+                        .map(|m| {
+                            json!({
+                                "id": m.id,
+                                "name": m.name,
+                                "path": m.path.map(|p| p.to_string_lossy().to_string()),
+                                "version": m.version,
+                                "symbolStatus": m.symbol_status,
+                                "symbolFilePath": m.symbol_file_path,
+                                "isOptimized": m.is_optimized,
+                                "isUserCode": m.is_user_code,
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                Err(e) => DapOutcome::err(format!("modules 失败: {e}")),
+            }
+        }
+        "loaded_sources" => match handle.loaded_sources().await {
+            Ok(sources) => DapOutcome::json(
+                sources
+                    .into_iter()
+                    .map(|s| {
+                        json!({
+                            "name": s.name,
+                            "path": s.path.map(|p| p.to_string_lossy().to_string()),
+                            "sourceReference": s.source_reference,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            Err(e) => DapOutcome::err(format!("loaded_sources 失败: {e}")),
+        },
+        "set_variable" => {
+            let reference = params.get("reference").and_then(|v| v.as_u64());
+            let name = params.get("name").and_then(|v| v.as_str());
+            let value = params.get("value").and_then(|v| v.as_str());
+            let (Some(reference), Some(name), Some(value)) = (reference, name, value) else {
+                return DapOutcome::err("set_variable: 需要 reference/name/value".to_string());
+            };
+            match handle
+                .set_variable(reference as usize, name.to_string(), value.to_string())
+                .await
+            {
+                Ok(resp) => DapOutcome::json(json!({
+                    "value": resp.value,
+                    "type": resp.ty,
+                    "variablesReference": resp.variables_reference,
+                })),
+                Err(e) => DapOutcome::err(format!("set_variable 失败: {e}")),
+            }
+        }
+        "completions" => {
+            let text = params
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let column = params
+                .get("column")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1) as usize;
+            let frame = params
+                .get("frame")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            match handle.completions(text, column, frame).await {
+                Ok(items) => DapOutcome::json(
+                    items
+                        .into_iter()
+                        .map(|it| {
+                            json!({
+                                "label": it.label,
+                                "text": it.text,
+                                "sortText": it.sort_text,
+                                "detail": it.detail,
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                Err(e) => DapOutcome::err(format!("completions 失败: {e}")),
+            }
+        }
+        "exception_info" => {
+            let Some(tid) = thread() else {
+                return DapOutcome::err("exception_info: 需要 thread".to_string());
+            };
+            match handle.exception_info(tid).await {
+                Ok(info) => DapOutcome::json(json!({
+                    "exceptionId": info.exception_id,
+                    "description": info.description,
+                    "breakMode": info.break_mode,
+                    "details": info.details,
+                })),
+                Err(e) => DapOutcome::err(format!("exception_info 失败: {e}")),
+            }
+        }
         "breakpoint_locations" => {
             let path = PathBuf::from(
                 params

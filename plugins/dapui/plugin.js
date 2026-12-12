@@ -1804,14 +1804,56 @@ function add_watch(doc) {
   });
 }
 
-/** 改变量值（`setVariable`；lldb-dap `supportsSetVariable ✓`）。走 `request` 逃生口，不加 API。 */
+// 新版 typed API 优先；旧二进制回退到 request（同一响应形状）。
+function dap_modules(start, count) {
+  if (helix.dap.modules) return helix.dap.modules(start, count);
+  return helix.dap
+    .request("modules", { startModule: start, moduleCount: count })
+    .then((r) => (r && r.modules) || []);
+}
+
+function dap_loaded_sources() {
+  if (helix.dap.loaded_sources) return helix.dap.loaded_sources();
+  return helix.dap.request("loadedSources", {}).then((r) => (r && r.sources) || []);
+}
+
+function dap_set_variable(reference, name, value) {
+  if (helix.dap.set_variable) return helix.dap.set_variable(reference, name, value);
+  return helix.dap.request("setVariable", {
+    variablesReference: reference,
+    name,
+    value,
+  });
+}
+
+function dap_completions(text, column, frame) {
+  if (helix.dap.completions) return helix.dap.completions(text, column, frame);
+  const params = { text, column };
+  if (frame !== null && frame !== undefined) params.frameId = frame;
+  return helix.dap.request("completions", params).then((r) => (r && r.targets) || []);
+}
+
+function dap_exception_info(thread) {
+  if (helix.dap.exception_info) return helix.dap.exception_info(thread);
+  return helix.dap.request("exceptionInfo", { threadId: thread });
+}
+
+/** DAP `details` 可能是对象（ExceptionDetails）或字符串。 */
+function exception_details_text(info) {
+  const d = info && info.details;
+  if (!d) return "";
+  if (typeof d === "string") return d;
+  if (typeof d.message === "string") return d.message;
+  try {
+    return JSON.stringify(d);
+  } catch (e) {
+    return String(d);
+  }
+}
+
+/** 改变量值（`setVariable`；lldb-dap `supportsSetVariable ✓`）。 */
 function set_variable(node, value) {
-  helix.dap
-    .request("setVariable", {
-      variablesReference: node.parent_ref,
-      name: node.label,
-      value,
-    })
+  dap_set_variable(node.parent_ref, node.label, value)
     .then((r) => {
       say(`${node.label} = ${(r && r.value) || value}`);
       node.value = (r && r.value) || value;
@@ -2637,12 +2679,12 @@ function module_rows(sid) {
 }
 
 function load_modules(sid) {
-  return helix.dap
-    .request("modules", { startModule: 0, moduleCount: 1000 })
-    .then((r) => {
-      const m = modules_of(sid);
-      m.clear();
-      for (const mod of (r && r.modules) || []) {
+  return dap_modules(0, 1000).then((mods) => {
+    // 请求期间切了会话 ⇒ 别把旧会话的模块塞进新 Picker
+    if (!active_session() || active_session().id !== sid) return [];
+    const m = modules_of(sid);
+    m.clear();
+    for (const mod of mods || []) {
         const key = String(mod.id !== undefined && mod.id !== null ? mod.id : mod.name || "?");
         m.set(key, mod);
       }
@@ -2694,10 +2736,11 @@ function source_rows(sid) {
 }
 
 function load_sources(sid) {
-  return helix.dap.request("loadedSources", {}).then((r) => {
+  return dap_loaded_sources().then((sources) => {
+    if (!active_session() || active_session().id !== sid) return [];
     const m = sources_of(sid);
     m.clear();
-    for (const src of (r && r.sources) || []) m.set(source_cache_key(src), src);
+    for (const src of sources || []) m.set(source_cache_key(src), src);
     return source_rows(sid);
   });
 }
@@ -3195,24 +3238,21 @@ function repl_complete(backward) {
   }
   const text = B.input;
   if (!text.trim()) return;
-  const params = { text, column: text.length + 1 };
   const sid = T.ctx ? T.ctx.id : null;
   const frame = T.ctx ? T.ctx.frame : null;
-  if (frame !== null && frame !== undefined) params.frameId = frame;
-  helix.dap
-    .request("completions", params)
-    .then((r) => {
+  dap_completions(text, text.length + 1, frame)
+    .then((targets) => {
       // 请求期间用户继续打字/切页/切会话 ⇒ 这份候选已经过期，别把新输入覆盖掉。
       if (B.tab !== "repl" || B.input !== text) return;
       if ((T.ctx ? T.ctx.id : null) !== sid) return;
       if ((T.ctx ? T.ctx.frame : null) !== frame) return;
-      const targets = (r && r.targets) || [];
-      if (targets.length === 0) {
+      const list = targets || [];
+      if (list.length === 0) {
         say("没有补全候选");
         return;
       }
       // lldb 会塞一个空候选（label/text 都空）⇒ 过滤掉，否则第一次 Tab 等于没反应
-      const items = targets.filter((t) => String(t.label || t.text || "").trim().length > 0);
+      const items = list.filter((t) => String(t.label || t.text || "").trim().length > 0);
       if (items.length === 0) {
         say("没有可用的补全候选");
         return;
@@ -4758,15 +4798,14 @@ helix.on("dap-stopped", (payload) => {
     output_push(`[stop] ${detail}`, "error", sid);
   }
   if (T.lastStopReason === "exception" && payload.thread_id !== undefined && payload.thread_id !== null) {
-    helix.dap
-      .request("exceptionInfo", { threadId: payload.thread_id })
+    dap_exception_info(payload.thread_id)
       .then((info) => {
         if (!is_active_event(payload)) return;
         T.exceptionInfo = info || null;
         const id = active_session() ? active_session().id : 0;
         const head = [info && info.exceptionId, info && info.description].filter(Boolean).join(": ");
         if (head) output_push(`[exception] ${head}`, "error", id);
-        for (const line of String((info && info.details) || "").split("\n")) {
+        for (const line of exception_details_text(info).split("\n")) {
           if (line.trim()) output_push(line, "error", id);
         }
       })
@@ -5156,7 +5195,9 @@ function show_exception() {
   const info = T.exceptionInfo;
   if (!info) return say("没有异常详情（可能不是异常停止，或 adapter 不支持 exceptionInfo）");
   const head = [info.exceptionId, info.description].filter(Boolean).join(": ");
-  const lines = [head, ...String(info.details || "").split("\n")].filter((l) => l && l.trim());
+  const lines = [head, ...exception_details_text(info).split("\n")].filter(
+    (l) => l && l.trim(),
+  );
   let popup_id = 0;
   const close = () => {
     try { helix.close_popup(popup_id); } catch (e) { /* ignore */ }

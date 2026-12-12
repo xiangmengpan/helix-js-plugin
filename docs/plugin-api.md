@@ -3130,6 +3130,11 @@ helix.on("dap-stopped", async (e) => {
 | `continue(id?)` / `pause(thread?, id?)` / `step_in` / `step_out` / `next` | 执行控制(线程省略 = 当前停止线程) |
 | `threads(id?)` / `stack_frames(thread,id?)` / `scopes(frame,id?)` / `variables(ref,id?)` | 查询 |
 | `eval(expr, frame?, id?)` | 表达式求值 → `{result,type?,variablesReference}` |
+| `modules(start?, count?, id?)` | 模块列表(`modules`)；路径已按 `pathMappings` 映射 |
+| `loaded_sources(id?)` | 已加载源码(`loadedSources`) |
+| `set_variable(reference, name, value, id?)` | 设置变量值(`setVariable`) |
+| `completions(text, column, frame?, id?)` | 表达式补全(`completions`) → `[{label,text?,sortText?,detail?}]` |
+| `exception_info(thread, id?)` | 异常详情(`exceptionInfo`) → `{exceptionId,description?,breakMode?,details?}` |
 | `breakpoint_locations(path, row, opts?)` | 查询某行所有断点位置（`breakpointLocations`）→ `[{line,column?,end_line?,end_column?}]`；`row` 0 起始、`column` 1 起始 |
 | `set_expression(expr, value, frame?, id?)` | 给表达式赋值(`setExpression`) → `{value,type?,variablesReference}`；监视表达式/`obj.field` 等没有 `variablesReference` 的 lvalue 用它 |
 | `reverse_continue(id?)` | 反向继续(`reverseContinue`，需 `supportsStepBack`) |
@@ -4117,7 +4122,7 @@ helix.dialog.*   confirm, panel, prompt, select   // 核心弹窗(确认 / 文�
 helix.fuzzy.*   drop, run, session
 helix.picker.*   define, run
 helix.lsp.*   code_actions, completion, document_symbols, execute_code_action, format, goto_definition, hover, rename
-helix.dap.*   attach, breakpoint_locations, clear_breakpoints, configs, continue, eval, launch, list_breakpoints, next, pause, remove_breakpoint, request, restart, reverse_continue, scopes, sessions, set_breakpoint, set_exception_breakpoints, set_expression, stack_frames, step_in, step_out, switch_session, terminate, terminate_threads, threads, variables
+helix.dap.*   attach, breakpoint_locations, clear_breakpoints, completions, configs, continue, eval, exception_info, launch, list_breakpoints, loaded_sources, modules, next, pause, remove_breakpoint, request, restart, reverse_continue, scopes, sessions, set_breakpoint, set_exception_breakpoints, set_expression, set_variable, stack_frames, step_in, step_out, switch_session, terminate, terminate_threads, threads, variables
 helix.server.*   doctor, install, list, log, remove, rows, search, status, task, update
 helix.draw.*   braille, done, fill, hline, pop, push_clip, push_scroll, rect, text, vline
 helix.text.*   pad, truncate, width

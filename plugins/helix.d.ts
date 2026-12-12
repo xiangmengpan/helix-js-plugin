@@ -666,6 +666,20 @@ interface DapNamespace {
    */
   variables(reference: number, id?: number, start?: number, count?: number): Promise<DapVariable[]>;
   eval(expr: string, frame?: number, id?: number): Promise<{ result: string; type?: string | null; variablesReference: number }>;
+  /** 模块列表（`modules`）；路径已按 `pathMappings` 映射到本地。 */
+  modules(
+    start?: number,
+    count?: number,
+    id?: number,
+  ): Promise<{ id: string; name: string; path?: string | null; version?: string | null; symbolStatus?: string | null; symbolFilePath?: string | null; isOptimized?: boolean | null; isUserCode?: boolean | null }[]>;
+  /** 已加载源码（`loadedSources`）。 */
+  loaded_sources(id?: number): Promise<{ name?: string | null; path?: string | null; sourceReference?: number | null }[]>;
+  /** 设置变量值（`setVariable`）。 */
+  set_variable(reference: number, name: string, value: string, id?: number): Promise<{ value: string; type?: string | null; variablesReference: number }>;
+  /** REPL 补全（`completions`）。 */
+  completions(text: string, column: number, frame?: number, id?: number): Promise<{ label: string; text?: string | null; sortText?: string | null; detail?: string | null }[]>;
+  /** 异常详情（`exceptionInfo`）。 */
+  exception_info(thread: number, id?: number): Promise<{ exceptionId: string; description?: string | null; breakMode?: string | null; details?: unknown }>;
   /** 给表达式赋值（`setExpression`）：监视表达式 / `obj.field` 等没有 variablesReference 的 lvalue。 */
   set_expression(expr: string, value: string, frame?: number, id?: number): Promise<{ value: string; type?: string | null; variablesReference: number }>;
   /** 查询某行所有断点位置（`breakpointLocations`，需要 adapter 支持）。`row` 0 起始，`column` 1 起始。 */

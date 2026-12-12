@@ -156,6 +156,25 @@ fn req_number(
     Ok(n as u64)
 }
 
+fn opt_number_arg(
+    args: &[JsValue],
+    idx: usize,
+    ctx: &mut Context,
+    api: &str,
+    field: &str,
+) -> boa_engine::JsResult<Option<u64>> {
+    match args.get(idx) {
+        None => Ok(None),
+        Some(v) if v.is_null_or_undefined() => Ok(None),
+        Some(v) => {
+            let n: f64 = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{api}: '{field}' must be a number")))?;
+            Ok(Some(n as u64))
+        }
+    }
+}
+
 // ============================ 同步快照 ============================
 
 fn snapshot(ctx: &mut Context, json: &str, api: &str) -> JsValue {
@@ -504,6 +523,100 @@ pub(crate) fn js_dap_eval(
         }
     }
     Ok(enqueue(ctx, "eval", Value::Object(params)))
+}
+
+/// `modules(start?, count?, id?)`
+pub(crate) fn js_dap_modules(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.modules";
+    let mut params = serde_json::Map::new();
+    if let Some(n) = opt_number_arg(args, 0, ctx, API, "start")? {
+        params.insert("start".into(), Value::from(n));
+    }
+    if let Some(n) = opt_number_arg(args, 1, ctx, API, "count")? {
+        params.insert("count".into(), Value::from(n));
+    }
+    if let Some(n) = opt_number_arg(args, 2, ctx, API, "id")? {
+        params.insert("id".into(), Value::from(n));
+    }
+    Ok(enqueue(ctx, "modules", Value::Object(params)))
+}
+
+/// `loaded_sources(id?)`
+pub(crate) fn js_dap_loaded_sources(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.loaded_sources";
+    let mut params = serde_json::Map::new();
+    if let Some(n) = opt_number_arg(args, 0, ctx, API, "id")? {
+        params.insert("id".into(), Value::from(n));
+    }
+    Ok(enqueue(ctx, "loaded_sources", Value::Object(params)))
+}
+
+/// `set_variable(reference, name, value, id?)`
+pub(crate) fn js_dap_set_variable(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.set_variable";
+    let reference = req_number(args, 0, ctx, API, "reference")?;
+    let name = opt_string(args, 1, ctx, API, "name")?
+        .ok_or_else(|| crate::js_err(format!("{API}: 'name' is required")))?;
+    let value = opt_string(args, 2, ctx, API, "value")?
+        .ok_or_else(|| crate::js_err(format!("{API}: 'value' is required")))?;
+    let mut params = serde_json::Map::new();
+    params.insert("reference".into(), Value::from(reference));
+    params.insert("name".into(), Value::from(name));
+    params.insert("value".into(), Value::from(value));
+    if let Some(n) = opt_number_arg(args, 3, ctx, API, "id")? {
+        params.insert("id".into(), Value::from(n));
+    }
+    Ok(enqueue(ctx, "set_variable", Value::Object(params)))
+}
+
+/// `completions(text, column, frame?, id?)`
+pub(crate) fn js_dap_completions(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.completions";
+    let text = opt_string(args, 0, ctx, API, "text")?
+        .ok_or_else(|| crate::js_err(format!("{API}: 'text' is required")))?;
+    let column = req_number(args, 1, ctx, API, "column")?;
+    let mut params = serde_json::Map::new();
+    params.insert("text".into(), Value::from(text));
+    params.insert("column".into(), Value::from(column));
+    if let Some(n) = opt_number_arg(args, 2, ctx, API, "frame")? {
+        params.insert("frame".into(), Value::from(n));
+    }
+    if let Some(n) = opt_number_arg(args, 3, ctx, API, "id")? {
+        params.insert("id".into(), Value::from(n));
+    }
+    Ok(enqueue(ctx, "completions", Value::Object(params)))
+}
+
+/// `exception_info(thread, id?)`
+pub(crate) fn js_dap_exception_info(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.exception_info";
+    let thread = req_number(args, 0, ctx, API, "thread")?;
+    let mut params = serde_json::Map::new();
+    params.insert("thread".into(), Value::from(thread));
+    if let Some(n) = opt_number_arg(args, 1, ctx, API, "id")? {
+        params.insert("id".into(), Value::from(n));
+    }
+    Ok(enqueue(ctx, "exception_info", Value::Object(params)))
 }
 
 /// `breakpoint_locations(path, row, opts?)`：查询某行所有断点位置。
@@ -1124,6 +1237,35 @@ mod tests {
         assert_eq!(reqs[0].params["row"], serde_json::json!(3));
         assert_eq!(reqs[0].params["opts"]["column"], serde_json::json!(7));
         assert_eq!(reqs[0].params["opts"]["end_row"], serde_json::json!(4));
+    }
+
+    #[test]
+    fn typed_convenience_apis_queue_requests() {
+        let st = crate::host::state_handle_or_init();
+        let _ = take_requests(&st);
+        eval(
+            r#"helix.dap.modules(0, 1000);
+               helix.dap.loaded_sources();
+               helix.dap.set_variable(77, "x", "42");
+               helix.dap.completions("al", 3, 11);
+               helix.dap.exception_info(1);"#,
+        )
+        .expect("调用不抛");
+        let reqs = take_requests(&st);
+        assert_eq!(reqs.len(), 5);
+        assert_eq!(reqs[0].kind, "modules");
+        assert_eq!(reqs[0].params["start"], serde_json::json!(0));
+        assert_eq!(reqs[0].params["count"], serde_json::json!(1000));
+        assert_eq!(reqs[1].kind, "loaded_sources");
+        assert_eq!(reqs[2].kind, "set_variable");
+        assert_eq!(reqs[2].params["reference"], serde_json::json!(77));
+        assert_eq!(reqs[2].params["name"], "x");
+        assert_eq!(reqs[2].params["value"], "42");
+        assert_eq!(reqs[3].kind, "completions");
+        assert_eq!(reqs[3].params["column"], serde_json::json!(3));
+        assert_eq!(reqs[3].params["frame"], serde_json::json!(11));
+        assert_eq!(reqs[4].kind, "exception_info");
+        assert_eq!(reqs[4].params["thread"], serde_json::json!(1));
     }
 
     #[test]

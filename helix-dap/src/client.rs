@@ -1181,6 +1181,87 @@ impl DapHandle {
         Ok(response.breakpoints)
     }
 
+    /// 模块列表（后台任务用句柄版）；路径按 `pathMappings` 映射回本地。
+    pub async fn modules(
+        &self,
+        start: Option<usize>,
+        count: Option<usize>,
+    ) -> Result<Vec<Module>> {
+        let response = self
+            .request::<requests::Modules>(requests::ModulesArguments {
+                start_module: start,
+                module_count: count,
+            })
+            .await?;
+        let mut modules = response.modules;
+        for module in &mut modules {
+            if let Some(path) = module.path.take() {
+                module.path = Some(self.to_local_path(&path));
+            }
+            if let Some(path) = module.symbol_file_path.take() {
+                let mapped = self.to_local_path(std::path::Path::new(&path));
+                module.symbol_file_path = Some(mapped.to_string_lossy().into_owned());
+            }
+        }
+        Ok(modules)
+    }
+
+    /// 已加载源码（后台任务用句柄版）。
+    pub async fn loaded_sources(&self) -> Result<Vec<Source>> {
+        let response = self
+            .request::<requests::LoadedSources>(requests::LoadedSourcesArguments {})
+            .await?;
+        let mut sources = response.sources;
+        for source in &mut sources {
+            if let Some(path) = source.path.take() {
+                source.path = Some(self.to_local_path(&path));
+            }
+        }
+        Ok(sources)
+    }
+
+    /// 设置变量值。
+    pub async fn set_variable(
+        &self,
+        variables_reference: usize,
+        name: String,
+        value: String,
+    ) -> Result<requests::SetVariableResponse> {
+        let args = requests::SetVariableArguments {
+            variables_reference,
+            name,
+            value,
+            format: None,
+        };
+        self.request::<requests::SetVariable>(args).await
+    }
+
+    /// 表达式补全。
+    pub async fn completions(
+        &self,
+        text: String,
+        column: usize,
+        frame_id: Option<usize>,
+    ) -> Result<Vec<requests::CompletionItem>> {
+        let args = requests::CompletionsArguments {
+            text,
+            column,
+            frame_id,
+            line: None,
+        };
+        let response = self.request::<requests::Completions>(args).await?;
+        Ok(response.targets)
+    }
+
+    /// 异常详情。
+    pub async fn exception_info(
+        &self,
+        thread_id: ThreadId,
+    ) -> Result<requests::ExceptionInfoResponse> {
+        self.request::<requests::ExceptionInfo>(requests::ExceptionInfoArguments { thread_id })
+            .await
+    }
+
     /// 取 adapter 源码（后台任务用句柄版）。
     pub async fn source(
         &self,
