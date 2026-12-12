@@ -1344,6 +1344,19 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 
 > 写新插件时优先"现取":用户改完 `init.js`（legacy 为 `config.toml`）+ `:config-reload` 就该看到效果。
 
+运行期临时覆盖插件配置：
+
+```vim
+:plugin-set dapui.inline_values true
+:plugin-set dapui.panel_size 50
+:plugin-toggle dapui.inline_values
+```
+
+- 参数补全来自 `define_config` 的 schema：`<plugin>.<key>`；`plugin-toggle` 只列 boolean。
+- 校验类型/enum，立即 `refresh_plugin_configs` 生效。
+- **不写盘**：重启或 `:config-reload` 后回落 `setup.plugins` / `config.toml` 的值。
+- 值里可以有空格：第二个参数按 raw 处理。
+
 #### 6. 内置插件声明的键
 
 > 下表沿用 TOML 段名表示作用域；`init.js` 对应 `setup.plugins.<plugin>`。

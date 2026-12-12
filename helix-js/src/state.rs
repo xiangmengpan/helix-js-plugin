@@ -159,6 +159,16 @@ pub(crate) fn configs(st: &HostState) -> String {
     st.configs.borrow().clone()
 }
 
+/// 插件配置合并缓存（供 `:plugin-set` / 补全读取）。
+pub fn configs_json(st: &HostState) -> String {
+    configs(st)
+}
+
+/// 用户 `[plugins]` 覆盖的原始 JSON（供运行时改写）。
+pub fn plugin_overrides_json(st: &HostState) -> String {
+    plugin_overrides(st)
+}
+
 /// 访问 EVENT_HANDLERS：同上（内容泄漏）
 /// 事件处理器表访问器。**显式**取态(L3)
 pub(crate) fn with_event_handlers<T>(

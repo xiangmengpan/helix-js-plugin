@@ -565,6 +565,42 @@ pub mod completers {
             .collect()
     }
 
+    pub fn plugin_setting(_editor: &Editor, input: &str) -> Vec<Completion> {
+        plugin_setting_keys(input, None)
+    }
+
+    pub fn plugin_toggle_setting(_editor: &Editor, input: &str) -> Vec<Completion> {
+        plugin_setting_keys(input, Some("boolean"))
+    }
+
+    fn plugin_setting_keys(input: &str, only_type: Option<&str>) -> Vec<Completion> {
+        let st = helix_js::host::state_handle_or_init();
+        let mut keys = Vec::new();
+        for (name, schema) in helix_js::config_schemas(&st) {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&schema) else {
+                continue;
+            };
+            let Some(obj) = value.as_object() else {
+                continue;
+            };
+            for (key, field) in obj {
+                let ty = field
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("string");
+                if only_type.is_some_and(|want| want != ty) {
+                    continue;
+                }
+                keys.push(format!("{name}.{key}"));
+            }
+        }
+        keys.sort();
+        fuzzy_match(input, &keys, false)
+            .into_iter()
+            .map(|(name, _)| ((0..), Span::raw(name.to_string())))
+            .collect()
+    }
+
     pub fn filename(editor: &Editor, input: &str) -> Vec<Completion> {
         filename_with_git_ignore(editor, input, true)
     }

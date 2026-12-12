@@ -1069,6 +1069,64 @@ impl JsHost {
         crate::state::cache_plugin_overrides(self.state(), json);
     }
 
+    /// 某个插件声明的配置 schema（未声明 ⇒ None）。
+    pub fn plugin_config_schema(&self, name: &str) -> Option<serde_json::Value> {
+        crate::config_schemas(self.state())
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .and_then(|(_, json)| serde_json::from_str(&json).ok())
+    }
+
+    /// 合并后的当前值（`configs` 缓存）。
+    pub fn plugin_config_value(&self, plugin: &str, key: &str) -> Option<serde_json::Value> {
+        let cfg: serde_json::Value =
+            serde_json::from_str(&crate::state::configs_json(self.state())).ok()?;
+        cfg.get(plugin)?.get(key).cloned()
+    }
+
+    /// 运行时写一个插件配置：合并进用户覆盖并立即重建合并缓存。
+    /// 只影响当前进程；`config.toml` / `init.js` 未被修改。
+    pub fn set_plugin_config(
+        &self,
+        plugin: &str,
+        key: &str,
+        value: serde_json::Value,
+    ) -> Result<(), String> {
+        let schema = self
+            .plugin_config_schema(plugin)
+            .ok_or_else(|| format!("没有插件配置 {plugin}"))?;
+        let field = schema
+            .get(key)
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| format!("没有插件配置 {plugin}.{key}"))?;
+        let ftype = field
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("string");
+        crate::config::validate_field(ftype, field, &value)?;
+
+        let raw = crate::state::plugin_overrides_json(self.state());
+        let mut all: serde_json::Value =
+            serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
+        if !all.is_object() {
+            all = serde_json::json!({});
+        }
+        let obj = all.as_object_mut().expect("object");
+        let entry = obj
+            .entry(plugin.to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if !entry.is_object() {
+            *entry = serde_json::json!({});
+        }
+        entry
+            .as_object_mut()
+            .expect("object")
+            .insert(key.to_string(), value);
+        self.cache_plugin_overrides(&serde_json::to_string(&all).map_err(|e| e.to_string())?);
+        self.refresh_plugin_configs();
+        Ok(())
+    }
+
     /// 按 schema + 本宿主的用户覆盖重建合并缓存,返回校验/告警(并写回缓存)。
     /// 插件 load/reload 之后必须调一次:define_config 只在脚本执行时注册 schema。
     pub fn refresh_plugin_configs(&self) -> Vec<String> {

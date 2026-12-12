@@ -3114,6 +3114,102 @@ fn set_option(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> a
     Ok(())
 }
 
+fn plugin_target(input: &str) -> anyhow::Result<(&str, &str)> {
+    let (plugin, key) = input
+        .split_once('.')
+        .ok_or_else(|| anyhow::anyhow!("用法: <plugin>.<key>（例如 dapui.inline_values）"))?;
+    if plugin.is_empty() || key.is_empty() || key.contains('.') {
+        bail!("用法: <plugin>.<key>（例如 dapui.inline_values）");
+    }
+    Ok((plugin, key))
+}
+
+fn plugin_value(raw: &str, ftype: &str) -> anyhow::Result<Value> {
+    match ftype {
+        "boolean" => match raw {
+            "true" | "1" | "on" => Ok(Value::Bool(true)),
+            "false" | "0" | "off" => Ok(Value::Bool(false)),
+            _ => bail!("期望 boolean（true/false），得到 {raw:?}"),
+        },
+        "number" => {
+            let n = raw
+                .parse::<f64>()
+                .map_err(|_| anyhow!("期望 number，得到 {raw:?}"))?;
+            serde_json::Number::from_f64(n)
+                .map(Value::Number)
+                .ok_or_else(|| anyhow!("期望 number，得到 {raw:?}"))
+        }
+        "array" => serde_json::from_str::<Value>(raw)
+            .ok()
+            .filter(Value::is_array)
+            .or_else(|| {
+                Some(Value::Array(
+                    raw.split(',')
+                        .map(|s| Value::String(s.trim().to_string()))
+                        .collect(),
+                ))
+            })
+            .ok_or_else(|| anyhow!("期望 array，得到 {raw:?}")),
+        _ => Ok(Value::String(raw.to_string())),
+    }
+}
+
+/// 运行时修改插件配置：`:plugin-set dapui.inline_values true`。
+fn plugin_set(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let (plugin, key) = plugin_target(&args[0])?;
+    let raw = args.get(1).map(|s| s.trim()).unwrap_or_default();
+    if raw.is_empty() {
+        bail!("用法: :plugin-set {plugin}.{key} <value>");
+    }
+    let host = cx
+        .js
+        .as_deref_mut()
+        .ok_or_else(|| anyhow!("没有 JS 宿主，插件配置不可用"))?;
+    let schema = host
+        .plugin_config_schema(plugin)
+        .ok_or_else(|| anyhow!("没有插件配置 {plugin}"))?;
+    let ftype = schema
+        .get(key)
+        .and_then(|v| v.as_object())
+        .and_then(|v| v.get("type"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("没有插件配置 {plugin}.{key}"))?;
+    let value = plugin_value(raw, ftype)?;
+    host.set_plugin_config(plugin, key, value.clone())
+        .map_err(anyhow::Error::msg)?;
+    cx.editor.set_status(format!("{plugin}.{key} = {value}"));
+    Ok(())
+}
+
+/// 切换布尔插件配置：`:plugin-toggle dapui.inline_values`。
+fn plugin_toggle(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let (plugin, key) = plugin_target(&args[0])?;
+    let host = cx
+        .js
+        .as_deref_mut()
+        .ok_or_else(|| anyhow!("没有 JS 宿主，插件配置不可用"))?;
+    let current = host
+        .plugin_config_value(plugin, key)
+        .ok_or_else(|| anyhow!("没有插件配置 {plugin}.{key}"))?;
+    let Some(flag) = current.as_bool() else {
+        bail!("{plugin}.{key} 不是 boolean，不能用 :plugin-toggle");
+    };
+    host.set_plugin_config(plugin, key, Value::Bool(!flag))
+        .map_err(anyhow::Error::msg)?;
+    cx.editor.set_status(format!("{plugin}.{key} = {}", !flag));
+    Ok(())
+}
+
 /// Toggle boolean config option at runtime. Access nested values by dot
 /// syntax, for example to toggle smart case search, use `:toggle search.smart-
 /// case`.
@@ -5350,6 +5446,30 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         completer: CommandCompleter::positional(&[completers::setting]),
         signature: Signature {
             positionals: (1, None),
+            raw_after: Some(1),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "plugin-set",
+        aliases: &[],
+        doc: "Set a plugin config option at runtime.\nFor example `:plugin-set dapui.inline_values true`.",
+        fun: plugin_set,
+        completer: CommandCompleter::positional(&[completers::plugin_setting]),
+        signature: Signature {
+            positionals: (2, Some(2)),
+            raw_after: Some(1),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "plugin-toggle",
+        aliases: &[],
+        doc: "Toggle a boolean plugin config option at runtime.\nFor example `:plugin-toggle dapui.inline_values`.",
+        fun: plugin_toggle,
+        completer: CommandCompleter::positional(&[completers::plugin_toggle_setting]),
+        signature: Signature {
+            positionals: (1, Some(1)),
             raw_after: Some(1),
             ..Signature::DEFAULT
         },
@@ -8001,5 +8121,56 @@ mod plugin_config_tests {
         let (json, _) = host.rebuild_configs();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["wk"]["position"], "bottom-right", "非法值回退默认");
+    }
+
+    #[test]
+    fn plugin_set_parses_target_and_values() {
+        use super::{plugin_target, plugin_value};
+        assert_eq!(
+            plugin_target("dapui.inline_values").unwrap(),
+            ("dapui", "inline_values")
+        );
+        assert!(plugin_target("dapui").is_err());
+        assert!(plugin_target("dapui.a.b").is_err());
+        assert_eq!(
+            plugin_value("true", "boolean").unwrap(),
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            plugin_value("50", "number").unwrap(),
+            serde_json::json!(50.0)
+        );
+        assert!(plugin_value("abc", "number").is_err());
+        assert_eq!(
+            plugin_value("zh-CN", "enum").unwrap(),
+            serde_json::json!("zh-CN")
+        );
+        assert_eq!(
+            plugin_value(r#"["a","b"]"#, "array").unwrap(),
+            serde_json::json!(["a", "b"])
+        );
+    }
+
+    #[test]
+    fn runtime_plugin_config_is_validated_and_applied() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let host = helix_js::host::JsHost::new();
+        host.seed_config_schema(
+            "dapui",
+            r#"{"inline_values":{"type":"boolean","default":false},"panel_size":{"type":"number","default":40}}"#,
+        );
+        host.cache_plugin_overrides("{}");
+        host.set_plugin_config("dapui", "inline_values", serde_json::json!(true))
+            .unwrap();
+        assert_eq!(
+            host.plugin_config_value("dapui", "inline_values"),
+            Some(serde_json::json!(true))
+        );
+        assert!(host
+            .set_plugin_config("dapui", "panel_size", serde_json::json!("bad"))
+            .is_err());
+        assert!(host
+            .set_plugin_config("dapui", "missing", serde_json::json!(1))
+            .is_err());
     }
 }
