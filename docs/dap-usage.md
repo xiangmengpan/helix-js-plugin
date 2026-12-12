@@ -395,6 +395,7 @@ helix.setup({
 | `inline_values` | `false` | （实验）Locals 写成当前行行尾虚拟文本 |
 | `inline_count` | `8` | 行尾内联值最多显示几个 Locals |
 | `output_lines` | `500` | Output 缓冲区保留的最大行数 |
+| `output_timestamps` | `false` | Output 每行前显示 `HH:MM:SS` 时间戳 |
 | `var_page` | `200` | 变量分页每页条数 |
 | `var_max_pages` | `20` | 变量分页最多翻多少页 |
 | `readonly_on_stop` | `"off"` | 命中时强制只读：`off`/`doc`/`all` |
@@ -543,7 +544,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
-底部页      Output(流式构建/程序输出·默认 · s 会话过滤 · / 文本过滤) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / ⌖指令断点 / d / c(数据断点改访问类型) / l / h / e / E 异常条件 / Enter)
+底部页      Output(流式构建/程序输出·默认 · s 会话过滤 · / 文本过滤 · y/Y 复制一行/全部) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / ⌖指令断点 / d / c(数据断点改访问类型) / l / h / e / E 异常条件 / Enter)
 提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表 :keys(picker) / :keys-buffer
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"

@@ -135,6 +135,11 @@ helix.define_config("dapui", {
   inline_values: { type: "boolean", default: false, doc: "(实验)把 Locals 写到行尾虚拟文本，默认关" },
   inline_count: { type: "number", default: 8, doc: "行尾内联值最多显示几个 Locals" },
   output_lines: { type: "number", default: 500, doc: "Output 缓冲区保留的最大行数" },
+  output_timestamps: {
+    type: "boolean",
+    default: false,
+    doc: "Output 每行前显示 HH:MM:SS 时间戳（默认关）",
+  },
   var_page: { type: "number", default: 200, doc: "变量分页每页条数（supportsVariablePaging）" },
   var_max_pages: { type: "number", default: 20, doc: "变量分页最多翻多少页（0/负值按 1 处理）" },
   highlight_current_line: {
@@ -3042,7 +3047,7 @@ function output_flush() {
 }
 
 function output_push(text, style, sid) {
-  B.output.push({ text, style: style || null, sid: sid || 0 });
+  B.output.push({ text, style: style || null, sid: sid || 0, ts: Date.now() });
   if (B.output.length > output_cap()) B.output.shift();
   if (B.follow) B.scroll = 0;
 }
@@ -3082,6 +3087,19 @@ function output_view() {
   const needle = String(B.out_filter || "").trim().toLowerCase();
   if (!needle) return all;
   return all.filter((e) => String(e.text || "").toLowerCase().includes(needle));
+}
+
+/** Output 一行的显示文本（可选时间戳前缀）。 */
+function output_line_text(e) {
+  if (!e) return "";
+  if (!bool_opt("output_timestamps", false)) return String(e.text || "");
+  try {
+    const d = new Date(e.ts || Date.now());
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())} ${e.text || ""}`;
+  } catch (err) {
+    return String(e.text || "");
+  }
 }
 
 /**
@@ -3685,7 +3703,7 @@ function render_bottom(focus, ctx) {
     const start = Math.max(0, out.length - body_h - B.scroll);
     const lines = out.slice(start, start + body_h);
     for (let i = 0; i < lines.length; i++) {
-      helix.draw.text(0, 2 + i, helix.text.truncate(lines[i].text, w), {
+      helix.draw.text(0, 2 + i, helix.text.truncate(output_line_text(lines[i]), w), {
         style: lines[i].style,
       });
     }
@@ -4219,7 +4237,14 @@ function key_bottom(key) {
       const idx = Math.max(0, out.length - 1 - B.scroll);
       const line = out[idx];
       if (!line) return say("没有可复制的输出");
-      helix.set_register(String(line.text || ""));
+      helix.set_register(output_line_text(line));
+      return "handled";
+    }
+    case "Y": {
+      const out = output_view();
+      if (out.length === 0) return say("没有可复制的输出");
+      helix.set_register(out.map(output_line_text).join("\n"));
+      say(`已复制 ${out.length} 行输出`);
       return "handled";
     }
     case "Up":
@@ -4823,7 +4848,12 @@ helix.on("dap-process", (payload) => {
 
 helix.on("dap-output", (payload) => {
   if (!payload) return;
-  const style = payload.category === "stderr" ? "error" : null;
+  const style =
+    payload.category === "stderr"
+      ? "error"
+      : payload.category === "console"
+        ? "ui.virtual"
+        : null;
   // 逐行喂（adapter 的输出块里可能有多行，也可能只有半行）；按会话 id 分桶。
   // 默认全部可见；Output 页按 `s` 只看一个会话（构建输出 id=0 始终可见）。
   output_feed(payload.output, payload.category, style, payload.id || 0);
@@ -5164,6 +5194,7 @@ helix.export({
   open_bottom,
   close_bottom,
   visible_output,
+  output_line_text,
   refresh: load_roots,
   render_tree,
   flatten,

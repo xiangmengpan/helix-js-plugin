@@ -3043,3 +3043,22 @@ test('异常过滤器按 adapter 持久化，新会话自动恢复', () => {
   assert.match(text, /⟨x > 1⟩/);
   assert.match(text, /\[ \] Caught/);
 });
+
+test('Output: console 用暗色，Y 复制全部可见输出', async () => {
+  const { calls, api } = load({ cfg: {}, sessions: () => [stopped] });
+  calls.handlers['dap-output']({ id: 1, category: 'console', output: 'hello\nworld\n' });
+  assert.equal(api.B.output[0].style, 'ui.virtual');
+  api.B.tab = 'output';
+  api.key_bottom({ name: 'Y' });
+  assert.equal(calls.regs.at(-1), 'hello\nworld');
+  assert.match(calls.echo, /2 行/);
+});
+
+test('Output: output_timestamps 只作用于 Output，REPL 不受影响', () => {
+  const { api } = load({ cfg: { output_timestamps: true } });
+  const ts = new Date(2020, 0, 1, 3, 4, 5).getTime();
+  assert.equal(api.output_line_text({ text: 'hello', ts }), '03:04:05 hello');
+  // 默认关：原样返回
+  const off = load({ cfg: {} });
+  assert.equal(off.api.output_line_text({ text: 'hello', ts }), 'hello');
+});

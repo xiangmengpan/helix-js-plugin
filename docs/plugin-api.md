@@ -3318,6 +3318,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 | `inline_values` | `false` | （实验）Locals 写成当前行行尾虚拟文本 |
 | `inline_count` | `8` | 行尾内联值最多显示几个 Locals |
 | `output_lines` | `500` | Output 缓冲区保留的最大行数 |
+| `output_timestamps` | `false` | Output 每行前显示时间戳 |
 | `var_page` | `200` | 变量分页每页条数 |
 | `var_max_pages` | `20` | 变量分页最多翻多少页 |
 | `highlight_current_line` | `true` | 高亮当前执行行 |
