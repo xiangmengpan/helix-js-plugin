@@ -428,6 +428,7 @@ async fn which_key_plugin_zh_hints() -> anyhow::Result<()> {
     // which-key 无 deps(图标已收进核心、不依赖 lib/layout.js —— 那条笔记已过时)
     helix_js::set_plugins_dir(repo_plugins_dir());
     pump(&mut app, &format!(":plugin-load {wk}<ret>")).await?;
+    pump(&mut app, ":which-key-language zh-CN<ret>").await?;
     // 普通前缀 g → 中文说明
     pump(&mut app, "g").await?;
     let rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 120, 30));

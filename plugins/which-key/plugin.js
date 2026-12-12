@@ -15,7 +15,7 @@ helix.plugin("which-key", {
 // 插件配置(方案 C):init.js `helix.setup({ plugins: { "which-key": { ... } } })`
 helix.define_config("which-key", {
   position: { type: "enum", default: "bottom-right", options: ["bottom-right", "bottom-left", "top-right", "top-left", "center"], doc: "提示框位置" },
-  language: { type: "enum", default: "zh-CN", options: ["zh-CN", "en"], doc: "说明文字的语言:zh-CN 用本文件的中文表 / en 直接用引擎的英文 doc(等于不翻译)" },
+  language: { type: "enum", default: "en", options: ["zh-CN", "en"], doc: "说明文字的语言:en 用英文(引擎 doc + desc_en) / zh-CN 用本文件的中文表" },
   show_docs: { type: "boolean", default: true, doc: "zh-CN 下未命中中文映射时是否显示英文说明(en 下不看这个开关)" },
   avoid_panels: { type: "boolean", default: true, doc: "自动躲开插件面板(dapui/filetree 等):按 pane.list() 的 area 挑一个不重叠的角" },
   mode: {
@@ -78,7 +78,7 @@ helix.define_config("which-key", {
 // 所以插件侧必须自带同一份默认值，否则会出现"默认 popup 却跑成 box"。
 const DEFAULT_CFG = {
   position: "bottom-right",
-  language: "zh-CN",
+  language: "en",
   show_docs: true,
   avoid_panels: true,
   mode: "popup",
@@ -105,6 +105,18 @@ let SCOPE_CACHE;
 function current_cfg() {
   if (CFG_CACHE) return CFG_CACHE;
   return Object.assign({}, DEFAULT_CFG, helix.get_config("which-key") || {});
+}
+
+/// 运行时覆盖（`:which-key-language`）：不写盘，`:plugin-reload` 后回到配置值。
+let LANG_OVERRIDE = null;
+
+function current_language(cfg) {
+  return (LANG_OVERRIDE || cfg.language) === "zh-CN" ? "zh-CN" : "en";
+}
+
+/** 小段界面文案：zh 优先，en 回退。 */
+function tr(cfg, zh, en) {
+  return current_language(cfg) === "zh-CN" ? zh : en;
 }
 
 /** 当前是否在核心的 debug 工作区。拿不到 layout（旧宿主）时按 false 处理。 */
@@ -198,8 +210,12 @@ function in_debug_workspace() {
 
   /** 「剩下的去哪看」那句指路（可关：`keys_help_command = ""`）。 */
   function more_hint(n) {
-    const cmd = String(current_cfg().keys_help_command ?? ":keys").trim();
-    return cmd ? `… 还有 ${n} 个键（${cmd} 看全部）` : `… 还有 ${n} 个键`;
+    const cfg = current_cfg();
+    const cmd = String(cfg.keys_help_command ?? ":keys").trim();
+    if (current_language(cfg) === "zh-CN") {
+      return cmd ? `… 还有 ${n} 个键（${cmd} 看全部）` : `… 还有 ${n} 个键`;
+    }
+    return cmd ? `… ${n} more keys (${cmd} for all)` : `… ${n} more keys`;
   }
 
   /** v2：按引擎给的按键统计重排（没数据就原样）。 */
@@ -242,9 +258,15 @@ function in_debug_workspace() {
   /** 带说明的一行摘要（状态栏用）。 */
   function summarize(title, lines) {
     const head = lines.slice(0, 6).map((l) => l.replace(/\s+/g, " ").trim());
+    const cfg = current_cfg();
+    const help = String(cfg.keys_help_command ?? ":keys").trim();
     const more =
       lines.length > head.length
-        ? ` … +${lines.length - head.length}${String(current_cfg().keys_help_command ?? ":keys").trim() ? "（" + String(current_cfg().keys_help_command ?? ":keys").trim() + " 看全部）" : ""}`
+        ? tr(
+            cfg,
+            ` … +${lines.length - head.length}${help ? "（" + help + " 看全部）" : ""}`,
+            ` … +${lines.length - head.length}${help ? " (" + help + " for all)" : ""}`,
+          )
         : "";
     const line = `${title} ▸ ${head.join(" · ")}${more}`;
     try {
@@ -483,8 +505,14 @@ function in_debug_workspace() {
       if (!scope) return [];
       if (helix.keymap.scope_entries) {
         const rows = helix.keymap.scope_entries(scope);
+        const lang = current_language(cfg);
         table = rows.length
-          ? rows.map((e) => e.keys + "  " + e.doc).join("\n")
+          ? rows
+              .map((e) => {
+                const doc = lang === "en" ? e.docEn || e.doc : e.doc;
+                return e.keys + "  " + doc;
+              })
+              .join("\n")
           : null;
       }
       if (!table && helix.keymap.hints) table = helix.keymap.hints(scope);
@@ -492,7 +520,11 @@ function in_debug_workspace() {
       return [];
     }
     if (!table) return [];
-    const head = "── " + scope + " 面板键位（[plugins." + scope.split(".")[0] + ".keys] 可改）──";
+    const head = tr(
+      cfg,
+      "── " + scope + " 面板键位（[plugins." + scope.split(".")[0] + ".keys] 可改）──",
+      "── " + scope + " panel keys ([plugins." + scope.split(".")[0] + ".keys] to change) ──",
+    );
     return [head].concat(table.split("\n"));
   }
 
@@ -821,9 +853,9 @@ function in_debug_workspace() {
   }
 
   function entry_item(e, ctx, cfg) {
-    const zh = cfg.language === "en" ? null : cn_lookup(ctx, e.keys);
-    const desc =
-      zh || (cfg.language === "en" || cfg.show_docs !== false ? e.doc : "");
+    const lang = current_language(cfg);
+    const zh = lang === "en" ? null : cn_lookup(ctx, e.keys);
+    const desc = zh || (lang === "en" || cfg.show_docs !== false ? e.doc : "");
     return { key: e.keys, desc: desc || "" };
   }
 
@@ -837,10 +869,15 @@ function in_debug_workspace() {
     let extra = [];
     if (in_pane) {
       title = pm.title || pm.mode || ctx.title || "mode";
-      items = pm.keys.map((e) => ({
-        key: e.key,
-        desc: e.desc + (e.enabled ? "" : `(${e.reason || "未实现"})`),
-      }));
+      const lang = current_language(cfg);
+      items = pm.keys.map((e) => {
+        const desc = lang === "en" ? e.desc_en || e.desc : e.desc;
+        const reason = lang === "en" ? e.reason_en || e.reason : e.reason;
+        return {
+          key: e.key,
+          desc: desc + (e.enabled ? "" : `(${reason || "unimplemented"})`),
+        };
+      });
     } else {
       // 标题优先用真实键序列：space 菜单显示 `space`，g 菜单显示 `g`。
       title = ctx.prefix || ctx.title || "keys";
@@ -914,9 +951,10 @@ function in_debug_workspace() {
       if (policy === "status") {
         if (ctx.entries && ctx.entries.length) {
           const list = sort_entries(ctx.entries);
+          const zh_cn = current_language(cfg) !== "en";
           const lines = list.map((e) => {
-            const zh = CN["dap " + e.keys] || CN[e.keys];
-            return e.keys + (zh ? "  " + zh : "");
+            const zh = zh_cn ? CN["dap " + e.keys] || CN[e.keys] : null;
+            return e.keys + (zh ? "  " + zh : e.doc ? "  " + e.doc : "");
           });
           // debug 工作区常驻 hintline：暂停提示也放那行，不抢状态栏。
           if (in_debug_workspace() && cfg.debug_workspace_mode === "hintline") {
@@ -940,9 +978,12 @@ function in_debug_workspace() {
       const pm = helix.pane_mode && helix.pane_mode.keymap ? helix.pane_mode.keymap() : null;
       if (pm && pm.keys && pm.keys.length) {
         if (pm.keys.length < minEntries()) return { hide: true };
-        const lines = pm.keys.map(
-          (e) => e.key.padEnd(12) + ` ${e.desc}${e.enabled ? "" : `(${e.reason || "未实现"})`}`
-        );
+        const lang = current_language(cfg);
+        const lines = pm.keys.map((e) => {
+          const desc = lang === "en" ? e.desc_en || e.desc : e.desc;
+          const reason = lang === "en" ? e.reason_en || e.reason : e.reason;
+          return e.key.padEnd(12) + ` ${desc}${e.enabled ? "" : `(${reason || "unimplemented"})`}`;
+        });
         if (cfg.mode === "status") return emit_status(tag(pm.mode || ctx.title || "mode"), lines);
         if (cfg.mode === "line") {
           last_bar_position = pick_position(cfg, "*");
@@ -964,7 +1005,7 @@ function in_debug_workspace() {
     //   "zh-CN"(默认)= 走下面的中文表,未命中再退回引擎 doc(show_docs 控制)
     //   "en"       = 完全不碰中文表,直接显示引擎 doc —— 也就是原生 Info 的样子
     // 注意:平级模式(C-p 等)那张表来自引擎(compositor),不受此开关影响。
-    const zh_cn = cfg.language !== "en";
+    const zh_cn = current_language(cfg) !== "en";
     // 当前在插件层（面板/弹层）⇒ 把该作用域的键**追加**在后面。
     // 为什么不是"替换"：前缀键的原生表仍然有效（面板是非模态的，未绑定的键会冒泡给编辑器），
     // 用户按 `space` 时既想看 space 的子表，也想看"这个面板里还能按什么"。
@@ -1013,12 +1054,41 @@ function in_debug_workspace() {
     const scope =
       helix.keymap && helix.keymap.active_scope ? helix.keymap.active_scope() : null;
     if (!scope) {
-      helix.echo("which-key: 当前不在插件层（作用域键位只在面板/弹层里显示）");
+      helix.echo(
+        tr(
+          current_cfg(),
+          "which-key: 当前不在插件层（作用域键位只在面板/弹层里显示）",
+          "which-key: not in a plugin scope (panel/popup keys only)",
+        ),
+      );
       return false;
     }
-    const table = helix.keymap.hints(scope);
+    const lang = current_language(current_cfg());
+    let table = null;
+    try {
+      if (helix.keymap.scope_entries) {
+        const rows = helix.keymap.scope_entries(scope);
+        if (rows.length) {
+          table = rows
+            .map((e) => {
+              const doc = lang === "en" ? e.docEn || e.doc : e.doc;
+              return e.keys + "  " + doc;
+            })
+            .join("\n");
+        }
+      }
+    } catch (e) {
+      table = null;
+    }
+    if (!table) table = helix.keymap.hints(scope);
     if (!table) {
-      helix.echo("which-key: 作用域 `" + scope + "` 没有可显示的键位");
+      helix.echo(
+        tr(
+          current_cfg(),
+          "which-key: 作用域 `" + scope + "` 没有可显示的键位",
+          "which-key: scope `" + scope + "` has no keys",
+        ),
+      );
       return false;
     }
     const lines = table.split("\n");
@@ -1035,7 +1105,12 @@ function in_debug_workspace() {
     }
     const cell = (t) =>
       helix.text && helix.text.width ? helix.text.width(t) : String(t).length;
-    const title = scope + " 的键位（[plugins." + scope.split(".")[0] + ".keys] 可改）";
+    const cfg = current_cfg();
+    const title = tr(
+      cfg,
+      scope + " 的键位（[plugins." + scope.split(".")[0] + ".keys] 可改）",
+      scope + " keys ([plugins." + scope.split(".")[0] + ".keys] to change)",
+    );
     const widest = lines.reduce((m, l) => Math.max(m, cell(l)), 20);
     const geo = scope_box(lines.length, widest, vw, vh, cell(title));
     helix.open_popup({
@@ -1048,7 +1123,11 @@ function in_debug_workspace() {
           ...lines.map((l) => helix.el("text", l, { style: "ui.popup" })),
           helix.el(
             "text",
-            geo.need_scroll ? "Esc/q 关闭 · 共 " + lines.length + " 条" : "Esc/q 关闭",
+            tr(
+              cfg,
+              geo.need_scroll ? "Esc/q 关闭 · 共 " + lines.length + " 条" : "Esc/q 关闭",
+              geo.need_scroll ? "Esc/q close · " + lines.length + " entries" : "Esc/q close",
+            ),
             { style: "ui.help" },
           ),
         ], { gap: 0 }),
@@ -1062,6 +1141,32 @@ function in_debug_workspace() {
   }
 
   helix.register_command("which-key", show_scope_keys, "显示当前插件层的键位（作用域表）");
+
+  /// `:which-key-language [zh-CN|en]`：运行时切换说明语言（不写盘；省略 = 在两者间切换）。
+  helix.register_command(
+    "which-key-language",
+    () => {
+      let arg = "";
+      try {
+        arg = String((helix.command_args && helix.command_args()[0]) || "").trim();
+      } catch (e) {
+        arg = "";
+      }
+      if (!arg) {
+        const next = current_language(current_cfg()) === "zh-CN" ? "en" : "zh-CN";
+        LANG_OVERRIDE = next;
+        helix.echo("which-key language: " + next);
+        return;
+      }
+      if (arg !== "zh-CN" && arg !== "en") {
+        helix.echo("用法: :which-key-language [zh-CN|en]");
+        return;
+      }
+      LANG_OVERRIDE = arg;
+      helix.echo("which-key language: " + arg);
+    },
+    "切换 which-key 说明语言（zh-CN / en）",
+  );
 
   // 仅供 node --test 直测（渲染路径不受影响）：位置选择是纯函数
   helix.export({ pick_position, panel_areas, box_at, render, show_scope_keys, scope_box, resolve_max_dim });

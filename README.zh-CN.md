@@ -21,7 +21,7 @@
 1. **JS 插件系统**:内置 boa 嵌入式 JS 引擎,插件可以注册命令、渲染 UI 组件、监听事件、接管快捷键提示
 2. **zellij 式平级模式**:两个平级模式(`C-w` Pane / `C-g` Locked),任意叶子焦点下可用;resize/scroll 收进 Pane 内的 `r`/`y` 子前缀;`C-w` 与上游 Window 前缀一致,`C-p` 保留为兼容别名,`space w` 仍是 Window 菜单(命令已改为走 compositor 布局树)
 3. **终端增强**:原生终端面板(引擎换成 `alacritty_terminal`:真实 reflow、鼠标上报、括号粘贴、CJK/组合字符;Esc 切滚动模式、滚动缓冲、复制、钩子 API、状态持久化)
-4. **快捷键提示插件化**:which-key 中文提示,位置可配置,替代内置 Info
+4. **快捷键提示插件化**:which-key 中英文提示(默认英文,可切中文),位置可配置,替代内置 Info
 5. **插件键位作用域**:面板/弹窗的键位是**声明式数据** —— 用户可在 `init.js` 的 `setup.plugins.<插件名>.keys` 改键,
    `?` / `:keys` / `:which-key` 读同一份表,并接进输入层(全局前缀可穿透、Esc 回焦点、状态栏 `layers` 段显示层名)
 6. **Markdown 预览**:`:markdown-preview-float` 在可滚动浮层中渲染整篇文档并定位到光标所在块;
@@ -58,7 +58,7 @@ Rust 提供底层服务(布局树、pty、网格、绘制原语、状态机),JS 
 
 - **组件状态只读**:`helix.get_component_state(id)` → 终端 mode/title/minimized 等
 - **组件视图**:`helix.set_component_render(id, fn)` → 任意组件外观由 JS 绘制(标题条/标签条)
-- **快捷键提示**:`helix.set_keymap_hint(fn)` → which-key 中文提示,返回 `{text, position}` 指定位置
+- **快捷键提示**:`helix.set_keymap_hint(fn)` → which-key 中英文提示,返回 `{text, position}` 指定位置
 - **鼠标交互**:`helix.on("component-event", ...)` → 点击组件交给 JS 决策
 - **终端钩子**:term-key/close/open/exit/title/resize/mode-change + `term_state` 持久化
 - **原生命令与 advice**:`helix.command.run` / `helix.cmd` / `helix.key` 执行核心命令;

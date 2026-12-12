@@ -344,7 +344,7 @@ pub(crate) fn hints_with_prefix(
             title.to_string(),
             entries
                 .into_iter()
-                .map(|(k, d, _)| (k.to_string(), d.to_string()))
+                .map(|(k, zh, _en, _)| (k.to_string(), zh.to_string()))
                 .collect(),
         ));
     }
@@ -361,7 +361,12 @@ pub(crate) fn hints_with_prefix(
 }
 
 /// 平级模式的键位表（**唯一来源**）：内置提示与 `helix.pane_mode.keymap()` 都从这里取。
-pub fn pane_hints(mode: PaneMode) -> (&'static str, Vec<(&'static str, &'static str, bool)>) {
+pub fn pane_hints(
+    mode: PaneMode,
+) -> (
+    &'static str,
+    Vec<(&'static str, &'static str, &'static str, bool)>,
+) {
     pane_hints_with_prefix(mode, PanePrefix::None)
 }
 
@@ -372,69 +377,178 @@ pub fn pane_hints(mode: PaneMode) -> (&'static str, Vec<(&'static str, &'static 
 pub(crate) fn pane_hints_with_prefix(
     mode: PaneMode,
     prefix: PanePrefix,
-) -> (&'static str, Vec<(&'static str, &'static str, bool)>) {
+) -> (
+    &'static str,
+    Vec<(&'static str, &'static str, &'static str, bool)>,
+) {
     match mode {
         PaneMode::Normal => ("Normal", Vec::new()),
         PaneMode::Locked => (
             "C-g",
-            vec![("C-g", "退出 locked(其余键原样交给当前窗口)", true)],
+            vec![(
+                "C-g",
+                "退出 locked(其余键原样交给当前窗口)",
+                "exit locked (other keys go to current window)",
+                true,
+            )],
         ),
         PaneMode::Pane => match prefix {
             PanePrefix::None => (
                 "C-w",
                 vec![
-                    ("h j k l", "聚焦(左/下/上/右)", true),
-                    ("H J K L", "交换", true),
-                    ("w", "rotate(切到下一个窗口)", true),
-                    ("p / P / Tab", "切到下一个/上一个窗口", true),
-                    ("s / v", "下分 / 右分(切当前窗口)", true),
+                    (
+                        "h j k l",
+                        "聚焦(左/下/上/右)",
+                        "focus (left/down/up/right)",
+                        true,
+                    ),
+                    ("H J K L", "交换", "swap", true),
+                    ("w", "rotate(切到下一个窗口)", "rotate (next window)", true),
+                    (
+                        "p / P / Tab",
+                        "切到下一个/上一个窗口",
+                        "next/previous window",
+                        true,
+                    ),
+                    (
+                        "s / v",
+                        "下分 / 右分(切当前窗口)",
+                        "split down / right (current window)",
+                        true,
+                    ),
                     (
                         "n / d / D / R",
                         "新 scratch / 下分 / 整宽下分 / 整高右分",
+                        "new scratch / split down / full-width down / full-height right",
                         true,
                     ),
-                    ("q", "关闭 pane(buffer 关 View;终端/面板销毁)", true),
-                    ("o", "最小化其它 pane(仅保留当前)", true),
-                    ("t", "交换当前组的切分方向", true),
-                    ("f / F", "goto file 下分 / 右分", true),
-                    ("r", "进入 resize 子前缀", true),
-                    ("y", "进入 scroll 子前缀", true),
-                    ("=", "均分当前组", true),
-                    ("a", "avy 标签聚焦", true),
-                    ("T", "整宽终端(跨整个区域,靠 terminal 插件)", true),
-                    ("b", "把当前 buffer 放入此 pane", true),
-                    ("x", "隐藏终端/面板(buffer 拒绝)", true),
-                    ("X", "销毁非 buffer 内容(终端/面板)", true),
-                    ("m", "最大化/还原", true),
-                    ("z", "最小化/还原", true),
-                    ("e", "浮动 / 收回平铺", true),
-                    ("i", "pin(浮动时置顶)", true),
-                    ("S", "堆叠(与兄弟窗合并)", true),
-                    ("Enter / Esc", "退出并进入当前窗格", true),
+                    (
+                        "q",
+                        "关闭 pane(buffer 关 View;终端/面板销毁)",
+                        "close pane (buffer: close view; terminal/panel: destroy)",
+                        true,
+                    ),
+                    (
+                        "o",
+                        "最小化其它 pane(仅保留当前)",
+                        "minimize other panes (keep current)",
+                        true,
+                    ),
+                    (
+                        "t",
+                        "交换当前组的切分方向",
+                        "swap split direction of current group",
+                        true,
+                    ),
+                    (
+                        "f / F",
+                        "goto file 下分 / 右分",
+                        "goto file split down / right",
+                        true,
+                    ),
+                    ("r", "进入 resize 子前缀", "enter resize sub-prefix", true),
+                    ("y", "进入 scroll 子前缀", "enter scroll sub-prefix", true),
+                    ("=", "均分当前组", "equalize current group", true),
+                    ("a", "avy 标签聚焦", "avy label focus", true),
+                    (
+                        "T",
+                        "整宽终端(跨整个区域,靠 terminal 插件)",
+                        "full-width terminal (entire area, via terminal plugin)",
+                        true,
+                    ),
+                    (
+                        "b",
+                        "把当前 buffer 放入此 pane",
+                        "put current buffer into this pane",
+                        true,
+                    ),
+                    (
+                        "x",
+                        "隐藏终端/面板(buffer 拒绝)",
+                        "hide terminal/panel (buffer rejected)",
+                        true,
+                    ),
+                    (
+                        "X",
+                        "销毁非 buffer 内容(终端/面板)",
+                        "destroy non-buffer content (terminal/panel)",
+                        true,
+                    ),
+                    ("m", "最大化/还原", "maximize/restore", true),
+                    ("z", "最小化/还原", "minimize/restore", true),
+                    ("e", "浮动 / 收回平铺", "float / unfloat", true),
+                    (
+                        "i",
+                        "pin(浮动时置顶)",
+                        "pin (always on top when floating)",
+                        true,
+                    ),
+                    (
+                        "S",
+                        "堆叠(与兄弟窗合并)",
+                        "stack (merge with sibling)",
+                        true,
+                    ),
+                    (
+                        "Enter / Esc",
+                        "退出并进入当前窗格",
+                        "exit and focus current pane",
+                        true,
+                    ),
                 ],
             ),
             PanePrefix::Resize => (
                 "C-w r",
                 vec![
-                    ("h / l", "宽度 -5% / +5%", true),
-                    ("j / k", "高度 -5% / +5%", true),
-                    ("H / L", "宽度 +5% / -5%(反向)", true),
-                    ("J / K", "高度 +5% / -5%(反向)", true),
-                    ("= / +", "宽度 +5%(浮动窗双轴放大)", true),
-                    ("-", "宽度 -5%(浮动窗双轴缩小)", true),
-                    ("Esc", "返回 Pane 主表", true),
+                    ("h / l", "宽度 -5% / +5%", "width -5% / +5%", true),
+                    ("j / k", "高度 -5% / +5%", "height -5% / +5%", true),
+                    (
+                        "H / L",
+                        "宽度 +5% / -5%(反向)",
+                        "width +5% / -5% (reverse)",
+                        true,
+                    ),
+                    (
+                        "J / K",
+                        "高度 +5% / -5%(反向)",
+                        "height +5% / -5% (reverse)",
+                        true,
+                    ),
+                    (
+                        "= / +",
+                        "宽度 +5%(浮动窗双轴放大)",
+                        "width +5% (float: grow both axes)",
+                        true,
+                    ),
+                    (
+                        "-",
+                        "宽度 -5%(浮动窗双轴缩小)",
+                        "width -5% (float: shrink both axes)",
+                        true,
+                    ),
+                    ("Esc", "返回 Pane 主表", "back to Pane main table", true),
                 ],
             ),
             PanePrefix::Scroll => (
                 "C-w y",
                 vec![
-                    ("j / k", "向下 / 向上 3 行", true),
-                    ("d / u", "向下 / 向上半页(12 行)", true),
-                    ("f / l", "向下翻页(24 行)", true),
-                    ("b / h", "向上翻页(24 行)", true),
-                    ("↓ / ↑", "向下 / 向上 3 行", true),
-                    ("PgDn / PgUp", "向下 / 向上 24 行", true),
-                    ("Esc", "返回 Pane 主表", true),
+                    ("j / k", "向下 / 向上 3 行", "down / up 3 lines", true),
+                    (
+                        "d / u",
+                        "向下 / 向上半页(12 行)",
+                        "down / up half page (12 lines)",
+                        true,
+                    ),
+                    ("f / l", "向下翻页(24 行)", "page down (24 lines)", true),
+                    ("b / h", "向上翻页(24 行)", "page up (24 lines)", true),
+                    ("↓ / ↑", "向下 / 向上 3 行", "down / up 3 lines", true),
+                    (
+                        "PgDn / PgUp",
+                        "向下 / 向上 24 行",
+                        "down / up 24 lines",
+                        true,
+                    ),
+                    ("Esc", "返回 Pane 主表", "back to Pane main table", true),
                 ],
             ),
         },
@@ -528,20 +642,37 @@ mod tests {
         }
     }
 
+    /// 每条平级模式提示都要有英文（which-key `language = "en"` 用）。
+    #[test]
+    fn every_pane_hint_has_english() {
+        for (mode, prefix) in [
+            (PaneMode::Locked, PanePrefix::None),
+            (PaneMode::Pane, PanePrefix::None),
+            (PaneMode::Pane, PanePrefix::Resize),
+            (PaneMode::Pane, PanePrefix::Scroll),
+        ] {
+            let (_, entries) = pane_hints_with_prefix(mode, prefix);
+            for (key, zh, en, _) in entries {
+                assert!(!zh.is_empty(), "{mode:?}/{prefix:?} {key} 缺中文");
+                assert!(!en.is_empty(), "{mode:?}/{prefix:?} {key} 缺英文");
+            }
+        }
+    }
+
     /// Pane 的子前缀必须有自己的标题/表，不能再复用 `C-w`。
     #[test]
     fn pane_subprefix_hints_switch() {
         let (title, entries) = pane_hints_with_prefix(PaneMode::Pane, PanePrefix::Resize);
         assert_eq!(title, "C-w r");
         assert!(
-            entries.iter().any(|(k, _, _)| *k == "h / l"),
+            entries.iter().any(|(k, _, _, _)| *k == "h / l"),
             "resize 表缺 h/l: {entries:?}"
         );
 
         let (title, entries) = pane_hints_with_prefix(PaneMode::Pane, PanePrefix::Scroll);
         assert_eq!(title, "C-w y");
         assert!(
-            entries.iter().any(|(k, _, _)| *k == "PgDn / PgUp"),
+            entries.iter().any(|(k, _, _, _)| *k == "PgDn / PgUp"),
             "scroll 表缺 PgDn/PgUp: {entries:?}"
         );
 

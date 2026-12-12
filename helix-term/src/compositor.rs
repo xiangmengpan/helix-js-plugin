@@ -2872,7 +2872,10 @@ impl Compositor {
     fn pane_mode_entries(
         mode: PaneMode,
         prefix: PanePrefix,
-    ) -> (&'static str, Vec<(&'static str, &'static str, bool)>) {
+    ) -> (
+        &'static str,
+        Vec<(&'static str, &'static str, &'static str, bool)>,
+    ) {
         crate::input_router::pane_hints_with_prefix(mode, prefix)
     }
 
@@ -2886,10 +2889,16 @@ impl Compositor {
         let (title, entries) = Self::pane_mode_entries(mode, prefix);
         let keys: Vec<serde_json::Value> = entries
             .iter()
-            .map(|(k, d, enabled)| {
-                let mut o = serde_json::json!({ "key": k, "desc": d, "enabled": enabled });
+            .map(|(k, zh, en, enabled)| {
+                let mut o = serde_json::json!({
+                    "key": k,
+                    "desc": zh,
+                    "desc_en": en,
+                    "enabled": enabled,
+                });
                 if !enabled {
                     o["reason"] = serde_json::json!("阶段② 余下");
+                    o["reason_en"] = serde_json::json!("stage 2 remaining");
                 }
                 o
             })

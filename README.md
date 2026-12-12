@@ -21,7 +21,7 @@ A deeply modified fork of [Helix editor](https://github.com/helix-editor/helix) 
 1. **JS plugin system**: embedded boa JavaScript engine — plugins can register commands, render UI components, listen to events, and take over keymap hints
 2. **zellij-style flat modes**: `C-g` Locked / `C-w` Pane from any leaf focus, with `r` resize and `y` scroll prefixes inside Pane — the `C-w` prefix now matches upstream; `C-p` remains as a legacy alias, and `space w` still opens the Window menu (now routed through the compositor layout tree)
 3. **Terminal enhancements**: native terminal panels (engine is now `alacritty_terminal`: real reflow, mouse reporting, bracketed paste, CJK/combining chars; Esc → scroll mode, scrollback buffer, yank, hook APIs, state persistence)
-4. **Pluginized keymap hints**: which-key Chinese hints, configurable position, replacing the built-in Info
+4. **Pluginized keymap hints**: which-key hints (English/Chinese switchable), configurable position, replacing the built-in Info
 5. **Plugin key scopes**: a panel/popup declares its keys as data — remappable from
    `setup.plugins.<name>.keys`, visible in `?` / `:keys` / `:which-key`, and wired into the input
    layer (global prefixes pass through, `Esc` blurs, the statusline `layers` badge names the layer)
@@ -68,7 +68,7 @@ Rust provides low-level services (layout tree, pty, grid, draw primitives, state
 
 - **Component state**: `helix.get_component_state(id)` → terminal mode/title/minimized, etc.
 - **Component view**: `helix.set_component_render(id, fn)` → any component's chrome drawn by JS (title bar / tab bar)
-- **Keymap hints**: `helix.set_keymap_hint(fn)` → which-key Chinese hints, return `{text, position}` to pick position
+- **Keymap hints**: `helix.set_keymap_hint(fn)` → which-key hints, return `{text, position}` to pick position
 - **Mouse interaction**: `helix.on("component-event", ...)` → clicks delegated to JS
 - **Terminal hooks**: term-key/close/open/exit/title/resize/mode-change + `term_state` persistence
 - **Native commands & advice**: `helix.command.run` / `helix.cmd` / `helix.key` execute core commands;

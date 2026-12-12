@@ -185,6 +185,9 @@ pub struct Binding {
     pub action: Option<String>,
     pub command: Option<String>,
     pub desc: String,
+    /// 英文说明（可选）。`which-key` 在 `language = "en"` 时优先用它；
+    /// `:keys`/`?` 仍用 `desc`，避免改变核心帮助语言。
+    pub desc_en: Option<String>,
 }
 
 impl Binding {
@@ -193,6 +196,7 @@ impl Binding {
             action: Some(name.to_string()),
             command: None,
             desc: desc.to_string(),
+            desc_en: None,
         }
     }
     fn command(name: &str) -> Self {
@@ -200,6 +204,7 @@ impl Binding {
             action: None,
             command: Some(name.to_string()),
             desc: format!(":{name}"),
+            desc_en: None,
         }
     }
 }
@@ -248,13 +253,13 @@ pub fn panel_preset() -> Vec<(KeyId, Binding)> {
         )
     };
     vec![
-        a("q", "close", "关闭面板"),
-        a("<esc>", "blur", "回焦点（不关闭）"),
-        a("?", "help", "显示键位"),
-        a("/", "filter", "过滤"),
-        a("j", "down", "下移"),
-        a("k", "up", "上移"),
-        a("g", "prefix", "前缀（gg 到顶…）"),
+        a("q", "close", "close panel"),
+        a("<esc>", "blur", "back to focus (does not close)"),
+        a("?", "help", "show keys"),
+        a("/", "filter", "filter"),
+        a("j", "down", "move down"),
+        a("k", "up", "move up"),
+        a("g", "prefix", "prefix (gg = top…)"),
     ]
 }
 
@@ -381,6 +386,8 @@ pub fn scope_names(st: &HostState) -> Vec<String> {
 pub struct ScopeEntry {
     pub keys: String,
     pub doc: String,
+    /// 英文说明（可选）；没有时消费方回退到 `doc`。
+    pub doc_en: Option<String>,
     pub command: Option<String>,
     pub owner: Option<String>,
 }
@@ -416,6 +423,7 @@ pub fn entries(st: &HostState, name: &str) -> Vec<ScopeEntry> {
         .map(|(keys, binding)| ScopeEntry {
             keys,
             doc: binding.desc,
+            doc_en: binding.desc_en,
             command: binding.command,
             owner: owner.clone(),
         })
@@ -595,7 +603,13 @@ pub(crate) fn js_scope(_t: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
                     .ok()
                     .and_then(|v| v.try_js_into::<String>(ctx).ok())
                     .unwrap_or_else(|| action.clone());
-                Binding::action(&action, &desc)
+                let mut binding = Binding::action(&action, &desc);
+                binding.desc_en = inner
+                    .get(JsString::from("desc_en"), ctx)
+                    .ok()
+                    .and_then(|v| v.try_js_into::<String>(ctx).ok())
+                    .filter(|s| !s.trim().is_empty());
+                binding
             } else if let Ok(action) = val.try_js_into::<String>(ctx) {
                 // 简写：`"q": "close"`（desc 默认 = action）
                 Binding::action(&action, &action)
@@ -688,6 +702,7 @@ pub(crate) fn js_scope_entries(
             serde_json::json!({
                 "keys": entry.keys,
                 "doc": entry.doc,
+                "docEn": entry.doc_en,
                 "command": entry.command,
                 "owner": entry.owner,
             })
@@ -1008,7 +1023,7 @@ mod tests {
             r#"
             helix.keymap.scope("demo", {
               extends: "panel",
-              keys: { "q": "close", "C-\\": { action: "leave", desc: "回编辑器" } },
+              keys: { "q": "close", "C-\\": { action: "leave", desc: "回编辑器", desc_en: "back to editor" } },
             });
             const byStr = helix.keymap.resolve("demo", "C-\\");
             helix.echo("str:" + (byStr && byStr.action));
@@ -1019,6 +1034,8 @@ mod tests {
             helix.echo("hints:" + Boolean(helix.keymap.hints("demo")));
             const se = helix.keymap.scope_entries("demo");
             helix.echo("se:" + Array.isArray(se) + ":" + se.some((e) => e.keys === "q" && e.doc === "close"));
+            const en = se.find((e) => e.keys === "C-\\");
+            helix.echo("en:" + (en && en.docEn));
             helix.echo("gone:" + helix.keymap.unregister("demo"));
             helix.echo("after:" + helix.keymap.resolve("demo", "q"));
             "#,
@@ -1030,7 +1047,8 @@ mod tests {
         assert_eq!(msgs[2], "preset:down");
         assert_eq!(msgs[3], "hints:true");
         assert_eq!(msgs[4], "se:true:true", "scope_entries 应结构化返回键/说明");
-        assert_eq!(msgs[5], "gone:true");
-        assert_eq!(msgs[6], "after:null");
+        assert_eq!(msgs[5], "en:back to editor", "scope_entries 应带 docEn");
+        assert_eq!(msgs[6], "gone:true");
+        assert_eq!(msgs[7], "after:null");
     }
 }

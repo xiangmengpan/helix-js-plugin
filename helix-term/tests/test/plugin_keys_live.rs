@@ -47,6 +47,7 @@ async fn which_key_window_menu_uses_prefixed_chinese() -> anyhow::Result<()> {
     }
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     pump(&mut app, &format!(":plugin-load {}<ret>", wk.display())).await?;
+    pump(&mut app, ":which-key-language zh-CN<ret>").await?;
 
     let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
     for keys in ["<space>w"] {
@@ -87,6 +88,7 @@ async fn which_key_cw_shows_pane_hints() -> anyhow::Result<()> {
     }
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     pump(&mut app, &format!(":plugin-load {}<ret>", wk.display())).await?;
+    pump(&mut app, ":which-key-language zh-CN<ret>").await?;
 
     let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
     pump(&mut app, "<C-w>").await?;
@@ -186,7 +188,7 @@ async fn filetree_help_popup_is_rendered_from_scope() -> anyhow::Result<()> {
     // 正文来自 `helix.keymap.hints("filetree")` ⇒ 必然含声明表里的 desc
     assert!(
         flat.contains("关闭面板") && flat.contains("显示键位"),
-        "弹窗内容应来自作用域声明表（q/? 的 desc）:\n{screen}"
+        "弹窗内容应来自作用域声明表（filetree 自己的 q/? desc）:\n{screen}"
     );
     // B 阶段：帮助弹窗绑了作用域（`scope: SCOPE`）⇒ `:` 这类全局前缀**不该**被弹层吃掉
     feed(&mut app, ":echo \"HELP-PT\"<ret>").await?;
@@ -435,6 +437,7 @@ async fn which_key_prefix_hint_includes_scope_inside_panel() -> anyhow::Result<(
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     feed(&mut app, &format!(":plugin-load {}<ret>", ft.display())).await?;
     feed(&mut app, &format!(":plugin-load {}<ret>", wk.display())).await?;
+    feed(&mut app, ":which-key-language zh-CN<ret>").await?;
     feed(&mut app, ":filetree<ret>").await?;
 
     eprintln!("DBG top_scope={:?}", app.compositor.top_plugin_scope());

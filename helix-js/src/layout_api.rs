@@ -916,8 +916,8 @@ pub(crate) fn js_pane_mode_current(
 }
 
 /// 当前模式（含子前缀）的键位表:
-/// `helix.pane_mode.keymap() → {mode, title, keys:[{key,desc,enabled,reason?}]}`。
-/// 条目由 Rust 侧单一来源提供,插件(which-key)不必再硬编码。
+/// `helix.pane_mode.keymap() → {mode, title, keys:[{key,desc,desc_en,enabled,reason?,reason_en?}]}`。
+/// `desc` 中文、`desc_en` 英文；条目由 Rust 侧单一来源提供,插件(which-key)不必再硬编码。
 pub(crate) fn js_pane_mode_keymap(
     _this: &JsValue,
     _args: &[JsValue],

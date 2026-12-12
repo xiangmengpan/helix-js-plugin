@@ -364,6 +364,8 @@ type KeymapEntryKind = "command" | "macro" | "sequence" | "node";
 interface ScopeEntry {
   keys: string;
   doc: string;
+  /** 英文说明（可选）；`which-key` 在 `language = "en"` 时优先用它。 */
+  docEn?: string | null;
   command: string | null;
   owner: string | null;
 }
@@ -2059,7 +2061,7 @@ interface Helix {
      *  - **拼错的键名直接抛错**（声明期不是热路径，写错就该立刻知道） */
     scope(scope: string, spec: {
       extends?: "panel";
-      keys: Record<string, { action: string; desc?: string } | string>;
+      keys: Record<string, { action: string; desc?: string; desc_en?: string } | string>;
       /** **永远交回编辑器**的键（B 阶段）：`[":", "C-w", "C-p"]` 这类全局前缀。
        *  不声明 = 弹层照旧全收（**不要把 `:` 加给文本输入弹层** —— 那里 `:` 是要输入的字符） */
       passthrough?: string[];
@@ -2132,12 +2134,19 @@ interface Helix {
   pane_mode: {
     /** 当前模式:"pane" / "locked";Normal 时 null */
     current(): string | null;
-    /** 当前模式（含 resize/scroll 子前缀）的键位表(中文说明 + enabled/reason)。
+    /** 当前模式（含 resize/scroll 子前缀）的键位表(中文 `desc` + 英文 `desc_en` + enabled/reason)。
      *  `mode`/`title` 是实际要显示的标题：`C-p`、`C-p r`、`C-p y` 等。 */
     keymap(): {
       mode?: string;
       title?: string;
-      keys: { key: string; desc: string; enabled: boolean; reason?: string }[];
+      keys: {
+        key: string;
+        desc: string;
+        desc_en?: string;
+        enabled: boolean;
+        reason?: string;
+        reason_en?: string;
+      }[];
     } | null;
   };
 

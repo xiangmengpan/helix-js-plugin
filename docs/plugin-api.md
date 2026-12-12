@@ -168,8 +168,9 @@ helix.dialog.select({
 ```
 
 渲染（圆角框 + 标题）、输入（值/光标/`←→ Home End Backspace Delete`/**粘贴/IME**）、
-`Esc`/`Enter` 全归核心；尺寸跟视口走；输入框**自动聚焦**。早期各插件自己拼字符时
-的已知天花板（"不支持粘贴/IME"）随之消失。
+`Esc`/`Enter` 全归核心；尺寸跟视口走；输入框**自动聚焦**。组件默认提示统一英文
+（`dialog.select` 可用 `hint` 覆盖）。早期各插件自己拼字符时的已知天花板
+（"不支持粘贴/IME"）随之消失。
 
 #### 自定义外观：`helix.el("input")`
 
@@ -204,9 +205,9 @@ id = helix.open_popup({
 
 ```js
 helix.keymap.scope("filetree", {
-  extends: "panel",                                  // 预设：q 关闭 / Esc 回焦点 / ? / / / j k / g
+  extends: "panel",                                  // 预设：q close / Esc blur / ? / / / j k / g
   keys: {
-    "q":      { action: "close", desc: "关闭面板" },
+    "q":      { action: "close", desc: "关闭面板", desc_en: "close panel" },
     "C-\\":   "leave",                               // 简写：值就是动作名
     "S-Tab":  { action: "prev", desc: "上一个" },
   },
@@ -784,12 +785,14 @@ helix.map("normal", "K", "", { filetype: "rust", unbind: true });
 
 ```js
 helix.keymap.scope_entries("filetree")
-// → [{ keys:"g", doc:"跳到顶部", command:null, owner:"filetree" }, ...]
+// → [{ keys:"g", doc:"跳到顶部", docEn:"jump to top", command:null, owner:"filetree" }, ...]
 ```
 
 - 顺序与 `hints()` 一致：用户 `setup.plugins.<name>.keys`（legacy `[plugins.<name>.keys]`）覆盖在前，插件声明表去重。
 - `command` 非空表示该键被用户覆盖成了命令；`action` 形式不在这个字段里。
 - `owner` 是 scope 注册者，便于 which-key 分组。
+- `docEn` 是可选英文说明（声明时写 `desc_en`）；which-key 在 `language = "en"` 时优先用它，
+  `:keys` / `?` 仍用 `doc`，不改变核心帮助语言。
 - 仍然只支持单键 scope，不支持 `gg` 这类序列。
 
 ---
@@ -1264,7 +1267,7 @@ helix.setup({
     filetree: { show_hidden: true, refresh_ms: 200 },
     "which-key": {
       position: "center",
-      language: "zh-CN", // 或 "en"(用引擎原始英文说明)
+      language: "en", // 默认英文；改成 "zh-CN" 切中文（含平级模式/面板作用域）
       avoid_panels: true, // 自动躲开 dapui/filetree 等插件面板(见下)
       mode: "popup", // popup=浮层+分页 / box=旧 autoinfo 浮层 / line / status
       popup_position: "bottom", // bottom=贴底居中(默认) / center=屏幕正中
@@ -1277,6 +1280,9 @@ helix.setup({
   },
 });
 ```
+
+`language` 默认 `"en"`；运行时也可用 `:which-key-language [zh-CN|en]` 临时切换（不写盘，
+省略参数 = 在两种语言间切换）。平级模式表、插件作用域和调试 HUD 都跟随这个语言。
 
 没有 `init.js` 时，旧 `config.toml` 的 `[plugins.<name>]` 仍按下面的字段/表语义读取。
 
@@ -1368,7 +1374,7 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 | `[plugins.filetree]` | `show_hidden` / `filter` / `git_status` / `persist` / `max_panels` / `close_on_esc`（详见 [`superpowers/specs/2026-11-02-filetree-search-design.md`](superpowers/specs/2026-11-02-filetree-search-design.md) §12） |
 | `[plugins.statusline]` | `left` / `center` / `right`(段名数组)· `zones`(比例数组) |
 | `[plugins.terminal]` | `shell` / `float_size` / `vterm_size` / `hterm_size` |
-| `[plugins.which-key]` | `position` / `language` / `show_docs` / `avoid_panels` / `mode` / `popup_position` / `max_lines` / `popup_width` / `popup_height` / `popup_width_pct` / `popup_height_pct` / `show_scope_keys` / `min_entries` / `sort_by_frecency` / `keys_help_command` / `on_debug_hint` |
+| `[plugins.which-key]` | `position` / `language`（默认 `en`，可切 `zh-CN`；运行时 `:which-key-language`） / `show_docs` / `avoid_panels` / `mode` / `popup_position` / `max_lines` / `popup_width` / `popup_height` / `popup_width_pct` / `popup_height_pct` / `show_scope_keys` / `min_entries` / `sort_by_frecency` / `keys_help_command` / `on_debug_hint` |
 
 ##### 6.1 `setup.plugins.statusline`（legacy `[plugins.statusline]`）—— 内容、位置
 

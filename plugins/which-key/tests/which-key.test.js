@@ -45,8 +45,11 @@ function load(cfg, pane_mode, opts) {
     pane_mode,
     // ── 插件作用域键位（`:which-key`）的接线所需 ──
     register_command: (name, fn, doc) => {
-      cap.command = { name, fn, doc };
+      cap.commands = cap.commands || {};
+      cap.commands[name] = { name, fn, doc };
+      if (name === "which-key") cap.command = { name, fn, doc };
     },
+    command_args: () => o.args || [],
     layout: o.layout ? { get: () => o.layout } : undefined,
     open_popup: (opts) => {
       cap.popup = opts;
@@ -62,6 +65,7 @@ function load(cfg, pane_mode, opts) {
     keymap: {
       active_scope: () => (o.scope === undefined ? null : o.scope),
       hints: (scope) => (o.hints ? o.hints(scope) : null),
+      scope_entries: (scope) => (o.scope_entries ? o.scope_entries(scope) : []),
     },
   };
   delete require.cache[require.resolve(PLUGIN)];
@@ -125,11 +129,11 @@ const dap = () => [
   { keys: 'S', doc: 'Switch debug session' },
 ];
 
-test('config schema 声明了 language(枚举 zh-CN / en,默认 zh-CN)', () => {
+test('config schema 声明了 language(枚举 zh-CN / en,默认 en)', () => {
   const { name, schema } = load({}).schema;
   assert.equal(name, 'which-key');
   assert.deepEqual(schema.language.options, ['zh-CN', 'en']);
-  assert.equal(schema.language.default, 'zh-CN');
+  assert.equal(schema.language.default, 'en');
   assert.equal(schema.show_docs.default, true);
   assert.equal(schema.position.default, 'bottom-right');
 });
@@ -158,15 +162,15 @@ test('resolve_max_dim：绝对值与百分比取更小值', () => {
   assert.equal(dim({ popup_height: 9, popup_height_pct: 18 }, 'popup_height', 'popup_height_pct', 32, 9), 5);
 });
 
-test('默认(没写 language)= zh-CN:中文说明', () => {
+test('默认(没写 language)= en:英文说明', () => {
   const { hint } = load({});
   assert.deepEqual(map(hint({ title: 'Goto', entries: goto() }).text), {
-    d: '跳转定义',
-    Z: 'Some engine doc', // 未命中映射 → 英文回退
+    d: 'Goto definition',
+    Z: 'Some engine doc',
   });
 });
 
-test('language = "zh-CN":与默认一致', () => {
+test('language = "zh-CN":中文说明', () => {
   const { hint } = load({ language: 'zh-CN', show_docs: true });
   assert.deepEqual(map(hint({ title: 'Goto', entries: goto() }).text), {
     d: '跳转定义',
@@ -202,7 +206,7 @@ test('zh-CN + show_docs = false:未命中的键只留键名', () => {
 // 写错 → 前缀丢失 → 退回**单键**匹配 → 整张表的中文全是别人的(v → 进入选择模式、
 // b → 后退一词)。这条钉住它。
 test('space G 子菜单(标题 "Debug (experimental)")显示 DAP 中文', () => {
-  const { hint } = load({});
+  const { hint } = load({ language: 'zh-CN' });
   assert.deepEqual(map(hint({ title: 'Debug (experimental)', entries: dap() }).text), {
     l: '启动调试',
     b: '切换断点',
@@ -213,7 +217,7 @@ test('space G 子菜单(标题 "Debug (experimental)")显示 DAP 中文', () => 
 });
 
 test('space G s 子菜单(标题 "Switch")显示切换线程/栈帧', () => {
-  const { hint } = load({});
+  const { hint } = load({ language: 'zh-CN' });
   const out = map(
     hint({
       title: 'Switch',
@@ -226,18 +230,28 @@ test('space G s 子菜单(标题 "Switch")显示切换线程/栈帧', () => {
   assert.deepEqual(out, { t: '切换线程', f: '切换栈帧' });
 });
 
-test('平级模式:引擎的 keymap() 优先,language 不改变它', () => {
+test('平级模式:引擎的 keymap() 按 language 选 desc / desc_en', () => {
   const pm = {
     keymap: () => ({
       mode: 'C-p',
-      keys: [{ key: 'h j k l', desc: '聚焦(左/下/上/右)', enabled: true }],
+      keys: [{
+        key: 'h j k l',
+        desc: '聚焦(左/下/上/右)',
+        desc_en: 'focus (left/down/up/right)',
+        enabled: true,
+      }],
     }),
   };
-  for (const language of ['zh-CN', 'en']) {
-    const { hint } = load({ language }, pm);
-    const out = hint({ title: 'C-p', entries: [{ keys: 'x', doc: 'close' }] });
-    assert.equal(out.text, 'h j k l'.padEnd(12) + ' 聚焦(左/下/上/右)', language);
-  }
+  let cap = load({ language: 'zh-CN' }, pm);
+  assert.equal(
+    cap.hint({ title: 'C-p', entries: [{ keys: 'x', doc: 'close' }] }).text,
+    'h j k l'.padEnd(12) + ' 聚焦(左/下/上/右)',
+  );
+  cap = load({ language: 'en' }, pm);
+  assert.equal(
+    cap.hint({ title: 'C-p', entries: [{ keys: 'x', doc: 'close' }] }).text,
+    'h j k l'.padEnd(12) + ' focus (left/down/up/right)',
+  );
 });
 
 test('avoid_panels:右侧面板 ⇒ 提示挪到左边', () => {
@@ -281,7 +295,7 @@ test('没有 pane API / 没有插件面板 ⇒ 保持配置位置(向后兼容)'
 
 test('max_lines:超出就收成「前 n-1 行 + … 还有 N 个键」', () => {
   const many = Array.from({ length: 25 }, (_, i) => ({ keys: 'k' + i, doc: 'doc' + i }));
-  const { hint } = load({ max_lines: 5 }, undefined, { pane: { list: () => [] } });
+  const { hint } = load({ max_lines: 5, language: 'zh-CN' }, undefined, { pane: { list: () => [] } });
   const out = hint({ title: 'Goto', entries: many });
   const lines = out.text.split('\n');
   assert.equal(lines.length, 5, `应有 5 行: ${lines.length}`);
@@ -344,7 +358,7 @@ test('debug 工作区：debug_workspace_mode 覆盖 mode；普通工作区仍用
     { layout: { workspace: 'debug' } },
   );
   assert.deepEqual(cap.hint({ title: 'Debug', prefix: 'space G', entries }), { hide: true });
-  assert.match(cap.echoes[0], /Debug ▸ l 启动/, `应只写状态栏: ${cap.echoes}`);
+  assert.match(cap.echoes[0], /Debug ▸ l Launch/, `应只写状态栏: ${cap.echoes}`);
   assert.equal(cap.popup, null, 'debug 工作区不应打开浮层');
 
   cap = load(
@@ -363,7 +377,7 @@ test('position 取自配置;没有 entries 时返回 null', () => {
 });
 
 test('g 菜单的 a/c/r 是 goto 语义,不是 space 前缀的意思', () => {
-  const { hint } = load({});
+  const { hint } = load({ language: 'zh-CN' });
   const out = map(
     hint({
       title: 'Goto',
@@ -486,7 +500,7 @@ test(':which-key 注册成命令', () => {
 });
 
 test(':which-key 在插件层里弹窗显示作用域表', () => {
-  const cap = load({}, null, { scope: 'filetree', hints: () => SCOPE_HINTS });
+  const cap = load({ language: 'zh-CN' }, null, { scope: 'filetree', hints: () => SCOPE_HINTS });
   assert.equal(cap.command.fn(), true, '应弹出弹窗');
   assert.ok(cap.popup, '应调 open_popup');
   const text = JSON.stringify(renderTree(cap));
@@ -495,14 +509,14 @@ test(':which-key 在插件层里弹窗显示作用域表', () => {
 });
 
 test(':which-key 不在插件层 ⇒ 状态栏一句话，不弹窗', () => {
-  const cap = load({}, null, { scope: null });
+  const cap = load({ language: 'zh-CN' }, null, { scope: null });
   assert.equal(cap.command.fn(), false);
   assert.equal(cap.popup, null, '不该弹窗');
   assert.ok(cap.echoes.at(-1).includes('不在插件层'), cap.echoes.at(-1));
 });
 
 test(':which-key 作用域没有键位表 ⇒ 提示而不是空弹窗', () => {
-  const cap = load({}, null, { scope: 'empty', hints: () => null });
+  const cap = load({ language: 'zh-CN' }, null, { scope: 'empty', hints: () => null });
   assert.equal(cap.command.fn(), false);
   assert.ok(cap.echoes.at(-1).includes('没有可显示'), cap.echoes.at(-1));
 });
@@ -522,7 +536,7 @@ test('scope_box:小终端收窄并标记滚动', () => {
 const SCOPE_TABLE = 'q  关闭面板\nj  下移';
 
 test('前缀键提示：插件层里追加作用域段（不替换原生表）', () => {
-  // `language: "en"`：默认 zh-CN 会把 doc 换成中文表，这里要断言"原生那几行还在"
+  // `language: "en"`：不把 doc 换成中文表，这里要断言"原生那几行还在"
   const cap = load({ mode: 'box', language: 'en' }, null, {
     scope: 'filetree',
     hints: () => SCOPE_TABLE,
@@ -534,7 +548,7 @@ test('前缀键提示：插件层里追加作用域段（不替换原生表）',
     `原生子表仍在: ${out.text}`,
   );
   assert.ok(
-    lines.some((l) => l.includes('filetree 面板键位')),
+    lines.some((l) => l.includes('filetree panel keys')),
     `应追加作用域段: ${out.text}`,
   );
   assert.ok(lines.some((l) => l.includes('关闭面板')), '作用域键位应在里面');
@@ -563,7 +577,7 @@ test('show_scope_keys = false ⇒ 关掉追加（只看原生表）', () => {
 });
 
 test('status 模式：作用域段也进那一行摘要', () => {
-  const cap = load({ mode: 'status' }, null, { scope: 'dapui', hints: () => SCOPE_TABLE });
+  const cap = load({ mode: 'status', language: 'zh-CN' }, null, { scope: 'dapui', hints: () => SCOPE_TABLE });
   cap.hint({ title: 'space', entries: goto() });
   const line = cap.echoes.at(-1);
   assert.ok(line.includes('dapui 面板键位'), `状态栏摘要应含作用域段: ${line}`);
@@ -573,7 +587,7 @@ test('原生子表很长时，截断只截原生表 —— 作用域段必须留
   // 实测踩过：space 有 60 个子键，`cap_lines` 把 "… 还有 N 个键" 放在末尾，
   // 追加在后面的作用域段就被一起截掉了（面板键位一行都看不到）。
   const many = Array.from({ length: 60 }, (_, i) => ({ keys: `k${i}`, doc: `doc${i}` }));
-  const cap = load({ mode: 'box', max_lines: 6, language: 'en' }, null, {
+  const cap = load({ mode: 'box', max_lines: 6, language: 'zh-CN' }, null, {
     scope: 'filetree',
     hints: () => SCOPE_TABLE,
   });
@@ -949,4 +963,46 @@ test('popup 模式：平级模式退出（Normal）会关闭浮层', () => {
   assert.ok(cap.popup, '进入 Pane 模式应打开 popup');
   cap.on.fn('Normal');
   assert.ok(cap.closes.length >= 1, '退出 Pane 模式应 close_popup');
+});
+
+test('作用域键位：language 选 doc / docEn（:which-key 与追加段一致）', () => {
+  const rows = [
+    { keys: 'q', doc: '关闭面板', docEn: 'close panel', command: null },
+    { keys: 'j', doc: '下移', docEn: 'down', command: null },
+  ];
+  let cap = load({ language: 'en' }, null, {
+    scope: 'filetree',
+    scope_entries: () => rows,
+  });
+  cap.command.fn();
+  let text = JSON.stringify(renderTree(cap));
+  assert.ok(text.includes('close panel'), text);
+  assert.ok(!text.includes('关闭面板'), text);
+
+  cap = load({ language: 'zh-CN' }, null, {
+    scope: 'filetree',
+    scope_entries: () => rows,
+  });
+  cap.command.fn();
+  text = JSON.stringify(renderTree(cap));
+  assert.ok(text.includes('关闭面板'), text);
+  assert.ok(!text.includes('close panel'), text);
+});
+
+test(':which-key-language 运行时切换（不写盘）', () => {
+  const rows = [{ keys: 'q', doc: '关闭面板', docEn: 'close panel', command: null }];
+  const cap = load({ language: 'en' }, null, {
+    scope: 'filetree',
+    scope_entries: () => rows,
+  });
+  assert.ok(cap.commands['which-key-language'], '应注册 :which-key-language');
+  cap.command.fn();
+  assert.ok(JSON.stringify(renderTree(cap)).includes('close panel'));
+
+  cap.commands['which-key-language'].fn(); // 无参数 = 切换
+  assert.ok(cap.echoes.at(-1).includes('zh-CN'), cap.echoes.at(-1));
+  cap.command.fn();
+  const text = JSON.stringify(renderTree(cap));
+  assert.ok(text.includes('关闭面板'), text);
+  assert.ok(!text.includes('close panel'), text);
 });
