@@ -452,7 +452,17 @@ fn start_session_with(
         let (mut client, receiver) =
             helix_dap::registry::Registry::spawn_raw(id, socket, &debugger_cfg)
                 .await
-                .map_err(|e| anyhow!("Failed to start debug client: {}", e))?;
+                .map_err(|e| {
+                    let hint = if matches!(&e, helix_dap::Error::ExecutableNotFound(_)) {
+                        format!(
+                            "\n调试器 `{}` 未安装。可用 `:server install {adapter_name}` 通过 server-manager 安装。",
+                            debugger_cfg.command
+                        )
+                    } else {
+                        String::new()
+                    };
+                    anyhow!("Failed to start debug client: {e}{hint}")
+                })?;
         // 必须在 handle() 之前装：句柄与 client 共享同一份映射。
         client.set_path_mappings(path_mappings);
         let handle = client.handle();
@@ -1841,13 +1851,30 @@ pub fn dap_eval_under_cursor(cx: &mut Context) {
             Ok(json) => {
                 let resp: dap::requests::EvaluateResponse = serde_json::from_value(json)?;
                 let ty = resp.ty.unwrap_or_default();
-                let msg = if ty.is_empty() {
-                    format!("{expr} = {}", resp.result)
-                } else {
-                    format!("{expr} = {} :{ty}", resp.result)
-                };
+                let mut body = String::new();
+                if !ty.is_empty() {
+                    body.push_str(&format!("`{ty}`\n\n"));
+                }
+                body.push_str("```text\n");
+                body.push_str(&resp.result);
+                body.push_str("\n```");
                 Ok(Callback::EditorCompositor(Box::new(
-                    move |editor: &mut Editor, _c: &mut Compositor, _js| editor.set_status(msg),
+                    move |editor: &mut Editor, compositor: &mut Compositor, _js| {
+                        use crate::ui::{lsp::hover::Hover, Popup};
+                        let hover = helix_lsp::lsp::Hover {
+                            contents: helix_lsp::lsp::HoverContents::Markup(
+                                helix_lsp::lsp::MarkupContent {
+                                    kind: helix_lsp::lsp::MarkupKind::Markdown,
+                                    value: format!("DAP: `{expr}`\n\n{body}"),
+                                },
+                            ),
+                            range: None,
+                        };
+                        let contents =
+                            Hover::new(vec![("DAP".to_string(), hover)], editor.syn_loader.clone());
+                        let popup = Popup::new(Hover::ID, contents).auto_close(true);
+                        compositor.replace_or_push(Hover::ID, popup);
+                    },
                 )))
             }
             Err(err) => Ok(Callback::EditorCompositor(Box::new(
@@ -1920,6 +1947,121 @@ pub fn dap_step_in(cx: &mut Context) {
         cx.editor
             .set_error("Currently active thread is not stopped. Switch the thread.");
     }
+}
+
+/// `:debug-step-in-targets`：adapter 支持 `stepInTargets` 时，选择要进入的目标。
+pub fn dap_step_in_targets(cx: &mut Context) {
+    let debugger = debugger!(cx.editor);
+    if !debugger
+        .caps
+        .as_ref()
+        .and_then(|c| c.supports_step_in_targets_request)
+        .unwrap_or(false)
+    {
+        cx.editor.set_error("这个 adapter 不支持 stepInTargets");
+        return;
+    }
+    let Some(thread_id) = debugger.thread_id else {
+        cx.editor.set_error("Current thread is not stopped.");
+        return;
+    };
+    let Some(frame_id) = debugger.current_stack_frame().map(|f| f.id) else {
+        cx.editor.set_error("No current stack frame.");
+        return;
+    };
+    let request = debugger.step_in_targets(frame_id);
+    dap_callback(
+        cx.jobs,
+        request,
+        move |editor, compositor, response: Value| {
+            let targets: dap::requests::StepInTargetsResponse =
+                match serde_json::from_value(response) {
+                    Ok(targets) => targets,
+                    Err(err) => {
+                        editor.set_error(format!("解析 stepInTargets 失败: {err}"));
+                        return;
+                    }
+                };
+            if targets.targets.is_empty() {
+                editor.set_error("没有可选的 step-in target");
+                return;
+            }
+            let columns = [ui::PickerColumn::new(
+                "target",
+                |target: &dap::requests::StepInTarget, _| target.label.as_str().into(),
+            )];
+            let picker = Picker::new(columns, 0, targets.targets, (), move |cx, target, _| {
+                let debugger = debugger!(cx.editor);
+                let request = debugger.step_in_with_target(thread_id, Some(target.id));
+                dap_callback(cx.jobs, request, |editor, _, _response: Value| {
+                    debugger!(editor).resume_application();
+                });
+            })
+            .with_title("step in targets");
+            compositor.push(Box::new(overlaid(picker)));
+        },
+    );
+}
+
+/// `:debug-goto-targets`：对当前栈帧位置查询 `gotoTargets`，选中后 `goto`。
+pub fn dap_goto_targets(cx: &mut Context) {
+    let debugger = debugger!(cx.editor);
+    if !debugger
+        .caps
+        .as_ref()
+        .and_then(|c| c.supports_goto_targets_request)
+        .unwrap_or(false)
+    {
+        cx.editor.set_error("这个 adapter 不支持 gotoTargets");
+        return;
+    }
+    let Some(thread_id) = debugger.thread_id else {
+        cx.editor.set_error("Current thread is not stopped.");
+        return;
+    };
+    let Some(frame) = debugger.current_stack_frame() else {
+        cx.editor.set_error("No current stack frame.");
+        return;
+    };
+    let Some(path) = frame.source.as_ref().and_then(|s| s.path.clone()) else {
+        cx.editor.set_error("当前栈帧没有源码路径");
+        return;
+    };
+    let line = frame.line;
+    let request = debugger.goto_targets(&path, line);
+    dap_callback(
+        cx.jobs,
+        request,
+        move |editor, compositor, response: Value| {
+            let targets: dap::requests::GotoTargetsResponse = match serde_json::from_value(response)
+            {
+                Ok(targets) => targets,
+                Err(err) => {
+                    editor.set_error(format!("解析 gotoTargets 失败: {err}"));
+                    return;
+                }
+            };
+            if targets.targets.is_empty() {
+                editor.set_error("没有可选的 goto target");
+                return;
+            }
+            let columns = [ui::PickerColumn::new(
+                "target",
+                |target: &dap::requests::GotoTarget, _| {
+                    format!("{}  L{}", target.label, target.line).into()
+                },
+            )];
+            let picker = Picker::new(columns, 0, targets.targets, (), move |cx, target, _| {
+                let debugger = debugger!(cx.editor);
+                let request = debugger.goto(thread_id, target.id);
+                dap_callback(cx.jobs, request, |editor, _, _response: Value| {
+                    debugger!(editor).resume_application();
+                });
+            })
+            .with_title("goto targets");
+            compositor.push(Box::new(overlaid(picker)));
+        },
+    );
 }
 
 /// Shift+F10：反向单步（`stepBack`，adapter 需支持）。

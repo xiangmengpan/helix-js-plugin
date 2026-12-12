@@ -3178,6 +3178,9 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
 | `:debug-toggle-breakpoint` | `:dbgb` | 当前行断点开关 |
 | `:debug-continue` / `:debug-next` / `:debug-step-in` / `:debug-step-out` | `:dbgc/:dbgn/:dbgi/:dbgo` | 执行控制 |
 | `:debug-eval <expr>` | — | 在当前帧求值（结果显示在状态栏） |
+| `:debug-step-granularity [line\|statement\|instruction\|default]` | `:debug-granularity` | 设置单步粒度（adapter 支持 `steppingGranularity` 时） |
+| `:debug-step-in-targets` | — | 选择 `stepInTargets` 目标（adapter 支持时） |
+| `:debug-goto-targets` | — | 选择当前帧位置的 `gotoTargets`（adapter 支持时） |
 | `:debug-variables` | `:dbgv` | 弹层列作用域/变量（Picker） |
 | `:debug-terminate` / `:debug-restart` | `:dbgq` | 结束 / 重启 |
 | `:debug-sessions` | — | 多会话切换 |

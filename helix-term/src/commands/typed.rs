@@ -2744,6 +2744,50 @@ fn debug_sessions(
 ///
 /// **不阻塞**：请求丢后台任务，回主线程再写状态栏。以前这里是 `helix_lsp::block_on(...)`
 /// —— 求值要等 adapter 一来一回，而 `debug-eval` 又是最常用的手输命令，卡的就是它。
+fn parse_step_granularity(raw: &str) -> anyhow::Result<Option<String>> {
+    match raw.to_lowercase().as_str() {
+        "default" | "auto" | "none" => Ok(None),
+        "line" | "statement" | "instruction" => Ok(Some(raw.to_lowercase())),
+        _ => bail!("用法: :debug-step-granularity [line|statement|instruction|default]"),
+    }
+}
+
+fn debug_step_granularity(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let Some(debugger) = cx.editor.debug_adapters.get_active_client_mut() else {
+        bail!("没有活动调试会话（先 :debug-start）");
+    };
+    if args.is_empty() {
+        let current = debugger
+            .stepping_granularity()
+            .unwrap_or_else(|| "default".to_string());
+        cx.editor.set_status(format!("step granularity: {current}"));
+        return Ok(());
+    }
+    let granularity = parse_step_granularity(&args[0])?;
+    if granularity.is_some()
+        && !debugger
+            .caps
+            .as_ref()
+            .and_then(|c| c.supports_stepping_granularity)
+            .unwrap_or(false)
+    {
+        bail!("这个 adapter 不支持 steppingGranularity");
+    }
+    debugger.set_stepping_granularity(granularity.clone());
+    cx.editor.set_status(format!(
+        "step granularity: {}",
+        granularity.unwrap_or_else(|| "default".to_string())
+    ));
+    Ok(())
+}
+
 fn debug_eval(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());
@@ -2975,6 +3019,48 @@ fn debug_eval_under_cursor(
         js: cx.js.as_deref_mut(),
     };
     crate::commands::dap::dap_eval_under_cursor(&mut c);
+    Ok(())
+}
+
+fn debug_step_in_targets(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let mut c = crate::commands::Context {
+        editor: cx.editor,
+        count: None,
+        register: None,
+        callback: Vec::new(),
+        on_next_key_callback: None,
+        jobs: cx.jobs,
+        js: cx.js.as_deref_mut(),
+    };
+    crate::commands::dap::dap_step_in_targets(&mut c);
+    Ok(())
+}
+
+fn debug_goto_targets(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let mut c = crate::commands::Context {
+        editor: cx.editor,
+        count: None,
+        register: None,
+        callback: Vec::new(),
+        on_next_key_callback: None,
+        jobs: cx.jobs,
+        js: cx.js.as_deref_mut(),
+    };
+    crate::commands::dap::dap_goto_targets(&mut c);
     Ok(())
 }
 
@@ -5356,6 +5442,39 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         completer: CommandCompleter::none(),
         signature: Signature {
             positionals: (1, Some(1)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "debug-step-granularity",
+        aliases: &["debug-granularity"],
+        doc: "Set debug stepping granularity (line|statement|instruction|default).",
+        fun: debug_step_granularity,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(1)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "debug-step-in-targets",
+        aliases: &[],
+        doc: "Pick a step-in target (adapter must support stepInTargets).",
+        fun: debug_step_in_targets,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "debug-goto-targets",
+        aliases: &[],
+        doc: "Pick a goto target for the current frame (adapter must support gotoTargets).",
+        fun: debug_goto_targets,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
             ..Signature::DEFAULT
         },
     },
@@ -8172,5 +8291,29 @@ mod plugin_config_tests {
         assert!(host
             .set_plugin_config("dapui", "missing", serde_json::json!(1))
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod step_granularity_tests {
+    use super::parse_step_granularity;
+
+    #[test]
+    fn parses_granularity_and_default() {
+        assert_eq!(
+            parse_step_granularity("line").unwrap(),
+            Some("line".to_string())
+        );
+        assert_eq!(
+            parse_step_granularity("STATEMENT").unwrap(),
+            Some("statement".to_string())
+        );
+        assert_eq!(
+            parse_step_granularity("instruction").unwrap(),
+            Some("instruction".to_string())
+        );
+        assert_eq!(parse_step_granularity("default").unwrap(), None);
+        assert_eq!(parse_step_granularity("auto").unwrap(), None);
+        assert!(parse_step_granularity("byte").is_err());
     }
 }

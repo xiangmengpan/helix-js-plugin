@@ -195,6 +195,8 @@ pub struct Client {
     pub config: Option<DebugAdapterConfig>,
     /// 远程/容器源码路径映射；与 `DapHandle` 共享，句柄创建的异步任务也能映射断点路径。
     path_mappings: Arc<Vec<PathMapping>>,
+    /// 单步粒度（`line` / `statement` / `instruction`；None = adapter 默认）。
+    stepping_granularity: Option<String>,
 }
 
 impl Client {
@@ -253,6 +255,7 @@ impl Client {
             quirks: DebuggerQuirks::default(),
             config: None,
             path_mappings: Arc::new(Vec::new()),
+            stepping_granularity: None,
         };
 
         tokio::spawn(Self::recv(id, server_rx, client_tx));
@@ -702,20 +705,42 @@ impl Client {
         Ok(response.variables)
     }
 
+    /// 设置单步粒度；`None` = 用 adapter 默认。
+    pub fn set_stepping_granularity(&mut self, granularity: Option<String>) {
+        self.stepping_granularity = granularity;
+    }
+
+    pub fn stepping_granularity(&self) -> Option<String> {
+        self.stepping_granularity.clone()
+    }
+
     pub fn step_in(&self, thread_id: ThreadId) -> impl Future<Output = Result<Value>> {
+        self.step_in_with_target(thread_id, None)
+    }
+
+    /// `stepIn` + 可选 target（Step-In Targets）。
+    pub fn step_in_with_target(
+        &self,
+        thread_id: ThreadId,
+        target_id: Option<usize>,
+    ) -> impl Future<Output = Result<Value>> {
         let args = requests::StepInArguments {
             thread_id,
-            target_id: None,
-            granularity: None,
+            target_id,
+            granularity: self.stepping_granularity.clone(),
         };
 
         self.call::<requests::StepIn>(args)
     }
 
+    pub fn step_in_targets(&self, frame_id: usize) -> impl Future<Output = Result<Value>> {
+        self.call::<requests::StepInTargets>(requests::StepInTargetsArguments { frame_id })
+    }
+
     pub fn step_out(&self, thread_id: ThreadId) -> impl Future<Output = Result<Value>> {
         let args = requests::StepOutArguments {
             thread_id,
-            granularity: None,
+            granularity: self.stepping_granularity.clone(),
         };
 
         self.call::<requests::StepOut>(args)
@@ -724,10 +749,39 @@ impl Client {
     pub fn next(&self, thread_id: ThreadId) -> impl Future<Output = Result<Value>> {
         let args = requests::NextArguments {
             thread_id,
-            granularity: None,
+            granularity: self.stepping_granularity.clone(),
         };
 
         self.call::<requests::Next>(args)
+    }
+
+    pub fn goto_targets(
+        &self,
+        path: &std::path::Path,
+        line: usize,
+    ) -> impl Future<Output = Result<Value>> {
+        let args = requests::GotoTargetsArguments {
+            source: Source {
+                path: Some(self.to_remote_path(path)),
+                ..Source::default()
+            },
+            line,
+            column: None,
+        };
+
+        self.call::<requests::GotoTargets>(args)
+    }
+
+    /// `goto` 到某个 Goto Target。
+    pub fn goto(
+        &self,
+        thread_id: ThreadId,
+        target_id: usize,
+    ) -> impl Future<Output = Result<Value>> {
+        self.call::<requests::Goto>(requests::GotoArguments {
+            thread_id,
+            target_id,
+        })
     }
 
     pub fn pause(&self, thread_id: ThreadId) -> impl Future<Output = Result<Value>> {

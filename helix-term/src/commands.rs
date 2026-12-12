@@ -1039,7 +1039,8 @@ fn debug_help(cx: &mut Context) {
             "Disable exception breakpoints" => "禁用异常断点",
             "Show variable popup" => "变量弹层",
             "Select a variable from the tree to inspect" => "变量弹层",
-            "Evaluate identifier under cursor" => "光标下求值",
+            "Evaluate identifier under cursor" => "光标下求值（hover 弹层）",
+            "Evaluate the identifier under the cursor" => "光标下求值（hover 弹层）",
             "Continue until the line under the cursor (temporary breakpoint)" => "跑到光标",
             "Select a debug configuration" => "启动（选择配置）",
             _ => return None,
@@ -1055,7 +1056,7 @@ fn debug_help(cx: &mut Context) {
         ));
     }
     text.push_str(
-        "\n面板里（焦点在树/底部时）\n         j k h l g G      导航/展开         Enter   展开 · 选中别的会话=切过去\n         w / W            加监视 / 清空     d       删掉当前这条监视\n         e                给当前变量设值    y       复制值（栈帧节点上是 file:line）\n         /                过滤变量          q       关面板（REPL 页 q 是普通字符）\n         Esc              焦点回编辑器\n         \n         其它入口\n         :debug-start     启动（无参=配置 picker）    :debug-build [--release]  只构建\n         :debug-remote    远程 attach                 :debug-log [N|clear]      协议流水\n         :dapui / :dapui-repl / :dapui-output / :dapui-breakpoints / :dapui-close\n         A-1 / A-2        焦点进树 / 底部（可自行改键）\n",
+        "\n面板里（焦点在树/底部时）\n         j k h l g G      导航/展开         Enter   展开 · 选中别的会话=切过去\n         w / W            加监视 / 清空     d       删掉当前这条监视\n         e                给当前变量设值    y       复制值（栈帧节点上是 file:line）\n         /                过滤变量          q       关面板（REPL 页 q 是普通字符）\n         Esc              焦点回编辑器\n         \n         其它入口\n         :debug-start     启动（无参=配置 picker）    :debug-build [--release]  只构建\n         :debug-remote    远程 attach                 :debug-log [N|clear]      协议流水\n         :debug-step-granularity [line|statement|instruction|default]  单步粒度\n         :debug-step-in-targets / :debug-goto-targets  选择 step-in / goto 目标\n         :dapui / :dapui-repl / :dapui-output / :dapui-breakpoints / :dapui-close\n         A-1 / A-2        焦点进树 / 底部（可自行改键）\n",
     );
     // 复用同一个临时 buffer
     let reuse = cx

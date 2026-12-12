@@ -666,6 +666,88 @@ pub mod requests {
 
     #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
     #[serde(rename_all = "camelCase")]
+    pub struct StepInTargetsArguments {
+        pub frame_id: usize,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct StepInTarget {
+        pub id: usize,
+        pub label: String,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct StepInTargetsResponse {
+        pub targets: Vec<StepInTarget>,
+    }
+
+    #[derive(Debug)]
+    pub enum StepInTargets {}
+
+    impl Request for StepInTargets {
+        type Arguments = StepInTargetsArguments;
+        type Result = StepInTargetsResponse;
+        const COMMAND: &'static str = "stepInTargets";
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct GotoTargetsArguments {
+        pub source: Source,
+        pub line: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub column: Option<usize>,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct GotoTarget {
+        pub id: usize,
+        pub label: String,
+        pub line: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub column: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub end_line: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub end_column: Option<usize>,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct GotoTargetsResponse {
+        pub targets: Vec<GotoTarget>,
+    }
+
+    #[derive(Debug)]
+    pub enum GotoTargets {}
+
+    impl Request for GotoTargets {
+        type Arguments = GotoTargetsArguments;
+        type Result = GotoTargetsResponse;
+        const COMMAND: &'static str = "gotoTargets";
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct GotoArguments {
+        pub thread_id: ThreadId,
+        pub target_id: usize,
+    }
+
+    #[derive(Debug)]
+    pub enum Goto {}
+
+    impl Request for Goto {
+        type Arguments = GotoArguments;
+        type Result = ();
+        const COMMAND: &'static str = "goto";
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
     pub struct PauseArguments {
         pub thread_id: ThreadId,
     }
@@ -1104,4 +1186,23 @@ fn test_deserialize_module_id_from_string() {
     let raw = r#"{"id": "0", "name": "Name"}"#;
     let module: Module = serde_json::from_str(raw).expect("Error!");
     assert_eq!(module.id, "0");
+}
+
+#[test]
+fn step_and_goto_target_types_roundtrip() {
+    let step = serde_json::to_value(requests::StepInTargetsArguments { frame_id: 7 }).unwrap();
+    assert_eq!(step, serde_json::json!({ "frameId": 7 }));
+
+    let targets: requests::StepInTargetsResponse = serde_json::from_value(serde_json::json!({
+        "targets": [{ "id": 1, "label": "into foo" }]
+    }))
+    .unwrap();
+    assert_eq!(targets.targets[0].label, "into foo");
+
+    let goto = serde_json::to_value(requests::GotoArguments {
+        thread_id: crate::ThreadId::default(),
+        target_id: 3,
+    })
+    .unwrap();
+    assert_eq!(goto.get("targetId"), Some(&serde_json::json!(3)));
 }

@@ -80,7 +80,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | `b` | 切换断点 | | |
 | `t` | 切线程 | `f` | 切栈帧 |
 | `S` | 切会话 | `v` | 变量**弹层**（浮层列表：`名字 / 值 / 类型` 三列、回车复制值、可 `/` 过滤；寄存器不列）|
-| `R` | 跑到光标 | `K` | 光标下标识符求值 |
+| `R` | 跑到光标 | `K` | 光标下标识符求值（DAP hover 弹层） |
 | `C-c` / `C-l` | 条件断点 / 日志断点 | `e` / `E` | 启用 / 禁用异常断点 |
 | `?` | 键位速查（**开一个窗口**显示完整表，`:bc` 关掉） | | |
 
@@ -156,6 +156,9 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 调整尺寸 | `:dapui-resize tree\|bottom <列/行>`（同时写入布局文件） |
 | 模块 / 源码 | `:dapui-modules` / `:dapui-loaded-sources`（adapter 支持时） |
 | 反汇编 / 内存 | `:dapui-disassemble [address]` / `:dapui-memory [address] [count]`（adapter 支持时） |
+| 单步粒度 | `:debug-step-granularity [line\|statement\|instruction\|default]`（adapter 支持时） |
+| 单步目标 | `:debug-step-in-targets`（`stepInTargets`；选择要进入的分支） |
+| 跳转目标 | `:debug-goto-targets`（`gotoTargets`；选择当前帧位置的跳转点） |
 | 异常条件 | Breakpoints 页 `E` 图形化编辑；或用 `:dapui-exception-condition <filter> <condition>`（空条件 = 清除） |
 | 两个都关 | `:dapui-close`；树开/关 = `:dapui` |
 
@@ -173,7 +176,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 
 | 想做的事 | 用什么 |
 |---|---|
-| 光标下那个标识符 | **`K`**（结果进状态栏）；`:dapui-eval <expr>` 打开结果弹层（`y` 复制） |
+| 光标下那个标识符 | **`K`**（DAP `evaluate(context: hover)` 结果用 hover 弹层显示）；`:dapui-eval <expr>` 也可查看（`y` 复制） |
 | 看一片局部变量 | 右侧树（命中自动展开 Locals）；树头也有 `a=2 b=3 s=5` 摘要 |
 | 一直盯着几个表达式 | **`w`** 加监视（**会持久化**，重开 hx 还在） |
 | 算个复杂表达式 / 调个函数 | 底部 **REPL**（`:dapui-repl`）：`Tab` 补全、`↑/↓` 历史、多行、`C-l` 清屏 |
@@ -512,7 +515,8 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 起步        F9 打断点（或 <space>G b）· :debug-start（无参=选配置）
 暂停时      n 跳过 · s 进入 · o 跳出 · S-F10 反向 · A-r 重启帧 · c 继续 · p 暂停 · T 结束 · D 断开 · r 重启(重建)
             b 断点 · C-c 条件 · C-l 日志 · t 线程 · f 帧 · S 会话
-            R 跑到光标 · K 光标求值 · ? 速查
+            R 跑到光标 · K 光标求值(hover) · ? 速查
+            :debug-step-granularity line|statement|instruction · :debug-step-in-targets · :debug-goto-targets
 树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · B 数据断点 · M 模块 · L 源码 · I 反汇编 · e 设值 · y 复制 · / 过滤
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
