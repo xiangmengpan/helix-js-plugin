@@ -890,6 +890,8 @@ struct DapProcessEntry {
     cmd: String,
     /// 选中后重新扫描进程列表，而不是 attach。
     refresh: bool,
+    /// 选中后进入"结束进程"二级 Picker。
+    kill_menu: bool,
 }
 
 fn start_or_pick_attach_process(
@@ -923,18 +925,28 @@ fn start_or_pick_attach_process(
             return;
         }
     };
+    let procs_for_kill = procs.clone();
     let mut entries = vec![
         DapProcessEntry {
             pid: 0,
             name: "（直接启动 / 不附加进程）".into(),
             cmd: String::new(),
             refresh: false,
+            kill_menu: false,
         },
         DapProcessEntry {
             pid: 0,
             name: "（刷新进程列表）".into(),
             cmd: String::new(),
             refresh: true,
+            kill_menu: false,
+        },
+        DapProcessEntry {
+            pid: 0,
+            name: "（结束一个进程…）".into(),
+            cmd: String::new(),
+            refresh: false,
+            kill_menu: true,
         },
     ];
     entries.extend(procs);
@@ -950,6 +962,46 @@ fn start_or_pick_attach_process(
             ];
             let cfg = cfg.clone();
             let picker = Picker::new(columns, 0, entries, (), move |cx, entry, _action| {
+                if entry.kill_menu {
+                    let entries = procs_for_kill.clone();
+                    let callback: Callback =
+                        Callback::EditorCompositor(Box::new(move |_editor, compositor, _js| {
+                            let cols = [
+                                ui::PickerColumn::new("PID", |p: &DapProcessEntry, _| {
+                                    p.pid.to_string().into()
+                                }),
+                                ui::PickerColumn::new("进程", |p: &DapProcessEntry, _| {
+                                    p.name.as_str().into()
+                                }),
+                                ui::PickerColumn::new("命令", |p: &DapProcessEntry, _| {
+                                    p.cmd.as_str().into()
+                                }),
+                            ];
+                            let picker = Picker::new(cols, 0, entries, (), |cx, entry, _| {
+                                if entry.pid == 0 {
+                                    return;
+                                }
+                                match kill_process(entry.pid) {
+                                    Ok(()) => cx.editor.set_status(format!(
+                                        "已向 {} ({}) 发送 SIGTERM",
+                                        entry.name, entry.pid
+                                    )),
+                                    Err(err) => cx
+                                        .editor
+                                        .set_error(format!("结束进程 {} 失败: {err}", entry.pid)),
+                                }
+                                let pop: Callback = Callback::EditorCompositor(Box::new(
+                                    |_editor, compositor, _js| {
+                                        compositor.pop();
+                                    },
+                                ));
+                                cx.jobs.callback(Box::pin(async move { Ok(pop) }));
+                            });
+                            compositor.push(Box::new(overlaid(picker)));
+                        }));
+                    cx.jobs.callback(Box::pin(async move { Ok(callback) }));
+                    return;
+                }
                 if entry.refresh {
                     start_or_pick_attach_process(cx, cfg.clone(), socket);
                     return;
@@ -972,6 +1024,21 @@ fn start_or_pick_attach_process(
             compositor.push(Box::new(overlaid(picker)));
         }));
     cx.jobs.callback(Box::pin(async move { Ok(callback) }));
+}
+
+#[cfg(unix)]
+fn kill_process(pid: u32) -> Result<(), String> {
+    let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().to_string())
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_process(_pid: u32) -> Result<(), String> {
+    Err("当前平台没有进程结束实现".to_string())
 }
 
 fn list_processes() -> Result<Vec<DapProcessEntry>, String> {
@@ -1008,6 +1075,7 @@ fn list_processes() -> Result<Vec<DapProcessEntry>, String> {
                 name,
                 cmd,
                 refresh: false,
+                kill_menu: false,
             });
         }
         // 按名字排（PID 顺序会把 init/systemd 这类噪声放最前），同名的再按 PID。
