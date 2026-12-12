@@ -2978,6 +2978,95 @@ fn debug_log(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> an
     Ok(())
 }
 
+/// `:debug-source`：取 adapter 提供的源码（JIT/反汇编/远程）到临时 buffer。
+///
+/// 正常本地文件直接打开；只有 `sourceReference`（或本地路径不存在）才发 DAP `source`
+/// 请求。内容复用同一个无名 buffer，避免每敲一次多一个窗口。
+fn debug_source(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let Some(debugger) = cx.editor.debug_adapters.get_active_client() else {
+        bail!("没有活动调试会话（先 :debug-start）");
+    };
+    let Some(frame) = debugger.current_stack_frame().cloned() else {
+        bail!("当前没有停止的栈帧");
+    };
+    let Some(source) = frame.source.clone() else {
+        bail!("当前帧没有源码信息（adapter 未提供 source）");
+    };
+    // 本地有真实文件且 adapter 没有要求 sourceReference ⇒ 直接打开本地文件。
+    if source.source_reference.is_none() {
+        if let Some(path) = source.path.clone() {
+            if path.exists() {
+                cx.editor
+                    .open(&path, helix_view::editor::Action::Replace)?;
+                return Ok(());
+            }
+        }
+    }
+    let handle = debugger.handle();
+    let line = Some(frame.line);
+    let column = Some(frame.column);
+    let job = Box::pin(async move {
+        let response = handle.source(source, line, column).await?;
+        let call: crate::job::Callback =
+            crate::job::Callback::EditorCompositor(Box::new(move |editor, _compositor, _js| {
+                let text = response.content;
+                let reuse = editor
+                    .debug_source_doc
+                    .filter(|id| editor.documents.contains_key(id));
+                match reuse {
+                    Some(id) => editor.switch(id, helix_view::editor::Action::Replace),
+                    None => {
+                        editor.new_file(helix_view::editor::Action::Replace);
+                        let (_, doc) = helix_view::current!(editor);
+                        editor.debug_source_doc = Some(doc.id());
+                    }
+                }
+                {
+                    let (view, doc) = helix_view::current!(editor);
+                    let transaction = helix_core::Transaction::change(
+                        doc.text(),
+                        std::iter::once((0, 0, Some(text.as_str().into()))),
+                    );
+                    doc.apply(&transaction, view.id);
+                    doc.mark_saved_now();
+                }
+                editor.set_status(format!("DAP source: {} 行", text.lines().count()));
+            }));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+    Ok(())
+}
+
+/// `:debug-breakpoint-locations`：查询当前行所有可打断点的位置并选择。
+fn debug_breakpoint_locations(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let mut c = crate::commands::Context {
+        editor: cx.editor,
+        count: None,
+        register: None,
+        callback: Vec::new(),
+        on_next_key_callback: None,
+        jobs: cx.jobs,
+        js: cx.js.as_deref_mut(),
+    };
+    crate::commands::dap::dap_breakpoint_locations(&mut c);
+    Ok(())
+}
+
 /// `:debug-run-to-cursor`：跑到光标所在行（临时断点 + continue）。
 fn debug_run_to_cursor(
     cx: &mut compositor::Context,
@@ -5472,6 +5561,28 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         aliases: &[],
         doc: "Pick a goto target for the current frame (adapter must support gotoTargets).",
         fun: debug_goto_targets,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "debug-breakpoint-locations",
+        aliases: &[],
+        doc: "List breakpoint locations on the current line (adapter must support breakpointLocations).",
+        fun: debug_breakpoint_locations,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "debug-source",
+        aliases: &[],
+        doc: "Open the adapter-provided source for the current frame (DAP `source`).",
+        fun: debug_source,
         completer: CommandCompleter::none(),
         signature: Signature {
             positionals: (0, Some(0)),

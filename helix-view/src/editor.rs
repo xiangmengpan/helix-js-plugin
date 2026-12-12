@@ -644,6 +644,38 @@ pub fn get_terminal_provider() -> Option<TerminalConfig> {
         });
     }
 
+    // `runInTerminal` 的兜底：tmux/wezterm 都不在时，用用户显式声明的终端。
+    // `HELIX_TERMINAL` 原样当"命令 + 参数"（例如 `alacritty -e`）；
+    // `TERMINAL` 只有单个二进制名时补 `-e`（xterm/alacritty/foot 的通用写法）。
+    for (var, add_e) in [("HELIX_TERMINAL", false), ("TERMINAL", true)] {
+        let Ok(value) = std::env::var(var) else {
+            continue;
+        };
+        let mut parts = value.split_whitespace();
+        let Some(command) = parts.next() else {
+            continue;
+        };
+        let exists = std::path::Path::new(command).is_absolute() || binary_exists(command);
+        if !exists {
+            continue;
+        }
+        let mut args: Vec<String> = parts.map(str::to_string).collect();
+        if add_e && args.is_empty() {
+            args.push("-e".to_string());
+        }
+        return Some(TerminalConfig {
+            command: command.to_string(),
+            args,
+        });
+    }
+
+    if binary_exists("xdg-terminal-exec") {
+        return Some(TerminalConfig {
+            command: "xdg-terminal-exec".to_string(),
+            args: Vec::new(),
+        });
+    }
+
     None
 }
 
@@ -1418,6 +1450,8 @@ pub struct Editor {
     pub debug_docs_before: std::collections::HashSet<DocumentId>,
     /// `:debug-log` 用的那个临时 buffer（**复用**，不然每敲一次就多一个无名 buffer）。
     pub debug_log_doc: Option<DocumentId>,
+    /// `:debug-source` 用的临时 buffer（复用：adapter 源码每次覆盖同一个窗口）。
+    pub debug_source_doc: Option<DocumentId>,
     /// `?`（调试键位速查）用的临时 buffer，同样复用。
     pub debug_help_doc: Option<DocumentId>,
     /// `:keys`（当前层完整键位表）的临时 buffer，同样复用。
@@ -1611,6 +1645,7 @@ impl Editor {
             debug_opened_docs: Default::default(),
             debug_docs_before: Default::default(),
             debug_log_doc: None,
+            debug_source_doc: None,
             debug_help_doc: None,
             keys_help_doc: None,
             server_doctor_doc: None,

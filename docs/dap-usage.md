@@ -161,6 +161,8 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 单步粒度 | `:debug-step-granularity [line\|statement\|instruction\|default]`（adapter 支持时） |
 | 单步目标 | `:debug-step-in-targets`（`stepInTargets`；选择要进入的分支） |
 | 跳转目标 | `:debug-goto-targets`（`gotoTargets`；选择当前帧位置的跳转点） |
+| 同行多断点位置 | `:debug-breakpoint-locations`（`breakpointLocations`；模板/内联代码一行多处时选列） |
+| 查看 adapter 源码 | `:debug-source`（JIT/反汇编/远程无本地文件时走 DAP `source`，内容进临时 buffer） |
 | 异常条件 | Breakpoints 页 `E` 图形化编辑；或用 `:dapui-exception-condition <filter> <condition>`（空条件 = 清除） |
 | 两个都关 | `:dapui-close`；树开/关 = `:dapui` |
 
@@ -399,6 +401,10 @@ helix.setup({
 > `dap.current-line`；未定义时分别回退到 `error`、`ui.virtual`、`ui.virtual`、
 > `ui.cursorline.primary`/`ui.selection` 派生的底色。
 
+> `runInTerminal` 兜底：`[terminal]` 未配置时依次尝试 `HELIX_TERMINAL`、
+> `TERMINAL`、`xdg-terminal-exec`（tmux/wezterm 仍优先）。
+> DAP 单条请求默认 20s 超时，可用 `HELIX_DAP_TIMEOUT_SECS=60` 调大。
+
 > 工作区切换是核心配置：`[editor] debug-switch-on-stop = true`（默认）。
 > 设 `false` 后命中停止不抢当前工作区，布局仍准备好，用 `space G w` 手动进入。
 
@@ -527,6 +533,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
             b 断点 · C-c 条件 · C-l 日志 · t 线程 · f 帧 · S 会话
             R 跑到光标 · K 光标求值(hover) · ? 速查
             :debug-step-granularity line|statement|instruction · :debug-step-in-targets · :debug-goto-targets
+            :debug-breakpoint-locations · :debug-source
 树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · B 数据断点 · M 模块 · L 源码 · I 反汇编 · e 设值 · y 复制 · / 过滤
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区

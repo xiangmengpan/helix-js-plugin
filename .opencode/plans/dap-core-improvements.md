@@ -1,10 +1,13 @@
 # DAP / dapui 核心正确性与协议补全
 
-> 状态：P1–P7 已完成（2026-12-12）。
-> 验证：`cargo test -p helix-dap`（28 passed）、`cargo test -p helix-view`、
-> `cargo test -p helix-term --lib`（354 passed）、`node --test plugins/dapui/tests/dapui.test.js`
-> （114 passed）、`cargo test -p helix-term --features integration --test integration plugin_dapui`
-> （2 passed）、`cargo build --release --locked` 成功。
+> 状态：P1–P8 已完成（2026-12-12）。
+> 验证：`cargo test -p helix-dap`（28 passed）、`cargo test -p helix-view`
+> （89 passed）、`cargo test -p helix-term --lib`（354 passed）、
+> `cargo test -p helix-js`（354 passed）、
+> `node --test plugins/dapui/tests/dapui.test.js`（115 passed）、
+> `cargo test -p helix-term --features integration --test integration plugin_dapui`
+> （2 passed）、`cargo xtask api-check` 全绿。
+> 本轮按要求**不再编译 release hx**（P8 用 `cargo check` 验证）。
 >
 > 基线：`hx 25.07.1 (e01f1e74)`。上一轮 P1–P7 已完成（见 `dap-next-backlog.md`）。
 > 目标：先修多会话/停止路径上的**正确性与性能**，再补少量协议能力，最后做 UI 收口。
@@ -89,13 +92,20 @@
 - 补新命令、新事件、新配置、主题 scope 文档；
 - 更新 `debug-ui-polish.md` 的主题 scope 勾选。
 
+## P8：断点位置 / adapter 源码 / 超时 / 终端兜底（已完成）
+
+- `breakpointLocations`：typed 请求 + `:debug-breakpoint-locations`；同一行多处时用 Picker
+  选列，列号写入断点并持久化（`Breakpoint.column` → 断点页 `path:line:col`）。
+- `source`：typed 请求 + `:debug-source`；无本地文件的帧把 adapter 源码开进复用临时 buffer。
+- 修正 `helix.dap.set_breakpoint` 漏传 `enabled` 的问题（之前禁用只改了本地显示）。
+- DAP 单请求超时可用 `HELIX_DAP_TIMEOUT_SECS` 调整（默认仍 20s）。
+- `runInTerminal`：`[terminal]` 缺失时依次尝试 `HELIX_TERMINAL`、`TERMINAL`、
+  `xdg-terminal-exec`（tmux/wezterm 仍优先）。
+
 ## 本轮不做（后续单独立项）
 
-- `breakpointLocations` 的 UI（多位置/列级断点选择）
-- DAP `source` 请求（无源码帧打开 adapter 提供的源码）
-- `cancel` 请求与可配置超时
-- `runInTerminal` 的内置终端兜底
-- `plugin.js` / `commands/dap.rs` 文件拆分
+- `cancel` 请求的 UI（目前只有超时；取消需要暴露请求 seq，收益低）
+- `plugin.js` / `commands/dap.rs` 文件拆分（机械改动大，风险高于收益）
 
 ## 验证
 

@@ -19,6 +19,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     sync::Arc,
 };
+use std::sync::OnceLock;
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, BufReader, BufWriter},
     net::TcpStream,
@@ -168,6 +169,22 @@ fn map_path(path: &std::path::Path, mappings: &[PathMapping], to_local: bool) ->
         return PathBuf::from(format!("{to}{rest}"));
     }
     path.to_path_buf()
+}
+
+/// 单条 DAP 请求的超时（默认 20s）。
+///
+/// 用环境变量而不是 editor 配置：`Client` 在 `helix-dap` 里，拿不到 `Editor`，
+/// 而调试适配器卡住时用户最需要的是**不改配置就能调大**。
+fn request_timeout() -> std::time::Duration {
+    static TIMEOUT: OnceLock<std::time::Duration> = OnceLock::new();
+    *TIMEOUT.get_or_init(|| {
+        std::env::var("HELIX_DAP_TIMEOUT_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|n| *n > 0)
+            .map(std::time::Duration::from_secs)
+            .unwrap_or(std::time::Duration::from_secs(20))
+    })
 }
 
 /// 递归合并 JSON 对象：`capabilities` 事件只带变化的字段，整包替换会清掉其余能力。
@@ -839,6 +856,53 @@ impl Client {
         self.request::<requests::SetExpression>(args).await
     }
 
+    /// 查询某行可能的断点位置（`breakpointLocations`，模板/内联代码可能有多处）。
+    pub async fn breakpoint_locations(
+        &self,
+        file: PathBuf,
+        line: usize,
+        column: Option<usize>,
+        end_line: Option<usize>,
+        end_column: Option<usize>,
+    ) -> Result<Vec<requests::BreakpointLocation>> {
+        let args = requests::BreakpointLocationsArguments {
+            source: Source {
+                path: Some(self.to_remote_path(&file)),
+                name: None,
+                source_reference: None,
+                presentation_hint: None,
+                origin: None,
+                sources: None,
+                adapter_data: None,
+                checksums: None,
+            },
+            line,
+            column,
+            end_line,
+            end_column,
+        };
+        let response = self
+            .request::<requests::BreakpointLocations>(args)
+            .await?;
+        Ok(response.breakpoints)
+    }
+
+    /// 取 adapter 提供的源码（`source` 请求）。
+    pub async fn source(
+        &self,
+        source: Source,
+        line: Option<usize>,
+        column: Option<usize>,
+    ) -> Result<requests::SourceResponse> {
+        let args = requests::SourceArguments {
+            source_reference: source.source_reference,
+            source,
+            line,
+            column,
+        };
+        self.request::<requests::SourceRequest>(args).await
+    }
+
     /// 反向继续（`reverseContinue`，与 `stepBack` 共用 `supportsStepBack`）。
     pub fn reverse_continue(
         &self,
@@ -1063,6 +1127,53 @@ impl DapHandle {
         self.request::<requests::SetExpression>(args).await
     }
 
+    /// 查询断点位置（后台任务用句柄版）。
+    pub async fn breakpoint_locations(
+        &self,
+        file: PathBuf,
+        line: usize,
+        column: Option<usize>,
+        end_line: Option<usize>,
+        end_column: Option<usize>,
+    ) -> Result<Vec<requests::BreakpointLocation>> {
+        let args = requests::BreakpointLocationsArguments {
+            source: Source {
+                path: Some(self.to_remote_path(&file)),
+                name: None,
+                source_reference: None,
+                presentation_hint: None,
+                origin: None,
+                sources: None,
+                adapter_data: None,
+                checksums: None,
+            },
+            line,
+            column,
+            end_line,
+            end_column,
+        };
+        let response = self
+            .request::<requests::BreakpointLocations>(args)
+            .await?;
+        Ok(response.breakpoints)
+    }
+
+    /// 取 adapter 源码（后台任务用句柄版）。
+    pub async fn source(
+        &self,
+        source: Source,
+        line: Option<usize>,
+        column: Option<usize>,
+    ) -> Result<requests::SourceResponse> {
+        let args = requests::SourceArguments {
+            source_reference: source.source_reference,
+            source,
+            line,
+            column,
+        };
+        self.request::<requests::SourceRequest>(args).await
+    }
+
     /// 反向继续（后台任务用句柄版）。
     pub fn reverse_continue(&self, thread_id: ThreadId) -> impl Future<Output = Result<Value>> {
         self.call::<requests::ReverseContinue>(requests::ReverseContinueArguments { thread_id })
@@ -1153,7 +1264,6 @@ where
     R::Arguments: serde::Serialize,
 {
     {
-        use std::time::Duration;
         use tokio::time::timeout;
 
         let arguments = Some(serde_json::to_value(arguments)?);
@@ -1186,7 +1296,7 @@ where
             .map_err(|e| Error::Other(e.into()))?;
 
         // TODO: specifiable timeout, delay other calls until initialize success
-        let response = timeout(Duration::from_secs(20), callback_rx.recv())
+        let response = timeout(request_timeout(), callback_rx.recv())
             .await
             .map_err(|_| Error::Timeout(id))? // return Timeout
             .ok_or(Error::StreamClosed)??;
@@ -1268,7 +1378,6 @@ async fn call_raw_impl(
     command: String,
     arguments: Option<Value>,
 ) -> Result<Value> {
-    use std::time::Duration;
     use tokio::time::timeout;
 
     let (callback_tx, mut callback_rx) = channel(1);
@@ -1282,7 +1391,7 @@ async fn call_raw_impl(
         .send(Payload::Request(req))
         .map_err(|e| Error::Other(e.into()))?;
 
-    let response = timeout(Duration::from_secs(20), callback_rx.recv())
+    let response = timeout(request_timeout(), callback_rx.recv())
         .await
         .map_err(|_| Error::Timeout(id))?
         .ok_or(Error::StreamClosed)??;

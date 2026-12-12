@@ -78,7 +78,9 @@ pub fn jump_to_stack_frame(editor: &mut Editor, frame: &helix_dap::StackFrame) {
     {
         path.clone()
     } else {
-        editor.set_status("停止帧没有源码位置（adapter 未提供 source.path）");
+        editor.set_status(
+            "停止帧没有源码位置（adapter 未提供 source.path）；可试 :debug-source",
+        );
         return;
     };
 

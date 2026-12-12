@@ -161,6 +161,7 @@ helix.dialog.select({
     { text: "◍ ", style: "ui.virtual" },
   ],
   wrap: true,                                         // j/k 到头回绕（缺省夹住）
+  hint: "↑↓/j k move · Enter run · Esc close",        // 可选：覆盖底部提示
   on_key: (k) => (k === "q" ? "close" : undefined),   // 不关层 ⇒ 什么都不返回
   on_pick: (values) => run(values[0]),
 });
@@ -3110,7 +3111,7 @@ helix.on("dap-stopped", async (e) => {
 |---|---|
 | `sessions()` | 会话快照 `[{id,name,state,active,thread?,frame?,filters}]`(同步;`filters` 是 adapter 的异常断点过滤器) |
 | `configs()` | 可用调试配置 `[{name,request,language?,source,adapter}]`(P1 只有 `source:"lang"`) |
-| `list_breakpoints(path?)` | 断点快照 `[{path,line,condition?,hit?,log?,verified,message?,id?}]`,顺序稳定 |
+| `list_breakpoints(path?)` | 断点快照 `[{path,line,column?,condition?,hit?,log?,verified,message?,id?}]`,顺序稳定 |
 | `launch(name?, args?, id?)` / `attach(...)` | 起会话;`name` 是 `languages.toml` 的模板名(省略 = 第一个) |
 | `terminate(id?)` / `restart(id?)` | 结束 / 重启 |
 | `switch_session(id)` | 把某个**已存在**的会话设为 active(纯本地状态,`id` 必填) |
@@ -3120,7 +3121,7 @@ helix.on("dap-stopped", async (e) => {
 | `set_expression(expr, value, frame?, id?)` | 给表达式赋值(`setExpression`) → `{value,type?,variablesReference}`；监视表达式/`obj.field` 等没有 `variablesReference` 的 lvalue 用它 |
 | `reverse_continue(id?)` | 反向继续(`reverseContinue`，需 `supportsStepBack`) |
 | `terminate_threads(ids, id?)` | 结束一个/多个线程(`terminateThreads`)；`ids` 是数字或数字数组 |
-| `set_breakpoint(path,row,opts?)` / `remove_breakpoint(path,row)` / `clear_breakpoints(path?)` | 断点(同步改本地断点表,adapter 回填 `verified`)。`opts = {condition,hit,log,enabled}`；`enabled:false` 只从发给 adapter 的列表里移除，条件/命中/日志仍保留。**不需要活动会话**:无会话时只改本地表并成功兑现,启动后由 `initialized` 事件全量重放 |
+| `set_breakpoint(path,row,opts?)` / `remove_breakpoint(path,row)` / `clear_breakpoints(path?)` | 断点(同步改本地断点表,adapter 回填 `verified`)。`opts = {condition,hit,log,enabled,column}`（`column` 为 DAP 1 起始列号）；`enabled:false` 只从发给 adapter 的列表里移除，条件/命中/日志仍保留。**不需要活动会话**:无会话时只改本地表并成功兑现,启动后由 `initialized` 事件全量重放 |
 | `set_exception_breakpoints(filters)` | 异常断点 |
 | `request(name, args?, id?)` | **进阶逃生口**:任意 DAP 请求,响应 body 原样返回 |
 
@@ -3186,6 +3187,8 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
 | `:debug-step-granularity [line\|statement\|instruction\|default]` | `:debug-granularity` | 设置单步粒度（adapter 支持 `steppingGranularity` 时） |
 | `:debug-step-in-targets` | — | 选择 `stepInTargets` 目标（adapter 支持时） |
 | `:debug-goto-targets` | — | 选择当前帧位置的 `gotoTargets`（adapter 支持时） |
+| `:debug-breakpoint-locations` | — | 查询当前行所有断点位置（`breakpointLocations`，adapter 支持时） |
+| `:debug-source` | — | 打开 adapter 提供的源码（DAP `source`） |
 | `:debug-variables` | `:dbgv` | 弹层列作用域/变量（Picker） |
 | `:debug-terminate` / `:debug-restart` | `:dbgq` | 结束 / 重启 |
 | `:debug-sessions` | — | 多会话切换 |

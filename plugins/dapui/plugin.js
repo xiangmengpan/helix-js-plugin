@@ -3051,6 +3051,7 @@ function breakpoints_save() {
       kind: "file",
       path: b.path,
       line: b.line,
+      column: b.column || null,
       condition: b.condition || null,
       hit: b.hit || null,
       log: b.log || null,
@@ -3148,6 +3149,7 @@ function breakpoints_load() {
       }
       if (typeof b.path !== "string") continue;
       helix.dap.set_breakpoint(b.path, Number(b.line) || 0, {
+        column: b.column || null,
         condition: b.condition || null,
         hit: b.hit || null,
         log: b.log || null,
@@ -3239,7 +3241,7 @@ function bp_parts(b) {
   return {
     mark: b.enabled === false ? "⊘" : b.verified ? "●" : "◯",
     // 路径取**末两段**（`src/a.c`）：既紧凑又能区分同名文件
-    where: `${path_tail(b.path, 2)}:${b.line + 1}`,
+    where: `${path_tail(b.path, 2)}:${b.line + 1}${b.column ? ":" + b.column : ""}`,
     cond: b.condition ? b.condition : "",
     log: b.log ? b.log : "",
     hit: b.hit ? b.hit : "",
@@ -3406,6 +3408,7 @@ function bp_columns(list, w) {
 /** 改单项时把另几项原样带上:核心的 set_breakpoint 是**整组覆盖**(缺省 = 清空)。 */
 function set_bp_field(b, field, value) {
   const opts = {
+    column: b.column || null,
     condition: field === "condition" ? value || null : b.condition || null,
     log: field === "log" ? value || null : b.log || null,
     hit: field === "hit" ? value || null : b.hit || null,
@@ -3831,6 +3834,7 @@ function key_breakpoints(key) {
       const enabled = b.enabled === false;
       helix.dap
         .set_breakpoint(b.path, b.line, {
+          column: b.column || null,
           condition: b.condition || null,
           log: b.log || null,
           hit: b.hit || null,

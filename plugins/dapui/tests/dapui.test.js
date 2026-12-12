@@ -986,7 +986,7 @@ test('断点页:c 改条件时把 log/hit 原样带上(核心是整组覆盖)', 
   press_enter(calls.popup);
   await tick();
   assert.deepEqual(calls.setbp, [
-    ['/tmp/a.rs', 3, { condition: 'x>1', log: 'x is {x}', hit: '5' }],
+    ['/tmp/a.rs', 3, { column: null, condition: 'x>1', log: 'x is {x}', hit: '5' }],
   ]);
 });
 
@@ -1001,7 +1001,7 @@ test('断点页:l 改日志消息(空串 = 清除该项)', async () => {
   for (let i = 0; i < 3; i++) type_into(calls.popup, { backspace: true });
   press_enter(calls.popup);
   await tick();
-  assert.deepEqual(calls.setbp, [['/tmp/a.rs', 0, { condition: 'n>2', log: null, hit: null }]]);
+  assert.deepEqual(calls.setbp, [['/tmp/a.rs', 0, { column: null, condition: 'n>2', log: null, hit: null }]]);
 });
 
 test(':dapui-focus 无参数:编辑器 → 树 → 底 → 编辑器', () => {
@@ -2457,7 +2457,7 @@ test('断点页:h 改命中条件(把 condition/log 原样带上)', async () => 
   press_enter(calls.popup);
   await tick();
   assert.deepEqual(calls.setbp, [
-    ['/tmp/a.rs', 3, { condition: 'x>1', log: null, hit: '10' }],
+    ['/tmp/a.rs', 3, { column: null, condition: 'x>1', log: null, hit: '10' }],
   ]);
 });
 
@@ -2481,7 +2481,7 @@ test('断点页:Space 禁用保留条件/命中/日志', async () => {
   api.key_breakpoints({ name: ' ' });
   await tick();
   assert.deepEqual(calls.setbp, [
-    ['/tmp/a.rs', 3, { condition: 'x>1', log: null, hit: '5', enabled: false }],
+    ['/tmp/a.rs', 3, { column: null, condition: 'x>1', log: null, hit: '5', enabled: false }],
   ]);
 });
 
@@ -2834,4 +2834,15 @@ test('dap-process ⇒ Output 里记录进程名与 PID', () => {
   const text = api.B.output.map((e) => e.text).join('\n');
   assert.match(text, /myprog/);
   assert.match(text, /pid 4242/);
+});
+
+test('断点页:有列号的断点显示为 path:line:col', () => {
+  const { api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    breakpoints: [{ path: '/tmp/a.rs', line: 3, column: 7, verified: true }],
+  });
+  const b = api.bp_list().find((x) => x.path === '/tmp/a.rs');
+  assert.ok(b, '断点应在列表里');
+  assert.match(api.bp_parts(b).where, /a\.rs:4:7$/);
 });

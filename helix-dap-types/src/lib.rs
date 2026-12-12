@@ -873,6 +873,77 @@ pub mod requests {
         pub memory_reference: Option<String>,
     }
 
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct BreakpointLocationsArguments {
+        pub source: Source,
+        pub line: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub column: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub end_line: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub end_column: Option<usize>,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct BreakpointLocation {
+        pub line: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub column: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub end_line: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub end_column: Option<usize>,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct BreakpointLocationsResponse {
+        pub breakpoints: Vec<BreakpointLocation>,
+    }
+
+    #[derive(Debug)]
+    pub enum BreakpointLocations {}
+
+    impl Request for BreakpointLocations {
+        type Arguments = BreakpointLocationsArguments;
+        type Result = BreakpointLocationsResponse;
+        const COMMAND: &'static str = "breakpointLocations";
+    }
+
+    /// `source` 请求：取 adapter 提供的源码（JIT/反汇编/远程文件）。
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SourceArguments {
+        pub source: Source,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub source_reference: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub line: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub column: Option<usize>,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SourceResponse {
+        pub content: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub mime_type: Option<String>,
+    }
+
+    /// 名字带 `Request`：避免和 `Source` 结构体撞名。
+    #[derive(Debug)]
+    pub enum SourceRequest {}
+
+    impl Request for SourceRequest {
+        type Arguments = SourceArguments;
+        type Result = SourceResponse;
+        const COMMAND: &'static str = "source";
+    }
+
     #[derive(Debug)]
     pub enum SetExpression {}
 

@@ -588,6 +588,8 @@ interface DapConfigInfo {
 interface DapBreakpointInfo {
   path: string;
   line: number;
+  /** DAP 列号（1 起始）；0/缺省 = 整行 */
+  column?: number | null;
   condition?: string | null;
   hit?: string | null;
   log?: string | null;
@@ -671,7 +673,7 @@ interface DapNamespace {
   set_breakpoint(
     path: string,
     row: number,
-    opts?: { condition?: string; hit?: string; log?: string; enabled?: boolean },
+    opts?: { condition?: string; hit?: string; log?: string; enabled?: boolean; column?: number },
   ): Promise<void>;
   remove_breakpoint(path: string, row: number): Promise<void>;
   clear_breakpoints(path?: string): Promise<void>;

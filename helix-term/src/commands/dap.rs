@@ -1907,6 +1907,105 @@ pub fn dap_toggle_breakpoint_impl(cx: &mut Context, path: PathBuf, line: usize) 
     emit_breakpoints_changed(cx.editor);
 }
 
+/// 选中一个 `breakpointLocations` 结果并落成断点。
+fn set_breakpoint_at_location(
+    editor: &mut Editor,
+    path: &std::path::Path,
+    loc: &dap::requests::BreakpointLocation,
+) {
+    let row = loc.line.saturating_sub(1);
+    let mut bp = editor
+        .breakpoints
+        .get(path, row)
+        .cloned()
+        .unwrap_or_else(|| Breakpoint::new(row));
+    bp.line = row;
+    bp.column = loc.column;
+    editor.breakpoints.set(path.to_path_buf(), bp);
+    push_breakpoints(editor, path.to_path_buf());
+    emit_breakpoints_changed(editor);
+    editor.set_status(format!(
+        "断点 {}:{}{}",
+        path.display(),
+        row + 1,
+        loc.column
+            .map(|c| format!(":{}", c))
+            .unwrap_or_default()
+    ));
+}
+
+/// `:debug-breakpoint-locations`：查询当前行所有可打断点的位置。
+///
+/// 模板/内联代码可能在同一行展开成多处（不同列）；adapter 支持
+/// `supportsBreakpointLocationsRequest` 时用 Picker 让人选，选中的列写进断点。
+pub fn dap_breakpoint_locations(cx: &mut Context) {
+    let Some((path, line)) = current_path_line(cx.editor) else {
+        cx.editor.set_error("当前文档没有路径");
+        return;
+    };
+    let debugger = debugger!(cx.editor);
+    if !debugger
+        .caps
+        .as_ref()
+        .and_then(|c| c.supports_breakpoint_locations_request)
+        .unwrap_or(false)
+    {
+        cx.editor
+            .set_error("这个 adapter 不支持 breakpointLocations");
+        return;
+    }
+    let handle = debugger.handle();
+    let args = dap::requests::BreakpointLocationsArguments {
+        source: dap::Source {
+            path: Some(handle.to_remote_path(&path)),
+            name: None,
+            source_reference: None,
+            presentation_hint: None,
+            origin: None,
+            sources: None,
+            adapter_data: None,
+            checksums: None,
+        },
+        line: line + 1,
+        column: None,
+        end_line: None,
+        end_column: None,
+    };
+    let request = handle.call::<dap::requests::BreakpointLocations>(args);
+    dap_callback(
+        cx.jobs,
+        request,
+        move |editor, compositor, response: dap::requests::BreakpointLocationsResponse| {
+            let locations = response.breakpoints;
+            if locations.is_empty() {
+                editor.set_status(format!("{}:{} 没有可用的断点位置", path.display(), line + 1));
+                return;
+            }
+            if locations.len() == 1 {
+                set_breakpoint_at_location(editor, &path, &locations[0]);
+                return;
+            }
+            let columns = [
+                ui::PickerColumn::new("line", |item: &dap::requests::BreakpointLocation, _| {
+                    item.line.to_string().into()
+                }),
+                ui::PickerColumn::new("column", |item: &dap::requests::BreakpointLocation, _| {
+                    item.column
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "-".to_string())
+                        .into()
+                }),
+            ];
+            let path_for_pick = path.clone();
+            let picker = Picker::new(columns, 0, locations, (), move |cx, loc, _action| {
+                set_breakpoint_at_location(cx.editor, &path_for_pick, loc);
+            })
+            .with_title(format!("breakpoint locations {}:{}", path.display(), line + 1));
+            compositor.push(Box::new(overlaid(picker)));
+        },
+    );
+}
+
 pub fn dap_continue(cx: &mut Context) {
     let debugger = debugger!(cx.editor);
 
@@ -2677,6 +2776,11 @@ pub fn dap_sessions_json(editor: &Editor) -> String {
                     "disassemble": flag(c.supports_disassemble_request),
                     "instructionBreakpoints": flag(c.supports_instruction_breakpoints),
                     "loadedSources": flag(c.supports_loaded_sources_request),
+                    "breakpointLocations": flag(c.supports_breakpoint_locations_request),
+                    "setExpression": flag(c.supports_set_expression),
+                    "terminateThreads": flag(c.supports_terminate_threads_request),
+                    "completions": flag(c.supports_completions_request),
+                    "exceptionInfo": flag(c.supports_exception_info_request),
                     "exceptionFilters": c
                         .exception_breakpoint_filters
                         .as_ref()
@@ -2710,6 +2814,7 @@ pub fn dap_breakpoints_json(editor: &Editor) -> String {
             json!({
                 "path": path.to_string_lossy(),
                 "line": bp.line,
+                "column": bp.column,
                 "condition": bp.condition,
                 "hit": bp.hit_condition,
                 "log": bp.log_message,
@@ -3075,12 +3180,15 @@ pub fn dispatch_dap_request(
                     .map(String::from);
                 bp.hit_condition = opts.get("hit").and_then(|v| v.as_str()).map(String::from);
                 bp.log_message = opts.get("log").and_then(|v| v.as_str()).map(String::from);
+                // DAP 列号 1 起始；None/缺省 = 沿用原断点的列
+                if let Some(column) = opts.get("column").and_then(|v| v.as_u64()) {
+                    bp.column = Some(column as usize);
+                }
                 if let Some(enabled) = opts.get("enabled").and_then(|v| v.as_bool()) {
                     bp.enabled = enabled;
                     if !enabled {
-                        bp.verified = false;
-                        bp.id = None;
-                        bp.message = None;
+                        bp.adapters.clear();
+                        bp.refresh_view();
                     }
                 }
             }

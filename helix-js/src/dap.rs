@@ -630,6 +630,22 @@ pub(crate) fn js_dap_set_breakpoint(
                 opts.insert(field.into(), Value::from(s));
             }
         }
+        // 早先漏了 enabled：dapui 的 Space 禁用只改了本地显示，从没真正发给 adapter。
+        let enabled = obj.get(JsString::from("enabled"), ctx)?;
+        if !enabled.is_null_or_undefined() {
+            let b: bool = enabled.try_js_into(ctx).map_err(|_| {
+                crate::js_err(format!("{API}: opts.enabled must be a boolean"))
+            })?;
+            opts.insert("enabled".into(), Value::Bool(b));
+        }
+        // DAP 列号 1 起始（与 Breakpoint.column / source_breakpoints 一致）。
+        let column = obj.get(JsString::from("column"), ctx)?;
+        if !column.is_null_or_undefined() {
+            let n: f64 = column.try_js_into(ctx).map_err(|_| {
+                crate::js_err(format!("{API}: opts.column must be a number"))
+            })?;
+            opts.insert("column".into(), Value::from(n as u64));
+        }
         params.insert("opts".into(), Value::Object(opts));
     }
     Ok(enqueue(ctx, "set_breakpoint", Value::Object(params)))
@@ -1037,5 +1053,42 @@ mod tests {
         assert!(got.contains("main"), "then 应拿到解析后的结果: {got}");
         // 幂等：同一个 id 再兑现一次不报错也不改结果
         resolve(&st, reqs[0].id, DapOutcome::json(serde_json::json!([]))).expect("幂等");
+    }
+
+    #[test]
+    fn set_breakpoint_passes_enabled_and_column() {
+        let st = crate::host::state_handle_or_init();
+        let _ = take_requests(&st);
+        eval(
+            r#"helix.dap.set_breakpoint("/tmp/a.rs", 3, {enabled: false, column: 7, condition: "x > 1"});"#,
+        )
+        .expect("调用不抛");
+        let reqs = take_requests(&st);
+        assert_eq!(reqs.len(), 1);
+        let opts = &reqs[0].params["opts"];
+        assert_eq!(opts["enabled"], serde_json::json!(false), "禁用必须真的发给 adapter");
+        assert_eq!(opts["column"], serde_json::json!(7));
+        assert_eq!(opts["condition"], serde_json::json!("x > 1"));
+    }
+
+    #[test]
+    fn new_dap_apis_queue_typed_requests() {
+        let st = crate::host::state_handle_or_init();
+        let _ = take_requests(&st);
+        eval(
+            r#"helix.dap.set_expression("total", "42", 11);
+               helix.dap.reverse_continue();
+               helix.dap.terminate_threads([1, 2]);"#,
+        )
+        .expect("调用不抛");
+        let reqs = take_requests(&st);
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[0].kind, "set_expression");
+        assert_eq!(reqs[0].params["expr"], "total");
+        assert_eq!(reqs[0].params["value"], "42");
+        assert_eq!(reqs[0].params["frame"], serde_json::json!(11));
+        assert_eq!(reqs[1].kind, "reverse_continue");
+        assert_eq!(reqs[2].kind, "terminate_threads");
+        assert_eq!(reqs[2].params["threads"], serde_json::json!([1, 2]));
     }
 }
