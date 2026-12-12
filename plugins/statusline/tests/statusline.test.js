@@ -67,6 +67,10 @@ function load(cfg, styles, segments, opts) {
     input_badges() {
       return o.badges || '';
     },
+    ...(o.layout === undefined
+      ? {}
+      : { layout: { get: () => o.layout } }),
+    ...(o.dap === undefined ? {} : { dap: o.dap }),
     // 跨平台核心 API（`helix.proc_stats()`）。不提供 ⇒ 插件回退读 /proc（旧二进制路径）
     ...(o.procStats === undefined
       ? {}
@@ -241,6 +245,56 @@ test('layers:没有挂着的层 ⇒ 整段隐藏(不留孤立图标/空格)', ()
   on.window_mode = true; // window_mode 单独为真也不该凭空长出一格
   assert.deepEqual(texts(zone(cap.render(on), 'left')), ['F a.rs']);
   assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['F a.rs']);
+});
+
+test('debug workspace: DBG(state) 替代重复 DEBUG,并保留其他层', () => {
+  const cap = load({ left: ['layers'] }, null, null, {
+    badges: 'DEBUG│PANE',
+    layout: { workspace: 'debug' },
+    dap: { sessions: () => [{ id: 1, state: 'stopped', active: true }] },
+  });
+  const parts = zone(cap.render(ctx()), 'left');
+  assert.deepEqual(texts(parts), ['DBG(paused) │ PANE']);
+  assert.equal(parts[0].style, 'error');
+});
+
+test('debug workspace: running / idle 与多会话编号', () => {
+  let cap = load({ left: ['layers'] }, null, null, {
+    badges: '',
+    layout: { workspace: 'debug' },
+    dap: { sessions: () => [{ id: 1, state: 'running', active: true }] },
+  });
+  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['DBG(running)']);
+
+  cap = load({ left: ['layers'] }, null, null, {
+    badges: '',
+    layout: { workspace: 'debug' },
+    dap: { sessions: () => [] },
+  });
+  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['DBG(idle)']);
+
+  cap = load({ left: ['layers'] }, null, null, {
+    badges: 'DEBUG│PANE│RESIZE',
+    layout: { workspace: 'debug' },
+    dap: {
+      sessions: () => [
+        { id: 1, state: 'running', active: false },
+        { id: 2, state: 'stopped', active: true },
+      ],
+    },
+  });
+  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), [
+    'DBG #2(paused) │ PANE(RESIZE)',
+  ]);
+});
+
+test('user workspace 暂停仍显示 DEBUG（不被 workspace 徽标接管）', () => {
+  const cap = load({ left: ['layers'] }, null, null, {
+    badges: 'DEBUG│PANE',
+    layout: { workspace: 'user' },
+    dap: { sessions: () => [{ id: 1, state: 'stopped', active: true }] },
+  });
+  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['DEBUG│PANE']);
 });
 
 test('window 是旧段名:老配置写了不渲染、不报红字，只提醒一次', () => {

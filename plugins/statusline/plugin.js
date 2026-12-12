@@ -227,7 +227,41 @@ const SEGMENTS = {
     } catch (e) {
       b = "";
     }
-    return b ? { text: b, style: "ui.virtual" } : null;
+    // debug workspace 的 workspace 徽标：DBG(running) / DBG(paused) / DBG(idle)。
+    // 它和暂停层的 DEBUG 是两件事：前者是窗口位置，后者是键位接管状态。
+    let workspace = null;
+    try {
+      const layout = helix.layout && helix.layout.get ? helix.layout.get() : null;
+      if (layout && layout.workspace === "debug") {
+        let sessions = [];
+        try {
+          sessions = helix.dap && helix.dap.sessions ? helix.dap.sessions() : [];
+        } catch (e) {
+          sessions = [];
+        }
+        const active = sessions.find((s) => s && s.active) || sessions[0];
+        let state = "idle";
+        if (active) {
+          if (active.state === "stopped") state = "paused";
+          else if (active.state === "running") state = "running";
+          else if (active.state) state = String(active.state);
+        }
+        const id = sessions.length > 1 && active ? ` #${active.id}` : "";
+        workspace = { text: `DBG${id}(${state})`, paused: state === "paused" };
+      }
+    } catch (e) {
+      workspace = null;
+    }
+    if (!workspace) return b ? { text: b, style: "ui.virtual" } : null;
+
+    // debug 工作区里 DEBUG 已经由 DBG(paused) 表达；去掉重复徽标。
+    const parts = String(b || "")
+      .split("│")
+      .map((p) => p.trim())
+      .filter((p) => p && p !== "DEBUG");
+    const other = parts.length > 1 ? `${parts[0]}(${parts.slice(1).join("│")})` : parts[0] || "";
+    const text = other ? `${workspace.text} │ ${other}` : workspace.text;
+    return { text, style: workspace.paused ? "error" : "ui.virtual" };
   },
   // mode 色块：LazyVim 风格用模式名（NORMAL / INSERT / SELECT）而不是图标。
   mode: (ctx) => {

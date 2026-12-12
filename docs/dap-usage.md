@@ -341,6 +341,10 @@ helix.setup({
 - **debug 工作区自动降级**：`debug_workspace_mode` 默认 `"status"`。进入 debug 工作区后，
   右侧 dapui + 底部 Console 已经占掉大半屏，前缀菜单不再画 popup，只写状态栏一行；
   回到 user 工作区自动恢复 `mode`。完整表仍可 `?`/`:keys` 主动查看。
+- 状态栏 `layers` 段在 debug 工作区会显示 workspace 徽标：
+  `DBG(running)` / `DBG(paused)` / `DBG(idle)`；其他输入层用 ` │ ` 接在后面
+  （如 `DBG(paused) │ PANE(RESIZE)`）。debug 工作区里的 `DEBUG` 不再重复显示；
+  user 工作区暂停时仍显示 `DEBUG`。
 - 优先级：`debug_workspace_mode` 会覆盖 `mode`，也会覆盖 `on_debug_hint = "full"`；
   想在该工作区保持 full，把 `debug_workspace_mode` 设为 `"popup"` 或 `"box"`。
 - 层徽标（`DEBUG`，与 `PANE`/`LOCKED`/… 同在 `layers` 段）由 `statusline` 插件显示；dapui 的 `dap` 段只报会话
