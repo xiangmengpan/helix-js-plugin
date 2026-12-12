@@ -40,10 +40,18 @@
 - [x] `taskkill /PID` 结束进程
 - [x] Unix `ps` 行为回归；CSV 解析在非 Windows 上可测
 
+### Phase 6：反汇编 / 指令断点 / 内存（已完成）
+
+- [x] caps 暴露 `disassemble` / `instructionBreakpoints` / `writeMemory`
+- [x] 栈帧 JSON 带 `instructionPointerReference`
+- [x] `:dapui-disassemble [address]` / 树里 `I`
+- [x] 反汇编弹层：Enter 指令断点、`o` 源码、`r` 刷新
+- [x] 指令断点持久化 + 停止后 `setInstructionBreakpoints`
+- [x] `:dapui-memory [address] [count]` 十六进制视图
+- [x] `readMemory` / `writeMemory`（`w`，支持改地址）
+
 ## 后续大模块（单独立项）
 
-- Disassembly / 指令断点
-- 内存视图
 - Step-In Targets / Goto Targets
 - hover 求值
 - adapter 自动安装引导
