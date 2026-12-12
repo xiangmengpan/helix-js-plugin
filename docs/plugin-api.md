@@ -3334,8 +3334,9 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
   树里按 `M` / `L`（或 `:dapui-modules` / `:dapui-loaded-sources`）打开原生 Picker；
   `modules` 显示名称/路径/版本，`loadedSources` 显示名称/路径，Enter 打开有本地路径的条目。
   这两类 raw 响应里的路径也会经过 `pathMappings` 映射，容器/远程场景可直接打开本地文件。
-- **多会话断点状态**：函数断点按 adapter 名隔离（同名 adapter 的多个会话共享），
-  切会话时恢复对应表并重推；异常过滤器勾选按会话 id 记住，切走再回来仍是上次选择。
+- **多会话断点/监视状态**：函数断点与监视表达式按 adapter 名隔离（同名 adapter 的多个会话共享），
+  切会话时恢复对应表并重推函数断点；异常过滤器勾选按会话 id 记住，切走再回来仍是上次选择。
+  监视持久化文件仍是工作区级，只保存最近一次落盘的列表。
   旧版 `.helix/breakpoints.json` 里没有 `adapter` 的函数断点会归第一个建立的会话。
 - **异常过滤器条件**：`ExceptionBreakpointsFilter.supportsCondition` 为 true 时，可用
   `:dapui-exception-condition uncaught "err.code == 1"` 设置；发送时转成

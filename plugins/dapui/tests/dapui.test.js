@@ -2157,6 +2157,28 @@ test('函数断点按 adapter 隔离；切会话不串表', () => {
   assert.deepEqual(api.T.fnBreakpoints, ['js_fn']);
 });
 
+test('监视表达式按 adapter 隔离；切会话恢复', () => {
+  let active = 1;
+  const sessions = () => [
+    { ...stopped, id: 1, name: 'lldb-dap', active: active === 1 },
+    { ...stopped, id: 2, name: 'debugpy', active: active === 2 },
+  ];
+  const { api } = load({ cfg: {}, sessions });
+
+  api.sync_watches();
+  api.T.watches.push('rust_var');
+  active = 2;
+  api.sync_watches();
+  assert.deepEqual(api.T.watches, [], '新 adapter 不应继承监视');
+  api.T.watches.push('js_var');
+  active = 1;
+  api.sync_watches();
+  assert.deepEqual(api.T.watches, ['rust_var']);
+  active = 2;
+  api.sync_watches();
+  assert.deepEqual(api.T.watches, ['js_var']);
+});
+
 test('异常过滤器选择按会话记住（再次打开保留上次勾选）', () => {
   const session = {
     ...stopped,

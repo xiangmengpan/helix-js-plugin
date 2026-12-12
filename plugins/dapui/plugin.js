@@ -384,6 +384,25 @@ function current_exception_filters(session) {
 /** 旧版全局文件没有 `adapter` 字段：归第一个建立的会话。 */
 const FN_BPS_LEGACY = T.fnBreakpoints;
 
+/** 监视表达式按 adapter 隔离；持久化文件仍沿用工作区级格式。 */
+const WATCHES_BY_SESSION = new Map();
+const WATCH_LEGACY = T.watches;
+
+function sync_watches() {
+  const session = active_session();
+  if (!session) {
+    T.watches = WATCH_LEGACY;
+    return;
+  }
+  const key = fn_session_key(session);
+  if (!WATCHES_BY_SESSION.has(key)) {
+    const seed = WATCH_LEGACY.slice();
+    WATCHES_BY_SESSION.set(key, seed);
+    WATCH_LEGACY.length = 0;
+  }
+  T.watches = WATCHES_BY_SESSION.get(key);
+}
+
 /** 当前会话的函数断点列表（`T.fnBreakpoints` 只是视图）。 */
 function fn_session_key(session) {
   return session && session.name ? String(session.name) : "default";
@@ -1849,6 +1868,7 @@ function key_tree(key, doc) {
           .switch_session(node.session)
           .then(() => {
             sync_fn_breakpoints();
+            sync_watches();
             send_function_breakpoints(true);
             load_roots();
           })
@@ -3369,6 +3389,7 @@ helix.on("dap-session", (payload) => {
   // open_on = "start"：会话一创建就把调试布局展开，显示 running 状态。
   if (payload.kind === "created") {
     sync_fn_breakpoints();
+    sync_watches();
     send_function_breakpoints();
   }
   if (cfg().open_on === "start" && in_debug_workspace()) {
@@ -3874,6 +3895,7 @@ helix.export({
   open_modules_picker,
   open_loaded_sources_picker,
   sync_fn_breakpoints,
+  sync_watches,
   set_variable,
   load_roots,
   bp_parts,
