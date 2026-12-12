@@ -298,6 +298,9 @@ const T = {
   lastStopReason: "",
   /** 最近一次停止的附加说明（DAP `stopped.text`，异常/断点命中时可能有） */
   lastStopText: "",
+  lastStopDescription: "",
+  /** DAP `exceptionInfo` 的最近结果（异常停止时） */
+  exceptionInfo: null,
   /** 监视表达式(跨停止保留,只在本进程内) */
   watches: [],
   /** 函数断点表达式（DAP setFunctionBreakpoints） */
@@ -2798,8 +2801,9 @@ function statusline_segment() {
     if (full && T.lastStopReason) {
       text += ` · ${reason_label(T.lastStopReason)}`;
     }
-    if (full && T.lastStopText) {
-      text += ` ${helix.text.truncate(T.lastStopText, 40)}`;
+    const detail = T.lastStopText || T.lastStopDescription || "";
+    if (full && detail) {
+      text += ` ${helix.text.truncate(detail, 40)}`;
     }
   }
   return { text, style: session.state === "stopped" ? "error" : "ui.virtual" };
@@ -3054,9 +3058,29 @@ helix.on("dap-stopped", (payload) => {
   if (!is_active_event(payload)) return;
   T.lastStopReason = payload && payload.reason ? String(payload.reason) : "";
   T.lastStopText = payload && payload.text ? String(payload.text) : "";
-  if (T.lastStopText) {
+  T.lastStopDescription = payload && payload.description ? String(payload.description) : "";
+  T.exceptionInfo = null;
+  if (T.lastStopText || T.lastStopDescription) {
+    const detail = [T.lastStopDescription, T.lastStopText].filter(Boolean).join(" · ");
     const sid = active_session() ? active_session().id : 0;
-    output_push(`[stop] ${T.lastStopText}`, "error", sid);
+    output_push(`[stop] ${detail}`, "error", sid);
+  }
+  if (T.lastStopReason === "exception" && payload.thread_id !== undefined && payload.thread_id !== null) {
+    helix.dap
+      .request("exceptionInfo", { threadId: payload.thread_id })
+      .then((info) => {
+        if (!is_active_event(payload)) return;
+        T.exceptionInfo = info || null;
+        const id = active_session() ? active_session().id : 0;
+        const head = [info && info.exceptionId, info && info.description].filter(Boolean).join(": ");
+        if (head) output_push(`[exception] ${head}`, "error", id);
+        for (const line of String((info && info.details) || "").split("\n")) {
+          if (line.trim()) output_push(line, "error", id);
+        }
+      })
+      .catch(() => {
+        /* adapter 不支持 exceptionInfo 时不打扰 */
+      });
   }
   if (T.lastStopReason !== "step") {
     // 断点/异常/attch 停在库里也要停给人看 ⇒ 重新计数
@@ -3088,6 +3112,7 @@ helix.on("dap-continued", (payload) => {
   refresh_breakpoint_marks();
   clear_decorations();
   T.ctx = null;
+  T.exceptionInfo = null;
   reset_tree();
 });
 
@@ -3098,6 +3123,7 @@ helix.on("dap-terminated", (payload) => {
   refresh_breakpoint_marks();
   clear_decorations();
   T.ctx = null;
+  T.exceptionInfo = null;
   reset_tree();
   // 会话没了 ⇒ 树没有栈帧可看，收掉；**异常退出**才把底部（Output）留着给你看输出
   output_flush();
@@ -3271,6 +3297,35 @@ function show_eval(result) {
     },
   });
 }
+
+function show_exception() {
+  const info = T.exceptionInfo;
+  if (!info) return say("没有异常详情（可能不是异常停止，或 adapter 不支持 exceptionInfo）");
+  const head = [info.exceptionId, info.description].filter(Boolean).join(": ");
+  const lines = [head, ...String(info.details || "").split("\n")].filter((l) => l && l.trim());
+  let popup_id = 0;
+  const close = () => {
+    try { helix.close_popup(popup_id); } catch (e) { /* ignore */ }
+  };
+  popup_id = helix.open_popup({
+    render: () =>
+      helix.el("col", [
+        ...lines.map((line) => helix.el("text", line)),
+        helix.el("text", "y 复制 · Esc 关闭", { style: "ui.help" }),
+      ], { border: "round", title: " exception " }),
+    onKey: (k) => {
+      if (k.name === "y" || k.name === "Y") {
+        helix.set_register(lines.join("\n"));
+        close();
+        return "handled";
+      }
+      if (k.name === "Esc" || k.name === "q") return "close";
+      return "handled";
+    },
+  });
+}
+
+helix.register_command("dapui-exception", () => show_exception(), "显示最近一次异常停止的详情（exceptionInfo）");
 
 helix.register_command("dapui-eval", async () => {
   const session = active_session();

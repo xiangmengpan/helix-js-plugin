@@ -177,6 +177,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 命中条件 | Breakpoints 页 `h` → 输入 `5`（命中第 5 次才停） |
 | 日志断点（不暂停，只打印） | `C-l` → 输入 `i={i}` 之类 |
 | 异常断点 | `e` 打开过滤器勾选（`E` 全关）；`◯` 说明未验证，后面会带 adapter 给的原因 |
+| 异常详情 | 异常停止后 `:dapui-exception`；`exceptionInfo` 的 id/描述/details 也会写进 Output |
 | 断点是否生效 | 行号左边的 **`●`** = adapter 已验证；**`◯`** = 还没验证（未启动会话 / 模块没加载）|
 | 临时关掉断点 | Breakpoints 页 `Space` / `t`：保留条件/命中/日志，只停止发送给 adapter；`⊘` = 已禁用 |
 | 函数断点 | Breakpoints 页 `a` 输入函数名，或 `:dapui-function-breakpoint my_fn`；`ƒ` 标记，`d` 删除 |

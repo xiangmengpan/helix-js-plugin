@@ -2044,3 +2044,42 @@ test('函数断点:a / :dapui-function-breakpoint 添加并推送 setFunctionBre
   assert.equal(row.name, 'my_fn');
   assert.equal(api.bp_parts(row).mark, 'ƒ');
 });
+
+test('异常停止: exceptionInfo 进 Output，并可用 :dapui-exception 查看', async () => {
+  const { calls, api } = load({
+    cfg: { auto_open: false, max_depth: 0 },
+    sessions: () => [stopped],
+    request: (method) =>
+      method === 'exceptionInfo'
+        ? { exceptionId: 'EX1', description: 'boom', details: 'at foo.rs:10' }
+        : {},
+  });
+  calls.handlers['dap-stopped']({
+    id: 1,
+    reason: 'exception',
+    thread_id: 1,
+    text: 'uncaught',
+    description: 'uncaught exception',
+  });
+  await tick();
+  await tick();
+  assert.ok(
+    calls.reqs.some(([m]) => m === 'exceptionInfo'),
+    '异常停止应请求 exceptionInfo',
+  );
+  assert.ok(
+    api.B.output.some((l) => l.text.includes('[stop]') && l.text.includes('uncaught')),
+    JSON.stringify(api.B.output),
+  );
+  assert.ok(
+    api.B.output.some((l) => l.text.includes('[exception] EX1')),
+    JSON.stringify(api.B.output),
+  );
+
+  await calls.commands['dapui-exception']();
+  await tick();
+  assert.ok(calls.popup, '应打开异常详情弹层');
+  const text = JSON.stringify(calls.popup.render());
+  assert.match(text, /boom/);
+  assert.match(text, /foo\.rs:10/);
+});
