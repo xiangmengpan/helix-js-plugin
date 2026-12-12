@@ -28,6 +28,16 @@ impl Component for Info {
                 viewport.width.saturating_sub(width) / 2,
                 viewport.height.saturating_sub(height) / 2,
             ),
+            InfoPosition::HintLine => {
+                let area = Rect::new(0, viewport.height.saturating_sub(2), viewport.width, 1);
+                surface.clear_with(area, cx.editor.theme.get("ui.statusline"));
+                let line = format!("{} ▸ {}", self.title, self.text.replace('\n', " "));
+                let text = Text::from(line);
+                Paragraph::new(&text)
+                    .style(cx.editor.theme.get("ui.text.info"))
+                    .render(area, surface);
+                return;
+            }
         };
         let area = viewport.intersection(Rect::new(x, y, width, height));
         surface.clear_with(area, popup_style);

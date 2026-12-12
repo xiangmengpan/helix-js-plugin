@@ -21,14 +21,14 @@ helix.define_config("which-key", {
   mode: {
     type: "enum",
     default: "popup",
-    options: ["popup", "box", "line", "status"],
-    doc: "popup=居中浮层+分页(默认,LazyVim 风格) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏",
+    options: ["popup", "box", "line", "status", "hintline"],
+    doc: "popup=居中浮层+分页(默认,LazyVim 风格) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏 / hintline=状态栏上方常驻提示行",
   },
   debug_workspace_mode: {
     type: "enum",
-    default: "status",
-    options: ["popup", "box", "line", "status"],
-    doc: "在 debug 工作区里强制使用的提示形态（默认 status：dapui/代码区已占满，提示只写状态栏）",
+    default: "hintline",
+    options: ["popup", "box", "line", "status", "hintline"],
+    doc: "在 debug 工作区里强制使用的提示形态（默认 hintline：状态栏上方常驻一行，不盖编辑器）",
   },
   max_lines: { type: "number", default: 18, doc: "box 模式最多几行(0=不限);popup 模式不截断（分页显示全部）" },
   popup_width: { type: "number", default: 98, doc: "popup 模式浮层总宽度上限(含边框)；会 clamp 到视口" },
@@ -82,7 +82,7 @@ const DEFAULT_CFG = {
   show_docs: true,
   avoid_panels: true,
   mode: "popup",
-  debug_workspace_mode: "status",
+  debug_workspace_mode: "hintline",
   max_lines: 18,
   popup_width: 98,
   popup_height: 18,
@@ -290,6 +290,12 @@ function in_debug_workspace() {
       }
     }
     return { text: key_bar(lines, 24), position: last_bar_position };
+  }
+
+  /** hintline：核心状态栏上方的常驻一行；不 echo，不画浮层。 */
+  function emit_hintline(title, lines) {
+    // title 由核心 Info 渲染时补 `title ▸`；这里只给按键。
+    return { text: key_bar(lines, 999), position: "hintline" };
   }
 
   // 1 行浮层的候选位置（比完整浮层更自由：一行高几乎总能塞下）
@@ -912,6 +918,10 @@ function in_debug_workspace() {
             const zh = CN["dap " + e.keys] || CN[e.keys];
             return e.keys + (zh ? "  " + zh : "");
           });
+          // debug 工作区常驻 hintline：暂停提示也放那行，不抢状态栏。
+          if (in_debug_workspace() && cfg.debug_workspace_mode === "hintline") {
+            return emit_hintline("Debug", lines);
+          }
           return emit_status("Debug", lines);
         }
         return { hide: true };
@@ -937,6 +947,9 @@ function in_debug_workspace() {
         if (cfg.mode === "line") {
           last_bar_position = pick_position(cfg, "*");
           return emit_bar(tag(pm.mode || ctx.title || "mode"), lines);
+        }
+        if (cfg.mode === "hintline") {
+          return emit_hintline(pm.mode || ctx.title || "mode", lines);
         }
         const text = cap_lines(lines, cfg.max_lines).join("\n");
         return { text, position: pick_position(cfg, text) };
@@ -970,6 +983,9 @@ function in_debug_workspace() {
     if (cfg.mode === "line") {
       last_bar_position = pick_position(cfg, "*");
       return emit_bar(tag(ctx.title || "keys"), all);
+    }
+    if (cfg.mode === "hintline") {
+      return emit_hintline(ctx.title || "keys", all);
     }
     last_line = null; // 回到 box 形态时清掉状态栏去重记忆
     const text = all.join("\n");

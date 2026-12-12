@@ -11,6 +11,8 @@ pub enum InfoPosition {
     TopRight,
     TopLeft,
     Center,
+    /// 状态栏上方固定一行（hintline）：不画边框/不覆盖编辑器。
+    HintLine,
 }
 
 #[derive(Debug)]

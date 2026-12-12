@@ -878,11 +878,21 @@ impl Compositor {
         // commandline（prompt/picker）活跃时占状态栏上一行：树多让 1 行；
         // 状态栏永远在最底 1 行（commandline 关闭后自动恢复）
         let bottom_ui = self.bottom_ui_active();
+        // debug workspace 常驻 1 行 hintline（状态栏上方）：which-key 的
+        // `mode="hintline"` 画在这里，编辑器不再被浮层盖住。
+        // commandline/picker 活跃时让它用这一行，避免叠两层。
+        let hintline = self.active_workspace == WorkspaceKind::Debug && !bottom_ui;
         // 标签条（JS 视图,顶部 1 行；未注册回调 → 树占满）
         let tabbar = helix_js::has_component_render(TABBAR_ID);
         let tree_area = area
             .clip_top(if tabbar { 1 } else { 0 })
-            .clip_bottom(if bottom_ui { 2 } else { 1 });
+            .clip_bottom(if bottom_ui {
+                2
+            } else if hintline {
+                2
+            } else {
+                1
+            });
         self.tree_area = tree_area;
         if tabbar {
             // D-2:渲染泵走 `cx.js`(有宿主时)；无宿主退回 legacy 隐式解析
@@ -986,6 +996,18 @@ impl Compositor {
             cx.js.as_deref_mut(),
         );
         crate::ui::statusline::render(&mut context, statusline_area, surface);
+        // hintline 没有内容时清空，避免上一帧的提示残留。
+        let hintline_rendered = cx.editor.config().auto_info
+            && cx
+                .editor
+                .autoinfo
+                .as_ref()
+                .is_some_and(|i| i.position == helix_view::info::InfoPosition::HintLine);
+        if hintline && !hintline_rendered {
+            let row = area.y + area.height.saturating_sub(2);
+            let hint_area = Rect::new(area.x, row, area.width, 1);
+            surface.clear_with(hint_area, cx.editor.theme.get("ui.statusline"));
+        }
         // keymap 前缀提示(Info):全屏坐标渲染,不随叶子区域漂移;位置由 Info.position 决定
         if cx.editor.config().auto_info {
             if let Some(mut info) = cx.editor.autoinfo.take() {

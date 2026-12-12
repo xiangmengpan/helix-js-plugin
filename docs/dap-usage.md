@@ -325,7 +325,7 @@ helix.setup({
   plugins: {
     "which-key": {
       mode: "popup",             // 普通编辑：popup=底部浮层+分页 / box / line / status
-      debug_workspace_mode: "status", // 进入 debug 工作区后强制 status(默认)，不挡 dapui/代码
+      debug_workspace_mode: "hintline", // debug 工作区：状态栏上方常驻一行，不盖编辑器
       // status_style 在 [plugins.dapui]：full=文件:行 函数 · 线程 · 原因
       min_entries: 2,            // 当前层子键少于这个数就不弹
       sort_by_frecency: true,
@@ -340,9 +340,12 @@ helix.setup({
   改成 `"full"` 才会按 `mode`（`popup`/`box` 等）画浮层，`"off"` 则完全不显示
   （想看键位随时按 `?`）。
 - 前缀菜单（`space`/`g`/`m`…）走 `mode`；`status` 模式下也只在状态栏写一行摘要。
-- **debug 工作区自动降级**：`debug_workspace_mode` 默认 `"status"`。进入 debug 工作区后，
-  右侧 dapui + 底部 Console 已经占掉大半屏，前缀菜单不再画 popup，只写状态栏一行；
-  回到 user 工作区自动恢复 `mode`。完整表仍可 `?`/`:keys` 主动查看。
+- **debug 工作区 hintline**：`debug_workspace_mode` 默认 `"hintline"`。进入 debug 工作区后，
+  状态栏上方固定留 1 行给 which-key（不画 popup、不盖编辑器）；编辑区因此少 1 行，
+  但比 18 行浮层稳定。回到 user 工作区自动恢复 `mode`。
+  - `debug_workspace_mode = "status"`：零额外行，但提示和状态栏共享一行
+  - `debug_workspace_mode = "popup" / "box" / "line"`：仍按对应形态画
+  - 完整表仍可 `?`/`:keys` 主动查看
 - 状态栏 `layers` 段在 debug 工作区会显示 workspace 徽标（默认排在 `NORMAL` 后面）：
   `NORMAL DBG(running)` / `NORMAL DBG(paused) main:42` / `NORMAL DBG(idle)`；
   其他输入层用 ` │ ` 接在后面（如 `NORMAL DBG(paused) main:42 │ PANE(RESIZE)`）。

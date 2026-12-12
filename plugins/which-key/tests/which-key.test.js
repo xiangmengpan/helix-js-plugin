@@ -137,9 +137,9 @@ test('config schema 声明了 language(枚举 zh-CN / en,默认 zh-CN)', () => {
 test('config schema 默认 popup 模式，且声明 popup 尺寸 / popup_position', () => {
   const { schema } = load({}).schema;
   assert.equal(schema.mode.default, 'popup');
-  assert.deepEqual(schema.mode.options, ['popup', 'box', 'line', 'status']);
-  assert.equal(schema.debug_workspace_mode.default, 'status');
-  assert.deepEqual(schema.debug_workspace_mode.options, ['popup', 'box', 'line', 'status']);
+  assert.deepEqual(schema.mode.options, ['popup', 'box', 'line', 'status', 'hintline']);
+  assert.equal(schema.debug_workspace_mode.default, 'hintline');
+  assert.deepEqual(schema.debug_workspace_mode.options, ['popup', 'box', 'line', 'status', 'hintline']);
   assert.equal(schema.popup_width.default, 98);
   assert.equal(schema.popup_height.default, 18);
   assert.equal(schema.popup_width_pct.default, 0);
@@ -309,11 +309,31 @@ test('mode = "line" ⇒ 1 行浮层(只列键名) + 状态栏带说明摘要', (
   assert.equal(cap.echoes.length, 1, '相同内容不重复 echo');
 });
 
+test('mode = "hintline" ⇒ 返回 hintline 位置，不画浮层', () => {
+  const entries = [{ keys: 'l', doc: 'Launch' }];
+  const cap = load({ mode: 'hintline' }, undefined, { pane: { list: () => [] } });
+  const out = cap.hint({ title: 'Debug', prefix: 'space G', entries });
+  assert.equal(out.position, 'hintline');
+  assert.match(out.text, /l/);
+  assert.equal(cap.popup, null);
+});
+
 test('mode = "status" ⇒ 完全不出浮层({hide:true}),只有状态栏', () => {
   const entries = [{ keys: 'd', doc: '跳转定义' }];
   const cap = load({ mode: 'status' }, undefined, { pane: { list: () => [] } });
   assert.deepEqual(cap.hint({ title: 'Goto', entries }), { hide: true });
   assert.match(cap.echoes[0], /Goto ▸ d 跳转定义/);
+});
+
+test('debug 工作区：暂停提示也走 hintline', () => {
+  const cap = load(
+    { mode: 'popup', debug_workspace_mode: 'hintline', on_debug_hint: 'status' },
+    undefined,
+    { layout: { workspace: 'debug' } },
+  );
+  const out = cap.hint({ title: 'Debug', entries: [{ keys: 'n', doc: 'Next' }] });
+  assert.equal(out.position, 'hintline');
+  assert.equal(cap.echoes.length, 0, '不应再抢状态栏');
 });
 
 test('debug 工作区：debug_workspace_mode 覆盖 mode；普通工作区仍用 popup', () => {

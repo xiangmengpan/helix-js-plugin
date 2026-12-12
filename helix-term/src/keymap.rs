@@ -128,6 +128,7 @@ pub fn hint_position(pos: &str) -> helix_view::info::InfoPosition {
         "top-right" => helix_view::info::InfoPosition::TopRight,
         "top-left" => helix_view::info::InfoPosition::TopLeft,
         "center" => helix_view::info::InfoPosition::Center,
+        "hintline" => helix_view::info::InfoPosition::HintLine,
         _ => helix_view::info::InfoPosition::BottomRight,
     }
 }
