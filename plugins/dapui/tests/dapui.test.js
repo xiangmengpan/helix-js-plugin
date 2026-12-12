@@ -3062,3 +3062,42 @@ test('Output: output_timestamps 只作用于 Output，REPL 不受影响', () => 
   const off = load({ cfg: {} });
   assert.equal(off.api.output_line_text({ text: 'hello', ts }), 'hello');
 });
+
+test('变量排序：name / value / type，value 按数值', () => {
+  const parent = { id: 'p', depth: 0, ref: 1 };
+  const vars = [
+    { name: 'b', value: '10', type: 'int', variablesReference: 0 },
+    { name: 'a', value: '2', type: 'str', variablesReference: 0 },
+  ];
+  let { api } = load({ cfg: { sort_variables: 'name' } });
+  assert.deepEqual(api.map_variables(vars, parent).map((n) => n.label), ['a', 'b']);
+
+  ({ api } = load({ cfg: { sort_variables: 'value' } }));
+  assert.deepEqual(api.map_variables(vars, parent).map((n) => n.label), ['a', 'b']);
+
+  ({ api } = load({ cfg: { sort_variables: 'type' } }));
+  assert.deepEqual(api.map_variables(vars, parent).map((n) => n.label), ['b', 'a']);
+});
+
+test('变量排序：more 节点永远排在末尾', () => {
+  const { api } = load({ cfg: { sort_variables: 'name' } });
+  const parent = { id: 'p', depth: 0, ref: 1 };
+  const list = api.map_variables(
+    [{ name: 'b', value: '2', variablesReference: 0 }],
+    parent,
+  );
+  list.push({ id: 'p/more@1', label: '… 更多', more: { ref: 1, start: 1 } });
+  const sorted = api.sort_var_nodes(list);
+  assert.equal(sorted.at(-1).more !== undefined, true);
+  assert.equal(sorted[0].label, 'b');
+});
+
+test(':dapui-sort-variables 可运行时切换', () => {
+  let r = load({ cfg: { sort_variables: 'none' }, args: ['value'] });
+  r.calls.commands['dapui-sort-variables']();
+  assert.equal(r.api.sort_mode(), 'value');
+
+  r = load({ cfg: { sort_variables: 'value' }, args: [] });
+  r.calls.commands['dapui-sort-variables'](); // 无参数 = 循环
+  assert.equal(r.api.sort_mode(), 'type');
+});

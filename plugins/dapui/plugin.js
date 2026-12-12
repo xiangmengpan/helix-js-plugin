@@ -154,6 +154,12 @@ helix.define_config("dapui", {
   },
   max_depth: { type: "number", default: 2, doc: "停止时自动展开的层数(0 = 全折叠)" },
   max_nodes: { type: "number", default: 2000, doc: "变量树节点上限(超出截断,不再发请求)" },
+  sort_variables: {
+    type: "enum",
+    default: "none",
+    options: ["none", "name", "value", "type"],
+    doc: "变量排序：none=adapter 顺序（默认）/ name / value / type",
+  },
 });
 
 function cfg() {
@@ -1254,8 +1260,63 @@ function more_node(parent, ref, start) {
   };
 }
 
+/// 运行时覆盖（`:dapui-sort-variables`）；null = 用配置。
+let SORT_OVERRIDE = null;
+
+function sort_mode() {
+  return SORT_OVERRIDE || String(cfg().sort_variables || "none");
+}
+
+/** 变量节点排序；「更多」/错误/提示节点永远留在末尾。 */
+function sort_var_nodes(nodes) {
+  const mode = sort_mode();
+  if (mode === "none" || !Array.isArray(nodes) || nodes.length < 2) return nodes;
+  const head = [];
+  const tail = [];
+  for (const n of nodes) {
+    if (n.more || (n.id && n.id.endsWith("/more-end")) || n.error || n.kind === "note") {
+      tail.push(n);
+    } else {
+      head.push(n);
+    }
+  }
+  const key = (n) => {
+    if (mode === "value") return String(n.raw ?? n.value ?? "");
+    if (mode === "type") return String(n.type || "");
+    return String(n.label || "");
+  };
+  head.sort((a, b) => {
+    const ra = key(a);
+    const rb = key(b);
+    // value 排序优先按数值（`10` 在 `2` 后面），不是字符串序
+    if (mode === "value") {
+      const na = Number(ra);
+      const nb = Number(rb);
+      if (ra !== "" && rb !== "" && Number.isFinite(na) && Number.isFinite(nb)) {
+        return na - nb;
+      }
+    }
+    const ka = ra.toLowerCase();
+    const kb = rb.toLowerCase();
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
+  return head.concat(tail);
+}
+
+/** 已展开的树按当前排序重排（命令切换排序时立即生效）。 */
+function resort_tree(list) {
+  for (const n of list || []) {
+    const kids = n.children;
+    if (kids && n.id !== "watches" && kids.some((c) => c.kind === "var" || c.more)) {
+      n.children = sort_var_nodes(kids);
+      if (n.id) T.cache[n.id] = n.children;
+    }
+    if (n.children) resort_tree(n.children);
+  }
+}
+
 function map_variables(vars, parent) {
-  return (vars || []).map((v) => ({
+  const list = (vars || []).map((v) => ({
     id: parent.id + "/" + v.name,
     depth: parent.depth + 1,
     kind: "var",
@@ -1279,6 +1340,7 @@ function map_variables(vars, parent) {
     expandable: (v.variablesReference || 0) > 0,
     expanded: false,
   }));
+  return sort_var_nodes(list);
 }
 
 /** `(3)` = 有 3 个具名子项；`[64]` = 有 64 个索引子项。 */
@@ -1372,7 +1434,9 @@ function expand_node(node, auto_depth) {
         });
         const pages = (parent.pages || 1) + 1;
         parent.pages = pages;
-        parent.children = (parent.children || []).filter((c) => c.id !== node.id).concat(list);
+        parent.children = sort_var_nodes(
+          (parent.children || []).filter((c) => c.id !== node.id).concat(list),
+        );
         const full = (vars || []).length === var_page();
         if (list.length === 0) {
           // 一页里全是重复 ⇒ 这个 adapter 不认分页，别再加"更多"
@@ -4917,6 +4981,31 @@ helix.register_command(
   () => cmd_memory(),
   "查看内存：:dapui-memory [address] [count]",
 );
+helix.register_command(
+  "dapui-sort-variables",
+  () => {
+    let arg = "";
+    try {
+      arg = String((helix.command_args() || [])[0] || "").trim();
+    } catch (e) {
+      arg = "";
+    }
+    const modes = ["none", "name", "value", "type"];
+    if (!arg) {
+      const at = modes.indexOf(sort_mode());
+      SORT_OVERRIDE = modes[(at + 1) % modes.length];
+    } else if (!modes.includes(arg)) {
+      return say("用法: :dapui-sort-variables [none|name|value|type]");
+    } else {
+      SORT_OVERRIDE = arg;
+    }
+    resort_tree(T.roots);
+    flatten();
+    say(`变量排序: ${sort_mode()}`);
+  },
+  "变量树排序（none/name/value/type；省略参数 = 循环）",
+);
+
 helix.register_command("dapui-exception-condition", () => {
   const args = helix.command_args() || [];
   const filter = String(args[0] || "").trim();
@@ -5195,6 +5284,8 @@ helix.export({
   close_bottom,
   visible_output,
   output_line_text,
+  sort_var_nodes,
+  sort_mode,
   refresh: load_roots,
   render_tree,
   flatten,

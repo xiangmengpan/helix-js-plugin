@@ -3313,6 +3313,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 | `max_frames` | `20` | 树里最多列几个"有源码"的栈帧（无源码折成一行） |
 | `max_depth` | `2` | 停止时自动展开到第几层（0=全折叠） |
 | `max_nodes` | `2000` | 树节点上限（超出截断） |
+| `sort_variables` | `"none"` | 变量排序：`none` / `name` / `value`（数值优先）/ `type`；运行时 `:dapui-sort-variables` |
 | `show_all_sessions` | `true` | 多会话并排（当前展开、其余折叠，`Enter` 切换） |
 | `breakpoint_marks` | `false` | 断点行首画 `●`/`◯`（默认关：核心 gutter 已画） |
 | `inline_values` | `false` | （实验）Locals 写成当前行行尾虚拟文本 |

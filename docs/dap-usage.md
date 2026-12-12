@@ -158,6 +158,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 底部指定页 | `:dapui-repl` / `:dapui-output` / `:dapui-breakpoints` |
 | 切换布局 | `:dapui-layout [full\|compact\|console]` |
 | 调整尺寸 | `:dapui-resize tree\|bottom <列/行>`（同时写入布局文件） |
+| 变量排序 | `:dapui-sort-variables [none\|name\|value\|type]`（省略 = 循环） |
 | 模块 / 源码 | `:dapui-modules` / `:dapui-loaded-sources`（adapter 支持时） |
 | 反汇编 / 内存 | `:dapui-disassemble [address]` / `:dapui-memory [address] [count]`（adapter 支持时） |
 | 单步粒度 | `:debug-step-granularity [line\|statement\|instruction\|default]`（adapter 支持时） |
@@ -388,6 +389,7 @@ helix.setup({
 | `max_frames` | `20` | 树里最多列几个"有源码"的帧 |
 | `max_depth` | `2` | 停止时自动展开几层 |
 | `max_nodes` | `2000` | 树节点上限 |
+| `sort_variables` | `"none"` | 变量排序：`none`=adapter 顺序 / `name` / `value`（数值优先）/ `type` |
 | `show_all_sessions` | `true` | 多会话并排 |
 | `breakpoint_marks` | `false` | 断点行首额外 `●`/`◯`（核心 gutter 已画，默认关） |
 | `highlight_current_line` | `true` | 高亮当前执行行 |
