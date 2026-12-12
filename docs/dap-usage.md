@@ -131,6 +131,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | `Enter` | 树：展开节点，选中别的会话 = 切过去；断点页：跳到源码 |
 | `/` | 变量树过滤；Output 页过滤输出 |
 | `]` / `[` | 过滤态下跳到下一个 / 上一个匹配 |
+| `m` | 断点页：标记/取消标记当前断点（批量操作） |
 | `a` | 打开当前上下文的**动作菜单** |
 | `?` | 调试键位帮助（全局调试键 + 当前面板键位） |
 | `q` | 关面板（REPL 页 `q` 是普通字符） |
@@ -138,9 +139,9 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 
 `a` 菜单按焦点和页动态生成：
 
-- **变量树**：监视、设值、编辑/删除监视、数据断点、复制值/位置、预览栈帧、打开源码、模块、已加载源码、反汇编、折叠全部、清空监视。
-- **断点页**：启用/禁用、删除、条件、日志、命中条件、所有位置、跳源码、复制、函数断点、异常过滤器。
-- **Output**：切换输出会话、过滤、清空、复制当前行、复制全部可见输出。
+- **变量树**：监视、设值、编辑/删除监视、数据断点、复制值/位置、复制整棵子树、展开已加载分支、预览栈帧、打开源码、模块、已加载源码、反汇编、折叠全部、清空监视/只删失败监视。
+- **断点页**：启用/禁用、删除、条件、日志、命中条件、所有位置、跳源码、复制、标记、批量启停/删除标记、按当前文件过滤、函数断点、异常过滤器。
+- **Output**：切换输出会话、跳转到 `path:line`、过滤、清空、复制当前行、复制全部可见输出。
 - **REPL**：清空转录（REPL 是文本输入框，`a`/`?`/`q` 都作为输入字符）。
 
 面板**有焦点**时底部会多一行键位提示（没焦点就不占那一行）。
@@ -164,9 +165,9 @@ REPL 页是唯一例外：可打印字符归输入框，`Tab` 补全、`Enter` �
 | 切换布局 | `:dapui-layout [full\|compact\|console]` |
 | 调整尺寸 | `:dapui-resize tree\|bottom <列/行>`（同时写入布局文件） |
 | 动作菜单 / 帮助 | `:dapui-menu`（按当前焦点/页生成） / `:dapui-help` |
-| 变量树动作 | `:dapui-watch` / `:dapui-set-value` / `:dapui-edit-watch` / `:dapui-delete-watch` / `:dapui-data-breakpoint` / `:dapui-copy-value` / `:dapui-collapse-all` |
-| 断点动作 | `:dapui-breakpoint-toggle` / `-delete` / `-condition` / `-log` / `-hit` / `-locations` / `-open` / `-copy` |
-| Output 动作 | `:dapui-output-filter` / `:dapui-output-clear` / `:dapui-output-copy` / `:dapui-output-copy-all` |
+| 变量树动作 | `:dapui-watch` / `:dapui-set-value` / `:dapui-edit-watch` / `:dapui-delete-watch` / `:dapui-data-breakpoint` / `:dapui-copy-value` / `:dapui-copy-subtree` / `:dapui-expand-branch` / `:dapui-clear-failed-watches` / `:dapui-collapse-all` |
+| 断点动作 | `:dapui-breakpoint-toggle` / `-delete` / `-condition` / `-log` / `-hit` / `-locations` / `-open` / `-copy` / `-mark` / `-toggle-marked` / `-delete-marked` / `-filter-file` |
+| Output 动作 | `:dapui-output-open` / `:dapui-output-filter` / `:dapui-output-clear` / `:dapui-output-copy` / `:dapui-output-copy-all` |
 | 变量排序 | `:dapui-sort-variables [none\|name\|value\|type]`（省略 = 循环） |
 | 模块 / 源码 | `:dapui-modules` / `:dapui-loaded-sources`（adapter 支持时） |
 | 反汇编 / 内存 | `:dapui-disassemble [address]` / `:dapui-memory [address] [count]`（adapter 支持时） |
@@ -555,7 +556,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
-底部页      Output(流式构建/程序输出·默认 · / 文本过滤 · a 菜单：会话过滤/清空/复制) · REPL(补全/历史/多行/C-l) · Breakpoints(a 菜单：增删/条件/日志/命中/位置/异常 · Enter 跳转)
+底部页      Output(流式构建/程序输出·默认 · / 文本过滤 · Enter 跳源码 · a 菜单：会话过滤/清空/复制) · REPL(补全/历史/多行/C-l) · Breakpoints(m 标记 / a 菜单：增删/条件/日志/命中/位置/批量/文件过滤/异常 · Enter 跳转)
 提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表 :keys(picker) / :keys-buffer
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"

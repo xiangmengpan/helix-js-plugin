@@ -2271,7 +2271,15 @@ test('命令齐了:dapui / dapui-repl / dapui-output / dapui-breakpoints / dapui
     'dapui-watch',
     'dapui-set-value',
     'dapui-copy-value',
+    'dapui-copy-subtree',
+    'dapui-expand-branch',
+    'dapui-clear-failed-watches',
     'dapui-breakpoint-toggle',
+    'dapui-breakpoint-mark',
+    'dapui-breakpoint-toggle-marked',
+    'dapui-breakpoint-delete-marked',
+    'dapui-breakpoint-filter-file',
+    'dapui-output-open',
     'dapui-breakpoint-condition',
     'dapui-output-filter',
     'dapui-output-copy-all',
@@ -3444,6 +3452,27 @@ test('彻底模式：? 交给核心 debug-help', () => {
   assert.deepEqual(calls.ran, ['debug-help', 'debug-help']);
 });
 
+test('监视求值回包不再全量 flatten', async () => {
+  const { calls, api } = load({
+    cfg: { open_on: 'off', max_depth: 2 },
+    sessions: () => [stopped],
+    frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
+    scopes: () => [{ name: 'Locals', variablesReference: 77 }],
+    variables: () => [],
+    eval: () => ({ result: '1', type: 'int' }),
+  });
+  api.T.watches = ['x'];
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  await tick();
+  const group = api.T.roots.find((r) => r.id === 'watches');
+  const before = api.T.rebuilds;
+  api.refresh_watches(group);
+  await tick();
+  assert.equal(api.T.rebuilds, before, '监视 eval 回包只改字段，不应重建树');
+});
+
 test('彻底模式：作用域只声明导航键，不碰全局调试键', () => {
   const scopes = {};
   const keymap = {
@@ -3458,7 +3487,7 @@ test('彻底模式：作用域只声明导航键，不碰全局调试键', () =>
     'Tab', 'Up', 'a', 'g', 'h', 'j', 'k', 'l', 'q',
   ].sort());
   assert.deepEqual(scopes['dapui.bottom'], [
-    '/', '?', 'Down', 'Enter', 'G', 'S-Tab', 'Tab', 'Up', 'a', 'g', 'j', 'k', 'q',
+    '/', '?', 'Down', 'Enter', 'G', 'S-Tab', 'Tab', 'Up', 'a', 'g', 'j', 'k', 'm', 'q',
   ].sort());
   const coreDebug = new Set(['n', 's', 'o', 'c', 'p', 'b', 'e', 'E', 'v', 't', 'f', 'S', 'r', 'T', 'D', 'K', 'R']);
   for (const name of ['dapui', 'dapui.bottom']) {
@@ -3466,4 +3495,112 @@ test('彻底模式：作用域只声明导航键，不碰全局调试键', () =>
       assert.ok(!coreDebug.has(k), `${name} 不应覆盖全局调试键 ${k}`);
     }
   }
+});
+
+// ── P1：树/输出/断点批量 ──
+
+test('copy-subtree：复制整棵子树（带缩进/值/类型）', () => {
+  const { calls, api } = load({ cfg: {} });
+  const grand = { id: 'g', depth: 2, label: 'z', value: '3', type: 'int' };
+  const child = {
+    id: 'c', depth: 1, label: 'x', value: '1', type: 'int', children: [grand], expanded: true,
+  };
+  const root = {
+    id: 'r', depth: 0, label: 'obj', value: '{...}', type: 'Point', children: [child], expanded: true,
+  };
+  api.T.nodes = [root, child, grand];
+  api.T.cursor = 0;
+  calls.commands['dapui-copy-subtree']();
+  assert.equal(
+    calls.regs.at(-1),
+    'obj = {...} : Point\n  x = 1 : int\n    z = 3 : int',
+  );
+});
+
+test('expand-branch：递归展开已加载后代', () => {
+  const { calls, api } = load({ cfg: {} });
+  const grand = { id: 'g', depth: 2, label: 'z', value: '3' };
+  const child = {
+    id: 'c', depth: 1, label: 'x', value: '1', loaded: true, expandable: true,
+    expanded: false, children: [grand],
+  };
+  const root = {
+    id: 'r', depth: 0, label: 'obj', value: '', loaded: true, expandable: true,
+    expanded: false, children: [child],
+  };
+  api.T.nodes = [root];
+  api.T.cursor = 0;
+  calls.commands['dapui-expand-branch']();
+  assert.deepEqual(api.T.nodes.map((n) => n.label), ['obj', 'x', 'z']);
+});
+
+test('clear-failed-watches：只删失败项', () => {
+  const { calls, api } = load({ cfg: {}, sessions: () => [] });
+  api.T.watches = ['bad', 'ok'];
+  api.T.roots = [
+    {
+      id: 'watches', depth: 0, expanded: true, children: [
+        { id: 'w0', depth: 1, kind: 'var', is_watch: true, label: 'bad', error: true },
+        { id: 'w1', depth: 1, kind: 'var', is_watch: true, label: 'ok' },
+      ],
+    },
+  ];
+  calls.commands['dapui-clear-failed-watches']();
+  assert.deepEqual(api.T.watches, ['ok']);
+});
+
+test('Output：Enter/命令跳转到 path:line', () => {
+  const { calls, api } = load({ cfg: {}, sessions: () => [stopped] });
+  api.B.tab = 'output';
+  api.B.output = [{ id: 1, text: 'error at /tmp/a.c:4:7' }];
+  api.B.scroll = 0;
+  assert.equal(api.key_bottom({ name: 'Enter' }), 'handled');
+  assert.deepEqual(calls.opened.at(-1), ['/tmp/a.c', { row: 3, col: 6 }]);
+  api.B.output = [{ id: 1, text: 'main (/tmp/b.c:12)' }];
+  calls.commands['dapui-output-open']();
+  assert.deepEqual(calls.opened.at(-1), ['/tmp/b.c', { row: 11, col: 0 }]);
+});
+
+test('断点页：m 标记 + 批量启停/删除', async () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    breakpoints: [
+      { path: '/tmp/a.c', line: 1, verified: true },
+      { path: '/tmp/a.c', line: 3, verified: true },
+    ],
+  });
+  api.open_bottom('breakpoints');
+  api.key_breakpoints({ name: 'm' });
+  api.key_breakpoints({ name: 'j' });
+  api.key_breakpoints({ name: 'm' });
+  assert.equal(api.B.bp_marks.size, 2);
+  calls.commands['dapui-breakpoint-toggle-marked']();
+  await tick();
+  assert.equal(calls.setbp.length, 2, '两个标记断点都应重发');
+  assert.deepEqual(calls.setbp.map((x) => x[2].enabled), [false, false]);
+  calls.commands['dapui-breakpoint-delete-marked']();
+  await tick();
+  assert.equal(calls.rmbp.length, 2, '两个标记断点都应删除');
+  assert.equal(api.B.bp_marks.size, 0);
+});
+
+test('断点页：按当前文件过滤', () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    current_doc: { path: '/tmp/a.c' },
+    breakpoints: [
+      { path: '/tmp/a.c', line: 1, verified: true },
+      { path: '/tmp/b.c', line: 2, verified: true },
+    ],
+  });
+  api.open_bottom('breakpoints');
+  assert.equal(api.bp_visible_list().length, 2);
+  calls.commands['dapui-breakpoint-filter-file']();
+  assert.equal(api.B.bp_filter, '/tmp/a.c');
+  assert.deepEqual(api.bp_visible_list().map((b) => b.path), ['/tmp/a.c']);
+  calls.commands['dapui-breakpoint-filter-file']();
+  assert.equal(api.B.bp_filter, null);
+  assert.equal(api.bp_visible_list().length, 2);
 });

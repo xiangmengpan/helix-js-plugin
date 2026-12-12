@@ -688,8 +688,12 @@ const B = {
   out_filter: "",
   /** Output 会话过滤（null = 全部；否则只看该 sid + 全局构建输出） */
   out_session: null,
-  /** 断点 tab 的光标（在 `bp_list()` 里的下标） */
+  /** 断点 tab 的光标（在可见断点列表里的下标） */
   bp_cursor: 0,
+  /** 批量操作：被标记的断点 key（`bp_key`） */
+  bp_marks: new Set(),
+  /** 只看某个文件的断点（null = 全部） */
+  bp_filter: null,
 };
 
 /**
@@ -1591,6 +1595,11 @@ function expand_node(node, auto_depth) {
       node.expanded = true;
       node.loading = false;
       refresh_visible(node);
+      if (node.expand_branch_after_load) {
+        delete node.expand_branch_after_load;
+        expand_loaded_tree(node);
+        refresh_visible(node);
+      }
       // 变量进缓存 ⇒ 行尾内联值可能变了（`a=2 b=3`），立刻重画
       apply_inline_values();
       if (auto_depth > 0) {
@@ -2037,8 +2046,7 @@ function refresh_watches(parent) {
         nodes[i].value = "?";
         nodes[i].hint = short_err(e);
         nodes[i].error = true;
-      })
-      .then(() => flatten());
+      });
   });
 }
 
@@ -2081,6 +2089,7 @@ const BOTTOM_KEYS = {
   g: { action: "top", desc: "到顶", desc_en: "top" },
   G: { action: "bottom", desc: "到底", desc_en: "bottom" },
   Enter: { action: "activate", desc: "激活（断点页 = 跳源码）", desc_en: "activate (breakpoints = open source)" },
+  m: { action: "mark", desc: "标记断点（批量操作）", desc_en: "mark breakpoint for batch actions" },
   "/": { action: "filter", desc: "过滤当前页", desc_en: "filter current page" },
   a: { action: "menu", desc: "动作菜单", desc_en: "actions menu" },
   "?": { action: "help", desc: "面板键位帮助", desc_en: "panel key help" },
@@ -2122,7 +2131,7 @@ function scope_action(name, key) {
   const bottom = {
     q: "close", Tab: "next-page", "S-Tab": "prev-page",
     Up: "up", k: "up", Down: "down", j: "down", g: "top", G: "bottom",
-    Enter: "activate", "/": "filter", a: "menu", "?": "help",
+    Enter: "activate", m: "mark", "/": "filter", a: "menu", "?": "help",
   };
   return (name === BOTTOM_SCOPE ? bottom : tree)[nm] || null;
 }
@@ -2135,12 +2144,77 @@ function bottom_scope_action(key) {
   return scope_action(BOTTOM_SCOPE, key);
 }
 
+/** 监视组里的节点（失败状态只存在于节点上，不在 `T.watches` 表达式里）。 */
+function watch_group_nodes() {
+  const group = (T.roots || []).find((r) => r.id === "watches");
+  return (group && group.children) || [];
+}
+
+/** 递归展开**已经加载/缓存**的后代；没有缓存的节点不在这里发请求（避免一次展开风暴）。 */
+function expand_loaded_tree(node) {
+  if (!node || !node.expandable) return;
+  if (!node.loaded && !T.cache[node.id]) return;
+  node.expanded = true;
+  const kids = node.children || T.cache[node.id] || [];
+  for (const c of kids) {
+    if (c && c.expandable && !c.more) expand_loaded_tree(c);
+  }
+}
+
+/** 变量子树文本（复制用）：缩进表示层级，值/类型都带上。 */
+function subtree_text(node, indent, out) {
+  const pad = indent || "";
+  const lines = out || [];
+  if (!node) return lines;
+  const value = node.value === null || node.value === undefined ? "" : String(node.value);
+  const type = node.type ? ` : ${node.type}` : "";
+  lines.push(`${pad}${node.label || "?"}${value ? " = " + value : ""}${type}`);
+  for (const c of node.children || []) {
+    if (!c || c.more || c.error || c.kind === "note") continue;
+    subtree_text(c, pad + "  ", lines);
+  }
+  return lines;
+}
+
 /** 树里所有“业务动作”的唯一实现；`a` 菜单和 `:dapui-*` 命令都走这里。 */
 function tree_action(action, doc) {
   switch (action) {
     case "watch":
       add_watch(doc);
       return "handled";
+    case "copy-subtree": {
+      const node = T.nodes[T.cursor];
+      if (!node) return say("请选中一个节点");
+      const text = subtree_text(node).join("\n");
+      if (!text) return say("没有可复制的内容");
+      helix.set_register(text);
+      say(`已复制 ${node.label} 子树（${text.split("\n").length} 行）`);
+      return "handled";
+    }
+    case "expand-branch": {
+      const node = T.nodes[T.cursor];
+      if (!node || !node.expandable) return say("这个节点不可展开");
+      if (!node.loaded && !T.cache[node.id]) {
+        node.expand_branch_after_load = true;
+        expand_node(node, 0);
+        return "handled";
+      }
+      expand_loaded_tree(node);
+      refresh_visible(node);
+      return "handled";
+    }
+    case "clear-failed-watches": {
+      const failed = watch_group_nodes()
+        .filter((n) => n.is_watch && n.error)
+        .map((n) => n.label);
+      if (failed.length === 0) return say("没有失败的监视表达式");
+      const drop = new Set(failed);
+      T.watches = T.watches.filter((w) => !drop.has(w));
+      watches_save();
+      load_roots();
+      say(`已删除 ${failed.length} 个失败的监视`);
+      return "handled";
+    }
     case "data-breakpoint":
       toggle_data_breakpoint(T.nodes[T.cursor]);
       return "handled";
@@ -3698,9 +3772,10 @@ function bp_spans(b, cols, selected) {
   const disabled_style = theme_style("dap.breakpoint.disabled", "ui.virtual");
   const base = selected ? "ui.selection" : disabled ? disabled_style : null;
   const dim = selected ? "ui.selection" : "ui.virtual";
+  const marked = B.bp_marks && B.bp_marks.has(bp_key(b));
   const spans = [
     {
-      text: " " + p.mark + " ",
+      text: (marked ? "*" : " ") + p.mark + " ",
       style: selected
         ? "ui.selection"
         : disabled
@@ -3916,9 +3991,12 @@ function render_bottom(focus, ctx) {
       });
     }
   } else if (B.tab === "breakpoints") {
-    const list = bp_list();
+    const list = bp_visible_list();
     if (list.length === 0) {
-      helix.draw.text(0, 2, "(没有断点：在编辑器里按 F9 / <space>G b 打一个)", { style: "ui.virtual" });
+      const msg = B.bp_filter
+        ? `(当前文件没有断点；:dapui-breakpoint-filter-file 可切回全部)`
+        : "(没有断点：在编辑器里按 F9 / <space>G b 打一个)";
+      helix.draw.text(0, 2, msg, { style: "ui.virtual" });
     } else {
       if (B.bp_cursor >= list.length) B.bp_cursor = Math.max(0, list.length - 1);
       const top = Math.min(
@@ -3933,7 +4011,7 @@ function render_bottom(focus, ctx) {
         });
       }
     }
-    helix.draw.text(0, h - 1, helix.text.truncate(" j/k 移动 · Enter 跳源码 · a 动作 · ? 帮助 · q 关 · Esc 回编辑器", w), {
+    helix.draw.text(0, h - 1, helix.text.truncate(" j/k 移动 · m 标记 · Enter 跳源码 · a 动作 · ? 帮助 · q 关", w), {
       style: "ui.help",
     });
   } else {
@@ -4147,17 +4225,94 @@ function open_breakpoint_locations(path, row) {
     .catch((e) => say("查询断点位置失败: " + err_msg(e)));
 }
 
+/** 断点身份：批量标记跨重新排序仍然稳定。 */
+function bp_key(b) {
+  if (!b) return "";
+  if (b.kind === "file") return `f:${b.path}:${b.line}:${b.column || 0}`;
+  if (b.kind === "function") return `fn:${b.name}`;
+  if (b.kind === "data") return `d:${b.dataId}`;
+  if (b.kind === "instruction") return `i:${b.address}`;
+  return "";
+}
+
+/** 断点页当前可见列表（可按当前文件过滤）。 */
+function bp_visible_list() {
+  const list = bp_list();
+  if (!B.bp_filter) return list;
+  return list.filter((b) => b.kind === "file" && b.path === B.bp_filter);
+}
+
 /** 断点页的“当前项”；所有断点业务动作都从这里取，菜单/命令共用。 */
 function bp_current() {
-  const list = bp_list();
+  const list = bp_visible_list();
   if (B.bp_cursor >= list.length) B.bp_cursor = Math.max(0, list.length - 1);
   return list[B.bp_cursor] || null;
+}
+
+/** 当前可见且被标记的断点。 */
+function bp_marked() {
+  return bp_visible_list().filter((b) => B.bp_marks.has(bp_key(b)));
+}
+
+/** 批量启停：只对文件断点有效；其它类型会被 `bp_action("toggle")` 提示跳过。 */
+function bp_batch_toggle() {
+  const list = bp_marked();
+  if (list.length === 0) return say("没有标记的断点（断点页按 m 标记）");
+  for (const b of list) {
+    const idx = bp_visible_list().findIndex((x) => bp_key(x) === bp_key(b));
+    if (idx < 0) continue;
+    B.bp_cursor = idx;
+    bp_action("toggle");
+  }
+  say(`已切换 ${list.length} 个标记断点`);
+  return "handled";
+}
+
+/** 批量删除标记断点；逐个走同一套删除逻辑（文件断点会异步回包）。 */
+function bp_batch_delete() {
+  const keys = bp_marked().map(bp_key);
+  if (keys.length === 0) return say("没有标记的断点（断点页按 m 标记）");
+  for (const key of keys) {
+    const idx = bp_visible_list().findIndex((x) => bp_key(x) === key);
+    if (idx < 0) continue;
+    B.bp_cursor = idx;
+    bp_action("delete");
+  }
+  B.bp_marks.clear();
+  say(`已删除 ${keys.length} 个标记断点`);
+  return "handled";
 }
 
 /** 断点页业务动作的唯一实现；`a` 菜单和 `:dapui-breakpoint-*` 命令都走这里。 */
 function bp_action(action) {
   const b = bp_current();
   switch (action) {
+    case "mark": {
+      if (!b) return say("没有断点");
+      const key = bp_key(b);
+      if (B.bp_marks.has(key)) B.bp_marks.delete(key);
+      else B.bp_marks.add(key);
+      say(`${B.bp_marks.has(key) ? "已标记" : "已取消标记"} ${b.name || b.path || ""}`);
+      return "handled";
+    }
+    case "clear-marks":
+      B.bp_marks.clear();
+      say("已清除断点标记");
+      return "handled";
+    case "toggle-marked":
+      return bp_batch_toggle();
+    case "delete-marked":
+      return bp_batch_delete();
+    case "filter-file": {
+      const doc = active_doc_path();
+      if (!doc) return say("当前文档没有本地路径");
+      const path = doc.path;
+      B.bp_filter = B.bp_filter === path ? null : path;
+      B.bp_marks.clear();
+      B.bp_cursor = 0;
+      say(B.bp_filter ? `只看 ${short_path(path)} 的断点` : "显示全部断点");
+      return "handled";
+    }
     case "add-function":
       ask_text("函数断点", "", (v) => {
         const name = String(v || "").trim();
@@ -4234,7 +4389,7 @@ function bp_action(action) {
         if (spec >= 0) DATA_BP_SPECS.splice(spec, 1);
         breakpoints_save();
         data_bp_apply(sid, list, `已删数据断点 ${b.name}`);
-        const left = bp_list().length;
+        const left = bp_visible_list().length;
         if (B.bp_cursor >= left) B.bp_cursor = Math.max(0, left - 1);
         return "handled";
       }
@@ -4248,7 +4403,7 @@ function bp_action(action) {
         if (at >= 0) INSTR_BP_SPECS.splice(at, 1);
         breakpoints_save();
         send_instruction_breakpoints(session, `已删指令断点 ${b.address}`);
-        const left = bp_list().length;
+        const left = bp_visible_list().length;
         if (B.bp_cursor >= left) B.bp_cursor = Math.max(0, left - 1);
         return "handled";
       }
@@ -4257,7 +4412,7 @@ function bp_action(action) {
         if (at >= 0) T.fnBreakpoints.splice(at, 1);
         breakpoints_save();
         send_function_breakpoints(true);
-        const left = bp_list().length;
+        const left = bp_visible_list().length;
         if (B.bp_cursor >= left) B.bp_cursor = Math.max(0, left - 1);
         say(`已删函数断点 ${b.name}`);
         return "handled";
@@ -4265,7 +4420,7 @@ function bp_action(action) {
       helix.dap
         .remove_breakpoint(b.path, b.line)
         .then(() => {
-          const left = bp_list().length;
+          const left = bp_visible_list().length;
           if (B.bp_cursor >= left) B.bp_cursor = Math.max(0, left - 1);
           say(`已删 ${short_path(b.path)}:${b.line + 1}`);
         })
@@ -4353,22 +4508,45 @@ function key_breakpoints(key) {
       B.bp_cursor = Math.max(0, B.bp_cursor - 1);
       return "handled";
     case "down":
-      B.bp_cursor = Math.min(Math.max(0, bp_list().length - 1), B.bp_cursor + 1);
+      B.bp_cursor = Math.min(Math.max(0, bp_visible_list().length - 1), B.bp_cursor + 1);
       return "handled";
     case "top":
       B.bp_cursor = 0;
       return "handled";
     case "bottom":
-      B.bp_cursor = Math.max(0, bp_list().length - 1);
+      B.bp_cursor = Math.max(0, bp_visible_list().length - 1);
       return "handled";
     case "activate":
       return bp_action("open");
+    case "mark":
+      return bp_action("mark");
     case "filter":
-      say("断点页暂不支持过滤");
-      return "handled";
+      return bp_action("filter-file");
     default:
       return "ignore";
   }
+}
+
+/** 当前 Output 行（与 `y` 复制的行同一个定位）。 */
+function output_current_entry() {
+  const out = output_view();
+  const idx = Math.max(0, out.length - 1 - B.scroll);
+  return out[idx] || null;
+}
+
+/** 从一行输出里找 `path:line[:col]` / `path(line[,col])`。 */
+function output_jump_target(text) {
+  const s = String(text || "");
+  let m = s.match(/((?:[A-Za-z]:)?[^\s:()\[\]]+):(\d+)(?::(\d+))?/);
+  if (!m) m = s.match(/([^\s()]+)\((\d+)(?:,(\d+))?\)/);
+  if (!m) return null;
+  const row = Number(m[2]);
+  if (!Number.isFinite(row) || row <= 0) return null;
+  return {
+    path: m[1],
+    row: row - 1,
+    col: m[3] ? Math.max(0, Number(m[3]) - 1) : 0,
+  };
 }
 
 /** Output 页业务动作；`a` 菜单和 `:dapui-output-*` 命令共用。 */
@@ -4405,6 +4583,14 @@ function output_action(action) {
       if (out.length === 0) return say("没有可复制的输出");
       helix.set_register(out.map(output_line_text).join("\n"));
       say(`已复制 ${out.length} 行输出`);
+      return "handled";
+    }
+    case "open": {
+      const line = output_current_entry();
+      if (!line) return say("没有可跳转的输出行");
+      const target = output_jump_target(line.text);
+      if (!target) return say("这一行没有 path:line");
+      helix.open_file(target.path, { row: target.row, col: target.col });
       return "handled";
     }
     default:
@@ -4527,6 +4713,8 @@ function key_bottom(key) {
       return "handled";
     case "filter":
       return output_action("filter");
+    case "activate":
+      return output_action("open");
     default:
       return "ignore";
   }
@@ -4544,10 +4732,21 @@ function menu_items(where) {
         { label: "编辑日志消息", value: "dapui-breakpoint-log" },
         { label: "编辑命中条件", value: "dapui-breakpoint-hit" },
         { label: "复制位置/名字", value: "dapui-breakpoint-copy" },
+        { label: "标记/取消标记当前断点", value: "dapui-breakpoint-mark" },
         { label: "添加函数断点", value: "dapui-function-breakpoint" },
         { label: "异常断点过滤器", value: "dapui-exception-filters" },
         { label: "异常过滤器图形编辑", value: "dapui-exception-editor" },
       ];
+      const marked = bp_marked().length;
+      if (marked > 0) {
+        items.push({ label: `启用/禁用标记的 ${marked} 个断点`, value: "dapui-breakpoint-toggle-marked" });
+        items.push({ label: `删除标记的 ${marked} 个断点`, value: "dapui-breakpoint-delete-marked" });
+        items.push({ label: "清除断点标记", value: "dapui-breakpoint-clear-marks" });
+      }
+      items.push({
+        label: B.bp_filter ? "显示全部断点" : "只看当前文件断点",
+        value: "dapui-breakpoint-filter-file",
+      });
       if (b && b.kind === "file") {
         items.push({ label: "断点所有位置", value: "dapui-breakpoint-locations" });
         items.push({ label: "跳转到源码", value: "dapui-breakpoint-open" });
@@ -4557,6 +4756,7 @@ function menu_items(where) {
     if (B.tab === "output") {
       return [
         { label: "切换输出会话", value: "dapui-output-session" },
+        { label: "跳转到源码位置", value: "dapui-output-open" },
         { label: "过滤输出", value: "dapui-output-filter" },
         { label: "清空输出", value: "dapui-output-clear" },
         { label: "复制当前行", value: "dapui-output-copy" },
@@ -4581,10 +4781,15 @@ function menu_items(where) {
     items.push({ label: "数据断点", value: "dapui-data-breakpoint" });
   }
   if (node) items.push({ label: "复制值/位置", value: "dapui-copy-value" });
+  if (node) items.push({ label: "复制整棵子树", value: "dapui-copy-subtree" });
+  if (node && node.expandable) items.push({ label: "展开已加载分支", value: "dapui-expand-branch" });
   if (node && node.frame) items.push({ label: "预览栈帧源码", value: "dapui-preview-frame" });
   items.push({ label: "过滤变量", value: "dapui-search" });
   items.push({ label: "全部折叠", value: "dapui-collapse-all" });
   if (T.watches.length > 0) items.push({ label: "清空监视", value: "dapui-clear-watches" });
+  if (watch_group_nodes().some((n) => n.is_watch && n.error)) {
+    items.push({ label: "只删失败的监视", value: "dapui-clear-failed-watches" });
+  }
   if (caps.modules) items.push({ label: "已加载模块", value: "dapui-modules" });
   if (caps.loadedSources) items.push({ label: "已加载源码", value: "dapui-loaded-sources" });
   if (caps.disassemble) items.push({ label: "反汇编当前帧", value: "dapui-disassemble" });
@@ -5577,6 +5782,21 @@ helix.register_command(
   "复制当前变量值/栈帧位置",
 );
 helix.register_command(
+  "dapui-copy-subtree",
+  () => tree_command("copy-subtree", "请选中一个节点"),
+  "复制当前变量子树（缩进文本）",
+);
+helix.register_command(
+  "dapui-expand-branch",
+  () => tree_command("expand-branch", "这个节点不可展开"),
+  "展开当前分支里已经加载的节点",
+);
+helix.register_command(
+  "dapui-clear-failed-watches",
+  () => tree_action("clear-failed-watches"),
+  "只删除求值失败的监视表达式",
+);
+helix.register_command(
   "dapui-preview-frame",
   () => tree_action("preview-frame"),
   "预览当前栈帧源码位置",
@@ -5640,6 +5860,31 @@ helix.register_command(
   "复制当前断点的位置/名字",
 );
 helix.register_command(
+  "dapui-breakpoint-mark",
+  () => bp_action("mark"),
+  "标记/取消标记当前断点（批量操作）",
+);
+helix.register_command(
+  "dapui-breakpoint-toggle-marked",
+  () => bp_action("toggle-marked"),
+  "启用/禁用所有标记断点",
+);
+helix.register_command(
+  "dapui-breakpoint-delete-marked",
+  () => bp_action("delete-marked"),
+  "删除所有标记断点",
+);
+helix.register_command(
+  "dapui-breakpoint-clear-marks",
+  () => bp_action("clear-marks"),
+  "清除所有断点标记",
+);
+helix.register_command(
+  "dapui-breakpoint-filter-file",
+  () => bp_action("filter-file"),
+  "只看/显示全部：按当前文件过滤断点页",
+);
+helix.register_command(
   "dapui-exception-filters",
   () => bp_action("exception-filters"),
   "选择异常断点过滤器",
@@ -5650,6 +5895,11 @@ helix.register_command(
   "图形化编辑异常过滤器与条件",
 );
 
+helix.register_command(
+  "dapui-output-open",
+  () => output_action("open"),
+  "跳转到当前输出行里的 path:line",
+);
 helix.register_command(
   "dapui-output-filter",
   () => output_action("filter"),
@@ -5754,6 +6004,9 @@ helix.export({
   toggle_data_breakpoint,
   data_bps_for,
   data_specs_for,
+  bp_key,
+  bp_visible_list,
+  bp_marked,
   instr_specs_for,
   toggle_instruction_breakpoint,
   restore_instruction_breakpoints,
