@@ -41,10 +41,21 @@ helix.define_config("dapui", {
     options: ["en", "zh-CN"],
     doc: "树里的分组名语言（Watches/Locals/Globals… vs 监视/局部/全局…）",
   },
+  status_style: {
+    type: "enum",
+    default: "full",
+    options: ["full", "compact"],
+    doc: "状态栏调试段：full=文件:行 函数 · 线程 · 停止原因 / compact=只显示会话+线程",
+  },
   persist_watches: {
     type: "boolean",
     default: false,
     doc: "把监视表达式按**工作区**存盘（默认关：只在本次运行内有效，重启 hx 就清空）",
+  },
+  persist_breakpoints: {
+    type: "boolean",
+    default: true,
+    doc: "把断点（含条件/命中/日志/启用状态）存到工作区 .helix/breakpoints.json",
   },
   just_my_code: {
     type: "boolean",
@@ -284,6 +295,8 @@ const T = {
   ctx: null,
   /** 最近一次停止的原因（`step` / `breakpoint` / `exception` …），just-my-code 用 */
   lastStopReason: "",
+  /** 最近一次停止的附加说明（DAP `stopped.text`，异常/断点命中时可能有） */
+  lastStopText: "",
   /** 监视表达式(跨停止保留,只在本进程内) */
   watches: [],
   /** 变量树过滤串（`/` 设置；空 = 不过滤） */
@@ -322,6 +335,8 @@ const B = {
   follow: true,
   /** Output 页滚动偏移（0 = 跟随尾部）；显式初始化，避免空页按 k 得到 NaN */
   scroll: 0,
+  /** Output 过滤串（空 = 不过滤） */
+  out_filter: "",
   /** 断点 tab 的光标（在 `bp_list()` 里的下标） */
   bp_cursor: 0,
 };
@@ -706,6 +721,8 @@ function load_roots(opts) {
           ? `${short_path(f.source)}:${f.line + 1}`
           : L().noSource,
         frame: f.id,
+        source: f.source || null,
+        line: f.line || 0,
         expandable: true,
         expanded: false,
       });
@@ -1444,6 +1461,8 @@ const TREE_KEYS = {
   y: { action: "yank", desc: "复制值 / 帧位置" },
   d: { action: "delete-watch", desc: "删掉这条监视" },
   e: { action: "edit-value", desc: "改变量值" },
+  E: { action: "edit-watch", desc: "编辑当前监视表达式" },
+  P: { action: "preview-frame", desc: "预览栈帧源码位置" },
 };
 if (helix.keymap && helix.keymap.scope) {
   helix.keymap.scope(SCOPE, {
@@ -1475,12 +1494,76 @@ function tree_scope_action(key) {
     g: "top", G: "bottom", Tab: "next-section", "S-Tab": "prev-section",
     w: "watch", W: "clear-watches",
     "/": "search", n: "next-match", N: "prev-match", y: "yank",
-    d: "delete-watch", e: "edit-value",
+    d: "delete-watch", e: "edit-value", E: "edit-watch", P: "preview-frame",
   };
   return byName[nm] || null;
 }
 
+/** 栈帧源码预览：只读浮层，不离开当前调试位置。 */
+function preview_frame(node) {
+  if (!node || node.kind !== "frame" || !node.source) return say("这个栈帧没有源码位置");
+  let text = "";
+  try {
+    if (typeof helix.read_file !== "function") return say("当前版本没有 read_file");
+    text = helix.read_file(node.source);
+  } catch (e) {
+    return say("读不到源码: " + err_msg(e));
+  }
+  const all = String(text).split("\n");
+  const at = Math.max(0, Number(node.line) || 0);
+  const from = Math.max(0, at - 4);
+  const to = Math.min(all.length, at + 7);
+  const lines = all.slice(from, to).map((line, i) => {
+    const n = from + i;
+    return `${n === at ? ">" : " "} ${String(n + 1).padStart(4)}  ${line}`;
+  });
+  let id = 0;
+  id = helix.open_popup({
+    render: () =>
+      helix.el("col", [
+        helix.el("text", `${short_path(node.source)}:${at + 1}`, { style: "ui.text" }),
+        ...lines.map((line) => helix.el("text", line)),
+        helix.el("text", "Esc 关闭", { style: "ui.help" }),
+      ], { border: "round", title: " frame " }),
+    onKey: (k) => (k.name === "Esc" || k.name === "q" ? "close" : "handled"),
+  });
+  return "handled";
+}
+
+/** F6：编辑器 → 树 → 底 → 编辑器。没有面板时按会话状态决定是否补开。 */
+function focus_cycle() {
+  if (FOCUS.where === "tree") {
+    if (B.panel_id !== null) {
+      helix.pane.focus_panel(B.panel_id);
+      note_focus("bottom");
+      return "handled";
+    }
+    return focus_editor();
+  }
+  if (FOCUS.where === "bottom") {
+    return focus_editor();
+  }
+  if (T.panel_id !== null) {
+    helix.pane.focus_panel(T.panel_id);
+    note_focus("tree");
+    return "handled";
+  }
+  if (B.panel_id !== null) {
+    helix.pane.focus_panel(B.panel_id);
+    note_focus("bottom");
+    return "handled";
+  }
+  if (!has_session()) {
+    say("没有调试会话；F5 启动");
+    return "handled";
+  }
+  open_tree();
+  note_focus("tree");
+  return "handled";
+}
+
 function key_tree(key, doc) {
+  if (key.name === "F6") return focus_cycle();
   if (key.ctrl || key.alt) {
     if (is_focus_editor_key(key)) return focus_editor();
     return "ignore";
@@ -1579,6 +1662,22 @@ function key_tree(key, doc) {
       say(`已复制 ${node.label} = ${text}`);
       return "handled";
     }
+    case "preview-frame":
+      return preview_frame(T.nodes[T.cursor]);
+    case "edit-watch": {
+      const node = T.nodes[T.cursor];
+      const idx = node && /^w\d+$/.test(node.id) ? Number(node.id.slice(1)) : -1;
+      if (idx < 0) return say("请选中一条监视表达式");
+      ask_text(`编辑监视 #${idx + 1}`, T.watches[idx], (v) => {
+        const next = String(v || "").trim();
+        if (!next) return say("监视表达式不能为空");
+        if (T.watches.includes(next) && T.watches[idx] !== next) return say("监视表达式已存在");
+        T.watches[idx] = next;
+        watches_save();
+        load_roots({ keep: { thread: T.ctx && T.ctx.thread, frame: T.ctx && T.ctx.frame } });
+      });
+      return "handled";
+    }
     case "delete-watch": {
       const node = T.nodes[T.cursor];
       const idx = node && /^w\d+$/.test(node.id) ? Number(node.id.slice(1)) : -1;
@@ -1609,6 +1708,20 @@ function key_tree(key, doc) {
   }
 }
 
+/** 右栏宽度：保留至少 60 列给编辑器；小屏自动收窄。 */
+function tree_width() {
+  const want = num("panel_size", 34);
+  let vw = 120;
+  try {
+    const vp = helix.viewport ? helix.viewport() : null;
+    if (vp && vp[0] > 0) vw = vp[0];
+  } catch (e) {
+    /* 拿不到视口就用默认 */
+  }
+  const maxByEditor = Math.max(20, vw - 60);
+  return Math.max(20, Math.min(want, maxByEditor, Math.floor(vw * 0.45)));
+}
+
 function open_tree(auto) {
   if (T.panel_id !== null) {
     helix.pane.focus_panel(T.panel_id);
@@ -1622,7 +1735,7 @@ function open_tree(auto) {
   focus_editor();
   T.panel_id = helix.open_panel({
     side: "right",
-    size: num("panel_size", 34),
+    size: tree_width(),
     // 绑键位作用域（B 阶段）：徽标 `DAPUI` + Esc 兜底（`esc: "blur"`）
     scope: SCOPE,
     // 注意：**不要**写 `rail: true`。rail 是"贴边全高轨道"，全局**只能有一条** ——
@@ -1826,6 +1939,14 @@ function visible_output() {
   return B.output.filter((e) => e.sid === 0 || e.sid === s.id);
 }
 
+/** 当前会话输出再按 `/` 过滤串筛选（大小写不敏感）。 */
+function output_view() {
+  const all = visible_output();
+  const needle = String(B.out_filter || "").trim().toLowerCase();
+  if (!needle) return all;
+  return all.filter((e) => String(e.text || "").toLowerCase().includes(needle));
+}
+
 /**
  * REPL 补全（`completions` 请求；lldb-dap 的 `supportsCompletionsRequest` 为 true）。
  *
@@ -1913,6 +2034,78 @@ function repl_eval() {
     });
 }
 
+// ============================ 断点持久化 ============================
+
+let BP_LOADED = false;
+let BP_LOADING = false;
+
+function bp_store_path() {
+  try {
+    const cwd = String(helix.cwd() || "").replace(/[\\/]+$/, "");
+    return cwd ? cwd + "/.helix/breakpoints.json" : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/** 把当前断点表（含条件/命中/日志/启用状态）写回工作区。 */
+function breakpoints_save() {
+  if (BP_LOADING || !bool_opt("persist_breakpoints", true)) return;
+  const path = bp_store_path();
+  if (!path || typeof helix.write_file !== "function") return;
+  try {
+    const list = (helix.dap.list_breakpoints() || []).map((b) => ({
+      path: b.path,
+      line: b.line,
+      condition: b.condition || null,
+      hit: b.hit || null,
+      log: b.log || null,
+      enabled: b.enabled !== false,
+    }));
+    helix.write_file(path, JSON.stringify(list, null, 2) + "\n");
+  } catch (e) {
+    /* 只读工作区/权限不足：静默，别打断调试 */
+  }
+}
+
+/** 启动时把工作区 `.helix/breakpoints.json` 灌回核心表（无会话时只写本地）。 */
+function breakpoints_load() {
+  if (BP_LOADED) return;
+  BP_LOADED = true;
+  if (!bool_opt("persist_breakpoints", true)) return;
+  const path = bp_store_path();
+  if (!path || typeof helix.read_file !== "function") return;
+  let text = "";
+  try {
+    text = helix.read_file(path);
+  } catch (e) {
+    return; // 文件不存在 = 正常
+  }
+  if (!text.trim()) return;
+  let list = [];
+  try {
+    list = JSON.parse(text);
+  } catch (e) {
+    return;
+  }
+  BP_LOADING = true;
+  try {
+    for (const b of list || []) {
+      if (!b || typeof b.path !== "string") continue;
+      helix.dap.set_breakpoint(b.path, Number(b.line) || 0, {
+        condition: b.condition || null,
+        hit: b.hit || null,
+        log: b.log || null,
+        enabled: b.enabled !== false,
+      });
+    }
+  } catch (e) {
+    /* 单条坏数据不阻塞其余条目 */
+  } finally {
+    BP_LOADING = false;
+  }
+}
+
 // ============================ 断点列表（底部面板的第三个 tab） ============================
 // 为什么不是 Picker:核心合同规定**纯字符键永不交给 picker 的 onKey**(拾字安全阀),
 // 所以 d/c/l 在 picker 里根本收不到。底部面板的 onKey 收全部键 ⇒ 放这里。
@@ -1925,7 +2118,7 @@ function bp_list() {
 /** 断点行 = 若干段样式（图标 / 位置 / 条件 / 日志），由 `render_bp_row` 按列拼。 */
 function bp_parts(b) {
   return {
-    mark: b.verified ? "●" : "◯",
+    mark: b.enabled === false ? "⊘" : b.verified ? "●" : "◯",
     // 路径取**末两段**（`src/a.c`）：既紧凑又能区分同名文件
     where: `${path_tail(b.path, 2)}:${b.line + 1}`,
     cond: b.condition ? b.condition : "",
@@ -1938,10 +2131,14 @@ function bp_parts(b) {
 /** 一行的富文本（各列宽度由整页的最长内容决定 → 逐行对齐）。 */
 function bp_spans(b, cols, selected) {
   const p = bp_parts(b);
-  const base = selected ? "ui.selection" : null;
+  const disabled = b.enabled === false;
+  const base = selected ? "ui.selection" : disabled ? "ui.virtual" : null;
   const dim = selected ? "ui.selection" : "ui.virtual";
   const spans = [
-    { text: " " + p.mark + " ", style: selected ? "ui.selection" : b.verified ? "ui.text" : "error" },
+    {
+      text: " " + p.mark + " ",
+      style: selected ? "ui.selection" : disabled ? "ui.virtual" : b.verified ? "ui.text" : "error",
+    },
     { text: helix.text.pad(p.where, cols.where), style: base },
   ];
   if (p.cond) spans.push({ text: "  条件: " + helix.text.truncate(p.cond, cols.cond), style: dim });
@@ -2153,11 +2350,11 @@ function render_bottom(focus, ctx) {
         });
       }
     }
-    helix.draw.text(0, h - 1, helix.text.truncate("d 删 · c 条件 · l 日志 · h 命中 · e 异常 · Enter 跳转 · Esc 回编辑器", w), {
+    helix.draw.text(0, h - 1, helix.text.truncate("d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · e 异常 · Enter 跳转 · Esc 回编辑器", w), {
       style: "ui.help",
     });
   } else {
-    const out = visible_output();
+    const out = output_view();
     const start = Math.max(0, out.length - body_h - B.scroll);
     const lines = out.slice(start, start + body_h);
     for (let i = 0; i < lines.length; i++) {
@@ -2256,17 +2453,44 @@ function key_breakpoints(key) {
       );
       return "handled";
     }
+    case " ":
+    case "Space":
+    case "t": {
+      const b = current();
+      if (!b) return say("没有断点");
+      const enabled = b.enabled === false;
+      helix.dap
+        .set_breakpoint(b.path, b.line, {
+          condition: b.condition || null,
+          log: b.log || null,
+          hit: b.hit || null,
+          enabled,
+        })
+        .then(() => say(`${enabled ? "启用" : "禁用"} ${short_path(b.path)}:${b.line + 1}`))
+        .catch((e) => say("切换断点失败: " + err_msg(e)));
+      return "handled";
+    }
     default:
       return "ignore";
   }
 }
 
 function key_bottom(key) {
-  // `C-l`：清 REPL 转录（gdb 里同款），其它 ctrl 键照旧放行
-  if (key.ctrl && key.name === "l" && B.tab === "repl") {
-    B.transcript.length = 0;
-    B.more = false;
-    return "handled";
+  if (key.name === "F6") return focus_cycle();
+  // `C-l`：清 REPL 转录（gdb 里同款）；Output 页清空输出与过滤。
+  if (key.ctrl && key.name === "l") {
+    if (B.tab === "repl") {
+      B.transcript.length = 0;
+      B.more = false;
+      return "handled";
+    }
+    if (B.tab === "output") {
+      B.output.length = 0;
+      B.out_filter = "";
+      B.scroll = 0;
+      B.follow = true;
+      return "handled";
+    }
   }
   if (key.ctrl || key.alt) {
     if (is_focus_editor_key(key)) return focus_editor();
@@ -2354,11 +2578,27 @@ function key_bottom(key) {
     }
   }
 
-  // Output tab：滚动
+  // Output tab：滚动 / 搜索 / 复制
   switch (key.name) {
+    case "/":
+      ask_text("过滤输出", B.out_filter || "", (v) => {
+        B.out_filter = String(v || "").trim();
+        B.scroll = 0;
+        B.follow = true;
+        say(B.out_filter ? `输出过滤: ${B.out_filter}` : "已清除输出过滤");
+      });
+      return "handled";
+    case "y": {
+      const out = output_view();
+      const idx = Math.max(0, out.length - 1 - B.scroll);
+      const line = out[idx];
+      if (!line) return say("没有可复制的输出");
+      helix.set_register(String(line.text || ""));
+      return "handled";
+    }
     case "Up":
     case "k":
-      B.scroll = Math.min(Math.max(0, visible_output().length - 1), B.scroll + 1);
+      B.scroll = Math.min(Math.max(0, output_view().length - 1), B.scroll + 1);
       B.follow = false;
       return "handled";
     case "Down":
@@ -2367,7 +2607,7 @@ function key_bottom(key) {
       if (B.scroll === 0) B.follow = true;
       return "handled";
     case "g":
-      B.scroll = Math.max(0, visible_output().length - 1);
+      B.scroll = Math.max(0, output_view().length - 1);
       B.follow = false;
       return "handled";
     case "G":
@@ -2431,14 +2671,42 @@ function close_bottom() {
 
 // ============================ 状态栏段 ============================
 
+function reason_label(reason) {
+  const map = {
+    step: "step",
+    breakpoint: "breakpoint",
+    exception: "exception",
+    pause: "pause",
+    entry: "entry",
+    "function breakpoint": "fn breakpoint",
+    "data breakpoint": "data breakpoint",
+    "instruction breakpoint": "insn breakpoint",
+  };
+  return map[reason] || reason;
+}
+
 function statusline_segment() {
   // 层徽标由 `statusline` 插件的 `layers` 段统一显示（`\uf188 DEBUG`）——
   // 这里**只报会话**，否则 `[DEBUG]` 会出现两次。
   const session = active_session();
   if (!session) return null;
+  const full = (cfg().status_style || "full") !== "compact";
   let text = `#${session.id} ${state_icon(session.state)}`;
-  if (session.state === "stopped" && session.thread !== null && session.thread !== undefined) {
-    text += ` t${session.thread}`;
+  if (session.state === "stopped") {
+    if (full && session.frame) {
+      const file = T.ctx && T.ctx.source ? path_tail(T.ctx.source, 1) : "";
+      const loc = `${file ? file + ":" : ""}${session.frame.line + 1}`;
+      text += ` ${loc} ${session.frame.name}`;
+    }
+    if (session.thread !== null && session.thread !== undefined) {
+      text += ` t${session.thread}`;
+    }
+    if (full && T.lastStopReason) {
+      text += ` · ${reason_label(T.lastStopReason)}`;
+    }
+    if (full && T.lastStopText) {
+      text += ` ${helix.text.truncate(T.lastStopText, 40)}`;
+    }
   }
   return { text, style: session.state === "stopped" ? "error" : "ui.virtual" };
 }
@@ -2654,6 +2922,7 @@ function clear_readonly() {
 // 新会话建成 ⇒ Output 清空：不清的话每次 `:dapui-output` 看到的都是**上一条会话**的残留。
 // 只认 `kind === "created"`（`running` 那种在 continue 之后也会发，清空会误伤）。
 helix.on("dap-session", (payload) => {
+  breakpoints_load();
   if (!payload || payload.kind !== "created") return;
   // 只清这个会话自己的旧输出（id 可能被 adapter 复用）；别的会话和全局构建输出留着。
   const sid = payload.id || 0;
@@ -2689,6 +2958,11 @@ helix.on("workspace-change", (payload) => {
 helix.on("dap-stopped", (payload) => {
   if (!is_active_event(payload)) return;
   T.lastStopReason = payload && payload.reason ? String(payload.reason) : "";
+  T.lastStopText = payload && payload.text ? String(payload.text) : "";
+  if (T.lastStopText) {
+    const sid = active_session() ? active_session().id : 0;
+    output_push(`[stop] ${T.lastStopText}`, "error", sid);
+  }
   if (T.lastStopReason !== "step") {
     // 断点/异常/attch 停在库里也要停给人看 ⇒ 重新计数
     SKIP.hops = 0;
@@ -2782,7 +3056,10 @@ helix.on("theme-change", () => {
 // 而"还没启动会话就打断点"根本没有回包。
 helix.on("dap-breakpoints", () => {
   refresh_breakpoint_marks();
+  breakpoints_save();
 });
+
+helix.on("startup", breakpoints_load);
 
 helix.on("dap-output", (payload) => {
   if (!payload) return;
@@ -2807,7 +3084,7 @@ helix.on("dap-output", (payload) => {
 helix.register_command("dapui", () => toggle_tree(), "开/关右侧变量树");
 helix.register_command("dapui-repl", () => open_bottom("repl"), "底部切到 REPL 页（求值输入框）");
 helix.register_command("dapui-output", () => open_bottom("output"), "底部切到 Output 页（构建/程序输出）");
-helix.register_command("dapui-breakpoints", () => open_bottom("breakpoints"), "底部切到断点页（d 删 · c 条件 · l 日志 · h 命中 · Enter 跳转）");
+helix.register_command("dapui-breakpoints", () => open_bottom("breakpoints"), "底部切到断点页（d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · Enter 跳转）");
 /**
  * 把焦点送进 dapui 面板（auto_open 不再抢焦点之后，这是"进面板"的显式入口）。
  *
@@ -2861,6 +3138,64 @@ helix.register_command("dapui-focus", () => {
   return last_panel === "tree" ? focus_tree() : focus_bottom();
 }, "焦点送进 dapui 面板（无参数在两个面板间轮换；tree|bottom 指定）");
 
+helix.register_command("dapui-focus-cycle", () => focus_cycle(), "F6：编辑器/变量树/底部循环聚焦");
+
+/** 单行/多行结果的只读浮层：y 复制，Esc/q 关闭。 */
+function show_eval(result) {
+  const text = result && result.result !== undefined ? String(result.result) : "";
+  const type = result && result.type ? String(result.type) : "";
+  const lines = text.split("\n");
+  let popup_id = 0;
+  const close = () => {
+    try { helix.close_popup(popup_id); } catch (e) { /* ignore */ }
+  };
+  popup_id = helix.open_popup({
+    render: () =>
+      helix.el("col", [
+        ...lines.map((line) => helix.el("text", line)),
+        ...(type ? [helix.el("text", "类型: " + type, { style: "ui.virtual" })] : []),
+        helix.el("text", "y 复制 · Esc 关闭", { style: "ui.help" }),
+      ], { border: "round", title: " eval " }),
+    onKey: (k) => {
+      if (k.name === "y" || k.name === "Y") {
+        helix.set_register(text);
+        close();
+        return "handled";
+      }
+      if (k.name === "Esc" || k.name === "q") return "close";
+      return "handled";
+    },
+  });
+}
+
+helix.register_command("dapui-eval", async () => {
+  const session = active_session();
+  if (!session) return say("没有调试会话；F5 启动");
+  let expr = "";
+  try {
+    expr = (helix.command_args() || []).join(" ").trim();
+  } catch (e) {
+    /* ignore */
+  }
+  if (!expr) {
+    ask_text("求值表达式", "", (v) => {
+      const text = String(v || "").trim();
+      if (!text) return;
+      eval_and_show(text);
+    });
+    return;
+  }
+  eval_and_show(expr);
+});
+
+function eval_and_show(expr) {
+  const frame = (T.ctx && T.ctx.frame) || (active_session() && active_session().frame && active_session().frame.id) || undefined;
+  helix.dap
+    .eval(expr, frame)
+    .then((result) => show_eval(result))
+    .catch((e) => say("求值失败: " + err_msg(e)));
+}
+
 helix.register_command(
   "dapui-layout",
   () => {
@@ -2895,6 +3230,10 @@ helix.register_command(
   },
   "关掉 dapui 的所有面板",
 );
+
+// F6 全局绑定：面板焦点时 key_tree/key_bottom 也会先处理；编辑器焦点时走这里。
+if (helix.map) helix.map("normal", "F6", "dapui-focus-cycle");
+
 
 helix.register_statusline_segment("dap", statusline_segment);
 

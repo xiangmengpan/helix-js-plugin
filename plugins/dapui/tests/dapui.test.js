@@ -832,8 +832,17 @@ test('状态栏段:无会话 ⇒ null;停止 ⇒ #id ⏸ t<thread>', () => {
 test('状态栏段:停止时带线程', () => {
   const { api } = load({ cfg: {}, sessions: () => [stopped] });
   const seg = api.statusline_segment();
-  assert.equal(seg.text, '#1 \uf04c t1', '用 nerd-font 的 pause 图标（⏸ 与图标字体不搭）');
+  assert.equal(
+    seg.text,
+    '#1 \uf04c 42 main t1',
+    'full 模式：帧行 + 函数 + 线程',
+  );
   assert.equal(seg.style, 'error');
+});
+
+test('状态栏段:status_style=compact 只报会话+线程', () => {
+  const { api } = load({ cfg: { status_style: 'compact' }, sessions: () => [stopped] });
+  assert.equal(api.statusline_segment().text, '#1 \uf04c t1');
 });
 
 test('修饰键穿透:ctrl 组合 ignore,C-\\ 回主区,未映射键穿透', () => {
@@ -1948,4 +1957,44 @@ test('断点页:h 改命中条件(把 condition/log 原样带上)', async () => 
   assert.deepEqual(calls.setbp, [
     ['/tmp/a.rs', 3, { condition: 'x>1', log: null, hit: '10' }],
   ]);
+});
+
+test('断点页:Space 禁用保留条件/命中/日志', async () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    breakpoints: [
+      {
+        path: '/tmp/a.rs',
+        line: 3,
+        verified: true,
+        condition: 'x>1',
+        hit: '5',
+        log: null,
+        enabled: true,
+      },
+    ],
+  });
+  api.open_bottom('breakpoints');
+  api.key_breakpoints({ name: ' ' });
+  await tick();
+  assert.deepEqual(calls.setbp, [
+    ['/tmp/a.rs', 3, { condition: 'x>1', log: null, hit: '5', enabled: false }],
+  ]);
+});
+
+test(':dapui-eval 求值结果进弹层（带类型与复制提示）', async () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    args: ['1+1'],
+    eval: () => ({ result: '42', type: 'i32' }),
+  });
+  await calls.commands['dapui-eval']();
+  await tick();
+  assert.ok(calls.popup, '应打开结果弹层');
+  const text = JSON.stringify(calls.popup.render());
+  assert.match(text, /42/);
+  assert.match(text, /i32/);
+  assert.match(text, /复制/);
 });
