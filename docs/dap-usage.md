@@ -131,6 +131,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | `Enter` | 树：展开节点，选中别的会话 = 切过去；断点页：跳到源码 |
 | `/` | 变量树过滤；Output 页过滤输出 |
 | `]` / `[` | 过滤态下跳到下一个 / 上一个匹配 |
+| `V` | 变量树多选模式：`j/k` 扩选，`a` 菜单批量复制/加监视/删监视 |
 | `m` | 断点页：标记/取消标记当前断点（批量操作） |
 | `a` | 打开当前上下文的**动作菜单** |
 | `?` | 调试键位帮助（全局调试键 + 当前面板键位） |
@@ -139,7 +140,8 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 
 `a` 菜单按焦点和页动态生成：
 
-- **变量树**：监视、设值、编辑/删除监视、数据断点、复制值/位置、复制整棵子树、展开已加载分支、预览栈帧、打开源码、模块、已加载源码、反汇编、折叠全部、清空监视/只删失败监视。
+- **变量树**：监视、设值、编辑/删除监视、数据断点、复制值/位置、复制整棵子树、展开已加载分支、预览栈帧、打开源码、模块、已加载源码、反汇编、折叠全部、清空监视/只删失败监视；选中会话节点时可重命名/固定/关闭会话。
+- **变量树多选（`V`）**：批量复制子树、把变量加入监视、删除选中的监视。
 - **断点页**：启用/禁用、删除、条件、日志、命中条件、所有位置、跳源码、复制、标记、批量启停/删除标记、按当前文件过滤、函数断点、异常过滤器。
 - **Output**：切换输出会话、跳转到 `path:line`、过滤、清空、复制当前行、复制全部可见输出。
 - **REPL**：清空转录（REPL 是文本输入框，`a`/`?`/`q` 都作为输入字符）。
@@ -166,6 +168,8 @@ REPL 页是唯一例外：可打印字符归输入框，`Tab` 补全、`Enter` �
 | 调整尺寸 | `:dapui-resize tree\|bottom <列/行>`（同时写入布局文件） |
 | 动作菜单 / 帮助 | `:dapui-menu`（按当前焦点/页生成） / `:dapui-help` |
 | 变量树动作 | `:dapui-watch` / `:dapui-set-value` / `:dapui-edit-watch` / `:dapui-delete-watch` / `:dapui-data-breakpoint` / `:dapui-copy-value` / `:dapui-copy-subtree` / `:dapui-expand-branch` / `:dapui-clear-failed-watches` / `:dapui-collapse-all` |
+| 多选动作 | `:dapui-select-toggle` / `:dapui-select-copy` / `:dapui-select-watch` / `:dapui-select-delete-watches` / `:dapui-select-clear` |
+| 会话管理 | `:dapui-session-rename` / `:dapui-session-pin` / `:dapui-session-close` |
 | 断点动作 | `:dapui-breakpoint-toggle` / `-delete` / `-condition` / `-log` / `-hit` / `-locations` / `-open` / `-copy` / `-mark` / `-toggle-marked` / `-delete-marked` / `-filter-file` |
 | Output 动作 | `:dapui-output-open` / `:dapui-output-filter` / `:dapui-output-clear` / `:dapui-output-copy` / `:dapui-output-copy-all` |
 | 变量排序 | `:dapui-sort-variables [none\|name\|value\|type]`（省略 = 循环） |

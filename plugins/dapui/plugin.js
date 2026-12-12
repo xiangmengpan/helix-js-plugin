@@ -374,6 +374,8 @@ const T = {
   fnBreakpoints: [],
   /** 变量树过滤串（`/` 设置；空 = 不过滤） */
   filter: "",
+  /** 变量树多选：`{ anchor, selected:Set<id> }`；null = 普通模式 */
+  multi: null,
   /** 上次 `dap-exited` 的退出码（`terminated` 时决定要不要留着 Output） */
   exit: null,
   /** 异步请求代次：`continued/terminated/新 stop` 递增，迟到的栈帧响应直接丢弃 */
@@ -391,6 +393,10 @@ const EX_CONDITIONS_BY_SESSION = new Map();
 /** 持久化用：adapter 名 -> 最近一次异常过滤器/条件（跨重启恢复 UI）。 */
 const EX_FILTERS_BY_ADAPTER = new Map();
 const EX_CONDITIONS_BY_ADAPTER = new Map();
+
+/** 会话显示名/固定只存在本进程（不写磁盘；重启后回到 adapter 名）。 */
+const SESSION_LABELS = new Map();
+const SESSION_PINS = new Set();
 
 /** 模块/已加载源码的按会话缓存：DAP event 增量维护，Picker 打开时先用缓存。 */
 const MODULES_BY_SESSION = new Map();
@@ -956,6 +962,7 @@ function reset_tree() {
   T.nodes = [];
   T.cache = {};
   T.cursor = 0;
+  T.multi = null;
 }
 
 /**
@@ -1130,12 +1137,23 @@ function load_roots(opts) {
       // ── 多会话：每个会话一个节点（当前展开，其余折叠）──
       const allSessions = helix.dap.sessions() || [];
       if (cfg().show_all_sessions !== false && allSessions.length > 1) {
-        const head = (sess) =>
-          `#${sess.id} ${state_icon(sess.state)}` +
-          `${sess.thread !== null && sess.thread !== undefined ? " t" + sess.thread : ""}` +
-          `${sess.active ? " (当前)" : ""}`;
+        const head = (sess) => {
+          const custom = SESSION_LABELS.get(sess.id);
+          return (
+            `#${sess.id} ${state_icon(sess.state)}` +
+            `${sess.thread !== null && sess.thread !== undefined ? " t" + sess.thread : ""}` +
+            `${sess.active ? " (当前)" : ""}` +
+            `${custom ? " · " + custom : ""}` +
+            `${SESSION_PINS.has(sess.id) ? " ★" : ""}`
+          );
+        };
         const others = allSessions
           .filter((sess) => sess.id !== session.id)
+          .sort(
+            (a, b) =>
+              Number(SESSION_PINS.has(b.id)) - Number(SESSION_PINS.has(a.id)) ||
+              Number(a.id) - Number(b.id),
+          )
           .map((sess) => ({
             id: "s" + sess.id,
             depth: 0,
@@ -1716,12 +1734,11 @@ function render_tree(focus, ctx) {
     helix.draw.text(0, tree_y0 + i, spans, { style: null });
   }
   if (showFoot) {
-    helix.draw.text(
-      0,
-      h - 1,
-      helix.text.truncate(" j/k 移动 · Tab 切节 · l/Enter 展开 · / 过滤 · a 动作 · ? 帮助 · q 关", w),
-      { style: "ui.help" },
-    );
+    const n = T.multi ? selected_nodes().length : 0;
+    const help = T.multi
+      ? ` ${n} 已选 · j/k 扩选 · a 动作 · V 退出多选`
+      : " j/k 移动 · Tab 切节 · l/Enter 展开 · / 过滤 · a 动作 · ? 帮助 · q 关";
+    helix.draw.text(0, h - 1, helix.text.truncate(help, w), { style: "ui.help" });
   }
   return helix.draw.done();
 }
@@ -1772,8 +1789,9 @@ function tree_spans(node, cols, selected, focused) {
   const indent = " ".repeat(Math.min(node.depth || 0, 4));
   const deep = (node.depth || 0) > 3 ? "┆" : "";
   const mark = node.expandable ? (node.expanded ? "▾ " : "▸ ") : "  ";
-  // 选中记号 `›` 占折叠符左边的**一列**（所有行都留出来，避免整体右移）
-  const caret = selected ? "›" : " ";
+  // 选中记号 `›` / 多选 `•` 占折叠符左边的一列（所有行都留出来，避免整体右移）
+  const multi_sel = T.multi && T.multi.selected.has(node.id);
+  const caret = selected ? "›" : multi_sel ? "•" : " ";
   // 记号在最左（固定列），后面才是缩进 —— 选中行一眼能看到，且不挤名字
   const spans = [{ text: `${caret}${indent}${deep}${mark}`, style: "ui.virtual" }];
 
@@ -2075,6 +2093,7 @@ const TREE_KEYS = {
   "]": { action: "next-match", desc: "下一个匹配", desc_en: "next match" },
   "[": { action: "prev-match", desc: "上一个匹配", desc_en: "previous match" },
   a: { action: "menu", desc: "动作菜单", desc_en: "actions menu" },
+  V: { action: "select", desc: "多选模式（j/k 扩选）", desc_en: "multi-select (extend with j/k)" },
   "?": { action: "help", desc: "面板键位帮助", desc_en: "panel key help" },
 };
 
@@ -2126,7 +2145,7 @@ function scope_action(name, key) {
     Up: "up", k: "up", Down: "down", j: "down",
     Enter: "expand", Right: "expand", l: "expand", Left: "collapse", h: "collapse",
     g: "top", G: "bottom", Tab: "next-section", "S-Tab": "prev-section",
-    "/": "search", "]": "next-match", "[": "prev-match", a: "menu", "?": "help",
+    "/": "search", "]": "next-match", "[": "prev-match", a: "menu", V: "select", "?": "help",
   };
   const bottom = {
     q: "close", Tab: "next-page", "S-Tab": "prev-page",
@@ -2176,9 +2195,145 @@ function subtree_text(node, indent, out) {
   return lines;
 }
 
+/** 当前选中的会话节点；没有就退回活动会话。 */
+function session_target_id() {
+  const node = T.nodes[T.cursor];
+  if (node && node.session !== undefined && node.session !== null) return node.session;
+  const active = active_session();
+  return active ? active.id : null;
+}
+
+function session_reload() {
+  load_roots({
+    keep: T.ctx ? { thread: T.ctx.thread, frame: T.ctx.frame } : {},
+  });
+}
+
+function session_rename() {
+  const sid = session_target_id();
+  if (sid === null) return say("没有调试会话");
+  const session = (helix.dap.sessions() || []).find((s) => s.id === sid) || {};
+  const initial = SESSION_LABELS.get(sid) || session.name || "";
+  ask_text(`重命名会话 #${sid}`, initial, (v) => {
+    const name = String(v || "").trim();
+    if (name) SESSION_LABELS.set(sid, name);
+    else SESSION_LABELS.delete(sid);
+    session_reload();
+    say(name ? `会话 #${sid} → ${name}` : `已恢复会话 #${sid} 的默认名`);
+  });
+}
+
+function session_toggle_pin() {
+  const sid = session_target_id();
+  if (sid === null) return say("没有调试会话");
+  if (SESSION_PINS.has(sid)) SESSION_PINS.delete(sid);
+  else SESSION_PINS.add(sid);
+  session_reload();
+  say(`会话 #${sid} ${SESSION_PINS.has(sid) ? "已固定" : "已取消固定"}`);
+}
+
+function session_close() {
+  const sid = session_target_id();
+  if (sid === null) return say("没有调试会话");
+  const close = () => {
+    helix.dap
+      .terminate(sid)
+      .then(() => {
+        SESSION_PINS.delete(sid);
+        session_reload();
+        say(`已关闭会话 #${sid}`);
+      })
+      .catch((e) => say("关闭会话失败: " + err_msg(e)));
+  };
+  if (helix.dialog && helix.dialog.confirm) {
+    helix.dialog.confirm({ title: `关闭调试会话 #${sid}？`, on_ok: close });
+  } else {
+    close();
+  }
+}
+
+/** 当前多选范围内的可见节点。 */
+function selected_nodes() {
+  if (!T.multi) return [];
+  return (T.nodes || []).filter((n) => T.multi.selected.has(n.id));
+}
+
+/** 把 anchor ↔ cursor 之间的可见节点同步为选中集合。 */
+function sync_selection() {
+  if (!T.multi) return;
+  const a = T.nodes.indexOf(T.multi.anchor);
+  const b = T.cursor;
+  if (a < 0 || b < 0) {
+    T.multi = null;
+    return;
+  }
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  T.multi.selected = new Set(T.nodes.slice(lo, hi + 1).map((n) => n.id));
+}
+
 /** 树里所有“业务动作”的唯一实现；`a` 菜单和 `:dapui-*` 命令都走这里。 */
 function tree_action(action, doc) {
   switch (action) {
+    case "select": {
+      if (T.multi) {
+        T.multi = null;
+        say("已退出多选");
+        return "handled";
+      }
+      const node = T.nodes[T.cursor];
+      if (!node) return say("没有可选择的节点");
+      T.multi = { anchor: node, selected: new Set([node.id]) };
+      say("多选：j/k 扩选，a 菜单批量操作，V 退出");
+      return "handled";
+    }
+    case "select-clear":
+      T.multi = null;
+      say("已清除多选");
+      return "handled";
+    case "select-copy": {
+      const nodes = selected_nodes();
+      if (nodes.length === 0) return say("没有选中的节点");
+      const parts = [];
+      let covered = -1;
+      for (const n of nodes) {
+        // 祖先也被选中时，子树已经包含它，别重复贴
+        if (covered >= 0 && (n.depth || 0) > covered) continue;
+        parts.push(subtree_text(n).join("\n"));
+        covered = n.depth || 0;
+      }
+      const text = parts.join("\n\n");
+      helix.set_register(text);
+      say(`已复制 ${parts.length} 棵子树`);
+      return "handled";
+    }
+    case "select-watch": {
+      const nodes = selected_nodes().filter((n) => n.kind === "var" || n.is_watch);
+      if (nodes.length === 0) return say("选中的节点里没有变量/监视表达式");
+      let added = 0;
+      for (const n of nodes) {
+        if (!T.watches.includes(n.label)) {
+          T.watches.push(n.label);
+          added += 1;
+        }
+      }
+      if (added === 0) return say("选中的表达式都已在监视里");
+      watches_save();
+      load_roots();
+      say(`已加 ${added} 个监视`);
+      return "handled";
+    }
+    case "select-delete-watches": {
+      const drop = new Set(
+        selected_nodes().filter((n) => n.is_watch).map((n) => n.label),
+      );
+      if (drop.size === 0) return say("选中项里没有监视表达式");
+      T.watches = T.watches.filter((w) => !drop.has(w));
+      watches_save();
+      load_roots();
+      say(`已删除 ${drop.size} 个监视`);
+      return "handled";
+    }
     case "watch":
       add_watch(doc);
       return "handled";
@@ -3102,9 +3257,11 @@ function key_tree(key, doc) {
       return "handled";
     case "up":
       T.cursor = Math.max(0, T.cursor - 1);
+      sync_selection();
       return "handled";
     case "down":
       T.cursor = Math.min(Math.max(0, T.nodes.length - 1), T.cursor + 1);
+      sync_selection();
       return "handled";
     case "expand": {
       const node = T.nodes[T.cursor];
@@ -3128,9 +3285,11 @@ function key_tree(key, doc) {
       return "handled";
     case "top":
       T.cursor = 0;
+      sync_selection();
       return "handled";
     case "bottom":
       T.cursor = Math.max(0, T.nodes.length - 1);
+      sync_selection();
       return "handled";
     case "next-section":
       return jump_section(1);
@@ -3139,6 +3298,8 @@ function key_tree(key, doc) {
     case "menu":
       open_action_menu("tree");
       return "handled";
+    case "select":
+      return tree_action("select");
     case "help":
       helix.run_command("debug-help");
       return "handled";
@@ -4766,7 +4927,32 @@ function menu_items(where) {
     return [{ label: "清空 REPL 转录", value: "dapui-repl-clear" }];
   }
 
+  if (T.multi) {
+    const nodes = selected_nodes();
+    const vars = nodes.filter((n) => n.kind === "var" || n.is_watch).length;
+    const watches = nodes.filter((n) => n.is_watch).length;
+    const items = [
+      { label: `复制选中的 ${nodes.length} 个节点`, value: "dapui-select-copy" },
+    ];
+    if (vars > 0) items.push({ label: `把选中的 ${vars} 个变量加监视`, value: "dapui-select-watch" });
+    if (watches > 0) {
+      items.push({ label: `删除选中的 ${watches} 条监视`, value: "dapui-select-delete-watches" });
+    }
+    items.push({ label: "退出多选", value: "dapui-select-clear" });
+    return items;
+  }
+
   const node = T.nodes[T.cursor];
+  if (node && node.session !== undefined && node.session !== null) {
+    return [
+      { label: "重命名会话", value: "dapui-session-rename" },
+      {
+        label: SESSION_PINS.has(node.session) ? "取消固定会话" : "固定会话",
+        value: "dapui-session-pin",
+      },
+      { label: "关闭会话", value: "dapui-session-close" },
+    ];
+  }
   const session = active_session();
   const caps = (session && session.caps) || {};
   const items = [{ label: "监视选中变量", value: "dapui-watch" }];
@@ -5781,6 +5967,26 @@ helix.register_command(
   () => tree_command("yank", "没有可复制的值或位置"),
   "复制当前变量值/栈帧位置",
 );
+helix.register_command("dapui-session-rename", () => session_rename(), "重命名当前/选中的调试会话");
+helix.register_command("dapui-session-pin", () => session_toggle_pin(), "固定/取消固定当前/选中的调试会话");
+helix.register_command("dapui-session-close", () => session_close(), "关闭当前/选中的调试会话");
+helix.register_command("dapui-select-toggle", () => tree_action("select"), "进入/退出变量树多选");
+helix.register_command(
+  "dapui-select-copy",
+  () => tree_action("select-copy"),
+  "复制多选节点的子树",
+);
+helix.register_command(
+  "dapui-select-watch",
+  () => tree_action("select-watch"),
+  "把多选变量加入监视",
+);
+helix.register_command(
+  "dapui-select-delete-watches",
+  () => tree_action("select-delete-watches"),
+  "删除多选里的监视表达式",
+);
+helix.register_command("dapui-select-clear", () => tree_action("select-clear"), "退出多选");
 helix.register_command(
   "dapui-copy-subtree",
   () => tree_command("copy-subtree", "请选中一个节点"),

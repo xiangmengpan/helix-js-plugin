@@ -35,6 +35,7 @@ function make_host(opts) {
     rmbp: [],
     bplocs: [],
     switched: [],
+    terminated: [],
     excfilters: [],
     steps: [],
     ran: [],
@@ -331,6 +332,10 @@ function make_host(opts) {
       },
       switch_session: (id) => {
         calls.switched.push(id);
+        return Promise.resolve();
+      },
+      terminate: (id) => {
+        calls.terminated.push(id);
         return Promise.resolve();
       },
       set_exception_breakpoints: (filters) => {
@@ -2273,6 +2278,11 @@ test('命令齐了:dapui / dapui-repl / dapui-output / dapui-breakpoints / dapui
     'dapui-copy-value',
     'dapui-copy-subtree',
     'dapui-expand-branch',
+    'dapui-select-toggle',
+    'dapui-select-copy',
+    'dapui-session-rename',
+    'dapui-session-pin',
+    'dapui-session-close',
     'dapui-clear-failed-watches',
     'dapui-breakpoint-toggle',
     'dapui-breakpoint-mark',
@@ -3484,7 +3494,7 @@ test('彻底模式：作用域只声明导航键，不碰全局调试键', () =>
   load({ cfg: {}, sessions: () => [], keymap });
   assert.deepEqual(scopes['dapui'], [
     '[', ']', '/', '?', 'Down', 'Enter', 'G', 'Left', 'Right', 'S-Tab',
-    'Tab', 'Up', 'a', 'g', 'h', 'j', 'k', 'l', 'q',
+    'Tab', 'Up', 'V', 'a', 'g', 'h', 'j', 'k', 'l', 'q',
   ].sort());
   assert.deepEqual(scopes['dapui.bottom'], [
     '/', '?', 'Down', 'Enter', 'G', 'S-Tab', 'Tab', 'Up', 'a', 'g', 'j', 'k', 'm', 'q',
@@ -3603,4 +3613,87 @@ test('断点页：按当前文件过滤', () => {
   calls.commands['dapui-breakpoint-filter-file']();
   assert.equal(api.B.bp_filter, null);
   assert.equal(api.bp_visible_list().length, 2);
+});
+
+// ── P2：树多选 / 会话管理 ──
+
+test('变量树 V 多选：j 扩选，批量复制/加监视', async () => {
+  const { calls, api } = load({
+    cfg: { open_on: 'off', max_depth: 2 },
+    sessions: () => [stopped],
+    frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
+    scopes: () => [{ name: 'Locals', variablesReference: 77 }],
+    variables: () => [
+      { name: 'x', value: '1', type: 'int', variablesReference: 0 },
+      { name: 'y', value: '2', type: 'int', variablesReference: 0 },
+    ],
+  });
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  await tick();
+  const x = api.T.nodes.findIndex((n) => n.label === 'x');
+  assert.ok(x >= 0);
+  api.T.cursor = x;
+  api.key_tree({ name: 'V' });
+  assert.ok(api.T.multi, '应进入多选');
+  api.key_tree({ name: 'j' });
+  assert.equal(api.T.multi.selected.size, 2, 'j 应扩选到第二项');
+  calls.commands['dapui-select-copy']();
+  const text = calls.regs.at(-1);
+  assert.match(text, /x = 1/);
+  assert.match(text, /y = 2/);
+  calls.commands['dapui-select-watch']();
+  await tick();
+  assert.deepEqual(api.T.watches, ['x', 'y']);
+});
+
+test('会话管理：重命名 / 固定 / 关闭', async () => {
+  const s1 = { ...stopped, id: 1, active: true, thread: 1 };
+  const s2 = { ...stopped, id: 2, active: false, thread: 5 };
+  const { calls, api } = load({
+    cfg: { open_on: 'off', max_depth: 0, show_all_sessions: true },
+    sessions: () => [s1, s2],
+    frames: (thread) =>
+      thread === 1
+        ? [{ id: 11, name: 'add', source: '/tmp/m.c', line: 3, column: 0 }]
+        : [{ id: 21, name: 'loop', source: '/tmp/n.c', line: 7, column: 0 }],
+    scopes: () => [],
+  });
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+
+  const pick2 = () => {
+    const idx = api.T.nodes.findIndex((n) => String(n.label).startsWith('#2'));
+    assert.ok(idx >= 0, `应有会话 #2: ${JSON.stringify(api.T.nodes.map((n) => n.label))}`);
+    api.T.cursor = idx;
+  };
+
+  pick2();
+  calls.commands['dapui-session-rename']();
+  assert.ok(calls.dialog && calls.dialog.on_submit, '应弹重命名输入');
+  calls.dialog.on_submit('rust');
+  await tick();
+  await tick();
+  assert.ok(
+    api.T.nodes.some((n) => String(n.label).startsWith('#2') && n.label.includes('rust')),
+    `重命名应反映到树: ${JSON.stringify(api.T.nodes.map((n) => n.label))}`,
+  );
+
+  pick2();
+  calls.commands['dapui-session-pin']();
+  await tick();
+  await tick();
+  assert.ok(
+    api.T.nodes.some((n) => String(n.label).startsWith('#2') && n.label.includes('★')),
+    '固定后标签应有星标',
+  );
+
+  pick2();
+  calls.commands['dapui-session-close']();
+  assert.ok(calls.dialog && calls.dialog.on_ok, '关闭前应确认');
+  calls.dialog.on_ok();
+  await tick();
+  assert.deepEqual(calls.terminated, [2]);
 });
