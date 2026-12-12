@@ -2475,6 +2475,9 @@ pub fn dap_sessions_json(editor: &Editor) -> String {
                     "terminate": flag(c.supports_terminate_request),
                     "modules": flag(c.supports_modules_request),
                     "memory": flag(c.supports_read_memory_request),
+                    "writeMemory": flag(c.supports_write_memory_request),
+                    "disassemble": flag(c.supports_disassemble_request),
+                    "instructionBreakpoints": flag(c.supports_instruction_breakpoints),
                     "loadedSources": flag(c.supports_loaded_sources_request),
                     "exceptionFilters": c
                         .exception_breakpoint_filters
@@ -3164,6 +3167,7 @@ async fn run_dap_request(
                                 "column": f.column.saturating_sub(1),
                                 "end_line": f.end_line.map(|l| l.saturating_sub(1)),
                                 "end_column": f.end_column.map(|c| c.saturating_sub(1)),
+                                "instructionPointerReference": f.instruction_pointer_reference,
                             })
                         })
                         .collect::<Vec<_>>(),

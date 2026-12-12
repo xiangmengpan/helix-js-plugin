@@ -127,6 +127,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | `B` | 给选中的变量加/删数据断点（`dataBreakpointInfo` + `setDataBreakpoints`；adapter 支持时；嵌套变量按完整路径持久化） |
 | `M` | 查看已加载模块（`modules`；adapter 支持时） |
 | `L` | 查看已加载源码（`loadedSources`；adapter 支持时） |
+| `I` | 反汇编当前帧（`disassemble`；adapter 支持时） |
 | `d` | 删掉当前这条监视 |
 | `e` | 给当前变量**设值**（`setVariable`） |
 | `y` | 复制值；在**栈帧**节点上复制 `file:line` |
@@ -154,6 +155,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 切换布局 | `:dapui-layout [full\|compact\|console]` |
 | 调整尺寸 | `:dapui-resize tree\|bottom <列/行>`（同时写入布局文件） |
 | 模块 / 源码 | `:dapui-modules` / `:dapui-loaded-sources`（adapter 支持时） |
+| 反汇编 / 内存 | `:dapui-disassemble [address]` / `:dapui-memory [address] [count]`（adapter 支持时） |
 | 异常条件 | Breakpoints 页 `E` 图形化编辑；或用 `:dapui-exception-condition <filter> <condition>`（空条件 = 清除） |
 | 两个都关 | `:dapui-close`；树开/关 = `:dapui` |
 
@@ -511,11 +513,11 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 暂停时      n 跳过 · s 进入 · o 跳出 · S-F10 反向 · A-r 重启帧 · c 继续 · p 暂停 · T 结束 · D 断开 · r 重启(重建)
             b 断点 · C-c 条件 · C-l 日志 · t 线程 · f 帧 · S 会话
             R 跑到光标 · K 光标求值 · ? 速查
-树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · B 数据断点 · M 模块 · L 源码 · e 设值 · y 复制 · / 过滤
+树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · B 数据断点 · M 模块 · L 源码 · I 反汇编 · e 设值 · y 复制 · / 过滤
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
-底部页      Output(流式构建/程序输出·默认 · s 会话过滤 · / 文本过滤) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / d / c(数据断点改访问类型) / l / h / e / E 异常条件 / Enter)
+底部页      Output(流式构建/程序输出·默认 · s 会话过滤 · / 文本过滤) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / ⌖指令断点 / d / c(数据断点改访问类型) / l / h / e / E 异常条件 / Enter)
 提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表按 ? / :keys
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"

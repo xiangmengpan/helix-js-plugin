@@ -1359,6 +1359,198 @@ test('栈帧分组:无源码的折叠成"系统帧"一行,当前帧永远第一�
   assert.ok(!labels.some((l) => l.includes('__libc_start')), '系统帧不直接铺在顶层');
 });
 
+test('反汇编/内存:caps 门控', () => {
+  const { calls } = load({ cfg: {}, sessions: () => [stopped], args: ['0x1000'] });
+  calls.commands['dapui-disassemble']();
+  assert.match(calls.echo, /不支持反汇编/);
+  calls.commands['dapui-memory']();
+  assert.match(calls.echo, /不支持读内存/);
+  assert.equal(calls.popup, null);
+});
+
+test('指令断点/内存:base64 与 hexdump', () => {
+  const { api } = load({ cfg: {} });
+  const bytes = [0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x00, 0xff];
+  assert.equal(api.b64_encode(bytes), 'SGVsbG8A/w==');
+  assert.deepEqual(api.b64_decode('SGVsbG8A/w=='), bytes);
+  const lines = api.hexdump_lines(bytes, '0x1000');
+  assert.match(lines[0], /^0x00001000/);
+  assert.match(lines[0], /48 65 6c 6c 6f 00 ff/);
+  assert.match(lines[0], /\|Hello\.\.\|/);
+});
+
+test('反汇编:Enter 切换指令断点并持久化；Breakpoints 页可删', async () => {
+  const session = {
+    ...stopped,
+    caps: { disassemble: true, instructionBreakpoints: true },
+  };
+  const flat = (n) => {
+    if (typeof n === 'string') return n;
+    if (!n) return '';
+    if (typeof n.text === 'string') return n.text;
+    if (Array.isArray(n)) return n.map(flat).join('');
+    if (Array.isArray(n.children)) return n.children.map(flat).join('');
+    if (typeof n.children === 'string') return n.children;
+    return '';
+  };
+  const { calls, api } = load({
+    cfg: { open_on: 'off' },
+    cwd: '/tmp/proj',
+    args: ['0x1000'],
+    sessions: () => [session],
+    request: (method) => {
+      if (method === 'disassemble') {
+        return {
+          instructions: [
+            { address: '0x0ff0', instruction: 'nop' },
+            { address: '0x1000', instruction: 'mov eax, ebx', symbol: 'main' },
+            { address: '0x1004', instruction: 'ret' },
+          ],
+        };
+      }
+      return {};
+    },
+  });
+  calls.commands['dapui-disassemble']();
+  await tick();
+  assert.ok(calls.popup, '应打开反汇编弹层');
+  const text = () => flat(calls.popup.render());
+  assert.match(text(), /mov eax, ebx/);
+  assert.match(text(), /2\/3/, '光标应落在请求地址那条');
+
+  calls.popup.onKey({ name: 'Enter' });
+  await tick();
+  const set = calls.reqs.find(([m]) => m === 'setInstructionBreakpoints');
+  assert.deepEqual(set[1], { breakpoints: [{ instructionReference: '0x1000' }] });
+  assert.deepEqual(
+    api.instr_specs_for(session).map((s) => s.address),
+    ['0x1000'],
+  );
+  const saved = calls.writes.find(([p]) => String(p).endsWith('.helix/breakpoints.json'));
+  assert.equal(
+    JSON.parse(saved[1]).find((b) => b.kind === 'instruction').address,
+    '0x1000',
+  );
+
+  // Breakpoints 页出现 ⌖ 行，d 删除并重推空表
+  api.B.tab = 'breakpoints';
+  const row = api.bp_list().find((b) => b.kind === 'instruction');
+  assert.ok(row, '断点页应有指令断点行');
+  api.B.bp_cursor = api.bp_list().findIndex((b) => b.kind === 'instruction');
+  api.key_bottom({ name: 'd' });
+  await tick();
+  const last = calls.reqs.filter(([m]) => m === 'setInstructionBreakpoints').pop();
+  assert.deepEqual(last[1], { breakpoints: [] });
+  assert.equal(api.instr_specs_for(session).length, 0);
+});
+
+test('反汇编:无地址时用当前帧 instructionPointerReference', async () => {
+  const session = { ...stopped, caps: { disassemble: true } };
+  const { calls } = load({
+    cfg: { open_on: 'off', max_depth: 0 },
+    sessions: () => [session],
+    frames: () => [
+      {
+        id: 11,
+        name: 'main',
+        source: '/tmp/m.c',
+        line: 3,
+        column: 0,
+        instructionPointerReference: '0xdead',
+      },
+    ],
+    scopes: () => [],
+    request: (method) => {
+      if (method === 'disassemble') {
+        return { instructions: [{ address: '0xdead', instruction: 'ret' }] };
+      }
+      return {};
+    },
+  });
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  calls.commands['dapui-disassemble']();
+  await tick();
+  const req = calls.reqs.find(([m]) => m === 'disassemble');
+  assert.equal(req[1].memoryReference, '0xdead');
+});
+
+test('指令断点:停止后重新推送', async () => {
+  const session = {
+    ...stopped,
+    caps: { instructionBreakpoints: true },
+  };
+  const store = JSON.stringify([
+    { kind: 'instruction', adapter: 'lldb-dap', address: '0x2000' },
+  ]);
+  const { calls } = load({
+    cfg: { open_on: 'off', max_depth: 0 },
+    cwd: '/tmp/proj',
+    files: { '/tmp/proj/.helix/breakpoints.json': store },
+    sessions: () => [session],
+    frames: () => [],
+    scopes: () => [],
+  });
+  calls.handlers['startup']();
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  const set = calls.reqs.find(([m]) => m === 'setInstructionBreakpoints');
+  assert.deepEqual(set[1], { breakpoints: [{ instructionReference: '0x2000' }] });
+});
+
+test('内存:readMemory 十六进制视图；w 写内存', async () => {
+  const session = {
+    ...stopped,
+    caps: { memory: true, writeMemory: true },
+  };
+  const flat = (n) => {
+    if (typeof n === 'string') return n;
+    if (!n) return '';
+    if (typeof n.text === 'string') return n.text;
+    if (Array.isArray(n)) return n.map(flat).join('');
+    if (Array.isArray(n.children)) return n.children.map(flat).join('');
+    if (typeof n.children === 'string') return n.children;
+    return '';
+  };
+  const { calls } = load({
+    cfg: { open_on: 'off' },
+    args: ['0x2000', '32'],
+    sessions: () => [session],
+    request: (method, params) => {
+      if (method === 'readMemory') {
+        return {
+          address: params.memoryReference,
+          data: params.memoryReference === '0x3000' ? 'QUI=' : 'SGVsbG8=',
+        };
+      }
+      return {};
+    },
+  });
+  calls.commands['dapui-memory']();
+  await tick();
+  assert.ok(calls.popup, '应打开内存弹层');
+  const mempopup = calls.popup; // ask_text（w）会把 calls.popup 换成 prompt
+  const text = () => flat(mempopup.render());
+  assert.match(text(), /0x00002000/);
+  assert.match(text(), /\|Hello\|/);
+
+  calls.popup.onKey({ name: 'w' });
+  assert.ok(calls.dialog && calls.dialog.on_submit, 'w 应打开写内存输入');
+  calls.dialog.on_submit('0x3000 41 42');
+  await tick();
+  const write = calls.reqs.find(([m]) => m === 'writeMemory');
+  assert.deepEqual(write[1], {
+    memoryReference: '0x3000',
+    offset: 0,
+    data: 'QUI=',
+  });
+  const reads = calls.reqs.filter(([m]) => m === 'readMemory');
+  assert.equal(reads.at(-1)[1].memoryReference, '0x3000', '写后刷新新地址');
+  assert.match(text(), /\|AB\|/);
+});
+
 test('bottom_page:停止时按配置打开底部对应页', async () => {
   for (const [cfgv, tab] of [
     [{ layout: 'console', bottom_page: 'output' }, 'output'],

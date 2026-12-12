@@ -3348,6 +3348,14 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
   逐层 `variables` 重新解析，再用最后一段调 `dataBreakpointInfo` 取 `dataId`，嵌套变量
   也能恢复。路径/作用域/变量不存在时在 Output 显示 `[data-breakpoint] 跳过 …`，不影响
   停止流程；旧格式 `scope + name` 仍可读取。
+- **反汇编 / 指令断点 / 内存**：adapter 声明 `supportsDisassembleRequest` 时，
+  `:dapui-disassemble [address]` 打开反汇编弹层（无地址用当前帧的 `instructionPointerReference`）；
+  `j/k` 移动、`Enter` 加/删该地址的指令断点、`o` 打开指令源码、`r` 刷新。
+  adapter 声明 `supportsInstructionBreakpoints` 时，指令断点以 `⌖` 出现在 Breakpoints 页，
+  可用 `d` 删除；持久化为 `adapter + address`，每次停止后通过 `setInstructionBreakpoints` 重推。
+  adapter 声明 `supportsReadMemoryRequest` 时，`:dapui-memory [address] [count]` 打开十六进制视图
+  （`j/k` 滚动、`a` 换地址、`r` 刷新）；声明 `supportsWriteMemoryRequest` 时按 `w` 输入
+  `0x地址 十六进制字节`（省略地址则写当前地址）走 `writeMemory`。
 - **模块 / 已加载源码**：adapter 声明 `supportsModulesRequest` / `supportsLoadedSourcesRequest` 时，
   树里按 `M` / `L`（或 `:dapui-modules` / `:dapui-loaded-sources`）打开原生 Picker；
   `modules` 显示名称/路径/版本，`loadedSources` 显示名称/路径，Enter 打开有本地路径的条目。

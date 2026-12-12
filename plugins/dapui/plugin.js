@@ -434,6 +434,8 @@ const RO = { applied: false };
 const DATA_BPS = new Map();
 /** 数据断点的持久化描述：adapter + 变量路径 + accessType。 */
 const DATA_BP_SPECS = [];
+/** 指令断点的持久化描述：adapter + 指令地址（address 为 adapter 给的字符串）。 */
+const INSTR_BP_SPECS = [];
 
 function data_specs_for(session) {
   if (!session) return [];
@@ -1724,6 +1726,7 @@ const TREE_KEYS = {
   B: { action: "data-breakpoint", desc: "数据断点（选中变量）" },
   M: { action: "modules", desc: "查看已加载模块" },
   L: { action: "loaded-sources", desc: "查看已加载源码" },
+  I: { action: "disassemble", desc: "反汇编当前帧" },
   "/": { action: "search", desc: "搜索变量（名字或值）" },
   n: { action: "next-match", desc: "下一个匹配（仅在搜索中）" },
   N: { action: "prev-match", desc: "上一个匹配（仅在搜索中）" },
@@ -1762,7 +1765,7 @@ function tree_scope_action(key) {
     Enter: "expand", Right: "expand", l: "expand", Left: "collapse", h: "collapse",
     g: "top", G: "bottom", Tab: "next-section", "S-Tab": "prev-section",
     w: "watch", W: "clear-watches", B: "data-breakpoint",
-    M: "modules", L: "loaded-sources",
+    M: "modules", L: "loaded-sources", I: "disassemble",
     "/": "search", n: "next-match", N: "prev-match", y: "yank",
     d: "delete-watch", e: "edit-value", E: "edit-watch", P: "preview-frame",
   };
@@ -1930,6 +1933,475 @@ function data_bp_apply(sid, list, msg) {
     .catch((e) => say("设数据断点失败: " + err_msg(e)));
 }
 
+// ============================ 指令断点 / 反汇编 / 内存 ============================
+
+function instr_specs_for(session) {
+  if (!session) return [];
+  return INSTR_BP_SPECS.filter((s) => !s.adapter || s.adapter === session.name);
+}
+
+function same_instr(a, b) {
+  return String(a || "").toLowerCase() === String(b || "").toLowerCase();
+}
+
+function find_instr_spec(session, address) {
+  return INSTR_BP_SPECS.find(
+    (s) => (!s.adapter || s.adapter === session.name) && same_instr(s.address, address),
+  );
+}
+
+/** 把当前 adapter 的指令断点整表推给会话（`setInstructionBreakpoints` 是整表替换）。 */
+function send_instruction_breakpoints(session, msg) {
+  if (!session) return;
+  if (!(session.caps && session.caps.instructionBreakpoints)) return;
+  const specs = instr_specs_for(session);
+  helix.dap
+    .request("setInstructionBreakpoints", {
+      breakpoints: specs.map((s) => ({ instructionReference: String(s.address) })),
+    })
+    .then(() => {
+      if (msg) say(msg);
+    })
+    .catch((e) => say("设指令断点失败: " + err_msg(e)));
+}
+
+function toggle_instruction_breakpoint(session, address) {
+  if (!session || !address) return;
+  if (!(session.caps && session.caps.instructionBreakpoints)) {
+    return say("这个 adapter 不支持指令断点");
+  }
+  const at = INSTR_BP_SPECS.findIndex(
+    (s) => (!s.adapter || s.adapter === session.name) && same_instr(s.address, address),
+  );
+  if (at >= 0) {
+    INSTR_BP_SPECS.splice(at, 1);
+    breakpoints_save();
+    send_instruction_breakpoints(session, `已删指令断点 ${address}`);
+  } else {
+    INSTR_BP_SPECS.push({ adapter: session.name, address: String(address) });
+    breakpoints_save();
+    send_instruction_breakpoints(session, `指令断点: ${address}`);
+  }
+}
+
+/** 新停止后把指令断点重新推给 adapter（地址列表不随 dataId 变化，但会话可能新建）。 */
+function restore_instruction_breakpoints(session) {
+  if (!session || instr_specs_for(session).length === 0) return;
+  send_instruction_breakpoints(session);
+}
+
+/** 当前栈帧的 `instructionPointerReference`（没有 ⇒ null）。 */
+function frame_instruction_pointer(session) {
+  const thread = session && session.thread;
+  if (thread === null || thread === undefined) return Promise.resolve(null);
+  return helix.dap.stack_frames(thread).then((frames) => {
+    const frame = (frames || []).find((f) => f.id === (T.ctx && T.ctx.frame));
+    return (frame && frame.instructionPointerReference) || null;
+  });
+}
+
+const DISASM_COUNT = 120;
+const DISASM_VIEW = 16;
+
+/** 反汇编弹层：Enter 切换该地址的指令断点，`o` 打开源码位置。 */
+function open_disassembly(session, address) {
+  address = String(address || "").trim();
+  if (!session) return say("没有调试会话");
+  if (!(session.caps && session.caps.disassemble)) {
+    return say("这个 adapter 不支持反汇编");
+  }
+  if (!address) return say("没有反汇编地址");
+  let instructions = [];
+  let cursor = 0;
+  let loading = true;
+  let error = "";
+  let popup_id = 0;
+  const close = () => {
+    try {
+      helix.close_popup(popup_id);
+    } catch (e) {
+      /* ignore */
+    }
+  };
+  const fetch = () => {
+    loading = true;
+    error = "";
+    helix.dap
+      .request("disassemble", {
+        memoryReference: address,
+        offset: 0,
+        instructionOffset: -8,
+        instructionCount: DISASM_COUNT,
+        resolveSymbols: true,
+      })
+      .then((r) => {
+        instructions = (r && r.instructions) || [];
+        loading = false;
+        if (instructions.length === 0) error = "(没有反汇编结果)";
+        const at = instructions.findIndex((it) => same_instr(it.address, address));
+        cursor = at >= 0 ? at : 0;
+      })
+      .catch((e) => {
+        loading = false;
+        error = err_msg(e);
+      });
+  };
+  fetch();
+  popup_id = helix.open_popup({
+    render: () => {
+      const lines = [];
+      if (loading) {
+        lines.push(helix.el("text", "loading…", { style: "ui.virtual" }));
+      } else if (error) {
+        lines.push(helix.el("text", error, { style: "ui.virtual" }));
+      } else {
+        const half = Math.floor(DISASM_VIEW / 2);
+        const from = Math.max(
+          0,
+          Math.min(cursor - half, Math.max(0, instructions.length - DISASM_VIEW)),
+        );
+        const to = Math.min(instructions.length, from + DISASM_VIEW);
+        for (let i = from; i < to; i += 1) {
+          const it = instructions[i];
+          const selected = i === cursor;
+          const mark = find_instr_spec(session, it.address) ? "●" : " ";
+          const symbol = it.symbol ? `  ${it.symbol}` : "";
+          lines.push(
+            helix.el(
+              "text",
+              `${selected ? "▸" : " "}${mark} ${it.address || ""}  ${it.instruction || ""}${symbol}`,
+              { style: selected ? "ui.selection" : "ui.text" },
+            ),
+          );
+        }
+        lines.push(
+          helix.el(
+            "text",
+            `${instructions.length ? `${cursor + 1}/${instructions.length} · ` : ""}` +
+              "Enter 指令断点 · o 源码 · r 刷新 · Esc 关闭",
+            { style: "ui.help" },
+          ),
+        );
+      }
+      return helix.el("col", lines, {
+        border: "round",
+        title: ` disassembly ${address} `,
+      });
+    },
+    onKey: (k) => {
+      const name = k && k.name;
+      if (name === "q" || name === "Esc") return "close";
+      if (name === "j" || name === "Down") {
+        if (cursor < instructions.length - 1) cursor += 1;
+        return "handled";
+      }
+      if (name === "k" || name === "Up") {
+        cursor = Math.max(0, cursor - 1);
+        return "handled";
+      }
+      if (name === "g") {
+        cursor = 0;
+        return "handled";
+      }
+      if (name === "G") {
+        cursor = Math.max(0, instructions.length - 1);
+        return "handled";
+      }
+      if (name === "r") {
+        fetch();
+        return "handled";
+      }
+      if (name === "Enter") {
+        const it = instructions[cursor];
+        if (it) toggle_instruction_breakpoint(session, it.address);
+        return "handled";
+      }
+      if (name === "o") {
+        const it = instructions[cursor];
+        const loc = it && it.location;
+        if (loc && loc.path) {
+          helix.open_file(loc.path, { row: Math.max(0, (it.line || 1) - 1) });
+        } else {
+          say("这条指令没有源码位置");
+        }
+        return "handled";
+      }
+      return "handled";
+    },
+  });
+  return close;
+}
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/** base64 → 字节数组（adapter 的 `readMemory` 用 base64）。 */
+function b64_decode(text) {
+  const clean = String(text || "").replace(/[^A-Za-z0-9+/]/g, "");
+  const out = [];
+  let buf = 0;
+  let bits = 0;
+  for (const ch of clean) {
+    const v = B64.indexOf(ch);
+    if (v < 0) continue;
+    buf = (buf << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((buf >> bits) & 0xff);
+    }
+  }
+  return out;
+}
+
+/** 字节数组 → base64（`writeMemory` 用）。 */
+function b64_encode(bytes) {
+  const input = bytes || [];
+  let out = "";
+  for (let i = 0; i < input.length; i += 3) {
+    const a = input[i] & 0xff;
+    const b = i + 1 < input.length ? input[i + 1] & 0xff : 0;
+    const c = i + 2 < input.length ? input[i + 2] & 0xff : 0;
+    const n = (a << 16) | (b << 8) | c;
+    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
+    out += i + 1 < input.length ? B64[(n >> 6) & 63] : "=";
+    out += i + 2 < input.length ? B64[n & 63] : "=";
+  }
+  return out;
+}
+
+function parse_address(addr) {
+  const n = Number.parseInt(String(addr || "").replace(/^0x/i, ""), 16);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** 十六进制 dump：`地址  xx xx …  |ascii|`。 */
+function hexdump_lines(bytes, base) {
+  const list = bytes || [];
+  const start = parse_address(base);
+  const lines = [];
+  for (let off = 0; off < list.length; off += 16) {
+    const chunk = list.slice(off, off + 16);
+    const hex = chunk.map((b) => b.toString(16).padStart(2, "0")).join(" ");
+    const ascii = chunk
+      .map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : "."))
+      .join("");
+    const where =
+      start === null
+        ? `+${off.toString(16).padStart(4, "0")}`
+        : `0x${(start + off).toString(16).padStart(8, "0")}`;
+    lines.push(`${where}  ${hex.padEnd(47)}  |${ascii}|`);
+  }
+  return lines;
+}
+
+const MEMORY_VIEW = 14;
+
+/** 内存查看器：`j/k` 滚动、`a` 换地址、`w` 写内存（adapter 支持时）、`r` 刷新。 */
+function open_memory(session, address, count) {
+  if (!session) return say("没有调试会话");
+  if (!(session.caps && session.caps.memory)) {
+    return say("这个 adapter 不支持读内存");
+  }
+  address = String(address || "").trim();
+  if (!address) return say("没有内存地址");
+  const state = {
+    address,
+    count: Math.max(16, Math.min(4096, Math.floor(Number(count)) || 512)),
+    actual: address,
+    bytes: [],
+    scroll: 0,
+    loading: true,
+    error: "",
+  };
+  let popup_id = 0;
+  const close = () => {
+    try {
+      helix.close_popup(popup_id);
+    } catch (e) {
+      /* ignore */
+    }
+  };
+  // 弹层内的输入不要走 ask_text：它在提交后会 refocus 面板，抢走内存弹层的焦点。
+  const prompt = (title, initial, cb) => {
+    if (!helix.dialog || !helix.dialog.prompt) {
+      return say("这个版本没有输入弹层");
+    }
+    helix.dialog.prompt({
+      title,
+      value: initial || "",
+      on_submit: cb,
+      on_cancel: () => {},
+    });
+  };
+  const fetch = () => {
+    state.loading = true;
+    state.error = "";
+    helix.dap
+      .request("readMemory", {
+        memoryReference: state.address,
+        offset: 0,
+        count: state.count,
+      })
+      .then((r) => {
+        state.actual = (r && r.address) || state.address;
+        state.bytes = b64_decode((r && r.data) || "");
+        state.loading = false;
+        state.scroll = 0;
+        if (state.bytes.length === 0) state.error = "(没有读到数据)";
+      })
+      .catch((e) => {
+        state.loading = false;
+        state.error = err_msg(e);
+      });
+  };
+  const write = () => {
+    if (!(session.caps && session.caps.writeMemory)) {
+      return say("这个 adapter 不支持写内存");
+    }
+    prompt(`写内存（0x 前缀可改地址；当前 ${state.address}）`, "", (v) => {
+      const parts = String(v || "").trim().split(/\s+/).filter(Boolean);
+      if (parts.length === 0) return;
+      let addr = state.address;
+      if (/^0x[0-9a-f]+$/i.test(parts[0])) addr = parts.shift();
+      const hex = parts.join("").replace(/0x/gi, "").replace(/[^0-9a-f]/gi, "");
+      if (!hex || hex.length % 2 !== 0) return say("十六进制字节格式不正确");
+      const bytes = [];
+      for (let i = 0; i < hex.length; i += 2) {
+        bytes.push(Number.parseInt(hex.slice(i, i + 2), 16));
+      }
+      helix.dap
+        .request("writeMemory", {
+          memoryReference: String(addr),
+          offset: 0,
+          data: b64_encode(bytes),
+        })
+        .then(() => {
+          say(`已写入 ${bytes.length} 字节`);
+          state.address = String(addr);
+          fetch();
+        })
+        .catch((e) => say("写内存失败: " + err_msg(e)));
+    });
+  };
+  fetch();
+  popup_id = helix.open_popup({
+    render: () => {
+      const lines = [];
+      if (state.loading) {
+        lines.push(helix.el("text", "loading…", { style: "ui.virtual" }));
+      } else if (state.error) {
+        lines.push(helix.el("text", state.error, { style: "ui.virtual" }));
+      } else {
+        const dump = hexdump_lines(state.bytes, state.actual);
+        const from = Math.min(
+          state.scroll,
+          Math.max(0, dump.length - MEMORY_VIEW),
+        );
+        for (const line of dump.slice(from, from + MEMORY_VIEW)) {
+          lines.push(helix.el("text", line));
+        }
+        lines.push(
+          helix.el(
+            "text",
+            `${state.bytes.length} 字节 · j/k 滚动 · a 地址 · w 写内存 · r 刷新 · Esc 关闭`,
+            { style: "ui.help" },
+          ),
+        );
+      }
+      return helix.el("col", lines, {
+        border: "round",
+        title: ` memory ${state.address} `,
+      });
+    },
+    onKey: (k) => {
+      const name = k && k.name;
+      if (name === "q" || name === "Esc") return "close";
+      const rows = Math.max(0, Math.ceil(state.bytes.length / 16) - MEMORY_VIEW);
+      if (name === "j" || name === "Down") {
+        state.scroll = Math.min(rows, state.scroll + 1);
+        return "handled";
+      }
+      if (name === "k" || name === "Up") {
+        state.scroll = Math.max(0, state.scroll - 1);
+        return "handled";
+      }
+      if (name === "g") {
+        state.scroll = 0;
+        return "handled";
+      }
+      if (name === "G") {
+        state.scroll = rows;
+        return "handled";
+      }
+      if (name === "r") {
+        fetch();
+        return "handled";
+      }
+      if (name === "a") {
+        prompt("内存地址", state.address, (v) => {
+          const next = String(v || "").trim();
+          if (!next) return;
+          state.address = next;
+          fetch();
+        });
+        return "handled";
+      }
+      if (name === "w") {
+        write();
+        return "handled";
+      }
+      return "handled";
+    },
+  });
+  return close;
+}
+
+/** `:dapui-disassemble [address]`；无地址用当前帧的 instructionPointerReference。 */
+function cmd_disassemble() {
+  const session = active_session();
+  if (!session) return say("没有调试会话");
+  if (!(session.caps && session.caps.disassemble)) {
+    return say("这个 adapter 不支持反汇编");
+  }
+  let address = "";
+  try {
+    address = String((helix.command_args() || [])[0] || "").trim();
+  } catch (e) {
+    /* ignore */
+  }
+  if (address) return open_disassembly(session, address);
+  frame_instruction_pointer(session)
+    .then((ip) => {
+      if (ip) open_disassembly(session, ip);
+      else ask_text("反汇编地址", "", (v) => open_disassembly(session, String(v || "").trim()));
+    })
+    .catch((e) => say("取栈帧失败: " + err_msg(e)));
+}
+
+/** `:dapui-memory [address] [count]`；无地址用当前帧 IP。 */
+function cmd_memory() {
+  const session = active_session();
+  if (!session) return say("没有调试会话");
+  if (!(session.caps && session.caps.memory)) {
+    return say("这个 adapter 不支持读内存");
+  }
+  let args = [];
+  try {
+    args = helix.command_args() || [];
+  } catch (e) {
+    /* ignore */
+  }
+  const address = String(args[0] || "").trim();
+  const count = Math.floor(Number(args[1])) || 512;
+  if (address) return open_memory(session, address, count);
+  frame_instruction_pointer(session)
+    .then((ip) => {
+      if (ip) open_memory(session, ip, count);
+      else ask_text("内存地址", "", (v) => open_memory(session, String(v || "").trim(), count));
+    })
+    .catch((e) => say("取栈帧失败: " + err_msg(e)));
+}
+
 /** `M`：adapter 报告的已加载模块（DAP `modules`）。 */
 function open_modules_picker() {
   const session = active_session();
@@ -2054,6 +2526,9 @@ function key_tree(key, doc) {
       return "handled";
     case "modules":
       open_modules_picker();
+      return "handled";
+    case "disassemble":
+      cmd_disassemble();
       return "handled";
     case "loaded-sources":
       open_loaded_sources_picker();
@@ -2554,6 +3029,14 @@ function breakpoints_save() {
         accessType: s.accessType,
       });
     }
+    for (const s of INSTR_BP_SPECS) {
+      if (!s.address) continue;
+      list.push({
+        kind: "instruction",
+        adapter: s.adapter,
+        address: String(s.address),
+      });
+    }
     helix.write_file(path, JSON.stringify(list, null, 2) + "\n");
   } catch (e) {
     /* 只读工作区/权限不足：静默，别打断调试 */
@@ -2584,6 +3067,13 @@ function breakpoints_load() {
   try {
     for (const b of list || []) {
       if (!b) continue;
+      if (b.kind === "instruction") {
+        const address = String(b.address || "").trim();
+        if (address) {
+          INSTR_BP_SPECS.push({ adapter: b.adapter || "", address });
+        }
+        continue;
+      }
       if (b.kind === "data") {
         let path = Array.isArray(b.path) ? b.path.map(String).filter(Boolean) : [];
         if (path.length === 0) {
@@ -2662,7 +3152,20 @@ function bp_list() {
     hit: null,
     log: null,
   }));
-  return data.concat(funcs, files).sort((a, b) =>
+  const session = active_session();
+  const instr = (session ? instr_specs_for(session) : []).map((b, i) => ({
+    kind: "instruction",
+    path: "(instruction)",
+    name: String(b.address),
+    address: String(b.address),
+    line: i,
+    verified: true,
+    enabled: true,
+    condition: null,
+    hit: null,
+    log: null,
+  }));
+  return data.concat(instr, funcs, files).sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line,
   );
 }
@@ -2676,6 +3179,16 @@ function bp_parts(b) {
     return {
       mark: "◆",
       where: `${b.name} [${b.accessType}]`,
+      cond: "",
+      log: "",
+      hit: "",
+      note: "",
+    };
+  }
+  if (b.kind === "instruction") {
+    return {
+      mark: "⌖",
+      where: b.address,
       cond: "",
       log: "",
       hit: "",
@@ -3153,6 +3666,7 @@ function key_breakpoints(key) {
       if (!b) return say("没有断点");
       if (b.kind === "function") return say("函数断点没有源码位置");
       if (b.kind === "data") return say("数据断点没有源码位置");
+      if (b.kind === "instruction") return say("指令断点没有源码位置");
       helix.open_file(b.path, { row: b.line });
       return "handled";
     }
@@ -3172,6 +3686,20 @@ function key_breakpoints(key) {
         if (spec >= 0) DATA_BP_SPECS.splice(spec, 1);
         breakpoints_save();
         data_bp_apply(sid, list, `已删数据断点 ${b.name}`);
+        const left = bp_list().length;
+        if (B.bp_cursor >= left) B.bp_cursor = Math.max(0, left - 1);
+        return "handled";
+      }
+      if (b.kind === "instruction") {
+        const session = active_session();
+        const at = INSTR_BP_SPECS.findIndex(
+          (x) =>
+            (!x.adapter || x.adapter === (session || {}).name) &&
+            same_instr(x.address, b.address),
+        );
+        if (at >= 0) INSTR_BP_SPECS.splice(at, 1);
+        breakpoints_save();
+        send_instruction_breakpoints(session, `已删指令断点 ${b.address}`);
         const left = bp_list().length;
         if (B.bp_cursor >= left) B.bp_cursor = Math.max(0, left - 1);
         return "handled";
@@ -3222,6 +3750,7 @@ function key_breakpoints(key) {
         return "handled";
       }
       if (b.kind === "function") return say("函数断点不支持条件");
+      if (b.kind === "instruction") return say("指令断点不支持条件");
       ask_text(`条件 ${short_path(b.path)}:${b.line + 1}`, b.condition || "", (v) =>
         set_bp_field(b, "condition", v),
       );
@@ -3232,6 +3761,7 @@ function key_breakpoints(key) {
       if (!b) return say("没有断点");
       if (b.kind === "data") return say("数据断点不支持日志");
       if (b.kind === "function") return say("函数断点不支持日志");
+      if (b.kind === "instruction") return say("指令断点不支持日志");
       ask_text(`日志消息 ${short_path(b.path)}:${b.line + 1}`, b.log || "", (v) =>
         set_bp_field(b, "log", v),
       );
@@ -3242,6 +3772,7 @@ function key_breakpoints(key) {
       if (!b) return say("没有断点");
       if (b.kind === "data") return say("数据断点不支持命中条件");
       if (b.kind === "function") return say("函数断点不支持命中条件");
+      if (b.kind === "instruction") return say("指令断点不支持命中条件");
       ask_text(`命中条件 ${short_path(b.path)}:${b.line + 1}`, b.hit || "", (v) =>
         set_bp_field(b, "hit", v),
       );
@@ -3253,6 +3784,7 @@ function key_breakpoints(key) {
       const b = current();
       if (!b) return say("没有断点");
       if (b.kind === "data") return say("数据断点请用 d 删除");
+      if (b.kind === "instruction") return say("指令断点请用 d 删除");
       if (b.kind === "function") return say("函数断点请用 a/d 添加或删除");
       const enabled = b.enabled === false;
       helix.dap
@@ -3828,6 +4360,7 @@ helix.on("dap-stopped", (payload) => {
   }
   load_roots();
   restore_data_breakpoints(active_session());
+  restore_instruction_breakpoints(active_session());
 });
 
 /** 事件属于"当前 active 会话"吗？（多会话 / 重启时旧会话的收尾事件不能动新会话的装饰） */
@@ -3989,6 +4522,16 @@ helix.register_command(
   "Output 页按会话过滤：:dapui-output-session [all|<id>]",
 );
 helix.register_command("dapui-breakpoints", () => open_bottom("breakpoints"), "底部切到断点页（a 函数断点 · d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · Enter 跳转）");
+helix.register_command(
+  "dapui-disassemble",
+  () => cmd_disassemble(),
+  "反汇编当前帧或指定地址：:dapui-disassemble [address]",
+);
+helix.register_command(
+  "dapui-memory",
+  () => cmd_memory(),
+  "查看内存：:dapui-memory [address] [count]",
+);
 helix.register_command("dapui-exception-condition", () => {
   const args = helix.command_args() || [];
   const filter = String(args[0] || "").trim();
@@ -4305,6 +4848,15 @@ helix.export({
   toggle_data_breakpoint,
   data_bps_for,
   data_specs_for,
+  instr_specs_for,
+  toggle_instruction_breakpoint,
+  restore_instruction_breakpoints,
+  frame_instruction_pointer,
+  open_disassembly,
+  open_memory,
+  b64_decode,
+  b64_encode,
+  hexdump_lines,
   open_modules_picker,
   open_loaded_sources_picker,
   sync_fn_breakpoints,
