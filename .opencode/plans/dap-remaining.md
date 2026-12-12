@@ -33,6 +33,13 @@
 - [x] Output 按会话过滤（`s` / `:dapui-output-session`）
 - [x] 子调试会话继承 `pathMappings`
 
+### Phase 5：Windows attach（已完成）
+
+- [x] `tasklist` 枚举当前用户进程（CSV 解析）
+- [x] 跳过自身/系统伪进程，按名字排序
+- [x] `taskkill /PID` 结束进程
+- [x] Unix `ps` 行为回归；CSV 解析在非 Windows 上可测
+
 ## 后续大模块（单独立项）
 
 - Disassembly / 指令断点
