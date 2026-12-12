@@ -26,15 +26,19 @@
 - [x] Unix/非 Unix 降级清晰
 - [x] 测试
 
-## 后续大模块（本轮不落地，单独立项）
+### Phase 4：下一批 P1–P4（已完成，详见 `dap-next-backlog.md`）
+
+- [x] 数据断点嵌套路径恢复（变量路径持久化 + Output 跳过提示）
+- [x] 异常过滤器条件图形化（Breakpoints 页 `E`）
+- [x] Output 按会话过滤（`s` / `:dapui-output-session`）
+- [x] 子调试会话继承 `pathMappings`
+
+## 后续大模块（单独立项）
 
 - Disassembly / 指令断点
 - 内存视图
 - Step-In Targets / Goto Targets
-- 多会话输出筛选
 - hover 求值
-- 异常过滤器条件图形化编辑
-- 子调试会话 pathMappings 继承
 - adapter 自动安装引导
 
 ## 验证策略
