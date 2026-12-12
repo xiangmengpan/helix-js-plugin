@@ -2903,7 +2903,7 @@ function render_bottom(focus, ctx) {
         });
       }
     }
-    helix.draw.text(0, h - 1, helix.text.truncate("a 函数断点 · d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · e 异常 · Enter 跳转 · Esc 回编辑器", w), {
+    helix.draw.text(0, h - 1, helix.text.truncate("a 函数断点 · d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · e 异常 · E 异常条件 · Enter 跳转 · Esc 回编辑器", w), {
       style: "ui.help",
     });
   } else {
@@ -2920,6 +2920,144 @@ function render_bottom(focus, ctx) {
     }
   }
   return helix.draw.done();
+}
+
+/** `E`：异常过滤器编辑（启用状态 + condition），单个弹层内完成。 */
+function open_exception_editor() {
+  const session = active_session();
+  if (!session) return say("没有调试会话");
+  const filters = session.filters || [];
+  if (filters.length === 0) return say("这个 adapter 没有异常断点过滤器");
+  if (!helix.open_popup) return say("这个版本没有弹层支持");
+  const sid = session.id;
+  const saved = EX_FILTERS_BY_SESSION.get(sid);
+  const enabled = new Set(
+    saved || filters.filter((f) => f.default).map((f) => f.filter),
+  );
+  const conds = ex_conditions(sid);
+  const rows = filters.map((f) => ({
+    filter: f.filter,
+    label: f.label || f.filter,
+    supportsCondition: !!f.supportsCondition,
+    on: enabled.has(f.filter),
+    cond: conds.get(f.filter) || "",
+  }));
+  let cursor = 0;
+  let popup_id = 0;
+  const close = () => {
+    try {
+      helix.close_popup(popup_id);
+    } catch (e) {
+      /* ignore */
+    }
+  };
+  const commit = () => {
+    const picked = rows.filter((r) => r.on).map((r) => r.filter);
+    EX_FILTERS_BY_SESSION.set(sid, picked.slice());
+    for (const r of rows) {
+      if (!r.supportsCondition) continue;
+      if (r.cond) conds.set(r.filter, r.cond);
+      else conds.delete(r.filter);
+    }
+    send_exception_filters(session, picked)
+      .then(() => say(`异常断点: ${picked.length ? picked.join(", ") : "全部关闭"}`))
+      .catch((e) => say("设异常断点失败: " + err_msg(e)));
+  };
+  const row_spans = (r, sel) => {
+    const spans = [
+      { text: sel ? "▸ " : "  ", style: "ui.selection" },
+      { text: r.on ? "[x] " : "[ ] ", style: sel ? "ui.selection" : "ui.text" },
+      { text: r.label, style: sel ? "ui.selection" : "ui.text" },
+    ];
+    if (r.cond) {
+      spans.push({
+        text: `  ⟨${r.cond}⟩`,
+        style: sel ? "ui.selection" : "ui.virtual",
+      });
+    }
+    if (!r.supportsCondition) {
+      spans.push({ text: "  (无条件)", style: sel ? "ui.selection" : "ui.virtual" });
+    }
+    return spans;
+  };
+  // 条件编辑走核心 prompt（输入/IME/粘贴全归核心）；提交后回到同一个编辑器。
+  // 先关编辑器再开 prompt：两者层不同，但关掉能避免 `refocus` 之类的干扰。
+  const edit_condition = (r) => {
+    close();
+    const back = () => open();
+    if (!helix.dialog || !helix.dialog.prompt) {
+      say("这个版本没有 helix.dialog.prompt（条件编辑不可用）");
+      back();
+      return;
+    }
+    helix.dialog.prompt({
+      title: `异常条件 · ${r.label}`,
+      value: r.cond || "",
+      on_submit: (v) => {
+        r.cond = String(v || "").trim();
+        back();
+      },
+      on_cancel: back,
+    });
+  };
+  const open = () => {
+    popup_id = helix.open_popup({
+      render: () => {
+        const lines = rows.map((r, i) => helix.el("text", row_spans(r, i === cursor)));
+        lines.push(
+          helix.el(
+            "text",
+            "Space 切换 · c 编辑条件 · Enter 应用 · Esc 取消",
+            { style: "ui.help" },
+          ),
+        );
+        return helix.el("col", lines, { border: "round", title: " exception filters " });
+      },
+      onKey: (k) => {
+        const name = k && k.name;
+        if (name === "j" || name === "Down") {
+          cursor = Math.min(rows.length - 1, cursor + 1);
+          return "handled";
+        }
+        if (name === "k" || name === "Up") {
+          cursor = Math.max(0, cursor - 1);
+          return "handled";
+        }
+        if (name === "g") {
+          cursor = 0;
+          return "handled";
+        }
+        if (name === "G") {
+          cursor = rows.length - 1;
+          return "handled";
+        }
+        if (name === " " || name === "Space") {
+          const r = rows[cursor];
+          if (r) r.on = !r.on;
+          return "handled";
+        }
+        if (name === "c") {
+          const r = rows[cursor];
+          if (!r) return "handled";
+          if (!r.supportsCondition) {
+            say(`${r.label} 不支持条件`);
+            return "handled";
+          }
+          edit_condition(r);
+          return "handled";
+        }
+        if (name === "Enter") {
+          commit();
+          close();
+          return "close";
+        }
+        if (name === "Esc") return "close";
+        return "handled";
+      },
+    });
+  };
+  open();
+  return "handled";
 }
 
 /** 断点 tab 的键位：j/k/g/G 移动 · Enter 跳转 · d 删 · c 条件 · l 日志 · h 命中。 */
@@ -2956,6 +3094,8 @@ function key_breakpoints(key) {
     case "R":
       say(`断点 ${list.length} 个`);
       return "handled";
+    case "E":
+      return open_exception_editor();
     case "e": {
       const session = active_session();
       const filters = (session && session.filters) || [];

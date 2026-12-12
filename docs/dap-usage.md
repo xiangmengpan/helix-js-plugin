@@ -135,7 +135,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 
 `F5` / `F9` / `F10` / `S-F10` / `F11` / `S-F11` / `A-r` 在面板焦点下也直接执行，不必先 `Esc` 回编辑器。
 
-输入类操作（`w` 监视、`/` 搜索、`e` 设值、断点页的 `c`/`l`）与多选（`e` 异常过滤器）都是
+输入类操作（`w` 监视、`/` 搜索、`e` 设值、断点页的 `c`/`l`）与多选（`e` 异常过滤器、`E` 异常条件编辑）都是
 **圆角浮层**：边框 + 标题 + 输入行 + 底部提示，跟 `picker` 的浮层同一套观感。
 `Esc` 取消 / `Enter` 确认；输入框超宽时保留**尾部**（光标永远在最后）。
 | `/` | **搜索**变量（名字或值）：命中递归保留祖先、光标**跳到第一个命中**、`n`/`N` 跳下/上一个；空串清除 |
@@ -154,7 +154,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 切换布局 | `:dapui-layout [full\|compact\|console]` |
 | 调整尺寸 | `:dapui-resize tree\|bottom <列/行>`（同时写入布局文件） |
 | 模块 / 源码 | `:dapui-modules` / `:dapui-loaded-sources`（adapter 支持时） |
-| 异常条件 | `:dapui-exception-condition <filter> <condition>`；空条件 = 清除 |
+| 异常条件 | Breakpoints 页 `E` 图形化编辑；或用 `:dapui-exception-condition <filter> <condition>`（空条件 = 清除） |
 | 两个都关 | `:dapui-close`；树开/关 = `:dapui` |
 
 > `A-1` / `A-2` / `A-d` **不是默认键**；文档里只作为 `setup.keys.debug` / `setup.keys.normal` 的写法示例。
@@ -508,7 +508,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
-底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / d / c(数据断点改访问类型) / l / h / e / Enter)
+底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / d / c(数据断点改访问类型) / l / h / e / E 异常条件 / Enter)
 提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表按 ? / :keys
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"

@@ -2361,6 +2361,73 @@ test(':dapui-exception-condition 走 filterOptions', async () => {
   });
 });
 
+test('E:异常过滤器编辑器（回显/切换/条件/应用）', async () => {
+  const session = {
+    ...stopped,
+    id: 1,
+    filters: [
+      { filter: 'uncaught', label: 'Uncaught', default: true, supportsCondition: true },
+      { filter: 'caught', label: 'Caught', default: false },
+    ],
+  };
+  const { calls, api } = load({ cfg: {}, sessions: () => [session] });
+  api.B.tab = 'breakpoints';
+  api.key_bottom({ name: 'E' });
+  assert.ok(calls.popup, 'E 应打开异常过滤器弹层');
+
+  const flat = (n) => {
+    if (typeof n === 'string') return n;
+    if (!n) return '';
+    if (typeof n.text === 'string') return n.text;
+    if (Array.isArray(n)) return n.map(flat).join('');
+    if (Array.isArray(n.children)) return n.children.map(flat).join('');
+    if (typeof n.children === 'string') return n.children;
+    return '';
+  };
+  const text = () => flat(calls.popup.render());
+  assert.match(text(), /\[x\] Uncaught/);
+  assert.match(text(), /\[ \] Caught/);
+
+  // Space 在 caught 上打开；uncaught 保持
+  calls.popup.onKey({ name: 'j' });
+  calls.popup.onKey({ name: 'Space' });
+  assert.match(text(), /\[x\] Caught/);
+  // 不支持 condition ⇒ c 只提示
+  calls.popup.onKey({ name: 'c' });
+  assert.match(calls.echo, /不支持条件/);
+  assert.equal(calls.dialog, undefined, '不支持的过滤器不应弹条件输入');
+
+  // 回到 uncaught，c 打开核心 prompt；提交后回到编辑器
+  calls.popup.onKey({ name: 'k' });
+  calls.popup.onKey({ name: 'c' });
+  assert.ok(calls.dialog && calls.dialog.on_submit, 'c 应打开核心 prompt');
+  assert.match(calls.dialog.title, /Uncaught/);
+  calls.dialog.on_submit('err.code == 1');
+  assert.match(text(), /⟨err\.code == 1⟩/);
+
+  // Enter 应用：filters 两个都开，条件随 filterOptions 发出
+  calls.popup.onKey({ name: 'Enter' });
+  await tick();
+  const req = calls.reqs.find(([m]) => m === 'setExceptionBreakpoints');
+  assert.deepEqual(req[1], {
+    filters: ['uncaught', 'caught'],
+    filterOptions: [{ filterId: 'uncaught', condition: 'err.code == 1' }],
+  });
+  assert.equal(calls.closedPopup, 1, '应用后应关闭弹层');
+
+  // 再打开：回显条件；清空后重发不带 filterOptions
+  api.key_bottom({ name: 'E' });
+  assert.match(text(), /⟨err\.code == 1⟩/);
+  calls.popup.onKey({ name: 'c' });
+  assert.ok(calls.dialog && calls.dialog.on_submit);
+  calls.dialog.on_submit('');
+  assert.doesNotMatch(text(), /⟨/);
+  calls.popup.onKey({ name: 'Enter' });
+  await tick();
+  const last = calls.excfilters[calls.excfilters.length - 1];
+  assert.deepEqual(last, ['uncaught', 'caught']);
+});
+
 test('异常停止: exceptionInfo 进 Output，并可用 :dapui-exception 查看', async () => {
   const { calls, api } = load({
     cfg: { open_on: 'off', max_depth: 0 },
