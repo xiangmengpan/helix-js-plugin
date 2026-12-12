@@ -888,6 +888,8 @@ struct DapProcessEntry {
     pid: u32,
     name: String,
     cmd: String,
+    /// 选中后重新扫描进程列表，而不是 attach。
+    refresh: bool,
 }
 
 fn start_or_pick_attach_process(
@@ -921,11 +923,20 @@ fn start_or_pick_attach_process(
             return;
         }
     };
-    let mut entries = vec![DapProcessEntry {
-        pid: 0,
-        name: "（直接启动 / 不附加进程）".into(),
-        cmd: String::new(),
-    }];
+    let mut entries = vec![
+        DapProcessEntry {
+            pid: 0,
+            name: "（直接启动 / 不附加进程）".into(),
+            cmd: String::new(),
+            refresh: false,
+        },
+        DapProcessEntry {
+            pid: 0,
+            name: "（刷新进程列表）".into(),
+            cmd: String::new(),
+            refresh: true,
+        },
+    ];
     entries.extend(procs);
 
     let callback: Callback =
@@ -939,6 +950,10 @@ fn start_or_pick_attach_process(
             ];
             let cfg = cfg.clone();
             let picker = Picker::new(columns, 0, entries, (), move |cx, entry, _action| {
+                if entry.refresh {
+                    start_or_pick_attach_process(cx, cfg.clone(), socket);
+                    return;
+                }
                 let mut cfg = cfg.clone();
                 if entry.pid != 0 {
                     match cfg.args.as_object_mut() {
@@ -988,7 +1003,12 @@ fn list_processes() -> Result<Vec<DapProcessEntry>, String> {
             if pid == me || proc_uid != uid || name.starts_with('[') || cmd.starts_with('[') {
                 continue;
             }
-            list.push(DapProcessEntry { pid, name, cmd });
+            list.push(DapProcessEntry {
+                pid,
+                name,
+                cmd,
+                refresh: false,
+            });
         }
         // 按名字排（PID 顺序会把 init/systemd 这类噪声放最前），同名的再按 PID。
         list.sort_by(|a, b| {
