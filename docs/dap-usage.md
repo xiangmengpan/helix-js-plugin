@@ -313,7 +313,8 @@ port = 5678
 
 - 最长前缀优先（`/app/src` 会先于 `/app` 匹配）
 - 只按路径边界匹配，`/app` 不会误匹配 `/application`
-- 映射同时用于：栈帧源码路径、停止行跳转、断点事件回填、发送断点前的反向转换
+- 映射同时用于：栈帧源码路径、停止行跳转、断点事件回填、发送断点前的反向转换、
+  `:dapui-modules` / `:dapui-loaded-sources` 里可打开的源码路径
 - `pathMappings` / `substitutePath` 只给编辑器用，启动前会从 adapter 参数里移除
 - 不映射 `program` / `cwd`：这两个字段仍按配置原样发送
 

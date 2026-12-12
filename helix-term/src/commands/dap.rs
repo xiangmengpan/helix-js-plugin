@@ -2813,6 +2813,45 @@ fn apply_dap_side_effects(editor: &mut Editor, kind: &str, outcome: &helix_js::d
     }
 }
 
+/// 把 `modules` / `loadedSources` 这类 raw 响应里的源码路径映射回本地。
+///
+/// 这两个请求走 `helix.dap.request` 逃生口，绕过了 `Client::stack_trace` /
+/// `set_breakpoints` 的映射点；不补这一步，容器/远程路径在 Picker 里会打不开。
+fn map_source_paths_in_response(handle: &helix_dap::DapHandle, command: &str, value: &mut Value) {
+    let (key, fields): (&str, &[&str]) = match command {
+        "modules" => ("modules", &["path", "symbolFilePath"]),
+        "loadedSources" => ("sources", &["path"]),
+        _ => return,
+    };
+    map_field_paths(value, key, fields, &|path| handle.to_local_path(path));
+}
+
+fn map_field_paths(
+    value: &mut Value,
+    key: &str,
+    fields: &[&str],
+    map: &dyn Fn(&std::path::Path) -> std::path::PathBuf,
+) {
+    let Some(items) = value.get_mut(key).and_then(Value::as_array_mut) else {
+        return;
+    };
+    for item in items {
+        let Some(obj) = item.as_object_mut() else {
+            continue;
+        };
+        for field in fields {
+            let Some(path) = obj.get(*field).and_then(Value::as_str) else {
+                continue;
+            };
+            let mapped = map(std::path::Path::new(path));
+            obj.insert(
+                (*field).into(),
+                Value::String(mapped.to_string_lossy().into_owned()),
+            );
+        }
+    }
+}
+
 /// 真正发 DAP 请求（后台任务里跑）。
 async fn run_dap_request(
     handle: &helix_dap::DapHandle,
@@ -3038,7 +3077,10 @@ async fn run_dap_request(
                 .unwrap_or_default();
             let args = params.get("args").cloned();
             match handle.call_raw(name, args).await {
-                Ok(v) => DapOutcome::json(v),
+                Ok(mut v) => {
+                    map_source_paths_in_response(handle, name, &mut v);
+                    DapOutcome::json(v)
+                }
                 Err(e) => DapOutcome::err(format!("request({name}) 失败: {e}")),
             }
         }
@@ -3351,6 +3393,39 @@ mod build_tool_hint_tests {
         assert_eq!(super::build_tool("cargo build"), "cargo");
         let hint = super::toolchain_hint("meson compile -C build", "No such file or directory");
         assert!(hint.contains("meson"), "{hint}");
+    }
+}
+
+#[cfg(test)]
+mod raw_source_path_tests {
+    use super::map_field_paths;
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    fn prefix(path: &Path) -> PathBuf {
+        PathBuf::from(format!(
+            "/local{}",
+            path.to_string_lossy().trim_start_matches("/app")
+        ))
+    }
+
+    #[test]
+    fn maps_module_and_source_paths() {
+        let mut response = json!({
+            "modules": [{ "name": "main", "path": "/app/main", "symbolFilePath": "/app/main.dbg" }]
+        });
+        map_field_paths(
+            &mut response,
+            "modules",
+            &["path", "symbolFilePath"],
+            &prefix,
+        );
+        assert_eq!(response["modules"][0]["path"], "/local/main");
+        assert_eq!(response["modules"][0]["symbolFilePath"], "/local/main.dbg");
+
+        let mut sources = json!({ "sources": [{ "name": "a.rs", "path": "/app/a.rs" }] });
+        map_field_paths(&mut sources, "sources", &["path"], &prefix);
+        assert_eq!(sources["sources"][0]["path"], "/local/a.rs");
     }
 }
 
