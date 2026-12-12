@@ -964,6 +964,7 @@ fn list_processes() -> Result<Vec<DapProcessEntry>, String> {
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
+        let me = std::process::id();
         let mut list = Vec::new();
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let mut it = line.split_whitespace();
@@ -972,9 +973,19 @@ fn list_processes() -> Result<Vec<DapProcessEntry>, String> {
             };
             let name = it.next().unwrap_or("?").to_string();
             let cmd = it.collect::<Vec<_>>().join(" ");
+            // 自己不可 attach；内核线程（`[kworker/…]`）也不是可调试进程。
+            if pid == me || name.starts_with('[') || cmd.starts_with('[') {
+                continue;
+            }
             list.push(DapProcessEntry { pid, name, cmd });
         }
-        list.sort_by_key(|p| p.pid);
+        // 按名字排（PID 顺序会把 init/systemd 这类噪声放最前），同名的再按 PID。
+        list.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
         return Ok(list);
     }
     #[cfg(not(unix))]
@@ -3336,11 +3347,20 @@ mod build_tool_hint_tests {
 #[cfg(all(test, unix))]
 mod attach_process_tests {
     #[test]
-    fn process_list_contains_current_process() {
+    fn process_list_skips_self_and_sorts_by_name() {
         let list = super::list_processes().expect("ps 应可用");
+        let me = std::process::id();
         assert!(
-            list.iter().any(|p| p.pid == std::process::id()),
-            "进程列表应包含当前进程"
+            !list.iter().any(|p| p.pid == me),
+            "进程列表不应包含 hx 自身"
+        );
+        assert!(
+            list.windows(2).all(|w| {
+                let a = w[0].name.to_lowercase();
+                let b = w[1].name.to_lowercase();
+                a < b || (a == b && w[0].pid <= w[1].pid)
+            }),
+            "进程列表应按名字（同名按 PID）排序"
         );
     }
 }
