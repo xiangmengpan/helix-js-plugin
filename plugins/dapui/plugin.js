@@ -165,7 +165,13 @@ function num(key, fallback) {
 // ============================ 布局 preset ============================
 
 /** `:dapui-layout` 的本次运行覆盖（配置仍作为默认）。 */
-const LAYOUT = { override: null, loaded: false };
+const LAYOUT = {
+  override: null,
+  loaded: false,
+  panel_size: null,
+  bottom_size: null,
+  bottom_page: null,
+};
 
 function layout_name() {
   const want = LAYOUT.override || String(cfg().layout || "full");
@@ -185,8 +191,18 @@ function layout_save() {
   if (!bool_opt("persist_layout", true)) return;
   const path = layout_store_path();
   if (!path || typeof helix.write_file !== "function") return;
+  const page =
+    B.panel_id !== null && ["output", "repl", "breakpoints"].includes(B.tab)
+      ? B.tab
+      : bottom_page_cfg();
+  const payload = {
+    layout: layout_name(),
+    panel_size: LAYOUT.panel_size || num("panel_size", 40),
+    bottom_size: LAYOUT.bottom_size || num("bottom_size", 12),
+    bottom_page: page,
+  };
   try {
-    helix.write_file(path, JSON.stringify({ layout: layout_name() }, null, 2) + "\n");
+    helix.write_file(path, JSON.stringify(payload, null, 2) + "\n");
   } catch (e) {
     /* ignore */
   }
@@ -200,8 +216,16 @@ function layout_load() {
   if (!path || typeof helix.read_file !== "function") return;
   try {
     const data = JSON.parse(helix.read_file(path));
-    if (data && ["full", "compact", "console"].includes(data.layout)) {
+    if (!data) return;
+    if (["full", "compact", "console"].includes(data.layout)) {
       LAYOUT.override = data.layout;
+    }
+    const panel = Math.floor(Number(data.panel_size));
+    if (Number.isFinite(panel) && panel > 0) LAYOUT.panel_size = panel;
+    const bottom = Math.floor(Number(data.bottom_size));
+    if (Number.isFinite(bottom) && bottom > 0) LAYOUT.bottom_size = bottom;
+    if (["output", "repl", "breakpoints"].includes(data.bottom_page)) {
+      LAYOUT.bottom_page = data.bottom_page;
     }
   } catch (e) {
     /* 文件不存在/坏数据：用配置默认 */
@@ -209,7 +233,7 @@ function layout_load() {
 }
 
 function bottom_page_cfg() {
-  return cfg().bottom_page || "output";
+  return LAYOUT.bottom_page || cfg().bottom_page || "output";
 }
 
 function has_session() {
@@ -1741,7 +1765,7 @@ function key_tree(key, doc) {
 
 /** 右栏宽度：保留至少 60 列给编辑器；小屏自动收窄。 */
 function tree_width() {
-  const want = num("panel_size", 40);
+  const want = LAYOUT.panel_size || num("panel_size", 40);
   let vw = 120;
   try {
     const vp = helix.viewport ? helix.viewport() : null;
@@ -2726,7 +2750,7 @@ function key_bottom(key) {
 /// 底部面板高度（行）：核心按"size / 当前视口行数"算比例，小终端上 12 行会吃掉半个屏，
 /// 所以按视口行数收一收（最多 40%）。
 function bottom_rows() {
-  const want = num("bottom_size", 12);
+  const want = LAYOUT.bottom_size || num("bottom_size", 12);
   let rows = 40;
   try {
     const vp = helix.viewport();
@@ -3395,6 +3419,40 @@ helix.register_command(
     say(`dapui layout: ${next}`);
   },
   "切换 dapui 布局：full|compact|console",
+);
+
+helix.register_command(
+  "dapui-resize",
+  () => {
+    const args = helix.command_args() || [];
+    const target = String(args[0] || "").trim().toLowerCase();
+    const size = Math.floor(Number(args[1]));
+    if (!["tree", "bottom"].includes(target) || !Number.isFinite(size) || size <= 0) {
+      say("用法: :dapui-resize tree|bottom <列/行>");
+      return;
+    }
+    if (has_session() && !in_debug_workspace()) {
+      say("先 space G w 切到调试工作区");
+      return;
+    }
+    if (target === "tree") {
+      LAYOUT.panel_size = size;
+      if (T.panel_id !== null) {
+        close_tree();
+        open_tree(false);
+      }
+    } else {
+      LAYOUT.bottom_size = size;
+      if (B.panel_id !== null) {
+        const tab = B.tab;
+        close_bottom();
+        open_bottom(tab, false);
+      }
+    }
+    layout_save();
+    say(`dapui ${target} size: ${size}`);
+  },
+  "调整 dapui 右栏宽度 / 底部高度，并写入布局文件",
 );
 
 helix.register_command(

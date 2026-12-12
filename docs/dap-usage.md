@@ -149,6 +149,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 底部面板 | `:dapui-focus bottom`（`A-2` 是**示例**，需自己绑） |
 | 底部指定页 | `:dapui-repl` / `:dapui-output` / `:dapui-breakpoints` |
 | 切换布局 | `:dapui-layout [full\|compact\|console]` |
+| 调整尺寸 | `:dapui-resize tree\|bottom <列/行>`（同时写入布局文件） |
 | 两个都关 | `:dapui-close`；树开/关 = `:dapui` |
 
 > `A-1` / `A-2` / `A-d` **不是默认键**；文档里只作为 `setup.keys.debug` / `setup.keys.normal` 的写法示例。
@@ -307,7 +308,7 @@ helix.setup({
 | `locals_summary` | `false` | 树顶那行 `a=2 b=3` 摘要（展开 Locals 就有同样信息） |
 | `persist_watches` | **`false`** | 默认**不跨重启**（每次开 hx 都是干净的）。开成 `true` 才按工作区落盘 `dapui-watches-<工作区 slug>` |
 | `persist_breakpoints` | `true` | 把断点（含条件/命中/日志/启用状态）存到工作区 `.helix/breakpoints.json`；加载在 startup / 会话创建时 |
-| `persist_layout` | `true` | 把 `:dapui-layout` 选中的 preset 存到工作区 `.helix/dapui-layout.json`，下次调试自动恢复 |
+| `persist_layout` | `true` | 把布局 preset、`panel_size`、`bottom_size`、`bottom_page` 存到工作区 `.helix/dapui-layout.json`，下次调试自动恢复 |
 | `status_style` | `"full"` | 状态栏调试段：`full`=文件:行 函数 · 线程 · 原因 / `compact`=会话+线程 |
 | `just_my_code` | `false` | 单步时**跳过不在工作区**的源码（std/core/系统库）：落到工作区外就自动 `stepOut`，最多 12 跳；断点/异常停在库里不受影响 |
 | `frame_name` | `"short"` | 栈帧名显示：`short`=main/len · `keeper`=Point::len · `full`=rsdbg::add |
@@ -452,7 +453,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
             R 跑到光标 · K 光标求值 · ? 速查
 树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · e 设值 · y 复制 · / 过滤
             q 关 · Esc 回编辑器
-布局        :dapui-layout full|compact|console · space G w 切 user/debug 工作区
+布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
 底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / d / c / l / h / e / Enter)
 提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表按 ? / :keys

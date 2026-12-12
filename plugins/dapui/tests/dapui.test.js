@@ -2113,3 +2113,57 @@ test('startup 读取 .helix/dapui-layout.json 恢复 preset', () => {
   calls.handlers['startup']();
   assert.equal(api.layout_name(), 'console');
 });
+
+test('startup 恢复布局文件里的尺寸与底部页', () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [],
+    cwd: '/tmp/proj',
+    viewport: () => [200, 40],
+    files: {
+      '/tmp/proj/.helix/dapui-layout.json': JSON.stringify({
+        layout: 'console',
+        panel_size: 55,
+        bottom_size: 15,
+        bottom_page: 'repl',
+      }),
+    },
+  });
+  calls.handlers['startup']();
+  assert.equal(api.bottom_rows(), 15);
+  api.open_tree();
+  assert.equal(calls.panels[0].size, 55);
+  api.open_bottom();
+  assert.equal(api.B.tab, 'repl');
+});
+
+test(':dapui-resize 调整并持久化树宽/底部高度', () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [],
+    cwd: '/tmp/proj',
+    viewport: () => [200, 40],
+    args: ['tree', '60'],
+  });
+  calls.commands['dapui-resize']();
+  assert.ok(
+    calls.writes.some(
+      ([p, text]) =>
+        p === '/tmp/proj/.helix/dapui-layout.json' &&
+        text.includes('"panel_size": 60'),
+    ),
+    JSON.stringify(calls.writes),
+  );
+  api.open_tree();
+  assert.equal(calls.panels[0].size, 60);
+
+  const bottom = load({
+    cfg: {},
+    sessions: () => [],
+    cwd: '/tmp/proj',
+    viewport: () => [200, 40],
+    args: ['bottom', '15'],
+  });
+  bottom.calls.commands['dapui-resize']();
+  assert.equal(bottom.api.bottom_rows(), 15);
+});
