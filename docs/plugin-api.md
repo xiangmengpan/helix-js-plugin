@@ -3208,7 +3208,7 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
 - **多会话**：树里每个会话一个节点（`▾ #2 ⏸ t1 (当前)` / `▸ #1 ⏸ t5`），当前会话展开、
   其余折叠；选中别的会话按 **`Enter`** 直接切过去（不必记 `S` 弹层），展开它也能看栈帧。
   `setup.plugins.dapui show_all_sessions = false` 或只有单会话时保持老样子（帧直接铺在顶层）。
-- **dapui 面板**只在**有会话**时出现（`auto_open`），命中即开；正常退出（exit 0）自动全部收起，**异常退出**则保留底部并切到 `Output`（崩溃信息在那儿）；
+- **dapui 面板**只在**有会话**时出现（`open_on`），命中即开；正常退出（exit 0）自动全部收起，**异常退出**则保留底部并切到 `Output`（崩溃信息在那儿）；
   面板里只保留"跟选中项有关"的键：`j k h l g G` 导航/展开、`Enter` 跳转、`w W` 监视、
   `d` 删监视、`e` 设值、`y` 复制、`/` 过滤、`q` 关、`Esc` 回编辑器 —— 其余键**一律冒泡**给同一张表。
   （`inline_values` 仍是实验项、默认关：`set_virtual_text` 只能插在列 0，会把代码右移；Locals 走树头部摘要。）
@@ -3262,12 +3262,10 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `layout` | `"full"` | 调试工作区布局：`full`=右栏+底部 / `compact`=只有右栏 / `console`=只有底部 |
-| `open_on` | `"first_stop"` | 展开时机：`first_stop` / `start` |
+| `open_on` | `"first_stop"` | 展开时机：`first_stop` / `start` / `off` |
 | `bottom_page` | `"output"` | 底部默认页：`output` / `repl` / `breakpoints` |
-| `auto_open` | `true` | 旧开关：`false` = 不自动展开（兼容旧配置） |
-| `auto_open_bottom` | `"off"` | 旧配置：显式底部页，优先于 `bottom_page` |
-| `auto_open_repl` | `false` | （旧）等价于 `auto_open_bottom = "repl"` |
 | `focus_on_auto_open` | `false` | 自动开面板时**抢焦点**（默认不抢，你继续按调试键） |
+| `persist_layout` | `true` | 把 `:dapui-layout` 的 preset 存到工作区 `.helix/dapui-layout.json` |
 | `panel_size` | `40` | 右侧树宽度（列） |
 | `max_frames` | `20` | 树里最多列几个"有源码"的栈帧（无源码折成一行） |
 | `max_depth` | `2` | 停止时自动展开到第几层（0=全折叠） |
@@ -3279,7 +3277,8 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 | `current_line_scope` | `"dap.current-line"` | 用哪个主题 scope 画当前行 |
 | `readonly_on_stop` | `"off"` | 命中时强制只读：`off`/`doc`/`all` |
 
-> `perspective` 已弃用：布局由核心的调试工作区统一管理（会话级进出），这个键不再生效。
+> 旧配置 `auto_open` / `auto_open_bottom` / `auto_open_repl` / `perspective` 已删除；
+> 关闭自动展开用 `open_on = "off"`，底部页用 `bottom_page`。
 
 - **零配置配方**：C/C++/Rust/Go 走 `dap_build` 自动检测+构建（`:debug-start` 不带参数即可）。
   脚本语言（`.py/.js/.ts`）会被当成 "program = 当前文件"，但**适配器命令要自己配**：
@@ -3333,7 +3332,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
   `bottom_page = "output"|"repl"|"breakpoints"` 决定；`:dapui-layout` 可在本次运行内切换。
   (为什么不是 Picker:核心合同规定纯字符键永不交给 picker 的 `onKey`,那三键在 picker 里收不到。)
   配置见 `setup.plugins.dapui`(`layout` / `open_on` / `bottom_page` / `panel_size` / `bottom_size` /
-  `auto_open` / `auto_open_repl` / `inline_values` / `highlight_current_line` / `current_line_scope` /
+  `persist_layout` / `inline_values` / `highlight_current_line` / `current_line_scope` /
   `max_depth` / `max_nodes`)。
 - 编辑器内:命中时**高亮当前执行行**(默认开,scope `dap.current-line`,主题没定义时按
   `ui.cursorline.primary` 的底色派生)+ 行尾内联值(默认关)。

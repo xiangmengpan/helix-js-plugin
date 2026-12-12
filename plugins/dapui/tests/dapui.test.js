@@ -123,8 +123,10 @@ function make_host(opts) {
     },
     // 跨平台家目录（插件已从 `helix.run('printf %s "$HOME"')` 换成它）
     home_dir: () => o.home || '/home/test',
+    cwd: () => o.cwd || '',
     read_file: (path) => {
       calls.reads.push(path);
+      if (o.files && Object.prototype.hasOwnProperty.call(o.files, path)) return o.files[path];
       if (o.history === undefined) throw new Error('ENOENT');
       return o.history;
     },
@@ -333,7 +335,7 @@ beforeEach(() => {
 
 // ── 变量树 ──
 
-test('auto_open 不抢焦点(默认),focus_on_auto_open = true 才抢', async () => {
+test('自动展开不抢焦点(默认),focus_on_auto_open = true 才抢', async () => {
   const focused = [];
   const mk = (cfg) =>
     load({
@@ -344,7 +346,7 @@ test('auto_open 不抢焦点(默认),focus_on_auto_open = true 才抢', async ()
       panes: () => [{ id: 0, kind: 'EditorView', focused: true }],
       focus: (id) => focused.push(id),
     });
-  const a = mk({ auto_open: true });
+  const a = mk({});
   a.calls.handlers['dap-stopped']();
   await tick();
   await tick();
@@ -358,7 +360,7 @@ test('auto_open 不抢焦点(默认),focus_on_auto_open = true 才抢', async ()
   assert.equal(a.calls.panels.length, 2, 'full 布局打开右栏 + 底部');
 
   focused.length = 0;
-  const b = mk({ auto_open: true, focus_on_auto_open: true });
+  const b = mk({ focus_on_auto_open: true });
   b.calls.handlers['dap-stopped']();
   await tick();
   await tick();
@@ -371,7 +373,7 @@ test('auto_open 不抢焦点(默认),focus_on_auto_open = true 才抢', async ()
 
 test('命中停止 ⇒ 自动开右侧面板 + 树里出现栈帧/作用域', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: true, max_depth: 0 },
+    cfg: { max_depth: 0 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/main.rs', line: 41, column: 0 }],
     scopes: () => [{ name: 'Local', variablesReference: 100, expensive: false }],
@@ -380,7 +382,7 @@ test('命中停止 ⇒ 自动开右侧面板 + 树里出现栈帧/作用域', as
   calls.handlers['dap-stopped']();
   await tick();
   await tick();
-  assert.equal(calls.panels.length, 2, 'auto_open ⇒ full 布局开右栏 + 底部');
+  assert.equal(calls.panels.length, 2, '默认 first_stop ⇒ full 布局开右栏 + 底部');
   assert.equal(calls.panels[0].side, 'right', '变量树在右侧');
   const labels = api.T.nodes.map((n) => n.label);
   assert.ok(labels.some((l) => l.includes('main')), `应有栈帧: ${JSON.stringify(labels)}`);
@@ -389,7 +391,7 @@ test('命中停止 ⇒ 自动开右侧面板 + 树里出现栈帧/作用域', as
 
 test('展开节点只拉一次 variables(再展开用缓存)', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/main.rs', line: 0, column: 0 }],
     scopes: () => [{ name: 'Local', variablesReference: 100, expensive: false }],
@@ -414,7 +416,7 @@ test('展开节点只拉一次 variables(再展开用缓存)', async () => {
 
 test('树排版：名字/值/类型三段分开（值里不再带 :类型）', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 2, panel_size: 40 },
+    cfg: { open_on: 'off', max_depth: 2, panel_size: 40 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [{ name: 'Locals', variablesReference: 7 }],
@@ -448,7 +450,7 @@ test('树排版：长值截断并标出还剩多少字符', () => {
 
 test('监视失败：值列只显示 `?`，原因放右侧提示（不撑爆一行）', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, labels: 'en' },
+    cfg: { open_on: 'off', labels: 'en' },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [{ name: 'Locals', variablesReference: 7 }],
@@ -472,7 +474,7 @@ test('监视失败：值列只显示 `?`，原因放右侧提示（不撑爆一�
 
 test('作用域展开后为空 ⇒ 标 (empty)，不让人以为还在加载', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 1 },
+    cfg: { open_on: 'off', max_depth: 1 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [{ name: 'Globals', variablesReference: 9 }],
@@ -497,7 +499,7 @@ test('just_my_code：单步落到工作区外 ⇒ 自动 stepOut；断点停库�
   ];
   // ① 单步（reason=step）⇒ 发 stepOut，且不渲染这一帧
   let ctx = load({
-    cfg: { auto_open: false, just_my_code: true },
+    cfg: { open_on: 'off', just_my_code: true },
     cwd: '/tmp/proj',
     sessions: () => [stopped],
     frames: () => outside,
@@ -513,7 +515,7 @@ test('just_my_code：单步落到工作区外 ⇒ 自动 stepOut；断点停库�
 
   // ② 断点停在库里 ⇒ 原地停，不许自动跳走
   ctx = load({
-    cfg: { auto_open: false, just_my_code: true },
+    cfg: { open_on: 'off', just_my_code: true },
     cwd: '/tmp/proj',
     sessions: () => [stopped],
     frames: () => outside,
@@ -534,7 +536,7 @@ test('树搜索：命中递归保留祖先、光标跳到命中项、n 循环', 
     { name: 'beta', value: '2', type: 'int', variablesReference: 0 },
   ];
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 2 },
+    cfg: { open_on: 'off', max_depth: 2 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/proj/m.c', line: 3, column: 0 }],
     scopes: () => [{ name: 'Locals', variablesReference: 7 }],
@@ -595,7 +597,7 @@ test('栈帧：mangled 的帧即使有源码也折叠进系统帧', async () => 
     { id: 2, name: '_RNvCs1TQt3UJmI7b_5rsdbg4main', source: '/tmp/x/function.rs', line: 250, column: 0 },
   ];
   const { calls, api } = load({
-    cfg: { auto_open: false },
+    cfg: { open_on: 'off' },
     sessions: () => [stopped],
     frames: () => frames,
     scopes: () => [],
@@ -614,7 +616,7 @@ test('栈帧：mangled 的帧即使有源码也折叠进系统帧', async () => 
 
 test('分组名语言：labels = zh-CN 时针局部/全局是中文', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 1, labels: 'zh-CN' },
+    cfg: { open_on: 'off', max_depth: 1, labels: 'zh-CN' },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [
@@ -637,7 +639,7 @@ test('max_nodes 截断 + 截断提示', async () => {
     variablesReference: 0,
   }));
   const { calls, api } = load({
-    cfg: { auto_open: false, max_nodes: 10, max_depth: 0 },
+    cfg: { open_on: 'off', max_nodes: 10, max_depth: 0 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/main.rs', line: 0, column: 0 }],
     scopes: () => [{ name: 'Local', variablesReference: 100, expensive: false }],
@@ -663,7 +665,7 @@ test('展开非当前帧节点 ⇒ 用 scopes(frame) 取作用域(不是 variabl
     { id: 12, name: 'inner', source: '/tmp/proj/m.rs', line: 20, column: 0 },
   ];
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     frames: () => frames,
     scopes: (frame) => (frame === 12 ? [{ name: 'Args', variablesReference: 200 }] : []),
@@ -1033,7 +1035,7 @@ test('面板不接管会话键:n/s/o/c/p/b/t/f/S/v/T/r/l 全部 ignore（冒泡�
 
 test('w/W:监视表达式（add → 顶部 Watches 组 + eval；W 清空）', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [],
@@ -1069,7 +1071,7 @@ test('栈帧分组:无源码的折叠成"系统帧"一行,当前帧永远第一�
     { id: 14, name: '_start', source: null, line: 0, column: 0 },
   ];
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     frames: () => frames,
     scopes: () => [],
@@ -1087,14 +1089,14 @@ test('栈帧分组:无源码的折叠成"系统帧"一行,当前帧永远第一�
   assert.ok(!labels.some((l) => l.includes('__libc_start')), '系统帧不直接铺在顶层');
 });
 
-test('auto_open_bottom:停止时按配置打开底部对应页', async () => {
+test('bottom_page:停止时按配置打开底部对应页', async () => {
   for (const [cfgv, tab] of [
-    [{ auto_open_bottom: 'output' }, 'output'],
-    [{ auto_open_bottom: 'breakpoints' }, 'breakpoints'],
-    [{ auto_open_repl: true }, 'repl'],
-    [{ auto_open_bottom: 'off' }, null],
+    [{ layout: 'console', bottom_page: 'output' }, 'output'],
+    [{ layout: 'console', bottom_page: 'breakpoints' }, 'breakpoints'],
+    [{ layout: 'console', bottom_page: 'repl' }, 'repl'],
+    [{ layout: 'console', open_on: 'off' }, null],
   ]) {
-    const { calls, api } = load({ cfg: { auto_open: false, max_depth: 0, ...cfgv }, sessions: () => [stopped] });
+    const { calls, api } = load({ cfg: { max_depth: 0, ...cfgv }, sessions: () => [stopped] });
     calls.handlers['dap-stopped']();
     await tick();
     await tick();
@@ -1157,7 +1159,7 @@ test('变量分页：拿满一页挂「更多」，展开它拉下一页并追�
       variablesReference: 0,
     }));
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 2 },
+    cfg: { open_on: 'off', max_depth: 2 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [{ name: 'Locals', variablesReference: 77 }],
@@ -1216,7 +1218,7 @@ test('变量分页：adapter 忽略 start ⇒ 不追加重复项、也不再挂�
       variablesReference: 0,
     }));
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 2 },
+    cfg: { open_on: 'off', max_depth: 2 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [{ name: 'Locals', variablesReference: 77 }],
@@ -1244,7 +1246,7 @@ test('多会话：每个会话一个节点，当前展开、其余折叠；Enter
   const s1 = { ...stopped, id: 1, active: true, thread: 1 };
   const s2 = { ...stopped, id: 2, active: false, thread: 5 };
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0, show_all_sessions: true },
+    cfg: { open_on: 'off', max_depth: 0, show_all_sessions: true },
     sessions: () => [s1, s2],
     frames: (thread) =>
       thread === 1
@@ -1272,7 +1274,7 @@ test('多会话：每个会话一个节点，当前展开、其余折叠；Enter
 
 test('单会话时不加会话节点（零回归）', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'add', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [],
@@ -1356,7 +1358,7 @@ test('REPL 补全：请求期间切换栈帧，迟到候选也不能应用', asy
 
 test('断点行标记：●/◯ 画在当前文档的断点行首', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, breakpoint_marks: true },
+    cfg: { open_on: 'off', breakpoint_marks: true },
     breakpoints: [
       { path: '/tmp/a.c', line: 1, verified: true },
       { path: '/tmp/a.c', line: 3, verified: false },
@@ -1379,7 +1381,7 @@ test('REPL：Esc 有输入先清空，空输入才回编辑器', async () => {
 });
 
 test('构建输出流式：第一行到达就开底部并切到 Output', async () => {
-  const { calls, api } = load({ cfg: { auto_open: false }, sessions: () => [] });
+  const { calls, api } = load({ cfg: { open_on: 'off' }, sessions: () => [] });
   calls.handlers['dap-output']({ id: 0, category: 'build', output: '[build] Compiling foo\n' });
   assert.ok(calls.panels.some((p) => p.side === 'bottom'), '应自动开底部');
   assert.equal(api.B.tab, 'output');
@@ -1391,7 +1393,7 @@ test('构建输出流式：第一行到达就开底部并切到 Output', async (
 
 test('locals_summary:当前帧 Locals 的一行摘要（树头部显示）', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 2 },
+    cfg: { open_on: 'off', max_depth: 2 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'add', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [
@@ -1415,7 +1417,7 @@ test('locals_summary:当前帧 Locals 的一行摘要（树头部显示）', asy
 
 test('/ 过滤：只留命中项与其祖先，且自动展开', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [{ name: 'Locals', variablesReference: 77 }],
@@ -1447,7 +1449,7 @@ test('/ 过滤：只留命中项与其祖先，且自动展开', async () => {
 
 test('y:复制变量值到寄存器', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 2 },
+    cfg: { open_on: 'off', max_depth: 2 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [{ name: 'Locals', variablesReference: 77 }],
@@ -1465,7 +1467,7 @@ test('y:复制变量值到寄存器', async () => {
 
 test('d:在监视项上删掉那一条（其它节点不接管）', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [],
@@ -1490,7 +1492,7 @@ test('d:在监视项上删掉那一条（其它节点不接管）', async () => 
 
 test('e:改变量值 ⇒ setVariable(父 ref, 名字, 新值)', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 2 },
+    cfg: { open_on: 'off', max_depth: 2 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [{ name: 'Locals', variablesReference: 77 }],
@@ -1537,7 +1539,7 @@ test('断点页:未验证时把 adapter 的 message 也显示出来', () => {
 
 test('readonly_on_stop:停止上锁 / 继续解锁(走 :read-only,不重复置位)', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0, readonly_on_stop: 'all' },
+    cfg: { open_on: 'off', max_depth: 0, readonly_on_stop: 'all' },
     sessions: () => [stopped],
   });
   calls.handlers['dap-stopped']();
@@ -1555,7 +1557,7 @@ test('readonly_on_stop:停止上锁 / 继续解锁(走 :read-only,不重复置�
 });
 
 test('readonly_on_stop = off ⇒ 完全不动只读状态', async () => {
-  const { calls } = load({ cfg: { auto_open: false, readonly_on_stop: 'off' }, sessions: () => [stopped] });
+  const { calls } = load({ cfg: { open_on: 'off', readonly_on_stop: 'off' }, sessions: () => [stopped] });
   calls.handlers['dap-stopped']();
   await tick();
   assert.deepEqual(calls.ran, []);
@@ -1655,7 +1657,7 @@ test('命令齐了:dapui / dapui-repl / dapui-output / dapui-breakpoints / dapui
 
 test('命中停止 ⇒ 高亮当前执行行（默认开）', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/main.rs', line: 41, column: 0 }],
     scopes: () => [],
@@ -1675,7 +1677,7 @@ test('命中停止 ⇒ 高亮当前执行行（默认开）', async () => {
 
 test('highlight_current_line = false ⇒ 不写高亮', async () => {
   const { calls } = load({
-    cfg: { auto_open: false, max_depth: 0, highlight_current_line: false },
+    cfg: { open_on: 'off', max_depth: 0, highlight_current_line: false },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/main.rs', line: 41, column: 0 }],
     scopes: () => [],
@@ -1688,7 +1690,7 @@ test('highlight_current_line = false ⇒ 不写高亮', async () => {
 
 test('scope 解析：主题没定义 ⇒ 从 cursorline 底色派生并注册', async () => {
   const { calls } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/main.rs', line: 5, column: 0 }],
     scopes: () => [],
@@ -1708,7 +1710,7 @@ test('scope 解析：主题没定义 ⇒ 从 cursorline 底色派生并注册', 
 test('换主题 ⇒ 派生 scope 缓存失效并重新解析', async () => {
   const styles = { 'ui.cursorline.primary': { bg: '#111111' } };
   const { calls } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/main.rs', line: 1, column: 0 }],
     scopes: () => [],
@@ -1735,7 +1737,7 @@ test('换主题 ⇒ 派生 scope 缓存失效并重新解析', async () => {
 
 test('继续执行 ⇒ 清装饰（含高亮），不是只清内联值', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/main.rs', line: 2, column: 0 }],
     scopes: () => [],
@@ -1846,7 +1848,7 @@ test('ask_multi / ask_choice 委托核心列表（窗口化与键位都在核心
 
 test('onUnload:撤销只读/装饰并清状态', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, readonly_on_stop: 'all' },
+    cfg: { open_on: 'off', readonly_on_stop: 'all' },
     sessions: () => [stopped],
     frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
     scopes: () => [],
@@ -1869,7 +1871,7 @@ test('迟到的 stack_frames 不覆盖 continued 后的状态', async () => {
   let resolve_frames;
   const pending = new Promise((r) => (resolve_frames = r));
   const { calls, api } = load({
-    cfg: { auto_open: false },
+    cfg: { open_on: 'off' },
     sessions: () => [stopped],
     stack_frames: () => pending,
   });
@@ -2051,7 +2053,7 @@ test('函数断点:a / :dapui-function-breakpoint 添加并推送 setFunctionBre
 
 test('异常停止: exceptionInfo 进 Output，并可用 :dapui-exception 查看', async () => {
   const { calls, api } = load({
-    cfg: { auto_open: false, max_depth: 0 },
+    cfg: { open_on: 'off', max_depth: 0 },
     sessions: () => [stopped],
     request: (method) =>
       method === 'exceptionInfo'
@@ -2086,4 +2088,28 @@ test('异常停止: exceptionInfo 进 Output，并可用 :dapui-exception 查看
   const text = JSON.stringify(calls.popup.render());
   assert.match(text, /boom/);
   assert.match(text, /foo\.rs:10/);
+});
+
+
+test(':dapui-layout 把 preset 存到 .helix/dapui-layout.json', () => {
+  const { calls, api } = load({ cfg: {}, sessions: () => [], args: ['compact'], cwd: '/tmp/proj' });
+  calls.commands['dapui-layout']();
+  assert.ok(
+    calls.writes.some(([p, text]) => p === '/tmp/proj/.helix/dapui-layout.json' && text.includes('compact')),
+    JSON.stringify(calls.writes),
+  );
+  assert.equal(api.layout_name(), 'compact');
+});
+
+test('startup 读取 .helix/dapui-layout.json 恢复 preset', () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [],
+    cwd: '/tmp/proj',
+    files: {
+      '/tmp/proj/.helix/dapui-layout.json': JSON.stringify({ layout: 'console' }),
+    },
+  });
+  calls.handlers['startup']();
+  assert.equal(api.layout_name(), 'console');
 });

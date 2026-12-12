@@ -869,11 +869,118 @@ pub fn dap_launch(cx: &mut Context) {
                     }
                 }
             }
-            if let Err(err) = start_or_build(cx, cfg, None) {
-                cx.editor.set_error(err.to_string());
-            }
+            start_or_pick_attach_process(cx, cfg, None);
         },
     ))))
+}
+
+/// attach 配置没有 processId/远程地址时，先弹一个进程选择器。
+///
+/// 不改变普通 launch / 远程 attach；只对"本机按进程 attach"的配置生效。
+#[derive(Clone)]
+struct DapProcessEntry {
+    pid: u32,
+    name: String,
+    cmd: String,
+}
+
+fn start_or_pick_attach_process(
+    cx: &mut compositor::Context,
+    cfg: dap_config::LaunchConfig,
+    socket: Option<std::net::SocketAddr>,
+) {
+    let args = &cfg.args;
+    let has_process = args.get("processId").is_some() || args.get("pid").is_some();
+    let is_remote = args.get("port").is_some()
+        || args.get("host").is_some()
+        || args.get("url").is_some()
+        || args.get("connect").is_some();
+    if cfg.request != "attach" || has_process || is_remote {
+        if let Err(err) = start_or_build(cx, cfg, socket) {
+            cx.editor.set_error(err.to_string());
+        }
+        return;
+    }
+
+    let procs = match list_processes() {
+        Ok(list) if !list.is_empty() => list,
+        Ok(_) => {
+            cx.editor.set_error("没有找到可 attach 的进程");
+            return;
+        }
+        Err(err) => {
+            cx.editor.set_error(format!(
+                "列进程失败: {err}（可直接在 launch 配置里填 processId）"
+            ));
+            return;
+        }
+    };
+    let mut entries = vec![DapProcessEntry {
+        pid: 0,
+        name: "（直接启动 / 不附加进程）".into(),
+        cmd: String::new(),
+    }];
+    entries.extend(procs);
+
+    let callback: Callback =
+        Callback::EditorCompositor(Box::new(move |_editor, compositor, _js| {
+            // 关掉上一层的配置 picker，换成进程 picker。
+            compositor.pop();
+            let columns = [
+                ui::PickerColumn::new("PID", |p: &DapProcessEntry, _| p.pid.to_string().into()),
+                ui::PickerColumn::new("进程", |p: &DapProcessEntry, _| p.name.as_str().into()),
+                ui::PickerColumn::new("命令", |p: &DapProcessEntry, _| p.cmd.as_str().into()),
+            ];
+            let cfg = cfg.clone();
+            let picker = Picker::new(columns, 0, entries, (), move |cx, entry, _action| {
+                let mut cfg = cfg.clone();
+                if entry.pid != 0 {
+                    match cfg.args.as_object_mut() {
+                        Some(obj) => {
+                            obj.insert("processId".into(), serde_json::json!(entry.pid));
+                        }
+                        None => {
+                            cfg.args = serde_json::json!({ "processId": entry.pid });
+                        }
+                    }
+                }
+                if let Err(err) = start_or_build(cx, cfg, socket) {
+                    cx.editor.set_error(err.to_string());
+                }
+            });
+            compositor.push(Box::new(overlaid(picker)));
+        }));
+    cx.jobs.callback(Box::pin(async move { Ok(callback) }));
+}
+
+fn list_processes() -> Result<Vec<DapProcessEntry>, String> {
+    #[cfg(unix)]
+    {
+        use std::process::Command;
+        let out = Command::new("ps")
+            .args(["-eo", "pid=,comm=,args="])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        let mut list = Vec::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut it = line.split_whitespace();
+            let Some(pid) = it.next().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            let name = it.next().unwrap_or("?").to_string();
+            let cmd = it.collect::<Vec<_>>().join(" ");
+            list.push(DapProcessEntry { pid, name, cmd });
+        }
+        list.sort_by_key(|p| p.pid);
+        return Ok(list);
+    }
+    #[cfg(not(unix))]
+    {
+        Err("当前平台没有进程列表实现；请在 launch 配置里写 processId".into())
+    }
 }
 
 // ============================ 构建（`:debug-build` / 构建并启动） ============================
@@ -3223,5 +3330,17 @@ mod build_tool_hint_tests {
         assert_eq!(super::build_tool("cargo build"), "cargo");
         let hint = super::toolchain_hint("meson compile -C build", "No such file or directory");
         assert!(hint.contains("meson"), "{hint}");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod attach_process_tests {
+    #[test]
+    fn process_list_contains_current_process() {
+        let list = super::list_processes().expect("ps 应可用");
+        assert!(
+            list.iter().any(|p| p.pid == std::process::id()),
+            "进程列表应包含当前进程"
+        );
     }
 }

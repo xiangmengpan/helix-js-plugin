@@ -94,8 +94,8 @@ helix.define_config("dapui", {
   open_on: {
     type: "enum",
     default: "first_stop",
-    options: ["first_stop", "start"],
-    doc: "何时展开 dapui 布局：首次命中停止 / 会话创建时",
+    options: ["first_stop", "start", "off"],
+    doc: "何时展开 dapui 布局：首次命中停止 / 会话创建时 / off=不自动展开",
   },
   bottom_page: {
     type: "enum",
@@ -103,29 +103,17 @@ helix.define_config("dapui", {
     options: ["output", "repl", "breakpoints"],
     doc: "底部 Console 默认页（Output / REPL / Breakpoints）",
   },
-  auto_open: { type: "boolean", default: true, doc: "首次命中停止时自动打开变量树面板" },
+  persist_layout: {
+    type: "boolean",
+    default: true,
+    doc: "把 :dapui-layout 选择的布局 preset 存到工作区 .helix/dapui-layout.json",
+  },
   focus_on_auto_open: {
     type: "boolean",
     default: false,
     doc: "自动打开面板时把键盘焦点也给它(默认 false:面板出现但焦点留在编辑器)",
   },
-  auto_open_repl: {
-    type: "boolean",
-    default: false,
-    doc: "(旧) 等价于 auto_open_bottom = \"repl\"；两者都设时以 auto_open_bottom 为准",
-  },
-  auto_open_bottom: {
-    type: "enum",
-    default: "off",
-    options: ["off", "repl", "output", "breakpoints"],
-    doc: "命中停止时同时打开底部面板并切到该页(off=不开)",
-  },
   max_frames: { type: "number", default: 20, doc: "变量树里最多列多少个栈帧(0=不限)" },
-  perspective: {
-    type: "boolean",
-    default: false,
-    doc: "已弃用：布局由核心的调试工作区统一管理（会话级进出），此键不再生效",
-  },
   readonly_on_stop: {
     type: "enum",
     default: "off",
@@ -177,18 +165,50 @@ function num(key, fallback) {
 // ============================ 布局 preset ============================
 
 /** `:dapui-layout` 的本次运行覆盖（配置仍作为默认）。 */
-const LAYOUT = { override: null };
+const LAYOUT = { override: null, loaded: false };
 
 function layout_name() {
   const want = LAYOUT.override || String(cfg().layout || "full");
   return ["full", "compact", "console"].includes(want) ? want : "full";
 }
 
+function layout_store_path() {
+  try {
+    const cwd = String(helix.cwd() || "").replace(/[\\/]+$/, "");
+    return cwd ? cwd + "/.helix/dapui-layout.json" : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function layout_save() {
+  if (!bool_opt("persist_layout", true)) return;
+  const path = layout_store_path();
+  if (!path || typeof helix.write_file !== "function") return;
+  try {
+    helix.write_file(path, JSON.stringify({ layout: layout_name() }, null, 2) + "\n");
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+function layout_load() {
+  if (LAYOUT.loaded) return;
+  LAYOUT.loaded = true;
+  if (!bool_opt("persist_layout", true)) return;
+  const path = layout_store_path();
+  if (!path || typeof helix.read_file !== "function") return;
+  try {
+    const data = JSON.parse(helix.read_file(path));
+    if (data && ["full", "compact", "console"].includes(data.layout)) {
+      LAYOUT.override = data.layout;
+    }
+  } catch (e) {
+    /* 文件不存在/坏数据：用配置默认 */
+  }
+}
+
 function bottom_page_cfg() {
-  // 老配置优先：`auto_open_bottom` 是显式页选择；新 `bottom_page` 是它的替代。
-  const legacy = cfg().auto_open_bottom;
-  if (legacy && legacy !== "off") return legacy;
-  if (cfg().auto_open_repl) return "repl";
   return cfg().bottom_page || "output";
 }
 
@@ -215,19 +235,8 @@ function in_debug_workspace() {
 
 /** 按 layout preset 补齐/收起面板；返回是否至少有一块面板在场。 */
 function apply_layout(auto) {
-  // 老配置 `auto_open = false` 的语义：不自动开树；只尊重显式的底部页。
-  if (cfg().auto_open === false) {
-    const page = cfg().auto_open_bottom;
-    if (page && page !== "off") {
-      if (B.panel_id === null) open_bottom(page, auto);
-      return B.panel_id !== null;
-    }
-    if (cfg().auto_open_repl) {
-      if (B.panel_id === null) open_bottom("repl", auto);
-      return B.panel_id !== null;
-    }
-    return false;
-  }
+  // `open_on = "off"` 只影响自动展开；显式命令/按键仍可打开。
+  if (auto && cfg().open_on === "off") return false;
 
   const layout = layout_name();
   if (layout === "console") {
@@ -3022,6 +3031,7 @@ function clear_readonly() {
 // 只认 `kind === "created"`（`running` 那种在 continue 之后也会发，清空会误伤）。
 helix.on("dap-session", (payload) => {
   breakpoints_load();
+  layout_load();
   if (!payload || payload.kind !== "created") return;
   // 只清这个会话自己的旧输出（id 可能被 adapter 复用）；别的会话和全局构建输出留着。
   const sid = payload.id || 0;
@@ -3043,6 +3053,7 @@ helix.on("workspace-change", (payload) => {
   if (payload.active !== "debug") return;
   // 面板本来就留在 debug tree；回到调试工作区只刷新行首标记。
   refresh_breakpoint_marks();
+  if (cfg().open_on === "off") return;
   // 两边都被关掉时按 preset 补回调试布局（有 stop 上下文，或 open_on=start）。
   if (
     has_session() &&
@@ -3181,7 +3192,10 @@ helix.on("dap-breakpoints", () => {
   breakpoints_save();
 });
 
-helix.on("startup", breakpoints_load);
+helix.on("startup", () => {
+  breakpoints_load();
+  layout_load();
+});
 
 helix.on("dap-output", (payload) => {
   if (!payload) return;
@@ -3376,6 +3390,7 @@ helix.register_command(
       return;
     }
     LAYOUT.override = next;
+    layout_save();
     apply_layout(false);
     say(`dapui layout: ${next}`);
   },

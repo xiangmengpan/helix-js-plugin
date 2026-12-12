@@ -253,7 +253,13 @@ env      = { RUST_BACKTRACE = "1" }
 
 `.helix/launch.json`（VS Code 格式，含注释）也支持；两级合并，后者优先。
 
-### 4.2 远程 attach
+### 4.2 attach
+
+**本机按进程 attach**：`:debug-start` / `space G l` 选一个 `request = "attach"` 的配置；
+如果配置里没有 `processId`/`pid`，也没有 `port`/`host`，会先弹出进程列表（PID / 进程 / 命令）。
+选中进程后自动补 `processId` 并启动；第一项“直接启动 / 不附加进程”保留原配置。
+
+**远程 attach**：
 
 ```vim
 :debug-remote 127.0.0.1:4711 gdbserver     " 地址 + 模板名
@@ -281,7 +287,8 @@ env      = { RUST_BACKTRACE = "1" }
 helix.setup({
   plugins: {
     dapui: {
-      auto_open: true,
+      open_on: "first_stop",
+      layout: "full",
       panel_size: 40,
       labels: "zh-CN",
     },
@@ -292,16 +299,15 @@ helix.setup({
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `layout` | `"full"` | 调试工作区布局：`full`=右栏+底部 / `compact`=只有右栏 / `console`=只有底部 |
-| `open_on` | `"first_stop"` | 展开时机：首次命中停止 / `start`=会话创建时 |
+| `open_on` | `"first_stop"` | 展开时机：首次命中停止 / `start`=会话创建时 / `off`=不自动展开 |
 | `bottom_page` | `"output"` | 底部默认页：`output` / `repl` / `breakpoints` |
-| `auto_open` | `true` | 旧开关：`false` = 不自动展开（兼容旧配置） |
-| `auto_open_bottom` | `"off"` | 旧配置：显式底部页，优先于 `bottom_page` |
 | `focus_on_auto_open` | `false` | 自动开面板时抢焦点（默认不抢，你好继续按调试键） |
 | `panel_size` | `40` | 树宽（列） |
 | `labels` | `"en"` | 分组名语言：`en`（Watches/Locals/Globals…）或 `"zh-CN"`（监视/局部/全局…） |
 | `locals_summary` | `false` | 树顶那行 `a=2 b=3` 摘要（展开 Locals 就有同样信息） |
 | `persist_watches` | **`false`** | 默认**不跨重启**（每次开 hx 都是干净的）。开成 `true` 才按工作区落盘 `dapui-watches-<工作区 slug>` |
 | `persist_breakpoints` | `true` | 把断点（含条件/命中/日志/启用状态）存到工作区 `.helix/breakpoints.json`；加载在 startup / 会话创建时 |
+| `persist_layout` | `true` | 把 `:dapui-layout` 选中的 preset 存到工作区 `.helix/dapui-layout.json`，下次调试自动恢复 |
 | `status_style` | `"full"` | 状态栏调试段：`full`=文件:行 函数 · 线程 · 原因 / `compact`=会话+线程 |
 | `just_my_code` | `false` | 单步时**跳过不在工作区**的源码（std/core/系统库）：落到工作区外就自动 `stepOut`，最多 12 跳；断点/异常停在库里不受影响 |
 | `frame_name` | `"short"` | 栈帧名显示：`short`=main/len · `keeper`=Point::len · `full`=rsdbg::add |
@@ -320,7 +326,8 @@ helix.setup({
 > 工作区切换是核心配置：`[editor] debug-switch-on-stop = true`（默认）。
 > 设 `false` 后命中停止不抢当前工作区，布局仍准备好，用 `space G w` 手动进入。
 
-> `perspective` 已弃用：布局由核心的调试工作区统一管理（会话级进出），这个键不再生效。
+> 旧的 `auto_open` / `auto_open_bottom` / `auto_open_repl` / `perspective` 已删除；
+> 用 `open_on = "off"` 关闭自动展开，用 `bottom_page` 选底部页。
 
 ### 6.2 提示不要占屏幕（which-key）
 
@@ -420,7 +427,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 | 单步跳的行号不对 | 跑的是**旧二进制**（DWARF 行号表过期）→ `r`（会重建）；或编译没开 `-g` |
 | `:debug-start` 报 `Command not provided` | 该语言模板没有 adapter 命令（node 没探测到 js-debug）→ 按提示在 `languages.toml` 配 `command/args` |
 | `构建完成但产物不存在` | 没探测到 `program` → `:debug-start <模板> <可执行文件>`，或在 `launch.toml` 写 `program` |
-| 面板没出现 | `auto_open` 关了；或还没命中（`:dapui` 手动开） |
+| 面板没出现 | `open_on = "off"`；或还没命中（`:dapui` 手动开） |
 | 结束调试后面板/buffer 一堆没关 | 已修：`T` 与"程序正常退出"走同一条收尾（收面板、清只读、恢复调试工作区、关掉本次会话新开的未修改文件）。调试期间手动开的 dapui 面板也会随工作区一起收起 |
 | 敲了几次 `:debug-log` 就多了几个无名 buffer | 已修：复用同一个临时 buffer（`?` 的速查页同理）|
 | 断点行首出现**两个**标记（行号前后各一个）| 已修：核心 gutter 画 `●/◯`，dapui 的 `breakpoint_marks` 默认改成 **关** |
