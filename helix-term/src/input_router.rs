@@ -360,6 +360,36 @@ pub(crate) fn hints_with_prefix(
     None
 }
 
+/// 内置 Info 专用：平级模式用**英文**说明（中文只在 which-key 里按 `language` 选）。
+///
+/// `:keys` / picker 仍走 [`hints_with_prefix`]（中文），两者互不影响。
+pub(crate) fn hints_with_prefix_en(
+    pane: PaneMode,
+    debug_paused: bool,
+    prefix: PanePrefix,
+) -> Option<(String, Vec<(String, String)>)> {
+    if pane != PaneMode::Normal {
+        let (title, entries) = pane_hints_with_prefix(pane, prefix);
+        return Some((
+            title.to_string(),
+            entries
+                .into_iter()
+                .map(|(k, _zh, en, _)| (k.to_string(), en.to_string()))
+                .collect(),
+        ));
+    }
+    if debug_paused {
+        let tree = crate::keymap::default::debug_keymap();
+        if let crate::keymap::KeyTrie::Node(node) = tree.as_ref().clone() {
+            let entries: Vec<(String, String)> = node.entries().into_iter().collect();
+            if !entries.is_empty() {
+                return Some(("Debug".to_string(), entries));
+            }
+        }
+    }
+    None
+}
+
 /// 平级模式的键位表（**唯一来源**）：内置提示与 `helix.pane_mode.keymap()` 都从这里取。
 pub fn pane_hints(
     mode: PaneMode,
@@ -657,6 +687,31 @@ mod tests {
                 assert!(!en.is_empty(), "{mode:?}/{prefix:?} {key} 缺英文");
             }
         }
+    }
+
+    /// 内置 Info（没有 which-key）用英文说明；`:keys` 的中文表不受影响。
+    #[test]
+    fn builtin_info_pane_hints_are_english() {
+        let (_, entries) =
+            hints_with_prefix_en(PaneMode::Pane, false, PanePrefix::None).expect("Pane 应有提示");
+        let focus = entries
+            .iter()
+            .find(|(k, _)| k == "h j k l")
+            .map(|(_, d)| d.as_str())
+            .unwrap_or_default();
+        assert!(focus.contains("focus"), "内置 Info 应为英文: {focus}");
+        assert!(
+            !focus
+                .chars()
+                .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "内置 Info 不应留下中文: {focus}"
+        );
+        // `:keys` 那条路径仍是中文。
+        let (_, zh_entries) =
+            hints_with_prefix(PaneMode::Pane, false, PanePrefix::None).expect("Pane 应有提示");
+        assert!(zh_entries
+            .iter()
+            .any(|(k, d)| k == "h j k l" && d.contains("聚焦")));
     }
 
     /// Pane 的子前缀必须有自己的标题/表，不能再复用 `C-w`。

@@ -224,12 +224,12 @@ if (hit && hit.command) { helix.run_command(hit.command); return "handled"; }
   即生效。命令在插件加载后才解析，所以 `":filetree-find"` 这种**插件自己的命令**也能直接写
   （解析期只校验键名）。一个插件的**多个作用域**用嵌套对象表达：
   `setup.plugins.filetree.keys.help`（legacy `[plugins.filetree.keys.help]`）⇒ scope 名 `filetree.help`。
-* 提示只有一份：`helix.keymap.hints(scope)` = `?` 帮助 = `:keys` 的"插件作用域"段。
+* 提示只有一份：`helix.keymap.hints(scope)` = `?` 帮助 = `:keys` 列表 / `:keys-buffer` 的"插件作用域"段。
 * **`active_scope()`（B 阶段）**：当前占着键盘的插件作用域名。两个消费方：
   ① which-key 的 `:which-key` 据此弹出**当前插件层**的键位表；
   ② 更顺手的路径 —— **前缀键提示里自动追加**该层的键位（面板是非模态的，未绑定的前缀键
   会冒泡给编辑器触发 which-key，比如在 filetree 面板里按 `space` 就能同时看到 space 子表和面板键位）。
-  两者与 `?`/`:keys` 读的是同一份 `hints()`。
+  两者与 `?`/`:keys`/`:keys-buffer` 读的是同一份 `hints()`。
 * **状态栏徽标（B 阶段）**：弹层/面板带 `scope` 时，`helix.input_badges()` 里多一层作用域名
   （大写，如 `FILETREE`）⇒ 状态栏 `layers` 段自动显示"键现在归谁"。
 * **Esc 兜底（B 阶段）**：`esc: "blur"` ⇒ 插件层没消费 Esc 时，核心把焦点挪回编辑器、**面板保留**
@@ -505,7 +505,7 @@ helix.map("normal", "W", "", { unbind: true });      // 解绑
 
 - 重复绑定 = 覆盖；绑定立即生效；重启失效（插件启动时重新注册）。
 - 回调收到 `(ctx)`（同命令 ctx）。
-- 键位提示（which-key / `?` / `:keys`）优先显示 `options.doc`，其次命令注册表 doc；
+- 键位提示（which-key / `?` / `:keys` / `:keys-buffer`）优先显示 `options.doc`，其次命令注册表 doc；
   没有 doc 时显示命令名，不会显示空白。
 - 插件 keymap 的前缀标题使用插件名（owner）；无法识别 owner 时显示 `[prefix]`。
 
@@ -671,7 +671,7 @@ if (!rejected) throw new Error("native override should be rejected");
 
 `helix.keymap` 命名空间里有两套东西：
 
-- `list` / `lookup` / `layers`：**核心 keymap**，也就是 `:keys` 看到的那张表，
+- `list` / `lookup` / `layers`：**核心 keymap**，也就是 `:keys` / `:keys-buffer` 看到的那张表，
   包含默认键位、用户 `init.js` 的 `setup.keys.*` 覆盖（legacy `[keys.*]`）和插件 `helix.map` 绑定。
 - `scope` / `resolve` / `hints` / `scope_entries` / `unregister` / `active_scope`：
   **面板/弹窗的插件作用域键位**，只服务 `open_panel` / `open_popup` 的单键声明。
@@ -792,7 +792,7 @@ helix.keymap.scope_entries("filetree")
 - `command` 非空表示该键被用户覆盖成了命令；`action` 形式不在这个字段里。
 - `owner` 是 scope 注册者，便于 which-key 分组。
 - `docEn` 是可选英文说明（声明时写 `desc_en`）；which-key 在 `language = "en"` 时优先用它，
-  `:keys` / `?` 仍用 `doc`，不改变核心帮助语言。
+  `:keys` / `:keys-buffer` / `?` 仍用 `doc`，不改变核心帮助语言。
 - 仍然只支持单键 scope，不支持 `gg` 这类序列。
 
 ---
@@ -1283,6 +1283,7 @@ helix.setup({
 
 `language` 默认 `"en"`；运行时也可用 `:which-key-language [zh-CN|en]` 临时切换（不写盘，
 省略参数 = 在两种语言间切换）。平级模式表、插件作用域和调试 HUD 都跟随这个语言。
+**没有 which-key 时**，核心内置 Info 的平级模式提示固定英文；`:keys` / picker 仍用中文表。
 
 没有 `init.js` 时，旧 `config.toml` 的 `[plugins.<name>]` 仍按下面的字段/表语义读取。
 
@@ -1464,7 +1465,7 @@ show_hidden = false            # 普通配置键，照旧
 - 键名用**核心的键位写法**（`esc`、`C-s`、`S-Tab`、`j`）—— 与 `setup.keys.normal`（legacy `[keys.normal]`）同一套解析。
 - 只支持**单键**（多键序列会警告并跳过）。
 - 解析期不校验"有没有这个插件"（插件在 config 之后才加载）⇒ `[plugins.ghost.keys]` 会在启动后提示一次；
-  已注册的作用域名见 `:keys` 末尾的「插件作用域」段。
+  已注册的作用域名见 `:keys` 的 section 列（或 `:keys-buffer` 末尾的「插件作用域」段）。
 - 一个插件可以有**多个作用域**：`setup.plugins.<名>.keys.<子名>`
   （legacy `[plugins.<名>.keys.<子名>]`）⇒ scope 名 `<名>.<子名>`
   （filetree 的 `?` 帮助就是这么声明"Esc=关闭"而不是 blur 的）。

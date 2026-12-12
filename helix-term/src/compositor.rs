@@ -2924,7 +2924,7 @@ impl Compositor {
         use helix_view::info::Info;
         let debug = cx.editor.is_debug_paused();
         let Some((title, owned)) =
-            crate::input_router::hints_with_prefix(mode, debug, self.pane_prefix)
+            crate::input_router::hints_with_prefix_en(mode, debug, self.pane_prefix)
         else {
             return;
         };

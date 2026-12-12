@@ -401,6 +401,18 @@ async fn keymap_hint_js_replaces_info() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 无 which-key 时：平级模式的内置 Info 用英文说明。
+#[tokio::test(flavor = "multi_thread")]
+async fn builtin_info_pane_hints_are_english() -> anyhow::Result<()> {
+    let mut app = AppBuilder::new().build()?;
+    pump(&mut app, "<C-w>").await?;
+    let rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 120, 30));
+    let joined = rows.join("\n");
+    assert!(joined.contains("focus"), "内置 Info 应为英文: {joined:?}");
+    assert!(!joined.contains("聚焦"), "内置 Info 不应是中文: {joined:?}");
+    Ok(())
+}
+
 /// 无 set_keymap_hint 时:内置 Info 兜底(前缀 g 仍显示)
 #[tokio::test(flavor = "multi_thread")]
 async fn keymap_hint_builtin_fallback() -> anyhow::Result<()> {
