@@ -119,36 +119,40 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 
 ### 2.3 面板里（焦点在树/底部时）
 
+面板**只负责导航/展开/搜索/帮助**；业务操作统一走 `a` 动作菜单或 `:dapui-*` 命令。
+这样面板不会和全局调试键（`c`/`n`/`s`/`o`/`b`/`e`/`E`…）抢字母。
+
 | 键 | 动作 |
 |---|---|
-| `j k h l g G` | 树内上下移动 / 展开 / 折叠 / 首尾 |
-| `P` | 预览当前栈帧源码位置 |
-| `z` | 全部折叠变量树（回到根） |
-| `E` | 编辑当前监视表达式（`w` 添加、`W` 清空、`d` 删除） |
-| `Tab` / `S-Tab` | Call Stack / Variables / Watch section 间跳转 |
-| `Enter` | 展开节点；选中别的会话 = **切过去** |
-| `w` / `W` | 加监视（单行有选中文本则预填）/ 清空监视 |
-| `B` | 给选中的变量加/删数据断点（`dataBreakpointInfo` + `setDataBreakpoints`；adapter 支持时；嵌套变量按完整路径持久化） |
-| `M` | 查看已加载模块（`modules`；adapter 支持时） |
-| `L` | 查看已加载源码（`loadedSources`；adapter 支持时）；断点页里 `L` = 查当前断点的多个位置（`breakpointLocations`） |
-| `I` | 反汇编当前帧（`disassemble`；adapter 支持时）；弹层里 `n/p` 翻页、`i` 跟随当前 IP |
-| `O` | 打开 adapter 提供的源码（`:debug-source`） |
-| `d` | 删掉当前这条监视 |
-| `e` | 给当前变量**设值**（`setVariable`） |
-| `y` | 复制值；在**栈帧**节点上复制 `file:line` |
+| `j` / `k`、`↑` / `↓` | 上下移动（Output 页 = 滚动） |
+| `h` / `l` | 折叠 / 展开变量树 |
+| `g` / `G` | 到顶 / 到底 |
+| `Tab` / `S-Tab` | 树内切 Call Stack / Variables / Watch；底部切 REPL / Output / Breakpoints |
+| `Enter` | 树：展开节点，选中别的会话 = 切过去；断点页：跳到源码 |
+| `/` | 变量树过滤；Output 页过滤输出 |
+| `]` / `[` | 过滤态下跳到下一个 / 上一个匹配 |
+| `a` | 打开当前上下文的**动作菜单** |
+| `?` | 调试键位帮助（全局调试键 + 当前面板键位） |
+| `q` | 关面板（REPL 页 `q` 是普通字符） |
+| `Esc` | 焦点回编辑器（面板保留） |
+
+`a` 菜单按焦点和页动态生成：
+
+- **变量树**：监视、设值、编辑/删除监视、数据断点、复制值/位置、预览栈帧、打开源码、模块、已加载源码、反汇编、折叠全部、清空监视。
+- **断点页**：启用/禁用、删除、条件、日志、命中条件、所有位置、跳源码、复制、函数断点、异常过滤器。
+- **Output**：切换输出会话、过滤、清空、复制当前行、复制全部可见输出。
+- **REPL**：清空转录（REPL 是文本输入框，`a`/`?`/`q` 都作为输入字符）。
 
 面板**有焦点**时底部会多一行键位提示（没焦点就不占那一行）。
 
 `F5` / `F9` / `F10` / `S-F10` / `S-A-F10` / `F11` / `S-F11` / `A-T` / `A-r` 在面板焦点下也直接执行，不必先 `Esc` 回编辑器。
 
-输入类操作（`w` 监视、`/` 搜索、`e` 设值、断点页的 `c`/`l`）与多选（`e` 异常过滤器、`E` 异常条件编辑）都是
-**圆角浮层**：边框 + 标题 + 输入行 + 底部提示，跟 `picker` 的浮层同一套观感。
+菜单里的输入类操作（设值、条件、日志、过滤等）和异常多选都是**圆角浮层**：
+边框 + 标题 + 输入行 + 底部提示，跟 `picker` 的浮层同一套观感。
 `Esc` 取消 / `Enter` 确认；输入框超宽时保留**尾部**（光标永远在最后）。
-| `/` | **搜索**变量（名字或值）：命中递归保留祖先、光标**跳到第一个命中**、`n`/`N` 跳下/上一个；空串清除 |
-| `q` | 关面板（REPL 页 `q` 是普通字符） |
-| `Esc` | 焦点回编辑器（面板保留） |
 
 **其余键全部冒泡**给 §2.1 那张表 —— 面板不是第二套键位：`t` 到哪都是"切线程"。
+REPL 页是唯一例外：可打印字符归输入框，`Tab` 补全、`Enter` 求值/续行、`↑/↓` 历史、`C-l` 清转录。
 
 ### 2.4 回面板（`Esc` 出来之后）
 
@@ -159,6 +163,10 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 底部指定页 | `:dapui-repl` / `:dapui-output` / `:dapui-breakpoints` |
 | 切换布局 | `:dapui-layout [full\|compact\|console]` |
 | 调整尺寸 | `:dapui-resize tree\|bottom <列/行>`（同时写入布局文件） |
+| 动作菜单 / 帮助 | `:dapui-menu`（按当前焦点/页生成） / `:dapui-help` |
+| 变量树动作 | `:dapui-watch` / `:dapui-set-value` / `:dapui-edit-watch` / `:dapui-delete-watch` / `:dapui-data-breakpoint` / `:dapui-copy-value` / `:dapui-collapse-all` |
+| 断点动作 | `:dapui-breakpoint-toggle` / `-delete` / `-condition` / `-log` / `-hit` / `-locations` / `-open` / `-copy` |
+| Output 动作 | `:dapui-output-filter` / `:dapui-output-clear` / `:dapui-output-copy` / `:dapui-output-copy-all` |
 | 变量排序 | `:dapui-sort-variables [none\|name\|value\|type]`（省略 = 循环） |
 | 模块 / 源码 | `:dapui-modules` / `:dapui-loaded-sources`（adapter 支持时） |
 | 反汇编 / 内存 | `:dapui-disassemble [address]` / `:dapui-memory [address] [count]`（adapter 支持时） |
@@ -167,7 +175,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 跳转目标 | `:debug-goto-targets`（`gotoTargets`；选择当前帧位置的跳转点） |
 | 同行多断点位置 | `:debug-breakpoint-locations`（`breakpointLocations`；模板/内联代码一行多处时选列） |
 | 查看 adapter 源码 | `:debug-source`（JIT/反汇编/远程无本地文件时走 DAP `source`，内容进临时 buffer） |
-| 异常条件 | Breakpoints 页 `E` 图形化编辑；或用 `:dapui-exception-condition <filter> <condition>`（空条件 = 清除） |
+| 异常条件 | `a` 菜单 → 异常过滤器图形编辑；或用 `:dapui-exception-condition <filter> <condition>`（空条件 = 清除） |
 | 两个都关 | `:dapui-close`；树开/关 = `:dapui` |
 
 > `A-1` / `A-2` / `A-d` **不是默认键**；文档里只作为 `setup.keys.debug` / `setup.keys.normal` 的写法示例。
@@ -194,15 +202,15 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 
 | 类型 | 怎么做 |
 |---|---|
-| 条件断点 | 光标行 `C-c` → 输入 `i > 100`（Breakpoints 页也有 `c`） |
-| 命中条件 | Breakpoints 页 `h` → 输入 `5`（命中第 5 次才停） |
+| 条件断点 | 光标行 `C-c` → 输入 `i > 100`（Breakpoints 页：`a` 菜单 → 编辑条件） |
+| 命中条件 | Breakpoints 页 `a` 菜单 → 编辑命中条件 → 输入 `5`（命中第 5 次才停） |
 | 日志断点（不暂停，只打印） | `C-l` → 输入 `i={i}` 之类 |
 | 异常断点 | `e` 打开过滤器勾选（`E` 全关）；`◯` 说明未验证，后面会带 adapter 给的原因；勾选与条件按 adapter 持久化 |
 | 异常详情 | 异常停止后 `:dapui-exception`；`exceptionInfo` 的 id/描述/details 也会写进 Output |
 | 断点是否生效 | 行号左边的 **`●`** = adapter 已验证；**`◯`** = 还没验证（未启动会话 / 模块没加载）|
-| 临时关掉断点 | Breakpoints 页 `Space` / `t`：保留条件/命中/日志，只停止发送给 adapter；`⊘` = 已禁用 |
-| 函数断点 | Breakpoints 页 `a` 输入函数名，或 `:dapui-function-breakpoint my_fn`；`ƒ` 标记，`d` 删除 |
-| 断点页长什么样 | `● multi/main.c:9`（路径取末两段）右跟 `条件: v>0` / `日志: i={i}`；未验证的后面带 adapter 的原因；`y` 复制 `path:line[:col]` |
+| 临时关掉断点 | Breakpoints 页 `a` 菜单 → 启用/禁用：保留条件/命中/日志，只停止发送给 adapter；`⊘` = 已禁用 |
+| 函数断点 | Breakpoints 页 `a` 菜单 → 添加函数断点，或 `:dapui-function-breakpoint my_fn`；`ƒ` 标记，菜单里删除 |
+| 断点页长什么样 | `● multi/main.c:9`（路径取末两段）右跟 `条件: v>0` / `日志: i={i}`；未验证的后面带 adapter 的原因；`a` 菜单 → 复制 `path:line[:col]` |
 
 ### 3.4 多线程 / 多协程
 
@@ -227,7 +235,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 ### 3.7 程序崩了 / 输出在哪
 
 - **每条会话的 Output 是独立的**：新会话一建就把上一轮的输出清掉（不会看到上次残留）
-- Output 默认汇总**全部会话 + 构建输出**；按 `s` 循环 `全部 → #1 → #2 → 全部`，
+- Output 默认汇总**全部会话 + 构建输出**；`a` 菜单 → 切换输出会话，循环 `全部 → #1 → #2 → 全部`，
   或用 `:dapui-output-session [all|<id>]`。被过滤的会话结束时自动回「全部」，
   它的输出仍留在缓冲里可回看；构建输出（id=0）在任何过滤下都可见。
 - 正常调试期：底部 **Output** 页（构建输出是**流式**的，第一行就自动切过去；
@@ -547,7 +555,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
-底部页      Output(流式构建/程序输出·默认 · s 会话过滤 · / 文本过滤 · y/Y 复制一行/全部) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / ⌖指令断点 / d / c(数据断点改访问类型) / l / h / e / E 异常条件 / Enter)
+底部页      Output(流式构建/程序输出·默认 · / 文本过滤 · a 菜单：会话过滤/清空/复制) · REPL(补全/历史/多行/C-l) · Breakpoints(a 菜单：增删/条件/日志/命中/位置/异常 · Enter 跳转)
 提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表 :keys(picker) / :keys-buffer
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"

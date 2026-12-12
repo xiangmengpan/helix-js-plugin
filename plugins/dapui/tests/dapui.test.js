@@ -104,6 +104,7 @@ function make_host(opts) {
     },
     command_args: () => o.args || [],
     loaded_plugins: () => (o.loaded_plugins ? o.loaded_plugins() : []),
+    keymap: o.keymap,
     run_command: (name) => {
       calls.ran.push(name);
       return true;
@@ -850,7 +851,7 @@ test('既无 ref 也无 frame 的节点展开 ⇒ 变不可展开,不抛', () =>
 
 // ── 底部面板：REPL / Output ──
 
-test('底部面板:三个 tab 手绘 + Tab 循环 + 1/2/3 直达', () => {
+test('底部面板:三个 tab 手绘 + Tab 循环 + 命令直达', () => {
   const { calls, api } = load({ cfg: {}, sessions: () => [stopped] });
   api.open_bottom('repl');
   assert.equal(calls.panels[0].side, 'bottom', 'REPL/Output/Breakpoints 在底部');
@@ -870,11 +871,15 @@ test('底部面板:三个 tab 手绘 + Tab 循环 + 1/2/3 直达', () => {
   // REPL 页里数字是**输入**（要能写 `1+1`）
   api.B.input = '';
   api.key_bottom({ name: '3' });
+  assert.equal(api.B.input, '3', 'REPL 页里 3 应作为输入');
   assert.equal(api.B.tab, 'repl', 'REPL 页里 3 不应切页');
-  // 其它页里 3 仍是"直达断点页"的快捷键
-  api.B.input = ""; // 清空输入 ⇒ Tab 才是切页（有输入时 Tab 是补全）
+  // 其它页切页走 Tab 或命令（不再有 1/2/3 快捷键）
+  api.B.input = '';
   api.key_bottom({ name: 'Tab' }); // → output
+  assert.equal(api.B.tab, 'output');
   api.key_bottom({ name: '3' });
+  assert.equal(api.B.tab, 'output', 'Output 页里 3 不再直达断点页');
+  calls.commands['dapui-breakpoints']();
   assert.equal(api.B.tab, 'breakpoints');
   // Esc = 回编辑器(面板保留)：不关面板
   api.key_bottom({ name: 'Esc' });
@@ -959,13 +964,13 @@ test('Output: 默认全部会话；s 循环过滤；构建输出（id=0）始终
   assert.equal(api.B.out_session, null);
 
   // s：全部 → #1 → #2 → 全部；构建输出始终在
-  api.key_bottom({ name: 's' });
+  calls.commands['dapui-output-session']();
   assert.equal(api.B.out_session, 1);
   assert.deepEqual(api.visible_output().map((l) => l.text), ['one', 'build']);
-  api.key_bottom({ name: 's' });
+  calls.commands['dapui-output-session']();
   assert.equal(api.B.out_session, 2);
   assert.deepEqual(api.visible_output().map((l) => l.text), ['two', 'build']);
-  api.key_bottom({ name: 's' });
+  calls.commands['dapui-output-session']();
   assert.equal(api.B.out_session, null);
   assert.deepEqual(api.visible_output().map((l) => l.text), ['one', 'two', 'build']);
 
@@ -999,7 +1004,7 @@ test('Output: 会话结束自动回「全部」；命令可指定 all|id', () =>
   // 指定不存在的会话：只显示全局构建输出；再按 s 回到全部
   api.B.out_session = 99;
   assert.deepEqual(api.visible_output(), []);
-  api.key_bottom({ name: 's' });
+  calls.commands['dapui-output-session']();
   assert.equal(api.B.out_session, null);
 
   const cmd = load({ cfg: {}, args: ['2'], sessions: () => [stopped] });
@@ -1011,11 +1016,11 @@ test('Output: 会话结束自动回「全部」；命令可指定 all|id', () =>
   assert.equal(all.api.B.out_session, null);
 });
 
-test('底部面板挂 dapui 作用域', () => {
+test('底部面板挂独立 dapui.bottom 作用域', () => {
   const { calls, api } = load({ cfg: {}, sessions: () => [] });
   api.open_bottom('output');
   const bottom = calls.panels.find((p) => p.side === 'bottom');
-  assert.equal(bottom.scope, 'dapui');
+  assert.equal(bottom.scope, 'dapui.bottom');
 });
 
 test('Output: stderr 用 error 样式', () => {
@@ -1106,7 +1111,7 @@ test('断点页:行号 +1、带徽标,空态不空白', () => {
   assert.ok(/a\.rs:4/.test(texts), `行号应 +1（路径取末两段）: ${texts}`);
   assert.ok(texts.includes('●'), `verified 徽标: ${texts}`);
   assert.ok(texts.includes('条件: x>1'), `条件列: ${texts}`);
-  assert.ok(texts.includes('d 删'), `键位提示: ${texts}`);
+  assert.ok(texts.includes('a 动作'), `键位提示: ${texts}`);
 });
 
 test('断点页:d 删除 / Enter 跳转', async () => {
@@ -1118,7 +1123,7 @@ test('断点页:d 删除 / Enter 跳转', async () => {
   api.open_bottom('breakpoints');
   api.key_breakpoints({ name: 'Enter' });
   assert.deepEqual(calls.opened, [['/tmp/a.rs', { row: 3 }]], 'Enter 跳到断点行(0 起始)');
-  api.key_breakpoints({ name: 'd' });
+  calls.commands['dapui-breakpoint-delete']();
   await tick();
   assert.deepEqual(calls.rmbp, [['/tmp/a.rs', 3]], 'd 调 remove_breakpoint(0 起始行)');
 });
@@ -1130,7 +1135,7 @@ test('断点页:c 改条件时把 log/hit 原样带上(核心是整组覆盖)', 
     breakpoints: [{ path: '/tmp/a.rs', line: 3, verified: true, log: 'x is {x}', hit: '5' }],
   });
   api.open_bottom('breakpoints');
-  api.key_breakpoints({ name: 'c' });
+  calls.commands['dapui-breakpoint-condition']();
   assert.ok(calls.popup, 'c 应弹输入层（picker 收不到纯字符键）');
   type_into(calls.popup, 'x>1'); // 字符由核心 input 节点消费
   press_enter(calls.popup);
@@ -1147,7 +1152,7 @@ test('断点页:l 改日志消息(空串 = 清除该项)', async () => {
     breakpoints: [{ path: '/tmp/a.rs', line: 0, verified: false, condition: 'n>2', log: 'old' }],
   });
   api.open_bottom('breakpoints');
-  api.key_breakpoints({ name: 'l' });
+  calls.commands['dapui-breakpoint-log']();
   for (let i = 0; i < 3; i++) type_into(calls.popup, { backspace: true });
   press_enter(calls.popup);
   await tick();
@@ -1244,7 +1249,7 @@ test('w/W:监视表达式（add → 顶部 Watches 组 + eval；W 清空）', as
   await tick();
   await tick();
   // 加监视：ask_text 弹层 → 输入 x → Enter
-  api.key_tree({ name: 'w' }, { path: '/tmp/m.c', text: 'x', cursor: { row: 0, col: 0 }, selection: null });
+  calls.commands['dapui-watch']();
   assert.ok(calls.popup, 'w 应弹输入层');
   type_into(calls.popup, 'x'); // 单字符由核心 input 节点消费
   press_enter(calls.popup);
@@ -1258,7 +1263,7 @@ test('w/W:监视表达式（add → 顶部 Watches 组 + eval；W 清空）', as
   assert.ok(group, `应有 Watches 组: ${JSON.stringify(api.T.nodes.map((n) => n.label))}`);
   assert.match(watch.value, /42/, `监视值: ${watch.value}`);
   // 清空
-  api.key_tree({ name: 'W' });
+  calls.commands['dapui-clear-watches']();
   assert.equal(api.T.watches.length, 0);
 });
 
@@ -1281,7 +1286,7 @@ test('B:选中变量加/删数据断点（dataBreakpointInfo → setDataBreakpoi
   await tick();
   const x = api.T.nodes.find((n) => n.label === 'x');
   api.T.cursor = api.T.nodes.indexOf(x);
-  api.key_tree({ name: 'B' });
+  calls.commands['dapui-data-breakpoint']();
   await tick();
   await tick();
   const info = calls.reqs.find(([m]) => m === 'dataBreakpointInfo');
@@ -1296,7 +1301,7 @@ test('B:选中变量加/删数据断点（dataBreakpointInfo → setDataBreakpoi
   // Breakpoints 页 c：改 accessType 并重推。
   api.B.tab = 'breakpoints';
   api.B.bp_cursor = api.bp_list().findIndex((b) => b.kind === 'data');
-  api.key_bottom({ name: 'c' });
+  calls.commands['dapui-breakpoint-condition']();
   assert.ok(calls.dialog, '应弹访问类型选择');
   calls.dialog.on_pick(['read']);
   await tick();
@@ -1304,7 +1309,7 @@ test('B:选中变量加/删数据断点（dataBreakpointInfo → setDataBreakpoi
   assert.deepEqual(changed[1], { breakpoints: [{ dataId: 'd1', accessType: 'read' }] });
 
   // 再按一次 B：同一个 dataId ⇒ 删除，并推送空表。
-  api.key_tree({ name: 'B' });
+  calls.commands['dapui-data-breakpoint']();
   await tick();
   await tick();
   const last = calls.reqs.filter(([m]) => m === 'setDataBreakpoints').pop();
@@ -1592,7 +1597,7 @@ test('反汇编:Enter 切换指令断点并持久化；Breakpoints 页可删', a
   const row = api.bp_list().find((b) => b.kind === 'instruction');
   assert.ok(row, '断点页应有指令断点行');
   api.B.bp_cursor = api.bp_list().findIndex((b) => b.kind === 'instruction');
-  api.key_bottom({ name: 'd' });
+  calls.commands['dapui-breakpoint-delete']();
   await tick();
   const last = calls.reqs.filter(([m]) => m === 'setInstructionBreakpoints').pop();
   assert.deepEqual(last[1], { breakpoints: [] });
@@ -2078,8 +2083,8 @@ test('y:复制变量值到寄存器', async () => {
   await tick();
   const idx = api.T.nodes.findIndex((n) => n.label === 'x');
   api.T.cursor = idx;
-  assert.equal(api.key_tree({ name: 'y' }), 'handled');
-  assert.deepEqual(calls.regs, ['42'], 'y 应把原始值写进寄存器');
+  calls.commands['dapui-copy-value']();
+  assert.deepEqual(calls.regs, ['42'], 'copy 命令应把原始值写进寄存器');
 });
 
 test('d:在监视项上删掉那一条（其它节点不接管）', async () => {
@@ -2100,7 +2105,7 @@ test('d:在监视项上删掉那一条（其它节点不接管）', async () => 
   const idx = api.T.nodes.findIndex((n) => n.id === 'w1');
   assert.ok(idx >= 0, '应有 w1');
   api.T.cursor = idx;
-  assert.equal(api.key_tree({ name: 'd' }), 'handled');
+  calls.commands['dapui-delete-watch']();
   assert.deepEqual(api.T.watches, ['a'], '删掉第二条');
   // 非监视节点 ⇒ 不接管
   api.T.cursor = 0;
@@ -2122,7 +2127,7 @@ test('e:改变量值 ⇒ setVariable(父 ref, 名字, 新值)', async () => {
   const idx = api.T.nodes.findIndex((n) => n.label === 'x');
   assert.ok(idx >= 0, `应有变量 x: ${JSON.stringify(api.T.nodes.map((n) => n.label))}`);
   api.T.cursor = idx;
-  assert.equal(api.key_tree({ name: 'e' }), 'handled');
+  calls.commands['dapui-set-value']();
   assert.ok(calls.popup, '应弹输入层');
   // 初值是原始值 "1"：删掉再输（退格与字符都由核心 input 节点消费）
   type_into(calls.popup, { backspace: true });
@@ -2194,7 +2199,7 @@ test('e:异常断点过滤器 ⇒ 委托核心多选弹层（items/initial 映�
     breakpoints: [{ path: '/tmp/a.rs', line: 0, verified: true }],
   });
   api.open_bottom('breakpoints');
-  api.key_breakpoints({ name: 'e' });
+  calls.commands['dapui-exception-filters']();
   assert.ok(calls.dialog, 'e 应打开核心多选弹层');
   assert.equal(calls.dialog.multi, true, '多选');
   assert.deepEqual(
@@ -2219,7 +2224,7 @@ test('e:adapter 没有过滤器 ⇒ 只提示,不弹层', () => {
     breakpoints: [{ path: '/tmp/a.rs', line: 0, verified: true }],
   });
   api.open_bottom('breakpoints');
-  api.key_breakpoints({ name: 'e' });
+  calls.commands['dapui-exception-filters']();
   assert.equal(calls.popup, null);
 });
 
@@ -2261,6 +2266,16 @@ test('命令齐了:dapui / dapui-repl / dapui-output / dapui-breakpoints / dapui
     'dapui-breakpoints',
     'dapui-close',
     'dapui-focus',
+    'dapui-menu',
+    'dapui-help',
+    'dapui-watch',
+    'dapui-set-value',
+    'dapui-copy-value',
+    'dapui-breakpoint-toggle',
+    'dapui-breakpoint-condition',
+    'dapui-output-filter',
+    'dapui-output-copy-all',
+    'dapui-repl-clear',
   ]) {
     assert.equal(typeof calls.commands[name], 'function', `命令 ${name} 应注册`);
   }
@@ -2601,7 +2616,7 @@ test('断点页:h 改命中条件(把 condition/log 原样带上)', async () => 
     breakpoints: [{ path: '/tmp/a.rs', line: 3, verified: true, condition: 'x>1', hit: '5' }],
   });
   api.open_bottom('breakpoints');
-  api.key_breakpoints({ name: 'h' });
+  calls.commands['dapui-breakpoint-hit']();
   type_into(calls.popup, { backspace: true }); // 清掉预填的 5
   type_into(calls.popup, '10');
   press_enter(calls.popup);
@@ -2628,7 +2643,7 @@ test('断点页:Space 禁用保留条件/命中/日志', async () => {
     ],
   });
   api.open_bottom('breakpoints');
-  api.key_breakpoints({ name: ' ' });
+  calls.commands['dapui-breakpoint-toggle']();
   await tick();
   assert.deepEqual(calls.setbp, [
     ['/tmp/a.rs', 3, { column: null, condition: 'x>1', log: null, hit: '5', enabled: false }],
@@ -2725,10 +2740,10 @@ test('异常过滤器选择按会话记住（再次打开保留上次勾选）',
   };
   const { calls, api } = load({ cfg: {}, sessions: () => [session] });
   api.B.tab = 'breakpoints';
-  api.key_bottom({ name: 'e' });
+  calls.commands['dapui-exception-filters']();
   assert.deepEqual(calls.dialog.initial, ['uncaught']);
   calls.dialog.on_pick(['caught']);
-  api.key_bottom({ name: 'e' });
+  calls.commands['dapui-exception-filters']();
   assert.deepEqual(calls.dialog.initial, ['caught']);
 });
 
@@ -2763,7 +2778,7 @@ test('E:异常过滤器编辑器（回显/切换/条件/应用）', async () => 
   };
   const { calls, api } = load({ cfg: {}, sessions: () => [session], cwd: '/tmp/proj' });
   api.B.tab = 'breakpoints';
-  api.key_bottom({ name: 'E' });
+  calls.commands['dapui-exception-editor']();
   assert.ok(calls.popup, 'E 应打开异常过滤器弹层');
 
   const flat = (n) => {
@@ -2820,7 +2835,7 @@ test('E:异常过滤器编辑器（回显/切换/条件/应用）', async () => 
   assert.equal(saved.conditions.uncaught, 'err.code == 1');
 
   // 再打开：回显条件；清空后重发不带 filterOptions
-  api.key_bottom({ name: 'E' });
+  calls.commands['dapui-exception-editor']();
   assert.match(text(), /⟨err\.code == 1⟩/);
   calls.popup.onKey({ name: 'c' });
   assert.ok(calls.dialog && calls.dialog.on_submit);
@@ -2966,7 +2981,7 @@ test('e:监视表达式用 setExpression（没有 variablesReference）', async 
   const idx = api.T.nodes.findIndex((n) => n.id === 'w0');
   assert.ok(idx >= 0, '监视节点应在树里');
   api.T.cursor = idx;
-  assert.equal(api.key_tree({ name: 'e' }), 'handled');
+  calls.commands['dapui-set-value']();
   type_into(calls.popup, { backspace: true });
   type_into(calls.popup, '42');
   press_enter(calls.popup);
@@ -3087,7 +3102,7 @@ test('断点页 L：breakpointLocations 选列后写入断点', async () => {
     ],
   });
   api.open_bottom('breakpoints');
-  api.key_breakpoints({ name: 'L' });
+  calls.commands['dapui-breakpoint-locations']();
   await tick();
   assert.deepEqual(calls.bplocs[0].slice(0, 2), ['/tmp/a.rs', 3]);
   assert.ok(calls.dialog, '多个位置应弹选择层');
@@ -3170,7 +3185,7 @@ test('异常过滤器按 adapter 持久化，新会话自动恢复', () => {
   api.breakpoints_load();
   calls.handlers['dap-session']({ id: 1, kind: 'created', name: 'lldb-dap' });
   api.B.tab = 'breakpoints';
-  api.key_bottom({ name: 'E' });
+  calls.commands['dapui-exception-editor']();
   const flat = (n) => {
     if (typeof n === 'string') return n;
     if (!n) return '';
@@ -3190,7 +3205,7 @@ test('Output: console 用暗色，Y 复制全部可见输出', async () => {
   calls.handlers['dap-output']({ id: 1, category: 'console', output: 'hello\nworld\n' });
   assert.equal(api.B.output[0].style, 'ui.virtual');
   api.B.tab = 'output';
-  api.key_bottom({ name: 'Y' });
+  calls.commands['dapui-output-copy-all']();
   assert.equal(calls.regs.at(-1), 'hello\nworld');
   assert.match(calls.echo, /2 行/);
 });
@@ -3268,7 +3283,7 @@ test('断点页 y：复制 path:line:col', () => {
     breakpoints: [{ path: '/tmp/a.c', line: 3, column: 7, verified: true }],
   });
   api.open_bottom('breakpoints');
-  api.key_breakpoints({ name: 'y' });
+  calls.commands['dapui-breakpoint-copy']();
   assert.equal(calls.regs.at(-1), '/tmp/a.c:4:7');
 });
 
@@ -3336,4 +3351,119 @@ test('旧二进制缺 typed API 时回退 request', async () => {
       'setInstructionBreakpoints',
     ],
   );
+});
+
+// ── 彻底模式：面板只导航，业务走菜单/命令 ──
+
+test('彻底模式：树面板不再绑定业务单键', () => {
+  const { api } = load({ cfg: {}, sessions: () => [stopped] });
+  for (const k of ['w', 'W', 'B', 'y', 'd', 'e', 'E', 'M', 'L', 'I', 'O', 'P', 'z', 'n', 'N']) {
+    assert.equal(api.key_tree({ name: k }), 'ignore', `${k} 不应再被树接管`);
+  }
+  assert.equal(api.key_tree({ name: '/' }), 'handled', '搜索仍在');
+  assert.equal(api.key_tree({ name: '?' }), 'handled', '帮助仍在');
+});
+
+test('彻底模式：a 菜单按树节点生成动作并派发命令', async () => {
+  const { calls, api } = load({
+    cfg: { open_on: 'off', max_depth: 2 },
+    sessions: () => [stopped],
+    frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
+    scopes: () => [{ name: 'Locals', variablesReference: 77 }],
+    variables: () => [{ name: 'x', value: '42', type: 'int', variablesReference: 0 }],
+  });
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  await tick();
+  const x = api.T.nodes.find((n) => n.label === 'x');
+  api.T.cursor = api.T.nodes.indexOf(x);
+  api.key_tree({ name: 'a' });
+  assert.ok(calls.dialog, '应打开动作菜单');
+  const vals = calls.dialog.items.map((it) => it.value);
+  assert.ok(vals.includes('dapui-watch'), '应能加监视');
+  assert.ok(vals.includes('dapui-set-value'), '变量应能设值');
+  assert.ok(vals.includes('dapui-copy-value'), '应能复制值');
+  calls.dialog.on_pick(['dapui-set-value']);
+  assert.deepEqual(calls.ran, ['dapui-set-value'], '菜单应派发命令');
+});
+
+test('彻底模式：断点页 a 菜单只列断点动作', () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    breakpoints: [{ path: '/tmp/a.c', line: 3, verified: true }],
+  });
+  api.open_bottom('breakpoints');
+  api.key_bottom({ name: 'a' });
+  assert.ok(calls.dialog, '应打开断点动作菜单');
+  const vals = calls.dialog.items.map((it) => it.value);
+  assert.ok(vals.includes('dapui-breakpoint-toggle'));
+  assert.ok(vals.includes('dapui-breakpoint-open'));
+  assert.ok(vals.includes('dapui-exception-filters'));
+  calls.dialog.on_pick(['dapui-breakpoint-copy']);
+  assert.deepEqual(calls.ran, ['dapui-breakpoint-copy']);
+});
+
+test('彻底模式：REPL 里 a/?/q 是普通输入', () => {
+  const { api } = load({ cfg: {}, sessions: () => [stopped] });
+  api.open_bottom('repl');
+  api.B.input = '';
+  for (const ch of ['a', '?', 'q']) api.key_bottom({ name: ch });
+  assert.equal(api.B.input, 'a?q');
+  assert.equal(api.B.tab, 'repl');
+});
+
+test('彻底模式：过滤匹配用 ]/[ 跳转', async () => {
+  const { calls, api } = load({
+    cfg: { open_on: 'off', max_depth: 2 },
+    sessions: () => [stopped],
+    frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
+    scopes: () => [{ name: 'Locals', variablesReference: 77 }],
+    variables: () => [
+      { name: 'alpha', value: '1', type: 'int', variablesReference: 0 },
+      { name: 'beta', value: '2', type: 'int', variablesReference: 0 },
+    ],
+  });
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  await tick();
+  api.T.filter = 'beta';
+  api.flatten();
+  api.T.cursor = 0;
+  assert.equal(api.key_tree({ name: ']' }), 'handled');
+  assert.equal(api.T.nodes[api.T.cursor].label, 'beta');
+});
+
+test('彻底模式：? 交给核心 debug-help', () => {
+  const { calls, api } = load({ cfg: {}, sessions: () => [stopped] });
+  api.key_tree({ name: '?' });
+  api.open_bottom('output');
+  api.key_bottom({ name: '?' });
+  assert.deepEqual(calls.ran, ['debug-help', 'debug-help']);
+});
+
+test('彻底模式：作用域只声明导航键，不碰全局调试键', () => {
+  const scopes = {};
+  const keymap = {
+    scope: (name, spec) => {
+      scopes[name] = Object.keys(spec.keys).sort();
+    },
+    resolve: () => null,
+  };
+  load({ cfg: {}, sessions: () => [], keymap });
+  assert.deepEqual(scopes['dapui'], [
+    '[', ']', '/', '?', 'Down', 'Enter', 'G', 'Left', 'Right', 'S-Tab',
+    'Tab', 'Up', 'a', 'g', 'h', 'j', 'k', 'l', 'q',
+  ].sort());
+  assert.deepEqual(scopes['dapui.bottom'], [
+    '/', '?', 'Down', 'Enter', 'G', 'S-Tab', 'Tab', 'Up', 'a', 'g', 'j', 'k', 'q',
+  ].sort());
+  const coreDebug = new Set(['n', 's', 'o', 'c', 'p', 'b', 'e', 'E', 'v', 't', 'f', 'S', 'r', 'T', 'D', 'K', 'R']);
+  for (const name of ['dapui', 'dapui.bottom']) {
+    for (const k of scopes[name]) {
+      assert.ok(!coreDebug.has(k), `${name} 不应覆盖全局调试键 ${k}`);
+    }
+  }
 });

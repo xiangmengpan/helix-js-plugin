@@ -1203,8 +1203,20 @@ fn debug_help(cx: &mut Context) {
             width = key_width
         ));
     }
+    text.push_str("\n面板里（焦点在树/底部时；业务动作走 a 菜单/命令）\n");
+    if let Some(js) = cx.js.as_deref() {
+        let st = js.state();
+        for (label, scope) in [("变量树", "dapui"), ("底部", "dapui.bottom")] {
+            if let Some(hints) = helix_js::keymap_scope::hints(st, scope) {
+                text.push_str(&format!("  {label}\n"));
+                for line in hints.lines() {
+                    text.push_str(&format!("         {line}\n"));
+                }
+            }
+        }
+    }
     text.push_str(
-        "\n面板里（焦点在树/底部时）\n         j k h l g G      导航/展开         Enter   展开 · 选中别的会话=切过去\n         w / W            加监视 / 清空     d       删掉当前这条监视\n         e                给当前变量设值    y       复制值（栈帧节点上是 file:line）\n         /                过滤变量          q       关面板（REPL 页 q 是普通字符）\n         Esc              焦点回编辑器\n         \n         其它入口\n         :debug-start     启动（无参=配置 picker）    :debug-build [--release]  只构建\n         :debug-remote    远程 attach                 :debug-log [N|clear]      协议流水\n         :debug-step-granularity [line|statement|instruction|default]  单步粒度\n         :debug-step-in-targets / :debug-goto-targets  选择 step-in / goto 目标\n         :dapui / :dapui-repl / :dapui-output / :dapui-breakpoints / :dapui-close\n         A-1 / A-2        焦点进树 / 底部（可自行改键）\n",
+        "         业务动作 ：a 菜单 / :dapui-* 命令（全局调试键在面板里同样生效）\n\n         其它入口\n         :debug-start     启动（无参=配置 picker）    :debug-build [--release]  只构建\n         :debug-remote    远程 attach                 :debug-log [N|clear]      协议流水\n         :debug-step-granularity [line|statement|instruction|default]  单步粒度\n         :debug-step-in-targets / :debug-goto-targets  选择 step-in / goto 目标\n         :dapui / :dapui-repl / :dapui-output / :dapui-breakpoints / :dapui-close\n         A-1 / A-2        焦点进树 / 底部（可自行改键）\n",
     );
     // 复用同一个临时 buffer
     let reuse = cx

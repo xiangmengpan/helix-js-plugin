@@ -769,10 +769,17 @@ const FOCUS = { where: null };
 
 function note_focus(where) {
   FOCUS.where = where;
+  if (where === "tree" || where === "bottom") last_panel = where;
 }
 
 /** 把焦点还给 dapui 面板（弹层关闭后焦点会回编辑器）。 */
 function refocus_panel() {
+  // 两个面板都开着时按“最后聚焦的那个”回去（否则底部弹窗提交后会莫名跳到树）。
+  if (last_panel === "bottom" && B.panel_id !== null) {
+    helix.pane.focus_panel(B.panel_id);
+    note_focus("bottom");
+    return;
+  }
   if (T.panel_id !== null) {
     last_panel = "tree";
     helix.pane.focus_panel(T.panel_id);
@@ -1703,7 +1710,7 @@ function render_tree(focus, ctx) {
     helix.draw.text(
       0,
       h - 1,
-      helix.text.truncate(" j/k 移动 · Tab 切节 · l/Enter 展开 · w 监视 · B 数据断点 · O 源码 · e 设值 · y 复制 · / 过滤 · q 关", w),
+      helix.text.truncate(" j/k 移动 · Tab 切节 · l/Enter 展开 · / 过滤 · a 动作 · ? 帮助 · q 关", w),
       { style: "ui.help" },
     );
   }
@@ -2036,10 +2043,11 @@ function refresh_watches(parent) {
 }
 
 // ─────────────────── 面板键位（作用域声明）───────────────────
-// 面板**永远不是第二套键位表**（这条设计不变）：会话动作 n/s/o/c/p/b/t/f/… 一律 `ignore`
-// 冒泡给编辑器，由 `dap_keymap()` 在任何焦点下统一接管；这里声明的只是**树内独有**的动作。
-// 声明化的收益：`[plugins.dapui.keys]` 可改键、`?`/`:keys` 同一份来源、覆盖内置键时状态栏有提示。
+// 面板**只负责“移动/展开/搜索/帮助”**：业务操作统一走 `a` 菜单或 `:dapui-*` 命令，
+// 这样不会和全局调试键（c/n/s/o/b/e/E…）抢字母。面板不是第二套键位表。
 const SCOPE = "dapui";
+const BOTTOM_SCOPE = "dapui.bottom";
+
 const TREE_KEYS = {
   q: { action: "close", desc: "关闭面板", desc_en: "close panel" },
   Up: { action: "up", desc: "上移", desc_en: "up" },
@@ -2055,37 +2063,46 @@ const TREE_KEYS = {
   G: { action: "bottom", desc: "到底", desc_en: "bottom" },
   Tab: { action: "next-section", desc: "下一节", desc_en: "next section" },
   "S-Tab": { action: "prev-section", desc: "上一节", desc_en: "previous section" },
-  w: { action: "watch", desc: "监视选中变量", desc_en: "watch selected variable" },
-  W: { action: "clear-watches", desc: "清空监视", desc_en: "clear watches" },
-  B: { action: "data-breakpoint", desc: "数据断点（选中变量）", desc_en: "data breakpoint (selected variable)" },
-  M: { action: "modules", desc: "查看已加载模块", desc_en: "loaded modules" },
-  L: { action: "loaded-sources", desc: "查看已加载源码", desc_en: "loaded sources" },
-  I: { action: "disassemble", desc: "反汇编当前帧", desc_en: "disassemble current frame" },
-  O: { action: "source", desc: "打开 adapter 源码", desc_en: "open adapter source" },
   "/": { action: "search", desc: "搜索变量（名字或值）", desc_en: "search variables (name or value)" },
-  n: { action: "next-match", desc: "下一个匹配（仅在搜索中）", desc_en: "next match (while searching)" },
-  N: { action: "prev-match", desc: "上一个匹配（仅在搜索中）", desc_en: "previous match (while searching)" },
-  y: { action: "yank", desc: "复制值 / 帧位置", desc_en: "copy value / frame location" },
-  d: { action: "delete-watch", desc: "删掉这条监视", desc_en: "delete this watch" },
-  e: { action: "edit-value", desc: "改变量值", desc_en: "edit value" },
-  E: { action: "edit-watch", desc: "编辑当前监视表达式", desc_en: "edit watch expression" },
-  P: { action: "preview-frame", desc: "预览栈帧源码位置", desc_en: "preview frame source" },
-  z: { action: "collapse-all", desc: "全部折叠", desc_en: "collapse all" },
+  "]": { action: "next-match", desc: "下一个匹配", desc_en: "next match" },
+  "[": { action: "prev-match", desc: "上一个匹配", desc_en: "previous match" },
+  a: { action: "menu", desc: "动作菜单", desc_en: "actions menu" },
+  "?": { action: "help", desc: "面板键位帮助", desc_en: "panel key help" },
 };
+
+const BOTTOM_KEYS = {
+  q: { action: "close", desc: "关闭底部面板", desc_en: "close bottom panel" },
+  Tab: { action: "next-page", desc: "下一页", desc_en: "next page" },
+  "S-Tab": { action: "prev-page", desc: "上一页", desc_en: "previous page" },
+  Up: { action: "up", desc: "上移 / 向上滚动", desc_en: "up / scroll up" },
+  k: { action: "up", desc: "上移 / 向上滚动", desc_en: "up / scroll up" },
+  Down: { action: "down", desc: "下移 / 向下滚动", desc_en: "down / scroll down" },
+  j: { action: "down", desc: "下移 / 向下滚动", desc_en: "down / scroll down" },
+  g: { action: "top", desc: "到顶", desc_en: "top" },
+  G: { action: "bottom", desc: "到底", desc_en: "bottom" },
+  Enter: { action: "activate", desc: "激活（断点页 = 跳源码）", desc_en: "activate (breakpoints = open source)" },
+  "/": { action: "filter", desc: "过滤当前页", desc_en: "filter current page" },
+  a: { action: "menu", desc: "动作菜单", desc_en: "actions menu" },
+  "?": { action: "help", desc: "面板键位帮助", desc_en: "panel key help" },
+};
+
 if (helix.keymap && helix.keymap.scope) {
-  helix.keymap.scope(SCOPE, {
-    keys: TREE_KEYS,
-    // 面板是叶子式非模态层：插件没消费 Esc 时让核心把焦点挪回编辑器（面板保留）。
-    // 现状 `key_tree` 自己把 Esc 映射成 `focus_editor()`，声明它是**保险 + 意图**；
-    // 弹层（ask_text/ask_multi）不绑这个作用域 —— 模态层的 Esc 语义是"关闭"。
-    esc: "blur",
-  });
+  for (const [name, keys] of [
+    [SCOPE, TREE_KEYS],
+    [BOTTOM_SCOPE, BOTTOM_KEYS],
+  ]) {
+    helix.keymap.scope(name, {
+      keys,
+      // 面板是叶子式非模态层：插件没消费 Esc 时让核心把焦点挪回编辑器（面板保留）。
+      esc: "blur",
+    });
+  }
 }
 
-/// 查键 → 动作名（`null` = 没绑定 ⇒ 穿透给编辑器，会话动作靠这条冒泡）。
-function tree_scope_action(key) {
+/// 查键 → 动作名（`null` = 没绑定 ⇒ 穿透给编辑器，全局调试键靠这条冒泡）。
+function scope_action(name, key) {
   if (helix.keymap && helix.keymap.resolve) {
-    const hit = helix.keymap.resolve(SCOPE, key);
+    const hit = helix.keymap.resolve(name, key);
     if (!hit) return null;
     if (hit.command) {
       helix.run_command(hit.command);
@@ -2093,19 +2110,147 @@ function tree_scope_action(key) {
     }
     return hit.action || null;
   }
-  // 旧编辑器兜底：与 TREE_KEYS 等价
+  // 旧编辑器兜底：与作用域表等价
   const nm = key && key.name !== undefined ? String(key.name) : String(key);
-  const byName = {
+  const tree = {
     q: "close",
     Up: "up", k: "up", Down: "down", j: "down",
     Enter: "expand", Right: "expand", l: "expand", Left: "collapse", h: "collapse",
     g: "top", G: "bottom", Tab: "next-section", "S-Tab": "prev-section",
-    w: "watch", W: "clear-watches", B: "data-breakpoint",
-    M: "modules", L: "loaded-sources", I: "disassemble",
-    "/": "search", n: "next-match", N: "prev-match", y: "yank",
-    d: "delete-watch", e: "edit-value", E: "edit-watch", P: "preview-frame",
+    "/": "search", "]": "next-match", "[": "prev-match", a: "menu", "?": "help",
   };
-  return byName[nm] || null;
+  const bottom = {
+    q: "close", Tab: "next-page", "S-Tab": "prev-page",
+    Up: "up", k: "up", Down: "down", j: "down", g: "top", G: "bottom",
+    Enter: "activate", "/": "filter", a: "menu", "?": "help",
+  };
+  return (name === BOTTOM_SCOPE ? bottom : tree)[nm] || null;
+}
+
+function tree_scope_action(key) {
+  return scope_action(SCOPE, key);
+}
+
+function bottom_scope_action(key) {
+  return scope_action(BOTTOM_SCOPE, key);
+}
+
+/** 树里所有“业务动作”的唯一实现；`a` 菜单和 `:dapui-*` 命令都走这里。 */
+function tree_action(action, doc) {
+  switch (action) {
+    case "watch":
+      add_watch(doc);
+      return "handled";
+    case "data-breakpoint":
+      toggle_data_breakpoint(T.nodes[T.cursor]);
+      return "handled";
+    case "modules":
+      open_modules_picker();
+      return "handled";
+    case "disassemble":
+      cmd_disassemble();
+      return "handled";
+    case "source":
+      helix.run_command("debug-source");
+      return "handled";
+    case "collapse-all":
+      collapse_all();
+      return "handled";
+    case "loaded-sources":
+      open_loaded_sources_picker();
+      return "handled";
+    case "clear-watches":
+      T.watches = [];
+      watches_save();
+      load_roots();
+      say("已清空监视");
+      return "handled";
+    case "search": {
+      ask_text("搜索变量（名字或值；空 = 清除）", T.filter || "", (v) => {
+        T.filter = String(v || "").trim();
+        flatten();
+        if (!T.filter) {
+          say("搜索已清除");
+          return;
+        }
+        const idx = T.nodes.findIndex((n) => own_match(n));
+        if (idx >= 0) T.cursor = idx;
+        const hits = T.nodes.filter((n) => own_match(n)).length;
+        say(
+          hits > 0
+            ? `搜索: ${T.filter}（${hits} 处；]/[ 跳下一个/上一个）`
+            : `搜索: ${T.filter}（没有匹配）`,
+        );
+      });
+      return "handled";
+    }
+    case "next-match":
+      if (!T.filter) return "ignore";
+      return jump_match(1);
+    case "prev-match":
+      if (!T.filter) return "ignore";
+      return jump_match(-1);
+    case "yank": {
+      const node = T.nodes[T.cursor];
+      if (node && node.frame && T.ctx && T.ctx.source) {
+        helix.set_register(`${T.ctx.source}:${(T.ctx.line || 0) + 1}`);
+        say(`已复制 ${short_path(T.ctx.source)}:${(T.ctx.line || 0) + 1}`);
+        return "handled";
+      }
+      if (!node || (!node.frame && !node.parent_ref)) return "ignore";
+      const text = String(node.raw ?? node.value ?? "");
+      if (!text) return "ignore";
+      helix.set_register(text);
+      say(`已复制 ${node.label} = ${text}`);
+      return "handled";
+    }
+    case "preview-frame":
+      return preview_frame(T.nodes[T.cursor]);
+    case "edit-watch": {
+      const node = T.nodes[T.cursor];
+      const idx = node && /^w\d+$/.test(node.id) ? Number(node.id.slice(1)) : -1;
+      if (idx < 0) return say("请选中一条监视表达式");
+      ask_text(`编辑监视 #${idx + 1}`, T.watches[idx], (v) => {
+        const next = String(v || "").trim();
+        if (!next) return say("监视表达式不能为空");
+        if (T.watches.includes(next) && T.watches[idx] !== next) return say("监视表达式已存在");
+        T.watches[idx] = next;
+        watches_save();
+        load_roots({ keep: { thread: T.ctx && T.ctx.thread, frame: T.ctx && T.ctx.frame } });
+      });
+      return "handled";
+    }
+    case "delete-watch": {
+      const node = T.nodes[T.cursor];
+      const idx = node && /^w\d+$/.test(node.id) ? Number(node.id.slice(1)) : -1;
+      if (idx >= 0 && idx < T.watches.length) {
+        const removed = T.watches.splice(idx, 1)[0];
+        watches_save();
+        load_roots();
+        say(`已删监视 ${removed}`);
+        return "handled";
+      }
+      return "ignore";
+    }
+    case "edit-value": {
+      const node = T.nodes[T.cursor];
+      if (node && node.is_watch) {
+        ask_text(`设值 ${node.label} =`, String(node.raw ?? node.value ?? ""), (v) =>
+          set_expression(node, String(v)),
+        );
+        return "handled";
+      }
+      if (node && node.parent_ref) {
+        ask_text(`设值 ${node.label} =`, String(node.raw ?? node.value ?? ""), (v) =>
+          set_variable(node, String(v)),
+        );
+        return "handled";
+      }
+      return "ignore";
+    }
+    default:
+      return "ignore";
+  }
 }
 
 /** 栈帧源码预览：只读浮层，不离开当前调试位置。 */
@@ -2875,14 +3020,12 @@ function key_tree(key, doc) {
     return "ignore";
   }
   const action = tree_scope_action(key);
-  if (action === "done") return "handled"; // 用户把键覆盖成了命令，已执行
+  if (action === "done") return "handled";
   switch (action) {
-    // Esc 不再在这里处理：作用域声明了 `esc: "blur"`，核心会在"onKey 返回 ignore"时
-    // 把焦点挪回编辑器（面板保留）。删掉这份重复实现，语义**只有一处**。
+    // Esc 由作用域 `esc: "blur"` 兜底，不在 onKey 里重复实现。
     case "close":
       close_tree();
       return "handled";
-    // ── 树内导航（只跟"选中项"有关，编辑器里没有对应语义）──
     case "up":
       T.cursor = Math.max(0, T.cursor - 1);
       return "handled";
@@ -2891,7 +3034,6 @@ function key_tree(key, doc) {
       return "handled";
     case "expand": {
       const node = T.nodes[T.cursor];
-      // 选中**别的会话**：Enter = 切过去（比记住 S 弹层快）
       if (node && node.session && T.ctx && node.session !== T.ctx.id) {
         helix.dap
           .switch_session(node.session)
@@ -2920,127 +3062,15 @@ function key_tree(key, doc) {
       return jump_section(1);
     case "prev-section":
       return jump_section(-1);
-    // ── 与选中项有关、编辑器里没有的动作 ──
-    case "watch":
-      add_watch(doc);
+    case "menu":
+      open_action_menu("tree");
       return "handled";
-    case "data-breakpoint":
-      toggle_data_breakpoint(T.nodes[T.cursor]);
+    case "help":
+      helix.run_command("debug-help");
       return "handled";
-    case "modules":
-      open_modules_picker();
-      return "handled";
-    case "disassemble":
-      cmd_disassemble();
-      return "handled";
-    case "source":
-      helix.run_command("debug-source");
-      return "handled";
-    case "collapse-all":
-      collapse_all();
-      return "handled";
-    case "loaded-sources":
-      open_loaded_sources_picker();
-      return "handled";
-    case "clear-watches":
-      T.watches = [];
-      watches_save();
-      load_roots();
-      say("已清空监视");
-      return "handled";
-    case "search": {
-      ask_text("搜索变量（名字或值；空 = 清除）", T.filter || "", (v) => {
-        T.filter = String(v || "").trim();
-        flatten();
-        if (!T.filter) {
-          say("搜索已清除");
-          return;
-        }
-        // **跳转**：过滤后把光标放到第一个"自己命中"的节点（而不是祖先）
-        const idx = T.nodes.findIndex((n) => own_match(n));
-        if (idx >= 0) T.cursor = idx;
-        const hits = T.nodes.filter((n) => own_match(n)).length;
-        say(
-          hits > 0
-            ? `搜索: ${T.filter}（${hits} 处；n/N 跳下一个/上一个）`
-            : `搜索: ${T.filter}（没有匹配）`,
-        );
-      });
-      return "handled";
-    }
-    case "next-match": {
-      if (!T.filter) return "ignore"; // 没在搜索 ⇒ 交回全局（n = 单步跳过）
-      return jump_match(1);
-    }
-    case "prev-match": {
-      if (!T.filter) return "ignore";
-      return jump_match(-1);
-    }
-    case "yank": {
-      const node = T.nodes[T.cursor];
-      // 帧节点：复制 `file:line`（"这个帧在哪"，贴到 issue/聊天里常用）
-      if (node && node.frame && T.ctx && T.ctx.source) {
-        helix.set_register(`${T.ctx.source}:${(T.ctx.line || 0) + 1}`);
-        say(`已复制 ${short_path(T.ctx.source)}:${(T.ctx.line || 0) + 1}`);
-        return "handled";
-      }
-      if (!node || (!node.frame && !node.parent_ref)) return "ignore";
-      const text = String(node.raw ?? node.value ?? "");
-      if (!text) return "ignore";
-      helix.set_register(text);
-      say(`已复制 ${node.label} = ${text}`);
-      return "handled";
-    }
-    case "preview-frame":
-      return preview_frame(T.nodes[T.cursor]);
-    case "edit-watch": {
-      const node = T.nodes[T.cursor];
-      const idx = node && /^w\d+$/.test(node.id) ? Number(node.id.slice(1)) : -1;
-      if (idx < 0) return say("请选中一条监视表达式");
-      ask_text(`编辑监视 #${idx + 1}`, T.watches[idx], (v) => {
-        const next = String(v || "").trim();
-        if (!next) return say("监视表达式不能为空");
-        if (T.watches.includes(next) && T.watches[idx] !== next) return say("监视表达式已存在");
-        T.watches[idx] = next;
-        watches_save();
-        load_roots({ keep: { thread: T.ctx && T.ctx.thread, frame: T.ctx && T.ctx.frame } });
-      });
-      return "handled";
-    }
-    case "delete-watch": {
-      const node = T.nodes[T.cursor];
-      const idx = node && /^w\d+$/.test(node.id) ? Number(node.id.slice(1)) : -1;
-      if (idx >= 0 && idx < T.watches.length) {
-        const removed = T.watches.splice(idx, 1)[0];
-        watches_save();
-        load_roots();
-        say(`已删监视 ${removed}`);
-        return "handled";
-      }
-      return "ignore";
-    }
-    case "edit-value": {
-      const node = T.nodes[T.cursor];
-      if (node && node.is_watch) {
-        // 监视表达式没有变量的 variablesReference ⇒ 只能 setExpression
-        ask_text(`设值 ${node.label} =`, String(node.raw ?? node.value ?? ""), (v) =>
-          set_expression(node, String(v)),
-        );
-        return "handled";
-      }
-      if (node && node.parent_ref) {
-        ask_text(`设值 ${node.label} =`, String(node.raw ?? node.value ?? ""), (v) =>
-          set_variable(node, String(v)),
-        );
-        return "handled";
-      }
-      return "ignore";
-    }
-    // ── 会话动作（n/s/o/c/p/b/t/f/S/v/R/K/T/r/l）**一律不在这里处理** ──
-    // 它们冒泡给编辑器：暂停时 `dap_keymap()` 的接管让这些键在**任何焦点**下同义。
-    // 这是"一套键、无模式"的关键：面板永远不是第二套键位表。
+    // 业务动作：菜单/命令的唯一实现都在 tree_action。
     default:
-      return "ignore";
+      return tree_action(action, doc);
   }
 }
 
@@ -3085,6 +3115,7 @@ function open_tree(auto) {
       T.panel_id = null;
     },
   });
+  last_panel = "tree";
   load_roots();
 }
 
@@ -3902,7 +3933,7 @@ function render_bottom(focus, ctx) {
         });
       }
     }
-    helix.draw.text(0, h - 1, helix.text.truncate("a 函数断点 · d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · L 位置 · y 复制 · e 异常 · E 异常条件 · Enter 跳转 · Esc 回编辑器", w), {
+    helix.draw.text(0, h - 1, helix.text.truncate(" j/k 移动 · Enter 跳源码 · a 动作 · ? 帮助 · q 关 · Esc 回编辑器", w), {
       style: "ui.help",
     });
   } else {
@@ -3917,6 +3948,9 @@ function render_bottom(focus, ctx) {
     if (out.length === 0) {
       helix.draw.text(0, 2, "(no output yet)", { style: "ui.virtual" });
     }
+    helix.draw.text(0, h - 1, helix.text.truncate(" j/k 滚动 · / 过滤 · a 动作 · ? 帮助 · q 关 · Esc 回编辑器", w), {
+      style: "ui.help",
+    });
   }
   return helix.draw.done();
 }
@@ -4060,7 +4094,6 @@ function open_exception_editor() {
   return "handled";
 }
 
-/** 断点 tab 的键位：j/k/g/G 移动 · Enter 跳转 · d 删 · c 条件 · l 日志 · h 命中。 */
 /** `L`：查询断点行的所有位置（模板/内联代码），选一个落成断点。 */
 function open_breakpoint_locations(path, row) {
   const session = active_session();
@@ -4114,65 +4147,30 @@ function open_breakpoint_locations(path, row) {
     .catch((e) => say("查询断点位置失败: " + err_msg(e)));
 }
 
-function key_breakpoints(key) {
+/** 断点页的“当前项”；所有断点业务动作都从这里取，菜单/命令共用。 */
+function bp_current() {
   const list = bp_list();
   if (B.bp_cursor >= list.length) B.bp_cursor = Math.max(0, list.length - 1);
-  const current = () => list[B.bp_cursor];
-  if (key.name === "a") {
-    ask_text("函数断点", "", (v) => {
-      const name = String(v || "").trim();
-      if (!name) return say("函数名不能为空");
-      if (!T.fnBreakpoints.includes(name)) T.fnBreakpoints.push(name);
-      breakpoints_save();
-      send_function_breakpoints();
-      say(`函数断点: ${name}`);
-    });
-    return "handled";
-  }
-  switch (key.name) {
-    case "k":
-    case "Up":
-      B.bp_cursor = Math.max(0, B.bp_cursor - 1);
+  return list[B.bp_cursor] || null;
+}
+
+/** 断点页业务动作的唯一实现；`a` 菜单和 `:dapui-breakpoint-*` 命令都走这里。 */
+function bp_action(action) {
+  const b = bp_current();
+  switch (action) {
+    case "add-function":
+      ask_text("函数断点", "", (v) => {
+        const name = String(v || "").trim();
+        if (!name) return say("函数名不能为空");
+        if (!T.fnBreakpoints.includes(name)) T.fnBreakpoints.push(name);
+        breakpoints_save();
+        send_function_breakpoints();
+        say(`函数断点: ${name}`);
+      });
       return "handled";
-    case "j":
-    case "Down":
-      B.bp_cursor = Math.min(Math.max(0, list.length - 1), B.bp_cursor + 1);
-      return "handled";
-    case "g":
-      B.bp_cursor = 0;
-      return "handled";
-    case "G":
-      B.bp_cursor = Math.max(0, list.length - 1);
-      return "handled";
-    case "R":
-      say(`断点 ${list.length} 个`);
-      return "handled";
-    case "E":
+    case "exception-editor":
       return open_exception_editor();
-    case "y": {
-      const b = current();
-      if (!b) return say("没有断点");
-      let text = "";
-      if (b.kind === "file") {
-        text = `${b.path}:${b.line + 1}${b.column ? ":" + b.column : ""}`;
-      } else if (b.kind === "function" || b.kind === "data") {
-        text = String(b.name || b.path || "");
-      } else if (b.kind === "instruction") {
-        text = String(b.address || "");
-      }
-      if (!text) return say("这条断点没有可复制的位置");
-      helix.set_register(text);
-      say(`已复制 ${text}`);
-      return "handled";
-    }
-    case "L": {
-      const b = current();
-      if (!b) return say("没有断点");
-      if (b.kind !== "file") return say("只有文件断点有多个位置");
-      open_breakpoint_locations(b.path, b.line);
-      return "handled";
-    }
-    case "e": {
+    case "exception-filters": {
       const session = active_session();
       const filters = (session && session.filters) || [];
       if (filters.length === 0) return say("这个 adapter 没有异常断点过滤器");
@@ -4194,17 +4192,34 @@ function key_breakpoints(key) {
       );
       return "handled";
     }
-    case "Enter": {
-      const b = current();
+    case "copy": {
+      if (!b) return say("没有断点");
+      let text = "";
+      if (b.kind === "file") {
+        text = `${b.path}:${b.line + 1}${b.column ? ":" + b.column : ""}`;
+      } else if (b.kind === "function" || b.kind === "data") {
+        text = String(b.name || b.path || "");
+      } else if (b.kind === "instruction") {
+        text = String(b.address || "");
+      }
+      if (!text) return say("这条断点没有可复制的位置");
+      helix.set_register(text);
+      say(`已复制 ${text}`);
+      return "handled";
+    }
+    case "locations":
+      if (!b) return say("没有断点");
+      if (b.kind !== "file") return say("只有文件断点有多个位置");
+      open_breakpoint_locations(b.path, b.line);
+      return "handled";
+    case "open":
       if (!b) return say("没有断点");
       if (b.kind === "function") return say("函数断点没有源码位置");
       if (b.kind === "data") return say("数据断点没有源码位置");
       if (b.kind === "instruction") return say("指令断点没有源码位置");
       helix.open_file(b.path, { row: b.line });
       return "handled";
-    }
-    case "d": {
-      const b = current();
+    case "delete": {
       if (!b) return say("没有断点");
       if (b.kind === "data") {
         const sid = active_session() ? active_session().id : null;
@@ -4257,8 +4272,7 @@ function key_breakpoints(key) {
         .catch((e) => say("删断点失败: " + err_msg(e)));
       return "handled";
     }
-    case "c": {
-      const b = current();
+    case "condition": {
       if (!b) return say("没有断点");
       if (b.kind === "data") {
         ask_choice(
@@ -4289,8 +4303,7 @@ function key_breakpoints(key) {
       );
       return "handled";
     }
-    case "l": {
-      const b = current();
+    case "log":
       if (!b) return say("没有断点");
       if (b.kind === "data") return say("数据断点不支持日志");
       if (b.kind === "function") return say("函数断点不支持日志");
@@ -4299,9 +4312,7 @@ function key_breakpoints(key) {
         set_bp_field(b, "log", v),
       );
       return "handled";
-    }
-    case "h": {
-      const b = current();
+    case "hit":
       if (!b) return say("没有断点");
       if (b.kind === "data") return say("数据断点不支持命中条件");
       if (b.kind === "function") return say("函数断点不支持命中条件");
@@ -4310,15 +4321,11 @@ function key_breakpoints(key) {
         set_bp_field(b, "hit", v),
       );
       return "handled";
-    }
-    case " ":
-    case "Space":
-    case "t": {
-      const b = current();
+    case "toggle": {
       if (!b) return say("没有断点");
-      if (b.kind === "data") return say("数据断点请用 d 删除");
-      if (b.kind === "instruction") return say("指令断点请用 d 删除");
-      if (b.kind === "function") return say("函数断点请用 a/d 添加或删除");
+      if (b.kind === "data") return say("数据断点请用删除动作");
+      if (b.kind === "instruction") return say("指令断点请用删除动作");
+      if (b.kind === "function") return say("函数断点请用添加/删除动作");
       const enabled = b.enabled === false;
       helix.dap
         .set_breakpoint(b.path, b.line, {
@@ -4337,117 +4344,40 @@ function key_breakpoints(key) {
   }
 }
 
-function key_bottom(key) {
-  if (key.name === "F6") return focus_cycle();
-  const fkey = panel_debug_fkey(key);
-  if (fkey) return fkey;
-  // `C-l`：清 REPL 转录（gdb 里同款）；Output 页清空输出与过滤。
-  if (key.ctrl && key.name === "l") {
-    if (B.tab === "repl") {
-      B.transcript.length = 0;
-      B.more = false;
+/** 断点页只剩导航/激活；业务动作走 `a` 菜单或命令。 */
+function key_breakpoints(key) {
+  const action = bottom_scope_action(key);
+  if (action === "done") return "handled";
+  switch (action) {
+    case "up":
+      B.bp_cursor = Math.max(0, B.bp_cursor - 1);
       return "handled";
-    }
-    if (B.tab === "output") {
-      B.output.length = 0;
-      B.out_filter = "";
-      B.scroll = 0;
-      B.follow = true;
+    case "down":
+      B.bp_cursor = Math.min(Math.max(0, bp_list().length - 1), B.bp_cursor + 1);
       return "handled";
-    }
-  }
-  if (key.ctrl || key.alt) {
-    if (is_focus_editor_key(key)) return focus_editor();
-    return "ignore";
-  }
-  // 与 tab 无关的键：切换 / 关闭
-  switch (key.name) {
-    case "Tab":
-      // REPL 里**有输入时 Tab 是补全**（见下方 repl 分支），否则才是切页
-      if (B.tab === "repl" && B.input.length > 0) break;
-      B.tab = B.tab === "repl" ? "output" : B.tab === "output" ? "breakpoints" : "repl";
+    case "top":
+      B.bp_cursor = 0;
       return "handled";
-    case "1":
-      // REPL 页里数字是**输入**（要能写 `1+1`）；切页用 Tab 或 :dapui-*
-      if (B.tab !== "repl") {
-        B.tab = "repl";
-        return "handled";
-      }
-      break;
-    case "2":
-      if (B.tab !== "repl") {
-        B.tab = "output";
-        return "handled";
-      }
-      break;
-    case "3":
-      if (B.tab !== "repl") {
-        B.tab = "breakpoints";
-        return "handled";
-      }
-      break;
-    case "Esc":
-      // REPL：**有输入先清输入**（gdb 里 C-c 的手感），清空了再按才回编辑器
-      if (B.tab === "repl" && B.input.length > 0) {
-        B.input = "";
-        B.more = false;
-        return "handled";
-      }
-      // 与树一致：先回编辑器，面板保留；关面板用 `:dapui-close`
-      return focus_editor();
-    case "q":
-      // REPL 页 `q` 是可打印字符（要能输入），所以只在非 REPL 页接管
-      if (B.tab !== "repl" && B.input.length === 0) {
-        close_bottom();
-        return "handled";
-      }
-      break;
+    case "bottom":
+      B.bp_cursor = Math.max(0, bp_list().length - 1);
+      return "handled";
+    case "activate":
+      return bp_action("open");
+    case "filter":
+      say("断点页暂不支持过滤");
+      return "handled";
+    default:
+      return "ignore";
   }
+}
 
-  if (B.tab === "breakpoints") return key_breakpoints(key);
-
-  if (B.tab === "repl") {
-    switch (key.name) {
-      case "Tab":
-        repl_complete(key.shift);
-        return "handled";
-      case "Enter":
-        // 括号没配平（`foo({` / 多行表达式）⇒ 续行，不立刻求值
-        if (unclosed_brackets(B.input)) {
-          B.input += "\n";
-          B.more = true;
-          return "handled";
-        }
-        repl_eval();
-        return "handled";
-      case "Backspace":
-        B.input = B.input.slice(0, -1);
-        B.comp = { items: [], idx: -1 };
-        return "handled";
-      case "Up":
-      case "Down": {
-        if (B.history.length === 0) return "handled";
-        if (key.name === "Up") B.pos = Math.min(B.history.length - 1, B.pos + 1);
-        else B.pos = Math.max(-1, B.pos - 1);
-        B.input = B.pos >= 0 ? B.history[B.history.length - 1 - B.pos] : "";
-        return "handled";
-      }
-      default:
-        if (typeof key.name === "string" && key.name.length === 1) {
-          B.input += key.name;
-          B.comp = { items: [], idx: -1 }; // 继续打字 ⇒ 候选作废
-          return "handled";
-        }
-        return "ignore";
-    }
-  }
-
-  // Output tab：滚动 / 搜索 / 复制 / 会话过滤
-  switch (key.name) {
-    case "s":
+/** Output 页业务动作；`a` 菜单和 `:dapui-output-*` 命令共用。 */
+function output_action(action) {
+  switch (action) {
+    case "session":
       cycle_output_session();
       return "handled";
-    case "/":
+    case "filter":
       ask_text("过滤输出", B.out_filter || "", (v) => {
         B.out_filter = String(v || "").trim();
         B.scroll = 0;
@@ -4455,7 +4385,14 @@ function key_bottom(key) {
         say(B.out_filter ? `输出过滤: ${B.out_filter}` : "已清除输出过滤");
       });
       return "handled";
-    case "y": {
+    case "clear":
+      B.output.length = 0;
+      B.out_filter = "";
+      B.scroll = 0;
+      B.follow = true;
+      say("已清空输出");
+      return "handled";
+    case "copy": {
       const out = output_view();
       const idx = Math.max(0, out.length - 1 - B.scroll);
       const line = out[idx];
@@ -4463,34 +4400,232 @@ function key_bottom(key) {
       helix.set_register(output_line_text(line));
       return "handled";
     }
-    case "Y": {
+    case "copy-all": {
       const out = output_view();
       if (out.length === 0) return say("没有可复制的输出");
       helix.set_register(out.map(output_line_text).join("\n"));
       say(`已复制 ${out.length} 行输出`);
       return "handled";
     }
-    case "Up":
-    case "k":
-      B.scroll = Math.min(Math.max(0, output_view().length - 1), B.scroll + 1);
-      B.follow = false;
-      return "handled";
-    case "Down":
-    case "j":
-      B.scroll = Math.max(0, B.scroll - 1);
-      if (B.scroll === 0) B.follow = true;
-      return "handled";
-    case "g":
-      B.scroll = Math.max(0, output_view().length - 1);
-      B.follow = false;
-      return "handled";
-    case "G":
-      B.scroll = 0;
-      B.follow = true;
-      return "handled";
     default:
       return "ignore";
   }
+}
+
+/** 底部 REPL：文本输入优先，面板动作键在这里都是普通字符。 */
+function key_repl(key) {
+  if (key.name === "Esc") {
+    if (B.input.length > 0) {
+      B.input = "";
+      B.more = false;
+      return "handled";
+    }
+    return focus_editor();
+  }
+  if (key.ctrl && key.name === "l") {
+    B.transcript.length = 0;
+    B.more = false;
+    return "handled";
+  }
+  if (key.ctrl || key.alt) {
+    if (is_focus_editor_key(key)) return focus_editor();
+    return "ignore";
+  }
+  switch (key.name) {
+    case "Tab":
+    case "S-Tab":
+      if (B.input.length > 0) {
+        repl_complete(key.name === "S-Tab");
+        return "handled";
+      }
+      if (key.name === "Tab") B.tab = "output";
+      else B.tab = "breakpoints";
+      return "handled";
+    case "Enter":
+      if (unclosed_brackets(B.input)) {
+        B.input += "\n";
+        B.more = true;
+        return "handled";
+      }
+      repl_eval();
+      return "handled";
+    case "Backspace":
+      B.input = B.input.slice(0, -1);
+      B.comp = { items: [], idx: -1 };
+      return "handled";
+    case "Up":
+    case "Down": {
+      if (B.history.length === 0) return "handled";
+      if (key.name === "Up") B.pos = Math.min(B.history.length - 1, B.pos + 1);
+      else B.pos = Math.max(-1, B.pos - 1);
+      B.input = B.pos >= 0 ? B.history[B.history.length - 1 - B.pos] : "";
+      return "handled";
+    }
+    default:
+      if (typeof key.name === "string" && key.name.length === 1) {
+        B.input += key.name;
+        B.comp = { items: [], idx: -1 };
+        return "handled";
+      }
+      return "ignore";
+  }
+}
+
+function key_bottom(key) {
+  if (key.name === "F6") return focus_cycle();
+  const fkey = panel_debug_fkey(key);
+  if (fkey) return fkey;
+
+  // REPL 是文本框：可打印键先归输入，面板动作键不在这里抢。
+  if (B.tab === "repl") return key_repl(key);
+
+  if (key.ctrl || key.alt) {
+    if (is_focus_editor_key(key)) return focus_editor();
+    return "ignore";
+  }
+  if (key.name === "Esc") return focus_editor();
+
+  const action = bottom_scope_action(key);
+  if (action === "done") return "handled";
+  switch (action) {
+    case "close":
+      close_bottom();
+      return "handled";
+    case "next-page":
+      B.tab = B.tab === "output" ? "breakpoints" : "repl";
+      return "handled";
+    case "prev-page":
+      B.tab = B.tab === "breakpoints" ? "output" : "repl";
+      return "handled";
+    case "menu":
+      open_action_menu("bottom");
+      return "handled";
+    case "help":
+      helix.run_command("debug-help");
+      return "handled";
+  }
+
+  if (B.tab === "breakpoints") return key_breakpoints(key);
+
+  // Output：只剩导航/过滤；清空、复制、会话过滤走 a 菜单/命令。
+  switch (action) {
+    case "up":
+      B.scroll = Math.min(Math.max(0, output_view().length - 1), B.scroll + 1);
+      B.follow = false;
+      return "handled";
+    case "down":
+      B.scroll = Math.max(0, B.scroll - 1);
+      if (B.scroll === 0) B.follow = true;
+      return "handled";
+    case "top":
+      B.scroll = Math.max(0, output_view().length - 1);
+      B.follow = false;
+      return "handled";
+    case "bottom":
+      B.scroll = 0;
+      B.follow = true;
+      return "handled";
+    case "filter":
+      return output_action("filter");
+    default:
+      return "ignore";
+  }
+}
+
+/** 当前面板的上下文动作表；菜单项的值就是命令名。 */
+function menu_items(where) {
+  if (where === "bottom") {
+    if (B.tab === "breakpoints") {
+      const b = bp_current();
+      const items = [
+        { label: "启用/禁用断点", value: "dapui-breakpoint-toggle" },
+        { label: "删除断点", value: "dapui-breakpoint-delete" },
+        { label: "编辑条件", value: "dapui-breakpoint-condition" },
+        { label: "编辑日志消息", value: "dapui-breakpoint-log" },
+        { label: "编辑命中条件", value: "dapui-breakpoint-hit" },
+        { label: "复制位置/名字", value: "dapui-breakpoint-copy" },
+        { label: "添加函数断点", value: "dapui-function-breakpoint" },
+        { label: "异常断点过滤器", value: "dapui-exception-filters" },
+        { label: "异常过滤器图形编辑", value: "dapui-exception-editor" },
+      ];
+      if (b && b.kind === "file") {
+        items.push({ label: "断点所有位置", value: "dapui-breakpoint-locations" });
+        items.push({ label: "跳转到源码", value: "dapui-breakpoint-open" });
+      }
+      return items;
+    }
+    if (B.tab === "output") {
+      return [
+        { label: "切换输出会话", value: "dapui-output-session" },
+        { label: "过滤输出", value: "dapui-output-filter" },
+        { label: "清空输出", value: "dapui-output-clear" },
+        { label: "复制当前行", value: "dapui-output-copy" },
+        { label: "复制全部可见输出", value: "dapui-output-copy-all" },
+      ];
+    }
+    return [{ label: "清空 REPL 转录", value: "dapui-repl-clear" }];
+  }
+
+  const node = T.nodes[T.cursor];
+  const session = active_session();
+  const caps = (session && session.caps) || {};
+  const items = [{ label: "监视选中变量", value: "dapui-watch" }];
+  if (node && (node.parent_ref || node.is_watch)) {
+    items.push({ label: "设置变量值", value: "dapui-set-value" });
+  }
+  if (node && /^w\d+$/.test(String(node.id || ""))) {
+    items.push({ label: "编辑监视表达式", value: "dapui-edit-watch" });
+    items.push({ label: "删除这条监视", value: "dapui-delete-watch" });
+  }
+  if (node && node.kind === "var" && caps.dataBreakpoints) {
+    items.push({ label: "数据断点", value: "dapui-data-breakpoint" });
+  }
+  if (node) items.push({ label: "复制值/位置", value: "dapui-copy-value" });
+  if (node && node.frame) items.push({ label: "预览栈帧源码", value: "dapui-preview-frame" });
+  items.push({ label: "过滤变量", value: "dapui-search" });
+  items.push({ label: "全部折叠", value: "dapui-collapse-all" });
+  if (T.watches.length > 0) items.push({ label: "清空监视", value: "dapui-clear-watches" });
+  if (caps.modules) items.push({ label: "已加载模块", value: "dapui-modules" });
+  if (caps.loadedSources) items.push({ label: "已加载源码", value: "dapui-loaded-sources" });
+  if (caps.disassemble) items.push({ label: "反汇编当前帧", value: "dapui-disassemble" });
+  items.push({ label: "打开 adapter 源码", value: "debug-source" });
+  return items;
+}
+
+/** 命令入口：动作没有上下文可执行时给一句提示。 */
+function tree_command(action, msg) {
+  const r = tree_action(action);
+  if (r === "ignore" && msg) say(msg);
+}
+
+/** `a`：按当前焦点/页打开动作菜单。 */
+function open_action_menu(where) {
+  let target = where;
+  if (!target) {
+    if (T.panel_id !== null && B.panel_id !== null) target = last_panel;
+    else if (T.panel_id !== null) target = "tree";
+    else if (B.panel_id !== null) target = "bottom";
+    else target = last_panel;
+  }
+  if (target === "bottom" && B.tab === "repl") {
+    return say("REPL 里按 Esc 退出输入后再打开动作菜单");
+  }
+  const items = menu_items(target);
+  if (!helix.dialog || !helix.dialog.select) {
+    return say("当前版本没有动作菜单（helix.dialog.select 不可用）");
+  }
+  helix.dialog.select({
+    title: target === "tree" ? "DAP 变量树动作" : "DAP 底部动作",
+    multi: false,
+    items,
+    on_pick: (picked) => {
+      const cmd = picked && picked.length ? picked[0] : null;
+      if (!cmd) return;
+      helix.run_command(cmd);
+      // 菜单关闭后焦点可能落在编辑器；把焦点还给原面板（命令弹出的下一层弹窗仍在最上面）。
+      refocus_panel();
+    },
+  });
 }
 
 /// 底部面板高度（行）：核心按"size / 当前视口行数"算比例，小终端上 12 行会吃掉半个屏，
@@ -4524,8 +4659,8 @@ function open_bottom(tab, auto) {
     side: "bottom",
     rail: true,
     size: bottom_rows(),
-    // 底部面板同样挂 dapui 作用域：徽标一致，且 Esc 有核心兜底（REPL 里 Esc 仍由 onKey 语义优先）。
-    scope: SCOPE,
+    // 底部面板独立作用域：动作都在 `a` 菜单/命令里，导航键和树分开，which-key 不串。
+    scope: BOTTOM_SCOPE,
     render: render_bottom,
     onKey: key_bottom,
     focusable: true,
@@ -4534,6 +4669,7 @@ function open_bottom(tab, auto) {
       B.panel_id = null;
     },
   });
+  last_panel = "bottom";
 }
 
 function close_bottom() {
@@ -5128,7 +5264,7 @@ helix.register_command(
   },
   "Output 页按会话过滤：:dapui-output-session [all|<id>]",
 );
-helix.register_command("dapui-breakpoints", () => open_bottom("breakpoints"), "底部切到断点页（a 函数断点 · d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · Enter 跳转）");
+helix.register_command("dapui-breakpoints", () => open_bottom("breakpoints"), "底部切到断点页（a 动作菜单 · Enter 跳转）");
 helix.register_command(
   "dapui-disassemble",
   () => cmd_disassemble(),
@@ -5413,6 +5549,137 @@ helix.register_command(
   },
   "调整 dapui 右栏宽度 / 底部高度，并写入布局文件",
 );
+
+helix.register_command("dapui-watch", () => tree_action("watch"), "监视当前变量/选中文本");
+helix.register_command(
+  "dapui-set-value",
+  () => tree_command("edit-value", "请选中变量或监视表达式"),
+  "设置当前变量/监视表达式的值",
+);
+helix.register_command(
+  "dapui-edit-watch",
+  () => tree_action("edit-watch"),
+  "编辑当前监视表达式",
+);
+helix.register_command(
+  "dapui-delete-watch",
+  () => tree_command("delete-watch", "请选中一条监视表达式"),
+  "删除当前监视表达式",
+);
+helix.register_command(
+  "dapui-data-breakpoint",
+  () => tree_action("data-breakpoint"),
+  "给当前变量加/删数据断点",
+);
+helix.register_command(
+  "dapui-copy-value",
+  () => tree_command("yank", "没有可复制的值或位置"),
+  "复制当前变量值/栈帧位置",
+);
+helix.register_command(
+  "dapui-preview-frame",
+  () => tree_action("preview-frame"),
+  "预览当前栈帧源码位置",
+);
+helix.register_command("dapui-search", () => tree_action("search"), "过滤变量（名字或值）");
+helix.register_command(
+  "dapui-next-match",
+  () => tree_command("next-match", "先按 / 过滤变量"),
+  "跳到下一个过滤匹配",
+);
+helix.register_command(
+  "dapui-prev-match",
+  () => tree_command("prev-match", "先按 / 过滤变量"),
+  "跳到上一个过滤匹配",
+);
+helix.register_command("dapui-collapse-all", () => collapse_all(), "折叠整棵变量树");
+helix.register_command(
+  "dapui-clear-watches",
+  () => tree_action("clear-watches"),
+  "清空所有监视表达式",
+);
+
+helix.register_command(
+  "dapui-breakpoint-toggle",
+  () => bp_action("toggle"),
+  "启用/禁用当前断点",
+);
+helix.register_command(
+  "dapui-breakpoint-delete",
+  () => bp_action("delete"),
+  "删除当前断点",
+);
+helix.register_command(
+  "dapui-breakpoint-condition",
+  () => bp_action("condition"),
+  "编辑当前断点条件",
+);
+helix.register_command(
+  "dapui-breakpoint-log",
+  () => bp_action("log"),
+  "编辑当前断点日志消息",
+);
+helix.register_command(
+  "dapui-breakpoint-hit",
+  () => bp_action("hit"),
+  "编辑当前断点命中条件",
+);
+helix.register_command(
+  "dapui-breakpoint-locations",
+  () => bp_action("locations"),
+  "查询当前断点的所有位置",
+);
+helix.register_command(
+  "dapui-breakpoint-open",
+  () => bp_action("open"),
+  "跳到当前断点的源码位置",
+);
+helix.register_command(
+  "dapui-breakpoint-copy",
+  () => bp_action("copy"),
+  "复制当前断点的位置/名字",
+);
+helix.register_command(
+  "dapui-exception-filters",
+  () => bp_action("exception-filters"),
+  "选择异常断点过滤器",
+);
+helix.register_command(
+  "dapui-exception-editor",
+  () => bp_action("exception-editor"),
+  "图形化编辑异常过滤器与条件",
+);
+
+helix.register_command(
+  "dapui-output-filter",
+  () => output_action("filter"),
+  "过滤当前输出",
+);
+helix.register_command(
+  "dapui-output-clear",
+  () => output_action("clear"),
+  "清空输出与过滤",
+);
+helix.register_command(
+  "dapui-output-copy",
+  () => output_action("copy"),
+  "复制当前输出行",
+);
+helix.register_command(
+  "dapui-output-copy-all",
+  () => output_action("copy-all"),
+  "复制全部可见输出",
+);
+helix.register_command(
+  "dapui-repl-clear",
+  () => {
+    B.transcript.length = 0;
+    B.more = false;
+  },
+  "清空 REPL 转录",
+);
+helix.register_command("dapui-menu", () => open_action_menu(null), "打开当前面板的动作菜单");
+helix.register_command("dapui-help", () => helix.run_command("debug-help"), "显示调试面板与全局调试键位");
 
 helix.register_command(
   "dapui-close",
