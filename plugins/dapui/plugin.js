@@ -2791,7 +2791,21 @@ function key_breakpoints(key) {
     case "c": {
       const b = current();
       if (!b) return say("没有断点");
-      if (b.kind === "data") return say("数据断点不支持条件");
+      if (b.kind === "data") {
+        ask_choice(
+          `访问类型: ${b.name}`,
+          ["read", "write", "readWrite"].map((t) => ({ label: t, value: t })),
+          (accessType) => {
+            const sid = active_session() ? active_session().id : null;
+            const list = data_bps_for(sid).slice();
+            const item = list.find((x) => x.dataId === b.dataId);
+            if (!item) return say("数据断点已不存在");
+            item.accessType = accessType;
+            data_bp_apply(sid, list, `数据断点 ${b.name}: ${accessType}`);
+          },
+        );
+        return "handled";
+      }
       if (b.kind === "function") return say("函数断点不支持条件");
       ask_text(`条件 ${short_path(b.path)}:${b.line + 1}`, b.condition || "", (v) =>
         set_bp_field(b, "condition", v),

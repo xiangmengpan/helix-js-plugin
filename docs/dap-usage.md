@@ -506,7 +506,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
-底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / d / c / l / h / e / Enter)
+底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / d / c(数据断点改访问类型) / l / h / e / Enter)
 提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表按 ? / :keys
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"

@@ -1094,6 +1094,16 @@ test('B:选中变量加/删数据断点（dataBreakpointInfo → setDataBreakpoi
   assert.equal(row.name, 'x', '断点页应显示数据断点');
   assert.equal(row.accessType, 'write');
 
+  // Breakpoints 页 c：改 accessType 并重推。
+  api.B.tab = 'breakpoints';
+  api.B.bp_cursor = api.bp_list().findIndex((b) => b.kind === 'data');
+  api.key_bottom({ name: 'c' });
+  assert.ok(calls.dialog, '应弹访问类型选择');
+  calls.dialog.on_pick(['read']);
+  await tick();
+  const changed = calls.reqs.filter(([m]) => m === 'setDataBreakpoints').pop();
+  assert.deepEqual(changed[1], { breakpoints: [{ dataId: 'd1', accessType: 'read' }] });
+
   // 再按一次 B：同一个 dataId ⇒ 删除，并推送空表。
   api.key_tree({ name: 'B' });
   await tick();

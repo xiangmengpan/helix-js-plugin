@@ -3328,7 +3328,8 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 - **数据断点**：树里选中变量按 `B`：`dataBreakpointInfo` 拿到 `dataId` 后，按 `accessTypes` 写入
   （多个类型时弹选择）；再按一次删除。`setDataBreakpoints` 每次推整表，状态按会话 id 隔离；
   会话重启/结束时清空。adapter 未声明 `supportsDataBreakpoints` 时直接提示不支持。
-  数据断点会以 `◆` 行出现在底部 Breakpoints 页，可在那里按 `d` 删除。
+  数据断点会以 `◆` 行出现在底部 Breakpoints 页，可在那里按 `d` 删除、按 `c` 修改
+  `accessType`（`read` / `write` / `readWrite`）。
 - **模块 / 已加载源码**：adapter 声明 `supportsModulesRequest` / `supportsLoadedSourcesRequest` 时，
   树里按 `M` / `L`（或 `:dapui-modules` / `:dapui-loaded-sources`）打开原生 Picker；
   `modules` 显示名称/路径/版本，`loadedSources` 显示名称/路径，Enter 打开有本地路径的条目。
