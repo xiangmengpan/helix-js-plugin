@@ -158,38 +158,38 @@ linter     8
 
 ### Phase 0：配方与选择能力
 
-- [ ] `Spec` 新增 `install_hint`（TOML `install-hint`）；B 层配方必须填写。
-- [ ] `[server-manager.prefer.<lang>]`：`formatter` / `dap` / `linters`。
-- [ ] formatter/DAP 按 prefer → order → name 选择；prefer 缺失时不回退。
-- [ ] linter 白名单；`:lint <name>` 绕过白名单。
-- [ ] `:server search` / `:server status` / `hx --health` 显示安装提示与冲突。
+- [x] `Spec` 新增 `install_hint`（TOML `install-hint`）；B 层配方必须填写。
+- [x] `[server-manager.prefer.<lang>]`：`formatter` / `dap` / `linters`。
+- [x] formatter/DAP 按 prefer → order → name 选择；prefer 缺失时不回退。
+- [x] linter 白名单；`:lint <name>` 绕过白名单。
+- [x] `:server search` / `:server status` / `hx --health` 显示安装提示与冲突。
 
 ### Phase 1：formatter 覆盖
 
-- [ ] 补 c-sharp、tsx、swift、elixir、erlang、haskell、scala、r、julia、perl。
-- [ ] 同语言多 formatter 时用 `prefer` 或 `order` 唯一确定。
-- [ ] `format-args` 统一 stdin → stdout。
+- [x] 补 c-sharp、tsx、swift、elixir、erlang、haskell、scala、r、julia、perl。
+- [x] 同语言多 formatter 时用 `prefer` 或 `order` 唯一确定。
+- [x] `format-args` 统一 stdin → stdout。
 
 ### Phase 2：linter 覆盖
 
-- [ ] 补 rust、c/cpp、c-sharp、java、kotlin、tsx、dart、swift、php、ruby、lua、zig、elixir、erlang、haskell、scala、r、julia、perl、html/css/json。
-- [ ] 每个 `lint-cmd` 至少能用 gcc/parsable 风格解析。
-- [ ] 多 linter 默认全跑，白名单可裁剪。
+- [x] 补 rust、c/cpp、c-sharp、java、kotlin、tsx、dart、swift、php、ruby、lua、zig、elixir、erlang、haskell、scala、r、julia、perl、html/css/json。
+- [x] 每个 `lint-cmd` 至少能用 gcc/parsable 风格解析。
+- [x] 多 linter 默认全跑，白名单可裁剪。
 
 ### Phase 3：DAP 覆盖
 
-- [ ] A：netcoredbg、kotlin-debug-adapter、scala-debug-adapter、haskell-debug-adapter。
-- [ ] B：java-debug、js-debug、php-debug、lua-debug、bash-debug、vscode-R、ElixirLS、erlang-language-platform、Perl::LanguageServer、DebugAdapter.jl。
-- [ ] C：HTML/CSS/JSON/YAML/Markdown 显式 N/A。
-- [ ] `dap-cmd` 支持 `{bin}`（jar/node 入口）；必要时支持 VSIX/zip 入口。
+- [x] A：netcoredbg、kotlin-debug-adapter、scala-debug-adapter、haskell-debug-adapter。
+- [x] B：java-debug、js-debug、php-debug、lua-debug、bash-debug、vscode-R、ElixirLS、erlang-language-platform、Perl::LanguageServer、DebugAdapter.jl。
+- [x] C：HTML/CSS/JSON/YAML/Markdown 显式 N/A。
+- [x] `dap-cmd` 支持 `{bin}`（jar/node 入口）；必要时支持 VSIX/zip 入口。
 
 ### Phase 4：测试与文档
 
-- [ ] 覆盖矩阵测试：30 语言 × 3 kind；DAP 允许 C。
-- [ ] 配方校验：language id 存在、kind 合法、A 层有源、B 层有 hint、requires 正确。
-- [ ] 文档：`docs/server-manager.md` 增补 30 语言矩阵、prefer 示例、A/B/C 说明。
-- [ ] `hx --health` 显示 DAP/formatter 选择结果。
-- [ ] 构建安装并跑集成测试。
+- [x] 覆盖矩阵测试：30 语言 × 3 kind；DAP 允许 C。
+- [x] 配方校验：language id 存在、kind 合法、A 层有源、B 层有 hint、requires 正确。
+- [x] 文档：`docs/server-manager.md` 增补 30 语言矩阵、prefer 示例、A/B/C 说明。
+- [x] `hx --health` 显示 DAP/formatter 选择结果。
+- [ ] 构建安装（待做）并跑集成测试。
 
 ## 7. 验收
 
