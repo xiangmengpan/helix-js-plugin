@@ -1,13 +1,13 @@
 # DAP 下一批改进计划（待审核）
 
-> 当前版本：`hx 25.07.1 (651700e3)`
-> 状态：P1–P6 已完成（2026-12-12）。
+> 当前版本：`hx 25.07.1 (e01f1e74)`
+> 状态：P1–P7 已完成（2026-12-12）。
 > 原则：每个逻辑项单独提交；先完成批准范围，再统一编译安装 hx。
 
 ## 范围结论
 
-- 本轮完成 **P1–P6**。
-- P6 用 DAP raw `request` 逃生口实现（不新增 typed request），并补了 caps 与栈帧 IP 字段。
+- 本轮完成 **P1–P7**。
+- P6 用 DAP raw `request` 逃生口实现；P7 补了 typed `stepInTargets` / `gotoTargets` 与单步粒度。
 
 ---
 
@@ -265,6 +265,15 @@ E → 打开异常过滤器编辑器
 - 可能引入大量新状态，建议单独 worktree
 
 ---
+
+## P7：单步目标 / 粒度 / hover（已完成）
+
+- `steppingGranularity`：`Next` / `StepIn` / `StepOut` 带粒度；命令
+  `:debug-step-granularity [line|statement|instruction|default]`。
+- `stepInTargets`：`:debug-step-in-targets` 打开目标 Picker，`stepIn` 带 `targetId`。
+- `gotoTargets` / `goto`：`:debug-goto-targets` 对当前帧位置选跳转目标。
+- `K` 光标求值改成真正的 hover 弹层（复用 LSP `Hover` 组件）。
+- 调试器命令缺失时错误信息提示 `:server install <adapter>`；安装本身仍归 server-manager。
 
 ## 执行顺序建议
 

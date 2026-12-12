@@ -50,11 +50,17 @@
 - [x] `:dapui-memory [address] [count]` 十六进制视图
 - [x] `readMemory` / `writeMemory`（`w`，支持改地址）
 
-## 后续大模块（单独立项）
+### Phase 7：单步目标 / 粒度 / hover（已完成）
 
-- Step-In Targets / Goto Targets
-- hover 求值
-- adapter 自动安装引导
+- [x] `steppingGranularity` + `:debug-step-granularity [line|statement|instruction|default]`
+- [x] `:debug-step-in-targets`（`stepInTargets`）
+- [x] `:debug-goto-targets`（`gotoTargets`）
+- [x] `K` 改为 DAP hover 弹层（复用 LSP Hover 组件）
+- [x] 调试器缺失时提示 `:server install <adapter>`（安装仍归 server-manager）
+
+## 后续大模块
+
+暂无。DAP adapter 的安装/升级/挂接继续由 server-manager（`:server`）负责。
 
 ## 验证策略
 
