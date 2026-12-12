@@ -662,6 +662,12 @@ interface DapNamespace {
    */
   variables(reference: number, id?: number, start?: number, count?: number): Promise<DapVariable[]>;
   eval(expr: string, frame?: number, id?: number): Promise<{ result: string; type?: string | null; variablesReference: number }>;
+  /** 给表达式赋值（`setExpression`）：监视表达式 / `obj.field` 等没有 variablesReference 的 lvalue。 */
+  set_expression(expr: string, value: string, frame?: number, id?: number): Promise<{ value: string; type?: string | null; variablesReference: number }>;
+  /** 反向继续（`reverseContinue`，需要 `supportsStepBack`）。 */
+  reverse_continue(id?: number): Promise<void>;
+  /** 结束一个或多个线程（`terminateThreads`，需要 `supportsTerminateThreadsRequest`）。 */
+  terminate_threads(ids: number | number[], id?: number): Promise<void>;
   set_breakpoint(
     path: string,
     row: number,
@@ -936,7 +942,11 @@ type EventName =
   /** 断点表**本地**变了（切花/删除/条件/日志/编辑重映射）——没有会话也会发，
    *  插件据此重画行首标记（`dap-breakpoint` 只在 adapter 回 `setBreakpoints` 时才有）。 */
   | "dap-breakpoints"
-  | "dap-progress";
+  | "dap-progress"
+  /** adapter 声明某些引用失效；`areas` 含 `all/stacks/threads/variables`。 */
+  | "dap-invalidated"
+  /** 被调试进程信息（进程名 / PID / 启动方式）。 */
+  | "dap-process";
 
 // ────────────────────────── 主接口 ──────────────────────────
 
@@ -1275,6 +1285,8 @@ interface Helix {
   on(event: "dap-breakpoint", fn: (payload: { id: number; path: string; line: number; verified: boolean; message?: string | null; removed?: boolean }) => void): void;
   on(event: "dap-breakpoints", fn: (payload: Record<string, never>) => void): void;
   on(event: "dap-progress", fn: (payload: { id: number; kind: "start" | "update" | "end"; text?: string | null; percentage?: number | null }) => void): void;
+  on(event: "dap-invalidated", fn: (payload: { id: number; areas: string[]; thread_id?: number | null; stack_frame_id?: number | null }) => void): void;
+  on(event: "dap-process", fn: (payload: { id: number; name: string; system_process_id?: number | null; is_local_process?: boolean | null; start_method?: string | null }) => void): void;
   /** `cursor-move`:光标移动 */
   on(event: "cursor-move", fn: (docId: number, ev: { row: number; col: number; mode: string }, payload: EventCursorMove) => void): void;
   /** `selection-change`:选区数量/主选区 */

@@ -506,6 +506,101 @@ pub(crate) fn js_dap_eval(
     Ok(enqueue(ctx, "eval", Value::Object(params)))
 }
 
+/// `set_expression(expr, value, frame?, id?)`
+pub(crate) fn js_dap_set_expression(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.set_expression";
+    let expr = opt_string(args, 0, ctx, API, "expr")?
+        .ok_or_else(|| crate::js_err(format!("{API}: 'expr' is required")))?;
+    let value = opt_string(args, 1, ctx, API, "value")?
+        .ok_or_else(|| crate::js_err(format!("{API}: 'value' is required")))?;
+    if expr.is_empty() {
+        return Err(crate::js_err(format!("{API}: 'expr' must not be empty")));
+    }
+    let mut params = serde_json::Map::new();
+    params.insert("expr".into(), Value::from(expr));
+    params.insert("value".into(), Value::from(value));
+    if let Some(v) = args.get(2) {
+        if !v.is_null_or_undefined() {
+            let n: f64 = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{API}: 'frame' must be a number")))?;
+            params.insert("frame".into(), Value::from(n as u64));
+        }
+    }
+    if let Some(v) = args.get(3) {
+        if !v.is_null_or_undefined() {
+            let n: f64 = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{API}: 'id' must be a number")))?;
+            params.insert("id".into(), Value::from(n as u64));
+        }
+    }
+    Ok(enqueue(ctx, "set_expression", Value::Object(params)))
+}
+
+/// `reverse_continue(id?)`
+pub(crate) fn js_dap_reverse_continue(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.reverse_continue";
+    let mut params = serde_json::Map::new();
+    if let Some(v) = args.first() {
+        if !v.is_null_or_undefined() {
+            let n: f64 = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{API}: 'id' must be a number")))?;
+            params.insert("id".into(), Value::from(n as u64));
+        }
+    }
+    Ok(enqueue(ctx, "reverse_continue", Value::Object(params)))
+}
+
+/// `terminate_threads(ids, id?)`
+pub(crate) fn js_dap_terminate_threads(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.terminate_threads";
+    let first = args
+        .first()
+        .ok_or_else(|| crate::js_err(format!("{API}: 'ids' is required")))?;
+    let mut threads = Vec::new();
+    if first.as_object().is_some_and(|o| o.is_array()) {
+        let json = to_json(first, ctx, API)?;
+        if let Some(items) = json.as_array() {
+            for item in items {
+                let n = item
+                    .as_i64()
+                    .ok_or_else(|| crate::js_err(format!("{API}: 'ids' must be numbers")))?;
+                threads.push(Value::from(n));
+            }
+        }
+    } else {
+        let n: f64 = first
+            .try_js_into(ctx)
+            .map_err(|_| crate::js_err(format!("{API}: 'ids' must be a number or array")))?;
+        threads.push(Value::from(n as i64));
+    }
+    let mut params = serde_json::Map::new();
+    params.insert("threads".into(), Value::Array(threads));
+    if let Some(v) = args.get(1) {
+        if !v.is_null_or_undefined() {
+            let n: f64 = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{API}: 'id' must be a number")))?;
+            params.insert("id".into(), Value::from(n as u64));
+        }
+    }
+    Ok(enqueue(ctx, "terminate_threads", Value::Object(params)))
+}
+
 /// `set_breakpoint(path, row, opts?)`
 pub(crate) fn js_dap_set_breakpoint(
     _: &JsValue,
@@ -717,7 +812,7 @@ pub fn resolve(st: &crate::host::HostState, id: u64, outcome: DapOutcome) -> Res
 // ============================ 事件 ============================
 
 /// 9 个 DAP 事件名（白名单见 `commands.rs`，文档门禁见 `docs/plugin-api.md`）。
-pub const EVENTS: [&str; 10] = [
+pub const EVENTS: [&str; 12] = [
     "dap-session",
     "dap-stopped",
     "dap-continued",
@@ -728,6 +823,8 @@ pub const EVENTS: [&str; 10] = [
     "dap-breakpoint",
     "dap-breakpoints",
     "dap-progress",
+    "dap-invalidated",
+    "dap-process",
 ];
 
 /// 发一个 DAP 事件：payload 是**一个 JSON 对象**（扁平字段，见 d.ts）。

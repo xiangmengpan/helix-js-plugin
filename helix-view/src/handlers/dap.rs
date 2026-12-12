@@ -25,10 +25,24 @@ macro_rules! debugger {
 // general utils:
 pub fn dap_pos_to_pos(doc: &helix_core::Rope, line: usize, column: usize) -> Option<usize> {
     // 1-indexing to 0 indexing
-    let line = doc.try_line_to_char(line - 1).ok()?;
-    let pos = line + column.saturating_sub(1);
-    // TODO: this is probably utf-16 offsets
-    Some(pos)
+    let line_start = doc.try_line_to_char(line - 1).ok()?;
+    // DAP 的 column 以 UTF-16 code unit 计（adapter 基本都按 VS Code 的内部表示回包）。
+    // 直接当 char 数会把 CJK/emoji 之前的列算少，光标落到错误位置。
+    let target = column.saturating_sub(1);
+    let mut utf16 = 0usize;
+    let mut chars = 0usize;
+    for ch in doc.line(line - 1).chars() {
+        // `Rope::line` 含行尾换行符；列号永远不应越过它
+        if ch == '\n' || ch == '\r' {
+            break;
+        }
+        if utf16 >= target {
+            break;
+        }
+        utf16 += ch.len_utf16();
+        chars += 1;
+    }
+    Some(line_start + chars)
 }
 
 pub async fn select_thread_id(editor: &mut Editor, thread_id: ThreadId, force: bool) {
@@ -64,6 +78,7 @@ pub fn jump_to_stack_frame(editor: &mut Editor, frame: &helix_dap::StackFrame) {
     {
         path.clone()
     } else {
+        editor.set_status("停止帧没有源码位置（adapter 未提供 source.path）");
         return;
     };
 
@@ -125,6 +140,7 @@ pub fn check_breakpoint_caps(
 /// 不并行推多个文件：回填要 `&mut store`，并行就得同时持有多份可变借用（不可能）。
 /// 断点规模是几十条，"按文件串行"完全够，而且顺序稳定（`paths()` 是 BTreeMap 序）。
 pub async fn sync_breakpoints(
+    session: u64,
     debugger: &dap::Client,
     store: &mut helix_dap::breakpoints::BreakpointStore,
     path: &std::path::Path,
@@ -135,7 +151,7 @@ pub async fn sync_breakpoints(
         .set_breakpoints(path.to_path_buf(), source_breakpoints)
         .await?;
     if let Some(breakpoints) = response {
-        store.apply_response(path, &breakpoints);
+        store.apply_response(session, path, &breakpoints);
     }
     Ok(())
 }
@@ -192,12 +208,18 @@ impl Editor {
                         let all_threads_stopped = all_threads_stopped.unwrap_or_default();
 
                         if all_threads_stopped {
+                            // 只刷新线程状态，**不预抓每个线程的栈**：
+                            // 线程多时（JVM/JS/Go）N 次串行 `stackTrace` 会把首个
+                            // `dap-stopped` 拖慢好几秒，而且当前线程马上还会再抓一次。
+                            // 非当前线程由 dapui 展开/线程 Picker 选中时按需拉取。
                             if let Ok(response) = debugger
                                 .request::<dap::requests::Threads>(Some(ThreadsArguments {}))
                                 .await
                             {
                                 for thread in response.threads {
-                                    fetch_stack_trace(debugger, thread.id).await;
+                                    debugger
+                                        .thread_states
+                                        .insert(thread.id, reason.clone());
                                 }
                             }
                         } else if let Some(tid) = thread_id {
@@ -217,11 +239,11 @@ impl Editor {
                             None => "Target".to_owned(),
                         };
 
-                        // 借用结束：选线程（会动 self）
-                        if all_threads_stopped {
-                            select_thread_id(self, thread_id.unwrap_or_default(), false).await;
-                        } else if let Some(tid) = thread_id {
-                            select_thread_id(self, tid, false).await;
+                        // 借用结束：选线程（会动 self）。
+                        // `force = true`：即使 `thread_id` 已有值也重新抓栈帧 —— 停止事件
+                        // 可能没有配对的 `continued`（attach/pause），旧 frames 不可信。
+                        if let Some(tid) = thread_id {
+                            select_thread_id(self, tid, true).await;
                         }
 
                         let text_for_event = text.clone();
@@ -368,10 +390,13 @@ impl Editor {
                                 if breakpoint.line.is_none() {
                                     warn!("DAP breakpoint event missing line");
                                 }
-                                // 按 id 回填 + 必要时按新行号重排（`apply_changed` 内部保证键值同步）
+                                // 按“会话 + id”回填（多会话 id 可能相同）+ 必要时按新行号重排
+                                let session =
+                                    self.debug_adapters.public_id(adapter_id).unwrap_or(0);
                                 if self
                                     .breakpoints
                                     .apply_changed(
+                                        session,
                                         id,
                                         breakpoint.verified,
                                         breakpoint.message.clone(),
@@ -391,10 +416,10 @@ impl Editor {
                                     warn!("DAP breakpoint event missing id");
                                     return false;
                                 };
-                                match self.breakpoints.remove_by_id(id) {
+                                let public =
+                                    self.debug_adapters.public_id(adapter_id).unwrap_or(0);
+                                match self.breakpoints.remove_by_id(public, id) {
                                     Some((path, line)) => {
-                                        let public =
-                                            self.debug_adapters.public_id(adapter_id).unwrap_or(0);
                                         self.emit_dap_event(
                                             "dap-breakpoint",
                                             json!({
@@ -509,19 +534,77 @@ impl Editor {
                             }),
                         );
                     }
+                    Event::Invalidated(body) => {
+                        // adapter 说某些引用失效（setVariable / 内存写 / JIT 重编译）。
+                        // 核心只负责转发：变量缓存在 dapui 里，清它并重建树。
+                        let Some(debugger) = self.debug_adapters.get_client_mut(id) else {
+                            return false;
+                        };
+                        if body
+                            .areas
+                            .iter()
+                            .any(|a| a == "threads" || a == "stacks" || a == "all")
+                        {
+                            // 栈帧引用变了：丢掉缓存，下次按需重拉
+                            debugger.stack_frames.clear();
+                            debugger.active_frame = None;
+                        }
+                        let public = self.debug_adapters.public_id(id).unwrap_or(0);
+                        self.emit_dap_event(
+                            "dap-invalidated",
+                            json!({
+                                "id": public,
+                                "areas": body.areas,
+                                "thread_id": body.thread_id.map(|t| t.to_string().parse::<i64>().unwrap_or(0)),
+                                "stack_frame_id": body.stack_frame_id,
+                            }),
+                        );
+                    }
+                    Event::Capabilities(body) => {
+                        // 增量合并：事件里没有的字段保持原值
+                        if let Some(debugger) = self.debug_adapters.get_client_mut(id) {
+                            debugger.merge_capabilities(body.capabilities);
+                        }
+                    }
+                    Event::Process(body) => {
+                        // 进程名/PID 对 attach 场景很有用，先写进 Output；会话节点/状态栏
+                        // 以后要用也能从这条事件拿。
+                        let public = self.debug_adapters.public_id(id).unwrap_or(0);
+                        self.emit_dap_event(
+                            "dap-process",
+                            json!({
+                                "id": public,
+                                "name": body.name,
+                                "system_process_id": body.system_process_id,
+                                "is_local_process": body.is_local_process,
+                                "start_method": body.start_method,
+                            }),
+                        );
+                    }
+                    Event::Module(body) => {
+                        log::debug!("dap module event: {:?}", body);
+                    }
+                    Event::LoadedSource(body) => {
+                        log::debug!("dap loadedSource event: {:?}", body);
+                    }
+                    Event::Memory(body) => {
+                        log::debug!("dap memory event: {:?}", body);
+                    }
                     Event::Initialized(_) => {
                         self.set_status("Debugger initialized...");
                         // 把已有断点全量推给 adapter。`debug_adapters`（不可变借）与
                         // `breakpoints`（可变借）是**不同字段** ⇒ 同时借是合法的，不用先克隆客户端。
                         let paths = self.breakpoints.paths();
                         log::debug!("dap: initialized -> 重放 {} 个文件的断点", paths.len());
+                        let session = self.debug_adapters.public_id(id).unwrap_or(0);
                         let mut failure = None;
                         for path in paths {
                             let Some(debugger) = self.debug_adapters.get_client(id) else {
                                 break;
                             };
                             if let Err(err) =
-                                sync_breakpoints(debugger, &mut self.breakpoints, &path).await
+                                sync_breakpoints(session, debugger, &mut self.breakpoints, &path)
+                                    .await
                             {
                                 failure = Some(err);
                                 break;
@@ -591,14 +674,16 @@ impl Editor {
 
                         match restart_arg {
                             Some(Value::Bool(false)) | None => {
+                                let public =
+                                    self.debug_adapters.public_id(id).unwrap_or(0);
                                 self.debug_adapters.remove_client(id);
                                 self.debug_adapters.unset_active_client();
                                 self.set_status(
                                     "Terminated debugging session and disconnected debugger.",
                                 );
 
-                                // 全部标回"未确认"：UI 上 ● → ◯（会话断了，断点还在，但不再有效）
-                                self.breakpoints.invalidate_all();
+                                // 只清这个会话的回填：多会话时其它会话的 ● 仍然有效
+                                self.breakpoints.invalidate_session(public);
                             }
                             Some(val) => {
                                 log::info!("Attempting to restart debug session.");
@@ -642,10 +727,6 @@ impl Editor {
                                 "Debuggee failed to exit successfully (exit code: {exit_code})."
                             ));
                         }
-                    }
-                    ev => {
-                        log::warn!("Unhandled event {:?}", ev);
-                        return false; // return early to skip render
                     }
                 }
             }
@@ -764,5 +845,22 @@ impl Editor {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dap_pos_to_pos;
+    use helix_core::Rope;
+
+    #[test]
+    fn dap_columns_are_utf16_code_units() {
+        let rope = Rope::from("a中b\n");
+        assert_eq!(dap_pos_to_pos(&rope, 1, 1), Some(0));
+        assert_eq!(dap_pos_to_pos(&rope, 1, 2), Some(1), "1 个 UTF-16 单元 = 'a'");
+        assert_eq!(dap_pos_to_pos(&rope, 1, 3), Some(2), "过 'a中' 两个单元");
+        assert_eq!(dap_pos_to_pos(&rope, 1, 4), Some(3), "过 'a中b'");
+        // 超出范围夹到行尾，不 panic
+        assert_eq!(dap_pos_to_pos(&rope, 1, 999), Some(3));
     }
 }

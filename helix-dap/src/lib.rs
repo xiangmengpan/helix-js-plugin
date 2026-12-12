@@ -83,7 +83,7 @@ pub enum Event {
     ProgressStart(<events::ProgressStart as events::Event>::Body),
     ProgressUpdate(<events::ProgressUpdate as events::Event>::Body),
     ProgressEnd(<events::ProgressEnd as events::Event>::Body),
-    // Invalidated(),
+    Invalidated(<events::Invalidated as events::Event>::Body),
     Memory(<events::Memory as events::Event>::Body),
 }
 
@@ -108,6 +108,7 @@ impl Event {
             events::ProgressStart::EVENT => Self::ProgressStart(parse_value(body)?),
             events::ProgressUpdate::EVENT => Self::ProgressUpdate(parse_value(body)?),
             events::ProgressEnd::EVENT => Self::ProgressEnd(parse_value(body)?),
+            events::Invalidated::EVENT => Self::Invalidated(parse_value(body)?),
             events::Memory::EVENT => Self::Memory(parse_value(body)?),
             _ => return Err(Error::Unhandled),
         };

@@ -1,7 +1,7 @@
 # DAP 调试使用说明
 
 > 面向**使用者**：怎么开始调、怎么调得顺、出了问题怎么查。
-> 参考手册在 `docs/api/dap.md`；实现/设计记录在 `docs/superpowers/specs/2026-10-2{6,7}-dap-*.md`。
+> 参考手册在 `docs/plugin-api.md` 的 DAP 一节；实现/设计记录在 `docs/superpowers/specs/2026-10-2{6,7}-dap-*.md`。
 
 ---
 
@@ -66,6 +66,8 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | `F9` | 切换断点 |
 | `F10` / `F11` / `S-F11` | 单步跳过 / 单步进入 / 单步跳出（暂停时） |
 | `S-F10` | 反向单步（adapter 支持 `stepBack` 时） |
+| `S-A-F10` | 反向继续（`reverseContinue`，adapter 支持 `stepBack` 时） |
+| `A-T` | 结束当前线程（`terminateThreads`，adapter 支持时） |
 | `A-r` | 重启当前栈帧（adapter 支持 `restartFrame` 时） |
 | `F6` | 编辑器 → 变量树 → 底部 → 编辑器循环聚焦 |
 
@@ -134,7 +136,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 
 面板**有焦点**时底部会多一行键位提示（没焦点就不占那一行）。
 
-`F5` / `F9` / `F10` / `S-F10` / `F11` / `S-F11` / `A-r` 在面板焦点下也直接执行，不必先 `Esc` 回编辑器。
+`F5` / `F9` / `F10` / `S-F10` / `S-A-F10` / `F11` / `S-F11` / `A-T` / `A-r` 在面板焦点下也直接执行，不必先 `Esc` 回编辑器。
 
 输入类操作（`w` 监视、`/` 搜索、`e` 设值、断点页的 `c`/`l`）与多选（`e` 异常过滤器、`E` 异常条件编辑）都是
 **圆角浮层**：边框 + 标题 + 输入行 + 底部提示，跟 `picker` 的浮层同一套观感。
@@ -386,8 +388,16 @@ helix.setup({
 | `breakpoint_marks` | `false` | 断点行首额外 `●`/`◯`（核心 gutter 已画，默认关） |
 | `highlight_current_line` | `true` | 高亮当前执行行 |
 | `current_line_scope` | `"dap.current-line"` | 当前行用哪个主题 scope |
-| `readonly_on_stop` | `"off"` | 命中时强制只读：`off`/`doc`/`all` |
 | `inline_values` | `false` | （实验）Locals 写成当前行行尾虚拟文本 |
+| `inline_count` | `8` | 行尾内联值最多显示几个 Locals |
+| `output_lines` | `500` | Output 缓冲区保留的最大行数 |
+| `var_page` | `200` | 变量分页每页条数 |
+| `var_max_pages` | `20` | 变量分页最多翻多少页 |
+| `readonly_on_stop` | `"off"` | 命中时强制只读：`off`/`doc`/`all` |
+
+> 主题可选定义语义 scope：`dap.stopped`、`dap.running`、`dap.breakpoint.disabled`、
+> `dap.current-line`；未定义时分别回退到 `error`、`ui.virtual`、`ui.virtual`、
+> `ui.cursorline.primary`/`ui.selection` 派生的底色。
 
 > 工作区切换是核心配置：`[editor] debug-switch-on-stop = true`（默认）。
 > 设 `false` 后命中停止不抢当前工作区，布局仍准备好，用 `space G w` 手动进入。
@@ -513,7 +523,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 
 ```
 起步        F9 打断点（或 <space>G b）· :debug-start（无参=选配置）
-暂停时      n 跳过 · s 进入 · o 跳出 · S-F10 反向 · A-r 重启帧 · c 继续 · p 暂停 · T 结束 · D 断开 · r 重启(重建)
+暂停时      n 跳过 · s 进入 · o 跳出 · S-F10 反向单步 · S-A-F10 反向继续 · A-T 结束线程 · A-r 重启帧 · c 继续 · p 暂停 · T 结束 · D 断开 · r 重启(重建)
             b 断点 · C-c 条件 · C-l 日志 · t 线程 · f 帧 · S 会话
             R 跑到光标 · K 光标求值(hover) · ? 速查
             :debug-step-granularity line|statement|instruction · :debug-step-in-targets · :debug-goto-targets

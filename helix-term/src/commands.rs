@@ -717,6 +717,8 @@ impl MappableCommand {
         dap_step_in, "Step in",
         dap_step_out, "Step out",
         dap_step_back, "Step back",
+        dap_reverse_continue, "Reverse continue",
+        dap_terminate_thread, "Terminate a thread",
         dap_restart_frame, "Restart current stack frame",
         dap_next, "Step to next",
         dap_variables, "List variables",

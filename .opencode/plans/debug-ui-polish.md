@@ -54,7 +54,7 @@
 
 - [x] 栈帧预览：树里选中帧可预览源码位置
 - [x] 异常信息：停止原因 `text/description` 进入 HUD/Output（可选 exceptionInfo）
-- [ ] 主题 scope：`dap.stopped` / `dap.running` / 禁用断点视觉
+- [x] 主题 scope：`dap.stopped` / `dap.running` / `dap.breakpoint.disabled`（未定义时回退）
 - [x] 文档更新（`docs/dap-usage.md`、`docs/plugin-api.md`）
 - [x] 回归：lib、node、integration；构建安装
 

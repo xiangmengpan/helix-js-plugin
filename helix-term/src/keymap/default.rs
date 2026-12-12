@@ -438,6 +438,8 @@ pub fn dap_keymap() -> KeyTrie {
         "K" => dap_eval_under_cursor_key,
         "R" => dap_run_to_cursor_key,
         "S-F10" => dap_step_back,
+        "A-S-F10" => dap_reverse_continue,
+        "A-T" => dap_terminate_thread,
         "A-r" => dap_restart_frame,
         "?" => debug_help,
     })
@@ -543,7 +545,7 @@ mod dap_keymap_tests {
             keys_of(&super::dap_keymap()),
             vec![
                 "r", "T", "D", "c", "p", "n", "s", "o", "t", "f", "S", "b", "C-c", "C-l", "e", "E",
-                "v", "K", "R", "S-F10", "A-r", "?"
+                "v", "K", "R", "S-F10", "S-A-F10", "A-T", "A-r", "?"
             ]
         );
     }

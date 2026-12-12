@@ -3117,6 +3117,9 @@ helix.on("dap-stopped", async (e) => {
 | `continue(id?)` / `pause(thread?, id?)` / `step_in` / `step_out` / `next` | 执行控制(线程省略 = 当前停止线程) |
 | `threads(id?)` / `stack_frames(thread,id?)` / `scopes(frame,id?)` / `variables(ref,id?)` | 查询 |
 | `eval(expr, frame?, id?)` | 表达式求值 → `{result,type?,variablesReference}` |
+| `set_expression(expr, value, frame?, id?)` | 给表达式赋值(`setExpression`) → `{value,type?,variablesReference}`；监视表达式/`obj.field` 等没有 `variablesReference` 的 lvalue 用它 |
+| `reverse_continue(id?)` | 反向继续(`reverseContinue`，需 `supportsStepBack`) |
+| `terminate_threads(ids, id?)` | 结束一个/多个线程(`terminateThreads`)；`ids` 是数字或数字数组 |
 | `set_breakpoint(path,row,opts?)` / `remove_breakpoint(path,row)` / `clear_breakpoints(path?)` | 断点(同步改本地断点表,adapter 回填 `verified`)。`opts = {condition,hit,log,enabled}`；`enabled:false` 只从发给 adapter 的列表里移除，条件/命中/日志仍保留。**不需要活动会话**:无会话时只改本地表并成功兑现,启动后由 `initialized` 事件全量重放 |
 | `set_exception_breakpoints(filters)` | 异常断点 |
 | `request(name, args?, id?)` | **进阶逃生口**:任意 DAP 请求,响应 body 原样返回 |
@@ -3126,13 +3129,15 @@ helix.on("dap-stopped", async (e) => {
 | 事件 | payload |
 |---|---|
 | `dap-session` | `{id, kind:"created"\|"removed", name?, state?}` |
-| `dap-stopped` | `{id, reason?, thread_id?, text?, description?, all_threads_stopped?}`(**栈帧已拉完**才发) |
+| `dap-stopped` | `{id, reason?, thread_id?, text?, description?, all_threads_stopped?}`（**当前线程**栈帧已拉完才发；其它线程按需拉） |
 | `dap-continued` | `{id, thread_id?}` |
 | `dap-exited` / `dap-terminated` | `{id, exit_code?}` / `{id, restart?}` |
 | `dap-output` | `{id, category?, output}` |
 | `dap-thread` | `{id, reason, thread_id}` |
 | `dap-breakpoint` | `{id, path, line, verified, message?, removed?}` |
 | `dap-progress` | `{id, kind:"start"\|"update"\|"end", text?, percentage?}` |
+| `dap-invalidated` | `{id, areas: string[], thread_id?, stack_frame_id?}`（adapter 声明引用失效；dapui 据此重建变量树） |
+| `dap-process` | `{id, name, system_process_id?, is_local_process?, start_method?}` |
 
 #### 启动配置从哪来（三级合并）
 
@@ -3293,6 +3298,10 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 | `show_all_sessions` | `true` | 多会话并排（当前展开、其余折叠，`Enter` 切换） |
 | `breakpoint_marks` | `false` | 断点行首画 `●`/`◯`（默认关：核心 gutter 已画） |
 | `inline_values` | `false` | （实验）Locals 写成当前行行尾虚拟文本 |
+| `inline_count` | `8` | 行尾内联值最多显示几个 Locals |
+| `output_lines` | `500` | Output 缓冲区保留的最大行数 |
+| `var_page` | `200` | 变量分页每页条数 |
+| `var_max_pages` | `20` | 变量分页最多翻多少页 |
 | `highlight_current_line` | `true` | 高亮当前执行行 |
 | `current_line_scope` | `"dap.current-line"` | 用哪个主题 scope 画当前行 |
 | `readonly_on_stop` | `"off"` | 命中时强制只读：`off`/`doc`/`all` |
@@ -3381,8 +3390,10 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
   `bottom_page = "output"|"repl"|"breakpoints"` 决定；`:dapui-layout` 可在本次运行内切换。
   (为什么不是 Picker:核心合同规定纯字符键永不交给 picker 的 `onKey`,那三键在 picker 里收不到。)
   配置见 `setup.plugins.dapui`(`layout` / `open_on` / `bottom_page` / `panel_size` / `bottom_size` /
-  `persist_layout` / `inline_values` / `highlight_current_line` / `current_line_scope` /
+  `persist_layout` / `inline_values` / `inline_count` / `output_lines` / `var_page` / `var_max_pages` / `highlight_current_line` / `current_line_scope` /
   `max_depth` / `max_nodes`)。
+- 语义 scope:`dap.stopped` / `dap.running` / `dap.breakpoint.disabled` / `dap.current-line`；
+  主题没定义时分别回退到 `error` / `ui.virtual` / `ui.virtual` / cursorline 派生的底色。
 - 编辑器内:命中时**高亮当前执行行**(默认开,scope `dap.current-line`,主题没定义时按
   `ui.cursorline.primary` 的底色派生)+ 行尾内联值(默认关)。
 
@@ -3926,7 +3937,7 @@ helix.term_kill(id)
 helix.term_list()                        // [{view_id, cmd}] 当前终端
 helix.term_close(view_id)                // 按 id 关闭终端
 helix.term_resize(id, rows, cols)               // pty TIOCSWINSZ,Unix
-helix.on(event, fn)                             // 36 个事件见下方"命名空间与事件索引"
+helix.on(event, fn)                             // 39 个事件见下方"命名空间与事件索引"
 helix.map(mode, key, commandOrFn)                // options: { doc?, unbind?, filetype?, buffer? }
 helix.cmd(name, args?)                          // 执行 native 命令（入队，命令边界执行）
 helix.key(name)                                 // 只执行 static 命令
@@ -4085,17 +4096,17 @@ helix.dialog.*   confirm, panel, prompt, select   // 核心弹窗(确认 / 文�
 helix.fuzzy.*   drop, run, session
 helix.picker.*   define, run
 helix.lsp.*   code_actions, completion, document_symbols, execute_code_action, format, goto_definition, hover, rename
-helix.dap.*   attach, clear_breakpoints, configs, continue, eval, launch, list_breakpoints, next, pause, remove_breakpoint, request, restart, scopes, sessions, set_breakpoint, set_exception_breakpoints, stack_frames, step_in, step_out, switch_session, terminate, threads, variables
+helix.dap.*   attach, clear_breakpoints, configs, continue, eval, launch, list_breakpoints, next, pause, remove_breakpoint, request, restart, reverse_continue, scopes, sessions, set_breakpoint, set_exception_breakpoints, set_expression, stack_frames, step_in, step_out, switch_session, terminate, terminate_threads, threads, variables
 helix.server.*   doctor, install, list, log, remove, rows, search, status, task, update
 helix.draw.*   braille, done, fill, hline, pop, push_clip, push_scroll, rect, text, vline
 helix.text.*   pad, truncate, width
 
-事件(37 个):
+事件(39 个):
   buffer-close, buffer-open, component-event, cursor-move, cwd-change
   content-blur, content-close, content-focus, content-open, doc-change,
   layout-change, workspace-change, lsp-diagnostics, mode-change, pane-content-change,
   pane-mode-change, save, selection-change, startup
-  dap-breakpoint, dap-breakpoints, dap-continued, dap-exited, dap-output, dap-progress
+  dap-breakpoint, dap-breakpoints, dap-continued, dap-exited, dap-output, dap-progress, dap-invalidated, dap-process
   dap-session, dap-stopped, dap-terminated, dap-thread
   term-close, term-exit, term-key, term-mode-change
   term-open, term-resize, term-title, theme-change

@@ -132,7 +132,11 @@ helix.define_config("dapui", {
     default: false,
     doc: "在断点行首画 ●/◯ 标记（虚拟文本只能插在列 0 ⇒ 该行整体右移 1 格）",
   },
-  inline_values: { type: "boolean", default: false, doc: "(实验)把 Locals 写到行首虚拟文本；只能插在列 0，会把代码右移，默认关" },
+  inline_values: { type: "boolean", default: false, doc: "(实验)把 Locals 写到行尾虚拟文本，默认关" },
+  inline_count: { type: "number", default: 8, doc: "行尾内联值最多显示几个 Locals" },
+  output_lines: { type: "number", default: 500, doc: "Output 缓冲区保留的最大行数" },
+  var_page: { type: "number", default: 200, doc: "变量分页每页条数（supportsVariablePaging）" },
+  var_max_pages: { type: "number", default: 20, doc: "变量分页最多翻多少页（0/负值按 1 处理）" },
   highlight_current_line: {
     type: "boolean",
     default: true,
@@ -160,6 +164,25 @@ function bool_opt(key, fallback) {
 function num(key, fallback) {
   const n = Math.floor(Number(cfg()[key]));
   return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function output_cap() {
+  return num("output_lines", 500);
+}
+function var_page() {
+  return num("var_page", 200);
+}
+function var_max_pages() {
+  return Math.max(1, num("var_max_pages", 20));
+}
+
+/** 主题定义了语义 scope 就用它，否则回退（`dap.*` 不是所有主题都有）。 */
+function theme_style(primary, fallback) {
+  try {
+    return helix.get_style(primary) ? primary : fallback;
+  } catch (e) {
+    return fallback;
+  }
 }
 
 // ============================ 布局 preset ============================
@@ -467,17 +490,17 @@ function find_variable_ref(ref, name) {
   let start = 0;
   let prevFirst = null;
   const scan = () =>
-    helix.dap.variables(ref, undefined, start, VAR_PAGE).then((vars) => {
+    helix.dap.variables(ref, undefined, start, var_page()).then((vars) => {
       const list = vars || [];
       const hit = list.find((v) => String(v.name) === name);
       if (hit) return hit;
-      if (list.length !== VAR_PAGE) return null;
+      if (list.length !== var_page()) return null;
       // adapter 不认分页时会原地返回同一页 ⇒ 别一路翻到上限
       const first = list[0] ? String(list[0].name) : "";
       if (first === prevFirst) return null;
       prevFirst = first;
-      start += VAR_PAGE;
-      if (start >= VAR_PAGE * VAR_MAX_PAGES) return null;
+      start += var_page();
+      if (start >= var_page() * var_max_pages()) return null;
       return scan();
     });
   return scan();
@@ -599,8 +622,6 @@ const B = {
   /** 断点 tab 的光标（在 `bp_list()` 里的下标） */
   bp_cursor: 0,
 };
-
-const OUTPUT_CAP = 500;
 
 /**
  * 焦点回编辑器（面板保留 —— 调试时最常见：看一眼代码再回来）。
@@ -1155,11 +1176,6 @@ function map_scopes(scopes, parent) {
 }
 
 /** 变量 → 树子节点。 */
-/** 变量一页取多少（`supportsVariablePaging` 打开后按 start/count 请求）。 */
-const VAR_PAGE = 200;
-/** 最多翻多少页（200×20 = 4000 项；再多的部分靠 `/` 过滤或调大 `max_nodes`）。 */
-const VAR_MAX_PAGES = 20;
-
 /** 「… 更多」节点：展开它 = 拉下一页并追加到父节点。 */
 function more_node(parent, ref, start) {
   return {
@@ -1276,7 +1292,7 @@ function expand_node(node, auto_depth) {
   if (node.more) {
     const { ref, start } = node.more;
     helix.dap
-      .variables(ref, undefined, start, VAR_PAGE)
+      .variables(ref, undefined, start, var_page())
       .then((vars) => {
         const parent = node.parent_node;
         if (!parent) return;
@@ -1292,7 +1308,7 @@ function expand_node(node, auto_depth) {
         const pages = (parent.pages || 1) + 1;
         parent.pages = pages;
         parent.children = (parent.children || []).filter((c) => c.id !== node.id).concat(list);
-        const full = (vars || []).length === VAR_PAGE;
+        const full = (vars || []).length === var_page();
         if (list.length === 0) {
           // 一页里全是重复 ⇒ 这个 adapter 不认分页，别再加"更多"
           parent.children.push({
@@ -1301,8 +1317,8 @@ function expand_node(node, auto_depth) {
             label: "… （adapter 不支持分页，已到能取的最后）",
             value: "",
           });
-        } else if (full && pages < VAR_MAX_PAGES) {
-          parent.children.push(more_node(parent, ref, start + VAR_PAGE));
+        } else if (full && pages < var_max_pages()) {
+          parent.children.push(more_node(parent, ref, start + var_page()));
         }
         parent.loaded = true;
         T.cache[parent.id] = parent.children;
@@ -1350,14 +1366,14 @@ function expand_node(node, auto_depth) {
     return;
   }
   if (node.ref !== undefined && node.ref !== null) {
-    request = helix.dap.variables(node.ref, undefined, 0, VAR_PAGE).then((vars) => {
+    request = helix.dap.variables(node.ref, undefined, 0, var_page()).then((vars) => {
       const list = map_variables(vars || [], node);
       node.pages = 1;
       // 展开后**真的是空的** ⇒ 标一下（Globals/Registers 经常空；别让人以为还在加载）
       node.hint = (vars || []).length === 0 ? L().empty : "";
       // 分页：拿满一页 ⇒ 可能还有（adapter 只在支持分页时按 start/count 回）
-      if ((vars || []).length === VAR_PAGE && node.pages < VAR_MAX_PAGES) {
-        list.push(more_node(node, node.ref, VAR_PAGE));
+      if ((vars || []).length === var_page() && node.pages < var_max_pages()) {
+        list.push(more_node(node, node.ref, var_page()));
       }
       return list;
     });
@@ -1437,7 +1453,14 @@ function render_tree(focus, ctx) {
     0,
     [
       // 徽标也用 `ui.text`：`ui.text.focus` 在很多主题里带 bg（整行一条色带）
-      { text: ` ${session ? head : L().noSession}`, style: session ? "ui.text" : "ui.virtual" },
+      {
+        text: ` ${session ? head : L().noSession}`,
+        style: session
+          ? session.state === "stopped"
+            ? theme_style("dap.stopped", "ui.text")
+            : theme_style("dap.running", "ui.text")
+          : "ui.virtual",
+      },
       // 被调试程序名（多会话时最有用）：暗色，跟在会话徽标后面
       ...(program ? [{ text: " · " + program, style: "ui.virtual" }] : []),
       ...(locals ? [{ text: "  │ " + locals, style: "ui.virtual" }] : []),
@@ -1658,6 +1681,19 @@ function set_variable(node, value) {
       flatten();
     })
     .catch((e) => say("改变量失败: " + err_msg(e)));
+}
+
+/** 给监视表达式赋值（`setExpression`；没有 variablesReference 的 lvalue）。 */
+function set_expression(node, value) {
+  const frame = T.ctx ? T.ctx.frame : undefined;
+  helix.dap
+    .set_expression(node.label, value, frame)
+    .then((r) => {
+      say(`${node.label} = ${(r && r.value) || value}`);
+      node.value = (r && r.value) || value;
+      flatten();
+    })
+    .catch((e) => say("设置表达式失败: " + err_msg(e)));
 }
 
 /** 监视值：每次停止/切帧都重算（`eval(expr, frame)`），失败显示成红色节点。 */
@@ -2612,6 +2648,13 @@ function key_tree(key, doc) {
     }
     case "edit-value": {
       const node = T.nodes[T.cursor];
+      if (node && node.is_watch) {
+        // 监视表达式没有变量的 variablesReference ⇒ 只能 setExpression
+        ask_text(`设值 ${node.label} =`, String(node.raw ?? node.value ?? ""), (v) =>
+          set_expression(node, String(v)),
+        );
+        return "handled";
+      }
       if (node && node.parent_ref) {
         ask_text(`设值 ${node.label} =`, String(node.raw ?? node.value ?? ""), (v) =>
           set_variable(node, String(v)),
@@ -2810,15 +2853,13 @@ function unclosed_brackets(text) {
 
 function repl_push(text, style) {
   B.transcript.push({ text, style: style || null });
-  if (B.transcript.length > OUTPUT_CAP) B.transcript.shift();
+  if (B.transcript.length > output_cap()) B.transcript.shift();
 }
 
 /// 每个 `会话:channel` 的**未完成行**（adapter 的输出块可能不含结尾换行）。
 const OUT_PARTIAL = new Map();
 
 /// 输出总上限（所有会话共享，保持原来的 500 行环形缓冲语义）。
-const OUTPUT_TOTAL_CAP = OUTPUT_CAP;
-
 /** 追加一段原始输出：按 `\n` 拆行；最后一段（可能是半行）留着等下一块。 */
 function output_feed(chunk, category, style, sid) {
   // **CRLF 归一**：adapter 常给 `line0\r\nline1\r\n`；若把 `\r` 留在行里，
@@ -2847,7 +2888,7 @@ function output_flush() {
 
 function output_push(text, style, sid) {
   B.output.push({ text, style: style || null, sid: sid || 0 });
-  if (B.output.length > OUTPUT_TOTAL_CAP) B.output.shift();
+  if (B.output.length > output_cap()) B.output.shift();
   if (B.follow) B.scroll = 0;
 }
 
@@ -3211,7 +3252,8 @@ function bp_spans(b, cols, selected) {
   const p = bp_parts(b);
   const disabled = b.enabled === false;
   const isFn = b.kind === "function";
-  const base = selected ? "ui.selection" : disabled ? "ui.virtual" : null;
+  const disabled_style = theme_style("dap.breakpoint.disabled", "ui.virtual");
+  const base = selected ? "ui.selection" : disabled ? disabled_style : null;
   const dim = selected ? "ui.selection" : "ui.virtual";
   const spans = [
     {
@@ -3219,7 +3261,7 @@ function bp_spans(b, cols, selected) {
       style: selected
         ? "ui.selection"
         : disabled
-          ? "ui.virtual"
+          ? disabled_style
           : isFn
             ? "ui.text"
             : b.verified
@@ -4045,7 +4087,13 @@ function statusline_segment() {
       text += ` ${helix.text.truncate(detail, 40)}`;
     }
   }
-  return { text, style: session.state === "stopped" ? "error" : "ui.virtual" };
+  return {
+    text,
+    style:
+      session.state === "stopped"
+        ? theme_style("dap.stopped", "error")
+        : theme_style("dap.running", "ui.virtual"),
+  };
 }
 
 // ============================ 内联值（默认关） ============================
@@ -4157,7 +4205,7 @@ function apply_inline_values() {
   const locals = find_scope_by_name(scopes, "locals");
   const vars = (locals && (T.cache[locals.id] || locals.children)) || [];
   const text = vars
-    .slice(0, 8)
+    .slice(0, num("inline_count", 8))
     .filter((n) => n.raw || n.value)
     .map((n) => `${n.label}=${n.raw ?? n.value}`)
     .join(" ");
@@ -4464,6 +4512,30 @@ helix.on("dap-breakpoints", () => {
 helix.on("startup", () => {
   breakpoints_load();
   layout_load();
+});
+
+helix.on("dap-invalidated", (payload) => {
+  if (!is_active_event(payload)) return;
+  const areas = (payload && payload.areas) || [];
+  if (areas.includes("all") || areas.includes("variables") || areas.includes("stacks")) {
+    // 变量/栈引用已失效：清缓存并重建当前树（停在别的页面时也不受影响）
+    T.cache = {};
+    if (T.ctx) {
+      load_roots({ keep: { thread: T.ctx.thread, frame: T.ctx.frame } });
+    } else {
+      flatten();
+    }
+  }
+});
+
+helix.on("dap-process", (payload) => {
+  if (!payload) return;
+  const sid = payload.id || 0;
+  const pid =
+    payload.system_process_id !== null && payload.system_process_id !== undefined
+      ? ` (pid ${payload.system_process_id})`
+      : "";
+  output_push(`[process] ${payload.name || "?"}${pid}`, "ui.virtual", sid);
 });
 
 helix.on("dap-output", (payload) => {
@@ -4862,6 +4934,7 @@ helix.export({
   sync_fn_breakpoints,
   sync_watches,
   set_variable,
+  set_expression,
   load_roots,
   bp_parts,
   bp_spans,

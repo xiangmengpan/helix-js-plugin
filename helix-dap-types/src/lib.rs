@@ -453,6 +453,22 @@ pub mod requests {
         const COMMAND: &'static str = "terminate";
     }
 
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct TerminateThreadsArguments {
+        #[serde(default)]
+        pub thread_ids: Vec<ThreadId>,
+    }
+
+    #[derive(Debug)]
+    pub enum TerminateThreads {}
+
+    impl Request for TerminateThreads {
+        type Arguments = TerminateThreadsArguments;
+        type Result = ();
+        const COMMAND: &'static str = "terminateThreads";
+    }
+
     #[derive(Debug)]
     pub enum ConfigurationDone {}
 
@@ -512,6 +528,21 @@ pub mod requests {
         type Arguments = ContinueArguments;
         type Result = ContinueResponse;
         const COMMAND: &'static str = "continue";
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ReverseContinueArguments {
+        pub thread_id: ThreadId,
+    }
+
+    #[derive(Debug)]
+    pub enum ReverseContinue {}
+
+    impl Request for ReverseContinue {
+        type Arguments = ReverseContinueArguments;
+        type Result = ();
+        const COMMAND: &'static str = "reverseContinue";
     }
 
     #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
@@ -812,6 +843,43 @@ pub mod requests {
     pub struct SetExceptionBreakpointsResponse {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub breakpoints: Option<Vec<Breakpoint>>,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SetExpressionArguments {
+        pub expression: String,
+        pub value: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub frame_id: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub format: Option<ValueFormat>,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SetExpressionResponse {
+        pub value: String,
+        #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+        pub ty: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub presentation_hint: Option<VariablePresentationHint>,
+        pub variables_reference: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub named_variables: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub indexed_variables: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub memory_reference: Option<String>,
+    }
+
+    #[derive(Debug)]
+    pub enum SetExpression {}
+
+    impl Request for SetExpression {
+        type Arguments = SetExpressionArguments;
+        type Result = SetExpressionResponse;
+        const COMMAND: &'static str = "setExpression";
     }
 
     #[derive(Debug)]
@@ -1142,13 +1210,26 @@ pub mod events {
         pub capabilities: super::DebuggerCapabilities,
     }
 
-    // #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
-    // #[serde(rename_all = "camelCase")]
-    // pub struct InvalidatedBody {
-    // pub areas: Vec<InvalidatedArea>,
-    // pub thread_id: Option<ThreadId>,
-    // pub stack_frame_id: Option<usize>,
-    // }
+    #[derive(Debug)]
+    pub enum Invalidated {}
+
+    impl Event for Invalidated {
+        type Body = InvalidatedBody;
+        const EVENT: &'static str = "invalidated";
+    }
+
+    /// `areas`：`"all"` / `"stacks"` / `"threads"` / `"variables"`（规范是枚举，
+    /// 这里收 String：未知区域只应被忽略，不该让整条事件解析失败）。
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct InvalidatedBody {
+        #[serde(default)]
+        pub areas: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub thread_id: Option<ThreadId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub stack_frame_id: Option<usize>,
+    }
 
     #[derive(Debug)]
     pub enum Memory {}

@@ -183,6 +183,7 @@ fn dispatch_one(editor: &mut Editor, jobs: &mut Jobs, intent: DapIntent) {
                 return;
             }
             let handle = debugger.handle();
+            let session = editor.debug_adapters.public_id(debugger.id()).unwrap_or(0);
             let source_breakpoints = editor.breakpoints.source_breakpoints(&path);
             let job = Box::pin(async move {
                 let response = handle
@@ -193,7 +194,9 @@ fn dispatch_one(editor: &mut Editor, jobs: &mut Jobs, intent: DapIntent) {
                         match response {
                             Ok(Some(breakpoints)) => {
                                 // 回填 verified/id/message（异步结果 ⇒ 必须回主线程改状态）
-                                editor.breakpoints.apply_response(&path, &breakpoints);
+                                editor
+                                    .breakpoints
+                                    .apply_response(session, &path, &breakpoints);
                             }
                             Ok(None) => {}
                             Err(err) => {
@@ -1897,9 +1900,8 @@ pub fn dap_toggle_breakpoint(cx: &mut Context) {
 }
 
 pub fn dap_toggle_breakpoint_impl(cx: &mut Context, path: PathBuf, line: usize) {
-    // TODO: need to map breakpoints over edits and update them?
-    // we shouldn't really allow editing while debug is running though
-
+    // 编辑引起的行号漂移由 `helix_view::breakpoint_remap` 在事件循环里统一重映射，
+    // 这里只负责当前行。
     cx.editor.breakpoints.toggle(path.clone(), line);
     push_breakpoints(cx.editor, path);
     emit_breakpoints_changed(cx.editor);
@@ -2088,6 +2090,54 @@ pub fn dap_step_back(cx: &mut Context) {
     dap_callback(cx.jobs, request, |editor, _compositor, _response: Value| {
         debugger!(editor).resume_application();
     });
+}
+
+/// `A-S-F10` / `:debug-reverse-continue`：反向继续（`reverseContinue`，与 `stepBack`
+/// 共用 `supportsStepBack`）。
+pub fn dap_reverse_continue(cx: &mut Context) {
+    let debugger = debugger!(cx.editor);
+    if !debugger
+        .caps
+        .as_ref()
+        .and_then(|c| c.supports_step_back)
+        .unwrap_or(false)
+    {
+        cx.editor
+            .set_error("这个 adapter 不支持反向继续（reverseContinue）");
+        return;
+    }
+    let Some(thread_id) = debugger.thread_id else {
+        cx.editor.set_error("Current thread is not stopped.");
+        return;
+    };
+    let request = debugger.reverse_continue(thread_id);
+    dap_callback(cx.jobs, request, |editor, _compositor, _response: Value| {
+        debugger!(editor).resume_application();
+        editor.set_status("Reverse continuing");
+    });
+}
+
+/// `A-T` / `:debug-terminate-thread`：结束单个线程（需要 adapter 支持
+/// `supportsTerminateThreadsRequest`）。
+pub fn dap_terminate_thread(cx: &mut Context) {
+    let debugger = debugger!(cx.editor);
+    if !debugger
+        .caps
+        .as_ref()
+        .and_then(|c| c.supports_terminate_threads_request)
+        .unwrap_or(false)
+    {
+        cx.editor
+            .set_error("这个 adapter 不支持结束单个线程（terminateThreads）");
+        return;
+    }
+    thread_picker(cx, |editor, thread| {
+        let tid = thread.id.to_string().parse::<i64>().unwrap_or(0);
+        editor.dap_intents.push(DapIntent::Request {
+            kind: "terminate_threads".into(),
+            params: json!({ "threads": [tid] }),
+        });
+    })
 }
 
 /// `A-r` / `:debug-restart-frame`：重启当前栈帧（adapter 需支持 `restartFrame`）。
@@ -2322,12 +2372,20 @@ pub fn dap_detach_impl(editor: &mut Editor, jobs: &mut Jobs) {
 
 /// 结束一条会话后的统一收尾（`T` 与 Terminated 两条路径一致）。
 fn teardown_session(editor: &mut Editor, id: Option<DebugAdapterId>) {
+    let public = id.and_then(|id| editor.debug_adapters.public_id(id));
     if let Some(id) = id {
         editor.debug_adapters.remove_client(id);
     }
     editor.debug_adapters.unset_active_client();
-    // 断点全部标回"未确认"（● → ◯）
-    editor.breakpoints.invalidate_all();
+    // 只清这个会话的回填；还有别的会话时它们的 ● 不该跟着变 ◯
+    match public {
+        Some(public) => {
+            editor.breakpoints.invalidate_session(public);
+        }
+        None => {
+            editor.breakpoints.invalidate_all();
+        }
+    }
     emit_breakpoints_changed(editor);
 }
 
@@ -2376,13 +2434,11 @@ fn edit_breakpoint_field(
     line: usize,
     f: impl FnOnce(&mut Breakpoint),
 ) -> Option<PathBuf> {
-    if let Some(id) = id {
-        return editor.breakpoints.update_by_id(id, f).map(|(p, _)| p);
-    }
-    let mut bp = editor.breakpoints.get(path, line)?.clone();
-    f(&mut bp);
-    editor.breakpoints.set(path.to_path_buf(), bp);
-    Some(path.to_path_buf())
+    // 先按 path+line（最精确），行被 adapter 挪走后再回退到 id
+    editor
+        .breakpoints
+        .update_at(path, line, id, f)
+        .map(|(p, _)| p)
 }
 
 pub fn dap_edit_condition(cx: &mut Context) {
@@ -3063,7 +3119,7 @@ pub fn dispatch_dap_request(
     // 线程缺省值：走"当前停止的线程"
     let need_thread = matches!(
         kind.as_str(),
-        "continue" | "pause" | "step_in" | "step_out" | "next"
+        "continue" | "reverse_continue" | "pause" | "step_in" | "step_out" | "next"
     );
     if need_thread && params.get("thread").is_none() {
         if let Some(thread) = client_thread {
@@ -3138,7 +3194,7 @@ fn apply_dap_side_effects(editor: &mut Editor, kind: &str, outcome: &helix_js::d
         return;
     }
     match kind {
-        "continue" | "step_in" | "step_out" | "next" => {
+        "continue" | "reverse_continue" | "step_in" | "step_out" | "next" => {
             if let Some(debugger) = editor.debug_adapters.get_active_client_mut() {
                 debugger.resume_application();
             }
@@ -3149,8 +3205,10 @@ fn apply_dap_side_effects(editor: &mut Editor, kind: &str, outcome: &helix_js::d
                 editor.debug_adapters.remove_client(id);
                 editor.debug_adapters.unset_active_client();
                 editor.emit_dap_event("dap-session", json!({ "id": public, "kind": "removed" }));
+                editor.breakpoints.invalidate_session(public);
+            } else {
+                editor.breakpoints.invalidate_all();
             }
-            editor.breakpoints.invalidate_all();
             editor.set_status("调试会话已结束");
         }
         _ => {}
@@ -3277,6 +3335,32 @@ async fn run_dap_request(
                 Err(e) => DapOutcome::err(format!("{kind} 失败: {e}")),
             }
         }
+        "reverse_continue" => match thread() {
+            Some(tid) => match handle.reverse_continue(tid).await {
+                Ok(_) => DapOutcome::unit(),
+                Err(e) => DapOutcome::err(format!("reverse_continue 失败: {e}")),
+            },
+            None => DapOutcome::err("reverse_continue: 当前没有停止的线程"),
+        },
+        "terminate_threads" => {
+            let ids: Vec<helix_dap::ThreadId> = params
+                .get("threads")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_i64())
+                        .filter_map(thread_id_from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if ids.is_empty() {
+                return DapOutcome::err("terminate_threads: 需要至少一个 thread id");
+            }
+            match handle.terminate_threads(ids).await {
+                Ok(_) => DapOutcome::unit(),
+                Err(e) => DapOutcome::err(format!("terminate_threads 失败: {e}")),
+            }
+        }
         "threads" => {
             match handle
                 .request::<dap::requests::Threads>(Some(dap::requests::ThreadsArguments {}))
@@ -3393,6 +3477,30 @@ async fn run_dap_request(
                     "variablesReference": resp.variables_reference,
                 })),
                 Err(e) => DapOutcome::err(format!("eval 失败: {e}")),
+            }
+        }
+        "set_expression" => {
+            let expr = params
+                .get("expr")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let value = params
+                .get("value")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let frame = params
+                .get("frame")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            match handle.set_expression(expr, value, frame).await {
+                Ok(resp) => DapOutcome::json(json!({
+                    "value": resp.value,
+                    "type": resp.ty,
+                    "variablesReference": resp.variables_reference,
+                })),
+                Err(e) => DapOutcome::err(format!("set_expression 失败: {e}")),
             }
         }
         "set_exception_breakpoints" => {

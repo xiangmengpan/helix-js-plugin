@@ -18,14 +18,26 @@ use helix_dap_types::{Breakpoint as DapBreakpoint, SourceBreakpoint};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// 某个会话（registry 的 public id）回填的断点状态。
+///
+/// **为什么要按会话隔离**：DAP 的 `breakpoint.id` 是 adapter 会话内唯一的，不同
+/// adapter（包括 `startDebugging` 子会话）都从 1 开始编号；同一份断点表要重放给
+/// 每个会话，只用一份 `id/verified/message` 必然被后回包的会话覆盖。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AdapterBreakpoint {
+    pub id: Option<usize>,
+    pub verified: bool,
+    pub message: Option<String>,
+}
+
 /// 一条断点。`line` 0 起始。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Breakpoint {
-    /// adapter 分配的 id（回填）
+    /// adapter 分配的 id（展示聚合：优先取已验证会话；真实状态在 `adapters`）
     pub id: Option<usize>,
-    /// adapter 是否已确认（回填）
+    /// adapter 是否已确认（展示聚合）
     pub verified: bool,
-    /// adapter 给的说明（回填，如 "no executable"）
+    /// adapter 给的说明（展示聚合，如 "no executable"）
     pub message: Option<String>,
 
     pub line: usize,
@@ -35,6 +47,9 @@ pub struct Breakpoint {
     pub log_message: Option<String>,
     /// 是否发给 adapter。禁用后仍留在表里（条件/日志保留）。
     pub enabled: bool,
+
+    /// 按会话 public id 隔离的回填状态；`verified/id/message` 是它的聚合视图。
+    pub adapters: BTreeMap<u64, AdapterBreakpoint>,
 }
 
 impl Default for Breakpoint {
@@ -49,6 +64,7 @@ impl Default for Breakpoint {
             hit_condition: None,
             log_message: None,
             enabled: true,
+            adapters: BTreeMap::new(),
         }
     }
 }
@@ -59,6 +75,23 @@ impl Breakpoint {
             line,
             ..Default::default()
         }
+    }
+
+    /// 由 `adapters` 重算展示字段。优先“已验证”的会话（UI 上 ● 表示至少有一个
+    /// 会话确认了这行）；都没有时取最小会话 id，保证多条断点之间的选择稳定。
+    pub fn refresh_view(&mut self) {
+        let verified = self
+            .adapters
+            .values()
+            .find(|st| st.verified)
+            .or_else(|| self.adapters.values().next());
+        let (id, is_verified, message) = match verified {
+            Some(st) => (st.id, st.verified, st.message.clone()),
+            None => (None, false, None),
+        };
+        self.id = id;
+        self.verified = is_verified;
+        self.message = message;
     }
 
     /// 是否带"条件类"设置（adapter 能力检查用：条件断点 / 命中条件 / 日志断点）
@@ -121,9 +154,8 @@ impl BreakpointStore {
         };
         bp.enabled = enabled;
         if !enabled {
-            bp.verified = false;
-            bp.id = None;
-            bp.message = None;
+            bp.adapters.clear();
+            bp.refresh_view();
         }
         true
     }
@@ -160,9 +192,32 @@ impl BreakpointStore {
         self.get(path, line).is_some()
     }
 
-    fn find_by_id(&self, id: usize) -> Option<(PathBuf, usize)> {
+    /// 按指定会话的 adapter id 查断点。多会话时**必须**带 session，否则两个 adapter
+    /// 都从 1 编号会命中别人的断点。
+    fn find_by_adapter_id(&self, session: u64, id: usize) -> Option<(PathBuf, usize)> {
         for (path, map) in &self.inner {
-            if let Some((line, _)) = map.iter().find(|(_, bp)| bp.id == Some(id)) {
+            if let Some((line, _)) = map.iter().find(|(_, bp)| {
+                bp.adapters
+                    .get(&session)
+                    .and_then(|st| st.id)
+                    .is_some_and(|st_id| st_id == id)
+            }) {
+                return Some((path.clone(), *line));
+            }
+        }
+        None
+    }
+
+    /// 不区分会话的兜底查找：旧调用方/历史事件没有 session 信息时仍能定位。
+    fn find_by_any_id(&self, id: usize) -> Option<(PathBuf, usize)> {
+        for (path, map) in &self.inner {
+            if let Some((line, _)) = map.iter().find(|(_, bp)| {
+                bp.id == Some(id)
+                    || bp
+                        .adapters
+                        .values()
+                        .any(|st| st.id.is_some_and(|st_id| st_id == id))
+            }) {
                 return Some((path.clone(), *line));
             }
         }
@@ -176,31 +231,53 @@ impl BreakpointStore {
         id: usize,
         f: impl FnOnce(&mut Breakpoint),
     ) -> Option<(PathBuf, usize)> {
-        let (path, line) = self.find_by_id(id)?;
+        let (path, line) = self.find_by_any_id(id)?;
         let bp = self.inner.get_mut(&path)?.get_mut(&line)?;
         f(bp);
         Some((path, line))
     }
 
-    /// `breakpoint` 事件（`reason: "changed"`）的回填：按 id 找到、改字段、**必要时按新行号重排**。
+    /// UI 里“编辑当前断点”的定位：先按 path+line（最精确，且不受 adapter 移动行号影响），
+    /// 找不到再回退到 id。聚合 `id` 可能来自任一会话，不能作为唯一依据。
+    pub fn update_at(
+        &mut self,
+        path: &Path,
+        line: usize,
+        id: Option<usize>,
+        f: impl FnOnce(&mut Breakpoint),
+    ) -> Option<(PathBuf, usize)> {
+        if let Some(bp) = self.inner.get_mut(path).and_then(|m| m.get_mut(&line)) {
+            f(bp);
+            return Some((path.to_path_buf(), line));
+        }
+        self.update_by_id(id?, f)
+    }
+
+    /// `breakpoint` 事件（`reason: "changed"`）的回填：按**会话 + id** 找到、改字段、
+    /// **必要时按新行号重排**。
     ///
     /// 单独一个方法（而不是让调用方 `update_by_id` 顺手改 `line`）：直接改 `bp.line` 会让
     /// map 的键与值不一致 —— 之后 `has(path, line)` 全是错的。这类"键值不同步"的 bug
     /// 在 gutter 上表现为"断点点不中"，极难查。
     pub fn apply_changed(
         &mut self,
+        session: u64,
         id: usize,
         verified: bool,
         message: Option<String>,
         line: Option<usize>,
         column: Option<usize>,
     ) -> Option<(PathBuf, usize)> {
-        let (path, old_line) = self.find_by_id(id)?;
+        let (path, old_line) = self
+            .find_by_adapter_id(session, id)
+            .or_else(|| self.find_by_any_id(id))?;
         let map = self.inner.get_mut(&path)?;
         let mut bp = map.remove(&old_line)?;
-        bp.verified = verified;
+        let st = bp.adapters.entry(session).or_default();
+        st.id = Some(id);
+        st.verified = verified;
         if message.is_some() {
-            bp.message = message;
+            st.message = message;
         }
         if let Some(line) = line {
             bp.line = line;
@@ -208,14 +285,17 @@ impl BreakpointStore {
         if column.is_some() {
             bp.column = column;
         }
+        bp.refresh_view();
         let new_line = bp.line;
         map.insert(new_line, bp);
         Some((path, new_line))
     }
 
     /// 按 adapter 的 id 删除（`removed` 事件用）。返回删掉的 (path, line)。
-    pub fn remove_by_id(&mut self, id: usize) -> Option<(PathBuf, usize)> {
-        let (path, line) = self.find_by_id(id)?;
+    pub fn remove_by_id(&mut self, session: u64, id: usize) -> Option<(PathBuf, usize)> {
+        let (path, line) = self
+            .find_by_adapter_id(session, id)
+            .or_else(|| self.find_by_any_id(id))?;
         let map = self.inner.get_mut(&path)?;
         map.remove(&line);
         if map.is_empty() {
@@ -224,15 +304,30 @@ impl BreakpointStore {
         Some((path, line))
     }
 
-    /// 把所有断点标记为"未确认"（会话结束/断开时用：UI 上应从 ● 变 ◯）。
+    /// 某个会话结束：只清它自己的回填状态，其它会话的 ● 保持不变。
+    pub fn invalidate_session(&mut self, session: u64) -> usize {
+        let mut n = 0;
+        for map in self.inner.values_mut() {
+            for bp in map.values_mut() {
+                if bp.adapters.remove(&session).is_some() {
+                    bp.refresh_view();
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// 把所有断点标记为"未确认"（所有会话都结束/断开时用：UI 上应从 ● 变 ◯）。
     ///
     /// 返回被改动的条数（0 时调用方不必重绘）。
     pub fn invalidate_all(&mut self) -> usize {
         let mut n = 0;
         for map in self.inner.values_mut() {
             for bp in map.values_mut() {
-                if bp.verified {
-                    bp.verified = false;
+                if !bp.adapters.is_empty() {
+                    bp.adapters.clear();
+                    bp.refresh_view();
                     n += 1;
                 }
             }
@@ -296,7 +391,12 @@ impl BreakpointStore {
     ///
     /// 按**顺序** zip（DAP 规定响应里的 breakpoints 与请求顺序对应），长度不一致时按短的来
     /// —— 不能 panic：adapter 乱回是它的 bug，不是我们的崩溃点。
-    pub fn apply_response(&mut self, path: &Path, breakpoints: &[DapBreakpoint]) {
+    pub fn apply_response(
+        &mut self,
+        session: u64,
+        path: &Path,
+        breakpoints: &[DapBreakpoint],
+    ) {
         let Some(map) = self.inner.get_mut(path) else {
             return;
         };
@@ -308,9 +408,10 @@ impl BreakpointStore {
             .map(|(l, b)| (*l, b.clone()))
             .collect();
         for ((old_line, bp), dap_bp) in entries.iter_mut().zip(breakpoints.iter()) {
-            bp.id = dap_bp.id;
-            bp.verified = dap_bp.verified;
-            bp.message = dap_bp.message.clone();
+            let st = bp.adapters.entry(session).or_default();
+            st.id = dap_bp.id;
+            st.verified = dap_bp.verified;
+            st.message = dap_bp.message.clone();
             if let Some(line) = dap_bp.line {
                 // adapter 回的是 1 起始（我们 initialize 时声明了 lines_start_at_one）
                 bp.line = line.saturating_sub(1);
@@ -318,6 +419,7 @@ impl BreakpointStore {
             if let Some(column) = dap_bp.column {
                 bp.column = Some(column);
             }
+            bp.refresh_view();
             // 行号可能被 adapter 挪动 ⇒ 用新行号重排（旧键删掉）
             if bp.line != *old_line {
                 map.remove(old_line);
@@ -450,7 +552,7 @@ mod tests {
         // 不存在的 id 不炸
         assert!(st.update_by_id(99, |_| {}).is_none());
         // `removed` 事件：按 id 删；空了不留空路径
-        assert_eq!(st.remove_by_id(11).unwrap().0, p("/a.rs"));
+        assert_eq!(st.remove_by_id(1, 11).unwrap().0, p("/a.rs"));
         assert!(!st.has(&p("/a.rs"), 3));
         assert!(st.paths().iter().all(|path| path == &p("/b.rs")));
     }
@@ -462,6 +564,7 @@ mod tests {
         st.toggle("/a.rs", 7);
         // adapter 把第 7 行挪到第 8 行，并确认了第一条
         st.apply_response(
+            1,
             &p("/a.rs"),
             &[
                 DapBreakpoint {
@@ -525,6 +628,7 @@ mod tests {
 
         // adapter 只回一条 ⇒ 必须回填到 enabled 的 line=2，而不是禁用的 line=1。
         st.apply_response(
+            1,
             &p("/a.rs"),
             &[DapBreakpoint {
                 id: Some(9),
@@ -559,6 +663,7 @@ mod tests {
         st.toggle("/a.rs", 2);
         // adapter 只回一条：按短的来，不 panic
         st.apply_response(
+            1,
             &p("/a.rs"),
             &[DapBreakpoint {
                 id: Some(1),
@@ -577,5 +682,49 @@ mod tests {
         // adapter 回 line=2（1 起始）⇒ 0 起始 1，正好是第一条原本的位置
         assert!(st.get(&p("/a.rs"), 1).unwrap().verified, "第一条被回填");
         assert!(!st.get(&p("/a.rs"), 2).unwrap().verified, "第二条没被碰");
+    }
+
+    #[test]
+    fn adapter_ids_are_isolated_per_session() {
+        let mut st = BreakpointStore::new();
+        st.toggle("/a.rs", 1);
+        st.toggle("/a.rs", 5);
+        let bps = |ids: &[(usize, usize)]| {
+            ids.iter()
+                .map(|(id, line)| DapBreakpoint {
+                    id: Some(*id),
+                    verified: true,
+                    message: None,
+                    source: None,
+                    line: Some(*line + 1),
+                    column: None,
+                    end_line: None,
+                    end_column: None,
+                    instruction_reference: None,
+                    offset: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // 两个会话都给“同一份断点”回了包，id 都从 1 开始。
+        st.apply_response(1, &p("/a.rs"), &bps(&[(1, 1), (2, 5)]));
+        st.apply_response(2, &p("/a.rs"), &bps(&[(1, 1), (2, 5)]));
+        // 会话 2 的 changed 只改会话 2 的断点；不能因为 id 相同改到会话 1 的那条。
+        st.apply_changed(2, 1, true, Some("moved".into()), Some(1), None)
+            .expect("会话 2 的 id=1 能定位");
+        let first = st.get(&p("/a.rs"), 1).unwrap();
+        assert!(first.verified, "会话 1 仍然是已验证");
+        assert_eq!(first.adapters.get(&1).unwrap().id, Some(1));
+        assert_eq!(first.adapters.get(&2).unwrap().id, Some(1));
+        assert_eq!(first.adapters.get(&2).unwrap().message.as_deref(), Some("moved"));
+        // 会话 1 结束只清会话 1；会话 2 的 ● 还在。
+        st.invalidate_session(1);
+        let first = st.get(&p("/a.rs"), 1).unwrap();
+        assert!(!first.adapters.contains_key(&1));
+        assert!(first.adapters.contains_key(&2));
+        assert!(first.verified);
+        // 会话 2 结束：全部未确认。
+        st.invalidate_session(2);
+        assert!(!st.get(&p("/a.rs"), 1).unwrap().verified);
+        assert!(!st.get(&p("/a.rs"), 5).unwrap().verified);
     }
 }

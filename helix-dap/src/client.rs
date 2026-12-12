@@ -170,6 +170,23 @@ fn map_path(path: &std::path::Path, mappings: &[PathMapping], to_local: bool) ->
     path.to_path_buf()
 }
 
+/// 递归合并 JSON 对象：`capabilities` 事件只带变化的字段，整包替换会清掉其余能力。
+fn merge_json(base: &mut Value, patch: Value) {
+    match (base, patch) {
+        (Value::Object(base), Value::Object(patch)) => {
+            for (key, value) in patch {
+                match base.get_mut(&key) {
+                    Some(slot) => merge_json(slot, value),
+                    None => {
+                        base.insert(key, value);
+                    }
+                }
+            }
+        }
+        (slot, value) => *slot = value,
+    }
+}
+
 #[derive(Debug)]
 pub struct Client {
     id: DebugAdapterId,
@@ -805,6 +822,55 @@ impl Client {
         self.request::<requests::Evaluate>(args).await
     }
 
+    /// 给表达式赋值（`setExpression`）：监视表达式、`obj.field` 等没有
+    /// `variablesReference` 的 lvalue 只能走它。
+    pub async fn set_expression(
+        &self,
+        expression: String,
+        value: String,
+        frame_id: Option<usize>,
+    ) -> Result<requests::SetExpressionResponse> {
+        let args = requests::SetExpressionArguments {
+            expression,
+            value,
+            frame_id,
+            format: None,
+        };
+        self.request::<requests::SetExpression>(args).await
+    }
+
+    /// 反向继续（`reverseContinue`，与 `stepBack` 共用 `supportsStepBack`）。
+    pub fn reverse_continue(
+        &self,
+        thread_id: ThreadId,
+    ) -> impl Future<Output = Result<Value>> {
+        self.call::<requests::ReverseContinue>(requests::ReverseContinueArguments { thread_id })
+    }
+
+    /// 结束单个/多个线程（`terminateThreads`）。
+    pub fn terminate_threads(
+        &self,
+        thread_ids: Vec<ThreadId>,
+    ) -> impl Future<Output = Result<Value>> {
+        self.call::<requests::TerminateThreads>(
+            requests::TerminateThreadsArguments { thread_ids },
+        )
+    }
+
+    /// 合并 adapter 中途发来的 `capabilities` 事件（增量字段，不能整包替换）。
+    pub fn merge_capabilities(&mut self, patch: DebuggerCapabilities) {
+        let mut base = match self.caps.take() {
+            Some(caps) => {
+                serde_json::to_value(caps).unwrap_or_else(|_| Value::Object(Default::default()))
+            }
+            None => Value::Object(Default::default()),
+        };
+        if let Ok(patch) = serde_json::to_value(patch) {
+            merge_json(&mut base, patch);
+        }
+        self.caps = serde_json::from_value(base).ok();
+    }
+
     pub fn set_exception_breakpoints(
         &self,
         filters: Vec<String>,
@@ -979,6 +1045,37 @@ impl DapHandle {
         };
         let response = self.request::<requests::Variables>(args).await?;
         Ok(response.variables)
+    }
+
+    /// 给表达式赋值（后台任务用句柄版）。
+    pub async fn set_expression(
+        &self,
+        expression: String,
+        value: String,
+        frame_id: Option<usize>,
+    ) -> Result<requests::SetExpressionResponse> {
+        let args = requests::SetExpressionArguments {
+            expression,
+            value,
+            frame_id,
+            format: None,
+        };
+        self.request::<requests::SetExpression>(args).await
+    }
+
+    /// 反向继续（后台任务用句柄版）。
+    pub fn reverse_continue(&self, thread_id: ThreadId) -> impl Future<Output = Result<Value>> {
+        self.call::<requests::ReverseContinue>(requests::ReverseContinueArguments { thread_id })
+    }
+
+    /// 结束线程（后台任务用句柄版）。
+    pub fn terminate_threads(
+        &self,
+        thread_ids: Vec<ThreadId>,
+    ) -> impl Future<Output = Result<Value>> {
+        self.call::<requests::TerminateThreads>(
+            requests::TerminateThreadsArguments { thread_ids },
+        )
     }
 
     /// 取线程栈帧（后台任务用句柄版）。

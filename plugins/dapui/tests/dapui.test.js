@@ -38,6 +38,7 @@ function make_host(opts) {
     steps: [],
     ran: [],
     reqs: [],
+    exprs: [],
     regs: [],
     layout: [],
     reads: [],
@@ -208,6 +209,10 @@ function make_host(opts) {
         calls.eval.push(expr);
         const v = o.eval ? o.eval(expr) : { result: '1', type: 'i32' };
         return v instanceof Error ? Promise.reject(v) : Promise.resolve(v);
+      },
+      set_expression: (expr, value, frame) => {
+        calls.exprs.push([expr, value, frame]);
+        return Promise.resolve({ value, type: 'i32', variablesReference: 0 });
       },
       request: (method, params) => {
         calls.reqs.push([method, params]);
@@ -2779,4 +2784,54 @@ test(':dapui-resize 调整并持久化树宽/底部高度', () => {
   });
   bottom.calls.commands['dapui-resize']();
   assert.equal(bottom.api.bottom_rows(), 15);
+});
+
+test('e:监视表达式用 setExpression（没有 variablesReference）', async () => {
+  const { calls, api } = load({
+    cfg: { open_on: 'off', max_depth: 2, persist_watches: false },
+    sessions: () => [stopped],
+    frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
+    scopes: () => [{ name: 'Locals', variablesReference: 77 }],
+    variables: () => [],
+    eval: () => ({ result: '5', type: 'i32' }),
+  });
+  api.T.watches = ['total'];
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  await tick();
+  const idx = api.T.nodes.findIndex((n) => n.id === 'w0');
+  assert.ok(idx >= 0, '监视节点应在树里');
+  api.T.cursor = idx;
+  assert.equal(api.key_tree({ name: 'e' }), 'handled');
+  type_into(calls.popup, { backspace: true });
+  type_into(calls.popup, '42');
+  press_enter(calls.popup);
+  await tick();
+  assert.deepEqual(calls.exprs, [['total', '42', 11]], '应走 setExpression(expr,value,frame)');
+});
+
+test('dap-invalidated(variables) ⇒ 清缓存并重建树', async () => {
+  const { calls } = load({
+    cfg: { open_on: 'off', max_depth: 2 },
+    sessions: () => [stopped],
+    frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
+    scopes: () => [{ name: 'Locals', variablesReference: 77 }],
+    variables: () => [{ name: 'x', value: '1', type: 'int', variablesReference: 0 }],
+  });
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  const before = calls.scopes.length;
+  calls.handlers['dap-invalidated']({ id: 1, areas: ['variables'] });
+  await tick();
+  assert.ok(calls.scopes.length > before, '应重新请求 scopes');
+});
+
+test('dap-process ⇒ Output 里记录进程名与 PID', () => {
+  const { calls, api } = load({ cfg: {}, sessions: () => [stopped] });
+  calls.handlers['dap-process']({ id: 1, name: 'myprog', system_process_id: 4242 });
+  const text = api.B.output.map((e) => e.text).join('\n');
+  assert.match(text, /myprog/);
+  assert.match(text, /pid 4242/);
 });
