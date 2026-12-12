@@ -460,6 +460,24 @@ pub mod requests {
         pub thread_ids: Vec<ThreadId>,
     }
 
+    #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CancelArguments {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub request_id: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub progress_id: Option<String>,
+    }
+
+    #[derive(Debug)]
+    pub enum Cancel {}
+
+    impl Request for Cancel {
+        type Arguments = CancelArguments;
+        type Result = ();
+        const COMMAND: &'static str = "cancel";
+    }
+
     #[derive(Debug)]
     pub enum TerminateThreads {}
 

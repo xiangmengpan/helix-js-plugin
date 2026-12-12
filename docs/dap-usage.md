@@ -409,7 +409,7 @@ helix.setup({
 >
 > `runInTerminal` 兜底：`[terminal]` 未配置时依次尝试 `HELIX_TERMINAL`、
 > `TERMINAL`、`xdg-terminal-exec`（tmux/wezterm 仍优先）。
-> DAP 单条请求默认 20s 超时，可用 `HELIX_DAP_TIMEOUT_SECS=60` 调大。
+> DAP 单条请求默认 20s 超时，可用 `HELIX_DAP_TIMEOUT_SECS=60` 调大；超时会自动向 adapter 发 `cancel`。
 
 > 工作区切换是核心配置：`[editor] debug-switch-on-stop = true`（默认）。
 > 设 `false` 后命中停止不抢当前工作区，布局仍准备好，用 `space G w` 手动进入。

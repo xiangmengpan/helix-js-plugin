@@ -542,7 +542,12 @@ impl Client {
     where
         R::Arguments: serde::Serialize,
     {
-        call_impl::<R>(self.server_tx.clone(), self.next_request_id(), arguments)
+        call_impl::<R>(
+            self.server_tx.clone(),
+            Some(Arc::clone(&self.request_counter)),
+            self.next_request_id(),
+            arguments,
+        )
     }
 
     pub async fn request<R: helix_dap_types::Request>(
@@ -552,7 +557,13 @@ impl Client {
     where
         R::Arguments: serde::Serialize,
     {
-        request_impl::<R>(self.server_tx.clone(), self.next_request_id(), params).await
+        request_impl::<R>(
+            self.server_tx.clone(),
+            Some(Arc::clone(&self.request_counter)),
+            self.next_request_id(),
+            params,
+        )
+        .await
     }
 
     pub fn reply(
@@ -1030,7 +1041,12 @@ impl DapHandle {
     where
         R::Arguments: serde::Serialize,
     {
-        call_impl::<R>(self.server_tx.clone(), self.next_request_id(), arguments)
+        call_impl::<R>(
+            self.server_tx.clone(),
+            Some(Arc::clone(&self.request_counter)),
+            self.next_request_id(),
+            arguments,
+        )
     }
 
     pub async fn request<R: helix_dap_types::Request>(
@@ -1040,7 +1056,13 @@ impl DapHandle {
     where
         R::Arguments: serde::Serialize,
     {
-        request_impl::<R>(self.server_tx.clone(), self.next_request_id(), params).await
+        request_impl::<R>(
+            self.server_tx.clone(),
+            Some(Arc::clone(&self.request_counter)),
+            self.next_request_id(),
+            params,
+        )
+        .await
     }
 
     /// 任意 DAP 请求（命令 + 原始参数）：`helix.dap.request` 的逃生口。
@@ -1054,6 +1076,7 @@ impl DapHandle {
     ) -> impl Future<Output = Result<Value>> {
         call_raw_impl(
             self.server_tx.clone(),
+            Some(Arc::clone(&self.request_counter)),
             self.next_request_id(),
             command.to_string(),
             arguments,
@@ -1251,12 +1274,37 @@ impl DapHandle {
     }
 }
 
+/// 超时后发一条 DAP `cancel`（无回包通道；响应由 transport 丢弃）。
+fn send_cancel(
+    server_tx: &UnboundedSender<Payload>,
+    counter: &Arc<AtomicU64>,
+    request_id: u64,
+) {
+    let seq = counter.fetch_add(1, Ordering::Relaxed) + 1;
+    let arguments = Some(serde_json::json!({ "requestId": request_id }));
+    let req = Request {
+        back_ch: None,
+        seq,
+        command: "cancel".to_string(),
+        arguments: arguments.clone(),
+    };
+    if server_tx.send(Payload::Request(req)).is_ok() {
+        crate::transcript::record(
+            "->",
+            "cancel",
+            seq,
+            &arguments.map(|a| a.to_string()).unwrap_or_default(),
+        );
+    }
+}
+
 /// `Client::call` / `DapHandle::call` 的**唯一实现**。
 ///
 /// 只吃自有的值（`server_tx`/`seq`）⇒ 返回的 future 不借用 `self`，因此可以 `'static` 地
 /// 丢进 `jobs.callback`（命令层去 `block_on` 的关键；见 `helix-term/src/commands/dap.rs`）。
 async fn call_impl<R: helix_dap_types::Request>(
     server_tx: UnboundedSender<Payload>,
+    request_counter: Option<Arc<AtomicU64>>,
     id: u64,
     arguments: R::Arguments,
 ) -> Result<Value>
@@ -1295,11 +1343,16 @@ where
             .send(Payload::Request(req))
             .map_err(|e| Error::Other(e.into()))?;
 
-        // TODO: specifiable timeout, delay other calls until initialize success
-        let response = timeout(request_timeout(), callback_rx.recv())
-            .await
-            .map_err(|_| Error::Timeout(id))? // return Timeout
-            .ok_or(Error::StreamClosed)??;
+        // 超时后给 adapter 发 `cancel`：否则卡住的请求会让后续请求一直排在它后面。
+        let response = match timeout(request_timeout(), callback_rx.recv()).await {
+            Ok(res) => res.ok_or(Error::StreamClosed)??,
+            Err(_) => {
+                if let Some(counter) = request_counter.as_ref() {
+                    send_cancel(&server_tx, counter, id);
+                }
+                return Err(Error::Timeout(id));
+            }
+        };
 
         if !response.success {
             let message = response
@@ -1328,13 +1381,14 @@ where
 
 async fn request_impl<R: helix_dap_types::Request>(
     server_tx: UnboundedSender<Payload>,
+    request_counter: Option<Arc<AtomicU64>>,
     id: u64,
     params: R::Arguments,
 ) -> Result<R::Result>
 where
     R::Arguments: serde::Serialize,
 {
-    let json = call_impl::<R>(server_tx, id, params).await?;
+    let json = call_impl::<R>(server_tx, request_counter, id, params).await?;
     let response = serde_json::from_value(json)?;
     Ok(response)
 }
@@ -1374,6 +1428,7 @@ async fn reply_impl(
 /// `DapHandle::call_raw` 的实现（无类型请求；与 `call_impl` 同一套回包/超时语义）。
 async fn call_raw_impl(
     server_tx: UnboundedSender<Payload>,
+    request_counter: Option<Arc<AtomicU64>>,
     id: u64,
     command: String,
     arguments: Option<Value>,
@@ -1391,10 +1446,15 @@ async fn call_raw_impl(
         .send(Payload::Request(req))
         .map_err(|e| Error::Other(e.into()))?;
 
-    let response = timeout(request_timeout(), callback_rx.recv())
-        .await
-        .map_err(|_| Error::Timeout(id))?
-        .ok_or(Error::StreamClosed)??;
+    let response = match timeout(request_timeout(), callback_rx.recv()).await {
+        Ok(res) => res.ok_or(Error::StreamClosed)??,
+        Err(_) => {
+            if let Some(counter) = request_counter.as_ref() {
+                send_cancel(&server_tx, counter, id);
+            }
+            return Err(Error::Timeout(id));
+        }
+    };
 
     if !response.success {
         let message = response
