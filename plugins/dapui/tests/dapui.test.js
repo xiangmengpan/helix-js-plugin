@@ -527,6 +527,48 @@ test('展开节点只拉一次 variables(再展开用缓存)', async () => {
   assert.equal(calls.variables.length, 1, '第二次展开命中缓存');
 });
 
+test('增量 flatten：展开/折叠只改可见段，不整树重建', async () => {
+  const vars = [
+    { name: 'a', value: '1', type: 'int', variablesReference: 0 },
+    { name: 'b', value: '2', type: 'int', variablesReference: 0 },
+    { name: 'c', value: '3', type: 'int', variablesReference: 0 },
+  ];
+  const { calls, api } = load({
+    cfg: { open_on: 'off', max_depth: 0 },
+    sessions: () => [stopped],
+    frames: () => [{ id: 11, name: 'main', source: '/tmp/main.rs', line: 0, column: 0 }],
+    scopes: () => [{ name: 'Local', variablesReference: 100 }],
+    variables: () => vars,
+  });
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  const scope = api.T.nodes.find((n) => n.label === 'Local');
+  assert.ok(scope, '应有 Local 作用域');
+  const before = api.T.rebuilds;
+
+  api.T.cursor = api.T.nodes.indexOf(scope);
+  api.key_tree({ name: 'l' });
+  await tick();
+  assert.equal(api.T.rebuilds, before, '展开不应触发全量 flatten');
+  const at = api.T.nodes.indexOf(scope);
+  assert.deepEqual(
+    api.T.nodes.slice(at + 1, at + 4).map((n) => n.label),
+    ['a', 'b', 'c'],
+    '子节点应插在作用域后面',
+  );
+  assert.equal(api.T.cursor, at, '光标应留在展开的节点上');
+
+  api.key_tree({ name: 'h' });
+  assert.equal(api.T.rebuilds, before, '折叠不应触发全量 flatten');
+  assert.ok(!api.T.nodes.includes(api.T.cache[scope.id][0]), '折叠后子节点应移出可见列表');
+
+  api.T.cursor = api.T.nodes.indexOf(scope);
+  api.key_tree({ name: 'l' });
+  assert.equal(api.T.rebuilds, before, '命中缓存再展开也不应全量重建');
+  assert.equal(api.T.nodes.indexOf(scope) + 1, api.T.nodes.indexOf(api.T.cache[scope.id][0]));
+});
+
 test('树排版：名字/值/类型三段分开（值里不再带 :类型）', async () => {
   const { calls, api } = load({
     cfg: { open_on: 'off', max_depth: 2, panel_size: 40 },

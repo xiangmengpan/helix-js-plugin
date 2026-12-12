@@ -378,6 +378,8 @@ const T = {
   exit: null,
   /** 异步请求代次：`continued/terminated/新 stop` 递增，迟到的栈帧响应直接丢弃 */
   epoch: 0,
+  /** `flatten()` 全量重建次数（测试用；展开/折叠走增量，不应递增） */
+  rebuilds: 0,
 };
 
 /** 函数断点按 adapter 隔离（同名 adapter 的多会话共享同一张表）。 */
@@ -1348,16 +1350,21 @@ function count_hint(v) {
 
 /** 把树按"可见"展平成 `T.nodes`（折叠的子节点不进列表）。 */
 function flatten() {
+  T.rebuilds += 1;
   const out = [];
   const budget = num("max_nodes", 2000);
   let truncated = false;
   const f = String(T.filter || "").trim().toLowerCase();
+  // 过滤时同一节点会被父链反复问 ⇒ 记忆化，避免深树退化成 O(n²)
+  const matched = new Map();
   /** 过滤：自身命中，或某个后代命中（否则整枝都不显示） */
   const keep = (node) => {
     if (!f) return true;
+    if (matched.has(node)) return matched.get(node);
     const hay = `${node.label || ""} ${node.value || ""}`.toLowerCase();
-    if (hay.includes(f)) return true;
-    return (node.children || []).some(keep);
+    const hit = hay.includes(f) || (node.children || []).some(keep);
+    matched.set(node, hit);
+    return hit;
   };
   const walk = (list) => {
     for (const node of list || []) {
@@ -1393,11 +1400,72 @@ function flatten() {
   if (T.cursor >= T.nodes.length) T.cursor = Math.max(0, T.nodes.length - 1);
 }
 
+/**
+ * 增量刷新某个节点以下的可见列表（展开/折叠/懒加载的常见路径）。
+ *
+ * 旧实现每次都从 `T.roots` 整树重走一遍；大变量树里每展开一层都要 O(全树)，
+ * 而且光标会按数字下标漂移。这里只替换该节点后面那段属于它的可见子树，
+ * 其余节点对象和顺序原样保留；过滤/排序/预算溢出这些全局变化仍回退 `flatten()`。
+ */
+function refresh_visible(node) {
+  if (!node || String(T.filter || "").trim()) {
+    flatten();
+    return;
+  }
+  const idx = T.nodes.indexOf(node);
+  if (idx < 0) {
+    flatten();
+    return;
+  }
+  const selected = T.nodes[T.cursor] || null;
+  // 当前已可见的后代：深度大于本节点的连续一段
+  let end = idx + 1;
+  while (end < T.nodes.length && (T.nodes[end].depth || 0) > (node.depth || 0)) end++;
+  const list = [];
+  const budget = num("max_nodes", 2000);
+  const fixed = T.nodes.length - (end - idx - 1);
+  if (fixed >= budget) {
+    flatten();
+    return;
+  }
+  const limit = budget - fixed;
+  let overflow = false;
+  const walk = (arr) => {
+    for (const n of arr || []) {
+      if (list.length >= limit) {
+        overflow = true;
+        return;
+      }
+      list.push(n);
+      if (n.expanded && n.children && n.children.length > 0) {
+        walk(n.children);
+        if (overflow) return;
+      }
+    }
+  };
+  if (node.expanded) walk(node.children);
+  if (overflow) {
+    // 截断提示/预算边界交给全量逻辑处理
+    flatten();
+    return;
+  }
+  // 用切片拼回（不走 `splice(...spread)`：max_nodes 调大时展开参数会爆栈）
+  T.nodes = T.nodes.slice(0, idx + 1).concat(list, T.nodes.slice(end));
+  if (selected) {
+    const at = T.nodes.indexOf(selected);
+    if (at >= 0) T.cursor = at;
+    else T.cursor = Math.max(0, Math.min(idx, T.nodes.length - 1));
+  }
+  if (T.cursor >= T.nodes.length) T.cursor = Math.max(0, T.nodes.length - 1);
+}
+
 function expand_node(node, auto_depth) {
   if (!node || !node.expandable) return;
   if (node.loaded) {
-    node.expanded = true;
-    flatten();
+    if (!node.expanded) {
+      node.expanded = true;
+      refresh_visible(node);
+    }
     return;
   }
   const cached = T.cache[node.id];
@@ -1405,7 +1473,7 @@ function expand_node(node, auto_depth) {
     node.children = cached;
     node.loaded = true;
     node.expanded = true;
-    flatten();
+    refresh_visible(node);
     return;
   }
   // 帧节点（`frame` 有值、`ref` 没有）展开的是**作用域**，不是 variables ——
@@ -1447,13 +1515,12 @@ function expand_node(node, auto_depth) {
         }
         parent.loaded = true;
         T.cache[parent.id] = parent.children;
-        flatten();
+        refresh_visible(parent);
         apply_inline_values();
       })
       .catch((e) => {
         node.label = "!! " + err_msg(e);
         node.error = true;
-        flatten();
       });
     return;
   }
@@ -1462,7 +1529,6 @@ function expand_node(node, auto_depth) {
     const tid = node.thread;
     if (tid === null || tid === undefined) {
       node.expandable = false;
-      flatten();
       return;
     }
     helix.dap
@@ -1478,7 +1544,7 @@ function expand_node(node, auto_depth) {
         }));
         node.loaded = true;
         node.expanded = true;
-        flatten();
+        refresh_visible(node);
       })
       .catch((e) => {
         node.children = [
@@ -1486,7 +1552,7 @@ function expand_node(node, auto_depth) {
         ];
         node.loaded = true;
         node.expanded = true;
-        flatten();
+        refresh_visible(node);
       });
     return;
   }
@@ -1507,11 +1573,9 @@ function expand_node(node, auto_depth) {
   } else {
     node.expandable = false;
     node.loading = false;
-    flatten();
     return;
   }
   node.loading = true;
-  flatten();
   request
     .then((children) => {
       node.children = children;
@@ -1519,7 +1583,7 @@ function expand_node(node, auto_depth) {
       node.loaded = true;
       node.expanded = true;
       node.loading = false;
-      flatten();
+      refresh_visible(node);
       // 变量进缓存 ⇒ 行尾内联值可能变了（`a=2 b=3`），立刻重画
       apply_inline_values();
       if (auto_depth > 0) {
@@ -1535,7 +1599,7 @@ function expand_node(node, auto_depth) {
       ];
       node.loaded = true;
       node.expanded = true;
-      flatten();
+      refresh_visible(node);
     });
 }
 
@@ -1551,7 +1615,7 @@ function collapse_node(node) {
   if (!node) return;
   if (node.expanded) {
     node.expanded = false;
-    flatten();
+    refresh_visible(node);
     return;
   }
   for (let i = T.cursor - 1; i >= 0; i--) {
@@ -1914,7 +1978,6 @@ function set_variable(node, value) {
     .then((r) => {
       say(`${node.label} = ${(r && r.value) || value}`);
       node.value = (r && r.value) || value;
-      flatten();
     })
     .catch((e) => say("改变量失败: " + err_msg(e)));
 }
@@ -1927,7 +1990,6 @@ function set_expression(node, value) {
     .then((r) => {
       say(`${node.label} = ${(r && r.value) || value}`);
       node.value = (r && r.value) || value;
-      flatten();
     })
     .catch((e) => say("设置表达式失败: " + err_msg(e)));
 }
@@ -1947,10 +2009,10 @@ function refresh_watches(parent) {
   }));
   parent.children = nodes;
   parent.expanded = true;
-  flatten();
+  // 可见列表由调用方（load_roots）在根节点装好后统一 flatten；
+  // 这里只填数据，异步 eval 回包也只改字段、不再触发整树重建。
   if (!T.ctx) {
     for (const n of nodes) n.value = "(没有停止的会话)";
-    flatten();
     return;
   }
   T.watches.forEach((expr, i) => {
