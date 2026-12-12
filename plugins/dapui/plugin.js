@@ -1508,6 +1508,8 @@ const TREE_KEYS = {
   w: { action: "watch", desc: "监视选中变量" },
   W: { action: "clear-watches", desc: "清空监视" },
   B: { action: "data-breakpoint", desc: "数据断点（选中变量）" },
+  M: { action: "modules", desc: "查看已加载模块" },
+  L: { action: "loaded-sources", desc: "查看已加载源码" },
   "/": { action: "search", desc: "搜索变量（名字或值）" },
   n: { action: "next-match", desc: "下一个匹配（仅在搜索中）" },
   N: { action: "prev-match", desc: "上一个匹配（仅在搜索中）" },
@@ -1546,6 +1548,7 @@ function tree_scope_action(key) {
     Enter: "expand", Right: "expand", l: "expand", Left: "collapse", h: "collapse",
     g: "top", G: "bottom", Tab: "next-section", "S-Tab": "prev-section",
     w: "watch", W: "clear-watches", B: "data-breakpoint",
+    M: "modules", L: "loaded-sources",
     "/": "search", n: "next-match", N: "prev-match", y: "yank",
     d: "delete-watch", e: "edit-value", E: "edit-watch", P: "preview-frame",
   };
@@ -1695,6 +1698,67 @@ function data_bp_apply(sid, list, msg) {
     .catch((e) => say("设数据断点失败: " + err_msg(e)));
 }
 
+/** `M`：adapter 报告的已加载模块（DAP `modules`）。 */
+function open_modules_picker() {
+  const session = active_session();
+  if (!session) return say("没有调试会话");
+  if (!(session.caps && session.caps.modules)) return say("这个 adapter 不支持 modules");
+  if (!helix.picker || !helix.picker.define || !helix.picker.run) {
+    return say("当前版本没有 helix.picker");
+  }
+  const sid = session.id;
+  helix.picker.define("dapui-modules", {
+    columns: ["模块", "路径", "版本"],
+    items: () =>
+      helix.dap
+        .request("modules", { startModule: 0, moduleCount: 1000 })
+        .then((r) => {
+          if (!active_session() || active_session().id !== sid) return [];
+          return ((r && r.modules) || []).map((m) => ({
+            cells: [m.name || "?", m.path || "", m.version || ""],
+            // payload 只放路径：Enter 打开；没有源码路径的行提示
+            payload: [m.path || ""],
+          }));
+        }),
+    action: (row) => {
+      const path = row && row[0];
+      if (!path) return say("这个模块没有源码路径");
+      helix.open_file(path);
+    },
+  });
+  helix.picker.run("dapui-modules");
+}
+
+/** `L`：adapter 报告的已加载源码（DAP `loadedSources`）。 */
+function open_loaded_sources_picker() {
+  const session = active_session();
+  if (!session) return say("没有调试会话");
+  if (!(session.caps && session.caps.loadedSources)) {
+    return say("这个 adapter 不支持 loadedSources");
+  }
+  if (!helix.picker || !helix.picker.define || !helix.picker.run) {
+    return say("当前版本没有 helix.picker");
+  }
+  const sid = session.id;
+  helix.picker.define("dapui-loaded-sources", {
+    columns: ["源码", "路径"],
+    items: () =>
+      helix.dap.request("loadedSources", {}).then((r) => {
+        if (!active_session() || active_session().id !== sid) return [];
+        return ((r && r.sources) || []).map((s) => ({
+          cells: [s.name || "?", s.path || ""],
+          payload: [s.path || ""],
+        }));
+      }),
+    action: (row) => {
+      const path = row && row[0];
+      if (!path) return say("这个源码没有本地路径（adapter 只给了 sourceReference）");
+      helix.open_file(path);
+    },
+  });
+  helix.picker.run("dapui-loaded-sources");
+}
+
 function key_tree(key, doc) {
   if (key.name === "F6") return focus_cycle();
   const fkey = panel_debug_fkey(key);
@@ -1750,6 +1814,12 @@ function key_tree(key, doc) {
       return "handled";
     case "data-breakpoint":
       toggle_data_breakpoint(T.nodes[T.cursor]);
+      return "handled";
+    case "modules":
+      open_modules_picker();
+      return "handled";
+    case "loaded-sources":
+      open_loaded_sources_picker();
       return "handled";
     case "clear-watches":
       T.watches = [];
@@ -3520,6 +3590,18 @@ function eval_and_show(expr) {
 }
 
 helix.register_command(
+  "dapui-modules",
+  () => open_modules_picker(),
+  "查看 adapter 已加载的模块（DAP modules）",
+);
+
+helix.register_command(
+  "dapui-loaded-sources",
+  () => open_loaded_sources_picker(),
+  "查看 adapter 已加载的源码（DAP loadedSources）",
+);
+
+helix.register_command(
   "dapui-layout",
   () => {
     const args = helix.command_args() || [];
@@ -3648,6 +3730,8 @@ helix.export({
   refresh_watches,
   toggle_data_breakpoint,
   data_bps_for,
+  open_modules_picker,
+  open_loaded_sources_picker,
   set_variable,
   load_roots,
   bp_parts,

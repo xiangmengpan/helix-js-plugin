@@ -1103,6 +1103,38 @@ test('B:选中变量加/删数据断点（dataBreakpointInfo → setDataBreakpoi
   assert.equal(api.data_bps_for(1).length, 0);
 });
 
+test('M/L:已加载模块与源码走 Picker（caps 门控）', async () => {
+  const { calls, api } = load({
+    cfg: { open_on: 'off' },
+    sessions: () => [
+      { ...stopped, caps: { modules: true, loadedSources: true } },
+    ],
+    request: (method) => {
+      if (method === 'modules') {
+        return { modules: [{ name: 'main', path: '/tmp/main', version: '1' }] };
+      }
+      if (method === 'loadedSources') {
+        return { sources: [{ name: 'main.rs', path: '/tmp/main.rs' }] };
+      }
+      return {};
+    },
+  });
+
+  api.open_modules_picker();
+  assert.equal(calls.picker.n, 'dapui-modules');
+  const modules = await calls.picker.o.items();
+  assert.deepEqual(modules[0].cells, ['main', '/tmp/main', '1']);
+  calls.picker.o.action(modules[0].payload);
+  assert.deepEqual(calls.opened[0][0], '/tmp/main');
+
+  api.open_loaded_sources_picker();
+  assert.equal(calls.picker.n, 'dapui-loaded-sources');
+  const sources = await calls.picker.o.items();
+  assert.deepEqual(sources[0].cells, ['main.rs', '/tmp/main.rs']);
+  calls.picker.o.action(sources[0].payload);
+  assert.deepEqual(calls.opened[1][0], '/tmp/main.rs');
+});
+
 test('栈帧分组:无源码的折叠成"系统帧"一行,当前帧永远第一个', async () => {
   const frames = [
     { id: 11, name: 'add', source: '/tmp/hello.c', line: 3, column: 0 },
