@@ -2266,6 +2266,7 @@ pub fn dap_sessions_json(editor: &Editor) -> String {
                     "restartFrame": flag(c.supports_restart_frame),
                     "stepBack": flag(c.supports_step_back),
                     "setVariable": flag(c.supports_set_variable),
+                    "dataBreakpoints": flag(c.supports_data_breakpoints),
                     "terminate": flag(c.supports_terminate_request),
                     "modules": flag(c.supports_modules_request),
                     "memory": flag(c.supports_read_memory_request),

@@ -1063,6 +1063,46 @@ test('w/W:监视表达式（add → 顶部 Watches 组 + eval；W 清空）', as
   assert.equal(api.T.watches.length, 0);
 });
 
+test('B:选中变量加/删数据断点（dataBreakpointInfo → setDataBreakpoints）', async () => {
+  const { calls, api } = load({
+    cfg: { open_on: 'off', max_depth: 2 },
+    sessions: () => [{ ...stopped, caps: { dataBreakpoints: true } }],
+    frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
+    scopes: () => [{ name: 'Local', variablesReference: 100 }],
+    variables: () => [{ name: 'x', value: '42', variablesReference: 0 }],
+    request: (method) => {
+      if (method === 'dataBreakpointInfo') {
+        return { dataId: 'd1', description: 'x', accessTypes: ['write'] };
+      }
+      return {};
+    },
+  });
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  const x = api.T.nodes.find((n) => n.label === 'x');
+  api.T.cursor = api.T.nodes.indexOf(x);
+  api.key_tree({ name: 'B' });
+  await tick();
+  await tick();
+  const info = calls.reqs.find(([m]) => m === 'dataBreakpointInfo');
+  assert.deepEqual(info[1], { variablesReference: 100, name: 'x', frameId: 11 });
+  const set = calls.reqs.find(([m]) => m === 'setDataBreakpoints');
+  assert.deepEqual(set[1], { breakpoints: [{ dataId: 'd1', accessType: 'write' }] });
+  assert.equal(api.data_bps_for(1).length, 1);
+  const row = api.bp_list().find((b) => b.kind === 'data');
+  assert.equal(row.name, 'x', '断点页应显示数据断点');
+  assert.equal(row.accessType, 'write');
+
+  // 再按一次 B：同一个 dataId ⇒ 删除，并推送空表。
+  api.key_tree({ name: 'B' });
+  await tick();
+  await tick();
+  const last = calls.reqs.filter(([m]) => m === 'setDataBreakpoints').pop();
+  assert.deepEqual(last[1], { breakpoints: [] });
+  assert.equal(api.data_bps_for(1).length, 0);
+});
+
 test('栈帧分组:无源码的折叠成"系统帧"一行,当前帧永远第一个', async () => {
   const frames = [
     { id: 11, name: 'add', source: '/tmp/hello.c', line: 3, column: 0 },

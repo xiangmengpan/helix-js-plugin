@@ -124,6 +124,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | `Tab` / `S-Tab` | Call Stack / Variables / Watch section 间跳转 |
 | `Enter` | 展开节点；选中别的会话 = **切过去** |
 | `w` / `W` | 加监视（单行有选中文本则预填）/ 清空监视 |
+| `B` | 给选中的变量加/删数据断点（`dataBreakpointInfo` + `setDataBreakpoints`；adapter 支持时） |
 | `d` | 删掉当前这条监视 |
 | `e` | 给当前变量**设值**（`setVariable`） |
 | `y` | 复制值；在**栈帧**节点上复制 `file:line` |
@@ -452,11 +453,11 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 暂停时      n 跳过 · s 进入 · o 跳出 · S-F10 反向 · A-r 重启帧 · c 继续 · p 暂停 · T 结束 · D 断开 · r 重启(重建)
             b 断点 · C-c 条件 · C-l 日志 · t 线程 · f 帧 · S 会话
             R 跑到光标 · K 光标求值 · ? 速查
-树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · e 设值 · y 复制 · / 过滤
+树/面板     jk hl gG 导航 · Tab/S-Tab 切 section · Enter(切会话/展开) · w 监视 · W 清空 · B 数据断点 · e 设值 · y 复制 · / 过滤
             q 关 · Esc 回编辑器
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
-底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / d / c / l / h / e / Enter)
+底部页      Output(流式构建/程序输出·默认) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / d / c / l / h / e / Enter)
 提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表按 ? / :keys
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"

@@ -3322,6 +3322,10 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
   实现只能插在列 0，所以该行文字会右移约 2 格）。
 - **REPL**：`Esc` 在**有输入时先清输入**（gdb 里 `C-c` 的手感），清空后再按才回编辑器。
 - **复制帧位置**：树里选中栈帧按 `y` = 复制 `file:line`（贴 issue/聊天用）；变量上 `y` 仍复制值。
+- **数据断点**：树里选中变量按 `B`：`dataBreakpointInfo` 拿到 `dataId` 后，按 `accessTypes` 写入
+  （多个类型时弹选择）；再按一次删除。`setDataBreakpoints` 每次推整表，状态按会话 id 隔离；
+  会话重启/结束时清空。adapter 未声明 `supportsDataBreakpoints` 时直接提示不支持。
+  数据断点会以 `◆` 行出现在底部 Breakpoints 页，可在那里按 `d` 删除。
 - **构建输出是流式的**：`:debug-start` 触发的构建（`dap_build` 检测 + `make`/`cargo`/`cmake`）
   逐行推 `dap-output` 事件 ⇒ 底部面板**第一行到达就自动打开并切到 Output**，`cargo build` 期间
   不再是一片空白。实现是进程级小队列（`helix-term/src/dap_output.rs`，4096 行上限，

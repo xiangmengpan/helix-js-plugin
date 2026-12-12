@@ -352,6 +352,19 @@ const AUTO = { tree: false, bottom: false };
 /** 只读联动状态：`readonly_on_stop` 打开时由我们置位，继续/结束时**只撤销我们自己置的**（幂等）。 */
 const RO = { applied: false };
 
+/** 数据断点：按会话 id 存（`setDataBreakpoints` 每次替换整张表）。 */
+const DATA_BPS = new Map();
+
+function data_bps_for(sid) {
+  if (sid === undefined || sid === null) return [];
+  let list = DATA_BPS.get(sid);
+  if (!list) {
+    list = [];
+    DATA_BPS.set(sid, list);
+  }
+  return list;
+}
+
 /** 底部面板：REPL / Output / Breakpoints */
 const B = {
   panel_id: null,
@@ -1254,7 +1267,7 @@ function render_tree(focus, ctx) {
     helix.draw.text(
       0,
       h - 1,
-      helix.text.truncate(" j/k 移动 · Tab 切节 · l/Enter 展开 · w 监视 · e 设值 · y 复制 · / 过滤 · q 关", w),
+      helix.text.truncate(" j/k 移动 · Tab 切节 · l/Enter 展开 · w 监视 · B 数据断点 · e 设值 · y 复制 · / 过滤 · q 关", w),
       { style: "ui.help" },
     );
   }
@@ -1494,6 +1507,7 @@ const TREE_KEYS = {
   "S-Tab": { action: "prev-section", desc: "上一节" },
   w: { action: "watch", desc: "监视选中变量" },
   W: { action: "clear-watches", desc: "清空监视" },
+  B: { action: "data-breakpoint", desc: "数据断点（选中变量）" },
   "/": { action: "search", desc: "搜索变量（名字或值）" },
   n: { action: "next-match", desc: "下一个匹配（仅在搜索中）" },
   N: { action: "prev-match", desc: "上一个匹配（仅在搜索中）" },
@@ -1531,7 +1545,7 @@ function tree_scope_action(key) {
     Up: "up", k: "up", Down: "down", j: "down",
     Enter: "expand", Right: "expand", l: "expand", Left: "collapse", h: "collapse",
     g: "top", G: "bottom", Tab: "next-section", "S-Tab": "prev-section",
-    w: "watch", W: "clear-watches",
+    w: "watch", W: "clear-watches", B: "data-breakpoint",
     "/": "search", n: "next-match", N: "prev-match", y: "yank",
     d: "delete-watch", e: "edit-value", E: "edit-watch", P: "preview-frame",
   };
@@ -1615,6 +1629,72 @@ function focus_cycle() {
   return "handled";
 }
 
+/** 数据断点：`B` 选中变量 → `dataBreakpointInfo` → 加入/移除（再按一次）。 */
+function toggle_data_breakpoint(node) {
+  const session = active_session();
+  if (!session) return say("没有调试会话");
+  if (!node || node.kind !== "var") return say("请选中一个变量");
+  if (!(session.caps && session.caps.dataBreakpoints)) {
+    return say("这个 adapter 不支持数据断点");
+  }
+  const sid = session.id;
+  const frame = T.ctx && T.ctx.frame !== undefined && T.ctx.frame !== null ? T.ctx.frame : undefined;
+  helix.dap
+    .request("dataBreakpointInfo", {
+      variablesReference: node.parent_ref || 0,
+      name: node.label,
+      frameId: frame,
+    })
+    .then((info) => {
+      if (!active_session() || active_session().id !== sid) return say("会话已切换，忽略");
+      if (!info || !info.dataId) {
+        return say((info && info.description) || "adapter 不能为这个变量设置数据断点");
+      }
+      const list = data_bps_for(sid).slice();
+      const idx = list.findIndex((b) => b.dataId === info.dataId);
+      if (idx >= 0) {
+        const removed = list.splice(idx, 1)[0];
+        data_bp_apply(sid, list, `已删除数据断点 ${removed.name || node.label}`);
+        return;
+      }
+      const types = (info.accessTypes || []).filter((t) =>
+        ["read", "write", "readWrite"].includes(t),
+      );
+      const add = (accessType) => {
+        if (!active_session() || active_session().id !== sid) return say("会话已切换，忽略");
+        list.push({
+          dataId: info.dataId,
+          accessType,
+          name: node.label,
+          description: info.description || "",
+        });
+        data_bp_apply(sid, list, `数据断点: ${node.label} (${accessType})`);
+      };
+      if (types.length > 1) {
+        ask_choice(
+          `访问类型: ${node.label}`,
+          types.map((t) => ({ label: t, value: t })),
+          add,
+        );
+      } else {
+        add(types[0] || "write");
+      }
+    })
+    .catch((e) => say("数据断点失败: " + err_msg(e)));
+}
+
+function data_bp_apply(sid, list, msg) {
+  helix.dap
+    .request("setDataBreakpoints", {
+      breakpoints: list.map((b) => ({ dataId: b.dataId, accessType: b.accessType })),
+    })
+    .then(() => {
+      DATA_BPS.set(sid, list);
+      say(msg);
+    })
+    .catch((e) => say("设数据断点失败: " + err_msg(e)));
+}
+
 function key_tree(key, doc) {
   if (key.name === "F6") return focus_cycle();
   const fkey = panel_debug_fkey(key);
@@ -1667,6 +1747,9 @@ function key_tree(key, doc) {
     // ── 与选中项有关、编辑器里没有的动作 ──
     case "watch":
       add_watch(doc);
+      return "handled";
+    case "data-breakpoint":
+      toggle_data_breakpoint(T.nodes[T.cursor]);
       return "handled";
     case "clear-watches":
       T.watches = [];
@@ -2197,7 +2280,21 @@ function bp_list() {
     hit: null,
     log: null,
   }));
-  return funcs.concat(files).sort((a, b) =>
+  const sid = active_session() ? active_session().id : null;
+  const data = data_bps_for(sid).map((b, i) => ({
+    kind: "data",
+    path: "(data)",
+    name: b.name,
+    dataId: b.dataId,
+    accessType: b.accessType,
+    line: i,
+    verified: true,
+    enabled: true,
+    condition: null,
+    hit: null,
+    log: null,
+  }));
+  return data.concat(funcs, files).sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line,
   );
 }
@@ -2206,6 +2303,16 @@ function bp_list() {
 function bp_parts(b) {
   if (b.kind === "function") {
     return { mark: "ƒ", where: b.name, cond: "", log: "", hit: "", note: "" };
+  }
+  if (b.kind === "data") {
+    return {
+      mark: "◆",
+      where: `${b.name} [${b.accessType}]`,
+      cond: "",
+      log: "",
+      hit: "",
+      note: "",
+    };
   }
   return {
     mark: b.enabled === false ? "⊘" : b.verified ? "●" : "◯",
@@ -2526,12 +2633,23 @@ function key_breakpoints(key) {
       const b = current();
       if (!b) return say("没有断点");
       if (b.kind === "function") return say("函数断点没有源码位置");
+      if (b.kind === "data") return say("数据断点没有源码位置");
       helix.open_file(b.path, { row: b.line });
       return "handled";
     }
     case "d": {
       const b = current();
       if (!b) return say("没有断点");
+      if (b.kind === "data") {
+        const sid = active_session() ? active_session().id : null;
+        const list = data_bps_for(sid).slice();
+        const at = list.findIndex((x) => x.dataId === b.dataId);
+        if (at >= 0) list.splice(at, 1);
+        data_bp_apply(sid, list, `已删数据断点 ${b.name}`);
+        const left = bp_list().length;
+        if (B.bp_cursor >= left) B.bp_cursor = Math.max(0, left - 1);
+        return "handled";
+      }
       if (b.kind === "function") {
         T.fnBreakpoints = T.fnBreakpoints.filter((n) => n !== b.name);
         breakpoints_save();
@@ -2554,6 +2672,7 @@ function key_breakpoints(key) {
     case "c": {
       const b = current();
       if (!b) return say("没有断点");
+      if (b.kind === "data") return say("数据断点不支持条件");
       if (b.kind === "function") return say("函数断点不支持条件");
       ask_text(`条件 ${short_path(b.path)}:${b.line + 1}`, b.condition || "", (v) =>
         set_bp_field(b, "condition", v),
@@ -2563,6 +2682,7 @@ function key_breakpoints(key) {
     case "l": {
       const b = current();
       if (!b) return say("没有断点");
+      if (b.kind === "data") return say("数据断点不支持日志");
       if (b.kind === "function") return say("函数断点不支持日志");
       ask_text(`日志消息 ${short_path(b.path)}:${b.line + 1}`, b.log || "", (v) =>
         set_bp_field(b, "log", v),
@@ -2572,6 +2692,7 @@ function key_breakpoints(key) {
     case "h": {
       const b = current();
       if (!b) return say("没有断点");
+      if (b.kind === "data") return say("数据断点不支持命中条件");
       if (b.kind === "function") return say("函数断点不支持命中条件");
       ask_text(`命中条件 ${short_path(b.path)}:${b.line + 1}`, b.hit || "", (v) =>
         set_bp_field(b, "hit", v),
@@ -2583,6 +2704,7 @@ function key_breakpoints(key) {
     case "t": {
       const b = current();
       if (!b) return say("没有断点");
+      if (b.kind === "data") return say("数据断点请用 d 删除");
       if (b.kind === "function") return say("函数断点请用 a/d 添加或删除");
       const enabled = b.enabled === false;
       helix.dap
@@ -3057,6 +3179,8 @@ helix.on("dap-session", (payload) => {
   breakpoints_load();
   layout_load();
   if (!payload || payload.kind !== "created") return;
+  // 新会话（含重启复用 id）：旧会话的数据断点表已失效。
+  if (payload.id !== undefined && payload.id !== null) DATA_BPS.delete(payload.id);
   // 只清这个会话自己的旧输出（id 可能被 adapter 复用）；别的会话和全局构建输出留着。
   const sid = payload.id || 0;
   B.output = B.output.filter((e) => e.sid !== sid);
@@ -3154,6 +3278,7 @@ helix.on("dap-continued", (payload) => {
 
 helix.on("dap-terminated", (payload) => {
   if (!is_active_event(payload)) return;
+  if (payload && payload.id !== undefined && payload.id !== null) DATA_BPS.delete(payload.id);
   T.epoch++;
   clear_readonly();
   refresh_breakpoint_marks();
@@ -3521,6 +3646,8 @@ helix.export({
   selection_text,
   add_watch,
   refresh_watches,
+  toggle_data_breakpoint,
+  data_bps_for,
   set_variable,
   load_roots,
   bp_parts,
