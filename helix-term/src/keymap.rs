@@ -1041,6 +1041,23 @@ fn collect_keymap_entries(
     }
 }
 
+/// 当前模式的扁平键位条目（`:keys` picker 用）。
+///
+/// 与 [`serialize_keymaps`] 共用同一套递归收集逻辑：完整键序列、插件属主、
+/// 前缀节点和宏都在里面，避免 picker 与 JS 快照各维护一份。
+pub(crate) fn runtime_keymap_entries(mode: Mode) -> Vec<KeymapEntry> {
+    let tree = runtime_keymap(mode);
+    let mut entries = Vec::new();
+    collect_keymap_entries(
+        mode,
+        &tree,
+        &mut Vec::new(),
+        &|mode, keys| plugin_owner(mode, &sequence_label(keys)),
+        &mut entries,
+    );
+    entries
+}
+
 /// 把全局运行时 keymap 展平成 JS 快照。启动、config reload、插件 MapKey 后调用。
 pub fn serialize_keymaps() -> String {
     let mut entries = Vec::new();

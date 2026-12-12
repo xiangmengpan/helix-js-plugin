@@ -2,7 +2,7 @@
 //!
 //! 这条测试钉住三件事：
 //! 1. 插件能声明作用域，`resolve()` 认得**两种键形状**（onKey 对象 / 字符串）；
-//! 2. `?`/`:keys` 的"插件作用域"段与声明表同源（不再各写一份）；
+//! 2. `?` / `:keys-buffer` 的"插件作用域"段与声明表同源（不再各写一份）；
 //! 3. `extends: "panel"` 的预设真的被展开（`Esc` = 回焦点，2026-11-04 定案）。
 //!
 //! 设计文档：`docs/superpowers/plans/2026-11-04-panel-keybinding-scopes.md`
@@ -86,10 +86,10 @@ async fn plugin_keys_scope_resolve_both_key_shapes() -> anyhow::Result<()> {
     Ok(())
 }
 
-// 注：`:keys` 里的"插件作用域"段**没**在这里做端到端断言 —— 驱动真实 UI 打开
+// 注：`:keys-buffer` 里的"插件作用域"段**没**在这里做端到端断言 —— 驱动真实 UI 打开
 // help buffer 会让 `test_key_sequences` 的收尾（`<esc>:q!`）行为不稳定（实测挂住 30 分钟）。
 // 该段的**内容**由 `helix-js::keymap_scope::section()` 的单测钉住（见该模块 tests），
-// `keys_help` 里只是把它拼进 buffer。
+// `keys_help_buffer` 里只是把它拼进 buffer。
 
 // 注：`helix.map` 覆盖内置键的**状态栏提示**没有在这里做端到端断言 ——
 // 驱动真实 UI 送 `<esc>` 后 `test_key_sequences` 的收尾会挂住（实测 852 秒未退，

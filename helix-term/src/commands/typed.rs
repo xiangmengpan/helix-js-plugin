@@ -2909,24 +2909,32 @@ fn lint_cmd(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> any
     Ok(())
 }
 
-/// `:keys`：当前层的完整键位表（which-key 提示里"还有 N 个（:keys 看全部）"的落点）。
+/// `:keys`：当前层键位表的 picker 浮窗（which-key 提示里"还有 N 个（:keys 看全部）"的落点）。
 fn keys_help_cmd(
     cx: &mut compositor::Context,
     _args: Args,
     event: PromptEvent,
 ) -> anyhow::Result<()> {
     if event == PromptEvent::Validate {
-        // typed 命令拿到的是 compositor::Context；`keys_help` 要 commands::Context
-        let mut cxt = crate::commands::Context {
-            register: None,
-            count: None,
-            editor: cx.editor,
-            callback: Vec::new(),
-            on_next_key_callback: None,
-            jobs: cx.jobs,
-            js: cx.js.as_deref_mut(),
-        };
-        crate::commands::keys_help(&mut cxt);
+        // typed 命令没有 Compositor，交给 job 回调里 push picker。
+        let callback: crate::job::Callback =
+            crate::job::Callback::EditorCompositor(Box::new(|editor, compositor, js| {
+                let picker = crate::commands::keymap_help_picker(editor, js);
+                compositor.push(Box::new(overlaid(picker)));
+            }));
+        cx.jobs.callback(async move { Ok(callback) });
+    }
+    Ok(())
+}
+
+/// `:keys-buffer`：把当前层完整键位表开成可搜索/可复制的 buffer。
+fn keys_help_buffer_cmd(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::keys_help_buffer(cx.editor, cx.js.as_deref_mut());
     }
     Ok(())
 }
@@ -5447,8 +5455,16 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "keys",
         aliases: &["keymap"],
-        doc: "Open the full keymap of the current layer as a buffer (same source as which-key hints).",
+        doc: "Open the full keymap of the current layer as a picker (same source as which-key hints; Enter copies a key sequence).",
         fun: keys_help_cmd,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
+        name: "keys-buffer",
+        aliases: &["keymap-buffer"],
+        doc: "Open the full keymap of the current layer as a searchable buffer.",
+        fun: keys_help_buffer_cmd,
         completer: CommandCompleter::none(),
         signature: Signature::DEFAULT,
     },

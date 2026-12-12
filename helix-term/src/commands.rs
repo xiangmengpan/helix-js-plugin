@@ -420,7 +420,7 @@ impl MappableCommand {
     static_commands!(
         no_op, "Do nothing",
         debug_help, "Show debug-mode key hints",
-        keys_help, "Show the full keymap of the current layer (:keys)",
+        keys_help, "Open the keymap picker for the current layer (:keys)",
         dap_run_to_cursor_key, "Continue until the line under the cursor",
         dap_eval_under_cursor_key, "Evaluate the identifier under the cursor",
         move_char_left, "Move left",
@@ -880,17 +880,166 @@ fn dap_eval_under_cursor_key(cx: &mut Context) {
     crate::commands::dap::dap_eval_under_cursor(cx);
 }
 
-/// `?`：把**完整键位表**开成一个窗口（早先只写一行状态栏，看不全也留不住）。
+/// `:keys` 的一行。
+#[derive(Debug, Clone)]
+pub(crate) struct KeymapHelpItem {
+    /// `normal` / `pane` / `debug` / 插件作用域名。
+    pub(crate) section: String,
+    /// 完整键序列（可直接粘进配置），如 `<space>f`。
+    pub(crate) keys: String,
+    pub(crate) doc: String,
+    /// 插件属主（`:keys` 里显示为 `←插件 name`）。
+    pub(crate) source: Option<String>,
+}
+
+/// `pane` / `debug` 的提示表会把同说明的键合并成 `h j k l` 或 `p / P / Tab`；
+/// picker 需要一行一个键，才能在 Enter 时复制**单个**序列。
+fn split_grouped_keys(keys: &str) -> Vec<&str> {
+    if keys.trim() == "/" {
+        return vec!["/"];
+    }
+    keys.split(|c: char| c == '/' || c == ',' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
+fn push_grouped_help(
+    items: &mut Vec<KeymapHelpItem>,
+    section: &str,
+    entries: Vec<(String, String)>,
+) {
+    for (keys, doc) in entries {
+        for key in split_grouped_keys(&keys) {
+            items.push(KeymapHelpItem {
+                section: section.to_string(),
+                keys: key.to_string(),
+                doc: doc.clone(),
+                source: None,
+            });
+        }
+    }
+}
+
+/// 收集当前层的键位：平级模式 / 调试暂停 / 普通模式三选一，再追加插件作用域。
 ///
-/// 内容直接从**运行时生效**的键位表生成（含 `[keys.debug]` 的覆盖），所以永远不会
-/// 跟真正的路由/提示脱节。复用同一个临时 buffer（连续按 `?` 不会堆一堆无名 buffer）。
-/// `:keys`：把**当前层**的完整键位表开成 buffer（which-key 提示里"还有 N 个（:keys 看全部）"的落点）。
+/// 与 `keys_help_buffer` 同一批数据源；这里只把「按说明合并的键组」拆成单键，
+/// 方便 picker 复制完整键序列。
+fn collect_keymap_help(
+    editor: &Editor,
+    js: Option<&mut helix_js::host::JsHost>,
+) -> Vec<KeymapHelpItem> {
+    let mut items = Vec::new();
+    let pane = crate::input_router::current_pane_mode();
+
+    if pane != crate::compositor::PaneMode::Normal {
+        if let Some((_title, entries)) = crate::input_router::hints(pane, editor.is_debug_paused())
+        {
+            push_grouped_help(&mut items, "pane", entries);
+        }
+    } else if editor.is_debug_paused() {
+        if let Some((_title, entries)) = crate::input_router::hints(pane, true) {
+            push_grouped_help(&mut items, "debug", entries);
+        }
+    } else {
+        let mode = editor.mode();
+        for entry in crate::keymap::runtime_keymap_entries(mode) {
+            let crate::keymap::KeymapEntry {
+                keys,
+                kind,
+                doc,
+                command,
+                label,
+                owner,
+                ..
+            } = entry;
+            let doc = match kind {
+                "node" => label.unwrap_or_else(|| "[prefix]".to_string()),
+                "sequence" => "(macro)".to_string(),
+                _ => doc.or(command).unwrap_or_default(),
+            };
+            items.push(KeymapHelpItem {
+                section: mode.to_string(),
+                keys,
+                doc,
+                source: owner,
+            });
+        }
+    }
+
+    // 插件作用域（`helix.keymap.scope`）：与 `:keys-buffer` / which-key 同源。
+    if let Some(js) = js {
+        let st = js.state();
+        for name in helix_js::keymap_scope::scope_names(st) {
+            for entry in helix_js::keymap_scope::entries(st, &name) {
+                let helix_js::keymap_scope::ScopeEntry {
+                    keys, doc, owner, ..
+                } = entry;
+                items.push(KeymapHelpItem {
+                    section: name.clone(),
+                    keys,
+                    doc,
+                    source: owner,
+                });
+            }
+        }
+    }
+
+    items
+}
+
+/// 构造 `:keys` 的 picker：key / section / doc 三列都参与模糊过滤。
+///
+/// Enter 只复制键序列，不执行命令 —— 帮助列表里误触 `d`/`x` 的代价太大。
+pub(crate) fn keymap_help_picker(
+    editor: &Editor,
+    js: Option<&mut helix_js::host::JsHost>,
+) -> Picker<KeymapHelpItem, ()> {
+    let items = collect_keymap_help(editor, js);
+    let columns = [
+        PickerColumn::new("key", |item: &KeymapHelpItem, _: &()| {
+            item.keys.clone().into()
+        })
+        // 默认查询只作用于 primary column；这里把 key/section/doc 拼进过滤文本，
+        // 用户直接输入 `filetree` 或 `Move` 都能命中，而不必记 `%section` 前缀。
+        .with_filter_text(|item: &KeymapHelpItem, _: &()| {
+            let source = item.source.as_deref().unwrap_or("");
+            format!("{} {} {} {}", item.keys, item.section, item.doc, source).into()
+        }),
+        PickerColumn::new("section", |item: &KeymapHelpItem, _: &()| {
+            item.section.clone().into()
+        }),
+        PickerColumn::new("doc", |item: &KeymapHelpItem, _: &()| match &item.source {
+            Some(source) => format!("{}  ←插件 {}", item.doc, source).into(),
+            None => item.doc.clone().into(),
+        }),
+    ];
+    Picker::new(columns, 0, items, (), |cx, item, _action| {
+        let register = cx.editor.config().default_yank_register;
+        let keys = item.keys.clone();
+        match cx.editor.registers.write(register, vec![keys.clone()]) {
+            Ok(()) => cx.editor.set_status(format!("copied {keys}")),
+            Err(err) => cx.editor.set_error(format!("keys: {err}")),
+        }
+    })
+    .with_title("keys")
+}
+
+/// `:keys`：把当前层键位表开成 picker 浮窗。
+///
+/// 不执行键对应的命令，Enter 只复制键序列；完整文本仍由 `:keys-buffer` 提供。
+fn keys_help(cx: &mut Context) {
+    let picker = keymap_help_picker(cx.editor, cx.js.as_deref_mut());
+    cx.push_layer(Box::new(overlaid(picker)));
+}
+
+/// `:keys-buffer`：把**当前层**的完整键位表开成 buffer。
 ///
 /// 三层同源，绝不自己维护第二张表：
 /// - 平级模式在栈上 ⇒ `input_router::pane_hints`
 /// - 调试暂停 ⇒ `dap_keymap()`（含 `[keys.debug]` 覆盖）
 /// - 否则 ⇒ **运行时**的普通模式 keymap（`[keys.normal]` 的覆盖也在里面），递归展开
-fn keys_help(cx: &mut Context) {
+pub(crate) fn keys_help_buffer(editor: &mut Editor, js: Option<&mut helix_js::host::JsHost>) {
     use crate::keymap::KeyTrie;
     let mut text = String::new();
     let push_entries = |text: &mut String, entries: &[(String, String)], indent: &str| {
@@ -907,13 +1056,11 @@ fn keys_help(cx: &mut Context) {
 
     let pane = crate::input_router::current_pane_mode();
     if pane != crate::compositor::PaneMode::Normal {
-        if let Some((title, entries)) =
-            crate::input_router::hints(pane, cx.editor.is_debug_paused())
-        {
+        if let Some((title, entries)) = crate::input_router::hints(pane, editor.is_debug_paused()) {
             text.push_str(&format!("// {} 模式（Esc 退出 / 前缀键切换）\n\n", title));
             push_entries(&mut text, &entries, "");
         }
-    } else if cx.editor.is_debug_paused() {
+    } else if editor.is_debug_paused() {
         text.push_str(
             "// 调试暂停时的键位（表来自运行时键位，`[keys.debug]` 的覆盖也在里面）\n             // 运行中完全不接管；关掉这页：`:bc`\n\n",
         );
@@ -923,9 +1070,9 @@ fn keys_help(cx: &mut Context) {
         }
     } else {
         text.push_str(
-            "// 当前模式的完整键位（递归展开，缩进 = 层级；改键在 config.toml 的 [keys.*]）\n             // 关掉这页：`:bc`；想看别的层：进那个模式（如 C-w）再 `:keys`\n\n",
+            "// 当前模式的完整键位（递归展开，缩进 = 层级；改键在 config.toml 的 [keys.*]）\n             // 关掉这页：`:bc`；想看别的层：进那个模式（如 C-w）再 `:keys-buffer`\n\n",
         );
-        let mode = cx.editor.mode();
+        let mode = editor.mode();
         let tree = crate::keymap::runtime_keymap(mode);
         // D 阶段：每条标**来源** —— 插件抢了内置键时，这里必须看得出来
         //（否则"我的键怎么没了"只能靠猜）。
@@ -964,9 +1111,9 @@ fn keys_help(cx: &mut Context) {
         dump(&tree, 0, &mut text, &mut path, mode);
     }
 
-    // 插件作用域（`helix.keymap.scope`）：面板/弹窗的键位也在同一份 `:keys` 里可见。
+    // 插件作用域（`helix.keymap.scope`）：面板/弹窗的键位也在同一份 `:keys-buffer` 里可见。
     // 没有注册任何作用域 ⇒ 这一段完全不出现（不打扰纯原生用户）。
-    if let Some(js) = cx.js.as_deref() {
+    if let Some(js) = js {
         let st = js.state();
         let names = helix_js::keymap_scope::scope_names(st);
         if !names.is_empty() {
@@ -981,19 +1128,18 @@ fn keys_help(cx: &mut Context) {
     }
 
     // 复用同一个 buffer
-    let reuse = cx
-        .editor
+    let reuse = editor
         .keys_help_doc
-        .filter(|id| cx.editor.documents.contains_key(id));
+        .filter(|id| editor.documents.contains_key(id));
     match reuse {
-        Some(id) => cx.editor.switch(id, helix_view::editor::Action::Replace),
+        Some(id) => editor.switch(id, helix_view::editor::Action::Replace),
         None => {
-            cx.editor.new_file(helix_view::editor::Action::Replace);
-            let (_, doc) = helix_view::current!(cx.editor);
-            cx.editor.keys_help_doc = Some(doc.id());
+            editor.new_file(helix_view::editor::Action::Replace);
+            let (_, doc) = helix_view::current!(editor);
+            editor.keys_help_doc = Some(doc.id());
         }
     }
-    let (view, doc) = helix_view::current!(cx.editor);
+    let (view, doc) = helix_view::current!(editor);
     let transaction = helix_core::Transaction::change(
         doc.text(),
         std::iter::once((0, 0, Some(text.as_str().into()))),

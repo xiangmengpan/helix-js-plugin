@@ -86,7 +86,8 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | `C-c` / `C-l` | 条件断点 / 日志断点 | `e` / `E` | 启用 / 禁用异常断点 |
 | `?` | 键位速查（**开一个窗口**显示完整表，`:bc` 关掉） | | |
 
-> 普通/平级模式下想看完整键位：**`:keys`**（也可 `<space>K`）。注意 `<space>?` 是**命令面板**，不是键位表。
+> 普通/平级模式下想看完整键位：**`:keys`** 打开 picker 浮窗（也可 `<space>K`；`Enter` 复制键序列）。
+> 想要可搜索/可导出的全文 buffer：**`:keys-buffer`**。注意 `<space>?` 是**命令面板**，不是键位表。
 
 > **编辑照常**：`i` 是插入、`d` 是删除。这些调试键**只在暂停时**接管，运行中完全不抢。
 > 想改键：`init.js` 的 `setup.keys.debug`（legacy `[keys.debug]`，见 §6.3）。
@@ -114,7 +115,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 
 单步、变量、切帧等只在**暂停**时有意义，暂停时 `n/s/o/c/...` 已经自动接管，
 不需要再从菜单按一遍；条件/日志断点和异常过滤器在**启动前/运行中**也能用，所以留在菜单。
-完整表随时按 `?` 或 `:keys`。
+完整表随时按 `?`（buffer）或 `:keys`（picker）。
 
 ### 2.3 面板里（焦点在树/底部时）
 
@@ -441,7 +442,7 @@ helix.setup({
   但比 18 行浮层稳定。回到 user 工作区自动恢复 `mode`。
   - `debug_workspace_mode = "status"`：零额外行，但提示和状态栏共享一行
   - `debug_workspace_mode = "popup" / "box" / "line"`：仍按对应形态画
-  - 完整表仍可 `?`/`:keys` 主动查看
+  - 完整表仍可 `?`（buffer）或 `:keys`（picker）主动查看
 - 状态栏 `layers` 段在 debug 工作区会显示 workspace 徽标（默认排在 `NORMAL` 后面）：
   `NORMAL DBG(running)` / `NORMAL DBG(paused) main:42` / `NORMAL DBG(idle)`；
   其他输入层用 ` │ ` 接在后面（如 `NORMAL DBG(paused) main:42 │ PANE(RESIZE)`）。
@@ -542,7 +543,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 布局        :dapui-layout full|compact|console · :dapui-resize tree|bottom N · space G w 切 user/debug 工作区
 回面板      :dapui-focus tree|bottom · F6 编辑器→树→底→编辑器
 底部页      Output(流式构建/程序输出·默认 · s 会话过滤 · / 文本过滤) · REPL(补全/历史/多行/C-l) · Breakpoints(a 函数断点 / ◆数据断点 / ⌖指令断点 / d / c(数据断点改访问类型) / l / h / e / E 异常条件 / Enter)
-提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表按 ? / :keys
+提示        普通编辑 popup；进 debug 工作区自动 status(不挡 dapui)；完整表 :keys(picker) / :keys-buffer
 诊断        :debug-log [N|clear] · :debug-sessions
 只读        :read-only [all] · setup.plugins.dapui.readonly_on_stop = "off"|"doc"|"all"
 改键        setup.keys.debug（legacy [keys.debug]；合并到内置表，提示自动跟随）

@@ -1,7 +1,7 @@
-//! **实测**：插件作用域键位在真实编辑器里的两处出口 —— `:keys` 与 `?`。
+//! **实测**：插件作用域键位在真实编辑器里的出口 —— `:keys` picker、`:keys-buffer` 与 `?`。
 //!
 //! 与 `plugin_keys_scope.rs` 的区别：那份用 `test_key_sequences`（它对收尾 `<esc>:q!`
-//! 有强假设，驱动打开新 buffer 的 `:keys` 会挂住）；这里用手动事件循环 + 超时，
+//! 有强假设，驱动打开新 buffer 的 `:keys-buffer` 会挂住）；这里用手动事件循环 + 超时，
 //! 只验证"真的渲染出来了什么"。
 
 use helix_view::current_ref;
@@ -106,9 +106,9 @@ async fn which_key_cw_shows_pane_hints() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `:keys` 的「插件作用域」段：把声明表原样列出来（名字 + 每条 键/说明）
+/// `:keys-buffer` 的「插件作用域」段：把声明表原样列出来（名字 + 每条 键/说明）
 #[tokio::test(flavor = "multi_thread")]
-async fn keys_help_shows_plugin_scope_section() -> anyhow::Result<()> {
+async fn keys_buffer_shows_plugin_scope_section() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("kh1.txt");
     std::fs::write(&file, "x\n")?;
@@ -129,7 +129,7 @@ async fn keys_help_shows_plugin_scope_section() -> anyhow::Result<()> {
 
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     feed(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
-    feed(&mut app, ":keys<ret>").await?;
+    feed(&mut app, ":keys-buffer<ret>").await?;
 
     let (_view, doc) = current_ref!(app.editor);
     let text = doc.text().to_string();
@@ -145,6 +145,78 @@ async fn keys_help_shows_plugin_scope_section() -> anyhow::Result<()> {
         text.contains("grep-all"),
         "简写形式（值=动作名）也要在:\n{text}"
     );
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// `:keys` 是 picker 浮窗：可过滤，Enter 只复制键序列，不再打开 help buffer。
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_picker_filters_and_copies_key() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("kp1.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin = dir.path().join("ks-picker.js");
+    std::fs::write(
+        &plugin,
+        r#"
+        helix.plugin("ks-picker", { deps: [], permissions: {} });
+        helix.keymap.scope("ks-picker", {
+          keys: {
+            "z": { action: "close", desc: "picker-scope-description" },
+          },
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    feed(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
+    feed(&mut app, ":keys<ret>").await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 40);
+    let screen = super::helpers::render_rows(&mut app, area).join("\n");
+    let flat: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        flat.contains("keys") && flat.contains("section") && flat.contains("normal"),
+        "`:keys` 应打开带 section 列的 picker:\n{screen}"
+    );
+
+    // 过滤到插件作用域；picker 的查询走原生输入行。
+    feed(&mut app, "ks-picker").await?;
+    let screen = super::helpers::render_rows(&mut app, area).join("\n");
+    let flat: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        flat.contains("picker-scope-description") && !flat.contains("filepicker"),
+        "过滤后只应剩作用域条目:\n{screen}"
+    );
+
+    feed(&mut app, "<ret>").await?;
+    let reg = app.editor.config().default_yank_register;
+    let copied = app
+        .editor
+        .registers
+        .read(reg, &app.editor)
+        .and_then(|mut values| values.next())
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    assert_eq!(copied, "z", "Enter 应复制当前条目的完整键序列");
+
+    let (_, doc) = current_ref!(app.editor);
+    assert_eq!(
+        doc.text().to_string(),
+        "x\n",
+        "`:keys` 不应再打开 help buffer"
+    );
+
+    // `<space>K` 走同一入口。
+    feed(&mut app, "<space>K").await?;
+    let screen = super::helpers::render_rows(&mut app, area).join("\n");
+    let flat: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        flat.contains("section") && flat.contains("key"),
+        "<space>K 也应打开 picker:\n{screen}"
+    );
+    feed(&mut app, "<esc>").await?;
+
     let _ = app.close().await;
     Ok(())
 }

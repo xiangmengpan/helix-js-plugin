@@ -38,9 +38,9 @@ async fn plugin_input_multiline_enter_newline_and_line_move() -> anyhow::Result<
                 None,
             ),
             (Some(":ml<ret>"), None),
-            // Tab 聚焦 m(首个 input);'X' 插到行尾 → "ab\ncdX"(光标初值 = 值末尾)
+            // 首个 input 自动聚焦;'X' 插到行尾 → "ab\ncdX"(光标初值 = 值末尾)
             (
-                Some("<tab>X"),
+                Some("X"),
                 Some(&|app| {
                     let (status, _) = app.editor.get_status().unwrap();
                     assert!(
