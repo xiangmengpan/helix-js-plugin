@@ -52,12 +52,8 @@ pub fn run(editor: &mut Editor, only: Option<&str>) -> anyhow::Result<String> {
             continue;
         }
         // 白名单只约束默认 `:lint`；`:lint <name>` 显式点名时绕过。
-        if only.is_none() {
-            if let Some(allow) = allow {
-                if !allow.iter().any(|n| n == &spec.name) {
-                    continue;
-                }
-            }
+        if only.is_none() && !linter_allowed(allow, &spec.name) {
+            continue;
         }
         if !matches!(
             availability(&spec.name),
@@ -128,6 +124,14 @@ pub fn run(editor: &mut Editor, only: Option<&str>) -> anyhow::Result<String> {
         msg.push_str(&format!("（跳过 {}）", skipped.join("、")));
     }
     Ok(msg)
+}
+
+/// `prefer.linters` 白名单：None = 全跑；Some([]) = 默认不跑。
+fn linter_allowed(allow: Option<&Vec<String>>, name: &str) -> bool {
+    match allow {
+        Some(list) => list.iter().any(|n| n == name),
+        None => true,
+    }
 }
 
 /// 展开 `%{file_path_absolute}` 这类编辑器变量（不引号解析，整串当一个 token）。
@@ -308,6 +312,15 @@ mod tests {
         let got = parse_gcc_line("s.sh:10:3: error: Quote this to prevent word splitting").unwrap();
         assert_eq!(got.4, Severity::Error);
         assert!(got.3.starts_with("Quote this"));
+    }
+
+    #[test]
+    fn linter_allowlist_semantics() {
+        assert!(linter_allowed(None, "ruff"));
+        assert!(!linter_allowed(Some(&vec![]), "ruff"));
+        let only = vec!["ruff".to_string(), "mypy".to_string()];
+        assert!(linter_allowed(Some(&only), "ruff"));
+        assert!(!linter_allowed(Some(&only), "flake8"));
     }
 
     #[test]

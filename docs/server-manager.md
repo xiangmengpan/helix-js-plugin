@@ -158,6 +158,17 @@ linters = ["clippy"]
 `install-hint` 只用于无法由 server-manager 直接下载的 B 层工具（VSIX、jar、系统包）。
 `:server install <name>` 会直接显示这条命令，而不是报“下载源未配置”。
 
+### 30 语言覆盖
+
+内置配方以 **30 种主流语言**为验收矩阵（rust/c/cpp/zig、c-sharp、java/kotlin/scala、go、
+python、javascript/typescript/tsx、dart/swift、php/ruby/perl、lua、elixir/erlang、haskell、
+r/julia、bash、html/css/json/yaml/markdown）：
+
+- 每种语言至少一条 formatter、一条 linter；
+- 可执行语言至少一条 DAP 配方；HTML/CSS/JSON/YAML/Markdown 的 DAP 显式为 N/A；
+- 不能直接下载的配方必须写 `install-hint`；
+- 覆盖矩阵由 `server_manager::tests::covers_30_mainstream_languages` 守护。
+
 `url_template` 支持 `{version}` / `{os}` / `{arch}` / `{triple}`；单文件 `.gz` release
 直接解码安装。
 

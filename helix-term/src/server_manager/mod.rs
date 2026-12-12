@@ -942,6 +942,84 @@ url = "{}"
         }
     }
 
+    #[test]
+    fn non_installable_dap_fmt_lint_have_install_hint() {
+        let _m = sm_lock();
+        for s in registry::curated_specs() {
+            let relevant = matches!(
+                s.kind,
+                registry::Kind::Dap | registry::Kind::Formatter | registry::Kind::Linter
+            );
+            if relevant && !s.is_installable() {
+                assert!(
+                    s.install_hint
+                        .as_deref()
+                        .is_some_and(|h| !h.trim().is_empty()),
+                    "{} 无下载源，必须写 install-hint（B 层外部安装提示）",
+                    s.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn covers_30_mainstream_languages() {
+        let _m = sm_lock();
+        let specs = registry::curated_specs();
+        // 30 种目标语言；DAP 对标记语言/数据格式显式 N/A。
+        let langs = [
+            "rust",
+            "c",
+            "cpp",
+            "zig",
+            "c-sharp",
+            "java",
+            "kotlin",
+            "scala",
+            "go",
+            "python",
+            "javascript",
+            "typescript",
+            "tsx",
+            "dart",
+            "swift",
+            "php",
+            "ruby",
+            "perl",
+            "lua",
+            "elixir",
+            "erlang",
+            "haskell",
+            "r",
+            "julia",
+            "bash",
+            "html",
+            "css",
+            "json",
+            "yaml",
+            "markdown",
+        ];
+        let dap_na = ["html", "css", "json", "yaml", "markdown"];
+        let has = |lang: &str, kind: registry::Kind| {
+            specs
+                .iter()
+                .any(|s| s.kind == kind && s.languages.iter().any(|l| l == lang))
+        };
+        let mut missing = Vec::new();
+        for lang in langs {
+            if !has(lang, registry::Kind::Formatter) {
+                missing.push(format!("{lang}: formatter"));
+            }
+            if !has(lang, registry::Kind::Linter) {
+                missing.push(format!("{lang}: linter"));
+            }
+            if !dap_na.contains(&lang) && !has(lang, registry::Kind::Dap) {
+                missing.push(format!("{lang}: dap"));
+            }
+        }
+        assert!(missing.is_empty(), "30 语言覆盖缺口: {missing:?}");
+    }
+
     /// 内置配方数据化:文件加载、order 保序、占位与动态版本标志语义与旧硬编码一致
     #[test]
     fn mason_snapshot_fills_placeholders() {

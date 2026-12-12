@@ -239,6 +239,7 @@ kind = "dap"
 languages = ["rust", "c", "cpp", "swift", "zig", "odin"]
 url = ""
 description = "LLDB debug adapter（随 LLVM ≥ 15：apt install lldb / brew install llvm）"
+install-hint = "apt install lldb / brew install llvm（随 LLVM ≥ 15 提供 lldb-dap）"
 homepage = "https://lldb.llvm.org"
 
 [server-manager.registry.debugpy]
@@ -250,6 +251,7 @@ url = ""
 # debugpy 的 adapter 不是那个 console script，而是模块入口
 dap-cmd = ["python3", "-m", "debugpy.adapter"]
 description = "Python debug adapter（`pip install debugpy`；adapter 走 `python3 -m debugpy.adapter`）"
+install-hint = "pip install debugpy（adapter 走 python3 -m debugpy.adapter）"
 homepage = "https://github.com/microsoft/debugpy"
 
 [server-manager.registry.delve]
@@ -297,7 +299,7 @@ homepage = "https://github.com/psf/black"
 requires = ["npm"]
 order = 52
 kind = "formatter"
-languages = ["javascript", "typescript", "html", "css", "json", "yaml", "markdown"]
+languages = ["javascript", "typescript", "tsx", "html", "css", "json", "yaml", "markdown"]
 cmd = "npm"
 args = ["install", "--global", "--prefix", "{prefix}", "--no-fund", "--no-audit", "prettier"]
 # `%{buffer_name}` 由编辑器展开成当前文件名（prettier 靠它猜语言）
@@ -386,6 +388,7 @@ bin-name = "rustfmt"
 url = ""
 format-args = []
 description = "Rust formatter（随 rustup 提供：rustup component add rustfmt；本机有就自动挂接）"
+install-hint = "rustup component add rustfmt"
 homepage = "https://github.com/rust-lang/rustfmt"
 
 [server-manager.registry.gofmt]
@@ -396,6 +399,7 @@ bin-name = "gofmt"
 url = ""
 format-args = []
 description = "Go formatter（随 Go 工具链；读 stdin）"
+install-hint = "随 Go 工具链安装（go 自带 gofmt）"
 homepage = "https://pkg.go.dev/cmd/gofmt"
 
 [server-manager.registry.shfmt]
@@ -406,6 +410,7 @@ bin-name = "shfmt"
 url = ""
 format-args = []
 description = "Shell formatter（shfmt）。`go install mvdan.cc/sh/v3/cmd/shfmt@latest` 或系统包管理器"
+install-hint = "go install mvdan.cc/sh/v3/cmd/shfmt@latest 或系统包管理器"
 homepage = "https://github.com/mvdan/sh"
 
 [server-manager.registry.clang-format]
@@ -416,6 +421,7 @@ bin-name = "clang-format"
 url = ""
 format-args = []
 description = "C/C++/Java formatter（随 LLVM：apt install clang-format）"
+install-hint = "apt install clang-format / brew install clang-format"
 homepage = "https://clang.llvm.org/docs/ClangFormat.html"
 
 [server-manager.registry.rubocop]
@@ -426,6 +432,7 @@ bin-name = "rubocop"
 url = ""
 format-args = ["-a", "-s", "%{file_path_absolute}", "-o", "/dev/stdout"]
 description = "Ruby formatter/linter（gem install rubocop）"
+install-hint = "gem install rubocop"
 homepage = "https://rubocop.org"
 
 [server-manager.registry.php-cs-fixer]
@@ -434,6 +441,7 @@ kind = "formatter"
 languages = ["php"]
 url = ""
 description = "PHP formatter（composer global require friendsofphp/php-cs-fixer）"
+install-hint = "composer global require friendsofphp/php-cs-fixer"
 homepage = "https://cs.symfony.com"
 
 [server-manager.registry.kotlin-ktlint]
@@ -444,6 +452,7 @@ bin-name = "ktlint"
 url = ""
 format-args = ["-F", "-"]
 description = "Kotlin formatter (ktlint)。GitHub releases 的 zip，或 brew install ktlint"
+install-hint = "brew install ktlint 或从 GitHub releases 下载"
 homepage = "https://pinterest.github.io/ktlint"
 
 [server-manager.registry.dart-format]
@@ -454,6 +463,7 @@ bin-name = "dart"
 url = ""
 format-args = ["format"]
 description = "Dart formatter（`dart format`，随 Dart SDK）"
+install-hint = "随 Dart SDK 安装（dart format）"
 homepage = "https://dart.dev/tools/dart-format"
 
 [server-manager.registry.zig-fmt]
@@ -464,7 +474,64 @@ bin-name = "zig"
 url = ""
 format-args = ["fmt", "--stdin"]
 description = "Zig formatter（`zig fmt --stdin`，随 Zig 工具链）"
+install-hint = "随 Zig 工具链安装（zig fmt）"
 homepage = "https://ziglang.org"
+
+
+[server-manager.registry.mix-format]
+order = 46
+kind = "formatter"
+languages = ["elixir"]
+bin-name = "mix"
+url = ""
+format-args = ["format", "-"]
+description = "Elixir formatter（mix format）"
+install-hint = "随 Elixir 工具链安装（mix format）"
+homepage = "https://hexdocs.pm/mix/Mix.Tasks.Format.html"
+
+[server-manager.registry.erlfmt]
+order = 47
+kind = "formatter"
+languages = ["erlang"]
+bin-name = "erlfmt"
+url = ""
+format-args = ["-"]
+description = "Erlang formatter (erlfmt)"
+install-hint = "escript / rebar3 安装 erlfmt，或从 GitHub releases 下载"
+homepage = "https://github.com/WhatsApp/erlfmt"
+
+[server-manager.registry.ormolu]
+order = 48
+kind = "formatter"
+languages = ["haskell"]
+bin-name = "ormolu"
+url = ""
+format-args = []
+description = "Haskell formatter (ormolu，读 stdin)"
+install-hint = "cabal install ormolu 或 ghcup install ormolu"
+homepage = "https://github.com/tweag/ormolu"
+
+[server-manager.registry.scalafmt]
+order = 49
+kind = "formatter"
+languages = ["scala"]
+bin-name = "scalafmt"
+url = ""
+format-args = ["--stdin"]
+description = "Scala formatter (scalafmt)"
+install-hint = "从 GitHub releases 下载，或 coursier install scalafmt"
+homepage = "https://scalameta.org/scalafmt/"
+
+[server-manager.registry.perltidy]
+order = 45
+kind = "formatter"
+languages = ["perl"]
+bin-name = "perltidy"
+url = ""
+format-args = []
+description = "Perl formatter (perltidy，读 stdin)"
+install-hint = "cpan install Perl::Tidy 或 apt install perltidy"
+homepage = "https://metacpan.org/dist/Perl-Tidy"
 
 # ============================ Linter ============================
 #
@@ -489,7 +556,7 @@ homepage = "https://github.com/astral-sh/ruff"
 requires = ["npm"]
 order = 71
 kind = "linter"
-languages = ["javascript", "typescript"]
+languages = ["javascript", "typescript", "tsx"]
 bin-name = "eslint"
 cmd = "npm"
 args = ["install", "--global", "--prefix", "{prefix}", "--no-fund", "--no-audit", "eslint"]
@@ -553,6 +620,7 @@ kind = "linter"
 languages = ["dockerfile"]
 url = ""
 description = "Dockerfile linter（hadolint）。单文件二进制：GitHub releases 手动下载"
+install-hint = "从 GitHub releases 下载单文件二进制"
 homepage = "https://github.com/hadolint/hadolint"
 
 [server-manager.registry.shellcheck]
@@ -563,4 +631,451 @@ bin-name = "shellcheck"
 url = ""
 lint-cmd = "shellcheck -f gcc %{file_path_absolute}"
 description = "Shell linter（shellcheck；apt install shellcheck / brew install shellcheck）"
+install-hint = "apt install shellcheck / brew install shellcheck"
 homepage = "https://www.shellcheck.net"
+
+[server-manager.registry.clippy]
+order = 78
+kind = "linter"
+languages = ["rust"]
+bin-name = "cargo"
+url = ""
+lint-cmd = "cargo clippy --quiet --message-format=short"
+description = "Rust linter (cargo clippy)"
+install-hint = "随 Rust 工具链：rustup component add clippy"
+homepage = "https://doc.rust-lang.org/clippy/"
+
+[server-manager.registry.clang-tidy]
+order = 79
+kind = "linter"
+languages = ["c", "cpp"]
+bin-name = "clang-tidy"
+url = ""
+lint-cmd = "clang-tidy --quiet %{file_path_absolute}"
+description = "C/C++ linter (clang-tidy)"
+install-hint = "apt install clang-tidy / brew install llvm"
+homepage = "https://clang.llvm.org/extra/clang-tidy/"
+
+[server-manager.registry.swiftlint]
+order = 80
+kind = "linter"
+languages = ["swift"]
+bin-name = "swiftlint"
+url = ""
+lint-cmd = "swiftlint lint --quiet --reporter xcode --path %{file_path_absolute}"
+description = "Swift linter (swiftlint)"
+install-hint = "brew install swiftlint"
+homepage = "https://github.com/realm/SwiftLint"
+
+[server-manager.registry.rubocop-lint]
+order = 81
+kind = "linter"
+languages = ["ruby"]
+bin-name = "rubocop"
+url = ""
+lint-cmd = "rubocop --format emacs %{file_path_absolute}"
+description = "Ruby linter (rubocop)"
+install-hint = "gem install rubocop"
+homepage = "https://rubocop.org"
+
+[server-manager.registry.luacheck]
+order = 82
+kind = "linter"
+languages = ["lua"]
+bin-name = "luacheck"
+url = ""
+lint-cmd = "luacheck --formatter plain %{file_path_absolute}"
+description = "Lua linter (luacheck)"
+install-hint = "luarocks install luacheck"
+homepage = "https://github.com/lunarmodules/luacheck"
+
+[server-manager.registry.perlcritic]
+order = 83
+kind = "linter"
+languages = ["perl"]
+bin-name = "perlcritic"
+url = ""
+lint-cmd = "perlcritic --verbose '%f:%l:%c: %m' %{file_path_absolute}"
+description = "Perl linter (Perl::Critic)"
+install-hint = "cpan install Perl::Critic"
+homepage = "https://metacpan.org/dist/Perl-Critic"
+
+[server-manager.registry.hlint]
+order = 84
+kind = "linter"
+languages = ["haskell"]
+bin-name = "hlint"
+url = ""
+lint-cmd = "hlint %{file_path_absolute}"
+description = "Haskell linter (hlint)"
+install-hint = "cabal install hlint 或 ghcup install hlint"
+homepage = "https://github.com/ndmitchell/hlint"
+
+# ============================ DAP（外部安装 / B 层） ============================
+#
+# 这些 adapter 多数以 VSIX、jar 或语言 SDK 形式分发，server-manager 不直接下载；
+# `install-hint` 说明安装方式。装好后写 [server-manager] attach-local = true，
+# 或按提示在 languages.toml 里显式配置 command/args。
+
+[server-manager.registry.netcoredbg]
+order = 90
+kind = "dap"
+languages = ["c-sharp"]
+bin-name = "netcoredbg"
+url = ""
+description = ".NET debug adapter (netcoredbg)"
+install-hint = "从 Samsung/netcoredbg GitHub releases 下载，或 dotnet tool 安装"
+homepage = "https://github.com/Samsung/netcoredbg"
+
+[server-manager.registry.java-debug]
+order = 91
+kind = "dap"
+languages = ["java"]
+bin-name = "java-debug"
+url = ""
+description = "Java debug adapter (Microsoft java-debug)"
+install-hint = "安装 VS Code Java Debug 扩展；adapter 是 jar，需在 languages.toml 配 java -jar"
+homepage = "https://github.com/microsoft/java-debug"
+
+[server-manager.registry.kotlin-debug-adapter]
+order = 92
+kind = "dap"
+languages = ["kotlin"]
+bin-name = "kotlin-debug-adapter"
+url = ""
+description = "Kotlin debug adapter (Kotlin/kotlin-debug-adapter)"
+install-hint = "从 Kotlin/kotlin-debug-adapter GitHub releases 下载"
+homepage = "https://github.com/Kotlin/kotlin-debug-adapter"
+
+[server-manager.registry.scala-debug-adapter]
+order = 93
+kind = "dap"
+languages = ["scala"]
+bin-name = "scala-debug-adapter"
+url = ""
+description = "Scala debug adapter (scala-debug-adapter)"
+install-hint = "从 scala-debug-adapter/scala-debug-adapter GitHub releases 下载"
+homepage = "https://github.com/scala-debug-adapter/scala-debug-adapter"
+
+[server-manager.registry.js-debug]
+order = 94
+kind = "dap"
+languages = ["javascript", "typescript", "tsx"]
+bin-name = "js-debug"
+url = ""
+description = "JS/TS debug adapter (vscode-js-debug)"
+install-hint = "安装 VS Code js-debug 扩展，并在 languages.toml 配 node + dapDebugServer.js"
+homepage = "https://github.com/microsoft/vscode-js-debug"
+
+[server-manager.registry.dart-debug]
+order = 95
+kind = "dap"
+languages = ["dart"]
+bin-name = "dart"
+url = ""
+dap-cmd = ["dart", "debug_adapter"]
+description = "Dart debug adapter（随 Dart SDK）"
+install-hint = "随 Dart SDK 安装（dart debug_adapter）"
+homepage = "https://dart.dev/tools/dart-devtools"
+
+[server-manager.registry.php-debug]
+order = 96
+kind = "dap"
+languages = ["php"]
+bin-name = "php-debug"
+url = ""
+description = "PHP debug adapter (vscode-php-debug)"
+install-hint = "安装 VS Code php-debug 扩展，或配 Xdebug + DBGp 适配器"
+homepage = "https://github.com/xdebug/vscode-php-debug"
+
+[server-manager.registry.ruby-debug]
+order = 97
+kind = "dap"
+languages = ["ruby"]
+bin-name = "rdbg"
+url = ""
+description = "Ruby debug adapter（debug.gem / rdbg）"
+install-hint = "gem install debug；adapter 用 rdbg"
+homepage = "https://github.com/ruby/debug"
+
+[server-manager.registry.perl-debug]
+order = 98
+kind = "dap"
+languages = ["perl"]
+bin-name = "perl-debug"
+url = ""
+description = "Perl debug adapter（Perl::LanguageServer）"
+install-hint = "cpan install Perl::LanguageServer"
+homepage = "https://github.com/richterger/Perl-LanguageServer"
+
+[server-manager.registry.lua-debug]
+order = 99
+kind = "dap"
+languages = ["lua"]
+bin-name = "lua-debug"
+url = ""
+description = "Lua debug adapter (lua-debug)"
+install-hint = "安装 VS Code lua-debug 扩展，或配置 local-lua-debugger"
+homepage = "https://github.com/jbyuki/one-small-step-for-vimkind"
+
+[server-manager.registry.elixir-ls]
+order = 100
+kind = "dap"
+languages = ["elixir"]
+bin-name = "elixir-ls"
+url = ""
+description = "Elixir debug adapter（ElixirLS）"
+install-hint = "从 elixir-lsp/elixir-ls GitHub releases 下载"
+homepage = "https://github.com/elixir-lsp/elixir-ls"
+
+[server-manager.registry.erlang-ls]
+order = 101
+kind = "dap"
+languages = ["erlang"]
+bin-name = "erlang-language-platform"
+url = ""
+description = "Erlang debug adapter（erlang-language-platform）"
+install-hint = "从 WhatsApp/erlang-language-platform GitHub releases 下载"
+homepage = "https://github.com/WhatsApp/erlang-language-platform"
+
+[server-manager.registry.haskell-debug-adapter]
+order = 102
+kind = "dap"
+languages = ["haskell"]
+bin-name = "haskell-debug-adapter"
+url = ""
+description = "Haskell debug adapter (haskell-debug-adapter)"
+install-hint = "cabal install haskell-debug-adapter"
+homepage = "https://github.com/well-typed/haskell-debug-adapter"
+
+[server-manager.registry.r-debug]
+order = 103
+kind = "dap"
+languages = ["r"]
+bin-name = "r-debug"
+url = ""
+description = "R debug adapter（vscode-R）"
+install-hint = "安装 VS Code R 扩展；adapter 为 node 入口"
+homepage = "https://github.com/REditorSupport/vscode-R"
+
+[server-manager.registry.julia-debug]
+order = 104
+kind = "dap"
+languages = ["julia"]
+bin-name = "julia-debug"
+url = ""
+description = "Julia debug adapter（DebugAdapter.jl）"
+install-hint = "在 Julia 里 Pkg.add(\"DebugAdapter\")"
+homepage = "https://github.com/JuliaDebug/DebugAdapter.jl"
+
+[server-manager.registry.bash-debug]
+order = 105
+kind = "dap"
+languages = ["bash"]
+bin-name = "bash-debug"
+url = ""
+description = "Bash debug adapter（vscode-bash-debug）"
+install-hint = "安装 VS Code bash-debug 扩展，并装 bashdb"
+homepage = "https://github.com/rogalmic/vscode-bash-debug"
+
+# ============================ formatter（B 层补充） ============================
+
+[server-manager.registry.csharpier]
+order = 44
+kind = "formatter"
+languages = ["c-sharp"]
+bin-name = "csharpier"
+url = ""
+format-args = []
+description = "C# formatter (csharpier)"
+install-hint = "dotnet tool install -g csharpier"
+homepage = "https://csharpier.com"
+
+[server-manager.registry.swift-format]
+order = 43
+kind = "formatter"
+languages = ["swift"]
+bin-name = "swift-format"
+url = ""
+format-args = []
+description = "Swift formatter (swift-format，读 stdin)"
+install-hint = "随 Swift toolchain：swift package plugin --allow-writing-to-package-directory swift-format"
+homepage = "https://github.com/swiftlang/swift-format"
+
+[server-manager.registry.r-air]
+order = 42
+kind = "formatter"
+languages = ["r"]
+bin-name = "air"
+url = ""
+format-args = ["format", "-"]
+description = "R formatter (Air)"
+install-hint = "从 posit-dev/air GitHub releases 下载"
+homepage = "https://github.com/posit-dev/air"
+
+[server-manager.registry.juliafmt]
+order = 41
+kind = "formatter"
+languages = ["julia"]
+bin-name = "julia"
+url = ""
+format-args = ["-e", "using JuliaFormatter; print(format_text(read(stdin, String)))"]
+description = "Julia formatter (JuliaFormatter)"
+install-hint = "julia -e 'using Pkg; Pkg.add(\"JuliaFormatter\")'"
+homepage = "https://github.com/domluna/JuliaFormatter.jl"
+
+# ============================ linter（B 层补充） ============================
+
+[server-manager.registry.zig-ast-check]
+order = 85
+kind = "linter"
+languages = ["zig"]
+bin-name = "zig"
+url = ""
+lint-cmd = "zig ast-check %{file_path_absolute}"
+description = "Zig 语法/语义检查（zig ast-check）"
+install-hint = "随 Zig 工具链安装"
+homepage = "https://ziglang.org"
+
+[server-manager.registry.dotnet-format]
+order = 86
+kind = "linter"
+languages = ["c-sharp"]
+bin-name = "dotnet"
+url = ""
+lint-cmd = "dotnet format --verify-no-changes --severity warn"
+description = ".NET linter/formatter check (dotnet format)"
+install-hint = "随 .NET SDK 安装"
+homepage = "https://learn.microsoft.com/dotnet/core/tools/dotnet-format"
+
+[server-manager.registry.checkstyle]
+order = 87
+kind = "linter"
+languages = ["java"]
+bin-name = "checkstyle"
+url = ""
+lint-cmd = "checkstyle -c /google_checks.xml %{file_path_absolute}"
+description = "Java linter (checkstyle)"
+install-hint = "apt install checkstyle / brew install checkstyle"
+homepage = "https://checkstyle.org"
+
+[server-manager.registry.detekt]
+order = 88
+kind = "linter"
+languages = ["kotlin"]
+bin-name = "detekt"
+url = ""
+lint-cmd = "detekt --input %{file_path_absolute}"
+description = "Kotlin linter (detekt)"
+install-hint = "brew install detekt 或从 GitHub releases 下载"
+homepage = "https://detekt.dev"
+
+[server-manager.registry.scalafix]
+order = 89
+kind = "linter"
+languages = ["scala"]
+bin-name = "scalafix"
+url = ""
+lint-cmd = "scalafix --check %{file_path_absolute}"
+description = "Scala linter (scalafix)"
+install-hint = "coursier install scalafix"
+homepage = "https://scalacenter.github.io/scalafix/"
+
+[server-manager.registry.dart-analyze]
+order = 106
+kind = "linter"
+languages = ["dart"]
+bin-name = "dart"
+url = ""
+lint-cmd = "dart analyze %{file_path_absolute}"
+description = "Dart linter (dart analyze)"
+install-hint = "随 Dart SDK 安装"
+homepage = "https://dart.dev/tools/dart-analyze"
+
+[server-manager.registry.credo]
+order = 107
+kind = "linter"
+languages = ["elixir"]
+bin-name = "mix"
+url = ""
+lint-cmd = "mix credo --format=flycheck %{file_path_absolute}"
+description = "Elixir linter (credo)"
+install-hint = "mix archive.install hex credo"
+homepage = "https://hexdocs.pm/credo"
+
+[server-manager.registry.elvis]
+order = 108
+kind = "linter"
+languages = ["erlang"]
+bin-name = "elvis"
+url = ""
+lint-cmd = "elvis %{file_path_absolute}"
+description = "Erlang linter (elvis)"
+install-hint = "rebar3 plugins install elvis"
+homepage = "https://github.com/inaka/elvis"
+
+[server-manager.registry.stylelint]
+order = 109
+kind = "linter"
+languages = ["css"]
+bin-name = "stylelint"
+url = ""
+lint-cmd = "stylelint --formatter unix %{file_path_absolute}"
+description = "CSS linter (stylelint)"
+install-hint = "npm install -g stylelint"
+homepage = "https://stylelint.io"
+
+[server-manager.registry.htmlhint]
+order = 110
+kind = "linter"
+languages = ["html"]
+bin-name = "htmlhint"
+url = ""
+lint-cmd = "htmlhint %{file_path_absolute}"
+description = "HTML linter (htmlhint)"
+install-hint = "npm install -g htmlhint"
+homepage = "https://htmlhint.com"
+
+[server-manager.registry.jsonlint]
+order = 111
+kind = "linter"
+languages = ["json"]
+bin-name = "jsonlint"
+url = ""
+lint-cmd = "jsonlint %{file_path_absolute}"
+description = "JSON linter (jsonlint)"
+install-hint = "npm install -g jsonlint"
+homepage = "https://github.com/zaach/jsonlint"
+
+[server-manager.registry.phpstan]
+order = 112
+kind = "linter"
+languages = ["php"]
+bin-name = "phpstan"
+url = ""
+lint-cmd = "phpstan analyse --no-progress --error-format=raw %{file_path_absolute} 2>&1 | sed -E 's/^(.+):([0-9]+):(.*)$/\\1:\\2:1:\\3/'"
+description = "PHP linter (phpstan；raw 输出补列号)"
+install-hint = "composer global require phpstan/phpstan"
+homepage = "https://phpstan.org"
+
+[server-manager.registry.r-lintr]
+order = 113
+kind = "linter"
+languages = ["r"]
+bin-name = "Rscript"
+url = ""
+lint-cmd = "Rscript -e 'print(lintr::lint(\"%{file_path_absolute}\"))'"
+description = "R linter (lintr)"
+install-hint = "R -e 'install.packages(\"lintr\")'"
+homepage = "https://github.com/r-lib/lintr"
+
+[server-manager.registry.julia-syntax]
+order = 114
+kind = "linter"
+languages = ["julia"]
+bin-name = "julia"
+url = ""
+lint-cmd = "julia --startup-file=no -e 'try Meta.parseall(read(\"%{file_path_absolute}\", String)); catch e; println(\"%{file_path_absolute}:1:1: \", e); end'"
+description = "Julia 语法检查（JuliaSyntax/Meta.parseall）"
+install-hint = "随 Julia 安装（julia --startup-file=no）"
+homepage = "https://julialang.org"
