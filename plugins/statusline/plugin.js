@@ -25,7 +25,7 @@ helix.plugin("statusline", {
 //   左：输入层徽标(有才显示) · 模式块 · git 分支 · 文件名 · 修改标记
 //   右：诊断 · 文件类型 · 光标位置 · 百分比
 // 其它段（cpu / mem / chars / register / …）仍可用，按需自己加回。
-const DEFAULT_LEFT = ["layers", "mode", "git", "file", "modified"];
+const DEFAULT_LEFT = ["mode", "layers", "git", "file", "modified"];
 const DEFAULT_CENTER = [];
 const DEFAULT_RIGHT = ["diagnostics", "filetype", "position", "percent"];
 
@@ -247,7 +247,12 @@ const SEGMENTS = {
           else if (active.state) state = String(active.state);
         }
         const id = sessions.length > 1 && active ? ` #${active.id}` : "";
-        workspace = { text: `DBG${id}(${state})`, paused: state === "paused" };
+        const frame = active && active.frame;
+        const loc =
+          frame && frame.name
+            ? ` ${frame.name}:${(Number(frame.line) || 0) + 1}`
+            : "";
+        workspace = { text: `DBG${id}(${state})${loc}`, paused: state === "paused" };
       }
     } catch (e) {
       workspace = null;

@@ -1365,7 +1365,7 @@ helix.setup({
   plugins: {
     statusline: {
       // 默认 = LazyVim / lualine 风格：
-      left: ["layers", "mode", "git", "file", "modified"],
+      left: ["mode", "layers", "git", "file", "modified"],
       center: [],
       right: ["diagnostics", "filetype", "position", "percent"],
       zones: [1, 3, 2], // 放不下时的压缩权重(**注册时读一次** ⇒ 改后需 :plugin-reload)

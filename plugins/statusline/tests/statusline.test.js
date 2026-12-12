@@ -258,6 +258,21 @@ test('debug workspace: DBG(state) 替代重复 DEBUG,并保留其他层', () => 
   assert.equal(parts[0].style, 'error');
 });
 
+test('debug workspace: paused badge 带栈帧 函数:行', () => {
+  const cap = load({ left: ['layers'] }, null, null, {
+    badges: 'DEBUG│PANE',
+    layout: { workspace: 'debug' },
+    dap: {
+      sessions: () => [
+        { id: 1, state: 'stopped', active: true, frame: { name: 'main', line: 41 } },
+      ],
+    },
+  });
+  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), [
+    'DBG(paused) main:42 │ PANE',
+  ]);
+});
+
 test('debug workspace: running / idle 与多会话编号', () => {
   let cap = load({ left: ['layers'] }, null, null, {
     badges: '',
@@ -286,6 +301,22 @@ test('debug workspace: running / idle 与多会话编号', () => {
   assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), [
     'DBG #2(paused) │ PANE(RESIZE)',
   ]);
+});
+
+test('默认 left 顺序: NORMAL 在 DBG 前面', () => {
+  const cap = load({}, null, null, {
+    badges: 'DEBUG│PANE',
+    layout: { workspace: 'debug' },
+    dap: {
+      sessions: () => [
+        { id: 1, state: 'stopped', active: true, frame: { name: 'main', line: 41 } },
+      ],
+    },
+  });
+  const on = ctx();
+  on.mode = 'normal';
+  const line = joined(zone(cap.render(on), 'left'));
+  assert.ok(line.indexOf('NORMAL') >= 0 && line.indexOf('NORMAL') < line.indexOf('DBG'), line);
 });
 
 test('user workspace 暂停仍显示 DEBUG（不被 workspace 徽标接管）', () => {

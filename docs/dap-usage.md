@@ -128,6 +128,8 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 
 面板**有焦点**时底部会多一行键位提示（没焦点就不占那一行）。
 
+`F5` / `F9` / `F10` / `F11` / `S-F11` 在面板焦点下也直接执行，不必先 `Esc` 回编辑器。
+
 输入类操作（`w` 监视、`/` 搜索、`e` 设值、断点页的 `c`/`l`）与多选（`e` 异常过滤器）都是
 **圆角浮层**：边框 + 标题 + 输入行 + 底部提示，跟 `picker` 的浮层同一套观感。
 `Esc` 取消 / `Enter` 确认；输入框超宽时保留**尾部**（光标永远在最后）。
@@ -341,10 +343,10 @@ helix.setup({
 - **debug 工作区自动降级**：`debug_workspace_mode` 默认 `"status"`。进入 debug 工作区后，
   右侧 dapui + 底部 Console 已经占掉大半屏，前缀菜单不再画 popup，只写状态栏一行；
   回到 user 工作区自动恢复 `mode`。完整表仍可 `?`/`:keys` 主动查看。
-- 状态栏 `layers` 段在 debug 工作区会显示 workspace 徽标：
-  `DBG(running)` / `DBG(paused)` / `DBG(idle)`；其他输入层用 ` │ ` 接在后面
-  （如 `DBG(paused) │ PANE(RESIZE)`）。debug 工作区里的 `DEBUG` 不再重复显示；
-  user 工作区暂停时仍显示 `DEBUG`。
+- 状态栏 `layers` 段在 debug 工作区会显示 workspace 徽标（默认排在 `NORMAL` 后面）：
+  `NORMAL DBG(running)` / `NORMAL DBG(paused) main:42` / `NORMAL DBG(idle)`；
+  其他输入层用 ` │ ` 接在后面（如 `NORMAL DBG(paused) main:42 │ PANE(RESIZE)`）。
+  debug 工作区里的 `DEBUG` 不再重复显示；user 工作区暂停时仍显示 `DEBUG`。
 - 优先级：`debug_workspace_mode` 会覆盖 `mode`，也会覆盖 `on_debug_hint = "full"`；
   想在该工作区保持 full，把 `debug_workspace_mode` 设为 `"popup"` 或 `"box"`。
 - 层徽标（`DEBUG`，与 `PANE`/`LOCKED`/… 同在 `layers` 段）由 `statusline` 插件显示；dapui 的 `dap` 段只报会话

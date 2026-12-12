@@ -1530,6 +1530,19 @@ function preview_frame(node) {
   return "handled";
 }
 
+/** F5/F9/F10/F11 在面板焦点下也直接执行，不必先 Esc 回编辑器。 */
+function panel_debug_fkey(key) {
+  if (!helix.run_command) return null;
+  let cmd = null;
+  if (key.name === "F5") cmd = "dap_start_or_continue";
+  else if (key.name === "F9") cmd = "dap_toggle_breakpoint";
+  else if (key.name === "F10") cmd = "dap_next";
+  else if (key.name === "F11") cmd = key.shift ? "dap_step_out" : "dap_step_in";
+  if (!cmd) return null;
+  helix.run_command(cmd);
+  return "handled";
+}
+
 /** F6：编辑器 → 树 → 底 → 编辑器。没有面板时按会话状态决定是否补开。 */
 function focus_cycle() {
   if (FOCUS.where === "tree") {
@@ -1564,6 +1577,8 @@ function focus_cycle() {
 
 function key_tree(key, doc) {
   if (key.name === "F6") return focus_cycle();
+  const fkey = panel_debug_fkey(key);
+  if (fkey) return fkey;
   if (key.ctrl || key.alt) {
     if (is_focus_editor_key(key)) return focus_editor();
     return "ignore";
@@ -2477,6 +2492,8 @@ function key_breakpoints(key) {
 
 function key_bottom(key) {
   if (key.name === "F6") return focus_cycle();
+  const fkey = panel_debug_fkey(key);
+  if (fkey) return fkey;
   // `C-l`：清 REPL 转录（gdb 里同款）；Output 页清空输出与过滤。
   if (key.ctrl && key.name === "l") {
     if (B.tab === "repl") {

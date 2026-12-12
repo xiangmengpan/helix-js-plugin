@@ -100,6 +100,10 @@ function make_host(opts) {
       run: () => {},
     },
     command_args: () => o.args || [],
+    run_command: (name) => {
+      calls.ran.push(name);
+      return true;
+    },
     layout: {
       get: () => {
         calls.layout.push('get');
@@ -843,6 +847,24 @@ test('状态栏段:停止时带线程', () => {
 test('状态栏段:status_style=compact 只报会话+线程', () => {
   const { api } = load({ cfg: { status_style: 'compact' }, sessions: () => [stopped] });
   assert.equal(api.statusline_segment().text, '#1 \uf04c t1');
+});
+
+test('面板里 F5/F9/F10/F11 直接执行调试命令', () => {
+  const { calls, api } = load({ cfg: {}, sessions: () => [stopped] });
+  api.key_tree({ name: 'F5' });
+  api.key_tree({ name: 'F9' });
+  api.key_tree({ name: 'F10' });
+  api.key_tree({ name: 'F11' });
+  api.key_tree({ name: 'F11', shift: true });
+  api.key_bottom({ name: 'F10' });
+  assert.deepEqual(calls.ran, [
+    'dap_start_or_continue',
+    'dap_toggle_breakpoint',
+    'dap_next',
+    'dap_step_in',
+    'dap_step_out',
+    'dap_next',
+  ]);
 });
 
 test('修饰键穿透:ctrl 组合 ignore,C-\\ 回主区,未映射键穿透', () => {
