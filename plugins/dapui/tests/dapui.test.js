@@ -3101,3 +3101,32 @@ test(':dapui-sort-variables 可运行时切换', () => {
   r.calls.commands['dapui-sort-variables'](); // 无参数 = 循环
   assert.equal(r.api.sort_mode(), 'type');
 });
+
+test('变量树 z：全部折叠并回到根', () => {
+  const { api } = load({ cfg: {}, sessions: () => [stopped] });
+  api.T.roots = [
+    {
+      id: 'r',
+      depth: 0,
+      label: 'root',
+      expanded: true,
+      children: [{ id: 'c', depth: 1, label: 'x', value: '', kind: 'var' }],
+    },
+  ];
+  api.T.cursor = 1;
+  api.collapse_all();
+  assert.equal(api.T.roots[0].expanded, false);
+  assert.equal(api.T.cursor, 0);
+  assert.deepEqual(api.T.nodes.map((n) => n.id), ['r']);
+});
+
+test('断点页 y：复制 path:line:col', () => {
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    breakpoints: [{ path: '/tmp/a.c', line: 3, column: 7, verified: true }],
+  });
+  api.open_bottom('breakpoints');
+  api.key_breakpoints({ name: 'y' });
+  assert.equal(calls.regs.at(-1), '/tmp/a.c:4:7');
+});

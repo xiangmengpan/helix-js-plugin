@@ -1543,6 +1543,14 @@ function expand_node(node, auto_depth) {
     });
 }
 
+/** 全部折叠到根（大变量树里快速回到顶层）。 */
+function collapse_all() {
+  for (const root of T.roots || []) root.expanded = false;
+  T.cursor = 0;
+  flatten();
+  say("已折叠变量树");
+}
+
 function collapse_node(node) {
   if (!node) return;
   if (node.expanded) {
@@ -1901,6 +1909,7 @@ const TREE_KEYS = {
   e: { action: "edit-value", desc: "改变量值", desc_en: "edit value" },
   E: { action: "edit-watch", desc: "编辑当前监视表达式", desc_en: "edit watch expression" },
   P: { action: "preview-frame", desc: "预览栈帧源码位置", desc_en: "preview frame source" },
+  z: { action: "collapse-all", desc: "全部折叠", desc_en: "collapse all" },
 };
 if (helix.keymap && helix.keymap.scope) {
   helix.keymap.scope(SCOPE, {
@@ -2789,6 +2798,9 @@ function key_tree(key, doc) {
       return "handled";
     case "source":
       helix.run_command("debug-source");
+      return "handled";
+    case "collapse-all":
+      collapse_all();
       return "handled";
     case "loaded-sources":
       open_loaded_sources_picker();
@@ -3759,7 +3771,7 @@ function render_bottom(focus, ctx) {
         });
       }
     }
-    helix.draw.text(0, h - 1, helix.text.truncate("a 函数断点 · d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · e 异常 · E 异常条件 · Enter 跳转 · Esc 回编辑器", w), {
+    helix.draw.text(0, h - 1, helix.text.truncate("a 函数断点 · d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · L 位置 · y 复制 · e 异常 · E 异常条件 · Enter 跳转 · Esc 回编辑器", w), {
       style: "ui.help",
     });
   } else {
@@ -4006,6 +4018,22 @@ function key_breakpoints(key) {
       return "handled";
     case "E":
       return open_exception_editor();
+    case "y": {
+      const b = current();
+      if (!b) return say("没有断点");
+      let text = "";
+      if (b.kind === "file") {
+        text = `${b.path}:${b.line + 1}${b.column ? ":" + b.column : ""}`;
+      } else if (b.kind === "function" || b.kind === "data") {
+        text = String(b.name || b.path || "");
+      } else if (b.kind === "instruction") {
+        text = String(b.address || "");
+      }
+      if (!text) return say("这条断点没有可复制的位置");
+      helix.set_register(text);
+      say(`已复制 ${text}`);
+      return "handled";
+    }
     case "L": {
       const b = current();
       if (!b) return say("没有断点");
@@ -5286,6 +5314,7 @@ helix.export({
   output_line_text,
   sort_var_nodes,
   sort_mode,
+  collapse_all,
   refresh: load_roots,
   render_tree,
   flatten,
