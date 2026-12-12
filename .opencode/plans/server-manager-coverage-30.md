@@ -1,6 +1,7 @@
 # server-manager 30 语言 DAP/formatter/linter 覆盖计划
 
 > 目标版本：`hx 25.07.1`
+> 当前实现版本：`hx 25.07.1 (a2250eb5)`，已构建安装。
 > 范围：`server-manager` 的 `kind = "dap" | "formatter" | "linter"` 配方、挂接与选择规则。
 > 不在范围：LSP 配方扩展、编辑器 formatter 链式执行。
 
@@ -189,7 +190,7 @@ linter     8
 - [x] 配方校验：language id 存在、kind 合法、A 层有源、B 层有 hint、requires 正确。
 - [x] 文档：`docs/server-manager.md` 增补 30 语言矩阵、prefer 示例、A/B/C 说明。
 - [x] `hx --health` 显示 DAP/formatter 选择结果。
-- [ ] 构建安装（待做）并跑集成测试。
+- [x] 构建安装（`a2250eb5`）并跑集成测试。
 
 ## 7. 验收
 
