@@ -3113,7 +3113,7 @@ helix.on("dap-stopped", async (e) => {
 | 事件 | payload |
 |---|---|
 | `dap-session` | `{id, kind:"created"\|"removed", name?, state?}` |
-| `dap-stopped` | `{id, reason?, thread_id?, text?, all_threads_stopped?}`(**栈帧已拉完**才发) |
+| `dap-stopped` | `{id, reason?, thread_id?, text?, description?, all_threads_stopped?}`(**栈帧已拉完**才发) |
 | `dap-continued` | `{id, thread_id?}` |
 | `dap-exited` / `dap-terminated` | `{id, exit_code?}` / `{id, restart?}` |
 | `dap-output` | `{id, category?, output}` |

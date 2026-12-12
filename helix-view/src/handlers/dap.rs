@@ -226,7 +226,7 @@ impl Editor {
 
                         let text_for_event = text.clone();
                         let mut status = format!("{} stopped because of {}", scope, reason);
-                        if let Some(desc) = description {
+                        if let Some(ref desc) = description {
                             write!(status, " {}", desc).unwrap();
                         }
                         if let Some(text) = text {
@@ -264,6 +264,7 @@ impl Editor {
                                 "reason": reason,
                                 "thread_id": thread_id.map(|t| t.to_string().parse::<i64>().unwrap_or(0)),
                                 "text": text_for_event,
+                                "description": description.clone(),
                                 "all_threads_stopped": all_threads_stopped,
                             }),
                         );
