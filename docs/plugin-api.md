@@ -3343,8 +3343,10 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
   会话重启/结束时清空。adapter 未声明 `supportsDataBreakpoints` 时直接提示不支持。
   数据断点会以 `◆` 行出现在底部 Breakpoints 页，可在那里按 `d` 删除、按 `c` 修改
   `accessType`（`read` / `write` / `readWrite`）。持久化保存的是
-  `adapter + 作用域名 + 变量名 + accessType`；每次停止后按当前作用域重新调用
-  `dataBreakpointInfo` 解析 `dataId`，解析失败的条目会静默跳过。
+  `adapter + 变量路径 + accessType`（如 `["Local","self","field"]`）；每次停止后按路径
+  逐层 `variables` 重新解析，再用最后一段调 `dataBreakpointInfo` 取 `dataId`，嵌套变量
+  也能恢复。路径/作用域/变量不存在时在 Output 显示 `[data-breakpoint] 跳过 …`，不影响
+  停止流程；旧格式 `scope + name` 仍可读取。
 - **模块 / 已加载源码**：adapter 声明 `supportsModulesRequest` / `supportsLoadedSourcesRequest` 时，
   树里按 `M` / `L`（或 `:dapui-modules` / `:dapui-loaded-sources`）打开原生 Picker；
   `modules` 显示名称/路径/版本，`loadedSources` 显示名称/路径，Enter 打开有本地路径的条目。

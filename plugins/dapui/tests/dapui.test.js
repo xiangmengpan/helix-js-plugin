@@ -1113,6 +1113,150 @@ test('B:选中变量加/删数据断点（dataBreakpointInfo → setDataBreakpoi
   assert.equal(api.data_bps_for(1).length, 0);
 });
 
+test('变量路径:作用域 → 嵌套变量逐层拼接', () => {
+  const { api } = load({});
+  const group = { id: 'variables', depth: 0, kind: 'group' };
+  const scopes = api.map_scopes([{ name: 'Local', variablesReference: 100 }], group);
+  assert.deepEqual(scopes[0].path, ['Local']);
+  const vars = api.map_variables(
+    [{ name: 'self', value: '{…}', variablesReference: 200 }],
+    scopes[0],
+  );
+  assert.deepEqual(vars[0].path, ['Local', 'self']);
+  const fields = api.map_variables(
+    [{ name: 'field', value: '1', variablesReference: 0 }],
+    vars[0],
+  );
+  assert.deepEqual(fields[0].path, ['Local', 'self', 'field']);
+});
+
+test('B:嵌套变量按完整路径持久化并可再次删除', async () => {
+  const { calls, api } = load({
+    cwd: '/tmp/proj',
+    sessions: () => [{ ...stopped, caps: { dataBreakpoints: true } }],
+    request: (method) => {
+      if (method === 'dataBreakpointInfo') {
+        return { dataId: 'd9', description: 'field', accessTypes: ['write'] };
+      }
+      return {};
+    },
+  });
+  const node = {
+    kind: 'var',
+    label: 'field',
+    path: ['Local', 'self', 'field'],
+    parent_ref: 200,
+  };
+  api.toggle_data_breakpoint(node);
+  await tick();
+  await tick();
+  const info = calls.reqs.find(([m]) => m === 'dataBreakpointInfo');
+  assert.deepEqual(info[1], { variablesReference: 200, name: 'field', frameId: undefined });
+  const spec = api.data_specs_for({ name: 'lldb-dap' })[0];
+  assert.deepEqual(spec.path, ['Local', 'self', 'field']);
+  // 落盘的也是 path（不再写 scope + name）
+  const saved = calls.writes.find(([p]) => String(p).endsWith('.helix/breakpoints.json'));
+  const entry = JSON.parse(saved[1]).find((b) => b.kind === 'data');
+  assert.deepEqual(entry.path, ['Local', 'self', 'field']);
+  assert.equal(entry.scope, undefined);
+  assert.equal(entry.name, undefined);
+
+  // 同一个路径再按一次 ⇒ 删除
+  api.toggle_data_breakpoint(node);
+  await tick();
+  await tick();
+  assert.equal(api.data_specs_for({ name: 'lldb-dap' }).length, 0);
+  assert.equal(api.data_bps_for(1).length, 0);
+});
+
+test('数据断点恢复:嵌套路径逐层解析；失败在 Output 提示', async () => {
+  const store = JSON.stringify([
+    { kind: 'data', adapter: 'lldb-dap', path: ['Local', 'self', 'field'], accessType: 'write' },
+    { kind: 'data', adapter: 'lldb-dap', path: ['Local', 'self', 'missing'], accessType: 'read' },
+    { kind: 'data', adapter: 'lldb-dap', path: ['Global', 'x'], accessType: 'write' },
+  ]);
+  const { calls, api } = load({
+    cfg: { open_on: 'off', max_depth: 0 },
+    cwd: '/tmp/proj',
+    files: { '/tmp/proj/.helix/breakpoints.json': store },
+    sessions: () => [{ ...stopped, caps: { dataBreakpoints: true } }],
+    frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
+    scopes: () => [
+      { name: 'Local', variablesReference: 100 },
+      { name: 'Global', variablesReference: 300 },
+    ],
+    variables: (ref) => {
+      if (ref === 100) return [{ name: 'self', value: '{…}', variablesReference: 200 }];
+      if (ref === 200) return [{ name: 'field', value: '7', variablesReference: 0 }];
+      if (ref === 300) return [{ name: 'x', value: '1', variablesReference: 0 }];
+      return [];
+    },
+    request: (method, params) => {
+      if (method === 'dataBreakpointInfo') {
+        if (params.name === 'field') return { dataId: 'd9', accessTypes: ['write'] };
+        if (params.name === 'x') return { dataId: 'd10', accessTypes: ['write'] };
+      }
+      return {};
+    },
+  });
+  calls.handlers['startup']();
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  await tick();
+  const infos = calls.reqs.filter(([m]) => m === 'dataBreakpointInfo').map(([, p]) => p);
+  assert.deepEqual(
+    infos.find((p) => p.name === 'field'),
+    { variablesReference: 200, name: 'field', frameId: 11 },
+    '嵌套变量应先取父 ref',
+  );
+  assert.deepEqual(
+    infos.find((p) => p.name === 'x'),
+    { variablesReference: 300, name: 'x', frameId: 11 },
+    '同名变量按作用域路径取对 ref',
+  );
+  const set = calls.reqs.find(([m]) => m === 'setDataBreakpoints');
+  assert.deepEqual(set[1], {
+    breakpoints: [
+      { dataId: 'd9', accessType: 'write' },
+      { dataId: 'd10', accessType: 'write' },
+    ],
+  });
+  assert.deepEqual(api.data_bps_for(1)[0].path, ['Local', 'self', 'field']);
+  const skip = api.B.output.find((o) => o.text.includes('跳过 Local.self.missing'));
+  assert.ok(skip, `应有跳过提示: ${JSON.stringify(api.B.output.map((o) => o.text))}`);
+  assert.equal(skip.style, 'error');
+});
+
+test('数据断点恢复:兼容旧 scope + name 格式', async () => {
+  const store = JSON.stringify([
+    { kind: 'data', adapter: 'lldb-dap', scope: 'Local', name: 'x', accessType: 'read' },
+  ]);
+  const { calls, api } = load({
+    cfg: { open_on: 'off', max_depth: 0 },
+    cwd: '/tmp/proj',
+    files: { '/tmp/proj/.helix/breakpoints.json': store },
+    sessions: () => [{ ...stopped, caps: { dataBreakpoints: true } }],
+    frames: () => [{ id: 11, name: 'main', source: '/tmp/m.c', line: 3, column: 0 }],
+    scopes: () => [{ name: 'Local', variablesReference: 100 }],
+    variables: () => [{ name: 'x', value: '1', variablesReference: 0 }],
+    request: (method) => {
+      if (method === 'dataBreakpointInfo') return { dataId: 'd1', accessTypes: ['write'] };
+      return {};
+    },
+  });
+  calls.handlers['startup']();
+  calls.handlers['dap-stopped']();
+  await tick();
+  await tick();
+  await tick();
+  const info = calls.reqs.find(([m]) => m === 'dataBreakpointInfo');
+  assert.deepEqual(info[1], { variablesReference: 100, name: 'x', frameId: 11 });
+  const set = calls.reqs.find(([m]) => m === 'setDataBreakpoints');
+  assert.deepEqual(set[1], { breakpoints: [{ dataId: 'd1', accessType: 'read' }] });
+  assert.deepEqual(api.data_bps_for(1)[0].path, ['Local', 'x']);
+});
+
 test('M/L:已加载模块与源码走 Picker（caps 门控）', async () => {
   const { calls, api } = load({
     cfg: { open_on: 'off' },

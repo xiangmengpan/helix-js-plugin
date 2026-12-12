@@ -124,7 +124,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | `Tab` / `S-Tab` | Call Stack / Variables / Watch section 间跳转 |
 | `Enter` | 展开节点；选中别的会话 = **切过去** |
 | `w` / `W` | 加监视（单行有选中文本则预填）/ 清空监视 |
-| `B` | 给选中的变量加/删数据断点（`dataBreakpointInfo` + `setDataBreakpoints`；adapter 支持时） |
+| `B` | 给选中的变量加/删数据断点（`dataBreakpointInfo` + `setDataBreakpoints`；adapter 支持时；嵌套变量按完整路径持久化） |
 | `M` | 查看已加载模块（`modules`；adapter 支持时） |
 | `L` | 查看已加载源码（`loadedSources`；adapter 支持时） |
 | `d` | 删掉当前这条监视 |
@@ -360,7 +360,7 @@ helix.setup({
 | `labels` | `"en"` | 分组名语言：`en`（Watches/Locals/Globals…）或 `"zh-CN"`（监视/局部/全局…） |
 | `locals_summary` | `false` | 树顶那行 `a=2 b=3` 摘要（展开 Locals 就有同样信息） |
 | `persist_watches` | **`false`** | 默认**不跨重启**（每次开 hx 都是干净的）。开成 `true` 才按工作区落盘 `dapui-watches-<工作区 slug>` |
-| `persist_breakpoints` | `true` | 把断点（含条件/命中/日志/启用状态）存到工作区 `.helix/breakpoints.json`；加载在 startup / 会话创建时 |
+| `persist_breakpoints` | `true` | 把断点（含条件/命中/日志/启用状态、数据断点的变量路径）存到工作区 `.helix/breakpoints.json`；加载在 startup / 会话创建时 |
 | `persist_layout` | `true` | 把布局 preset、`panel_size`、`bottom_size`、`bottom_page` 存到工作区 `.helix/dapui-layout.json`，下次调试自动恢复 |
 | `status_style` | `"full"` | 状态栏调试段：`full`=文件:行 函数 · 线程 · 原因 / `compact`=会话+线程 |
 | `just_my_code` | `false` | 单步时**跳过不在工作区**的源码（std/core/系统库）：落到工作区外就自动 `stepOut`，最多 12 跳；断点/异常停在库里不受影响 |

@@ -432,7 +432,7 @@ const RO = { applied: false };
 
 /** 数据断点：按会话 id 存（`setDataBreakpoints` 每次替换整张表）。 */
 const DATA_BPS = new Map();
-/** 数据断点的持久化描述：adapter + 作用域名 + 变量名 + accessType。 */
+/** 数据断点的持久化描述：adapter + 变量路径 + accessType。 */
 const DATA_BP_SPECS = [];
 
 function data_specs_for(session) {
@@ -440,40 +440,115 @@ function data_specs_for(session) {
   return DATA_BP_SPECS.filter((s) => !s.adapter || s.adapter === session.name);
 }
 
-/** 新停止后按表达式重新解析 dataId（dataId 不跨会话/重启稳定）。 */
+/** 规格里的变量路径。旧文件只有 `scope + name` ⇒ 回退成两段路径。 */
+function data_spec_path(spec) {
+  if (spec && Array.isArray(spec.path) && spec.path.length > 0) {
+    return spec.path.map(String);
+  }
+  const path = [];
+  if (spec && spec.scope) path.push(String(spec.scope));
+  if (spec && spec.name) path.push(String(spec.name));
+  return path;
+}
+
+function same_path(a, b) {
+  return (
+    Array.isArray(a) &&
+    Array.isArray(b) &&
+    a.length === b.length &&
+    a.every((seg, i) => seg === b[i])
+  );
+}
+
+/** 在某个 variablesReference 下按名字找直接子项（支持分页；找不到 ⇒ null）。 */
+function find_variable_ref(ref, name) {
+  let start = 0;
+  let prevFirst = null;
+  const scan = () =>
+    helix.dap.variables(ref, undefined, start, VAR_PAGE).then((vars) => {
+      const list = vars || [];
+      const hit = list.find((v) => String(v.name) === name);
+      if (hit) return hit;
+      if (list.length !== VAR_PAGE) return null;
+      // adapter 不认分页时会原地返回同一页 ⇒ 别一路翻到上限
+      const first = list[0] ? String(list[0].name) : "";
+      if (first === prevFirst) return null;
+      prevFirst = first;
+      start += VAR_PAGE;
+      if (start >= VAR_PAGE * VAR_MAX_PAGES) return null;
+      return scan();
+    });
+  return scan();
+}
+
+function data_bp_skip(sid, path, reason) {
+  output_push(`[data-breakpoint] 跳过 ${path.join(".")}（${reason}）`, "error", sid);
+}
+
+/** 新停止后按变量路径重新解析 dataId（dataId 不跨会话/重启稳定）。 */
 function restore_data_breakpoints(session) {
   if (!session || !T.ctx || !T.ctx.frame) return;
   const specs = data_specs_for(session);
   if (specs.length === 0) return;
+  const sid = session.id;
+  const frame = T.ctx.frame;
   helix.dap
-    .scopes(T.ctx.frame)
+    .scopes(frame)
     .then(async (scopes) => {
       const list = [];
       for (const s of specs) {
-        const scope = (scopes || []).find(
-          (sc) => String(sc.raw_name || sc.name || "") === s.scope,
-        );
-        if (!scope) continue;
-        try {
-          const info = await helix.dap.request("dataBreakpointInfo", {
-            variablesReference: scope.variablesReference,
-            name: s.name,
-            frameId: T.ctx && T.ctx.frame,
-          });
-          if (info && info.dataId) {
-            list.push({
-              dataId: info.dataId,
-              accessType: s.accessType,
-              name: s.name,
-              description: info.description || "",
-            });
-          }
-        } catch (e) {
-          /* 变量已不存在/作用域不同：跳过 */
+        const path = data_spec_path(s);
+        if (path.length < 2) {
+          data_bp_skip(sid, path, "缺少变量路径");
+          continue;
         }
+        const scope = (scopes || []).find(
+          (sc) => String(sc.raw_name || sc.name || "") === path[0],
+        );
+        if (!scope) {
+          data_bp_skip(sid, path, "作用域不存在");
+          continue;
+        }
+        let ref = scope.variablesReference;
+        let missing = null;
+        for (let i = 1; i < path.length - 1; i += 1) {
+          const child = await find_variable_ref(ref, path[i]).catch(() => null);
+          if (!child) {
+            missing = path.slice(0, i + 1).join(".");
+            break;
+          }
+          ref = child.variablesReference;
+        }
+        if (missing) {
+          data_bp_skip(sid, path, `变量不存在（${missing}）`);
+          continue;
+        }
+        const name = path[path.length - 1];
+        let info = null;
+        try {
+          info = await helix.dap.request("dataBreakpointInfo", {
+            variablesReference: ref,
+            name,
+            frameId: frame,
+          });
+        } catch (e) {
+          data_bp_skip(sid, path, err_msg(e));
+          continue;
+        }
+        if (!info || !info.dataId) {
+          data_bp_skip(sid, path, "adapter 无法解析这个变量");
+          continue;
+        }
+        list.push({
+          dataId: info.dataId,
+          accessType: s.accessType,
+          name,
+          path,
+          description: info.description || "",
+        });
       }
       if (list.length === 0) return;
-      DATA_BPS.set(session.id, list);
+      DATA_BPS.set(sid, list);
       await helix.dap.request("setDataBreakpoints", {
         breakpoints: list.map((b) => ({ dataId: b.dataId, accessType: b.accessType })),
       });
@@ -1064,6 +1139,8 @@ function map_scopes(scopes, parent) {
       kind: "scope",
       // 原始名留着：`locals_summary`/内联值要按 `Locals` 找这个作用域（标签可能被翻译）
       raw_name: sc.name,
+      // 数据断点持久化路径的第一段
+      path: [String(sc.name || "")],
       label: scope_label(sc.name),
       value: "",
       hint: sc.expensive ? L().expensive : "",
@@ -1109,6 +1186,11 @@ function map_variables(vars, parent) {
     parent_ref: parent.ref,
     // 所属作用域（数据断点持久化后按作用域重新解析）
     scope_name: parent.scope_name || parent.raw_name || parent.label || "",
+    // 数据断点路径：作用域 → 逐层变量名（嵌套变量也能在重启后恢复）
+    path: (Array.isArray(parent.path) && parent.path.length > 0
+      ? parent.path
+      : [parent.scope_name || parent.raw_name || parent.label || ""]
+    ).concat(String(v.name)),
     expandable: (v.variablesReference || 0) > 0,
     expanded: false,
   }));
@@ -1770,6 +1852,9 @@ function toggle_data_breakpoint(node) {
   if (!(session.caps && session.caps.dataBreakpoints)) {
     return say("这个 adapter 不支持数据断点");
   }
+  const path =
+    Array.isArray(node.path) && node.path.length > 1 ? node.path.map(String) : null;
+  if (!path) return say("请选中变量树里的变量（监视变量不支持数据断点）");
   const sid = session.id;
   const frame = T.ctx && T.ctx.frame !== undefined && T.ctx.frame !== null ? T.ctx.frame : undefined;
   helix.dap
@@ -1787,9 +1872,8 @@ function toggle_data_breakpoint(node) {
       const idx = list.findIndex((b) => b.dataId === info.dataId);
       if (idx >= 0) {
         const removed = list.splice(idx, 1)[0];
-        const scope = node.scope_name || "";
         const at = DATA_BP_SPECS.findIndex(
-          (s) => s.adapter === session.name && s.name === node.label && s.scope === scope,
+          (s) => s.adapter === session.name && same_path(data_spec_path(s), path),
         );
         if (at >= 0) DATA_BP_SPECS.splice(at, 1);
         breakpoints_save();
@@ -1801,19 +1885,20 @@ function toggle_data_breakpoint(node) {
       );
       const add = (accessType) => {
         if (!active_session() || active_session().id !== sid) return say("会话已切换，忽略");
+        const name = path[path.length - 1];
         list.push({
           dataId: info.dataId,
           accessType,
-          name: node.label,
+          name,
+          path,
           description: info.description || "",
         });
-        const scope = node.scope_name || "";
         if (
           !DATA_BP_SPECS.some(
-            (s) => s.adapter === session.name && s.name === node.label && s.scope === scope,
+            (s) => s.adapter === session.name && same_path(data_spec_path(s), path),
           )
         ) {
-          DATA_BP_SPECS.push({ adapter: session.name, scope, name: node.label, accessType });
+          DATA_BP_SPECS.push({ adapter: session.name, path, name, accessType });
         }
         breakpoints_save();
         data_bp_apply(sid, list, `数据断点: ${node.label} (${accessType})`);
@@ -2437,11 +2522,12 @@ function breakpoints_save() {
     }
     for (const name of FN_BPS_LEGACY) list.push({ kind: "function", name });
     for (const s of DATA_BP_SPECS) {
+      const path = data_spec_path(s);
+      if (path.length < 2) continue;
       list.push({
         kind: "data",
         adapter: s.adapter,
-        scope: s.scope,
-        name: s.name,
+        path,
         accessType: s.accessType,
       });
     }
@@ -2476,12 +2562,18 @@ function breakpoints_load() {
     for (const b of list || []) {
       if (!b) continue;
       if (b.kind === "data") {
-        const name = String(b.name || "").trim();
-        if (!name) continue;
+        let path = Array.isArray(b.path) ? b.path.map(String).filter(Boolean) : [];
+        if (path.length === 0) {
+          // 旧格式：scope + name ⇒ 两段路径
+          const name = String(b.name || "").trim();
+          if (b.scope) path.push(String(b.scope));
+          if (name) path.push(name);
+        }
+        if (path.length < 2) continue;
         DATA_BP_SPECS.push({
           adapter: b.adapter || "",
-          scope: b.scope || "",
-          name,
+          path,
+          name: path[path.length - 1],
           accessType: b.accessType || "write",
         });
         continue;
@@ -2537,6 +2629,7 @@ function bp_list() {
     kind: "data",
     path: "(data)",
     name: b.name,
+    var_path: b.path || [],
     dataId: b.dataId,
     accessType: b.accessType,
     line: i,
@@ -2901,7 +2994,9 @@ function key_breakpoints(key) {
         const at = list.findIndex((x) => x.dataId === b.dataId);
         if (at >= 0) list.splice(at, 1);
         const spec = DATA_BP_SPECS.findIndex(
-          (x) => x.adapter === (active_session() || {}).name && x.name === b.name,
+          (x) =>
+            x.adapter === (active_session() || {}).name &&
+            same_path(data_spec_path(x), b.var_path),
         );
         if (spec >= 0) DATA_BP_SPECS.splice(spec, 1);
         breakpoints_save();
@@ -2944,7 +3039,9 @@ function key_breakpoints(key) {
             if (!item) return say("数据断点已不存在");
             item.accessType = accessType;
             const spec = DATA_BP_SPECS.find(
-              (s) => s.adapter === (active_session() || {}).name && s.name === b.name,
+              (s) =>
+                s.adapter === (active_session() || {}).name &&
+                same_path(data_spec_path(s), b.var_path),
             );
             if (spec) spec.accessType = accessType;
             breakpoints_save();
