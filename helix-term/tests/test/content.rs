@@ -164,6 +164,118 @@ async fn terminal_pane_x_hides_and_menu_restores() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn hidden_panel_restores_original_side_and_ratio() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("slot.txt");
+    std::fs::write(&file, "slot\n")?;
+    let plugin_path = dir.path().join("panel-left.js");
+    std::fs::write(
+        &plugin_path,
+        r#"
+        helix.register_command("panel-left", () => {
+            helix.open_panel({ side: "left", size: 20, render: () => ["left panel"] });
+        });
+        "#,
+    )?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", plugin_path.display()),
+    )
+    .await?;
+    pump(&mut app, ":panel-left<ret>").await?;
+
+    let panel = app.compositor.layout_tree().active();
+    assert_ne!(panel, 0, "面板应成为活动 pane");
+    let before = app.compositor.layout_tree().dump().tree;
+    assert_eq!(before["type"], "split");
+    assert_eq!(before["dir"], "h");
+    assert_eq!(before["first"]["id"].as_u64(), Some(panel), "面板在左侧");
+
+    // 隐藏后焦点回主编辑器，再恢复必须回到左侧的原比例槽位。
+    pump(&mut app, "<C-p>x").await?;
+    let hidden = app.compositor.layout_tree().hidden_content_ids();
+    assert_eq!(hidden.len(), 1, "面板应进入隐藏内容表");
+    app.compositor
+        .restore_hidden_content(hidden[0], &mut app.editor, None);
+
+    let active = app.compositor.layout_tree().active();
+    let after = app.compositor.layout_tree().dump().tree;
+    assert_eq!(after["type"], "split", "恢复后应重新形成左右布局");
+    assert_eq!(after["dir"], "h");
+    assert_eq!(
+        after["first"]["id"].as_u64(),
+        Some(active),
+        "恢复的面板应回到左侧，而不是主编辑器右边"
+    );
+    let before_ratio = before["ratio"].as_f64().unwrap_or_default();
+    let after_ratio = after["ratio"].as_f64().unwrap_or_default();
+    assert!(
+        (before_ratio - after_ratio).abs() < 0.01,
+        "恢复后应保留原比例: before={before_ratio}, after={after_ratio}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hidden_bottom_panel_restores_as_dock() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("dock.txt");
+    std::fs::write(&file, "dock\n")?;
+    let plugin_path = dir.path().join("panel-bottom.js");
+    std::fs::write(
+        &plugin_path,
+        r#"
+        helix.register_command("panel-bottom", () => {
+            helix.open_panel({ side: "bottom", rail: true, size: 10, render: () => ["bottom panel"] });
+        });
+        "#,
+    )?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", plugin_path.display()),
+    )
+    .await?;
+    pump(&mut app, ":panel-bottom<ret>").await?;
+
+    let panel = app.compositor.layout_tree().active();
+    assert_ne!(panel, 0, "底部面板应成为活动 pane");
+    assert!(app.compositor.layout_tree().is_dock(panel));
+    let before = app.compositor.layout_tree().dump().tree;
+    assert_eq!(before["type"], "split");
+    assert_eq!(before["dir"], "v");
+    assert_eq!(before["second"]["id"].as_u64(), Some(panel), "面板在下半");
+
+    pump(&mut app, "<C-p>x").await?;
+    let hidden = app.compositor.layout_tree().hidden_content_ids();
+    assert_eq!(hidden.len(), 1);
+    app.compositor
+        .restore_hidden_content(hidden[0], &mut app.editor, None);
+
+    let active = app.compositor.layout_tree().active();
+    let after = app.compositor.layout_tree().dump().tree;
+    assert_eq!(after["type"], "split", "恢复后应重新形成上下布局");
+    assert_eq!(after["dir"], "v");
+    assert_eq!(
+        after["second"]["id"].as_u64(),
+        Some(active),
+        "恢复的面板应回到下半，而不是主编辑器右边"
+    );
+    assert!(
+        app.compositor.layout_tree().is_dock(active),
+        "恢复后应重新标记为 dock"
+    );
+    let before_ratio = before["ratio"].as_f64().unwrap_or_default();
+    let after_ratio = after["ratio"].as_f64().unwrap_or_default();
+    assert!(
+        (before_ratio - after_ratio).abs() < 0.01,
+        "恢复后应保留原比例: before={before_ratio}, after={after_ratio}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn provider_key_and_menu_are_dynamic() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("provider.txt");

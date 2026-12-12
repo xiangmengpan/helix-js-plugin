@@ -2013,6 +2013,35 @@ impl Compositor {
             editor.set_status("buffer 内容请在 bufferline / C-w b 中处理");
             return;
         }
+        // 优先按 `C-w x` 隐藏时记录的原槽位恢复：兄弟节点、方向、side、比例。
+        // 这样隐藏的右侧面板不会跑到主编辑器右边，左侧/上方也不会被翻转。
+        if let Some(slot) = self.main_tree.hidden_slot(id) {
+            if self.main_tree.node_kind(slot.sibling).is_some() {
+                let restored = self.main_tree.split_at_group(
+                    Some(slot.sibling),
+                    slot.dir,
+                    slot.new_first,
+                    slot.ratio,
+                    Box::new(crate::ui::placeholder::ContentPlaceholder),
+                );
+                if let Some(new_pane) = restored {
+                    self.main_tree.take_hidden_slot(id);
+                    // 占位组件只用于让 split_at_group 分配 pane；立即换成真实内容。
+                    self.main_tree.replace_content(new_pane, id, true);
+                    if slot.dock {
+                        self.main_tree.set_dock(Some(new_pane));
+                    }
+                    self.main_tree.focus(new_pane);
+                    self.sync_editor_focus(editor);
+                    self.emit_content_event(editor, js.as_deref_mut(), "content-open", id);
+                    self.sync_layout_cache(js);
+                    return;
+                }
+            }
+            // 兄弟节点已经不在树里（被关闭/移动）⇒ 丢弃失效槽位，走回退。
+            self.main_tree.take_hidden_slot(id);
+        }
+
         let active = self.main_tree.active();
         let created = active == 0;
         let pane = if created {

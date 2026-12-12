@@ -15,6 +15,24 @@ pub enum SplitDir {
     V,
 }
 
+/// 隐藏 pane 在布局树里的原始槽位。
+///
+/// `C-w x` 会把 pane 从树里摘掉（`prune`），如果只保留内容 id，恢复时只能
+/// "在主 pane 旁边新开一个"，原来的左右/上下位置与比例就丢了。这里在 detach
+/// 前记住兄弟节点、方向、side 与父 split 的比例，恢复时按原槽位重建。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HiddenSlot {
+    /// 原父 split 的兄弟节点（叶子或组）。恢复时以它为锚切分。
+    pub sibling: u64,
+    pub dir: SplitDir,
+    /// 隐藏的 pane 原来是 first（左/上）还是 second（右/下）。
+    pub new_first: bool,
+    /// 原父 split 的 ratio（first 占比）。
+    pub ratio: f32,
+    /// 原来是底部 dock 叶（恢复后要重新标记 `dock`）。
+    pub dock: bool,
+}
+
 #[derive(Debug)]
 pub enum LayoutNode {
     Split {
@@ -95,6 +113,8 @@ pub struct LayoutTree {
     /// rail(侧栏轨道)叶子:恒为 root 的直接子叶(H 分屏边缘侧,占全高)。
     /// 不参与分裂/换位/最小化/放大等窗口操作;窗口操作只发生在 main 子树。
     rail: Option<u64>,
+    /// 被 `C-w x` 隐藏的 pane 原槽位（按内容 id）。
+    hidden_slots: std::collections::HashMap<ContentId, HiddenSlot>,
     /// 另一个 workspace（当前不在本树里）的 BufferLeaf view。
     ///
     /// 双布局树时两棵树共享 `editor.tree`：非 active 树的 BufferLeaf view 仍存在，
@@ -289,6 +309,7 @@ impl Default for LayoutTree {
             fixed: Default::default(),
             dock: None,
             rail: None,
+            hidden_slots: Default::default(),
             external_claimed: Vec::new(),
             leaf_rects: Default::default(),
             group_rects: Default::default(),
@@ -348,6 +369,11 @@ impl LayoutTree {
     /// 这个叶是不是"底部停靠"。
     pub fn is_dock(&self, id: u64) -> bool {
         self.dock == Some(id)
+    }
+
+    /// 恢复隐藏的 dock 叶后，把它重新标记为 dock。
+    pub fn set_dock(&mut self, id: Option<u64>) {
+        self.dock = id;
     }
 
     /// 把组件注册为 rail(贴 root 边缘):先取除旧 rail(若有),再把当前 root 包成 main 子树。
@@ -820,6 +846,7 @@ impl LayoutTree {
     /// 移除 pane 的内容映射并销毁内容（组件 Drop 随之关闭终端/面板）。
     fn remove_content_of(&mut self, pane: u64) -> Option<ContentEntry> {
         let id = self.pane_content.remove(&pane)?;
+        self.hidden_slots.remove(&id);
         self.contents.remove(id)
     }
 
@@ -857,6 +884,7 @@ impl LayoutTree {
                 return None;
             }
             if destroy_old {
+                self.hidden_slots.remove(&old);
                 self.contents.remove(old);
                 return None;
             }
@@ -868,6 +896,7 @@ impl LayoutTree {
     /// 销毁一个内容；若它正被 pane 挂着，同时摘掉映射。
     pub fn remove_content(&mut self, id: ContentId) -> Option<ContentEntry> {
         self.pane_content.retain(|_, cid| *cid != id);
+        self.hidden_slots.remove(&id);
         self.contents.remove(id)
     }
 
@@ -923,6 +952,16 @@ impl LayoutTree {
     /// 当前未被任何 pane 挂载的内容 id。
     pub fn hidden_content_ids(&self) -> Vec<ContentId> {
         self.contents.hidden(&self.pane_content)
+    }
+
+    /// 隐藏内容的原布局槽位（用于恢复；不删除）。
+    pub fn hidden_slot(&self, id: ContentId) -> Option<HiddenSlot> {
+        self.hidden_slots.get(&id).copied()
+    }
+
+    /// 取走隐藏内容的原布局槽位（恢复成功后调用）。
+    pub fn take_hidden_slot(&mut self, id: ContentId) -> Option<HiddenSlot> {
+        self.hidden_slots.remove(&id)
     }
 
     /// 某叶子的组件类型名(取末段,如 `PluginTerminal`/`PluginPanel`/`EditorView`)。
@@ -1052,6 +1091,7 @@ impl LayoutTree {
         let Some(content) = self.detach_pane(id) else {
             return false;
         };
+        self.hidden_slots.remove(&content);
         self.contents.remove(content);
         true
     }
@@ -1062,7 +1102,27 @@ impl LayoutTree {
         if id == 0 || self.fixed.contains(&id) || self.rail == Some(id) {
             return None;
         }
+        // 浮动/堆叠/最小化的"恢复"语义与普通平铺叶不同：先不记录槽位，
+        // 走原来的回退路径，避免恢复出错误几何；dock 仍记录，恢复后重新标记。
+        let mut slot = find_hidden_slot(&self.root, id);
+        if let Some(slot) = slot.as_mut() {
+            slot.dock = self.dock == Some(id);
+        }
+        let capture_slot = slot.is_some()
+            && !self.floats.iter().any(|f| f.id == id)
+            && !self.stacks.values().any(|g| g.members.contains(&id))
+            && !self
+                .minimized
+                .iter()
+                .any(|m| *m == id || self.node_contains(*m, id))
+            && self.zoomed != Some(id);
         let content = self.pane_content.remove(&id)?;
+        self.hidden_slots.remove(&content);
+        if capture_slot {
+            if let Some(slot) = slot {
+                self.hidden_slots.insert(content, slot);
+            }
+        }
         prune(&mut self.root, id);
         if self.active == id {
             self.active = 0;
@@ -2699,6 +2759,43 @@ fn adjust_ratio(node: &mut LayoutNode, target: u64, ratio: f32) {
     }
 }
 
+/// 找 target 叶子的父 Split，生成它的隐藏槽位。
+/// target 不是任何 Split 的直接子叶（根叶 / 不存在）⇒ None。
+fn find_hidden_slot(node: &LayoutNode, target: u64) -> Option<HiddenSlot> {
+    match node {
+        LayoutNode::Leaf { .. } => None,
+        LayoutNode::Split {
+            dir,
+            ratio,
+            first,
+            second,
+            ..
+        } => {
+            let first_is_target = matches!(&**first, LayoutNode::Leaf { id } if *id == target);
+            let second_is_target = matches!(&**second, LayoutNode::Leaf { id } if *id == target);
+            if first_is_target {
+                Some(HiddenSlot {
+                    sibling: node_id(second),
+                    dir: *dir,
+                    new_first: true,
+                    ratio: *ratio,
+                    dock: false,
+                })
+            } else if second_is_target {
+                Some(HiddenSlot {
+                    sibling: node_id(first),
+                    dir: *dir,
+                    new_first: false,
+                    ratio: *ratio,
+                    dock: false,
+                })
+            } else {
+                find_hidden_slot(first, target).or_else(|| find_hidden_slot(second, target))
+            }
+        }
+    }
+}
+
 /// 从树中剪除目标叶子：其父 Split 收缩为兄弟子树。返回 true 表示该节点整体应被移除。
 fn prune(node: &mut LayoutNode, target: u64) -> bool {
     match node {
@@ -3385,6 +3482,132 @@ mod tests {
             &tree.layout_skip_ids(),
         );
         assert_eq!(rects.len(), 2, "恢复后回到原分割");
+    }
+}
+
+// ---- 隐藏槽位单元测试 ----
+
+#[cfg(test)]
+mod hidden_slot_tests {
+    use super::*;
+    use crate::ui::plugin_terminal::PluginTerminal;
+
+    fn term(n: u64) -> Box<dyn Component> {
+        Box::new(PluginTerminal::new(n, n, 80))
+    }
+
+    #[test]
+    fn detach_records_first_side_and_restore_reuses_it() {
+        let mut tree = LayoutTree::default();
+        tree.set_editor(term(0));
+        // 面板在左侧：root = H(first=panel, second=editor)
+        let panel = tree.split_side(0, SplitDir::H, true, term(1)).unwrap();
+        let content = tree.detach_pane(panel).unwrap();
+
+        let slot = tree.hidden_slot(content).expect("平铺叶应记录槽位");
+        assert_eq!(slot.sibling, 0);
+        assert_eq!(slot.dir, SplitDir::H);
+        assert!(slot.new_first, "面板原来在 first（左）侧");
+        assert!((slot.ratio - 0.5).abs() < f32::EPSILON);
+
+        // 按槽位恢复：应回到左侧，而不是主编辑器右边
+        let restored = tree
+            .split_at_group(
+                Some(slot.sibling),
+                slot.dir,
+                slot.new_first,
+                slot.ratio,
+                term(2),
+            )
+            .unwrap();
+        tree.take_hidden_slot(content);
+        assert_eq!(tree.leaf_ids(), vec![restored, 0]);
+        match &tree.root {
+            LayoutNode::Split {
+                dir, ratio, first, ..
+            } => {
+                assert_eq!(*dir, SplitDir::H);
+                assert!((ratio - 0.5).abs() < f32::EPSILON);
+                assert_eq!(node_id(first), restored, "恢复的 pane 应回到 first（左）");
+            }
+            _ => panic!("恢复后 root 应为 H Split"),
+        }
+    }
+
+    #[test]
+    fn destroying_hidden_content_clears_slot() {
+        let mut tree = LayoutTree::default();
+        tree.set_editor(term(0));
+        let panel = tree.split_side(0, SplitDir::H, false, term(1)).unwrap();
+        let content = tree.detach_pane(panel).unwrap();
+        assert!(tree.hidden_slot(content).is_some());
+        tree.remove_content(content);
+        assert!(
+            tree.hidden_slot(content).is_none(),
+            "销毁隐藏内容后槽位必须清理"
+        );
+    }
+
+    #[test]
+    fn detach_records_dock_and_restore_can_reclaim_it() {
+        let mut tree = LayoutTree::default();
+        tree.set_editor(term(0));
+        let dock = tree.register_dock_bottom(term(1), 0.25);
+        let content = tree.detach_pane(dock).unwrap();
+        let slot = tree.hidden_slot(content).expect("dock 叶应记录槽位");
+        assert!(slot.dock, "应标记为 dock");
+        assert_eq!(slot.dir, SplitDir::V);
+        assert!(!slot.new_first, "dock 在下半");
+
+        let restored = tree
+            .split_at_group(
+                Some(slot.sibling),
+                slot.dir,
+                slot.new_first,
+                slot.ratio,
+                term(2),
+            )
+            .unwrap();
+        if slot.dock {
+            tree.set_dock(Some(restored));
+        }
+        assert!(tree.is_dock(restored), "恢复后重新标记为 dock");
+        assert_eq!(tree.leaf_ids(), vec![0, restored]);
+    }
+
+    #[test]
+    fn detach_records_ratio_and_second_side() {
+        let mut tree = LayoutTree::default();
+        tree.set_editor(term(0));
+        // root = H(first=editor, second=panel)，比例 0.7
+        let panel = tree
+            .split_at_group(None, SplitDir::H, false, 0.7, term(1))
+            .unwrap();
+        let content = tree.detach_pane(panel).unwrap();
+        let slot = tree.hidden_slot(content).expect("平铺叶应记录槽位");
+        assert_eq!(slot.sibling, 0);
+        assert!(!slot.new_first, "面板原来在 second（右）侧");
+        assert!((slot.ratio - 0.7).abs() < f32::EPSILON);
+
+        let restored = tree
+            .split_at_group(
+                Some(slot.sibling),
+                slot.dir,
+                slot.new_first,
+                slot.ratio,
+                term(2),
+            )
+            .unwrap();
+        match &tree.root {
+            LayoutNode::Split {
+                dir, ratio, second, ..
+            } => {
+                assert_eq!(*dir, SplitDir::H);
+                assert!((ratio - 0.7).abs() < f32::EPSILON, "比例应保留");
+                assert_eq!(node_id(second), restored, "恢复的 pane 应在 second（右）");
+            }
+            _ => panic!("恢复后 root 应为 H Split"),
+        }
     }
 }
 
