@@ -346,6 +346,34 @@ const T = {
   epoch: 0,
 };
 
+/** 函数断点按 adapter 隔离（同名 adapter 的多会话共享同一张表）。 */
+const FN_BPS_BY_ADAPTER = new Map();
+/** 异常过滤器选择按会话隔离（adapter 自己记住实际状态，这里只恢复 UI）。 */
+const EX_FILTERS_BY_SESSION = new Map();
+/** 旧版全局文件没有 `adapter` 字段：归第一个建立的会话。 */
+const FN_BPS_LEGACY = T.fnBreakpoints;
+
+/** 当前会话的函数断点列表（`T.fnBreakpoints` 只是视图）。 */
+function fn_session_key(session) {
+  return session && session.name ? String(session.name) : "default";
+}
+
+function sync_fn_breakpoints() {
+  const session = active_session();
+  if (!session) {
+    T.fnBreakpoints = FN_BPS_LEGACY;
+    return;
+  }
+  const key = fn_session_key(session);
+  if (!FN_BPS_BY_ADAPTER.has(key)) {
+    const seed = FN_BPS_LEGACY.slice();
+    FN_BPS_BY_ADAPTER.set(key, seed);
+    // 旧文件无 adapter：只归第一个会话，避免每次换 adapter 都重复推。
+    FN_BPS_LEGACY.length = 0;
+  }
+  T.fnBreakpoints = FN_BPS_BY_ADAPTER.get(key);
+}
+
 /** 面板是否由我们自动打开（终止/退出时负责关掉，别留一个空树）。 */
 const AUTO = { tree: false, bottom: false };
 
@@ -1788,7 +1816,11 @@ function key_tree(key, doc) {
       if (node && node.session && T.ctx && node.session !== T.ctx.id) {
         helix.dap
           .switch_session(node.session)
-          .then(() => load_roots())
+          .then(() => {
+            sync_fn_breakpoints();
+            send_function_breakpoints(true);
+            load_roots();
+          })
           .catch((e) => say("切会话失败: " + err_msg(e)));
         return "handled";
       }
@@ -2282,7 +2314,10 @@ function breakpoints_save() {
       log: b.log || null,
       enabled: b.enabled !== false,
     }));
-    for (const name of T.fnBreakpoints) list.push({ kind: "function", name });
+    for (const [adapter, names] of FN_BPS_BY_ADAPTER) {
+      for (const name of names) list.push({ kind: "function", name, adapter });
+    }
+    for (const name of FN_BPS_LEGACY) list.push({ kind: "function", name });
     helix.write_file(path, JSON.stringify(list, null, 2) + "\n");
   } catch (e) {
     /* 只读工作区/权限不足：静默，别打断调试 */
@@ -2315,7 +2350,16 @@ function breakpoints_load() {
       if (!b) continue;
       if (b.kind === "function") {
         const name = String(b.name || "").trim();
-        if (name && !T.fnBreakpoints.includes(name)) T.fnBreakpoints.push(name);
+        if (!name) continue;
+        const adapter = b.adapter ? String(b.adapter) : "";
+        let list;
+        if (adapter) {
+          if (!FN_BPS_BY_ADAPTER.has(adapter)) FN_BPS_BY_ADAPTER.set(adapter, []);
+          list = FN_BPS_BY_ADAPTER.get(adapter);
+        } else {
+          list = FN_BPS_LEGACY;
+        }
+        if (!list.includes(name)) list.push(name);
         continue;
       }
       if (typeof b.path !== "string") continue;
@@ -2685,12 +2729,16 @@ function key_breakpoints(key) {
       const session = active_session();
       const filters = (session && session.filters) || [];
       if (filters.length === 0) return say("这个 adapter 没有异常断点过滤器");
-      const enabled = new Set(filters.filter((f) => f.default).map((f) => f.filter));
+      const saved = EX_FILTERS_BY_SESSION.get(session.id);
+      const enabled = new Set(
+        saved || filters.filter((f) => f.default).map((f) => f.filter),
+      );
       ask_multi(
         `异常断点（会话 #${session.id}）`,
         filters.map((f) => ({ label: f.label || f.filter, value: f.filter })),
         enabled,
         (picked) => {
+          EX_FILTERS_BY_SESSION.set(session.id, picked.slice());
           helix.dap
             .set_exception_breakpoints(picked)
             .then(() => say(`异常断点: ${picked.length ? picked.join(", ") : "全部关闭"}`))
@@ -2721,7 +2769,8 @@ function key_breakpoints(key) {
         return "handled";
       }
       if (b.kind === "function") {
-        T.fnBreakpoints = T.fnBreakpoints.filter((n) => n !== b.name);
+        const at = T.fnBreakpoints.indexOf(b.name);
+        if (at >= 0) T.fnBreakpoints.splice(at, 1);
         breakpoints_save();
         send_function_breakpoints(true);
         const left = bp_list().length;
@@ -3249,8 +3298,11 @@ helix.on("dap-session", (payload) => {
   breakpoints_load();
   layout_load();
   if (!payload || payload.kind !== "created") return;
-  // 新会话（含重启复用 id）：旧会话的数据断点表已失效。
-  if (payload.id !== undefined && payload.id !== null) DATA_BPS.delete(payload.id);
+  // 新会话（含重启复用 id）：旧会话的数据断点/异常过滤器状态已失效。
+  if (payload.id !== undefined && payload.id !== null) {
+    DATA_BPS.delete(payload.id);
+    EX_FILTERS_BY_SESSION.delete(payload.id);
+  }
   // 只清这个会话自己的旧输出（id 可能被 adapter 复用）；别的会话和全局构建输出留着。
   const sid = payload.id || 0;
   B.output = B.output.filter((e) => e.sid !== sid);
@@ -3258,7 +3310,10 @@ helix.on("dap-session", (payload) => {
     if (Number(key.slice(0, key.indexOf(":"))) === sid) OUT_PARTIAL.delete(key);
   }
   // open_on = "start"：会话一创建就把调试布局展开，显示 running 状态。
-  if (payload.kind === "created") send_function_breakpoints();
+  if (payload.kind === "created") {
+    sync_fn_breakpoints();
+    send_function_breakpoints();
+  }
   if (cfg().open_on === "start" && in_debug_workspace()) {
     const opened = apply_layout(true);
     if (opened && cfg().focus_on_auto_open !== true) focus_editor();
@@ -3348,7 +3403,10 @@ helix.on("dap-continued", (payload) => {
 
 helix.on("dap-terminated", (payload) => {
   if (!is_active_event(payload)) return;
-  if (payload && payload.id !== undefined && payload.id !== null) DATA_BPS.delete(payload.id);
+  if (payload && payload.id !== undefined && payload.id !== null) {
+    DATA_BPS.delete(payload.id);
+    EX_FILTERS_BY_SESSION.delete(payload.id);
+  }
   T.epoch++;
   clear_readonly();
   refresh_breakpoint_marks();
@@ -3732,6 +3790,7 @@ helix.export({
   data_bps_for,
   open_modules_picker,
   open_loaded_sources_picker,
+  sync_fn_breakpoints,
   set_variable,
   load_roots,
   bp_parts,

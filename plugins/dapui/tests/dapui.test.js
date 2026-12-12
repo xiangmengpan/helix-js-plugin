@@ -2123,6 +2123,48 @@ test('函数断点:a / :dapui-function-breakpoint 添加并推送 setFunctionBre
   assert.equal(api.bp_parts(row).mark, 'ƒ');
 });
 
+test('函数断点按 adapter 隔离；切会话不串表', () => {
+  let active = 1;
+  const sessions = () => [
+    { ...stopped, id: 1, name: 'lldb-dap', active: active === 1 },
+    { ...stopped, id: 2, name: 'debugpy', active: active === 2 },
+  ];
+  const { api } = load({ cfg: {}, sessions });
+
+  api.sync_fn_breakpoints();
+  api.T.fnBreakpoints.push('rust_fn');
+
+  active = 2;
+  api.sync_fn_breakpoints();
+  assert.deepEqual(api.T.fnBreakpoints, [], '新 adapter 不应继承函数断点');
+  api.T.fnBreakpoints.push('js_fn');
+
+  active = 1;
+  api.sync_fn_breakpoints();
+  assert.deepEqual(api.T.fnBreakpoints, ['rust_fn']);
+  active = 2;
+  api.sync_fn_breakpoints();
+  assert.deepEqual(api.T.fnBreakpoints, ['js_fn']);
+});
+
+test('异常过滤器选择按会话记住（再次打开保留上次勾选）', () => {
+  const session = {
+    ...stopped,
+    id: 1,
+    filters: [
+      { filter: 'uncaught', label: 'Uncaught', default: true },
+      { filter: 'caught', label: 'Caught', default: false },
+    ],
+  };
+  const { calls, api } = load({ cfg: {}, sessions: () => [session] });
+  api.B.tab = 'breakpoints';
+  api.key_bottom({ name: 'e' });
+  assert.deepEqual(calls.dialog.initial, ['uncaught']);
+  calls.dialog.on_pick(['caught']);
+  api.key_bottom({ name: 'e' });
+  assert.deepEqual(calls.dialog.initial, ['caught']);
+});
+
 test('异常停止: exceptionInfo 进 Output，并可用 :dapui-exception 查看', async () => {
   const { calls, api } = load({
     cfg: { open_on: 'off', max_depth: 0 },
