@@ -3337,6 +3337,9 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 - **多会话断点状态**：函数断点按 adapter 名隔离（同名 adapter 的多个会话共享），
   切会话时恢复对应表并重推；异常过滤器勾选按会话 id 记住，切走再回来仍是上次选择。
   旧版 `.helix/breakpoints.json` 里没有 `adapter` 的函数断点会归第一个建立的会话。
+- **异常过滤器条件**：`ExceptionBreakpointsFilter.supportsCondition` 为 true 时，可用
+  `:dapui-exception-condition uncaught "err.code == 1"` 设置；发送时转成
+  `setExceptionBreakpoints.filterOptions`，空条件清除。条件按会话保存，和过滤器勾选一起生效。
 - **构建输出是流式的**：`:debug-start` 触发的构建（`dap_build` 检测 + `make`/`cargo`/`cmake`）
   逐行推 `dap-output` 事件 ⇒ 底部面板**第一行到达就自动打开并切到 Output**，`cargo build` 期间
   不再是一片空白。实现是进程级小队列（`helix-term/src/dap_output.rs`，4096 行上限，

@@ -2175,6 +2175,26 @@ test('异常过滤器选择按会话记住（再次打开保留上次勾选）',
   assert.deepEqual(calls.dialog.initial, ['caught']);
 });
 
+test(':dapui-exception-condition 走 filterOptions', async () => {
+  const session = {
+    ...stopped,
+    id: 1,
+    filters: [{ filter: 'uncaught', label: 'Uncaught', default: true, supportsCondition: true }],
+  };
+  const { calls } = load({
+    cfg: {},
+    sessions: () => [session],
+    args: ['uncaught', 'err.code == 1'],
+  });
+  calls.commands['dapui-exception-condition']();
+  await tick();
+  const req = calls.reqs.find(([m]) => m === 'setExceptionBreakpoints');
+  assert.deepEqual(req[1], {
+    filters: ['uncaught'],
+    filterOptions: [{ filterId: 'uncaught', condition: 'err.code == 1' }],
+  });
+});
+
 test('异常停止: exceptionInfo 进 Output，并可用 :dapui-exception 查看', async () => {
   const { calls, api } = load({
     cfg: { open_on: 'off', max_depth: 0 },

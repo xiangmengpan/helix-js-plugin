@@ -2256,6 +2256,8 @@ pub fn dap_sessions_json(editor: &Editor) -> String {
                                 "filter": f.filter,
                                 "label": f.label,
                                 "default": f.default.unwrap_or(false),
+                                "supportsCondition": f.supports_condition.unwrap_or(false),
+                                "conditionDescription": f.condition_description,
                             })
                         })
                         .collect()

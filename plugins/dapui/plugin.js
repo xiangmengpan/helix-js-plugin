@@ -350,6 +350,37 @@ const T = {
 const FN_BPS_BY_ADAPTER = new Map();
 /** 异常过滤器选择按会话隔离（adapter 自己记住实际状态，这里只恢复 UI）。 */
 const EX_FILTERS_BY_SESSION = new Map();
+/** 异常过滤器条件：session id -> Map(filterId -> condition)。 */
+const EX_CONDITIONS_BY_SESSION = new Map();
+
+function ex_conditions(sid) {
+  let map = EX_CONDITIONS_BY_SESSION.get(sid);
+  if (!map) {
+    map = new Map();
+    EX_CONDITIONS_BY_SESSION.set(sid, map);
+  }
+  return map;
+}
+
+/** 发送异常过滤器；有条件时走 raw `filterOptions`，否则保持原来的 typed API。 */
+function send_exception_filters(session, filters) {
+  const conds = EX_CONDITIONS_BY_SESSION.get(session.id) || new Map();
+  const filterOptions = filters
+    .filter((f) => conds.get(f))
+    .map((f) => ({ filterId: f, condition: conds.get(f) }));
+  if (filterOptions.length > 0) {
+    return helix.dap.request("setExceptionBreakpoints", { filters, filterOptions });
+  }
+  return helix.dap.set_exception_breakpoints(filters);
+}
+
+/** 当前已勾选的过滤器（用于条件命令重发）。 */
+function current_exception_filters(session) {
+  return (
+    EX_FILTERS_BY_SESSION.get(session.id) ||
+    ((session && session.filters) || []).filter((f) => f.default).map((f) => f.filter)
+  );
+}
 /** 旧版全局文件没有 `adapter` 字段：归第一个建立的会话。 */
 const FN_BPS_LEGACY = T.fnBreakpoints;
 
@@ -2739,8 +2770,7 @@ function key_breakpoints(key) {
         enabled,
         (picked) => {
           EX_FILTERS_BY_SESSION.set(session.id, picked.slice());
-          helix.dap
-            .set_exception_breakpoints(picked)
+          send_exception_filters(session, picked)
             .then(() => say(`异常断点: ${picked.length ? picked.join(", ") : "全部关闭"}`))
             .catch((e) => say("设异常断点失败: " + err_msg(e)));
         },
@@ -3316,6 +3346,7 @@ helix.on("dap-session", (payload) => {
   if (payload.id !== undefined && payload.id !== null) {
     DATA_BPS.delete(payload.id);
     EX_FILTERS_BY_SESSION.delete(payload.id);
+    EX_CONDITIONS_BY_SESSION.delete(payload.id);
   }
   // 只清这个会话自己的旧输出（id 可能被 adapter 复用）；别的会话和全局构建输出留着。
   const sid = payload.id || 0;
@@ -3420,6 +3451,7 @@ helix.on("dap-terminated", (payload) => {
   if (payload && payload.id !== undefined && payload.id !== null) {
     DATA_BPS.delete(payload.id);
     EX_FILTERS_BY_SESSION.delete(payload.id);
+    EX_CONDITIONS_BY_SESSION.delete(payload.id);
   }
   T.epoch++;
   clear_readonly();
@@ -3512,6 +3544,31 @@ helix.register_command("dapui", () => toggle_tree(), "开/关右侧变量树");
 helix.register_command("dapui-repl", () => open_bottom("repl"), "底部切到 REPL 页（求值输入框）");
 helix.register_command("dapui-output", () => open_bottom("output"), "底部切到 Output 页（构建/程序输出）");
 helix.register_command("dapui-breakpoints", () => open_bottom("breakpoints"), "底部切到断点页（a 函数断点 · d 删 · Space 启用/禁用 · c 条件 · l 日志 · h 命中 · Enter 跳转）");
+helix.register_command("dapui-exception-condition", () => {
+  const args = helix.command_args() || [];
+  const filter = String(args[0] || "").trim();
+  const condition = args.slice(1).join(" ").trim();
+  const session = active_session();
+  if (!session) return say("没有调试会话");
+  const known = (session.filters || []).find((f) => f.filter === filter);
+  if (!known) return say(`未知异常过滤器: ${filter || "(空)"}`);
+  if (condition && !known.supportsCondition) {
+    return say(`异常过滤器 ${filter} 不支持条件`);
+  }
+  const conds = ex_conditions(session.id);
+  if (condition) conds.set(filter, condition);
+  else conds.delete(filter);
+  send_exception_filters(session, current_exception_filters(session))
+    .then(() =>
+      say(
+        condition
+          ? `异常过滤器 ${filter} 条件: ${condition}`
+          : `已清除异常过滤器 ${filter} 的条件`,
+      ),
+    )
+    .catch((e) => say("设异常断点失败: " + err_msg(e)));
+}, "给异常过滤器加条件：:dapui-exception-condition <filter> <condition>");
+
 helix.register_command("dapui-function-breakpoint", () => {
   let name = "";
   try {
