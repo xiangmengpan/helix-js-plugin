@@ -263,7 +263,7 @@ env      = { RUST_BACKTRACE = "1" }
 
 **本机按进程 attach**：`:debug-start` / `space G l` 选一个 `request = "attach"` 的配置；
 如果配置里没有 `processId`/`pid`，也没有 `port`/`host`，会先弹出进程列表（PID / 进程 / 命令）。
-列表按进程名排序，已排除 hx 自身和内核线程；输入内容会按 PID/进程名/命令过滤。
+列表按进程名排序，只显示当前用户进程，已排除 hx 自身和内核线程；输入内容会按 PID/进程名/命令过滤。
 选中进程后自动补 `processId` 并启动；第一项“直接启动 / 不附加进程”保留原配置。
 
 **远程 attach**：

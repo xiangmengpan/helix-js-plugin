@@ -964,23 +964,28 @@ fn list_processes() -> Result<Vec<DapProcessEntry>, String> {
     {
         use std::process::Command;
         let out = Command::new("ps")
-            .args(["-eo", "pid=,comm=,args="])
+            .args(["-eo", "pid=,uid=,comm=,args="])
             .output()
             .map_err(|e| e.to_string())?;
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
         let me = std::process::id();
+        // 普通用户通常不能 attach 别人的进程；先按当前 uid 收窄。
+        let uid = unsafe { libc::getuid() };
         let mut list = Vec::new();
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let mut it = line.split_whitespace();
             let Some(pid) = it.next().and_then(|s| s.parse::<u32>().ok()) else {
                 continue;
             };
+            let Some(proc_uid) = it.next().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
             let name = it.next().unwrap_or("?").to_string();
             let cmd = it.collect::<Vec<_>>().join(" ");
-            // 自己不可 attach；内核线程（`[kworker/…]`）也不是可调试进程。
-            if pid == me || name.starts_with('[') || cmd.starts_with('[') {
+            // 自己不可 attach；别人的进程通常也没权限；内核线程（`[kworker/…]`）不是可调试进程。
+            if pid == me || proc_uid != uid || name.starts_with('[') || cmd.starts_with('[') {
                 continue;
             }
             list.push(DapProcessEntry { pid, name, cmd });
