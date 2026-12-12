@@ -35,6 +35,8 @@ pub fn run(editor: &mut Editor, only: Option<&str>) -> anyhow::Result<String> {
             .unwrap_or_default();
         (path, lang)
     };
+    let prefer = crate::server_manager::recipes::settings().prefer;
+    let allow = prefer.get(&lang).and_then(|p| p.linters.as_ref());
 
     let mut ran: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
@@ -48,6 +50,14 @@ pub fn run(editor: &mut Editor, only: Option<&str>) -> anyhow::Result<String> {
             }
         } else if !spec.languages.iter().any(|l| l == &lang || l == "any") {
             continue;
+        }
+        // 白名单只约束默认 `:lint`；`:lint <name>` 显式点名时绕过。
+        if only.is_none() {
+            if let Some(allow) = allow {
+                if !allow.iter().any(|n| n == &spec.name) {
+                    continue;
+                }
+            }
         }
         if !matches!(
             availability(&spec.name),

@@ -19,7 +19,12 @@ pub(super) fn run(editor: &mut Editor, arg: Option<&str>) -> anyhow::Result<()> 
                 Availability::Local(_) => "本机已有",
                 Availability::Missing => "未装",
             };
-            format!("{} ({mark}) langs={}", s.name, s.languages.join(","))
+            let hint = s
+                .install_hint
+                .as_deref()
+                .map(|h| format!("；安装: {h}"))
+                .unwrap_or_default();
+            format!("{} ({mark}) langs={}{hint}", s.name, s.languages.join(","))
         })
         .collect();
     if hits.is_empty() {

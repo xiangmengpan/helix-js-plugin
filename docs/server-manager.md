@@ -131,7 +131,32 @@ bin-name = "rust-analyzer"   # managed/bin 下的链接名(默认 = 配方名)
 version = "2024-09-16"       # install/update 使用的版本
 kind = "lsp"      # lsp | dap | linter | formatter(默认 lsp;dap 运行时补 debugger)
 languages = ["rust"]   # 挂接的语言(运行时追加到该语言的 language-servers/debugger/formatter)
+install-hint = "apt install clang-format"   # 外部安装配方必填(B 层)
 ```
+
+### 多 formatter / DAP / linter 怎么选
+
+一个语言可以有多条 formatter/DAP/linter 配方：
+
+- **formatter / DAP**：Helix 配置只有单槽。按
+  `用户 languages.toml` → `[server-manager.prefer.<lang>]` → 配方 `order` → 名字 选一个。
+  显式 prefer 的工具没装时该槽位留空，不会静默换成别的。
+- **linter**：`:lint` 默认跑该语言全部已装 linter；`prefer.linters` 可设白名单，
+  `:lint <name>` 仍可单跑指定配方。
+
+```toml
+[server-manager.prefer.python]
+formatter = "ruff-format"
+dap = "debugpy"
+linters = ["ruff", "mypy"]
+
+[server-manager.prefer.rust]
+formatter = "rustfmt"
+linters = ["clippy"]
+```
+
+`install-hint` 只用于无法由 server-manager 直接下载的 B 层工具（VSIX、jar、系统包）。
+`:server install <name>` 会直接显示这条命令，而不是报“下载源未配置”。
 
 `url_template` 支持 `{version}` / `{os}` / `{arch}` / `{triple}`；单文件 `.gz` release
 直接解码安装。

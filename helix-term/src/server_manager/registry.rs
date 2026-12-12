@@ -12,7 +12,7 @@ use super::install::managed_root;
 use super::*;
 
 /// 工具种类
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Lsp,
     Dap,
@@ -130,6 +130,8 @@ pub struct Spec {
     pub bin_name: String,
     pub description: String,
     pub homepage: Option<String>,
+    /// 外部安装提示（`kind=dap/formatter/linter` 的 B 层配方）。
+    pub install_hint: Option<String>,
     pub install: Install,
     /// 固定安装版本({version} 占位填充);None = install/update 须显式版本
     pub version: Option<String>,
@@ -492,6 +494,11 @@ pub fn parse_ext_recipe(name: &str, tbl: &toml::Table) -> Result<Spec> {
         .get("homepage")
         .and_then(Value::as_str)
         .map(str::to_string);
+    let install_hint = tbl
+        .get("install-hint")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|s| !s.is_empty());
     Ok(Spec {
         name: name.to_string(),
         kind,
@@ -499,6 +506,7 @@ pub fn parse_ext_recipe(name: &str, tbl: &toml::Table) -> Result<Spec> {
         bin_name,
         description,
         homepage,
+        install_hint,
         version,
         latest_source,
         dap_cmd,

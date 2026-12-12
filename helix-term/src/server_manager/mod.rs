@@ -1143,6 +1143,7 @@ url = "{}"
             bin_name: "t".into(),
             description: String::new(),
             homepage: None,
+            install_hint: None,
             install: registry::Install::Archive {
                 url_template: url.into(),
                 sha256: String::new(),

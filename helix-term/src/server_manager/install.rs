@@ -117,6 +117,11 @@ pub fn install(name: &str, version: &str) -> Result<()> {
 /// (D8 实测:`install("asset-ra")` 间歇报 unknown server)。拿着 `&Spec` 安装就没有这个窗口。
 pub(crate) fn install_spec(spec: &registry::Spec, version: &str) -> Result<()> {
     let name = spec.name.as_str();
+    if !spec.is_installable() {
+        if let Some(hint) = &spec.install_hint {
+            anyhow::bail!("server '{name}' 需要外部安装：{hint}");
+        }
+    }
     // **先查工具链**（mason 的 prerequisite 模型）：缺了就直说缺哪个，别等 shell 报 127。
     let missing: Vec<&str> = spec
         .requires

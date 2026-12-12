@@ -16,7 +16,7 @@ use helix_core::syntax::config::{
     LanguageServerConfiguration, LanguageServerFeatures,
 };
 
-use super::recipes::{abs_bin, apply_merged_server_config, is_ignored, settings};
+use super::recipes::{abs_bin, apply_merged_server_config, is_ignored, settings, PreferMap};
 use super::registry::{self, Kind};
 use super::{availability, Availability};
 
@@ -103,9 +103,10 @@ pub(crate) fn migrate_legacy_generated_file() {
 pub(crate) fn desired() -> Vec<Attachment> {
     // 启动/health 也可能调用；先载入 config.toml + recipes 的扩展配方与 mirror。
     let _ = apply_merged_server_config();
-    let attach_local = settings().attach_local;
+    let settings = settings();
+    let attach_local = settings.attach_local;
 
-    let mut out = Vec::new();
+    let mut candidates = Vec::new();
     for spec in registry::all() {
         if spec.kind == Kind::Linter || is_ignored(&spec.name) {
             continue;
@@ -116,7 +117,7 @@ pub(crate) fn desired() -> Vec<Attachment> {
             _ => continue,
         };
         for language in &spec.languages {
-            out.push(Attachment {
+            candidates.push(Attachment {
                 name: spec.name.clone(),
                 kind: spec.kind,
                 language: language.clone(),
@@ -127,7 +128,46 @@ pub(crate) fn desired() -> Vec<Attachment> {
             });
         }
     }
-    out
+    select_attachments(candidates, &settings.prefer)
+}
+
+/// formatter/DAP 是单槽：按 prefer → 配方顺序 → 名字选一个；linter 不走这里。
+fn select_attachments(atts: Vec<Attachment>, prefer: &PreferMap) -> Vec<Attachment> {
+    use std::collections::BTreeMap;
+
+    // 第一遍：给每个 (kind, language) 定一个名字（保持配方顺序 = 第一候选）。
+    let mut chosen: BTreeMap<(Kind, String), String> = BTreeMap::new();
+    for att in &atts {
+        let want = match att.kind {
+            Kind::Formatter => prefer
+                .get(&att.language)
+                .and_then(|p| p.formatter.as_deref()),
+            Kind::Dap => prefer.get(&att.language).and_then(|p| p.dap.as_deref()),
+            _ => continue,
+        };
+        let key = (att.kind, att.language.clone());
+        match want {
+            // 显式偏好：只认这个名字；没装就留空，不静默换别的。
+            Some(name) => {
+                if att.name == name {
+                    chosen.insert(key, att.name.clone());
+                }
+            }
+            None => {
+                chosen.entry(key).or_insert_with(|| att.name.clone());
+            }
+        }
+    }
+
+    // 第二遍：按原顺序过滤，保证输出顺序稳定。
+    atts.into_iter()
+        .filter(|att| match att.kind {
+            Kind::Formatter | Kind::Dap => chosen
+                .get(&(att.kind, att.language.clone()))
+                .is_some_and(|name| name == &att.name),
+            _ => true,
+        })
+        .collect()
 }
 
 /// 把挂接写进 `Configuration`。纯函数：不碰磁盘、不做 UI。
@@ -267,6 +307,18 @@ mod tests {
         }
     }
 
+    fn tool(name: &str, kind: Kind, language: &str) -> Attachment {
+        Attachment {
+            name: name.to_string(),
+            kind,
+            language: language.to_string(),
+            command: PathBuf::from(format!("/bin/{name}")),
+            source: Source::Managed,
+            dap_cmd: None,
+            format_args: Vec::new(),
+        }
+    }
+
     const RUST: &str = r#"
         [[language]]
         name = "rust"
@@ -384,6 +436,50 @@ mod tests {
         assert_eq!(report.attached.len(), 1);
         assert!(report.skipped.is_empty());
         assert_eq!(conf.language_server["ra"].command, "/managed/bin/ra");
+    }
+
+    #[test]
+    fn prefer_selects_one_formatter_and_dap() {
+        use crate::server_manager::recipes::Prefer;
+
+        let atts = || {
+            vec![
+                lsp("ra", "python", "/bin/ra"),
+                tool("ruff-format", Kind::Formatter, "python"),
+                tool("black", Kind::Formatter, "python"),
+                tool("debugpy", Kind::Dap, "python"),
+                tool("debugpy2", Kind::Dap, "python"),
+            ]
+        };
+
+        // 未配置 prefer：第一个候选赢（配方顺序）。
+        let got = select_attachments(atts(), &PreferMap::new());
+        let names: Vec<_> = got.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["ra", "ruff-format", "debugpy"]);
+
+        // 显式 prefer：只选 black + debugpy2。
+        let mut prefer = PreferMap::new();
+        prefer.insert(
+            "python".to_string(),
+            Prefer {
+                formatter: Some("black".to_string()),
+                dap: Some("debugpy2".to_string()),
+                linters: None,
+            },
+        );
+        let got = select_attachments(atts(), &prefer);
+        let names: Vec<_> = got.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["ra", "black", "debugpy2"]);
+
+        // prefer 写了但没装：该槽位留空，不静默回退。
+        prefer.get_mut("python").unwrap().formatter = Some("missing".to_string());
+        let got = select_attachments(atts(), &prefer);
+        assert!(!got
+            .iter()
+            .any(|a| a.kind == Kind::Formatter && a.language == "python"));
+        assert!(got
+            .iter()
+            .any(|a| a.kind == Kind::Dap && a.language == "python"));
     }
 
     #[test]

@@ -55,11 +55,61 @@ pub(crate) fn parse_registry_table(reg: &toml::Table) -> Result<Vec<(String, reg
     Ok(out)
 }
 
+/// 单语言的工具偏好（formatter/DAP 单槽，linters 多槽）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Prefer {
+    pub formatter: Option<String>,
+    pub dap: Option<String>,
+    /// `None` = 不限制（跑全部已装）；`Some([])` = 默认不跑。
+    pub linters: Option<Vec<String>>,
+}
+
+pub(crate) type PreferMap = std::collections::BTreeMap<String, Prefer>;
+
 /// server-manager 的运行时设置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub mirror: Option<String>,
     pub attach_local: bool,
+    pub prefer: PreferMap,
+}
+
+fn parse_prefer(table: Option<&toml::Table>) -> PreferMap {
+    let Some(tbl) = table
+        .and_then(|t| t.get("prefer"))
+        .and_then(toml::Value::as_table)
+    else {
+        return PreferMap::new();
+    };
+    let mut out = PreferMap::new();
+    for (lang, value) in tbl {
+        let Some(obj) = value.as_table() else {
+            continue;
+        };
+        let formatter = obj
+            .get("formatter")
+            .and_then(toml::Value::as_str)
+            .map(str::to_string);
+        let dap = obj
+            .get("dap")
+            .and_then(toml::Value::as_str)
+            .map(str::to_string);
+        let linters = obj.get("linters").and_then(toml::Value::as_array).map(|a| {
+            a.iter()
+                .filter_map(toml::Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        });
+        out.insert(
+            lang.clone(),
+            Prefer {
+                formatter,
+                dap,
+                linters,
+            },
+        );
+    }
+    out
 }
 
 /// Mason registry 生成的只读层（data dir；`SM_MASON_REGISTRY` 覆写）。
@@ -89,6 +139,18 @@ fn merge_server_manager_table(base: &mut Option<toml::Table>, over: Option<&toml
         if let Some(value) = over.get(key) {
             table.insert(key.to_string(), value.clone());
         }
+    }
+    // prefer 按语言合并，避免后出现的文件把前面已写的语言整表覆盖掉。
+    if let Some(prefer) = over.get("prefer").and_then(toml::Value::as_table) {
+        let mut merged = table
+            .get("prefer")
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default();
+        for (lang, value) in prefer {
+            merged.insert(lang.clone(), value.clone());
+        }
+        table.insert("prefer".to_string(), toml::Value::Table(merged));
     }
     if let Some(registry) = over.get("registry").and_then(toml::Value::as_table) {
         let mut merged = table
@@ -133,6 +195,7 @@ pub(crate) fn settings() -> Settings {
             .and_then(|table| table.get("attach-local"))
             .and_then(toml::Value::as_bool)
             .unwrap_or(false),
+        prefer: parse_prefer(table.as_ref()),
     }
 }
 
@@ -353,5 +416,27 @@ mod tests {
             merged.get("attach-local").and_then(toml::Value::as_bool),
             Some(true)
         );
+    }
+    #[test]
+    fn parses_prefer_map() {
+        let table: toml::Table = toml::from_str(
+            r#"
+            [prefer.python]
+            formatter = "ruff-format"
+            dap = "debugpy"
+            linters = ["ruff", "mypy"]
+            [prefer.rust]
+            linters = []
+            "#,
+        )
+        .unwrap();
+        let prefer = parse_prefer(Some(&table));
+        assert_eq!(prefer["python"].formatter.as_deref(), Some("ruff-format"));
+        assert_eq!(prefer["python"].dap.as_deref(), Some("debugpy"));
+        assert_eq!(
+            prefer["python"].linters.as_deref(),
+            Some(&["ruff".to_string(), "mypy".to_string()][..])
+        );
+        assert_eq!(prefer["rust"].linters.as_deref(), Some(&[][..]));
     }
 }
