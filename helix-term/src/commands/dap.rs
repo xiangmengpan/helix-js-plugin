@@ -1601,6 +1601,71 @@ pub fn dap_step_in(cx: &mut Context) {
     }
 }
 
+/// Shift+F10：反向单步（`stepBack`，adapter 需支持）。
+pub fn dap_step_back(cx: &mut Context) {
+    let debugger = debugger!(cx.editor);
+    if !debugger
+        .caps
+        .as_ref()
+        .and_then(|c| c.supports_step_back)
+        .unwrap_or(false)
+    {
+        cx.editor
+            .set_error("这个 adapter 不支持反向单步（stepBack）");
+        return;
+    }
+    let Some(thread_id) = debugger.thread_id else {
+        cx.editor.set_error("Current thread is not stopped.");
+        return;
+    };
+    let request = debugger.handle().call_raw(
+        "stepBack",
+        Some(serde_json::json!({ "threadId": thread_id })),
+    );
+    dap_callback(cx.jobs, request, |editor, _compositor, _response: Value| {
+        debugger!(editor).resume_application();
+    });
+}
+
+/// `A-r` / `:debug-restart-frame`：重启当前栈帧（adapter 需支持 `restartFrame`）。
+pub fn dap_restart_frame(cx: &mut Context) {
+    let debugger = debugger!(cx.editor);
+    if !debugger
+        .caps
+        .as_ref()
+        .and_then(|c| c.supports_restart_frame)
+        .unwrap_or(false)
+    {
+        cx.editor
+            .set_error("这个 adapter 不支持重启栈帧（restartFrame）");
+        return;
+    }
+    let Some(thread_id) = debugger.thread_id else {
+        cx.editor.set_error("Current thread is not stopped.");
+        return;
+    };
+    let Some(frame_id) = debugger
+        .active_frame
+        .and_then(|idx| {
+            debugger
+                .stack_frames
+                .get(&thread_id)
+                .and_then(|f| f.get(idx))
+        })
+        .map(|f| f.id)
+    else {
+        cx.editor.set_error("没有活动栈帧");
+        return;
+    };
+    let request = debugger.handle().call_raw(
+        "restartFrame",
+        Some(serde_json::json!({ "frameId": frame_id })),
+    );
+    dap_callback(cx.jobs, request, |editor, _compositor, _response: Value| {
+        editor.set_status("Restarted current frame");
+    });
+}
+
 pub fn dap_step_out(cx: &mut Context) {
     let debugger = debugger!(cx.editor);
 

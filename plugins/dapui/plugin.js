@@ -1542,8 +1542,9 @@ function panel_debug_fkey(key) {
   let cmd = null;
   if (key.name === "F5") cmd = "dap_start_or_continue";
   else if (key.name === "F9") cmd = "dap_toggle_breakpoint";
-  else if (key.name === "F10") cmd = "dap_next";
+  else if (key.name === "F10") cmd = key.shift ? "dap_step_back" : "dap_next";
   else if (key.name === "F11") cmd = key.shift ? "dap_step_out" : "dap_step_in";
+  else if (key.name === "r" && key.alt) cmd = "dap_restart_frame";
   if (!cmd) return null;
   helix.run_command(cmd);
   return "handled";

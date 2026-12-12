@@ -862,15 +862,19 @@ test('面板里 F5/F9/F10/F11 直接执行调试命令', () => {
   api.key_tree({ name: 'F5' });
   api.key_tree({ name: 'F9' });
   api.key_tree({ name: 'F10' });
+  api.key_tree({ name: 'F10', shift: true });
   api.key_tree({ name: 'F11' });
   api.key_tree({ name: 'F11', shift: true });
+  api.key_tree({ name: 'r', alt: true });
   api.key_bottom({ name: 'F10' });
   assert.deepEqual(calls.ran, [
     'dap_start_or_continue',
     'dap_toggle_breakpoint',
     'dap_next',
+    'dap_step_back',
     'dap_step_in',
     'dap_step_out',
+    'dap_restart_frame',
     'dap_next',
   ]);
 });

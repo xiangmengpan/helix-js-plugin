@@ -34,6 +34,7 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
         "F10" => dap_next,
         "F11" => dap_step_in,
         "S-F11" => dap_step_out,
+        "S-F10" => dap_step_back,
         "e" => move_next_word_end,
 
         "W" => move_next_long_word_start,
@@ -436,6 +437,8 @@ pub fn dap_keymap() -> KeyTrie {
         "v" => dap_variables,
         "K" => dap_eval_under_cursor_key,
         "R" => dap_run_to_cursor_key,
+        "S-F10" => dap_step_back,
+        "A-r" => dap_restart_frame,
         "?" => debug_help,
     })
 }
@@ -527,7 +530,7 @@ mod dap_keymap_tests {
         let normal = maps
             .get(&helix_view::document::Mode::Normal)
             .expect("Normal 键位表");
-        for key in ["F5", "F9", "F10", "F11", "S-F11"] {
+        for key in ["F5", "F9", "F10", "F11", "S-F10", "S-F11"] {
             let ev = helix_view::input::KeyEvent::from_str(key).unwrap_or_else(|_| panic!("{key}"));
             assert!(normal.search(&[ev]).is_some(), "{key} 应绑定到调试命令");
         }
@@ -540,7 +543,7 @@ mod dap_keymap_tests {
             keys_of(&super::dap_keymap()),
             vec![
                 "r", "T", "D", "c", "p", "n", "s", "o", "t", "f", "S", "b", "C-c", "C-l", "e", "E",
-                "v", "K", "R", "?"
+                "v", "K", "R", "S-F10", "A-r", "?"
             ]
         );
     }
