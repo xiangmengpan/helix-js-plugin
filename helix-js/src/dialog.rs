@@ -61,6 +61,9 @@ pub struct NativeDialog {
     pub input_id: String,
     pub width: u16,
     pub height: u16,
+    /// 底部提示覆盖（可选）。`dialog.select({ hint })` 用它换掉核心默认提示，
+    /// 插件可借此换成自己语言的按键说明。
+    pub hint: Option<String>,
     pub on_submit: Option<JsValue>,
     pub on_cancel: Option<JsValue>,
     /// 列表项 `(显示文本, 回调值)`；`Prompt`/`Confirm` 为空
@@ -92,14 +95,14 @@ pub struct NativeDialog {
 }
 
 impl NativeDialog {
-    /// 提示行：两种弹窗都给"怎么用"，与插件里原来那套文案统一。
-    fn hint(&self) -> &'static str {
+    /// 组件默认提示（英文）；插件可用 `hint` 覆盖。
+    fn default_hint(&self) -> &'static str {
         match self.kind {
-            DialogKind::Prompt => "Enter 确认 · Esc 取消 · ←→ 移动 · 支持粘贴",
-            DialogKind::Confirm => "Enter 确认 · Esc 取消",
-            DialogKind::SelectOne => "j/k 移动 · Enter 选中 · Esc 取消",
-            DialogKind::SelectMany => "j/k 移动 · Space 勾选 · Enter 确认 · Esc 取消",
-            DialogKind::Panel => "j/k 移动 · Enter 执行 · Esc 清查询/关闭 · q 关闭",
+            DialogKind::Prompt => "Enter confirm · Esc cancel · ←→ move · paste supported",
+            DialogKind::Confirm => "Enter confirm · Esc cancel",
+            DialogKind::SelectOne => "j/k move · Enter select · Esc cancel",
+            DialogKind::SelectMany => "j/k move · Space toggle · Enter confirm · Esc cancel",
+            DialogKind::Panel => "j/k move · Enter run · Esc clear/close",
         }
     }
 }
@@ -189,7 +192,7 @@ fn content(
     }
     children.push(CompNode::Text {
         spans: vec![crate::types::TextSpan {
-            text: dlg.hint().to_string(),
+            text: dlg.default_hint().to_string(),
             style: Some("ui.help".to_string()),
         }],
         width: None,
@@ -319,14 +322,34 @@ pub(crate) fn js_dialog_select(
     } else {
         DialogKind::SelectOne
     };
-    let (width, height) = geometry(&title, kind, Some(widest).filter(|w| *w > 0).or(width_want));
-    let height = (height as usize + items.len().min(8)) as u16; // 列表更高：条目多给点行
-    let height = height.max(6);
+    let (width, _) = geometry(
+        &title,
+        kind,
+        width_want
+            .filter(|w| *w > 0)
+            .or(Some(widest).filter(|w| *w > 0)),
+    );
+    // 高度 = 可见行 + 2 边框 + 1 提示（不再在 geometry 的 10 行上叠加条目数：
+    // 那会让 7 项菜单变成 17 行，提示浮在中间、下面一大片空白）。
+    let (_, vh) = {
+        let (vw, vh) = crate::state::viewport();
+        if vw == 0 || vh == 0 {
+            (80, 24)
+        } else {
+            (vw, vh)
+        }
+    };
+    let visible = items.len().min(10);
+    let height = ((visible + 3) as u16)
+        .max(4)
+        .min(vh.saturating_sub(4))
+        .max(3);
 
     let on_pick = get("on_pick", ctx)?;
     let on_cancel = get("on_cancel", ctx)?;
     let render = get("render", ctx)?;
     let on_key = get("on_key", ctx)?;
+    let hint = opt_string(get("hint", ctx)?, ctx);
     let id = crate::state::next_popup_id(crate::host::host_state(ctx));
     let dlg = NativeDialog {
         title: title.clone(),
@@ -335,6 +358,7 @@ pub(crate) fn js_dialog_select(
         input_id: String::new(),
         width,
         height,
+        hint,
         on_submit: on_pick.as_callable().map(|_| on_pick),
         on_cancel: on_cancel.as_callable().map(|_| on_cancel),
         items,
@@ -477,6 +501,7 @@ pub(crate) fn js_dialog_panel(
         input_id: String::new(),
         width,
         height,
+        hint: None,
         on_submit: on_pick.as_callable().map(|_| on_pick),
         on_cancel: on_cancel.as_callable().map(|_| on_cancel),
         items,
@@ -550,6 +575,7 @@ fn open(args: &[JsValue], ctx: &mut Context, kind: DialogKind) -> JsResult<JsVal
         input_id: "helix-dialog-input".to_string(),
         width,
         height,
+        hint: None,
         on_submit: submit_val.as_callable().map(|_| submit_val),
         on_cancel: on_cancel.as_callable().map(|_| on_cancel),
         items: Vec::new(),
@@ -635,7 +661,7 @@ pub fn native_dialog_key(
                     }
                     "Enter" => {
                         sel.searching = false;
-                        sel.cursor = 0;
+                        // 搜索态允许 ↑↓ 选行：Enter 按**当前游标**执行，不能重置回第 1 行。
                         let values = selected_values(&dlg, &items, &sel);
                         set_select_state(st, popup_id, sel);
                         let action = if is_panel {
@@ -649,6 +675,39 @@ pub fn native_dialog_key(
                     "Backspace" => {
                         sel.query.pop();
                         sel.cursor = 0;
+                        set_select_state(st, popup_id, sel);
+                        return Some((DialogKey::Nav, submit, cancel));
+                    }
+                    // 搜索态：↑↓ 仍可移动（j/k 是查询字符，避免搜 "jdtls" 时被吞）。
+                    "Up" => {
+                        if dlg.wrap && len > 0 {
+                            sel.cursor = (sel.cursor + len - 1) % len;
+                        } else {
+                            sel.cursor = sel.cursor.saturating_sub(1);
+                        }
+                        set_select_state(st, popup_id, sel);
+                        return Some((DialogKey::Nav, submit, cancel));
+                    }
+                    "Down" => {
+                        if len > 0 {
+                            sel.cursor = if dlg.wrap {
+                                (sel.cursor + 1) % len
+                            } else {
+                                (sel.cursor + 1).min(len - 1)
+                            };
+                        }
+                        set_select_state(st, popup_id, sel);
+                        return Some((DialogKey::Nav, submit, cancel));
+                    }
+                    // Tab/Shift+Tab 透传插件（panel 用来切页签）；查询保留、仍在搜索态。
+                    "Tab" if is_panel => {
+                        let index = sel.cursor;
+                        let label = items.get(index).map(|(l, _)| l.clone()).unwrap_or_default();
+                        let value = items.get(index).map(|(_, v)| v.clone()).unwrap_or_default();
+                        let _ = extra_key(
+                            st, popup_id, key, index, &label, &value, &sel.query, true, dlg.width,
+                        );
+                        sel.cursor = 0; // 切页签后过滤结果变了，回到首行
                         set_select_state(st, popup_id, sel);
                         return Some((DialogKey::Nav, submit, cancel));
                     }
@@ -677,8 +736,18 @@ pub fn native_dialog_key(
                 return Some((DialogKey::Nav, submit, cancel));
             }
             "Esc" => return Some((DialogKey::Cancel, submit, cancel)),
-            // panel 的 q 等同于关闭（搜索态里 q 仍是查询字符，不会走到这里）。
-            "q" if is_panel => return Some((DialogKey::Cancel, submit, cancel)),
+            // panel 的 Tab 交给插件切页签，然后游标回到首行（过滤结果已变）。
+            "Tab" if is_panel => {
+                let index = sel.cursor;
+                let label = items.get(index).map(|(l, _)| l.clone()).unwrap_or_default();
+                let value = items.get(index).map(|(_, v)| v.clone()).unwrap_or_default();
+                let _ = extra_key(
+                    st, popup_id, key, index, &label, &value, &sel.query, false, dlg.width,
+                );
+                sel.cursor = 0;
+                set_select_state(st, popup_id, sel);
+                return Some((DialogKey::Nav, submit, cancel));
+            }
             "j" | "Down" => {
                 if len > 0 {
                     sel.cursor = if dlg.wrap {
@@ -928,13 +997,26 @@ fn select_content(
     let items = resolve_items(st, popup_id, dlg);
     let sel = clamped_select_state(st, popup_id, items.len(), &dlg.initial_picked);
     let body = (height as usize).saturating_sub(3).max(1);
-    let rows = list_rows(dlg, &items, &sel, body);
+    let mut rows = list_rows(dlg, &items, &sel, body);
+    // Scroll 的实测高度 = min(请求高度, 内容高度)；补空行让它填满列表区，
+    // 提示才会贴着底框，而不是跟在最后一条数据后面。
+    while rows.len() < body {
+        rows.push(CompNode::Text {
+            spans: vec![TextSpan {
+                text: " ".to_string(),
+                style: None,
+            }],
+            width: None,
+            id: None,
+            flex: None,
+            wrap: false,
+        });
+    }
 
-    let hint = if dlg.kind.multi() {
-        "Space 勾选 · Enter 确认 · Esc 取消"
-    } else {
-        "Enter 选中 · Esc 取消"
-    };
+    let hint = dlg
+        .hint
+        .clone()
+        .unwrap_or_else(|| dlg.default_hint().to_string());
     crate::types::Content::Tree(CompNode::Box {
         children: vec![
             CompNode::Scroll {
@@ -944,7 +1026,7 @@ fn select_content(
             },
             CompNode::Text {
                 spans: vec![TextSpan {
-                    text: hint.to_string(),
+                    text: hint,
                     style: Some("ui.help".to_string()),
                 }],
                 width: None,
@@ -984,7 +1066,20 @@ fn panel_content(
     let sel = clamped_select_state(st, popup_id, items.len(), &dlg.initial_picked);
     // 内容区 = 外框高 - 边框(2) - 头部(1) - 脚注(1) - gap
     let body = (height as usize).saturating_sub(4).max(1);
-    let rows = list_rows(dlg, &items, &sel, body);
+    let mut rows = list_rows(dlg, &items, &sel, body);
+    // 同 select：短列表补空行，否则 Scroll 收缩、footer 会浮在最后一行下面。
+    while rows.len() < body {
+        rows.push(CompNode::Text {
+            spans: vec![TextSpan {
+                text: " ".to_string(),
+                style: None,
+            }],
+            width: None,
+            id: None,
+            flex: None,
+            wrap: false,
+        });
+    }
 
     // 头部：插件自定义行优先，否则退化成"标题左 / status 右"
     let header_spans = dlg
@@ -1011,7 +1106,7 @@ fn panel_content(
         dlg.footer
             .as_ref()
             .and_then(|f| call_string_w(f, inner_w))
-            .unwrap_or_else(|| dlg.hint().to_string())
+            .unwrap_or_else(|| dlg.default_hint().to_string())
     };
     // 搜索中：查询串 + 光标块；有查询但不在输入：查询串（淡色）；否则插件的脚注
     let (footer, footer_style) = if sel.searching {
@@ -1404,6 +1499,7 @@ impl NativeDialog {
             initial: self.initial.clone(),
             width: self.width,
             height: self.height,
+            hint: self.hint.clone(),
             on_submit: self.on_submit.clone(),
             on_cancel: self.on_cancel.clone(),
             items: self.items.clone(),

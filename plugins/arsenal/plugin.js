@@ -4,14 +4,14 @@
 // 切换,all/lsp/dap/linter/formatter/installed/local)· `/` 模态搜索(SEARCH 内一切
 // 可打印字符进查询,Backspace 删尾,↑↓ 移动,Esc 清查询回 NORMAL)· 全英文文案 ·
 // 行布局按显示列宽计算(宽字符 CJK 双宽),状态列右锚贴框,描述超长以 … 截断不越界。
-// 容器(任务 7 改用 popup v2):主窗 open_popup({ layer:"arsenal", position:"center",
-//       width:"78%", height:"75%" }),信息/动作菜单/版本输入各自独立 layer 叠于主窗上
-//       (同层再开=替换;子层 Esc 关自己回主窗)。JS 侧无 popup 层移除请求,关闭一律走
-//       按键路径——onKey 返回 "close" 由 term 按 layer 移除,onClose 兜底置空。
-// 键位:NORMAL——↑↓/j k 移动 · / 进搜索 · Enter 动作菜单(有标记→批量)· i 信息 ·
-//       t 标记 · x 卸/unmanage · u 升级 · r 刷新 · C(Shift+c) 清版本记忆 ·
-//       Tab/Shift+Tab 切页签 · q/Esc 关窗。SEARCH——一切可打印字符进查询 · Backspace
-//       删尾 · ↑↓ 移动 · Enter 动作/批量 · Tab 切页签(查询保留)· Esc 清查询回 NORMAL。
+// 容器:主窗走核心 `dialog.panel`(高度 70%,layer "arsenal");信息/动作菜单/版本
+//       输入/帮助各自独立 layer 叠于主窗上(同层再开=替换;子层 Esc 关自己回主窗)。
+//       JS 侧无 popup 层移除请求,关闭一律走按键路径——onKey 返回 "close" 由 term
+//       按 layer 移除,onClose 兜底置空。
+// 键位:NORMAL——↑↓/j k 移动 · / 进搜索 · Enter 动作菜单(有标记时含批量项)·
+//       i 安装 · t 标记 · U 全部升级 · ? 帮助 · Tab/Shift+Tab 切页签 · Esc 关窗。
+//       SEARCH——一切可打印字符进查询 · Backspace 删尾 · ↑↓ 移动 · Enter 动作 ·
+//       Tab 切页签(查询保留)· Esc 清查询回 NORMAL。`q` 不是关闭键。
 // 任务运行中(S.busy)拒绝再提交(run_action/batch_run/版本 Enter 入口 echo 提示)。
 // 数据:helix.server.rows(cb) 回传行 {name,kind,languages,installed,local,version,
 //       description,homepage,installable,upgradable,needs_version,bin,source};
@@ -25,25 +25,31 @@
 helix.plugin("arsenal", {
   deps: [],
   permissions: { process: true },
-  // v2：行内进度条 / 取消 / 接线反馈 / 打开即查更新 / 版本列表 / 语言过滤 / 自检·日志·复制
-  version: "2.0",
+  // v3：状态分色 + 已装优先排序 + Enter 动作菜单 + i 安装 + ? 帮助 + 去 q
+  version: "3.0",
   onUnload: () => {
     // 弹层由核心按属主回收；这里只清本地状态（在途 task 无法取消，但不再更新 UI）。
     S.popup = null;
     S.busy = null;
     S.row_busy = {};
     S.marks.clear();
-    S.lang = null;
   },
 });
 
-const ST_W = 14; // 状态列宽(列数);行右锚贴框内右缘
 const BUSY_MSG = "arsenal: a task is running, please wait…";
-const LAYERS = { main: "arsenal", menu: "arsenal-menu", input: "arsenal-input", info: "arsenal-info", confirm: "arsenal-confirm" };
+const LAYERS = {
+  main: "arsenal",
+  menu: "arsenal-menu",
+  input: "arsenal-input",
+  info: "arsenal-info",
+  confirm: "arsenal-confirm",
+  help: "arsenal-help",
+};
 
 // 分类页签序(all 与 installed/local 为状态过滤,其余 kind 过滤)
 const KINDS = ["all", "lsp", "dap", "linter", "formatter", "installed", "local"];
-const KIND_GLYPH = { lsp: "L", dap: "D", linter: "!", formatter: "F" };
+// 窄窗页签缩写(只在内容宽 < 86 时使用,省出右侧计数空间)
+const KIND_COMPACT = { linter: "lint", formatter: "fmt", installed: "inst" };
 
 // ── 显示列宽助手:宽字符(CJK/全角)占 2 列;截断/补齐一律按列,绝不中腰字符 ──
 const WIDE_CHAR = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/;
@@ -95,7 +101,6 @@ const S = {
   vinputs: {},
   busy: null, // 批量进度 { task_id, items, idx, done, fail, pct };非空 = 任务在跑
   row_busy: {}, // name → { phase, pct };行状态优先显示(进度覆写)
-  lang: null,
 };
 
 // 下载/任务事件 → S.row_busy / S.busy;kind 见 helix.server.task 事件约定
@@ -189,7 +194,7 @@ function begin_task(items) {
   } catch (e) {
     S.busy = null;
     S.row_busy = {};
-    helix.echo("arsenal: task 启动失败: " + (e && e.message ? e.message : e));
+    helix.echo("arsenal: task start failed: " + (e && e.message ? e.message : e));
   }
 }
 
@@ -237,21 +242,37 @@ function toggle_mark(row) {
   else S.marks.add(r.name);
 }
 
-// 过滤:页签 + 查询(名/语言/描述子串;大小写不敏感)
+// 排序优先级:可升级 → 受管已装 → 本机已有 → 未装可装 → 无下载源。
+// 同档保持配方原顺序(稳定排序),避免每次刷新跳动。
+function row_rank(r) {
+  if (r.installed && !r.local && r.upgradable) return 0;
+  if (r.installed && !r.local) return 1;
+  if (r.local) return 2;
+  if (r.installable) return 3;
+  return 4;
+}
+function sort_rows(rows) {
+  return (rows || [])
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => row_rank(a.r) - row_rank(b.r) || a.i - b.i)
+    .map((x) => x.r);
+}
+
+// 过滤:页签 + 查询(名/语言/描述子串;大小写不敏感),再按状态优先级排序。
 // 查询串**由核心弹层传入**（`items(query)`）—— 搜索输入不再由本插件维护。
 function visible(query) {
   const f = String(query === undefined || query === null ? "" : query).toLowerCase();
-  return S.rows.filter((r) => {
+  const rows = S.rows.filter((r) => {
     if (S.kind === "installed" && !r.installed) return false;
     if (S.kind === "local" && !r.local) return false;
     if (S.kind !== "all" && S.kind !== "installed" && S.kind !== "local" && r.kind !== S.kind)
       return false;
-    if (S.lang && !(r.languages || []).includes(S.lang)) return false;
     if (!f) return true;
     return (r.name + " " + (r.bin || "") + " " + (r.languages || []).join(" ") + " " + (r.description || ""))
       .toLowerCase()
       .includes(f);
   });
+  return sort_rows(rows);
 }
 
 // 行状态:行 busy 进度 > 可升级 ▲/✓/local/–;upgradable 字段驱动 ▲
@@ -266,11 +287,22 @@ function status_text(r) {
   }
   // 缺前置工具链先于"可装 –"显示：否则用户点了才失败（mason 的 prerequisite）
   const need = r.missing_requires || [];
-  if (!r.installed && need.length) return "需 " + need.join("/");
+  if (!r.installed && need.length) return "needs " + need.join("/");
   if (r.installed && r.local) return r.version ? "local " + r.version : "local";
   if (r.installed) return (r.upgradable ? "▲ " : "✓ ") + (r.version || "");
   if (r.installable) return "–";
   return "no source";
+}
+
+// 状态列颜色:warning/error 是主题通用 scope;其余复用现有 ui.*。
+function status_style(r) {
+  if (S.row_busy[r.name]) return "ui.text.focus";
+  const need = r.missing_requires || [];
+  if (!r.installed && need.length) return "warning";
+  if (r.installed && r.local) return "ui.text.inactive";
+  if (r.installed && r.upgradable) return "warning";
+  if (r.installed) return "ui.text";
+  return "ui.virtual";
 }
 
 // ────────────────────────── 自绘窗框与行版式(按显示列宽) ──────────────────────────
@@ -304,117 +336,143 @@ function build_box(title, W, body) {
   return nodes;
 }
 
-// 头部行：页签（逐页签着色）+ 右侧信息（计数 / 标记数）。
-// `width` = 内容区列宽；右侧信息贴右，挤不下时先裁右侧。
+// 头部行：页签（当前页签 `▸` + focus 色）+ 右侧更新/计数。
+// `width` = 内容区列宽；左右各留 1 格，挤不下时先裁右侧可选信息。
 function header_spans(width) {
   const innerW = Math.max(10, width | 0);
-  let rightTxt = S.marks.size ? S.marks.size + " marked" : "";
+  const avail = Math.max(1, innerW - 2);
+  const compact = avail < 86;
+  const spans = [{ text: " ", style: "ui.virtual" }];
+  let tabsW = 0;
+  KINDS.forEach((k) => {
+    const label = compact ? KIND_COMPACT[k] || k : k;
+    const active = k === S.kind;
+    // 非激活也保留 1 格前缀，切页签时整条不左右跳。
+    const txt = (active ? "▸" : " ") + label + " ";
+    spans.push({ text: txt, style: active ? "ui.text.focus" : "ui.virtual" });
+    tabsW += wc_len(txt);
+  });
+
   const rows = visible(S.query);
   const upd = S.rows.filter((r) => r.upgradable).length;
-  const count = rows.length + "/" + S.rows.length + " recipes" + (S.lang ? " · " + S.lang : "");
-  const right = (upd ? "▲" + upd + " · " : "") + count;
-  const spans = [];
-  let used = 0;
-  KINDS.forEach((k, i) => {
-    const label = " " + k + " ";
-    spans.push({ text: label, style: k === S.kind ? "ui.selection" : "ui.virtual" });
-    used += wc_len(label);
-    if (i < KINDS.length - 1) {
-      spans.push({ text: "│", style: "ui.virtual" });
-      used += 1;
-    }
-  });
-  const extra = [right, rightTxt].filter(Boolean).join(" · ");
-  const pad = Math.max(0, innerW - used - wc_len(extra));
-  if (extra) {
-    spans.push({ text: " ".repeat(pad) + wc_ell(extra, Math.max(0, innerW - used)), style: "ui.virtual" });
+  const mk_right = (with_upd) => {
+    const parts = [];
+    if (with_upd && upd) parts.push({ text: "▲" + upd, style: "warning" });
+    parts.push({ text: rows.length + "/" + S.rows.length, style: "ui.virtual" });
+    const out = [];
+    parts.forEach((p, i) => {
+      if (i) out.push({ text: " · ", style: "ui.virtual" });
+      out.push(p);
+    });
+    return out;
+  };
+  const width_of = (arr) => arr.reduce((n, s) => n + wc_len(s.text), 0);
+  const maxRight = Math.max(0, avail - tabsW);
+  let right = mk_right(true);
+  let rightW = width_of(right);
+  if (rightW > maxRight) {
+    right = mk_right(false);
+    rightW = width_of(right);
   }
+  if (rightW > maxRight) {
+    const txt = right.map((s) => s.text).join("");
+    right = maxRight > 0 ? [{ text: wc_ell(txt, maxRight), style: "ui.virtual" }] : [];
+    rightW = width_of(right);
+  }
+
+  const pad = Math.max(0, avail - tabsW - rightW);
+  if (pad) spans.push({ text: " ".repeat(pad), style: "ui.virtual" });
+  spans.push(...right);
+  spans.push({ text: " ", style: "ui.virtual" });
   return spans;
 }
 
-// 主窗行：[游标][标记][类型图标] 名字 … 描述 … 状态（右锚）。
+// 主窗行：留白 + 游标(2) + 标记(1) + 空格 + 名称 + 2 + 描述 + 2 + 状态 + 留白。
 // 框由核心弹层画（`dialog.panel`），这里只产**内容 spans**；`width` = 内容区列宽。
 function row_spans(r, cursor, width) {
   const innerW = Math.max(10, width | 0);
-  const stW = Math.min(ST_W, Math.max(6, innerW - 8));
-  const nameW = Math.max(8, Math.min(24, Math.floor(innerW * 0.28)));
-  const lead = (S.marks.has(r.name) ? "▣ " : "  ") + (KIND_GLYPH[r.kind] || "?") + " ";
-  const nameArea = Math.max(1, nameW - wc_len(lead));
-  const nameTxt = wc_pad(wc_ell(r.name, nameArea), nameArea);
-  const stTxt = wc_pad(wc_trunc(status_text(r), stW), stW);
-  // 两列之间留 2 格：1 格在描述/状态较长时几乎贴在一起。
-  const descW = Math.max(1, innerW - nameW - stW - 4);
+  const avail = Math.max(1, innerW - 2);
+  if (innerW < 30) {
+    const txt = wc_ell(r.name || "", Math.max(1, innerW - 2));
+    return [
+      { text: " " + wc_pad(txt, Math.max(1, innerW - 2)), style: cursor ? "ui.selection" : "ui.text" },
+      { text: " ", style: cursor ? "ui.selection" : "ui.text" },
+    ];
+  }
+  const stW = Math.min(avail >= 84 ? 16 : 13, Math.max(4, avail - 20));
+  const nameW = Math.max(8, Math.min(26, Math.floor(avail * 0.3)));
+  const descW = Math.max(0, avail - nameW - stW - 8);
+  const nameTxt = wc_pad(wc_ell(r.name || "", nameW), nameW);
   const descTxt = wc_pad(wc_ell(r.description || "", descW), descW);
-  const sel = cursor ? "ui.selection" : "ui.text";
+  const stTxt = wc_pad(wc_ell(status_text(r), stW), stW);
+  const marked = S.marks.has(r.name);
+
+  // 核心的 j/k 不会调到 on_key ⇒ 在这里同步游标，footer 的行动作提示才跟手。
+  if (cursor) {
+    const idx = visible(S.query).findIndex((x) => x.name === r.name);
+    if (idx >= 0) S.sel = idx;
+  }
+
+  const sel = (style) => (cursor ? "ui.selection" : style);
   return [
-    { text: cursor ? "▸ " : "  ", style: sel },
-    { text: lead + nameTxt, style: sel },
-    { text: "  " + descTxt, style: sel },
-    { text: "  " + stTxt, style: sel },
+    { text: " ", style: sel("ui.virtual") },
+    { text: cursor ? "▸ " : "  ", style: sel("ui.text") },
+    { text: marked ? "▣" : " ", style: sel(marked ? "ui.text.focus" : "ui.virtual") },
+    { text: " ", style: sel("ui.virtual") },
+    { text: nameTxt, style: sel("ui.text") },
+    { text: "  ", style: sel("ui.virtual") },
+    { text: descTxt, style: sel("ui.virtual") },
+    { text: "  ", style: sel("ui.virtual") },
+    { text: stTxt, style: sel(status_style(r)) },
+    { text: " ", style: sel("ui.virtual") },
   ];
 }
 // 脚注：busy 进度条 > 标记批量 > 当前行可用动作 > 空列表/加载中。
-// 同一行内容随选中行、标记数、过滤结果变化；窄窗自动换短版，防尾部键位被截断。
+// 只留高频键；完整键位在 `?` 帮助。右侧贴 `当前/总数`（长列表位置感）。
 // 搜索中的 `/查询` 由核心弹层自己显示，这里不管。
 function footer_text(W, cur) {
+  const innerW = Math.max(10, W | 0);
+  const avail = Math.max(0, innerW - 2);
   const b = S.busy;
   if (b) {
     const fin = b.done + b.fail.length;
     const pct = b.pct != null ? b.pct : b.items.length ? Math.floor((100 * fin) / b.items.length) : 0;
     const bar = "▮".repeat(Math.round(pct / 10)) + "▯".repeat(10 - Math.round(pct / 10));
     const cur2 = b.cur ? b.cur.op + " " + b.cur.name : "";
-    return bar + " " + pct + "% (" + b.done + "/" + b.items.length + ") " + cur2;
+    return " " + wc_pad(wc_ell(bar + " " + pct + "% (" + b.done + "/" + b.items.length + ") " + cur2, avail), avail) + " ";
   }
-  if (cur && cur.stuck) return cur.stuck;
-  const wide = (W || 200) >= 96;
-  const exit = S.query ? "Esc clear · q close" : "Esc/q close";
+  if (cur && cur.stuck) return " " + wc_pad(wc_ell(cur.stuck, avail), avail) + " ";
+
+  const exit = S.query ? "Esc clear/close" : "Esc close";
   const row = cur || selected_row();
-
+  let hint;
   if (S.marks.size) {
-    return wide
-      ? S.marks.size + " marked · Enter batch · t unmark · / search · Tab tabs · " + exit
-      : S.marks.size + " marked · Enter batch · t unmark · q close";
-  }
-  if (!row) {
-    if (S.query) {
-      return wide
-        ? "no matches · Esc clear · l lang · Tab tabs · r refresh · q close"
-        : "no matches · Esc clear · q close";
-    }
-    if (!S.loaded) {
-      return wide ? "loading servers… · r refresh · Esc/q close" : "loading servers…";
-    }
-    return wide
-      ? "no servers · r refresh · l lang · Tab tabs · q close"
-      : "no servers · r refresh · q close";
+    hint = S.marks.size + " marked · Enter actions · t unmark · ? keys · " + exit;
+  } else if (!row) {
+    if (S.query) hint = "no matches · " + exit;
+    else if (!S.loaded) hint = "loading servers… · " + exit;
+    else hint = "no servers · ? keys · " + exit;
+  } else if (!row.installed && row.installable) {
+    hint = "Enter actions · i install · t mark · ? keys · " + exit;
+  } else {
+    hint = "Enter actions · t mark · ? keys · " + exit;
   }
 
-  const acts = row_actions(row);
-  if (acts.some((a) => a.op === "install")) {
-    return wide
-      ? "Enter install · v version · i info · t mark · / search · l lang · Tab tabs · " + exit
-      : "Enter install · v ver · i · t · / · q";
-  }
-  if (acts.some((a) => a.op === "update")) {
-    return wide
-      ? "Enter actions · u update · x remove · v version · i info · t mark · / search · Tab tabs · " + exit
-      : "Enter act · u upd · x rm · i · t · q";
-  }
-  if (acts.some((a) => a.op === "unmanage")) {
-    return wide
-      ? "Enter actions · x unmanage · i info · t mark · / search · Tab tabs · " + exit
-      : "Enter act · x unmanage · i · t · q";
-  }
-  return wide
-    ? "Enter info · i info · t mark · / search · l lang · Tab tabs · " + exit
-    : "Enter info · i · t · / · q";
+  const n = visible(S.query).length;
+  const pos = n ? Math.min(S.sel + 1, n) + "/" + n : "";
+  if (!pos) return " " + wc_pad(wc_ell(hint, avail), avail) + " ";
+  const rightW = wc_len(pos);
+  const maxLeft = Math.max(0, avail - rightW - 1);
+  const left = wc_ell(hint, maxLeft);
+  const gap = Math.max(0, avail - wc_len(left) - rightW);
+  return " " + left + " ".repeat(gap) + pos + " ";
 }
 
 /// 空列表文案(纯函数,便于测):**加载完**才说"没有服务器",否则说 loading ——
 /// 原实现无条件说 "no servers yet",而 `server.rows` 是异步的,打开瞬间必闪一句误导。
 function empty_list_text(query) {
   if (query) return "no matches for '" + wc_trunc(String(query), 40) + "'";
-  return S.loaded ? "no servers yet — press r to refresh" : "loading servers…";
+  return S.loaded ? "no servers yet — reopen :arsenal to refresh" : "loading servers…";
 }
 
 /// **主窗规格**：交给核心弹层（`helix.dialog.panel`）。
@@ -458,10 +516,10 @@ function panel_spec() {
       );
     },
     on_pick: (values) => {
+      // Enter 一律开菜单；有标记时菜单顶部由 open_action_menu 追加批量项。
       const name = values && values[0];
-      if (S.marks.size) return batch_run();
       const r = name ? row_by_name(name) : selected_row();
-      if (r) open_action_menu(r);
+      open_action_menu(r);
     },
   };
 }
@@ -545,7 +603,7 @@ function open_version_input(r, op) {
   });
 }
 
-/// `x` 的确认弹层。
+/// 卸载 / 取消挂接的确认弹层（从 `Enter` 动作菜单进入）。
 ///
 /// 为什么要确认(2026-10):原实现单键即 `run_action("remove")`,手滑就卸载掉受管安装
 /// (并移除运行时挂接),没有撤销。弹层里 Enter/y 确认、Esc/n 取消。
@@ -572,7 +630,7 @@ function open_remove_confirm(r) {
     onKey: (key) => {
       if (key.ctrl || key.alt) return "handled";
       const k = key.name;
-      if (k === "Esc" || k === "n" || k === "q") return "close";
+      if (k === "Esc" || k === "n") return "close";
       if (k === "Enter" || k === "y") {
         run_action(op, r.name);
         return "close";
@@ -600,7 +658,7 @@ function open_info(row) {
     "source: " + (r.source || "—"),
     r.needs_version ? "version: explicit tag required ({version} in source)" : r.installed ? "version: pinned by recipe" : "",
   ].filter((l) => l !== "");
-  lines.push("Enter/Esc/q close");
+  lines.push("Enter/Esc close");
   const W = 70;
   helix.open_popup({
     layer: LAYERS.info,
@@ -613,7 +671,7 @@ function open_info(row) {
         build_box(r.name + " · info", W, lines.map((l) => ({ text: wc_trunc(l, W - 2) })))
       ),
     onKey: (key) =>
-      key.name === "Esc" || key.name === "q" || key.name === "Enter" ? "close" : "handled",
+      key.name === "Esc" || key.name === "Enter" ? "close" : "handled",
   });
 }
 
@@ -637,49 +695,124 @@ function run_action(op, name) {
   begin_task([{ op, name: r.name }]);
 }
 
-// 动作菜单：交给核心列表弹层（`helix.dialog.select`），富行用 `render` 画 `▸ 动作  名字`。
-//
-// 早先这里自己开 popup + 维护 `S.menu` 游标 + 手写 j/k/Enter/Esc 分支；核心弹层接管后
-// 只剩"渲染一行 + 额外键"两件事：`i` 看信息（菜单保留）、`q` 关闭（与 Esc 等价）。
+// 动作菜单的内容：有标记时先给批量项，再给当前行操作。
+// 行操作按状态分组，保证未装/受管/本机/无源都能看到自己需要的动作。
+function menu_actions(r) {
+  const acts = [];
+  if (S.marks.size) {
+    acts.push({ op: "batch", label: "batch install/update (" + S.marks.size + ")" });
+    acts.push({ op: "unmark", label: "unmark all" });
+  }
+  if (!r) return acts;
+  if (r.installed && r.local) {
+    acts.push({ op: "info", label: "info" });
+    acts.push({ op: "doctor", label: "doctor" });
+    acts.push({ op: "log", label: "log" });
+    acts.push({ op: "copy", label: "copy path" });
+    acts.push({ op: "unmanage", label: "unmanage" });
+  } else if (r.installed) {
+    acts.push({ op: "update", label: "update" });
+    acts.push({ op: "info", label: "info" });
+    if (r.needs_version) acts.push({ op: "version", label: "version…" });
+    acts.push({ op: "remove", label: "remove" });
+    acts.push({ op: "doctor", label: "doctor" });
+    acts.push({ op: "log", label: "log" });
+    acts.push({ op: "copy", label: "copy path" });
+  } else if (r.installable) {
+    acts.push({ op: "install", label: "install" });
+    acts.push({ op: "info", label: "info" });
+    if (r.needs_version) acts.push({ op: "version", label: "version…" });
+    acts.push({ op: "copy", label: "copy name" });
+  } else {
+    acts.push({ op: "info", label: "info" });
+    acts.push({ op: "copy", label: "copy name" });
+  }
+  acts.push({ op: "toggle_mark", label: S.marks.has(r.name) ? "unmark" : "mark" });
+  return acts;
+}
+
+// 动作菜单：`Enter` 打开，交给核心列表弹层（`helix.dialog.select`）。
+// 菜单内只用 j/k/Enter/Esc；不再有 i/q 等额外键。
 function open_action_menu(row) {
   const r = row || selected_row();
-  if (!r) return;
-  const acts = row_actions(r);
+  const acts = menu_actions(r);
   if (!acts.length) {
-    // 占位配方(无下载源且未装)无动作:提示原因并回退打开信息弹窗
-    // (info 含 source/description/homepage,解释为何不可直装/如何装)
-    helix.echo("arsenal: " + r.name + " has no download source (placeholder recipe) — showing info; press i anytime");
-    open_info(r);
+    helix.echo("arsenal: no row selected");
     return;
   }
-  if (acts.length === 1) return run_action(acts[0].op, r.name); // 单项直达
   if (!helix.dialog || !helix.dialog.select) {
-    // 旧二进制：退化为逐项动作菜单不可用，直接执行第一项（保持"能装"这条主路径）
-    helix.echo("arsenal: 这个版本没有 helix.dialog.select（动作菜单不可用，直接执行 " + acts[0].label + "）");
-    return run_action(acts[0].op, r.name);
+    helix.echo("arsenal: this build has no helix.dialog.select (action menu unavailable)");
+    return;
   }
+  const title =
+    (S.marks.size ? S.marks.size + " marked · " : "") + (r ? r.name + " · " : "") + "actions";
   helix.dialog.select({
-    title: r.name + " · actions",
-    wrap: true, // 保持迁移前的手感：末项按 j 回到首项
+    title,
+    width: 64, // 给 `▸ 动作 + 名字` 留够宽度，避免名字被框裁掉
+    hint: "↑↓/j k move · Enter run · Esc close",
+    wrap: true, // 末项按 j 回到首项
     items: acts.map((it, i) => ({ label: it.label, value: String(i) })),
     render: ({ label, cursor }) => [
       { text: cursor ? "▸ " : "  ", style: "ui.selection" },
-      { text: wc_pad(label, 10), style: cursor ? "ui.selection" : "ui.text" },
-      { text: r.name, style: "ui.virtual" },
+      { text: wc_pad(wc_ell(label, 24), 24), style: cursor ? "ui.selection" : "ui.text" },
+      { text: r ? r.name : "", style: "ui.virtual" },
     ],
-    on_key: (key) => {
-      if (key === "i") {
-        run_action("info", r.name); // 信息叠于菜单之上，菜单保留
-        return; // 不关层
-      }
-      if (key === "q") return "close";
-      return undefined;
-    },
     on_pick: (picked) => {
-      const idx = Number(picked && picked[0]);
-      const it = acts[idx];
-      if (it) run_action(it.op, r.name);
+      const it = acts[Number(picked && picked[0])];
+      if (!it) return;
+      if (it.op === "batch") return batch_run();
+      if (it.op === "unmark") {
+        S.marks.clear();
+        return;
+      }
+      if (it.op === "version") {
+        return open_version_input(r, r.installed ? "update" : "install");
+      }
+      if (it.op === "remove" || it.op === "unmanage") return open_remove_confirm(r);
+      if (it.op === "doctor") return open_doctor(r);
+      if (it.op === "log") return open_log(r);
+      if (it.op === "copy") return copy_bin(r);
+      if (it.op === "toggle_mark") return toggle_mark(r);
+      run_action(it.op, r.name);
     },
+  });
+}
+
+// `?` 帮助：完整键位表（常用 + 高级 + 子弹窗）。
+function open_help() {
+  const W = 62;
+  const lines = [
+    "j k ↑ ↓      move",
+    "g G          first / last",
+    "/            search (name / lang / desc)",
+    "Tab S-Tab    next / prev tab",
+    "Enter        action menu",
+    "i            install selected",
+    "t            mark / unmark",
+    "U            update all upgradable",
+    "?            this help",
+    "Esc          clear search / close",
+    "",
+    "menu        j k move · Enter run · Esc close",
+    "version     type · Enter submit · C clear · Esc cancel",
+    "confirm     Enter/y yes · Esc/n no",
+  ];
+  helix.open_popup({
+    layer: LAYERS.help,
+    position: "center",
+    width: W,
+    height: lines.length + 2,
+    render: () =>
+      helix.el(
+        "col",
+        build_box(
+          "arsenal · keys",
+          W,
+          lines.map((l) => ({ text: wc_trunc(l, W - 2) }))
+        )
+      ),
+    onKey: (key) =>
+      key.name === "Esc" || key.name === "Enter" || key.name === "?" ? "close" : "handled",
   });
 }
 
@@ -742,7 +875,7 @@ function batch_run() {
     return;
   }
   if (!S.marks.size) {
-    helix.echo("arsenal: no rows marked — press t to mark, Enter to submit");
+    helix.echo("arsenal: no rows marked — press t to mark, then Enter → batch");
     return;
   }
   const visibleNames = new Set(visible(S.query).map((r) => r.name));
@@ -763,31 +896,22 @@ function batch_run() {
 }
 
 // ── v2 动作 ──────────────────────────────────────────────
-function lang_filter_cycle() {
-  const langs = [];
-  for (const r of S.rows) for (const l of r.languages || []) if (!langs.includes(l)) langs.push(l);
-  langs.sort();
-  const i = S.lang === null ? -1 : langs.indexOf(S.lang);
-  S.lang = i + 1 >= langs.length ? null : langs[i + 1];
-  S.sel = 0;
-  helix.echo(S.lang ? "arsenal: language = " + S.lang : "arsenal: language filter cleared");
-}
 function open_doctor(r) {
   if (!r) return;
   try {
     if (helix.server && typeof helix.server.doctor === "function") helix.server.doctor(r.name);
-    else helix.echo("arsenal: 该版本没有 helix.server.doctor，请在命令行用 :server doctor " + r.name);
+    else helix.echo("arsenal: this build has no helix.server.doctor; use :server doctor " + r.name);
   } catch (e) {
-    helix.echo("arsenal: doctor 失败: " + (e && e.message ? e.message : e));
+    helix.echo("arsenal: doctor failed: " + (e && e.message ? e.message : e));
   }
 }
 function open_log(r) {
   if (!r) return;
   try {
     if (helix.server && typeof helix.server.log === "function") helix.server.log(r.name);
-    else helix.echo("arsenal: 该版本没有 helix.server.log，请在命令行用 :server log " + r.name);
+    else helix.echo("arsenal: this build has no helix.server.log; use :server log " + r.name);
   } catch (e) {
-    helix.echo("arsenal: log 失败: " + (e && e.message ? e.message : e));
+    helix.echo("arsenal: log failed: " + (e && e.message ? e.message : e));
   }
 }
 function copy_bin(r) {
@@ -822,29 +946,22 @@ function update_all() {
     );
   }
 }
-function open_version_picker(op) {
-  const r = selected_row();
-  if (!r) return;
-  // 当前没有 `helix.server.versions`（核心未提供）⇒ 直接走手动输入，避免假的列表路径。
-  open_version_input(r, op || (r.installed ? "update" : "install"));
-}
 function open_arsenal() {
   // 自愈:层可能被 reload / 别的弹层替换掉 ⇒ 用 `popup_exists` 自查本地句柄是否还有效
   if (S.popup !== null && typeof helix.popup_exists === "function" && !helix.popup_exists(S.popup)) {
     S.popup = null;
   }
   if (S.popup !== null) {
-    helix.echo("arsenal: already open (Esc/q to close)");
+    helix.echo("arsenal: already open (Esc to close)");
     return;
   }
   if (!helix.dialog || !helix.dialog.panel) {
-    helix.echo("arsenal: 这个版本没有 helix.dialog.panel（主窗不可用）");
+    helix.echo("arsenal: this build has no helix.dialog.panel (main window unavailable)");
     return;
   }
   S.query = "";
   S.sel = 0;
   S.marks.clear();
-  S.lang = null;
   fetch_rows();
   S.popup = helix.dialog.panel(panel_spec());
 }
@@ -863,6 +980,7 @@ function toggle_arsenal() {
 
 /// 动作键（主窗）。导航 / 搜索 / Enter / Esc 已归核心弹层：
 /// 这里只处理"对当前行走一个动作"的键，`cur` = 当前游标行（核心给的）。
+/// 主窗只保留：Tab / ? / i(install) / t(mark) / U(update all)。
 function handle_action_key(key, cur) {
   const k = key && key.name ? key.name : key;
   if (key && (key.ctrl || key.alt)) return;
@@ -870,51 +988,24 @@ function handle_action_key(key, cur) {
     tab_step(key && key.shift ? -1 : 1); // 切页签（核心不消费 Tab）
     return;
   }
-  if (k === "i") return open_info(cur);
-  if (k === "l") return lang_filter_cycle();
-  if (k === "d") return open_doctor(cur);
-  if (k === "L") return open_log(cur);
-  if (k === "y") return copy_bin(cur);
-  if (k === "U") return update_all();
-  if (k === "v") return open_version_picker(cur && cur.installed ? "update" : "install");
+  if (k === "?") return open_help();
+  if (k === "i") {
+    const r = cur || selected_row();
+    if (!r) return;
+    if (!r.installed && r.installable) return run_action("install", r.name);
+    if (r.installed) {
+      helix.echo("arsenal: " + r.name + " is already installed — Enter for actions");
+    } else {
+      helix.echo("arsenal: " + r.name + " has no download source — Enter for info");
+    }
+    return;
+  }
   if (k === "t") {
     toggle_mark(cur);
     return;
   }
-  if (k === "r") {
-    fetch_rows(); // 手动刷新行列表(状态列/可升级标记重新检测)
-    return;
-  }
-  if (k === "C") {
-    // Shift+C:清版本记忆——选中行 needs_version 且有记忆清该行,否则清全部(换版本逃生)
-    const r = cur || selected_row();
-    if (r && r.needs_version && S.vinputs[r.name] !== undefined) {
-      delete S.vinputs[r.name];
-      helix.echo("arsenal: cleared version memory for " + r.name + " (reinstall/update asks version again)");
-    } else {
-      const n = Object.keys(S.vinputs).length;
-      if (n) {
-        S.vinputs = {};
-        helix.echo("arsenal: cleared all version memory (" + n + " rows)");
-      } else {
-        helix.echo("arsenal: no version memory to clear (Shift+C clears selected row, else all)");
-      }
-    }
-    return;
-  }
-  if (k === "x") {
-    const r = cur || selected_row();
-    if (r && r.installed) open_remove_confirm(r);
-    else helix.echo("arsenal: selected row not removable (press Enter to see actions)");
-    return;
-  }
-  if (k === "u") {
-    const r = cur || selected_row();
-    if (r && r.installed && !r.local) run_action("update", r.name);
-    else helix.echo("arsenal: no managed install to update (press Enter to see actions)");
-    return;
-  }
-  // 未映射键：什么都不做（核心已经消费掉）
+  if (k === "U") return update_all();
+  // 其余键已移除（u/x/v/d/L/y/C/r/l/a/q）；完整动作走 Enter 菜单或 ? 帮助。
 }
 
 // ────────────────────────── 注册(node 环境跳过) ──────────────────────────
@@ -925,11 +1016,14 @@ if (typeof helix !== "undefined") {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    S, KINDS, KIND_GLYPH, LAYERS,
+    S, KINDS, LAYERS,
     wc_len, wc_trunc, wc_ell, wc_pad,
-    visible, status_text, move, tab_step, tab_next, tab_prev, toggle_mark,
-    handle_action_key, panel_spec, row_spans, header_spans, row_actions, run_action, batch_run, plan_batch,
-    open_remove_confirm, empty_list_text, open_arsenal, footer_text,
-    lang_filter_cycle, update_all,
+    row_rank, sort_rows, visible, status_text, status_style, move,
+    tab_step, tab_next, tab_prev, toggle_mark,
+    handle_action_key, panel_spec, row_spans, header_spans,
+    row_actions, menu_actions, open_action_menu, open_help,
+    run_action, batch_run, plan_batch,
+    open_remove_confirm, open_info, empty_list_text, open_arsenal, footer_text,
+    update_all,
   };
 }

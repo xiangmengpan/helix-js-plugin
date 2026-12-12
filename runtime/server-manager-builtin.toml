@@ -71,7 +71,7 @@ order = 4
 kind = "lsp"
 languages = ["c", "cpp", "objective-c"]
 url = ""
-description = "C/C++ language server (clangd)。随 LLVM/apt/brew 提供：sudo apt install clangd"
+description = "C/C++ language server (system clangd)"
 homepage = "https://clangd.llvm.org"
 
 [server-manager.registry.typescript-language-server]
@@ -93,7 +93,7 @@ languages = ["json", "css", "html"]
 bin-name = "vscode-json-language-server"
 cmd = "npm"
 args = ["install", "--global", "--prefix", "{prefix}", "--no-fund", "--no-audit", "vscode-langservers-extracted"]
-description = "JSON/CSS/HTML servers（一个包提供三个：vscode-json/css/html-language-server）"
+description = "JSON/CSS/HTML language servers (npm bundle)"
 homepage = "https://github.com/hrsh7th/vscode-langservers-extracted"
 
 [server-manager.registry.yaml-language-server]
@@ -115,7 +115,7 @@ languages = ["bash"]
 bin-name = "bash-language-server"
 cmd = "npm"
 args = ["install", "--global", "--prefix", "{prefix}", "--no-fund", "--no-audit", "bash-language-server"]
-description = "Bash language server (npm；需本机有 shellcheck 才给诊断)"
+description = "Bash language server (npm; needs shellcheck)"
 homepage = "https://github.com/bash-lsp/bash-language-server"
 
 [server-manager.registry.lua-language-server]
@@ -127,7 +127,7 @@ url = "https://github.com/LuaLS/lua-language-server/releases/download/{version}/
 strip = 0
 bin = "bin/lua-language-server"
 needs-version = true
-description = "Lua language server（linux-x64 资产）"
+description = "Lua language server (linux-x64 binary)"
 homepage = "https://github.com/LuaLS/lua-language-server"
 
 [server-manager.registry.taplo]
@@ -139,7 +139,7 @@ bin-name = "taplo"
 latest = "github:tamasfe/taplo"
 cmd = "cargo"
 args = ["install", "--root", "{prefix}", "taplo-cli", "--features", "lsp"]
-description = "TOML language server + formatter（`taplo lsp stdio`）"
+description = "TOML language server + formatter (taplo lsp stdio)"
 homepage = "https://taplo.tamasfe.dev"
 
 [server-manager.registry.cmake-language-server]
@@ -172,7 +172,7 @@ languages = ["php"]
 bin-name = "intelephense"
 cmd = "npm"
 args = ["install", "--global", "--prefix", "{prefix}", "--no-fund", "--no-audit", "intelephense"]
-description = "PHP language server (npm；`intelephense --stdio`)"
+description = "PHP language server (npm; intelephense --stdio)"
 homepage = "https://intelephense.com"
 
 [server-manager.registry.marksman]
@@ -180,7 +180,7 @@ order = 14
 kind = "lsp"
 languages = ["markdown"]
 url = ""
-description = "Markdown LSP（marksman）。单文件二进制：从 GitHub releases 手动装或 `cargo install marksman`"
+description = "Markdown language server (single binary)"
 homepage = "https://github.com/artempyanykh/marksman"
 
 [server-manager.registry.zls]
@@ -188,7 +188,7 @@ order = 15
 kind = "lsp"
 languages = ["zig"]
 url = ""
-description = "Zig language server（zls）。`zig build` 或系统包管理器；单文件二进制"
+description = "Zig language server (single binary)"
 homepage = "https://github.com/zigtools/zls"
 
 [server-manager.registry.jdtls]
@@ -196,7 +196,7 @@ order = 16
 kind = "lsp"
 languages = ["java"]
 url = ""
-description = "Java LSP（eclipse.jdt.ls）。需要 JDK + 手动解压（布局随版本变，未做自动化）"
+description = "Java language server (needs JDK; manual unzip)"
 homepage = "https://github.com/eclipse-jdtls/eclipse.jdt.ls"
 
 [server-manager.registry.csharp-ls]
@@ -204,7 +204,7 @@ order = 17
 kind = "lsp"
 languages = ["csharp"]
 url = ""
-description = "C# LSP（csharp-ls）。`dotnet tool install --global csharp-ls`"
+description = "C# language server (dotnet tool csharp-ls)"
 homepage = "https://github.com/razzmatazz/csharp-language-server"
 
 [server-manager.registry.solargraph]
@@ -212,7 +212,7 @@ order = 18
 kind = "lsp"
 languages = ["ruby"]
 url = ""
-description = "Ruby LSP（solargraph）。`gem install solargraph`"
+description = "Ruby language server (gem solargraph)"
 homepage = "https://solargraph.org"
 
 [server-manager.registry.dart]
@@ -220,7 +220,7 @@ order = 19
 kind = "lsp"
 languages = ["dart"]
 url = ""
-description = "Dart SDK 自带（`dart language-server`）；随 Flutter/Dart SDK 提供"
+description = "Dart language server (bundled with Dart SDK)"
 homepage = "https://dart.dev/tools"
 
 [server-manager.registry.kotlin-language-server]
@@ -228,7 +228,7 @@ order = 20
 kind = "lsp"
 languages = ["kotlin"]
 url = ""
-description = "Kotlin LSP。GitHub releases（zip 布局随版本变），或 `brew install kotlin-language-server`"
+description = "Kotlin language server (zip release)"
 homepage = "https://github.com/Kotlin/kotlin-lsp"
 
 # ============================ DAP ============================
@@ -238,7 +238,7 @@ order = 30
 kind = "dap"
 languages = ["rust", "c", "cpp", "swift", "zig", "odin"]
 url = ""
-description = "LLDB debug adapter（随 LLVM ≥ 15：apt install lldb / brew install llvm）"
+description = "LLDB debug adapter (LLVM 15+)"
 install-hint = "apt install lldb / brew install llvm（随 LLVM ≥ 15 提供 lldb-dap）"
 homepage = "https://lldb.llvm.org"
 
@@ -250,7 +250,7 @@ languages = ["python"]
 url = ""
 # debugpy 的 adapter 不是那个 console script，而是模块入口
 dap-cmd = ["python3", "-m", "debugpy.adapter"]
-description = "Python debug adapter（`pip install debugpy`；adapter 走 `python3 -m debugpy.adapter`）"
+description = "Python debug adapter (pip debugpy)"
 install-hint = "pip install debugpy（adapter 走 python3 -m debugpy.adapter）"
 homepage = "https://github.com/microsoft/debugpy"
 
@@ -265,7 +265,7 @@ url = "https://github.com/go-delve/delve/releases/download/{version}/dlv_{os}_{a
 strip = 0
 bin = "dlv"
 needs-version = true
-description = "Go debugger（dlv dap）"
+description = "Go debugger (dlv dap)"
 homepage = "https://github.com/go-delve/delve"
 
 # ============================ 格式化 ============================
@@ -280,7 +280,7 @@ cmd = "sh"
 requires = ["pip"]
 args = ["-c", "pip install --prefix {prefix} --disable-pip-version-check ruff && mkdir -p {prefix}/bin && ln -sf {prefix}/local/bin/ruff {prefix}/bin/ruff"]
 format-args = ["format", "-"]
-description = "Python formatter（ruff format，与 ruff linter 同一个二进制）"
+description = "Python formatter (ruff format)"
 homepage = "https://github.com/astral-sh/ruff"
 
 [server-manager.registry.black]
@@ -341,7 +341,7 @@ bin-name = "goimports"
 cmd = "sh"
 args = ["-c", "GOBIN={prefix}/bin go install golang.org/x/tools/cmd/goimports@latest"]
 format-args = []
-description = "Go formatter（goimports；读 stdin）"
+description = "Go formatter (goimports)"
 homepage = "https://pkg.go.dev/golang.org/x/tools/cmd/goimports"
 
 [server-manager.registry.yamlfmt]
@@ -377,7 +377,7 @@ cmd = "sh"
 requires = ["pip"]
 args = ["-c", "pip install --prefix {prefix} --disable-pip-version-check cmakelang && mkdir -p {prefix}/bin && ln -sf {prefix}/local/bin/cmake-format {prefix}/bin/cmake-format"]
 format-args = ["-"]
-description = "CMake formatter (cmake-format，pip 包名 cmakelang)"
+description = "CMake formatter (pip cmakelang)"
 homepage = "https://github.com/cheshirekow/cmake_format"
 
 [server-manager.registry.rustfmt]
@@ -387,7 +387,7 @@ languages = ["rust"]
 bin-name = "rustfmt"
 url = ""
 format-args = []
-description = "Rust formatter（随 rustup 提供：rustup component add rustfmt；本机有就自动挂接）"
+description = "Rust formatter (rustup component)"
 install-hint = "rustup component add rustfmt"
 homepage = "https://github.com/rust-lang/rustfmt"
 
@@ -398,7 +398,7 @@ languages = ["go"]
 bin-name = "gofmt"
 url = ""
 format-args = []
-description = "Go formatter（随 Go 工具链；读 stdin）"
+description = "Go formatter (bundled with Go)"
 install-hint = "随 Go 工具链安装（go 自带 gofmt）"
 homepage = "https://pkg.go.dev/cmd/gofmt"
 
@@ -409,7 +409,7 @@ languages = ["bash"]
 bin-name = "shfmt"
 url = ""
 format-args = []
-description = "Shell formatter（shfmt）。`go install mvdan.cc/sh/v3/cmd/shfmt@latest` 或系统包管理器"
+description = "Shell formatter (single binary)"
 install-hint = "go install mvdan.cc/sh/v3/cmd/shfmt@latest 或系统包管理器"
 homepage = "https://github.com/mvdan/sh"
 
@@ -420,7 +420,7 @@ languages = ["c", "cpp", "objective-c", "java"]
 bin-name = "clang-format"
 url = ""
 format-args = []
-description = "C/C++/Java formatter（随 LLVM：apt install clang-format）"
+description = "C/C++/Java formatter (LLVM)"
 install-hint = "apt install clang-format / brew install clang-format"
 homepage = "https://clang.llvm.org/docs/ClangFormat.html"
 
@@ -431,7 +431,7 @@ languages = ["ruby"]
 bin-name = "rubocop"
 url = ""
 format-args = ["-a", "-s", "%{file_path_absolute}", "-o", "/dev/stdout"]
-description = "Ruby formatter/linter（gem install rubocop）"
+description = "Ruby formatter/linter (gem rubocop)"
 install-hint = "gem install rubocop"
 homepage = "https://rubocop.org"
 
@@ -440,7 +440,7 @@ order = 64
 kind = "formatter"
 languages = ["php"]
 url = ""
-description = "PHP formatter（composer global require friendsofphp/php-cs-fixer）"
+description = "PHP formatter (composer php-cs-fixer)"
 install-hint = "composer global require friendsofphp/php-cs-fixer"
 homepage = "https://cs.symfony.com"
 
@@ -451,7 +451,7 @@ languages = ["kotlin"]
 bin-name = "ktlint"
 url = ""
 format-args = ["-F", "-"]
-description = "Kotlin formatter (ktlint)。GitHub releases 的 zip，或 brew install ktlint"
+description = "Kotlin formatter (zip release)"
 install-hint = "brew install ktlint 或从 GitHub releases 下载"
 homepage = "https://pinterest.github.io/ktlint"
 
@@ -462,7 +462,7 @@ languages = ["dart"]
 bin-name = "dart"
 url = ""
 format-args = ["format"]
-description = "Dart formatter（`dart format`，随 Dart SDK）"
+description = "Dart formatter (bundled with Dart SDK)"
 install-hint = "随 Dart SDK 安装（dart format）"
 homepage = "https://dart.dev/tools/dart-format"
 
@@ -473,7 +473,7 @@ languages = ["zig"]
 bin-name = "zig"
 url = ""
 format-args = ["fmt", "--stdin"]
-description = "Zig formatter（`zig fmt --stdin`，随 Zig 工具链）"
+description = "Zig formatter (bundled with Zig)"
 install-hint = "随 Zig 工具链安装（zig fmt）"
 homepage = "https://ziglang.org"
 
@@ -485,7 +485,7 @@ languages = ["elixir"]
 bin-name = "mix"
 url = ""
 format-args = ["format", "-"]
-description = "Elixir formatter（mix format）"
+description = "Elixir formatter (mix format)"
 install-hint = "随 Elixir 工具链安装（mix format）"
 homepage = "https://hexdocs.pm/mix/Mix.Tasks.Format.html"
 
@@ -507,7 +507,7 @@ languages = ["haskell"]
 bin-name = "ormolu"
 url = ""
 format-args = []
-description = "Haskell formatter (ormolu，读 stdin)"
+description = "Haskell formatter (reads stdin)"
 install-hint = "cabal install ormolu 或 ghcup install ormolu"
 homepage = "https://github.com/tweag/ormolu"
 
@@ -529,7 +529,7 @@ languages = ["perl"]
 bin-name = "perltidy"
 url = ""
 format-args = []
-description = "Perl formatter (perltidy，读 stdin)"
+description = "Perl formatter (reads stdin)"
 install-hint = "cpan install Perl::Tidy 或 apt install perltidy"
 homepage = "https://metacpan.org/dist/Perl-Tidy"
 
@@ -561,7 +561,7 @@ bin-name = "eslint"
 cmd = "npm"
 args = ["install", "--global", "--prefix", "{prefix}", "--no-fund", "--no-audit", "eslint"]
 lint-cmd = "eslint -f unix %{file_path_absolute}"
-description = "JS/TS linter (eslint；需要有 eslint 配置)"
+description = "JS/TS linter (needs eslint config)"
 homepage = "https://eslint.org"
 
 [server-manager.registry.yamllint]
@@ -598,7 +598,7 @@ strip = 2
 bin = "golangci-lint"
 needs-version = true
 lint-cmd = "golangci-lint run --out-format=line-number ./... 2>&1"
-description = "Go linter（golangci-lint；按包跑，不是按文件）"
+description = "Go linter (per package)"
 homepage = "https://golangci-lint.run"
 
 [server-manager.registry.typos]
@@ -611,7 +611,7 @@ strip = 0
 bin = "typos"
 needs-version = true
 lint-cmd = "typos %{file_path_absolute}"
-description = "拼写检查（typos，任何语言都能用）"
+description = "Spell checker for any language"
 homepage = "https://github.com/crate-ci/typos"
 
 [server-manager.registry.hadolint]
@@ -619,7 +619,7 @@ order = 76
 kind = "linter"
 languages = ["dockerfile"]
 url = ""
-description = "Dockerfile linter（hadolint）。单文件二进制：GitHub releases 手动下载"
+description = "Dockerfile linter (single binary)"
 install-hint = "从 GitHub releases 下载单文件二进制"
 homepage = "https://github.com/hadolint/hadolint"
 
@@ -630,7 +630,7 @@ languages = ["bash"]
 bin-name = "shellcheck"
 url = ""
 lint-cmd = "shellcheck -f gcc %{file_path_absolute}"
-description = "Shell linter（shellcheck；apt install shellcheck / brew install shellcheck）"
+description = "Shell linter (shellcheck)"
 install-hint = "apt install shellcheck / brew install shellcheck"
 homepage = "https://www.shellcheck.net"
 
@@ -774,7 +774,7 @@ languages = ["dart"]
 bin-name = "dart"
 url = ""
 dap-cmd = ["dart", "debug_adapter"]
-description = "Dart debug adapter（随 Dart SDK）"
+description = "Dart debug adapter (bundled with Dart SDK)"
 install-hint = "随 Dart SDK 安装（dart debug_adapter）"
 homepage = "https://dart.dev/tools/dart-devtools"
 
@@ -794,7 +794,7 @@ kind = "dap"
 languages = ["ruby"]
 bin-name = "rdbg"
 url = ""
-description = "Ruby debug adapter（debug.gem / rdbg）"
+description = "Ruby debug adapter (debug.gem / rdbg)"
 install-hint = "gem install debug；adapter 用 rdbg"
 homepage = "https://github.com/ruby/debug"
 
@@ -804,7 +804,7 @@ kind = "dap"
 languages = ["perl"]
 bin-name = "perl-debug"
 url = ""
-description = "Perl debug adapter（Perl::LanguageServer）"
+description = "Perl debug adapter (Perl::LanguageServer)"
 install-hint = "cpan install Perl::LanguageServer"
 homepage = "https://github.com/richterger/Perl-LanguageServer"
 
@@ -824,7 +824,7 @@ kind = "dap"
 languages = ["elixir"]
 bin-name = "elixir-ls"
 url = ""
-description = "Elixir debug adapter（ElixirLS）"
+description = "Elixir debug adapter (ElixirLS)"
 install-hint = "从 elixir-lsp/elixir-ls GitHub releases 下载"
 homepage = "https://github.com/elixir-lsp/elixir-ls"
 
@@ -834,7 +834,7 @@ kind = "dap"
 languages = ["erlang"]
 bin-name = "erlang-language-platform"
 url = ""
-description = "Erlang debug adapter（erlang-language-platform）"
+description = "Erlang debug adapter (erlang-language-platform)"
 install-hint = "从 WhatsApp/erlang-language-platform GitHub releases 下载"
 homepage = "https://github.com/WhatsApp/erlang-language-platform"
 
@@ -854,7 +854,7 @@ kind = "dap"
 languages = ["r"]
 bin-name = "r-debug"
 url = ""
-description = "R debug adapter（vscode-R）"
+description = "R debug adapter (vscode-R)"
 install-hint = "安装 VS Code R 扩展；adapter 为 node 入口"
 homepage = "https://github.com/REditorSupport/vscode-R"
 
@@ -864,7 +864,7 @@ kind = "dap"
 languages = ["julia"]
 bin-name = "julia-debug"
 url = ""
-description = "Julia debug adapter（DebugAdapter.jl）"
+description = "Julia debug adapter (DebugAdapter.jl)"
 install-hint = "在 Julia 里 Pkg.add(\"DebugAdapter\")"
 homepage = "https://github.com/JuliaDebug/DebugAdapter.jl"
 
@@ -874,7 +874,7 @@ kind = "dap"
 languages = ["bash"]
 bin-name = "bash-debug"
 url = ""
-description = "Bash debug adapter（vscode-bash-debug）"
+description = "Bash debug adapter (vscode-bash-debug)"
 install-hint = "安装 VS Code bash-debug 扩展，并装 bashdb"
 homepage = "https://github.com/rogalmic/vscode-bash-debug"
 
@@ -898,7 +898,7 @@ languages = ["swift"]
 bin-name = "swift-format"
 url = ""
 format-args = []
-description = "Swift formatter (swift-format，读 stdin)"
+description = "Swift formatter (reads stdin)"
 install-hint = "随 Swift toolchain：swift package plugin --allow-writing-to-package-directory swift-format"
 homepage = "https://github.com/swiftlang/swift-format"
 
@@ -933,7 +933,7 @@ languages = ["zig"]
 bin-name = "zig"
 url = ""
 lint-cmd = "zig ast-check %{file_path_absolute}"
-description = "Zig 语法/语义检查（zig ast-check）"
+description = "Zig syntax / semantic checker"
 install-hint = "随 Zig 工具链安装"
 homepage = "https://ziglang.org"
 
@@ -1054,7 +1054,7 @@ languages = ["php"]
 bin-name = "phpstan"
 url = ""
 lint-cmd = "phpstan analyse --no-progress --error-format=raw %{file_path_absolute} 2>&1 | sed -E 's/^(.+):([0-9]+):(.*)$/\\1:\\2:1:\\3/'"
-description = "PHP linter (phpstan；raw 输出补列号)"
+description = "PHP linter (phpstan)"
 install-hint = "composer global require phpstan/phpstan"
 homepage = "https://phpstan.org"
 
@@ -1076,6 +1076,6 @@ languages = ["julia"]
 bin-name = "julia"
 url = ""
 lint-cmd = "julia --startup-file=no -e 'try Meta.parseall(read(\"%{file_path_absolute}\", String)); catch e; println(\"%{file_path_absolute}:1:1: \", e); end'"
-description = "Julia 语法检查（JuliaSyntax/Meta.parseall）"
+description = "Julia syntax checker (JuliaSyntax)"
 install-hint = "随 Julia 安装（julia --startup-file=no）"
 homepage = "https://julialang.org"

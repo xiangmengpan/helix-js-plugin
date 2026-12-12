@@ -165,41 +165,41 @@ homepage = "https://github.com/razzmatazz/csharp-language-server"
 kind = "lsp"
 url = ""
 languages = ["swift"]
-description = "Swift LSP — ships with the Xcode/Swift toolchain (sourcekit-lsp)"
+description = "Swift language server (sourcekit-lsp, ships with Xcode)"
 homepage = "https://github.com/swiftlang/sourcekit-lsp"
 
 [server-manager.registry.metals]
 kind = "lsp"
 url = ""
 languages = ["scala"]
-description = "Scala LSP (Metals) — install: coursier cs launch metals"
+description = "Scala language server (Metals)"
 homepage = "https://scalameta.org/metals"
 
 [server-manager.registry.haskell-language-server]
 kind = "lsp"
 url = ""
 languages = ["haskell"]
-description = "Haskell LSP (HLS) — install: ghcup or the official platform release"
+description = "Haskell language server (HLS)"
 homepage = "https://haskell-language-server.readthedocs.io"
 
 [server-manager.registry.ocamllsp]
 kind = "lsp"
 url = ""
 languages = ["ocaml"]
-description = "OCaml LSP (ocaml-lsp) — install: opam install ocaml-lsp-server"
+description = "OCaml language server (ocaml-lsp)"
 homepage = "https://github.com/ocaml/ocaml-lsp"
 
 [server-manager.registry.erlang_ls]
 kind = "lsp"
 url = ""
 languages = ["erlang"]
-description = "Erlang LSP (erlang_ls) — install: rebar3 or from the elixir-ls ecosystem"
+description = "Erlang language server (erlang_ls)"
 homepage = "https://github.com/erlang-ls/erlang_ls"
 
 [server-manager.registry.elixir-ls]
 kind = "lsp"
 languages = ["elixir"]
-description = "Elixir LSP(通用 zip;需本机有 elixir/erlang 运行时);版本填 0.x(不带 v)"
+description = "Elixir language server (needs elixir/erlang; version 0.x)"
 homepage = "https://github.com/elixir-lsp/elixir-ls"
 strip = 0
 bin = "language_server.sh"
@@ -212,27 +212,27 @@ url = "https://github.com/elixir-lsp/elixir-ls/releases/download/v{version}/elix
 kind = "lsp"
 url = ""
 languages = ["r"]
-description = "R language server — install: install.packages(\"languageserver\") (R env)"
+description = "R language server (languageserver)"
 homepage = "https://github.com/REditorSupport/languageserver"
 
 [server-manager.registry.julia-lsp]
 kind = "lsp"
 url = ""
 languages = ["julia"]
-description = "Julia LSP — install: Pkg.add(\"LanguageServer\") inside Julia"
+description = "Julia language server (LanguageServer.jl)"
 homepage = "https://github.com/julia-vscode/LanguageServer.jl"
 
 [server-manager.registry.nimlsp]
 kind = "lsp"
 url = ""
 languages = ["nim"]
-description = "Nim LSP (nimlsp) — install: nimble install nimlsp"
+description = "Nim language server (nimlsp)"
 homepage = "https://github.com/PMunch/nimlsp"
 
 [server-manager.registry.clojure-lsp]
 kind = "lsp"
 languages = ["clojure"]
-description = "Clojure LSP(native 单文件,无需 JVM);版本形如 2026.10.15-11.42.38(不带 v)"
+description = "Clojure language server (native binary, no JVM)"
 homepage = "https://clojure-lsp.io"
 strip = 0
 bin = "clojure-lsp"
@@ -262,7 +262,7 @@ bin = "clojure-lsp.exe"
 [server-manager.registry.texlab]
 kind = "lsp"
 languages = ["latex"]
-description = "LaTeX LSP (texlab);版本填 5.x(不带 v,URL 里是 v{version})。已验证 5.26.0"
+description = "LaTeX language server (texlab; version 5.x)"
 homepage = "https://github.com/latex-lsp/texlab"
 strip = 0
 bin = "texlab"
@@ -298,13 +298,13 @@ bin = "texlab.exe"
 kind = "lsp"
 url = ""
 languages = ["powershell"]
-description = "PowerShell LSP (PowerShellEditorServices) — ships with PowerShell + PSES module"
+description = "PowerShell language server (PowerShellEditorServices)"
 homepage = "https://github.com/PowerShell/PowerShellEditorServices"
 
 [server-manager.registry.terraform-ls]
 kind = "lsp"
 languages = ["hcl"]
-description = "Terraform/HCL LSP (HashiCorp 官方 CDN);版本填 0.x(不带 v)。已验证 0.39.0"
+description = "Terraform/HCL language server (official CDN; version 0.x)"
 homepage = "https://github.com/hashicorp/terraform-ls"
 strip = 0
 bin = "terraform-ls"
@@ -335,5 +335,5 @@ bin = "terraform-ls.exe"
 kind = "lsp"
 url = ""
 languages = ["perl"]
-description = "Perl LSP (perl-language-server) — install: npm global or official docs (experimental)"
+description = "Perl language server (perl-language-server)"
 homepage = "https://github.com/richterger/Perl-LanguageServer"

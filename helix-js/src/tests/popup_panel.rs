@@ -1718,3 +1718,279 @@ fn dialog_panel_on_key_receives_cursor_and_modifiers() {
     assert!(shift, "ctx.shift 应保留");
     assert_eq!(name, "i");
 }
+
+/// panel 搜索态：`q` 不再关窗、↑↓ 可移动、Tab 透传插件、Enter 按当前高亮执行。
+#[test]
+fn dialog_panel_search_arrows_tab_and_no_q_close() {
+    let _g = crate::tests::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    crate::init();
+    load_script(
+        r#"
+        globalThis.__keys = [];
+        globalThis.__did = helix.dialog.panel({
+          title: "t",
+          search: true,
+          items: [{label: "a", value: "a"}, {label: "b", value: "b"}, {label: "c", value: "c"}],
+          on_pick: () => {},
+          on_key: (k) => { globalThis.__keys.push(k); },
+        });
+        "#,
+    )
+    .unwrap();
+    let id = crate::host::with_engine(|e| {
+        e.eval(boa_engine::Source::from_bytes("globalThis.__did"))
+            .unwrap()
+            .to_number(e)
+            .unwrap() as u64
+    });
+    let key = |name: &str| crate::types::PluginKey {
+        name: name.to_string(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+    };
+    let press = |name: &str| {
+        crate::host::with_state_or_init(|st| crate::native_dialog_key(st, id, &key(name)))
+    };
+
+    // NORMAL 的 q 不再当关闭键（会落到插件 on_key，但核心不 Cancel）。
+    assert!(
+        !matches!(press("q"), Some((DialogKey::Cancel, _, _))),
+        "/q 不应关闭 panel"
+    );
+    assert!(matches!(press("/"), Some((DialogKey::Nav, _, _))));
+    // 搜索态的 q 是查询字符，不是关闭。
+    assert!(matches!(press("q"), Some((DialogKey::Nav, _, _))));
+    assert!(matches!(press("Backspace"), Some((DialogKey::Nav, _, _))));
+    assert!(matches!(press("x"), Some((DialogKey::Nav, _, _))));
+    // ↓ 搜索态移动游标：0 -> 1
+    assert!(matches!(press("Down"), Some((DialogKey::Nav, _, _))));
+    // Tab 透传给插件 on_key（查询保留）。
+    assert!(matches!(press("Tab"), Some((DialogKey::Nav, _, _))));
+    let tab_seen = crate::host::with_engine(|e| {
+        e.eval(boa_engine::Source::from_bytes(
+            "globalThis.__keys.includes('Tab')",
+        ))
+        .unwrap()
+        .to_boolean()
+    });
+    assert!(tab_seen, "Tab 应透传给插件的 on_key");
+
+    // Tab 切页签后游标回 0；再按 ↓ 到 b，Enter 应按当前游标执行。
+    assert!(matches!(press("Down"), Some((DialogKey::Nav, _, _))));
+    match press("Enter") {
+        Some((DialogKey::Pick(values), _, _)) => assert_eq!(values, vec!["b"]),
+        other => panic!("期望 Pick([b])，实际 {:?}", other.is_some()),
+    }
+
+    // 有查询时第一次 Esc 清查询，第二次才关闭。
+    assert!(matches!(press("Esc"), Some((DialogKey::Nav, _, _))));
+    assert!(matches!(press("Esc"), Some((DialogKey::Cancel, _, _))));
+}
+
+/// 动作菜单高度必须紧凑：可见行 + 2 边框 + 1 提示，提示贴底。
+#[test]
+fn dialog_select_compact_height_and_hint() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let old = crate::state::viewport();
+    crate::set_viewport(120, 40);
+    let _ = take_ui_requests();
+    load_script(
+        r#"
+        helix.dialog.select({
+          title: "t",
+          hint: "HINT",
+          items: [
+            { label: "a", value: "a" },
+            { label: "b", value: "b" },
+            { label: "c", value: "c" },
+          ],
+          on_pick: () => {},
+        });
+        "#,
+    )
+    .unwrap();
+    let reqs = take_ui_requests();
+    let id = match &reqs[0] {
+        UiRequest::OpenPopup(OpenPopupReq { id, height, .. }) => {
+            assert_eq!(*height, Some(6), "3 项菜单高度应为 3 + 边框 2 + 提示 1");
+            *id
+        }
+        other => panic!("expected OpenPopup, got {other:?}"),
+    };
+    match crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
+        .expect("native dialog content")
+    {
+        Content::Tree(CompNode::Box { children, .. }) => {
+            match &children[0] {
+                CompNode::Scroll {
+                    children: rows,
+                    height,
+                    ..
+                } => {
+                    assert_eq!(*height, 3, "列表区应为 3 行");
+                    assert_eq!(rows.len(), 3, "行数应填满列表区");
+                }
+                other => panic!("expected Scroll, got {other:?}"),
+            }
+            match &children[1] {
+                CompNode::Text { spans, .. } => {
+                    assert_eq!(spans[0].text, "HINT", "自定义提示应贴底渲染");
+                }
+                other => panic!("expected hint Text, got {other:?}"),
+            }
+        }
+        other => panic!("expected tree, got {other:?}"),
+    }
+    close_popup(id).unwrap();
+    crate::set_viewport(old.0, old.1);
+}
+
+/// 主窗短列表也要把 footer 顶到底框：补空行后 Scroll 高度 = 列表区高度。
+#[test]
+fn dialog_panel_pads_short_rows_before_footer() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let old = crate::state::viewport();
+    crate::set_viewport(120, 40);
+    let _ = take_ui_requests();
+    load_script(
+        r#"
+        helix.dialog.panel({
+          title: "h",
+          items: [{ label: "a", value: "a" }],
+          footer: () => "FOOT",
+          on_pick: () => {},
+        });
+        "#,
+    )
+    .unwrap();
+    let reqs = take_ui_requests();
+    let id = match &reqs[0] {
+        UiRequest::OpenPopup(OpenPopupReq { id, height, .. }) => {
+            assert_eq!(*height, Some(28), "panel 高度仍为视口 70%");
+            *id
+        }
+        other => panic!("expected OpenPopup, got {other:?}"),
+    };
+    match crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
+        .expect("native dialog content")
+    {
+        Content::Tree(CompNode::Box { children, .. }) => {
+            match &children[1] {
+                CompNode::Scroll {
+                    children: rows,
+                    height,
+                    ..
+                } => {
+                    assert_eq!(*height, 24, "列表区应为 28 - 2 边框 - 头部 - footer");
+                    assert_eq!(rows.len(), 24, "单行数据后应补空行，footer 才能贴底");
+                }
+                other => panic!("expected Scroll, got {other:?}"),
+            }
+            match &children[2] {
+                CompNode::Text { spans, .. } => {
+                    assert_eq!(spans[0].text, "FOOT", "footer 应在列表区之后");
+                }
+                other => panic!("expected footer Text, got {other:?}"),
+            }
+        }
+        other => panic!("expected tree, got {other:?}"),
+    }
+    close_popup(id).unwrap();
+    crate::set_viewport(old.0, old.1);
+}
+
+/// 组件默认提示统一英文；未传 `hint` 时 select / panel 都不再回中文。
+#[test]
+fn dialog_default_hints_are_english() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let old = crate::state::viewport();
+    crate::set_viewport(120, 40);
+
+    let _ = take_ui_requests();
+    load_script(
+        r#"
+        helix.dialog.select({
+          title: "t",
+          items: [{ label: "a", value: "a" }, { label: "b", value: "b" }],
+          on_pick: () => {},
+        });
+        "#,
+    )
+    .unwrap();
+    let reqs = take_ui_requests();
+    let id = match &reqs[0] {
+        UiRequest::OpenPopup(OpenPopupReq { id, .. }) => *id,
+        other => panic!("expected OpenPopup, got {other:?}"),
+    };
+    match crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
+        .expect("select content")
+    {
+        Content::Tree(CompNode::Box { children, .. }) => match &children[1] {
+            CompNode::Text { spans, .. } => assert_eq!(
+                spans[0].text, "j/k move · Enter select · Esc cancel",
+                "select 默认提示应为英文"
+            ),
+            other => panic!("expected hint Text, got {other:?}"),
+        },
+        other => panic!("expected tree, got {other:?}"),
+    }
+    close_popup(id).unwrap();
+
+    let _ = take_ui_requests();
+    load_script(
+        r#"
+        helix.dialog.panel({
+          title: "p",
+          items: [{ label: "a", value: "a" }],
+          on_pick: () => {},
+        });
+        "#,
+    )
+    .unwrap();
+    let reqs = take_ui_requests();
+    let id = match &reqs[0] {
+        UiRequest::OpenPopup(OpenPopupReq { id, .. }) => *id,
+        other => panic!("expected OpenPopup, got {other:?}"),
+    };
+    match crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
+        .expect("panel content")
+    {
+        Content::Tree(CompNode::Box { children, .. }) => match &children[2] {
+            CompNode::Text { spans, .. } => assert_eq!(
+                spans[0].text, "j/k move · Enter run · Esc clear/close",
+                "panel 默认 footer 应为英文"
+            ),
+            other => panic!("expected footer Text, got {other:?}"),
+        },
+        other => panic!("expected tree, got {other:?}"),
+    }
+    close_popup(id).unwrap();
+    crate::set_viewport(old.0, old.1);
+}
+
+/// `extends: "panel"` 的默认键位描述统一英文（which-key / ? / :keys 共用这份表）。
+#[test]
+fn panel_preset_descriptions_are_english() {
+    let descs: Vec<String> = crate::keymap_scope::panel_preset()
+        .into_iter()
+        .map(|(_, b)| b.desc)
+        .collect();
+    assert_eq!(
+        descs,
+        vec![
+            "close panel",
+            "back to focus (does not close)",
+            "show keys",
+            "filter",
+            "move down",
+            "move up",
+            "prefix (gg = top…)",
+        ]
+    );
+}

@@ -174,8 +174,8 @@ test('panel_spec:交给核心弹层的规格（title/layer/wrap/search/items/ren
 
 test('panel_spec.on_key:把核心给的游标行同步到 S.sel 后走动作键', () => {
   S.rows = [
-    { ...NV_MANAGED, name: 'a-server', kind: 'lsp', upgradable: true },
-    { ...NV_MANAGED, name: 'b-server', kind: 'lsp', upgradable: true },
+    { ...FIXED, name: 'a-server', kind: 'lsp', installed: false, installable: true },
+    { ...FIXED, name: 'b-server', kind: 'lsp', installed: false, installable: true },
   ];
   const spec = M.panel_spec();
   // t = 标记当前行；核心把"按在哪一行"通过 ctx 传进来
@@ -183,22 +183,24 @@ test('panel_spec.on_key:把核心给的游标行同步到 S.sel 后走动作键'
   assert.equal(S.sel, 1, '游标同步');
   assert.ok(S.marks.has('b-server'), '标记的是核心游标那一行');
   assert.ok(!S.marks.has('a-server'));
-  // i = 开信息弹窗（针对该行）
+  // i = install 当前行（不再是 info）
   spec.on_key('i', { index: 0, value: 'a-server' });
-  popupOn(M.LAYERS.info);
+  assert.deepEqual(calls.tasks[0].items, [{ op: 'install', name: 'a-server' }]);
 });
 
-test('panel_spec.on_pick:Enter 的行为（有标记→批量；否则开动作菜单）', () => {
-  // 可批量行：受管已装且不需要显式版本（needs_version 的行走单行安装）
+test('panel_spec.on_pick:Enter 一律开动作菜单，有标记时菜单含批量项', () => {
   S.rows = [{ ...NV_MANAGED, name: 'x', kind: 'lsp', upgradable: true, needs_version: false }];
   const spec = M.panel_spec();
   S.marks = new Set(['x']);
   spec.on_pick(['x']);
-  assert.equal(calls.tasks.length, 1, '有标记 ⇒ 批量提交');
+  assert.equal(calls.tasks.length, 0, 'Enter 不再直接提交批量');
+  assert.ok(calls.dialog, '有标记也打开动作菜单');
+  assert.match(calls.dialog.items[0].label, /^batch install\/update/);
   S.marks = new Set();
   calls.dialog = null;
   spec.on_pick(['x']);
   assert.ok(calls.dialog, '无标记 ⇒ 打开动作菜单（核心列表）');
+  assert.ok(!/^batch/.test(calls.dialog.items[0].label), '无标记时不含批量项');
 });
 
 test('Tab 循环页签 all→lsp→…→local→all;Shift+Tab 反向', () => {
@@ -229,7 +231,7 @@ test('页签过滤生效:kind 过滤 rows', () => {
   assert.deepEqual(M.visible().map((r) => r.name), ['dbg']);
 });
 
-test('l 两次 + Tab 到空页签后仍能继续切页签（不吞键）', () => {
+test('Tab 到空页签仍能继续切；语言过滤改由 / 查询承担', () => {
   S.loaded = true;
   S.rows = [
     { ...FIXED, name: 'py-lsp', languages: ['python'], installed: true, local: false, version: '1' },
@@ -237,11 +239,6 @@ test('l 两次 + Tab 到空页签后仍能继续切页签（不吞键）', () =>
   ];
   const spec = M.panel_spec();
   const ctx = (value) => ({ index: 0, value, query: '', searching: false });
-
-  spec.on_key('l', ctx('py-lsp'));
-  assert.equal(S.lang, 'python');
-  spec.on_key('l', ctx('py-lsp'));
-  assert.equal(S.lang, 'rust', '第二次 l 切到 rust');
 
   spec.on_key('Tab', ctx('rs-lsp'));
   assert.equal(S.kind, 'lsp');
@@ -252,8 +249,11 @@ test('l 两次 + Tab 到空页签后仍能继续切页签（不吞键）', () =>
   // 关键回归：当前行不存在时 Tab 仍应切换页签（旧实现被 `if (!cur) return` 吞掉）。
   spec.on_key('Tab', ctx(''));
   assert.equal(S.kind, 'linter', '空列表时 Tab 不应被吞');
-  spec.on_key('l', ctx(''));
-  assert.equal(S.lang, null, '空列表时 l 仍应继续循环语言');
+
+  // l 键已移除；/ 查询本身匹配 languages，替代循环过滤。
+  S.kind = 'all';
+  assert.deepEqual(M.visible('python').map((r) => r.name), ['py-lsp']);
+  assert.equal(S.lang, null, 'l 不再改 S.lang');
 });
 
 test('footer 随当前行动作/标记/空列表变化', () => {
@@ -264,17 +264,19 @@ test('footer 随当前行动作/标记/空列表变化', () => {
     { ...FIXED, name: 'loc', installed: true, local: true, version: null },
     { ...FIXED, name: 'none', installed: false, installable: false, source: '' },
   ];
-  S.sel = 0;
-  assert.match(M.footer_text(120), /Enter install/);
-  S.sel = 1;
-  assert.match(M.footer_text(120), /Enter actions.*u update.*x remove/);
-  S.sel = 2;
-  assert.match(M.footer_text(120), /Enter actions.*x unmanage/);
-  S.sel = 3;
-  assert.match(M.footer_text(120), /Enter info/);
+  const at = (name) => {
+    S.sel = M.visible().findIndex((r) => r.name === name);
+    return M.footer_text(120);
+  };
+  assert.match(at('ins'), /Enter actions.*i install/);
+  assert.match(at('mgd'), /Enter actions.*t mark/);
+  assert.ok(!/i install/.test(at('mgd')), '已装行不再显示 i install');
+  assert.match(at('loc'), /Enter actions/);
+  assert.match(at('none'), /Enter actions/);
+  assert.match(at('ins'), /\d\/4/, '右侧有当前/总数位置');
 
   S.marks = new Set(['ins']);
-  assert.match(M.footer_text(120), /1 marked.*Enter batch/);
+  assert.match(at('ins'), /1 marked.*Enter actions.*t unmark/);
   S.marks = new Set();
   S.rows = [];
   assert.match(M.footer_text(120), /no servers/);
@@ -341,21 +343,14 @@ test('版本输入窗内 C:清该行记忆并清空预填', () => {
   assert.ok(!('rust-analyzer' in S.vinputs), 'C 删除该行记忆(死锁逃生)');
 });
 
-test('主窗 Shift+C:清选中行记忆;无该行记忆时清全部', () => {
+test('主窗 Shift+C 已移除：不再清版本记忆（版本输入窗里的 C 仍保留）', () => {
   S.rows = [NV_MANAGED, FIXED];
   S.sel = 0; // rust-analyzer
   S.vinputs = { 'rust-analyzer': '2024-09-16', gopls: 'v0.14' };
   M.handle_action_key({ name: 'C', shift: true });
-  assert.ok(!('rust-analyzer' in S.vinputs));
-  assert.equal(S.vinputs.gopls, 'v0.14', '只清选中行');
-  // 选中无记忆行(gopls)→ 清全部
-  S.sel = 1;
-  M.handle_action_key({ name: 'C', shift: true });
-  assert.deepEqual(S.vinputs, {});
-  // 小写 c 不是动作键：什么都清不掉（搜索/输入归核心，轮不到插件）
-  S.vinputs['rust-analyzer'] = '1.0';
+  assert.deepEqual(S.vinputs, { 'rust-analyzer': '2024-09-16', gopls: 'v0.14' });
   M.handle_action_key({ name: 'c' });
-  assert.equal(S.vinputs['rust-analyzer'], '1.0');
+  assert.deepEqual(S.vinputs, { 'rust-analyzer': '2024-09-16', gopls: 'v0.14' });
 });
 
 // ── f:批量提交(marks 快照)version 正确携带 ──
@@ -425,32 +420,40 @@ test('批量:每个 done/error 不再各自全量 fetch,只在批次结束刷新
   assert.equal(calls.rowsFetch.length, before + 1, '批次结束刷新一次');
 });
 
-// ── f3:x 卸载确认(2026-10:原实现单键即卸,手滑就丢受管安装)──
-test('x:受管已装行 → 先弹确认,不立即提交任务', () => {
+// ── f3:卸载确认改从 Enter 菜单进入(2026-10:原实现单键即卸,手滑就丢受管安装)──
+test('菜单 remove:受管行 → 先弹确认,确认后提交 remove', () => {
   S.rows = [{ ...FIXED, name: 'gopls', installed: true, local: false, version: 'v1' }];
-  M.handle_action_key({ name: 'x' });
+  M.open_action_menu(S.rows[0]);
+  const sel = calls.dialog;
+  const idx = sel.items.findIndex((it) => it.label === 'remove');
+  assert.ok(idx >= 0, JSON.stringify(sel.items));
+  sel.on_pick([String(idx)]);
   assert.equal(calls.tasks.length, 0, '确认前不得提交');
   const last = calls.popups.at(-1);
   assert.equal(last.opts.layer, 'arsenal-confirm', JSON.stringify(last.opts.layer));
-  // Enter 确认 → 提交 remove
   last.opts.onKey({ name: 'Enter' });
   assert.deepEqual(calls.tasks[0].items, [{ op: 'remove', name: 'gopls' }]);
 });
 
-test('x:确认弹层 Esc/n 取消 → 不提交', () => {
+test('卸载确认:Esc/n 取消 → 不提交；q 不再关闭', () => {
   S.rows = [{ ...FIXED, name: 'gopls', installed: true, local: false }];
-  M.handle_action_key({ name: 'x' });
-  const last = calls.popups.at(-1);
-  last.opts.onKey({ name: 'Esc' });
+  M.open_remove_confirm(S.rows[0]);
+  calls.popups.at(-1).opts.onKey({ name: 'Esc' });
   assert.equal(calls.tasks.length, 0, 'Esc 取消不得提交');
-  M.handle_action_key({ name: 'x' });
+  M.open_remove_confirm(S.rows[0]);
   calls.popups.at(-1).opts.onKey({ name: 'n' });
   assert.equal(calls.tasks.length, 0, 'n 取消不得提交');
+  M.open_remove_confirm(S.rows[0]);
+  assert.equal(calls.popups.at(-1).opts.onKey({ name: 'q' }), 'handled');
+  assert.equal(calls.tasks.length, 0, 'q 不再取消');
 });
 
-test('x:local 行确认后走 unmanage(不是 remove)', () => {
+test('菜单 unmanage:local 行确认后走 unmanage(不是 remove)', () => {
   S.rows = [{ ...FIXED, name: 'local-tool', installed: true, local: true }];
-  M.handle_action_key({ name: 'x' });
+  M.open_action_menu(S.rows[0]);
+  const sel = calls.dialog;
+  const idx = sel.items.findIndex((it) => it.label === 'unmanage');
+  sel.on_pick([String(idx)]);
   calls.popups.at(-1).opts.onKey({ name: 'y' });
   assert.deepEqual(calls.tasks[0].items, [{ op: 'unmanage', name: 'local-tool' }]);
 });
@@ -549,45 +552,54 @@ test('多任务批量:逐项 done msg + 末尾汇总', () => {
   ]);
 });
 
-// ── g:菜单 i 直达信息 + 子弹窗 onClose 自愈 ──
-test('菜单:两动作行 Enter 开核心列表;render 画富行;菜单内 i 直达信息(不关层)', () => {
-  const R = { ...NV_MANAGED, upgradable: true }; // update/remove 两动作
+// ── g:Enter 动作菜单 + 子弹窗 onClose 自愈 ──
+test('菜单:受管行包含 update/info/version/remove/doctor/log/copy;无额外键', () => {
+  const R = { ...NV_MANAGED, upgradable: true }; // needs_version=true
   S.rows = [R];
   M.panel_spec().on_pick(['rust-analyzer']);
   const sel = calls.dialog;
   assert.ok(sel, '应调用 helix.dialog.select');
   assert.equal(sel.title, 'rust-analyzer · actions');
-  assert.equal(sel.wrap, true, '菜单保持回绕手感（迁移前就是 % 长度）');
-  assert.deepEqual(sel.items, [
-    { label: 'update', value: '0' },
-    { label: 'remove', value: '1' },
-  ]);
+  assert.equal(sel.width, 64, '动作菜单显式给宽，避免名字被裁');
+  assert.equal(sel.hint, '↑↓/j k move · Enter run · Esc close', '菜单提示用英文并贴底');
+  assert.equal(sel.wrap, true, '菜单保持回绕手感');
+  assert.deepEqual(
+    sel.items.map((it) => it.label),
+    ['update', 'info', 'version…', 'remove', 'doctor', 'log', 'copy path', 'mark'],
+  );
   // 富行：游标行带 ▸ 与动作名，非游标行不带 ▸
   const cursorRow = sel.render({ label: 'update', cursor: true, picked: false });
   assert.equal(cursorRow[0].text, '▸ ');
   assert.ok(cursorRow[1].text.startsWith('update'), JSON.stringify(cursorRow));
   const plainRow = sel.render({ label: 'remove', cursor: false, picked: false });
   assert.equal(plainRow[0].text, '  ');
-  // i 看信息：不关层；q 关层
-  assert.equal(sel.on_key('i'), undefined, 'i 不关层');
-  const info = popupOn(M.LAYERS.info);
-  assert.ok(info, '信息叠于菜单之上');
-  assert.equal(sel.on_key('q'), 'close', 'q 关层');
-  // 选中后执行对应动作
-  sel.on_pick(['1']);
+  assert.equal(sel.on_key, undefined, '菜单不再有 i/q 等额外键');
 });
 
-// 占位配方(未装 + 无下载源)Enter:提示原因并回退打开信息弹窗(不再只 echo)
-test('无动作行 Enter:echo 原因并打开信息弹窗', () => {
+// 占位配方(未装 + 无下载源)Enter:菜单只给 info/copy，不再直接弹 info。
+test('菜单批量项:有标记时第一项 batch，选中后提交并清标记', () => {
+  S.rows = [
+    { ...FIXED, name: 'a' },
+    { ...FIXED, name: 'b' },
+  ];
+  S.marks = new Set(['a', 'b']);
+  M.open_action_menu(S.rows[0]);
+  const sel = calls.dialog;
+  assert.match(sel.items[0].label, /^batch install\/update \(2\)/);
+  sel.on_pick(['0']);
+  assert.deepEqual(
+    calls.tasks[0].items.map((it) => it.name),
+    ['a', 'b'],
+  );
+  assert.equal(S.marks.size, 0, '提交后清标记');
+});
+
+test('无动作行 Enter:菜单提供 info 项', () => {
   const PLACEHOLDER = { ...FIXED, name: 'jdtls', installable: false, source: null };
   S.rows = [PLACEHOLDER];
   M.panel_spec().on_pick(['jdtls']);
-  popupOn(M.LAYERS.info); // 回退到信息弹窗(解释/引导)
-  assert.equal(S.menu, null, '不建空菜单');
-  assert.ok(
-    calls.echo.some((m) => m.includes('no download source')),
-    'echo 应说明无下载源: ' + calls.echo
-  );
+  assert.ok(calls.dialog, '应打开动作菜单');
+  assert.deepEqual(calls.dialog.items.map((it) => it.label), ['info', 'copy name', 'mark']);
 });
 
 test('子弹窗 onClose 自愈:引擎非按键关闭时 S.vinput 置 null', () => {
@@ -608,6 +620,62 @@ test('status_text:local 前缀 / ✓ ▲ / no source 英文', () => {
   assert.equal(M.status_text({ ...FIXED, installed: true, version: '1.0', upgradable: true }), '▲ 1.0');
   assert.equal(M.status_text(FIXED), '–');
   assert.equal(M.status_text({ ...FIXED, installable: false }), 'no source');
+});
+
+test('sort_rows:▲可升级 → ✓受管 → local → 未装可装 → no source，组内原序', () => {
+  const rows = [
+    { ...FIXED, name: 'avail1' },
+    { ...FIXED, name: 'nosrc', installable: false },
+    { ...FIXED, name: 'local1', installed: true, local: true },
+    { ...FIXED, name: 'up', installed: true, upgradable: true },
+    { ...FIXED, name: 'mgd', installed: true },
+    { ...FIXED, name: 'avail2' },
+  ];
+  assert.deepEqual(
+    M.sort_rows(rows).map((r) => r.name),
+    ['up', 'mgd', 'local1', 'avail1', 'avail2', 'nosrc'],
+  );
+});
+
+test('row_spans:每行列宽严格等于内宽（含 CJK / 长名 / 状态列）', () => {
+  const r = {
+    ...FIXED,
+    name: 'typescript-language-server',
+    description: '中文描述'.repeat(20),
+    installed: true,
+    version: '1.0',
+  };
+  S.rows = [r];
+  for (const w of [30, 64, 80, 108]) {
+    const line = M.row_spans(r, true, w).map((s) => s.text).join('');
+    assert.equal(M.wc_len(line), w, `width ${w}`);
+  }
+});
+
+test('status_style:warning / local / virtual 分色', () => {
+  assert.equal(M.status_style({ ...FIXED, installed: true, upgradable: true }), 'warning');
+  assert.equal(M.status_style({ ...FIXED, installed: true, local: true }), 'ui.text.inactive');
+  assert.equal(M.status_style({ ...FIXED, missing_requires: ['go'] }), 'warning');
+  assert.equal(M.status_style({ ...FIXED, installable: false }), 'ui.virtual');
+  assert.equal(M.status_text({ ...FIXED, missing_requires: ['go'] }), 'needs go');
+});
+
+test('header_spans:窄窗用短页签，整行不超过内宽', () => {
+  S.rows = [FIXED];
+  const h = M.header_spans(64).map((s) => s.text).join('');
+  assert.equal(M.wc_len(h), 64);
+  assert.match(h, /lint.*fmt.*inst/);
+  assert.ok(!h.includes('formatter'), h);
+});
+
+test('? 打开帮助弹窗；i 在已安装行只提示不提交', () => {
+  S.rows = [{ ...FIXED, installed: true, local: false, version: '1' }];
+  M.handle_action_key({ name: '?' });
+  popupOn(M.LAYERS.help);
+  calls.echo.length = 0;
+  M.handle_action_key({ name: 'i' });
+  assert.equal(calls.tasks.length, 0);
+  assert.ok(calls.echo.some((m) => m.includes('already installed')), JSON.stringify(calls.echo));
 });
 
 test('row_actions:label 为英文 op', () => {
@@ -674,11 +742,10 @@ test('I4:busy 时版本提交链路被拒(run_action 拦截,不弹输入不提�
   assert.equal(calls.tasks.length, 1);
 });
 
-test('I4:主窗 r 触发 fetch_rows(刷新)；搜索字符不再经过插件（归核心）', () => {
+test('主窗 r 已移除：不再手动刷新；搜索状态仍归核心', () => {
   S.rows = [FIXED];
   M.handle_action_key({ name: 'r' });
-  assert.equal(calls.rowsFetch.length, 1, 'r 应触发一次 fetch_rows');
-  // 搜索态里核心不会把字符转发给 on_key，所以这里只需确认"插件没有搜索状态"
+  assert.equal(calls.rowsFetch.length, 0, 'r 不再触发 fetch_rows');
   assert.equal('searching' in M.S, false, '搜索状态已归属核心');
   assert.equal('filter' in M.S, false, '查询串已归属核心');
 });
@@ -716,10 +783,12 @@ test('U:跳过 needs_version，只提交可批量升级', () => {
 });
 
 test('panel_spec.on_key:Ctrl/Alt 不触发动作', () => {
-  S.rows = [{ ...FIXED, installed: true }];
+  S.rows = [FIXED];
   S.sel = 0;
   const spec = M.panel_spec();
-  spec.on_key('x', { index: 0, value: 'gopls', ctrl: true });
-  spec.on_key('x', { index: 0, value: 'gopls', alt: true });
-  assert.equal(calls.popups.length, 0, 'Ctrl/Alt+x 不应打开 remove 确认');
+  spec.on_key('i', { index: 0, value: 'gopls', ctrl: true });
+  spec.on_key('i', { index: 0, value: 'gopls', alt: true });
+  assert.equal(calls.tasks.length, 0, 'Ctrl/Alt+i 不应 install');
+  spec.on_key('?', { index: 0, value: 'gopls', ctrl: true });
+  assert.equal(calls.popups.length, 0, 'Ctrl+? 不应打开帮助');
 });

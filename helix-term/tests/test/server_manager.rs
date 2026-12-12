@@ -472,9 +472,9 @@ async fn wait_until_rows(
 
 // Arsenal M4 浮层冒烟:主窗 popup v2 居中浮层(78%×75%,layer "arsenal")→
 // 搜索 → Enter 动作链路 → 版本输入(needs_version,内置 rust-analyzer)Esc 取消 →
-// i 信息弹窗(命令路径/下载源占位替换为真实行字段)→ 假源安装收敛(行 ✓)→
+// Enter 菜单 info(命令路径/下载源占位替换为真实行字段)→ 假源安装收敛(行 ✓)→
 // 改 bin 检测版本重开 → ▲ 可升级标记(upgradable 字段)→ 动作菜单(update/remove)开/关 →
-// q 关闭 → 编辑器仍响应。
+// Esc 关闭 → 编辑器仍响应。
 #[tokio::test(flavor = "multi_thread")]
 async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     let _sm_guard = SERVER_MANAGER_TEST_LOCK.lock().await;
@@ -525,7 +525,7 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     assert!(text.contains("rust-analyzer"), "内置配方行可见: {text:?}");
     // 动态 footer：未安装行应给 install 提示（高度 70% 由 helix-js 单测钉住）。
     assert!(
-        text.contains("Enter install"),
+        text.contains("Enter actions") && text.contains("i install"),
         "未安装行 footer 应给 install 提示: {text:?}"
     );
     pump(&mut app, "/demo-bin").await?;
@@ -536,8 +536,9 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     );
     pump(&mut app, "<esc>").await?; // Esc:清过滤 + sel 归 0（下面 Enter 瞄的是 rust-analyzer）
 
-    // 2. Enter 在 rust-analyzer(sel0;缺失+installable+needs_version)→ 版本输入弹窗(install 单项直达)
-    pump(&mut app, "<ret>").await?;
+    // 2. Enter 开动作菜单 → 第一项 install → needs_version 弹版本输入；Esc 取消回主窗
+    pump(&mut app, "<ret>").await?; // 主窗 Enter：动作菜单
+    pump(&mut app, "<ret>").await?; // 菜单 install：needs_version → 版本输入
     assert!(!app.editor.is_err(), "Enter 版本输入不应报错");
     let text = arsenal_text(&mut app);
     assert!(
@@ -552,8 +553,10 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
         "Esc 取消版本输入后回主窗: {text:?}"
     );
 
-    // 3. i 信息弹窗:行字段 bin/source 落地(M3 占位文本替换)
-    pump(&mut app, "i").await?;
+    // 3. Enter 菜单 → info：行字段 bin/source 落地(M3 占位文本替换)
+    pump(&mut app, "<ret>").await?; // 动作菜单
+    pump(&mut app, "j").await?; // install → info
+    pump(&mut app, "<ret>").await?; // 打开 info
     let text = arsenal_text(&mut app);
     assert!(
         text.contains("command: (not installed)")
@@ -566,6 +569,15 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
         "信息弹窗关闭后主窗仍在"
     );
 
+    // 3b. ? 打开完整键位帮助；Esc 关闭回主窗
+    pump(&mut app, "?").await?;
+    let help = arsenal_text(&mut app);
+    assert!(
+        help.contains("action menu") && help.contains("install selected"),
+        "? 应打开帮助: {help:?}"
+    );
+    pump(&mut app, "<esc>").await?;
+
     // 4. / 模态搜索过滤 "demo";SEARCH 内可打印字符进查询 → 仅 demo-bin 行
     pump(&mut app, "/demo").await?;
     let text = arsenal_text(&mut app);
@@ -574,8 +586,9 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
         "过滤 'demo' 后仅 demo-bin: {text:?}"
     );
 
-    // 5. Enter → demo-bin install 单项直达(version 固定,needs_version false,直发 task)→ 安装收敛 ✓
-    pump(&mut app, "<ret>").await?;
+    // 5. Enter 开菜单 → 菜单 install 第一项 → 直发 task → 安装收敛 ✓
+    pump(&mut app, "<ret>").await?; // 动作菜单
+    pump(&mut app, "<ret>").await?; // install
     assert!(!app.editor.is_err(), "install 提交不应报错");
     // 无害键步撑窗:SEARCH 态字母(j/f 等)是查询字符 → 用 <down> 撑窗
     // (v2 模态;worker(file:// 假源)事件 + done 后 fetch_rows 渲染收敛)
@@ -595,10 +608,10 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
         std::fs::write(&bin, "#!/bin/sh\necho 'demo-bin 9.9'\n")?;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
     }
-    pump(&mut app, "<esc>q").await?; // SEARCH Esc 清查询回 NORMAL,q 关窗(模态)
+    pump(&mut app, "<esc><esc>").await?; // SEARCH Esc 清查询，再 Esc 关窗(模态)
     assert!(
         !app.compositor.has_component(popup_type),
-        "Esc+q 应关闭浮层主窗"
+        "Esc+Esc 应关闭浮层主窗"
     );
     pump(&mut app, ":arsenal<ret>").await?;
     // 重开后过滤为空、sel=0(rust-analyzer)。demo-bin 追加在 49 条内置之后 ⇒ 在可视区外,
@@ -617,6 +630,16 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     pump(&mut app, "/demo").await?;
     pump(&mut app, "<ret>").await?;
     let text = arsenal_text(&mut app);
+    // 菜单提示必须贴着底框上一行，不能悬在中间。
+    let lines: Vec<&str> = text.lines().collect();
+    let hint_idx = lines
+        .iter()
+        .position(|l| l.contains("Enter run"))
+        .expect("动作菜单应显示英文提示");
+    assert!(
+        lines.get(hint_idx + 1).is_some_and(|l| l.contains('╰')),
+        "菜单快捷键提示应贴底框: {text:?}"
+    );
     let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(
         compact.contains("▸update") && compact.contains("removedemo-bin"),
@@ -635,11 +658,11 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
         "Tab→lsp 页签过滤生效(非 lsp 行不可见): {text:?}"
     );
 
-    // 8. q 关闭市场窗;编辑器仍响应
-    pump(&mut app, "q").await?;
+    // 8. Esc 关闭市场窗;编辑器仍响应
+    pump(&mut app, "<esc>").await?;
     assert!(
         !app.compositor.has_component(popup_type),
-        "q 应关闭浮层主窗"
+        "Esc 应关闭浮层主窗"
     );
     pump(&mut app, ":server status<ret>").await?;
     {
@@ -704,17 +727,17 @@ async fn server_arsenal_wide_desc_truncated_inside_frame() -> anyhow::Result<()>
         "/wide 过滤后仅 CJK 行: {text:?}"
     );
     pump(&mut app, "<esc>").await?;
-    pump(&mut app, "q").await?;
+    pump(&mut app, "<esc>").await?;
     assert!(
         !app.compositor.has_component(std::any::type_name::<
             helix_term::ui::Popup<helix_term::ui::PluginPopup>,
         >()),
-        "q 应关闭市场窗"
+        "Esc 应关闭市场窗"
     );
     Ok(())
 }
 
-// Arsenal 批量:t 标记两个注入配方(均为未装+可装)→ Enter 直接批量(集合快照)→
+// Arsenal 批量:菜单 mark 两个注入配方(均为未装+可装)→ Enter 菜单批量项(集合快照)→
 // 单 worker 串行安装两件 → 收敛后两行均 ✓;managed/bin 落盘断言。
 #[tokio::test(flavor = "multi_thread")]
 async fn server_arsenal_batch_two_installs() -> anyhow::Result<()> {
@@ -755,16 +778,38 @@ async fn server_arsenal_batch_two_installs() -> anyhow::Result<()> {
         text.contains("demo-bin") && text.contains("demob"),
         "两注入配方应可见: {text:?}"
     );
-    // Esc 清搜索回 NORMAL(sel=0)。注入配方追加在**列表末尾**(内置 + Mason 快照之后),
-    // 所以从末尾定位:G → demob,再 k → demo-bin。不要按内置条数写死 j:内置数量会变,
-    // 而且 Esc 现在会真正清过滤(以前保留 query,测试曾误靠旧 bug 只看到两行)。
-    pump(&mut app, "<esc>").await?;
-    pump(&mut app, "G").await?; // sel → 最后一行 demob
-    pump(&mut app, "t").await?; // 标记 demob
-    pump(&mut app, "k").await?; // sel → demo-bin
-    pump(&mut app, "t").await?; // 标记 demo-bin
-    pump(&mut app, "<ret>").await?; // 批量 Enter(集合快照)
+    // 保持在 /demo 过滤里:Enter 开菜单 → 最后一项 mark,再 j 到 demob 同样标记。
+    // 这样不依赖内置条数/排序位置,也覆盖「菜单标记」这条路径。
+    pump(&mut app, "<ret>").await?; // demo-bin 动作菜单
+    pump(&mut app, "G").await?; // 最后一项 mark
+    pump(&mut app, "<ret>").await?; // 标记 demo-bin
+    assert!(
+        arsenal_text(&mut app).contains("▣"),
+        "demo-bin 应已标记: {}",
+        arsenal_text(&mut app)
+    );
+    pump(&mut app, "j").await?; // 过滤结果里移到 demob
+    pump(&mut app, "<ret>").await?; // demob 动作菜单
+    pump(&mut app, "G").await?; // mark
+    pump(&mut app, "<ret>").await?; // 标记 demob
+    assert!(
+        arsenal_text(&mut app).matches('▣').count() >= 2,
+        "demob 应已标记: {}",
+        arsenal_text(&mut app)
+    );
+    pump(&mut app, "<ret>").await?; // Enter 开菜单（有标记 → 顶部批量项）
+    let menu = arsenal_text(&mut app);
+    assert!(
+        menu.contains("batch install/update"),
+        "有标记时菜单顶部应有批量项: {menu:?}"
+    );
+    pump(&mut app, "<ret>").await?; // 批量项：提交集合快照
     assert!(!app.editor.is_err(), "批量提交不应报错");
+    let after_batch = arsenal_text(&mut app);
+    assert!(
+        !after_batch.contains("▣"),
+        "批量应已提交并清标记: {after_batch:?}"
+    );
     // 有界收敛,**两行**都要 ✓(原写法固定 4 帧 + contains 任一 ⇒ 并行/慢机必脆,
     // 且"两行均 ✓"的意图只靠 contains 没钉住)
     let text = wait_until_rows(&mut app, "j", "✓ 1.0.0", 2, "批量安装").await?;
@@ -779,7 +824,7 @@ async fn server_arsenal_batch_two_installs() -> anyhow::Result<()> {
         "批量安装应落盘两个受管 bin"
     );
 
-    pump(&mut app, "q").await?;
+    pump(&mut app, "<esc><esc>").await?; // 先清 /demo 查询，再关窗
     pump(&mut app, ":server status<ret>").await?;
     {
         let (status, _) = app.editor.get_status().unwrap();
