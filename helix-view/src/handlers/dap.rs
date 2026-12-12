@@ -584,10 +584,27 @@ impl Editor {
                         );
                     }
                     Event::Module(body) => {
-                        log::debug!("dap module event: {:?}", body);
+                        // 模块加载/卸载：dapui 维护一份按会话的缓存，下次按 `M` 直接显示。
+                        let public = self.debug_adapters.public_id(id).unwrap_or(0);
+                        self.emit_dap_event(
+                            "dap-module",
+                            json!({
+                                "id": public,
+                                "reason": body.reason,
+                                "module": body.module,
+                            }),
+                        );
                     }
                     Event::LoadedSource(body) => {
-                        log::debug!("dap loadedSource event: {:?}", body);
+                        let public = self.debug_adapters.public_id(id).unwrap_or(0);
+                        self.emit_dap_event(
+                            "dap-loaded-source",
+                            json!({
+                                "id": public,
+                                "reason": body.reason,
+                                "source": body.source,
+                            }),
+                        );
                     }
                     Event::Memory(body) => {
                         log::debug!("dap memory event: {:?}", body);

@@ -506,6 +506,42 @@ pub(crate) fn js_dap_eval(
     Ok(enqueue(ctx, "eval", Value::Object(params)))
 }
 
+/// `breakpoint_locations(path, row, opts?)`：查询某行所有断点位置。
+pub(crate) fn js_dap_breakpoint_locations(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.breakpoint_locations";
+    let path = opt_string(args, 0, ctx, API, "path")?
+        .ok_or_else(|| crate::js_err(format!("{API}: 'path' is required")))?;
+    if !path.starts_with('/') {
+        return Err(crate::js_err(format!(
+            "{API}: 'path' must be absolute (got {path:?})"
+        )));
+    }
+    let row = req_number(args, 1, ctx, API, "row")?;
+    let mut params = serde_json::Map::new();
+    params.insert("path".into(), Value::from(path));
+    params.insert("row".into(), Value::from(row));
+    if let Some(obj) = arg_object(args, 2, ctx, API)? {
+        let mut opts = serde_json::Map::new();
+        for field in ["column", "end_row", "end_column"] {
+            let v = obj.get(JsString::from(field), ctx)?;
+            if !v.is_null_or_undefined() {
+                let n: f64 = v.try_js_into(ctx).map_err(|_| {
+                    crate::js_err(format!("{API}: opts.{field} must be a number"))
+                })?;
+                opts.insert(field.into(), Value::from(n as u64));
+            }
+        }
+        if !opts.is_empty() {
+            params.insert("opts".into(), Value::Object(opts));
+        }
+    }
+    Ok(enqueue(ctx, "breakpoint_locations", Value::Object(params)))
+}
+
 /// `set_expression(expr, value, frame?, id?)`
 pub(crate) fn js_dap_set_expression(
     _: &JsValue,
@@ -828,7 +864,7 @@ pub fn resolve(st: &crate::host::HostState, id: u64, outcome: DapOutcome) -> Res
 // ============================ 事件 ============================
 
 /// 9 个 DAP 事件名（白名单见 `commands.rs`，文档门禁见 `docs/plugin-api.md`）。
-pub const EVENTS: [&str; 12] = [
+pub const EVENTS: [&str; 14] = [
     "dap-session",
     "dap-stopped",
     "dap-continued",
@@ -841,6 +877,8 @@ pub const EVENTS: [&str; 12] = [
     "dap-progress",
     "dap-invalidated",
     "dap-process",
+    "dap-module",
+    "dap-loaded-source",
 ];
 
 /// 发一个 DAP 事件：payload 是**一个 JSON 对象**（扁平字段，见 d.ts）。
@@ -1069,6 +1107,23 @@ mod tests {
         assert_eq!(opts["enabled"], serde_json::json!(false), "禁用必须真的发给 adapter");
         assert_eq!(opts["column"], serde_json::json!(7));
         assert_eq!(opts["condition"], serde_json::json!("x > 1"));
+    }
+
+    #[test]
+    fn breakpoint_locations_queues_typed_request() {
+        let st = crate::host::state_handle_or_init();
+        let _ = take_requests(&st);
+        eval(
+            r#"helix.dap.breakpoint_locations("/tmp/a.rs", 3, {column: 7, end_row: 4});"#,
+        )
+        .expect("调用不抛");
+        let reqs = take_requests(&st);
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].kind, "breakpoint_locations");
+        assert_eq!(reqs[0].params["path"], "/tmp/a.rs");
+        assert_eq!(reqs[0].params["row"], serde_json::json!(3));
+        assert_eq!(reqs[0].params["opts"]["column"], serde_json::json!(7));
+        assert_eq!(reqs[0].params["opts"]["end_row"], serde_json::json!(4));
     }
 
     #[test]

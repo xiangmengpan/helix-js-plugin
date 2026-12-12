@@ -129,7 +129,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | `w` / `W` | 加监视（单行有选中文本则预填）/ 清空监视 |
 | `B` | 给选中的变量加/删数据断点（`dataBreakpointInfo` + `setDataBreakpoints`；adapter 支持时；嵌套变量按完整路径持久化） |
 | `M` | 查看已加载模块（`modules`；adapter 支持时） |
-| `L` | 查看已加载源码（`loadedSources`；adapter 支持时） |
+| `L` | 查看已加载源码（`loadedSources`；adapter 支持时）；断点页里 `L` = 查当前断点的多个位置（`breakpointLocations`） |
 | `I` | 反汇编当前帧（`disassemble`；adapter 支持时） |
 | `d` | 删掉当前这条监视 |
 | `e` | 给当前变量**设值**（`setVariable`） |

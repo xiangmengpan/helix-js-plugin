@@ -33,6 +33,7 @@ function make_host(opts) {
     popup: null,
     setbp: [],
     rmbp: [],
+    bplocs: [],
     switched: [],
     excfilters: [],
     steps: [],
@@ -252,6 +253,13 @@ function make_host(opts) {
       set_breakpoint: (...args) => {
         calls.setbp.push(args);
         return Promise.resolve();
+      },
+      breakpoint_locations: (path, row, opts) => {
+        calls.bplocs.push([path, row, opts]);
+        const v = o.breakpoint_locations
+          ? o.breakpoint_locations(path, row, opts)
+          : [];
+        return Promise.resolve(v);
       },
       remove_breakpoint: (...args) => {
         calls.rmbp.push(args);
@@ -2867,4 +2875,72 @@ test('debug workspace + statusline 已加载 ⇒ dap 段让位给 DBG(...) 徽�
     loaded_plugins: () => ['statusline/plugin.js'],
   });
   assert.equal(api.statusline_segment(), null);
+});
+
+test('dap-module 事件增量维护模块缓存（M 先用缓存）', async () => {
+  const session = { ...stopped, caps: { modules: true } };
+  const { calls, api } = load({ cfg: {}, sessions: () => [session] });
+  calls.handlers['dap-module']({
+    id: 1,
+    reason: 'new',
+    module: { id: '7', name: 'libfoo.so', path: '/tmp/libfoo.so', version: '1.0' },
+  });
+  api.open_modules_picker();
+  assert.equal(calls.picker.n, 'dapui-modules');
+  const rows = calls.picker.o.items();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].cells[0], 'libfoo.so');
+  assert.equal(rows[0].payload[0], '/tmp/libfoo.so');
+
+  calls.handlers['dap-module']({ id: 1, reason: 'removed', module: { id: '7' } });
+  const after = await calls.picker.o.items();
+  assert.equal(after.length, 0, 'removed 后缓存应清掉');
+});
+
+test('dap-loaded-source 事件增量维护源码缓存（L 先用缓存）', async () => {
+  const session = { ...stopped, caps: { loadedSources: true } };
+  const { calls, api } = load({ cfg: {}, sessions: () => [session] });
+  calls.handlers['dap-loaded-source']({
+    id: 1,
+    reason: 'new',
+    source: { name: 'a.c', path: '/tmp/a.c', sourceReference: 3 },
+  });
+  api.open_loaded_sources_picker();
+  assert.equal(calls.picker.n, 'dapui-loaded-sources');
+  const rows = calls.picker.o.items();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].cells[0], 'a.c');
+  assert.equal(rows[0].payload[0], '/tmp/a.c');
+
+  calls.handlers['dap-loaded-source']({
+    id: 1,
+    reason: 'removed',
+    source: { name: 'a.c', path: '/tmp/a.c', sourceReference: 3 },
+  });
+  const after = await calls.picker.o.items();
+  assert.equal(after.length, 0, 'removed 后缓存应清掉');
+});
+
+test('断点页 L：breakpointLocations 选列后写入断点', async () => {
+  const session = { ...stopped, caps: { breakpointLocations: true } };
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [session],
+    breakpoints: [{ path: '/tmp/a.rs', line: 3, verified: true, condition: 'x>1' }],
+    breakpoint_locations: () => [
+      { line: 3, column: 5 },
+      { line: 3, column: 9 },
+    ],
+  });
+  api.open_bottom('breakpoints');
+  api.key_breakpoints({ name: 'L' });
+  await tick();
+  assert.deepEqual(calls.bplocs[0].slice(0, 2), ['/tmp/a.rs', 3]);
+  assert.ok(calls.dialog, '多个位置应弹选择层');
+  calls.dialog.on_pick([1]);
+  await tick();
+  assert.equal(calls.setbp.length, 1);
+  assert.equal(calls.setbp[0][1], 3);
+  assert.equal(calls.setbp[0][2].column, 9);
+  assert.equal(calls.setbp[0][2].condition, 'x>1');
 });

@@ -1207,6 +1207,11 @@ helix.setup({
 
 `init.js` 顶层代码在真实 JS 宿主中执行；`:config-reload` 不会再次执行它，所以只有 `safe_load(...)` 的 `init.js` 对轻量 reload 不可见。
 
+> `safe_load(...)` 只包住 `init.js` 里的那次 `helix.load(...)`。重载时 `init.js` 会先重跑，
+> 它加载链里的插件仍受 `safe_load` 保护；但记录中不在 `init.js` 加载链里的脚本由核心
+> 直接 eval，不经过这层包装，顶层错误会出现在状态栏并写入 `:js-log`。插件自己的
+> `try/catch` 只对能被解析的脚本主体有效，语法错误仍由核心报出。
+
 `:config-open` 打开 `init.js`；只有 legacy `config.toml` 时打开 `config.toml` 并提示 `:config-migrate write`；两者都不存在时创建最小 `init.js` 模板。
 
 ##### 0.3 `editor` 字段的类型补全
@@ -3125,6 +3130,7 @@ helix.on("dap-stopped", async (e) => {
 | `continue(id?)` / `pause(thread?, id?)` / `step_in` / `step_out` / `next` | 执行控制(线程省略 = 当前停止线程) |
 | `threads(id?)` / `stack_frames(thread,id?)` / `scopes(frame,id?)` / `variables(ref,id?)` | 查询 |
 | `eval(expr, frame?, id?)` | 表达式求值 → `{result,type?,variablesReference}` |
+| `breakpoint_locations(path, row, opts?)` | 查询某行所有断点位置（`breakpointLocations`）→ `[{line,column?,end_line?,end_column?}]`；`row` 0 起始、`column` 1 起始 |
 | `set_expression(expr, value, frame?, id?)` | 给表达式赋值(`setExpression`) → `{value,type?,variablesReference}`；监视表达式/`obj.field` 等没有 `variablesReference` 的 lvalue 用它 |
 | `reverse_continue(id?)` | 反向继续(`reverseContinue`，需 `supportsStepBack`) |
 | `terminate_threads(ids, id?)` | 结束一个/多个线程(`terminateThreads`)；`ids` 是数字或数字数组 |
@@ -3146,6 +3152,8 @@ helix.on("dap-stopped", async (e) => {
 | `dap-progress` | `{id, kind:"start"\|"update"\|"end", text?, percentage?}` |
 | `dap-invalidated` | `{id, areas: string[], thread_id?, stack_frame_id?}`（adapter 声明引用失效；dapui 据此重建变量树） |
 | `dap-process` | `{id, name, system_process_id?, is_local_process?, start_method?}` |
+| `dap-module` | `{id, reason:"new"\|"changed"\|"removed", module}`（dapui 用它增量维护模块列表） |
+| `dap-loaded-source` | `{id, reason:"new"\|"changed"\|"removed", source}`（已加载源码列表） |
 
 #### 启动配置从哪来（三级合并）
 
@@ -3947,7 +3955,7 @@ helix.term_kill(id)
 helix.term_list()                        // [{view_id, cmd}] 当前终端
 helix.term_close(view_id)                // 按 id 关闭终端
 helix.term_resize(id, rows, cols)               // pty TIOCSWINSZ,Unix
-helix.on(event, fn)                             // 39 个事件见下方"命名空间与事件索引"
+helix.on(event, fn)                             // 41 个事件见下方"命名空间与事件索引"
 helix.map(mode, key, commandOrFn)                // options: { doc?, unbind?, filetype?, buffer? }
 helix.cmd(name, args?)                          // 执行 native 命令（入队，命令边界执行）
 helix.key(name)                                 // 只执行 static 命令
@@ -4106,17 +4114,18 @@ helix.dialog.*   confirm, panel, prompt, select   // 核心弹窗(确认 / 文�
 helix.fuzzy.*   drop, run, session
 helix.picker.*   define, run
 helix.lsp.*   code_actions, completion, document_symbols, execute_code_action, format, goto_definition, hover, rename
-helix.dap.*   attach, clear_breakpoints, configs, continue, eval, launch, list_breakpoints, next, pause, remove_breakpoint, request, restart, reverse_continue, scopes, sessions, set_breakpoint, set_exception_breakpoints, set_expression, stack_frames, step_in, step_out, switch_session, terminate, terminate_threads, threads, variables
+helix.dap.*   attach, breakpoint_locations, clear_breakpoints, configs, continue, eval, launch, list_breakpoints, next, pause, remove_breakpoint, request, restart, reverse_continue, scopes, sessions, set_breakpoint, set_exception_breakpoints, set_expression, stack_frames, step_in, step_out, switch_session, terminate, terminate_threads, threads, variables
 helix.server.*   doctor, install, list, log, remove, rows, search, status, task, update
 helix.draw.*   braille, done, fill, hline, pop, push_clip, push_scroll, rect, text, vline
 helix.text.*   pad, truncate, width
 
-事件(39 个):
+事件(41 个):
   buffer-close, buffer-open, component-event, cursor-move, cwd-change
   content-blur, content-close, content-focus, content-open, doc-change,
   layout-change, workspace-change, lsp-diagnostics, mode-change, pane-content-change,
   pane-mode-change, save, selection-change, startup
   dap-breakpoint, dap-breakpoints, dap-continued, dap-exited, dap-output, dap-progress, dap-invalidated, dap-process
+  dap-module, dap-loaded-source
   dap-session, dap-stopped, dap-terminated, dap-thread
   term-close, term-exit, term-key, term-mode-change
   term-open, term-resize, term-title, theme-change

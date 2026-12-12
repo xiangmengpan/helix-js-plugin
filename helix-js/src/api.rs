@@ -258,6 +258,14 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Ns("dap"),
+        "breakpoint_locations",
+        3,
+        crate::dap::js_dap_breakpoint_locations,
+        "js_dap_breakpoint_locations",
+        &[],
+    ),
+    e(
+        Target::Ns("dap"),
         "set_expression",
         4,
         crate::dap::js_dap_set_expression,

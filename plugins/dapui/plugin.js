@@ -376,6 +376,42 @@ const EX_FILTERS_BY_SESSION = new Map();
 /** 异常过滤器条件：session id -> Map(filterId -> condition)。 */
 const EX_CONDITIONS_BY_SESSION = new Map();
 
+/** 模块/已加载源码的按会话缓存：DAP event 增量维护，Picker 打开时先用缓存。 */
+const MODULES_BY_SESSION = new Map();
+const SOURCES_BY_SESSION = new Map();
+
+function modules_of(sid) {
+  let m = MODULES_BY_SESSION.get(sid);
+  if (!m) {
+    m = new Map();
+    MODULES_BY_SESSION.set(sid, m);
+  }
+  return m;
+}
+
+function sources_of(sid) {
+  let m = SOURCES_BY_SESSION.get(sid);
+  if (!m) {
+    m = new Map();
+    SOURCES_BY_SESSION.set(sid, m);
+  }
+  return m;
+}
+
+function source_cache_key(s) {
+  if (!s) return "";
+  if (s.path) return "p:" + s.path;
+  if (s.sourceReference !== null && s.sourceReference !== undefined) {
+    return "r:" + s.sourceReference;
+  }
+  return "n:" + String(s.name || "?");
+}
+
+function clear_session_caches(sid) {
+  MODULES_BY_SESSION.delete(sid);
+  SOURCES_BY_SESSION.delete(sid);
+}
+
 function ex_conditions(sid) {
   let map = EX_CONDITIONS_BY_SESSION.get(sid);
   if (!map) {
@@ -2439,6 +2475,33 @@ function cmd_memory() {
 }
 
 /** `M`：adapter 报告的已加载模块（DAP `modules`）。 */
+function module_rows(sid) {
+  return [...modules_of(sid).values()]
+    .sort((a, b) =>
+      String(a.name || "").localeCompare(String(b.name || "")) ||
+      String(a.path || "").localeCompare(String(b.path || "")),
+    )
+    .map((m) => ({
+      cells: [m.name || "?", m.path || "", m.version || ""],
+      // payload 只放路径：Enter 打开；没有源码路径的行提示
+      payload: [m.path || ""],
+    }));
+}
+
+function load_modules(sid) {
+  return helix.dap
+    .request("modules", { startModule: 0, moduleCount: 1000 })
+    .then((r) => {
+      const m = modules_of(sid);
+      m.clear();
+      for (const mod of (r && r.modules) || []) {
+        const key = String(mod.id !== undefined && mod.id !== null ? mod.id : mod.name || "?");
+        m.set(key, mod);
+      }
+      return module_rows(sid);
+    });
+}
+
 function open_modules_picker() {
   const session = active_session();
   if (!session) return say("没有调试会话");
@@ -2449,17 +2512,13 @@ function open_modules_picker() {
   const sid = session.id;
   helix.picker.define("dapui-modules", {
     columns: ["模块", "路径", "版本"],
-    items: () =>
-      helix.dap
-        .request("modules", { startModule: 0, moduleCount: 1000 })
-        .then((r) => {
-          if (!active_session() || active_session().id !== sid) return [];
-          return ((r && r.modules) || []).map((m) => ({
-            cells: [m.name || "?", m.path || "", m.version || ""],
-            // payload 只放路径：Enter 打开；没有源码路径的行提示
-            payload: [m.path || ""],
-          }));
-        }),
+    items: () => {
+      const cached = module_rows(sid);
+      if (cached.length === 0) return load_modules(sid);
+      // 先用缓存立即显示；后台刷新，下次打开拿到最新列表
+      load_modules(sid).catch(() => {});
+      return cached;
+    },
     action: (row) => {
       const path = row && row[0];
       if (!path) return say("这个模块没有源码路径");
@@ -2470,6 +2529,31 @@ function open_modules_picker() {
 }
 
 /** `L`：adapter 报告的已加载源码（DAP `loadedSources`）。 */
+function source_rows(sid) {
+  return [...sources_of(sid).values()]
+    .sort((a, b) =>
+      String(a.name || a.path || "").localeCompare(String(b.name || b.path || "")),
+    )
+    .map((s) => ({
+      cells: [
+        s.name || "?",
+        s.path || (s.sourceReference !== null && s.sourceReference !== undefined
+          ? "#" + s.sourceReference
+          : ""),
+      ],
+      payload: [s.path || ""],
+    }));
+}
+
+function load_sources(sid) {
+  return helix.dap.request("loadedSources", {}).then((r) => {
+    const m = sources_of(sid);
+    m.clear();
+    for (const src of (r && r.sources) || []) m.set(source_cache_key(src), src);
+    return source_rows(sid);
+  });
+}
+
 function open_loaded_sources_picker() {
   const session = active_session();
   if (!session) return say("没有调试会话");
@@ -2482,14 +2566,12 @@ function open_loaded_sources_picker() {
   const sid = session.id;
   helix.picker.define("dapui-loaded-sources", {
     columns: ["源码", "路径"],
-    items: () =>
-      helix.dap.request("loadedSources", {}).then((r) => {
-        if (!active_session() || active_session().id !== sid) return [];
-        return ((r && r.sources) || []).map((s) => ({
-          cells: [s.name || "?", s.path || ""],
-          payload: [s.path || ""],
-        }));
-      }),
+    items: () => {
+      const cached = source_rows(sid);
+      if (cached.length === 0) return load_sources(sid);
+      load_sources(sid).catch(() => {});
+      return cached;
+    },
     action: (row) => {
       const path = row && row[0];
       if (!path) return say("这个源码没有本地路径（adapter 只给了 sourceReference）");
@@ -3650,6 +3732,59 @@ function open_exception_editor() {
 }
 
 /** 断点 tab 的键位：j/k/g/G 移动 · Enter 跳转 · d 删 · c 条件 · l 日志 · h 命中。 */
+/** `L`：查询断点行的所有位置（模板/内联代码），选一个落成断点。 */
+function open_breakpoint_locations(path, row) {
+  const session = active_session();
+  if (!session) return say("没有调试会话");
+  if (!(session.caps && session.caps.breakpointLocations)) {
+    return say("这个 adapter 不支持 breakpointLocations");
+  }
+  const bp =
+    bp_list().find((b) => b.kind === "file" && b.path === path && b.line === row) || {};
+  const apply = (loc) => {
+    const opts = {
+      column: loc.column || null,
+      condition: bp.condition || null,
+      hit: bp.hit || null,
+      log: bp.log || null,
+      enabled: bp.enabled !== false,
+    };
+    const set = () =>
+      helix.dap
+        .set_breakpoint(path, loc.line, opts)
+        .then(() => {
+          breakpoints_save();
+          say(
+            `断点 ${short_path(path)}:${loc.line + 1}${loc.column ? ":" + loc.column : ""}`,
+          );
+        })
+        .catch((e) => say("设断点失败: " + err_msg(e)));
+    // adapter 可能把位置挪到另一行：先摘掉原行再落新行，避免一行变两条
+    if (loc.line !== row) {
+      return helix.dap
+        .remove_breakpoint(path, row)
+        .then(set)
+        .catch(() => set());
+    }
+    set();
+  };
+  helix.dap
+    .breakpoint_locations(path, row)
+    .then((locs) => {
+      if (!locs || locs.length === 0) return say("这一行没有可用的断点位置");
+      if (locs.length === 1) return apply(locs[0]);
+      ask_choice(
+        `断点位置 ${short_path(path)}:${row + 1}`,
+        locs.map((loc, i) => ({
+          label: `${loc.line + 1}${loc.column ? ":" + loc.column : ""}`,
+          value: i,
+        })),
+        (i) => apply(locs[i]),
+      );
+    })
+    .catch((e) => say("查询断点位置失败: " + err_msg(e)));
+}
+
 function key_breakpoints(key) {
   const list = bp_list();
   if (B.bp_cursor >= list.length) B.bp_cursor = Math.max(0, list.length - 1);
@@ -3685,6 +3820,13 @@ function key_breakpoints(key) {
       return "handled";
     case "E":
       return open_exception_editor();
+    case "L": {
+      const b = current();
+      if (!b) return say("没有断点");
+      if (b.kind !== "file") return say("只有文件断点有多个位置");
+      open_breakpoint_locations(b.path, b.line);
+      return "handled";
+    }
     case "e": {
       const session = active_session();
       const filters = (session && session.filters) || [];
@@ -4341,6 +4483,7 @@ helix.on("dap-session", (payload) => {
     DATA_BPS.delete(payload.id);
     EX_FILTERS_BY_SESSION.delete(payload.id);
     EX_CONDITIONS_BY_SESSION.delete(payload.id);
+    clear_session_caches(payload.id);
   }
   // 只清这个会话自己的旧输出（id 可能被 adapter 复用）；别的会话和全局构建输出留着。
   const sid = payload.id || 0;
@@ -4449,6 +4592,7 @@ helix.on("dap-terminated", (payload) => {
     DATA_BPS.delete(payload.id);
     EX_FILTERS_BY_SESSION.delete(payload.id);
     EX_CONDITIONS_BY_SESSION.delete(payload.id);
+    clear_session_caches(payload.id);
   }
   T.epoch++;
   clear_readonly();
@@ -4540,6 +4684,24 @@ helix.on("dap-invalidated", (payload) => {
       flatten();
     }
   }
+});
+
+helix.on("dap-module", (payload) => {
+  if (!payload || !payload.id) return;
+  const m = modules_of(payload.id);
+  const mod = payload.module || {};
+  const key = String(mod.id !== undefined && mod.id !== null ? mod.id : mod.name || "?");
+  if (payload.reason === "removed") m.delete(key);
+  else m.set(key, mod);
+});
+
+helix.on("dap-loaded-source", (payload) => {
+  if (!payload || !payload.id) return;
+  const m = sources_of(payload.id);
+  const src = payload.source || {};
+  const key = source_cache_key(src);
+  if (payload.reason === "removed") m.delete(key);
+  else m.set(key, src);
 });
 
 helix.on("dap-process", (payload) => {

@@ -11,7 +11,7 @@ use boa_engine::{Context, JsString, JsValue, Source};
 /// 事件名白名单：helix.on 只接受这些事件。
 /// 通知型（save/buffer-*/theme-* 等）用 emit_event；终端钩子（term-*）用 emit_hook，
 /// 其中 term-key/term-close 的返回值参与决策（见 emit_term_key / emit_hook）。
-pub(crate) const EVENT_WHITELIST: [&str; 39] = [
+pub(crate) const EVENT_WHITELIST: [&str; 41] = [
     "save",
     "mode-change",
     "cwd-change", // 工作目录真的变了（:cd / :lcd / :pop-directory）——插件据此重取根目录
@@ -51,6 +51,8 @@ pub(crate) const EVENT_WHITELIST: [&str; 39] = [
     "dap-progress",
     "dap-invalidated",
     "dap-process",
+    "dap-module",
+    "dap-loaded-source",
 ];
 
 /// 事件白名单（`api::describe()` 与对账脚本用；唯一事实仍是上面那张表）
@@ -3879,7 +3881,14 @@ pub fn unload_all(st: &HostState) -> Vec<UnloadReport> {
     owners.into_iter().map(|o| unload_plugin(st, &o)).collect()
 }
 
-/// 热重载：清空状态后按加载顺序重跑全部脚本。
+/// 是否是启动入口 `init.js`（按文件名判断；用户层通常是绝对路径）。
+fn is_init_script(name: &str) -> bool {
+    std::path::Path::new(name)
+        .file_name()
+        .is_some_and(|f| f == std::ffi::OsStr::new("init.js"))
+}
+
+/// 热重载：清空状态后重跑全部脚本（`init.js` 优先，见下方排序注释）。
 /// 脚本以 IIFE 包裹求值，每次重跑都是全新词法作用域——顶层 const/let/var 都不冲突，
 /// reload 必然成功（脚本不依赖其他脚本的状态，reload 会重新注册全部命令/处理器），
 /// 因此 Err 分支仅作防御（如脚本依赖被清空的全局状态），单测只覆盖成功路径。
@@ -3899,7 +3908,11 @@ pub fn reload_all(st: &HostState) -> Result<()> {
             .push(UiRequest::ClosePanel(ClosePanelReq { id: panel_id }));
     }
     crate::host::with_state_or_init(|st| crate::state::set_last_panel_id(st, None));
-    let scripts = crate::state::with_loaded_scripts(|s| s.clone());
+    let mut scripts = crate::state::with_loaded_scripts(|s| s.clone());
+    // `init.js` 必须**最先**重跑：它内部的 `helix.load(...)` 会重新加载并写入
+    // SCRIPT_EXPORTS 缓存。若按原记录顺序（插件先、init.js 后）跑，插件已经单独
+    // eval 过一次，init.js 再 load 时缓存是空的 ⇒ 二次 eval（provider/命令/事件重复注册）。
+    scripts.sort_by_key(|(name, _)| !is_init_script(name));
     // ① 逐个属主走 unload(onUnload 在 reload 时也要跑;清理逻辑与 :plugin-unload 同一份)
     unload_all(st);
     // ② 没有属主的注册(裸脚本 / 单测里直接 eval)没人能认领 ⇒ 单独兜底回收
@@ -3920,6 +3933,11 @@ pub fn reload_all(st: &HostState) -> Result<()> {
     // 错误汇总返回;成功脚本照常注册(命令/钩子/状态栏/键位都恢复)。
     let mut errors: Vec<String> = Vec::new();
     for (name, src) in &scripts {
+        // `init.js` 已经通过 `helix.load` 重新加载过的插件：缓存命中 ⇒ 跳过。
+        // 否则会二次 eval，content provider / 事件处理器等“不可重复注册”的 API 会报错。
+        if !is_init_script(name) && with_script_exports(|m| m.contains_key(name)) {
+            continue;
+        }
         // 按名重读磁盘：js_load 记录的模块文件更新生效（相对名走多根解析，
         // 绝对路径直接用）；读不到（load_script_named 的字符串脚本/目录已删）用记录 src 兜底
         let disk_src = if Path::new(name).is_absolute() {

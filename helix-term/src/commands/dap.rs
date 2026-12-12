@@ -3611,6 +3611,42 @@ async fn run_dap_request(
                 Err(e) => DapOutcome::err(format!("set_expression 失败: {e}")),
             }
         }
+        "breakpoint_locations" => {
+            let path = PathBuf::from(
+                params
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default(),
+            );
+            let row = params.get("row").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let opts = params.get("opts");
+            let opt = |key: &str| opts.and_then(|o| o.get(key)).and_then(|v| v.as_u64());
+            match handle
+                .breakpoint_locations(
+                    path,
+                    row.saturating_add(1),
+                    opt("column").map(|v| v as usize),
+                    opt("end_row").map(|v| v as usize + 1),
+                    opt("end_column").map(|v| v as usize),
+                )
+                .await
+            {
+                Ok(locations) => DapOutcome::json(
+                    locations
+                        .into_iter()
+                        .map(|loc| {
+                            json!({
+                                "line": loc.line.saturating_sub(1),
+                                "column": loc.column,
+                                "end_line": loc.end_line.map(|l| l.saturating_sub(1)),
+                                "end_column": loc.end_column,
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                Err(e) => DapOutcome::err(format!("breakpoint_locations 失败: {e}")),
+            }
+        }
         "set_exception_breakpoints" => {
             let filters: Vec<String> = params
                 .get("filters")

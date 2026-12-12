@@ -668,6 +668,12 @@ interface DapNamespace {
   eval(expr: string, frame?: number, id?: number): Promise<{ result: string; type?: string | null; variablesReference: number }>;
   /** 给表达式赋值（`setExpression`）：监视表达式 / `obj.field` 等没有 variablesReference 的 lvalue。 */
   set_expression(expr: string, value: string, frame?: number, id?: number): Promise<{ value: string; type?: string | null; variablesReference: number }>;
+  /** 查询某行所有断点位置（`breakpointLocations`，需要 adapter 支持）。`row` 0 起始，`column` 1 起始。 */
+  breakpoint_locations(
+    path: string,
+    row: number,
+    opts?: { column?: number; end_row?: number; end_column?: number },
+  ): Promise<{ line: number; column?: number | null; end_line?: number | null; end_column?: number | null }[]>;
   /** 反向继续（`reverseContinue`，需要 `supportsStepBack`）。 */
   reverse_continue(id?: number): Promise<void>;
   /** 结束一个或多个线程（`terminateThreads`，需要 `supportsTerminateThreadsRequest`）。 */
@@ -950,7 +956,11 @@ type EventName =
   /** adapter 声明某些引用失效；`areas` 含 `all/stacks/threads/variables`。 */
   | "dap-invalidated"
   /** 被调试进程信息（进程名 / PID / 启动方式）。 */
-  | "dap-process";
+  | "dap-process"
+  /** 模块加载/卸载（`reason: new|changed|removed`）。 */
+  | "dap-module"
+  /** 已加载源码变化（`reason: new|changed|removed`）。 */
+  | "dap-loaded-source";
 
 // ────────────────────────── 主接口 ──────────────────────────
 
@@ -1291,6 +1301,8 @@ interface Helix {
   on(event: "dap-progress", fn: (payload: { id: number; kind: "start" | "update" | "end"; text?: string | null; percentage?: number | null }) => void): void;
   on(event: "dap-invalidated", fn: (payload: { id: number; areas: string[]; thread_id?: number | null; stack_frame_id?: number | null }) => void): void;
   on(event: "dap-process", fn: (payload: { id: number; name: string; system_process_id?: number | null; is_local_process?: boolean | null; start_method?: string | null }) => void): void;
+  on(event: "dap-module", fn: (payload: { id: number; reason: "new" | "changed" | "removed"; module: Record<string, unknown> }) => void): void;
+  on(event: "dap-loaded-source", fn: (payload: { id: number; reason: "new" | "changed" | "removed"; source: { name?: string | null; path?: string | null; sourceReference?: number | null } }) => void): void;
   /** `cursor-move`:光标移动 */
   on(event: "cursor-move", fn: (docId: number, ev: { row: number; col: number; mode: string }, payload: EventCursorMove) => void): void;
   /** `selection-change`:选区数量/主选区 */
