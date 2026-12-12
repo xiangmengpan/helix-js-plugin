@@ -883,7 +883,7 @@ pub fn dap_launch(cx: &mut Context) {
 /// attach 配置没有 processId/远程地址时，先弹一个进程选择器。
 ///
 /// 不改变普通 launch / 远程 attach；只对"本机按进程 attach"的配置生效。
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct DapProcessEntry {
     pid: u32,
     name: String,
@@ -983,7 +983,7 @@ fn start_or_pick_attach_process(
                                 }
                                 match kill_process(entry.pid) {
                                     Ok(()) => cx.editor.set_status(format!(
-                                        "已向 {} ({}) 发送 SIGTERM",
+                                        "已向 {} ({}) 发送结束请求",
                                         entry.name, entry.pid
                                     )),
                                     Err(err) => cx
@@ -1036,9 +1036,84 @@ fn kill_process(pid: u32) -> Result<(), String> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn kill_process(pid: u32) -> Result<(), String> {
+    use std::process::Command;
+    let pid_arg = pid.to_string();
+    let out = Command::new("taskkill")
+        .args(["/PID", pid_arg.as_str()])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            "taskkill 失败".to_string()
+        })
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn kill_process(_pid: u32) -> Result<(), String> {
     Err("当前平台没有进程结束实现".to_string())
+}
+
+/// `tasklist /FO CSV /NH` 的一行 → 进程条目。
+///
+/// Windows 分支用；`#[cfg(test)]` 也编进来，便于在非 Windows 上测 CSV 解析。
+#[cfg(any(windows, test))]
+fn parse_tasklist_csv(text: &str, me: u32) -> Vec<DapProcessEntry> {
+    let mut list = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // 形如 `"chrome.exe","1234","Console","1","123,456 K"`。
+        let body = line.strip_prefix('"').unwrap_or(line);
+        let body = body.strip_suffix('"').unwrap_or(body);
+        let fields: Vec<&str> = body.split("\",\"").collect();
+        if fields.len() < 2 {
+            continue;
+        }
+        let name = fields[0].replace("\"\"", "\"");
+        let Some(pid) = fields[1].parse::<u32>().ok() else {
+            continue;
+        };
+        // 自己不可 attach；系统伪进程不是可调试目标。
+        let system = matches!(
+            name.as_str(),
+            "" | "System"
+                | "System Idle Process"
+                | "Registry"
+                | "Memory Compression"
+                | "Secure System"
+        );
+        if pid == 0 || pid == me || system {
+            continue;
+        }
+        list.push(DapProcessEntry {
+            pid,
+            name,
+            // tasklist 不给命令行；保留列结构，命令列留空。
+            cmd: String::new(),
+            refresh: false,
+            kill_menu: false,
+        });
+    }
+    list.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.pid.cmp(&b.pid))
+    });
+    list
 }
 
 fn list_processes() -> Result<Vec<DapProcessEntry>, String> {
@@ -1087,7 +1162,36 @@ fn list_processes() -> Result<Vec<DapProcessEntry>, String> {
         });
         return Ok(list);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+        let mut cmd = Command::new("tasklist");
+        cmd.args(["/FO", "CSV", "/NH"]);
+        // 普通用户通常不能 attach 别人的进程 ⇒ 只列当前用户（tasklist 的 USERNAME 过滤）。
+        if let Ok(user) = std::env::var("USERNAME") {
+            let mut user = user.trim().to_string();
+            // tasklist 的 USERNAME 一般写成 `DOMAIN\user`。
+            if let Ok(domain) = std::env::var("USERDOMAIN") {
+                let domain = domain.trim();
+                if !domain.is_empty() && !user.contains('\\') {
+                    user = format!("{domain}\\{user}");
+                }
+            }
+            if !user.is_empty() {
+                let filter = format!("USERNAME eq {user}");
+                cmd.args(["/FI", filter.as_str()]);
+            }
+        }
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        return Ok(parse_tasklist_csv(
+            &String::from_utf8_lossy(&out.stdout),
+            std::process::id(),
+        ));
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Err("当前平台没有进程列表实现；请在 launch 配置里写 processId".into())
     }
@@ -3542,5 +3646,23 @@ mod attach_process_tests {
             }),
             "进程列表应按名字（同名按 PID）排序"
         );
+    }
+
+    #[test]
+    fn parses_tasklist_csv_and_skips_system_and_self() {
+        let text = concat!(
+            "\"zeta.exe\",\"300\",\"Console\",\"1\",\"10,000 K\"\r\n",
+            "\"Alpha.exe\",\"200\",\"Console\",\"1\",\"20,000 K\"\r\n",
+            "\"System\",\"4\",\"Services\",\"0\",\"100 K\"\r\n",
+            "\"hx.exe\",\"999\",\"Console\",\"1\",\"30,000 K\"\r\n",
+            "\"broken line\r\n",
+        );
+        let list = super::parse_tasklist_csv(text, 999);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "Alpha.exe");
+        assert_eq!(list[0].pid, 200);
+        assert_eq!(list[1].name, "zeta.exe");
+        assert!(list.iter().all(|p| p.pid != 999), "应跳过自身");
+        assert!(list.iter().all(|p| p.cmd.is_empty()), "tasklist 没有命令行");
     }
 }

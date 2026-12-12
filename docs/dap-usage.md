@@ -266,9 +266,11 @@ env      = { RUST_BACKTRACE = "1" }
 
 **本机按进程 attach**：`:debug-start` / `space G l` 选一个 `request = "attach"` 的配置；
 如果配置里没有 `processId`/`pid`，也没有 `port`/`host`，会先弹出进程列表（PID / 进程 / 命令）。
-列表按进程名排序，只显示当前用户进程，已排除 hx 自身和内核线程；输入内容会按 PID/进程名/命令过滤。
+列表按进程名排序，只显示当前用户进程，已排除 hx 自身和系统伪进程；输入内容会按 PID/进程名/命令过滤。
+Unix 用 `ps`（含命令行），Windows 用 `tasklist`（不提供命令行，命令列留空）。
 选中进程后自动补 `processId` 并启动；固定项包括“直接启动 / 不附加进程”、
-“刷新进程列表”和“结束一个进程…”。结束进程会进入二级 Picker，选中后发送 `SIGTERM`。
+“刷新进程列表”和“结束一个进程…”。结束进程会进入二级 Picker：Unix 发送 `SIGTERM`，
+Windows 用 `taskkill /PID`。
 
 **远程 attach**：
 
