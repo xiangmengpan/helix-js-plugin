@@ -2620,7 +2620,7 @@ test('E:异常过滤器编辑器（回显/切换/条件/应用）', async () => 
       { filter: 'caught', label: 'Caught', default: false },
     ],
   };
-  const { calls, api } = load({ cfg: {}, sessions: () => [session] });
+  const { calls, api } = load({ cfg: {}, sessions: () => [session], cwd: '/tmp/proj' });
   api.B.tab = 'breakpoints';
   api.key_bottom({ name: 'E' });
   assert.ok(calls.popup, 'E 应打开异常过滤器弹层');
@@ -2664,6 +2664,19 @@ test('E:异常过滤器编辑器（回显/切换/条件/应用）', async () => 
     filterOptions: [{ filterId: 'uncaught', condition: 'err.code == 1' }],
   });
   assert.equal(calls.closedPopup, 1, '应用后应关闭弹层');
+  const saved = calls.writes
+    .map(([, text]) => {
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        return [];
+      }
+    })
+    .flat()
+    .find((x) => x && x.kind === 'exception' && x.adapter === 'lldb-dap');
+  assert.ok(saved, '异常过滤器应写入 breakpoints.json');
+  assert.deepEqual(saved.filters, ['uncaught', 'caught']);
+  assert.equal(saved.conditions.uncaught, 'err.code == 1');
 
   // 再打开：回显条件；清空后重发不带 filterOptions
   api.key_bottom({ name: 'E' });
@@ -2986,4 +2999,47 @@ test('内存：n/p 按当前地址翻页', async () => {
   calls.popup.onKey({ name: 'n' });
   await tick();
   assert.equal(calls.reqs.at(-1)[1].memoryReference, '0x1010');
+});
+
+
+test('异常过滤器按 adapter 持久化，新会话自动恢复', () => {
+  const store = '/tmp/proj/.helix/breakpoints.json';
+  const session = {
+    ...stopped,
+    filters: [
+      { filter: 'uncaught', label: 'Uncaught', default: true, supportsCondition: true },
+      { filter: 'caught', label: 'Caught', default: false },
+    ],
+  };
+  const { calls, api } = load({
+    cfg: {},
+    sessions: () => [session],
+    cwd: '/tmp/proj',
+    files: {
+      [store]: JSON.stringify([
+        {
+          kind: 'exception',
+          adapter: 'lldb-dap',
+          filters: ['uncaught'],
+          conditions: { uncaught: 'x > 1' },
+        },
+      ]),
+    },
+  });
+  api.breakpoints_load();
+  calls.handlers['dap-session']({ id: 1, kind: 'created', name: 'lldb-dap' });
+  api.B.tab = 'breakpoints';
+  api.key_bottom({ name: 'E' });
+  const flat = (n) => {
+    if (typeof n === 'string') return n;
+    if (!n) return '';
+    if (typeof n.text === 'string') return n.text;
+    if (Array.isArray(n)) return n.map(flat).join('');
+    if (Array.isArray(n.children)) return n.children.map(flat).join('');
+    return '';
+  };
+  const text = flat(calls.popup.render());
+  assert.match(text, /\[x\] Uncaught/);
+  assert.match(text, /⟨x > 1⟩/);
+  assert.match(text, /\[ \] Caught/);
 });

@@ -195,7 +195,7 @@ n 单步跳过   s 单步进入   o 单步跳出   c 继续   p 暂停   T 结�
 | 条件断点 | 光标行 `C-c` → 输入 `i > 100`（Breakpoints 页也有 `c`） |
 | 命中条件 | Breakpoints 页 `h` → 输入 `5`（命中第 5 次才停） |
 | 日志断点（不暂停，只打印） | `C-l` → 输入 `i={i}` 之类 |
-| 异常断点 | `e` 打开过滤器勾选（`E` 全关）；`◯` 说明未验证，后面会带 adapter 给的原因 |
+| 异常断点 | `e` 打开过滤器勾选（`E` 全关）；`◯` 说明未验证，后面会带 adapter 给的原因；勾选与条件按 adapter 持久化 |
 | 异常详情 | 异常停止后 `:dapui-exception`；`exceptionInfo` 的 id/描述/details 也会写进 Output |
 | 断点是否生效 | 行号左边的 **`●`** = adapter 已验证；**`◯`** = 还没验证（未启动会话 / 模块没加载）|
 | 临时关掉断点 | Breakpoints 页 `Space` / `t`：保留条件/命中/日志，只停止发送给 adapter；`⊘` = 已禁用 |
@@ -378,7 +378,7 @@ helix.setup({
 | `labels` | `"en"` | 分组名语言：`en`（Watches/Locals/Globals…）或 `"zh-CN"`（监视/局部/全局…） |
 | `locals_summary` | `false` | 树顶那行 `a=2 b=3` 摘要（展开 Locals 就有同样信息） |
 | `persist_watches` | **`false`** | 默认**不跨重启**（每次开 hx 都是干净的）。开成 `true` 才按工作区落盘 `dapui-watches-<工作区 slug>` |
-| `persist_breakpoints` | `true` | 把断点（含条件/命中/日志/启用状态、数据断点的变量路径）存到工作区 `.helix/breakpoints.json`；加载在 startup / 会话创建时 |
+| `persist_breakpoints` | `true` | 把断点（含条件/命中/日志/启用状态、数据断点变量路径、异常过滤器与条件）存到工作区 `.helix/breakpoints.json`；加载在 startup / 会话创建时 |
 | `persist_layout` | `true` | 把布局 preset、`panel_size`、`bottom_size`、`bottom_page` 存到工作区 `.helix/dapui-layout.json`，下次调试自动恢复 |
 | `status_style` | `"full"` | 状态栏调试段：`full`=文件:行 函数 · 线程 · 原因 / `compact`=会话+线程 |
 | `just_my_code` | `false` | 单步时**跳过不在工作区**的源码（std/core/系统库）：落到工作区外就自动 `stepOut`，最多 12 跳；断点/异常停在库里不受影响 |

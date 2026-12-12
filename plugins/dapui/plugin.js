@@ -375,6 +375,9 @@ const FN_BPS_BY_ADAPTER = new Map();
 const EX_FILTERS_BY_SESSION = new Map();
 /** 异常过滤器条件：session id -> Map(filterId -> condition)。 */
 const EX_CONDITIONS_BY_SESSION = new Map();
+/** 持久化用：adapter 名 -> 最近一次异常过滤器/条件（跨重启恢复 UI）。 */
+const EX_FILTERS_BY_ADAPTER = new Map();
+const EX_CONDITIONS_BY_ADAPTER = new Map();
 
 /** 模块/已加载源码的按会话缓存：DAP event 增量维护，Picker 打开时先用缓存。 */
 const MODULES_BY_SESSION = new Map();
@@ -419,6 +422,27 @@ function ex_conditions(sid) {
     EX_CONDITIONS_BY_SESSION.set(sid, map);
   }
   return map;
+}
+
+function seed_exception_state(sid, adapter) {
+  if (!adapter) return;
+  const filters = EX_FILTERS_BY_ADAPTER.get(adapter);
+  if (filters) EX_FILTERS_BY_SESSION.set(sid, filters.slice());
+  const conds = EX_CONDITIONS_BY_ADAPTER.get(adapter);
+  if (conds) EX_CONDITIONS_BY_SESSION.set(sid, new Map(conds));
+}
+
+function remember_exception_state(session) {
+  const adapter = session && session.name ? String(session.name) : "";
+  if (!adapter) return;
+  EX_FILTERS_BY_ADAPTER.set(
+    adapter,
+    (EX_FILTERS_BY_SESSION.get(session.id) || []).slice(),
+  );
+  const conds = EX_CONDITIONS_BY_SESSION.get(session.id);
+  if (conds && conds.size > 0) EX_CONDITIONS_BY_ADAPTER.set(adapter, new Map(conds));
+  else EX_CONDITIONS_BY_ADAPTER.delete(adapter);
+  breakpoints_save();
 }
 
 /** 发送异常过滤器；有条件时走 raw `filterOptions`，否则保持原来的 typed API。 */
@@ -3202,6 +3226,21 @@ function breakpoints_save() {
         accessType: s.accessType,
       });
     }
+    const excAdapters = new Set([
+      ...EX_FILTERS_BY_ADAPTER.keys(),
+      ...EX_CONDITIONS_BY_ADAPTER.keys(),
+    ]);
+    for (const adapter of excAdapters) {
+      const filters = EX_FILTERS_BY_ADAPTER.get(adapter) || [];
+      const conds = EX_CONDITIONS_BY_ADAPTER.get(adapter) || new Map();
+      if (filters.length === 0 && conds.size === 0) continue;
+      list.push({
+        kind: "exception",
+        adapter,
+        filters,
+        conditions: Object.fromEntries(conds),
+      });
+    }
     for (const s of INSTR_BP_SPECS) {
       if (!s.address) continue;
       list.push({
@@ -3245,6 +3284,21 @@ function breakpoints_load() {
         if (address) {
           INSTR_BP_SPECS.push({ adapter: b.adapter || "", address });
         }
+        continue;
+      }
+      if (b.kind === "exception") {
+        const adapter = String(b.adapter || "").trim();
+        if (!adapter) continue;
+        const filters = Array.isArray(b.filters) ? b.filters.map(String) : [];
+        EX_FILTERS_BY_ADAPTER.set(adapter, filters);
+        const conds = new Map();
+        for (const [filter, condition] of Object.entries(b.conditions || {})) {
+          if (condition !== null && condition !== undefined && String(condition).trim() !== "") {
+            conds.set(String(filter), String(condition));
+          }
+        }
+        if (conds.size > 0) EX_CONDITIONS_BY_ADAPTER.set(adapter, conds);
+        else EX_CONDITIONS_BY_ADAPTER.delete(adapter);
         continue;
       }
       if (b.kind === "data") {
@@ -3679,6 +3733,7 @@ function open_exception_editor() {
       if (r.cond) conds.set(r.filter, r.cond);
       else conds.delete(r.filter);
     }
+    remember_exception_state(session);
     send_exception_filters(session, picked)
       .then(() => say(`异常断点: ${picked.length ? picked.join(", ") : "全部关闭"}`))
       .catch((e) => say("设异常断点失败: " + err_msg(e)));
@@ -3890,6 +3945,7 @@ function key_breakpoints(key) {
         enabled,
         (picked) => {
           EX_FILTERS_BY_SESSION.set(session.id, picked.slice());
+          remember_exception_state(session);
           send_exception_filters(session, picked)
             .then(() => say(`异常断点: ${picked.length ? picked.join(", ") : "全部关闭"}`))
             .catch((e) => say("设异常断点失败: " + err_msg(e)));
@@ -4533,6 +4589,8 @@ helix.on("dap-session", (payload) => {
     EX_FILTERS_BY_SESSION.delete(payload.id);
     EX_CONDITIONS_BY_SESSION.delete(payload.id);
     clear_session_caches(payload.id);
+    const snap = (helix.dap.sessions() || []).find((s) => s.id === payload.id);
+    seed_exception_state(payload.id, payload.name || (snap && snap.name) || "");
   }
   // 只清这个会话自己的旧输出（id 可能被 adapter 复用）；别的会话和全局构建输出留着。
   const sid = payload.id || 0;
@@ -4843,6 +4901,7 @@ helix.register_command("dapui-exception-condition", () => {
   const conds = ex_conditions(session.id);
   if (condition) conds.set(filter, condition);
   else conds.delete(filter);
+  remember_exception_state(session);
   send_exception_filters(session, current_exception_filters(session))
     .then(() =>
       say(
@@ -5170,6 +5229,8 @@ helix.export({
   ask_text,
   ask_choice,
   ask_multi,
+  breakpoints_load,
+  breakpoints_save,
   bp_list,
   set_bp_field,
   statusline_segment,

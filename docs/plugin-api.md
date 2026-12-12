@@ -3397,7 +3397,8 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 - **异常过滤器条件**：Breakpoints 页按 `E` 打开编辑器：`j/k` 移动、`Space` 启用/禁用、
   `c` 编辑当前行条件（`supportsCondition` 为 false 时只提示）、`Enter` 应用、`Esc` 取消。
   也可用 `:dapui-exception-condition uncaught "err.code == 1"` 设置；发送时转成
-  `setExceptionBreakpoints.filterOptions`，空条件清除。条件按会话保存，和过滤器勾选一起生效。
+  `setExceptionBreakpoints.filterOptions`，空条件清除。勾选与条件按 **adapter 名**持久化到
+  `.helix/breakpoints.json`（`kind:"exception"`），新会话创建时自动恢复为初始状态。
 - **构建输出是流式的**：`:debug-start` 触发的构建（`dap_build` 检测 + `make`/`cargo`/`cmake`）
   逐行推 `dap-output` 事件 ⇒ 底部面板**第一行到达就自动打开并切到 Output**，`cargo build` 期间
   不再是一片空白。实现是进程级小队列（`helix-term/src/dap_output.rs`，4096 行上限，
