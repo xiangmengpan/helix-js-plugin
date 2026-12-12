@@ -3242,8 +3242,20 @@ function apply_inline_values() {
     .map((n) => `${n.label}=${n.raw ?? n.value}`)
     .join(" ");
   if (!text) return;
+  // 放到**行尾**而不是列 0：列 0 会把整行代码右移。`by_path` 只查已打开 buffer，
+  // 拿不到就退回列 0（老行为）。
+  let col = 0;
   try {
-    helix.set_virtual_text(path, row, 0, "  " + text, "ui.virtual");
+    const doc = helix.by_path ? helix.by_path(path) : null;
+    if (doc && typeof doc.text === "string") {
+      const lines = doc.text.split("\n");
+      col = (lines[row] || "").length;
+    }
+  } catch (e) {
+    col = 0;
+  }
+  try {
+    helix.set_virtual_text(path, row, col, "  " + text, "ui.virtual");
   } catch (e) {
     /* 忽略 */
   }

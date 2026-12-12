@@ -374,7 +374,7 @@ helix.setup({
 | `highlight_current_line` | `true` | 高亮当前执行行 |
 | `current_line_scope` | `"dap.current-line"` | 当前行用哪个主题 scope |
 | `readonly_on_stop` | `"off"` | 命中时强制只读：`off`/`doc`/`all` |
-| `inline_values` | `false` | （实验）Locals 写成行首虚拟文本，会右移代码 |
+| `inline_values` | `false` | （实验）Locals 写成当前行行尾虚拟文本 |
 
 > 工作区切换是核心配置：`[editor] debug-switch-on-stop = true`（默认）。
 > 设 `false` 后命中停止不抢当前工作区，布局仍准备好，用 `space G w` 手动进入。

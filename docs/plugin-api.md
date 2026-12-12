@@ -3214,7 +3214,7 @@ DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个�
 - **dapui 面板**只在**有会话**时出现（`open_on`），命中即开；正常退出（exit 0）自动全部收起，**异常退出**则保留底部并切到 `Output`（崩溃信息在那儿）；
   面板里只保留"跟选中项有关"的键：`j k h l g G` 导航/展开、`Enter` 跳转、`w W` 监视、
   `d` 删监视、`e` 设值、`y` 复制、`/` 过滤、`q` 关、`Esc` 回编辑器 —— 其余键**一律冒泡**给同一张表。
-  （`inline_values` 仍是实验项、默认关：`set_virtual_text` 只能插在列 0，会把代码右移；Locals 走树头部摘要。）
+  （`inline_values` 仍是实验项、默认关；现在优先写在当前行行尾，不再右移代码。Locals 也走树头部摘要。）
 - **真只读**：`:read-only`（当前 buffer）/ `:read-only all`（全部打开的 buffer）切换**强制只读**；
   闸门在 `Document::apply`（命令编辑 / 插件 `doc.insert` / LSP code action 全覆盖）+ `:write`。
   调试联动：`setup.plugins.dapui readonly_on_stop = "off"|"doc"|"all"`（继续/结束时自动解除，
@@ -3275,7 +3275,7 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 | `max_nodes` | `2000` | 树节点上限（超出截断） |
 | `show_all_sessions` | `true` | 多会话并排（当前展开、其余折叠，`Enter` 切换） |
 | `breakpoint_marks` | `false` | 断点行首画 `●`/`◯`（默认关：核心 gutter 已画） |
-| `inline_values` | `false` | （实验）Locals 写成行首虚拟文本（会右移） |
+| `inline_values` | `false` | （实验）Locals 写成当前行行尾虚拟文本 |
 | `highlight_current_line` | `true` | 高亮当前执行行 |
 | `current_line_scope` | `"dap.current-line"` | 用哪个主题 scope 画当前行 |
 | `readonly_on_stop` | `"off"` | 命中时强制只读：`off`/`doc`/`all` |
