@@ -401,6 +401,9 @@ helix.setup({
 > `dap.current-line`；未定义时分别回退到 `error`、`ui.virtual`、`ui.virtual`、
 > `ui.cursorline.primary`/`ui.selection` 派生的底色。
 
+> 状态栏 HUD 默认由 `statusline` 插件的 `DBG(...)` 段显示；如果禁用/卸载了它，
+> dapui 自己的 `dap` 段会兜底。
+>
 > `runInTerminal` 兜底：`[terminal]` 未配置时依次尝试 `HELIX_TERMINAL`、
 > `TERMINAL`、`xdg-terminal-exec`（tmux/wezterm 仍优先）。
 > DAP 单条请求默认 20s 超时，可用 `HELIX_DAP_TIMEOUT_SECS=60` 调大。

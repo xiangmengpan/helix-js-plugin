@@ -101,6 +101,7 @@ function make_host(opts) {
       run: () => {},
     },
     command_args: () => o.args || [],
+    loaded_plugins: () => (o.loaded_plugins ? o.loaded_plugins() : []),
     run_command: (name) => {
       calls.ran.push(name);
       return true;
@@ -2845,4 +2846,25 @@ test('断点页:有列号的断点显示为 path:line:col', () => {
   const b = api.bp_list().find((x) => x.path === '/tmp/a.rs');
   assert.ok(b, '断点应在列表里');
   assert.match(api.bp_parts(b).where, /a\.rs:4:7$/);
+});
+
+test('debug workspace + statusline 未加载 ⇒ dap 状态栏段兜底', () => {
+  const { api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    layout_get: () => ({ workspace: 'debug' }),
+  });
+  const seg = api.statusline_segment();
+  assert.ok(seg, 'statusline 不在时不能返回 null');
+  assert.match(seg.text, /#1/);
+});
+
+test('debug workspace + statusline 已加载 ⇒ dap 段让位给 DBG(...) 徽标', () => {
+  const { api } = load({
+    cfg: {},
+    sessions: () => [stopped],
+    layout_get: () => ({ workspace: 'debug' }),
+    loaded_plugins: () => ['statusline/plugin.js'],
+  });
+  assert.equal(api.statusline_segment(), null);
 });

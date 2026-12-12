@@ -4064,10 +4064,20 @@ function reason_label(reason) {
   return map[reason] || reason;
 }
 
+/** `statusline` 插件是否已加载（它负责 debug 工作区的 `DBG(...)` 徽标）。 */
+function statusline_plugin_loaded() {
+  try {
+    const list = helix.loaded_plugins ? helix.loaded_plugins() : [];
+    return (list || []).some((name) => String(name).includes("statusline"));
+  } catch (e) {
+    return false;
+  }
+}
+
 function statusline_segment() {
-  // debug 工作区的状态已经由 statusline `layers` 的 `DBG(...)` 统一表达；
-  // 这里只服务 user 工作区（例如 auto-switch 关掉时的暂停）。
-  if (in_debug_workspace()) return null;
+  // debug 工作区的状态由 statusline `layers` 的 `DBG(...)` 统一表达；
+  // 但 statusline 被禁用/卸载时必须由 dapui 自己兜底，否则整个 HUD 消失。
+  if (in_debug_workspace() && statusline_plugin_loaded()) return null;
   // 层徽标由 `statusline` 插件的 `layers` 段统一显示（`\uf188 DEBUG`）——
   // 这里**只报会话**，否则 `[DEBUG]` 会出现两次。
   const session = active_session();
@@ -4952,6 +4962,7 @@ helix.export({
   bp_list,
   set_bp_field,
   statusline_segment,
+  statusline_plugin_loaded,
   T,
   B,
 });

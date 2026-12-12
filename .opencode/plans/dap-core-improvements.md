@@ -83,7 +83,8 @@
   主题未定义时回退到 `error` / `ui.virtual` / `ui.text`；
 - 配置化上限：`output_lines`（默认 500）、`var_page`（200）、`var_max_pages`（20）、
   `inline_count`（8）；
-- 新事件处理：`dap-invalidated` 重建树、`dap-process` 写 Output。
+- 新事件处理：`dap-invalidated` 重建树、`dap-process` 写 Output；
+  `statusline` 插件未加载时 dapui 状态栏段自己兜底（不再整个调试 HUD 消失）。
 
 ### P7（已完成）：文档与注释
 
