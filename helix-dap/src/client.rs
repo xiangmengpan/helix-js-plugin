@@ -27,6 +27,138 @@ use tokio::{
     time,
 };
 
+/// 远程/容器源码路径映射。
+///
+/// `remote` 是 adapter 报告的路径，`local` 是本机工作区路径；断点发送时反向。
+/// 只映射 DAP 源码路径，不碰 `program` / `cwd`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathMapping {
+    pub remote: String,
+    pub local: String,
+}
+
+impl PathMapping {
+    /// 从 launch/attach 参数里解析映射（会合并 `pathMappings` 与 `substitutePath`）。
+    ///
+    /// 支持：
+    /// - 对象：`{ "/app": "${workspaceFolder}" }`（remote → local）
+    /// - 数组：`[{ remote, local }]` / `[{ from, to }]` / `[{ remoteRoot, localRoot }]`
+    pub fn from_launch_args(args: &Value) -> Vec<Self> {
+        let mut out = Vec::new();
+        for key in ["pathMappings", "substitutePath"] {
+            if let Some(value) = args.get(key) {
+                out.extend(Self::parse_value(value));
+            }
+        }
+        // 最长前缀优先，避免 `/app` 抢在 `/app/src` 前面。
+        out.sort_by(|a, b| b.remote.len().cmp(&a.remote.len()));
+        out.dedup_by(|a, b| a.remote == b.remote);
+        out
+    }
+
+    /// 删掉编辑器侧映射字段，避免把非 DAP 标准字段原样塞给 adapter。
+    pub fn strip_launch_args(args: &Value) -> Value {
+        let mut clean = args.clone();
+        if let Some(obj) = clean.as_object_mut() {
+            obj.remove("pathMappings");
+            obj.remove("substitutePath");
+        }
+        clean
+    }
+
+    fn parse_value(value: &Value) -> Vec<Self> {
+        match value {
+            Value::Object(map) => map
+                .iter()
+                .filter_map(|(remote, local)| {
+                    local
+                        .as_str()
+                        .map(|local| Self::new(remote.clone(), local.to_string()))
+                })
+                .collect(),
+            Value::Array(items) => items
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let remote = obj
+                        .get("remote")
+                        .or_else(|| obj.get("from"))
+                        .or_else(|| obj.get("remoteRoot"))
+                        .and_then(Value::as_str)?;
+                    let local = obj
+                        .get("local")
+                        .or_else(|| obj.get("to"))
+                        .or_else(|| obj.get("localRoot"))
+                        .and_then(Value::as_str)?;
+                    Some(Self::new(remote.to_string(), local.to_string()))
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn new(remote: String, local: String) -> Self {
+        Self {
+            remote: trim_trailing_sep(&remote),
+            local: trim_trailing_sep(&local),
+        }
+    }
+}
+
+fn trim_trailing_sep(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    // 保留 `/` 与 `C:\` 这类根路径。
+    if trimmed.is_empty() || trimmed.ends_with(':') {
+        path.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn path_suffix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    if path == prefix {
+        return Some("");
+    }
+    let rest = path.strip_prefix(prefix)?;
+    if rest.starts_with('/')
+        || rest.starts_with('\\')
+        || prefix.ends_with('/')
+        || prefix.ends_with('\\')
+    {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+fn map_path(path: &std::path::Path, mappings: &[PathMapping], to_local: bool) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let mut best: Option<(&str, &str)> = None;
+    for mapping in mappings {
+        let (from, to) = if to_local {
+            (&mapping.remote, &mapping.local)
+        } else {
+            (&mapping.local, &mapping.remote)
+        };
+        if path_suffix(&raw, from).is_some()
+            && best.map_or(true, |(best_from, _)| from.len() > best_from.len())
+        {
+            best = Some((from, to));
+        }
+    }
+    if let Some((from, to)) = best {
+        let rest = path_suffix(&raw, from).unwrap_or("");
+        if rest.is_empty() {
+            return PathBuf::from(to);
+        }
+        if to.ends_with('/') || to.ends_with('\\') {
+            return PathBuf::from(format!("{to}{}", rest.trim_start_matches(['/', '\\'])));
+        }
+        return PathBuf::from(format!("{to}{rest}"));
+    }
+    path.to_path_buf()
+}
+
 #[derive(Debug)]
 pub struct Client {
     id: DebugAdapterId,
@@ -50,6 +182,8 @@ pub struct Client {
     pub quirks: DebuggerQuirks,
     /// The config which was used to start this debugger.
     pub config: Option<DebugAdapterConfig>,
+    /// 远程/容器源码路径映射；与 `DapHandle` 共享，句柄创建的异步任务也能映射断点路径。
+    path_mappings: Arc<Vec<PathMapping>>,
 }
 
 impl Client {
@@ -107,6 +241,7 @@ impl Client {
             active_frame: None,
             quirks: DebuggerQuirks::default(),
             config: None,
+            path_mappings: Arc::new(Vec::new()),
         };
 
         tokio::spawn(Self::recv(id, server_rx, client_tx));
@@ -214,6 +349,29 @@ impl Client {
         });
     }
 
+    /// 安装源码路径映射。必须在 `handle()` 之前调用，句柄才会共享同一份映射。
+    pub fn set_path_mappings(&mut self, mappings: Vec<PathMapping>) {
+        self.path_mappings = Arc::new(mappings);
+    }
+
+    pub fn to_local_path(&self, path: &std::path::Path) -> PathBuf {
+        map_path(path, &self.path_mappings, true)
+    }
+
+    pub fn to_remote_path(&self, path: &std::path::Path) -> PathBuf {
+        map_path(path, &self.path_mappings, false)
+    }
+
+    fn map_frame_sources(&self, frames: &mut [StackFrame]) {
+        for frame in frames {
+            if let Some(source) = &mut frame.source {
+                if let Some(path) = source.path.take() {
+                    source.path = Some(self.to_local_path(&path));
+                }
+            }
+        }
+    }
+
     pub async fn tcp_process(
         cmd: &str,
         args: Vec<&str>,
@@ -319,6 +477,7 @@ impl Client {
             id: self.id,
             server_tx: self.server_tx.clone(),
             request_counter: Arc::clone(&self.request_counter),
+            path_mappings: Arc::clone(&self.path_mappings),
         }
     }
 
@@ -417,7 +576,8 @@ impl Client {
 
     pub fn restart(&self) -> impl Future<Output = Result<Value>> {
         let args = if let Some(args) = &self.starting_request_args {
-            args.clone()
+            // 记录里可能带编辑器侧的 pathMappings；DAP restart 不认这个字段。
+            PathMapping::strip_launch_args(args)
         } else {
             Value::Null
         };
@@ -431,7 +591,7 @@ impl Client {
     ) -> Result<Option<Vec<Breakpoint>>> {
         let args = requests::SetBreakpointsArguments {
             source: Source {
-                path: Some(file),
+                path: Some(self.to_remote_path(&file)),
                 name: None,
                 source_reference: None,
                 presentation_hint: None,
@@ -487,6 +647,7 @@ impl Client {
         for frame in &mut frames {
             frame.name = clean_symbol(&frame.name);
         }
+        self.map_frame_sources(&mut frames);
         Ok((frames, response.total_frames))
     }
 
@@ -625,6 +786,7 @@ pub struct DapHandle {
     id: DebugAdapterId,
     server_tx: UnboundedSender<Payload>,
     request_counter: Arc<AtomicU64>,
+    path_mappings: Arc<Vec<PathMapping>>,
 }
 
 impl std::fmt::Debug for DapHandle {
@@ -636,6 +798,24 @@ impl std::fmt::Debug for DapHandle {
 impl DapHandle {
     pub fn id(&self) -> DebugAdapterId {
         self.id
+    }
+
+    pub fn to_local_path(&self, path: &std::path::Path) -> PathBuf {
+        map_path(path, &self.path_mappings, true)
+    }
+
+    pub fn to_remote_path(&self, path: &std::path::Path) -> PathBuf {
+        map_path(path, &self.path_mappings, false)
+    }
+
+    fn map_frame_sources(&self, frames: &mut [StackFrame]) {
+        for frame in frames {
+            if let Some(source) = &mut frame.source {
+                if let Some(path) = source.path.take() {
+                    source.path = Some(self.to_local_path(&path));
+                }
+            }
+        }
     }
 
     fn next_request_id(&self) -> u64 {
@@ -747,6 +927,7 @@ impl DapHandle {
         for frame in &mut frames {
             frame.name = clean_symbol(&frame.name);
         }
+        self.map_frame_sources(&mut frames);
         Ok((frames, response.total_frames))
     }
 
@@ -758,7 +939,7 @@ impl DapHandle {
     ) -> Result<Option<Vec<Breakpoint>>> {
         let args = requests::SetBreakpointsArguments {
             source: Source {
-                path: Some(file),
+                path: Some(self.to_remote_path(&file)),
                 name: None,
                 source_reference: None,
                 presentation_hint: None,
@@ -992,6 +1173,94 @@ pub fn clean_symbol(raw: &str) -> String {
         None
     };
     demangled.unwrap_or_else(|| s.to_string())
+}
+
+#[cfg(test)]
+mod path_mapping_tests {
+    use super::{map_path, PathMapping};
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    fn mapping(remote: &str, local: &str) -> PathMapping {
+        PathMapping {
+            remote: remote.to_string(),
+            local: local.to_string(),
+        }
+    }
+
+    #[test]
+    fn parses_object_and_array_forms() {
+        let object = json!({
+            "pathMappings": { "/app": "/home/me/proj" },
+            "substitutePath": [{ "from": "/srv", "to": "/work" }]
+        });
+        let list = PathMapping::from_launch_args(&object);
+        assert!(list.contains(&mapping("/app", "/home/me/proj")));
+        assert!(list.contains(&mapping("/srv", "/work")));
+
+        let array = json!({
+            "pathMappings": [
+                { "remote": "/a", "local": "/b" },
+                { "remoteRoot": "/c", "localRoot": "/d" }
+            ]
+        });
+        let list = PathMapping::from_launch_args(&array);
+        assert!(list.contains(&mapping("/a", "/b")));
+        assert!(list.contains(&mapping("/c", "/d")));
+    }
+
+    #[test]
+    fn maps_both_directions_with_longest_prefix() {
+        let list = vec![
+            mapping("/app", "/home/me/proj"),
+            mapping("/app/src", "/home/me/proj/client"),
+        ];
+        let remote = Path::new("/app/src/main.rs");
+        assert_eq!(
+            map_path(remote, &list, true),
+            PathBuf::from("/home/me/proj/client/main.rs")
+        );
+        let local = Path::new("/home/me/proj/src/main.rs");
+        assert_eq!(
+            map_path(local, &list, false),
+            PathBuf::from("/app/src/main.rs")
+        );
+    }
+
+    #[test]
+    fn joining_root_does_not_double_separator() {
+        let list = vec![mapping("/app", "/")];
+        assert_eq!(
+            map_path(Path::new("/app/src/main.rs"), &list, true),
+            PathBuf::from("/src/main.rs")
+        );
+    }
+
+    #[test]
+    fn respects_path_boundaries() {
+        let list = vec![mapping("/app", "/work")];
+        assert_eq!(
+            map_path(Path::new("/application/main.rs"), &list, true),
+            PathBuf::from("/application/main.rs"),
+            "/app 不能匹配 /application"
+        );
+    }
+
+    #[test]
+    fn strips_non_dap_fields() {
+        let args = json!({
+            "program": "/tmp/a",
+            "pathMappings": { "/app": "/work" },
+            "substitutePath": [{ "from": "/a", "to": "/b" }],
+        });
+        let clean = PathMapping::strip_launch_args(&args);
+        assert_eq!(
+            clean.get("program").and_then(|v| v.as_str()),
+            Some("/tmp/a")
+        );
+        assert!(clean.get("pathMappings").is_none());
+        assert!(clean.get("substitutePath").is_none());
+    }
 }
 
 #[cfg(test)]

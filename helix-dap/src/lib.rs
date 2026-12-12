@@ -6,7 +6,7 @@ mod tests;
 pub mod transcript;
 mod transport;
 
-pub use client::{initialize_arguments, Client, DapHandle};
+pub use client::{initialize_arguments, Client, DapHandle, PathMapping};
 pub use helix_dap_types::*;
 pub use transport::{Payload, Response, Transport};
 

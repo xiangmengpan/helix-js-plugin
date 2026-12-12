@@ -442,13 +442,19 @@ fn start_session_with(
     let id = editor.debug_adapters.reserve();
     let adapter_name = debugger_cfg.name.clone();
     let request_for_record = request.clone();
+    let path_mappings = helix_dap::PathMapping::from_launch_args(&args);
+    // 记录**原始**参数（含映射）：重启/重建时要能重新解析映射。
+    // 真正发给 adapter 的 launch/attach 参数用 `send_args`（已剥离非 DAP 字段）。
     let args_for_record = args.clone();
+    let send_args = helix_dap::PathMapping::strip_launch_args(&args);
     let build_for_record = build.clone();
     let callback = Box::pin(async move {
-        let (client, receiver) =
+        let (mut client, receiver) =
             helix_dap::registry::Registry::spawn_raw(id, socket, &debugger_cfg)
                 .await
                 .map_err(|e| anyhow!("Failed to start debug client: {}", e))?;
+        // 必须在 handle() 之前装：句柄与 client 共享同一份映射。
+        client.set_path_mappings(path_mappings);
         let handle = client.handle();
         let caps = handle
             .request::<dap::requests::Initialize>(helix_dap::initialize_arguments(&adapter_name))
@@ -485,7 +491,7 @@ fn start_session_with(
                         );
                         editor.dap_intents.push(DapIntent::StartRequest {
                             request: request_for_record.clone(),
-                            args: args_for_record.clone(),
+                            args: send_args.clone(),
                         });
                     }
                     Err(err) => editor.set_error(format!("Failed to attach debugger: {err}")),
@@ -3087,6 +3093,8 @@ fn dispatch_dap_start(
         }
     }
     let args = Value::Object(args.into_iter().collect());
+    let path_mappings = helix_dap::PathMapping::from_launch_args(&args);
+    let args = helix_dap::PathMapping::strip_launch_args(&args);
     let start_id = editor.debug_adapters.reserve();
     let public_id = editor.debug_adapters.public_id(start_id);
     let config_for_job = config.clone();
@@ -3096,7 +3104,7 @@ fn dispatch_dap_start(
     let job = Box::pin(async move {
         let spawned =
             helix_dap::registry::Registry::spawn_raw(start_id, None, &config_for_job).await;
-        let (client, receiver) = match spawned {
+        let (mut client, receiver) = match spawned {
             Ok(v) => v,
             Err(e) => {
                 let st = editor_state_handle();
@@ -3108,6 +3116,7 @@ fn dispatch_dap_start(
                 return Err(anyhow!("spawn_raw: {e}"));
             }
         };
+        client.set_path_mappings(path_mappings);
         let handle = client.handle();
         let caps = match handle
             .request::<dap::requests::Initialize>(helix_dap::initialize_arguments(&adapter_name))

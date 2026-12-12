@@ -317,6 +317,12 @@ impl Editor {
                                         warn!("DAP breakpoint event missing source path");
                                         return false;
                                     };
+                                    // adapter 可能回远程/容器路径；断点表始终用本地路径。
+                                    let path = self
+                                        .debug_adapters
+                                        .get_client(id)
+                                        .map(|c| c.to_local_path(&path))
+                                        .unwrap_or(path);
                                     let Some(line) = breakpoint.line else {
                                         warn!("DAP breakpoint event missing line");
                                         return false;

@@ -269,6 +269,51 @@ env      = { RUST_BACKTRACE = "1" }
 ```
 模板来自 `.helix/launch.toml` 的 `request = "attach"` 条目或 `languages.toml`。
 
+### 4.3 远程 / 容器路径映射
+
+adapter 在容器或远程机器里运行时，它报告的源码路径通常和本机不同：
+
+```text
+adapter 报告：/app/src/main.rs
+本机实际：  ~/project/src/main.rs
+```
+
+在配置里加 `pathMappings`（**远程/adapter 路径 → 本地路径**）：
+
+```toml
+[[config]]
+name    = "docker"
+request = "attach"
+cwd     = "/app"
+
+[config.args]
+host = "127.0.0.1"
+port = 5678
+
+[config.args.pathMappings]
+"/app" = "${workspaceFolder}"
+```
+
+`.vscode/launch.json` 也支持：
+
+```json
+{
+  "pathMappings": { "/app": "${workspaceFolder}" },
+  "substitutePath": [
+    { "from": "/app", "to": "${workspaceFolder}" }
+  ]
+}
+```
+
+数组写法同时接受 `remote`/`local`、`from`/`to`、`remoteRoot`/`localRoot`
+三组字段。规则：
+
+- 最长前缀优先（`/app/src` 会先于 `/app` 匹配）
+- 只按路径边界匹配，`/app` 不会误匹配 `/application`
+- 映射同时用于：栈帧源码路径、停止行跳转、断点事件回填、发送断点前的反向转换
+- `pathMappings` / `substitutePath` 只给编辑器用，启动前会从 adapter 参数里移除
+- 不映射 `program` / `cwd`：这两个字段仍按配置原样发送
+
 ---
 
 ## 5. 能力边界（提前知道，少踩）
