@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// 一条断点。`line` 0 起始。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Breakpoint {
     /// adapter 分配的 id（回填）
     pub id: Option<usize>,
@@ -33,6 +33,24 @@ pub struct Breakpoint {
     pub condition: Option<String>,
     pub hit_condition: Option<String>,
     pub log_message: Option<String>,
+    /// 是否发给 adapter。禁用后仍留在表里（条件/日志保留）。
+    pub enabled: bool,
+}
+
+impl Default for Breakpoint {
+    fn default() -> Self {
+        Self {
+            id: None,
+            verified: false,
+            message: None,
+            line: 0,
+            column: None,
+            condition: None,
+            hit_condition: None,
+            log_message: None,
+            enabled: true,
+        }
+    }
 }
 
 impl Breakpoint {
@@ -93,6 +111,21 @@ impl BreakpointStore {
             .entry(path.into())
             .or_default()
             .insert(bp.line, bp);
+    }
+
+    /// 切换/设置断点启用状态。禁用时清掉 adapter 回填的瞬时字段，
+    /// 但保留条件/命中/日志，便于重新启用。
+    pub fn set_enabled(&mut self, path: &Path, line: usize, enabled: bool) -> bool {
+        let Some(bp) = self.inner.get_mut(path).and_then(|m| m.get_mut(&line)) else {
+            return false;
+        };
+        bp.enabled = enabled;
+        if !enabled {
+            bp.verified = false;
+            bp.id = None;
+            bp.message = None;
+        }
+        true
     }
 
     pub fn remove(&mut self, path: &Path, line: usize) -> bool {
@@ -248,6 +281,7 @@ impl BreakpointStore {
             return Vec::new();
         };
         map.values()
+            .filter(|bp| bp.enabled)
             .map(|bp| SourceBreakpoint {
                 line: bp.line + 1,
                 column: bp.column,
@@ -266,8 +300,13 @@ impl BreakpointStore {
         let Some(map) = self.inner.get_mut(path) else {
             return;
         };
-        let mut entries: Vec<(usize, Breakpoint)> =
-            map.iter().map(|(l, b)| (*l, b.clone())).collect();
+        // adapter 只收到 enabled 的断点，响应也按这个顺序回填；
+        // 禁用的条目保持原样，不能参与 zip（否则会错位到别的断点）。
+        let mut entries: Vec<(usize, Breakpoint)> = map
+            .iter()
+            .filter(|(_, b)| b.enabled)
+            .map(|(l, b)| (*l, b.clone()))
+            .collect();
         for ((old_line, bp), dap_bp) in entries.iter_mut().zip(breakpoints.iter()) {
             bp.id = dap_bp.id;
             bp.verified = dap_bp.verified;
@@ -459,6 +498,58 @@ mod tests {
         assert!(!moved.verified);
         assert_eq!(moved.message.as_deref(), Some("no executable"));
         assert_eq!(st.len(), 2, "重排不能变成 3 条");
+    }
+
+    #[test]
+    fn disabled_breakpoints_are_not_sent_and_do_not_shift_response() {
+        let mut st = BreakpointStore::new();
+        st.set(
+            "/a.rs",
+            Breakpoint {
+                line: 1,
+                enabled: false,
+                condition: Some("x > 1".into()),
+                ..Default::default()
+            },
+        );
+        st.set(
+            "/a.rs",
+            Breakpoint {
+                line: 2,
+                ..Default::default()
+            },
+        );
+        let sent = st.source_breakpoints(&p("/a.rs"));
+        assert_eq!(sent.len(), 1, "禁用的断点不发给 adapter");
+        assert_eq!(sent[0].line, 3, "只发 line=2（1 起始 3）");
+
+        // adapter 只回一条 ⇒ 必须回填到 enabled 的 line=2，而不是禁用的 line=1。
+        st.apply_response(
+            &p("/a.rs"),
+            &[DapBreakpoint {
+                id: Some(9),
+                verified: true,
+                message: None,
+                source: None,
+                line: Some(3),
+                column: None,
+                end_line: None,
+                end_column: None,
+                instruction_reference: None,
+                offset: None,
+            }],
+        );
+        let disabled = st.get(&p("/a.rs"), 1).expect("禁用断点仍在");
+        assert!(!disabled.verified);
+        assert_eq!(disabled.condition.as_deref(), Some("x > 1"));
+        let enabled = st.get(&p("/a.rs"), 2).expect("启用断点仍在");
+        assert_eq!(enabled.id, Some(9));
+        assert!(enabled.verified);
+
+        assert!(st.set_enabled(&p("/a.rs"), 2, false));
+        let off = st.get(&p("/a.rs"), 2).unwrap();
+        assert!(!off.enabled);
+        assert!(!off.verified, "禁用后清掉 adapter 回填");
     }
 
     #[test]

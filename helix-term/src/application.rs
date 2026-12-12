@@ -1893,8 +1893,10 @@ impl Application {
                             &mut self.editor,
                             self.js_host.as_deref_mut(),
                         );
-                        self.compositor
-                            .switch_to_debug(&mut self.editor, self.js_host.as_deref_mut());
+                        if self.editor.config().debug_switch_on_stop {
+                            self.compositor
+                                .switch_to_debug(&mut self.editor, self.js_host.as_deref_mut());
+                        }
                     }
                 }
                 let needs_render = self.editor.handle_debugger_message(id, payload).await;

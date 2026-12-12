@@ -29,7 +29,11 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
         "w" => move_next_word_start,
         "b" => move_prev_word_start,
         // 调试：F9 = 在当前行切换断点（比 `<space>G b` 顺手；调试键在暂停时也可直接按 `b`）
+        "F5" => dap_start_or_continue,
         "F9" => dap_toggle_breakpoint,
+        "F10" => dap_next,
+        "F11" => dap_step_in,
+        "S-F11" => dap_step_out,
         "e" => move_next_word_end,
 
         "W" => move_next_long_word_start,
@@ -513,6 +517,19 @@ mod dap_keymap_tests {
         }
         for key in ["r", "c", "n", "s", "o", "t", "f", "v", "K", "R"] {
             assert!(paused.iter().any(|k| k == key), "暂停时 {key} 应仍可用");
+        }
+    }
+
+    #[test]
+    fn debug_fkeys_are_bound_in_normal_mode() {
+        use std::str::FromStr;
+        let maps = super::default();
+        let normal = maps
+            .get(&helix_view::document::Mode::Normal)
+            .expect("Normal 键位表");
+        for key in ["F5", "F9", "F10", "F11", "S-F11"] {
+            let ev = helix_view::input::KeyEvent::from_str(key).unwrap_or_else(|_| panic!("{key}"));
+            assert!(normal.search(&[ev]).is_some(), "{key} 应绑定到调试命令");
         }
     }
 

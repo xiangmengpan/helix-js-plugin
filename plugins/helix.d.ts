@@ -594,6 +594,7 @@ interface DapBreakpointInfo {
   verified: boolean;
   message?: string | null;
   id?: number | null;
+  enabled: boolean;
 }
 
 interface DapThread {
@@ -664,7 +665,7 @@ interface DapNamespace {
   set_breakpoint(
     path: string,
     row: number,
-    opts?: { condition?: string; hit?: string; log?: string },
+    opts?: { condition?: string; hit?: string; log?: string; enabled?: boolean },
   ): Promise<void>;
   remove_breakpoint(path: string, row: number): Promise<void>;
   clear_breakpoints(path?: string): Promise<void>;

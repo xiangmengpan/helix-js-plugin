@@ -365,6 +365,11 @@ pub struct Config {
     pub continue_comments: bool,
     /// Whether to display infoboxes. Defaults to true.
     pub auto_info: bool,
+    /// 命中停止时是否自动切到 debug 工作区。默认 `true`。
+    ///
+    /// 关掉后仍会 `ensure_debug_perspective`（保持调试布局就绪），但不抢当前工作区；
+    /// 用户可随时 `space G w` / `:debug-workspace debug` 手动进入。
+    pub debug_switch_on_stop: bool,
     /// `layout-change` 事件的投递时机(D-2 收尾的可选开关)。
     ///
     /// * `false`(默认)= **逐点发**:每个变更点当场发一条,处理器看到的是**该变更点当时**
@@ -1302,6 +1307,7 @@ impl Default for Config {
             preview_completion_insert: true,
             completion_trigger_len: 2,
             auto_info: true,
+            debug_switch_on_stop: true,
             js_layout_change_batch: false,
             focus_scope: FocusScope::default(),
             fold_method: FoldMethod::default(),

@@ -962,6 +962,20 @@ fn write_launch_toml_once(
     }
 }
 
+/// F5：无会话时打开 launch picker；暂停时 continue；运行中只提示。
+pub fn dap_start_or_continue(cx: &mut Context) {
+    if cx.editor.debug_adapters.active_id().is_none() {
+        dap_launch(cx);
+        return;
+    }
+    if cx.editor.is_debug_paused() {
+        dap_continue(cx);
+    } else {
+        cx.editor
+            .set_status("调试器正在运行；F9 断点 · T 结束 · D 断开");
+    }
+}
+
 /// 跑一次构建（**不阻塞 UI**：整段丢给 job，回主线程后再把输出与结果一次性落地）。
 ///
 /// 输出走 `dap-output` 事件（`category: "build"`）⇒ dapui 的 Output tab 直接显示，
@@ -2112,6 +2126,7 @@ pub fn dap_breakpoints_json(editor: &Editor) -> String {
                 "verified": bp.verified,
                 "message": bp.message,
                 "id": bp.id,
+                "enabled": bp.enabled,
             })
         })
         .collect();
@@ -2470,6 +2485,14 @@ pub fn dispatch_dap_request(
                     .map(String::from);
                 bp.hit_condition = opts.get("hit").and_then(|v| v.as_str()).map(String::from);
                 bp.log_message = opts.get("log").and_then(|v| v.as_str()).map(String::from);
+                if let Some(enabled) = opts.get("enabled").and_then(|v| v.as_bool()) {
+                    bp.enabled = enabled;
+                    if !enabled {
+                        bp.verified = false;
+                        bp.id = None;
+                        bp.message = None;
+                    }
+                }
             }
             editor.breakpoints.set(path.clone(), bp);
             breakpoint_push = Some((path.clone(), editor.breakpoints.source_breakpoints(&path)));
