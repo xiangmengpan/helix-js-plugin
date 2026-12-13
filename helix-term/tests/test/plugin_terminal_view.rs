@@ -244,3 +244,71 @@ async fn open_terminal_at_root_spans_full_width() -> anyhow::Result<()> {
     let _ = app.close().await;
     Ok(())
 }
+
+/// `open_terminal({embed})`：终端挂进 `PluginPanel`，不新建布局叶子；
+/// `term_show(false)` 只隐藏（pty 仍在），再 `true` 复用同一个终端。
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread")]
+async fn open_terminal_embed_attaches_to_panel_and_show_hides() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let plugin = dir.path().join("term_embed.js");
+    std::fs::write(
+        &plugin,
+        r#"
+        helix.plugin("term-embed", { deps: [], permissions: { process: true } });
+        helix.register_command("t-embed", () => {
+            const panel = helix.open_panel({
+                side: "bottom", size: 8, focusable: true,
+                render: () => ["tab-bar"],
+                onKey: () => "ignore",
+            });
+            const term = helix.open_terminal({
+                cmd: "cat", side: "bottom", size: 8, embed: panel, top: 2,
+            });
+            globalThis.__embed_term = term;
+            helix.echo("term:" + term);
+        });
+        helix.register_command("t-hide", () => helix.term_show(globalThis.__embed_term, false));
+        helix.register_command("t-show", () => helix.term_show(globalThis.__embed_term, true));
+        "#,
+    )?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>:t-embed<ret>", plugin.display()),
+    )
+    .await?;
+
+    let (status, _) = app.editor.get_status().expect("term id status");
+    let view_id: u64 = status
+        .trim()
+        .strip_prefix("term:")
+        .expect("status should be term:<id>")
+        .parse()?;
+    assert!(
+        app.compositor.find_terminal_mut(view_id).is_some(),
+        "打开后终端应挂在 panel 里"
+    );
+    let area = app.compositor.area();
+    render_rows(&mut app, area);
+    assert!(
+        app.compositor.find_terminal_mut(view_id).is_some(),
+        "渲染后终端仍在"
+    );
+
+    pump(&mut app, ":t-hide<ret>").await?;
+    assert!(
+        app.compositor.find_terminal_mut(view_id).is_some(),
+        "隐藏不杀 pty；终端对象仍在 panel 里"
+    );
+    pump(&mut app, ":t-show<ret>").await?;
+    assert!(
+        app.compositor.find_terminal_mut(view_id).is_some(),
+        "显示复用同一个终端"
+    );
+
+    let _ = app.close().await;
+    Ok(())
+}

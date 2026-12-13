@@ -510,6 +510,7 @@ fn async_utf8_across_chunks() {
     // 按序 resolve：先 Chunk 后 Exit，JS 的 parts 才能拼全
     for ev in &events {
         match ev {
+            TermEvent::Spawn(_, _) => {}
             TermEvent::Chunk(id, chunk) => {
                 crate::host::with_state_or_init(|st| {
                     resolve_term_event(st, *id, TermEvent::Chunk(*id, chunk.clone()))

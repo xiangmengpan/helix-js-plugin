@@ -261,7 +261,7 @@ impl PtyChild for WinChild {
 /// 与 Unix 的区别是**没有 stdio 重定向**：`PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` 直接把会话
 /// 塞给子进程，它的 stdin/stdout/stderr 由 conhost 接。
 pub(crate) fn spawn_child(
-    cmd: &crate::platform::Cmd,
+    command: std::process::Command,
     stdio: PtyChildStdio,
 ) -> Result<Box<dyn PtyChild>> {
     let hpc = match stdio {
@@ -273,7 +273,6 @@ pub(crate) fn spawn_child(
         }
     };
 
-    let command = cmd.to_command()?;
     let mut command_line = command_line(&command)?;
     let environment = environment_block(&command);
     let cwd = command.get_current_dir().map(wide_z).transpose()?;
@@ -507,10 +506,10 @@ mod tests {
 
         let (mut master, stdio) =
             open(TermSize { rows: 24, cols: 80 }).expect("CreatePseudoConsole");
-        let mut child = spawn_child(
-            &crate::platform::Cmd::Shell("echo conpty-hello".into()),
-            stdio,
-        )
+        let cmd = crate::platform::Cmd::Shell("echo conpty-hello".into())
+            .to_command()
+            .expect("command");
+        let mut child = spawn_child(cmd, stdio)
         .expect("CreateProcessW");
         let mut reader = master.reader().expect("reader");
 

@@ -373,6 +373,7 @@ persistent-diagnostic-sources = ["rustc", "clippy"]
 name = "lldb-dap"
 transport = "stdio"
 command = "lldb-dap"
+default-console = "integratedTerminal"
 
 [[language.debugger.templates]]
 name = "binary"
@@ -716,6 +717,7 @@ indent = { tab-width = 2, unit = "  " }
 name = "lldb-dap"
 transport = "stdio"
 command = "lldb-dap"
+default-console = "integratedTerminal"
 
 [[language.debugger.templates]]
 name = "binary"
@@ -754,6 +756,7 @@ formatter = { command = "clang-format" }
 name = "lldb-dap"
 transport = "stdio"
 command = "lldb-dap"
+default-console = "integratedTerminal"
 
 [[language.debugger.templates]]
 name = "binary"
@@ -843,6 +846,7 @@ language-servers = [ "c3-lsp" ]
 name = "lldb-dap"
 transport = "stdio"
 command = "lldb-dap"
+default-console = "integratedTerminal"
 
 [[language.debugger.templates]]
 name = "binary"
@@ -1824,6 +1828,7 @@ formatter = { command = "zig" , args = ["fmt", "--stdin"] }
 name = "lldb-dap"
 transport = "stdio"
 command = "lldb-dap"
+default-console = "integratedTerminal"
 
 [[language.debugger.templates]]
 name = "binary"
@@ -2787,6 +2792,7 @@ formatter = { command = "odinfmt", args = [ "-stdin" ] }
 name = "lldb-dap"
 transport = "stdio"
 command = "lldb-dap"
+default-console = "integratedTerminal"
 
 [[language.debugger.templates]]
 name = "binary"

@@ -5,7 +5,7 @@ use crate::{
     ui::{self, overlay::overlaid, Picker, Prompt, PromptEvent},
 };
 use dap::{StackFrame, Thread, ThreadStates};
-use helix_core::syntax::config::{DebugConfigCompletion, DebugTemplate};
+use helix_core::syntax::config::{DebugAdapterConfig, DebugConfigCompletion, DebugTemplate};
 use helix_dap::{
     self as dap,
     requests::{DisconnectArguments, TerminateArguments},
@@ -22,7 +22,7 @@ use anyhow::{anyhow, bail};
 
 use crate::dap_config;
 use helix_dap::registry::DebugAdapterId;
-use helix_view::editor::DapIntent;
+use helix_view::editor::{DapIntent, DapTerminalRequest};
 use helix_view::handlers::dap::{check_breakpoint_caps, jump_to_stack_frame};
 
 fn thread_picker(
@@ -139,6 +139,7 @@ pub fn dispatch_dap_intents(editor: &mut Editor, jobs: &mut Jobs) {
             pending.args,
             pending.socket,
             pending.build,
+            pending.language,
         );
         if let Err(err) = started {
             editor.set_error(format!("启动失败: {err}"));
@@ -426,6 +427,7 @@ fn start_session_with(
     args: Value,
     socket: Option<std::net::SocketAddr>,
     build: Option<String>,
+    language: Option<String>,
 ) -> Result<(), anyhow::Error> {
     // Refuse to spawn a debug adapter in workspace trust restricted mode.
     let workspace = doc!(editor).workspace_root().to_path_buf();
@@ -451,6 +453,7 @@ fn start_session_with(
     let args_for_record = args.clone();
     let send_args = helix_dap::PathMapping::strip_launch_args(&args);
     let build_for_record = build.clone();
+    let language_for_record = language.clone();
     let callback = Box::pin(async move {
         let (mut client, receiver) =
             helix_dap::registry::Registry::spawn_raw(id, socket, &debugger_cfg)
@@ -490,6 +493,7 @@ fn start_session_with(
                             client.remember_start(&request_for_record, &args_for_record);
                             // `r` 重启时用它先重建（否则改了代码跑的还是旧产物）
                             client.remember_build(build_for_record.clone());
+                            client.language = language_for_record.clone();
                         }
                         // 与 API 路径一致：起好了就发 `dap-session`（插件据此更新会话列表/状态栏）
                         let public = editor.debug_adapters.public_id(id).unwrap_or(0);
@@ -499,6 +503,7 @@ fn start_session_with(
                                 "id": public,
                                 "kind": "created",
                                 "name": adapter_name,
+                                "language": language_for_record.clone(),
                                 "state": "running",
                             }),
                         );
@@ -541,6 +546,19 @@ pub fn dap_start_impl(
         if named.source != dap_config::Source::Lang {
             return start_with_launch_config(cx, named, socket);
         }
+    }
+
+    // `:debug-start` 无参 = 配置 picker（与 `space G l` 同一入口）；只有没有
+    // 用户配置时才退回语言模板/项目检测。这样多 target 不必记每个名字。
+    if name.is_none() && configs.iter().any(|c| c.source != dap_config::Source::Lang) {
+        // 从 typed command 的 compositor context 推 Picker：这里没有 commands::Context，
+        // 用 job 在命令边界里构造并 push（与 `dap_launch` 的 picker 同一实现）。
+        crate::job::dispatch_blocking(|editor, compositor, _js| {
+            if let Some(layer) = launch_picker(editor) {
+                compositor.push(layer);
+            }
+        });
+        return Ok(());
     }
 
     // 方案 B：语言模板（保留参数提示/占位替换）
@@ -647,6 +665,7 @@ pub fn dap_start_impl(
 
     // 模板路径同样支持"产物不存在就先构建"（检测结果兜底；`launch.toml` 的 build 在上游已处理）
     let build = detected.and_then(|d| d.build);
+    let language = doc!(cx.editor).language_name().map(str::to_string);
     launch_or_build(
         cx.editor,
         cx.jobs,
@@ -656,6 +675,7 @@ pub fn dap_start_impl(
         socket,
         build,
         BuildPolicy::IfMissing,
+        language,
     )
 }
 
@@ -665,6 +685,9 @@ fn start_with_launch_config(
     cfg: dap_config::LaunchConfig,
     socket: Option<std::net::SocketAddr>,
 ) -> Result<(), anyhow::Error> {
+    if cfg.source == dap_config::Source::Compound {
+        return start_compound(cx, cfg);
+    }
     let Some(debugger_cfg) = debugger_for(cx.editor, cfg.adapter.as_deref()) else {
         bail!(
             "配置 {:?} 找不到可用的调试适配器（type={:?}）；先给该语言配 [language.debugger]",
@@ -685,6 +708,7 @@ fn start_with_launch_config(
         socket,
         cfg.build.clone(),
         BuildPolicy::Always,
+        cfg.language.clone(),
     )
 }
 
@@ -760,8 +784,16 @@ pub fn debug_workspace_toggle(_cx: &mut Context) {
 }
 
 pub fn dap_launch(cx: &mut Context) {
+    if let Some(layer) = launch_picker(cx.editor) {
+        cx.push_layer(layer);
+    }
+}
+
+/// 构造 launch 配置 Picker（不推层）：`:debug-start` 无参时要从
+/// `compositor::Context` 的 job 里推层，不能复用 `commands::Context::push_layer`。
+fn launch_picker(editor: &mut Editor) -> Option<Box<dyn compositor::Component>> {
     // 多会话：不再拒绝第二个调试器（新会话会成为 `active`；用 `:debug-sessions` 切换）。
-    let (configs, warnings) = load_launch_configs(cx.editor);
+    let (configs, warnings) = load_launch_configs(editor);
     if configs.is_empty() {
         let msg = if warnings.is_empty() {
             "没有可用的调试配置：给这个语言配 [language.debugger]，或写 .helix/launch.toml"
@@ -769,25 +801,25 @@ pub fn dap_launch(cx: &mut Context) {
         } else {
             warnings.join("; ")
         };
-        cx.editor.set_error(msg);
-        return;
+        editor.set_error(msg);
+        return None;
     }
     // 告警只在这里（用户主动开 Picker）显示一次
     if !warnings.is_empty() {
-        cx.editor.set_error(warnings.join("; "));
+        editor.set_error(warnings.join("; "));
     }
 
-    let no_external_terminal = cx.editor.config().terminal.is_none();
+    let no_external_terminal = editor.config().terminal.is_none();
     let entries: Vec<LaunchEntry> = configs
         .into_iter()
         .map(|cfg| {
-            // `runInTerminal: true` 的模板（如 lldb-dap 的 `binary (terminal)`）要靠
-            // `[terminal]` 外部终端；没配就标出来，别让人按了才看到 "No external terminal defined"。
+            // 只有显式 externalTerminal 才依赖外部终端；integratedTerminal 走 dapui
+            // 内嵌 pty，不再因为没配 `[editor] terminal` 标警告。
             let needs_terminal = cfg
                 .args
-                .get("runInTerminal")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
+                .get("console")
+                .and_then(|v| v.as_str())
+                .is_some_and(|c| c == "externalTerminal")
                 && no_external_terminal;
             LaunchEntry {
                 cfg,
@@ -819,7 +851,7 @@ pub fn dap_launch(cx: &mut Context) {
         }),
     ];
 
-    cx.push_layer(Box::new(overlaid(Picker::new(
+    Some(Box::new(overlaid(Picker::new(
         columns,
         0,
         entries,
@@ -1222,6 +1254,7 @@ pub struct PendingLaunch {
     pub args: Value,
     pub socket: Option<std::net::SocketAddr>,
     pub build: Option<String>,
+    pub language: Option<String>,
 }
 
 thread_local! {
@@ -1456,6 +1489,56 @@ impl BuildPolicy {
     }
 }
 
+/// 按 VS Code 的 `console` 语义准备 launch 参数。
+///
+/// - 显式 `console` 最高优先级；否则用 adapter 的 `default_console`。
+/// - lldb-dap <=20 只认 legacy `runInTerminal`，所以 integrated/external 终端时
+///   补 `runInTerminal = true`；21+ 也会忽略多余字段。
+/// - `internalConsole` 不补反向请求。
+fn prepare_launch_args(adapter: &DebugAdapterConfig, args: Value) -> Value {
+    let Value::Object(mut obj) = args else {
+        return args;
+    };
+
+    let explicit_console = obj
+        .get("console")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let console = explicit_console
+        .or_else(|| adapter.default_console.clone())
+        .or_else(|| (adapter.name == "lldb-dap").then(|| "integratedTerminal".to_string()));
+    let Some(console) = console else {
+        return Value::Object(obj);
+    };
+
+    obj.insert("console".to_string(), Value::String(console.clone()));
+
+    if adapter.name == "lldb-dap" && !obj.contains_key("runInTerminal") {
+        match console.as_str() {
+            "integratedTerminal" | "externalTerminal" => {
+                obj.insert("runInTerminal".to_string(), Value::Bool(true));
+            }
+            "internalConsole" => {}
+            _ => {}
+        }
+    }
+
+    Value::Object(obj)
+}
+
+/// `attach` 不需要 `console`/`runInTerminal`；只有 launch 走默认终端准备。
+fn prepare_launch_args_for_request(
+    request: &str,
+    adapter: &DebugAdapterConfig,
+    args: Value,
+) -> Value {
+    if request == "launch" {
+        prepare_launch_args(adapter, args)
+    } else {
+        args
+    }
+}
+
 /// 起会话的统一出口：按 `policy` 决定"先构建再启动"还是直接起。
 #[allow(clippy::too_many_arguments)]
 fn launch_or_build(
@@ -1467,7 +1550,9 @@ fn launch_or_build(
     socket: Option<std::net::SocketAddr>,
     build: Option<String>,
     policy: BuildPolicy,
+    language: Option<String>,
 ) -> Result<(), anyhow::Error> {
+    let args = prepare_launch_args_for_request(&request, &adapter, args);
     let program = args
         .get("program")
         .and_then(|v| v.as_str())
@@ -1483,22 +1568,91 @@ fn launch_or_build(
                 args,
                 socket,
                 build: build.clone(),
+                language: language.clone(),
             }),
             build,
         );
         return Ok(());
     }
-    start_session_with(editor, jobs, adapter, request, args, socket, build)
+    start_session_with(editor, jobs, adapter, request, args, socket, build, language)
 }
 
 /// 启动一条配置；缺 `program` 时用检测结果补齐，产物不存在且有构建命令时**先构建再启动**。
 ///
 /// 这就是"不用手填二进制"的主路径（设计 §3.3）。
+/// 从当前配置快照里解析 compound 的子配置；缺项单独报错。
+fn resolve_compound_children(
+    configs: &[dap_config::LaunchConfig],
+    names: &[String],
+) -> (Vec<dap_config::LaunchConfig>, Vec<String>) {
+    let mut children = Vec::new();
+    let mut failures = Vec::new();
+    for name in names {
+        match configs
+            .iter()
+            .find(|c| c.name == *name && c.source != dap_config::Source::Compound)
+            .cloned()
+        {
+            Some(child) => children.push(child),
+            None => failures.push(format!("找不到配置 {name:?}")),
+        }
+    }
+    (children, failures)
+}
+
+/// 启动 VS Code `compounds` / `launch.toml [[compound]]`：按名字依次启动子配置。
+fn start_compound(
+    cx: &mut compositor::Context,
+    cfg: dap_config::LaunchConfig,
+) -> Result<(), anyhow::Error> {
+    let names: Vec<String> = cfg
+        .args
+        .get("configurations")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if names.is_empty() {
+        bail!("compound {:?} 没有 configurations", cfg.name);
+    }
+
+    let (configs, warnings) = load_launch_configs_inner(cx.editor, true);
+    if !warnings.is_empty() {
+        cx.editor.set_error(warnings.join("; "));
+    }
+
+    let (children, mut failures) = resolve_compound_children(&configs, &names);
+    for child in children {
+        let name = child.name.clone();
+        // 显式 launch 配置走和 `:debug-start <name>` 相同的 `Always` build 语义；
+        // 语言模板仍走项目检测（`IfMissing`）。
+        let result = if child.source == dap_config::Source::Lang {
+            start_or_build(cx, child, None)
+        } else {
+            start_with_launch_config(cx, child, None)
+        };
+        if let Err(err) = result {
+            failures.push(format!("{name}: {err}"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        bail!("compound {:?} 启动失败: {}", cfg.name, failures.join("; "))
+    }
+}
+
 pub fn start_or_build(
     cx: &mut compositor::Context,
     mut cfg: dap_config::LaunchConfig,
     socket: Option<std::net::SocketAddr>,
 ) -> Result<(), anyhow::Error> {
+    if cfg.source == dap_config::Source::Compound {
+        return start_compound(cx, cfg);
+    }
     let Some((workspace, _lang)) = doc_ctx(cx.editor) else {
         bail!("没有工作区");
     };
@@ -1542,6 +1696,7 @@ pub fn start_or_build(
         socket,
         build,
         BuildPolicy::IfMissing,
+        cfg.language.clone(),
     )
 }
 
@@ -1562,6 +1717,7 @@ pub fn dap_restart(cx: &mut Context) {
     let args = debugger.starting_request_args().cloned();
     let socket = debugger.socket;
     let adapter = debugger.config.clone();
+    let language = debugger.language.clone();
     let kind = debugger.connection_type();
     let dap_restart_ok = debugger
         .caps
@@ -1618,6 +1774,7 @@ pub fn dap_restart(cx: &mut Context) {
                     args: a,
                     socket,
                     build: Some(build.clone()),
+                    language: language.clone(),
                 }),
                 Some(build),
             );
@@ -1651,6 +1808,7 @@ pub fn dap_restart(cx: &mut Context) {
         args,
         socket,
         None, // 重启路径不带构建（要重建走上面 ①' 的分支）
+        language,
     ) {
         Ok(()) => {
             cx.editor
@@ -2710,6 +2868,7 @@ pub fn dap_sessions_json(editor: &Editor) -> String {
             // 被调试的程序名（`/a/b/hello` → `hello`）：多会话时靠它区分"哪个进程"
             // 被调试的程序名（`/a/b/hello` → `hello`）：多会话时靠它区分"哪个进程"。
             // 从**启动参数**里取（adapter 配置里没有 program）。
+            let language = client.and_then(|c| c.language.clone());
             let program = client
                 .and_then(|c| c.starting_request_args())
                 .and_then(|args| args.get("program"))
@@ -2791,6 +2950,7 @@ pub fn dap_sessions_json(editor: &Editor) -> String {
             json!({
                 "id": public,
                 "name": name,
+                "language": language,
                 "program": program,
                 "state": state,
                 "active": active == Some(id),
@@ -2879,9 +3039,18 @@ pub fn invalidate_dap_configs_cache() {
 /// 返回 `(配置列表, 告警)`。告警**只在用户主动开 Picker / 起会话时**显示 —— 这个函数也会被
 /// 每帧的快照刷新调用，每帧弹告警等于刷屏。
 pub fn load_launch_configs(editor: &Editor) -> (Vec<dap_config::LaunchConfig>, Vec<String>) {
+    load_launch_configs_inner(editor, false)
+}
+
+/// compounds 可以跨语言引用配置，因此查找子配置时不按当前文档语言过滤。
+fn load_launch_configs_inner(
+    editor: &Editor,
+    all_languages: bool,
+) -> (Vec<dap_config::LaunchConfig>, Vec<String>) {
     let Some((workspace, language)) = doc_ctx(editor) else {
         return (Vec::new(), Vec::new());
     };
+    let language = if all_languages { None } else { language };
     let Some(view) = editor.tree.try_get(editor.tree.focus) else {
         return (Vec::new(), Vec::new());
     };
@@ -3094,6 +3263,55 @@ fn thread_id_from(n: i64) -> Option<helix_dap::ThreadId> {
     serde_json::from_value(json!(n)).ok()
 }
 
+/// dapui 不可用时保留旧行为：用 `[editor] terminal` 起外部终端并回复 adapter。
+///
+/// 这条路径只在没有 dapui 事件处理器时调用；仍必须回复，否则 adapter 会等
+/// `runInTerminal` 到 20s 超时后被 cancel。
+pub fn fallback_run_in_terminal(editor: &mut Editor, request: DapTerminalRequest) {
+    let terminal = editor.config().terminal.clone();
+    let (reply, error) = match terminal {
+        None => (
+            Err(dap::Error::Other(anyhow!(
+                "No external terminal defined; set [editor] terminal, TERMINAL, or HELIX_TERMINAL"
+            ))),
+            Some("No external terminal defined; set [editor] terminal, TERMINAL, or HELIX_TERMINAL".to_string()),
+        ),
+        Some(config) => match std::process::Command::new(&config.command)
+            .args(&config.args)
+            .args(&request.arguments.args)
+            .spawn()
+        {
+            Ok(process) => (
+                Ok(json!(dap::requests::RunInTerminalResponse {
+                    process_id: Some(process.id()),
+                    shell_process_id: None,
+                })),
+                None,
+            ),
+            Err(err) => {
+                let msg = format!("Error starting external terminal: {err}");
+                (
+                    Err(dap::Error::Other(anyhow!(msg.clone()))),
+                    Some(msg),
+                )
+            }
+        },
+    };
+    if let Some(msg) = error {
+        editor.set_error(msg);
+    }
+    let Some(debugger) = editor.debug_adapters.get_client(request.adapter_id) else {
+        return;
+    };
+    let handle = debugger.handle();
+    let seq = request.request_seq;
+    tokio::spawn(async move {
+        if let Err(err) = handle.reply(seq, "runInTerminal", reply).await {
+            log::error!("dap: reply runInTerminal 失败: {err}");
+        }
+    });
+}
+
 /// 派发一条 `helix.dap.*` 请求：请求在后台任务里跑，回主线程后**先改状态、再兑现 Promise**。
 pub fn dispatch_dap_request(
     editor: &mut Editor,
@@ -3102,6 +3320,64 @@ pub fn dispatch_dap_request(
 ) {
     use helix_js::dap::DapOutcome;
     let helix_js::dap::DapRequest { id, kind, params } = request;
+
+    // 回复 dapui 已经启动的 `runInTerminal`。参数来自插件的事件回调，不是用户输入；
+    // 仍然只按 public id 找会话，不信任任意 slotmap id。
+    if kind == "reply_run_in_terminal" {
+        let public = params.get("id").and_then(|v| v.as_u64());
+        let seq = params.get("seq").and_then(|v| v.as_u64());
+        // 超时兜底可能已经回过 adapter；迟到的插件回复直接忽略，避免一个
+        // `runInTerminal` 收到两份响应。
+        if let (Some(public), Some(seq)) = (public, seq) {
+            if editor.dap_terminal_pending.remove(&(public, seq)).is_none() {
+                let st = editor_state_handle();
+                let _ = helix_js::dap::resolve(&st, id, DapOutcome::unit());
+                return;
+            }
+        }
+        let reply = match (public, seq) {
+            (Some(public), Some(seq)) => match editor.debug_adapters.by_public_id(public) {
+                Some(session) => match editor.debug_adapters.get_client(session) {
+                    Some(debugger) => {
+                        let handle = debugger.handle();
+                        let result = match params.get("error").and_then(|v| v.as_str()) {
+                            Some(err) => Err(dap::Error::Other(anyhow!(err.to_string()))),
+                            None => {
+                                let mut body = serde_json::Map::new();
+                                if let Some(pid) =
+                                    params.get("process_id").and_then(|v| v.as_u64())
+                                {
+                                    body.insert("processId".into(), Value::from(pid as u32));
+                                }
+                                if let Some(pid) = params
+                                    .get("shell_process_id")
+                                    .and_then(|v| v.as_u64())
+                                {
+                                    body.insert("shellProcessId".into(), Value::from(pid as u32));
+                                }
+                                Ok(Value::Object(body))
+                            }
+                        };
+                        tokio::spawn(async move {
+                            if let Err(err) =
+                                handle.reply(seq, "runInTerminal", result).await
+                            {
+                                log::error!("dap: reply runInTerminal 失败: {err}");
+                            }
+                        });
+                        DapOutcome::unit()
+                    }
+                    None => DapOutcome::err("reply_run_in_terminal: 会话已结束".to_string()),
+                },
+                None => DapOutcome::err("reply_run_in_terminal: 没有这个会话".to_string()),
+            },
+            _ => DapOutcome::err("reply_run_in_terminal: id/seq 不合法".to_string()),
+        };
+        let st = editor_state_handle();
+        let _ = helix_js::dap::resolve(&st, id, reply);
+        helix_event::request_redraw();
+        return;
+    }
 
     // 起会话没有"已有会话"可依赖：单独一条路
     if kind == "launch" || kind == "attach" {
@@ -3120,6 +3396,38 @@ pub fn dispatch_dap_request(
             None => DapOutcome::err("switch_session: 没有这个会话".to_string()),
         };
         // 与异步路径同序：先改状态、刷新快照，再兑现 Promise（.then 里读快照必须已是新值）
+        refresh_dap_snapshots(editor, None);
+        let st = editor_state_handle();
+        let _ = helix_js::dap::resolve(&st, id, outcome);
+        helix_event::request_redraw();
+        return;
+    }
+
+    // 切换活动栈帧：同样是纯本地状态（dapui 的 Enter-on-frame 用）。
+    if kind == "switch_frame" {
+        let frame = params.get("frame").and_then(|v| v.as_u64());
+        let outcome = match frame {
+            None => DapOutcome::err("switch_frame: 需要 frame".to_string()),
+            Some(fid) => match editor.debug_adapters.get_active_client_mut() {
+                None => DapOutcome::err("switch_frame: 没有活动调试会话".to_string()),
+                Some(client) => {
+                    let idx = client.thread_id.and_then(|tid| {
+                        client.stack_frames.get(&tid).and_then(|frames| {
+                            frames.iter().position(|f| f.id as u64 == fid)
+                        })
+                    });
+                    match idx {
+                        Some(i) => {
+                            client.active_frame = Some(i);
+                            DapOutcome::unit()
+                        }
+                        None => DapOutcome::err(
+                            "switch_frame: 这个栈帧不在当前线程里".to_string(),
+                        ),
+                    }
+                }
+            },
+        };
         refresh_dap_snapshots(editor, None);
         let st = editor_state_handle();
         let _ = helix_js::dap::resolve(&st, id, outcome);
@@ -4208,6 +4516,98 @@ where
             continue;
         }
         crate::dap_output::push(category, format!("[build] {line}"));
+    }
+}
+
+#[cfg(test)]
+mod compound_tests {
+    use super::resolve_compound_children;
+    use crate::dap_config::{LaunchConfig, Source};
+    use serde_json::json;
+
+    fn cfg(name: &str, source: Source) -> LaunchConfig {
+        LaunchConfig {
+            name: name.to_string(),
+            request: "launch".to_string(),
+            language: None,
+            adapter: None,
+            args: json!({}),
+            build: None,
+            source,
+        }
+    }
+
+    #[test]
+    fn resolves_named_children_and_reports_missing() {
+        let configs = vec![
+            cfg("server", Source::Toml),
+            cfg("worker", Source::Json),
+            cfg("all", Source::Compound),
+        ];
+        let names = vec!["server".into(), "worker".into(), "missing".into()];
+        let (children, failures) = resolve_compound_children(&configs, &names);
+        assert_eq!(
+            children.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["server", "worker"]
+        );
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("missing"));
+        assert!(children.iter().all(|c| c.source != Source::Compound));
+    }
+}
+
+#[cfg(test)]
+mod launch_console_tests {
+    use super::{prepare_launch_args, prepare_launch_args_for_request};
+    use helix_core::syntax::config::DebugAdapterConfig;
+    use serde_json::json;
+
+    fn adapter(name: &str, default_console: Option<&str>) -> DebugAdapterConfig {
+        DebugAdapterConfig {
+            name: name.to_string(),
+            transport: "stdio".to_string(),
+            command: "x".to_string(),
+            args: Vec::new(),
+            port_arg: None,
+            default_console: default_console.map(str::to_string),
+            templates: Vec::new(),
+            quirks: Default::default(),
+        }
+    }
+
+    #[test]
+    fn lldb_integrated_gets_legacy_run_in_terminal() {
+        let args = prepare_launch_args(&adapter("lldb-dap", None), json!({"program": "a"}));
+        assert_eq!(args["console"], "integratedTerminal");
+        assert_eq!(args["runInTerminal"], true);
+    }
+
+    #[test]
+    fn explicit_internal_console_wins_for_lldb() {
+        let args = prepare_launch_args(
+            &adapter("lldb-dap", Some("integratedTerminal")),
+            json!({"program": "a", "console": "internalConsole"}),
+        );
+        assert_eq!(args["console"], "internalConsole");
+        assert!(args.get("runInTerminal").is_none());
+    }
+
+    #[test]
+    fn attach_does_not_get_launch_terminal_defaults() {
+        let args = prepare_launch_args_for_request(
+            "attach",
+            &adapter("lldb-dap", Some("integratedTerminal")),
+            json!({"pid": 1}),
+        );
+        assert!(args.get("console").is_none());
+        assert!(args.get("runInTerminal").is_none());
+    }
+
+    #[test]
+    fn non_lldb_is_not_forced_into_terminal() {
+        let args = prepare_launch_args(&adapter("debugpy", None), json!({"program": "a"}));
+        assert!(args.get("console").is_none());
+        assert!(args.get("runInTerminal").is_none());
     }
 }
 

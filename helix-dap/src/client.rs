@@ -227,6 +227,8 @@ pub struct Client {
     pub quirks: DebuggerQuirks,
     /// The config which was used to start this debugger.
     pub config: Option<DebugAdapterConfig>,
+    /// 启动配置的语言（`launch.toml`/`launch.json` 的 language，或当前文档语言）。
+    pub language: Option<String>,
     /// 远程/容器源码路径映射；与 `DapHandle` 共享，句柄创建的异步任务也能映射断点路径。
     path_mappings: Arc<Vec<PathMapping>>,
     /// 单步粒度（`line` / `statement` / `instruction`；None = adapter 默认）。
@@ -288,6 +290,7 @@ impl Client {
             active_frame: None,
             quirks: DebuggerQuirks::default(),
             config: None,
+            language: None,
             path_mappings: Arc::new(Vec::new()),
             stepping_granularity: None,
         };
@@ -1597,22 +1600,27 @@ async fn reply_impl(
     result: core::result::Result<Value, Error>,
 ) -> Result<()> {
     {
+        let record = match &result {
+            Ok(result) => result.to_string(),
+            Err(error) => format!("error={error}"),
+        };
         let response = match result {
             Ok(result) => Response {
                 request_seq,
-                command,
+                command: command.clone(),
                 success: true,
                 message: None,
                 body: Some(result),
             },
             Err(error) => Response {
                 request_seq,
-                command,
+                command: command.clone(),
                 success: false,
                 message: Some(error.to_string()),
                 body: None,
             },
         };
+        crate::transcript::record("->", &command, request_seq, &record);
 
         server_tx
             .send(Payload::Response(response))

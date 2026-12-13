@@ -1,5 +1,8 @@
 use crate::compositor::{Component, Compositor, Context, Event, EventResult};
+use crate::events::PostCommand;
+use helix_view::input::KeyModifiers;
 use crate::ui::displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable};
+use crate::ui::plugin_terminal::{PluginTerminal, TermInputMode};
 use helix_js::{PopupKeyResult, StyledLine};
 use helix_view::graphics::Rect;
 use tui::buffer::Buffer as Surface;
@@ -26,6 +29,17 @@ pub struct PluginPanel {
     scope: Option<String>,
     /// 创建该面板的插件属主（用于隐藏内容描述符关联 provider）。
     owner: Option<String>,
+    /// 嵌入的原生终端（`open_terminal({embed: panel_id})`）；多会话可并存。
+    terminals: Vec<PluginTerminal>,
+    /// 当前显示的终端 view_id；None = 没有或已全部关闭。
+    terminal_active: Option<u64>,
+    /// 终端是否占据面板正文；false 时 JS 正文照常显示，pty 继续在后台跑。
+    terminal_visible: bool,
+    /// 终端正文顶部偏移（dapui 的 tab 条 + 分隔线通常占 2 行）。
+    terminal_top: u16,
+    /// 面板是否在任何页特定按键之前先尝试全局 debug key（Output/Memory/
+    /// Terminal Normal 等由 dapui 动态开关；REPL/终端 Insert 关闭）。
+    debug_keys: bool,
 }
 
 impl PluginPanel {
@@ -36,13 +50,177 @@ impl PluginPanel {
             focusable,
             scope: None,
             owner: None,
+            terminals: Vec::new(),
+            terminal_active: None,
+            terminal_visible: false,
+            terminal_top: 0,
+            debug_keys: false,
         }
+    }
+
+    /// 把一个原生终端挂进本面板（不创建新布局叶子）。
+    pub(crate) fn attach_terminal(&mut self, terminal: PluginTerminal, top: u16) {
+        let view_id = terminal.view_id();
+        // 同 view_id 重挂：替换旧组件（Drop 会回收旧 pty）。
+        if let Some(slot) = self
+            .terminals
+            .iter_mut()
+            .find(|t| t.view_id() == view_id)
+        {
+            *slot = terminal;
+        } else {
+            self.terminals.push(terminal);
+        }
+        self.terminal_active = Some(view_id);
+        self.terminal_top = top;
+        self.terminal_visible = true;
+        // 终端会覆盖 JS 正文；切回 JS 时 diff 状态必须失效，否则“旧行没变”会把
+        // 终端像素留在屏幕上。
+        self.surface.reset_render_state();
+    }
+
+    /// 按 view_id 找嵌入终端（命中才返回）。
+    pub(crate) fn terminal_mut(&mut self, view_id: u64) -> Option<&mut PluginTerminal> {
+        self.terminals
+            .iter_mut()
+            .find(|terminal| terminal.view_id() == view_id)
+    }
+
+    /// 当前可见的嵌入终端；切到其它 tab 时返回 None。
+    pub(crate) fn visible_terminal_mut(&mut self) -> Option<&mut PluginTerminal> {
+        if !self.terminal_visible {
+            return None;
+        }
+        let active = self.terminal_active?;
+        self.terminal_mut(active)
+    }
+
+    pub(crate) fn has_terminal(&self, view_id: u64) -> bool {
+        self.terminals
+            .iter()
+            .any(|terminal| terminal.view_id() == view_id)
+    }
+
+    /// 显示/隐藏嵌入终端。显示时把它设为当前终端；隐藏只影响当前终端。
+    pub(crate) fn show_terminal(&mut self, view_id: u64, visible: bool) -> bool {
+        if !self.has_terminal(view_id) {
+            return false;
+        }
+        let changed = if visible {
+            let changed = self.terminal_active != Some(view_id) || !self.terminal_visible;
+            self.terminal_active = Some(view_id);
+            self.terminal_visible = true;
+            changed
+        } else {
+            let changed = self.terminal_active == Some(view_id) && self.terminal_visible;
+            if self.terminal_active == Some(view_id) {
+                self.terminal_visible = false;
+            }
+            changed
+        };
+        if changed {
+            self.surface.reset_render_state();
+        }
+        true
+    }
+
+    /// 这个终端当前是否在面板正文显示。
+    pub(crate) fn terminal_visible_for(&self, view_id: u64) -> bool {
+        self.terminal_visible && self.terminal_active == Some(view_id)
+    }
+
+    /// 从面板摘掉嵌入终端；调用方负责 drop（会 kill pty）。
+    pub(crate) fn detach_terminal(&mut self, view_id: u64) -> Option<PluginTerminal> {
+        let pos = self
+            .terminals
+            .iter()
+            .position(|terminal| terminal.view_id() == view_id)?;
+        let terminal = self.terminals.remove(pos);
+        if self.terminal_active == Some(view_id) {
+            self.terminal_active = self.terminals.last().map(|t| t.view_id());
+            self.terminal_visible = self.terminal_active.is_some() && self.terminal_visible;
+        }
+        self.surface.reset_render_state();
+        Some(terminal)
     }
 
     /// 绑定键位作用域（`open_panel({scope})`，B 阶段：徽标 / Esc 兜底）
     pub fn with_scope(mut self, scope: Option<String>) -> Self {
         self.scope = scope;
         self
+    }
+
+    /// dapui 在 tab / 输入状态变化时调用：是否先尝试全局 debug key。
+    pub(crate) fn set_debug_keys(&mut self, enabled: bool) {
+        self.debug_keys = enabled;
+    }
+
+    /// 可见终端的输入模式；没有可见终端 = None。
+    pub(crate) fn visible_terminal_input_mode(&self) -> Option<TermInputMode> {
+        if !self.terminal_visible {
+            return None;
+        }
+        let active = self.terminal_active?;
+        self.terminals
+            .iter()
+            .find(|t| t.view_id() == active)
+            .map(|t| t.input_mode())
+    }
+
+    /// 在终端/页面自己的按键之前统一尝试全局调试键。
+    fn try_debug_key(&mut self, event: &Event, cx: &mut Context) -> Option<EventResult> {
+        if !self.debug_keys {
+            return None;
+        }
+        let Event::Key(key) = event else {
+            return None;
+        };
+        // 编辑器正在 Insert 时，面板也不应该抢正文输入。
+        if cx.editor.mode() != helix_view::document::Mode::Normal {
+            return None;
+        }
+        // 调试态：只要有会话就允许 n/s/c/r/p/T/D；没有会话绝不抢终端输入。
+        if !cx.editor.debug_adapters.has_sessions() {
+            return None;
+        }
+        let term_mode = self.visible_terminal_input_mode();
+        // Terminal Insert：普通字符必须给 pty；Normal 才进入全局调试键。
+        if term_mode == Some(TermInputMode::Insert) {
+            return None;
+        }
+        // Terminal 里的 Ctrl-* 属于 pty 控制流（Ctrl-C 中断等）；其它页面仍允许
+        // C-c/C-l 条件/日志断点等全局调试键。
+        if term_mode.is_some() && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return None;
+        }
+        let cmd = crate::input_router::debug_key(*key)?;
+        let mut ccx = crate::commands::Context {
+            register: None,
+            count: None,
+            editor: cx.editor,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        cmd.execute(&mut ccx);
+        helix_event::dispatch(PostCommand {
+            command: &cmd,
+            cx: &mut ccx,
+        });
+        let callbacks = std::mem::take(&mut ccx.callback);
+        drop(ccx);
+        Some(if callbacks.is_empty() {
+            EventResult::Consumed(None)
+        } else {
+            EventResult::Consumed(Some(Box::new(
+                move |compositor: &mut Compositor, cx: &mut Context| {
+                    for cb in callbacks {
+                        cb(compositor, cx);
+                    }
+                },
+            )))
+        })
     }
 
     /// 标记插件属主：只影响内容持久化匹配，不改变面板行为。
@@ -67,6 +245,9 @@ impl PluginPanel {
     /// 清空脏格 diff 状态（测试向不同 surface 渲染时需要重置）
     pub fn reset_render_state(&mut self) {
         self.surface.reset_render_state();
+        for terminal in &mut self.terminals {
+            terminal.reset_render_state();
+        }
     }
 
     /// 测试/诊断访问器：当前布局行数
@@ -148,6 +329,29 @@ impl Component for PluginPanel {
     }
 
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+        // 先查全局 debug key：dapui 的 Output/Memory/Terminal Normal 等页面
+        // 都走同一条路径，不再各自复制按键逻辑。Insert/REPL 由 debug_keys 关闭。
+        if let Some(result) = self.try_debug_key(event, cx) {
+            return result;
+        }
+        // 嵌入终端在前台时，所有输入先给 pty。只有两个例外回落到 JS：
+        // - F6：dapui 的焦点循环；
+        // - 终端 Normal 模式下的 Tab/S-Tab：dapui 用它切底部页。
+        // Insert 模式的 Tab 必须直通 shell（补全），不能被 tab 切换抢走。
+        if let Some(terminal) = self.visible_terminal_mut() {
+            let bubble = match event {
+                Event::Key(key) => {
+                    use helix_view::input::KeyCode;
+                    key.code == KeyCode::F(6)
+                        || (matches!(key.code, KeyCode::Tab)
+                            && terminal.input_mode() == TermInputMode::Normal)
+                }
+                _ => false,
+            };
+            if !bubble {
+                return terminal.handle_event(event, cx);
+            }
+        }
         // 鼠标：点击命中节点 → 焦点 + onPress；Moved/Drag → component-event。
         // 放在 insert 模式让路之前：点面板上的按钮/输入框不该被"正在打字"挡住。
         if let Event::Mouse(mouse) = event {
@@ -238,7 +442,65 @@ impl Component for PluginPanel {
             Ok(PopupKeyResult::Handled) => EventResult::Consumed(None),
             // 穿透给编辑器；Err 仅发生在 JS 侧异常时（popup 已不在 JS 注册表——热重载/状态
             // 丢失后的僵尸面板）：自动移除面板自愈，否则渲染报错 + 按键穿透无法关闭
-            Ok(PopupKeyResult::Ignored) => EventResult::Ignored(None),
+            Ok(PopupKeyResult::Ignored) => {
+                // `unmapped: "consume"` 的面板：JS 没处理的键默认吞掉，不落到编辑器。
+                // 例外一：`passthrough`（`:`, `space`, `C-w` …）仍然放行。
+                // 例外二：暂停时先把 `debug_keymap()`（含 [keys.debug] 覆盖）试一遍，
+                //         这样 dapui 的 n/s/o 不靠冒泡也能执行。
+                let Some(scope) = self.scope.as_deref() else {
+                    return EventResult::Ignored(None);
+                };
+                let kid = helix_js::keymap_scope::KeyId {
+                    name: helix_js::keymap_scope::KeyId::normalize_for(&key.name),
+                    ctrl: key.ctrl,
+                    alt: key.alt,
+                    shift: key.shift,
+                };
+                let (pass, consume) = cx
+                    .with_js(|host| {
+                        let st = host.state();
+                        (
+                            helix_js::keymap_scope::is_passthrough(st, scope, &kid),
+                            helix_js::keymap_scope::consumes_unmapped(st, scope),
+                        )
+                    })
+                    .unwrap_or((false, false));
+                if pass || !consume {
+                    return EventResult::Ignored(None);
+                }
+                let paused = cx.editor.is_debug_paused();
+                let mut ccx = crate::commands::Context {
+                    register: None,
+                    count: None,
+                    editor: cx.editor,
+                    callback: Vec::new(),
+                    on_next_key_callback: None,
+                    jobs: cx.jobs,
+                    js: cx.js.as_deref_mut(),
+                };
+                if paused {
+                    if let Some(cmd) = crate::input_router::debug_key(*key_event) {
+                        cmd.execute(&mut ccx);
+                        helix_event::dispatch(PostCommand {
+                            command: &cmd,
+                            cx: &mut ccx,
+                        });
+                    }
+                }
+                let callbacks = std::mem::take(&mut ccx.callback);
+                drop(ccx);
+                if callbacks.is_empty() {
+                    EventResult::Consumed(None)
+                } else {
+                    EventResult::Consumed(Some(Box::new(
+                        move |compositor: &mut Compositor, cx: &mut Context| {
+                            for cb in callbacks {
+                                cb(compositor, cx);
+                            }
+                        },
+                    )))
+                }
+            }
             // 这里原先一律当"僵尸面板"自愈 —— 但 `js_popup_key` 的 Err 也包含
             // **onKey 自己抛异常**（两层含义不同，混起来会把真错误报成"面板状态丢失"）。
             Err(err) => {
@@ -258,7 +520,13 @@ impl Component for PluginPanel {
     }
 
     fn key_scope(&self) -> Option<String> {
-        self.scope.clone()
+        // Terminal Insert：按键语义是 pty，不显示 dapui 面板键。
+        // Terminal Normal：调试键交给全局层，仍保留 scope 供 which-key/帮助显示。
+        if self.visible_terminal_input_mode() == Some(TermInputMode::Insert) {
+            None
+        } else {
+            self.scope.clone()
+        }
     }
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
@@ -267,8 +535,62 @@ impl Component for PluginPanel {
             .refresh(cx, (area.width, area.height), self.opts());
         // 脏格 diff 渲染：只重绘变化格
         self.surface.render_lines(area, surface, &cx.editor.theme);
+
+        // 嵌入终端覆盖正文；顶部 `terminal_top` 行留给 JS（dapui 的 tab 条/分隔线）。
+        let top = self.terminal_top.min(area.height);
+        let term_area = Rect {
+            x: area.x,
+            y: area.y.saturating_add(top),
+            width: area.width,
+            height: area.height.saturating_sub(top),
+        };
+        if term_area.height == 0 {
+            return;
+        }
+        if let Some(terminal) = self.visible_terminal_mut() {
+            terminal.render(term_area, surface, cx);
+        }
     }
 
     // 无静态 id：多面板下各层需独立标识，移除/排布一律走 u64 实例 id
     //（compositor.remove_panel / layout_panels 收集）。
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_terminal_attach_show_and_detach() {
+        let mut panel = PluginPanel::new(7, PanelSide::Bottom, true);
+        panel.attach_terminal(PluginTerminal::new(11, 999, 10), 2);
+
+        assert!(panel.has_terminal(11));
+        assert!(panel.visible_terminal_mut().is_some());
+        assert!(panel.terminal_mut(11).is_some());
+        assert!(panel.terminal_mut(12).is_none());
+
+        // 切走只隐藏，pty 不在这里 drop。
+        assert!(panel.show_terminal(11, false));
+        assert!(panel.visible_terminal_mut().is_none());
+        assert!(panel.has_terminal(11));
+        assert!(panel.show_terminal(11, true));
+        assert!(panel.visible_terminal_mut().is_some());
+
+        // 多终端：新 attach 的成为 active，show 旧终端只切 active，不丢另一个。
+        panel.attach_terminal(PluginTerminal::new(12, 1000, 10), 2);
+        assert!(panel.has_terminal(11));
+        assert!(panel.has_terminal(12));
+        assert!(panel.visible_terminal_mut().is_some());
+        assert!(panel.show_terminal(11, true));
+        assert!(panel.terminal_visible_for(11));
+        assert!(!panel.terminal_visible_for(12));
+
+        // 按 view_id detach：错误 id 不动，正确 id 才摘掉。
+        assert!(panel.detach_terminal(99).is_none());
+        assert!(panel.detach_terminal(12).is_some());
+        assert!(panel.has_terminal(11));
+        assert!(panel.detach_terminal(11).is_some());
+        assert!(!panel.has_terminal(11));
+    }
 }

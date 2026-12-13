@@ -170,6 +170,14 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Ns("dap"),
+        "switch_frame",
+        1,
+        crate::dap::js_dap_switch_frame,
+        "js_dap_switch_frame",
+        &[],
+    ),
+    e(
+        Target::Ns("dap"),
         "restart",
         1,
         crate::dap::js_dap_restart,
@@ -414,6 +422,14 @@ pub static API: &[Entry] = &[
         1,
         crate::dap::js_dap_set_exception_breakpoints,
         "js_dap_set_exception_breakpoints",
+        &[],
+    ),
+    e(
+        Target::Ns("dap"),
+        "reply_run_in_terminal",
+        3,
+        crate::dap::js_dap_reply_run_in_terminal,
+        "js_dap_reply_run_in_terminal",
         &[],
     ),
     e(
@@ -759,6 +775,14 @@ pub static API: &[Entry] = &[
         1,
         crate::layout_api::js_focus_panel,
         "js_focus_panel",
+        &[],
+    ),
+    e(
+        Target::Ns("pane"),
+        "set_debug_keys",
+        2,
+        crate::layout_api::js_set_panel_debug_keys,
+        "js_set_panel_debug_keys",
         &[],
     ),
     e(
@@ -1923,6 +1947,14 @@ pub static API: &[Entry] = &[
         2,
         crate::popup::js_term_feed,
         "js_term_feed",
+        &[],
+    ),
+    e(
+        Target::Root,
+        "term_show",
+        2,
+        crate::popup::js_term_show,
+        "js_term_show",
         &[],
     ),
     e(

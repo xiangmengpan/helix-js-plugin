@@ -433,12 +433,11 @@ pub(crate) fn spawn_worker_for_test(
 /// Linux 的 pty 就拿不到真 tty（`pty_spawn`/`pty_resize` 挂）—— 这个时机是行为的一部分。
 #[cfg(unix)]
 fn spawn_pty_child(
-    cmd: &crate::platform::Cmd,
+    mut command: std::process::Command,
     stdio: pty::PtyChildStdio,
 ) -> anyhow::Result<Box<dyn pty::PtyChild>> {
     use std::os::unix::process::CommandExt;
     let (stdin, stdout, stderr) = stdio.into_stdio()?;
-    let mut command = cmd.to_command()?;
     command
         .env("TERM", "xterm-256color")
         .stdin(stdin)
@@ -470,10 +469,10 @@ fn spawn_pty_child(
 /// `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` 直接把会话交给子进程（见 `pty/windows.rs`）。
 #[cfg(not(unix))]
 fn spawn_pty_child(
-    cmd: &crate::platform::Cmd,
+    command: std::process::Command,
     stdio: pty::PtyChildStdio,
 ) -> anyhow::Result<Box<dyn pty::PtyChild>> {
-    pty::spawn_windows_child(cmd, stdio)
+    pty::spawn_windows_child(command, stdio)
 }
 
 /// PTY worker：子进程接 pty 的 stdio，父线程读 master 发 Chunk（流式），
@@ -485,6 +484,8 @@ fn spawn_pty_child(
 pub(crate) fn spawn_pty_worker(
     id: u64,
     cmd: crate::platform::Cmd,
+    cwd: Option<String>,
+    env: Vec<(String, Option<String>)>,
     tx: WakeSender<TermEvent>,
     ctrl_rx: std::sync::mpsc::Receiver<TermCtrl>,
     master: Box<dyn pty::PtyMaster>,
@@ -492,10 +493,36 @@ pub(crate) fn spawn_pty_worker(
 ) {
     std::thread::spawn(move || {
         let mut master = master;
+        // 先构造 Command（argv/shell + cwd/env），再把它交给平台相关的 spawn。
+        let mut command = match cmd.to_command() {
+            Ok(command) => command,
+            Err(e) => {
+                crate::state::js_dbg(format_args!("pty command FAILED id={id}: {e}"));
+                let _ = tx.send(TermEvent::Exit(id, 127, None));
+                return;
+            }
+        };
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        for (key, value) in env {
+            match value {
+                Some(value) => {
+                    command.env(key, value);
+                }
+                None => {
+                    command.env_remove(key);
+                }
+            }
+        }
         // 起子进程 + 接到本 pty 上（`setsid`/`TIOCSCTTY`/stdio 拆分都在 `spawn_pty_child`；
         // ConPTY 落地时只换那个函数的实现）
-        let mut child = match spawn_pty_child(&cmd, slave) {
-            Ok(c) => c,
+        let mut child = match spawn_pty_child(command, slave) {
+            Ok(c) => {
+                // 先报 pid：runInTerminal 的 processId 必须在子进程刚起时就可用。
+                let _ = tx.send(TermEvent::Spawn(id, c.id()));
+                c
+            }
             Err(e) => {
                 crate::state::js_dbg(format_args!("pty spawn FAILED id={id}: {e}"));
                 let _ = tx.send(TermEvent::Exit(id, 127, None));
@@ -618,7 +645,7 @@ pub(crate) fn js_spawn(
     // 不绑定的话回调里的受保护 API 会被 fail-closed 拒绝。
     crate::permissions::bind_callback(crate::permissions::CbKey::term(id));
     crate::state::with_terms(crate::host::host_state(ctx), |m| {
-        m.insert(id, TermCallbacks { on_chunk, on_exit })
+        m.insert(id, TermCallbacks { on_chunk, on_exit, on_spawn: None })
     });
     let (tx, rx) = std::sync::mpsc::channel();
     crate::state::with_term_workers(|m| m.insert(id, tx));
@@ -636,7 +663,7 @@ pub(crate) fn js_spawn(
             .map_err(|e| crate::js_err(format!("helix.spawn: pty: {e}")))?;
         // 先注册 resize 句柄再起 worker：spawn 返回后 JS 立即可 term_resize
         crate::state::with_term_masters(|m| m.insert(id, master.resize_handle()));
-        spawn_pty_worker(id, cmd, term_tx, rx, master, slave);
+        spawn_pty_worker(id, cmd, None, Vec::new(), term_tx, rx, master, slave);
     } else {
         spawn_worker(id, cmd, false, term_tx, rx);
     }
@@ -1102,7 +1129,7 @@ pub fn resolve_term_event(st: &HostState, id: u64, event: TermEvent) -> Result<(
             // run_async 的 promise 分支：resolve/reject 后立即清理并返回（无 TermCallbacks 注册）
             if let Some(resolving) = crate::state::with_term_promises(st, |m| m.remove(&id)) {
                 match event {
-                    TermEvent::Chunk(..) => {} // run_async 只关心 Exit,忽略
+                    TermEvent::Spawn(..) | TermEvent::Chunk(..) => {} // run_async 只关心 Exit
                     TermEvent::Exit(_, code, stdout) => {
                         let out = stdout.unwrap_or_default();
                         let f = if code == 0 {
@@ -1139,6 +1166,7 @@ pub fn resolve_term_event(st: &HostState, id: u64, event: TermEvent) -> Result<(
                 m.get(&id).map(|c| TermCallbacks {
                     on_chunk: c.on_chunk.clone(),
                     on_exit: c.on_exit.clone(),
+                    on_spawn: c.on_spawn.clone(),
                 })
             });
             let Some(callbacks) = callbacks else {
@@ -1146,6 +1174,17 @@ pub fn resolve_term_event(st: &HostState, id: u64, event: TermEvent) -> Result<(
             };
             let undefined = JsValue::undefined();
             match event {
+                TermEvent::Spawn(_, pid) => {
+                    if let Some(on_spawn) = callbacks.on_spawn {
+                        let func = on_spawn
+                            .as_callable()
+                            .and_then(JsFunction::from_object)
+                            .ok_or_else(|| anyhow!("term {id} onSpawn not callable"))?;
+                        let _: JsValue = func
+                            .call(&undefined, &[JsValue::from(pid)], engine)
+                            .map_err(|e| anyhow!("term {id} onSpawn failed: {e}"))?;
+                    }
+                }
                 TermEvent::Chunk(_, chunk) => {
                     let func = callbacks
                         .on_chunk

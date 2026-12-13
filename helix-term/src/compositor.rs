@@ -398,6 +398,8 @@ pub struct Compositor {
     pending_layout_changes: Vec<Option<&'static str>>,
     /// 上一帧的"调试是否暂停"（用于"暂停瞬间弹一次 Debug 键位提示"）
     last_debug_paused: bool,
+    /// 上一次暂停期间的 dapui 焦点（焦点切换时刷新调试键提示）
+    last_debug_panel_focus: Option<bool>,
     /// 上一次已通知的内容；focus 变化时触发 on_blur/on_focus 与事件
     last_focused_content: Option<crate::ui::content::ContentId>,
     /// 当前 active 的 workspace（user / debug）
@@ -453,6 +455,7 @@ impl Compositor {
             pane_labels: None,
             tree_area: area,
             last_debug_paused: false,
+            last_debug_panel_focus: None,
             last_focused_content: None,
             tabbar_diff: Default::default(),
             layout_change_stash: None,
@@ -629,6 +632,9 @@ impl Compositor {
     pub fn handle_event(&mut self, event: &Event, cx: &mut Context) -> bool {
         // 投递模式从配置刷新:键盘路径可能在下一帧之前就改布局(批量模式下要按最新开关排队)
         self.refresh_layout_change_batch(cx);
+        // 调试单键只在 dapui 面板聚焦时生效：每次按键前同步一次焦点，
+        // 这样编辑器聚焦时 `n/c/p/r` 不会被调试层抢走。
+        self.sync_debug_panel_focus(cx);
         // If it is a key event, a macro is being recorded, and a macro isn't being replayed,
         // push the key event to the recording.
         if let (Event::Key(key), Some((_, keys))) = (event, &mut cx.editor.macro_recording) {
@@ -660,6 +666,7 @@ impl Compositor {
                     self.main_tree.focus(id);
                     self.sync_editor_focus(cx.editor);
                     self.sync_layout_cache(cx.js.as_deref_mut());
+                    self.exit_pane_mode_on_plugin_focus(cx);
                 }
                 return true;
             }
@@ -874,25 +881,17 @@ impl Compositor {
         // 投递模式从配置刷新(热重载即时生效);批量模式下这里就是**边界**:
         // 本帧之前攒下的 layout-change 全部发出(处理器看到的是最终布局)。
         self.refresh_layout_change_batch(cx);
+        // 渲染期也要同步：焦点切换后下一帧的 Debug 提示才知道该显示完整表还是只显示 F 键。
+        self.sync_debug_panel_focus(cx);
         self.flush_layout_change(cx.js.as_deref_mut());
         // commandline（prompt/picker）活跃时占状态栏上一行：树多让 1 行；
         // 状态栏永远在最底 1 行（commandline 关闭后自动恢复）
         let bottom_ui = self.bottom_ui_active();
-        // debug workspace 常驻 1 行 hintline（状态栏上方）：which-key 的
-        // `mode="hintline"` 画在这里，编辑器不再被浮层盖住。
-        // commandline/picker 活跃时让它用这一行，避免叠两层。
-        let hintline = self.active_workspace == WorkspaceKind::Debug && !bottom_ui;
         // 标签条（JS 视图,顶部 1 行；未注册回调 → 树占满）
         let tabbar = helix_js::has_component_render(TABBAR_ID);
         let tree_area = area
             .clip_top(if tabbar { 1 } else { 0 })
-            .clip_bottom(if bottom_ui {
-                2
-            } else if hintline {
-                2
-            } else {
-                1
-            });
+            .clip_bottom(if bottom_ui { 2 } else { 1 });
         self.tree_area = tree_area;
         if tabbar {
             // D-2:渲染泵走 `cx.js`(有宿主时)；无宿主退回 legacy 隐式解析
@@ -945,6 +944,7 @@ impl Compositor {
         // 退出时不弹（避免"继续之后屏幕闪一下"）。
         {
             let paused = cx.editor.is_debug_paused();
+            let dapui_focused = cx.editor.debug_panel_focus;
             if paused && !self.last_debug_paused {
                 self.pane_mode_hint(self.pane_mode, cx);
             } else if !paused && self.last_debug_paused {
@@ -952,8 +952,13 @@ impl Compositor {
                 if self.pane_mode == PaneMode::Normal {
                     cx.editor.autoinfo = None;
                 }
+            } else if paused && self.last_debug_panel_focus != Some(dapui_focused) {
+                // 暂停期间切换焦点：编辑器 ↔ dapui 的键位提示不同（全局 F 键 vs 完整表），
+                // 焦点一变就刷新，避免提示和实际按键对不上。
+                self.pane_mode_hint(self.pane_mode, cx);
             }
             self.last_debug_paused = paused;
+            self.last_debug_panel_focus = if paused { Some(dapui_focused) } else { None };
         }
 
         // 全局状态栏：永远屏幕最底 1 行
@@ -996,18 +1001,6 @@ impl Compositor {
             cx.js.as_deref_mut(),
         );
         crate::ui::statusline::render(&mut context, statusline_area, surface);
-        // hintline 没有内容时清空，避免上一帧的提示残留。
-        let hintline_rendered = cx.editor.config().auto_info
-            && cx
-                .editor
-                .autoinfo
-                .as_ref()
-                .is_some_and(|i| i.position == helix_view::info::InfoPosition::HintLine);
-        if hintline && !hintline_rendered {
-            let row = area.y + area.height.saturating_sub(2);
-            let hint_area = Rect::new(area.x, row, area.width, 1);
-            surface.clear_with(hint_area, cx.editor.theme.get("ui.statusline"));
-        }
         // keymap 前缀提示(Info):全屏坐标渲染,不随叶子区域漂移;位置由 Info.position 决定
         if cx.editor.config().auto_info {
             if let Some(mut info) = cx.editor.autoinfo.take() {
@@ -1043,6 +1036,15 @@ impl Compositor {
             }
         }
         self.main_tree.active_leaf_scope()
+    }
+
+    /// 把"当前焦点是否在 dapui 面板"同步给 `Editor`。
+    ///
+    /// 暂停时的调试单键（`n/s/o/c/...`）只在 dapui tree/bottom 聚焦时生效；
+    /// 编辑器聚焦时保持 100% Helix 键位。见 `Editor::debug_keys_active`。
+    fn sync_debug_panel_focus(&mut self, cx: &mut Context) {
+        let focused = crate::input_router::is_dapui_scope(self.top_plugin_scope().as_deref());
+        cx.editor.debug_panel_focus = focused;
     }
 
     /// 活动窗口类型与路径(状态栏窗口图标用):editor/buffer 带文件路径,terminal/panel 无。
@@ -1137,6 +1139,99 @@ impl Compositor {
             return Some(c);
         }
         self.main_tree.find_component_where::<T>(f)
+    }
+
+    /// 按 panel id 查找 `PluginPanel`（main 或 inactive debug 工作区）。
+    pub fn find_panel_mut(
+        &mut self,
+        panel_id: u64,
+    ) -> Option<&mut crate::ui::plugin_panel::PluginPanel> {
+        if self
+            .find_where::<crate::ui::plugin_panel::PluginPanel>(|p| p.id() == panel_id)
+            .is_some()
+        {
+            return self
+                .find_where::<crate::ui::plugin_panel::PluginPanel>(|p| p.id() == panel_id);
+        }
+        self.inactive_workspace
+            .as_mut()
+            .filter(|w| w.kind == WorkspaceKind::Debug)
+            .and_then(|w| {
+                w.tree
+                    .find_component_where::<crate::ui::plugin_panel::PluginPanel>(|p| {
+                        p.id() == panel_id
+                    })
+            })
+    }
+
+    /// 查找嵌在 `PluginPanel` 里的终端所在面板（main 或 inactive debug 工作区）。
+    pub fn find_panel_with_terminal_mut(
+        &mut self,
+        view_id: u64,
+    ) -> Option<&mut crate::ui::plugin_panel::PluginPanel> {
+        // 先只做存在性检查，避免把 `self` 的可变借带过 `inactive_workspace` 的访问。
+        if self
+            .find_where::<crate::ui::plugin_panel::PluginPanel>(|p| p.has_terminal(view_id))
+            .is_some()
+        {
+            return self
+                .find_where::<crate::ui::plugin_panel::PluginPanel>(|p| p.has_terminal(view_id));
+        }
+        self.inactive_workspace
+            .as_mut()
+            .filter(|w| w.kind == WorkspaceKind::Debug)
+            .and_then(|w| {
+                w.tree
+                    .find_component_where::<crate::ui::plugin_panel::PluginPanel>(|p| {
+                        p.has_terminal(view_id)
+                    })
+            })
+    }
+
+    /// 按 view_id 找终端：普通终端叶子或 `PluginPanel` 内嵌终端。
+    pub fn find_terminal_mut(
+        &mut self,
+        view_id: u64,
+    ) -> Option<&mut crate::ui::plugin_terminal::PluginTerminal> {
+        if self
+            .find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| t.view_id() == view_id)
+            .is_some()
+        {
+            return self
+                .find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| {
+                    t.view_id() == view_id
+                });
+        }
+        self.find_panel_with_terminal_mut(view_id)
+            .and_then(|panel| panel.terminal_mut(view_id))
+    }
+
+    /// 当前活动叶子的终端（普通终端叶子，或面板里可见的嵌入终端）。
+    pub fn active_terminal_mut(
+        &mut self,
+    ) -> Option<&mut crate::ui::plugin_terminal::PluginTerminal> {
+        let active = self.main_tree.active();
+        let component = self.main_tree.component_mut(active)?;
+        if component
+            .as_any_mut()
+            .downcast_mut::<crate::ui::plugin_terminal::PluginTerminal>()
+            .is_some()
+        {
+            return component
+                .as_any_mut()
+                .downcast_mut::<crate::ui::plugin_terminal::PluginTerminal>();
+        }
+        if component
+            .as_any_mut()
+            .downcast_mut::<crate::ui::plugin_panel::PluginPanel>()
+            .is_some()
+        {
+            return component
+                .as_any_mut()
+                .downcast_mut::<crate::ui::plugin_panel::PluginPanel>()
+                .and_then(|panel| panel.visible_terminal_mut());
+        }
+        None
     }
 
     /// 重置全部插件面板/弹窗的脏格 diff 状态（测试向不同 surface 渲染时用）
@@ -2711,15 +2806,12 @@ impl Compositor {
     /// 终端 Insert 直通模式:前缀键放行给 pty(终端内 vim/emacs 需要),
     /// 模式不在直通态下进入;Normal(滚动)态的终端/编辑器/面板焦点照常进模式。
     fn terminal_passthrough(&mut self) -> bool {
-        let active = self.main_tree.active();
-        self.find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| {
-            t.view_id() == active
-                && matches!(
-                    t.input_mode(),
-                    crate::ui::plugin_terminal::TermInputMode::Insert
-                )
+        self.active_terminal_mut().is_some_and(|t| {
+            matches!(
+                t.input_mode(),
+                crate::ui::plugin_terminal::TermInputMode::Insert
+            )
         })
-        .is_some()
     }
 
     fn window_mode_focus(&mut self, c: char, cx: &mut Context) {
@@ -2737,6 +2829,18 @@ impl Compositor {
             );
         }
         self.sync_editor_focus(cx.editor);
+        self.exit_pane_mode_on_plugin_focus(cx);
+    }
+
+    /// Pane 模式落到插件面板（dapui/filetree）后自动退出。
+    ///
+    /// Pane 模式里 `n` 是 split、`j/k` 是窗口导航；如果用户用 `C-w l` 进了 dapui
+    /// 还留在 Pane，下一个 `n` 会被当成 split 并把焦点送回新 editor。退出后
+    /// dapui 的 `n/s/o` 才会生效。要再切面板，`C-w` 本身是 toggle，按一次即可。
+    fn exit_pane_mode_on_plugin_focus(&mut self, cx: &mut Context) {
+        if self.pane_mode == PaneMode::Pane && self.main_tree.active_leaf_scope().is_some() {
+            self.set_pane_mode(PaneMode::Normal, cx);
+        }
     }
 
     /// 窗口模式:与方向邻居交换内容(H/J/K/L)。委托 swap_leaf_dir(含缓存同步)
@@ -2756,6 +2860,7 @@ impl Compositor {
                 self.main_tree.focus(new_anchor);
                 self.sync_editor_focus(cx.editor);
                 self.sync_layout_cache(cx.js.as_deref_mut());
+                self.exit_pane_mode_on_plugin_focus(cx);
                 return;
             }
         }
@@ -2765,6 +2870,7 @@ impl Compositor {
     /// 切到下一个/上一个叶子(按树中序环绕)。zellij 的 `p` / `Tab`。
     fn window_mode_cycle_focus(&mut self, forward: bool, cx: &mut Context) {
         self.cycle_focus(forward, cx.editor, cx.js.as_deref_mut());
+        self.exit_pane_mode_on_plugin_focus(cx);
     }
 
     /// 按树中序循环聚焦；供 Pane 模式与上游 `rotate_view` 共用。
@@ -2923,9 +3029,18 @@ impl Compositor {
     fn pane_mode_hint(&mut self, mode: PaneMode, cx: &mut Context) {
         use helix_view::info::Info;
         let debug = cx.editor.is_debug_paused();
-        let Some((title, owned)) =
+        let dapui_focused = cx.editor.debug_panel_focus;
+        // 暂停但焦点在编辑器：只提示全局 F 键；`n/s/o` 要聚焦 dapui 才生效，
+        // 不能在这里列出来让人以为"按了没反应"。
+        let hint = if mode == PaneMode::Normal && debug && !dapui_focused {
+            Some((
+                "Debug".to_string(),
+                crate::input_router::debug_global_hints(),
+            ))
+        } else {
             crate::input_router::hints_with_prefix_en(mode, debug, self.pane_prefix)
-        else {
+        };
+        let Some((title, owned)) = hint else {
             return;
         };
         // 标题可能是动态的（"Debug"/"C-w r"…）⇒ 交给 JS 时给 `&str`，`Info` 的 title 用 `Cow`
@@ -3195,13 +3310,11 @@ impl Compositor {
     /// 看上去就是“模式没生效”。
     fn pane_scroll(&mut self, lines: i32, cx: &mut Context) {
         use helix_core::movement::Direction;
-        let active = self.main_tree.active();
-        if let Some(t) =
-            self.find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| t.view_id() == active)
-        {
+        if let Some(t) = self.active_terminal_mut() {
             t.scroll_by(lines);
             return;
         }
+        let active = self.main_tree.active();
         // 编辑器叶子：view 可能被其它叶子（BufferLeaf）认领，得避开
         let view_id = if active == 0 {
             let claimed = self.main_tree.claimed_view_ids();

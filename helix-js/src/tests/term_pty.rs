@@ -81,6 +81,97 @@ fn open_terminal_api() {
     // 缺 size
 }
 
+// Windows: pty 未实现 ⇒ 跳过。
+#[cfg(unix)]
+#[test]
+fn embedded_terminal_and_term_show_api() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    load_script(
+        r#"
+    helix.register_command("et", () => {
+        const id = helix.open_terminal({ cmd: "cat", side: "bottom", size: 10, embed: 7, top: 2 });
+        helix.term_show(id, false);
+    });
+    "#,
+    )
+    .unwrap();
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "et", &ctx)).unwrap());
+    let reqs = take_ui_requests();
+    assert!(matches!(
+        &reqs[0],
+        UiRequest::OpenTerminal(OpenTerminalReq {
+            embed: Some(7),
+            top: 2,
+            ..
+        })
+    ));
+    assert!(matches!(
+        &reqs[1],
+        UiRequest::TermShow(TermShowReq {
+            visible: false,
+            ..
+        })
+    ));
+    // 类型校验
+    assert!(load_script(r#"helix.open_terminal({ cmd: "x", side: "bottom", size: 10, embed: "panel" });"#).is_err());
+    assert!(load_script(r#"helix.open_terminal({ cmd: "x", side: "bottom", size: 10, top: -1 });"#).is_err());
+}
+
+// Windows: pty 未实现 ⇒ 跳过。
+#[cfg(unix)]
+#[test]
+fn open_terminal_argv_cwd_env_api() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    load_script(
+        r#"
+    helix.register_command("ota", () => {
+        helix.open_terminal({
+            cmd: ["/bin/sh", "-c", "echo hi"],
+            side: "bottom",
+            size: 10,
+            cwd: "/tmp",
+            env: { TERM: "xterm-256color", DROP_ME: null },
+        });
+    });
+    "#,
+    )
+    .unwrap();
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "ota", &ctx)).unwrap());
+    let reqs = take_ui_requests();
+    assert!(matches!(
+        &reqs[0],
+        UiRequest::OpenTerminal(OpenTerminalReq {
+            argv: Some(argv),
+            cwd: Some(cwd),
+            env,
+            ..
+        }) if argv == &vec!["/bin/sh".to_string(), "-c".to_string(), "echo hi".to_string()]
+            && cwd == "/tmp"
+            && env.iter().any(|(k, v)| k == "TERM" && v.as_deref() == Some("xterm-256color"))
+            && env.iter().any(|(k, v)| k == "DROP_ME" && v.is_none())
+    ));
+    // 数组空 / 非字符串元素 / env 值非字符串都要拒绝。
+    assert!(load_script(r#"helix.open_terminal({ cmd: [], side: "bottom", size: 10 });"#).is_err());
+    assert!(load_script(r#"helix.open_terminal({ cmd: [1], side: "bottom", size: 10 });"#).is_err());
+    assert!(load_script(r#"helix.open_terminal({ cmd: "x", side: "bottom", size: 10, env: { A: 1 } });"#).is_err());
+}
+
 /// 交互 bash 启动不应报 "cannot set terminal process group"（缺 setsid/控制终端）。
 /// 修复前：bash job control 初始化失败向 stderr 打印该错误。
 // Windows:pty 未实现(`is_supported()` 为 false,见 `pty/windows.rs`)⇒ 跳过。
@@ -119,8 +210,9 @@ fn pty_bash_interactive_no_error() {
     while std::time::Instant::now() < deadline {
         for ev in drain_term_events() {
             let eid = match &ev {
-                TermEvent::Chunk(id, _) => *id,
-                TermEvent::Exit(id, _, _) => *id,
+                TermEvent::Spawn(id, _)
+                | TermEvent::Chunk(id, _)
+                | TermEvent::Exit(id, _, _) => *id,
             };
             let _ = crate::host::with_state_or_init(|st| resolve_term_event(st, eid, ev));
         }
@@ -354,6 +446,7 @@ fn pty_spawn() {
     let events = wait_for_term_event(|e| matches!(e, TermEvent::Exit(_, _, _)));
     for ev in &events {
         match ev {
+            TermEvent::Spawn(_, _) => {}
             TermEvent::Chunk(id, c) => crate::host::with_state_or_init(|st| {
                 resolve_term_event(st, *id, TermEvent::Chunk(*id, c.clone()))
             })
@@ -381,6 +474,7 @@ fn pty_spawn() {
     let events = wait_for_term_event(|e| matches!(e, TermEvent::Exit(_, _, _)));
     for ev in &events {
         match ev {
+            TermEvent::Spawn(_, _) => {}
             TermEvent::Chunk(id, c) => crate::host::with_state_or_init(|st| {
                 resolve_term_event(st, *id, TermEvent::Chunk(*id, c.clone()))
             })
@@ -405,7 +499,9 @@ fn pty_spawn() {
         for e in drain_term_events() {
             let is_exit = matches!(e, TermEvent::Exit(_, _, _));
             let id = match &e {
-                TermEvent::Chunk(id, _) | TermEvent::Exit(id, _, _) => *id,
+                TermEvent::Spawn(id, _)
+                | TermEvent::Chunk(id, _)
+                | TermEvent::Exit(id, _, _) => *id,
             };
             let _ = crate::host::with_state_or_init(|st| resolve_term_event(st, id, e));
             if is_exit {
@@ -459,6 +555,7 @@ fn pty_resize() {
     let events = wait_for_term_event(|e| matches!(e, TermEvent::Exit(_, _, _)));
     for ev in &events {
         match ev {
+            TermEvent::Spawn(_, _) => {}
             TermEvent::Chunk(id, c) => crate::host::with_state_or_init(|st| {
                 resolve_term_event(st, *id, TermEvent::Chunk(*id, c.clone()))
             })
@@ -601,6 +698,7 @@ fn term_exit_hook_via_resolve() {
                 crate::types::TermCallbacks {
                     on_chunk: JsValue::undefined(),
                     on_exit: None,
+                    on_spawn: None,
                 },
             )
         })

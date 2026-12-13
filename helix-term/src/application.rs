@@ -190,6 +190,13 @@ fn loader_to_configuration(
     }
 }
 
+/// 判断 dapui 插件是否已加载（事件处理器是按插件注册的）。
+fn dapui_loaded() -> bool {
+    helix_js::loaded_scripts()
+        .iter()
+        .any(|name| name == "dapui/plugin.js" || name.ends_with("/dapui/plugin.js"))
+}
+
 impl Application {
     pub fn new(
         args: Args,
@@ -883,6 +890,27 @@ impl Application {
         Ok(())
     }
 
+    /// 插件在 2s 内没有回复 `runInTerminal` ⇒ 外部终端兜底。
+    fn expire_dap_terminal_pending(editor: &mut helix_view::Editor) {
+        let now = std::time::Instant::now();
+        let expired: Vec<(u64, u64)> = editor
+            .dap_terminal_pending
+            .iter()
+            .filter(|(_, (deadline, _))| *deadline <= now)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in expired {
+            if let Some((_, request)) = editor.dap_terminal_pending.remove(&key) {
+                log::warn!(
+                    "dap: runInTerminal {}#{} 未在 2s 内由 dapui 回复，fallback 外部终端",
+                    key.0,
+                    key.1
+                );
+                crate::commands::dap::fallback_run_in_terminal(editor, request);
+            }
+        }
+    }
+
     /// JS 插件异步事件泵：worker 结果 → 主线程 JS 回调 → 应用回调入队的编辑/消息。
     /// 返回 true 表示消费了事件（调用方据此决定是否强制重绘）。
     /// 幂等：drain 到空队列，重复调用为 no-op。
@@ -940,7 +968,7 @@ impl Application {
         // DAP：快照每轮刷一次（几十条数据），再取走待派发的 `helix.dap.*` 请求。
         // 快照必须先刷：插件在 `dap-stopped` 事件里读 `sessions()` 要看到新状态。
         crate::commands::dap::refresh_dap_snapshots(&self.editor, self.js_host.as_deref_mut());
-        let dap_requests = match self.js_host.as_deref_mut() {
+        let mut dap_requests = match self.js_host.as_deref_mut() {
             Some(host) => helix_js::dap::take_requests(host.state()),
             None => helix_js::dap::take_requests(&helix_js::host::state_handle_or_init()),
         };
@@ -961,6 +989,56 @@ impl Application {
             }
         }
 
+        // `runInTerminal`：dapui 已加载 ⇒ 发事件让插件按需打开 Terminal 页并回复；
+        // 否则沿用外部终端兜底（不能自己起 pty：`helix-view` 不依赖 helix-js）。
+        let terminal_requests = std::mem::take(&mut self.editor.dap_terminal_requests);
+        if !terminal_requests.is_empty() {
+            if dapui_loaded() {
+                for request in terminal_requests {
+                    // VS Code `console = externalTerminal`：不交给 dapui 内嵌 pty，
+                    // 直接走外部终端 provider（仍需要回复 adapter）。
+                    if request.console.as_deref() == Some("externalTerminal") {
+                        crate::commands::dap::fallback_run_in_terminal(&mut self.editor, request);
+                        continue;
+                    }
+                    let key = (request.id, request.request_seq);
+                    self.editor.dap_terminal_pending.insert(
+                        key,
+                        (
+                            std::time::Instant::now() + std::time::Duration::from_secs(2),
+                            request.clone(),
+                        ),
+                    );
+                    // 无后续事件时事件循环可能不再 pump：2s 后主动唤醒一次，
+                    // 让 expire_dap_terminal_pending 能跑（try_current 避免测试环境无 runtime）。
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn(async {
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                            helix_event::request_redraw();
+                        });
+                    }
+                    self.editor.emit_dap_event(
+                        "dap-run-in-terminal",
+                        serde_json::json!({
+                            "id": request.id,
+                            "seq": request.request_seq,
+                            "cwd": request.arguments.cwd,
+                            "args": request.arguments.args,
+                            "env": request.arguments.env,
+                            "title": request.arguments.title,
+                            "kind": request.arguments.kind,
+                            "args_can_be_interpreted_by_shell": request.arguments.args_can_be_interpreted_by_shell,
+                        }),
+                    );
+                }
+            } else {
+                for request in terminal_requests {
+                    crate::commands::dap::fallback_run_in_terminal(&mut self.editor, request);
+                }
+            }
+        }
+        Self::expire_dap_terminal_pending(&mut self.editor);
+
         let dap_events = std::mem::take(&mut self.editor.pending_dap_events);
         if !dap_events.is_empty() {
             // **先刷快照再发事件**：`helix.dap.sessions()/list_breakpoints()` 读的是缓存快照，
@@ -971,6 +1049,13 @@ impl Application {
         for (name, payload) in &dap_events {
             helix_js::dap::emit_event(name, payload);
         }
+        // 事件回调可能马上调用 `helix.dap.reply_run_in_terminal`（以及别的 DAP API）：
+        // 这里再取一次，保证同一帧就能派发，不用等下一次红/事件唤醒。
+        let mut event_dap_requests = match self.js_host.as_deref_mut() {
+            Some(host) => helix_js::dap::take_requests(host.state()),
+            None => helix_js::dap::take_requests(&helix_js::host::state_handle_or_init()),
+        };
+        dap_requests.append(&mut event_dap_requests);
         // DAP 动作队列：命令与 Picker 回调只"排队"，这里（唯一同时握有 `&mut Editor` 与
         // `&mut Jobs` 的地方）把它们变成异步任务。
         //
@@ -1047,7 +1132,9 @@ impl Application {
         for event in term_events {
             // 事件 id 在变体内部，resolve 前解出
             let id = match &event {
-                helix_js::TermEvent::Chunk(id, _) | helix_js::TermEvent::Exit(id, _, _) => *id,
+                helix_js::TermEvent::Spawn(id, _)
+                | helix_js::TermEvent::Chunk(id, _)
+                | helix_js::TermEvent::Exit(id, _, _) => *id,
             };
             // D-2:兑现 worker 回投的 Promise = 进 JS ⇒ 走泵入口
             // 没有宿主 ⇒ 没有 JS 侧 promise 要兑现(worker 事件本身已消费)
@@ -1174,6 +1261,15 @@ impl Application {
     async fn render(&mut self) {
         // 泵：worker 结果在每帧绘制前 resolve，回调的编辑/消息同帧上屏
         self.pump_term_events();
+
+        // `helix.run_command` 的核心回退与 `helix.command.run` 共用原生队列；
+        // 按键路径已在 handle_terminal_events 末尾 drain，这里兜住启动脚本/异步
+        // job 在非按键路径排进来的命令。
+        self.drain_native_commands();
+        // 队列里可能是 `quit`：最后一个视图已关时立即退出渲染，避免查死视图。
+        if self.editor.should_close() {
+            return;
+        }
 
         // 折叠对账：光标落进折叠块**正文**时按 `[editor] fold-jump` 展开或跳过。
         // 放在渲染前（而不是每个命令里）：键、鼠标、`:goto`、搜索、插件编辑全部覆盖，

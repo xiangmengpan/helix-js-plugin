@@ -1405,6 +1405,24 @@ impl Default for SearchConfig {
 /// `Breakpoint` 两张表搞出了"谁推 setBreakpoints / 谁回填 verified"的两处真相。
 pub use helix_dap::breakpoints::Breakpoint;
 
+/// 待 UI 处理的 DAP `runInTerminal` 反向请求。
+///
+/// `Editor` 不依赖 helix-js / compositor，不能自己起 pty；这里只排队，由
+/// `application.rs::pump_term_events` 交给插件（dapui）或外部终端兜底。
+#[derive(Debug, Clone)]
+pub struct DapTerminalRequest {
+    /// 对插件可见的会话 id（`debug_adapters.public_id`）。
+    pub id: u64,
+    /// slotmap 内部 id，回复 adapter 时用。
+    pub adapter_id: DebugAdapterId,
+    pub request_seq: u64,
+    pub command: String,
+    pub arguments: dap::requests::RunInTerminalArguments,
+    /// launch 配置里的 `console`。`externalTerminal` 时由外部终端 provider 处理，
+    /// 其余值交给 dapui 内嵌 pty。
+    pub console: Option<String>,
+}
+
 /// 需要异步请求的 DAP 动作（见 [`Editor::dap_intents`]）。
 ///
 /// 只放"命令/Picker 期间产生、必须等 adapter 回包"的动作；能用
@@ -1448,6 +1466,11 @@ pub struct Editor {
     pub debug_opened_docs: std::collections::HashSet<DocumentId>,
     /// 会话**开始时**已经开着的文档。这些永远不自动关（用户自己的文件）。
     pub debug_docs_before: std::collections::HashSet<DocumentId>,
+    /// 当前焦点是否在 dapui 面板（tree / bottom）。
+    ///
+    /// `Compositor` 在每次按键分发前和每帧渲染时刷新。暂停时的调试单键只在这个焦点下
+    /// 生效：编辑器聚焦时完全不抢 Helix 的 `n/c/p/r/...`，用全局 F 键或 `space G` 菜单。
+    pub debug_panel_focus: bool,
     /// `:debug-log` 用的那个临时 buffer（**复用**，不然每敲一次就多一个无名 buffer）。
     pub debug_log_doc: Option<DocumentId>,
     /// `:debug-source` 用的临时 buffer（复用：adapter 源码每次覆盖同一个窗口）。
@@ -1498,6 +1521,12 @@ pub struct Editor {
     /// 待发给 JS 的 DAP 事件（`(事件名, JSON payload)`）。`Editor` 不依赖 `helix-js`，
     /// 所以这里只排队，由 `application.rs::pump_term_events` 交给 `helix_js::dap::emit_event`。
     pub pending_dap_events: Vec<(String, String)>,
+    /// 待 UI 处理的 `runInTerminal`（见 [`DapTerminalRequest`]）。
+    pub dap_terminal_requests: Vec<DapTerminalRequest>,
+    /// 已发给 dapui、等待插件回复的 `(会话 id, request_seq)` → `(deadline, 请求)`。
+    /// 超时未回复时走外部终端兜底，避免插件没装/旧版时 adapter 等到 20s cancel。
+    pub dap_terminal_pending:
+        HashMap<(u64, u64), (std::time::Instant, DapTerminalRequest)>,
     pub breakpoints: helix_dap::breakpoints::BreakpointStore,
 
     pub syn_loader: Arc<ArcSwap<syntax::Loader>>,
@@ -1644,6 +1673,7 @@ impl Editor {
             debug_temp_breakpoint: None,
             debug_opened_docs: Default::default(),
             debug_docs_before: Default::default(),
+            debug_panel_focus: false,
             debug_log_doc: None,
             debug_source_doc: None,
             debug_help_doc: None,
@@ -1670,6 +1700,8 @@ impl Editor {
             breakpoints: helix_dap::breakpoints::BreakpointStore::new(),
             dap_intents: Vec::new(),
             pending_dap_events: Vec::new(),
+            dap_terminal_requests: Vec::new(),
+            dap_terminal_pending: HashMap::new(),
             syn_loader,
             theme_loader,
             last_theme: None,
@@ -2340,6 +2372,14 @@ impl Editor {
             .get_active_client()
             .map(|c| c.is_paused())
             .unwrap_or(false)
+    }
+
+    /// 调试单键是否生效：暂停 **且** 焦点在 dapui 面板里。
+    ///
+    /// 焦点在编辑器时返回 `false` ⇒ `n/s/o/c/p/r/...` 全部按 Helix 原义执行，
+    /// 不再出现"半调试、半编辑"的割裂状态。全局键（F5/F9/F10/F11）不受影响。
+    pub fn debug_keys_active(&self) -> bool {
+        self.debug_panel_focus && self.is_debug_paused()
     }
 
     pub fn new_file(&mut self, action: Action) -> DocumentId {

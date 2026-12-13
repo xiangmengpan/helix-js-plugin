@@ -219,9 +219,20 @@ interface Stat {
 // ────────────────────────── 终端 / 布局 ──────────────────────────
 
 interface TerminalOptions {
-  cmd: string;
+  /** string = 过平台 shell；string[] = argv（不经 shell，跨平台）。 */
+  cmd: string | string[];
   side?: PanelSide;
   size?: number;
+  /** 嵌入已有 PluginPanel（open_panel 返回值），不 split 新叶子。 */
+  embed?: number;
+  /** 嵌入时顶部留给 JS 面板头部的行数（dapui tab 条通常为 2）。 */
+  top?: number;
+  /** 子进程工作目录。 */
+  cwd?: string;
+  /** 环境变量增删；`null` 表示从继承环境里删除。 */
+  env?: Record<string, string | null>;
+  /** pty 子进程起来后回调系统 pid（`runInTerminal` 回 processId 用）。 */
+  onSpawn?: (pid: number) => void;
   onExit?: () => void;
 }
 interface TermInfo {
@@ -651,6 +662,17 @@ interface DapNamespace {
   terminate(id?: number): Promise<void>;
   /** 把某个**已存在**的会话设为 active（纯本地状态；省略 `id` 会报错） */
   switch_session(id: number): Promise<void>;
+  /** 把活动线程的 active frame 切到指定栈帧（纯本地状态） */
+  switch_frame(frame: number): Promise<void>;
+  /**
+   * 回复 adapter 的 `runInTerminal` 反向请求。
+   * dapui 收到 `dap-run-in-terminal` 后，用内嵌 pty 启动完再调用。
+   */
+  reply_run_in_terminal(
+    id: number,
+    seq: number,
+    result: { process_id?: number; shell_process_id?: number; error?: string },
+  ): Promise<void>;
   restart(id?: number): Promise<void>;
   continue(id?: number): Promise<void>;
   pause(thread?: number, id?: number): Promise<void>;
@@ -959,6 +981,7 @@ type EventName =
   | "cursor-move"
   | "selection-change"
   | "term-open"
+  | "term-activity"
   | "term-mode-change"
   | "term-exit"
   | "term-close"
@@ -991,7 +1014,8 @@ type EventName =
   /** 模块加载/卸载（`reason: new|changed|removed`）。 */
   | "dap-module"
   /** 已加载源码变化（`reason: new|changed|removed`）。 */
-  | "dap-loaded-source";
+  | "dap-loaded-source"
+  | "dap-run-in-terminal";
 
 // ────────────────────────── 主接口 ──────────────────────────
 
@@ -1262,6 +1286,9 @@ interface Helix {
   log(level: "error" | "warn" | "info" | "debug", msg: string): void;
   log(msg: string): void;
   register_command(name: string, fn: (ctx: CommandContext) => void, doc?: string): void;
+  /** 优先执行 JS 注册命令；未命中时回退到 native 队列（static `dap_next` 或
+   *  typed `keys` / `quit`，也接受 `"debug-eval 1+1"` 这样的参数串）。
+   *  核心命令需要 Editor/Jobs，因此是**入队、命令边界执行**。 */
   run_command(name: string, ctx?: CommandContext): boolean;
   map(
     mode: Mode,
@@ -1279,7 +1306,10 @@ interface Helix {
   /** 加载插件/脚本，返回 `helix.export` 的值（缓存）。
    *  若目标 manifest 只声明 `onCommand:`（阶段 1 懒加载），本次只注册命令桩，
    *  不 eval，返回 `undefined`；首次执行对应命令时才真正加载。 */
-  load(name: string): unknown; // 缓存加载,返回 exports
+  /** 缓存加载，返回 `helix.export` 的值。
+   *  - 裸名：按插件名解析（`<name>/plugin.js`）
+   *  - `./lib/x.js` / `../x.js`：按**当前脚本目录**解析（插件私有模块） */
+  load(name: string): unknown;
   export(obj: Record<string, unknown>): void;
   lazy(name: string, ...commands: string[]): void;
   // ── 事件订阅(B-1:每个事件的手势与 payload 都**逐字声明**)──
@@ -1334,12 +1364,16 @@ interface Helix {
   on(event: "dap-process", fn: (payload: { id: number; name: string; system_process_id?: number | null; is_local_process?: boolean | null; start_method?: string | null }) => void): void;
   on(event: "dap-module", fn: (payload: { id: number; reason: "new" | "changed" | "removed"; module: Record<string, unknown> }) => void): void;
   on(event: "dap-loaded-source", fn: (payload: { id: number; reason: "new" | "changed" | "removed"; source: { name?: string | null; path?: string | null; sourceReference?: number | null } }) => void): void;
+  /** adapter 要求开终端跑 debuggee；dapui 据此打开 Terminal 页并回复。 */
+  on(event: "dap-run-in-terminal", fn: (payload: { id: number; seq: number; cwd: string; args: string[]; env?: Record<string, string | null> | null; title?: string | null; kind?: string | null; args_can_be_interpreted_by_shell?: boolean | null }) => void): void;
   /** `cursor-move`:光标移动 */
   on(event: "cursor-move", fn: (docId: number, ev: { row: number; col: number; mode: string }, payload: EventCursorMove) => void): void;
   /** `selection-change`:选区数量/主选区 */
   on(event: "selection-change", fn: (docId: number, ev: { count: number; primary: EvPos }, payload: EventSelectionChange) => void): void;
   /** `term-open`:终端面板打开(`id` = pty id) */
   on(event: "term-open", fn: (id: number, cmd: string, payload: EventTermOpen) => void): void;
+  /** `term-activity`:嵌入面板但当前隐藏的终端有输出（view_id）；dapui 据此切回。 */
+  on(event: "term-activity", fn: (viewId: number) => void): void;
   /** `term-mode-change`:终端显示模式 */
   on(event: "term-mode-change", fn: (id: number, mode: string, payload: EventTermModeChange) => void): void;
   /** `term-exit`:终端进程退出 */
@@ -1576,6 +1610,8 @@ interface Helix {
   open_terminal(opts: TerminalOptions): number; // 返回 view_id
   term_write(id: number, text: string): void;
   term_feed(id: number, text: string): void;
+  /** 显示/隐藏终端；嵌入面板时只切换可见性，不杀 pty。 */
+  term_show(id: number, visible: boolean): void;
   term_kill(id: number): void;
   term_list(): TermInfo[];
   term_close(view_id: number): void;
@@ -1869,6 +1905,11 @@ interface Helix {
      * 自己面板的叶子 id；auto_open 不抢焦点之后，"我开着的面板，把焦点给我"就靠这个。
      */
     focus_panel(id: number): void;
+    /**
+     * 面板级全局调试键开关（dapui 用）：Output/Memory/Terminal Normal 等页面
+     * 设为 true；REPL、Terminal Insert 设为 false。
+     */
+    set_debug_keys(id: number, enabled: boolean): void;
     focus_dir(id: number, dir: SplitDir): void;
     /** 与方向邻居交换(浮窗则搬位置) */
     move(id: number, dir: SplitDir): void;
@@ -2374,6 +2415,7 @@ interface Helix {
   /** 取消 `helix.defer` 返回的任务；返回是否真的删掉了一个任务。 */
   cancel_defer(id: number): boolean;
   /** 已加载脚本名(按加载顺序;与 `:plugin list` 同一数据源) */
+  /** 已加载的脚本/插件名；插件私有模块（`<plugin>/lib/*.js`）不计入。 */
   loaded_plugins(): string[];
   /** 往插件根写文件(父目录按需创建),返回**写入的绝对路径**;
    *  只收相对路径、拒 `..`、越出插件根 → 抛错 */

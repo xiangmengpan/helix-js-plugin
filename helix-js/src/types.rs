@@ -299,6 +299,14 @@ pub struct MovePanelReq {
     pub side: String,
 }
 
+/// `helix.pane.set_debug_keys(id, enabled)`：dapui 在 Output/Memory/Terminal
+/// Normal 等页面统一开启全局调试键；REPL/终端 Insert 关闭。
+#[derive(Debug)]
+pub struct SetPanelDebugKeysReq {
+    pub id: u64,
+    pub enabled: bool,
+}
+
 #[derive(Debug)]
 pub struct MapKeyReq {
     pub mode: String,
@@ -320,7 +328,14 @@ pub struct MapKeyReq {
 pub struct OpenTerminalReq {
     pub view_id: u64,
     pub pty_id: u64,
+    /// 展示/旧路径用的命令文本；`argv` 为 `Some` 时实际按 argv 执行。
     pub cmd: String,
+    /// argv 形态（不经 shell）。`None` = 按 `cmd` 过平台 shell。
+    pub argv: Option<Vec<String>>,
+    /// 子进程工作目录。
+    pub cwd: Option<String>,
+    /// 环境变量增删：`None` = 删除该变量。
+    pub env: Vec<(String, Option<String>)>,
     pub side: String,
     pub size: u16,
     /// 切分目标：`None` = 当前窗口（旧行为）；`Some("root")` = 整窗切一刀；
@@ -328,6 +343,10 @@ pub struct OpenTerminalReq {
     pub at: Option<String>,
     /// 创建该终端的插件属主（JS 调用时的 `current_owner`），用于内容持久化关联 provider。
     pub owner: Option<String>,
+    /// 嵌入到已有 `PluginPanel`（`open_panel` 返回值）而不是 split 新叶子。
+    pub embed: Option<u64>,
+    /// 嵌入时顶部留给 JS 面板头部的行数（dapui 的 tab 条通常为 2）。
+    pub top: u16,
 }
 
 /// 把 PTY 输出块喂给对应终端视图（按 view_id 找层，找不到丢弃）
@@ -335,6 +354,13 @@ pub struct OpenTerminalReq {
 pub struct TermFeedReq {
     pub view_id: u64,
     pub chunk: String,
+}
+
+/// 显示/隐藏已打开的终端（嵌入面板时只切换可见性，不杀 pty）。
+#[derive(Debug)]
+pub struct TermShowReq {
+    pub view_id: u64,
+    pub visible: bool,
 }
 
 /// 终端显示模式：dock / fullscreen / floating / minimized
@@ -605,6 +631,8 @@ pub enum UiRequest {
     FoldOpenAll,
     FoldCloseAll,
     MovePanel(MovePanelReq),
+    /// `helix.pane.set_debug_keys(id, enabled)`：面板级全局调试键开关。
+    SetPanelDebugKeys(SetPanelDebugKeysReq),
     /// `helix.set_readonly(on, all?)`：切换**强制只读**（编辑闸门，不是文件权限位）。
     SetReadonly(SetReadonlyReq),
     /// `helix.buffer.*` 的对象写操作（统一对象模型 Phase 1）。
@@ -627,6 +655,8 @@ pub enum UiRequest {
     OpenTerminal(OpenTerminalReq),
     /// 把 PTY 输出块喂给对应终端视图（按 view_id 找层，找不到丢弃）
     TermFeed(TermFeedReq),
+    /// 显示/隐藏终端（嵌入面板时只切换可见性）
+    TermShow(TermShowReq),
     /// 终端显示模式：dock / fullscreen / floating / minimized
     TermMode(TermModeReq),
     /// 清空终端网格
@@ -772,6 +802,8 @@ pub enum WatchEvent {
 
 /// 带唤醒的发送端：worker 发事件时触发宿主注册的唤醒回调（即时重绘），
 pub enum TermEvent {
+    /// pty 子进程已成功 spawn，携带系统 pid（`runInTerminal` 回复用）。
+    Spawn(u64, u32),
     Chunk(u64, String),
     /// run_async 的 Exit 携带聚合后的完整 stdout（Option）；spawn 的 Exit 为 None
     Exit(u64, i32, Option<String>),
@@ -821,6 +853,7 @@ pub(crate) struct NodeHandlers {
 pub(crate) struct TermCallbacks {
     pub(crate) on_chunk: JsValue,
     pub(crate) on_exit: Option<JsValue>,
+    pub(crate) on_spawn: Option<JsValue>,
 }
 
 /// 按键事件的只读快照，传给 JS onKey 回调

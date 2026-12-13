@@ -596,13 +596,76 @@ pub(crate) fn js_open_terminal(
         .unwrap_or(&JsValue::undefined())
         .as_object()
         .ok_or_else(|| crate::js_err("open_terminal: options object required"))?;
-    let cmd: String = opts
-        .get(JsString::from("cmd"), ctx)?
-        .try_js_into(ctx)
-        .map_err(|_| crate::js_err("open_terminal: 'cmd' must be a string"))?;
-    if cmd.is_empty() {
-        return Err(crate::js_err("open_terminal: 'cmd' must not be empty"));
-    }
+    // `cmd`: string（过平台 shell）或 string[]（argv，不经 shell）。
+    let cmd_value = opts.get(JsString::from("cmd"), ctx)?;
+    let (cmd, argv) = if let Ok(cmd) = cmd_value.clone().try_js_into::<String>(ctx) {
+        if cmd.is_empty() {
+            return Err(crate::js_err("open_terminal: 'cmd' must not be empty"));
+        }
+        (cmd, None)
+    } else if let Some(array) = cmd_value
+        .as_object()
+        .and_then(|o| JsArray::from_object(o.clone()).ok())
+    {
+        let len = array
+            .length(ctx)
+            .map_err(|_| crate::js_err("open_terminal: 'cmd' array length"))?;
+        let mut argv = Vec::with_capacity(len as usize);
+        for i in 0..len {
+            let arg = array
+                .get(i, ctx)
+                .and_then(|v| v.try_js_into::<String>(ctx))
+                .map_err(|_| crate::js_err("open_terminal: 'cmd' array items must be strings"))?;
+            argv.push(arg);
+        }
+        if argv.is_empty() {
+            return Err(crate::js_err("open_terminal: 'cmd' argv must not be empty"));
+        }
+        (argv.join(" "), Some(argv))
+    } else {
+        return Err(crate::js_err(
+            "open_terminal: 'cmd' must be a string or a string array",
+        ));
+    };
+    let cwd = {
+        let v = opts.get(JsString::from("cwd"), ctx)?;
+        if v.is_null_or_undefined() {
+            None
+        } else {
+            let s: String = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err("open_terminal: 'cwd' must be a string"))?;
+            (!s.is_empty()).then_some(s)
+        }
+    };
+    // `env`: { NAME: string | null }；null 表示从继承环境里删除。
+    let env = {
+        let v = opts.get(JsString::from("env"), ctx)?;
+        if v.is_null_or_undefined() {
+            Vec::new()
+        } else {
+            let obj = v
+                .as_object()
+                .ok_or_else(|| crate::js_err("open_terminal: 'env' must be an object"))?;
+            let mut env = Vec::new();
+            for key in obj.own_property_keys(ctx)? {
+                let boa_engine::property::PropertyKey::String(name) = &key else {
+                    continue;
+                };
+                let name = name.to_std_string_escaped();
+                let value = obj.get(key, ctx)?;
+                if value.is_null_or_undefined() {
+                    env.push((name, None));
+                } else {
+                    let value: String = value.try_js_into(ctx).map_err(|_| {
+                        crate::js_err("open_terminal: 'env' values must be strings or null")
+                    })?;
+                    env.push((name, Some(value)));
+                }
+            }
+            env
+        }
+    };
     let side: String = opts
         .get(JsString::from("side"), ctx)?
         .try_js_into(ctx)
@@ -628,13 +691,49 @@ pub(crate) fn js_open_terminal(
     // `at`：切分目标。缺省 = 在**当前窗口**上切（旧行为）；"root" = 整窗切一刀
     // （新终端跨满整宽/整高）；数字 = 在那个组（容器节点）的区域上切。
     let at = parse_at(&opts, ctx, "open_terminal")?;
+    // `embed`：把终端挂进已有插件面板（open_panel 返回值）；不填则维持 split 新叶子。
+    let embed = {
+        let v = opts.get(JsString::from("embed"), ctx)?;
+        if v.is_null_or_undefined() {
+            None
+        } else {
+            let n: f64 = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err("open_terminal: 'embed' must be a panel id"))?;
+            if !n.is_finite() || n < 1.0 || n > u64::MAX as f64 || n.fract() != 0.0 {
+                return Err(crate::js_err(
+                    "open_terminal: 'embed' must be a positive integer panel id",
+                ));
+            }
+            Some(n as u64)
+        }
+    };
+    // 嵌入时顶部留给 JS 面板头部的行数；默认 0（终端占满整个面板）。
+    let top = {
+        let v = opts.get(JsString::from("top"), ctx)?;
+        if v.is_null_or_undefined() {
+            0
+        } else {
+            let n: f64 = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err("open_terminal: 'top' must be a row count"))?;
+            if !n.is_finite() || n < 0.0 || n > u16::MAX as f64 || n.fract() != 0.0 {
+                return Err(crate::js_err(
+                    "open_terminal: 'top' must be an integer in [0, 65535]",
+                ));
+            }
+            n as u16
+        }
+    };
     let on_exit = opts.get(JsString::from("onExit"), ctx)?;
     let on_exit = on_exit.as_callable().map(|_| on_exit);
+    let on_spawn = opts.get(JsString::from("onSpawn"), ctx)?;
+    let on_spawn = on_spawn.as_callable().map(|_| on_spawn);
 
     // 能力查询（而不是 `#[cfg]` 死分支）：Unix 是 POSIX pty，Windows 是 ConPTY。
     // 真跑到别的平台上再报错，理由与替代方案一起给全。
     if !pty::is_supported() {
-        let _ = (cmd, side, size, at, on_exit);
+        let _ = (cmd, argv, cwd, env, side, size, at, on_exit, embed, top);
         return Err(crate::js_err(
             "open_terminal: 本平台尚未实现伪终端（Windows 需要 ConPTY，Win10 1809+）；\
              同步命令请用 helix.run([...])；详见 docs/api/process-fs.md",
@@ -666,6 +765,7 @@ pub(crate) fn js_open_terminal(
                 TermCallbacks {
                     on_chunk: bridge,
                     on_exit,
+                    on_spawn,
                 },
             )
         });
@@ -676,9 +776,15 @@ pub(crate) fn js_open_terminal(
         let (master, slave) = pty::open(pty::TermSize { rows: 24, cols: 80 })
             .map_err(|e| crate::js_err(format!("open_terminal: pty: {e}")))?;
         crate::state::with_term_masters(|m| m.insert(pty_id, master.resize_handle()));
+        let spawn_cmd = match &argv {
+            Some(argv) => crate::platform::Cmd::Argv(argv.clone()),
+            None => crate::platform::Cmd::Shell(cmd.clone()),
+        };
         spawn_pty_worker(
             pty_id,
-            crate::platform::Cmd::Shell(cmd.clone()), // 下面 OpenTerminalReq 还要用
+            spawn_cmd,
+            cwd.clone(),
+            env.clone(),
             term_tx,
             rx,
             master,
@@ -695,10 +801,15 @@ pub(crate) fn js_open_terminal(
                 view_id,
                 pty_id,
                 cmd,
+                argv,
+                cwd,
+                env,
                 at,
                 side,
                 size,
                 owner,
+                embed,
+                top,
             }));
         Ok(JsValue::from(view_id))
     }
@@ -727,6 +838,32 @@ pub(crate) fn js_term_feed(
         .lock()
         .unwrap()
         .push(UiRequest::TermFeed(TermFeedReq { view_id, chunk }));
+    Ok(JsValue::undefined())
+}
+
+/// helix.term_show(view_id, visible)：切换终端可见性。
+/// 嵌入 `PluginPanel` 的终端隐藏时只是不渲染，pty 继续跑；普通终端叶子忽略。
+pub(crate) fn js_term_show(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let view_id: u64 = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err("term_show: view_id must be a number"))?;
+    let visible: bool = args
+        .get(1)
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err("term_show: visible must be a boolean"))?;
+    UI_REQUESTS
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .push(UiRequest::TermShow(TermShowReq { view_id, visible }));
     Ok(JsValue::undefined())
 }
 pub(crate) fn js_set_terminal_mode(

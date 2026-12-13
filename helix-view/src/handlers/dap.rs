@@ -22,6 +22,23 @@ macro_rules! debugger {
     }};
 }
 
+/// lldb-dap<=20 的 `runInTerminal` 会再起一个 lldb-dap helper（argv[0] 是实际
+/// `.../bin/lldb-dap`），绕过 PATH 里的 wrapper。若 basename 与配置的 adapter
+/// command 相同，改回配置 command（通常是 wrapper，负责 LD_LIBRARY_PATH）。
+fn rewrite_run_in_terminal_command(command: &str, args: &mut [String]) {
+    if command.is_empty() {
+        return;
+    }
+    let Some(first) = args.first_mut() else {
+        return;
+    };
+    let same_name =
+        std::path::Path::new(first).file_name() == std::path::Path::new(command).file_name();
+    if same_name && first != command {
+        *first = command.to_string();
+    }
+}
+
 // general utils:
 pub fn dap_pos_to_pos(doc: &helix_core::Rope, line: usize, column: usize) -> Option<usize> {
     // 1-indexing to 0 indexing
@@ -752,32 +769,46 @@ impl Editor {
             Payload::Response(_) => unreachable!(),
             Payload::Request(request) => {
                 let reply = match Request::parse(&request.command, request.arguments) {
-                    Ok(Request::RunInTerminal(arguments)) => {
-                        let config = self.config();
-                        let Some(config) = config.terminal.as_ref() else {
-                            self.set_error("No external terminal defined");
-                            return true;
-                        };
-
-                        let process = match std::process::Command::new(&config.command)
-                            .args(&config.args)
-                            .args(&arguments.args)
-                            .spawn()
-                        {
-                            Ok(process) => process,
-                            Err(err) => {
-                                self.set_error(format!(
-                                    "Error starting external terminal: {}",
-                                    err
-                                ));
-                                return true;
+                    Ok(Request::RunInTerminal(mut arguments)) => {
+                        // 不在 helix-view 里起进程/回复：runInTerminal 经常发生在 launch
+                        // 阶段（早于第一次 stop），此时 dapui 底栏可能还不存在。把请求
+                        // 排队给 `application.rs::pump_term_events`，由插件按需打开
+                        // Terminal 页；插件不可用时那边走外部终端兜底。
+                        //
+                        // lldb-dap <=20 的 runInTerminal 会再启动一个 **lldb-dap 自己**：
+                        //   argv[0] = /prefix/lib/llvm-20/bin/lldb-dap --comm-file ... --launch-target ...
+                        // 直接执行 argv[0] 会绕过用户 PATH 里的 wrapper（它负责设 LD_LIBRARY_PATH），
+                        // 终端里就只剩 liblldb-20.so.1 not found。若 argv[0] 的 basename 与
+                        // 配置里的 adapter command 相同，改用配置 command（通常是 wrapper）。
+                        if let Some(debugger) = self.debug_adapters.get_client(id) {
+                            if let Some(cfg) = debugger.config.as_ref() {
+                                rewrite_run_in_terminal_command(&cfg.command, &mut arguments.args);
                             }
-                        };
-
-                        Ok(json!(dap::requests::RunInTerminalResponse {
-                            process_id: Some(process.id()),
-                            shell_process_id: None,
-                        }))
+                        }
+                        let public = self.debug_adapters.public_id(id).unwrap_or(0);
+                        let console = self
+                            .debug_adapters
+                            .get_client(id)
+                            .and_then(|client| client.starting_request_args())
+                            .and_then(|args| args.get("console"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let body = serde_json::to_string(&arguments).unwrap_or_default();
+                        helix_dap::transcript::record(
+                            "<-",
+                            "runInTerminal",
+                            request.seq,
+                            &body,
+                        );
+                        self.dap_terminal_requests.push(crate::editor::DapTerminalRequest {
+                            id: public,
+                            adapter_id: id,
+                            request_seq: request.seq,
+                            command: request.command.clone(),
+                            arguments,
+                            console,
+                        });
+                        return true;
                     }
                     Ok(Request::StartDebugging(arguments)) => {
                         let debugger = match self.debug_adapters.get_client_mut(id) {
@@ -869,8 +900,24 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::dap_pos_to_pos;
+    use super::{dap_pos_to_pos, rewrite_run_in_terminal_command};
     use helix_core::Rope;
+
+    #[test]
+    fn run_in_terminal_uses_configured_adapter_wrapper() {
+        let mut args = vec![
+            "/opt/llvm/bin/lldb-dap".to_string(),
+            "--comm-file".to_string(),
+            "x".to_string(),
+        ];
+        rewrite_run_in_terminal_command("lldb-dap", &mut args);
+        assert_eq!(args[0], "lldb-dap");
+        assert_eq!(args[1], "--comm-file");
+
+        let mut unrelated = vec!["/tmp/app".to_string()];
+        rewrite_run_in_terminal_command("lldb-dap", &mut unrelated);
+        assert_eq!(unrelated[0], "/tmp/app");
+    }
 
     #[test]
     fn dap_columns_are_utf16_code_units() {

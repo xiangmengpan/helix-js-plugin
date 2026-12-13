@@ -1386,6 +1386,8 @@ pub mod requests {
         pub args: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub env: Option<HashMap<String, Option<String>>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub args_can_be_interpreted_by_shell: Option<bool>,
     }
 
     #[derive(Debug)]

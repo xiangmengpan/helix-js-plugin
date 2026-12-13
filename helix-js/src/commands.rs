@@ -11,7 +11,7 @@ use boa_engine::{Context, JsString, JsValue, Source};
 /// 事件名白名单：helix.on 只接受这些事件。
 /// 通知型（save/buffer-*/theme-* 等）用 emit_event；终端钩子（term-*）用 emit_hook，
 /// 其中 term-key/term-close 的返回值参与决策（见 emit_term_key / emit_hook）。
-pub(crate) const EVENT_WHITELIST: [&str; 41] = [
+pub(crate) const EVENT_WHITELIST: [&str; 43] = [
     "save",
     "mode-change",
     "cwd-change", // 工作目录真的变了（:cd / :lcd / :pop-directory）——插件据此重取根目录
@@ -20,6 +20,7 @@ pub(crate) const EVENT_WHITELIST: [&str; 41] = [
     "doc-change",
     "theme-change",
     "term-open",
+    "term-activity",
     "term-mode-change",
     "term-exit",
     "term-close",
@@ -53,6 +54,7 @@ pub(crate) const EVENT_WHITELIST: [&str; 41] = [
     "dap-process",
     "dap-module",
     "dap-loaded-source",
+    "dap-run-in-terminal",
 ];
 
 /// 事件白名单（`api::describe()` 与对账脚本用；唯一事实仍是上面那张表）
@@ -216,9 +218,9 @@ pub(crate) fn js_viewport(
 
 /// `helix.quit()` —— 关闭当前视图(关掉最后一个视图即退出 ✓)
 ///
-/// 为什么需要:实测 `helix.run_command("quit")` **永远失败** ✗
-/// —— `js_run_command` 只查 **JS 侧注册表**(`helix.register_command` 填的那张 ✓),
-/// 核心的 `:quit` 不在其中 ✓。故为此提供专用接口 ✓
+/// 历史原因：早期 `js_run_command` 只查 JS 注册表，`:quit` 不在其中，因此提供了
+/// 专用接口。现在 `run_command` 已有 native 回退（`quit` 也能走通），但 `helix.quit`
+/// 仍然保留为更直接的“关当前视图”入口。
 pub(crate) fn js_quit(
     _this: &JsValue,
     _args: &[JsValue],
@@ -402,10 +404,23 @@ pub(crate) fn js_loaded_plugins(
     ctx: &mut boa_engine::Context,
 ) -> boa_engine::JsResult<JsValue> {
     let arr = boa_engine::object::builtins::JsArray::new(ctx)?;
-    for (i, name) in loaded_scripts().iter().enumerate() {
+    // 私有模块（`<plugin>/lib/*.js`）仍是 loaded script（reload 需要），但
+    // 不是用户眼里的“插件”，别把 state.js/persist.js 混进 `:plugin list`。
+    let names: Vec<String> = loaded_scripts()
+        .into_iter()
+        .filter(|n| !is_private_lib_key(n))
+        .collect();
+    for (i, name) in names.iter().enumerate() {
         let _ = arr.set(i, JsValue::from(JsString::from(name.as_str())), false, ctx);
     }
     Ok(arr.into())
+}
+
+fn is_private_lib_key(key: &str) -> bool {
+    std::path::Path::new(key)
+        .parent()
+        .and_then(|p| p.file_name())
+        .is_some_and(|n| n == std::ffi::OsStr::new("lib"))
 }
 
 /// `helix.runtime_path(name)` → 自带 runtime 里的绝对路径(找不到 → null)。
@@ -468,6 +483,21 @@ pub(crate) fn js_load(
 /// 加载栈为跨脚本共享的 thread_local（LOAD_STACK）：js_load 不再每次新建空栈，
 /// 嵌套 helix.load（运行时/依赖递归）都能看到祖先——循环依赖报错而非栈溢出崩溃。
 fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<JsValue> {
+    // 相对路径（`./lib/x.js` / `../x.js`）按**当前正在加载的脚本目录**解析。
+    // 这是插件私有模块的入口：不依赖 plugin roots 是否已设置，也不受
+    // `:plugin-load /abs/path/plugin.js` 这种加载方式影响。
+    let relative_name = if name.starts_with("./") || name.starts_with("../") {
+        let base =
+            crate::state::current_load_path(crate::host::host_state(ctx)).ok_or_else(|| {
+                crate::js_err(format!(
+                    "helix.load('{name}'): relative path outside a loading script"
+                ))
+            })?;
+        Some(base.join(name).to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    let name = relative_name.as_deref().unwrap_or(name);
     // 加载参数 → 候选 key:裸名先找 `<name>/plugin.js`(插件布局约定),再回退 `<name>.js`。
     // 选中"第一个**能解析到文件**的候选",以此作为缓存/依赖/循环检测的 key(必须稳定)。
     let roots = crate::state::plugin_roots(crate::host::host_state(ctx));
@@ -569,8 +599,17 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             .map(|name| crate::permissions::set_current_owner(Some(&name)));
         // ⚠ 属主要一直保持到**依赖也加载完**:`deps: ["lib/x.js"]` 的库是"这个插件的一部分",
         // 它的顶层代码必须按本插件判定(否则库一碰 fs 就被拒)。restore 在闭包末尾(见下)。
+        // 当前脚本目录只在 eval 期间入栈：脚本内的相对 `helix.load("./lib/…")`
+        // 以它为基准；eval 结束后依赖是各自解析的。
+        crate::state::push_load_path(
+            crate::host::host_state(ctx),
+            path.parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
+        );
         let eval_result = eval_wrapped(ctx, &src)
             .map_err(|e| crate::js_err(format!("helix.load('{key}') failed: {e}")));
+        crate::state::pop_load_path(crate::host::host_state(ctx));
         if eval_result.is_err() {
             // lazy 插件激活失败 ⇒ 记下来，命令不再重试，直到 :plugin-reload
             if static_entry
@@ -1338,9 +1377,16 @@ fn parse_command_ctx(v: &JsValue, ctx: &mut Context) -> boa_engine::JsResult<Com
     })
 }
 
-/// helix.run_command(name, ctx?)：程序化调用插件命令。ctx 缺省空快照。
-/// 嵌套调用合法：直接用传入的 boa Context 调（不再借 CONTEXT，避开 RefCell 重入 panic）；
-/// 编辑/光标请求排队，由外层命令的 drain 应用。
+/// helix.run_command(name, ctx?)：程序化调用命令。
+///
+/// 顺序：
+/// 1. JS 注册表（`helix.register_command`）优先 —— 保持插件命令的原有语义；
+/// 2. 未命中 ⇒ 压进 `native_command_queue`，由 Application 在命令边界按
+///    `MappableCommand`（`dap_next`）或 typed 命令（`keys`）执行。
+///
+/// 为什么核心命令不能在这里同步执行：它们要 `Editor` + `Jobs`，部分还要
+/// `Compositor` 来 push picker/prompt；而本函数正持有 boa 的 `Context`。
+/// 这条回退与 `helix.command.run` 复用同一个 `drain_native_commands` 管道。
 pub(crate) fn js_run_command(
     _this: &JsValue,
     args: &[JsValue],
@@ -1352,8 +1398,25 @@ pub(crate) fn js_run_command(
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("helix.run_command: name must be a string"))?;
     let command_ctx = parse_command_ctx(args.get(1).unwrap_or(&JsValue::undefined()), ctx)?;
-    let func = with_registry(crate::host::host_state(ctx), |r| r.get(&name).cloned())
-        .ok_or_else(|| crate::js_err(format!("helix.run_command: '{name}' is not registered")))?;
+    let func = with_registry(crate::host::host_state(ctx), |r| r.get(&name).cloned());
+    let Some(func) = func else {
+        // JS 侧没有：交给核心的原生命令队列（`helix.command.run` 同一条路径）。
+        // 支持 `dap_next`（static）与 `keys` / `:keys`（typed），也支持
+        // `debug-eval 1+1` 这种「命令名 + 参数串」。
+        let raw = name.trim().trim_start_matches(':');
+        let (cmd, args) = match raw.split_once(char::is_whitespace) {
+            Some((cmd, args)) => (cmd, Some(args.trim().to_string())),
+            None => (raw, None),
+        };
+        let st = crate::host::host_state(ctx);
+        st.native_command_queue.borrow_mut().push(NativeCommandReq {
+            name: cmd.to_string(),
+            args,
+            kind: NativeCommandKind::Auto,
+            raw: false,
+        });
+        return Ok(JsValue::undefined());
+    };
     let func = func
         .as_callable()
         .and_then(JsFunction::from_object)
@@ -2411,6 +2474,16 @@ pub fn emit_term_open(pty_id: u64, cmd: &str) {
         })),
     );
 }
+/// 嵌入面板的终端在**隐藏**时收到输出：插件据此把 Terminal 页切回来
+/// （程序稍后读 stdin/打印提示时没有 DAP 事件，只能靠 pty 活动）。
+pub fn emit_term_activity(view_id: u64) {
+    emit_hook_args(
+        "term-activity",
+        &[JsValue::from(view_id)],
+        None,
+    );
+}
+
 pub fn emit_term_mode(pty_id: u64, mode: &str) {
     emit_hook_args(
         "term-mode-change",
@@ -3198,6 +3271,13 @@ pub fn load_script_named(st: &HostState, name: &str, src: &str) -> Result<()> {
     let prev_owner = owner
         .as_deref()
         .map(|o| crate::permissions::set_current_owner(Some(o)));
+    // `:plugin-load /abs/plugin.js` 也可能在脚本里 `helix.load("./lib/x.js")`；
+    // 相对路径的基准必须是这个脚本所在目录，而不是 plugin roots。
+    let script_dir = std::path::Path::new(name)
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    crate::state::push_load_path(st, script_dir);
     let result = crate::state::with_engine(|engine| {
         eval_wrapped(engine, src)
             .map(|_| ())
@@ -3205,6 +3285,7 @@ pub fn load_script_named(st: &HostState, name: &str, src: &str) -> Result<()> {
         crate::state::with_loaded_scripts(|s| s.push((name.to_string(), src.to_string())));
         Ok(())
     });
+    crate::state::pop_load_path(st);
     if let Some(prev) = prev_owner {
         crate::permissions::restore_owner(prev);
     }
@@ -3507,6 +3588,18 @@ fn owner_of_script_key(key: &str) -> Option<String> {
     crate::permissions::plugin_name_from_key(key)
         // 静态 manifest 的 `main` 入口：`a/src/main.js` 仍归 `a`
         .or_else(|| crate::state::plugin_name_for_entry_key(key))
+        // 插件私有模块：`<plugin>/lib/x.js` 归 `<plugin>`。否则 reload/unload
+        // 会把它当成叫 "x" 的独立脚本，`:plugin-reload <plugin>` 永远清不掉模块缓存。
+        .or_else(|| {
+            let path = std::path::Path::new(key);
+            let lib = path.parent()?;
+            if lib.file_name()? != std::ffi::OsStr::new("lib") {
+                return None;
+            }
+            lib.parent()?
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
         .or_else(|| {
             std::path::Path::new(key)
                 .file_stem()
@@ -3820,13 +3913,19 @@ pub fn reload_one(st: &HostState, name: &str) -> Result<()> {
 
     let mut errors: Vec<String> = Vec::new();
     for (key, recorded) in &scripts {
-        let disk_src = if Path::new(key).is_absolute() {
-            std::fs::read_to_string(key).ok()
+        // plugin.js 里的 `helix.load("./lib/…")` 已经求值过的模块：跳过，
+        // 避免同一个模块 eval 两次（`reload_all` 也有同样的跳过）。
+        if with_script_exports(|m| m.contains_key(key)) {
+            continue;
+        }
+        let resolved = if Path::new(key).is_absolute() {
+            Some(std::path::PathBuf::from(key))
         } else {
-            crate::state::resolve_plugin_path(key)
-                .filter(|p| p.is_file())
-                .and_then(|p| std::fs::read_to_string(p).ok())
+            crate::state::resolve_plugin_path(key).filter(|p| p.is_file())
         };
+        let disk_src = resolved
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok());
         let src = disk_src.as_deref().unwrap_or(recorded);
         let owner = crate::permissions::plugin_name_from_key(key).or_else(|| {
             std::path::Path::new(key)
@@ -3836,12 +3935,21 @@ pub fn reload_one(st: &HostState, name: &str) -> Result<()> {
         let prev_owner = owner
             .as_deref()
             .map(|o| crate::permissions::set_current_owner(Some(o)));
+        // 与首次加载一致：脚本内的相对 `helix.load("./lib/…")` 以所在目录为基准。
+        let script_dir = resolved
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| Path::new(key).parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        crate::state::push_load_path(st, script_dir);
         let result = crate::state::with_engine(|engine| -> Result<()> {
             eval_wrapped(engine, src)
                 .map(|_| ())
                 .map_err(|e| anyhow!("plugin reload '{key}' failed: {e}"))?;
             Ok(())
         });
+        crate::state::pop_load_path(st);
         if let Some(prev) = prev_owner {
             crate::permissions::restore_owner(prev);
         }
@@ -3940,14 +4048,15 @@ pub fn reload_all(st: &HostState) -> Result<()> {
         }
         // 按名重读磁盘：js_load 记录的模块文件更新生效（相对名走多根解析，
         // 绝对路径直接用）；读不到（load_script_named 的字符串脚本/目录已删）用记录 src 兜底
-        let disk_src = if Path::new(name).is_absolute() {
-            std::fs::read_to_string(name).ok()
+        let resolved = if Path::new(name).is_absolute() {
+            Some(std::path::PathBuf::from(name))
         } else {
             // 多根解析:后加的根覆盖先加的(用户覆盖内置)
-            crate::state::resolve_plugin_path(name)
-                .filter(|p| p.is_file())
-                .and_then(|p| std::fs::read_to_string(p).ok())
+            crate::state::resolve_plugin_path(name).filter(|p| p.is_file())
         };
+        let disk_src = resolved
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok());
         let src = disk_src.as_deref().unwrap_or(src);
         // C-3:重跑也要有加载期属主(与首次加载同一条规则)
         let owner = crate::permissions::plugin_name_from_key(name).or_else(|| {
@@ -3958,12 +4067,21 @@ pub fn reload_all(st: &HostState) -> Result<()> {
         let prev_owner = owner
             .as_deref()
             .map(|o| crate::permissions::set_current_owner(Some(o)));
+        // 重跑时同样让相对模块按脚本所在目录解析。
+        let script_dir = resolved
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| Path::new(name).parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        crate::state::push_load_path(st, script_dir);
         let result = crate::state::with_engine(|engine| -> Result<()> {
             eval_wrapped(engine, src)
                 .map(|_| ())
                 .map_err(|e| anyhow!("plugin reload '{name}' failed: {e}"))?;
             Ok(())
         });
+        crate::state::pop_load_path(st);
         if let Some(prev) = prev_owner {
             crate::permissions::restore_owner(prev);
         }

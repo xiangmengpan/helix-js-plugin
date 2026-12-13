@@ -20,9 +20,9 @@ use helix_js::{
     MoveBufferReq, MovePanelReq, OpenBufferLeafReq, OpenFileReq, OpenPanelReq, OpenPickerReq,
     OpenPopupReq, OpenScratchFileReq, OpenTerminalReq, PaneEmbedReq, PaneFloatReq, PaneMoveIntoReq,
     PanePinReq, PaneRaiseReq, ResizeLeafDirReq, ResizeLeafReq, ServerListRowsReq, ServerOpReq,
-    ServerTaskReq, SetReadonlyReq, SetRegisterReq, SetThemeReq, SplitLeafReq, StackActivateReq,
+    ServerTaskReq, SetPanelDebugKeysReq, SetReadonlyReq, SetRegisterReq, SetThemeReq, SplitLeafReq, StackActivateReq,
     StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq, TermCloseReq,
-    TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, ZoomLeafReq,
+    TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
 };
 use helix_stdx::path::home_dir;
 use helix_view::document::{read_to_string, DEFAULT_LANGUAGE_NAME};
@@ -6849,6 +6849,9 @@ pub(crate) fn apply_ui_requests(
             helix_js::UiRequest::OpenScratchFile(req) => doc::handle_open_scratch_file(req)?,
             helix_js::UiRequest::OpenFile(req) => doc::handle_open_file(req)?,
             helix_js::UiRequest::MovePanel(req) => dispatch(pane::handle_move_panel(req)?),
+            helix_js::UiRequest::SetPanelDebugKeys(req) => {
+                dispatch(pane::handle_set_panel_debug_keys(req)?)
+            }
             helix_js::UiRequest::FocusPanel(req) => dispatch(pane::handle_focus_panel(req)?),
             helix_js::UiRequest::SetReadonly(req) => dispatch(pane::handle_set_readonly(req)?),
             helix_js::UiRequest::ObjectOp(req) => ui_requests::object::handle_object_op(req)?,
@@ -6901,6 +6904,7 @@ pub(crate) fn apply_ui_requests(
             helix_js::UiRequest::CacheLayout(req) => dispatch(pane::handle_cache_layout(req)?),
             helix_js::UiRequest::SetTheme(req) => editor::handle_set_theme(req)?,
             helix_js::UiRequest::TermFeed(req) => term::handle_term_feed(req)?,
+            helix_js::UiRequest::TermShow(req) => term::handle_term_show(req)?,
             helix_js::UiRequest::MapKey(req) => editor::handle_map_key(req)?,
             helix_js::UiRequest::ServerOp(req) => server::handle_server_op(req)?,
             helix_js::UiRequest::ServerListRows(req) => {
@@ -6971,6 +6975,15 @@ pub(crate) fn parse_plugin_binding(
     Ok((mode, keys, cmd))
 }
 
+/// 插件加载/重载失败：状态栏 + `:js-log` 双写。
+///
+/// 状态栏是单槽、下一条消息就会盖掉；reload/load 失败以前只写状态栏，
+/// 事后 `:js-log` 查不到。插件命令异常已经这样记，这里补齐命令路径。
+fn report_plugin_error(editor: &mut Editor, target: &str, msg: &str) {
+    helix_js::log::error(target, msg);
+    editor.set_error(msg.to_string());
+}
+
 fn plugin_reload(
     cx: &mut compositor::Context,
     args: Args,
@@ -7023,7 +7036,8 @@ fn reload_plugin_one(
             Ok(())
         }
         Err(err) => {
-            editor.set_error(format!("plugin-reload '{name}': {err}"));
+            let msg = format!("plugin-reload '{name}': {err}");
+            report_plugin_error(editor, "plugin-reload", &msg);
             apply_ui_requests(js, helix_js::take_ui_requests())?;
             Ok(())
         }
@@ -7070,7 +7084,8 @@ pub(crate) fn reload_plugins(
             Ok(())
         }
         Err(err) => {
-            editor.set_error(format!("plugin-reload: {err}"));
+            let msg = format!("plugin-reload: {err}");
+            report_plugin_error(editor, "plugin-reload", &msg);
             // reload_all 入队的 ClosePanel（面板清理）即使重跑失败也要处理，否则僵尸面板残留
             apply_ui_requests(js, helix_js::take_ui_requests())?;
             Ok(())
@@ -7361,13 +7376,26 @@ fn plugin_load(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
     let Some(path) = args.first() else {
         return Err(anyhow!("usage: plugin-load <path>"));
     };
-    let src = std::fs::read_to_string(path).map_err(|e| anyhow!("failed to read '{path}': {e}"))?;
+    let src = std::fs::read_to_string(path).map_err(|e| {
+        let msg = format!("failed to read '{path}': {e}");
+        helix_js::log::error("plugin-load", &msg);
+        anyhow!(msg)
+    })?;
     // D-2 收尾:加载脚本**就是执行 JS** ⇒ 有宿主走泵入口(独占借用)。
     // 没有宿主 ⇒ 没有地方执行脚本 ⇒ 明确报错(不再退回隐式路径,那会顺手建一个空宿主)。
-    let loaded = cx
-        .with_js(|host| host.load_script_named(path, &src))
-        .ok_or_else(|| anyhow!("plugin-load: 需要 JS 宿主"))?;
-    loaded.map_err(|e| anyhow!("plugin-load: {e}"))?;
+    let loaded = match cx.with_js(|host| host.load_script_named(path, &src)) {
+        Some(loaded) => loaded,
+        None => {
+            let msg = "plugin-load: 需要 JS 宿主";
+            helix_js::log::error("plugin-load", msg);
+            return Err(anyhow!(msg));
+        }
+    };
+    loaded.map_err(|e| {
+        let msg = format!("plugin-load: {e}");
+        helix_js::log::error("plugin-load", &msg);
+        anyhow!(msg)
+    })?;
     let msgs = helix_js::take_messages();
     if !msgs.is_empty() {
         cx.editor.set_status(msgs.join(" "));

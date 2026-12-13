@@ -30,6 +30,7 @@ fn insert_fake_session(
         command: String::new(),
         args: Vec::new(),
         port_arg: None,
+        default_console: None,
         templates: Vec::new(),
         quirks: Default::default(),
     };

@@ -9,8 +9,8 @@
 //!
 //! 原则：**不认识的东西一律报错，不静默忽略**。VS Code 的 `launch.json` 只支持子集
 //! （`type` `request` `name` `program` `args` `cwd` `env` `processId` `stopOnEntry`…），
-//! 遇到 `preLaunchTask` / `compounds` / `inputs` 直接拒绝 —— "看起来支持、其实静默无效"
-//! 比"不支持"糟得多。
+//! 遇到 `preLaunchTask` / `inputs` 直接拒绝 —— "看起来支持、其实静默无效"
+//! 比"不支持"糟得多。`compounds` 作为命名多目标条目支持。
 
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -22,6 +22,9 @@ pub enum Source {
     Json,
     /// `languages.toml` 的 `[language.debugger].templates`（兜底，永远可用）
     Lang,
+    /// `launch.json` 的 `compounds` / `launch.toml` 的 `[[compound]]`：
+    /// 不是单个 adapter 配置，而是一组要依次启动的配置名。
+    Compound,
 }
 
 impl Source {
@@ -30,6 +33,7 @@ impl Source {
             Source::Toml => "toml",
             Source::Json => "json",
             Source::Lang => "lang",
+            Source::Compound => "compound",
         }
     }
 }
@@ -112,7 +116,32 @@ const VARS: [&str; 9] = [
 ];
 
 /// VS Code 里有、我们**明确不支持**的字段（遇到就报错，不静默）。
-const UNSUPPORTED: [&str; 3] = ["preLaunchTask", "compounds", "inputs"];
+const UNSUPPORTED: [&str; 2] = ["preLaunchTask", "inputs"];
+
+/// 把 `compounds` 的配置名列表包装成一条可进 picker 的伪配置。
+fn compound_config(name: String, configurations: &[String], source: Source) -> LaunchConfig {
+    LaunchConfig {
+        name,
+        request: "compound".to_string(),
+        language: None,
+        adapter: None,
+        args: Value::Object(
+            [(
+                "configurations".to_string(),
+                Value::Array(
+                    configurations
+                        .iter()
+                        .map(|s| Value::String(s.clone()))
+                        .collect(),
+                ),
+            )]
+            .into_iter()
+            .collect(),
+        ),
+        build: None,
+        source,
+    }
+}
 
 /// 读三级配置并合并。返回 `(合并结果, 告警)`：
 ///
@@ -325,6 +354,16 @@ pub fn parse_toml(text: &str) -> Result<(Vec<LaunchConfig>, Vec<String>), String
             ) {
                 continue;
             }
+            // 兼容文档里的 `[config.args]`：它是 adapter 参数表，不是 DAP 的
+            // `args: [..]` 程序参数。展开到顶层；若 `args` 是数组则保持原样。
+            if key == "args" {
+                if let Some(inner) = val.as_table() {
+                    for (k, v) in inner {
+                        args.insert(k.clone(), toml_to_json(v));
+                    }
+                    continue;
+                }
+            }
             args.insert(key.clone(), toml_to_json(val));
         }
         out.push(LaunchConfig {
@@ -337,6 +376,43 @@ pub fn parse_toml(text: &str) -> Result<(Vec<LaunchConfig>, Vec<String>), String
             source: Source::Toml,
         });
     }
+
+    if let Some(list) = value
+        .get("compound")
+        .or_else(|| value.get("compounds"))
+        .and_then(|v| v.as_array())
+    {
+        for (i, item) in list.iter().enumerate() {
+            let Some(table) = item.as_table() else {
+                warnings.push(format!("launch.toml: 第 {} 个 compound 不是表", i + 1));
+                continue;
+            };
+            let Some(name) = table.get("name").and_then(|v| v.as_str()) else {
+                warnings.push(format!("launch.toml: 第 {} 个 compound 缺 `name`", i + 1));
+                continue;
+            };
+            let Some(configurations) = table.get("configurations").and_then(|v| v.as_array())
+            else {
+                warnings.push(format!("compound {name:?}: 缺 `configurations` 数组"));
+                continue;
+            };
+            let mut names = Vec::new();
+            for value in configurations {
+                match value.as_str() {
+                    Some(name) if !name.is_empty() => names.push(name.to_string()),
+                    _ => warnings.push(format!(
+                        "compound {name:?}: `configurations` 只能是非空字符串"
+                    )),
+                }
+            }
+            if names.is_empty() {
+                warnings.push(format!("compound {name:?}: 没有可启动的配置"));
+                continue;
+            }
+            out.push(compound_config(name.to_string(), &names, Source::Compound));
+        }
+    }
+
     Ok((out, warnings))
 }
 
@@ -360,7 +436,8 @@ fn toml_to_json(v: &toml::Value) -> Value {
 
 // ============================ launch.json ============================
 
-/// VS Code 子集：顶层 `{ "configurations": [ … ] }`；遇到 `compounds`/`inputs` 直接拒绝。
+/// VS Code 子集：顶层 `{ "configurations": [ … ], "compounds": [ … ] }`；
+/// `inputs` 仍明确拒绝。
 pub fn parse_json(text: &str) -> Result<(Vec<LaunchConfig>, Vec<String>), String> {
     // VS Code 允许注释与尾逗号；先剥掉行注释再解析（JSONC 的最小支持）
     let stripped = strip_json_comments(text);
@@ -443,6 +520,39 @@ pub fn parse_json(text: &str) -> Result<(Vec<LaunchConfig>, Vec<String>), String
             source: Source::Json,
         });
     }
+
+    if let Some(list) = obj.get("compounds").and_then(|v| v.as_array()) {
+        for (i, item) in list.iter().enumerate() {
+            let Some(table) = item.as_object() else {
+                warnings.push(format!("launch.json: 第 {} 个 compound 不是对象", i + 1));
+                continue;
+            };
+            let Some(name) = table.get("name").and_then(|v| v.as_str()) else {
+                warnings.push(format!("launch.json: 第 {} 个 compound 缺 `name`", i + 1));
+                continue;
+            };
+            let Some(configurations) = table.get("configurations").and_then(|v| v.as_array())
+            else {
+                warnings.push(format!("compound {name:?}: 缺 `configurations` 数组"));
+                continue;
+            };
+            let mut names = Vec::new();
+            for value in configurations {
+                match value.as_str() {
+                    Some(name) if !name.is_empty() => names.push(name.to_string()),
+                    _ => warnings.push(format!(
+                        "compound {name:?}: `configurations` 只能是非空字符串"
+                    )),
+                }
+            }
+            if names.is_empty() {
+                warnings.push(format!("compound {name:?}: 没有可启动的配置"));
+                continue;
+            }
+            out.push(compound_config(name.to_string(), &names, Source::Compound));
+        }
+    }
+
     Ok((out, warnings))
 }
 
@@ -625,6 +735,31 @@ mod tests {
     }
 
     #[test]
+    fn toml_flattens_config_args_table() {
+        let (cfgs, warns) = parse_toml(
+            r#"
+            [[config]]
+            name = "run"
+            language = "rust"
+
+            [config.args]
+            program = "${workspaceFolder}/target/debug/app"
+            console = "integratedTerminal"
+            runInTerminal = true
+            args = ["--flag"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(warns.len(), 0);
+        let c = &cfgs[0];
+        assert_eq!(c.args["program"], "${workspaceFolder}/target/debug/app");
+        assert_eq!(c.args["console"], "integratedTerminal");
+        assert_eq!(c.args["runInTerminal"], true);
+        assert_eq!(c.args["args"][0], "--flag");
+        assert!(c.args.get("args_table").is_none(), "不应产生额外键");
+    }
+
+    #[test]
     fn toml_rejects_unknown_request_and_unsupported_keys() {
         let (cfgs, warns) = parse_toml(
             r#"
@@ -645,9 +780,27 @@ mod tests {
     }
 
     #[test]
-    fn toml_top_level_compounds_is_hard_error() {
-        let err = parse_toml("compounds = []\n").unwrap_err();
-        assert!(err.contains("compounds"), "{err}");
+    fn toml_parses_compounds() {
+        let (cfgs, warns) = parse_toml(
+            r#"
+            [[config]]
+            name = "server"
+
+            [[config]]
+            name = "worker"
+
+            [[compound]]
+            name = "both"
+            configurations = ["server", "worker"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(warns.len(), 0);
+        let c = cfgs.iter().find(|c| c.name == "both").unwrap();
+        assert_eq!(c.source, Source::Compound);
+        assert_eq!(c.request, "compound");
+        assert_eq!(c.args["configurations"][0], "server");
+        assert_eq!(c.args["configurations"][1], "worker");
     }
 
     // ── launch.json ──
@@ -693,9 +846,24 @@ mod tests {
     }
 
     #[test]
-    fn json_compounds_is_hard_error() {
-        let err = parse_json(r#"{"compounds":[],"configurations":[]}"#).unwrap_err();
-        assert!(err.contains("compounds"), "{err}");
+    fn json_parses_compounds() {
+        let (cfgs, warns) = parse_json(
+            r#"{
+              "configurations": [
+                {"type": "lldb-dap", "request": "launch", "name": "server", "program": "s"},
+                {"type": "lldb-dap", "request": "launch", "name": "worker", "program": "w"}
+              ],
+              "compounds": [
+                {"name": "both", "configurations": ["server", "worker"]}
+              ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(warns.len(), 0);
+        let c = cfgs.iter().find(|c| c.name == "both").unwrap();
+        assert_eq!(c.source, Source::Compound);
+        assert_eq!(c.args["configurations"][0], "server");
+        assert_eq!(c.args["configurations"][1], "worker");
     }
 
     #[test]

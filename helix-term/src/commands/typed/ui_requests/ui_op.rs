@@ -58,6 +58,10 @@ pub(crate) enum UiOp {
     FocusPanel {
         id: u64,
     },
+    SetPanelDebugKeys {
+        id: u64,
+        enabled: bool,
+    },
     SetReadonly {
         on: bool,
         all: bool,
@@ -253,6 +257,13 @@ impl UiOp {
             UiOp::FocusPanel { id } => {
                 if !compositor.focus_panel_by_id(editor, id, js.as_deref_mut()) {
                     editor.set_error("focus_panel: 没有这个面板");
+                }
+            }
+            UiOp::SetPanelDebugKeys { id, enabled } => {
+                if let Some(panel) = compositor.find_panel_mut(id) {
+                    panel.set_debug_keys(enabled);
+                } else {
+                    editor.set_error(format!("set_debug_keys: no panel with id {id}"));
                 }
             }
             UiOp::MovePanel { id, side } => {

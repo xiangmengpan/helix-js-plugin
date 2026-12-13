@@ -15,6 +15,12 @@ pub(crate) fn handle_open_terminal(
         size,
         at,
         owner,
+        embed,
+        top,
+        // pty 已在 JS 侧按这些字段 spawn；UI 侧只负责布局/挂载。
+        argv: _,
+        cwd: _,
+        env: _,
     }: OpenTerminalReq,
 ) -> anyhow::Result<()> {
     // side 已在 JS 侧白名单校验，此处仅防御性映射（与 OpenPanel 同款）；
@@ -48,6 +54,19 @@ pub(crate) fn handle_open_terminal(
         Some(host) => host.emit_term_open(pty_id, &cmd),
         None => helix_js::emit_term_open(pty_id, &cmd),
     }
+    if let Some(panel_id) = embed {
+        job::dispatch_blocking(move |editor, compositor, _js| {
+            let Some(panel) = compositor.find_panel_mut(panel_id) else {
+                // panel 已关/被替换：terminal 在这里 drop，Drop 会 kill pty，不留孤儿。
+                editor.set_error(format!(
+                    "open_terminal: panel {panel_id} not found; terminal closed"
+                ));
+                return;
+            };
+            panel.attach_terminal(terminal, top);
+        });
+        return Ok(());
+    }
     job::dispatch_blocking(move |_editor, compositor, mut _js| {
         // 布局树：终端成为叶子
         use crate::ui::layout::SplitDir;
@@ -71,14 +90,23 @@ pub(crate) fn handle_open_terminal(
     Ok(())
 }
 
+pub(crate) fn handle_term_show(
+    TermShowReq { view_id, visible }: TermShowReq,
+) -> anyhow::Result<()> {
+    job::dispatch_blocking(move |_editor, compositor, _js| {
+        if let Some(panel) = compositor.find_panel_with_terminal_mut(view_id) {
+            panel.show_terminal(view_id, visible);
+        }
+    });
+    Ok(())
+}
+
 pub(crate) fn handle_term_mode(TermModeReq { view_id, mode }: TermModeReq) -> anyhow::Result<()> {
     let Some(tm) = crate::ui::plugin_terminal::TermMode::from_str(&mode) else {
         bail!("set_terminal_mode: unknown mode '{mode}'");
     };
     job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        if let Some(term) = compositor
-            .find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| t.view_id() == view_id)
-        {
+        if let Some(term) = compositor.find_terminal_mut(view_id) {
             term.set_mode(tm);
             // Floating：叶子浮动到视口中央浮窗（最上层）；其他模式取消浮动
             let leaf_id = compositor
@@ -99,6 +127,14 @@ pub(crate) fn handle_term_mode(TermModeReq { view_id, mode }: TermModeReq) -> an
 
 pub(crate) fn handle_term_close(TermCloseReq { view_id }: TermCloseReq) -> anyhow::Result<()> {
     job::dispatch_blocking(move |_editor, compositor, mut _js| {
+        // 嵌入终端没有独立 layout leaf：从 panel 摘掉，Drop 回收 pty。
+        if let Some(panel) = compositor.find_panel_with_terminal_mut(view_id) {
+            // 显式 drop：先回收 pty，再做布局缓存同步。
+            drop(panel.detach_terminal(view_id));
+            compositor.set_layout_change_kind("close");
+            compositor.sync_layout_cache(_js);
+            return;
+        }
         if let Some(id) = compositor
             .layout_tree()
             .find_leaf_id::<crate::ui::plugin_terminal::PluginTerminal>(|t| t.view_id() == view_id)
@@ -116,9 +152,7 @@ pub(crate) fn handle_term_close(TermCloseReq { view_id }: TermCloseReq) -> anyho
 
 pub(crate) fn handle_term_clear(TermClearReq { view_id }: TermClearReq) -> anyhow::Result<()> {
     job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        if let Some(term) = compositor
-            .find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| t.view_id() == view_id)
-        {
+        if let Some(term) = compositor.find_terminal_mut(view_id) {
             term.clear();
         }
     });
@@ -127,9 +161,7 @@ pub(crate) fn handle_term_clear(TermClearReq { view_id }: TermClearReq) -> anyho
 
 pub(crate) fn handle_term_save(TermSaveReq { view_id, path }: TermSaveReq) -> anyhow::Result<()> {
     job::dispatch_blocking(move |editor, compositor, mut _js| {
-        let Some(term) = compositor
-            .find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| t.view_id() == view_id)
-        else {
+        let Some(term) = compositor.find_terminal_mut(view_id) else {
             editor.set_error(format!("term_save: no terminal with view_id {view_id}"));
             return;
         };
@@ -160,9 +192,7 @@ pub(crate) fn handle_term_resize(
     TermResizeReq { view_id, size }: TermResizeReq,
 ) -> anyhow::Result<()> {
     job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        if let Some(term) = compositor
-            .find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| t.view_id() == view_id)
-        {
+        if let Some(term) = compositor.find_terminal_mut(view_id) {
             term.set_size(size);
         }
     });
@@ -177,9 +207,16 @@ pub(crate) fn handle_term_feed(TermFeedReq { view_id, chunk }: TermFeedReq) -> a
     // **不能**跨进来。所以 `term-title`(在 `feed` 里发)永久走 legacy 隐式解析:
     // 这不是"还没做",是这条边界的存在理由。
     job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        if let Some(terminal) = compositor.find_where::<PluginTerminal>(|t| t.view_id() == view_id)
-        {
+        let hidden = compositor
+            .find_panel_with_terminal_mut(view_id)
+            .is_some_and(|panel| !panel.terminal_visible_for(view_id));
+        if let Some(terminal) = compositor.find_terminal_mut(view_id) {
             terminal.feed(&chunk);
+        }
+        // 隐藏的嵌入终端有输出 ⇒ 可能有 prompt/报错在等用户；通知 dapui 切回。
+        // 普通终端叶子/已可见终端不发，避免事件噪声。
+        if hidden {
+            helix_js::emit_term_activity(view_id);
         }
     });
     Ok(())

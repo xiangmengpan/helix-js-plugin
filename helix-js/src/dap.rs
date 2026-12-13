@@ -7,7 +7,7 @@
 //! | 同步快照 | `sessions()` `configs()` `list_breakpoints()` | 读宿主缓存（`cache_dap_*` 写入），零 IO |
 //! | 动作/查询 | 其余（Promise） | `JsPromise::new_pending` → `DapRequest` 入队 → helix-term 派发 →
 //! |            |                  | 回来时 `resolve()` 兑现 |
-//! | 事件 | 9 个 `dap-*` | `emit_event()` 调 JS handler（payload 为 JSON 对象） |
+//! | 事件 | 15 个 `dap-*` | `emit_event()` 调 JS handler（payload 为 JSON 对象） |
 //!
 //! **为什么请求要入队而不是直接调**：`helix-js` 不认识 `Editor`/`Registry`；能 await 且有
 //! `&mut Editor` 的地方只有 helix-term 的事件循环。所以这里只做"校验 + 挂起 Promise + 入队"，
@@ -320,6 +320,25 @@ pub(crate) fn js_dap_switch_session(
     let mut params = serde_json::Map::new();
     params.insert("id".into(), Value::from(n as u64));
     Ok(enqueue(ctx, "switch_session", Value::Object(params)))
+}
+
+/// `helix.dap.switch_frame(frameId)` → 把活动线程的 active frame 切到指定栈帧（纯本地状态）。
+pub(crate) fn js_dap_switch_frame(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let api = "helix.dap.switch_frame";
+    let v = args.first().cloned().unwrap_or(JsValue::undefined());
+    if v.is_null_or_undefined() {
+        return Err(crate::js_err(format!("{api}: 'frame' is required")));
+    }
+    let n: f64 = v
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err(format!("{api}: 'frame' must be a number")))?;
+    let mut params = serde_json::Map::new();
+    params.insert("frame".into(), Value::from(n as u64));
+    Ok(enqueue(ctx, "switch_frame", Value::Object(params)))
 }
 
 pub(crate) fn js_dap_restart(
@@ -1168,7 +1187,7 @@ pub fn resolve(st: &crate::host::HostState, id: u64, outcome: DapOutcome) -> Res
 // ============================ 事件 ============================
 
 /// 9 个 DAP 事件名（白名单见 `commands.rs`，文档门禁见 `docs/plugin-api.md`）。
-pub const EVENTS: [&str; 14] = [
+pub const EVENTS: [&str; 15] = [
     "dap-session",
     "dap-stopped",
     "dap-continued",
@@ -1183,6 +1202,7 @@ pub const EVENTS: [&str; 14] = [
     "dap-process",
     "dap-module",
     "dap-loaded-source",
+    "dap-run-in-terminal",
 ];
 
 /// 发一个 DAP 事件：payload 是**一个 JSON 对象**（扁平字段，见 d.ts）。
@@ -1303,6 +1323,25 @@ mod tests {
             format!("{:?}", Some(PromiseState::Pending)),
             "Promise 必须处于 pending（由 helix-term 兑现）"
         );
+    }
+
+    #[test]
+    fn reply_run_in_terminal_queues_result() {
+        let st = crate::host::state_handle_or_init();
+        let _ = take_requests(&st);
+        eval(
+            r#"helix.dap.reply_run_in_terminal(3, 42, { process_id: 99, shell_process_id: 100 });"#,
+        )
+        .expect("合法回复不抛");
+        let reqs = take_requests(&st);
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0].kind, "reply_run_in_terminal");
+        assert_eq!(reqs[0].params["id"], 3);
+        assert_eq!(reqs[0].params["seq"], 42);
+        assert_eq!(reqs[0].params["process_id"], 99);
+        assert_eq!(reqs[0].params["shell_process_id"], 100);
+        assert!(eval(r#"helix.dap.reply_run_in_terminal(3, 42, { process_id: -1 });"#).is_err());
+        assert!(eval(r#"helix.dap.reply_run_in_terminal(3, 42, {});"#).is_ok());
     }
 
     #[test]
@@ -1521,4 +1560,55 @@ mod tests {
         assert_eq!(reqs[2].kind, "terminate_threads");
         assert_eq!(reqs[2].params["threads"], serde_json::json!([1, 2]));
     }
+}
+
+/// `reply_run_in_terminal(id, seq, { process_id?, shell_process_id?, error? })`
+///
+/// dapui 收到 `dap-run-in-terminal` 后，用内嵌终端 spawn 完再回 adapter。
+pub(crate) fn js_dap_reply_run_in_terminal(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.reply_run_in_terminal";
+    let public: u64 = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err(format!("{API}: 'id' must be a number")))?;
+    let seq: u64 = args
+        .get(1)
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err(format!("{API}: 'seq' must be a number")))?;
+    let Some(result) = args.get(2).and_then(JsValue::as_object) else {
+        return Err(crate::js_err(format!("{API}: result object required")));
+    };
+    let mut params = serde_json::Map::new();
+    params.insert("id".into(), Value::from(public));
+    params.insert("seq".into(), Value::from(seq));
+    for key in ["process_id", "shell_process_id"] {
+        let v = result.get(JsString::from(key), ctx)?;
+        if !v.is_null_or_undefined() {
+            let n: f64 = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{API}: '{key}' must be a number")))?;
+            if !n.is_finite() || n < 0.0 || n > u32::MAX as f64 || n.fract() != 0.0 {
+                return Err(crate::js_err(format!("{API}: '{key}' must be a u32")));
+            }
+            params.insert(key.into(), Value::from(n as u32));
+        }
+    }
+    let error = result.get(JsString::from("error"), ctx)?;
+    if !error.is_null_or_undefined() {
+        let msg: String = error
+            .try_js_into(ctx)
+            .map_err(|_| crate::js_err(format!("{API}: 'error' must be a string")))?;
+        params.insert("error".into(), Value::from(msg));
+    }
+    Ok(enqueue(
+        ctx,
+        "reply_run_in_terminal",
+        Value::Object(params),
+    ))
 }

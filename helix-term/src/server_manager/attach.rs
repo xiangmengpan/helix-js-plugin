@@ -247,6 +247,7 @@ pub(crate) fn apply(conf: &mut Configuration, atts: &[Attachment]) -> Report {
                     command,
                     args,
                     port_arg: None,
+                    default_console: None,
                     templates: vec![DebugTemplate {
                         name: "launch".to_string(),
                         request: "launch".to_string(),

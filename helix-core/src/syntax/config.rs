@@ -494,6 +494,11 @@ pub struct DebugAdapterConfig {
     #[serde(default)]
     pub args: Vec<String>,
     pub port_arg: Option<String>,
+    /// 默认的 DAP `console`（`internalConsole` / `integratedTerminal` /
+    /// `externalTerminal`）。launch 配置显式写 `console` 时优先用配置值。
+    /// 目前 lldb-dap 还额外把 integratedTerminal 换算成 legacy `runInTerminal`。
+    #[serde(default)]
+    pub default_console: Option<String>,
     pub templates: Vec<DebugTemplate>,
     #[serde(default)]
     pub quirks: DebuggerQuirks,
@@ -652,4 +657,24 @@ where
 
 fn default_timeout() -> u64 {
     20
+}
+
+#[cfg(test)]
+mod debugger_config_tests {
+    use super::DebugAdapterConfig;
+
+    #[test]
+    fn default_console_uses_kebab_case() {
+        let cfg: DebugAdapterConfig = toml::from_str(
+            r#"
+            name = "lldb-dap"
+            transport = "stdio"
+            command = "lldb-dap"
+            default-console = "integratedTerminal"
+            templates = []
+            "#,
+        )
+        .expect("languages.toml debugger 配置应能解析");
+        assert_eq!(cfg.default_console.as_deref(), Some("integratedTerminal"));
+    }
 }
