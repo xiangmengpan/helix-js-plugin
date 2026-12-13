@@ -390,6 +390,35 @@ pub(crate) fn hints_with_prefix_en(
     None
 }
 
+/// 当前焦点是否在 dapui 面板（tree / bottom）。
+///
+/// 调试单键（`dap_keymap()`）只在**这个焦点**下生效：编辑器聚焦时完全不抢
+/// `n/c/p/r/...`。焦点由 `Compositor` 在每次按键分发前/每帧渲染时同步到
+/// [`Editor::debug_panel_focus`](helix_view::editor::Editor::debug_panel_focus)。
+pub fn is_dapui_scope(scope: Option<&str>) -> bool {
+    matches!(scope, Some("dapui") | Some("dapui.bottom"))
+}
+
+/// 编辑器聚焦、但调试会话处于暂停时，状态栏/提示行使用的**精简键表**。
+///
+/// 只列全局键（F 键 + `space G`），避免提示里出现"按了却没反应"的 `n/s/o`
+/// （那些键现在要聚焦 dapui 才生效）。
+pub fn debug_global_hints() -> Vec<(String, String)> {
+    [
+        ("F5", "start / continue"),
+        ("F9", "toggle breakpoint"),
+        ("F10", "step over"),
+        ("F11", "step in"),
+        ("S-F11", "step out"),
+        ("S-F10", "step back"),
+        ("F6", "focus dapui (n/s/o there)"),
+        ("space G", "debug menu"),
+    ]
+    .iter()
+    .map(|(k, d)| (k.to_string(), d.to_string()))
+    .collect()
+}
+
 /// 平级模式的键位表（**唯一来源**）：内置提示与 `helix.pane_mode.keymap()` 都从这里取。
 pub fn pane_hints(
     mode: PaneMode,
@@ -878,6 +907,23 @@ mod tests {
         assert_eq!(
             badges_with_terminal(PaneMode::Pane, false, true),
             "TERM│PANE"
+        );
+    }
+
+    /// dapui 焦点判定 + 编辑器聚焦时的精简调试提示。
+    #[test]
+    fn dapui_focus_and_global_debug_hints() {
+        assert!(is_dapui_scope(Some("dapui")));
+        assert!(is_dapui_scope(Some("dapui.bottom")));
+        assert!(!is_dapui_scope(Some("filetree")));
+        assert!(!is_dapui_scope(None));
+
+        let entries = debug_global_hints();
+        assert!(entries.iter().any(|(k, _)| k == "F10"), "应列出全局单步键");
+        assert!(entries.iter().any(|(k, _)| k == "space G"), "应指回菜单");
+        assert!(
+            !entries.iter().any(|(k, _)| k == "n"),
+            "n 只在 dapui 聚焦时生效，不能出现在全局提示里"
         );
     }
 

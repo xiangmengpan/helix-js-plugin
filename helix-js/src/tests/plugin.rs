@@ -696,6 +696,46 @@ fn plugin_reload() {
     let _ = take_ui_requests(); // 清 reload_all 入队的 ClosePanel
 }
 
+/// 插件私有模块（`./lib/*.js`）：归属父插件；`:plugin-reload <name>` 要重读磁盘，
+/// 不能因为 SCRIPT_EXPORTS 缓存继续用旧模块。
+#[test]
+fn lib_module_reloads_with_owning_plugin() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("demo/plugin.js");
+    let util = dir.path().join("demo/lib/util.js");
+    std::fs::create_dir_all(util.parent().unwrap()).unwrap();
+    std::fs::write(
+        &plugin,
+        r#"
+        helix.plugin("demo", { deps: [], permissions: {} });
+        const lib = helix.load("./lib/util.js");
+        helix.register_command("lib-val", () => helix.echo(lib.value));
+        "#,
+    )
+    .unwrap();
+    std::fs::write(&util, r#"helix.export({ value: "v1" });"#).unwrap();
+
+    let st = crate::host::state_handle_or_init();
+    let src = std::fs::read_to_string(&plugin).unwrap();
+    load_script_named(&st, plugin.to_str().unwrap(), &src).unwrap();
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    crate::host::with_state_or_init(|st| run_command(st, "lib-val", &ctx)).unwrap();
+    assert_eq!(take_messages(), vec!["v1"]);
+
+    std::fs::write(&util, r#"helix.export({ value: "v2" });"#).unwrap();
+    crate::host::with_state_or_init(|st| reload_one(st, "demo")).unwrap();
+    crate::host::with_state_or_init(|st| run_command(st, "lib-val", &ctx)).unwrap();
+    assert_eq!(take_messages(), vec!["v2"]);
+}
+
 /// 热重载不继承旧装饰:reload_all 在 reset 后 push 全局 Clear(doc: None),
 /// 使 term 侧已应用的旧装饰在下一帧被清空。
 #[test]
@@ -787,6 +827,55 @@ fn reload_keeps_plugins_with_deps_and_hooks() {
         "filetree 命令 reload 后仍可用"
     );
     assert_eq!(take_messages(), vec!["ft-ok"]);
+    let _ = take_ui_requests();
+}
+
+#[test]
+fn reload_init_first_avoids_double_loading_plugins() {
+    // 回归：init.js 记录顺序在插件之后。reload_all 原来先单独 eval 插件、最后再跑
+    // init.js；init.js 内的 safe_load 再次 helix.load 同一插件 ⇒ provider 已注册。
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().to_path_buf();
+    std::mem::forget(dir);
+    set_plugins_dir(d.clone());
+    std::fs::create_dir_all(d.join("provider-demo")).unwrap();
+    std::fs::write(
+        d.join("provider-demo/plugin.js"),
+        r#"
+        helix.plugin("provider-demo", { deps: [], permissions: {} });
+        helix.content.register_provider({
+            id: "provider-demo",
+            title: "Demo",
+            kind: "custom",
+            command: "provider-demo-open",
+        });
+        "#,
+    )
+    .unwrap();
+    let init_path = d.join("init.js");
+    let init_src = r#"
+        function safe_load(p) {
+            try { return helix.load(p); }
+            catch (e) { helix.log("error", "safe_load: " + e); }
+        }
+        safe_load("provider-demo");
+    "#;
+    std::fs::write(&init_path, init_src).unwrap();
+    let init_abs = init_path.display().to_string();
+    let st = crate::host::state_handle_or_init();
+    load_script_named(&st, &init_abs, init_src).unwrap();
+    let _ = take_messages();
+    let _ = take_ui_requests();
+    crate::log::clear();
+
+    crate::host::with_state_or_init(reload_all).unwrap();
+    let logs = crate::log::format_all();
+    assert!(
+        !logs.contains("already registered"),
+        "reload 不应二次加载 init.js 已加载的插件:\n{logs}"
+    );
     let _ = take_ui_requests();
 }
 
@@ -1830,13 +1919,11 @@ fn real_statusline_layout_is_config_driven() {
 /// ① 加载不抛；② 注册了 `dap` 状态栏段；③ 注册了 3 个命令；④ 快照为空时段函数返回 null。
 #[test]
 fn real_dapui_plugin_loads_in_engine() {
-    let src = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../plugins/dapui/plugin.js"
-    ))
-    .expect("仓库里的真实 dapui 插件应可读");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../plugins/dapui/plugin.js");
+    let src = std::fs::read_to_string(path).expect("仓库里的真实 dapui 插件应可读");
     let mut host = crate::host::JsHost::new();
-    host.load_script_named("dapui/plugin.js", &src)
+    // 用绝对路径：plugin.js 里的 `helix.load("./lib/…")` 相对**当前脚本目录**解析。
+    host.load_script_named(path, &src)
         .expect("dapui 应能在 boa 里加载（语法/API 都要对）");
 
     // ① 命令注册了（名字与插件里一致）

@@ -455,6 +455,35 @@ fn split_right_panel(app: &mut Application) {
     );
 }
 
+/// Pane 模式进入**插件面板**后自动退出：否则 `n` 会被当成 split，
+/// dapui/filetree 自己的键位永远收不到。
+#[tokio::test(flavor = "multi_thread")]
+async fn pane_mode_exits_when_focusing_plugin_panel() -> anyhow::Result<()> {
+    let mut app = AppBuilder::new().build()?;
+    app.compositor.split_leaf_with_ratio(
+        SplitDir::H,
+        false,
+        40,
+        Box::new(
+            PluginPanel::new(1, PanelSide::Right, false)
+                .with_scope(Some("dapui.bottom".to_string())),
+        ),
+        None,
+    );
+
+    // 面板打开时是 active；先回编辑器，再切回面板。
+    pump(&mut app, "<C-p>h").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
+    pump(&mut app, "l").await?;
+    assert_eq!(app.compositor.layout_tree().active(), 1, "l → 插件面板");
+    assert_eq!(
+        app.compositor.pane_mode(),
+        PaneMode::Normal,
+        "进入插件面板后应退出 Pane，让 n/s/o 等面板键生效"
+    );
+    Ok(())
+}
+
 /// Pane 模式:`hjkl` 聚焦(与旧 C-w 语义一致),且操作后仍在模式内
 #[tokio::test(flavor = "multi_thread")]
 async fn pane_mode_focus_and_stays_in_mode() -> anyhow::Result<()> {

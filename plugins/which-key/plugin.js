@@ -22,13 +22,13 @@ helix.define_config("which-key", {
     type: "enum",
     default: "popup",
     options: ["popup", "box", "line", "status", "hintline"],
-    doc: "popup=居中浮层+分页(默认,LazyVim 风格) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏 / hintline=状态栏上方常驻提示行",
+    doc: "popup=居中浮层+分页(默认,LazyVim 风格) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏 / hintline=状态栏上方临时覆盖一行（不预留布局）",
   },
   debug_workspace_mode: {
     type: "enum",
-    default: "hintline",
-    options: ["popup", "box", "line", "status", "hintline"],
-    doc: "在 debug 工作区里强制使用的提示形态（默认 hintline：状态栏上方常驻一行，不盖编辑器）",
+    default: "off",
+    options: ["popup", "box", "line", "status", "hintline", "off"],
+    doc: "在 debug 工作区里强制使用的提示形态（默认 off：完全不提示；status=只 echo 状态栏）",
   },
   max_lines: { type: "number", default: 18, doc: "box 模式最多几行(0=不限);popup 模式不截断（分页显示全部）" },
   popup_width: { type: "number", default: 98, doc: "popup 模式浮层总宽度上限(含边框)；会 clamp 到视口" },
@@ -68,9 +68,9 @@ helix.define_config("which-key", {
   //   full   = 按上面 `mode` 的形态画（默认；和前缀菜单一致）
   on_debug_hint: {
     type: "enum",
-    default: "status",
+    default: "off",
     options: ["off", "status", "full"],
-    doc: "调试命中时那行键位提示的形态：off 不显示 / status 只写状态栏 / full 按 mode 画",
+    doc: "调试命中时那行键位提示的形态：off 不显示（默认，键位在面板 footer） / status 只写状态栏 / full 按 mode 画",
   },
 });
 // cfg 每次 render 读取(config-reload 后即时生效)。
@@ -82,7 +82,7 @@ const DEFAULT_CFG = {
   show_docs: true,
   avoid_panels: true,
   mode: "popup",
-  debug_workspace_mode: "hintline",
+  debug_workspace_mode: "off",
   max_lines: 18,
   popup_width: 98,
   popup_height: 18,
@@ -93,7 +93,7 @@ const DEFAULT_CFG = {
   sort_by_frecency: true,
   keys_help_command: ":keys",
   show_scope_keys: true,
-  on_debug_hint: "status",
+  on_debug_hint: "off",
 };
 
 // 一次 render 只取一次配置/频率/面板几何（这几个都是跨边界调用，热路径上很贵）。
@@ -314,7 +314,7 @@ function in_debug_workspace() {
     return { text: key_bar(lines, 24), position: last_bar_position };
   }
 
-  /** hintline：核心状态栏上方的常驻一行；不 echo，不画浮层。 */
+  /** hintline：状态栏上方的一行覆盖提示；不 echo、不画浮层、也不预留布局行。 */
   function emit_hintline(title, lines) {
     // title 由核心 Info 渲染时补 `title ▸`；这里只给按键。
     return { text: key_bar(lines, 999), position: "hintline" };
@@ -759,18 +759,24 @@ function in_debug_workspace() {
             : helix.el("text", row_spans(entry)),
         );
         const innerW = Math.max(1, w - 2);
+        const page = `${popup_view.page + 1}/${pages}`;
         let footer;
         if (pages > 1) {
-          const full = `${popup_view.page + 1}/${pages}  C-f/C-b 翻页 · Esc 关闭`;
-          const compact = `${popup_view.page + 1}/${pages} · C-f/C-b · Esc`;
+          const full = tr(
+            cfg,
+            `${page}  C-f/C-b 翻页 · Esc 关闭`,
+            `${page}  C-f/C-b page · Esc close`,
+          );
+          const compact = `${page} · C-f/C-b · Esc`;
           footer =
             display_width(full) <= innerW
               ? full
               : display_width(compact) <= innerW
                 ? compact
-                : `${popup_view.page + 1}/${pages}`;
+                : page;
         } else {
-          footer = display_width("Esc 关闭") <= innerW ? "Esc 关闭" : "Esc";
+          const close = tr(cfg, "Esc 关闭", "Esc close");
+          footer = display_width(close) <= innerW ? close : "Esc";
         }
         // body 不满一页时补空行：footer 固定在浮层最后一行，不能跟着内容上移。
         while (children.length < popup_view.page_size) {
@@ -924,8 +930,11 @@ function in_debug_workspace() {
 
   function render_impl(ctx) {
     const cfg = current_cfg();
-    // debug 工作区：右侧 dapui + 底部 Console 已占掉大半屏，前缀菜单的 popup
-    // 一定会盖住代码/dapui；这里自动降级成 status（默认），完整表仍可 `?`/`:keys`。
+    // debug 工作区：默认只 echo 到状态栏（零额外行）；`off` = 连前缀菜单都不提示。
+    if (in_debug_workspace() && cfg.debug_workspace_mode === "off") {
+      close_popup_view();
+      return { hide: true };
+    }
     if (in_debug_workspace() && cfg.debug_workspace_mode) {
       cfg.mode = cfg.debug_workspace_mode;
     }
@@ -956,7 +965,7 @@ function in_debug_workspace() {
             const zh = zh_cn ? CN["dap " + e.keys] || CN[e.keys] : null;
             return e.keys + (zh ? "  " + zh : e.doc ? "  " + e.doc : "");
           });
-          // debug 工作区常驻 hintline：暂停提示也放那行，不抢状态栏。
+          // debug 工作区选了 hintline：暂停提示也走那一行（覆盖，不抢状态栏、不预留布局）。
           if (in_debug_workspace() && cfg.debug_workspace_mode === "hintline") {
             return emit_hintline("Debug", lines);
           }

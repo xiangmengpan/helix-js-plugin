@@ -16,6 +16,11 @@ use termina::event::{Event, KeyEvent};
 use super::*;
 use helix_term::application::Application;
 
+/// Pane 模式是 `input_router` 里的全局镜像；`:keys` 会据此选择 pane 表。
+/// 并行测试里 `which_key_cw_shows_pane_hints` 会短暂进入 Pane，串行化这两条，
+/// 避免 `:keys` 用例看到别的用例留下的 Pane 状态。
+static PANE_MODE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// 送一串宏，等事件循环空闲（带超时：挂住就失败，不拖测试套件）
 async fn feed(app: &mut Application, macro_str: &str) -> anyhow::Result<()> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -79,6 +84,8 @@ async fn which_key_window_menu_uses_prefixed_chinese() -> anyhow::Result<()> {
 /// 不再显示旧的 Window 菜单。
 #[tokio::test(flavor = "multi_thread")]
 async fn which_key_cw_shows_pane_hints() -> anyhow::Result<()> {
+    let _pane = PANE_MODE_LOCK.lock().await;
+    helix_term::input_router::set_current_pane_mode(helix_term::compositor::PaneMode::Normal);
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("wk-pane.txt");
     std::fs::write(&file, "x\n")?;
@@ -152,6 +159,9 @@ async fn keys_buffer_shows_plugin_scope_section() -> anyhow::Result<()> {
 /// `:keys` 是 picker 浮窗：可过滤，Enter 只复制键序列，不再打开 help buffer。
 #[tokio::test(flavor = "multi_thread")]
 async fn keys_picker_filters_and_copies_key() -> anyhow::Result<()> {
+    let _pane = PANE_MODE_LOCK.lock().await;
+    // 旧宿主/失败用例可能把这个全局镜像留在 Pane；先归零，保证看的是普通模式表。
+    helix_term::input_router::set_current_pane_mode(helix_term::compositor::PaneMode::Normal);
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("kp1.txt");
     std::fs::write(&file, "x\n")?;
@@ -176,8 +186,12 @@ async fn keys_picker_filters_and_copies_key() -> anyhow::Result<()> {
     let screen = super::helpers::render_rows(&mut app, area).join("\n");
     let flat: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(
-        flat.contains("keys") && flat.contains("section") && flat.contains("normal"),
-        "`:keys` 应打开带 section 列的 picker:\n{screen}"
+        flat.contains("key") && flat.contains("──direct──"),
+        "`:keys` 应打开带分组标题的 picker:\n{screen}"
+    );
+    assert!(
+        flat.contains("Goto"),
+        "`:keys` 分组应保留 keymap 里的 Goto 名称:\n{screen}"
     );
 
     // 过滤到插件作用域；picker 的查询走原生输入行。
@@ -187,6 +201,10 @@ async fn keys_picker_filters_and_copies_key() -> anyhow::Result<()> {
     assert!(
         flat.contains("picker-scope-description") && !flat.contains("filepicker"),
         "过滤后只应剩作用域条目:\n{screen}"
+    );
+    assert!(
+        flat.contains("←插件ks-picker"),
+        "作用域条目应保留插件属主:\n{screen}"
     );
 
     feed(&mut app, "<ret>").await?;
@@ -212,10 +230,51 @@ async fn keys_picker_filters_and_copies_key() -> anyhow::Result<()> {
     let screen = super::helpers::render_rows(&mut app, area).join("\n");
     let flat: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(
-        flat.contains("section") && flat.contains("key"),
+        flat.contains("──direct──") && flat.contains("key"),
         "<space>K 也应打开 picker:\n{screen}"
     );
     feed(&mut app, "<esc>").await?;
+
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// `helix.run_command` 未命中 JS 注册表时回退到核心命令：`keys`（typed）与
+/// `dap_next`（静态）都不能再报 "is not registered"。
+#[tokio::test(flavor = "multi_thread")]
+async fn run_command_falls_back_to_core_commands() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("core-run.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin = dir.path().join("core-run.js");
+    std::fs::write(
+        &plugin,
+        r#"
+        helix.plugin("core-run", { deps: [], permissions: {} });
+        helix.register_command("core-keys", () => { helix.run_command("keys"); });
+        helix.register_command("core-next", () => { helix.run_command("dap_next"); });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    feed(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
+    feed(&mut app, ":core-keys<ret>").await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 40);
+    let screen = super::helpers::render_rows(&mut app, area).join("\n");
+    let flat: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        flat.contains("──direct──") && flat.contains("key"),
+        "`helix.run_command(\"keys\")` 应回退到核心 typed 命令并打开 picker:\n{screen}"
+    );
+    feed(&mut app, "<esc>").await?;
+
+    feed(&mut app, ":core-next<ret>").await?;
+    let screen = super::helpers::render_rows(&mut app, area).join("\n");
+    assert!(
+        !screen.contains("is not registered"),
+        "`helix.run_command(\"dap_next\")` 不应再报未注册:\n{screen}"
+    );
 
     let _ = app.close().await;
     Ok(())

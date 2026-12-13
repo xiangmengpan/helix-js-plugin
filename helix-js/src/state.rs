@@ -480,6 +480,19 @@ pub(crate) fn with_load_stack<T>(st: &HostState, f: impl FnOnce(&mut Vec<String>
     f(&mut st.load_stack.borrow_mut())
 }
 
+/// 当前脚本目录栈：相对 `helix.load("./lib/x.js")` 的解析基准。
+pub(crate) fn push_load_path(st: &HostState, dir: PathBuf) {
+    st.load_paths.borrow_mut().push(dir);
+}
+
+pub(crate) fn pop_load_path(st: &HostState) {
+    st.load_paths.borrow_mut().pop();
+}
+
+pub(crate) fn current_load_path(st: &HostState) -> Option<PathBuf> {
+    st.load_paths.borrow().last().cloned()
+}
+
 pub(crate) fn push_load_root(st: &HostState, root: PathBuf) {
     st.load_roots.borrow_mut().push(root);
 }

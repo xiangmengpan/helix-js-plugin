@@ -40,7 +40,7 @@
 ├── <name>/                      # ← 插件单位。目录名 = 插件名,发布后不改
 │   ├── plugin.js                #   默认入口(可被 plugin.json 的 main 替换)
 │   ├── plugin.json              #   可选静态 manifest(见 §5)
-│   ├── lib/                     #   该插件**私有**模块(仅本插件 require)
+│   ├── lib/                     #   该插件**私有**模块(仅本插件加载)
 │   └── tests/                   #   该插件自己的 node 测试
 ├── lib/                         # 跨插件**共享**库(当前**没有**:图标等已进核心;
 │                                #   真需要时只放这里,别塞进某个插件)
@@ -67,6 +67,8 @@ helix.load("which-key");
 
 - `helix.load("<name>")` —— 名字**不带 `/` 且不带 `.js`** 时,按**插件名**解析 → `<root>/<name>/plugin.js`
 - `helix.load("<path>.js")` —— 带 `.js` 时仍按**文件路径**(后门:一次性脚本、调试)
+- `helix.load("./lib/x.js")` / `../x.js` —— **相对路径按当前加载脚本目录**解析；
+  这是插件私有模块的推荐写法，不受 `:plugin-load /abs/plugin.js` 或 plugin roots 影响
 - 顺序:**根序(自带 → 用户)→ 根内 `init.js` 用户优先**
 
 #### 可选静态 manifest `plugin.json`

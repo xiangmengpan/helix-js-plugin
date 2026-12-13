@@ -883,13 +883,17 @@ fn dap_eval_under_cursor_key(cx: &mut Context) {
 /// `:keys` 的一行。
 #[derive(Debug, Clone)]
 pub(crate) struct KeymapHelpItem {
-    /// `normal` / `pane` / `debug` / 插件作用域名。
+    /// `normal` / `pane` / `debug` / 插件作用域名（只用于过滤，不再单独成列）。
     pub(crate) section: String,
     /// 完整键序列（可直接粘进配置），如 `<space>f`。
     pub(crate) keys: String,
+    /// 显示用键：相对键 + 缩进（分组标题行是 `── x ──`）。
+    pub(crate) display: String,
     pub(crate) doc: String,
     /// 插件属主（`:keys` 里显示为 `←插件 name`）。
     pub(crate) source: Option<String>,
+    /// 分组标题行：可选中，Enter 只复制前缀（没有前缀则无动作）。
+    pub(crate) group: bool,
 }
 
 /// `pane` / `debug` 的提示表会把同说明的键合并成 `h j k l` 或 `p / P / Tab`；
@@ -904,27 +908,198 @@ fn split_grouped_keys(keys: &str) -> Vec<&str> {
         .collect()
 }
 
-fn push_grouped_help(
+fn group_item(section: &str, display: String, keys: String, doc: String) -> KeymapHelpItem {
+    KeymapHelpItem {
+        section: section.to_string(),
+        keys,
+        display,
+        doc,
+        source: None,
+        group: true,
+    }
+}
+
+fn binding_item(
+    section: &str,
+    display: String,
+    keys: String,
+    doc: String,
+    source: Option<String>,
+) -> KeymapHelpItem {
+    KeymapHelpItem {
+        section: section.to_string(),
+        keys,
+        display,
+        doc,
+        source,
+        group: false,
+    }
+}
+
+fn command_help_doc(command: &MappableCommand) -> String {
+    let doc = command.doc();
+    if doc.trim().is_empty() {
+        command.name().to_string()
+    } else {
+        doc.to_string()
+    }
+}
+
+/// 前缀分组的说明：保留 keymap 里声明的名字（`Goto` / `Window`），
+/// 否则只显示条目数。`:keys` 的过滤文本也靠它命中分组名。
+fn node_help_doc(name: &str, count: usize) -> String {
+    if name.trim().is_empty() {
+        format!("[{} keys]", count)
+    } else {
+        format!("{} [{} keys]", name, count)
+    }
+}
+
+/// 普通模式：按顶层前缀分组；组内用相对键 + 缩进，避免完整序列把 key 列撑爆。
+fn collect_normal_help(items: &mut Vec<KeymapHelpItem>, mode: Mode, tree: &crate::keymap::KeyTrie) {
+    use crate::keymap::KeyTrie;
+
+    let KeyTrie::Node(root) = tree else { return };
+    let section = mode.to_string();
+    let mut direct = Vec::new();
+    let mut groups = Vec::new();
+
+    for (key, child) in root.iter() {
+        let label = key.key_sequence_format();
+        match child {
+            KeyTrie::MappableCommand(command) => {
+                if command.name() == "no_op" {
+                    continue;
+                }
+                let full = crate::keymap::sequence_label(&[*key]);
+                direct.push(binding_item(
+                    &section,
+                    format!("  {label}"),
+                    full.clone(),
+                    command_help_doc(command),
+                    crate::keymap::plugin_owner(mode, &full),
+                ));
+            }
+            KeyTrie::Sequence(_) => {
+                let full = crate::keymap::sequence_label(&[*key]);
+                direct.push(binding_item(
+                    &section,
+                    format!("  {label}"),
+                    full.clone(),
+                    "(macro)".to_string(),
+                    crate::keymap::plugin_owner(mode, &full),
+                ));
+            }
+            KeyTrie::Node(node) => {
+                let full = crate::keymap::sequence_label(&[*key]);
+                groups.push(group_item(
+                    &section,
+                    format!("── {label} ──"),
+                    full,
+                    node_help_doc(node.name(), node.len()),
+                ));
+                let mut path = vec![*key];
+                collect_subtree(&mut groups, child, 0, &mut path, mode, &section);
+            }
+        }
+    }
+
+    if !direct.is_empty() {
+        items.push(group_item(
+            &section,
+            "── direct ──".to_string(),
+            String::new(),
+            String::new(),
+        ));
+        items.extend(direct);
+    }
+    items.extend(groups);
+}
+
+fn collect_subtree(
+    items: &mut Vec<KeymapHelpItem>,
+    trie: &crate::keymap::KeyTrie,
+    depth: usize,
+    path: &mut Vec<helix_view::input::KeyEvent>,
+    mode: Mode,
+    section: &str,
+) {
+    use crate::keymap::KeyTrie;
+
+    let KeyTrie::Node(node) = trie else { return };
+    for (key, child) in node.iter() {
+        path.push(*key);
+        let label = key.key_sequence_format();
+        let full = crate::keymap::sequence_label(path);
+        let display = format!("{}{}", "  ".repeat(depth + 1), label);
+        let owner = crate::keymap::plugin_owner(mode, &full);
+        match child {
+            KeyTrie::MappableCommand(command) => {
+                if command.name() != "no_op" {
+                    items.push(binding_item(
+                        section,
+                        display,
+                        full,
+                        command_help_doc(command),
+                        owner,
+                    ));
+                }
+            }
+            KeyTrie::Sequence(_) => {
+                items.push(binding_item(
+                    section,
+                    display,
+                    full,
+                    "(macro)".to_string(),
+                    owner,
+                ));
+            }
+            KeyTrie::Node(n) => {
+                items.push(binding_item(
+                    section,
+                    display,
+                    full,
+                    node_help_doc(n.name(), n.len()),
+                    owner,
+                ));
+                collect_subtree(items, child, depth + 1, path, mode, section);
+            }
+        }
+        path.pop();
+    }
+}
+
+fn push_flat_help(
     items: &mut Vec<KeymapHelpItem>,
     section: &str,
-    entries: Vec<(String, String)>,
+    entries: Vec<(String, String, Option<String>)>,
 ) {
-    for (keys, doc) in entries {
+    if entries.is_empty() {
+        return;
+    }
+    items.push(group_item(
+        section,
+        format!("── {section} ──"),
+        String::new(),
+        String::new(),
+    ));
+    for (keys, doc, source) in entries {
         for key in split_grouped_keys(&keys) {
-            items.push(KeymapHelpItem {
-                section: section.to_string(),
-                keys: key.to_string(),
-                doc: doc.clone(),
-                source: None,
-            });
+            items.push(binding_item(
+                section,
+                format!("  {key}"),
+                key.to_string(),
+                doc.clone(),
+                source.clone(),
+            ));
         }
     }
 }
 
 /// 收集当前层的键位：平级模式 / 调试暂停 / 普通模式三选一，再追加插件作用域。
 ///
-/// 与 `keys_help_buffer` 同一批数据源；这里只把「按说明合并的键组」拆成单键，
-/// 方便 picker 复制完整键序列。
+/// 与 `keys_help_buffer` 同一批数据源；这里把普通模式按顶层前缀分组，
+/// 并把 section 变成标题行（不再每行重复一列）。
 fn collect_keymap_help(
     editor: &Editor,
     js: Option<&mut helix_js::host::JsHost>,
@@ -935,60 +1110,55 @@ fn collect_keymap_help(
     if pane != crate::compositor::PaneMode::Normal {
         if let Some((_title, entries)) = crate::input_router::hints(pane, editor.is_debug_paused())
         {
-            push_grouped_help(&mut items, "pane", entries);
+            push_flat_help(
+                &mut items,
+                "pane",
+                entries
+                    .into_iter()
+                    .map(|(keys, doc)| (keys, doc, None))
+                    .collect(),
+            );
         }
     } else if editor.is_debug_paused() {
         if let Some((_title, entries)) = crate::input_router::hints(pane, true) {
-            push_grouped_help(&mut items, "debug", entries);
+            // 编辑器聚焦时，真正生效的是普通键位；dapui 聚焦时才是调试单键。
+            // 两套都列出来（分段），避免用户只看到一张"按了没反应"的表。
+            if !editor.debug_panel_focus {
+                let mode = editor.mode();
+                let tree = crate::keymap::runtime_keymap(mode);
+                collect_normal_help(&mut items, mode, tree.as_ref());
+            }
+            push_flat_help(
+                &mut items,
+                "debug · dapui",
+                entries
+                    .into_iter()
+                    .map(|(keys, doc)| (keys, doc, None))
+                    .collect(),
+            );
         }
     } else {
         let mode = editor.mode();
-        for entry in crate::keymap::runtime_keymap_entries(mode) {
-            let crate::keymap::KeymapEntry {
-                keys,
-                kind,
-                doc,
-                command,
-                label,
-                owner,
-                ..
-            } = entry;
-            let doc = match kind {
-                "node" => label.unwrap_or_else(|| "[prefix]".to_string()),
-                "sequence" => "(macro)".to_string(),
-                _ => doc.or(command).unwrap_or_default(),
-            };
-            items.push(KeymapHelpItem {
-                section: mode.to_string(),
-                keys,
-                doc,
-                source: owner,
-            });
-        }
+        let tree = crate::keymap::runtime_keymap(mode);
+        collect_normal_help(&mut items, mode, tree.as_ref());
     }
 
     // 插件作用域（`helix.keymap.scope`）：与 `:keys-buffer` / which-key 同源。
     if let Some(js) = js {
         let st = js.state();
         for name in helix_js::keymap_scope::scope_names(st) {
-            for entry in helix_js::keymap_scope::entries(st, &name) {
-                let helix_js::keymap_scope::ScopeEntry {
-                    keys, doc, owner, ..
-                } = entry;
-                items.push(KeymapHelpItem {
-                    section: name.clone(),
-                    keys,
-                    doc,
-                    source: owner,
-                });
-            }
+            let entries = helix_js::keymap_scope::entries(st, &name)
+                .into_iter()
+                .map(|entry| (entry.keys, entry.doc, entry.owner))
+                .collect();
+            push_flat_help(&mut items, &name, entries);
         }
     }
 
     items
 }
 
-/// 构造 `:keys` 的 picker：key / section / doc 三列都参与模糊过滤。
+/// 构造 `:keys` 的 picker：key / doc 两列；完整键、section、doc 都参与模糊过滤。
 ///
 /// Enter 只复制键序列，不执行命令 —— 帮助列表里误触 `d`/`x` 的代价太大。
 pub(crate) fn keymap_help_picker(
@@ -998,16 +1168,16 @@ pub(crate) fn keymap_help_picker(
     let items = collect_keymap_help(editor, js);
     let columns = [
         PickerColumn::new("key", |item: &KeymapHelpItem, _: &()| {
-            item.keys.clone().into()
+            item.display.clone().into()
         })
-        // 默认查询只作用于 primary column；这里把 key/section/doc 拼进过滤文本，
-        // 用户直接输入 `filetree` 或 `Move` 都能命中，而不必记 `%section` 前缀。
+        // 默认查询只作用于 primary column：把完整键、section、doc 拼进过滤文本。
+        // 分组标题不参与过滤（否则输入 `ks-picker` 会先选中标题行而不是条目）。
         .with_filter_text(|item: &KeymapHelpItem, _: &()| {
+            if item.group {
+                return item.doc.clone().into();
+            }
             let source = item.source.as_deref().unwrap_or("");
             format!("{} {} {} {}", item.keys, item.section, item.doc, source).into()
-        }),
-        PickerColumn::new("section", |item: &KeymapHelpItem, _: &()| {
-            item.section.clone().into()
         }),
         PickerColumn::new("doc", |item: &KeymapHelpItem, _: &()| match &item.source {
             Some(source) => format!("{}  ←插件 {}", item.doc, source).into(),
@@ -1015,6 +1185,9 @@ pub(crate) fn keymap_help_picker(
         }),
     ];
     Picker::new(columns, 0, items, (), |cx, item, _action| {
+        if item.keys.is_empty() {
+            return;
+        }
         let register = cx.editor.config().default_yank_register;
         let keys = item.keys.clone();
         match cx.editor.registers.write(register, vec![keys.clone()]) {
@@ -1062,7 +1235,7 @@ pub(crate) fn keys_help_buffer(editor: &mut Editor, js: Option<&mut helix_js::ho
         }
     } else if editor.is_debug_paused() {
         text.push_str(
-            "// 调试暂停时的键位（表来自运行时键位，`[keys.debug]` 的覆盖也在里面）\n             // 运行中完全不接管；关掉这页：`:bc`\n\n",
+            "// 调试暂停时的键位（表来自运行时键位，`[keys.debug]` 的覆盖也在里面）\n             // 仅在 **dapui 面板聚焦**时生效；编辑器聚焦时用 F5/F9/F10/F11 或 `space G`。\n             // 关掉这页：`:bc`\n\n",
         );
         if let KeyTrie::Node(node) = crate::keymap::default::debug_keymap().as_ref().clone() {
             let entries: Vec<(String, String)> = node.entries();
@@ -1163,8 +1336,9 @@ fn debug_help(cx: &mut Context) {
         .unwrap_or(2)
         .max(2);
     let mut text = String::new();
-    text.push_str("// 调试键位（暂停时**直接在编辑器里按**；运行中完全不接管，编辑照常）\n");
-    text.push_str("// 本页由 `?` 生成；表来自运行时键位（[keys.debug] 的覆盖也在里面）\n");
+    text.push_str("// 调试键位（**仅在 dapui 面板聚焦时生效**；本页由 `space G ?` 生成）\n");
+    text.push_str("// dapui 面板里的 `?` 打开 `:keys` picker；编辑器聚焦时用全局 F 键或 `space G` 菜单。\n");
+    text.push_str("// 表来自运行时键位（[keys.debug] 的覆盖也在里面）\n");
     // 关掉用 `:buffer-close`（`:q` 关的是"视图"；这是主叶子唯一的视图，会被拒绝）
     text.push_str("// 关掉：`:buffer-close`（简写 `:bc`）。完整参考：docs/dap-usage.md\n\n");
     // 有中文就用中文，没有就退回引擎的英文 doc（不维护第二张"键位表"，只做文案映射）

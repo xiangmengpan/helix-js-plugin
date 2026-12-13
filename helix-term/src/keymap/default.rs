@@ -239,6 +239,12 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
                 "e" => dap_enable_exceptions,
                 "E" => dap_disable_exceptions,
                 "p" => dap_pause,
+                "r" => dap_restart,
+                "t" => dap_switch_thread,
+                "f" => dap_switch_stack_frame,
+                "v" => dap_variables,
+                "K" => dap_eval_under_cursor_key,
+                "R" => dap_run_to_cursor_key,
                 "S" => dap_sessions,
                 "T" => dap_terminate,
                 "D" => dap_detach,
@@ -502,7 +508,8 @@ mod dap_keymap_tests {
         let mut menu = keys_of(g);
         menu.sort();
         let expected: Vec<String> = [
-            "?", "C-c", "C-l", "D", "E", "S", "T", "b", "e", "l", "p", "w",
+            "?", "C-c", "C-l", "D", "E", "K", "R", "S", "T", "b", "e", "f", "l", "p", "r", "t",
+            "v", "w",
         ]
         .iter()
         .map(|s| s.to_string())

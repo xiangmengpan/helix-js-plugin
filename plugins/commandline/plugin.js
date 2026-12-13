@@ -21,8 +21,8 @@ helix.plugin("commandline", {
 });
 
 helix.define_config("commandline", {
-  max_rows: { type: "number", default: 8, doc: "候选列表最多显示行数" },
-  show_docs: { type: "boolean", default: true, doc: "是否显示命令/候选的首行说明" },
+  max_rows: { type: "number", default: 8, doc: "Maximum number of completion rows." },
+  show_docs: { type: "boolean", default: true, doc: "Show the first-line doc for commands/completions." },
 });
 
 function guard(fn, fallback) {
@@ -69,15 +69,15 @@ function tail_fit(s, width) {
 }
 
 function label_for(prefix) {
-  if (prefix === ":") return "命令";
-  if (prefix === "/") return "搜索";
-  return prefix || "命令";
+  if (prefix === ":") return "command";
+  if (prefix === "/") return "search";
+  return prefix || "command";
 }
 
 function hint_for(prefix) {
   return prefix === "/"
-    ? "Enter 搜索 · Esc 取消"
-    : "Tab 补全 · Enter 执行 · Esc 取消";
+    ? "Enter search · Esc cancel"
+    : "Tab complete · Enter run · Esc cancel";
 }
 
 function selected_doc(ctx, selected) {

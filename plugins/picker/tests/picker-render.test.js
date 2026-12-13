@@ -144,5 +144,7 @@ test('footer 用 ui.text.inactive，预览时带滚动提示', () => {
   const footer = ops.find((o) => o.kind === 'text' && o.y === 18);
   assert.ok(footer, '应有 footer');
   assert.equal(footer.opts.style, 'ui.text.inactive');
-  assert.ok(JSON.stringify(footer.t).includes('C-e/C-y'), JSON.stringify(footer.t));
+  const text = JSON.stringify(footer.t);
+  assert.ok(text.includes('Enter open') && text.includes('Esc close'), text);
+  assert.ok(text.includes('C-e/C-y scroll') && text.includes('C-t preview'), text);
 });

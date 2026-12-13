@@ -315,6 +315,9 @@ pub struct HostState {
 
     pub(crate) load_roots: RefCell<Vec<PathBuf>>,
 
+    /// 当前加载脚本的**目录**栈：`helix.load("./lib/x.js")` 用它解析相对路径。
+    pub(crate) load_paths: RefCell<Vec<PathBuf>>,
+
     pub(crate) command_docs: RefCell<HashMap<String, String>>,
 
     pub(crate) theme_overrides: RefCell<HashMap<String, crate::theme::StyleOverride>>,
@@ -482,6 +485,7 @@ impl JsHost {
             pending_command_args: RefCell::new(Vec::new()),
             load_stack: RefCell::new(Vec::new()),
             load_roots: RefCell::new(Vec::new()),
+            load_paths: RefCell::new(Vec::new()),
             command_docs: RefCell::new(HashMap::new()),
             theme_overrides: RefCell::new(HashMap::new()),
             component_states: RefCell::new(HashMap::new()),

@@ -26,6 +26,7 @@ pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 /// 诊断用:`TermEvent` 没实现 `Debug`(它是公共 API,不为测试加 trait 派生)
 fn describe_term_event(e: &TermEvent) -> String {
     match e {
+        TermEvent::Spawn(id, pid) => format!("Spawn(id={id}, pid={pid})"),
         TermEvent::Chunk(id, s) => format!("Chunk(id={id}, {} bytes)", s.len()),
         TermEvent::Exit(id, code, out) => format!(
             "Exit(id={id}, code={code}, stdout={})",

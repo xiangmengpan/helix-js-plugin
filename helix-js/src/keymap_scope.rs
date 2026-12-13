@@ -237,6 +237,12 @@ pub struct Scope {
     /// `All`（默认）= 与现在一致（未命中由 JS `onKey` 的返回值决定，缺省当消费）；
     /// `Unmapped` = JS 没给明确答复（`undefined`/认不出）时**交回编辑器**。
     pub swallow_unmapped_only: bool,
+    /// `unmapped: "consume"`：JS 返回 Ignore 时由面板吞掉（不落给编辑器）。
+    ///
+    /// dapui 用这个把未定义编辑键挡在面板里；真正要给编辑器的键（`:`, `space` 等）
+    /// 必须写进 `passthrough`。核心在消费前会先查一次 `debug_key`，保证
+    /// `n/s/o/...` 这类暂停时接管键仍然执行。
+    pub consume_unmapped: bool,
     /// 注册者（`:plugin-unload`/`:plugin-reload` 时按它清）
     pub owner: Option<String>,
 }
@@ -363,6 +369,13 @@ pub fn gives_back_unmapped(st: &HostState, name: &str) -> bool {
         m.get(name)
             .map(|s| s.swallow_unmapped_only)
             .unwrap_or(false)
+    })
+}
+
+/// `unmapped: "consume"`：面板层未命中的键是否由核心吞掉。
+pub fn consumes_unmapped(st: &HostState, name: &str) -> bool {
+    with_scopes(st, |m| {
+        m.get(name).map(|s| s.consume_unmapped).unwrap_or(false)
     })
 }
 
@@ -519,6 +532,23 @@ pub(crate) fn js_scope(_t: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
                     )))
                 }
             }
+        }
+    }
+    // `unmapped: "consume" | "pass"`（默认 pass：保持现状）
+    if let Ok(v) = obj.get(JsString::from("unmapped"), ctx) {
+        if !v.is_null_or_undefined() {
+            let mode: String = v.try_js_into(ctx).map_err(|_| {
+                crate::js_err("keymap.scope: unmapped 必须是 \"consume\" 或 \"pass\"")
+            })?;
+            scope.consume_unmapped = match mode.as_str() {
+                "consume" => true,
+                "pass" => false,
+                other => {
+                    return Err(crate::js_err(format!(
+                        "keymap.scope: unmapped 只接受 \"consume\" / \"pass\"，收到 {other:?}"
+                    )))
+                }
+            };
         }
     }
     // `esc: "blur" | "ignore"`
@@ -998,6 +1028,16 @@ mod tests {
             "未声明的 scope 按默认（消费）"
         );
 
+        crate::load_script(
+            r#"helix.keymap.scope("consume", { unmapped: "consume", keys: { "q": "close" } });"#,
+        )
+        .unwrap();
+        assert!(
+            consumes_unmapped(&st, "consume"),
+            "unmapped:\"consume\" 应生效"
+        );
+        assert!(!consumes_unmapped(&st, "plain"), "默认不吞未定义键");
+
         // 默认不 passthrough（不声明就保持旧行为，零行为变化）
         crate::load_script(r#"helix.keymap.scope("plain", { keys: { "q": "close" } });"#).unwrap();
         assert!(!is_passthrough(&st, "plain", &KeyId::parse(":").unwrap()));
@@ -1010,9 +1050,14 @@ mod tests {
         assert!(
             crate::load_script(r#"helix.keymap.scope("bad2", { passthrough: [42] });"#).is_err()
         );
+        assert!(
+            crate::load_script(r#"helix.keymap.scope("bad3", { unmapped: "everything" });"#)
+                .is_err()
+        );
 
         unregister(&st, "pt");
         unregister(&st, "plain");
+        unregister(&st, "consume");
     }
 
     /// JS 面：`scope()` 收对象/字符串两种键、`resolve()` 两种形状都查得到

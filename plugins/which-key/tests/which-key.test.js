@@ -142,8 +142,8 @@ test('config schema 默认 popup 模式，且声明 popup 尺寸 / popup_positio
   const { schema } = load({}).schema;
   assert.equal(schema.mode.default, 'popup');
   assert.deepEqual(schema.mode.options, ['popup', 'box', 'line', 'status', 'hintline']);
-  assert.equal(schema.debug_workspace_mode.default, 'hintline');
-  assert.deepEqual(schema.debug_workspace_mode.options, ['popup', 'box', 'line', 'status', 'hintline']);
+  assert.equal(schema.debug_workspace_mode.default, 'off');
+  assert.deepEqual(schema.debug_workspace_mode.options, ['popup', 'box', 'line', 'status', 'hintline', 'off']);
   assert.equal(schema.popup_width.default, 98);
   assert.equal(schema.popup_height.default, 18);
   assert.equal(schema.popup_width_pct.default, 0);
@@ -368,6 +368,36 @@ test('debug 工作区：debug_workspace_mode 覆盖 mode；普通工作区仍用
   );
   cap.hint({ title: 'Debug', prefix: 'space G', entries });
   assert.ok(cap.popup, '普通工作区仍应走 popup');
+});
+
+test('debug 工作区：debug_workspace_mode = "off" 完全不提示', () => {
+  const cap = load(
+    { mode: 'popup', debug_workspace_mode: 'off' },
+    undefined,
+    { layout: { workspace: 'debug' } },
+  );
+  const out = cap.hint({
+    title: 'Debug',
+    prefix: 'space G',
+    entries: [{ keys: 'l', doc: 'Launch' }],
+  });
+  assert.deepEqual(out, { hide: true });
+  assert.equal(cap.echoes.length, 0, 'off 不应写状态栏');
+  assert.equal(cap.popup, null, 'off 不应打开浮层');
+});
+
+test('debug 工作区默认 off：Debug 与前缀提示都隐藏', () => {
+  const cap = load({ mode: 'popup' }, undefined, { layout: { workspace: 'debug' } });
+  assert.deepEqual(
+    cap.hint({ title: 'Debug', entries: [{ keys: 'n', doc: 'Next' }] }),
+    { hide: true },
+  );
+  assert.deepEqual(
+    cap.hint({ title: 'space', prefix: 'space', entries: [{ keys: 'f', doc: 'file' }] }),
+    { hide: true },
+  );
+  assert.equal(cap.echoes.length, 0);
+  assert.equal(cap.popup, null);
 });
 
 test('position 取自配置;没有 entries 时返回 null', () => {
@@ -620,7 +650,7 @@ test('popup 模式：底部分页、C-f/C-b 翻页、其他键 close+ignore', ()
 
   // popup 总高 8：边框 2 + footer 1 ⇒ 每页 5 条，共 5 页。
   const p1 = renderLines(cap);
-  assert.match(p1.at(-1), /^1\/5 .*C-f\/C-b.*Esc 关闭$/);
+  assert.match(p1.at(-1), /^1\/5 .*C-f\/C-b.*Esc close$/);
   assert.equal(p1.length, 6);
 
   assert.equal(cap.popup.onKey({ name: 'f', ctrl: true }), 'handled');
@@ -724,7 +754,17 @@ test('popup 模式：单条目不再隐藏', () => {
     hide: true,
   });
   const lines = renderLines(cap);
-  assert.deepEqual(lines, ['d  debug', '', 'Esc 关闭']);
+  assert.deepEqual(lines, ['d  debug', '', 'Esc close']);
+});
+
+test('popup footer 跟随 language：zh-CN 仍显示中文', () => {
+  const cap = load(
+    { mode: 'popup', popup_height: 8, min_entries: 1, language: 'zh-CN' },
+    null,
+    { viewport: [80, 24] },
+  );
+  cap.hint({ title: 'g', entries: [{ keys: 'zz', doc: 'debug' }] });
+  assert.deepEqual(renderLines(cap), ['zz  debug', '', 'Esc 关闭']);
 });
 
 test('Window 菜单：C-w/space w 用正确中文，不回退根键位', () => {

@@ -364,8 +364,8 @@ function render_picker(ctx) {
 
   const count = (ctx && ctx.running ? "running " : "") + matched + "/" + total;
   const preview = !!(ctx && ctx.preview);
-  let footer = "[" + count + "]  ↑↓ 移动 · Enter 打开 · Esc 关闭";
-  if (preview) footer += " · C-e/C-y 滚动 · C-t 预览";
+  let footer = "[" + count + "]  ↑↓ move · Enter open · Esc close";
+  if (preview) footer += " · C-e/C-y scroll · C-t preview";
   if (dw(footer) > list_w) {
     footer = "[" + count + "]  ↑↓ · Enter · Esc";
     if (preview) footer += " · C-e/C-y · C-t";
@@ -494,7 +494,7 @@ function open_source(name) {
     helix.picker.run(src);
     return true;
   }, false);
-  if (!ok) say("picker: 打开 " + src + " 失败");
+  if (!ok) say("picker: failed to open " + src);
 }
 
 helix.register_command("pick", () => {

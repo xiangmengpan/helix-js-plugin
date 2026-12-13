@@ -91,7 +91,7 @@ test('圆角框 + 标题 + 候选 + doc + 底部提示', () => {
   assert.equal(rect.opts.border, 'round');
   assert.equal(rect.opts.style, 'ui.virtual');
   assert.equal(rect.opts.fill, 'ui.background');
-  assert.ok(rect.opts.title[0].text.includes(': 命令'), rect.opts.title[0].text);
+  assert.ok(rect.opts.title[0].text.includes(': command'), rect.opts.title[0].text);
   // 2 行候选 + 分隔线 + doc + 输入 + 上下边框 = 7
   assert.equal(rect.h, 7);
   assert.equal(rect.y, 23);
@@ -101,7 +101,7 @@ test('圆角框 + 标题 + 候选 + doc + 底部提示', () => {
 
   const hint = ops.find((o) => o.kind === 'text' && o.y === 29);
   assert.equal(hint.opts.style, 'ui.text.inactive');
-  assert.ok(textOf(hint.t).includes('Tab 补全 · Enter 执行 · Esc 取消'), textOf(hint.t));
+  assert.ok(textOf(hint.t).includes('Tab complete · Enter run · Esc cancel'), textOf(hint.t));
 });
 
 test('选中行 fill 与所有 span 都用 ui.text.focus', () => {
@@ -147,7 +147,7 @@ test('空候选时压缩为 3 行', () => {
   assert.equal(rect.h, 3);
   assert.equal(rect.y, 27);
   const hint = ops.find((o) => o.kind === 'text' && o.y === 29);
-  assert.ok(textOf(hint.t).includes('Tab 补全'));
+  assert.ok(textOf(hint.t).includes('Tab complete'));
 });
 
 test('长中文输入显示尾部，光标不压右边框', () => {

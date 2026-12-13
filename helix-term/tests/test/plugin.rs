@@ -622,6 +622,79 @@ async fn plugin_log_visible_via_js_log_command() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `:plugin-reload` 的失败也必须进 `:js-log`，不能只闪一下状态栏。
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_reload_error_visible_in_js_log() -> anyhow::Result<()> {
+    let _log = plugin_log_lock().await;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello\n")?;
+    let path = dir.path().join("reload-log.js");
+    std::fs::write(
+        &path,
+        r#"
+        helix.plugin("reload-log", { deps: [], permissions: {} });
+        helix.register_command("reload-log-ok", () => {});
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, &format!(":plugin-load {}<ret>", path.display())).await?;
+    // 改坏磁盘版本：reload_one 会直接 eval 这份源码（不经过 init.js 的 safe_load）。
+    std::fs::write(&path, r#"throw new Error("reload kaboom 7f3a");"#)?;
+    pump(&mut app, ":plugin-reload reload-log<ret>").await?;
+
+    assert!(
+        status_text(&app).contains("reload kaboom 7f3a"),
+        "状态栏应显示 reload 失败: {:?}",
+        status_text(&app)
+    );
+    pump(&mut app, ":js-log<ret>").await?;
+    let (_, doc) = current_ref!(app.editor);
+    let text = doc.text().to_string();
+    assert!(
+        text.contains("reload kaboom 7f3a"),
+        "reload 失败应进 :js-log: {text}"
+    );
+    assert!(
+        text.contains("plugin-reload"),
+        ":js-log 应能看出是 plugin-reload 路径: {text}"
+    );
+    Ok(())
+}
+
+/// `:plugin-load` 的失败同样要进 `:js-log`（与 reload 共用插件错误出口）。
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_load_error_visible_in_js_log() -> anyhow::Result<()> {
+    let _log = plugin_log_lock().await;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello\n")?;
+    let path = dir.path().join("bad-load.js");
+    std::fs::write(&path, r#"throw new Error("load kaboom 7f3a");"#)?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, &format!(":plugin-load {}<ret>", path.display())).await?;
+
+    assert!(
+        status_text(&app).contains("load kaboom 7f3a"),
+        "状态栏应显示 load 失败: {:?}",
+        status_text(&app)
+    );
+    pump(&mut app, ":js-log<ret>").await?;
+    let (_, doc) = current_ref!(app.editor);
+    let text = doc.text().to_string();
+    assert!(
+        text.contains("load kaboom 7f3a"),
+        "load 失败应进 :js-log: {text}"
+    );
+    assert!(
+        text.contains("plugin-load"),
+        ":js-log 应能看出是 plugin-load 路径: {text}"
+    );
+    Ok(())
+}
+
 /// `:js-log-clear` 清空缓冲；空缓冲要有明确说明（"什么都没有"和"功能坏了"要能区分）。
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_log_clear_and_empty_notice() -> anyhow::Result<()> {
