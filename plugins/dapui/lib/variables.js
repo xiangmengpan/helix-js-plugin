@@ -7,7 +7,7 @@
     } = deps;
     const R = (typeof module !== "undefined" && module.exports)
       ? require("./render.js")
-      : helix.load("./render.js");
+      : helix.load("./lib/render.js");
     const {
       short_rust_type, rust_string_kind, rust_string_exprs, rust_sequence_kind,
       rust_vec_elem, rust_map_kind, rust_map_expr, rust_variant_kind,
