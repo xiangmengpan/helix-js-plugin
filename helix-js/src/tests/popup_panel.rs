@@ -1994,3 +1994,49 @@ fn panel_preset_descriptions_are_english() {
         ]
     );
 }
+
+#[test]
+fn passthrough_space_reaches_onkey() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    load_script(
+        r#"
+        helix.keymap.scope("ptspace", { passthrough: ["space"] });
+        helix.open_popup({
+          scope: "ptspace",
+          render: () => ["x"],
+          onKey: (k) => {
+            if (k.name === " ") { helix.echo("space"); return "handled"; }
+            return "ignore";
+          },
+        });
+        "#,
+    )
+    .unwrap();
+    let id = match take_ui_requests()[0] {
+        UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
+        _ => unreachable!("expected OpenPopup"),
+    };
+    let key = PluginKey {
+        name: " ".into(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+    };
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    crate::host::with_state_or_init(|st| {
+        assert_eq!(
+            popup_key(st, id, &key, &ctx).unwrap(),
+            PopupKeyResult::Handled,
+            "passthrough space 必须先给 onKey"
+        );
+    });
+    assert_eq!(take_messages(), vec!["space"]);
+    close_popup(id).unwrap();
+}

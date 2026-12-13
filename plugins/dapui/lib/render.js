@@ -12,7 +12,7 @@
   function compute_columns(nodes, w) {
     // 缩进预算按**可见节点的最大深度**算（各行列必须共用同一套列宽）
     // 1(记号列) + 缩进 + 2(折叠符)
-    const indentOf = (n) => 1 + Math.min(n.depth || 0, 4) + 2;
+    const indentOf = (n) => 1 + Math.min(n.depth || 0, 6) * 2 + 2;
     let indent = 2;
     for (const n of nodes) indent = Math.max(indent, indentOf(n));
     let nameMax = 0;

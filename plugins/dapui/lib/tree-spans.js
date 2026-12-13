@@ -15,8 +15,10 @@ function tree_spans(node, cols, selected, focused) {
       : node.kind === "note"
         ? "ui.virtual"
         : "ui.text";
-  const indent = " ".repeat(Math.min(node.depth || 0, 4));
-  const deep = (node.depth || 0) > 3 ? "┆" : "";
+  // 每层 2 格，最多展开 6 层；更深只留一个竖线提示，避免窄面板把名字挤没。
+  const depth = Math.max(0, Math.min(node.depth || 0, 6));
+  const indent = " ".repeat(depth * 2);
+  const deep = (node.depth || 0) > 6 ? "┆" : "";
   const mark = node.expandable ? (node.expanded ? "▾ " : "▸ ") : "  ";
   // 选中记号 `›` / 多选 `•` 占折叠符左边的一列（所有行都留出来，避免整体右移）
   const multi_sel = T.multi && T.multi.selected.has(node.id);

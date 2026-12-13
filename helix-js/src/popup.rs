@@ -2000,6 +2000,7 @@ pub fn popup_key(
         // `passthrough` 里声明的键（`C-w`/`C-p`/`:` 这类全局前缀）永远交回编辑器：
         // popup 是模态层，不这样做用户按 `:` 会"莫名其妙没反应"。
         let scope = callbacks.key_scope.clone();
+        let mut passthrough = false;
         if let Some(scope) = scope.as_deref() {
             let kid = crate::keymap_scope::KeyId {
                 name: crate::keymap_scope::KeyId::normalize_for(&key.name),
@@ -2008,7 +2009,13 @@ pub fn popup_key(
                 shift: key.shift,
             };
             if crate::keymap_scope::is_passthrough(st, scope, &kid) {
-                return Ok(PopupKeyResult::Ignored);
+                // Space 也要先给 onKey：REPL / 断点页需要在输入框或当前行消费它。
+                // 如果 onKey 没有明确处理，下面再按 passthrough 语义交回编辑器。
+                let is_space = key.name == " " || key.name.eq_ignore_ascii_case("space");
+                if !is_space {
+                    return Ok(PopupKeyResult::Ignored);
+                }
+                passthrough = true;
             }
         }
         let gives_back = scope
@@ -2050,7 +2057,7 @@ pub fn popup_key(
             Some("ignore") => PopupKeyResult::Ignored,
             // 未识别返回值：默认"消费"（安全默认）；声明了 `swallow: "unmapped"` 的
             // 作用域则交回编辑器（面板非模态时这才是对的语义）
-            _ if gives_back => PopupKeyResult::Ignored,
+            _ if gives_back || passthrough => PopupKeyResult::Ignored,
             _ => PopupKeyResult::Handled,
         })
     })
