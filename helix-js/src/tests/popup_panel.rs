@@ -678,6 +678,38 @@ fn statusline_hook() {
     assert!(load_script(r#"helix.set_statusline(42);"#).is_err());
 }
 
+/// 状态栏只读快照字段：git 分支 / 输入徽标 / 进程统计 / 配置与主题版本。
+#[test]
+fn statusline_ctx_exposes_snapshot_fields() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let ctx = statusline_ctx();
+    load_script(
+        r#"
+    helix.set_statusline((ctx) => [
+        ctx.git_branch,
+        ctx.input_badges,
+        String(ctx.config_revision) + ":" + String(ctx.theme_revision),
+        String(ctx.proc_stats.cpu_ms) + "/" + String(ctx.proc_stats.rss_kb),
+    ]);
+    "#,
+    )
+    .unwrap();
+    let parts = crate::host::with_state_or_init(|st| statusline_parts(st, &ctx));
+    let texts: Vec<String> = parts.unwrap().into_iter().map(|p| p.text).collect();
+    assert_eq!(texts, vec!["main", "PANE", "7:9", "42/1024"]);
+
+    let mut bare = statusline_ctx();
+    bare.proc_stats = None;
+    bare.git_branch = None;
+    load_script(
+        r#"helix.set_statusline((ctx) => String(ctx.proc_stats) + ":" + String(ctx.git_branch));"#,
+    )
+    .unwrap();
+    let parts = crate::host::with_state_or_init(|st| statusline_parts(st, &bare));
+    assert_eq!(parts.unwrap()[0].text, "null:null");
+}
+
 /// 外部状态栏段（`register_statusline_segment` / `statusline_segment`）：
 /// 注册方能给别人的状态栏加段，错语义按"拼错可见、段崩不拖整条"分工。
 #[test]

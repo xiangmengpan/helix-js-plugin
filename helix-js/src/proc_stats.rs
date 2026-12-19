@@ -45,6 +45,24 @@ pub fn sample() -> ProcStats {
     }
 }
 
+/// `STATUSLINE_SAMPLE_MS`: 状态栏快照共用的采样间隔（约 1s）。
+const CACHED_SAMPLE_MS: u64 = 1000;
+
+/// 宿主缓存的只读快照：同一宿主 1s 内复用上一次采样，避免每帧做 syscall。
+///
+/// 状态栏 ctx (`proc_stats`)、`helix.proc_stats()` 共用这一份缓存。
+pub fn cached_sample_in(st: &crate::host::HostState) -> ProcStats {
+    let mut slot = st.proc_stats_cache.borrow_mut();
+    if let Some((at, stats)) = *slot {
+        if at.elapsed() < std::time::Duration::from_millis(CACHED_SAMPLE_MS) {
+            return stats;
+        }
+    }
+    let stats = sample();
+    *slot = Some((std::time::Instant::now(), stats));
+    stats
+}
+
 // ─────────────────────────── CPU 时间 ───────────────────────────
 
 #[cfg(unix)]
@@ -171,7 +189,7 @@ pub(crate) fn js_proc_stats(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
-    let s = sample();
+    let s = cached_sample_in(crate::host::host_state(ctx));
     if s.is_empty() {
         return Ok(JsValue::null());
     }

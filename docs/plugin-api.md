@@ -1453,10 +1453,9 @@ statusline 固定**平直**，没有 `╭ ╮` / powerline 端帽（`corners` �
   字形取自核心图标表 `helix.icons.sys("cpu"|"mem")`(**只取 FA4 段 f000–f2ff 的字形**,
   其它区段在没带那套字形的 nerd font 上会显示成豆腐块);**有图标就只显示图标+值**(` 3%`),
   拿不到图标才带名字退回纯文字(`cpu 3%`):
-  数据源是核心 API **`helix.proc_stats()`(跨平台)**:Linux 读 `/proc`、macOS 走
-  `getrusage`+`task_info`、Windows 走 `GetProcessTimes`+`GetProcessMemoryInfo`;
-  两条都按 1s 节流采样(状态栏是每帧钩子),首帧无基线 ⇒ `cpu` 不显示(多线程可 > 100%)。
-  只有核心也拿不到(极旧二进制 + 非 Linux)时才隐藏。
+  数据来自状态栏上下文快照 `ctx.proc_stats`：核心宿主按约 1s 缓存采样（Linux 读 `/proc`、macOS 走
+  `getrusage`+`task_info`、Windows 走 `GetProcessTimes`+`GetProcessMemoryInfo`），插件只格式化与算差分；
+  首帧无基线 ⇒ `cpu` 不显示(多线程可 > 100%)。拿不到快照 ⇒ 两段隐藏，插件不再自己读 `/proc` 或起进程。
 - **弹性布局(2026-11)**:三个区先量内容宽度 —— 都放得下时**左贴左、右贴右、中居中于两者之间**,
   `zones` 完全不参与(以前按比例硬分宽 ⇒ 中区空着时那段宽度白扔,左边稍长就被截断);
   只有真放不下时才按 `zones` 压缩左右(中区让位)。
@@ -1924,7 +1923,7 @@ helix.set_statusline(
 // 返回 null → 隐藏状态栏；未注册 → 内置状态栏
 ```
 
-`fn(ctx)` 的 `ctx` 是完整的 `StatuslineCtx`（`path`/`mode`/`cursor`/`total_lines`/`modified`/`diagnostics_*`/`window_mode`/`active_leaf_type`/`read_only`/`encoding`/`line_ending`/`register`/`file_type`/`cwd`/`workspace_diagnostics_*`/`spinner` …，字段与 `helix-js/src/types.rs::StatuslineCtx` 一一对应；完整签名见 `plugins/helix.d.ts`）。
+`fn(ctx)` 的 `ctx` 是完整的 `StatuslineCtx`（`path`/`mode`/`cursor`/`total_lines`/`modified`/`diagnostics_*`/`window_mode`/`active_leaf_type`/`read_only`/`encoding`/`line_ending`/`register`/`file_type`/`cwd`/`workspace_diagnostics_*`/`spinner`/`git_branch`/`input_badges`/`proc_stats`/`config_revision`/`theme_revision` …，字段与 `helix-js/src/types.rs::StatuslineCtx` 一一对应；完整签名见 `plugins/helix.d.ts`）。配置与图标按 `config_revision` / `theme_revision` 失效，git 分支/输入徽标/进程统计/诊断都随上下文快照提供，钩子里不要再每帧跨边界取这些事实。
 
 - 返回数组 = **富文本**：`{ text, style?, zone? }`，`style` 是主题 scope 名（解析失败/省略 = 跟随状态栏基样式）。
 - 段间**自动插 1 空格** gap（首段前不插）；`zone` 缺省 `"left"`（`replace: true` 时才分区）。分区是**弹性**的：内容放得下就左/右/居中（`zones` 不参与），真放不下才按 `zones` 压缩。
@@ -3799,7 +3798,7 @@ helix.layout.get()                              // {tree, active, zoomed, worksp
 helix.layout.restore(layoutObj)                 // 仅写缓存
 // ── 文档/构建期常见但此前漏记的(本次对账补上)──
 helix.viewport()                                // [宽, 高] 列数/行数(居中/铺满用)
-helix.revision()                                // {session, buffers, windows, folds, layout_folds, diagnostics, panes} 只读修订号
+helix.revision()                                // {session, buffers, windows, folds, layout_folds, diagnostics, panes, config, theme, frecency} 只读修订号
 helix.picker_state()                            // picker 状态摘要(query/命中/总数)
 helix.command_args()                            // 当前键入命令的参数数组(`:layout save dev` → ["save","dev"])
 helix.loaded_plugins()                          // **已加载**插件名数组(与 `:plugin list` 同源)

@@ -309,7 +309,10 @@ pub fn set_glyph_set_in(st: &crate::host::HostState, name: &str) -> Result<(), S
         "none" => 2,
         other => return Err(format!("未知 glyph_set {other:?}（支持 nerd/ascii/none）")),
     };
-    st.icons_glyph_set.set(v);
+    if st.icons_glyph_set.get() != v {
+        st.icons_glyph_set.set(v);
+        crate::state::bump_theme_revision_in(st);
+    }
     Ok(())
 }
 
@@ -467,6 +470,7 @@ pub fn load_theme_in(st: &crate::host::HostState, name: &str) -> Result<(), Stri
     };
 
     *st.icons_active_set.borrow_mut() = Some(set);
+    crate::state::bump_theme_revision_in(st);
     Ok(())
 }
 

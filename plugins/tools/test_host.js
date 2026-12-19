@@ -181,6 +181,7 @@ function createDefinePlugin(options) {
       {
         state: spec.state || {},
         config: () => (helix.get_config ? helix.get_config(spec.name) : {}) || {},
+        revision: () => (helix.revision ? helix.revision() : null) || {},
         echo: (m) => helix.echo && helix.echo(String(m ?? '')),
         keymapResolve: (scope, key) => resolveScope(scopes, scope, key),
         ui: uiMethods(helix),

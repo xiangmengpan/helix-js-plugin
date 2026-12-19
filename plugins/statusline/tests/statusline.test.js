@@ -45,6 +45,11 @@ function ctx() {
     workspace_diagnostics_hint: 0,
     spinner: null,
     debug: null,
+    git_branch: null,
+    input_badges: '',
+    proc_stats: null,
+    config_revision: 1,
+    theme_revision: 1,
   };
 }
 
@@ -53,15 +58,36 @@ function ctx() {
 // (不是 Error 对象) —— 插件靠 catch 区分"拼错"与"本帧没内容"。
 function load(cfg, styles, segments, opts) {
   const o = opts || {};
-  const captured = { render: null, opts: null, theme: {}, schema: null, logs: [] };
+  const cfgData = Object.assign({}, DEFAULTS, cfg || {});
+  const captured = {
+    render: null,
+    opts: null,
+    theme: {},
+    schema: null,
+    logs: [],
+    cfg: cfgData,
+    counts: {
+      config: 0,
+      iconsFile: 0,
+      iconsDiag: 0,
+      iconsSys: 0,
+      inputBadges: 0,
+      procStats: 0,
+      readFile: 0,
+      runAsync: 0,
+      permissions: 0,
+    },
+  };
   global.helix = {
     plugin() {},
     define_config(name, schema) {
       captured.schema = { name, schema };
     },
     get_config() {
-      return Object.assign({}, DEFAULTS, cfg || {});
+      captured.counts.config++;
+      return Object.assign({}, cfgData);
     },
+    revision: () => o.revision || { config: 1, theme: 1, frecency: 1, panes: 1 },
     set_statusline(fn, opts) {
       captured.render = fn;
       captured.opts = opts;
@@ -71,35 +97,41 @@ function load(cfg, styles, segments, opts) {
       captured.logs.push(msg);
     },
     input_badges() {
+      captured.counts.inputBadges++;
       return o.badges || '';
     },
     ...(o.layout === undefined
       ? {}
       : { layout: { get: () => o.layout } }),
     ...(o.dap === undefined ? {} : { dap: o.dap }),
-    // 跨平台核心 API（`helix.proc_stats()`）。不提供 ⇒ 插件回退读 /proc（旧二进制路径）
-    ...(o.procStats === undefined
-      ? {}
-      : {
-          proc_stats() {
-            return o.procStats();
-          },
-        }),
+    proc_stats() {
+      captured.counts.procStats++;
+      return o.procStats ? o.procStats() : undefined;
+    },
     permissions() {
+      captured.counts.permissions++;
       return o.permissions || { process: false };
     },
-    // 设备相关的段(cpu/mem)会 `helix.read_file('/proc/...')`。桩里**默认抛错**
-    //（= 没有 /proc 的平台），要看那两条段的用例自己传 `opts.readFile`。
     read_file(path) {
+      captured.counts.readFile++;
       if (o.readFile) return o.readFile(path);
       throw 'read_file: no such file ' + path;
     },
     icons: {
-      ...(o.sysIcons === undefined ? {} : { sys: (k) => o.sysIcons[k] || '' }),
+      sys: (k) => {
+        captured.counts.iconsSys++;
+        return o.sysIcons ? o.sysIcons[k] || '' : '';
+      },
       mode: (m) => ({ normal: 'N', insert: 'I', select: 'S' })[m] || '?',
-      file: () => 'F',
+      file: () => {
+        captured.counts.iconsFile++;
+        return o.fileIcon === undefined ? 'F' : o.fileIcon;
+      },
       dir: () => 'D',
-      diagnostic: (k) => ({ error: 'E', warning: 'W' })[k] || '?',
+      diagnostic: (k) => {
+        captured.counts.iconsDiag++;
+        return o.diagIcons ? o.diagIcons[k] || '' : ({ error: 'E', warning: 'W' })[k] || '?';
+      },
     },
     // ⚠ 桩要跟引擎**同语义**：插件 `set_theme` 写进去的 scope，`get_style` 要能读回来
     //（真实引擎里 theme 快照就包含插件覆盖）。否则 capScope 的"主题里已有正确值"判断永远为假
@@ -119,7 +151,14 @@ function load(cfg, styles, segments, opts) {
     set_theme(obj) {
       Object.assign(captured.theme, obj);
     },
-    run_async: async () => '',
+    run: () => {
+      captured.counts.runAsync++;
+      return '';
+    },
+    run_async: async () => {
+      captured.counts.runAsync++;
+      return '';
+    },
   };
   global.definePlugin = createDefinePlugin({
     plugin: (spec, base, h) => ({
@@ -170,15 +209,6 @@ function fakeClock(start) {
     restore() {
       Date.now = real;
     },
-  };
-}
-
-// /proc 桩：按路径返回预置内容；未预置的路径抛错（= 真实 `read_file` 的语义）。
-function procFiles(proc) {
-  return (p) => {
-    if (p === '/proc/self/schedstat') return `${proc.cpuNs} 5000 3\n`;
-    if (p === '/proc/self/status') return `Name:\thelix\nVmRSS:\t${proc.rssKb} kB\n`;
-    throw 'read_file: no such file ' + p;
   };
 }
 
@@ -261,19 +291,19 @@ test('外部段:段函数抛错不得拖掉整条状态栏', () => {
 // 而它读的 `ctx.window_mode` 就是 `pane_mode != Normal` 的镜像 —— pane 模式早就有
 // `PANE`/`LOCKED`/… 徽标 ⇒ 两格报的是同一件事。所以 `window` 整段消失，`layers` 只留徽标串。
 test('layers 只输出徽标串(不再有 WIN 色块/虫子图标)', () => {
-  const cap = load({ left: ['layers', 'file'] }, null, null, {
-    badges: 'DEBUG│PANE',
-  });
+  const cap = load({ left: ['layers', 'file'] });
   const on = ctx();
+  on.input_badges = 'DEBUG│PANE';
   on.window_mode = true; // = 正在 pane 模式里，徽标已经说过这件事了
   const parts = zone(cap.render(on), 'left');
   assert.deepEqual(texts(parts), ['DEBUG│PANE', 'F a.rs']);
   assert.equal(parts[0].style, 'ui.virtual');
   assert.ok(!joined(parts).includes('WIN'), `不该再有 WIN 色块: ${joined(parts)}`);
+  assert.equal(cap.counts.inputBadges, 0, '徽标来自 ctx 快照，不再每帧跨边界取');
 });
 
 test('layers:没有挂着的层 ⇒ 整段隐藏(不留孤立图标/空格)', () => {
-  const cap = load({ left: ['layers', 'file'] }, null, null, { badges: '' });
+  const cap = load({ left: ['layers', 'file'] });
   const on = ctx();
   on.window_mode = true; // window_mode 单独为真也不该凭空长出一格
   assert.deepEqual(texts(zone(cap.render(on), 'left')), ['F a.rs']);
@@ -305,10 +335,10 @@ test('默认 left 顺序: NORMAL 在 DBG 前面', () => {
 });
 
 test('window 是旧段名:老配置写了不渲染、不报红字，只提醒一次', () => {
-  const cap = load({ left: ['window', 'layers', 'file'] }, null, null, {
-    badges: 'PANE',
-  });
-  const parts = zone(cap.render(ctx()), 'left');
+  const cap = load({ left: ['window', 'layers', 'file'] });
+  const c = ctx();
+  c.input_badges = 'PANE';
+  const parts = zone(cap.render(c), 'left');
   assert.deepEqual(texts(parts), ['PANE', 'F a.rs']);
   assert.ok(!joined(parts).includes('!window'), `合并不是拼错，不该报红字: ${joined(parts)}`);
   // 每帧渲染，但提醒只该打一次（否则日志刷屏）
@@ -321,97 +351,89 @@ test('window 是旧段名:老配置写了不渲染、不报红字，只提醒一
 // ────────────────────── cpu / mem（本进程自身开销） ──────────────────────
 // 只看这两条时把其它段都关掉（左右区各自成串，断言就不依赖默认布局）
 const ONLY_METRICS = { left: ['cpu', 'mem'], center: [], right: [] };
-const fsOk = { process: true, fs_read: true };
 
 test('cpu/mem:首帧无 CPU 基线 ⇒ 只显示 mem;第二帧起 cpu = 差分比', () => {
   const clock = fakeClock(1000);
   try {
-    const proc = { cpuNs: 1e9, rssKb: 153600 }; // 150M
-    const cap = load(ONLY_METRICS, null, null, { permissions: fsOk, readFile: procFiles(proc) });
+    const cap = load(ONLY_METRICS);
+    const c = ctx();
+    c.proc_stats = { cpu_ms: 1000, rss_kb: 153600 }; // 150M
 
-    assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['mem 150M']);
+    assert.deepEqual(texts(zone(cap.render(c), 'left')), ['mem 150M']);
 
     // 墙钟走 1000ms、CPU 只走 500ms ⇒ 50%
-    proc.cpuNs += 0.5e9;
+    c.proc_stats = { cpu_ms: 1500, rss_kb: 153600 };
     clock.advance(1000);
-    assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['cpu 50%', 'mem 150M']);
+    assert.deepEqual(texts(zone(cap.render(c), 'left')), ['cpu 50%', 'mem 150M']);
 
     // 跨过 1000MB 的档位走 GB 记法
-    proc.cpuNs += 1e9;
-    proc.rssKb = 2097152; // 2G
+    c.proc_stats = { cpu_ms: 2500, rss_kb: 2097152 }; // 2G
     clock.advance(1000);
-    assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['cpu 100%', 'mem 2.0G']);
+    assert.deepEqual(texts(zone(cap.render(c), 'left')), ['cpu 100%', 'mem 2.0G']);
   } finally {
     clock.restore();
   }
 });
 
-test('cpu/mem:1s 内重复渲染复用同一次 /proc 读数(状态栏是每帧钩子)', () => {
+test('cpu/mem:1s 内重复渲染复用同一次快照(状态栏是每帧钩子)', () => {
   const clock = fakeClock(1000);
   try {
-    let reads = 0;
-    const proc = { cpuNs: 1e9, rssKb: 1024 };
-    const reader = procFiles(proc);
-    const cap = load({ left: ['cpu', 'mem'], center: [], right: [] }, null, null, {
-      permissions: fsOk,
-      readFile: (p) => {
-        reads++;
-        return reader(p);
-      },
-    });
-    cap.render(ctx());
-    cap.render(ctx());
-    cap.render(ctx());
-    assert.equal(reads, 2, `三次渲染只该读一次 schedstat + 一次 status: ${reads}`);
-    clock.advance(1000);
-    cap.render(ctx());
-    assert.equal(reads, 4, '过了采样间隔才再读一次');
+    const cap = load(ONLY_METRICS);
+    const c = ctx();
+    c.proc_stats = { cpu_ms: 1000, rss_kb: 153600 };
+    assert.deepEqual(texts(zone(cap.render(c), 'left')), ['mem 150M']);
+    // 1s 内快照变量也不重新采样/计算
+    c.proc_stats = { cpu_ms: 1500, rss_kb: 5120 };
+    assert.deepEqual(texts(zone(cap.render(c), 'left')), ['mem 150M']);
+    clock.advance(999);
+    assert.deepEqual(texts(zone(cap.render(c), 'left')), ['mem 150M']);
+    clock.advance(1);
+    assert.deepEqual(texts(zone(cap.render(c), 'left')), ['cpu 50%', 'mem 5M']);
   } finally {
     clock.restore();
   }
 });
 
-test('cpu/mem:没有 /proc(非 Linux)⇒ 两段静默隐藏,不报错', () => {
-  const cap = load(ONLY_METRICS, null, null, {
-    permissions: fsOk,
-    readFile: () => {
-      throw 'ENOENT';
-    },
-  });
+test('cpu/mem:没有 proc_stats 快照 ⇒ 两段静默隐藏,不报错', () => {
+  const cap = load(ONLY_METRICS);
   assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), []);
 });
 
-test('cpu/mem:没批准 fs_read ⇒ 段隐藏,且不去读文件', () => {
-  let reads = 0;
-  const cap = load(ONLY_METRICS, null, null, {
-    permissions: { process: true },
-    readFile: () => {
-      reads++;
-      return '';
-    },
-  });
-  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), []);
-  assert.equal(reads, 0, '没权限就不该先读一次再收拒绝');
+test('cpu/mem:段数据全部来自 ctx，不跨边界调 proc_stats/fs/process', () => {
+  const clock = fakeClock(1000);
+  try {
+    const cap = load(ONLY_METRICS, null, null, {
+      permissions: { process: true, fs_read: true },
+    });
+    const c = ctx();
+    c.proc_stats = { cpu_ms: 1000, rss_kb: 153600 };
+    cap.render(c);
+    clock.advance(1000);
+    c.proc_stats = { cpu_ms: 1500, rss_kb: 153600 };
+    cap.render(c);
+    assert.equal(cap.counts.procStats, 0);
+    assert.equal(cap.counts.readFile, 0);
+    assert.equal(cap.counts.runAsync, 0);
+    assert.equal(cap.counts.permissions, 0);
+  } finally {
+    clock.restore();
+  }
 });
 
 test('自定义布局:cpu/mem 仍可加回右区最前,position/percent 收在最右', () => {
   const clock = fakeClock(1000);
   try {
-    const proc = { cpuNs: 2e9, rssKb: 153600 };
-    const cap = load(
-      {
-        left: ['mode', 'file'],
-        center: [],
-        right: ['cpu', 'mem', 'chars', 'filetype', 'position', 'percent'],
-      },
-      null,
-      null,
-      { permissions: fsOk, readFile: procFiles(proc) },
-    );
-    cap.render(ctx()); // 建立 CPU 基线
-    proc.cpuNs += 0.25e9;
+    const cap = load({
+      left: ['mode', 'file'],
+      center: [],
+      right: ['cpu', 'mem', 'chars', 'filetype', 'position', 'percent'],
+    });
+    const c = ctx();
+    c.proc_stats = { cpu_ms: 2000, rss_kb: 153600 };
+    cap.render(c); // 建立 CPU 基线
+    c.proc_stats = { cpu_ms: 2250, rss_kb: 153600 };
     clock.advance(1000);
-    const parts = cap.render(ctx());
+    const parts = cap.render(c);
     assert.deepEqual(texts(zone(parts, 'left')), [' INSERT ', 'F a.rs']);
     assert.deepEqual(texts(zone(parts, 'right')), [
       'cpu 25%', 'mem 150M',
@@ -428,16 +450,13 @@ test('cpu/mem:有图标就只显示图标+值,没有图标才带名字', () => {
   const clock = fakeClock(1000);
   try {
     const mk = (opts) => {
-      const proc = { cpuNs: 1e9, rssKb: 153600 };
-      const cap = load(ONLY_METRICS, null, null, {
-        permissions: fsOk,
-        readFile: procFiles(proc),
-        ...opts,
-      });
-      cap.render(ctx());
-      proc.cpuNs += 0.5e9;
+      const cap = load(ONLY_METRICS, null, null, opts);
+      const c = ctx();
+      c.proc_stats = { cpu_ms: 1000, rss_kb: 153600 };
+      cap.render(c);
+      c.proc_stats = { cpu_ms: 1500, rss_kb: 153600 };
       clock.advance(1000);
-      return texts(zone(cap.render(ctx()), 'left'));
+      return texts(zone(cap.render(c), 'left'));
     };
     // 图标表关掉（nerd font = false）⇒ 纯文字，不留空格占位
     assert.deepEqual(mk({}), ['cpu 50%', 'mem 150M']);
@@ -449,54 +468,84 @@ test('cpu/mem:有图标就只显示图标+值,没有图标才带名字', () => {
   }
 });
 
-// ──────────────── 跨平台核心 API：helix.proc_stats() ────────────────
-test('cpu/mem:优先用 helix.proc_stats()(跨平台),完全不读 /proc', () => {
+test('cpu/mem:rss_kb = 0 表示"这项不可用" ⇒ 只有 cpu 段', () => {
   const clock = fakeClock(1000);
   try {
-    let reads = 0;
-    const proc = { cpuMs: 1000, rssKb: 204800 }; // 1s CPU / 200M
-    const cap = load(ONLY_METRICS, null, null, {
-      permissions: fsOk,
-      procStats: () => ({ cpu_ms: proc.cpuMs, rss_kb: proc.rssKb }),
-      readFile: () => {
-        reads++;
-        return '';
-      },
-    });
-    cap.render(ctx()); // 建基线
-    proc.cpuMs += 250; // 墙钟 1000ms 里用了 250ms ⇒ 25%
+    const cap = load(ONLY_METRICS);
+    const c = ctx();
+    c.proc_stats = { cpu_ms: 100, rss_kb: 0 };
+    cap.render(c);
+    c.proc_stats = { cpu_ms: 600, rss_kb: 0 };
     clock.advance(1000);
-    assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['cpu 25%', 'mem 200M']);
-    assert.equal(reads, 0, '有 proc_stats 就不该去读 /proc(那是 Linux-only 的回退)');
+    assert.deepEqual(texts(zone(cap.render(c), 'left')), ['cpu 50%']);
   } finally {
     clock.restore();
   }
 });
 
-test('cpu/mem:proc_stats 返回 null(平台不支持)⇒ 两段隐藏,不报错', () => {
-  const cap = load(ONLY_METRICS, null, null, {
-    permissions: fsOk,
-    procStats: () => null,
-    readFile: () => {
-      throw 'ENOENT';
-    },
-  });
-  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), []);
+// ────────────────────── git / 版本化缓存（Row 7） ──────────────────────
+test('git 段直接读 ctx.git_branch(不起进程/不需要能力)', () => {
+  const cap = load({ left: ['git'], center: [], right: [] });
+  const c = ctx();
+  c.git_branch = 'main';
+  const parts = cap.render(c);
+  assert.deepEqual(texts(parts), ['\uf1d3 main']);
+  assert.equal(parts[0].style, 'ui.virtual');
+  c.git_branch = null;
+  assert.deepEqual(texts(cap.render(c)), []);
+  assert.equal(cap.counts.runAsync, 0, '不再由插件起 git 进程');
+  assert.equal(cap.counts.permissions, 0);
 });
 
-test('cpu/mem:rss_kb = 0 表示"这项不可用" ⇒ 只有 cpu 段', () => {
-  const clock = fakeClock(1000);
-  try {
-    let cpu = 100;
-    const cap = load(ONLY_METRICS, null, null, {
-      permissions: fsOk,
-      procStats: () => ({ cpu_ms: cpu, rss_kb: 0 }),
-    });
-    cap.render(ctx());
-    cpu = 600;
-    clock.advance(1000);
-    assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['cpu 50%']);
-  } finally {
-    clock.restore();
+test('配置按 config_revision 失效：同版本不重复跨边界取配置', () => {
+  const cap = load({ left: ['mode'], center: [], right: [] });
+  const c = ctx();
+  cap.render(c);
+  const calls = cap.counts.config;
+  assert.ok(calls >= 1, '首帧读取过配置');
+  cap.render(ctx());
+  cap.render(ctx());
+  assert.equal(cap.counts.config, calls, '同版本重复渲染不再调用 get_config');
+  cap.cfg.left = ['file'];
+  const reloaded = ctx();
+  reloaded.config_revision = 2;
+  const parts = cap.render(reloaded);
+  assert.equal(cap.counts.config, calls + 1, '版本变化才重取配置');
+  assert.deepEqual(texts(parts), ['F a.rs']);
+});
+
+test('图标按 theme_revision 失效：同版本复用缓存，主题变化才重取', () => {
+  const cap = load({ left: ['file'], center: [], right: [] });
+  cap.render(ctx());
+  const calls = cap.counts.iconsFile;
+  assert.ok(calls >= 1, '首帧取过文件图标');
+  cap.render(ctx());
+  cap.render(ctx());
+  assert.equal(cap.counts.iconsFile, calls, '同主题版本不重复取图标');
+  const bumped = ctx();
+  bumped.theme_revision = 2;
+  cap.render(bumped);
+  assert.equal(cap.counts.iconsFile, calls + 1, '主题版本变化重取图标');
+});
+
+test('热路径：默认布局同版本重复渲染无额外跨边界调用', () => {
+  const cap = load({});
+  const c = ctx();
+  cap.render(c);
+  const snap = Object.assign({}, cap.counts);
+  cap.render(c);
+  cap.render(ctx());
+  for (const key of [
+    'config',
+    'iconsFile',
+    'iconsDiag',
+    'iconsSys',
+    'inputBadges',
+    'procStats',
+    'readFile',
+    'runAsync',
+    'permissions',
+  ]) {
+    assert.equal(cap.counts[key], snap[key], `重复渲染不应再调用 ${key}`);
   }
 });

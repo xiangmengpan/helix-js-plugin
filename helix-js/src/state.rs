@@ -183,9 +183,14 @@ pub(crate) fn plugin_overrides(st: &HostState) -> String {
     }
 }
 
-/// 写入插件配置合并缓存
+/// 写入插件配置合并缓存；内容变化时递增 `config_revision`（插件缓存失效依据）。
 pub fn cache_configs(st: &HostState, json: &str) {
-    *st.configs.borrow_mut() = json.to_string();
+    let mut slot = st.configs.borrow_mut();
+    if slot.as_str() != json {
+        *slot = json.to_string();
+        st.config_revision
+            .set(st.config_revision.get().wrapping_add(1));
+    }
 }
 
 /// 读取插件配置合并缓存(未建过 ⇒ 空串)
@@ -1719,6 +1724,34 @@ pub(crate) fn bump_session_revision(st: &HostState) {
         .set(st.session_revision.get().wrapping_add(1));
 }
 
+/// 主题/图标修订号递增（主题切换或图标表变更后调用）。
+pub fn bump_theme_revision_in(st: &HostState) {
+    st.theme_revision
+        .set(st.theme_revision.get().wrapping_add(1));
+}
+
+/// 按键频率修订号递增（成功记录一条键序列后调用）。
+pub fn bump_frecency_revision_in(st: &HostState) {
+    st.frecency_revision
+        .set(st.frecency_revision.get().wrapping_add(1));
+}
+
+pub fn config_revision_in(st: &HostState) -> u64 {
+    st.config_revision.get()
+}
+
+pub fn theme_revision_in(st: &HostState) -> u64 {
+    st.theme_revision.get()
+}
+
+pub fn frecency_revision_in(st: &HostState) -> u64 {
+    st.frecency_revision.get()
+}
+
+pub fn panes_revision_in(st: &HostState) -> u64 {
+    st.panes_revision.get()
+}
+
 /// 读取某类快照上次发布的修订号。
 pub fn snapshot_published_revision_in(st: &HostState, kind: SnapshotKind) -> Option<u64> {
     st.snapshot_published.get()[kind.index()]
@@ -1820,7 +1853,12 @@ pub(crate) fn buffers_json_in(st: &HostState) -> String {
 /// 写入 pane 清单快照(布局变更时由 helix-term 调用)
 /// pane 清单快照(宿主字段;1b 同上)。布局变更时写,`helix.pane.list()` 读。
 pub fn cache_panes(st: &HostState, json: &str) {
-    *st.panes.borrow_mut() = json.to_string();
+    let mut slot = st.panes.borrow_mut();
+    if slot.as_str() != json {
+        *slot = json.to_string();
+        st.panes_revision.set(st.panes_revision.get().wrapping_add(1));
+    }
+    drop(slot);
     bump_snapshot_epoch(st);
     bump_session_revision(st);
 }
@@ -1972,7 +2010,10 @@ pub(crate) fn revision_json_in(st: &HostState) -> String {
         "folds": get(SnapshotKind::Folds),
         "layout_folds": get(SnapshotKind::LayoutFolds),
         "diagnostics": get(SnapshotKind::Diagnostics),
-        "panes": get(SnapshotKind::Panes),
+        "panes": st.panes_revision.get(),
+        "config": st.config_revision.get(),
+        "theme": st.theme_revision.get(),
+        "frecency": st.frecency_revision.get(),
     })
     .to_string()
 }
@@ -2746,6 +2787,9 @@ mod snapshot_tests {
             "layout_folds",
             "diagnostics",
             "panes",
+            "config",
+            "theme",
+            "frecency",
         ] {
             assert_eq!(before.get(key).and_then(|v| v.as_u64()), Some(0), "{key}");
         }
@@ -2761,6 +2805,35 @@ mod snapshot_tests {
         assert!(snapshot_wanted_in(st, SnapshotKind::Folds));
         assert!(snapshot_wanted_in(st, SnapshotKind::LayoutFolds));
         assert!(snapshot_wanted_in(st, SnapshotKind::Windows));
+    }
+
+    /// 版本化缓存事实：config / theme / frecency / panes 只在内容变化时递增，
+    /// 并进入 `helix.revision()`。
+    #[test]
+    fn snapshot_revisions_track_versioned_facts() {
+        let host = crate::host::JsHost::new();
+        let st = host.state();
+        cache_configs(st, r#"{"a":1}"#);
+        cache_configs(st, r#"{"a":1}"#);
+        assert_eq!(config_revision_in(st), 1, "相同配置内容不递增");
+        cache_configs(st, r#"{"a":2}"#);
+        assert_eq!(config_revision_in(st), 2);
+        bump_theme_revision_in(st);
+        bump_theme_revision_in(st);
+        assert_eq!(theme_revision_in(st), 2);
+        bump_frecency_revision_in(st);
+        assert_eq!(frecency_revision_in(st), 1);
+        cache_panes(st, r#"{"panes":[]}"#);
+        cache_panes(st, r#"{"panes":[]}"#);
+        assert_eq!(panes_revision_in(st), 1, "相同 pane 快照不递增");
+        cache_panes(st, r#"{"panes":[{"id":1}]}"#);
+        assert_eq!(panes_revision_in(st), 2);
+        let revision: serde_json::Value =
+            serde_json::from_str(&revision_json_in(st)).expect("revision json");
+        assert_eq!(revision["config"], 2);
+        assert_eq!(revision["theme"], 2);
+        assert_eq!(revision["frecency"], 1);
+        assert_eq!(revision["panes"], 2);
     }
 
     /// 序列化计数只在 cache_* 里加(证明"没人读 ⇒ 一次都不做"可观测)

@@ -2856,6 +2856,35 @@ fn statusline_ctx_core(
     props.push(("file_type", opt_str(&ctx.file_type)));
     props.push(("cwd", JsValue::from(JsString::from(ctx.cwd.clone()))));
     props.push(("debug", opt_str(&ctx.debug)));
+    props.push(("git_branch", opt_str(&ctx.git_branch)));
+    props.push((
+        "input_badges",
+        JsValue::from(JsString::from(ctx.input_badges.clone())),
+    ));
+    let proc_stats = match ctx.proc_stats {
+        Some(p) => {
+            let obj = ObjectInitializer::new(engine)
+                .property(
+                    JsString::from("cpu_ms"),
+                    JsValue::from(p.cpu_ms.unwrap_or(0) as f64),
+                    Attribute::all(),
+                )
+                .property(
+                    JsString::from("rss_kb"),
+                    JsValue::from(p.rss_kb.unwrap_or(0) as f64),
+                    Attribute::all(),
+                )
+                .build();
+            JsValue::from(obj)
+        }
+        None => JsValue::null(),
+    };
+    props.push(("proc_stats", proc_stats));
+    props.push((
+        "config_revision",
+        JsValue::from(ctx.config_revision as f64),
+    ));
+    props.push(("theme_revision", JsValue::from(ctx.theme_revision as f64)));
 }
 
 /// 诊断与状态提示(工作区计数 / spinner / code action 提示)

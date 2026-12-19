@@ -770,6 +770,16 @@ interface StatuslineCtx {
   workspace_diagnostics_hint: number;
   /** LSP 进度帧；无进行中任务时为 null */
   spinner: string | null;
+  /** 当前文档的 VCS 分支/HEAD 名（核心数据面；无 VCS 为 null） */
+  git_branch: string | null;
+  /** 输入层徽标串（`DEBUG│PANE`，栈序；空串 = 没有层） */
+  input_badges: string;
+  /** 本进程 CPU/内存只读快照（核心缓存，约 1s 更新一次；不可用为 null） */
+  proc_stats: { cpu_ms: number; rss_kb: number } | null;
+  /** 插件配置版本（配置重载/修改后递增；用于缓存失效） */
+  config_revision: number;
+  /** 主题/图标版本（主题或图标变更后递增；用于缓存失效） */
+  theme_revision: number;
 }
 
 /** 状态栏的一段（`set_statusline` 返回数组 = 富文本，`replace: true` 时整体接管） */
@@ -1628,7 +1638,7 @@ interface Helix {
   /** 视口尺寸 `[width, height]` ✓ —— 由核心在 `Compositor::new`/`resize` 推送 ✓
    *  **真机实测可用** ✓(`vw=120` ✓);测试夹具里为 `[0,0]`(无真实终端 ✓) */
   viewport(): [number, number];
-  /** 只读会话修订号与各类快照已发布修订号（按需拉取判断用；不触发序列化）。 */
+  /** 只读会话修订号、快照已发布修订号与版本化事实（配置/主题/按键频率/pane 几何）。 */
   revision(): {
     session: number;
     buffers: number;
@@ -1637,6 +1647,9 @@ interface Helix {
     layout_folds: number;
     diagnostics: number;
     panes: number;
+    config: number;
+    theme: number;
+    frecency: number;
   };
   /** ⚠️ 实测:**不是** `helix.current_buffer` ✗(探针:`typeof helix.current_buffer === "undefined"` ✓) */
   buffer: {

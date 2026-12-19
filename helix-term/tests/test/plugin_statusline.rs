@@ -778,3 +778,84 @@ async fn plugin_statusline_right_overflow_keeps_tail() -> anyhow::Result<()> {
     assert_eq!(row.chars().count(), 10, "整行仍是视口宽度: {row:?}");
     Ok(())
 }
+
+/// 只读快照字段（git 分支 / 输入徽标 / 进程统计 / 配置与主题版本）在
+/// inprocess 与 process 两种状态栏运行时都经协议上下文到达插件。
+#[tokio::test(flavor = "multi_thread")]
+async fn statusline_snapshot_fields_reach_both_runtimes() -> anyhow::Result<()> {
+    for runtime in ["inprocess", "process"] {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("snap.txt");
+        std::fs::write(&file, "data\n")?;
+        let name = format!("sl-{runtime}");
+        let proc_dir = dir.path().join(&name);
+        std::fs::create_dir_all(&proc_dir)?;
+        std::fs::write(
+            proc_dir.join("main.js"),
+            r#"
+            helix.set_statusline((ctx) => [
+                "CTX",
+                ctx.input_badges,
+                String(ctx.git_branch),
+                ctx.proc_stats ? "proc" : "noproc",
+                String(ctx.config_revision),
+                String(ctx.theme_revision),
+            ].join("|"), { replace: true, zones: [1, 0, 1] });
+            "#,
+        )?;
+        let manifest = proc_dir.join("plugin.json");
+        std::fs::write(
+            &manifest,
+            serde_json::json!({
+                "name": name,
+                "schema_version": 2,
+                "main": "main.js",
+                "runtime": runtime,
+            })
+            .to_string(),
+        )?;
+
+        let mut app = AppBuilder::new().with_file(file, None).build()?;
+        pump(&mut app, &format!(":plugin-load {}<ret>", manifest.display())).await?;
+        assert_eq!(app.protocol_plugin_count(), 1, "{runtime}");
+        let (cfg_rev, theme_rev) = app
+            .session
+            .js_host
+            .as_deref()
+            .map(|h| {
+                (
+                    helix_js::config_revision_in(h.state()),
+                    helix_js::theme_revision_in(h.state()),
+                )
+            })
+            .unwrap_or((0, 0));
+        let area = helix_view::graphics::Rect::new(0, 0, 200, 1);
+        let mut buf = tui::buffer::Buffer::empty(area);
+        let spinners = helix_term::ui::ProgressSpinners::default();
+        {
+            let (view, doc) = current_ref!(app.session.editor);
+            let mut rc = helix_term::ui::statusline::RenderContext::new(
+                &app.session.editor,
+                doc,
+                view,
+                true,
+                &spinners,
+                false,
+                None,
+                "DEBUG│PANE".to_string(),
+                "editor",
+                None,
+                None,
+            )
+            .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
+            helix_term::ui::statusline::render(&mut rc, area, &mut buf);
+        }
+        let rendered: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
+        let expected = format!("CTX|DEBUG│PANE|null|proc|{cfg_rev}|{theme_rev}");
+        assert!(
+            rendered.contains(&expected),
+            "{runtime} statusline snapshot fields missing {expected:?}: {rendered:?}"
+        );
+    }
+    Ok(())
+}

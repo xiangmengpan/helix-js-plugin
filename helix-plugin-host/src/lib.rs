@@ -1484,6 +1484,31 @@ fn statusline_ctx_from_value(value: &Value) -> helix_js::StatuslineCtx {
         workspace_diagnostics_hint: count("workspace_diagnostics_hint"),
         spinner: text("spinner"),
         debug: text("debug"),
+        git_branch: text("git_branch"),
+        input_badges: text("input_badges").unwrap_or_default(),
+        proc_stats: value.get("proc_stats").and_then(|stats| {
+            if stats.is_null() {
+                return None;
+            }
+            let cpu = stats.get("cpu_ms").and_then(Value::as_u64);
+            let rss = stats.get("rss_kb").and_then(Value::as_u64);
+            if cpu.is_none() && rss.is_none() {
+                None
+            } else {
+                Some(helix_js::proc_stats::ProcStats {
+                    cpu_ms: cpu,
+                    rss_kb: rss,
+                })
+            }
+        }),
+        config_revision: value
+            .get("config_revision")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        theme_revision: value
+            .get("theme_revision")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
     }
 }
 

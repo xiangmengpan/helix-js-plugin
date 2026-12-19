@@ -385,6 +385,7 @@ function definePlugin(spec) {
     },
     pluginsDir: () => (helix.plugins_dir ? helix.plugins_dir() : null),
     config: () => (helix.get_config ? helix.get_config(spec.name) || {} : {}),
+    revision: () => helix.revision(),
     commandArgs: () => (helix.command_args ? helix.command_args() : []),
     runCommand: (name, ctx) => helix.run_command(String(name), ctx),
     textWidth: (text) => _sdkTextWidth(text),

@@ -42,6 +42,14 @@ fn statusline_ctx_json(ctx: &helix_js::StatuslineCtx) -> serde_json::Value {
         "workspace_diagnostics_hint": ctx.workspace_diagnostics_hint,
         "spinner": ctx.spinner,
         "debug": ctx.debug,
+        "git_branch": ctx.git_branch,
+        "input_badges": ctx.input_badges,
+        "proc_stats": ctx.proc_stats.map(|p| serde_json::json!({
+            "cpu_ms": p.cpu_ms.unwrap_or(0),
+            "rss_kb": p.rss_kb.unwrap_or(0),
+        })),
+        "config_revision": ctx.config_revision,
+        "theme_revision": ctx.theme_revision,
     })
 }
 
@@ -256,6 +264,26 @@ pub fn render(context: &mut RenderContext, viewport: Rect, surface: &mut Surface
             .language_servers()
             .find_map(|srv| context.spinners.get(srv.id()).and_then(|s| s.frame()))
             .map(|s| s.to_string()),
+        git_branch: context
+            .doc
+            .version_control_head()
+            .map(|b| b.to_string()),
+        input_badges: context.input_badges.clone(),
+        proc_stats: context
+            .state
+            .as_deref()
+            .map(helix_js::proc_stats::cached_sample_in)
+            .filter(|s| s.cpu_ms.is_some() || s.rss_kb.is_some()),
+        config_revision: context
+            .state
+            .as_deref()
+            .map(helix_js::config_revision_in)
+            .unwrap_or(0),
+        theme_revision: context
+            .state
+            .as_deref()
+            .map(helix_js::theme_revision_in)
+            .unwrap_or(0),
     };
     // D-2:状态栏钩子是最热的 JS 入口(每帧)⇒ 走 `&mut JsHost` 泵入口
     let js_parts = match context.js.as_deref_mut() {

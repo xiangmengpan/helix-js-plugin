@@ -1132,6 +1132,9 @@ impl EditorView {
                 // frecency：记下这次**完整**的键序列（`space g b` / `n` …）。
                 // `pseudo_pending` 里是这次按键之前还挂着的部分前缀。
                 crate::frecency::record_sequence_in(&frecency, &self.pseudo_pending, event);
+                if let Some(st) = hint_host.as_deref() {
+                    helix_js::bump_frecency_revision_in(st);
+                }
                 execute_command(command);
             }
             KeymapResult::Pending(node) => {
@@ -1142,6 +1145,9 @@ impl EditorView {
             }
             KeymapResult::MatchedSequence(commands) => {
                 crate::frecency::record_sequence_in(&frecency, &self.pseudo_pending, event);
+                if let Some(st) = hint_host.as_deref() {
+                    helix_js::bump_frecency_revision_in(st);
+                }
                 for command in commands {
                     execute_command(command);
                 }

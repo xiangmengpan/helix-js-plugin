@@ -4,19 +4,13 @@
   "schema_version": 2,
   "runtime": "inprocess",
   "deps": [],
-  "permissions": {
-    "process": true,
-    "fs_read": true
-  },
+  "permissions": {},
   "activationEvents": [
     "onStartup"
   ],
   "contributes": {
     "commands": [],
-    "events": [
-      "buffer-open",
-      "cwd-change"
-    ],
+    "events": [],
     "settings": {
       "left": {
         "type": "array",

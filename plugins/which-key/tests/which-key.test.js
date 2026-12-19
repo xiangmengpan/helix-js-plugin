@@ -19,21 +19,46 @@ const DEFAULTS = Object.fromEntries(
 
 function load(cfg, pane_mode, opts) {
   const o = opts || {};
-  const cap = { hint: null, schema: null, exported: null, echoes: [], command: null, popup: null, closes: [] };
+  const cap = {
+    hint: null,
+    schema: null,
+    exported: null,
+    echoes: [],
+    command: null,
+    popup: null,
+    closes: [],
+    counts: { config: 0, frecency: 0, paneList: 0 },
+    cfg: Object.assign({}, DEFAULTS, { mode: "box" }, cfg || {}),
+    frecencyValues: o.frecency || {},
+    revision: Object.assign({ config: 1, frecency: 1, panes: 1 }, o.revision || {}),
+  };
+  const pane = o.pane
+    ? {
+        ...o.pane,
+        list: () => {
+          cap.counts.paneList++;
+          return o.pane.list();
+        },
+      }
+    : o.pane;
   global.helix = {
     plugin() {},
     define_config(name, schema) {
       cap.schema = { name, schema };
     },
     // 旧性能/渲染测试显式按 box 行为跑；popup 用例自己传 mode。
-    get_config: () => Object.assign({}, DEFAULTS, { mode: "box" }, cfg || {}),
+    get_config: () => {
+      cap.counts.config++;
+      return Object.assign({}, cap.cfg);
+    },
+    revision: () => cap.revision,
     set_keymap_hint(fn) {
       cap.hint = fn;
     },
     export(obj) {
       cap.exported = obj;
     },
-    pane: o.pane,
+    pane,
     echo: (msg) => {
       cap.echoes.push(msg);
     },
@@ -48,7 +73,10 @@ function load(cfg, pane_mode, opts) {
     },
     viewport: () => o.viewport || [80, 24],
     // v2：which-key 用它排候选（测试可通过 opts.frecency 注入）
-    key_frecency: () => o.frecency || {},
+    key_frecency: () => {
+      cap.counts.frecency++;
+      return cap.frecencyValues;
+    },
     pane_mode,
     // ── 插件作用域键位（`:which-key`）的接线所需 ──
     register_command: (name, fn, doc) => {
@@ -1078,4 +1106,70 @@ test(':which-key-language 运行时切换（不写盘）', () => {
   const text = JSON.stringify(renderTree(cap));
   assert.ok(text.includes('关闭面板'), text);
   assert.ok(!text.includes('close panel'), text);
+});
+
+
+// ────────────────────── Row 7: 版本化缓存 ──────────────────────
+test('配置按 revision().config 缓存：同版本不重复取配置', () => {
+  const cap = load({ language: 'en', mode: 'box' });
+  const ctx = { title: 'space', entries: [{ keys: 'f', doc: 'Files' }] };
+  const first = cap.hint(ctx);
+  assert.ok(first && first.text, '首帧应有提示');
+  const calls = cap.counts.config;
+  cap.hint(ctx);
+  cap.hint(ctx);
+  assert.equal(cap.counts.config, calls, '同版本重复渲染不再调用 get_config');
+
+  cap.cfg.mode = 'status';
+  cap.revision.config = 2;
+  const out = cap.hint(ctx);
+  assert.equal(cap.counts.config, calls + 1, '版本变化才重取配置');
+  assert.deepEqual(out, { hide: true }, '新配置 mode=status 生效');
+});
+
+test('frecency 按 revision().frecency 缓存：版本变化才重排', () => {
+  const cap = load(
+    { language: 'en', mode: 'line', sort_by_frecency: true, min_entries: 0 },
+    null,
+    { frecency: { f: 50, g: 1 } },
+  );
+  const entries = [
+    { keys: 'g', doc: 'Goto' },
+    { keys: 'f', doc: 'File' },
+  ];
+  const first = cap.hint({ title: 'Goto', entries });
+  assert.equal(first.text, 'f g');
+  const calls = cap.counts.frecency;
+  assert.equal(calls, 1);
+  cap.hint({ title: 'Goto', entries });
+  assert.equal(cap.counts.frecency, calls, '同版本复用 frecency 缓存');
+
+  cap.frecencyValues = { g: 50, f: 1 };
+  cap.revision.frecency = 2;
+  const second = cap.hint({ title: 'Goto', entries });
+  assert.equal(cap.counts.frecency, calls + 1, '版本变化才重新取统计');
+  assert.equal(second.text, 'g f');
+});
+
+test('面板几何按 revision().panes 缓存：版本变化才重取 pane.list', () => {
+  let listCalls = 0;
+  const pane = {
+    list: () => {
+      listCalls++;
+      return [{ kind: 'PluginPanel', area: { x: 60, y: 18, w: 20, h: 6 } }];
+    },
+  };
+  const cap = load({ mode: 'box', position: 'bottom-right' }, null, { pane, viewport: [80, 24] });
+  const ctx = { title: 'Goto', entries: [{ keys: 'g', doc: 'Goto' }] };
+  cap.hint(ctx);
+  const calls = cap.counts.paneList;
+  assert.ok(calls >= 1, '首帧读取过 pane 清单');
+  assert.equal(listCalls, calls);
+  cap.hint(ctx);
+  cap.hint(ctx);
+  assert.equal(cap.counts.paneList, calls, '同版本复用面板几何缓存');
+
+  cap.revision.panes = 2;
+  cap.hint(ctx);
+  assert.equal(cap.counts.paneList, calls + 1, '版本变化才重新读取 pane 清单');
 });

@@ -200,6 +200,14 @@ pub struct HostState {
     pub(crate) snapshot_published: Cell<[Option<u64>; 6]>,
     /// 会话级单调修订号（任意快照/布局发布时递增；`helix.revision()` 只读暴露）。
     pub(crate) session_revision: Cell<u64>,
+    /// 插件配置修订号（`cache_configs` 内容变化时递增；用于版本化配置缓存）。
+    pub(crate) config_revision: Cell<u64>,
+    /// 主题/图标修订号（主题切换、图标表变更时递增；用于图标缓存失效）。
+    pub(crate) theme_revision: Cell<u64>,
+    /// 按键频率修订号（成功记录键序列后递增；用于 which-key frecency 缓存）。
+    pub(crate) frecency_revision: Cell<u64>,
+    /// pane 清单快照修订号（`cache_panes` 内容变化时递增；用于面板几何缓存）。
+    pub(crate) panes_revision: Cell<u64>,
 
     /// JS 侧统一对象注册表（Phase 0）。快照 epoch 变化后才在 JS 调用时对账。
     pub(crate) objects: RefCell<crate::objects::ObjectRegistry>,
@@ -308,6 +316,9 @@ pub struct HostState {
     pub(crate) viewport: RefCell<(u16, u16)>,
     /// which-key 按键频率数据源（原 `state::KEY_FRECENCY_SOURCE` 进程级 OnceLock）。
     pub(crate) key_frecency_source: RefCell<Option<Box<dyn Fn() -> String + Send + Sync>>>,
+    /// 状态栏进程自省缓存（约 1s 采样一次；`helix.proc_stats()` 与状态栏 ctx 共用）。
+    pub(crate) proc_stats_cache:
+        RefCell<Option<(std::time::Instant, crate::proc_stats::ProcStats)>>,
     /// 插件日志环缓冲（原 `log.rs` 进程级 OnceLock）。
     pub(crate) log_entries: RefCell<std::collections::VecDeque<crate::log::Entry>>,
     /// 插件日志 sink（原 `log.rs` 进程级 OnceLock）。
@@ -536,6 +547,10 @@ impl JsHost {
             serialized: Cell::new((0, 0)),
             snapshot_published: Cell::new([None; 6]),
             session_revision: Cell::new(0),
+            config_revision: Cell::new(0),
+            theme_revision: Cell::new(0),
+            frecency_revision: Cell::new(0),
+            panes_revision: Cell::new(0),
             objects: RefCell::new(Default::default()),
             vars: RefCell::new(Default::default()),
             snapshot_epoch: Cell::new(0),
@@ -573,6 +588,7 @@ impl JsHost {
             picker_state: RefCell::new(String::new()),
             viewport: RefCell::new((0, 0)),
             key_frecency_source: RefCell::new(None),
+            proc_stats_cache: RefCell::new(None),
             log_entries: RefCell::new(std::collections::VecDeque::new()),
             log_sink: RefCell::new(None),
             log_next_seq: Cell::new(1),

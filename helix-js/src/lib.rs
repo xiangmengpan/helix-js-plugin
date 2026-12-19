@@ -78,14 +78,16 @@ pub use shell::*;
 // 外部无法分辨边界,而且新增一个内部访问器就会自动变成公共 API。
 // 现在新增导出必须在这里加一行 —— 边界是可见的。
 pub use state::{
-    cache_active_scope, cache_buffers, cache_configs, cache_diagnostics, cache_input_badges,
-    cache_layout, cache_pane_mode, cache_panes, cache_plugin_overrides, cache_windows,
-    clear_command_args, config_schemas, configs_json, mark_snapshot_read_in, plugin_overrides_json,
-    push_ui_request_in, register_component_state, seed_config_schema, set_command_args,
-    set_key_frecency_source_in, set_layouts_dir, set_picker_state_in, set_plugin_roots,
-    set_remote_terminal_in, set_runtime_dirs, set_snapshot_published_in, set_term_wake_in,
-    set_viewport_in, snapshot_published_revision_in, snapshot_stats_in, snapshot_wanted_in,
-    statusline_replaces, statusline_zones, take_messages_in, take_ui_requests_in,
+    bump_frecency_revision_in, bump_theme_revision_in, cache_active_scope, cache_buffers,
+    cache_configs, cache_diagnostics, cache_input_badges, cache_layout, cache_pane_mode,
+    cache_panes, cache_plugin_overrides, cache_windows, clear_command_args, config_revision_in,
+    config_schemas, configs_json, frecency_revision_in, mark_snapshot_read_in,
+    panes_revision_in, plugin_overrides_json, push_ui_request_in, register_component_state,
+    seed_config_schema, set_command_args, set_key_frecency_source_in, set_layouts_dir,
+    set_picker_state_in, set_plugin_roots, set_remote_terminal_in, set_runtime_dirs,
+    set_snapshot_published_in, set_term_wake_in, set_viewport_in,
+    snapshot_published_revision_in, snapshot_stats_in, snapshot_wanted_in, statusline_replaces,
+    statusline_zones, take_messages_in, take_ui_requests_in, theme_revision_in,
     unregister_component_state,
 };
 // 插件配置合并(纯函数):schema 注册表 + 已缓存用户覆盖 → 合并 JSON。

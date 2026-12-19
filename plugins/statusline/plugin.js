@@ -1,5 +1,6 @@
 // statusline.js — 状态栏美化（LazyVim / lualine 平直风格）
-// 依赖清单：图标已收进核心,不再需要 deps;git 分支名走 `run_async` ⇒ 起进程
+// 数据全部来自状态栏上下文快照（ctx）：git 分支、输入层徽标、诊断、进程统计与版本号；
+// 插件不再自己起 git 进程、不每帧读配置、不每帧重建图标缓存。
 // 默认布局 = LazyVim / lualine 风格：
 //   左：输入层徽标(有才显示) · 模式块 · git 分支 · 文件名 · 修改标记
 //   右：诊断 · 文件类型 · 光标位置 · 百分比
@@ -9,9 +10,10 @@ const DEFAULT_CENTER = [];
 const DEFAULT_RIGHT = ["diagnostics", "filetype", "position", "percent"];
 
 const STATE = {
-  gitBranch: "",
-  gitToken: 0,
-  iconCache: null,
+  cfgRev: null,
+  cfg: null,
+  iconRev: null,
+  iconCache: new Map(),
   procSample: { at: 0, cpuMs: null, cpuAt: 0, rssKb: null, cpuPct: null },
   mergedWarned: {},
 };
@@ -21,24 +23,8 @@ if (typeof definePlugin === "function") {
   PLUGIN = definePlugin({
     name: "statusline",
     deps: [],
-    permissions: { process: true, fs_read: true },
+    permissions: {},
     state: STATE,
-    events: {
-      "buffer-open": (_state, doc) => {
-        refreshGit(doc && doc.path);
-      },
-      "cwd-change": () => {
-        let path = null;
-        try {
-          const id = PLUGIN.currentBuffer();
-          const b = (PLUGIN.buffers() || []).find((x) => x.id === id);
-          path = (b && b.path) || null;
-        } catch (e) {
-          /* 旧版本没有 buffer.current ⇒ 只清缓存 */
-        }
-        refreshGit(path);
-      },
-    },
   });
 }
 
@@ -46,92 +32,59 @@ if (typeof definePlugin === "function") {
 // 布局：left / center / right 三个**段名列表**（config.toml 可配），平直无圆角。
 //   · 每个区按列表顺序渲染,段间自动 1 空格 gap（Rust 端插）⇒ **空段必须丢**,否则双空格
 //   · zones = [左,中,右] 宽度比例；它是**注册态**(Rust `statusline_zones` 只在 set_statusline
-//     时写入)⇒ 改比例要 `:plugin-reload`。其余键每帧读,`:config-reload` 即时生效。
+//     时写入)⇒ 改比例要 `:plugin-reload`。其余键按 ctx.config_revision 缓存,`:config-reload` 后版本变化即时生效。
 
-// cfg 每次渲染读取(config-reload 后即时生效)
+// 当前帧的 ctx（render 期间挂上；注册期的 zoneWeights 等没有帧时由 revision 缓存兜底）
+let FRAME_CTX = null;
+
+// 配置按 `ctx.config_revision` 失效：同一版本只跨一次边界取配置。
 function current_cfg() {
-  return PLUGIN.config() || {};
+  const rev =
+    FRAME_CTX && typeof FRAME_CTX.config_revision === "number"
+      ? FRAME_CTX.config_revision
+      : 0;
+  if (STATE.cfgRev === rev && STATE.cfg) return STATE.cfg;
+  const cfg = PLUGIN.config() || {};
+  STATE.cfgRev = rev;
+  STATE.cfg = cfg;
+  return cfg;
 }
 
 // ============================ 状态 ============================
 
 function icon_cached(kind, key, fn) {
   const k = kind + ":" + key;
-  if (STATE.iconCache && STATE.iconCache.has(k)) return STATE.iconCache.get(k);
+  if (STATE.iconCache.has(k)) return STATE.iconCache.get(k);
   const v = fn();
-  if (STATE.iconCache) STATE.iconCache.set(k, v);
+  STATE.iconCache.set(k, v);
   return v;
 }
 
-// ── 进程自采样（cpu / mem 段的唯一数据源）──
-// 状态栏是**每帧**钩子 ⇒ 采样必须节流（1s 一次，见 SAMPLE_MS）。
-// 数据源优先级：
-//   1. 核心 `helix.proc_stats()` —— **跨平台**（Linux /proc · macOS getrusage+task_info ·
-//      Windows GetProcessTimes+GetProcessMemoryInfo）。平台私事在 Rust 侧解决，插件只管格式化。
-//   2. 旧二进制没有这个 API ⇒ 回退读 `/proc/self/{schedstat,status}`（**仅 Linux**）。
-// 两样都拿不到 ⇒ 两段**静默隐藏**，不退回 `ps` 轮询（那要起进程，比状态栏本身贵）。
+// ── 进程统计（cpu / mem 段的唯一数据源）──
+// 数据源是 `ctx.proc_stats`（核心宿主缓存的只读快照，约 1s 采样一次）；
+// 插件只做格式化与差分计算，不再跨边界调 `helix.proc_stats()` 或读 `/proc`。
+// 拿不到 ⇒ 两段静默隐藏。
 const SAMPLE_MS = 1000; // 采样间隔：1s 内重复渲染复用同一次读数
 
-// 与 hasProcess() 同一套降级语义:没声明/没批准 `fs_read` ⇒ 段直接不显示。
-function hasFsRead() {
-  try {
-    const p = PLUGIN.permissions();
-    return !!(p && p.fs_read);
-  } catch (e) {
-    return true;
-  }
-}
-
-// 旧二进制（没有 `helix.proc_stats`）的回退：读 `/proc`，**只有 Linux 有**。
-function readCpuMsLegacy() {
-  try {
-    const ns = Number(String(PLUGIN.fs.readFile("/proc/self/schedstat")).trim().split(/\s+/)[0]);
-    return isFinite(ns) ? Math.floor(ns / 1e6) : null;
-  } catch (e) {
-    return null;
-  }
-}
-
-function readRssKbLegacy() {
-  try {
-    const m = /VmRSS:\s+(\d+)\s+kB/.exec(PLUGIN.fs.readFile("/proc/self/status"));
-    return m ? Number(m[1]) : null;
-  } catch (e) {
-    return null;
-  }
-}
-
-// 取一次读数 → `{ cpuMs, rssKb }`（拿不到的那一项是 null）。
-// 优先核心 API（跨平台），其次旧二进制的 /proc 回退（Linux only）。
-function readProc() {
-  if (PLUGIN.procStats) {
-    try {
-      const s = PLUGIN.procStats();
-      if (s !== undefined) {
-        if (!s) return { cpuMs: null, rssKb: null }; // 核心说"这个平台拿不到"
-        const cpu = Number(s.cpu_ms);
-        const rss = Number(s.rss_kb);
-        return {
-          cpuMs: isFinite(cpu) ? cpu : null,
-          // 0 = 核心表示"这一项不可用"，不是"用了 0 字节"
-          rssKb: isFinite(rss) && rss > 0 ? rss : null,
-        };
-      }
-    } catch (e) {
-      // 落到下面的回退
-    }
-  }
-  if (!hasFsRead()) return { cpuMs: null, rssKb: null }; // 没权限 ⇒ 不试一次再收拒绝
-  return { cpuMs: readCpuMsLegacy(), rssKb: readRssKbLegacy() };
+function readProc(ctx) {
+  const s = ctx && ctx.proc_stats;
+  if (!s) return { cpuMs: null, rssKb: null };
+  const cpu = Number(s.cpu_ms);
+  const rss = Number(s.rss_kb);
+  return {
+    cpuMs: isFinite(cpu) ? cpu : null,
+    // 0 = 核心表示"这一项不可用"，不是"用了 0 字节"
+    rssKb: isFinite(rss) && rss > 0 ? rss : null,
+  };
 }
 
 // 采样一次(节流):cpu% = CPU 时间增量 / **墙钟**增量。
 // 首帧没有基线 ⇒ cpuPct 为 null(段隐藏,不编一个 0);多线程可 > 100%。
-function sampleProc() {
+function sampleProc(ctx) {
   const now = Date.now();
   if (now - STATE.procSample.at < SAMPLE_MS) return STATE.procSample;
   STATE.procSample.at = now;
-  const cur = readProc();
+  const cur = readProc(ctx);
   STATE.procSample.rssKb = cur.rssKb;
   if (cur.cpuMs === null) return STATE.procSample;
   if (STATE.procSample.cpuMs !== null) {
@@ -146,16 +99,9 @@ function sampleProc() {
 }
 
 // 图标走**核心图标表**(`helix.icons.sys`,单一来源 ⇒ 字体降级策略只有一份)。
-// 拿不到图标(nerd font 关掉 / 旧二进制没有 sys 组)⇒ 返回空串。
+// 拿不到图标(nerd font 关掉)⇒ 返回空串。
 function sysIcon(kind) {
-  return icon_cached("sys", kind, () => {
-    try {
-      return PLUGIN.icons.sys(kind) || "";
-    } catch (e) {
-      // 旧二进制没有 sys 组：照样能用（纯文字）
-    }
-    return "";
-  });
+  return icon_cached("sys", kind, () => PLUGIN.icons.sys(kind) || "");
 }
 
 // **有图标就只要图标**(`\uf2db 3%`),没有图标才带名字(`cpu 3%`) ——
@@ -171,44 +117,6 @@ function fmtMem(kb) {
   return mb < 1000 ? Math.round(mb) + "M" : (mb / 1024).toFixed(1) + "G";
 }
 
-// 能力清单查询(`helix.permissions()`):**不问就放行吗**。
-// 没声明 `permissions` 的插件(legacy)与内置插件恒为 true;声明了但没要 `process`
-// (或用户 deny)时为 false ⇒ 这里**降级为"无分支"**,而不是 spawn 一次再收失败。
-// try/catch 兼作老编辑器兼容:没有这个 API 时按"可用"处理。
-function hasProcess() {
-  try {
-    const p = PLUGIN.permissions();
-    return !!(p && p.process);
-  } catch (e) {
-    return true;
-  }
-}
-
-async function refreshGit(path) {
-  const token = ++STATE.gitToken;
-  if (!path) {
-    STATE.gitBranch = "";
-    return;
-  }
-  if (!hasProcess()) {
-    STATE.gitBranch = "";
-    return;
-  }
-  try {
-    // argv 形态：不经 shell，Windows 与含空格/`&` 的目录都成立。
-    const dir = PLUGIN.path.parent(path) || dirname(path);
-    const out = await PLUGIN.process.runAsync(["git", "-C", dir, "branch", "--show-current"]);
-    if (token === STATE.gitToken) STATE.gitBranch = (out || "").trim();
-  } catch (e) {
-    if (token === STATE.gitToken) STATE.gitBranch = "";
-  }
-}
-
-function dirname(p) {
-  const i = p.lastIndexOf("/");
-  return i > 0 ? p.slice(0, i) : ".";
-}
-
 // ============================ 段注册表 ============================
 // 每个段：`(ctx) -> {text, style} | [parts] | null`。返回 null / 空 text ⇒ 本帧不显示。
 
@@ -220,13 +128,8 @@ const SEGMENTS = {
   //   ⇒ 再亮一个 ` WIN ` 就是把同一件事报两遍（且把左区撑长）。
   // 也不再插图标：那个虫子不携带任何信息，文字本身就是信息。
   // 为什么放在状态栏而不是 Info：Info 只在按前缀时出现，层可能一直挂着。
-  layers: () => {
-    let b = "";
-    try {
-      b = PLUGIN.inputBadges();
-    } catch (e) {
-      b = "";
-    }
+  layers: (ctx) => {
+    const b = (ctx && typeof ctx.input_badges === "string") ? ctx.input_badges : "";
     return b ? { text: b, style: "ui.virtual" } : null;
   },
   // 核心提供的调试状态（`ctx.debug`）：`DBG ⏸ ...` / `DBG ▶ ...`。
@@ -243,19 +146,22 @@ const SEGMENTS = {
   },
   file: (ctx) => {
     const name = ctx.path ? ctx.path.split("/").pop() : "[scratch]";
-    const icon = icon_cached("file", ctx.path || "", () => (PLUGIN.icons.file ? PLUGIN.icons.file(ctx.path || "") : ""));
+    const icon = icon_cached("file", ctx.path || "", () => PLUGIN.icons.file(ctx.path || ""));
     return { text: icon + " " + name, style: null };
   },
-  git: () => (STATE.gitBranch ? { text: "\uf1d3 " + STATE.gitBranch, style: "ui.virtual" } : null),
+  git: (ctx) => {
+    const branch = ctx && ctx.git_branch ? String(ctx.git_branch) : "";
+    return branch ? { text: "\uf1d3 " + branch, style: "ui.virtual" } : null;
+  },
   // 诊断计数(error 红 / warning 黄;0 不显示):一个段可以吐多块
   diagnostics: (ctx) => {
     const out = [];
     if ((ctx.diagnostics_error || 0) > 0) {
-      const icon = icon_cached("diag", "error", () => (PLUGIN.icons.diagnostic ? PLUGIN.icons.diagnostic("error") : "")) || "✗";
+      const icon = icon_cached("diag", "error", () => PLUGIN.icons.diagnostic("error")) || "✗";
       out.push({ text: icon + " " + ctx.diagnostics_error, style: "error" });
     }
     if ((ctx.diagnostics_warning || 0) > 0) {
-      const icon = icon_cached("diag", "warning", () => (PLUGIN.icons.diagnostic ? PLUGIN.icons.diagnostic("warning") : "")) || "!";
+      const icon = icon_cached("diag", "warning", () => PLUGIN.icons.diagnostic("warning")) || "!";
       out.push({ text: icon + " " + ctx.diagnostics_warning, style: "warning" });
     }
     return out;
@@ -311,15 +217,15 @@ const SEGMENTS = {
   spinner: (ctx) => (ctx.spinner ? { text: ctx.spinner, style: "ui.virtual" } : null),
   lines: (ctx) => ({ text: String(ctx.total_lines || 1), style: "ui.virtual" }),
   // 本进程自身开销（不是整机）:回答"编辑器自己吃了多少",与状态栏刷新频率无关。
-  // 拿不到 /proc / 没 fs_read ⇒ null（段自动隐藏,不留空格）。
-  cpu: () => {
-    const s = sampleProc();
+  // 拿不到核心快照 ⇒ null（段自动隐藏,不留空格）。
+  cpu: (ctx) => {
+    const s = sampleProc(ctx);
     return s.cpuPct == null
       ? null
       : { text: sysLabel("cpu", s.cpuPct + "%"), style: "ui.virtual" };
   },
-  mem: () => {
-    const s = sampleProc();
+  mem: (ctx) => {
+    const s = sampleProc(ctx);
     return s.rssKb == null
       ? null
       : { text: sysLabel("mem", fmtMem(s.rssKb)), style: "ui.virtual" };
@@ -382,16 +288,21 @@ function pushZone(out, names, fallback, ctx) {
 }
 
 function render(ctx) {
-  STATE.iconCache = new Map();
+  ctx = ctx || {};
+  FRAME_CTX = ctx;
+  const themeRev = typeof ctx.theme_revision === "number" ? ctx.theme_revision : 0;
+  if (STATE.iconRev !== themeRev) {
+    STATE.iconCache = new Map();
+    STATE.iconRev = themeRev;
+  }
   try {
     return render_impl(ctx);
   } finally {
-    STATE.iconCache = null;
+    FRAME_CTX = null;
   }
 }
 
 function render_impl(ctx) {
-  ctx = ctx || {};
   const cfg = current_cfg();
 
   // ── 三个区各自成串(zone 字段由渲染顺序决定) ──
@@ -413,7 +324,7 @@ function render_impl(ctx) {
 
 // zones 是注册态 ⇒ 这里读一次(config 缺失/非法就回默认 [1,3,2])
 function zoneWeights() {
-  const z = current_cfg().zones;
+  const z = (PLUGIN.config() || {}).zones;
   if (Array.isArray(z) && z.length === 3 && z.every((n) => Number(n) > 0)) return z.map(Number);
   return [1, 3, 2];
 }

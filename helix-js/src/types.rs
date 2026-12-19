@@ -1050,6 +1050,17 @@ pub struct StatuslineCtx {
 
     /// 活动调试会话状态文本（核心生成；`DBG ⏸ add · main.c:4 · t1`）。
     pub debug: Option<String>,
+
+    /// 当前文档的 VCS 分支/HEAD 名（核心 `Document::version_control_head` 数据面；无 VCS 为 None）。
+    pub git_branch: Option<String>,
+    /// 输入层徽标串（`DEBUG│PANE`，栈序；空串 = 没有层）。
+    pub input_badges: String,
+    /// 本进程 CPU/内存只读快照（核心宿主缓存，约 1s 采样一次；不可用为 None）。
+    pub proc_stats: Option<crate::proc_stats::ProcStats>,
+    /// 插件配置修订号（`cache_configs` 内容变化时递增；缓存失效依据）。
+    pub config_revision: u64,
+    /// 主题/图标修订号（主题或图标表变更时递增；缓存失效依据）。
+    pub theme_revision: u64,
 }
 
 /// 状态栏分段：text + 可选 theme scope（null = 跟随状态栏基样式）。

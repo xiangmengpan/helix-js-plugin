@@ -67,6 +67,7 @@ pub(crate) fn sync_theme_snapshot(editor: &Editor) {
     let Some(st) = crate::session_host::get(editor) else {
         return;
     };
+    helix_js::bump_theme_revision_in(&st);
     // 回调**捕获这个 app 的主题**（`Rc<Theme>`），不读进程级 `CURRENT_THEME`：
     // 集成测试并行跑多个 app 时，读全局等于读到别人的主题（`get_style` 时对时错）。
     // 回调装在**本会话宿主**里，每 app 一份。

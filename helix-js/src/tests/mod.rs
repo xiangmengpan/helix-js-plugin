@@ -129,6 +129,14 @@ pub(crate) fn statusline_ctx() -> crate::types::StatuslineCtx {
         workspace_diagnostics_hint: 0,
         spinner: None,
         debug: None,
+        git_branch: Some("main".into()),
+        input_badges: "PANE".into(),
+        proc_stats: Some(crate::proc_stats::ProcStats {
+            cpu_ms: Some(42),
+            rss_kb: Some(1024),
+        }),
+        config_revision: 7,
+        theme_revision: 9,
     }
 }
 

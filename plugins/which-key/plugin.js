@@ -34,17 +34,35 @@ const STATE = {
     inner_height: 18,
     keep_pane_mode: false,
   },
+  cache: {
+    cfgRev: null,
+    cfg: null,
+    frecRev: null,
+    frecency: null,
+    panesRev: null,
+    panelAreas: null,
+  },
 };
 
-// 一次 render 只取一次配置/频率/面板几何（这几个都是跨边界调用，热路径上很贵）。
-let CFG_CACHE = null;
-let FRECENCY_CACHE = null;
-let PANEL_AREAS_CACHE = null;
+// 一次 render 只取一次宿主修订号；作用域段也按帧缓存。
+let FRAME_REV = null;
 let SCOPE_CACHE;
 
+function host_revision() {
+  if (FRAME_REV) return FRAME_REV;
+  return PLUGIN.revision() || {};
+}
+
+// 配置按 `revision().config` 缓存：版本不变就不再次跨边界取配置。
 function current_cfg() {
-  if (CFG_CACHE) return CFG_CACHE;
-  return (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {};
+  const rev = host_revision();
+  const cfgRev = rev.config == null ? 0 : rev.config;
+  const cache = STATE.cache;
+  if (cache.cfgRev === cfgRev && cache.cfg) return cache.cfg;
+  const cfg = PLUGIN.config() || {};
+  cache.cfgRev = cfgRev;
+  cache.cfg = cfg;
+  return cfg;
 }
 
 /// 运行时覆盖（`:which-key-language`）：不写盘，`:plugin-reload` 后回到配置值。
@@ -74,19 +92,23 @@ function in_debug_workspace() {
   // 策略:配置的 position 只当**首选**,首选与面板重叠就按优先级换下一个角;都重叠取重叠最小的。
   const CANDIDATE_POSITIONS = ["bottom-right", "bottom-left", "top-right", "top-left"];
 
-  /** 插件面板占的矩形(视口坐标)。没有 pane API / 没面板 ⇒ 空数组。 */
+  /** 插件面板占的矩形(视口坐标)。没有 pane API / 没面板 ⇒ 空数组。
+   *  按 `revision().panes` 缓存：窗格几何变化才重新取 pane 清单。 */
   function panel_areas() {
-    if (PANEL_AREAS_CACHE) return PANEL_AREAS_CACHE;
+    const rev = host_revision();
+    const panesRev = rev.panes == null ? 0 : rev.panes;
+    const cache = STATE.cache;
+    if (cache.panesRev === panesRev && cache.panelAreas) return cache.panelAreas;
     try {
       const list = PLUGIN.paneList();
-      PANEL_AREAS_CACHE = list
+      cache.panelAreas = list
         .filter((p) => p && p.kind === "PluginPanel" && p.area && p.area.w > 0 && p.area.h > 0)
         .map((p) => p.area);
-      return PANEL_AREAS_CACHE;
     } catch (e) {
-      PANEL_AREAS_CACHE = [];
-      return PANEL_AREAS_CACHE;
+      cache.panelAreas = [];
     }
+    cache.panesRev = panesRev;
+    return cache.panelAreas;
   }
 
   /** 某个角上的提示框矩形(宽高按文本行数/最长行估算,与核心的 Info 尺寸同一口径)。 */
@@ -156,17 +178,21 @@ function in_debug_workspace() {
     return cmd ? `… ${n} more keys (${cmd} for all)` : `… ${n} more keys`;
   }
 
-  /** v2：按引擎给的按键统计重排（没数据就原样）。 */
+  /** v2：按引擎给的按键统计重排（没数据就原样）。按 `revision().frecency` 缓存。 */
   function sort_entries(entries) {
     if (!current_cfg().sort_by_frecency) return entries;
-    if (FRECENCY_CACHE === null) {
+    const rev = host_revision();
+    const frecRev = rev.frecency == null ? 0 : rev.frecency;
+    const cache = STATE.cache;
+    if (cache.frecRev !== frecRev || !cache.frecency) {
       try {
-        FRECENCY_CACHE = PLUGIN.keyFrecency() || {};
+        cache.frecency = PLUGIN.keyFrecency() || {};
       } catch (e) {
-        FRECENCY_CACHE = {};
+        cache.frecency = {};
       }
+      cache.frecRev = frecRev;
     }
-    const stats = FRECENCY_CACHE;
+    const stats = cache.frecency;
     if (!stats || typeof stats !== "object") return entries;
     const score = (e) => Number(stats[e.keys] || stats[String(e.keys).trim()] || 0);
     // 稳定排序：分数相同保持引擎顺序（引擎顺序 = 作者定义顺序，有语义）
@@ -815,16 +841,12 @@ function in_debug_workspace() {
   }
 
   function render(ctx) {
-    CFG_CACHE = (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {};
-    FRECENCY_CACHE = null;
-    PANEL_AREAS_CACHE = null;
+    FRAME_REV = PLUGIN.revision() || {};
     SCOPE_CACHE = undefined;
     try {
       return render_impl(ctx);
     } finally {
-      CFG_CACHE = null;
-      FRECENCY_CACHE = null;
-      PANEL_AREAS_CACHE = null;
+      FRAME_REV = null;
       SCOPE_CACHE = undefined;
     }
   }
@@ -837,14 +859,15 @@ function in_debug_workspace() {
   }
 
   function render_impl(ctx) {
-    const cfg = current_cfg();
+    let cfg = current_cfg();
     // debug 工作区：默认只 echo 到状态栏（零额外行）；`off` = 连前缀菜单都不提示。
     if (in_debug_workspace() && cfg.debug_workspace_mode === "off") {
       close_popup_view();
       return { hide: true };
     }
     if (in_debug_workspace() && cfg.debug_workspace_mode) {
-      cfg.mode = cfg.debug_workspace_mode;
+      // 配置对象跨帧缓存 ⇒ 不就地改缓存，派生本次生效的副本。
+      cfg = Object.assign({}, cfg, { mode: cfg.debug_workspace_mode });
     }
     const paused_debug = is_paused_debug_hint(ctx);
     // Debug 的 off/status 策略不画浮层。这里只负责关掉上一个前缀留下的 popup，
