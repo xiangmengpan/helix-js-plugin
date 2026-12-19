@@ -1353,7 +1353,6 @@ impl Compositor {
         self.main_tree.set_editor(component);
     }
 
-
     /// 把活动叶子按方向切分，新叶子挂 component（new_first=false：右/下侧）；返回新叶子 id
     pub fn split_leaf(
         &mut self,
@@ -2633,11 +2632,11 @@ impl Compositor {
         self.exit_pane_mode_on_plugin_focus(cx);
     }
 
-    /// Pane 模式落到插件面板（dapui/filetree）后自动退出。
+    /// Pane 模式落到插件面板后自动退出。
     ///
-    /// Pane 模式里 `n` 是 split、`j/k` 是窗口导航；如果用户用 `C-w l` 进了 dapui
+    /// Pane 模式里 `n` 是 split、`j/k` 是窗口导航；如果用户用 `C-w l` 进了插件面板
     /// 还留在 Pane，下一个 `n` 会被当成 split 并把焦点送回新 editor。退出后
-    /// dapui 的 `n/s/o` 才会生效。要再切面板，`C-w` 本身是 toggle，按一次即可。
+    /// 面板自己的键位才会生效。要再切面板，`C-w` 本身是 toggle，按一次即可。
     fn exit_pane_mode_on_plugin_focus(&mut self, cx: &mut Context) {
         if self.pane_mode == PaneMode::Pane && self.main_tree.active_leaf_scope().is_some() {
             self.set_pane_mode(PaneMode::Normal, cx);
@@ -3581,14 +3580,14 @@ impl Compositor {
         &mut self,
         editor: &mut Editor,
         panel_id: u64,
-        mut js: Option<&mut helix_js::host::JsHost>,
+        js: Option<&mut helix_js::host::JsHost>,
     ) -> bool {
         use crate::ui::plugin_panel::PluginPanel;
         if let Some(leaf_id) = self
             .main_tree
             .find_leaf_id::<PluginPanel>(|p| p.id() == panel_id)
         {
-            self.focus_leaf(leaf_id, js.as_deref_mut());
+            self.focus_leaf(leaf_id, js);
             self.sync_editor_focus(editor);
             return true;
         }
@@ -3849,7 +3848,7 @@ mod scene_snapshot_tests {
         let base = comp.cached_scene(area, false, false);
         let debug = comp.cached_scene(area, true, false);
         assert!(!std::rc::Rc::ptr_eq(&base, &debug));
-        assert!(debug
+        assert!(!debug
             .modes
             .layers
             .iter()
@@ -3901,7 +3900,7 @@ mod scene_snapshot_tests {
             keep: false,
         }));
 
-        // Pre-render query (sync_debug_panel_focus) seeds a clean scene before
+        // Pre-render query seeds a clean scene before
         // LayoutTree::render fills leaf_rects.
         let _ = comp.top_plugin_scope();
         let pane_area = |comp: &Compositor| {

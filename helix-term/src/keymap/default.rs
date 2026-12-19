@@ -415,3 +415,46 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
         Mode::Insert => insert,
     )
 }
+
+#[cfg(test)]
+mod debug_commands_tests {
+    use crate::key;
+
+    #[test]
+    fn debug_fkeys_are_bound_in_normal_mode() {
+        use std::str::FromStr;
+        let maps = super::default();
+        let normal = maps
+            .get(&helix_view::document::Mode::Normal)
+            .expect("Normal 键位表");
+        for key in ["F5", "F9", "F10", "F11", "S-F10", "S-F11"] {
+            let ev = helix_view::input::KeyEvent::from_str(key).unwrap_or_else(|_| panic!("{key}"));
+            assert!(normal.search(&[ev]).is_some(), "{key} 应绑定到调试命令");
+        }
+    }
+
+    #[test]
+    fn space_g_menu_has_new_core_entries_and_no_workspace_toggle() {
+        let maps = super::default();
+        let normal = maps
+            .get(&helix_view::document::Mode::Normal)
+            .expect("Normal 键位表");
+        use std::str::FromStr;
+        let space = helix_view::input::KeyEvent::from_str("space").unwrap();
+        let g = normal
+            .search(&[space])
+            .and_then(|t| t.search(&[key!('G')]))
+            .expect("space G 存在");
+        let crate::keymap::KeyTrie::Node(node) = g else {
+            panic!("space G 应是节点");
+        };
+        let keys: Vec<String> = node.entries().into_iter().map(|(k, _)| k).collect();
+        for want in ["B", "O", "F", "x", "b", "v", "p", "T"] {
+            assert!(
+                keys.iter().any(|k| k == want),
+                "space G 缺 {want}: {keys:?}"
+            );
+        }
+        assert!(!keys.iter().any(|k| k == "w"), "space G w 工作区切换应删除");
+    }
+}

@@ -5,8 +5,7 @@
 //! 现状（本文件落地的是"骨架 + 平级模式层 + 调试层"）：
 //!
 //! ```text
-//! 栈顶  Transient(Ask)        命令行/picker（由 compositor 的 layers 决定，本文件只管徽标占位）
-//!       Transient(DebugPaused) 会话暂停 ⇒ dap_keymap()，未绑定的键**让下层**
+//! 栈顶  Transient             命令行/picker（由 compositor 的 layers 决定，本文件只管徽标占位）
 //!       PaneAction(PaneMode)   C-w/h/g ⇒ pane 键位，未绑定的键吞掉（Locked 全让）
 //! 栈底  Editing(Mode)         永驻（keymap 按 Mode 取表，本文件不参与）
 //! ```
@@ -270,7 +269,7 @@ fn prefix_mode(key: &KeyEvent) -> Option<PaneMode> {
 ///    （`Locked` 例外：除 `C-g` 外全部放行）。
 /// 2. 平级模式不在栈上时：`Ctrl` 前缀键进模式（`C-g` 永不豁免；其余前缀在
 ///    Insert / 终端直通 / 输入态层前让路 —— 这是既有语义，写在 `allow_prefix` 里）。
-/// 3. 调试层：查 `dap_keymap()`（未命中 ⇒ `Pass`，让编辑照旧）。
+/// 3. 其余按键交给编辑模式。
 ///
 /// `allow_prefix` 由调用方给（它需要读 `editor.mode()` 与 compositor 的 layers），
 /// 保持本函数**纯**：只做决策，不摸 `&mut`。
@@ -353,7 +352,7 @@ pub fn current_pane_mode() -> PaneMode {
 
 /// 当前应当显示的提示（栈顶**有提示表**的那一层）：`(标题, 条目)`。
 ///
-/// 调试层优先（它在栈顶）：标题 `Debug`，条目来自 `dap_keymap()`；否则看平级模式。
+/// 平级模式优先；没有平级模式时返回 None。
 pub fn hints(pane: PaneMode, debug_paused: bool) -> Option<(String, Vec<(String, String)>)> {
     hints_with_prefix(pane, debug_paused, PanePrefix::None)
 }
@@ -675,7 +674,7 @@ mod tests {
         );
         assert_eq!(
             badges_with_plugin(PaneMode::Pane, true, false, Some("panel")),
-            "DAPUI│PANE",
+            "PANEL│PANE",
             "栈序：终端 → 插件 → 平级模式"
         );
         // 同一个名字多次查不会重复 leak（缓存命中）
@@ -851,11 +850,12 @@ mod tests {
             Plan::Toggle(PaneMode::Locked)
         );
 
-        // 调试层：命中的键是 Debug，未命中（i）落到 Pass
-        match plan(PaneMode::Normal, true, n, true) {
-            Plan::Debug(_) => {}
-            other => panic!("暂停时 n 应是 Debug 命令，实际 {other:?}"),
-        }
+        // 调试暂停不再有隐藏键层：普通键一律交给编辑模式
+        assert_eq!(
+            plan(PaneMode::Normal, true, n, true),
+            Plan::Pass,
+            "暂停时 n 仍是普通编辑键"
+        );
         assert_eq!(
             plan(PaneMode::Normal, true, i, true),
             Plan::Pass,
@@ -899,10 +899,9 @@ mod tests {
     /// 提示顺序与 plan() 一致：平级模式优先，没进模式才显示调试层。
     #[test]
     fn hints_follow_routing_order() {
-        let (title, entries) = hints(PaneMode::Normal, true).expect("暂停时应显示调试表");
-        assert_eq!(title, "Debug");
-        assert!(!entries.is_empty());
-        // 暂停 + 在 Pane 模式：键先归 Pane ⇒ 提示也是 Pane
+        // 没有隐藏调试层：暂停态普通模式没有额外提示表
+        assert!(hints(PaneMode::Normal, true).is_none());
+        // 在 Pane 模式：键归 Pane ⇒ 提示是 Pane
         let (title3, _) = hints(PaneMode::Pane, true).expect("应有提示");
         assert_eq!(title3, "C-w", "此刻键归平级模式，提示必须跟着它");
         assert!(hints(PaneMode::Normal, false).is_none());

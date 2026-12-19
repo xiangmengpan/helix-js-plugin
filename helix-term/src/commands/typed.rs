@@ -33,9 +33,9 @@ use helix_js::{
     MoveBufferReq, MovePanelReq, OpenBufferLeafReq, OpenFileReq, OpenPanelReq, OpenPickerReq,
     OpenPopupReq, OpenScratchFileReq, OpenTerminalReq, PaneEmbedReq, PaneFloatReq, PaneMoveIntoReq,
     PanePinReq, PaneRaiseReq, ResizeLeafDirReq, ResizeLeafReq, ServerListRowsReq, ServerOpReq,
-    ServerTaskReq, SetReadonlyReq, SetRegisterReq, SetThemeReq, SplitLeafReq,
-    StackActivateReq, StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq,
-    TermCloseReq, TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
+    ServerTaskReq, SetReadonlyReq, SetRegisterReq, SetThemeReq, SplitLeafReq, StackActivateReq,
+    StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq, TermCloseReq,
+    TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
 };
 use helix_stdx::path::home_dir;
 use helix_view::document::{read_to_string, DEFAULT_LANGUAGE_NAME};

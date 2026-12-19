@@ -106,7 +106,7 @@ fn get_breakpoint_at_current_line(editor: &mut Editor) -> Option<(PathBuf, usize
 /// 断点表**本地**变了（切花/删除/条件/日志/编辑重映射）⇒ 通知插件刷新。
 ///
 /// 为什么单独发一个事件:adapter 的 `dap-breakpoint` 只在 `setBreakpoints` **回包**时发，
-/// 而"还没启动会话就打断点"根本没有回包 ⇒ dapui 的行首 `●/◯` 会一直是旧的。
+/// 而"还没启动会话就打断点"根本没有回包 ⇒ 断点标记会一直是旧的。
 fn emit_breakpoints_changed(editor: &mut Editor) {
     // **先刷快照再发事件**：`helix.dap.list_breakpoints()` 读的是缓存快照，
     // 而快照平时只在"有 DAP 请求完成"时才刷新 —— 没会话时打断点就没人刷，
@@ -376,7 +376,7 @@ async fn fetch_variables_ui(
         .await
         {
             nodes.push(VarNode {
-                name: format!("<error>"),
+                name: "<error>".to_string(),
                 value: format!("{err}"),
                 ty: String::new(),
                 variables_reference: 0,
@@ -899,7 +899,7 @@ fn launch_picker(editor: &mut Editor) -> Option<Box<dyn compositor::Component>> 
     let entries: Vec<LaunchEntry> = configs
         .into_iter()
         .map(|cfg| {
-            // 只有显式 externalTerminal 才依赖外部终端；integratedTerminal 走 dapui
+            // 只有显式 externalTerminal 才依赖外部终端；integratedTerminal 走外部终端兜底
             // 内嵌 pty，不再因为没配 `[editor] terminal` 标警告。
             let needs_terminal = cfg
                 .args
@@ -1430,7 +1430,7 @@ pub fn dap_start_or_continue(cx: &mut Context) {
 
 /// 跑一次构建（**不阻塞 UI**：整段丢给 job，回主线程后再把输出与结果一次性落地）。
 ///
-/// 输出走 `dap-output` 事件（`category: "build"`）⇒ dapui 的 Output tab 直接显示，
+/// 输出走 `dap-output` 事件（`category: "build"`）⇒ 核心 Output 日志/命令直接显示，
 /// 不需要新事件、也不需要新面板。
 pub fn dap_build_run(
     editor: &mut Editor,
@@ -1890,7 +1890,7 @@ pub fn dap_restart(cx: &mut Context) {
         dap::ConnectionType::Attach => "attach",
     };
     // 旧会话先留 handle：新会话起来之后再收尸，避免 terminate 的 terminated 事件抢在
-    // 新会话的 stopped 之前把 dapui 的装饰清掉（插件侧也已按会话 id 过滤）。
+    // 新会话的 stopped 之前清理旧的调试视图状态。
     let old = cx
         .editor
         .debug_adapters
@@ -2654,7 +2654,7 @@ pub fn dap_sessions(cx: &mut Context) {
 pub fn dap_terminate(cx: &mut Context) {
     cx.editor.set_status("Terminating debug session...");
     // 我们**主动**结束会话时，adapter 未必再回 `terminated` 事件（有的直接断连接）。
-    // 所以这里自己发一条 `dap-terminated`：dapui 据此收面板、清只读/视角/标记，
+    // 所以这里自己发一条 `dap-terminated`：核心据此收起旧会话状态，
     // 核心据此关掉"本次会话打开的文档"。早先漏了 ⇒ 按 `T` 之后面板/多余 buffer 一直留着。
     // 注意顺序：`debugger!` 会拿走 `&mut`，所有只读查询都要在它之前做完。
     let active = cx.editor.debug_adapters.active_id();
@@ -3361,9 +3361,9 @@ fn thread_id_from(n: i64) -> Option<helix_dap::ThreadId> {
     serde_json::from_value(json!(n)).ok()
 }
 
-/// dapui 不可用时保留旧行为：用 `[editor] terminal` 起外部终端并回复 adapter。
+/// 用 `[editor] terminal` 起外部终端并回复 adapter。
 ///
-/// 这条路径只在没有 dapui 事件处理器时调用；仍必须回复，否则 adapter 会等
+/// 仍必须回复，否则 adapter 会等
 /// `runInTerminal` 到 20s 超时后被 cancel。
 pub fn fallback_run_in_terminal(editor: &mut Editor, request: DapTerminalRequest) {
     let terminal = editor.config().terminal.clone();
@@ -3492,7 +3492,7 @@ pub fn dispatch_dap_request(
         return;
     }
 
-    // 切换活动栈帧：同样是纯本地状态（dapui 的 Enter-on-frame 用）。
+    // 切换活动栈帧：同样是纯本地状态（栈帧 Picker 使用）。
     if kind == "switch_frame" {
         let frame = params.get("frame").and_then(|v| v.as_u64());
         let outcome = match frame {
@@ -3523,7 +3523,7 @@ pub fn dispatch_dap_request(
     }
 
     // 断点三件套只改**本地**断点表 ⇒ 没有会话也要能改：先打点、后启动是常态，
-    // 而且 `:dapui-breakpoints` 里的 d/c/l 在手写配置阶段最常用。
+    // 而且断点管理与条件/日志编辑在启动前很常用。
     // 有会话就顺带推给 adapter；没会话留给 `initialized` 事件全量重放
     // （`DapIntent::SyncBreakpoints` 已经这么处理了）。
     let local_only = matches!(
@@ -5077,7 +5077,7 @@ pub fn modules_picker(cx: &mut crate::compositor::Context, loaded_sources: bool)
                 Ok(sources) => sources
                     .into_iter()
                     .map(|s| {
-                        let path = s.path.map(PathBuf::from);
+                        let path = s.path;
                         let label = format!(
                             "{}  {}",
                             s.name.unwrap_or_default(),
@@ -5101,7 +5101,7 @@ pub fn modules_picker(cx: &mut crate::compositor::Context, loaded_sources: bool)
                 Ok(modules) => modules
                     .into_iter()
                     .map(|m| {
-                        let path = m.path.map(PathBuf::from);
+                        let path = m.path;
                         let label = format!(
                             "{}  {}  {}",
                             m.name,
@@ -5570,5 +5570,78 @@ mod attach_process_tests {
         assert_eq!(list[1].name, "zeta.exe");
         assert!(list.iter().all(|p| p.pid != 999), "应跳过自身");
         assert!(list.iter().all(|p| p.cmd.is_empty()), "tasklist 没有命令行");
+    }
+}
+
+#[cfg(test)]
+mod debug_view_tests {
+    use super::*;
+
+    #[test]
+    fn renders_variables_tree_lines_and_node_map() {
+        let mut ui = DebugVariablesUi {
+            nodes: vec![
+                VarNode {
+                    name: "Locals".into(),
+                    value: String::new(),
+                    ty: String::new(),
+                    variables_reference: 1,
+                    parent_ref: None,
+                    parent_name: None,
+                    path: "scope:Locals".into(),
+                    depth: 0,
+                    kind: VarKind::Scope,
+                    has_children: true,
+                    expanded: true,
+                },
+                VarNode {
+                    name: "a".into(),
+                    value: "2".into(),
+                    ty: "i32".into(),
+                    variables_reference: 0,
+                    parent_ref: Some(1),
+                    parent_name: Some("a".into()),
+                    path: "scope:Locals/a".into(),
+                    depth: 1,
+                    kind: VarKind::Variable,
+                    has_children: false,
+                    expanded: false,
+                },
+                VarNode {
+                    name: "a + b".into(),
+                    value: "5".into(),
+                    ty: "i32".into(),
+                    variables_reference: 0,
+                    parent_ref: None,
+                    parent_name: None,
+                    path: "watch:a + b".into(),
+                    depth: 0,
+                    kind: VarKind::Watch,
+                    has_children: false,
+                    expanded: false,
+                },
+            ],
+            line_nodes: Vec::new(),
+            expanded: HashSet::new(),
+            frame_id: Some(7),
+        };
+        let text = render_variables_ui(&mut ui);
+        assert!(text.contains("Debug Variables (read-only)"), "{text}");
+        assert!(text.contains("▾ Locals"), "{text}");
+        assert!(text.contains("  a = 2 :i32"), "{text}");
+        assert!(text.contains("⌚ a + b = 5 :i32"), "{text}");
+        // 行映射与输出行一一对应；只有节点行有下标。
+        assert_eq!(ui.line_nodes.len(), text.lines().count());
+        assert!(ui.line_nodes[0].is_none());
+        assert_eq!(ui.line_nodes[2], Some(0));
+        assert_eq!(ui.line_nodes[3], Some(1));
+        assert_eq!(ui.line_nodes[4], Some(2));
+    }
+
+    #[test]
+    fn decodes_base64_for_memory_view() {
+        assert_eq!(decode_base64("aGVsbG8="), b"hello");
+        assert_eq!(decode_base64("AAEC"), vec![0, 1, 2]);
+        assert_eq!(decode_base64(""), Vec::<u8>::new());
     }
 }

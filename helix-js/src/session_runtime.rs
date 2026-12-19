@@ -13,10 +13,9 @@ use crate::types::{
     AsyncEvent, CacheLayoutReq, CloseLeafReq, ClosePanelReq, EqualizeLeafReq, FocusLeafDirReq,
     FocusLeafReq, FocusPanelReq, LayoutFixReq, MinimizeLeafReq, MovePanelReq, OpenPanelReq,
     OpenTerminalReq, PaneEmbedReq, PaneFloatReq, PaneMoveIntoReq, PanePinReq, PaneRaiseReq,
-    ResizeLeafDirReq, ResizeLeafReq, SetReadonlyReq, SetRegisterReq,
-    SplitLeafReq, StackActivateReq, StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq,
-    TermClearReq, TermCloseReq, TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq,
-    ZoomLeafReq,
+    ResizeLeafDirReq, ResizeLeafReq, SetReadonlyReq, SetRegisterReq, SplitLeafReq,
+    StackActivateReq, StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq,
+    TermCloseReq, TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;

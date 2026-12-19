@@ -225,7 +225,6 @@ interface TerminalOptions {
   size?: number;
   /** 嵌入已有 PluginPanel（open_panel 返回值），不 split 新叶子。 */
   embed?: number;
-    top?: number;
   /** 子进程工作目录。 */
   cwd?: string;
   /** 环境变量增删；`null` 表示从继承环境里删除。 */
@@ -1936,9 +1935,6 @@ interface Helix {
      * 自己面板的叶子 id；auto_open 不抢焦点之后，"我开着的面板，把焦点给我"就靠这个。
      */
     focus_panel(id: number): void;
-    /**
-     * 设为 true；REPL、Terminal Insert 设为 false。
-     */
     focus_dir(id: number, dir: SplitDir): void;
     /** 与方向邻居交换(浮窗则搬位置) */
     move(id: number, dir: SplitDir): void;

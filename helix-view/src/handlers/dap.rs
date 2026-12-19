@@ -260,7 +260,10 @@ impl Editor {
                         if let Some(tid) = thread_id {
                             select_thread_id(self, tid, true).await;
                         }
-                        if self.debug_variables_doc.is_some() {
+                        if self
+                            .debug_variables_doc
+                            .is_some_and(|id| self.documents.contains_key(&id))
+                        {
                             if let Some(frame_id) = self
                                 .debug_adapters
                                 .get_active_client()

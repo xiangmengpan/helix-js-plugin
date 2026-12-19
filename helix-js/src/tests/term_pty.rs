@@ -107,10 +107,7 @@ fn embedded_terminal_and_term_show_api() {
     let reqs = take_ui_requests();
     assert!(matches!(
         &reqs[0],
-        UiRequest::OpenTerminal(OpenTerminalReq {
-            embed: Some(7),
-            ..
-        })
+        UiRequest::OpenTerminal(OpenTerminalReq { embed: Some(7), .. })
     ));
     assert!(matches!(
         &reqs[1],
