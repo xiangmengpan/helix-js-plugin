@@ -416,9 +416,8 @@ impl PluginPanel {
             return EventResult::Ignored(None);
         };
         if self.surface.is_proxy() {
-            if key_event.code == helix_view::input::KeyCode::Esc && self.surface.focus.is_some() {
-                self.surface.release_focus();
-                return EventResult::Consumed(None);
+            if let Some(result) = crate::compositor::dispatch_scene_focus_key(self, event, cx) {
+                return result;
             }
             let route = self
                 .surface
@@ -595,6 +594,28 @@ impl Component for PluginPanel {
 
     fn handle_event_in(&mut self, event: &Event, area: Rect, cx: &mut Context) -> EventResult {
         self.handle_event_with_area(event, Some(area), cx)
+    }
+
+    fn handle_esc(
+        &mut self,
+        key_event: &helix_view::input::KeyEvent,
+        cx: &mut Context,
+    ) -> Option<EventResult> {
+        if self.surface.is_proxy() {
+            if self.surface.focus.is_some() {
+                self.surface.release_focus();
+                return Some(EventResult::Consumed(None));
+            }
+            return None;
+        }
+        if !self.focusable || self.surface.focusables.is_empty() {
+            return None;
+        }
+        let key = key_to_plugin_key(key_event)?;
+        if key.name != "Esc" {
+            return None;
+        }
+        self.surface.node_key(&key, cx, self.opts())
     }
 
     fn handle_tab(
