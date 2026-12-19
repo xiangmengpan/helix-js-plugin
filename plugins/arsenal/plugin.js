@@ -291,35 +291,21 @@ function status_style(r) {
   return "ui.virtual";
 }
 
-// ────────────────────────── 自绘窗框与行版式(按显示列宽) ──────────────────────────
+// ────────────────────────── 小弹窗框与行版式（统一走核心 box 节点） ──────────────────────────
 
-// 顶框:┌ arsenal ──…── 3/52 recipes ─┐(title 左、right 右,中间 ─ 填充)
-function frame_top(W, title, right) {
-  const innerW = Math.max(0, W - 2);
-  const tl = " " + title + " ";
-  const rr = right ? " " + right + " " : "";
-  let fill = innerW - wc_len(tl) - wc_len(rr);
-  if (fill < 0) {
-    // 极端窄:优先裁右侧计数,再裁标题
-    const t2 = wc_ell(tl, innerW);
-    return "┌" + wc_pad(t2, innerW) + "┐";
-  }
-  return "┌" + tl + "─".repeat(fill) + rr + "┐";
-}
-function frame_mid(W, inner) {
-  return "│" + wc_pad(inner, Math.max(0, W - 2)) + "│";
-}
-function frame_bottom(W) {
-  return "└" + "─".repeat(Math.max(0, W - 2)) + "┘";
-}
-// 小弹窗(菜单/信息/版本输入)整框构建:返回 [text节点...];body = [{text, style?}]
+// 小弹窗(菜单/信息/版本输入)统一返回纯数据 box 节点：边框/标题/宽度由核心渲染；
+// body = [{text, style?}]。不再自绘 ┌│└ 边框，保证与 which-key/dashboard 外观一致。
 function build_box(title, W, body) {
-  const nodes = [PLUGIN.el("text", frame_top(W, title, ""), { style: "ui.virtual" })];
-  for (const b of body) {
-    nodes.push(PLUGIN.el("text", frame_mid(W, b.text), b.style ? { style: b.style } : {}));
-  }
-  nodes.push(PLUGIN.el("text", frame_bottom(W), { style: "ui.virtual" }));
-  return nodes;
+  const inner = Math.max(1, W - 2);
+  const children = body.map((b) =>
+    PLUGIN.el("text", wc_trunc(String(b.text ?? ""), inner), b.style ? { style: b.style } : {}),
+  );
+  return PLUGIN.el("box", children, {
+    border: "round",
+    title: [{ text: " " + wc_trunc(String(title), Math.max(1, W - 6)) + " ", style: "ui.text" }],
+    style: "ui.virtual",
+    width: W,
+  });
 }
 
 // 头部行：页签（当前页签 `▸` + focus 色）+ 右侧更新/计数。
@@ -535,14 +521,11 @@ function open_version_input(r, op) {
     width: W,
     height: 5,
     render: () =>
-      PLUGIN.el(
-        "col",
-        build_box(S.vinput.name + " · explicit version", W, [
-          { text: "source URL contains {version} placeholder — type a tag" },
-          { text: "> " + S.vinput.val + "▏", style: "ui.selection" },
-          { text: "type chars · Enter submit · C clear memory · Backspace delete · Esc cancel" },
-        ])
-      ),
+      build_box(S.vinput.name + " · explicit version", W, [
+        { text: "source URL contains {version} placeholder — type a tag" },
+        { text: "> " + S.vinput.val + "▏", style: "ui.selection" },
+        { text: "type chars · Enter submit · C clear memory · Backspace delete · Esc cancel" },
+      ]),
     onClose: () => {
       S.vinput = null; // 引擎非按键关闭时自愈(任务 9 防抖)
     },
@@ -607,13 +590,10 @@ function open_remove_confirm(r) {
     width: W,
     height: 4,
     render: () =>
-      PLUGIN.el(
-        "col",
-        build_box(r.name + " · confirm", W, [
-          { text: line1 },
-          { text: "Enter/y confirm · Esc/n cancel", style: "ui.virtual" },
-        ])
-      ),
+      build_box(r.name + " · confirm", W, [
+        { text: line1 },
+        { text: "Enter/y confirm · Esc/n cancel", style: "ui.virtual" },
+      ]),
     onKey: (key) => {
       const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(CONFIRM_SCOPE, key) : null;
       const action = hit && hit.action;
@@ -654,10 +634,7 @@ function open_info(row) {
     width: W,
     height: lines.length + 2,
     render: () =>
-      PLUGIN.el(
-        "col",
-        build_box(r.name + " · info", W, lines.map((l) => ({ text: wc_trunc(l, W - 2) })))
-      ),
+      build_box(r.name + " · info", W, lines.map((l) => ({ text: wc_trunc(l, W - 2) }))),
     onKey: (key) => {
       const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(INFO_SCOPE, key) : null;
       return hit && hit.action === "close" ? "close" : "handled";
@@ -794,13 +771,10 @@ function open_help() {
     width: W,
     height: lines.length + 2,
     render: () =>
-      PLUGIN.el(
-        "col",
-        build_box(
-          "arsenal · keys",
-          W,
-          lines.map((l) => ({ text: wc_trunc(l, W - 2) }))
-        )
+      build_box(
+        "arsenal · keys",
+        W,
+        lines.map((l) => ({ text: wc_trunc(l, W - 2) }))
       ),
     onKey: (key) => {
       const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(HELP_SCOPE, key) : null;
