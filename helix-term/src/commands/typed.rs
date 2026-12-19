@@ -7213,7 +7213,7 @@ pub(crate) fn run_plugin_command(
     }
 }
 
-fn protocol_command_context(ctx: &helix_js::CommandContext) -> serde_json::Value {
+pub(crate) fn protocol_command_context(ctx: &helix_js::CommandContext) -> serde_json::Value {
     serde_json::json!({
         "path": ctx.path,
         "text": ctx.text,

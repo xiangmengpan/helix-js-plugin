@@ -81,14 +81,13 @@ pub use state::{
     bump_frecency_revision_in, bump_theme_revision_in, cache_active_scope, cache_buffers,
     cache_configs, cache_diagnostics, cache_input_badges, cache_layout, cache_pane_mode,
     cache_panes, cache_plugin_overrides, cache_windows, clear_command_args, config_revision_in,
-    config_schemas, configs_json, frecency_revision_in, mark_snapshot_read_in,
-    panes_revision_in, plugin_overrides_json, push_ui_request_in, register_component_state,
-    seed_config_schema, set_command_args, set_key_frecency_source_in, set_layouts_dir,
-    set_picker_state_in, set_plugin_roots, set_remote_terminal_in, set_runtime_dirs,
-    set_snapshot_published_in, set_term_wake_in, set_viewport_in,
-    snapshot_published_revision_in, snapshot_stats_in, snapshot_wanted_in, statusline_replaces,
-    statusline_zones, take_messages_in, take_ui_requests_in, theme_revision_in,
-    unregister_component_state,
+    config_schemas, configs_json, frecency_revision_in, mark_snapshot_read_in, panes_revision_in,
+    plugin_overrides_json, push_ui_request_in, register_component_state, seed_config_schema,
+    set_command_args, set_key_frecency_source_in, set_layouts_dir, set_picker_state_in,
+    set_plugin_roots, set_remote_terminal_in, set_runtime_dirs, set_snapshot_published_in,
+    set_term_wake_in, set_viewport_in, snapshot_published_revision_in, snapshot_stats_in,
+    snapshot_wanted_in, statusline_replaces, statusline_zones, take_messages_in,
+    take_ui_requests_in, theme_revision_in, unregister_component_state,
 };
 // 插件配置合并(纯函数):schema 注册表 + 已缓存用户覆盖 → 合并 JSON。
 // 插件 load/reload 之后必须重建一次(见 helix-term `refresh_plugin_configs`)。
@@ -101,6 +100,11 @@ pub use config::rebuild_configs;
 /// Drain manifest-declared process plugins queued by `helix.load(name)`.
 pub fn take_protocol_loads_in(st: &host::HostState) -> Vec<types::ProtocolLoadRequest> {
     st.pending_protocol_loads.borrow_mut().drain(..).collect()
+}
+
+/// 是否有排队等待启动的协议插件（lazy 激活或新加载）；Application 泵前判断用。
+pub fn has_pending_protocol_loads_in(st: &host::HostState) -> bool {
+    !st.pending_protocol_loads.borrow().is_empty()
 }
 
 /// 显式宿主：重建插件配置合并缓存并返回校验/告警。

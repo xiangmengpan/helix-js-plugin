@@ -10,7 +10,7 @@
     "fs_write": true
   },
   "activationEvents": [
-    "onStartup"
+    "onCommand:plugin"
   ],
   "contributes": {
     "commands": [

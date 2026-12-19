@@ -10,9 +10,8 @@ fn screen(app: &mut Application) -> String {
 }
 
 fn enable_picker_plugin_render(app: &Application) -> anyhow::Result<()> {
-    let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
-        repo_plugin("picker/plugin.json"),
-    )?)?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repo_plugin("picker/plugin.json"))?)?;
     let schema = manifest["contributes"]["settings"].to_string();
     if let Some(host) = app.session.js_host.as_deref() {
         host.seed_config_schema("picker", &schema);

@@ -264,10 +264,7 @@ pub fn render(context: &mut RenderContext, viewport: Rect, surface: &mut Surface
             .language_servers()
             .find_map(|srv| context.spinners.get(srv.id()).and_then(|s| s.frame()))
             .map(|s| s.to_string()),
-        git_branch: context
-            .doc
-            .version_control_head()
-            .map(|b| b.to_string()),
+        git_branch: context.doc.version_control_head().map(|b| b.to_string()),
         input_badges: context.input_badges.clone(),
         proc_stats: context
             .state

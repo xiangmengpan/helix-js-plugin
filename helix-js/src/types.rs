@@ -1573,6 +1573,8 @@ impl PluginStaticManifest {
 #[derive(Debug, Clone)]
 pub struct ProtocolLoadRequest {
     pub name: String,
+    /// 入口 key（如 `arsenal/plugin.js`）；协议运行时真正启动后记为 loaded。
+    pub key: String,
     pub entry_path: String,
     pub script: String,
     pub runtime: helix_protocol::RuntimeKind,

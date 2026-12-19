@@ -19,8 +19,23 @@ use crate::DynError;
 /// 正是"help / 注释 / dispatch 三处各写一遍任务清单"会漂的证据,现在清单只活在
 /// `tasks/mod.rs` 的 `TASKS` 与这个数组里。
 pub fn run(args: Vec<String>) -> Result<(), DynError> {
-    let _ = args; // 该任务不接参数
-                  // Checked-in IDL must match the compiled registration table.
+    // `--runtime <dir>`：把镜像逐文件校验指向显式 runtime 制品（未安装时也严格比，不跳过）。
+    let mut runtime: Option<String> = None;
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--runtime" => {
+                let dir = it
+                    .next()
+                    .ok_or("api-check --runtime 需要一个目录参数（例：--runtime <runtime-dir>）")?;
+                runtime = Some(dir);
+            }
+            other => {
+                return Err(format!("未知参数 `{other}`；可用：--runtime <dir>").into());
+            }
+        }
+    }
+    // Checked-in IDL must match the compiled registration table.
     crate::tasks::api_idl::run(vec!["--check".into()])?;
     // 先把声明面导出成 JSON —— 三个脚本的唯一数据源（它们不再解析 Rust 源码）
     crate::tasks::api_describe::run(vec![])?;
@@ -29,15 +44,19 @@ pub fn run(args: Vec<String>) -> Result<(), DynError> {
         crate::path::plugin_doc_surface_script(),
         crate::path::plugin_capability_surface_script(),
     ] {
-        let status = std::process::Command::new("node")
-            .arg(&script)
-            .status()
-            .map_err(|err| {
-                format!(
-                    "api-check 需要 node 且脚本存在(脚本 {}):{err}",
-                    script.display()
-                )
-            })?;
+        let mut cmd = std::process::Command::new("node");
+        cmd.arg(&script);
+        if script == crate::path::plugin_api_surface_script() {
+            if let Some(dir) = runtime.as_deref() {
+                cmd.arg("--runtime").arg(dir);
+            }
+        }
+        let status = cmd.status().map_err(|err| {
+            format!(
+                "api-check 需要 node 且脚本存在(脚本 {}):{err}",
+                script.display()
+            )
+        })?;
         if !status.success() {
             return Err(format!("api-check failed ({status}); 脚本:{}", script.display()).into());
         }

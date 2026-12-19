@@ -33,8 +33,23 @@ import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const rel = (p) => join(ROOT, p);
+const rel = (p) => (isAbsolute(p) ? p : join(ROOT, p));
 const read = (p) => readFileSync(isAbsolute(p) ? p : rel(p), "utf8");
+const ARGV = process.argv.slice(2);
+const argValue = (flag) => {
+  const i = ARGV.indexOf(flag);
+  if (i < 0) return null;
+  const v = ARGV[i + 1];
+  if (!v || v.startsWith("-")) {
+    console.log(`  ✗ ${flag} 需要一个目录参数`);
+    process.exit(1);
+  }
+  return v;
+};
+/// `--runtime <dir>`（或 `HELIX_RUNTIME`）显式指定运行制品根目录；未指定时沿用 `runtime/plugins`。
+const RUNTIME_ARG = argValue("--runtime");
+const EXPLICIT_RUNTIME = RUNTIME_ARG || process.env.HELIX_RUNTIME || null;
+const MIRROR_PATH = EXPLICIT_RUNTIME ? join(EXPLICIT_RUNTIME, "plugins") : "runtime/plugins";
 
 /// API 版本从生成的 API IDL 读（cargo xtask api-idl），不再扫描 Rust 源码。
 const API_VERSION = (() => {
@@ -55,7 +70,7 @@ const DTS_PATH = process.env.HELIX_DTS_OVERRIDE || "plugins/helix.d.ts";
 /// 用 allowlist 而不是把它们塞进 API 表：`helix.setup` 只服务 init.js 启动期解析，
 /// 不应作为插件可依赖的普通 API 暴露。
 const DTS_ONLY = new Set(["root/setup"]);
-const JSON_MODE = process.argv.includes("--json");
+const JSON_MODE = ARGV.includes("--json");
 
 /// ── 把注释替换成等长空白(保留偏移与行号)──────────────────────────
 /// 必须做:d.ts 的文档注释里含 `;` / `{}` / `helix.xxx`,直接扫描会被带偏。
@@ -490,7 +505,8 @@ function main() {
   }
 
   section("── 镜像副本(仓库头号事故:改了源忘了同步)──");
-  const mirror = "runtime/plugins";
+  const mirror = MIRROR_PATH;
+  const explicitMirror = !!EXPLICIT_RUNTIME;
   const MIRROR_SKIP = ["tools"]; // 开发脚本不随软件分发(见 contrib/install-plugins.sh)
   // “已安装”的判据:**镜像里有成规模的 `.js`**(≥5;`install-plugins.sh` 会装 20+)。
   // 为什么**不用**“有没有 helix.d.ts”:那个文件被**误跟踪过一次**(2026-10-13 的提交把本机镜像
@@ -511,11 +527,14 @@ function main() {
   };
   if (DTS_PATH !== "plugins/helix.d.ts") {
     console.log("  · 跳过:使用了 HELIX_DTS_OVERRIDE(自检模式)");
-  } else if (!looksInstalled(mirror)) {
+  } else if (!explicitMirror && !looksInstalled(mirror)) {
     console.log(
       `  · 跳过:${mirror} 看起来没装运行副本(没有成规模的 .js)⇒ 装了才查:` +
         "contrib/install-plugins.sh <runtime>",
     );
+  } else if (!existsSync(rel(mirror))) {
+    console.log(`  ✗ 镜像目录不存在:${mirror}`);
+    problems.push(`镜像副本目录不存在: ${mirror}`);
   } else {
     // 整棵树逐文件比(不只 d.ts)——“改了源忘了同步”是这个目录的通病
     const listFiles = (dir, base = "") => {

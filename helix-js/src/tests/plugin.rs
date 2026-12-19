@@ -2256,6 +2256,126 @@ fn omitted_runtime_builtin_manifest_queues_inprocess_protocol_load() {
     );
 }
 
+/// lazy 内置 manifest 在激活前不排协议运行时；首次触发命令才排队并落下命令请求。
+#[test]
+fn lazy_builtin_manifest_defers_protocol_load_until_command() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let bundled = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    let demo = bundled.path().join("proto-lazy-demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"proto-lazy-demo","schema_version":2,"runtime":"inprocess",
+            "activationEvents":["onCommand:proto-lazy-demo-cmd"],
+            "contributes":{"commands":[{"name":"proto-lazy-demo-cmd","doc":"懒加载协议命令"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(demo.join("plugin.js"), r#"helix.echo("builtin-lazy");"#).unwrap();
+    let roots = vec![bundled.path().to_path_buf(), user.path().to_path_buf()];
+    crate::host::with_state_or_init(|st| crate::state::set_plugin_roots(st, roots));
+
+    let st = crate::host::state_handle_or_init();
+    crate::state::clear_lazy_state(&st);
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("proto-lazy-demo");"#).unwrap();
+        assert!(
+            !crate::has_pending_protocol_loads_in(st),
+            "lazy 内置插件启动期不应排协议运行时"
+        );
+        assert!(
+            crate::commands::command_names_in(st)
+                .iter()
+                .any(|n| n == "proto-lazy-demo-cmd"),
+            "命令桩应已注册"
+        );
+        assert_eq!(
+            crate::commands::command_doc_in(st, "proto-lazy-demo-cmd").as_deref(),
+            Some("懒加载协议命令")
+        );
+        assert!(crate::state::lazy_registered(st, "proto-lazy-demo"));
+    });
+    assert!(take_messages().is_empty(), "启动期不应 eval 插件顶层");
+
+    // 桩首次执行：摘桩 → 排协议加载 → 命令进原生/协议队列。
+    crate::host::with_state_or_init(|st| {
+        load_script_named(
+            st,
+            "trigger.js",
+            r#"helix.run_command("proto-lazy-demo-cmd");"#,
+        )
+        .unwrap()
+    });
+    let loads = crate::host::with_state_or_init(crate::take_protocol_loads_in);
+    assert_eq!(loads.len(), 1, "首次触发才排协议运行时");
+    assert_eq!(loads[0].name, "proto-lazy-demo");
+    assert_eq!(loads[0].key, "proto-lazy-demo/plugin.js");
+    assert_eq!(loads[0].runtime, helix_protocol::RuntimeKind::InProcess);
+    assert!(loads[0].script.contains("builtin-lazy"));
+    assert!(
+        take_messages().is_empty(),
+        "主 Realm 不应 eval 协议插件脚本"
+    );
+    let queued = crate::host::with_state_or_init(|st| {
+        st.native_command_queue
+            .borrow()
+            .iter()
+            .map(|req| req.name.clone())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        queued.iter().any(|n| n == "proto-lazy-demo-cmd"),
+        "激活后命令应排进协议命令队列: {queued:?}"
+    );
+}
+
+/// lazy 插件同样遵守目录级用户覆盖：用户层同名目录的 manifest/入口优先。
+#[test]
+fn lazy_user_override_dir_wins() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let bundled = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    let manifest = r#"{"name":"lazy-ov","schema_version":2,"runtime":"inprocess",
+        "activationEvents":["onCommand:lazy-ov-cmd"],
+        "contributes":{"commands":[{"name":"lazy-ov-cmd","doc":"doc"}]}}"#;
+    for (root, tag) in [(bundled.path(), "bundled"), (user.path(), "user")] {
+        let dir = root.join("lazy-ov");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.json"), manifest).unwrap();
+        std::fs::write(
+            dir.join("plugin.js"),
+            format!(
+                r#"helix.register_command("lazy-ov-cmd", () => helix.echo("{tag}-override"));"#
+            ),
+        )
+        .unwrap();
+    }
+    let roots = vec![bundled.path().to_path_buf(), user.path().to_path_buf()];
+    crate::host::with_state_or_init(|st| {
+        crate::state::set_plugin_roots(st, roots);
+        load_script_named(st, "init.js", r#"helix.load("lazy-ov");"#).unwrap();
+    });
+    assert!(take_messages().is_empty(), "lazy 用户覆盖不应启动时 eval");
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    assert!(crate::host::with_state_or_init(|st| run_command(st, "lazy-ov-cmd", &ctx)).unwrap());
+    assert_eq!(take_messages(), vec!["user-override"]);
+    assert!(crate::host::with_state_or_init(|st| {
+        crate::state::with_loaded_scripts_in(st, |s| {
+            s.iter().any(|(k, _)| k == "lazy-ov/plugin.js")
+        })
+    }));
+}
+
 /// 声明了 `main` 却不存在 ⇒ 加载报错（不静默回退 `plugin.js`）。
 #[test]
 fn static_manifest_missing_main_is_an_error() {

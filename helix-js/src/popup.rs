@@ -2887,10 +2887,7 @@ fn statusline_ctx_core(
         None => JsValue::null(),
     };
     props.push(("proc_stats", proc_stats));
-    props.push((
-        "config_revision",
-        JsValue::from(ctx.config_revision as f64),
-    ));
+    props.push(("config_revision", JsValue::from(ctx.config_revision as f64)));
     props.push(("theme_revision", JsValue::from(ctx.theme_revision as f64)));
 }
 

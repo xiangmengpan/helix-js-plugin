@@ -816,7 +816,11 @@ async fn statusline_snapshot_fields_reach_both_runtimes() -> anyhow::Result<()> 
         )?;
 
         let mut app = AppBuilder::new().with_file(file, None).build()?;
-        pump(&mut app, &format!(":plugin-load {}<ret>", manifest.display())).await?;
+        pump(
+            &mut app,
+            &format!(":plugin-load {}<ret>", manifest.display()),
+        )
+        .await?;
         assert_eq!(app.protocol_plugin_count(), 1, "{runtime}");
         let (cfg_rev, theme_rev) = app
             .session

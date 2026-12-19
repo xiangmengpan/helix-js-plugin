@@ -424,9 +424,7 @@ pub(crate) fn bind_handler_owner(st: &HostState, event: &str, owner: &str) {
     })
 }
 
-/// **仅测试**:把某条命令的属主条目抹掉,制造"注册表有它、属主表没它"的无主状态
-/// (真实来源:`lib/*.js` 里注册但没 `helix.plugin`、或属主表缺失)
-#[cfg(test)]
+/// 摘掉某条命令的属主条目（卸载、以及 lazy 协议插件激活时摘命令桩）。
 pub(crate) fn forget_command_owner(st: &HostState, command: &str) {
     with_state(st, |s| {
         s.command_owners.remove(command);

@@ -91,7 +91,8 @@ pub const TASKS: &[Task] = &[
         help: "Reconcile plugins/helix.d.ts, docs/plugin-api.md **and the\n\
                capability checkpoints** with the JS API registered from Rust\n\
                (helix-js/src/lib.rs · icons.rs · commands.rs); fails on drift.\n\
-               Requires `node` on PATH.",
+               Requires `node` on PATH. Usage: api-check [--runtime <dir>]\n\
+               (explicit --runtime checks <dir>/plugins strictly even if not installed)",
     },
     Task {
         name: "gen-editor-types",

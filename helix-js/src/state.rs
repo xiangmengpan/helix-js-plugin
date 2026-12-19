@@ -1856,7 +1856,8 @@ pub fn cache_panes(st: &HostState, json: &str) {
     let mut slot = st.panes.borrow_mut();
     if slot.as_str() != json {
         *slot = json.to_string();
-        st.panes_revision.set(st.panes_revision.get().wrapping_add(1));
+        st.panes_revision
+            .set(st.panes_revision.get().wrapping_add(1));
     }
     drop(slot);
     bump_snapshot_epoch(st);
@@ -2224,10 +2225,10 @@ mod static_manifest_tests {
                 Some(expected_entry.as_str()),
                 "builtin manifest {name} must resolve its default entry"
             );
+            let expected_lazy = matches!(name, "arsenal" | "plugin-manager" | "tutor");
             assert_eq!(
-                info.lazy,
-                name == "tutor",
-                "only tutor's onCommand manifest is lazy ({name})"
+                info.lazy, expected_lazy,
+                "command-driven manifests are lazy ({name})"
             );
             assert_eq!(
                 info.manifest.as_ref().and_then(|m| m.runtime),

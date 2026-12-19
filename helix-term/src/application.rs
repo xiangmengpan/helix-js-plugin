@@ -757,15 +757,99 @@ impl Application {
             if reqs.is_empty() {
                 break;
             }
+            let mut protocol_pumped = false;
+            let mut protocol_ran = false;
             for req in reqs {
-                let Some(cmd) = crate::commands::MappableCommand::resolve_native(
+                let native = crate::commands::MappableCommand::resolve_native(
                     &req.name,
                     req.args.as_deref(),
                     req.kind,
-                ) else {
-                    self.session
-                        .editor
-                        .set_error(format!("helix.command.run: no such command '{}'", req.name));
+                );
+                let Some(cmd) = native else {
+                    // 懒加载协议插件的命令：JS 命令桩激活后把命令排进这里。
+                    // 先泵起排队中的协议运行时（并注入快照），再派发命令。
+                    if !protocol_pumped {
+                        protocol_pumped = true;
+                        let pending = self.session.js_host.as_deref().is_some_and(|host| {
+                            helix_js::has_pending_protocol_loads_in(host.state())
+                        });
+                        if pending {
+                            self.pump_protocol_plugins();
+                        }
+                    }
+                    let args: Vec<String> = req
+                        .args
+                        .as_deref()
+                        .map(|args| {
+                            args.split_whitespace()
+                                .map(str::to_string)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    let context = {
+                        let ctx = crate::commands::typed::command_context(&mut self.session.editor);
+                        crate::commands::typed::protocol_command_context(&ctx)
+                    };
+                    let outcome = crate::plugin_protocol::with_protocol_plugins(
+                        &self.session.editor,
+                        |plugins| {
+                            let Some(runtime) = plugins
+                                .runtimes
+                                .iter_mut()
+                                .find(|runtime| runtime.handles_command(&req.name))
+                            else {
+                                return Ok(None);
+                            };
+                            runtime
+                                .command(
+                                    &req.name,
+                                    args,
+                                    context,
+                                    std::time::Duration::from_secs(5),
+                                )
+                                .map(Some)
+                        },
+                    );
+                    match outcome {
+                        Ok(Some(result)) => {
+                            if result.get("handled").and_then(serde_json::Value::as_bool)
+                                != Some(true)
+                            {
+                                self.session.editor.set_error(format!(
+                                    "helix.command.run: command '{}' was not handled",
+                                    req.name
+                                ));
+                                continue;
+                            }
+                            let messages = result
+                                .get("messages")
+                                .and_then(serde_json::Value::as_array)
+                                .map(|messages| {
+                                    messages
+                                        .iter()
+                                        .filter_map(serde_json::Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                })
+                                .unwrap_or_default();
+                            if !messages.is_empty() {
+                                self.session.editor.set_status(messages);
+                            }
+                            protocol_ran = true;
+                        }
+                        Ok(None) => {
+                            self.session.editor.set_error(format!(
+                                "helix.command.run: no such command '{}'",
+                                req.name
+                            ));
+                        }
+                        Err(error) => {
+                            self.session.editor.set_error(format!(
+                                "'{}': {:?}: {}",
+                                req.name, error.code, error.message
+                            ));
+                        }
+                    }
                     continue;
                 };
                 log::debug!("plugin native command: {}", req.name);
@@ -806,6 +890,10 @@ impl Application {
                 ) {
                     self.session.editor.set_error(err.to_string());
                 }
+            }
+            if protocol_ran {
+                // 协议命令的界面补丁/动作在 runtime 里排队，这里泵一次落到 compositor。
+                self.pump_protocol_plugins();
             }
         }
     }
@@ -1511,7 +1599,7 @@ impl Application {
             }
             let init_config = crate::plugin_protocol::init_config_with_host_env(
                 serde_json::json!({
-                    "script": load.script,
+                    "script": load.script.clone(),
                     "entry": load.entry_path,
                     "settings_schema": load.settings_schema,
                 }),
@@ -1524,6 +1612,10 @@ impl Application {
                 std::time::Duration::from_secs(5),
             ) {
                 Ok(mut runtime) => {
+                    // 协议运行时已真正启动 ⇒ 记录入口已加载（manifest 的 lazy/loaded 状态）。
+                    if let Some(host) = self.session.js_host.as_deref() {
+                        helix_js::record_protocol_loaded_in(host.state(), &load.key, &load.script);
+                    }
                     runtime.set_manifest_keymaps(load.keymaps.clone());
                     let mut keymap_reqs = crate::plugin_protocol::manifest_keymap_requests(
                         &load.name,

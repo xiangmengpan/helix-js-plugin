@@ -346,8 +346,111 @@ async fn builtin_manifests_align_and_load_inprocess() -> anyhow::Result<()> {
                         assert_eq!(entry["effective_runtime"], "inprocess", "{name}: {entry}");
                         assert!(entry["error"].is_null(), "{name}: {entry}");
                         assert_eq!(entry["entry"], format!("{name}/plugin.js"), "{name}");
-                        assert_eq!(entry["lazy"], name == "tutor", "{name}: {entry}");
+                        let lazy = matches!(name, "arsenal" | "plugin-manager" | "tutor");
+                        assert_eq!(entry["lazy"], lazy, "{name}: {entry}");
                     }
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+    Ok(())
+}
+
+/// 内置命令驱动插件（`arsenal` / `plugin-manager`）按 manifest `onCommand:` 懒加载：
+/// 激活前只是命令桩（顶层不执行、命令与文档仍可见），首次使用才真正加载并执行。
+#[tokio::test(flavor = "multi_thread")]
+async fn builtin_lazy_manifests_activate_on_first_command() -> anyhow::Result<()> {
+    let user = tempfile::tempdir()?;
+    set_plugin_roots_current(vec![repo_plugins_dir(), user.path().to_path_buf()]);
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("lazy.txt");
+    std::fs::write(&file, "x\n")?;
+    let probe = dir.path().join("probe-lazy.js");
+    std::fs::write(
+        &probe,
+        r#"
+helix.load("plugin-manager");
+helix.load("arsenal");
+helix.register_command("lazy-status", () => {
+  const names = ["plugin-manager", "arsenal"];
+  const manifests = helix.plugin.manifests()
+    .filter((m) => names.includes(m.name))
+    .map((m) => ({ name: m.name, lazy: m.lazy, loaded: m.loaded }));
+  const cmds = helix.command.list()
+    .filter((c) => c.name === "plugin" || c.name === "arsenal")
+    .map((c) => ({ name: c.name, owner: c.owner, doc: c.doc }));
+  helix.echo(JSON.stringify({ manifests, cmds }));
+});
+"#,
+    )?;
+
+    let parse_probe = |app: &helix_term::application::Application| -> serde_json::Value {
+        let status = status_text(app);
+        serde_json::from_str(&status).unwrap_or_else(|e| panic!("probe not JSON ({e}): {status}"))
+    };
+    let entry = |probe: &serde_json::Value, name: &str| -> serde_json::Value {
+        probe["manifests"]
+            .as_array()
+            .and_then(|list| list.iter().find(|m| m["name"] == name))
+            .cloned()
+            .unwrap_or_else(|| panic!("missing manifest {name}: {probe}"))
+    };
+
+    test_key_sequences(
+        &mut AppBuilder::new().with_file(file, None).build()?,
+        vec![
+            (
+                Some(&format!(":plugin-load {}<ret>", probe.display())),
+                None,
+            ),
+            (
+                Some(":lazy-status<ret>"),
+                Some(&|app| {
+                    let probe = parse_probe(app);
+                    for name in ["plugin-manager", "arsenal"] {
+                        let m = entry(&probe, name);
+                        assert_eq!(m["lazy"], true, "未触发前应保持 lazy: {probe}");
+                        assert_eq!(m["loaded"], false, "未触发前不应加载: {probe}");
+                    }
+                    let cmds = probe["cmds"].as_array().expect("cmds array");
+                    let plugin_cmd = cmds
+                        .iter()
+                        .find(|c| c["name"] == "plugin")
+                        .expect(":plugin command visible before activation");
+                    assert!(
+                        plugin_cmd["doc"]
+                            .as_str()
+                            .is_some_and(|doc| doc.contains("插件管理")),
+                        "命令文档来自 manifest: {probe}"
+                    );
+                    assert!(
+                        cmds.iter().any(|c| c["name"] == "arsenal"),
+                        "arsenal 命令也应可见: {probe}"
+                    );
+                }),
+            ),
+            (
+                Some(":plugin list<ret>"),
+                Some(&|app| {
+                    let status = status_text(app);
+                    assert!(
+                        status.contains("installed(") && status.contains("manifests("),
+                        "首次使用时懒加载并执行 plugin-manager: {status:?}"
+                    );
+                }),
+            ),
+            (
+                Some(":lazy-status<ret>"),
+                Some(&|app| {
+                    let probe = parse_probe(app);
+                    let pm = entry(&probe, "plugin-manager");
+                    assert_eq!(pm["lazy"], false, "激活后不再 lazy: {probe}");
+                    assert_eq!(pm["loaded"], true, "激活后应记为 loaded: {probe}");
+                    let arsenal = entry(&probe, "arsenal");
+                    assert_eq!(arsenal["lazy"], true, "未用过的插件仍 lazy: {probe}");
+                    assert_eq!(arsenal["loaded"], false, "未用过的插件未加载: {probe}");
                 }),
             ),
         ],

@@ -506,7 +506,8 @@ fn rollback_failed_load(
         }
     }
     if let Some(manifest) = lazy_manifest {
-        let result = register_lazy_plugin(ctx, name, manifest);
+        // 走到 eval 回滚的 lazy 插件只可能是主 JS 路由（协议路由在 eval 前已入队/返回）。
+        let result = register_lazy_plugin(ctx, name, manifest, false);
         let st = crate::host::host_state(ctx);
         if let Err(error) = result {
             crate::log::record_in(
@@ -571,21 +572,56 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     {
         return Ok(cached);
     }
+    let in_dependency_load =
+        crate::state::with_load_stack(crate::host::host_state(ctx), |s| !s.is_empty());
+    // 路由决策：非 library 的 process 插件与内置 manifest 走协议运行时；
+    // lazy manifest 先只注册命令桩，首次激活才排队启动协议运行时。
+    let protocol_info = static_entry.as_ref().map(|entry| {
+        let builtin_root =
+            crate::state::is_builtin_root_in(crate::host::host_state(ctx), &entry.root);
+        let effective = entry.manifest.effective_runtime(builtin_root);
+        let route = !entry.manifest.library
+            && (effective == helix_protocol::RuntimeKind::Process
+                || builtin_root
+                || entry.root.as_os_str().is_empty());
+        (effective, route)
+    });
+    let protocol_route = protocol_info.map(|(_, route)| route).unwrap_or(false);
+    // Phase 1/2：只声明 `onCommand:` / `onEvent:` 的插件不在启动时 eval，先注册命令桩。
+    // 已注册（或已失败）⇒ 继续往下走，这次调用就是**激活**。
+    // 被 `deps` 加载时例外：依赖是“这个插件的一部分”，必须真的求值（不能只给桩）。
+    if let Some(entry) = static_entry.as_ref() {
+        if crate::state::is_lazy_activation_manifest(&entry.manifest) && !in_dependency_load {
+            if crate::state::lazy_failed(crate::host::host_state(ctx), name) {
+                return Err(crate::js_err(format!(
+                    "helix.load('{name}'): 上次激活失败；修好后用 :plugin-reload 重试"
+                )));
+            }
+            if !crate::state::lazy_registered(crate::host::host_state(ctx), name) {
+                register_lazy_plugin(ctx, name, &entry.manifest, protocol_route)?;
+                refresh_configs_after_load(crate::host::host_state(ctx));
+                return Ok(JsValue::undefined());
+            }
+            // 已注册 ⇒ 本次是激活。协议路由先摘掉 JS 命令桩并清 lazy 状态，
+            // 桩随后的 `helix.run_command` 会落进原生/协议命令队列。
+            if protocol_route {
+                remove_lazy_command_stubs(ctx, name, &entry.manifest);
+                crate::state::forget_lazy_plugin(crate::host::host_state(ctx), name);
+            }
+        }
+    }
     // Manifests whose effective runtime is `process` (explicit, or third-party default)
     // are not evaluated in the main JS realm: queue them for the session protocol runtime
     // (Application pump drains this queue). Builtin manifests default to inprocess.
     if let Some(entry) = static_entry.as_ref() {
-        let builtin_root =
-            crate::state::is_builtin_root_in(crate::host::host_state(ctx), &entry.root);
-        let effective = entry.manifest.effective_runtime(builtin_root);
-        // Library plugins must be evaluated in the caller realm for synchronous
-        // exports; every other manifest-backed builtin runs on the protocol
-        // runtime (inprocess builtins, process third-party).
-        let protocol_route = !entry.manifest.library
-            && (effective == helix_protocol::RuntimeKind::Process
-                || builtin_root
-                || entry.root.as_os_str().is_empty());
         if protocol_route {
+            let effective = protocol_info
+                .map(|(effective, _)| effective)
+                .unwrap_or_else(|| {
+                    let builtin_root =
+                        crate::state::is_builtin_root_in(crate::host::host_state(ctx), &entry.root);
+                    entry.manifest.effective_runtime(builtin_root)
+                });
             let path = entry.root.join(&entry.key);
             let src = std::fs::read_to_string(&path).map_err(|e| {
                 crate::js_err(format!(
@@ -595,6 +631,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             })?;
             let request = crate::types::ProtocolLoadRequest {
                 name: entry.manifest.name.clone(),
+                key: key.clone(),
                 entry_path: path.to_string_lossy().into_owned(),
                 script: src,
                 runtime: effective,
@@ -611,25 +648,6 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             });
             refresh_configs_after_load(crate::host::host_state(ctx));
             return Ok(JsValue::undefined());
-        }
-    }
-    // Phase 1：只声明 `onCommand:` 的插件不在启动时 eval，先注册命令桩。    // Phase 1：只声明 `onCommand:` 的插件不在启动时 eval，先注册命令桩。
-    // 已注册（或已失败）⇒ 继续往下走，这次调用就是**激活**。
-    // 被 `deps` 加载时例外：依赖是“这个插件的一部分”，必须真的求值（不能只给桩）。
-    let in_dependency_load =
-        crate::state::with_load_stack(crate::host::host_state(ctx), |s| !s.is_empty());
-    if let Some(entry) = static_entry.as_ref() {
-        if crate::state::is_lazy_activation_manifest(&entry.manifest) && !in_dependency_load {
-            if crate::state::lazy_failed(crate::host::host_state(ctx), name) {
-                return Err(crate::js_err(format!(
-                    "helix.load('{name}'): 上次激活失败；修好后用 :plugin-reload 重试"
-                )));
-            }
-            if !crate::state::lazy_registered(crate::host::host_state(ctx), name) {
-                register_lazy_plugin(ctx, name, &entry.manifest)?;
-                refresh_configs_after_load(crate::host::host_state(ctx));
-                return Ok(JsValue::undefined());
-            }
         }
     }
     if crate::state::with_load_stack(crate::host::host_state(ctx), |s| {
@@ -814,6 +832,34 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     result
 }
 
+/// 记录一个协议运行时插件的入口已加载（`StaticManifestInfo.loaded` / `loaded_plugins` 同源）。
+pub fn record_protocol_loaded_in(st: &HostState, key: &str, src: &str) {
+    crate::host::with_loaded_scripts_in(st, |s| {
+        if !s.iter().any(|(n, _)| n == key) {
+            s.push((key.to_string(), src.to_string()));
+        }
+    });
+}
+
+/// 激活 lazy 协议插件时摘掉它的 JS 命令桩：桩随后调用的 `helix.run_command`
+/// 会落到原生/协议命令队列，由 Application 泵起运行时后派发。
+fn remove_lazy_command_stubs(ctx: &mut Context, name: &str, manifest: &PluginStaticManifest) {
+    let st = crate::host::host_state(ctx);
+    for cmd in &manifest.contributes.commands {
+        let cmd_name = cmd.name();
+        if crate::permissions::command_owner(st, cmd_name).as_deref() != Some(name) {
+            continue;
+        }
+        crate::state::with_registry(st, |r| {
+            r.remove(cmd_name);
+        });
+        crate::permissions::forget_command_owner(st, cmd_name);
+        crate::state::with_command_docs(st, |d| {
+            d.remove(cmd_name);
+        });
+    }
+}
+
 /// 把 manifest 的 `contributes.keymaps` 绑到命令（桩）上。
 ///
 /// 走与 `helix.map` 相同的队列（`UiRequest::MapKey`），所以：
@@ -879,6 +925,7 @@ fn register_lazy_plugin(
     ctx: &mut Context,
     name: &str,
     manifest: &PluginStaticManifest,
+    protocol_route: bool,
 ) -> boa_engine::JsResult<()> {
     let has_command_activation = manifest
         .activation_events
@@ -890,10 +937,16 @@ fn register_lazy_plugin(
         )));
     }
     if !manifest.contributes.commands.is_empty() {
+        // JS 路由：加载后真实命令已在注册表，直接 run_command(c)。
+        // 协议路由：激活时桩被摘除，run_command 落进原生/协议队列；typed 参数
+        // 通过 `helix.command_args()` 拼进命令名，由队列按 cmd + args 拆分。
+        let factory_src = if protocol_route {
+            "(function(n, c) { return function(ctx) { helix.load(n); var a = helix.command_args(); helix.run_command(a && a.length ? c + ' ' + a.join(' ') : c, ctx); }; })"
+        } else {
+            "(function(n, c) { return function(ctx) { helix.load(n); helix.run_command(c, ctx); }; })"
+        };
         let factory = ctx
-            .eval(Source::from_bytes(
-                "(function(n, c) { return function(ctx) { helix.load(n); helix.run_command(c, ctx); }; })",
-            ))
+            .eval(Source::from_bytes(factory_src))
             .map_err(|e| crate::js_err(format!("helix.load('{name}'): lazy 桩创建失败: {e}")))?;
         let factory = factory
             .as_callable()

@@ -8,7 +8,7 @@
     "process": true
   },
   "activationEvents": [
-    "onStartup"
+    "onCommand:arsenal"
   ],
   "contributes": {
     "commands": [
