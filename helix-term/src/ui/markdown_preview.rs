@@ -200,7 +200,10 @@ fn wrapped_size(text: &tui::text::Text, width: u16) -> (u16, u16) {
 }
 
 impl Component for MarkdownPreview {
-    fn handle_esc(&mut self, _cx: &mut Context) -> Option<EventResult> {
+    fn handle_esc(&mut self, key: &KeyEvent, _cx: &mut Context) -> Option<EventResult> {
+        if key.modifiers != KeyModifiers::NONE {
+            return None;
+        }
         Some(EventResult::Consumed(Some(Box::new(
             |compositor: &mut crate::compositor::Compositor, _| {
                 compositor.pop();
@@ -208,7 +211,7 @@ impl Component for MarkdownPreview {
         ))))
     }
 
-    fn handle_tab(&mut self, _backward: bool, _cx: &mut Context) -> Option<EventResult> {
+    fn handle_tab(&mut self, _key: &KeyEvent, _cx: &mut Context) -> Option<EventResult> {
         Some(EventResult::Consumed(None))
     }
 

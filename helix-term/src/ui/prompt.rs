@@ -695,7 +695,10 @@ impl Prompt {
 }
 
 impl Component for Prompt {
-    fn handle_esc(&mut self, cx: &mut Context) -> Option<EventResult> {
+    fn handle_esc(&mut self, key: &KeyEvent, cx: &mut Context) -> Option<EventResult> {
+        if key.modifiers != helix_view::keyboard::KeyModifiers::NONE {
+            return None;
+        }
         (self.callback_fn)(cx, &self.line, PromptEvent::Abort);
         Some(EventResult::Consumed(Some(Box::new(
             |compositor: &mut Compositor, _| {
@@ -704,7 +707,12 @@ impl Component for Prompt {
         ))))
     }
 
-    fn handle_tab(&mut self, backward: bool, cx: &mut Context) -> Option<EventResult> {
+    fn handle_tab(&mut self, key: &KeyEvent, cx: &mut Context) -> Option<EventResult> {
+        let backward = match key.modifiers {
+            helix_view::keyboard::KeyModifiers::NONE => false,
+            helix_view::keyboard::KeyModifiers::SHIFT => true,
+            _ => return None,
+        };
         if backward {
             self.change_completion_selection(CompletionDirection::Backward);
         } else {

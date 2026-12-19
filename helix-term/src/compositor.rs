@@ -353,12 +353,20 @@ pub trait Component: Any + AnyComponent {
     }
 
     /// Esc 场景按键处理；`None` 表示该组件未迁移，继续走旧的 `handle_event` 分支。
-    fn handle_esc(&mut self, _cx: &mut Context) -> Option<EventResult> {
+    fn handle_esc(
+        &mut self,
+        _key: &helix_view::input::KeyEvent,
+        _cx: &mut Context,
+    ) -> Option<EventResult> {
         None
     }
 
     /// Tab/Shift-Tab 场景按键处理；`None` 表示未迁移。
-    fn handle_tab(&mut self, _backward: bool, _cx: &mut Context) -> Option<EventResult> {
+    fn handle_tab(
+        &mut self,
+        _key: &helix_view::input::KeyEvent,
+        _cx: &mut Context,
+    ) -> Option<EventResult> {
         None
     }
 
@@ -390,13 +398,8 @@ pub(crate) fn dispatch_scene_focus_key(
         return None;
     };
     match key.code {
-        helix_view::input::KeyCode::Esc => component.handle_esc(cx),
-        helix_view::input::KeyCode::Tab => {
-            let backward = key
-                .modifiers
-                .contains(helix_view::input::KeyModifiers::SHIFT);
-            component.handle_tab(backward, cx)
-        }
+        helix_view::input::KeyCode::Esc => component.handle_esc(key, cx),
+        helix_view::input::KeyCode::Tab => component.handle_tab(key, cx),
         _ => None,
     }
 }

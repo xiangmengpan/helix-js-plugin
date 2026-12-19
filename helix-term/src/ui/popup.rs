@@ -1102,6 +1102,58 @@ mod tests {
         );
     }
 
+    struct ModifierProbe {
+        esc_modifiers: Option<KeyModifiers>,
+        tab_modifiers: Option<KeyModifiers>,
+    }
+
+    impl Component for ModifierProbe {
+        fn render(&mut self, _area: Rect, _surface: &mut Surface, _cx: &mut Context) {}
+        fn handle_esc(&mut self, key: &KeyEvent, _cx: &mut Context) -> Option<EventResult> {
+            self.esc_modifiers = Some(key.modifiers);
+            Some(EventResult::Consumed(None))
+        }
+        fn handle_tab(&mut self, key: &KeyEvent, _cx: &mut Context) -> Option<EventResult> {
+            self.tab_modifiers = Some(key.modifiers);
+            Some(EventResult::Consumed(None))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dispatch_scene_focus_key_passes_exact_modifiers() {
+        let mut editor = test_editor(helix_view::editor::PopupBorderConfig::None);
+        let mut probe = ModifierProbe {
+            esc_modifiers: None,
+            tab_modifiers: None,
+        };
+        let mut jobs = crate::job::Jobs::new();
+        let mut cx = Context {
+            editor: &mut editor,
+            scroll: None,
+            jobs: &mut jobs,
+            js: None,
+        };
+        let esc = Event::Key(KeyEvent {
+            code: KeyCode::Esc,
+            modifiers: KeyModifiers::CONTROL,
+        });
+        assert!(matches!(
+            crate::compositor::dispatch_scene_focus_key(&mut probe, &esc, &mut cx),
+            Some(EventResult::Consumed(None))
+        ));
+        assert_eq!(probe.esc_modifiers, Some(KeyModifiers::CONTROL));
+
+        let tab = Event::Key(KeyEvent {
+            code: KeyCode::Tab,
+            modifiers: KeyModifiers::SHIFT,
+        });
+        assert!(matches!(
+            crate::compositor::dispatch_scene_focus_key(&mut probe, &tab, &mut cx),
+            Some(EventResult::Consumed(None))
+        ));
+        assert_eq!(probe.tab_modifiers, Some(KeyModifiers::SHIFT));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn overlay_key_event_forwards_stored_frame_inner_area() {
         let mut editor = test_editor(helix_view::editor::PopupBorderConfig::All);

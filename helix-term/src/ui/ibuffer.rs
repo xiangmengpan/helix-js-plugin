@@ -509,7 +509,18 @@ impl Ibuffer {
 }
 
 impl Component for Ibuffer {
-    fn handle_esc(&mut self, _cx: &mut Context) -> Option<EventResult> {
+    fn handle_esc(
+        &mut self,
+        key: &helix_view::input::KeyEvent,
+        _cx: &mut Context,
+    ) -> Option<EventResult> {
+        if self.input != InputMode::None
+            && key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return Some(EventResult::Consumed(None));
+        }
         let result = match self.input {
             InputMode::Filter => {
                 self.state.filter.clear();
@@ -534,13 +545,18 @@ impl Component for Ibuffer {
         Some(result)
     }
 
-    fn handle_tab(&mut self, backward: bool, _cx: &mut Context) -> Option<EventResult> {
+    fn handle_tab(
+        &mut self,
+        key: &helix_view::input::KeyEvent,
+        _cx: &mut Context,
+    ) -> Option<EventResult> {
         if self.input != InputMode::None {
             return Some(EventResult::Consumed(None));
         }
         if self.prefix.take().is_some() {
             return Some(EventResult::Consumed(None));
         }
+        let backward = key.modifiers.contains(KeyModifiers::SHIFT);
         self.move_by(if backward { -1 } else { 1 });
         Some(EventResult::Consumed(None))
     }

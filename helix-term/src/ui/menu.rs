@@ -528,7 +528,14 @@ impl<T: Item + 'static> Menu<T> {
 }
 
 impl<T: Item + 'static> Component for Menu<T> {
-    fn handle_esc(&mut self, cx: &mut Context) -> Option<EventResult> {
+    fn handle_esc(
+        &mut self,
+        key: &helix_view::input::KeyEvent,
+        cx: &mut Context,
+    ) -> Option<EventResult> {
+        if key.modifiers != helix_view::input::KeyModifiers::NONE {
+            return None;
+        }
         (self.callback_fn)(cx.editor, self.selection(), MenuEvent::Abort);
         Some(EventResult::Consumed(Some(Box::new(
             |compositor: &mut Compositor, _| {
@@ -537,7 +544,16 @@ impl<T: Item + 'static> Component for Menu<T> {
         ))))
     }
 
-    fn handle_tab(&mut self, backward: bool, cx: &mut Context) -> Option<EventResult> {
+    fn handle_tab(
+        &mut self,
+        key: &helix_view::input::KeyEvent,
+        cx: &mut Context,
+    ) -> Option<EventResult> {
+        let backward = match key.modifiers {
+            helix_view::input::KeyModifiers::NONE => false,
+            helix_view::input::KeyModifiers::SHIFT => true,
+            _ => return None,
+        };
         let height = self.fallback_window_height();
         Some(self.handle_tab_with_height(backward, height, cx))
     }

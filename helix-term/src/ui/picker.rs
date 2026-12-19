@@ -1633,19 +1633,28 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
 }
 
 impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I, D> {
-    fn handle_esc(&mut self, _cx: &mut Context) -> Option<EventResult> {
+    fn handle_esc(
+        &mut self,
+        key: &helix_view::input::KeyEvent,
+        _cx: &mut Context,
+    ) -> Option<EventResult> {
+        if key.modifiers != helix_view::input::KeyModifiers::NONE {
+            return None;
+        }
         Some(self.close_picker())
     }
 
-    fn handle_tab(&mut self, backward: bool, _cx: &mut Context) -> Option<EventResult> {
-        self.move_by(
-            1,
-            if backward {
-                Direction::Backward
-            } else {
-                Direction::Forward
-            },
-        );
+    fn handle_tab(
+        &mut self,
+        key: &helix_view::input::KeyEvent,
+        _cx: &mut Context,
+    ) -> Option<EventResult> {
+        let direction = match key.modifiers {
+            helix_view::input::KeyModifiers::NONE => Direction::Forward,
+            helix_view::input::KeyModifiers::SHIFT => Direction::Backward,
+            _ => return None,
+        };
+        self.move_by(1, direction);
         Some(EventResult::Consumed(None))
     }
 
