@@ -321,9 +321,55 @@ impl Component for MarkdownPreview {
     }
 }
 
+/// 会话级 Markdown 预览 pane 派生状态缓存：挂在 `Editor` 扩展槽里；按面板
+/// 实例 id 以有界 LRU（8 项）保存按文档版本/主题/标题重建的预览状态，
+/// 组件只持 cache id，不保存预览状态。
+#[derive(Default)]
+pub(crate) struct MarkdownPanelCache {
+    next_id: u64,
+    entries: HashMap<u64, Rc<RefCell<PanelState>>>,
+    order: VecDeque<u64>,
+}
+
+const MAX_CACHED_PANELS: usize = 8;
+
+impl MarkdownPanelCache {
+    fn alloc_id(&mut self) -> u64 {
+        self.next_id = self.next_id.saturating_add(1).max(1);
+        self.next_id
+    }
+
+    fn touch(&mut self, id: u64) {
+        if let Some(pos) = self.order.iter().position(|&old| old == id) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(id);
+        while self.order.len() > MAX_CACHED_PANELS {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+    }
+
+    fn get(&mut self, id: u64) -> Option<Rc<RefCell<PanelState>>> {
+        let slot = self.entries.get(&id).cloned();
+        if slot.is_some() {
+            self.touch(id);
+        }
+        slot
+    }
+
+    fn put(&mut self, id: u64, state: PanelState) -> Rc<RefCell<PanelState>> {
+        self.touch(id);
+        let slot = Rc::new(RefCell::new(state));
+        self.entries.insert(id, Rc::clone(&slot));
+        slot
+    }
+}
+
 /// 右侧实时预览 pane：整篇解析，跟随当前焦点 buffer 的光标滚动到对应块。
 pub struct MarkdownPreviewPanel {
-    state: Option<PanelState>,
+    cache_id: u64,
 }
 
 struct PanelState {
@@ -342,7 +388,7 @@ impl Default for MarkdownPreviewPanel {
 
 impl MarkdownPreviewPanel {
     pub fn new() -> Self {
-        Self { state: None }
+        Self { cache_id: 0 }
     }
 
     fn title_for(doc: &helix_view::Document) -> String {
@@ -369,7 +415,7 @@ impl MarkdownPreviewPanel {
 
 impl Component for MarkdownPreviewPanel {
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
-        let (doc_id, version, byte, title, theme_name, text) = {
+        let (doc_id, version, byte, title, theme_name) = {
             let view_id = cx.editor.tree.focus;
             let Some(view) = cx.editor.tree.try_get(view_id) else {
                 return self.render_placeholder(area, surface, cx.editor);
@@ -384,17 +430,31 @@ impl Component for MarkdownPreviewPanel {
             let version = doc.version();
             let title = Self::title_for(doc);
             let theme_name = cx.editor.theme.name().to_string();
-            let need_preview = self.state.as_ref().is_none_or(|s| {
-                s.doc_id != doc_id
-                    || s.version != version
-                    || s.theme != theme_name
-                    || s.title != title
-            });
-            let text = need_preview.then(|| doc_text.to_string());
-            (doc_id, version, byte, title, theme_name, text)
+            (doc_id, version, byte, title, theme_name)
         };
 
-        if let Some(text) = text {
+        if self.cache_id == 0 {
+            self.cache_id = cx
+                .editor
+                .with_extension::<MarkdownPanelCache, _>(|cache| cache.alloc_id());
+        }
+        let slot = cx
+            .editor
+            .with_extension::<MarkdownPanelCache, _>(|cache| cache.get(self.cache_id));
+        let need_preview = slot.as_ref().is_none_or(|slot| {
+            let state = slot.borrow();
+            state.doc_id != doc_id
+                || state.version != version
+                || state.theme != theme_name
+                || state.title != title
+        });
+        let slot = if need_preview {
+            let text = {
+                let Some(doc) = cx.editor.documents.get(&doc_id) else {
+                    return self.render_placeholder(area, surface, cx.editor);
+                };
+                doc.text().to_string()
+            };
             let preview = MarkdownPreview::new(
                 title.clone(),
                 text,
@@ -404,19 +464,25 @@ impl Component for MarkdownPreviewPanel {
             )
             .with_internal_scroll()
             .with_session_cache(cx.editor);
-            self.state = Some(PanelState {
-                doc_id,
-                version,
-                theme: theme_name,
-                title,
-                preview,
-            });
-        }
+            cx.editor.with_extension::<MarkdownPanelCache, _>(|cache| {
+                cache.put(
+                    self.cache_id,
+                    PanelState {
+                        doc_id,
+                        version,
+                        theme: theme_name,
+                        title,
+                        preview,
+                    },
+                )
+            })
+        } else {
+            slot.expect("preview slot exists when not rebuilding")
+        };
 
-        if let Some(state) = self.state.as_mut() {
-            state.preview.scroll_to_source(byte);
-            state.preview.render(area, surface, cx);
-        }
+        let mut state = slot.borrow_mut();
+        state.preview.scroll_to_source(byte);
+        state.preview.render(area, surface, cx);
     }
 
     fn required_size(&mut self, _viewport: (u16, u16)) -> Option<(u16, u16)> {
@@ -438,7 +504,53 @@ impl Component for MarkdownPreviewPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{wrapped_height, MarkdownMeasureCache, MAX_CACHED_PREVIEWS};
+    use super::{
+        wrapped_height, MarkdownMeasureCache, MarkdownPanelCache, MarkdownPreview, PanelState,
+        MAX_CACHED_PANELS, MAX_CACHED_PREVIEWS,
+    };
+    use arc_swap::ArcSwap;
+    use std::sync::Arc;
+
+    fn test_panel_state() -> PanelState {
+        let loader = Arc::new(ArcSwap::from_pointee(
+            helix_core::config::default_lang_loader(),
+        ));
+        let theme_loader = helix_view::theme::Loader::new(&[]);
+        let theme = theme_loader.default();
+        let preview = MarkdownPreview::new("t".into(), "hello".into(), loader, &theme, "footer");
+        PanelState {
+            doc_id: helix_view::DocumentId::default(),
+            version: 0,
+            theme: "default".into(),
+            title: "t".into(),
+            preview,
+        }
+    }
+
+    #[test]
+    fn panel_cache_keys_tracks_lru_and_evicts_entries() {
+        let mut cache = MarkdownPanelCache::default();
+        let first = cache.alloc_id();
+        assert!(cache.get(first).is_none());
+        let _ = cache.put(first, test_panel_state());
+        assert!(cache.get(first).is_some());
+
+        let others: Vec<u64> = (0..MAX_CACHED_PANELS - 1)
+            .map(|_| {
+                let id = cache.alloc_id();
+                let _ = cache.put(id, test_panel_state());
+                id
+            })
+            .collect();
+        // get(first) 刷新最近使用；淘汰最旧 others[0]，保留 first。
+        assert!(cache.get(first).is_some());
+        let newest = cache.alloc_id();
+        let _ = cache.put(newest, test_panel_state());
+        assert_eq!(cache.entries.len(), MAX_CACHED_PANELS);
+        assert!(cache.entries.contains_key(&first));
+        assert!(!cache.entries.contains_key(&others[0]));
+        assert!(cache.entries.contains_key(&newest));
+    }
 
     #[test]
     fn measure_cache_keys_size_by_width_and_anchor_by_line() {
