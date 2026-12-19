@@ -121,6 +121,7 @@ impl PluginWorker {
                 "protocol_version": PROTOCOL_VERSION,
                 "messages": messages,
                 "commands": self.commands_json(),
+                "events": self.events_json(),
                 "keymaps": keymaps,
                 "surfaces": surfaces,
                 "statusline": self.statusline_registered(),
@@ -140,6 +141,10 @@ impl PluginWorker {
                 json!({"name": name, "doc": doc})
             })
             .collect()
+    }
+
+    fn events_json(&self) -> Vec<String> {
+        helix_js::event_names_in(self.host.state())
     }
 
     /// Drain declarative UI requests queued by worker-side scripts into keymap
@@ -269,6 +274,7 @@ impl PluginWorker {
                         "handled": handled,
                         "messages": messages,
                         "commands": self.commands_json(),
+                        "events": self.events_json(),
                         "keymaps": keymaps,
                         "surfaces": surfaces,
                         "statusline": self.statusline_registered(),
@@ -315,6 +321,7 @@ impl PluginWorker {
                                 "ok": true,
                                 "messages": messages,
                                 "commands": self.commands_json(),
+                                "events": self.events_json(),
                                 "keymaps": keymaps,
                                 "surfaces": surfaces,
                                 "statusline": self.statusline_registered(),
@@ -458,6 +465,7 @@ impl PluginWorker {
                     "ok": true,
                     "messages": messages,
                     "commands": self.commands_json(),
+                    "events": self.events_json(),
                     "keymaps": keymaps,
                     "surfaces": surfaces,
                     "statusline": self.statusline_registered(),
@@ -494,6 +502,7 @@ impl PluginWorker {
                         "ok": true,
                         "messages": messages,
                         "commands": self.commands_json(),
+                        "events": self.events_json(),
                         "keymaps": keymaps,
                         "surfaces": surfaces,
                         "statusline": self.statusline_registered(),
@@ -543,6 +552,7 @@ impl PluginWorker {
                 "ok": true,
                 "messages": messages,
                 "commands": self.commands_json(),
+                "events": self.events_json(),
                 "keymaps": keymaps,
                 "surfaces": surfaces,
                 "statusline": self.statusline_registered(),
@@ -570,6 +580,7 @@ impl PluginWorker {
                         "ok": true,
                         "messages": messages,
                         "commands": self.commands_json(),
+                        "events": self.events_json(),
                         "keymaps": keymaps,
                         "surfaces": surfaces,
                         "statusline": self.statusline_registered(),

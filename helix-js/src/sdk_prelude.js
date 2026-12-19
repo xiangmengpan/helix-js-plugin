@@ -133,8 +133,8 @@ function definePlugin(spec) {
   const events = spec.events || {};
   for (const name of Object.keys(events)) {
     const run = events[name];
-    helix.on(name, (payload, ctx) => {
-      const effects = run(plugin.state, payload, ctx, plugin);
+    helix.on(name, (...args) => {
+      const effects = run(plugin.state, ...args);
       if (effects) plugin.runEffects(effects);
     });
   }

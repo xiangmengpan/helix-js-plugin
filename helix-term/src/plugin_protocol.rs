@@ -184,6 +184,32 @@ impl ProtocolPlugins {
         Ok(Some(RuntimeReload { surfaces, keymaps }))
     }
 
+    /// Whether any protocol runtime subscribed to `name` via its event list.
+    pub fn has_event_handlers(&self, name: &str) -> bool {
+        self.runtimes
+            .iter()
+            .any(|runtime| runtime.handles_event(name))
+    }
+
+    /// Deliver a host event to every subscribed protocol runtime.
+    pub fn dispatch_event(
+        &mut self,
+        name: &str,
+        payload: String,
+        timeout: Duration,
+    ) -> Vec<(String, Result<Value, RpcError>)> {
+        let mut outcomes = Vec::new();
+        for runtime in &mut self.runtimes {
+            if !runtime.handles_event(name) {
+                continue;
+            }
+            let plugin = runtime.name().to_string();
+            let outcome = runtime.event(name, payload.clone(), timeout);
+            outcomes.push((plugin, outcome));
+        }
+        outcomes
+    }
+
     /// Route a paste into an input node to the runtime owning its surface.
     pub fn dispatch_surface_paste(
         &mut self,
@@ -304,6 +330,7 @@ pub struct ProtocolPluginRuntime {
     pending_keymaps: Vec<helix_js::UiRequest>,
     pending_surfaces: Vec<Value>,
     commands: Vec<(String, String)>,
+    events: std::collections::HashSet<String>,
     surfaces: std::collections::HashSet<u64>,
     surface_panels: std::collections::HashMap<u64, bool>,
     surface_viewports: std::collections::HashMap<u64, (u16, u16)>,
@@ -399,6 +426,20 @@ fn parse_commands(result: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+fn parse_events(result: &Value) -> Vec<String> {
+    result
+        .get("events")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn parse_keymaps(plugin_name: &str, result: &Value) -> Vec<helix_js::UiRequest> {
     result
         .get("keymaps")
@@ -472,6 +513,13 @@ impl ProtocolPluginRuntime {
             .as_ref()
             .map(parse_surfaces)
             .unwrap_or_default();
+        let events: std::collections::HashSet<String> = response
+            .result
+            .as_ref()
+            .map(parse_events)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         let has_statusline = response
             .result
             .as_ref()
@@ -490,6 +538,7 @@ impl ProtocolPluginRuntime {
             pending_keymaps,
             pending_surfaces,
             commands,
+            events,
             surfaces: std::collections::HashSet::new(),
             surface_panels: std::collections::HashMap::new(),
             surface_viewports: std::collections::HashMap::new(),
@@ -519,6 +568,10 @@ impl ProtocolPluginRuntime {
 
     pub fn handles_command(&self, name: &str) -> bool {
         self.commands.iter().any(|(command, _)| command == name)
+    }
+
+    pub fn handles_event(&self, name: &str) -> bool {
+        self.events.contains(name)
     }
 
     pub fn handles_surface(&self, surface_id: u64) -> bool {
@@ -731,6 +784,8 @@ impl ProtocolPluginRuntime {
         if result.get("commands").is_some() {
             self.commands = parse_commands(&result);
         }
+        self.events = parse_events(&result).into_iter().collect();
+        self.events = parse_events(&result).into_iter().collect();
         self.update_statusline_flag(&result);
         self.pending_keymaps
             .extend(parse_keymaps(&self.name, &result));
@@ -760,6 +815,7 @@ impl ProtocolPluginRuntime {
         if result.get("commands").is_some() {
             self.commands = parse_commands(&result);
         }
+        self.events = parse_events(&result).into_iter().collect();
         self.update_statusline_flag(&result);
         self.pending_keymaps
             .extend(parse_keymaps(&self.name, &result));
@@ -797,6 +853,7 @@ impl ProtocolPluginRuntime {
         if result.get("commands").is_some() {
             self.commands = parse_commands(&result);
         }
+        self.events = parse_events(&result).into_iter().collect();
         self.update_statusline_flag(&result);
         self.pending_keymaps
             .extend(parse_keymaps(&self.name, &result));
@@ -835,6 +892,33 @@ impl ProtocolPluginRuntime {
             return Err(error);
         }
         Ok(response.result.unwrap_or(Value::Null))
+    }
+
+    /// Deliver one host event to the worker; refresh advertised events/commands.
+    pub fn event(
+        &mut self,
+        name: &str,
+        payload: String,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
+        let response = self.worker.event(name, Value::String(payload), timeout);
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        if result.get("commands").is_some() {
+            self.commands = parse_commands(&result);
+        }
+        self.events = parse_events(&result).into_iter().collect();
+        self.update_statusline_flag(&result);
+        self.pending_keymaps
+            .extend(parse_keymaps(&self.name, &result));
+        self.pending_surfaces.extend(parse_surfaces(&result));
+        if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
+            self.surfaces.insert(batch.surface_id);
+            self.pending_patches.push(batch);
+        }
+        Ok(result)
     }
 
     pub fn take_pending_surfaces(&mut self) -> Vec<Value> {
@@ -1227,6 +1311,45 @@ mod tests {
             .unwrap();
         assert!(out["messages"].to_string().contains("b.txt"), "{out}");
         runtime.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn protocol_runtime_reports_event_subscriptions_and_handles_dispatch() {
+        let runtime = ProtocolPluginRuntime::start_with_runtime(
+            descriptor("event-demo"),
+            json!({
+                "script": r#"
+                    definePlugin({
+                        name: "event-demo",
+                        state: { count: 0 },
+                        events: {
+                            save: (state) => { state.count += 1; return [{ type: "echo", text: "saved:" + state.count }]; },
+                        },
+                    });
+                "#
+            }),
+            RuntimeKind::InProcess,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(runtime.handles_event("save"));
+        assert!(!runtime.handles_event("other"));
+        let mut plugins = ProtocolPlugins::default();
+        plugins.runtimes.push(runtime);
+        assert!(plugins.has_event_handlers("save"));
+        let outcomes = plugins.dispatch_event(
+            "save",
+            json!({"type": "save"}).to_string(),
+            Duration::from_secs(5),
+        );
+        assert_eq!(outcomes.len(), 1);
+        let (name, result) = &outcomes[0];
+        assert_eq!(name, "event-demo");
+        let result = result.as_ref().unwrap();
+        assert_eq!(result["messages"], json!(["saved:1"]));
+        assert!(plugins
+            .dispatch_event("other", String::new(), Duration::from_secs(5))
+            .is_empty());
     }
 
     #[test]

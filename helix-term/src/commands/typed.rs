@@ -6603,6 +6603,47 @@ fn emit_plugin_event_impl_ctx(
     doc_id: Option<u64>,
     doc_override: Option<(Option<String>, String)>,
 ) {
+    let protocol_handlers = crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+        plugins.has_event_handlers(name)
+    });
+    if protocol_handlers {
+        let payload = serde_json::json!({
+            "type": name,
+            "api_version": 1,
+            "extra": extra,
+        })
+        .to_string();
+        let outcomes = crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+            plugins.dispatch_event(name, payload, std::time::Duration::from_millis(500))
+        });
+        for (plugin, outcome) in outcomes {
+            match outcome {
+                Ok(result) => {
+                    if let Some(messages) =
+                        result.get("messages").and_then(serde_json::Value::as_array)
+                    {
+                        let texts: Vec<&str> = messages
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .collect();
+                        if !texts.is_empty() {
+                            editor.set_status(texts.join(" "));
+                        }
+                    }
+                }
+                Err(error) => {
+                    let text = format!(
+                        "protocol plugin '{plugin}' event '{name}' failed: {:?}: {}",
+                        error.code, error.message
+                    );
+                    if let Some(st) = crate::session_host::get(editor) {
+                        helix_js::log::error_in(&st, "event", &text);
+                    }
+                    editor.set_error(text);
+                }
+            }
+        }
+    }
     let host_state = js
         .as_deref()
         .map(|h| h.state_rc().clone())

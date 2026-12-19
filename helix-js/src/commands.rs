@@ -2006,6 +2006,19 @@ pub fn emit_event_outcome_in(
     emit_event_impl(st, name, ctx, extra, None, 0, None, None, None)
 }
 
+/// Names of events with at least one registered handler.
+pub fn event_names_in(st: &HostState) -> Vec<String> {
+    crate::state::with_event_handlers(st, |handlers| {
+        let mut names: Vec<String> = handlers
+            .iter()
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        names
+    })
+}
+
 /// Number of handlers registered for an event (0 = plugin did not subscribe).
 pub fn event_handler_count_in(st: &HostState, name: &str) -> usize {
     crate::state::with_event_handlers(st, |handlers| handlers.get(name).map(Vec::len).unwrap_or(0))
