@@ -365,8 +365,8 @@ function row_spans(r, cursor, width) {
   if (innerW < 30) {
     const txt = wc_ell(r.name || "", Math.max(1, innerW - 2));
     return [
-      { text: " " + wc_pad(txt, Math.max(1, innerW - 2)), style: cursor ? "ui.selection" : "ui.text" },
-      { text: " ", style: cursor ? "ui.selection" : "ui.text" },
+      { text: " " + wc_pad(txt, Math.max(1, innerW - 2)), style: cursor ? "ui.text.focus" : "ui.text" },
+      { text: " ", style: cursor ? "ui.text.focus" : "ui.text" },
     ];
   }
   const stW = Math.min(avail >= 84 ? 16 : 13, Math.max(4, avail - 20));
@@ -383,7 +383,7 @@ function row_spans(r, cursor, width) {
     if (idx >= 0) S.sel = idx;
   }
 
-  const sel = (style) => (cursor ? "ui.selection" : style);
+  const sel = (style) => (cursor ? "ui.text.focus" : style);
   return [
     { text: " ", style: sel("ui.virtual") },
     { text: cursor ? "▸ " : "  ", style: sel("ui.text") },
@@ -718,8 +718,8 @@ function open_action_menu(row) {
     wrap: true, // 末项按 j 回到首项
     items: acts.map((it, i) => ({ label: it.label, value: String(i) })),
     render: ({ label, cursor }) => [
-      { text: cursor ? "▸ " : "  ", style: "ui.selection" },
-      { text: wc_pad(wc_ell(label, 24), 24), style: cursor ? "ui.selection" : "ui.text" },
+      { text: cursor ? "▸ " : "  ", style: "ui.text.focus" },
+      { text: wc_pad(wc_ell(label, 24), 24), style: cursor ? "ui.text.focus" : "ui.text" },
       { text: r ? r.name : "", style: "ui.virtual" },
     ],
     on_pick: (picked) => {

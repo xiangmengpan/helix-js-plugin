@@ -1513,7 +1513,7 @@ function render_nodes(panel, view) {
           ? PLUGIN.icons.dir(node.expanded) + " "
           : (PLUGIN.icons.file(node.name) || " ") + " ";
       const style = is_sel
-        ? "ui.selection"
+        ? "ui.text.focus"
         : is_cur
           ? "ui.popup"
           : node.is_dir || is_line
