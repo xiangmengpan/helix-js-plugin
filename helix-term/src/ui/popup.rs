@@ -606,6 +606,35 @@ impl<T: Component> Popup<T> {
         }
     }
 
+    fn handle_esc_with_geometry(
+        &mut self,
+        key: &KeyEvent,
+        contents_area: Option<Rect>,
+        cx: &mut Context,
+    ) -> Option<EventResult> {
+        if key.code != KeyCode::Esc || key.modifiers != KeyModifiers::NONE {
+            return None;
+        }
+        if self.ignore_escape_key {
+            return Some(EventResult::Ignored(None));
+        }
+        let close_fn: Callback = Box::new(|compositor, _| {
+            // remove the layer
+            compositor.remove(self.id.as_ref());
+        });
+        let event = Event::Key(*key);
+        match self.forward_to_contents(&event, contents_area, cx) {
+            EventResult::Ignored(fn_once) => {
+                if self.delegate_unhandled {
+                    return Some(EventResult::Ignored(fn_once));
+                }
+                let _ = self.forward_to_contents(&event, contents_area, cx);
+                Some(EventResult::Consumed(Some(close_fn)))
+            }
+            ev => Some(ev),
+        }
+    }
+
     fn handle_event_geometry(
         &mut self,
         event: &Event,
@@ -623,8 +652,8 @@ impl<T: Component> Popup<T> {
             _ => return EventResult::Ignored(None),
         };
 
-        if key!(Esc) == key && self.ignore_escape_key {
-            return EventResult::Ignored(None);
+        if let Some(result) = self.handle_esc_with_geometry(&key, contents_area, cx) {
+            return result;
         }
 
         let close_fn: Callback = Box::new(|compositor, _| {
@@ -644,8 +673,8 @@ impl<T: Component> Popup<T> {
                     return EventResult::Ignored(fn_once);
                 }
                 match key {
-                    // esc or ctrl-c aborts the completion and closes the menu
-                    key!(Esc) | ctrl!('c') => {
+                    // ctrl-c aborts the completion and closes the menu
+                    ctrl!('c') => {
                         let _ = self.forward_to_contents(event, contents_area, cx);
                         EventResult::Consumed(Some(close_fn))
                     }
@@ -723,6 +752,10 @@ impl<T: Component> Popup<T> {
 }
 
 impl<T: Component> Component for Popup<T> {
+    fn handle_esc(&mut self, key: &KeyEvent, cx: &mut Context) -> Option<EventResult> {
+        self.handle_esc_with_geometry(key, None, cx)
+    }
+
     fn keep_pane_mode(&self) -> bool {
         self.keep_pane_mode
     }
@@ -1152,6 +1185,46 @@ mod tests {
             Some(EventResult::Consumed(None))
         ));
         assert_eq!(probe.tab_modifiers, Some(KeyModifiers::SHIFT));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn popup_handle_esc_respects_ignore_delegate_and_modifiers() {
+        let mut editor = test_editor(helix_view::editor::PopupBorderConfig::None);
+        let mut jobs = crate::job::Jobs::new();
+        let mut cx = Context {
+            editor: &mut editor,
+            scroll: None,
+            jobs: &mut jobs,
+            js: None,
+        };
+        let esc = KeyEvent {
+            code: KeyCode::Esc,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let mut ignored = Popup::new("esc", Noop).ignore_escape_key(true);
+        assert!(matches!(
+            ignored.handle_esc(&esc, &mut cx),
+            Some(EventResult::Ignored(None))
+        ));
+
+        let mut delegated = Popup::new("esc", Noop).delegate_unhandled(true);
+        assert!(matches!(
+            delegated.handle_esc(&esc, &mut cx),
+            Some(EventResult::Ignored(None))
+        ));
+
+        let mut close = Popup::new("esc", Noop);
+        assert!(matches!(
+            close.handle_esc(&esc, &mut cx),
+            Some(EventResult::Consumed(Some(_)))
+        ));
+
+        let ctrl_esc = KeyEvent {
+            code: KeyCode::Esc,
+            modifiers: KeyModifiers::CONTROL,
+        };
+        assert!(close.handle_esc(&ctrl_esc, &mut cx).is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]
