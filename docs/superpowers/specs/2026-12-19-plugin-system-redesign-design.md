@@ -56,6 +56,7 @@ Plugin Runtime（Boa realm；不持有宿主引用）
 
 - `schema_version` 必须为 2；缺失或为 1 ⇒ 加载失败，错误指向破坏性迁移指南。
 - `name` 必须等于插件目录名；`main` 为相对路径、无 `..`、canonicalize 后仍在插件目录内；缺省 `plugin.js`；声明了 `main` 但不存在 ⇒ 报错不回退。
+- 过渡迁移标记：内置插件 manifest 可设 `"contract": true`，`helix.load(name)` 将其交给协议运行时（`runtime` 指定传输：inprocess 或 process），不再走旧直接 JS 宿主；行 7 删除该标记与旧路径。
 - `activationEvents` 只接受 `onStartup` / `onCommand:<name>` / `onEvent:<name>`，重复/未知前缀报错；每个 `contributes.commands` 至少有 `onCommand:` 或 `onStartup` 激活路径。
 - `contributes.keymaps` 是静态键位来源（绑定冲突由宿主诊断，不阻断加载）；动态 `keymap.bind` 走契约消息并在宿主侧登记。
 - 运行期 `helix.plugin(name, opts)` 降级为**校验**：核对 `name` 与 manifest 一致，不符合报错；不再提供贡献/能力声明，忽略声明字段并给出一次警告。没有 manifest 的插件不允许加载。

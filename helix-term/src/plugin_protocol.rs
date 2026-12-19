@@ -244,6 +244,7 @@ pub(crate) struct ManifestLoad {
     pub descriptor: PluginDescriptor,
     pub config: Value,
     pub runtime: helix_protocol::RuntimeKind,
+    pub contract: bool,
     pub entry_path: String,
     pub keymaps: Vec<helix_js::KeymapContribution>,
 }
@@ -283,6 +284,7 @@ pub(crate) fn manifest_load_info(path: &str) -> anyhow::Result<Option<ManifestLo
         descriptor,
         config: json!({ "script": script }),
         runtime,
+        contract: manifest.contract,
         entry_path: entry.to_string_lossy().into_owned(),
         keymaps,
     }))

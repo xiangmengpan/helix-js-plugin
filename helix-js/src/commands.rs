@@ -578,7 +578,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
                 crate::host::host_state(ctx),
                 &entry.root,
             ));
-        if effective == helix_protocol::RuntimeKind::Process {
+        if effective == helix_protocol::RuntimeKind::Process || entry.manifest.contract {
             let path = entry.root.join(&entry.key);
             let src = std::fs::read_to_string(&path).map_err(|e| {
                 crate::js_err(format!(
@@ -590,7 +590,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
                 name: entry.manifest.name.clone(),
                 entry_path: path.to_string_lossy().into_owned(),
                 script: src,
-                runtime: helix_protocol::RuntimeKind::Process,
+                runtime: effective,
                 permissions: entry.manifest.permissions.unwrap_or_default(),
                 keymaps: entry.manifest.contributes.keymaps.clone(),
             };

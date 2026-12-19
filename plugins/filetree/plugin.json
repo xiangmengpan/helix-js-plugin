@@ -2,6 +2,7 @@
   "name": "filetree",
   "schema_version": 2,
   "runtime": "inprocess",
+  "contract": true,
   "deps": [],
   "permissions": {
     "process": true,

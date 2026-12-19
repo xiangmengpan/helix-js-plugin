@@ -7590,11 +7590,12 @@ fn plugin_load(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
     let manifest_load = crate::plugin_protocol::manifest_load_info(path)
         .map_err(|e| anyhow!("plugin-load: {e}"))?;
     if let Some(load) = manifest_load.as_ref() {
-        if load.runtime == helix_protocol::RuntimeKind::Process {
+        if load.contract || load.runtime == helix_protocol::RuntimeKind::Process {
             let name = load.descriptor.name.clone();
-            let mut runtime = crate::plugin_protocol::ProtocolPluginRuntime::start(
+            let mut runtime = crate::plugin_protocol::ProtocolPluginRuntime::start_with_runtime(
                 load.descriptor.clone(),
                 load.config.clone(),
+                load.runtime,
                 std::time::Duration::from_secs(5),
             )
             .map_err(|e| anyhow!("plugin-load: isolated host failed: {}", e.message))?;
@@ -7610,7 +7611,8 @@ fn plugin_load(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
             });
             apply_ui_requests(cx.js.as_deref_mut(), keymap_reqs)?;
             cx.editor.set_status(format!(
-                "plugin '{name}' loaded in isolated protocol runtime"
+                "plugin '{name}' loaded in isolated protocol runtime ({:?})",
+                load.runtime
             ));
             return Ok(());
         }

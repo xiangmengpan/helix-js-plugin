@@ -1583,12 +1583,13 @@ impl Application {
             if exists {
                 continue;
             }
-            match crate::plugin_protocol::ProtocolPluginRuntime::start(
+            match crate::plugin_protocol::ProtocolPluginRuntime::start_with_runtime(
                 descriptor,
                 serde_json::json!({
                     "script": load.script,
                     "entry": load.entry_path,
                 }),
+                load.runtime,
                 std::time::Duration::from_secs(5),
             ) {
                 Ok(mut runtime) => {
