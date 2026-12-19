@@ -141,7 +141,7 @@ impl ProtocolPlugins {
         &mut self,
         name: &str,
         timeout: Duration,
-    ) -> Result<Option<(Vec<(u64, bool)>, Vec<helix_js::UiRequest>)>, RpcError> {
+    ) -> Result<Option<RuntimeReload>, RpcError> {
         let Some(index) = self
             .runtimes
             .iter()
@@ -181,7 +181,7 @@ impl ProtocolPlugins {
         self.retry_patches
             .retain(|batch| !old_ids.contains(&batch.surface_id));
         self.runtimes[index] = replacement;
-        Ok(Some((surfaces, keymaps)))
+        Ok(Some(RuntimeReload { surfaces, keymaps }))
     }
 
     /// Route a paste into an input node to the runtime owning its surface.
@@ -198,6 +198,13 @@ impl ProtocolPlugins {
             .find(|runtime| runtime.handles_surface(surface_id))?;
         Some(runtime.paste(surface_id, target, text, timeout))
     }
+}
+
+/// Result of reloading one protocol runtime: old surfaces to close and new
+/// keymap requests to bind.
+pub struct RuntimeReload {
+    pub surfaces: Vec<(u64, bool)>,
+    pub keymaps: Vec<helix_js::UiRequest>,
 }
 
 pub fn with_protocol_plugins<R>(
@@ -1143,12 +1150,12 @@ mod tests {
             r#"helix.register_command("ping", () => helix.echo("v2"));"#,
         )
         .unwrap();
-        let (surfaces, keymaps) = plugins
+        let reload = plugins
             .reload_runtime("reload-demo", Duration::from_secs(5))
             .unwrap()
             .expect("runtime existed");
-        assert!(surfaces.is_empty());
-        assert!(keymaps.iter().any(|request| matches!(
+        assert!(reload.surfaces.is_empty());
+        assert!(reload.keymaps.iter().any(|request| matches!(
             request,
             helix_js::UiRequest::MapKey(map)
                 if map.mode == "normal" && map.key == "space r" && map.command == "ping"

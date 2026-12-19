@@ -7124,8 +7124,8 @@ fn reload_plugin_one(
                 error.message
             )
         })?;
-        if let Some((surfaces, keymaps)) = reloaded {
-            for (id, panel) in surfaces {
+        if let Some(reloaded) = reloaded {
+            for (id, panel) in reloaded.surfaces {
                 let request = if panel {
                     helix_js::UiRequest::ClosePanel(helix_js::ClosePanelReq { id })
                 } else {
@@ -7133,7 +7133,7 @@ fn reload_plugin_one(
                 };
                 helix_js::push_ui_request_in(st, request);
             }
-            for request in keymaps {
+            for request in reloaded.keymaps {
                 helix_js::push_ui_request_in(st, request);
             }
             let msgs = take_messages_for(js.as_deref());
