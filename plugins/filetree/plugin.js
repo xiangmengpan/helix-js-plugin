@@ -4,23 +4,6 @@
 // **路径数学一律走 `helix.path_*`**：Windows 的分隔符是 `\`、`C:\Users\x` 没有 `/` 可切，
 // 自己拼 `/` 与 `split("/")` 会让 basename 变成整条路径、reveal 永远不成立（实测过）。
 // 根目录用 `helix.cwd()`（现取；旧写法 `helix.run("pwd")` 只能取一次且会陈旧）
-helix.plugin("filetree", {
-  deps: [],
-  schema_version: 2,
-  // fs_write：建文件/建目录走核心的 write_file / mkdir_async（比走 shell 更窄、更跨平台）；
-  // process 仍要：重命名/删除需要平台 shell（mv/rm vs move/del/rmdir），全库列表用 `rg --files`
-  permissions: { process: true, fs_read: true, fs_write: true },
-  // 卸载/重载时释放 nucleo 会话（内核不做猜测性清理）
-  onUnload: () => {
-    // 内核不做猜测性清理：写盘 + 释放每个实例的 nucleo 会话都自己来
-    if (typeof save_state === "function") save_state();
-    if (typeof G !== "undefined" && G.panels) {
-      for (const panel of Array.from(G.panels.values())) {
-        if (typeof dispose_panel === "function") dispose_panel(panel);
-      }
-    }
-  },
-});
 
 // 插件配置(方案 C):config.toml [plugins.filetree]
 helix.define_config("filetree", {
@@ -91,25 +74,17 @@ const TREE_KEYS = {
   ">": { action: "filter", desc: "过滤表达式", desc_en: "filter expression" },
   "C-\\": { action: "leave", desc: "回编辑器（保留面板）", desc_en: "back to editor (keep panel)" },
 };
-if (helix.keymap && helix.keymap.scope) {
-  helix.keymap.scope(SCOPE, {
+const KEYMAP_SCOPES = {
+  [SCOPE]: {
     keys: TREE_KEYS,
-    // B 阶段：这些**全局前缀**永远交回编辑器。面板本来就是非模态（未映射键穿透），
-    // 这里主要给**弹层**用（见 show_help 的 `scope`）：不然 `?` 帮助开着时按 `:`/`C-w`
-    // 会被弹层吃掉，用户视角就是"莫名其妙没反应"。
-    // 注意**不要**把 `:` 加给文本输入弹层（prompt）——那里 `:` 是要输入的字符。
     passthrough: [":", "C-w", "C-p"],
-    // 面板是**叶子式**非模态层：插件自己没消费 Esc 时，让核心把焦点挪回编辑器
-    // （面板保留）。今天 filetree 自己处理了 Esc（close_on_esc 两态），所以这是
-    // **声明意图 + 保险**：将来某条分支漏了 Esc，也不会漏成"Esc 落给编辑器改选区"。
     esc: "blur",
-  });
-  // 帮助弹层是**模态**层：Esc 的语义是"关掉它"，不能声明 blur（模态层 blur 等于空动作）。
-  helix.keymap.scope(HELP_SCOPE, {
+  },
+  [HELP_SCOPE]: {
     keys: { "<esc>": { action: "close", desc: "关闭帮助", desc_en: "close help" }, q: { action: "close", desc: "关闭帮助", desc_en: "close help" } },
     passthrough: [":", "C-w", "C-p"],
-  });
-}
+  },
+};
 
 /// 查键 → 动作名（`null` = 没绑定 → 穿透）。旧编辑器没有 `helix.keymap` 时用内置表兜底，
 /// 保证**行为不变**（只是不可覆盖、不进 `?`/`:keys`）。
@@ -2312,104 +2287,120 @@ function on_buffer_open(doc) {
 
 // ============================ 注册（node 环境跳过） ============================
 
+// 目标实例解析：归属优先 → active/唯一 → 新建一个
+function panel_or_open(path) {
+  return resolve_panel(path) || open_panel();
+}
+
 if (typeof helix !== "undefined") {
-  // 目标实例解析：归属优先 → active/唯一 → 新建一个
-  function panel_or_open(path) {
-    return resolve_panel(path) || open_panel();
-  }
-
-  helix.register_command("filetree", toggle_panel, "切换文件树面板", '切换文件树面板');
-  // 再开一个面板（`:filetree` 是开/关切换，不能用来加第二个）
-  helix.register_command("filetree-open", (ctx) => {
-    const arg = helix.command_args()[0];
-    const path = arg || (ctx && (ctx.doc ? ctx.doc.path : ctx.path));
-    // 根 = 显式目录 / 当前文件所在目录 / cwd
-    let root = null;
-    if (arg) root = arg;
-    else if (path) root = helix.path_parent(path) || null;
-    const panel = open_panel(root);
-    if (panel && path) reveal(panel, path);
-  }, "再开一个文件树面板（root = 参数或当前文件所在目录）", '再开一个文件树面板');
-  helix.register_command("filetree-reveal", (ctx) => {
-    // 命令 ctx 形状是 { doc: { path, ... }, cursor, selection }（兼容旧顶层 path）
-    const path = ctx && (ctx.doc ? ctx.doc.path : ctx.path);
-    if (!path) return;
-    const panel = panel_or_open(path);
-    if (panel) reveal(panel, path);
-  }, "文件树定位当前文件", '在文件树里定位当前文件');
-
   // 全库找文件：交给**原生 picker**（nucleo 打分 + 预览 + 核心键位），插件只供数据源。
-  // 定位上不重复核心 `:open <目录>`——区别是它在**面板根**上取列表，选中后事件把面板同步到该文件。
-  helix.picker.define("filetree-find", {
-    columns: ["name", "path"],
-    items: () => {
-      const panel = target_panel() || first_panel();
-      const root = panel ? base_dir(panel) : (helix.cwd() || "/");
-      return list_files(root).then((items) =>
-        items.map((it) => ({
-          cells: [helix.path_name(it.path) || it.rel, it.rel],
-          payload: [it.path],
-        })),
-      );
-    },
-    preview: (row) => ({ path: row[0], line: 0 }),
-    action: (row) => pick_open(row[0]),
-  });
-  helix.register_command("filetree-find", () => helix.picker.run("filetree-find"),
-    "全库找文件（rg --files + 原生 picker）", '全库找文件');
-  // 内容搜索的命令形态：`:filetree-search foo bar`（参数按空格拼接）——不给面板开着的用户
-  // 留"必须先按 G 再打字"的弯路；面板没开就先开（要显示结果树）。
-  helix.register_command("filetree-search", () => {
-    const q = helix.command_args().join(" ").trim();
-    const panel = panel_or_open();
-    if (panel) enter_grep(panel, q);
-  }, "内容搜索（rg）：:filetree-search <关键词>", '内容搜索');
-
-  // 内容提供者：核心不硬编码 C-p g；只有本插件加载时才出现该键/菜单项。
-  if (helix.content && helix.content.register_provider) {
-    helix.content.register_provider({
-      id: "filetree",
-      title: "文件树",
-      kind: "panel",
-      default_key: "g",
-      command: "filetree",
+  if (helix.picker && helix.picker.define) {
+    helix.picker.define("filetree-find", {
+      columns: ["name", "path"],
+      items: () => {
+        const panel = target_panel() || first_panel();
+        const root = panel ? base_dir(panel) : (helix.cwd() || "/");
+        return list_files(root).then((items) =>
+          items.map((it) => ({
+            cells: [helix.path_name(it.path) || it.rel, it.rel],
+            payload: [it.path],
+          })),
+        );
+      },
+      preview: (row) => ({ path: row[0], line: 0 }),
+      action: (row) => pick_open(row[0]),
     });
   }
 
-  helix.on("buffer-open", on_buffer_open);
-  helix.on("buffer-close", on_buffer_close);
-  helix.on("lsp-diagnostics", on_lsp_diagnostics);
-  // `:cd` / `:lcd` 之后跟着换根（事件发在真 chdir 之后 ⇒ `helix.cwd()` 已是新目录）。
-  // 只有"root 就是旧 cwd"的实例才跟着走 —— 第 1–3 步最多一个实例，这条在双实例时才有分别。
-  helix.on("cwd-change", (_doc, ev) => {
-    const next = (ev && ev.cwd) || helix.cwd() || "/";
-    const prev = G.last_cwd;
-    G.last_cwd = next;
-    // 只重设"root 就是旧 cwd"的实例；别的实例有自己的根，不该被 `:cd` 拽走（§4.3）
-    for (const panel of G.panels.values()) {
-      if (panel.root !== null && prev !== null && panel.root !== prev) continue;
-      try {
-        set_root(panel, next);
-      } catch (e) {
-        helix.echo("filetree: 切换目录失败 " + (e && e.message ? e.message : e));
-      }
-    }
-  });
-  helix.export({
-    toggle: toggle_panel,
-    open: open_panel,
-    close: close_panel,
-    target: target_panel,
-    reveal: (path) => {
-      const panel = panel_or_open();
-      if (panel) reveal(panel, path);
-    },
-    set_root: (dir) => {
-      const panel = panel_or_open();
-      if (panel) set_root(panel, dir);
-    },
-    find: () => helix.picker.run("filetree-find"),
-  });
+  if (typeof definePlugin === "function") {
+    definePlugin({
+      name: "filetree",
+      deps: [],
+      permissions: { process: true, fs_read: true, fs_write: true },
+      onUnload: () => {
+        if (typeof save_state === "function") save_state();
+        if (typeof G !== "undefined" && G.panels) {
+          for (const panel of Array.from(G.panels.values())) {
+            if (typeof dispose_panel === "function") dispose_panel(panel);
+          }
+        }
+      },
+      keymapScopes: KEYMAP_SCOPES,
+      contentProviders: [
+        { id: "filetree", title: "文件树", kind: "panel", default_key: "g", command: "filetree" },
+      ],
+      commands: {
+        filetree: { doc: "切换文件树面板", run: () => toggle_panel() },
+        "filetree-open": {
+          doc: "再开一个文件树面板（root = 参数或当前文件所在目录）",
+          run: (_state, ctx) => {
+            const arg = helix.command_args()[0];
+            const path = arg || (ctx && (ctx.doc ? ctx.doc.path : ctx.path));
+            let root = null;
+            if (arg) root = arg;
+            else if (path) root = helix.path_parent(path) || null;
+            const panel = open_panel(root);
+            if (panel && path) reveal(panel, path);
+          },
+        },
+        "filetree-reveal": {
+          doc: "文件树定位当前文件",
+          run: (_state, ctx) => {
+            const path = ctx && (ctx.doc ? ctx.doc.path : ctx.path);
+            if (!path) return;
+            const panel = panel_or_open(path);
+            if (panel) reveal(panel, path);
+          },
+        },
+        "filetree-find": {
+          doc: "全库找文件（rg --files + 原生 picker）",
+          run: () => helix.picker.run("filetree-find"),
+        },
+        "filetree-search": {
+          doc: "内容搜索（rg）：:filetree-search <关键词>",
+          run: () => {
+            const q = helix.command_args().join(" ").trim();
+            const panel = panel_or_open();
+            if (panel) enter_grep(panel, q);
+          },
+        },
+      },
+      events: {
+        "buffer-open": (_state, ...args) => on_buffer_open(...args),
+        "buffer-close": (_state, ...args) => on_buffer_close(...args),
+        "lsp-diagnostics": (_state, ...args) => on_lsp_diagnostics(...args),
+        "cwd-change": (_state, ...args) => {
+          const ev = args.length > 1 ? args[1] : args[0];
+          const next = (ev && ev.cwd) || helix.cwd() || "/";
+          const prev = G.last_cwd;
+          G.last_cwd = next;
+          for (const panel of G.panels.values()) {
+            if (panel.root !== null && prev !== null && panel.root !== prev) continue;
+            try {
+              set_root(panel, next);
+            } catch (e) {
+              helix.echo("filetree: 切换目录失败 " + (e && e.message ? e.message : e));
+            }
+          }
+        },
+      },
+      exports: {
+        toggle: toggle_panel,
+        open: open_panel,
+        close: close_panel,
+        target: target_panel,
+        reveal: (path) => {
+          const panel = panel_or_open();
+          if (panel) reveal(panel, path);
+        },
+        set_root: (dir) => {
+          const panel = panel_or_open();
+          if (panel) set_root(panel, dir);
+        },
+        find: () => helix.picker.run("filetree-find"),
+      },
+    });
+  }
 }
 
 // ============================ node 自检导出 ============================

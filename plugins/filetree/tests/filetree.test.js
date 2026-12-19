@@ -75,6 +75,21 @@ global.helix = {
   draw: {},         // render 在 node 侧不跑(端到端归集成测试)
 };
 
+// 新声明式 SDK：node 侧只需把命令/事件注册照旧接到 stub 上；不跑 surfaces。
+global.definePlugin = (spec) => {
+  const commands = spec.commands || {};
+  for (const name of Object.keys(commands)) {
+    const entry = commands[name];
+    const run = typeof entry === 'function' ? entry : entry.run;
+    global.helix.register_command(name, run, typeof entry === 'object' ? entry.doc : undefined);
+  }
+  for (const [name, run] of Object.entries(spec.events || {})) {
+    global.helix.on(name, (...args) => run({}, ...args));
+  }
+  if (spec.exports && global.helix.export) global.helix.export(spec.exports);
+  return { state: spec.state || {}, handles: {}, prompt() {}, confirm() {} };
+};
+
 const {
   window_rows, scroll_top, match_name, filter_rows, highlight_segments, flat_items,
   literal_hits, grep_groups, grep_rows,
