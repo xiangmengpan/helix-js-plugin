@@ -55,6 +55,23 @@ function definePlugin(spec) {
     name: spec.name,
     state: spec.state || {},
     handles: {},
+    buffers() {
+      return helix.buffer.list();
+    },
+    currentBuffer() {
+      return helix.buffer.current();
+    },
+    cwd() {
+      return helix.cwd();
+    },
+    diagnostics() {
+      return helix.diagnostics();
+    },
+    path: {
+      join: (...parts) => helix.path_join(...parts),
+      parent: (path) => helix.path_parent(path),
+      name: (path) => helix.path_name(path),
+    },
     openSurface(key, options) {
       const def = surfaces[key];
       if (!def) throw new Error("definePlugin(" + spec.name + "): unknown surface '" + key + "'");
@@ -70,7 +87,14 @@ function definePlugin(spec) {
         if (typeof out === "string") return out === "pass" ? "ignore" : out;
         return "ignore";
       };
-      const callbacks = Object.assign({}, opts, { render, onKey });
+      const onClose = () => {
+        delete plugin.handles[key];
+        if (typeof def.onClose === "function") {
+          const effects = def.onClose(plugin.state, plugin);
+          if (effects) plugin.runEffects(effects);
+        }
+      };
+      const callbacks = Object.assign({}, opts, { render, onKey, onClose });
       const kind = def.kind || "panel";
       const id = kind === "popup" ? helix.open_popup(callbacks) : helix.open_panel(callbacks);
       plugin.handles[key] = { id: id, kind: kind };

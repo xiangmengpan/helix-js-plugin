@@ -3117,6 +3117,59 @@ mod tests {
     }
 
     #[test]
+    fn declarative_sdk_reads_pushed_buffer_snapshots_on_both_transports() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-snapshot");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        definePlugin({
+                            name: "sdk-snapshot",
+                            commands: {
+                                list: (state, ctx, plugin) => [
+                                    { type: "echo", text: plugin.path.name("/tmp/demo.txt") + ":" + plugin.buffers().map((b) => b.name).join(",") },
+                                ],
+                            },
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.request(
+                HostCall::SnapshotDelta {
+                    delta: SnapshotDelta {
+                        kind: ResourceKind::Buffer,
+                        key: "default".into(),
+                        base_revision: 0,
+                        revision: 1,
+                        delta: json!({
+                            "current": 0,
+                            "buffers": [
+                                {"id": 1, "path": "/tmp/a.txt", "name": "a.txt", "dirty": false, "language": "rust"},
+                                {"id": 2, "path": "/tmp/b.txt", "name": "b.txt", "dirty": false, "language": "rust"},
+                            ]
+                        }),
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("list", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("list result");
+            assert_eq!(
+                result["messages"],
+                json!(["demo.txt:a.txt,b.txt"]),
+                "{runtime:?}"
+            );
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
     fn worker_draw_ops_render_to_keyed_node_on_both_transports() {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "draw-demo");
