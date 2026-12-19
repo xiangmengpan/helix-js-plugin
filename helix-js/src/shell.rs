@@ -1274,6 +1274,22 @@ pub fn drain_term_events() -> Vec<TermEvent> {
 /// 进程结束（Exit）后清理回调/worker 注册，防止重复回调。
 /// **L4-④**:状态由调用方给出(`JsHost::resolve_term_event` 经 `pump` 传入)。
 pub fn resolve_term_event(st: &HostState, id: u64, event: TermEvent) -> Result<()> {
+    // 非 JS 调用方的 spawn 结果回调：Spawn → Ok(pid)；未 spawn 就 Exit → Err(code)。
+    match &event {
+        TermEvent::Spawn(_, pid) => {
+            let hook = st.term_spawn_hooks.borrow_mut().remove(&id);
+            if let Some(hook) = hook {
+                hook(Ok(*pid));
+            }
+        }
+        TermEvent::Exit(_, code, _) => {
+            let hook = st.term_spawn_hooks.borrow_mut().remove(&id);
+            if let Some(hook) = hook {
+                hook(Err(*code));
+            }
+        }
+        TermEvent::Chunk(..) => {}
+    }
     // term-exit 钩子在 engine 上下文之外触发（显式 st 版本，避免 RefCell 嵌套）
     if let TermEvent::Exit(_, code, _) = &event {
         emit_term_exit_in(st, id, *code);

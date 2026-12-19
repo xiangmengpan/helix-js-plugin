@@ -611,3 +611,51 @@ fn term_exit_hook_via_resolve() {
         "term-exit 钩子触发: {msgs:?}"
     );
 }
+
+/// 原生 spawn 回调：Spawn 收到 Ok(pid)，未 spawn 就 Exit 收到 Err(code)。
+#[test]
+fn native_term_spawn_hook_gets_pid_or_early_exit() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let spawn_id = crate::host::with_state_or_init(crate::state::next_term_id);
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::host::with_state_or_init(|st| {
+        st.term_spawn_hooks.borrow_mut().insert(
+            spawn_id,
+            Box::new(move |result| {
+                let _ = tx.send(result);
+            }),
+        );
+    });
+    crate::host::with_state_or_init(|st| {
+        resolve_term_event(st, spawn_id, crate::types::TermEvent::Spawn(spawn_id, 4321))
+    })
+    .unwrap();
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+        Ok(4321)
+    );
+
+    let exit_id = crate::host::with_state_or_init(crate::state::next_term_id);
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::host::with_state_or_init(|st| {
+        st.term_spawn_hooks.borrow_mut().insert(
+            exit_id,
+            Box::new(move |result| {
+                let _ = tx.send(result);
+            }),
+        );
+    });
+    crate::host::with_state_or_init(|st| {
+        resolve_term_event(
+            st,
+            exit_id,
+            crate::types::TermEvent::Exit(exit_id, 127, None),
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+        Err(127)
+    );
+}

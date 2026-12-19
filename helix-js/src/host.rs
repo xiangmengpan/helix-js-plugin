@@ -292,6 +292,11 @@ pub struct HostState {
     /// 终端回调(1b-3b:原 thread_local `Option<&'static mut …>` + leak)
     pub(crate) terms: RefCell<HashMap<u64, TermCallbacks>>,
 
+    /// 非 JS 调用方（如 DAP `runInTerminal`）的 pty spawn 结果回调：
+    /// `Spawn` 调 `Ok(pid)`，未 spawn 就 `Exit` 调 `Err(code)`。
+    pub(crate) term_spawn_hooks:
+        RefCell<HashMap<u64, Box<dyn FnOnce(std::result::Result<u32, i32>) + Send>>>,
+
     /// 终端 Promise(1b-3b:原 thread_local `Option<&'static mut …>` + leak)
     pub(crate) term_promises: RefCell<HashMap<u64, ResolvingFunctions>>,
 
@@ -562,6 +567,7 @@ impl JsHost {
             dap_breakpoints: RefCell::new(String::new()),
             dap_configs: RefCell::new(String::new()),
             terms: RefCell::new(HashMap::new()),
+            term_spawn_hooks: RefCell::new(HashMap::new()),
             term_promises: RefCell::new(HashMap::new()),
             last_export: RefCell::new(None),
             picker_state: RefCell::new(String::new()),

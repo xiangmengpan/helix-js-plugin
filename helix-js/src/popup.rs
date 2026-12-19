@@ -914,6 +914,21 @@ pub fn ensure_terminal_pty_in(
     Ok(())
 }
 
+/// 核心侧打开内嵌终端的参数（`:term` / DAP `runInTerminal` 共用）。
+pub struct TerminalOpenOptions<'a> {
+    /// 展示用命令文本；`argv` 存在时仍作为终端标题/记录。
+    pub cmd: &'a str,
+    /// argv 形态（不经 shell）；None ⇒ 用 `cmd` 过平台 shell。
+    pub argv: Option<&'a [String]>,
+    pub cwd: Option<&'a str>,
+    pub env: &'a [(String, Option<String>)],
+    pub side: &'a str,
+    pub size: u16,
+    pub at: Option<&'a str>,
+    /// pty spawn 成功时回调 pid；失败则 `Err(exit_code)`。
+    pub on_spawn: Option<Box<dyn FnOnce(std::result::Result<u32, i32>) + Send>>,
+}
+
 /// Core `:term [cmd...]` 入口：启动 host pty 并入队 `OpenTerminal`。
 /// 与 `helix.open_terminal` 共用同一套 pty/回调/桥接机制，但由核心命令直接调用，
 /// 不走 JS 权限属主校验。
@@ -924,8 +939,40 @@ pub fn open_terminal_in(
     size: u16,
     at: Option<&str>,
 ) -> Result<u64> {
+    open_terminal_with_in(
+        st,
+        TerminalOpenOptions {
+            cmd,
+            argv: None,
+            cwd: None,
+            env: &[],
+            side,
+            size,
+            at,
+            on_spawn: None,
+        },
+    )
+}
+
+/// 带 argv/cwd/env 与 spawn 回调的核心终端入口（DAP `runInTerminal` 用）。
+pub fn open_terminal_with_in(st: &HostState, opts: TerminalOpenOptions<'_>) -> Result<u64> {
+    let TerminalOpenOptions {
+        cmd,
+        argv,
+        cwd,
+        env,
+        side,
+        size,
+        at,
+        on_spawn,
+    } = opts;
     if cmd.trim().is_empty() {
         return Err(anyhow!("open_terminal: empty cmd"));
+    }
+    if let Some(argv) = argv {
+        if argv.is_empty() {
+            return Err(anyhow!("open_terminal: empty argv"));
+        }
     }
     if !matches!(side, "right" | "left" | "bottom") {
         return Err(anyhow!("open_terminal: unknown side '{side}'"));
@@ -970,15 +1017,21 @@ pub fn open_terminal_in(
     st.term_masters
         .borrow_mut()
         .insert(pty_id, master.resize_handle());
-    let spawn_cmd = crate::platform::Cmd::Shell(cmd.to_string());
+    if let Some(hook) = on_spawn {
+        st.term_spawn_hooks.borrow_mut().insert(pty_id, hook);
+    }
+    let spawn_cmd = match argv {
+        Some(argv) => crate::platform::Cmd::Argv(argv.to_vec()),
+        None => crate::platform::Cmd::Shell(cmd.to_string()),
+    };
     crate::session_runtime::store_pending_process(
         st,
         pty_id,
         crate::session_runtime::PendingProcess {
             ctrl_rx: rx,
             pty: Some(crate::session_runtime::PendingPty {
-                cwd: None,
-                env: Vec::new(),
+                cwd: cwd.map(str::to_string),
+                env: env.to_vec(),
                 master,
                 slave,
             }),
@@ -998,9 +1051,9 @@ pub fn open_terminal_in(
             view_id,
             pty_id,
             cmd: cmd.to_string(),
-            argv: None,
-            cwd: None,
-            env: Vec::new(),
+            argv: argv.map(|argv| argv.to_vec()),
+            cwd: cwd.map(str::to_string),
+            env: env.to_vec(),
             side: side.to_string(),
             size: size.max(1),
             at: at.map(str::to_string),

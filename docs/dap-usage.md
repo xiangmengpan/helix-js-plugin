@@ -118,7 +118,12 @@ hx main.c
 
 ### 3.7 `runInTerminal`
 
-核心不再有内嵌终端 tab；adapter 请求启动终端时直接走 `[editor] terminal` 配置的外部终端兜底并回复 adapter。
+adapter 请求启动终端时，默认在核心内置终端（底部 pty 分屏）里按 `args`/`cwd`/`env` 启动 debuggee，
+拿到子进程 pid 后回复 adapter；不再要求配置外部终端。
+
+启动配置里显式写 `console = "externalTerminal"` 且配置了 `[editor] terminal` 时优先用外部终端；
+内置终端不可用（无 JS 宿主、平台不支持 pty 或启动失败）时回退外部终端：
+`[editor] terminal`、`tmux`/`wezterm`、`HELIX_TERMINAL`、`TERMINAL`、`xdg-terminal-exec`。
 需要扩展时仍可用 `helix.dap.reply_run_in_terminal` API。
 
 ## 4. 状态与文件

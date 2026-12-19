@@ -457,3 +457,142 @@ async fn stop_jumps_to_source_and_variables_eval_reach_native_views() -> anyhow:
     app.session.editor.debug_adapters.remove_client(id);
     Ok(())
 }
+
+/// `runInTerminal` 优先在核心内嵌终端里启动，并把 pty pid 回给 adapter，
+/// 不再要求配置外部 `[editor] terminal`。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn run_in_terminal_uses_builtin_terminal_and_replies_pid() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "int main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+
+    let registry = &mut app.session.editor.debug_adapters;
+    let id = registry.reserve();
+    let (client_io, adapter_io) = tokio::io::duplex(65536);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (adapter_read, adapter_write) = tokio::io::split(adapter_io);
+    let (client, receiver) = helix_dap::Client::streams(
+        Box::new(tokio::io::BufReader::new(client_read)),
+        Box::new(client_write),
+        None,
+        id,
+        None,
+    )?;
+    let config = helix_core::syntax::config::DebugAdapterConfig {
+        name: "fake".to_string(),
+        transport: "stdio".to_string(),
+        command: String::new(),
+        args: Vec::new(),
+        port_arg: None,
+        default_console: None,
+        templates: Vec::new(),
+        quirks: Default::default(),
+    };
+    registry.insert_client(id, client, receiver, &config, true)?;
+
+    let (msg_tx, mut msg_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let _keep_write = adapter_write;
+        let mut reader = tokio::io::BufReader::new(adapter_read);
+        loop {
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
+                    len = rest.trim().parse().unwrap_or(0);
+                }
+            }
+            if len == 0 {
+                return;
+            }
+            let mut buf = vec![0u8; len];
+            if reader.read_exact(&mut buf).await.is_err() {
+                return;
+            }
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&buf) {
+                let _ = msg_tx.send(value);
+            }
+        }
+    });
+
+    let host = app
+        .session
+        .js_host
+        .as_ref()
+        .expect("Application 始终持有 JS 宿主")
+        .state_rc()
+        .clone();
+    let request = helix_view::editor::DapTerminalRequest {
+        id: 1,
+        adapter_id: id,
+        request_seq: 77,
+        command: "runInTerminal".to_string(),
+        arguments: serde_json::from_value(serde_json::json!({
+            "cwd": dir.path().to_string_lossy(),
+            "args": ["sh", "-c", "exit 0"],
+            "env": { "HELIX_DAP_TEST": "1" }
+        }))?,
+        console: None,
+    };
+    helix_term::commands::fallback_run_in_terminal(
+        &mut app.session.editor,
+        Some(host.as_ref()),
+        request,
+    );
+
+    let terminal_type = std::any::type_name::<helix_term::ui::PluginTerminal>();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut reply = None;
+    loop {
+        if reply.is_none() {
+            if let Ok(msg) = msg_rx.try_recv() {
+                reply = Some(msg);
+            }
+        }
+        if reply.is_some() && app.compositor.has_component(terminal_type) {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!(
+                "等待 runInTerminal 回复/内置终端超时（reply={:?}, status={:?}）",
+                reply,
+                status_text(&app)
+            );
+        }
+        run_event_loop_until_idle(&mut app).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let reply = reply.expect("loop ensured reply exists");
+
+    assert_eq!(reply["type"], "response", "{reply}");
+    assert_eq!(reply["request_seq"], 77, "{reply}");
+    assert_eq!(reply["command"], "runInTerminal", "{reply}");
+    assert_eq!(reply["success"], true, "{reply}");
+    assert!(
+        reply["body"]["processId"].as_u64().unwrap_or(0) > 0,
+        "必须回 pty 子进程 pid: {reply}"
+    );
+    assert!(
+        app.compositor.has_component(terminal_type),
+        "runInTerminal 应打开内置终端面板"
+    );
+    let status = status_text(&app);
+    assert!(
+        !status.contains("No external terminal defined"),
+        "不应再要求外部终端: {status}"
+    );
+
+    app.session.editor.debug_adapters.remove_client(id);
+    Ok(())
+}

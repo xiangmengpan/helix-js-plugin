@@ -45,6 +45,11 @@ path = "src/main.rs"
 name = "mock_lsp"
 path = "src/bin/mock_lsp.rs"
 
+# 集成测试用的 mock DAP adapter（stdio；launch 前发 runInTerminal 反向请求）
+[[bin]]
+name = "mock_dap"
+path = "src/bin/mock_dap.rs"
+
 [dependencies]
 bitflags.workspace = true
 helix-stdx = { path = "../helix-stdx" }

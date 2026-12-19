@@ -3153,7 +3153,7 @@ helix.on("dap-stopped", async (e) => {
 | `terminate(id?)` / `restart(id?)` | 结束 / 重启 |
 | `switch_session(id)` | 把已存在会话设为 active（本地状态，`id` 必填） |
 | `switch_frame(frame)` | 把活动线程的 active frame 切到指定栈帧（本地状态） |
-| `reply_run_in_terminal(id, seq, result)` | 回复 adapter 的 `runInTerminal` 反向请求（外部扩展用；核心默认走外部终端兜底） |
+| `reply_run_in_terminal(id, seq, result)` | 回复 adapter 的 `runInTerminal` 反向请求（外部扩展用；核心默认走内置终端，不可用时回退外部终端） |
 | `continue(id?)` / `pause(thread?, id?)` / `step_in` / `step_out` / `next` | 执行控制（线程省略 = 当前停止线程） |
 | `threads(id?)` / `stack_frames(thread,id?)` / `scopes(frame,id?)` / `variables(ref,id?)` | 查询 |
 | `eval(expr, frame?, id?)` | 表达式求值 → `{result,type?,variablesReference}` |

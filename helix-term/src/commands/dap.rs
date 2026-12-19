@@ -864,8 +864,6 @@ fn map_value(value: &Value, params: &[String]) -> Value {
 /// 一条 Picker 项：统一展示三级配置（`launch.toml` / `launch.json` / 语言模板）。
 #[derive(Clone)]
 struct LaunchEntry {
-    /// `runInTerminal: true` 且没配 `[terminal]` ⇒ 选它必然失败，先在列表里标出来
-    needs_terminal: bool,
     cfg: dap_config::LaunchConfig,
 }
 
@@ -895,24 +893,7 @@ fn launch_picker(editor: &mut Editor) -> Option<Box<dyn compositor::Component>> 
         editor.set_error(warnings.join("; "));
     }
 
-    let no_external_terminal = editor.config().terminal.is_none();
-    let entries: Vec<LaunchEntry> = configs
-        .into_iter()
-        .map(|cfg| {
-            // 只有显式 externalTerminal 才依赖外部终端；integratedTerminal 走外部终端兜底
-            // 内嵌 pty，不再因为没配 `[editor] terminal` 标警告。
-            let needs_terminal = cfg
-                .args
-                .get("console")
-                .and_then(|v| v.as_str())
-                .is_some_and(|c| c == "externalTerminal")
-                && no_external_terminal;
-            LaunchEntry {
-                cfg,
-                needs_terminal,
-            }
-        })
-        .collect();
+    let entries: Vec<LaunchEntry> = configs.into_iter().map(|cfg| LaunchEntry { cfg }).collect();
 
     // 用**真列**：宽度由 picker 自己算并逐行对齐。
     // 早先手写 `{:<12} {:<7} …` 拼成一行 ⇒ 终端字体/中文字符宽度一变就"没对齐"。
@@ -928,12 +909,11 @@ fn launch_picker(editor: &mut Editor) -> Option<Box<dyn compositor::Component>> 
         }),
         // 语言 + 需要外部终端的告警合在一列（列太多时 picker 会把中间列压成 `…`）
         ui::PickerColumn::new("语言", |item: &LaunchEntry, _| {
-            let lang = item.cfg.language.clone().unwrap_or_else(|| "-".into());
-            if item.needs_terminal {
-                format!("{lang} ⚠终端").into()
-            } else {
-                lang.into()
-            }
+            item.cfg
+                .language
+                .clone()
+                .unwrap_or_else(|| "-".into())
+                .into()
         }),
     ];
 
@@ -3361,25 +3341,94 @@ fn thread_id_from(n: i64) -> Option<helix_dap::ThreadId> {
     serde_json::from_value(json!(n)).ok()
 }
 
-/// 用 `[editor] terminal` 起外部终端并回复 adapter。
+fn reply_run_in_terminal(
+    handle: helix_dap::DapHandle,
+    seq: u64,
+    reply: std::result::Result<Value, dap::Error>,
+) {
+    tokio::spawn(async move {
+        if let Err(err) = handle.reply(seq, "runInTerminal", reply).await {
+            log::error!("dap: reply runInTerminal 失败: {err}");
+        }
+    });
+}
+
+/// 用内置终端启动 `runInTerminal`，不可用时回退 `[editor] terminal` 外部终端并回复 adapter。
 ///
 /// 仍必须回复，否则 adapter 会等
 /// `runInTerminal` 到 20s 超时后被 cancel。
-pub fn fallback_run_in_terminal(editor: &mut Editor, request: DapTerminalRequest) {
+pub fn fallback_run_in_terminal(
+    editor: &mut Editor,
+    host: Option<&helix_js::host::HostState>,
+    request: DapTerminalRequest,
+) {
+    let Some(debugger) = editor.debug_adapters.get_client(request.adapter_id) else {
+        return;
+    };
+    let handle = debugger.handle();
+    let seq = request.request_seq;
+    let args = request.arguments.args.clone();
+    let cwd = request.arguments.cwd.clone();
+    let env: Vec<(String, Option<String>)> = request
+        .arguments
+        .env
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let want_external = request.console.as_deref() == Some("externalTerminal");
     let terminal = editor.config().terminal.clone();
-    let (reply, error) = match terminal {
-        None => (
-            Err(dap::Error::Other(anyhow!(
-                "No external terminal defined; set [editor] terminal, TERMINAL, or HELIX_TERMINAL"
-            ))),
-            Some(
-                "No external terminal defined; set [editor] terminal, TERMINAL, or HELIX_TERMINAL"
-                    .to_string(),
-            ),
-        ),
-        Some(config) => match std::process::Command::new(&config.command)
+
+    // 显式要求 externalTerminal 且配置了外部终端时直接走外部；其余优先内置终端。
+    let prefer_external = want_external && terminal.is_some();
+    let mut internal_err: Option<String> = None;
+    if !prefer_external {
+        let internal = (|| -> Result<(), String> {
+            let st = host.ok_or_else(|| "没有 JS 宿主，无法打开内置终端".to_string())?;
+            if args.is_empty() {
+                return Err("runInTerminal 没有命令参数".to_string());
+            }
+            let cmd = args.join(" ");
+            let cwd_opt = (!cwd.is_empty()).then_some(cwd.as_str());
+            let handle_for_spawn = handle.clone();
+            let on_spawn = Box::new(move |result: std::result::Result<u32, i32>| {
+                let reply = match result {
+                    Ok(pid) => Ok(json!(dap::requests::RunInTerminalResponse {
+                        process_id: Some(pid),
+                        shell_process_id: None,
+                    })),
+                    Err(code) => Err(dap::Error::Other(anyhow!(
+                        "内置终端启动失败（exit {code}）"
+                    ))),
+                };
+                reply_run_in_terminal(handle_for_spawn, seq, reply);
+            });
+            helix_js::open_terminal_with_in(
+                st,
+                helix_js::TerminalOpenOptions {
+                    cmd: &cmd,
+                    argv: Some(&args),
+                    cwd: cwd_opt,
+                    env: &env,
+                    side: "bottom",
+                    size: 12,
+                    at: None,
+                    on_spawn: Some(on_spawn),
+                },
+            )
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+        })();
+        match internal {
+            Ok(()) => return,
+            Err(err) => internal_err = Some(err),
+        }
+    }
+
+    if let Some(config) = terminal {
+        let (reply, error) = match std::process::Command::new(&config.command)
             .args(&config.args)
-            .args(&request.arguments.args)
+            .args(&args)
             .spawn()
         {
             Ok(process) => (
@@ -3393,21 +3442,25 @@ pub fn fallback_run_in_terminal(editor: &mut Editor, request: DapTerminalRequest
                 let msg = format!("Error starting external terminal: {err}");
                 (Err(dap::Error::Other(anyhow!(msg.clone()))), Some(msg))
             }
-        },
-    };
-    if let Some(msg) = error {
-        editor.set_error(msg);
-    }
-    let Some(debugger) = editor.debug_adapters.get_client(request.adapter_id) else {
-        return;
-    };
-    let handle = debugger.handle();
-    let seq = request.request_seq;
-    tokio::spawn(async move {
-        if let Err(err) = handle.reply(seq, "runInTerminal", reply).await {
-            log::error!("dap: reply runInTerminal 失败: {err}");
+        };
+        if let Some(msg) = error {
+            editor.set_error(msg);
         }
-    });
+        reply_run_in_terminal(handle, seq, reply);
+        return;
+    }
+
+    let msg = match internal_err {
+        Some(err) => format!(
+            "无法打开内置终端（{err}），且没有配置外部终端：No external terminal defined; set [editor] terminal, TERMINAL, or HELIX_TERMINAL"
+        ),
+        None => {
+            "No external terminal defined; set [editor] terminal, TERMINAL, or HELIX_TERMINAL"
+                .to_string()
+        }
+    };
+    editor.set_error(msg.clone());
+    reply_run_in_terminal(handle, seq, Err(dap::Error::Other(anyhow!(msg))));
 }
 
 /// 派发一条 `helix.dap.*` 请求：请求在后台任务里跑，回主线程后**先改状态、再兑现 Promise**。
@@ -4422,12 +4475,8 @@ fn dispatch_dap_start(
                 ));
             }
         };
-        let started = if kind_for_job == "launch" {
-            handle.call::<dap::requests::Launch>(args).await
-        } else {
-            handle.call::<dap::requests::Attach>(args).await
-        };
-
+        // 先插入注册表再发 launch/attach：否则 launch 期间的 `runInTerminal`
+        // 等反向请求滞留在 receiver 里，双方互等直到 20s 超时。
         let call: Callback = Callback::EditorCompositor(Box::new(
             move |editor: &mut Editor, _compositor: &mut Compositor, mut js| {
                 let inserted = editor.debug_adapters.insert_client(
@@ -4437,42 +4486,64 @@ fn dispatch_dap_start(
                     &config_for_job,
                     true,
                 );
-                let outcome = match inserted {
-                    Ok(_) => {
-                        if let Some(c) = editor.debug_adapters.get_client_mut(start_id) {
-                            c.caps = Some(caps);
-                        }
-                        match started {
-                            Ok(_) => {
-                                editor.emit_dap_event(
-                                    "dap-session",
-                                    json!({
-                                        "id": public_id,
-                                        "kind": "created",
-                                        "name": adapter_name,
-                                        "state": "running",
-                                    }),
-                                );
-                                DapOutcome::json(json!({
-                                    "id": public_id,
-                                    "name": adapter_name,
-                                    "language": language,
-                                    "state": "running",
-                                }))
-                            }
-                            Err(e) => DapOutcome::err(format!("{} 请求失败: {e}", kind_for_job)),
-                        }
+                if let Err(e) = inserted {
+                    refresh_dap_snapshots(editor, js.as_deref_mut());
+                    let st = js
+                        .as_deref()
+                        .map(|host| std::rc::Rc::clone(host.state_rc()))
+                        .or_else(|| crate::session_host::get(editor));
+                    if let Some(st) = st.as_deref() {
+                        let _ = helix_js::dap::resolve(
+                            st,
+                            request_id,
+                            DapOutcome::err(format!("插入会话失败: {e}")),
+                        );
                     }
-                    Err(e) => DapOutcome::err(format!("插入会话失败: {e}")),
-                };
-                refresh_dap_snapshots(editor, js.as_deref_mut());
-                let st = js
-                    .as_deref()
-                    .map(|host| std::rc::Rc::clone(host.state_rc()))
-                    .or_else(|| crate::session_host::get(editor));
-                if let Some(st) = st.as_deref() {
-                    let _ = helix_js::dap::resolve(st, request_id, outcome);
+                    return;
                 }
+                if let Some(c) = editor.debug_adapters.get_client_mut(start_id) {
+                    c.caps = Some(caps);
+                }
+                editor.emit_dap_event(
+                    "dap-session",
+                    json!({
+                        "id": public_id,
+                        "kind": "created",
+                        "name": adapter_name,
+                        "language": language,
+                        "state": "running",
+                    }),
+                );
+                refresh_dap_snapshots(editor, js.as_deref_mut());
+                let handle_for_launch = handle.clone();
+                let kind_for_launch = kind_for_job.clone();
+                tokio::spawn(async move {
+                    let started = if kind_for_launch == "launch" {
+                        handle_for_launch.call::<dap::requests::Launch>(args).await
+                    } else {
+                        handle_for_launch.call::<dap::requests::Attach>(args).await
+                    };
+                    let outcome = match started {
+                        Ok(_) => DapOutcome::json(json!({
+                            "id": public_id,
+                            "name": adapter_name,
+                            "language": language,
+                            "state": "running",
+                        })),
+                        Err(e) => DapOutcome::err(format!("{} 请求失败: {e}", kind_for_launch)),
+                    };
+                    crate::job::dispatch_blocking(move |editor, _compositor, mut js| {
+                        refresh_dap_snapshots(editor, js.as_deref_mut());
+                        let st = js
+                            .as_deref()
+                            .map(|host| std::rc::Rc::clone(host.state_rc()))
+                            .or_else(|| crate::session_host::get(editor));
+                        if let Some(st) = st.as_deref() {
+                            let _ = helix_js::dap::resolve(st, request_id, outcome);
+                        }
+                        helix_event::request_redraw();
+                    });
+                });
             },
         ));
         Ok(call)

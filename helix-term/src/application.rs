@@ -1169,10 +1169,14 @@ impl Application {
             }
         }
 
-        // `runInTerminal`：核心直接走外部终端兜底（不再有内嵌终端插件 UI）。
+        // `runInTerminal`：优先走核心内置终端，不可用时回退外部终端。
         let terminal_requests = std::mem::take(&mut self.session.editor.dap_terminal_requests);
         for request in terminal_requests {
-            crate::commands::dap::fallback_run_in_terminal(&mut self.session.editor, request);
+            crate::commands::dap::fallback_run_in_terminal(
+                &mut self.session.editor,
+                st.as_deref(),
+                request,
+            );
         }
 
         let dap_events = std::mem::take(&mut self.session.editor.pending_dap_events);

@@ -304,6 +304,15 @@ pub fn mock_lsp_bin() -> String {
     path.replace('\\', "/")
 }
 
+/// mock DAP adapter 可执行文件路径（同 mock_lsp 的跨平台处理）。
+pub fn mock_dap_bin() -> String {
+    let path = std::env::var("HELIX_TEST_MOCK_DAP")
+        .ok()
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_mock_dap").to_string());
+    path.replace('\\', "/")
+}
+
 /// mock LSP server loader：把 .mock 文件类型接到 mock_lsp 二进制（CARGO_BIN_EXE_mock_lsp），
 /// argv[1]=场景、argv[2..]=场景附加参数（如第二文件路径）。
 pub fn mock_lsp_loader(scenario: &str, extra_args: &[&str]) -> helix_core::syntax::Loader {
