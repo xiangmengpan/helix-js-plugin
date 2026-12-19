@@ -84,6 +84,9 @@ export type HostCall = {
   method: "pane_mode";
   snapshot: any;
 } | {
+  method: "close_surface";
+  surface_id: number;
+} | {
   focus?: string | null;
   height: number;
   method: "render_surface";
@@ -147,6 +150,9 @@ export type HostRequest = {
 } | {
   method: "pane_mode";
   snapshot: any;
+} | {
+  method: "close_surface";
+  surface_id: number;
 } | {
   focus?: string | null;
   height: number;

@@ -126,6 +126,21 @@ function definePlugin(spec) {
         }
       }
     },
+    quit() {
+      if (helix.quit) helix.quit();
+    },
+    hasQuit() {
+      return typeof helix.quit === "function";
+    },
+    configDir() {
+      return helix.config_dir ? helix.config_dir() : null;
+    },
+    layoutList() {
+      return helix.layout && helix.layout.list ? helix.layout.list() : [];
+    },
+    layoutLoad(name) {
+      if (helix.layout && helix.layout.load) helix.layout.load(String(name));
+    },
     setStatusline(render, options) {
       if (helix.set_statusline) helix.set_statusline(render, options || {});
     },

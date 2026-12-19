@@ -332,6 +332,10 @@ pub enum HostCall {
     PaneMode {
         snapshot: Value,
     },
+    /// Notify the worker that the host closed one of its surfaces.
+    CloseSurface {
+        surface_id: u64,
+    },
     /// v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。
     RenderSurface {
         surface_id: u64,
@@ -625,6 +629,7 @@ mod tests {
             HostCall::PaneMode {
                 snapshot: serde_json::json!({"mode":"C-w","title":"C-w","keys":[]}),
             },
+            HostCall::CloseSurface { surface_id: 7 },
             HostCall::RenderSurface {
                 surface_id: 12,
                 width: 80,

@@ -452,6 +452,27 @@
           "type": "object"
         },
         {
+          "description": "Notify the worker that the host closed one of its surfaces.",
+          "properties": {
+            "method": {
+              "enum": [
+                "close_surface"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "method",
+            "surface_id"
+          ],
+          "type": "object"
+        },
+        {
           "description": "v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。",
           "properties": {
             "focus": {
@@ -811,6 +832,27 @@
           "required": [
             "method",
             "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Notify the worker that the host closed one of its surfaces.",
+          "properties": {
+            "method": {
+              "enum": [
+                "close_surface"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "method",
+            "surface_id"
           ],
           "type": "object"
         },

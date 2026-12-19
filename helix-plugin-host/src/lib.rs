@@ -80,6 +80,9 @@ impl PluginWorker {
                 false,
             ),
             HostCall::PaneMode { snapshot } => (self.handle_pane_mode(id, snapshot), false),
+            HostCall::CloseSurface { surface_id } => {
+                (self.handle_close_surface(id, surface_id), false)
+            }
             HostCall::RenderSurface {
                 surface_id,
                 width,
@@ -597,6 +600,36 @@ impl PluginWorker {
                 "keymap_scopes": self.keymap_scopes_json(),
                 "statusline": self.statusline_registered(),
                 "keymap_hint": self.keymap_hint_registered(),
+            }),
+        )
+    }
+
+    fn handle_close_surface(&mut self, id: RequestId, surface_id: u64) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        if helix_js::popup_exists_in(self.host.state(), surface_id) {
+            if helix_js::panel_exists_in(self.host.state(), surface_id) {
+                helix_js::close_panel_state_in(self.host.state(), surface_id);
+            } else {
+                let _ = helix_js::close_popup_in(self.host.state(), surface_id);
+            }
+        }
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "ok": true,
+                "messages": messages,
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "statusline": self.statusline_registered(),
             }),
         )
     }

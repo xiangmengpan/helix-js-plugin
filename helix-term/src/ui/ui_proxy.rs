@@ -311,6 +311,22 @@ pub(crate) fn proxy_key_event_result(route: PatchInputRoute, cx: &mut Context) -
                             return EventResult::Consumed(Some(Box::new(
                                 move |compositor: &mut crate::compositor::Compositor,
                                       cx: &mut Context| {
+                                    let closed = crate::plugin_protocol::with_protocol_plugins(
+                                        cx.editor,
+                                        |plugins| {
+                                            plugins.close_surface(
+                                                surface_id,
+                                                std::time::Duration::from_millis(500),
+                                            )
+                                        },
+                                    );
+                                    if let Some(Err(error)) = closed {
+                                        log::warn!(
+                                            "protocol close surface failed: {:?}: {}",
+                                            error.code,
+                                            error.message
+                                        );
+                                    }
                                     if !compositor.close_popup_by_id(surface_id) {
                                         compositor
                                             .close_panel_by_id(surface_id, cx.js.as_deref_mut());

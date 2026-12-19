@@ -160,6 +160,19 @@ impl ProtocolPlugins {
         None
     }
 
+    /// Notify the runtime owning a surface that the host closed it.
+    pub fn close_surface(
+        &mut self,
+        surface_id: u64,
+        timeout: Duration,
+    ) -> Option<Result<Value, RpcError>> {
+        let runtime = self
+            .runtimes
+            .iter_mut()
+            .find(|runtime| runtime.handles_surface(surface_id))?;
+        Some(runtime.close_surface(surface_id, timeout))
+    }
+
     /// Publish the current pane-mode snapshot to all protocol runtimes.
     pub fn publish_pane_mode(&mut self, snapshot: Value, timeout: Duration) {
         for runtime in &mut self.runtimes {
@@ -1115,6 +1128,36 @@ impl ProtocolPluginRuntime {
             },
         };
         (hint, messages)
+    }
+
+    pub fn close_surface(&mut self, surface_id: u64, timeout: Duration) -> Result<Value, RpcError> {
+        let response = self.worker.request(
+            helix_protocol::HostCall::CloseSurface { surface_id },
+            timeout,
+        );
+        self.surfaces.remove(&surface_id);
+        self.surface_panels.remove(&surface_id);
+        self.surface_viewports.remove(&surface_id);
+        self.surface_frames.remove(&surface_id);
+        self.surface_revisions.remove(&surface_id);
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        if result.get("commands").is_some() {
+            self.commands = parse_commands(&result);
+        }
+        self.events = parse_events(&result).into_iter().collect();
+        self.update_statusline_flag(&result);
+        self.pending_keymaps
+            .extend(parse_keymaps(&self.name, &result));
+        self.pending_surfaces.extend(parse_surfaces(&result));
+        self.pending_requests.extend(parse_actions(&result));
+        self.pending_native_commands
+            .extend(parse_native_commands(&result));
+        self.record_providers(&result);
+        self.record_keymap_scopes(&result);
+        Ok(result)
     }
 
     pub fn set_pane_mode(&mut self, snapshot: Value, timeout: Duration) {
