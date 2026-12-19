@@ -82,6 +82,20 @@ impl PluginPanel {
             .any(|terminal| terminal.view_id() == view_id)
     }
 
+    /// 面板内嵌的全部原生终端（只读枚举，终端选择器用）。
+    pub fn terminals(&self) -> &[PluginTerminal] {
+        &self.terminals
+    }
+
+    /// 标记 pty_id 对应嵌入终端的退出状态。
+    pub(crate) fn mark_terminal_exited(&mut self, pty_id: u64, code: i32) {
+        for terminal in &mut self.terminals {
+            if terminal.pty_id() == pty_id {
+                terminal.set_exit_code(code);
+            }
+        }
+    }
+
     /// 显示/隐藏嵌入终端。显示时把它设为当前终端；隐藏只影响当前终端。
     pub(crate) fn show_terminal(&mut self, view_id: u64, visible: bool) -> bool {
         if !self.has_terminal(view_id) {

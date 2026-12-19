@@ -21,6 +21,7 @@ pub(crate) fn handle_open_terminal(
         argv,
         cwd,
         env,
+        reuse_key,
     }: OpenTerminalReq,
 ) -> anyhow::Result<()> {
     // Local plugins already spawned their pty; protocol workers route the pty
@@ -75,6 +76,9 @@ pub(crate) fn handle_open_terminal(
                 .or_else(|| crate::session_host::get(editor));
             let terminal = PluginTerminal::new(view_id, pty_id, size)
                 .with_owner(owner)
+                .with_cmd(cmd)
+                .with_cwd(cwd)
+                .with_reuse_key(reuse_key)
                 .with_host_state(host_state)
                 .with_session_cache(editor);
             let attached = compositor.with_panel_mut(panel_id, |panel| {
@@ -98,6 +102,9 @@ pub(crate) fn handle_open_terminal(
             .or_else(|| crate::session_host::get(editor));
         let terminal = PluginTerminal::new(view_id, pty_id, size)
             .with_owner(owner)
+            .with_cmd(cmd)
+            .with_cwd(cwd)
+            .with_reuse_key(reuse_key)
             .with_host_state(host_state)
             .with_session_cache(editor);
         let (dir, first) = match side_enum {
@@ -131,28 +138,10 @@ pub(crate) fn handle_term_show(
 }
 
 pub(crate) fn handle_term_close(TermCloseReq { view_id }: TermCloseReq) -> anyhow::Result<()> {
-    job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        // 嵌入终端没有独立 layout leaf：从 panel 摘掉，Drop 回收 pty。
-        if let Some(detached) =
-            compositor.with_panel_with_terminal_mut(view_id, |panel| panel.detach_terminal(view_id))
-        {
-            // 显式 drop：先回收 pty，再做布局缓存同步。
-            drop(detached);
-            compositor.set_layout_change_kind("close");
-            compositor.sync_layout_cache(_js);
-            return;
-        }
-        if let Some(id) = compositor
-            .layout_tree()
-            .find_leaf_id::<crate::ui::plugin_terminal::PluginTerminal>(|t| t.view_id() == view_id)
-        {
-            compositor.remove_leaf(id, _js.as_deref_mut());
-            // 布局变更 ⇒ 同步 JS 快照并触发 layout-change(#47)。
-            // 这一臂此前**漏了** sync ⇒ 关终端时 JS 侧快照会陈旧、layout-change 也不发 ✗
-            // （与另 9 个臂对齐；关闭终端同样改变了布局）
-            compositor.set_layout_change_kind("close");
-            compositor.sync_layout_cache(_js);
-        }
+    job::dispatch_blocking(move |_editor, compositor, _js| {
+        // 嵌入终端没有独立 layout leaf：从 panel 摘掉，Drop 回收 pty；
+        // 叶子终端走 remove_leaf。两条路径都同步布局缓存与 layout-change。
+        compositor.close_terminal_by_view_id(view_id, _js);
     });
     Ok(())
 }

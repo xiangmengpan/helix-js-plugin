@@ -834,6 +834,14 @@ pub struct PluginTerminal {
     diff: crate::ui::comp_layout::DiffRenderer,
     /// 创建该终端的插件属主（用于隐藏内容描述符关联 provider）。
     owner: Option<String>,
+    /// 启动命令文本（选择器展示用）。
+    cmd: String,
+    /// 工作目录（选择器展示用）。
+    cwd: Option<String>,
+    /// 复用键（如 DAP `"dap"`）。
+    reuse_key: Option<String>,
+    /// 进程退出码（None = 运行中）。
+    exit_code: Option<i32>,
     /// 本会话宿主态句柄（构造时捕获；Drop/渲染/键入都用显式宿主态）
     host_state: Option<std::rc::Rc<helix_js::host::HostState>>,
 }
@@ -861,6 +869,10 @@ impl PluginTerminal {
             size_cache_id: 0,
             diff: Default::default(),
             owner: None,
+            cmd: String::new(),
+            cwd: None,
+            reuse_key: None,
+            exit_code: None,
             host_state: None,
         }
     }
@@ -901,6 +913,24 @@ impl PluginTerminal {
         self
     }
 
+    /// 记录启动命令（终端选择器展示用）。
+    pub fn with_cmd(mut self, cmd: impl Into<String>) -> Self {
+        self.cmd = cmd.into();
+        self
+    }
+
+    /// 记录工作目录（终端选择器展示用）。
+    pub fn with_cwd(mut self, cwd: Option<String>) -> Self {
+        self.cwd = cwd;
+        self
+    }
+
+    /// 记录复用键（如 DAP `"dap"`）。
+    pub fn with_reuse_key(mut self, reuse_key: Option<String>) -> Self {
+        self.reuse_key = reuse_key;
+        self
+    }
+
     pub(crate) fn set_size(&mut self, size: u16) {
         self.engine_state_mut(|state| state.size = size.max(1));
     }
@@ -915,6 +945,43 @@ impl PluginTerminal {
 
     pub fn view_id(&self) -> u64 {
         self.view_id
+    }
+
+    pub fn pty_id(&self) -> u64 {
+        self.pty_id
+    }
+
+    pub fn cmd(&self) -> &str {
+        &self.cmd
+    }
+
+    pub fn cwd(&self) -> Option<&str> {
+        self.cwd.as_deref()
+    }
+
+    pub fn reuse_key(&self) -> Option<&str> {
+        self.reuse_key.as_deref()
+    }
+
+    pub fn exit_code(&self) -> Option<i32> {
+        self.exit_code
+    }
+
+    /// 引擎收到的 OSC 标题（可能为空串）。
+    pub fn title_text(&self) -> String {
+        self.engine_state(|state| state.grid.title())
+    }
+
+    /// 运行状态文本：`running` 或 `exited N`。
+    pub fn status_text(&self) -> String {
+        match self.exit_code {
+            Some(code) => format!("exited {code}"),
+            None => "running".to_string(),
+        }
+    }
+
+    pub(crate) fn set_exit_code(&mut self, code: i32) {
+        self.exit_code = Some(code);
     }
 
     /// 按行滚动回看(正值向上滚入历史,负值回底;Scroll 模式用)

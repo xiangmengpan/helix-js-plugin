@@ -6671,6 +6671,14 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         },
     },
     TypableCommand {
+        name: "terminals",
+        aliases: &["term-list", "term-picker"],
+        doc: "Pick an open terminal and focus it (Delete/C-x closes).",
+        fun: crate::commands::terminal_picker::terminals,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
         name: "term-scroll-up",
         aliases: &[],
         doc: "Scroll the active terminal scrollback up (default 1 line).",

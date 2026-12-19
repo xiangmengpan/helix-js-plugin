@@ -499,6 +499,7 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     widths_cache_id: std::cell::Cell<u64>,
 
     callback_fn: PickerCallback<T>,
+    delete_callback: Option<PickerCallback<T>>,
     default_action: Action,
 
     pub truncate_start: bool,
@@ -634,6 +635,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             js_render_ok: std::cell::Cell::new(false),
             widths_cache_id: std::cell::Cell::new(0),
             callback_fn: Box::new(callback_fn),
+            delete_callback: None,
             default_action: Action::Replace,
             preview_cache: PickerPreviewCache::default(),
             preview_cache_id: std::cell::Cell::new(0),
@@ -742,6 +744,14 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         };
         helix_event::send_blocking(&handler, event);
         self.dynamic_query_handler = Some(handler);
+        self
+    }
+
+    pub fn with_delete_callback(
+        mut self,
+        callback: impl Fn(&mut Context, &T, Action) + 'static,
+    ) -> Self {
+        self.delete_callback = Some(Box::new(callback));
         self
     }
 
@@ -1692,6 +1702,15 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
                 self.to_end();
             }
             ctrl!('c') => return self.close_picker(),
+            key!(Delete) | ctrl!('x') if self.delete_callback.is_some() => {
+                let action = self.default_action;
+                if let Some(option) = self.selection() {
+                    if let Some(callback) = self.delete_callback.as_ref() {
+                        (callback)(ctx, option, action);
+                    }
+                }
+                return self.close_picker();
+            }
             alt!(Enter) => {
                 if let Some(option) = self.selection() {
                     (self.callback_fn)(ctx, option, self.default_action);

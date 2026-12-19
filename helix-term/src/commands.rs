@@ -6,6 +6,7 @@ pub(crate) use crate::server_manager;
 pub(crate) mod server_tasks;
 pub use server_tasks::pending_jobs;
 pub(crate) mod syntax;
+pub(crate) mod terminal_picker;
 pub(crate) mod typed;
 
 pub use dap::*;

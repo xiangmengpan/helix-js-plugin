@@ -3413,6 +3413,7 @@ pub fn fallback_run_in_terminal(
                     side: "bottom",
                     size: 12,
                     at: None,
+                    reuse_key: Some("dap"),
                     on_spawn: Some(on_spawn),
                 },
             )

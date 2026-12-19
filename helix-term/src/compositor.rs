@@ -1518,6 +1518,69 @@ impl Compositor {
         Some(apply(terminal))
     }
 
+    /// 按 view_id 聚焦终端：终端叶子直接聚焦；面板内嵌终端先切回显示再聚焦面板叶子。
+    pub fn focus_terminal_by_view_id(
+        &mut self,
+        editor: &mut Editor,
+        view_id: u64,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) -> bool {
+        use crate::ui::plugin_panel::PluginPanel;
+        use crate::ui::plugin_terminal::PluginTerminal;
+        if let Some(leaf_id) = self
+            .main_tree
+            .find_leaf_id::<PluginTerminal>(|t| t.view_id() == view_id)
+        {
+            self.focus_leaf(leaf_id, js);
+            self.sync_editor_focus(editor);
+            return true;
+        }
+        let Some(leaf_id) = self
+            .main_tree
+            .find_leaf_id::<PluginPanel>(|p| p.has_terminal(view_id))
+        else {
+            return false;
+        };
+        if let Some(panel) = self
+            .main_tree
+            .component_mut(leaf_id)
+            .and_then(|component| component.as_any_mut().downcast_mut::<PluginPanel>())
+        {
+            panel.show_terminal(view_id, true);
+        }
+        self.focus_leaf(leaf_id, js.as_deref_mut());
+        self.sync_editor_focus(editor);
+        true
+    }
+
+    /// 按 view_id 关闭终端：面板内嵌终端摘掉并 Drop（回收 pty），叶子终端移除叶子；
+    /// 两条路径都同步布局缓存并触发 layout-change。
+    pub fn close_terminal_by_view_id(
+        &mut self,
+        view_id: u64,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) -> bool {
+        use crate::ui::plugin_terminal::PluginTerminal;
+        if let Some(detached) =
+            self.with_panel_with_terminal_mut(view_id, |panel| panel.detach_terminal(view_id))
+        {
+            drop(detached);
+            self.set_layout_change_kind("close");
+            self.sync_layout_cache(js);
+            return true;
+        }
+        if let Some(id) = self
+            .main_tree
+            .find_leaf_id::<PluginTerminal>(|t| t.view_id() == view_id)
+        {
+            self.remove_leaf(id, js.as_deref_mut());
+            self.set_layout_change_kind("close");
+            self.sync_layout_cache(js);
+            return true;
+        }
+        false
+    }
+
     /// 重置全部插件面板/弹窗的脏格 diff 状态（测试向不同 surface 渲染时用）
     /// 设置主编辑器（布局树的 id=0 叶子；替换原来的 push EditorView）
     pub fn set_main_editor(&mut self, component: Box<dyn Component>) {

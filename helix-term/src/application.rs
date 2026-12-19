@@ -1260,6 +1260,12 @@ impl Application {
             error = Some(e);
         }
         for event in term_events {
+            // 进程退出：把退出码记到对应终端组件（选择器显示 exited N）。
+            if let helix_js::TermEvent::Exit(pty_id, code, _) = &event {
+                self.compositor
+                    .layout_tree()
+                    .mark_terminal_exited(*pty_id, *code);
+            }
             // 事件 id 在变体内部，resolve 前解出
             let id = match &event {
                 helix_js::TermEvent::Spawn(id, _)

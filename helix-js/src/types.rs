@@ -337,6 +337,8 @@ pub struct OpenTerminalReq {
     pub owner: Option<String>,
     /// 嵌入到已有 `PluginPanel`（`open_panel` 返回值）而不是 split 新叶子。
     pub embed: Option<u64>,
+    /// 复用键（如 DAP `"dap"`），选择器据此标注来源。
+    pub reuse_key: Option<String>,
 }
 
 /// 把 PTY 输出块喂给对应终端视图（按 view_id 找层，找不到丢弃）

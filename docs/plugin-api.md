@@ -2872,6 +2872,9 @@ helix.term_show(term, true);         // 切回
 ##### 核心命令与 Helix 模态
 
 - 核心命令 `:term [cmd...]`：在底部分屏打开原生终端；无参数时使用 `$SHELL`（Unix，回退 `sh`）。
+- 终端选择器 `:terminals`（别名 `:term-list`、`:term-picker`，无默认键位）：列出当前布局树中的终端叶子与面板内嵌终端；
+  列包括终端（活动标记、`#view_id`、OSC 标题/命令）、状态（`running` / `exited N`）、owner（DAP 终端标为 `dap`）与位置（`pane` / `panel`）。
+  Enter 聚焦所选终端（面板内嵌终端会切回显示并聚焦其面板），`Delete` / `C-x` 关闭终端并回收 pty。
 - terminal 是布局树里的普通叶子，没有独立的浮动/最小化/全屏显示模式；关闭/隐藏/缩放复用 pane 语义：
   `C-w x`/`:content-hide` 隐藏但保留 pty，`:content-close`/`C-w X` 销毁并回收 pty，
   `C-w z`/`:pane-zoom` 最大化。不再有 `[plugins.terminal]` 配置或 terminal 插件。

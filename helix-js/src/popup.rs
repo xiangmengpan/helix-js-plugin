@@ -746,6 +746,7 @@ pub(crate) fn js_open_terminal(
                     size,
                     owner,
                     embed,
+                    reuse_key: None,
                 }),
             );
             return Ok(JsValue::from(view_id));
@@ -826,6 +827,7 @@ pub(crate) fn js_open_terminal(
                 size,
                 owner,
                 embed,
+                reuse_key: None,
             }),
         );
         Ok(JsValue::from(view_id))
@@ -925,6 +927,8 @@ pub struct TerminalOpenOptions<'a> {
     pub side: &'a str,
     pub size: u16,
     pub at: Option<&'a str>,
+    /// 复用键（如 DAP `"dap"`）。
+    pub reuse_key: Option<&'a str>,
     /// pty spawn 成功时回调 pid；失败则 `Err(exit_code)`。
     pub on_spawn: Option<Box<dyn FnOnce(std::result::Result<u32, i32>) + Send>>,
 }
@@ -949,6 +953,7 @@ pub fn open_terminal_in(
             side,
             size,
             at,
+            reuse_key: None,
             on_spawn: None,
         },
     )
@@ -964,6 +969,7 @@ pub fn open_terminal_with_in(st: &HostState, opts: TerminalOpenOptions<'_>) -> R
         side,
         size,
         at,
+        reuse_key,
         on_spawn,
     } = opts;
     if cmd.trim().is_empty() {
@@ -1059,6 +1065,7 @@ pub fn open_terminal_with_in(st: &HostState, opts: TerminalOpenOptions<'_>) -> R
             at: at.map(str::to_string),
             owner: None,
             embed: None,
+            reuse_key: reuse_key.map(str::to_string),
         }),
     );
     crate::session_runtime::run_pending_effects(st);

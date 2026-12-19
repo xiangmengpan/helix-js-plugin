@@ -160,6 +160,7 @@
 | `:pipe-to` | Pipe each selection to the shell command, ignoring output. |
 | `:run-shell-command`, `:sh`, `:!` | Run a shell command |
 | `:term` | Open a native terminal in a bottom split (default shell: $SHELL). |
+| `:terminals`, `:term-list`, `:term-picker` | Pick an open terminal and focus it (Delete/C-x closes). |
 | `:term-scroll-up` | Scroll the active terminal scrollback up (default 1 line). |
 | `:term-scroll-down` | Scroll the active terminal scrollback down (default 1 line). |
 | `:term-scroll-page-up` | Scroll the active terminal scrollback up by one page. |

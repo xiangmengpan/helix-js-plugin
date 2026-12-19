@@ -552,6 +552,27 @@ impl LayoutTree {
                 .map(|_| *id)
         })
     }
+
+    /// 标记 pty_id 对应的终端退出状态（布局叶子或面板嵌入终端）。
+    pub fn mark_terminal_exited(&mut self, pty_id: u64, code: i32) {
+        use crate::ui::plugin_panel::PluginPanel;
+        use crate::ui::plugin_terminal::PluginTerminal;
+        let content_ids: Vec<ContentId> = self.pane_content.values().copied().collect();
+        for content_id in content_ids {
+            let Some(component) = self.contents.component_mut(content_id) else {
+                continue;
+            };
+            if let Some(terminal) = component.as_any_mut().downcast_mut::<PluginTerminal>() {
+                if terminal.pty_id() == pty_id {
+                    terminal.set_exit_code(code);
+                }
+                continue;
+            }
+            if let Some(panel) = component.as_any_mut().downcast_mut::<PluginPanel>() {
+                panel.mark_terminal_exited(pty_id, code);
+            }
+        }
+    }
     /// 设置主编辑器叶子（id=0，特殊：事件路由的兜底目标）
     pub fn set_editor(&mut self, component: Box<dyn Component>) {
         self.attach_content(0, component);

@@ -837,6 +837,7 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
                                     .and_then(Value::as_str)
                                     .map(str::to_string),
                                 embed: action.get("embed").and_then(Value::as_u64),
+                                reuse_key: None,
                             },
                         ))
                     }
