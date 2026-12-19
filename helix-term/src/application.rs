@@ -1690,7 +1690,7 @@ impl Application {
             if let Some(st) = self.session.js_host.as_deref().map(|host| host.state_rc()) {
                 for provider in pending_providers {
                     if let Err(error) =
-                        helix_js::content_api::register_provider_in(&st, provider.clone())
+                        helix_js::content_api::register_provider_in(st, provider.clone())
                     {
                         log::warn!(
                             "protocol plugin provider '{}' registration failed: {error}",
