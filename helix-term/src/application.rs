@@ -1557,6 +1557,12 @@ impl Application {
     /// Event-loop boundary: inject real editor snapshots and apply queued UI
     /// patch batches from isolated protocol plugins.
     pub fn pump_protocol_plugins(&mut self) {
+        let plugin_overrides = self
+            .session
+            .js_host
+            .as_deref()
+            .map(|host| helix_js::plugin_overrides_json(host.state()))
+            .unwrap_or_else(|| "{}".to_string());
         let pending_loads = self
             .session
             .js_host
@@ -1588,6 +1594,7 @@ impl Application {
                 serde_json::json!({
                     "script": load.script,
                     "entry": load.entry_path,
+                    "plugin_overrides": plugin_overrides.clone(),
                 }),
                 load.runtime,
                 std::time::Duration::from_secs(5),
@@ -1638,7 +1645,14 @@ impl Application {
             K::Diagnostics,
         ]
         .into_iter()
-        .map(|kind| (kind, self.protocol_snapshot(kind)))
+        .map(|kind| {
+            let value = if matches!(kind, K::Config) {
+                serde_json::from_str(&plugin_overrides).unwrap_or_else(|_| serde_json::json!({}))
+            } else {
+                self.protocol_snapshot(kind)
+            };
+            (kind, value)
+        })
         .collect();
         let mut snapshot_errors = Vec::new();
         let (mut batches, keymaps, actions, surface_requests) =

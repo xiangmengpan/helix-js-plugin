@@ -102,6 +102,13 @@ pub fn refresh_plugin_configs_in(st: &host::HostState) -> Vec<String> {
     config::rebuild_and_cache(st)
 }
 
+/// Replace user `[plugins]` overrides for an explicit host and rebuild merged
+/// plugin configs. Used by the protocol runtime when Config snapshots arrive.
+pub fn apply_plugin_overrides_in(st: &host::HostState, json: &str) -> Vec<String> {
+    state::cache_plugin_overrides(st, json);
+    config::rebuild_and_cache(st)
+}
+
 /// 旧隐式入口（测试用）。
 #[cfg(test)]
 pub fn refresh_plugin_configs_or_init() -> Vec<String> {

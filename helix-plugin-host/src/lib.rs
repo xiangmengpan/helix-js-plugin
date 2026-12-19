@@ -112,8 +112,22 @@ impl PluginWorker {
                 editor: plugin.permissions.editor,
             },
         );
+        let plugin_overrides = config.get("plugin_overrides").map(|value| {
+            value
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| value.to_string())
+        });
+        if let Some(overrides) = plugin_overrides.as_deref() {
+            helix_js::apply_plugin_overrides_in(self.host.state(), overrides);
+        }
         if let Err(error) = self.host.load_script_named(&plugin.name, &script) {
             return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
+        }
+        if let Some(overrides) = plugin_overrides.as_deref() {
+            helix_js::apply_plugin_overrides_in(self.host.state(), overrides);
+        } else {
+            let _ = helix_js::refresh_plugin_configs_in(self.host.state());
         }
         self.host.pump_jobs().ok();
         self.plugin_name = Some(plugin.name.clone());
@@ -527,7 +541,7 @@ impl PluginWorker {
                 None
             }
             ResourceKind::Config => {
-                helix_js::cache_configs(st, &payload);
+                helix_js::apply_plugin_overrides_in(st, &payload);
                 None
             }
             ResourceKind::Registry => {
@@ -3508,6 +3522,44 @@ mod tests {
                         .is_some_and(|text| text.contains("drawn-line")))),
                 "{runtime:?}: {node}"
             );
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn worker_runs_repo_statusline_plugin() {
+        let script = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../plugins/statusline/plugin.js"
+        ))
+        .expect("repo statusline plugin");
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "statusline");
+            let mut plugin = descriptor();
+            plugin.name = "statusline".into();
+            plugin.permissions.process = true;
+            plugin.permissions.fs_read = true;
+            let resp = host.init(plugin, json!({ "script": script }), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("init result");
+            assert_eq!(result["statusline"], true, "{runtime:?}: {result}");
+            let resp = host.request(
+                HostCall::Statusline {
+                    context: json!({
+                        "mode": "normal",
+                        "path": "/tmp/a.rs",
+                        "cursor": {"row": 0, "col": 0},
+                        "total_lines": 10,
+                    }),
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("statusline result");
+            let text = serde_json::to_string(&result).unwrap();
+            assert!(text.contains("NORMAL"), "{runtime:?}: {result}");
+            assert!(text.contains("a.rs"), "{runtime:?}: {result}");
+            assert_eq!(result["replace"], true, "{runtime:?}: {result}");
             host.deactivate(Duration::from_secs(5));
         }
     }

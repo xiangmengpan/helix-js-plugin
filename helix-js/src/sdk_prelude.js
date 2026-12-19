@@ -74,10 +74,32 @@ function definePlugin(spec) {
     viewport() {
       return helix.viewport ? helix.viewport() : null;
     },
+    permissions() {
+      return helix.permissions ? helix.permissions() : null;
+    },
+    procStats() {
+      return helix.proc_stats ? helix.proc_stats() : undefined;
+    },
+    inputBadges() {
+      return helix.input_badges ? helix.input_badges() : "";
+    },
+    dapSessions() {
+      return helix.dap && helix.dap.sessions ? helix.dap.sessions() : [];
+    },
+    log(...args) {
+      if (helix.log) helix.log(...args);
+    },
+    setStatusline(render, options) {
+      if (helix.set_statusline) helix.set_statusline(render, options || {});
+    },
+    statuslineSegment(name, ctx) {
+      return helix.statusline_segment(String(name), ctx);
+    },
     icons: {
       file: (name) => helix.icons.file(name),
       dir: (expanded) => helix.icons.dir(expanded),
       diagnostic: (severity) => helix.icons.diagnostic(severity),
+      sys: (kind) => (helix.icons && helix.icons.sys ? helix.icons.sys(kind) : ""),
     },
     echo: (text) => helix.echo(String(text ?? "")),
     openFile: (path, options) => helix.open_file(String(path), options || {}),
