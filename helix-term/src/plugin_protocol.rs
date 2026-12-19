@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use helix_plugin_host::{CapabilityBroker, PluginHost};
 use helix_protocol::{
-    ErrorCode, PluginCall, PluginDescriptor, RpcError, RuntimeKind, SnapshotDelta, SnapshotKind,
-    SurfaceInputEvent, UiNode, UiPatchBatch,
+    ErrorCode, PluginCall, PluginDescriptor, ResourceKind, RpcError, RuntimeKind, SnapshotDelta,
+    SnapshotKind, SurfaceInputEvent, UiNode, UiPatchBatch,
 };
 use serde_json::{json, Value};
 
@@ -309,6 +309,9 @@ pub struct ProtocolPluginRuntime {
     surface_viewports: std::collections::HashMap<u64, (u16, u16)>,
     surface_frames: std::collections::HashMap<u64, Option<UiNode>>,
     surface_revisions: std::collections::HashMap<u64, u64>,
+    snapshot_revs: std::collections::HashMap<ResourceKind, u64>,
+    snapshot_cache: std::collections::HashMap<ResourceKind, Value>,
+    snapshot_subscriptions: std::collections::HashSet<ResourceKind>,
     has_statusline: bool,
 }
 
@@ -492,6 +495,16 @@ impl ProtocolPluginRuntime {
             surface_viewports: std::collections::HashMap::new(),
             surface_frames: std::collections::HashMap::new(),
             surface_revisions: std::collections::HashMap::new(),
+            snapshot_revs: std::collections::HashMap::new(),
+            snapshot_cache: std::collections::HashMap::new(),
+            snapshot_subscriptions: [
+                ResourceKind::Buffer,
+                ResourceKind::Layout,
+                ResourceKind::Config,
+                ResourceKind::Diagnostics,
+            ]
+            .into_iter()
+            .collect(),
             has_statusline,
         })
     }
@@ -645,6 +658,60 @@ impl ProtocolPluginRuntime {
         for (kind, value) in snapshots {
             self.broker.set_snapshot(*kind, value.clone());
         }
+    }
+
+    fn resource_for_snapshot(kind: SnapshotKind) -> Option<ResourceKind> {
+        match kind {
+            SnapshotKind::Buffers => Some(ResourceKind::Buffer),
+            SnapshotKind::Layout => Some(ResourceKind::Layout),
+            SnapshotKind::Config => Some(ResourceKind::Config),
+            SnapshotKind::Diagnostics => Some(ResourceKind::Diagnostics),
+            _ => None,
+        }
+    }
+
+    /// Push changed subscribed snapshots to the worker as `snapshot_delta`
+    /// messages. Unchanged payloads are skipped; revisions are per resource.
+    pub fn push_snapshot_deltas(
+        &mut self,
+        snapshots: &[(SnapshotKind, Value)],
+        timeout: Duration,
+    ) -> Vec<(ResourceKind, RpcError)> {
+        let mut errors = Vec::new();
+        for (kind, value) in snapshots {
+            let Some(resource) = Self::resource_for_snapshot(*kind) else {
+                continue;
+            };
+            if !self.snapshot_subscriptions.contains(&resource) {
+                continue;
+            }
+            if self.snapshot_cache.get(&resource) == Some(value) {
+                continue;
+            }
+            let base_revision = self.snapshot_revs.get(&resource).copied().unwrap_or(0);
+            let revision = base_revision.saturating_add(1);
+            let delta = SnapshotDelta {
+                kind: resource,
+                key: "default".into(),
+                base_revision,
+                revision,
+                delta: value.clone(),
+            };
+            let response = self
+                .worker
+                .request(helix_protocol::HostCall::SnapshotDelta { delta }, timeout);
+            if let Some(error) = response.error {
+                errors.push((resource, error));
+            } else {
+                self.snapshot_revs.insert(resource, revision);
+                self.snapshot_cache.insert(resource, value.clone());
+            }
+        }
+        errors
+    }
+
+    pub fn snapshot_revision(&self, kind: ResourceKind) -> Option<u64> {
+        self.snapshot_revs.get(&kind).copied()
     }
 
     /// Run a plugin command; if its result contains a declarative `ui` frame,
@@ -1112,6 +1179,54 @@ mod tests {
         assert!(surfaces.iter().any(|(_, panel)| *panel));
         assert!(plugins.runtimes.is_empty());
         assert!(plugins.command_entries().is_empty());
+    }
+
+    #[test]
+    fn runtime_pushes_snapshot_deltas_only_on_change_and_tracks_revision() {
+        let mut runtime = ProtocolPluginRuntime::start_with_runtime(
+            descriptor("snapshot-delta"),
+            json!({
+                "script": r#"helix.register_command("buffers", () => helix.echo(JSON.stringify(helix.buffer.list())));"#
+            }),
+            RuntimeKind::InProcess,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let first = json!({
+            "current": 0,
+            "buffers": [{"id": 1, "path": "/tmp/a.txt", "name": "a.txt", "dirty": false, "language": "rust"}]
+        });
+        assert!(runtime
+            .push_snapshot_deltas(
+                &[(SnapshotKind::Buffers, first.clone())],
+                Duration::from_secs(5)
+            )
+            .is_empty());
+        assert_eq!(runtime.snapshot_revision(ResourceKind::Buffer), Some(1));
+        let out = runtime
+            .command("buffers", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        assert!(out["messages"].to_string().contains("a.txt"), "{out}");
+
+        assert!(runtime
+            .push_snapshot_deltas(&[(SnapshotKind::Buffers, first)], Duration::from_secs(5))
+            .is_empty());
+        assert_eq!(runtime.snapshot_revision(ResourceKind::Buffer), Some(1));
+
+        let second = json!({
+            "current": 0,
+            "buffers": [{"id": 1, "path": "/tmp/a.txt", "name": "a.txt", "dirty": false, "language": "rust"},
+                        {"id": 2, "path": "/tmp/b.txt", "name": "b.txt", "dirty": false, "language": "rust"}]
+        });
+        assert!(runtime
+            .push_snapshot_deltas(&[(SnapshotKind::Buffers, second)], Duration::from_secs(5))
+            .is_empty());
+        assert_eq!(runtime.snapshot_revision(ResourceKind::Buffer), Some(2));
+        let out = runtime
+            .command("buffers", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        assert!(out["messages"].to_string().contains("b.txt"), "{out}");
+        runtime.deactivate(Duration::from_secs(5));
     }
 
     #[test]

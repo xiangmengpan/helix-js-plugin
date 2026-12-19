@@ -1629,10 +1629,17 @@ impl Application {
         .into_iter()
         .map(|kind| (kind, self.protocol_snapshot(kind)))
         .collect();
+        let mut snapshot_errors = Vec::new();
         let (mut batches, keymaps, surface_requests) =
             crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
                 for runtime in &mut plugins.runtimes {
                     runtime.set_snapshots(&snapshots);
+                    snapshot_errors.extend(
+                        runtime.push_snapshot_deltas(
+                            &snapshots,
+                            std::time::Duration::from_millis(500),
+                        ),
+                    );
                 }
                 let surface_requests = plugins
                     .runtimes
@@ -1656,6 +1663,13 @@ impl Application {
                     .collect::<Vec<_>>();
                 (batches, keymaps, surface_requests)
             });
+        for (kind, error) in snapshot_errors {
+            log::warn!(
+                "protocol plugin snapshot delta failed for {kind:?}: {:?}: {}",
+                error.code,
+                error.message
+            );
+        }
         let mut ui_requests = keymaps;
         ui_requests.extend(surface_requests);
         if !ui_requests.is_empty() {
