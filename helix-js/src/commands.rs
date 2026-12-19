@@ -482,6 +482,46 @@ pub(crate) fn js_load(
 /// 已加载的跳过（with_script_exports 缓存），循环依赖报错。
 /// 加载栈为跨脚本共享的 thread_local（LOAD_STACK）：js_load 不再每次新建空栈，
 /// 嵌套 helix.load（运行时/依赖递归）都能看到祖先——循环依赖报错而非栈溢出崩溃。
+/// 事务性加载回滚：卸载失败实例已注册的一切；lazy 激活失败则重建命令桩并标记失败。
+fn rollback_failed_load(
+    ctx: &mut Context,
+    name: &str,
+    attempted_owner: &Option<String>,
+    lazy_manifest: Option<&PluginStaticManifest>,
+) {
+    {
+        let st = crate::host::host_state(ctx);
+        let mut owners: Vec<String> = attempted_owner.iter().cloned().collect();
+        for extra in [
+            crate::permissions::current_owner(st),
+            crate::permissions::last_declared(st),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !owners.contains(&extra) {
+                owners.push(extra);
+            }
+        }
+        for owner in &owners {
+            let _ = unload_plugin(st, owner);
+        }
+    }
+    if let Some(manifest) = lazy_manifest {
+        let result = register_lazy_plugin(ctx, name, manifest);
+        let st = crate::host::host_state(ctx);
+        if let Err(error) = result {
+            crate::log::record_in(
+                st,
+                crate::log::Level::Warn,
+                name,
+                format!("lazy 桩回滚重建失败: {error}"),
+            );
+        }
+        crate::state::mark_lazy_failed(st, name);
+    }
+}
+
 fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<JsValue> {
     // 相对路径（`./lib/x.js` / `../x.js`）按**当前正在加载的脚本目录**解析。
     // 这是插件私有模块的入口：不依赖 plugin roots 是否已设置，也不受
@@ -634,6 +674,10 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         let entry_owner = manifest_root.as_ref().map(|_| name.to_string());
         let attempted_owner =
             entry_owner.or_else(|| crate::permissions::plugin_name_from_key(&key));
+        let lazy_manifest = static_entry
+            .as_ref()
+            .filter(|e| crate::state::is_lazy_activation_manifest(&e.manifest))
+            .map(|e| &e.manifest);
         let mut prev_owner = attempted_owner.as_deref().map(|name| {
             crate::permissions::set_current_owner(crate::host::host_state(ctx), Some(name))
         });
@@ -651,27 +695,9 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             .map_err(|e| crate::js_err(format!("helix.load('{key}') failed: {e}")));
         crate::state::pop_load_path(crate::host::host_state(ctx));
         if eval_result.is_err() {
-            let st = crate::host::host_state(ctx);
-            let lazy_manifest = static_entry
-                .as_ref()
-                .is_some_and(|e| crate::state::is_lazy_activation_manifest(&e.manifest));
-            if lazy_manifest {
-                // lazy 插件激活失败 ⇒ 记下来，命令不再重试，直到 :plugin-reload
-                crate::state::mark_lazy_failed(st, name);
-            } else {
-                // 事务性加载：失败脚本在抛出前注册的命令/事件/回调按属主回滚。
-                let mut names: Vec<String> = attempted_owner.into_iter().collect();
-                if let Some(declared) = crate::permissions::last_declared(st) {
-                    if !names.contains(&declared) {
-                        names.push(declared);
-                    }
-                }
-                for owner in names {
-                    let _ = unload_plugin(st, &owner);
-                }
-            }
+            rollback_failed_load(ctx, name, &attempted_owner, lazy_manifest);
             if let Some(prev) = prev_owner.take() {
-                crate::permissions::restore_owner(st, prev);
+                crate::permissions::restore_owner(crate::host::host_state(ctx), prev);
             }
         }
         eval_result?;
@@ -705,16 +731,32 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         // 先取外层 export（递归依赖 eval 会覆盖 LAST_EXPORT，外层 export 必须提前保存）
         let export = with_last_export(crate::host::host_state(ctx), |l| l.take())
             .unwrap_or(JsValue::undefined());
+        let mut failed_dep: Option<boa_engine::JsError> = None;
         for dep in &deps {
-            load_script_checked(ctx, dep)?;
+            if let Err(error) = load_script_checked(ctx, dep) {
+                failed_dep = Some(error);
+                break;
+            }
         }
         // 静态 manifest 的 deps 也生效（运行时 deps 仍是权威；两边都有时只加载一次）。
-        if let Some(m) = static_manifest.as_ref() {
-            for dep in &m.deps {
-                if !deps.iter().any(|d| d == dep) {
-                    load_script_checked(ctx, dep)?;
+        if failed_dep.is_none() {
+            if let Some(m) = static_manifest.as_ref() {
+                for dep in &m.deps {
+                    if !deps.iter().any(|d| d == dep) {
+                        if let Err(error) = load_script_checked(ctx, dep) {
+                            failed_dep = Some(error);
+                            break;
+                        }
+                    }
                 }
             }
+        }
+        if let Some(error) = failed_dep {
+            rollback_failed_load(ctx, name, &attempted_owner, lazy_manifest);
+            if let Some(prev) = prev_owner.take() {
+                crate::permissions::restore_owner(crate::host::host_state(ctx), prev);
+            }
+            return Err(error);
         }
         crate::state::with_loaded_scripts_in(crate::host::host_state(ctx), |s| {
             if !s.iter().any(|(n, _)| n == &key) {

@@ -2543,6 +2543,106 @@ fn failed_eager_plugin_load_rolls_back_partial_registrations() {
     });
 }
 
+/// lazy 激活失败：部分注册回滚，但命令桩保留并标记失败直到 reload。
+#[test]
+fn failed_lazy_activation_rolls_back_partial_registrations_and_keeps_stub() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:bad-cmd"],
+            "contributes":{"commands":["bad-cmd"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"
+        helix.register_command("leaked-cmd", () => {});
+        throw new Error("lazy-boom");
+        "#,
+    )
+    .unwrap();
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
+    });
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    let err = crate::host::with_state_or_init(|st| run_command(st, "bad-cmd", &ctx))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("lazy-boom"), "{err}");
+    crate::host::with_state_or_init(|st| {
+        assert!(
+            crate::permissions::command_owner(st, "leaked-cmd").is_none(),
+            "激活失败前的部分注册必须回滚"
+        );
+        assert!(
+            crate::state::lazy_failed(st, "demo"),
+            "lazy 失败标记必须保留"
+        );
+    });
+    let second = crate::host::with_state_or_init(|st| run_command(st, "bad-cmd", &ctx))
+        .unwrap_err()
+        .to_string();
+    assert!(second.contains("上次激活失败"), "{second}");
+}
+
+/// 依赖加载失败时，父插件本次已注册的内容也必须回滚。
+#[test]
+fn failed_dependency_load_rolls_back_parent_registrations() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    for (name, src) in [
+        (
+            "parent",
+            r#"helix.plugin("parent", { schema_version: 2, deps: ["dep"] });
+               helix.register_command("parent-partial", () => {});"#,
+        ),
+        (
+            "dep",
+            r#"helix.register_command("dep-partial", () => {});
+               throw new Error("dep-boom");"#,
+        ),
+    ] {
+        let p = dir.path().join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(
+            p.join("plugin.json"),
+            format!(r#"{{"name":"{name}","schema_version":2,"runtime":"inprocess"}}"#),
+        )
+        .unwrap();
+        std::fs::write(p.join("plugin.js"), src).unwrap();
+    }
+    let err = crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("parent");"#)
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("dep-boom"), "{err}");
+    crate::host::with_state_or_init(|st| {
+        assert!(
+            crate::permissions::command_owner(st, "parent-partial").is_none(),
+            "依赖失败时父插件的部分注册必须回滚"
+        );
+        assert!(
+            crate::permissions::command_owner(st, "dep-partial").is_none(),
+            "失败依赖的部分注册必须回滚"
+        );
+    });
+}
+
 /// lazy 插件被 `deps` 引用时必须真的求值（不能只注册命令桩给父插件一个空壳）。
 #[test]
 fn lazy_plugin_loaded_as_dependency_is_evaluated() {
