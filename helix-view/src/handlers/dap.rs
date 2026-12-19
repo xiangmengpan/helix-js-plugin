@@ -260,6 +260,19 @@ impl Editor {
                         if let Some(tid) = thread_id {
                             select_thread_id(self, tid, true).await;
                         }
+                        if self.debug_variables_doc.is_some() {
+                            if let Some(frame_id) = self
+                                .debug_adapters
+                                .get_active_client()
+                                .and_then(|c| c.current_stack_frame())
+                                .map(|f| f.id)
+                            {
+                                self.dap_intents.push(DapIntent::Variables {
+                                    frame_id,
+                                    focus: false,
+                                });
+                            }
+                        }
 
                         let text_for_event = text.clone();
                         let mut status = format!("{} stopped because of {}", scope, reason);
@@ -470,6 +483,11 @@ impl Editor {
                         log::info!("{}", output);
                         self.set_status(format!("{} {}", prefix, output));
                         let public = self.debug_adapters.public_id(id).unwrap_or(0);
+                        self.push_debug_output(
+                            public,
+                            category_for_event.as_deref().unwrap_or("console"),
+                            &output,
+                        );
                         self.emit_dap_event(
                             "dap-output",
                             json!({

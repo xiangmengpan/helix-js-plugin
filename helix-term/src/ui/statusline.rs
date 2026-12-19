@@ -41,6 +41,7 @@ fn statusline_ctx_json(ctx: &helix_js::StatuslineCtx) -> serde_json::Value {
         "workspace_diagnostics_info": ctx.workspace_diagnostics_info,
         "workspace_diagnostics_hint": ctx.workspace_diagnostics_hint,
         "spinner": ctx.spinner,
+        "debug": ctx.debug,
     })
 }
 
@@ -116,6 +117,37 @@ pub struct RenderBuffer<'a> {
     pub left: Spans<'a>,
     pub center: Spans<'a>,
     pub right: Spans<'a>,
+}
+
+/// 活动调试会话的状态文本（核心 `dap` 段 / JSON ctx 的同一份数据源）。
+pub fn debug_status_text(editor: &Editor) -> Option<String> {
+    let client = editor.debug_adapters.get_active_client()?;
+    if let Some(frame) = client.current_stack_frame() {
+        let file = frame
+            .source
+            .as_ref()
+            .and_then(|s| s.path.as_ref())
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let loc = if file.is_empty() {
+            String::new()
+        } else {
+            format!(" · {file}:{}", frame.line)
+        };
+        let thread = client
+            .thread_id
+            .map(|t| format!(" · t{t}"))
+            .unwrap_or_default();
+        Some(format!("DBG ⏸ {}{}{}", frame.name, loc, thread))
+    } else {
+        let name = client
+            .config
+            .as_ref()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "debug".into());
+        Some(format!("DBG ▶ {name}"))
+    }
 }
 
 pub fn render(context: &mut RenderContext, viewport: Rect, surface: &mut Surface) {
@@ -218,6 +250,7 @@ pub fn render(context: &mut RenderContext, viewport: Rect, surface: &mut Surface
             .flatten()
             .filter(|(d, _)| d.severity == Some(DiagnosticSeverity::HINT))
             .count(),
+        debug: debug_status_text(context.editor),
         spinner: context
             .doc
             .language_servers()
@@ -495,6 +528,7 @@ where
         helix_view::editor::StatusLineElement::Register => render_none,
         helix_view::editor::StatusLineElement::CurrentWorkingDirectory => render_none,
         helix_view::editor::StatusLineElement::CodeActionHint => render_none,
+        helix_view::editor::StatusLineElement::Debug => render_debug,
     }
 }
 
@@ -597,6 +631,15 @@ where
         context,
         format!(" {}:{} ", position.row + 1, position.col + 1).into(),
     );
+}
+
+fn render_debug<'a, F>(context: &mut RenderContext<'a>, write: F)
+where
+    F: Fn(&mut RenderContext<'a>, Span<'a>) + Copy,
+{
+    if let Some(text) = debug_status_text(context.editor) {
+        write(context, format!(" {text} ").into());
+    }
 }
 
 fn render_total_line_numbers<'a, F>(context: &mut RenderContext<'a>, write: F)

@@ -1068,6 +1068,9 @@ pub struct StatuslineCtx {
 
     /// LSP 进度帧(spinner);无进行中任务时为 None(核心 `render_lsp_spinner`)
     pub spinner: Option<String>,
+
+    /// 活动调试会话状态文本（核心生成；`DBG ⏸ add · main.c:4 · t1`）。
+    pub debug: Option<String>,
 }
 
 /// 状态栏分段：text + 可选 theme scope（null = 跟随状态栏基样式）。

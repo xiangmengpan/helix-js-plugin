@@ -652,6 +652,7 @@ fn statusline_ctx_from_value(value: &Value) -> helix_js::StatuslineCtx {
         workspace_diagnostics_info: count("workspace_diagnostics_info"),
         workspace_diagnostics_hint: count("workspace_diagnostics_hint"),
         spinner: text("spinner"),
+        debug: text("debug"),
     }
 }
 

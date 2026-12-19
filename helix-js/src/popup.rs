@@ -2631,6 +2631,7 @@ fn statusline_ctx_core(
     ));
     props.push(("file_type", opt_str(&ctx.file_type)));
     props.push(("cwd", JsValue::from(JsString::from(ctx.cwd.clone()))));
+    props.push(("debug", opt_str(&ctx.debug)));
 }
 
 /// 诊断与状态提示(工作区计数 / spinner / code action 提示)

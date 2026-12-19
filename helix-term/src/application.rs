@@ -1176,6 +1176,9 @@ impl Application {
         let streamed = crate::dap_output::drain(&crate::dap_output::queue(&self.session.editor));
         if !streamed.is_empty() {
             for line in streamed {
+                self.session
+                    .editor
+                    .push_debug_output(0, &line.category, &line.line);
                 self.session.editor.emit_dap_event(
                     "dap-output",
                     serde_json::json!({
