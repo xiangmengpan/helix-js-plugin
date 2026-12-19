@@ -1031,19 +1031,25 @@ function in_debug_workspace() {
       height: geo.height,
       position: "center",
       render: () =>
-        PLUGIN.el("col", [
-          PLUGIN.el("text", title, { style: "ui.virtual" }),
-          ...lines.map((l) => PLUGIN.el("text", l, { style: "ui.popup" })),
-          PLUGIN.el(
-            "text",
-            tr(
-              cfg,
-              geo.need_scroll ? "Esc/q 关闭 · 共 " + lines.length + " 条" : "Esc/q 关闭",
-              geo.need_scroll ? "Esc/q close · " + lines.length + " entries" : "Esc/q close",
+        PLUGIN.ui.box(
+          [
+            ...lines.map((l) => PLUGIN.el("text", l, { style: "ui.popup" })),
+            PLUGIN.el(
+              "text",
+              tr(
+                cfg,
+                geo.need_scroll ? "Esc/q 关闭 · 共 " + lines.length + " 条" : "Esc/q 关闭",
+                geo.need_scroll ? "Esc/q close · " + lines.length + " entries" : "Esc/q close",
+              ),
+              { style: "ui.help" },
             ),
-            { style: "ui.help" },
-          ),
-        ], { gap: 0 }),
+          ],
+          {
+            title: [{ text: " " + title + " ", style: "ui.text" }],
+            width: geo.width,
+            height: geo.height,
+          },
+        ),
       onKey: (key) => {
         const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(HELP_SCOPE, key) : null;
         if (hit && hit.action === "close") return "close";
