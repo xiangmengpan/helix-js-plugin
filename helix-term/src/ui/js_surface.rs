@@ -83,16 +83,13 @@ pub(crate) struct SurfaceOpts {
     pub collect_focusables: bool,
     /// 焦点节点在新树里消失时是否清空焦点。面板要,弹窗不要(弹窗 focusables 恒在收集)。
     pub reset_missing_focus: bool,
-    /// 焦点在节点时按 Esc 是否「取消焦点」而不是交给 onKey。
-    /// 面板:是(面板非模态,Esc 只退出节点焦点);弹窗:否(Esc 走 onKey 默认关闭)。
-    pub esc_releases_focus: bool,
     /// **首个可聚焦节点自动获得焦点**（弹窗开）。
     ///
     /// 为什么需要：节点级编辑（字符/退格/方向键/粘贴）全部经 `self.focus` 路由
     /// （见 `node_key` / `paste`）—— 没有焦点就一个键都进不去 input。
     /// 而 `apply_content` 只**收集** focusables、不设焦点 ⇒ `el("input")` 必须先按 Tab
     /// 才能打字，于是没人用它（实测：全仓 0 处使用）。
-    /// 只对弹窗开：面板里焦点是"进/出"语义（`esc_releases_focus`），自动抢焦点会改行为。
+    /// 只对弹窗开：面板里焦点是"进/出"语义，自动抢焦点会改行为。
     pub auto_focus_first: bool,
     /// 错误文案里的组件名(`"panel"` / `"popup"`)。
     pub label: &'static str,
@@ -513,18 +510,8 @@ impl JsSurface {
     /// 节点焦点路由:焦点在 button/input 时按键直接路由,不经过容器级 onKey。
     ///
     /// 返回 `None` = 该键不归节点处理(调用方继续自己的 onKey)。
-    pub fn node_key(
-        &mut self,
-        key: &PluginKey,
-        cx: &mut Context,
-        opts: SurfaceOpts,
-    ) -> Option<EventResult> {
+    pub fn node_key(&mut self, key: &PluginKey, cx: &mut Context) -> Option<EventResult> {
         let fid = self.focus.as_ref()?;
-        // 面板:Esc 只退出节点焦点(非模态);弹窗没有这条,走 onKey 的默认关闭语义。
-        if key.name == "Esc" && opts.esc_releases_focus {
-            self.focus = None;
-            return Some(EventResult::Consumed(None));
-        }
         match key.name.as_str() {
             // Enter:multiline input → 插入换行(dispatch_input_key 消费,不触发 onKey/提交);
             // 否则 input → onKey("Enter");button → onPress
@@ -738,7 +725,6 @@ mod tests {
         SurfaceOpts {
             collect_focusables: true,
             reset_missing_focus: true,
-            esc_releases_focus: false,
             auto_focus_first: true,
             label: "popup",
         }

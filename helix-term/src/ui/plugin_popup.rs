@@ -27,7 +27,6 @@ pub struct PluginPopup {
 const OPTS: crate::ui::js_surface::SurfaceOpts = crate::ui::js_surface::SurfaceOpts {
     collect_focusables: true,
     reset_missing_focus: false,
-    esc_releases_focus: false,
     // 弹窗：第一个 input/button 自动拿焦点 ⇒ `el("input")` 开箱能用（不然要先按 Tab）
     auto_focus_first: true,
     label: "popup",
@@ -298,7 +297,7 @@ impl Component for PluginPopup {
             }
         }
         if !self.surface.focusables.is_empty() {
-            if let Some(result) = self.surface.node_key(&key, cx, OPTS) {
+            if let Some(result) = self.surface.node_key(&key, cx) {
                 return result;
             }
         }

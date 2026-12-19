@@ -228,7 +228,6 @@ impl PluginPanel {
             // 自动抢会把「面板开着但焦点在编辑器」这个常态打掉。
             auto_focus_first: false,
             reset_missing_focus: self.focusable,
-            esc_releases_focus: true,
             label: "panel",
         }
     }
@@ -447,7 +446,7 @@ impl PluginPanel {
             if let Some(result) = crate::compositor::dispatch_scene_focus_key(self, event, cx) {
                 return result;
             }
-            if let Some(result) = self.surface.node_key(key, cx, self.opts()) {
+            if let Some(result) = self.surface.node_key(key, cx) {
                 return result;
             }
         }
@@ -599,7 +598,7 @@ impl Component for PluginPanel {
     fn handle_esc(
         &mut self,
         key_event: &helix_view::input::KeyEvent,
-        cx: &mut Context,
+        _cx: &mut Context,
     ) -> Option<EventResult> {
         if self.surface.is_proxy() {
             if self.surface.focus.is_some() {
@@ -615,7 +614,13 @@ impl Component for PluginPanel {
         if key.name != "Esc" {
             return None;
         }
-        self.surface.node_key(&key, cx, self.opts())
+        // 面板非模态：Esc 只退出节点焦点；无节点焦点时返回 None 走 onKey/scope 兜底。
+        if self.surface.focus.is_some() {
+            self.surface.release_focus();
+            Some(EventResult::Consumed(None))
+        } else {
+            None
+        }
     }
 
     fn handle_tab(
