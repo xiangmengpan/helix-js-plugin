@@ -67,6 +67,17 @@ function definePlugin(spec) {
     diagnostics() {
       return helix.diagnostics();
     },
+    layout() {
+      return helix.layout ? helix.layout.get() : null;
+    },
+    viewport() {
+      return helix.viewport ? helix.viewport() : null;
+    },
+    icons: {
+      file: (name) => helix.icons.file(name),
+      dir: (expanded) => helix.icons.dir(expanded),
+      diagnostic: (severity) => helix.icons.diagnostic(severity),
+    },
     path: {
       join: (...parts) => helix.path_join(...parts),
       parent: (path) => helix.path_parent(path),

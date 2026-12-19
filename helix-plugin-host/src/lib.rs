@@ -3242,6 +3242,53 @@ mod tests {
     }
 
     #[test]
+    fn declarative_sdk_reads_layout_and_icons_on_both_transports() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-layout");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        definePlugin({
+                            name: "sdk-layout",
+                            commands: {
+                                probe: (state, ctx, plugin) => {
+                                    const layout = plugin.layout();
+                                    const kind = layout && layout.kind ? layout.kind : "none";
+                                    const file = plugin.icons.file("x.rs");
+                                    const dir = plugin.icons.dir(true);
+                                    return [{ type: "echo", text: kind + ":" + (!!file) + ":" + (!!dir) }];
+                                },
+                            },
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.request(
+                HostCall::SnapshotDelta {
+                    delta: SnapshotDelta {
+                        kind: ResourceKind::Layout,
+                        key: "default".into(),
+                        base_revision: 0,
+                        revision: 1,
+                        delta: json!({"kind": "leaf", "panes": []}),
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("probe", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("probe result");
+            assert_eq!(result["messages"], json!(["leaf:true:true"]), "{runtime:?}");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
     fn worker_draw_ops_render_to_keyed_node_on_both_transports() {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "draw-demo");

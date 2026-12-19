@@ -70,7 +70,7 @@ Plugin Runtime（Boa realm；不持有宿主引用）
 - 处理函数（命令、事件、节点回调、onInput）可返回 `effects` 数组：`echo`、`open_file`（可选 `scratch`）、`runtime_file`（`name`/`scratch`/`missing`，打开 runtime 内容）、`run_command`（默认走插件命令；`native: true` 走宿主原生命令队列）、`open_surface`、`close_surface`、`log`（后续按需扩展编辑提案/状态栏等）；`onInput` 返回 `{outcome: "handled"|"pass"|"close", effects?}`。
 - `plugin.state` 是该插件实例的声明式状态对象；`plugin.openSurface(key, options?)` / `plugin.closeSurface(key?)` 管理声明式表面。
 - 声明式贡献：`spec.keymapScopes`（作用域名 → 键位表/透传/Esc 语义）加载时注册并镜像到主宿主按属主回收；`spec.contentProviders`（`id`/`title`/`kind`/`default_key`/`command`）在加载时注册，由协议运行时镜像到主宿主并按属主回收。
-- 只读数据面：`plugin.buffers()` / `plugin.currentBuffer()` / `plugin.cwd()` / `plugin.diagnostics()` / `plugin.path.{join,parent,name}`；`surfaces.<key>.onClose` 在表面关闭时调用并清句柄。
+- 只读数据面：`plugin.buffers()` / `plugin.currentBuffer()` / `plugin.cwd()` / `plugin.diagnostics()` / `plugin.layout()` / `plugin.viewport()` / `plugin.icons.{file,dir,diagnostic}` / `plugin.path.{join,parent,name}`；`surfaces.<key>.onClose` 在表面关闭时调用并清句柄。
 - 能力封装：`plugin.fs.{readDir,readTree,readFile,writeFile,mkdir,writePluginFile}` 与 `plugin.process.{run,runAsync}`（沿用 manifest 能力检查）；文件/进程操作在契约 v2 中仍由宿主侧能力规则约束。
 - SDK 内置 `plugin.prompt({ title, value?, onSubmit, onCancel? })` 与 `plugin.confirm({ message, onConfirm, onCancel? })`：用声明式 popup + input/button 实现，不依赖旧 `helix.dialog.*` 宿主原生弹窗。
 - 迁移策略：行 4 的 `filetree` 垂直切片首先重写到该 SDK（双传输），6a–6d 的内置插件逐批重写；首个已迁移：`tutor`（`runtime_file` effect，行为由 `tutor_plugin_opens_unbound_doc` 与 `plugin_entry` 集成测试覆盖）；旧 `helix.*` 直接 API 与无 manifest 路径在行 7 删除。SDK 本身不暴露宿主内存，只通过契约效果与消息与宿主交互；测试插件在 `helix-plugin-host` 的 `declarative_sdk_define_plugin_runs_on_both_transports` 中同时跑 inprocess 与 process。
