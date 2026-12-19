@@ -66,7 +66,10 @@ helix.load("which-key");
 - `helix.load("<name>")` —— 名字**不带 `/` 且不带 `.js`** 时,按**插件名**解析 → `<root>/<name>/plugin.js`
 - `helix.load("<path>.js")` —— 带 `.js` 时仍按**文件路径**(后门:一次性脚本、调试)
 - `helix.load("./lib/x.js")` / `../x.js` —— **相对路径按当前加载脚本目录**解析；
-  这是插件私有模块的推荐写法，不受 `:plugin-load /abs/plugin.js` 或 plugin roots 影响
+  这是插件私有模块的推荐写法，不受 `:plugin-load /abs/plugin.js` 或 plugin roots 影响。
+  协议运行时（`inprocess` / `process` worker）同样以 manifest/加载入口的文件路径为基准
+  （`entry`），所以内置插件拆分到 `<plugin>/lib/**` 后可由入口直接加载；私有模块用
+  `helix.export(...)` 给引擎、`module.exports` 给 node 测试，并随宿主插件一起回收/重载
 - 顺序:**根序(自带 → 用户)→ 根内 `init.js` 用户优先**
 
 #### 可选静态 manifest `plugin.json`
@@ -113,17 +116,26 @@ helix.load("which-key");
 manifest 的 `activationEvents` **不含 `onStartup`** 时：
 
 ```text
-helix.load("<name>")  →  只注册命令桩 / 事件激活项（不 eval plugin.js）
-第一次执行命令 / 触发事件 →  helix.load(<name>) → 真实命令 / 事件处理器
+helix.load("<name>")  →  只注册命令桩 / 事件激活项（不 eval plugin.js、不启动协议运行时）
+第一次执行命令 / 触发事件 →  摘掉命令桩并启动协议运行时（或主 Realm eval）
+                            → 排队派发首次命令 / 事件处理器
 ```
 
 - 命令桩带 manifest 的 `doc`，所以 `:commands` / which-key 在未加载时也有说明
 - 激活失败 ⇒ 记错误，后续命令/事件不再反复重试，直到 `:plugin-reload`
+- 协议路由（内置插件与显式/默认 `process` 插件）同样懒加载：激活时摘桩、排入
+  协议运行时队列，由 Application 泵起运行时并注入快照后派发首次命令；激活成功后
+  `helix.plugin.manifests()` 的 `loaded` 变 `true`、`lazy` 变 `false`
 - 含 `onStartup` 或缺省 `activationEvents` ⇒ 立即加载（等价旧行为）
+- 内置命令驱动插件 `arsenal` / `plugin-manager` / `tutor` 用 `onCommand:`；
+  `statusline` / `dashboard` / `picker` / `filetree` / `which-key` / `commandline`
+  因启动期钩子或全局注册保持 `onStartup`
 - 被别的插件 `deps` 引用时 ⇒ 立即加载（依赖必须是真求值，不能只给桩）
 - `contributes.keymaps` 在插件未加载时就绑到命令桩；插件代码自己绑了同一个键 ⇒ 以代码为准
 - manifest 声明 `onCommand:X` 时必须同时有 `contributes.commands` 的 X；
   `onEvent:X` 必须在事件白名单里
+- 用户层同名目录覆盖仍然生效：解析入口/manifest 时按「自带 → 用户」根序，用户那份的
+  `activationEvents` / 入口脚本一起覆盖内置；`:plugin-reload` 会清空 lazy/协议运行时状态后重跑
 
 ### 3.4 依赖用**插件名**,不用文件路径
 
@@ -178,18 +190,21 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 ## 5. 可选:`plugin.json`(静态 manifest)
 
 ```json
-{ "name": "filetree", "version": "1.0",
+{ "name": "demo", "version": "1.0",
   "main": "src/main.js",
   "runtime": "inprocess",
   "deps": ["other-plugin"],
   "schema_version": 2,
   "min_editor": "0.1.0",
   "permissions": { "process": false, "fs_read": true, "fs_write": true },
-  "activationEvents": ["onCommand:filetree"],
+  "activationEvents": ["onCommand:demo"],
   "contributes": {
-    "commands": [{ "name": "filetree", "doc": "打开文件树" }],
+    "commands": [{ "name": "demo", "doc": "打开示例面板" }],
     "events": ["save"],
-    "keymaps": []
+    "keymaps": [],
+    "settings": {
+      "show_hidden": { "type": "boolean", "default": false, "doc": "显示隐藏文件" }
+    }
   } }
 ```
 
@@ -210,7 +225,8 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
   （与 `helix.map` 同一条 MapKey 队列；`:plugin-unload` 能解绑，which-key/`:keys` 可见）；
   运行时 `helix.plugin(name, { contributes })` 同时接受旧字符串数组与
   `{commands,events,keymaps}` 对象
-- **贡献面**：命令 / 事件 / 键位已解析校验；状态栏通过声明式 `setStatusline` / 状态栏 hook 注册，面板通过 `definePlugin({ surfaces })` 声明
+- **贡献面**：命令 / 事件 / 键位 / settings schema 已解析校验；宿主预置 schema 并校验 manifest 与运行时 `contributes` 漂移（不一致拒载）；状态栏通过声明式 `setStatusline` / 状态栏 hook 注册，面板通过 `definePlugin({ surfaces })` 声明
+- **分发/校验**：`cargo xtask sync-runtime` 同步根级文件、`<plugin>/*.{js,json,md}`、`<plugin>/tests/*.js` 与 `<plugin>/lib/**`；`cargo xtask api-check [--runtime <dir>]`（或 `HELIX_RUNTIME`）逐文件校验源与 `<runtime>/plugins`（含 `lib/**`，跳过 `tools/`、`examples/`）；显式 runtime 目录缺失/漂移直接失败
 - 与代码的关系:`helix.plugin(name, {deps})` 保留为**运行时校验** —— manifest 与代码不一致就报错
 - `plugin.json` 与 `<user>/manifest.json` 不是同一个东西:后者是 `:plugin` 安装管理器的账本
 

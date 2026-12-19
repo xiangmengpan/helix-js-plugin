@@ -71,6 +71,26 @@ Q3 已有两份实现?  是 → 先合并,再判定
 
 ---
 
+## 七、内置 JS 插件优化结论（2026-12）
+
+- **D1 渲染边界**：picker/prompt 默认使用核心原生渲染；内置 `picker` 默认只提供源与命令，`[plugins.picker] renderer = "plugin"` 才启用 JS 渲染 override；`setPickerRender` / `setPromptRender` 保留为显式扩展点。`commandline` 仍是未默认加载的可选 override。
+- **D2 制品与校验**：内置插件仍由 `plugins/` 源生成 runtime 制品；`cargo xtask sync-runtime` 同步 `<plugin>/lib/**`；`cargo xtask api-check [--runtime <dir>]`（或 `HELIX_RUNTIME`）复用 `check_api_surface.mjs` 逐文件校验源与 `<runtime>/plugins`，显式目录缺失/漂移直接失败。
+- **D3 同版本契约**：内置插件与宿主同版本，移除旧宿主探测/兼容回退（保留 `PLUGIN.permissions()` 能力检查）；`statusline` 不再声明 `process`/`fs_read` 能力或注册 `buffer-open`/`cwd-change` 事件。
+- **D4 激活声明**：默认加载集合保持现状；`arsenal` / `plugin-manager` / `tutor` 用 `onCommand:` 懒加载（激活前只注册命令桩与文档，顶层不执行、协议运行时不启动），`statusline` / `dashboard` / `picker` / `filetree` / `which-key` / `commandline` 保持 `onStartup`，`widgets` 为 library。
+- **D5 键位基线**：面板/弹层键位全部来自 `keymapScopes` / manifest `contributes.keymaps`，`?`、`:keys`、which-key 提示同源；不占用全局 Normal 键，`:`/`C-w`/`C-p` 作为 passthrough；纯文本输入不声明 scope。
+- **D6 UI 基线**：共享 `plugin.ui` 构造器（`box` 统一 round 边框 + `ui.virtual`/`ui.text`），列表选中统一 `ui.text.focus`，文本输入光标保留 `ui.selection`，禁止插件硬编码颜色或自绘边框；`widgets` 保留兼容壳。
+- **共享基础设施**：`plugins/tools/text.js`（显示宽度/截断/pad/tailFit/ellipsis）与 `helix.text.*` 同口径；`plugins/tools/test_host.js` 统一 node 测试宿主（`definePlugin`/text/keymap/UI 桩）。
+- **状态快照/热路径**：`StatuslineCtx` 提供 `git_branch`、`input_badges`、`proc_stats`、`config_revision`、`theme_revision`；`helix.revision()` 增加 `config`/`theme`/`frecency`/`panes`；`statusline`/`which-key` 按版本缓存配置、图标、frecency、面板几何与进程统计，无每帧多余跨边界调用。
+- **结构**：`filetree` / `arsenal` / `which-key` 入口拆分到 `<plugin>/lib/*.js`（引擎用 `helix.load("./lib/...")`，node 测试用 `module.exports`），协议运行时按入口路径解析私有模块并随宿主回收/重载。
+
+### 破坏性/契约调整
+- `plugins/picker` 默认不再注册 JS 渲染层（需 `renderer = "plugin"`）。
+- `StatuslineCtx` 新增只读快照字段；状态栏插件的段数据改从 ctx 获取。
+- `helix.revision()` 返回值新增 `config`、`theme`、`frecency`，`panes` 改为 pane 清单实际内容修订号。
+- 内置 `plugin.json` 的 `activationEvents`/`contributes`/`permissions` 与代码对齐，manifest 与运行时 contributes 漂移拒载。
+
+---
+
 ## 附:证据
 
 | 数字 / 事实 | 出处 |
@@ -80,6 +100,9 @@ Q3 已有两份实现?  是 → 先合并,再判定
 | 堆叠 pane:旁表表示 **~10 处**改动 vs `LayoutNode` 加变体 **~67 处**匹配点 | 见当前布局树实现与测试 |
 | `sync_layout_cache()` **37 处**调用 / 仅 **10 处**设种类 | 实测 grep(与 `docs/plugin-api.md` §4.7 一致) |
 | 内置 picker 的**默认渲染**在核心；插件提供可选源与显式 renderer override | `plugins/picker/plugin.js`（`renderer = "plugin"` 才启用 JS 外观） |
+| 状态栏热路径快照与版本化缓存：git 分支/输入徽标/进程统计/配置与主题版本来自 `StatuslineCtx`，`statusline` 每帧不跨边界读配置/图标 | `helix-js/src/types.rs::StatuslineCtx`、`helix-term/src/ui/statusline.rs`、`plugins/statusline/plugin.js` |
+| 共享 UI/测试基线：`plugin.ui`、`keymapScopes`、`plugins/tools/{text,test_host}.js` | `helix-js/src/sdk_prelude.js`、`plugins/tools/` |
+| 大插件拆分：`filetree`/`arsenal`/`which-key` 私有 `lib/` 模块由相对 `helix.load` 加载（含协议 worker） | `plugins/*/lib/`、`helix-plugin-host/src/lib.rs`（`entry` 路径基准） |
 | 核心功能盘点:除状态栏外**没有**「该搬的功能」 | `docs/plugin-layout.md` |
 
 ## 相关文档

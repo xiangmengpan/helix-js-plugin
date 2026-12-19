@@ -1651,7 +1651,7 @@ interface Helix {
     theme: number;
     frecency: number;
   };
-  /** ⚠️ 实测:**不是** `helix.current_buffer` ✗(探针:`typeof helix.current_buffer === "undefined"` ✓) */
+  /** ⚠️ 实测:**不是** `helix.current_buffer` ✗(核心 API 注册表里没有它) */
   buffer: {
     /** 已打开文档快照(核心每帧推来);**一帧都没渲染过时为 null** */
     list(): BufferInfo[] | null;
@@ -1879,9 +1879,7 @@ interface Helix {
   //   restore_layout(x)  → helix.layout.restore(x)
   //   buffers()          → helix.buffer.list()
   //   focus_buffer(id)   → helix.buffer.focus(id)
-  //   close_popup(id)    → ✗ **无对应**:核心没注册这个名,内置插件自己也在探测它
-  //                        (plugins/dashboard/plugin.js:210 先 `typeof helix.close_popup`
-  //                         再退到 close_panel)。面板用 close_panel(id) / pane.close(id)。
+  //   close_popup(id)    → ✗ **无对应**:核心没注册这个名(面板用 close_panel(id) / pane.close(id))。
 
   // ── 命名空间(③ 的最终命名;与旧扁平 API 是同一批原生函数) ──
   /** pane 操作 —— 词汇对齐 zellij 插件 API(`float` / `embed`) */
@@ -2191,7 +2189,8 @@ interface Helix {
     active_scope(): string | null;
   };
   /** **本进程**的 CPU 时间与常驻内存（跨平台：Linux `/proc` · macOS `getrusage`+`task_info` ·
-   *  Windows `GetProcessTimes`+`GetProcessMemoryInfo`）。不做节流（调用方自己控制频率）。
+   *  Windows `GetProcessTimes`+`GetProcessMemoryInfo`）。宿主按约 1s 缓存复用采样
+   *  （状态栏 `ctx.proc_stats` 共用同一份缓存）。
    *  两样都拿不到 ⇒ `null`；某项不可用 ⇒ 该字段为 `0`。
    *  **不消耗能力**：只读本进程自身（无路径参数，Linux 分支读的是 `/proc/self/*`）。 */
   proc_stats(): { cpu_ms: number; rss_kb: number } | null;

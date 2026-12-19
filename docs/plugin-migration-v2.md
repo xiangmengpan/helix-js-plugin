@@ -9,7 +9,7 @@
 - **双传输**：内置插件默认 `inprocess`，第三方插件默认 `process`；只有 `process` 传输承诺超时/崩溃隔离。
 - **声明式 SDK**：插件入口改为全局 `definePlugin(spec)`，不再用命令式 `helix.register_command` / `helix.on` / `helix.set_statusline` 等注册 UI 和命令。
 - **manifest v2**：`plugin.json` 的 `schema_version` 必须是 `2`；入口由 manifest 决定，不再允许无 manifest 的长期插件形态。
-- **声明式设置 / 能力**：设置走 `spec.settings`，文件/进程能力仍由 manifest `permissions` 在宿主边界检查。
+- **声明式设置 / 能力**：设置 schema 由 manifest 的 `contributes.settings` 声明（宿主校验并在 `plugin.config()` 前合并默认值；`spec.settings` 仅保留兼容）；文件/进程能力仍由 manifest `permissions` 在宿主边界检查。
 
 ## 2. manifest v1 → v2
 
@@ -20,7 +20,7 @@
 | 隐式 `runtime` | 保持可选；内置缺省 `inprocess`，第三方缺省 `process` |
 | 无能力声明 | `permissions: { process, fs_read, fs_write, editor }`；未声明能力 fail-closed |
 | 靠脚本里 `helix.plugin(name, { deps, permissions })` 注册 | 保留加载期 `deps` / `permissions` 字段；运行期仅作一致性校验 |
-| `activationEvents` / `contributes` 仅少数插件有 | 作为正式声明字段（`contributes.commands/events/keymaps`；`activationEvents` 白名单） |
+| `activationEvents` / `contributes` 仅少数插件有 | 作为正式声明字段（`contributes.commands/events/keymaps/settings`；`activationEvents` 白名单） |
 
 库插件（只导出同步构造器函数，如 `widgets`）在 manifest 中声明 `"library": true`，由调用方在同一 JS Realm 通过 `helix.load(name)` 加载其 `exports`。普通插件由协议运行时加载，不提供可跨协议传递的函数导出。
 

@@ -57,7 +57,9 @@ plugins/
 
 每个插件的细节(键位、设计取舍、已知天花板)写在**该插件 `plugin.js` 的文件头注释**里 —— 就近维护,不在本文件重复。
 
-全部内置插件都带 `plugin.json` 静态 manifest：显式 `runtime: "inprocess"`（保持同进程零开销路径），并声明与 `definePlugin(...)` 一致的 `schema_version`/`deps`/`permissions`，与第三方插件共享同一 manifest/协议描述和 `helix.d.ts` 类型面。`plugin.json` 与运行时声明的 `name`/`schema_version`/`deps`/`permissions` 漂移会告警但不拒载。
+全部内置插件都带 `plugin.json` 静态 manifest：显式 `runtime: "inprocess"`（保持同进程零开销路径），并声明与 `definePlugin(...)` 一致的 `schema_version`/`deps`/`permissions`，与第三方插件共享同一 manifest/协议描述和 `helix.d.ts` 类型面。`plugin.json` 与运行时声明的 `name`/`schema_version`/`deps`/`permissions`/`contributes` 漂移会拒载。
+
+激活声明：`arsenal` / `plugin-manager` / `tutor` 只声明 `onCommand:*`（激活前只注册命令桩和文档，顶层不执行，首次使用才启动协议运行时）；`statusline` / `dashboard` / `picker` / `filetree` / `which-key` / `commandline` 因启动期钩子/全局注册保持 `onStartup`；`widgets` 是 `"library": true` 插件。`statusline` 不声明任何能力（`permissions: {}`），git 分支/输入徽标/进程统计/配置与主题版本均由 `StatuslineCtx` 只读快照提供。
 
 ## 3. 启动时加载什么
 
@@ -121,9 +123,11 @@ definePlugin({
 
 | 脚本 | 查什么 | 用法 |
 |---|---|---|
-| `check_api_surface.mjs` | **注册表 ↔ `helix.d.ts` 对账**(少写的 API / 不存在的名字 / 位置过时的旧名 / 由插件补的名字)+ `runtime/plugins` 与源**逐文件**一致 | **`cargo xtask api-check`**(门禁入口)/`node plugins/tools/check_api_surface.mjs` 等价 |
+| `check_api_surface.mjs` | **注册表 ↔ `helix.d.ts` 对账**(少写的 API / 不存在的名字 / 位置过时的旧名 / 由插件补的名字)+ `runtime/plugins` 与源**逐文件**一致（含 `<plugin>/lib/**`）；显式 `--runtime <dir>`（或 `HELIX_RUNTIME`）时目录缺失也会失败，不跳过 | **`cargo xtask api-check [--runtime <dir>]`**(门禁入口)/`node plugins/tools/check_api_surface.mjs [--runtime <dir>]` 等价 |
 | `check_signatures.mjs` | 插件 JS 语法（`node --check` 等价） | `node plugins/tools/check_signatures.mjs` |
-| `sync-runtime`（Rust）/ `sync_runtime.sh`（薄封装） | 把源的**已有副本**更新到最新:`.js` + `helix.d.ts` / `README.md` / `jsconfig.json`(**只更新,不新建**)| `cargo xtask sync-runtime` |
+| `text.js` | 共享显示宽度/截断/pad/tailFit/ellipsis 纯函数（node 测试与 SDK 同口径） | `require("../../tools/text.js")` |
+| `test_host.js` | 共享 node 测试宿主：`definePlugin` 桩、text/keymap scope/UI 构造器 | `require("../../tools/test_host.js")` |
+| `sync-runtime`（Rust）/ `sync_runtime.sh`（薄封装） | 把源的**已有副本**更新到最新:根级脚本/`.d.ts`、`<plugin>/*.js|json|md`、`<plugin>/tests/*.js`、`<plugin>/lib/**`(**只更新,不新建**) | `cargo xtask sync-runtime [--runtime <dir>]` |
 
 ### 插件报错看哪里
 
@@ -148,8 +152,7 @@ definePlugin({
 | 集成(真编辑器) | `cargo test -p helix-term --features integration --test integration plugin` | **必须带 `--features integration`**,否则 `running 0 tests` 假绿 |
 | 类型 | `tsc --noEmit -p plugins/jsconfig.json` | 与 cargo 无关,秒级 |
 
-纯逻辑测试的做法:插件把纯函数放在文件底部 `module.exports`(engine 加载时 `module` 未定义会自动跳过),
-node 侧注入最小 `global.helix` 桩即可直接 require —— 例子见 `plugins/arsenal/tests/arsenal.test.js`。
+纯逻辑测试的做法:插件把纯函数拆到 `<plugin>/lib/*.js` 或入口底部 `module.exports`(engine 加载时 `module` 未定义会自动跳过；私有模块用 `helix.export(...)` 给引擎、`module.exports` 给 node)，node 侧注入最小 `global.helix` 桩（`definePlugin`/text/UI 可复用 `plugins/tools/test_host.js`）即可直接 require —— 例子见 `plugins/arsenal/tests/arsenal.test.js`。大型内置插件（`filetree` / `arsenal` / `which-key`）的入口通过 `helix.load("./lib/...")` 加载私有模块；协议运行时按入口文件路径解析相对模块。
 
 ## 8. 改这个目录时的五个坑(都踩过)
 
@@ -157,6 +160,8 @@ node 侧注入最小 `global.helix` 桩即可直接 require —— 例子见 `pl
    改了源没同步 = "改了却不生效"。真实事故:`picker` 的一处改动就是这么一直没生效的。
    → 用 `sync_runtime.sh` 同步,或让 `cargo xtask api-check` 替你查(它会逐文件比;脚本本体在
      `plugins/tools/check_api_surface.mjs`,xtask 只是它的门禁入口,CI 也跑这一条)。
+   显式目录用 `cargo xtask api-check --runtime <runtime-dir>`（或 `HELIX_RUNTIME=<runtime-dir>`）：
+   即使该目录尚未安装镜像也会严格比对并报缺失/漂移。
 2. **`deps` 的时序反直觉**:依赖在本脚本 `eval` **之后**才加载(见 §5)。
 3. **每帧路径别引 JS**:实测 **release** JS 自绘 picker ≈ **0.125 ms/帧/个可见 picker** = 60fps 预算的 **0.75%**
    (旧的 debug 3.2ms 数字已作废)。核心原生 picker 是默认渲染；仅当用户把

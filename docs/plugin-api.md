@@ -158,7 +158,7 @@ helix.dialog.select({
   title: "rust-analyzer · actions",
   items: [{ label: "update", value: "0" }],
   render: ({ label, cursor }) => [
-    { text: cursor ? "▸ " : "  ", style: "ui.selection" },
+    { text: cursor ? "▸ " : "  ", style: "ui.text.focus" },
     { text: label.padEnd(10), style: "ui.text" },
     { text: "◍ ", style: "ui.virtual" },
   ],
@@ -401,7 +401,7 @@ helix.register_command("filetree", () => {
       const rows = entries.map((e) =>
         helix.el("text",
           (e.is_dir ? "[d] " : "    ") + e.name,
-          { style: focus === "tree-" + e.path ? "ui.selection" : (e.is_dir ? "ui.virtual" : null) })
+          { style: focus === "tree-" + e.path ? "ui.text.focus" : (e.is_dir ? "ui.virtual" : null) })
       );
       return helix.el("col", rows, { gap: 0 });
     },
@@ -458,6 +458,8 @@ lib.helper();
 ```
 
 - `helix.lazy("git.js", "gitbranch", "gitstatus")`：注册命令桩，首次调用任一命令时才加载插件再转执行真实命令。
+- 私有模块（`./lib/x.js` / `../x.js`）按当前加载脚本目录解析；协议运行时（`inprocess`/`process` worker）按入口文件路径解析，所以 `<plugin>/lib/**` 可直接由入口 `helix.load("./lib/...")` 加载并由宿主随插件一起回收/重载。模块导出同时提供 `helix.export(obj)` 与（node 测试用）`module.exports`。
+- manifest 的 `activationEvents` 不含 `onStartup` 时按命令/事件懒加载：激活前只注册命令桩与 manifest `doc`，不执行顶层代码也不启动协议运行时；首次使用才加载并派发（内置 `arsenal` / `plugin-manager` / `tutor`；`statusline` 等启动期钩子保持 `onStartup`）。
 
 **优缺点**
 - 优点：init.js 单一入口清晰；懒加载减少启动开销；IIFE 隔离防止插件互相污染。
@@ -1436,7 +1438,7 @@ helix.setup({
 
 legacy `config.toml` 同名字段写在 `[plugins.statusline]`。
 
-statusline 固定**平直**，没有 `╭ ╮` / powerline 端帽（`corners` 字段已删除）。
+statusline 固定**平直**，没有 `╭ ╮` / powerline 端帽（`corners` 字段已删除）。内置 `statusline` manifest 不声明能力（`permissions: {}`），也不再监听 `buffer-open`/`cwd-change` 自己起 git 进程；git 分支/输入徽标/进程统计/诊断与版本号全部来自 `StatuslineCtx` 只读快照。
 
 可用段名:`layers` `mode` `file` `git` `diagnostics` `position` `percent` `modified`
 `selections` `readonly` `encoding` `line-ending` `register` `chars` `indent` `filetype`
@@ -3802,6 +3804,7 @@ helix.layout.restore(layoutObj)                 // 仅写缓存
 // ── 文档/构建期常见但此前漏记的(本次对账补上)──
 helix.viewport()                                // [宽, 高] 列数/行数(居中/铺满用)
 helix.revision()                                // {session, buffers, windows, folds, layout_folds, diagnostics, panes, config, theme, frecency} 只读修订号
+                                                 // config/theme/frecency/panes 内容变化才递增；statusline 用 ctx 的 config_revision/theme_revision 失效缓存，which-key 用它们复用配置/频率/面板几何缓存
 helix.picker_state()                            // picker 状态摘要(query/命中/总数)
 helix.command_args()                            // 当前键入命令的参数数组(`:layout save dev` → ["save","dev"])
 helix.loaded_plugins()                          // **已加载**插件名数组(与 `:plugin list` 同源)
@@ -3895,7 +3898,7 @@ helix.objects.*   alive, current, describe, get, kinds, list, relations
 helix.fold.*   close, close_all, list, open, open_all, toggle
 helix.pane_mode.*   current, keymap
 helix.icons.*   completion, diagnostic, dir, enabled, file, git, mode, sys
-helix.proc_stats()  → {cpu_ms, rss_kb} | null   // 本进程自省(跨平台,不消耗能力)
+helix.proc_stats()  → {cpu_ms, rss_kb} | null   // 本进程自省(跨平台,不消耗能力;宿主约 1s 缓存采样,状态栏 ctx.proc_stats 共用)
 helix.keymap.*   active_scope, hints, layers, list, lookup, resolve, scope, scope_entries, unregister
 helix.var.*   get, list, ref, set, unset
                 //   global / buffer / window / pane / content 五层 JS 变量
@@ -4034,11 +4037,11 @@ async function refreshGit(path) {
 ```
 
 `helix.permissions()` 返回 `{ process, fs_read, fs_write, editor }`,语义 = "**不问就放行吗**":
-内置插件三项都是 `true`;其余看 `permissions` 声明或**已记住的决定**
+内置插件随软件分发永不询问，按 manifest 声明的能力返回（如 `statusline` 为 `{}`、`plugin-manager` 声明了 `process`/`fs_read`/`fs_write`）；其余看 `permissions` 声明或**已记住的决定**
 (未声明 / 未决定 ⇒ `false`,因为那次调用会被问一次;无属主 ⇒ 全 `false`)。
 
-内置插件里已有两处按这个形状写:`statusline`(git 分支前查 `process`)、`plugin-manager`
-(`install`/`update` 前查 `process`,没有就明确报错并跳过)。
+内置插件里 `plugin-manager` 仍按这个形状检查能力(`install`/`update` 前查 `process`,没有就明确报错并跳过)；
+`statusline` 已改为消费 `StatuslineCtx` 只读快照，不再需要 `process`/`fs_read` 能力。
 
 #### 6. 两个版本字段:别混用
 
@@ -4098,11 +4101,11 @@ helix.dialog.panel({
   width: 96,                            // 可选：内容区目标宽度（省略=按 items 标签估）
   wrap: true,
   items: (q) => rows.filter((r) => r.name.includes(q)),   // 函数形式：按查询重算
-  header: () => [{ text: "[all] ", style: "ui.selection" }, { text: "│ lsp │ dap" }],
+  header: () => [{ text: "[all] ", style: "ui.text.focus" }, { text: "│ lsp │ dap" }],
   footer: () => "jk · / search · Enter act",
   status: () => "3/3 recipes",          // 没有 header 时显示在头部右侧
   render: ({ label, cursor }) => [
-    { text: cursor ? "▸ " : "  ", style: "ui.selection" },
+    { text: cursor ? "▸ " : "  ", style: "ui.text.focus" },
     { text: label.padEnd(16), style: "ui.text" },
   ],
   on_key: (k) => ({ i: () => openInfo(), q: () => "close" })[k]?.(),
