@@ -28,6 +28,19 @@ const LOGO_BLOCKS = [
   "  ╚═╝  ╚═╝╚══════╝╚══════╝╚═╝╚═╝  ╚═╝",
 ];
 const LOGO_SLIM = ["  H E L I X  ⌘"];
+const DASHBOARD_SCOPE = "dashboard";
+const DASHBOARD_KEYS = {
+  f: { action: "find-files", desc: "查找文件", desc_en: "find files" },
+  r: { action: "buffers", desc: "打开 buffer", desc_en: "open buffer" },
+  e: { action: "filetree", desc: "文件树", desc_en: "file tree" },
+  c: { action: "config", desc: "配置", desc_en: "config" },
+  m: { action: "arsenal", desc: "市场", desc_en: "market" },
+  l: { action: "layouts", desc: "布局", desc_en: "layouts" },
+  p: { action: "plugins", desc: "插件管理", desc_en: "plugins" },
+  q: { action: "quit", desc: "退出程序", desc_en: "quit" },
+  esc: { action: "close", desc: "关闭", desc_en: "close" },
+  "C-c": { action: "close", desc: "关闭", desc_en: "close" },
+};
 
 // ── 小工具 ────────────────────────────────────────────────────────────────
 function guard(fn, fallback) {
@@ -106,24 +119,19 @@ function try_command(name) {
 }
 
 const MENU = [
-  ["f", "查找文件", () => try_command("pick-files")],
-  ["r", "打开 buffer", () => try_command("pick-buffers")],
-  ["e", "文件树", () => try_command("filetree")],
-  ["c", "配置", () => {
+  { action: "find-files", key: "f", label: "查找文件", run: () => try_command("pick-files") },
+  { action: "buffers", key: "r", label: "打开 buffer", run: () => try_command("pick-buffers") },
+  { action: "filetree", key: "e", label: "文件树", run: () => try_command("filetree") },
+  { action: "config", key: "c", label: "配置", run: () => {
     const dir = guard(() => PLUGIN.configDir(), null);
     if (!dir) return say("dashboard: 该版本没有 PLUGIN.configDir(),请用 :config-open");
     const path = guard(() => PLUGIN.path.join(dir, "init.js"), null);
     if (path) guard(() => PLUGIN.openFile(path, {}));
-  }],
-  ["m", "市场", () => try_command("arsenal")],
-  ["l", "布局", () => open_layouts()],
-  ["p", "插件管理", () => try_command("plugin")],
-  // ⚠️ 实测:`helix.run_command()` **只能调 JS 注册的命令** ✗
-  //    (`js_run_command` 查的是 `with_registry` 那张表 —— 核心的 `quit` 不在其中 ✓)
-  //    ⇒ 这里先尝试(万一将来注册了 ✓),但**真正能退出的是 `:q`/`:qa`** ✓
-  // ✅ 真退出:用新加的 `helix.quit()` ✓
-  //    (旧的 `run_command("quit")` **永远失败** ✗ —— 它只查 JS 侧注册表 ✓)
-  ["q", "退出程序", () => quit_now()],
+  } },
+  { action: "arsenal", key: "m", label: "市场", run: () => try_command("arsenal") },
+  { action: "layouts", key: "l", label: "布局", run: () => open_layouts() },
+  { action: "plugins", key: "p", label: "插件管理", run: () => try_command("plugin") },
+  { action: "quit", key: "q", label: "退出程序", run: () => quit_now() },
 ];
 
 // ── 内容 ──────────────────────────────────────────────────────────────────
@@ -139,7 +147,7 @@ function build_lines(box_width) {
   }
   lines.push("");
   // 菜单**整体居中**:先求最宽项,再共用同一边距 ✓(逐行居中会让键位参差 —— 踩过 ✓)
-  const label = (it) => "  " + it[0] + "   " + it[1];
+  const label = (it) => "  " + it.key + "   " + it.label;
   let item_w = 0;
   for (const it of MENU) item_w = Math.max(item_w, PLUGIN.textWidth(label(it)));
   const left = w > 0 ? " ".repeat(Math.max(0, Math.floor((w - item_w) / 2))) : "    ";
@@ -163,6 +171,7 @@ function open_dashboard() {
   const id = guard(
     () =>
       PLUGIN.openPopup({
+        scope: DASHBOARD_SCOPE,
         width: cfg.width || "80%",
         height: cfg.height || "70%",
         position: "center",
@@ -170,19 +179,15 @@ function open_dashboard() {
         render: (_focus, ctx) => build_lines(ctx && ctx.width),
         onKey: (key) => {
           n_key++;
-          const nm = key && key.name !== undefined ? String(key.name) : String(key);
-          if (nm === "Esc" || nm === "C-c") return "close";
-          for (const it of MENU) {
-            if (it[0] === nm) {
-              it[2]();          // 执行动作 ✓
-              // 一律关闭启动屏 ✓ —— 即使"退出"因平台限制没生效,
-              // 也不该把屏留着不响应(实测教训:q 返回 "handled" ⇒ 看起来"完全没反应" ✗)
-              return "close";
-            }
+          const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(DASHBOARD_SCOPE, key) : null;
+          if (!hit) return "close";
+          if (hit.command) {
+            PLUGIN.runCommand(hit.command);
+            return "close";
           }
-          // ★ 实测发现:弹窗打开时会**吞掉所有按键**(连敲 `:` 都被 onKey 吃掉 ✓)
-          // ⇒ 若对未知键返回 "handled",用户会觉得"键盘失灵" ✗
-          // ⇒ 改为 **LazyVim 行为:任意其它键即关闭** ✓("想干什么就按什么,屏自己让开" ✓)
+          if (!hit.action || hit.action === "close") return "close";
+          const item = MENU.find((it) => it.action === hit.action);
+          if (item) item.run();
           return "close";
         },
         onClose: () => {
@@ -233,6 +238,9 @@ if (typeof definePlugin === "function") {
     name: "dashboard",
     deps: [],
     permissions: {},
+    keymapScopes: {
+      [DASHBOARD_SCOPE]: { keys: DASHBOARD_KEYS, passthrough: [] },
+    },
     commands: {
       dashboard: { doc: "回到启动面板", run: () => open_dashboard() },
       "dashboard-close": { run: () => close_dashboard() },
