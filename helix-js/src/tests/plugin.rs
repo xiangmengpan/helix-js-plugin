@@ -2498,6 +2498,51 @@ fn lazy_activation_failure_stops_retrying_until_reload() {
     }));
 }
 
+/// 事务性加载：脚本求值失败时，失败前已注册的命令/事件处理器必须回滚。
+#[test]
+fn failed_eager_plugin_load_rolls_back_partial_registrations() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","schema_version":2,"runtime":"inprocess"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"
+        helix.plugin("demo", { schema_version: 2, deps: [] });
+        helix.register_command("partial-cmd", () => {});
+        helix.on("save", () => {});
+        throw new Error("boom");
+        "#,
+    )
+    .unwrap();
+
+    let err = crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#)
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("boom"), "{err}");
+
+    crate::host::with_state_or_init(|st| {
+        assert!(
+            crate::permissions::command_owner(st, "partial-cmd").is_none(),
+            "失败加载注册的命令必须回滚"
+        );
+        assert_eq!(
+            crate::commands::event_handler_count_in(st, "save"),
+            0,
+            "失败加载注册的事件处理器必须回滚"
+        );
+    });
+}
+
 /// lazy 插件被 `deps` 引用时必须真的求值（不能只注册命令桩给父插件一个空壳）。
 #[test]
 fn lazy_plugin_loaded_as_dependency_is_evaluated() {

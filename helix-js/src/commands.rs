@@ -632,11 +632,11 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         // 静态 manifest 的 `main` 入口（如 `filetree/src/main.js`）仍归插件名，
         // 否则 `:plugin-unload filetree` 会漏掉它的脚本清单。
         let entry_owner = manifest_root.as_ref().map(|_| name.to_string());
-        let mut prev_owner = entry_owner
-            .or_else(|| crate::permissions::plugin_name_from_key(&key))
-            .map(|name| {
-                crate::permissions::set_current_owner(crate::host::host_state(ctx), Some(&name))
-            });
+        let attempted_owner =
+            entry_owner.or_else(|| crate::permissions::plugin_name_from_key(&key));
+        let mut prev_owner = attempted_owner.as_deref().map(|name| {
+            crate::permissions::set_current_owner(crate::host::host_state(ctx), Some(name))
+        });
         // ⚠ 属主要一直保持到**依赖也加载完**:`deps: ["lib/x.js"]` 的库是"这个插件的一部分",
         // 它的顶层代码必须按本插件判定(否则库一碰 fs 就被拒)。restore 在闭包末尾(见下)。
         // 当前脚本目录只在 eval 期间入栈：脚本内的相对 `helix.load("./lib/…")`
@@ -651,15 +651,27 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             .map_err(|e| crate::js_err(format!("helix.load('{key}') failed: {e}")));
         crate::state::pop_load_path(crate::host::host_state(ctx));
         if eval_result.is_err() {
-            // lazy 插件激活失败 ⇒ 记下来，命令不再重试，直到 :plugin-reload
-            if static_entry
+            let st = crate::host::host_state(ctx);
+            let lazy_manifest = static_entry
                 .as_ref()
-                .is_some_and(|e| crate::state::is_lazy_activation_manifest(&e.manifest))
-            {
-                crate::state::mark_lazy_failed(crate::host::host_state(ctx), name);
+                .is_some_and(|e| crate::state::is_lazy_activation_manifest(&e.manifest));
+            if lazy_manifest {
+                // lazy 插件激活失败 ⇒ 记下来，命令不再重试，直到 :plugin-reload
+                crate::state::mark_lazy_failed(st, name);
+            } else {
+                // 事务性加载：失败脚本在抛出前注册的命令/事件/回调按属主回滚。
+                let mut names: Vec<String> = attempted_owner.into_iter().collect();
+                if let Some(declared) = crate::permissions::last_declared(st) {
+                    if !names.contains(&declared) {
+                        names.push(declared);
+                    }
+                }
+                for owner in names {
+                    let _ = unload_plugin(st, &owner);
+                }
             }
             if let Some(prev) = prev_owner.take() {
-                crate::permissions::restore_owner(crate::host::host_state(ctx), prev);
+                crate::permissions::restore_owner(st, prev);
             }
         }
         eval_result?;
