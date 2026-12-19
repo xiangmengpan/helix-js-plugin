@@ -64,12 +64,12 @@ Orchestration: single lane
 
 ## Final verification
 
-- [ ] F1. 契约与配置闭环 — Verification: 从干净 runtime 加载全部内置插件，manifest 静态契约与运行时注册完全对应（缺失、多余或不一致均失败），漂移 fixture 按预期失败，配置默认值在首次加载、`:config-reload` 与 `:plugin-reload` 后一致，`plugin_entry::builtin_manifests_align_and_load_inprocess` 通过。
-- [ ] F2. 共享能力与测试基础设施 — Verification: 插件源码中不再存在重复的宽度/截断/助手实现，全部内置插件 node 测试（含 Row 6 迁移后的 picker/commandline 测试）通过共享测试宿主，`tsc --noEmit -p plugins/jsconfig.json` 与 `cargo xtask api-idl --check` 通过。
-- [ ] F3. 键位与 UI 统一验证 — Verification: 所有内置插件面板/弹层键位来自声明表且 `?`、`:keys`、which-key、`helix.keymap.scope_entries` 同源，插件聚焦时不破坏 Helix Normal 键位、文本输入层不声明 scope、`:`/`C-w`/`C-p` 正常透传；所有内置弹窗/面板复用统一边框、标题、底栏、选中/焦点、空态/错误态和主题 token，无硬编码颜色或重复边框实现；相关 node 与 `plugin_keys_live`、`plugin_draw`、`plugin_statusline`、`which_key_popup`、`commandline_plugin_render_contract` 集成测试通过。
-- [ ] F4. 真实界面回归 — Verification: 在真实编辑器路径验证 `:pick`、`:pick-files`、`:` 补全、`:statusline`、`:which-key`、`:filetree`、`:arsenal` 的关键操作与键位；状态栏在 inprocess/process 路径表现一致；卸载/重载后无残留弹窗、面板、键位或监听器；`picker_plugin_render`、`plugin_picker`、`commandline_plugin_render_contract`、`plugin_palette`、`plugin_statusline`、`which_key_auto`、`which_key_popup`、`filetree`、`server_manager` 相关集成测试通过。
-- [ ] F5. 懒加载与分发验证 — Verification: 未触发前插件保持 lazy 状态、顶层代码未执行且命令/文档可见，首次使用正确激活；用户层同名目录覆盖、核心回退与 `:plugin-reload` 仍然生效；显式 runtime 目录下 `cargo xtask api-check` 能检出插件源与 `runtime/plugins` 的任意逐文件漂移。
-- [ ] F6. 全量仓库门禁 — Verification: `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --lib`、`cargo xtask api-check`、`cargo xtask api-idl --check`、`cargo xtask protocol-schema --check`、`tsc --noEmit -p plugins/jsconfig.json`、全部内置插件 node 测试和 `bash contrib/ci/check_global_state.sh` 全部退出 0；主工作区原有 `.handoff/`、`.litopencode/`、`docs/superpowers/` 未被修改。
+- [x] F1. 契约与配置闭环 — Verification: 从干净 runtime 加载全部内置插件，manifest 静态契约与运行时注册完全对应（缺失、多余或不一致均失败），漂移 fixture 按预期失败，配置默认值在首次加载、`:config-reload` 与 `:plugin-reload` 后一致，`plugin_entry::builtin_manifests_align_and_load_inprocess` 通过。
+- [x] F2. 共享能力与测试基础设施 — Verification: 插件源码中不再存在重复的宽度/截断/助手实现，全部内置插件 node 测试（含 Row 6 迁移后的 picker/commandline 测试）通过共享测试宿主，`tsc --noEmit -p plugins/jsconfig.json` 与 `cargo xtask api-idl --check` 通过。
+- [x] F3. 键位与 UI 统一验证 — Verification: 所有内置插件面板/弹层键位来自声明表且 `?`、`:keys`、which-key、`helix.keymap.scope_entries` 同源，插件聚焦时不破坏 Helix Normal 键位、文本输入层不声明 scope、`:`/`C-w`/`C-p` 正常透传；所有内置弹窗/面板复用统一边框、标题、底栏、选中/焦点、空态/错误态和主题 token，无硬编码颜色或重复边框实现；相关 node 与 `plugin_keys_live`、`plugin_draw`、`plugin_statusline`、`which_key_popup`、`commandline_plugin_render_contract` 集成测试通过。
+- [x] F4. 真实界面回归 — Verification: 在真实编辑器路径验证 `:pick`、`:pick-files`、`:` 补全、`:statusline`、`:which-key`、`:filetree`、`:arsenal` 的关键操作与键位；状态栏在 inprocess/process 路径表现一致；卸载/重载后无残留弹窗、面板、键位或监听器；`picker_plugin_render`、`plugin_picker`、`commandline_plugin_render_contract`、`plugin_palette`、`plugin_statusline`、`which_key_auto`、`which_key_popup`、`filetree`、`server_manager` 相关集成测试通过。
+- [x] F5. 懒加载与分发验证 — Verification: 未触发前插件保持 lazy 状态、顶层代码未执行且命令/文档可见，首次使用正确激活；用户层同名目录覆盖、核心回退与 `:plugin-reload` 仍然生效；显式 runtime 目录下 `cargo xtask api-check` 能检出插件源与 `runtime/plugins` 的任意逐文件漂移。
+- [x] F6. 全量仓库门禁 — Verification: `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --lib`、`cargo xtask api-check`、`cargo xtask api-idl --check`、`cargo xtask protocol-schema --check`、`tsc --noEmit -p plugins/jsconfig.json`、全部内置插件 node 测试和 `bash contrib/ci/check_global_state.sh` 全部退出 0；主工作区原有 `.handoff/`、`.litopencode/`、`docs/superpowers/` 未被修改。
 
 ## 风险与停止规则
 
