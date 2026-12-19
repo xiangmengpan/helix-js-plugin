@@ -196,6 +196,11 @@ pub(crate) fn build_engine(engine: &mut Context) {
         .register_global_property(JsString::from("helix"), helix, attr)
         .expect("register helix object");
     api::register_globals(engine);
+    engine
+        .eval(boa_engine::Source::from_bytes(
+            crate::DECLARATIVE_SDK_PRELUDE,
+        ))
+        .expect("declarative SDK prelude evaluates");
 }
 
 // ── 单元测试兼容重导出（`#[cfg(test)]`；生产 API 不提供隐式宿主入口）────────────────

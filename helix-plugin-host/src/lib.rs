@@ -91,7 +91,7 @@ impl PluginWorker {
             return Response::err(id, error);
         }
         let script = match script_from_config(&config) {
-            Ok(script) => format!("{}\n{}", helix_js::DECLARATIVE_SDK_PRELUDE, script),
+            Ok(script) => script,
             Err(message) => {
                 return Response::err(id, RpcError::new(ErrorCode::InvalidParams, message))
             }

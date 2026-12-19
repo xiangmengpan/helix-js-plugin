@@ -94,9 +94,21 @@ function definePlugin(spec) {
           case "echo":
             helix.echo(String(effect.text ?? ""));
             break;
-          case "open_file":
-            helix.open_file(String(effect.path), { row: effect.row, col: effect.col });
+          case "open_file": {
+            const opts = { row: effect.row, col: effect.col };
+            if (effect.scratch) opts.scratch = true;
+            helix.open_file(String(effect.path), opts);
             break;
+          }
+          case "runtime_file": {
+            const path = helix.runtime_path(String(effect.name));
+            if (!path) {
+              helix.echo(effect.missing || ("找不到 runtime/" + effect.name));
+              break;
+            }
+            helix.open_file(path, { scratch: effect.scratch !== false });
+            break;
+          }
           case "run_command":
             helix.run_command(String(effect.name), effect.ctx);
             break;
