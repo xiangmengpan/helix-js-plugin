@@ -1145,3 +1145,93 @@ async fn tabbar_config_max_labels_folds_extra() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Built-in dashboard runs through the contract runtime (`contract: true`):
+/// popup open/close/reopen preserves worker-side state through CloseSurface.
+#[tokio::test(flavor = "multi_thread")]
+async fn dashboard_popup_opens_and_closes_contract() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let plugin_dir = dir.path().join("dashboard");
+    std::fs::create_dir_all(&plugin_dir)?;
+    std::fs::write(
+        plugin_dir.join("plugin.js"),
+        std::fs::read_to_string(repo_plugin("dashboard/plugin.js"))?,
+    )?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"dashboard","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{}}"#,
+    )?;
+    let mut app = AppBuilder::new().build()?;
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    assert_eq!(app.protocol_plugin_count(), 1);
+
+    pump(&mut app, ":dashboard<ret>").await?;
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("HELIX"),
+        "contract dashboard missing: {screen:?}"
+    );
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":dashboard-diag<ret>").await?;
+    let status = status_text(&app);
+    assert!(
+        status.contains("opens=1") && status.contains("popup=closed") && status.contains("keys="),
+        "contract dashboard diag after close: {status:?}"
+    );
+
+    pump(&mut app, ":dashboard<ret>").await?;
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":dashboard-diag<ret>").await?;
+    let status = status_text(&app);
+    assert!(
+        status.contains("opens=2") && status.contains("popup=closed"),
+        "contract dashboard reopen failed: {status:?}"
+    );
+    Ok(())
+}
+
+/// Built-in tutor runs through the contract runtime (`contract: true`):
+/// runtime content resolves from the seeded runtime dir and opens unbound.
+#[tokio::test(flavor = "multi_thread")]
+async fn tutor_plugin_opens_unbound_doc_contract() -> anyhow::Result<()> {
+    let root = repo_root();
+    set_runtime_dirs_current(vec![root.join("runtime")]);
+    let dir = tempfile::tempdir()?;
+    let plugin_dir = dir.path().join("tutor");
+    std::fs::create_dir_all(&plugin_dir)?;
+    std::fs::write(
+        plugin_dir.join("plugin.js"),
+        std::fs::read_to_string(repo_plugin("tutor/plugin.js"))?,
+    )?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"tutor","version":"1.0","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{},"activationEvents":["onCommand:tutor"],"contributes":{"commands":[{"name":"tutor","doc":"打开教程"}]}}"#,
+    )?;
+    let mut app = AppBuilder::new().build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    assert_eq!(app.protocol_plugin_count(), 1);
+    pump(&mut app, ":tutor<ret>").await?;
+    let (_, doc) = current_ref!(app.session.editor);
+    assert!(
+        doc.path().is_none(),
+        "contract tutor must open unbound, got {:?}",
+        doc.path()
+    );
+    assert!(
+        doc.text().len_chars() > 1000,
+        "contract tutor content missing: {} chars",
+        doc.text().len_chars()
+    );
+    Ok(())
+}

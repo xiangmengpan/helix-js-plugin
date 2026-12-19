@@ -291,6 +291,12 @@ function parsePluginAugmentations() {
         for (const m of src.matchAll(/(?<![\w.$])helix\.([A-Za-z_$][\w$]*)\s*=(?!=)/g)) {
           out.set(`root/${m[1]}`, note(m.index));
         }
+        // SDK 插件经 `PLUGIN.setHostPluginOps({ ... })` 扩展 `helix.plugin.*`。
+        for (const m of src.matchAll(/PLUGIN\.setHostPluginOps\(\s*\{([\s\S]*?)\}\s*\)/g)) {
+          for (const key of m[1].matchAll(/([A-Za-z_$][\w$]*)\s*:/g)) {
+            out.set(`plugin/${key[1]}`, note(m.index));
+          }
+        }
       }
     }
   };
@@ -427,12 +433,11 @@ function main() {
     }
     if (m.name !== dir)
       problems.push(`${mf}: name=${JSON.stringify(m.name)} 与目录 ${JSON.stringify(dir)} 不一致`);
-    if (
-      API_VERSION != null &&
-      typeof m.schema_version === "number" &&
-      m.schema_version > API_VERSION
-    )
-      problems.push(`${mf}: schema_version=${m.schema_version} 高于当前 API 版本 ${API_VERSION}`);
+    const MANIFEST_SCHEMA_VERSION = 2;
+    if (m.schema_version !== MANIFEST_SCHEMA_VERSION)
+      problems.push(
+        `${mf}: schema_version=${JSON.stringify(m.schema_version)} 必须为 ${MANIFEST_SCHEMA_VERSION}（契约 v2）`,
+      );
     if (m.main != null) {
       const bad =
         typeof m.main !== "string" ||

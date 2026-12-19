@@ -384,12 +384,12 @@ fn plugin_schema_version_is_enforced() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     // 与编辑器同版 ⇒ 放行
-    load_script(r#"helix.plugin("ok", { schema_version: 1, deps: [] });"#).unwrap();
+    load_script(r#"helix.plugin("ok", { schema_version: 2, deps: [] });"#).unwrap();
     // 高于编辑器 ⇒ 抛错,且消息里有版本号与修法
-    let err = load_script(r#"helix.plugin("future", { schema_version: 2, deps: [] });"#)
+    let err = load_script(r#"helix.plugin("future", { schema_version: 3, deps: [] });"#)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("schema_version 2"), "{err}");
+    assert!(err.contains("schema_version 3"), "{err}");
     assert!(err.contains("高于本编辑器支持"), "{err}");
 }
 
@@ -404,10 +404,14 @@ fn dashboard_skips_startup_when_a_file_was_opened() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     crate::permissions::reset_for_test();
-    // 把插件根指到仓库里的 plugins/(加载**真实**插件)
+    // 把插件根指到仓库里的 plugins/,并直接 eval 真实插件脚本
+    // (内置 manifest 经 `helix.load` 会交给协议运行时;这里测
+    // 主宿主 startup 事件语义,所以直接加载脚本本体)。
     let plugins = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../plugins"));
-    set_plugins_dir(plugins);
-    load_script(r#"helix.load("dashboard");"#).unwrap();
+    set_plugins_dir(plugins.clone());
+    let src = std::fs::read_to_string(plugins.join("dashboard/plugin.js")).unwrap();
+    crate::host::with_state_or_init(|st| load_script_named(st, "dashboard/plugin.js", &src))
+        .unwrap();
     take_ui_requests(); // 清掉加载期可能入队的请求
 
     let has_popup = |reqs: &[UiRequest]| {
@@ -2056,7 +2060,7 @@ fn static_manifest_main_entry_loads() {
     };
     mk(
         "demo/plugin.json",
-        r#"{"name":"demo","main":"src/main.js","runtime":"inprocess"}"#,
+        r#"{"name":"demo","schema_version":2,"main":"src/main.js","runtime":"inprocess"}"#,
     );
     mk(
         "demo/src/main.js",
@@ -2108,7 +2112,7 @@ fn explicit_process_manifest_via_helix_load_queues_protocol_request() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","main":"main.js","runtime":"process","permissions":{"fs_read":true}}"#,
+        r#"{"name":"demo","schema_version":2,"main":"main.js","runtime":"process","permissions":{"fs_read":true}}"#,
     )
     .unwrap();
     std::fs::write(demo.join("main.js"), r#"helix.echo("in-process-decoy");"#).unwrap();
@@ -2140,7 +2144,7 @@ fn omitted_runtime_third_party_manifest_queues_process_load() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","main":"main.js"}"#,
+        r#"{"name":"demo","schema_version":2,"main":"main.js"}"#,
     )
     .unwrap();
     std::fs::write(demo.join("main.js"), r#"helix.echo("in-process-decoy");"#).unwrap();
@@ -2161,7 +2165,7 @@ fn omitted_runtime_third_party_manifest_queues_process_load() {
 }
 
 #[test]
-fn omitted_runtime_builtin_manifest_loads_inprocess() {
+fn omitted_runtime_builtin_manifest_queues_inprocess_protocol_load() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let _ = take_messages();
@@ -2171,7 +2175,7 @@ fn omitted_runtime_builtin_manifest_loads_inprocess() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","main":"main.js"}"#,
+        r#"{"name":"demo","schema_version":2,"main":"main.js"}"#,
     )
     .unwrap();
     std::fs::write(demo.join("main.js"), r#"helix.echo("builtin-inprocess");"#).unwrap();
@@ -2180,11 +2184,18 @@ fn omitted_runtime_builtin_manifest_loads_inprocess() {
     crate::host::with_state_or_init(|st| {
         crate::state::set_plugin_roots(st, roots);
         load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap();
-        assert!(crate::take_protocol_loads_in(st).is_empty());
+        let loads = crate::take_protocol_loads_in(st);
+        assert_eq!(
+            loads.len(),
+            1,
+            "builtin manifest should queue protocol runtime"
+        );
+        assert_eq!(loads[0].runtime, helix_protocol::RuntimeKind::InProcess);
+        assert!(loads[0].script.contains("builtin-inprocess"));
     });
     assert!(
-        take_messages().iter().any(|m| m == "builtin-inprocess"),
-        "built-in manifest without runtime must stay inprocess"
+        take_messages().is_empty(),
+        "builtin manifest must not eval directly in main realm"
     );
 }
 
@@ -2199,7 +2210,7 @@ fn static_manifest_missing_main_is_an_error() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","main":"src/missing.js"}"#,
+        r#"{"name":"demo","schema_version":2,"main":"src/missing.js"}"#,
     )
     .unwrap();
     std::fs::write(demo.join("plugin.js"), "helix.echo('fallback');").unwrap();
@@ -2235,13 +2246,13 @@ fn plugin_manifests_scan_and_override() {
     mk(
         bundled.path(),
         "demo/plugin.json",
-        r#"{"name":"demo","main":"src/bundled.js"}"#,
+        r#"{"name":"demo","schema_version":2,"main":"src/bundled.js"}"#,
     );
     mk(bundled.path(), "demo/src/bundled.js", "b");
     mk(
         bundled.path(),
         "broken/plugin.json",
-        r#"{"name": "broken", "#,
+        r#"{"name": "broken","schema_version":2, "#,
     );
     mk(bundled.path(), "broken/plugin.js", "x");
     // 只有 helper 的目录不算插件
@@ -2250,7 +2261,7 @@ fn plugin_manifests_scan_and_override() {
     mk(
         user.path(),
         "demo/plugin.json",
-        r#"{"name":"demo","main":"src/user.js"}"#,
+        r#"{"name":"demo","schema_version":2,"main":"src/user.js"}"#,
     );
     mk(user.path(), "demo/src/user.js", "u");
 
@@ -2306,7 +2317,7 @@ fn static_manifest_runtime_mismatch_warns_but_loads() {
     std::fs::write(dep.join("plugin.js"), r#"helix.plugin("a", {});"#).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","runtime":"inprocess","schema_version":0,"deps":["a"],"permissions":{"process":false}}"#,
+        r#"{"name":"demo","runtime":"inprocess","schema_version":2,"deps":["a"],"permissions":{"process":false}}"#,
     )
     .unwrap();
     std::fs::write(
@@ -2359,6 +2370,7 @@ fn manifest_oncommand_is_lazy_until_command_runs() {
         demo.join("plugin.json"),
         r#"{
             "name":"demo",
+            "schema_version":2,
             "runtime":"inprocess",
             "activationEvents":["onCommand:demo-cmd"],
             "contributes":{"commands":[{"name":"demo-cmd","doc":"演示命令"}]}
@@ -2426,7 +2438,7 @@ fn lazy_activation_failure_stops_retrying_until_reload() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onCommand:bad-cmd"],
+        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:bad-cmd"],
             "contributes":{"commands":["bad-cmd"]}}"#,
     )
     .unwrap();
@@ -2464,6 +2476,151 @@ fn lazy_activation_failure_stops_retrying_until_reload() {
     }));
 }
 
+/// 事务性加载：脚本求值失败时，失败前已注册的命令/事件处理器必须回滚。
+#[test]
+fn failed_eager_plugin_load_rolls_back_partial_registrations() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","schema_version":2,"runtime":"inprocess"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"
+        helix.plugin("demo", { schema_version: 2, deps: [] });
+        helix.register_command("partial-cmd", () => {});
+        helix.on("save", () => {});
+        throw new Error("boom");
+        "#,
+    )
+    .unwrap();
+
+    let err = crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#)
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("boom"), "{err}");
+
+    crate::host::with_state_or_init(|st| {
+        assert!(
+            crate::permissions::command_owner(st, "partial-cmd").is_none(),
+            "失败加载注册的命令必须回滚"
+        );
+        assert_eq!(
+            crate::commands::event_handler_count_in(st, "save"),
+            0,
+            "失败加载注册的事件处理器必须回滚"
+        );
+    });
+}
+
+/// lazy 激活失败：部分注册回滚，但命令桩保留并标记失败直到 reload。
+#[test]
+fn failed_lazy_activation_rolls_back_partial_registrations_and_keeps_stub() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:bad-cmd"],
+            "contributes":{"commands":["bad-cmd"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"
+        helix.register_command("leaked-cmd", () => {});
+        throw new Error("lazy-boom");
+        "#,
+    )
+    .unwrap();
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
+    });
+    let ctx = CommandContext {
+        docs: vec![],
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+    };
+    let err = crate::host::with_state_or_init(|st| run_command(st, "bad-cmd", &ctx))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("lazy-boom"), "{err}");
+    crate::host::with_state_or_init(|st| {
+        assert!(
+            crate::permissions::command_owner(st, "leaked-cmd").is_none(),
+            "激活失败前的部分注册必须回滚"
+        );
+        assert!(
+            crate::state::lazy_failed(st, "demo"),
+            "lazy 失败标记必须保留"
+        );
+    });
+    let second = crate::host::with_state_or_init(|st| run_command(st, "bad-cmd", &ctx))
+        .unwrap_err()
+        .to_string();
+    assert!(second.contains("上次激活失败"), "{second}");
+}
+
+/// 依赖加载失败时，父插件本次已注册的内容也必须回滚。
+#[test]
+fn failed_dependency_load_rolls_back_parent_registrations() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    for (name, src) in [
+        (
+            "parent",
+            r#"helix.plugin("parent", { schema_version: 2, deps: ["dep"] });
+               helix.register_command("parent-partial", () => {});"#,
+        ),
+        (
+            "dep",
+            r#"helix.register_command("dep-partial", () => {});
+               throw new Error("dep-boom");"#,
+        ),
+    ] {
+        let p = dir.path().join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(
+            p.join("plugin.json"),
+            format!(r#"{{"name":"{name}","schema_version":2,"runtime":"inprocess"}}"#),
+        )
+        .unwrap();
+        std::fs::write(p.join("plugin.js"), src).unwrap();
+    }
+    let err = crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("parent");"#)
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("dep-boom"), "{err}");
+    crate::host::with_state_or_init(|st| {
+        assert!(
+            crate::permissions::command_owner(st, "parent-partial").is_none(),
+            "依赖失败时父插件的部分注册必须回滚"
+        );
+        assert!(
+            crate::permissions::command_owner(st, "dep-partial").is_none(),
+            "失败依赖的部分注册必须回滚"
+        );
+    });
+}
+
 /// lazy 插件被 `deps` 引用时必须真的求值（不能只注册命令桩给父插件一个空壳）。
 #[test]
 fn lazy_plugin_loaded_as_dependency_is_evaluated() {
@@ -2476,7 +2633,7 @@ fn lazy_plugin_loaded_as_dependency_is_evaluated() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
+        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
             "contributes":{"commands":["demo-cmd"]}}"#,
     )
     .unwrap();
@@ -2519,7 +2676,7 @@ fn manifest_onevent_is_lazy_until_event_fires() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onEvent:save"],
+        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onEvent:save"],
             "contributes":{"events":["save"]}}"#,
     )
     .unwrap();
@@ -2580,7 +2737,7 @@ fn lazy_event_failure_is_swallowed_and_not_retried() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onEvent:save"]}"#,
+        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onEvent:save"]}"#,
     )
     .unwrap();
     std::fs::write(
@@ -2627,7 +2784,7 @@ fn manifest_keymaps_bind_before_load_and_activate() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
+        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
             "contributes":{
               "commands":[{"name":"demo-cmd","doc":"演示命令"}],
               "keymaps":[{"mode":"normal","key":"space e","command":"demo-cmd"}]
@@ -2732,7 +2889,7 @@ fn unload_all_removes_unactivated_lazy_stubs() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
+        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
             "contributes":{"commands":["demo-cmd"]}}"#,
     )
     .unwrap();
@@ -2772,12 +2929,12 @@ fn manifest_keymap_skipped_when_command_owned_by_other_plugin() {
     for (name, manifest, body) in [
         (
             "first",
-            r#"{"name":"first","runtime":"inprocess"}"#,
+            r#"{"name":"first","schema_version":2,"runtime":"inprocess"}"#,
             r#"helix.plugin("first", {}); helix.register_command("dup-cmd", () => {});"#,
         ),
         (
             "second",
-            r#"{"name":"second","runtime":"inprocess","activationEvents":["onCommand:dup-cmd"],
+            r#"{"name":"second","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:dup-cmd"],
                 "contributes":{"commands":["dup-cmd"],
                 "keymaps":[{"mode":"normal","key":"space e","command":"dup-cmd"}]}}"#,
             r#"helix.plugin("second", {}); helix.register_command("dup-cmd", () => {});"#,
@@ -2825,7 +2982,7 @@ fn static_manifest_permissions_fallback_and_deps_are_applied() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","runtime":"inprocess","deps":["dep"],
+        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","deps":["dep"],
             "permissions":{"process":false,"fs_read":false,"fs_write":false}}"#,
     )
     .unwrap();

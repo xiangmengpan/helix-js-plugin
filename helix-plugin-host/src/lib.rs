@@ -8,14 +8,15 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use helix_js::host::JsHost;
 use helix_js::{take_messages_in, unload_plugin, CommandContext, DocSnapshot};
 use helix_protocol::{
-    diff_frame, Capability, ErrorCode, HostCall, HostRequest, PluginCall, PluginDescriptor,
-    RequestId, Response, RpcError, SnapshotKind, UiNode, UiNodeKind, UiPatchBatch,
-    PROTOCOL_VERSION,
+    diff_frame, ensure_edit_revision, ensure_protocol_version, Capability, EditProposal, ErrorCode,
+    HostCall, HostRequest, LogLevel, PluginCall, PluginDescriptor, RequestId, ResourceKind,
+    Response, RpcError, RuntimeKind, SnapshotDelta, SnapshotKind, Subscription, SurfaceDecl,
+    SurfaceInputEvent, UiNode, UiNodeKind, UiPatchBatch, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -54,6 +55,8 @@ impl PluginWorker {
                 context,
             } => (self.handle_command(id, name, args, context), false),
             HostCall::Event { name, payload } => (self.handle_event(id, name, payload), false),
+            HostCall::SnapshotDelta { delta } => (self.handle_snapshot_delta(id, delta), false),
+            HostCall::SurfaceInput { event } => (self.handle_surface_input(id, event), false),
             HostCall::UiInput { event } => (self.handle_ui_input(id, event), false),
             HostCall::UiPaste {
                 surface_id,
@@ -61,6 +64,33 @@ impl PluginWorker {
                 text,
             } => (self.handle_ui_paste(id, surface_id, target, text), false),
             HostCall::Statusline { context } => (self.handle_statusline(id, context), false),
+            HostCall::PickerAction { source, payload } => {
+                (self.handle_picker_action(id, source, payload), false)
+            }
+            HostCall::PickerPreview { source, payload } => {
+                (self.handle_picker_preview(id, source, payload), false)
+            }
+            HostCall::KeymapHint {
+                title,
+                mode,
+                prefix,
+                entries,
+            } => (
+                self.handle_keymap_hint(id, title, mode, prefix, entries),
+                false,
+            ),
+            HostCall::PaneMode { snapshot } => (self.handle_pane_mode(id, snapshot), false),
+            HostCall::CloseSurface { surface_id } => {
+                (self.handle_close_surface(id, surface_id), false)
+            }
+            HostCall::PromptRender { state } => (self.handle_prompt_render(id, state), false),
+            HostCall::PickerRender { state } => (self.handle_picker_render(id, state), false),
+            HostCall::ServerRowsResult { request_id, rows } => {
+                (self.handle_server_rows_result(id, request_id, rows), false)
+            }
+            HostCall::ServerTaskEvent { event } => {
+                (self.handle_server_task_event(id, event), false)
+            }
             HostCall::RenderSurface {
                 surface_id,
                 width,
@@ -84,16 +114,8 @@ impl PluginWorker {
         plugin: PluginDescriptor,
         config: Value,
     ) -> Response {
-        if protocol_version != PROTOCOL_VERSION {
-            return Response::err(
-                id,
-                RpcError::new(
-                    ErrorCode::Unsupported,
-                    format!(
-                        "protocol version {protocol_version} unsupported (expected {PROTOCOL_VERSION})"
-                    ),
-                ),
-            );
+        if let Err(error) = ensure_protocol_version(protocol_version) {
+            return Response::err(id, error);
         }
         let script = match script_from_config(&config) {
             Ok(script) => script,
@@ -111,14 +133,57 @@ impl PluginWorker {
                 editor: plugin.permissions.editor,
             },
         );
+        helix_js::set_remote_terminal_in(self.host.state(), true);
+        if let Some(roots) = config
+            .get("plugin_roots")
+            .and_then(|value| serde_json::from_value::<Vec<std::path::PathBuf>>(value.clone()).ok())
+        {
+            self.host.set_plugin_roots(roots);
+        }
+        if let Some(dirs) = config
+            .get("runtime_dirs")
+            .and_then(|value| serde_json::from_value::<Vec<std::path::PathBuf>>(value.clone()).ok())
+        {
+            self.host.set_runtime_dirs(dirs);
+        }
+        if let Some(dir) = config.get("config_dir").and_then(Value::as_str) {
+            self.host.set_config_dir(std::path::PathBuf::from(dir));
+        }
+        if let Some([width, height]) =
+            config
+                .get("viewport")
+                .and_then(Value::as_array)
+                .and_then(|pair| {
+                    Some([
+                        pair.first()?.as_u64()? as u16,
+                        pair.get(1)?.as_u64()? as u16,
+                    ])
+                })
+        {
+            helix_js::set_viewport_in(self.host.state(), width, height);
+        }
+        let plugin_overrides = config.get("plugin_overrides").map(|value| {
+            value
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| value.to_string())
+        });
+        if let Some(overrides) = plugin_overrides.as_deref() {
+            helix_js::apply_plugin_overrides_in(self.host.state(), overrides);
+        }
         if let Err(error) = self.host.load_script_named(&plugin.name, &script) {
             return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
+        }
+        if let Some(overrides) = plugin_overrides.as_deref() {
+            helix_js::apply_plugin_overrides_in(self.host.state(), overrides);
+        } else {
+            let _ = helix_js::refresh_plugin_configs_in(self.host.state());
         }
         self.host.pump_jobs().ok();
         self.plugin_name = Some(plugin.name.clone());
         self.initialized = true;
         let messages = take_messages_in(self.host.state());
-        let (keymaps, surfaces) = self.take_ui_effects();
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
         Response::ok(
             id,
             json!({
@@ -126,15 +191,26 @@ impl PluginWorker {
                 "protocol_version": PROTOCOL_VERSION,
                 "messages": messages,
                 "commands": self.commands_json(),
+                "events": self.events_json(),
                 "keymaps": keymaps,
                 "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
                 "statusline": self.statusline_registered(),
+                "keymap_hint": self.keymap_hint_registered(),
+                "prompt_render": helix_js::prompt_render::has_prompt_render_in(self.host.state()),
+                "picker_render": helix_js::picker_render::has_picker_render_in(self.host.state()),
             }),
         )
     }
 
     fn statusline_registered(&self) -> bool {
         helix_js::statusline_hook_registered_in(self.host.state())
+    }
+
+    fn keymap_hint_registered(&self) -> bool {
+        helix_js::keymap_hint_registered_in(self.host.state())
     }
 
     fn commands_json(&self) -> Vec<Value> {
@@ -147,11 +223,30 @@ impl PluginWorker {
             .collect()
     }
 
+    fn events_json(&self) -> Vec<String> {
+        helix_js::event_names_in(self.host.state())
+    }
+
+    fn providers_json(&self) -> Vec<Value> {
+        helix_js::content_api::providers(self.host.state())
+            .into_iter()
+            .map(|provider| provider.to_json())
+            .collect()
+    }
+
+    fn keymap_scopes_json(&self) -> Vec<Value> {
+        self.plugin_name
+            .as_deref()
+            .map(|name| helix_js::keymap_scope::scopes_json_for_owner(self.host.state(), name))
+            .unwrap_or_default()
+    }
+
     /// Drain declarative UI requests queued by worker-side scripts into keymap
-    /// bindings and open-surface metadata for the host to apply.
-    fn take_ui_effects(&self) -> (Vec<Value>, Vec<Value>) {
+    /// bindings, open-surface metadata and host actions for the host to apply.
+    fn take_ui_effects(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
         let mut keymaps = Vec::new();
         let mut surfaces = Vec::new();
+        let mut actions = Vec::new();
         for request in helix_js::take_ui_requests_in(self.host.state()) {
             match request {
                 helix_js::UiRequest::MapKey(map) => keymaps.push(json!({
@@ -174,7 +269,8 @@ impl PluginWorker {
                     "keep_pane_mode": req.keep_pane_mode,
                     "delegate_unhandled": req.delegate_unhandled,
                     "size_pct": req.size_pct.map(|(w, h)| json!([w, h])),
-                    "native": req.native,
+                    "native": req.native
+                        || helix_js::is_native_dialog_in(self.host.state(), req.id),
                     "scope": req.scope,
                     "esc_blur": req.esc_blur,
                 })),
@@ -189,10 +285,247 @@ impl PluginWorker {
                     "scope": req.scope,
                     "owner": req.owner,
                 })),
+                helix_js::UiRequest::OpenFile(req) => actions.push(json!({
+                    "kind": "open_file",
+                    "path": req.path,
+                    "row": req.row,
+                    "col": req.col,
+                })),
+                helix_js::UiRequest::OpenScratchFile(req) => actions.push(json!({
+                    "kind": "open_scratch_file",
+                    "path": req.path,
+                })),
+                helix_js::UiRequest::FocusLeaf(req) => actions.push(json!({
+                    "kind": "focus_leaf",
+                    "id": req.id,
+                })),
+                helix_js::UiRequest::ClosePopup(req) => actions.push(json!({
+                    "kind": "close_popup",
+                    "id": req.id,
+                })),
+                helix_js::UiRequest::ClosePanel(req) => actions.push(json!({
+                    "kind": "close_panel",
+                    "id": req.id,
+                })),
+                helix_js::UiRequest::OpenTerminal(req) => actions.push(json!({
+                    "kind": "open_terminal",
+                    "view_id": req.view_id,
+                    "pty_id": req.pty_id,
+                    "cmd": req.cmd,
+                    "argv": req.argv,
+                    "cwd": req.cwd,
+                    "env": req.env,
+                    "side": req.side,
+                    "size": req.size,
+                    "at": req.at,
+                    "owner": req.owner,
+                    "embed": req.embed,
+                })),
+                helix_js::UiRequest::TermShow(req) => actions.push(json!({
+                    "kind": "term_show",
+                    "view_id": req.view_id,
+                    "visible": req.visible,
+                })),
+                helix_js::UiRequest::TermMode(req) => actions.push(json!({
+                    "kind": "term_mode",
+                    "view_id": req.view_id,
+                    "mode": req.mode,
+                })),
+                helix_js::UiRequest::TermClear(req) => actions.push(json!({
+                    "kind": "term_clear",
+                    "view_id": req.view_id,
+                })),
+                helix_js::UiRequest::TermSave(req) => actions.push(json!({
+                    "kind": "term_save",
+                    "view_id": req.view_id,
+                    "path": req.path,
+                })),
+                helix_js::UiRequest::TermResize(req) => actions.push(json!({
+                    "kind": "term_resize",
+                    "view_id": req.view_id,
+                    "size": req.size,
+                })),
+                helix_js::UiRequest::TermClose(req) => actions.push(json!({
+                    "kind": "term_close",
+                    "view_id": req.view_id,
+                })),
+                helix_js::UiRequest::TermFeed(req) => actions.push(json!({
+                    "kind": "term_feed",
+                    "view_id": req.view_id,
+                    "chunk": req.chunk,
+                })),
+                helix_js::UiRequest::OpenPicker(req) => {
+                    let source = self
+                        .plugin_name
+                        .as_deref()
+                        .map(|name| helix_protocol::protocol_picker_source(name, &req.source))
+                        .unwrap_or(req.source);
+                    actions.push(json!({
+                        "kind": "open_picker",
+                        "source": source,
+                        "columns": req.columns,
+                        "rows": req.rows,
+                    }));
+                }
+                helix_js::UiRequest::ServerOp(req) => actions.push(json!({
+                    "kind": "server_op",
+                    "op": req.op,
+                    "arg": req.arg,
+                })),
+                helix_js::UiRequest::SetRegister(req) => actions.push(json!({
+                    "kind": "set_register",
+                    "text": req.text,
+                    "register": req.register,
+                })),
+                helix_js::UiRequest::ServerListRows(req) => actions.push(json!({
+                    "kind": "server_rows",
+                    "id": req.id,
+                })),
+                helix_js::UiRequest::ServerTask(req) => actions.push(json!({
+                    "kind": "server_task",
+                    "task_id": req.task_id,
+                    "items": req.items,
+                })),
+                helix_js::UiRequest::Quit => actions.push(json!({ "kind": "quit" })),
+                helix_js::UiRequest::ReloadPlugins => {
+                    actions.push(json!({ "kind": "reload_plugins" }))
+                }
                 _ => {}
             }
         }
-        (keymaps, surfaces)
+        for req in self.host.take_native_commands() {
+            let command_kind = match req.kind {
+                helix_js::NativeCommandKind::Auto => "auto",
+                helix_js::NativeCommandKind::Static => "static",
+                helix_js::NativeCommandKind::Typed => "typed",
+            };
+            actions.push(json!({
+                "kind": "native_command",
+                "name": req.name,
+                "args": req.args,
+                "command_kind": command_kind,
+                "raw": req.raw,
+            }));
+        }
+        (keymaps, surfaces, actions)
+    }
+
+    /// Contract requests are synchronous, so resolve awaited process/fs work
+    /// before collecting UI effects. Mirrors the host event-pump semantics for
+    /// async picker item sources (`rg --files`) and filesystem helpers.
+    fn settle_async_promises(&mut self) {
+        let deadline = Instant::now() + Duration::from_millis(2000);
+        loop {
+            let st = self.host.state();
+            let term_events = helix_js::drain_term_events_in(st);
+            let async_events = helix_js::drain_async_events_in(st);
+            let had_events = !term_events.is_empty() || !async_events.is_empty();
+            for event in term_events {
+                let id = match &event {
+                    helix_js::TermEvent::Spawn(id, _)
+                    | helix_js::TermEvent::Chunk(id, _)
+                    | helix_js::TermEvent::Exit(id, _, _) => *id,
+                };
+                let _ = helix_js::resolve_term_event(st, id, event);
+            }
+            for event in async_events {
+                let id = match &event {
+                    helix_js::AsyncEvent::FsRead(id, _)
+                    | helix_js::AsyncEvent::FsWrite(id, _)
+                    | helix_js::AsyncEvent::FsStat(id, _)
+                    | helix_js::AsyncEvent::FsGlob(id, _)
+                    | helix_js::AsyncEvent::BufferText(id, _)
+                    | helix_js::AsyncEvent::FsTree(id, _) => *id,
+                };
+                let _ = helix_js::resolve_async_event(st, id, event);
+            }
+            self.host.pump_jobs().ok();
+            if !helix_js::has_pending_promises_in(self.host.state()) || Instant::now() >= deadline {
+                break;
+            }
+            if !had_events {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    fn handle_server_rows_result(
+        &mut self,
+        id: RequestId,
+        request_id: u64,
+        rows: Vec<Value>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let rows: Vec<helix_js::ServerRow> = rows
+            .into_iter()
+            .filter_map(|value| serde_json::from_value(value).ok())
+            .collect();
+        if let Err(error) = helix_js::server_rows::deliver_in(self.host.state(), request_id, rows) {
+            return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
+        }
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "messages": messages,
+                "commands": self.commands_json(),
+                "events": self.events_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
+                "statusline": self.statusline_registered(),
+            }),
+        )
+    }
+
+    fn handle_server_task_event(&mut self, id: RequestId, event: Value) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let event: helix_js::ServerTaskEvent = match serde_json::from_value(event) {
+            Ok(event) => event,
+            Err(error) => {
+                return Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::InvalidParams,
+                        format!("invalid server task event: {error}"),
+                    ),
+                )
+            }
+        };
+        if let Err(error) = helix_js::server_tasks::deliver_event_in(self.host.state(), event) {
+            return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
+        }
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "messages": messages,
+                "commands": self.commands_json(),
+                "events": self.events_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
+                "statusline": self.statusline_registered(),
+            }),
+        )
     }
 
     fn handle_render_surface(
@@ -216,16 +549,24 @@ impl PluginWorker {
             height,
             focus.as_deref(),
         ) {
-            Ok(content) => match content_to_ui_node(content, "root") {
-                Some(node) => Response::ok(id, json!({ "node": node })),
-                None => Response::err(
-                    id,
-                    RpcError::new(
-                        ErrorCode::Unsupported,
-                        "surface content cannot be represented as a keyed tree",
+            Ok(content) => {
+                let content = match content {
+                    helix_js::Content::Ops(ops) => {
+                        helix_js::Content::Lines(helix_js::draw::rasterize(&ops, width, height))
+                    }
+                    other => other,
+                };
+                match content_to_ui_node(content, "root") {
+                    Some(node) => Response::ok(id, json!({ "node": node })),
+                    None => Response::err(
+                        id,
+                        RpcError::new(
+                            ErrorCode::Unsupported,
+                            "surface content cannot be represented as a keyed tree",
+                        ),
                     ),
-                ),
-            },
+                }
+            }
             Err(error) => {
                 Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()))
             }
@@ -265,17 +606,21 @@ impl PluginWorker {
         helix_js::clear_command_args(self.host.state());
         match outcome {
             Ok(handled) => {
-                self.host.pump_jobs().ok();
+                self.settle_async_promises();
                 let messages = take_messages_in(self.host.state());
-                let (keymaps, surfaces) = self.take_ui_effects();
+                let (keymaps, surfaces, actions) = self.take_ui_effects();
                 Response::ok(
                     id,
                     json!({
                         "handled": handled,
                         "messages": messages,
                         "commands": self.commands_json(),
+                        "events": self.events_json(),
                         "keymaps": keymaps,
                         "surfaces": surfaces,
+                        "actions": actions,
+                        "providers": self.providers_json(),
+                        "keymap_scopes": self.keymap_scopes_json(),
                         "statusline": self.statusline_registered(),
                     }),
                 )
@@ -286,6 +631,409 @@ impl PluginWorker {
         }
     }
 
+    fn handle_picker_action(
+        &mut self,
+        id: RequestId,
+        source: String,
+        payload: Vec<String>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        helix_js::picker::invoke_action_in(self.host.state(), &source, &payload);
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "messages": messages,
+                "commands": self.commands_json(),
+                "events": self.events_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
+                "statusline": self.statusline_registered(),
+            }),
+        )
+    }
+
+    fn handle_picker_preview(
+        &mut self,
+        id: RequestId,
+        source: String,
+        payload: Vec<String>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let preview = helix_js::picker::invoke_preview(self.host.state(), &source, &payload)
+            .map(|(path, line)| json!({ "path": path, "line": line }));
+        Response::ok(id, json!({ "preview": preview }))
+    }
+
+    fn handle_keymap_hint(
+        &mut self,
+        id: RequestId,
+        title: String,
+        mode: Option<String>,
+        prefix: Option<String>,
+        entries: Vec<Value>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let entries: Vec<helix_js::KeymapHintEntry> = entries
+            .iter()
+            .filter_map(|entry| {
+                let keys = entry.get("keys")?.as_str()?.to_string();
+                let doc = entry
+                    .get("doc")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let command = entry
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let owner = entry
+                    .get("owner")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let kind = match entry.get("kind").and_then(Value::as_str) {
+                    Some("node") => "node",
+                    Some("macro") => "macro",
+                    Some("sequence") => "sequence",
+                    _ => "command",
+                };
+                Some(helix_js::KeymapHintEntry {
+                    keys,
+                    doc,
+                    command,
+                    owner,
+                    kind,
+                })
+            })
+            .collect();
+        let hint = helix_js::keymap_hint_ctx_in(
+            self.host.state(),
+            &title,
+            mode.as_deref(),
+            prefix.as_deref(),
+            &entries,
+        );
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        let hint = match hint {
+            None => Value::Null,
+            Some(helix_js::KeymapHint::Hide) => json!({ "kind": "hide" }),
+            Some(helix_js::KeymapHint::Text { text, position }) => {
+                json!({ "kind": "text", "text": text, "position": position })
+            }
+        };
+        Response::ok(
+            id,
+            json!({
+                "hint": hint,
+                "messages": messages,
+                "commands": self.commands_json(),
+                "events": self.events_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
+                "statusline": self.statusline_registered(),
+                "keymap_hint": self.keymap_hint_registered(),
+            }),
+        )
+    }
+
+    fn handle_close_surface(&mut self, id: RequestId, surface_id: u64) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        if helix_js::popup_exists_in(self.host.state(), surface_id) {
+            if helix_js::panel_exists_in(self.host.state(), surface_id) {
+                helix_js::close_panel_state_in(self.host.state(), surface_id);
+            } else {
+                let _ = helix_js::close_popup_in(self.host.state(), surface_id);
+            }
+        }
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "ok": true,
+                "messages": messages,
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "statusline": self.statusline_registered(),
+            }),
+        )
+    }
+
+    fn handle_prompt_render(&mut self, id: RequestId, state: Value) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let width = state.get("width").and_then(Value::as_u64).unwrap_or(80) as u16;
+        let height = state.get("height").and_then(Value::as_u64).unwrap_or(24) as u16;
+        let text = |key: &str| state.get(key).and_then(Value::as_str).map(str::to_string);
+        let completions = state
+            .get("completions")
+            .and_then(Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| helix_js::prompt_render::PromptCompletion {
+                        text: entry
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        style: entry
+                            .get("style")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        doc: entry.get("doc").and_then(Value::as_str).map(str::to_string),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let selected = state
+            .get("selected")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        let prompt_state = helix_js::prompt_render::PromptRenderState {
+            prefix: text("prefix").unwrap_or_default(),
+            line: text("line").unwrap_or_default(),
+            cursor: state.get("cursor").and_then(Value::as_u64).unwrap_or(0) as u16,
+            suggestion: text("suggestion"),
+            doc: text("doc"),
+            completions,
+            selected,
+            width,
+            height,
+        };
+        let content = helix_js::prompt_render::render_prompt_in(
+            self.host.state(),
+            &prompt_state,
+            width,
+            height,
+        );
+        let content = content
+            .map(|content| protocol_content_json(content, width, height))
+            .unwrap_or(Value::Null);
+        Response::ok(id, json!({ "content": content }))
+    }
+
+    fn handle_picker_render(&mut self, id: RequestId, state: Value) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let width = state.get("width").and_then(Value::as_u64).unwrap_or(80) as u16;
+        let height = state.get("height").and_then(Value::as_u64).unwrap_or(24) as u16;
+        let text = |key: &str| state.get(key).and_then(Value::as_str).map(str::to_string);
+        let count = |key: &str| state.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
+        let picker_state = helix_js::picker_render::PickerRenderState {
+            title: text("title").unwrap_or_default(),
+            query: text("query").unwrap_or_default(),
+            prompt_cursor: count("prompt_cursor") as u16,
+            matched: count("matched"),
+            total: count("total"),
+            cursor: count("cursor"),
+            offset: count("offset"),
+            running: state
+                .get("running")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            preview: state
+                .get("preview")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            rows: state
+                .get("rows")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| {
+                            row.as_array()
+                                .map(|cells| {
+                                    cells
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let content = helix_js::picker_render::render_picker_in(
+            self.host.state(),
+            &picker_state,
+            width,
+            height,
+        );
+        let content = content
+            .map(|content| protocol_content_json(content, width, height))
+            .unwrap_or(Value::Null);
+        Response::ok(id, json!({ "content": content }))
+    }
+
+    fn handle_pane_mode(&mut self, id: RequestId, snapshot: Value) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        helix_js::cache_pane_mode(self.host.state(), &snapshot.to_string());
+        Response::ok(id, json!({ "ok": true }))
+    }
+
+    fn handle_surface_input(&mut self, id: RequestId, event: SurfaceInputEvent) -> Response {
+        match event {
+            SurfaceInputEvent::Key { event } => self.handle_ui_input(id, event),
+            SurfaceInputEvent::Paste {
+                surface_id,
+                target,
+                text,
+            } => self.handle_ui_paste(id, surface_id, target, text),
+            SurfaceInputEvent::Node {
+                surface_id,
+                target,
+                event,
+            } => {
+                if !self.initialized {
+                    return Response::err(
+                        id,
+                        RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+                    );
+                }
+                let key = if event == "press" {
+                    None
+                } else {
+                    Some(event.as_str())
+                };
+                match helix_js::dispatch_node_event(self.host.state(), surface_id, &target, key) {
+                    Ok(()) => {
+                        self.settle_async_promises();
+                        let messages = take_messages_in(self.host.state());
+                        let (keymaps, surfaces, actions) = self.take_ui_effects();
+                        Response::ok(
+                            id,
+                            json!({
+                                "ok": true,
+                                "messages": messages,
+                                "commands": self.commands_json(),
+                                "events": self.events_json(),
+                                "keymaps": keymaps,
+                                "surfaces": surfaces,
+                                "actions": actions,
+                                "providers": self.providers_json(),
+                                "keymap_scopes": self.keymap_scopes_json(),
+                                "statusline": self.statusline_registered(),
+                                "outcome": "handled",
+                            }),
+                        )
+                    }
+                    Err(error) => {
+                        Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()))
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_snapshot_delta(&mut self, id: RequestId, delta: SnapshotDelta) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let payload = delta.delta.to_string();
+        let st = self.host.state();
+        let published_kind = match delta.kind {
+            ResourceKind::Buffer => Some((helix_js::SnapshotKind::Buffers, {
+                helix_js::cache_buffers(st, &payload);
+            })),
+            ResourceKind::Diagnostics => Some((helix_js::SnapshotKind::Diagnostics, {
+                helix_js::cache_diagnostics(st, &payload);
+            })),
+            ResourceKind::Layout => {
+                helix_js::cache_layout(st, &payload);
+                None
+            }
+            ResourceKind::Config => {
+                helix_js::apply_plugin_overrides_in(st, &payload);
+                None
+            }
+            ResourceKind::Registry => {
+                return Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::Unsupported,
+                        "snapshot_delta Registry resources land in a later contract slice",
+                    ),
+                );
+            }
+        };
+        if let Some((kind, ())) = published_kind {
+            let current = helix_js::snapshot_published_revision_in(st, kind).unwrap_or(0);
+            if delta.base_revision != current {
+                return Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::StaleRevision,
+                        format!(
+                            "snapshot_delta base_revision {} != published revision {current}",
+                            delta.base_revision
+                        ),
+                    ),
+                );
+            }
+            helix_js::set_snapshot_published_in(st, kind, delta.revision);
+        }
+        Response::ok(
+            id,
+            json!({
+                "applied": true,
+                "kind": delta.kind,
+                "key": delta.key,
+                "revision": delta.revision,
+            }),
+        )
+    }
+
     fn handle_ui_input(&mut self, id: RequestId, event: helix_protocol::UiInputEvent) -> Response {
         if !self.initialized {
             return Response::err(
@@ -294,6 +1042,45 @@ impl PluginWorker {
             );
         }
         let ctx = empty_command_context();
+        // Native dialogs (`helix.dialog.*`) render and dispatch keys inside the
+        // worker; forward the key before generic popup routing.
+        let native_key = helix_js::PluginKey {
+            name: event.key.clone(),
+            shift: event.shift,
+            ctrl: event.ctrl,
+            alt: event.alt,
+        };
+        match helix_js::native_dialog_input_outcome_in(
+            self.host.state(),
+            event.surface_id,
+            &native_key,
+        ) {
+            Ok(Some(outcome)) => {
+                self.settle_async_promises();
+                let messages = take_messages_in(self.host.state());
+                let (keymaps, surfaces, actions) = self.take_ui_effects();
+                return Response::ok(
+                    id,
+                    json!({
+                        "ok": true,
+                        "messages": messages,
+                        "commands": self.commands_json(),
+                        "events": self.events_json(),
+                        "keymaps": keymaps,
+                        "surfaces": surfaces,
+                        "actions": actions,
+                        "providers": self.providers_json(),
+                        "keymap_scopes": self.keymap_scopes_json(),
+                        "statusline": self.statusline_registered(),
+                        "outcome": outcome,
+                    }),
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                return Response::err(id, RpcError::new(ErrorCode::ScriptError, error));
+            }
+        }
         // Real popup/panel surfaces registered in the worker route keys through
         // popup_key / node callbacks instead of the generic component-event hook.
         if helix_js::popup_exists_in(self.host.state(), event.surface_id) {
@@ -345,16 +1132,21 @@ impl PluginWorker {
                     }
                 }
             };
+            self.settle_async_promises();
             let messages = take_messages_in(self.host.state());
-            let (keymaps, surfaces) = self.take_ui_effects();
+            let (keymaps, surfaces, actions) = self.take_ui_effects();
             return Response::ok(
                 id,
                 json!({
                     "ok": true,
                     "messages": messages,
                     "commands": self.commands_json(),
+                    "events": self.events_json(),
                     "keymaps": keymaps,
                     "surfaces": surfaces,
+                    "actions": actions,
+                    "providers": self.providers_json(),
+                    "keymap_scopes": self.keymap_scopes_json(),
                     "statusline": self.statusline_registered(),
                     "outcome": outcome,
                 }),
@@ -381,16 +1173,21 @@ impl PluginWorker {
                         _ => "handled",
                     }
                 };
+                self.settle_async_promises();
                 let messages = take_messages_in(self.host.state());
-                let (keymaps, surfaces) = self.take_ui_effects();
+                let (keymaps, surfaces, actions) = self.take_ui_effects();
                 Response::ok(
                     id,
                     json!({
                         "ok": true,
                         "messages": messages,
                         "commands": self.commands_json(),
+                        "events": self.events_json(),
                         "keymaps": keymaps,
                         "surfaces": surfaces,
+                        "actions": actions,
+                        "providers": self.providers_json(),
+                        "keymap_scopes": self.keymap_scopes_json(),
                         "statusline": self.statusline_registered(),
                         "outcome": outcome,
                     }),
@@ -430,16 +1227,21 @@ impl PluginWorker {
         } else {
             "ignored"
         };
+        self.settle_async_promises();
         let messages = take_messages_in(self.host.state());
-        let (keymaps, surfaces) = self.take_ui_effects();
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
         Response::ok(
             id,
             json!({
                 "ok": true,
                 "messages": messages,
                 "commands": self.commands_json(),
+                "events": self.events_json(),
                 "keymaps": keymaps,
                 "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
                 "statusline": self.statusline_registered(),
                 "outcome": outcome,
             }),
@@ -455,18 +1257,45 @@ impl PluginWorker {
         }
         let ctx = empty_command_context();
         let extra = payload.as_str();
+        if name == "pane-mode-change" {
+            let mode = payload.as_str().unwrap_or("Normal");
+            helix_js::emit_pane_mode_change_in(self.host.state(), mode);
+            self.settle_async_promises();
+            let messages = take_messages_in(self.host.state());
+            let (keymaps, surfaces, actions) = self.take_ui_effects();
+            return Response::ok(
+                id,
+                json!({
+                    "ok": true,
+                    "messages": messages,
+                    "commands": self.commands_json(),
+                    "events": self.events_json(),
+                    "keymaps": keymaps,
+                    "surfaces": surfaces,
+                    "actions": actions,
+                    "providers": self.providers_json(),
+                    "keymap_scopes": self.keymap_scopes_json(),
+                    "statusline": self.statusline_registered(),
+                }),
+            );
+        }
         match self.host.emit_event(&name, &ctx, extra) {
             Ok(()) => {
+                self.settle_async_promises();
                 let messages = take_messages_in(self.host.state());
-                let (keymaps, surfaces) = self.take_ui_effects();
+                let (keymaps, surfaces, actions) = self.take_ui_effects();
                 Response::ok(
                     id,
                     json!({
                         "ok": true,
                         "messages": messages,
                         "commands": self.commands_json(),
+                        "events": self.events_json(),
                         "keymaps": keymaps,
                         "surfaces": surfaces,
+                        "actions": actions,
+                        "providers": self.providers_json(),
+                        "keymap_scopes": self.keymap_scopes_json(),
                         "statusline": self.statusline_registered(),
                     }),
                 )
@@ -653,6 +1482,30 @@ fn statusline_ctx_from_value(value: &Value) -> helix_js::StatuslineCtx {
         workspace_diagnostics_hint: count("workspace_diagnostics_hint"),
         spinner: text("spinner"),
         debug: text("debug"),
+    }
+}
+
+fn lines_content_json(lines: &[helix_js::StyledLine]) -> Value {
+    json!({
+        "kind": "lines",
+        "lines": lines.iter().map(|line| {
+            line.spans.iter().map(|span| {
+                json!({ "text": span.text, "style": span.style })
+            }).collect::<Vec<_>>()
+        }).collect::<Vec<_>>()
+    })
+}
+
+fn protocol_content_json(content: helix_js::Content, width: u16, height: u16) -> Value {
+    match content {
+        helix_js::Content::Lines(lines) => lines_content_json(&lines),
+        helix_js::Content::Ops(ops) => {
+            let lines = helix_js::draw::rasterize(&ops, width, height);
+            lines_content_json(&lines)
+        }
+        helix_js::Content::Tree(node) => {
+            json!({"kind": "node", "node": comp_node_to_ui(node, "root".to_string())})
+        }
     }
 }
 
@@ -871,6 +1724,11 @@ pub struct CapabilityBroker {
     snapshots: std::collections::HashMap<SnapshotKind, Value>,
     statusline: Option<Value>,
     keymap_bindings: Vec<KeymapBinding>,
+    subscriptions: Vec<Subscription>,
+    surface_decls: std::collections::HashMap<u64, SurfaceDecl>,
+    revisions: std::collections::HashMap<String, u64>,
+    pending_edits: Vec<EditProposal>,
+    logs: Vec<(LogLevel, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -922,6 +1780,11 @@ impl CapabilityBroker {
             snapshots: std::collections::HashMap::new(),
             statusline: None,
             keymap_bindings: Vec::new(),
+            subscriptions: Vec::new(),
+            surface_decls: std::collections::HashMap::new(),
+            revisions: std::collections::HashMap::new(),
+            pending_edits: Vec::new(),
+            logs: Vec::new(),
         }
     }
 
@@ -939,6 +1802,22 @@ impl CapabilityBroker {
 
     pub fn descriptor(&self) -> &PluginDescriptor {
         &self.plugin
+    }
+
+    pub fn subscriptions(&self) -> &[Subscription] {
+        &self.subscriptions
+    }
+
+    pub fn set_revision(&mut self, doc_id: impl Into<String>, revision: u64) {
+        self.revisions.insert(doc_id.into(), revision);
+    }
+
+    pub fn take_pending_edits(&mut self) -> Vec<EditProposal> {
+        std::mem::take(&mut self.pending_edits)
+    }
+
+    pub fn logs(&self) -> &[(LogLevel, String)] {
+        &self.logs
     }
 
     pub fn dispatch(&mut self, call: PluginCall) -> Result<Value, RpcError> {
@@ -1018,6 +1897,58 @@ impl CapabilityBroker {
                 "kind": kind,
                 "data": self.snapshots.get(&kind).cloned().unwrap_or(Value::Null),
             })),
+            PluginCall::Subscribe { subscriptions } => {
+                for subscription in subscriptions {
+                    if !self.subscriptions.contains(&subscription) {
+                        self.subscriptions.push(subscription);
+                    }
+                }
+                Ok(json!({ "subscribed": self.subscriptions.len() }))
+            }
+            PluginCall::Unsubscribe { subscriptions } => {
+                self.subscriptions
+                    .retain(|existing| !subscriptions.contains(existing));
+                Ok(json!({ "subscribed": self.subscriptions.len() }))
+            }
+            PluginCall::EditPropose { proposal } => {
+                let current = self.revisions.get(&proposal.doc_id).copied().unwrap_or(0);
+                ensure_edit_revision(&proposal, current)?;
+                let proposal_id = self.pending_edits.len() as u64;
+                self.pending_edits.push(proposal);
+                Ok(json!({ "queued": true, "proposal_id": proposal_id }))
+            }
+            PluginCall::SurfaceDeclare { surface } => {
+                if surface
+                    .title
+                    .as_deref()
+                    .is_some_and(|title| title.len() > 256)
+                {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        "surface.declare title exceeds 256 bytes",
+                    ));
+                }
+                self.surface_decls.insert(surface.surface_id, surface);
+                Ok(json!({ "declared": true }))
+            }
+            PluginCall::SurfaceUpdate { surface_id, tree } => {
+                let kind = self
+                    .surface_decls
+                    .get(&surface_id)
+                    .map(|decl| if decl.panel { 1 } else { 0 })
+                    .unwrap_or(0);
+                self.handle_ui_frame(kind, json!({ "surface_id": surface_id, "node": tree }))
+            }
+            PluginCall::Log { level, message } => {
+                if message.len() > 4096 {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        "log message exceeds 4096 bytes",
+                    ));
+                }
+                self.logs.push((level, message));
+                Ok(json!({ "logged": true }))
+            }
         }
     }
 
@@ -1113,6 +2044,184 @@ fn config_value_at(config: &Value, path: Option<&str>) -> Value {
         current = next;
     }
     current.clone()
+}
+
+/// Host-side handle to one plugin instance over either transport.
+///
+/// Both transports carry the same `HostCall` messages; `InProcess` runs the
+/// worker on the caller thread and cannot enforce a timeout or contain a hung
+/// loop (matching the contract: only `process` promises crash/timeout isolation).
+pub struct PluginHost {
+    backend: PluginHostBackend,
+}
+
+enum PluginHostBackend {
+    Process(IsolatedPluginHost),
+    InProcess(InProcessPluginHost),
+}
+
+impl PluginHost {
+    pub fn for_runtime(runtime: RuntimeKind, label: impl Into<String>) -> Self {
+        match runtime {
+            RuntimeKind::InProcess => Self {
+                backend: PluginHostBackend::InProcess(InProcessPluginHost::new(label)),
+            },
+            RuntimeKind::Process => Self {
+                backend: PluginHostBackend::Process(IsolatedPluginHost::spawn(label)),
+            },
+        }
+    }
+
+    pub fn request(&mut self, call: HostCall, timeout: Duration) -> Response {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.request(call, timeout),
+            PluginHostBackend::InProcess(host) => host.request(call, timeout),
+        }
+    }
+
+    pub fn init(&mut self, plugin: PluginDescriptor, config: Value, timeout: Duration) -> Response {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.init(plugin, config, timeout),
+            PluginHostBackend::InProcess(host) => host.init(plugin, config, timeout),
+        }
+    }
+
+    pub fn command(
+        &mut self,
+        name: impl Into<String>,
+        args: Vec<String>,
+        context: Value,
+        timeout: Duration,
+    ) -> Response {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.command(name, args, context, timeout),
+            PluginHostBackend::InProcess(host) => host.command(name, args, context, timeout),
+        }
+    }
+
+    pub fn event(
+        &mut self,
+        name: impl Into<String>,
+        payload: Value,
+        timeout: Duration,
+    ) -> Response {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.event(name, payload, timeout),
+            PluginHostBackend::InProcess(host) => host.event(name, payload, timeout),
+        }
+    }
+
+    pub fn deactivate(&mut self, timeout: Duration) -> Response {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.deactivate(timeout),
+            PluginHostBackend::InProcess(host) => host.deactivate(timeout),
+        }
+    }
+}
+
+/// Synchronous in-process transport: same messages as the worker thread, no IPC.
+pub struct InProcessPluginHost {
+    next_id: RequestId,
+    worker: PluginWorker,
+    alive: bool,
+}
+
+impl InProcessPluginHost {
+    pub fn new(_label: impl Into<String>) -> Self {
+        Self {
+            next_id: 1,
+            worker: PluginWorker::new(),
+            alive: true,
+        }
+    }
+
+    pub fn request(&mut self, call: HostCall, timeout: Duration) -> Response {
+        let _ = timeout;
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        if !self.alive {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin host is not running"),
+            );
+        }
+        let worker = &mut self.worker;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            worker.handle(HostRequest::new(id, call))
+        }));
+        match result {
+            Ok((response, stop)) => {
+                if stop {
+                    self.alive = false;
+                }
+                response
+            }
+            Err(_) => {
+                self.alive = false;
+                Response::err(
+                    id,
+                    RpcError::new(ErrorCode::ScriptError, "plugin panicked in-process"),
+                )
+            }
+        }
+    }
+
+    pub fn init(&mut self, plugin: PluginDescriptor, config: Value, timeout: Duration) -> Response {
+        self.request(
+            HostCall::Init {
+                protocol_version: PROTOCOL_VERSION,
+                plugin,
+                config,
+            },
+            timeout,
+        )
+    }
+
+    pub fn activate(
+        &mut self,
+        reason: helix_protocol::ActivationReason,
+        timeout: Duration,
+    ) -> Response {
+        self.request(HostCall::Activate { reason }, timeout)
+    }
+
+    pub fn command(
+        &mut self,
+        name: impl Into<String>,
+        args: Vec<String>,
+        context: Value,
+        timeout: Duration,
+    ) -> Response {
+        self.request(
+            HostCall::Command {
+                name: name.into(),
+                args,
+                context,
+            },
+            timeout,
+        )
+    }
+
+    pub fn event(
+        &mut self,
+        name: impl Into<String>,
+        payload: Value,
+        timeout: Duration,
+    ) -> Response {
+        self.request(
+            HostCall::Event {
+                name: name.into(),
+                payload,
+            },
+            timeout,
+        )
+    }
+
+    pub fn deactivate(&mut self, timeout: Duration) -> Response {
+        let response = self.request(HostCall::Deactivate { timeout_ms: 2000 }, timeout);
+        self.alive = false;
+        response
+    }
 }
 
 /// Main-thread handle to an isolated plugin worker thread.
@@ -2183,5 +3292,891 @@ mod tests {
             })
             .unwrap();
         assert_eq!(result["data"][0]["path"], "a");
+    }
+
+    #[test]
+    fn capability_denied_on_unified_path() {
+        let mut broker = CapabilityBroker::new(descriptor_with(Default::default()));
+        let denied = broker
+            .dispatch(PluginCall::FsRead {
+                path: "/etc/passwd".into(),
+            })
+            .unwrap_err();
+        assert_eq!(denied.code, ErrorCode::CapabilityDenied);
+        let denied = broker
+            .dispatch(PluginCall::ProcessRun {
+                argv: vec!["false".into()],
+                cwd: None,
+            })
+            .unwrap_err();
+        assert_eq!(denied.code, ErrorCode::CapabilityDenied);
+
+        let mut allowed = CapabilityBroker::new(descriptor_with(helix_protocol::PermissionSet {
+            fs_read: true,
+            ..Default::default()
+        }));
+        let error = allowed
+            .dispatch(PluginCall::FsRead {
+                path: "/definitely/not/here".into(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+    }
+
+    #[test]
+    fn stale_edit_proposal_is_rejected_without_queueing() {
+        let mut broker = CapabilityBroker::new(descriptor());
+        broker.set_revision("doc-1", 4);
+        let proposal = EditProposal {
+            doc_id: "doc-1".into(),
+            base_revision: 3,
+            edits: vec![helix_protocol::TextEdit {
+                range: helix_protocol::EditRange {
+                    start_row: 0,
+                    start_col: 0,
+                    end_row: 0,
+                    end_col: 0,
+                },
+                text: "x".into(),
+            }],
+            metadata: None,
+        };
+        let error = broker
+            .dispatch(PluginCall::EditPropose {
+                proposal: proposal.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::StaleRevision);
+        assert!(broker.take_pending_edits().is_empty());
+
+        let mut fresh = proposal;
+        fresh.base_revision = 4;
+        let result = broker
+            .dispatch(PluginCall::EditPropose {
+                proposal: fresh.clone(),
+            })
+            .unwrap();
+        assert_eq!(result["queued"], true);
+        assert_eq!(broker.take_pending_edits(), vec![fresh]);
+    }
+
+    #[test]
+    fn v2_subscribe_log_and_surface_update_dispatch() {
+        let mut broker = CapabilityBroker::new(descriptor());
+        let sub = Subscription {
+            kind: helix_protocol::ResourceKind::Buffer,
+            key: "doc-1".into(),
+        };
+        let result = broker
+            .dispatch(PluginCall::Subscribe {
+                subscriptions: vec![sub.clone()],
+            })
+            .unwrap();
+        assert_eq!(result["subscribed"], 1);
+        assert_eq!(broker.subscriptions(), std::slice::from_ref(&sub));
+        broker
+            .dispatch(PluginCall::Unsubscribe {
+                subscriptions: vec![sub],
+            })
+            .unwrap();
+        assert!(broker.subscriptions().is_empty());
+
+        let surface = SurfaceDecl {
+            surface_id: 3,
+            panel: true,
+            focusable: true,
+            title: Some("Demo".into()),
+        };
+        let result = broker
+            .dispatch(PluginCall::SurfaceDeclare { surface })
+            .unwrap();
+        assert_eq!(result["declared"], true);
+        let tree = UiNode::new(
+            "root",
+            UiNodeKind::Text {
+                text: "hi".into(),
+                style: None,
+            },
+        );
+        let batch = broker
+            .dispatch(PluginCall::SurfaceUpdate {
+                surface_id: 3,
+                tree,
+            })
+            .unwrap();
+        assert_eq!(batch["surface_id"], 3);
+        assert!(batch["patches"].as_array().is_some_and(|p| !p.is_empty()));
+
+        let result = broker
+            .dispatch(PluginCall::Log {
+                level: LogLevel::Warn,
+                message: "hello".into(),
+            })
+            .unwrap();
+        assert_eq!(result["logged"], true);
+        assert_eq!(broker.logs()[0].1, "hello");
+        let error = broker
+            .dispatch(PluginCall::Log {
+                level: LogLevel::Info,
+                message: "x".repeat(5000),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams);
+    }
+
+    #[test]
+    fn unified_transport_parity_inprocess_and_process() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "parity");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"helix.register_command("ping", () => helix.echo("pong"));"#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.command("ping", Vec::new(), json!({}), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("result");
+            assert_eq!(result["handled"], true, "{runtime:?}");
+            assert_eq!(result["messages"], json!(["pong"]), "{runtime:?}");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn unified_timeout_marks_instance_dead() {
+        let mut host = PluginHost::for_runtime(RuntimeKind::Process, "slow-unified");
+        let mut plugin = descriptor();
+        plugin.permissions.process = true;
+        let resp = host.init(
+            plugin,
+            json!({
+                "script": r#"helix.register_command("slow", () => { helix.run("sleep 0.2"); });"#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = host.command("slow", Vec::new(), json!({}), Duration::from_millis(30));
+        assert_eq!(resp.error.expect("timeout").code, ErrorCode::Timeout);
+        let after = host.command("slow", Vec::new(), json!({}), Duration::from_millis(30));
+        assert_eq!(
+            after.error.expect("not running").code,
+            ErrorCode::NotRunning
+        );
+    }
+
+    #[test]
+    fn surface_input_and_snapshot_delta_dispatch_through_unified_messages() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "v2-input");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        helix.register_command("open", () => {
+                            helix.open_popup({
+                                width: 20,
+                                height: 3,
+                                render: () => helix.el("button", "Go", {
+                                    id: "go",
+                                    onPress: () => helix.echo("PRESSED"),
+                                }),
+                                onKey: (key) => {
+                                    helix.echo("KEY:" + key.name);
+                                    return key.name === "x" ? "handled" : "ignore";
+                                },
+                            });
+                        });
+                        helix.register_command("buffers", () => helix.echo(JSON.stringify(helix.buffer.list())));
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("open result");
+            let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id: id,
+                            target: None,
+                            key: "x".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("key result");
+            assert_eq!(result["outcome"], "handled", "{runtime:?}");
+            assert_eq!(result["messages"], json!(["KEY:x"]), "{runtime:?}");
+
+            let resp = host.request(
+                HostCall::RenderSurface {
+                    surface_id: id,
+                    width: 20,
+                    height: 3,
+                    focus: Some("go".into()),
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Node {
+                        surface_id: id,
+                        target: "go".into(),
+                        event: "press".into(),
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            assert_eq!(
+                resp.result.expect("node result")["messages"],
+                json!(["PRESSED"]),
+                "{runtime:?}"
+            );
+
+            let payload = json!({
+                "current": 0,
+                "buffers": [{"id": 1, "path": "/tmp/a.txt", "name": "a.txt", "dirty": false, "language": "rust"}]
+            });
+            let resp = host.request(
+                HostCall::SnapshotDelta {
+                    delta: SnapshotDelta {
+                        kind: ResourceKind::Buffer,
+                        key: "main".into(),
+                        base_revision: 0,
+                        revision: 1,
+                        delta: payload,
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.command("buffers", Vec::new(), json!({}), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let messages = resp.result.expect("buffers result")["messages"].to_string();
+            assert!(messages.contains("a.txt"), "{runtime:?}: {messages}");
+
+            let resp = host.request(
+                HostCall::SnapshotDelta {
+                    delta: SnapshotDelta {
+                        kind: ResourceKind::Buffer,
+                        key: "main".into(),
+                        base_revision: 0,
+                        revision: 2,
+                        delta: json!({}),
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert_eq!(
+                resp.error.expect("stale error").code,
+                ErrorCode::StaleRevision,
+                "{runtime:?}"
+            );
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn declarative_sdk_define_plugin_runs_on_both_transports() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-demo");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        definePlugin({
+                            name: "sdk-demo",
+                            state: { count: 0 },
+                            commands: {
+                                ping: { doc: "ping", run: (state) => [{ type: "echo", text: "pong:" + state.count }] },
+                                open: (state) => [{ type: "open_surface", key: "main" }],
+                            },
+                            surfaces: {
+                                main: {
+                                    kind: "popup",
+                                    options: { width: 20, height: 3 },
+                                    render: (state) => ({
+                                        type: "col",
+                                        key: "root",
+                                        children: [
+                                            { type: "text", key: "t", text: "items:" + state.count },
+                                            { type: "button", key: "go", label: "Go", onPress: (s) => { s.count += 1; return [{ type: "echo", text: "pressed:" + s.count }]; } },
+                                        ],
+                                    }),
+                                    onInput: (key, state) => {
+                                        if (key.name === "q") return { outcome: "close" };
+                                        return { outcome: "pass" };
+                                    },
+                                },
+                            },
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("ping", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("ping result");
+            assert_eq!(result["messages"], json!(["pong:0"]), "{runtime:?}");
+
+            let result = host
+                .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("open result");
+            let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
+            let resp = host.request(
+                HostCall::RenderSurface {
+                    surface_id: id,
+                    width: 20,
+                    height: 3,
+                    focus: Some("go".into()),
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let node = resp.result.expect("render result")["node"].clone();
+            let texts = node["children"][0]["text"].as_str().unwrap_or("");
+            assert_eq!(texts, "items:0", "{runtime:?}: {node}");
+
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Node {
+                        surface_id: id,
+                        target: "go".into(),
+                        event: "press".into(),
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            assert_eq!(
+                resp.result.expect("node result")["messages"],
+                json!(["pressed:1"]),
+                "{runtime:?}"
+            );
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id: id,
+                            target: None,
+                            key: "q".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            assert_eq!(
+                resp.result.expect("key result")["outcome"],
+                "close",
+                "{runtime:?}"
+            );
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn declarative_sdk_prompt_and_confirm_dialogs() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-dialog");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        const plugin = definePlugin({
+                            name: "sdk-dialog",
+                            state: {},
+                            commands: {
+                                ask: (state, ctx, p) => {
+                                    p.prompt({
+                                        title: "Name",
+                                        value: "old",
+                                        onSubmit: (value) => [{ type: "echo", text: "submitted:" + value }],
+                                        onCancel: () => [{ type: "echo", text: "cancelled" }],
+                                    });
+                                },
+                                confirm: (state, ctx, p) => {
+                                    p.confirm({
+                                        message: "Proceed?",
+                                        onConfirm: () => [{ type: "echo", text: "confirmed" }],
+                                        onCancel: () => [{ type: "echo", text: "aborted" }],
+                                    });
+                                },
+                            },
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("ask", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("ask result");
+            let id = result["surfaces"][0]["id"].as_u64().expect("prompt id");
+            let resp = host.request(
+                HostCall::RenderSurface {
+                    surface_id: id,
+                    width: 60,
+                    height: 3,
+                    focus: Some("prompt-input".into()),
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id: id,
+                            target: Some("prompt-input".into()),
+                            key: "a".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id: id,
+                            target: Some("prompt-input".into()),
+                            key: "Enter".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let messages = resp.result.expect("prompt submit result")["messages"].to_string();
+            assert!(
+                messages.contains("submitted:olda"),
+                "{runtime:?}: {messages}"
+            );
+
+            let result = host
+                .command("confirm", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("confirm result");
+            let confirm_id = result["surfaces"][0]["id"].as_u64().expect("confirm id");
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id: confirm_id,
+                            target: None,
+                            key: "y".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let messages = resp.result.expect("confirm result")["messages"].to_string();
+            assert!(messages.contains("confirmed"), "{runtime:?}: {messages}");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn declarative_sdk_reads_pushed_buffer_snapshots_on_both_transports() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-snapshot");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        definePlugin({
+                            name: "sdk-snapshot",
+                            commands: {
+                                list: (state, ctx, plugin) => [
+                                    { type: "echo", text: plugin.path.name("/tmp/demo.txt") + ":" + plugin.buffers().map((b) => b.name).join(",") },
+                                ],
+                            },
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.request(
+                HostCall::SnapshotDelta {
+                    delta: SnapshotDelta {
+                        kind: ResourceKind::Buffer,
+                        key: "default".into(),
+                        base_revision: 0,
+                        revision: 1,
+                        delta: json!({
+                            "current": 0,
+                            "buffers": [
+                                {"id": 1, "path": "/tmp/a.txt", "name": "a.txt", "dirty": false, "language": "rust"},
+                                {"id": 2, "path": "/tmp/b.txt", "name": "b.txt", "dirty": false, "language": "rust"},
+                            ]
+                        }),
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("list", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("list result");
+            assert_eq!(
+                result["messages"],
+                json!(["demo.txt:a.txt,b.txt"]),
+                "{runtime:?}"
+            );
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn declarative_sdk_fs_and_process_helpers_follow_manifest_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sdk.txt");
+        let file_json = serde_json::to_string(file.to_string_lossy().as_ref()).unwrap();
+        let dir_json = serde_json::to_string(dir.path().to_string_lossy().as_ref()).unwrap();
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-fs");
+            let mut plugin = descriptor();
+            plugin.permissions.fs_read = true;
+            plugin.permissions.fs_write = true;
+            plugin.permissions.process = true;
+            let script = format!(
+                r#"
+                    definePlugin({{
+                        name: "sdk-fs",
+                        commands: {{
+                            roundtrip: (state, ctx, plugin) => {{
+                                plugin.fs.writeFile({file_json}, "hello");
+                                const text = plugin.fs.readFile({file_json});
+                                const names = plugin.fs.readDir({dir_json}).map((entry) => entry.name).join(",");
+                                const out = plugin.process.run("printf ok").trim();
+                                return [{{ type: "echo", text: text + ":" + names + ":" + out }}];
+                            }},
+                        }},
+                    }});
+                "#
+            );
+            let resp = host.init(plugin, json!({ "script": script }), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("roundtrip", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("roundtrip result");
+            assert_eq!(
+                result["messages"],
+                json!(["hello:sdk.txt:ok"]),
+                "{runtime:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn declarative_sdk_reads_layout_and_icons_on_both_transports() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-layout");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        definePlugin({
+                            name: "sdk-layout",
+                            commands: {
+                                probe: (state, ctx, plugin) => {
+                                    const layout = plugin.layout();
+                                    const kind = layout && layout.kind ? layout.kind : "none";
+                                    const file = plugin.icons.file("x.rs");
+                                    const dir = plugin.icons.dir(true);
+                                    return [{ type: "echo", text: kind + ":" + (!!file) + ":" + (!!dir) }];
+                                },
+                            },
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.request(
+                HostCall::SnapshotDelta {
+                    delta: SnapshotDelta {
+                        kind: ResourceKind::Layout,
+                        key: "default".into(),
+                        base_revision: 0,
+                        revision: 1,
+                        delta: json!({"kind": "leaf", "panes": []}),
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("probe", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("probe result");
+            assert_eq!(result["messages"], json!(["leaf:true:true"]), "{runtime:?}");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn declarative_sdk_supports_multiple_surface_instances() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-multi");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        definePlugin({
+                            name: "sdk-multi",
+                            commands: {
+                                open: (state, ctx, plugin) => {
+                                    plugin.openSurface("box", { state: { label: "one" } });
+                                    plugin.openSurface("box", { state: { label: "two" } });
+                                },
+                            },
+                            surfaces: {
+                                box: {
+                                    kind: "popup",
+                                    options: { width: 20, height: 3 },
+                                    render: (state, plugin, view) => ({
+                                        type: "text",
+                                        key: "t",
+                                        text: state.label + ":" + (view.width || 0),
+                                    }),
+                                },
+                            },
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("open result");
+            let surfaces = result["surfaces"].as_array().expect("surfaces");
+            assert_eq!(surfaces.len(), 2, "{runtime:?}: {surfaces:?}");
+            let mut texts = Vec::new();
+            for surface in surfaces {
+                let id = surface["id"].as_u64().expect("surface id");
+                let resp = host.request(
+                    HostCall::RenderSurface {
+                        surface_id: id,
+                        width: 20,
+                        height: 3,
+                        focus: None,
+                    },
+                    Duration::from_secs(5),
+                );
+                assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+                let node = resp.result.expect("render result")["node"].clone();
+                texts.push(node["text"].as_str().unwrap_or("").to_string());
+            }
+            texts.sort();
+            assert_eq!(texts, vec!["one:20", "two:20"], "{runtime:?}");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn worker_draw_ops_render_to_keyed_node_on_both_transports() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "draw-demo");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        helix.register_command("draw", () => {
+                            helix.open_popup({
+                                width: 20,
+                                height: 3,
+                                render: () => {
+                                    helix.draw.text(0, 0, "drawn-line", {});
+                                    return helix.draw.done();
+                                },
+                            });
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("draw", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("draw result");
+            let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
+            let resp = host.request(
+                HostCall::RenderSurface {
+                    surface_id: id,
+                    width: 20,
+                    height: 3,
+                    focus: None,
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let node = resp.result.expect("render result")["node"].clone();
+            assert!(
+                node["children"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("drawn-line")))),
+                "{runtime:?}: {node}"
+            );
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn worker_runs_repo_statusline_plugin() {
+        let script = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../plugins/statusline/plugin.js"
+        ))
+        .expect("repo statusline plugin");
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "statusline");
+            let mut plugin = descriptor();
+            plugin.name = "statusline".into();
+            plugin.permissions.process = true;
+            plugin.permissions.fs_read = true;
+            let resp = host.init(plugin, json!({ "script": script }), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("init result");
+            assert_eq!(result["statusline"], true, "{runtime:?}: {result}");
+            let resp = host.request(
+                HostCall::Statusline {
+                    context: json!({
+                        "mode": "normal",
+                        "path": "/tmp/a.rs",
+                        "cursor": {"row": 0, "col": 0},
+                        "total_lines": 10,
+                    }),
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("statusline result");
+            let text = serde_json::to_string(&result).unwrap();
+            assert!(text.contains("NORMAL"), "{runtime:?}: {result}");
+            assert!(text.contains("a.rs"), "{runtime:?}: {result}");
+            assert_eq!(result["replace"], true, "{runtime:?}: {result}");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn worker_runs_repo_filetree_plugin_vertical_slice() {
+        let script = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../plugins/filetree/plugin.js"
+        ))
+        .expect("repo filetree plugin");
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "filetree");
+            let mut plugin = descriptor();
+            plugin.name = "filetree".into();
+            plugin.permissions.fs_read = true;
+            plugin.permissions.fs_write = true;
+            plugin.permissions.process = true;
+            let resp = host.init(plugin, json!({ "script": script }), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("init result");
+            let commands = result["commands"].as_array().expect("commands");
+            assert!(
+                commands
+                    .iter()
+                    .any(|command| command["name"].as_str() == Some("filetree")),
+                "{runtime:?}: {commands:?}"
+            );
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join("hello.txt"), "hello").unwrap();
+            let resp = host.command(
+                "filetree-open",
+                vec![root.path().to_string_lossy().into_owned()],
+                json!({}),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("command result");
+            let surfaces = result["surfaces"].as_array().expect("surfaces");
+            if surfaces.is_empty() {
+                // open_panel failed (for example an unresolvable root) — record why
+                panic!("{runtime:?}: filetree opened no surface: {result}");
+            }
+            let surface_id = surfaces[0]["id"].as_u64().expect("surface id");
+            let resp = host.request(
+                HostCall::RenderSurface {
+                    surface_id,
+                    width: 48,
+                    height: 12,
+                    focus: None,
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let node = resp.result.expect("render result")["node"].clone();
+            assert!(
+                node["children"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty()),
+                "{runtime:?}: rendered tree empty: {node}"
+            );
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id,
+                            target: None,
+                            key: "j".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            host.deactivate(Duration::from_secs(5));
+        }
     }
 }

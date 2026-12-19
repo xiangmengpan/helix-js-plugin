@@ -1095,10 +1095,11 @@ impl EditorView {
             .as_deref()
             .map(|h| h.state_rc().clone())
             .or_else(|| crate::session_host::get(cxt.editor));
-        cxt.editor.autoinfo = self
+        let sticky_info = self
             .keymaps
             .sticky()
-            .and_then(|node| node.hint_info(hint_host.as_deref()));
+            .and_then(|node| node.hint_info(hint_host.as_deref(), cxt.editor));
+        cxt.editor.autoinfo = sticky_info;
         let frecency = crate::frecency::handle(cxt.editor);
 
         let mut execute_command = |command: &commands::MappableCommand| {
@@ -1134,7 +1135,10 @@ impl EditorView {
                 execute_command(command);
             }
             KeymapResult::Pending(node) => {
-                cxt.editor.autoinfo = self.keymaps.hint_info_for(hint_host.as_deref(), mode, node)
+                let pending_info =
+                    self.keymaps
+                        .hint_info_for(hint_host.as_deref(), cxt.editor, mode, node);
+                cxt.editor.autoinfo = pending_info;
             }
             KeymapResult::MatchedSequence(commands) => {
                 crate::frecency::record_sequence_in(&frecency, &self.pseudo_pending, event);

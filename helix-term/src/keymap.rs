@@ -64,8 +64,12 @@ impl KeyTrieNode {
     ///
     /// `None` = **不画**（两种来源：JS 显式 `{hide: true}`；或当前模式没有键位条目）。
     /// 无回调/回调返回 null ⇒ 内置 Info（英文 doc 兜底）。
-    pub fn hint_info(&self, st: Option<&helix_js::host::HostState>) -> Option<Info> {
-        match st.and_then(|st| helix_js::keymap_hint_in(st, &self.name, &self.entries())) {
+    pub fn hint_info(
+        &self,
+        st: Option<&helix_js::host::HostState>,
+        editor: &helix_view::Editor,
+    ) -> Option<Info> {
+        match keymap_hint_for_pairs(editor, st, &self.name, &self.entries()) {
             Some(helix_js::KeymapHint::Hide) => None,
             Some(helix_js::KeymapHint::Text { text, position }) => {
                 let width = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as u16;
@@ -124,6 +128,52 @@ impl KeyTrieNode {
             })
             .collect()
     }
+}
+
+/// Resolve a keymap prefix hint from the in-process host hook when present,
+/// otherwise from a protocol runtime that advertised a keymap hint hook.
+pub(crate) fn resolve_keymap_hint(
+    editor: &helix_view::Editor,
+    st: Option<&helix_js::host::HostState>,
+    title: &str,
+    mode: Option<&str>,
+    prefix: Option<&str>,
+    entries: &[helix_js::KeymapHintEntry],
+) -> Option<helix_js::KeymapHint> {
+    if let Some(st) = st {
+        if helix_js::keymap_hint_registered_in(st) {
+            return helix_js::keymap_hint_ctx_in(st, title, mode, prefix, entries);
+        }
+    }
+    crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+        plugins.query_keymap_hint(
+            title,
+            mode,
+            prefix,
+            entries,
+            st,
+            std::time::Duration::from_millis(250),
+        )
+    })
+}
+
+pub(crate) fn keymap_hint_for_pairs(
+    editor: &helix_view::Editor,
+    st: Option<&helix_js::host::HostState>,
+    title: &str,
+    entries: &[(String, String)],
+) -> Option<helix_js::KeymapHint> {
+    let entries: Vec<helix_js::KeymapHintEntry> = entries
+        .iter()
+        .map(|(keys, doc)| helix_js::KeymapHintEntry {
+            keys: keys.clone(),
+            doc: doc.clone(),
+            command: None,
+            owner: None,
+            kind: "command",
+        })
+        .collect();
+    resolve_keymap_hint(editor, st, title, None, None, &entries)
 }
 
 /// JS 位置字符串 → InfoPosition(未知值回退右下角)
@@ -709,6 +759,7 @@ impl Keymaps {
     pub fn hint_info_for(
         &self,
         st: Option<&helix_js::host::HostState>,
+        editor: &helix_view::Editor,
         mode: Mode,
         node: &KeyTrieNode,
     ) -> Option<Info> {
@@ -721,15 +772,14 @@ impl Keymaps {
         };
         let mode_label = mode.to_string();
         let prefix_label = hint_prefix_label(&prefix);
-        match st.and_then(|st| {
-            helix_js::keymap_hint_ctx_in(
-                st,
-                &title,
-                Some(&mode_label),
-                Some(&prefix_label),
-                &entries,
-            )
-        }) {
+        match resolve_keymap_hint(
+            editor,
+            st,
+            &title,
+            Some(&mode_label),
+            Some(&prefix_label),
+            &entries,
+        ) {
             Some(helix_js::KeymapHint::Hide) => None,
             Some(helix_js::KeymapHint::Text { text, position }) => {
                 let width = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as u16;

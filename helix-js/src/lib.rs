@@ -1,5 +1,8 @@
 //! JavaScript plugin runtime for the Helix editor (PoC).
 
+/// Declarative contract-v2 SDK prelude prepended to worker/contract plugin scripts.
+pub const DECLARATIVE_SDK_PRELUDE: &str = include_str!("sdk_prelude.js");
+
 pub mod api;
 mod command_api;
 mod commands;
@@ -56,7 +59,10 @@ pub mod setup;
 pub mod watch;
 
 pub use commands::*;
-pub use dialog::{native_dialog_content, native_dialog_ids, native_dialog_key, DialogKey};
+pub use dialog::{
+    is_native_dialog_in, native_dialog_content, native_dialog_ids, native_dialog_input_outcome_in,
+    native_dialog_key, DialogKey,
+};
 pub use icons::*;
 pub use input::{
     dispatch_input_key, dispatch_input_paste, input_edit, with_input_states, InputState,
@@ -75,11 +81,12 @@ pub use state::{
     cache_active_scope, cache_buffers, cache_configs, cache_diagnostics, cache_input_badges,
     cache_layout, cache_pane_mode, cache_panes, cache_plugin_overrides, cache_windows,
     clear_command_args, config_schemas, configs_json, mark_snapshot_read_in, plugin_overrides_json,
-    register_component_state, seed_config_schema, set_command_args, set_key_frecency_source_in,
-    set_layouts_dir, set_picker_state_in, set_plugin_roots, set_runtime_dirs,
-    set_snapshot_published_in, set_term_wake_in, set_viewport_in, snapshot_published_revision_in,
-    snapshot_stats_in, snapshot_wanted_in, statusline_replaces, statusline_zones, take_messages_in,
-    take_ui_requests_in, unregister_component_state,
+    push_ui_request_in, register_component_state, seed_config_schema, set_command_args,
+    set_key_frecency_source_in, set_layouts_dir, set_picker_state_in, set_plugin_roots,
+    set_remote_terminal_in, set_runtime_dirs, set_snapshot_published_in, set_term_wake_in,
+    set_viewport_in, snapshot_published_revision_in, snapshot_stats_in, snapshot_wanted_in,
+    statusline_replaces, statusline_zones, take_messages_in, take_ui_requests_in,
+    unregister_component_state,
 };
 // 插件配置合并(纯函数):schema 注册表 + 已缓存用户覆盖 → 合并 JSON。
 // 插件 load/reload 之后必须重建一次(见 helix-term `refresh_plugin_configs`)。
@@ -99,6 +106,33 @@ pub fn refresh_plugin_configs_in(st: &host::HostState) -> Vec<String> {
     config::rebuild_and_cache(st)
 }
 
+/// Replace user `[plugins]` overrides for an explicit host and rebuild merged
+/// plugin configs. Used by the protocol runtime when Config snapshots arrive.
+pub fn apply_plugin_overrides_in(st: &host::HostState, json: &str) -> Vec<String> {
+    state::cache_plugin_overrides(st, json);
+    config::rebuild_and_cache(st)
+}
+
+/// Snapshot the host's plugin roots for seeding a protocol worker.
+pub fn plugin_roots_snapshot_in(st: &host::HostState) -> Vec<std::path::PathBuf> {
+    state::plugin_roots_snapshot_in(st)
+}
+
+/// Snapshot the host's runtime dirs for seeding a protocol worker.
+pub fn runtime_dirs_snapshot_in(st: &host::HostState) -> Vec<std::path::PathBuf> {
+    state::runtime_dirs_snapshot_in(st)
+}
+
+/// Snapshot the host's config dir for seeding a protocol worker.
+pub fn config_dir_snapshot_in(st: &host::HostState) -> Option<std::path::PathBuf> {
+    state::config_dir_snapshot_in(st)
+}
+
+/// Snapshot the host viewport `(width, height)` for seeding a protocol worker.
+pub fn viewport_snapshot_in(st: &host::HostState) -> (u16, u16) {
+    state::viewport_in(st)
+}
+
 /// 旧隐式入口（测试用）。
 #[cfg(test)]
 pub fn refresh_plugin_configs_or_init() -> Vec<String> {
@@ -114,8 +148,8 @@ pub fn refresh_plugin_configs_or_init() -> Vec<String> {
 // 把 lib.rs 从**第一个** `#[cfg(test)]` 处截断来跳过测试代码,这里放一个就等于把注册表清零
 // (本轮亲手踩过:members=0,报成"d.ts 多出一堆")。
 pub use permissions::{
-    decide as decide_permission, decisions as permission_decisions, manifests as plugin_manifests,
-    pending as pending_permissions, with_user_context,
+    decide as decide_permission, decisions as permission_decisions, load_permissions,
+    manifests as plugin_manifests, pending as pending_permissions, with_user_context,
 };
 
 /// Host-authoritative permission seed for isolated plugin workers.
@@ -193,6 +227,11 @@ pub(crate) fn build_engine(engine: &mut Context) {
         .register_global_property(JsString::from("helix"), helix, attr)
         .expect("register helix object");
     api::register_globals(engine);
+    engine
+        .eval(boa_engine::Source::from_bytes(
+            crate::DECLARATIVE_SDK_PRELUDE,
+        ))
+        .expect("declarative SDK prelude evaluates");
 }
 
 // ── 单元测试兼容重导出（`#[cfg(test)]`；生产 API 不提供隐式宿主入口）────────────────

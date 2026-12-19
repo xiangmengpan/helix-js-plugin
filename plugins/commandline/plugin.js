@@ -10,20 +10,25 @@
 
 let renderer_on = false;
 
-helix.plugin("commandline", {
-  deps: [],
-  version: "0.1",
-  schema_version: 1,
-  onUnload: () => {
-    if (renderer_on) guard(() => helix.set_prompt_render(null));
-    renderer_on = false;
-  },
-});
+let PLUGIN = null;
 
-helix.define_config("commandline", {
+
+const SETTINGS = {
   max_rows: { type: "number", default: 8, doc: "Maximum number of completion rows." },
   show_docs: { type: "boolean", default: true, doc: "Show the first-line doc for commands/completions." },
-});
+};
+
+if (typeof definePlugin === "function") {
+  PLUGIN = definePlugin({
+    name: "commandline",
+    deps: [],
+    settings: SETTINGS,
+    onUnload: () => {
+      if (renderer_on) guard(() => PLUGIN.setPromptRender(null));
+      renderer_on = false;
+    },
+  });
+};
 
 function guard(fn, fallback) {
   try {
@@ -36,21 +41,17 @@ function guard(fn, fallback) {
 function cfg() {
   return Object.assign(
     { max_rows: 8, show_docs: true },
-    (helix.get_config && helix.get_config("commandline")) || {},
+    (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {},
   );
 }
 
 function dw(s) {
-  return helix.text && helix.text.width
-    ? helix.text.width(String(s))
-    : String(s).length;
+  return PLUGIN.textWidth(s);
 }
 
 function cut(s, width) {
   const w = Math.max(0, Number(width) || 0);
-  return helix.text && helix.text.truncate
-    ? helix.text.truncate(String(s), w)
-    : String(s).slice(0, w);
+  return PLUGIN.textTruncate(s, w);
 }
 
 /** 取尾部，最多 width 显示列；返回可见文本和左侧丢掉的列数。 */
@@ -114,7 +115,7 @@ function render(ctx) {
   const box_h = 2 + rows + (rows > 0 ? 1 : 0) + doc_row + 1;
   const box_y = h - box_h;
 
-  helix.draw.rect(0, box_y, w, box_h, {
+  PLUGIN.draw.rect(0, box_y, w, box_h, {
     border: "round",
     title: [
       {
@@ -140,7 +141,7 @@ function render(ctx) {
     const y = top + i;
     const is_sel = start + i === selected;
     if (is_sel) {
-      helix.draw.fill(1, y, Math.max(1, w - 2), 1, { style: "ui.text.focus" });
+      PLUGIN.draw.fill(1, y, Math.max(1, w - 2), 1, { style: "ui.text.focus" });
     }
     const name = String(item.text || "");
     const name_style = is_sel ? "ui.text.focus" : item.style || "ui.text";
@@ -159,16 +160,16 @@ function render(ctx) {
         });
       }
     }
-    helix.draw.text(2, y, spans, { maxWidth: inner_w + 1 });
+    PLUGIN.draw.text(2, y, spans, { maxWidth: inner_w + 1 });
   }
 
   let y = top + rows;
   if (rows > 0) {
-    helix.draw.hline(1, y, Math.max(0, w - 2), { style: "ui.virtual" });
+    PLUGIN.draw.hline(1, y, Math.max(0, w - 2), { style: "ui.virtual" });
     y += 1;
   }
   if (doc_row) {
-    helix.draw.text(2, y, cut(doc, inner_w), {
+    PLUGIN.draw.text(2, y, cut(doc, inner_w), {
       style: "ui.text.inactive",
       maxWidth: inner_w,
     });
@@ -179,7 +180,7 @@ function render(ctx) {
   const input_y = box_y + box_h - 2;
   const prompt_w = Math.max(0, inner_w - 3); // "> " + 1 列光标
   const view = tail_fit(line, prompt_w);
-  helix.draw.text(
+  PLUGIN.draw.text(
     2,
     input_y,
     [
@@ -190,7 +191,7 @@ function render(ctx) {
   );
 
   if (line === "" && ctx && ctx.suggestion) {
-    helix.draw.text(4, input_y, cut(String(ctx.suggestion), prompt_w), {
+    PLUGIN.draw.text(4, input_y, cut(String(ctx.suggestion), prompt_w), {
       style: "ui.text.inactive",
       maxWidth: Math.max(1, inner_w - 3),
     });
@@ -200,23 +201,23 @@ function render(ctx) {
     2,
     Math.min(4 + Math.max(0, cursor - view.offset), Math.max(2, w - 3)),
   );
-  helix.draw.text(cursor_x, input_y, "▏", {
+  PLUGIN.draw.text(cursor_x, input_y, "▏", {
     style: "ui.text.focus",
     maxWidth: 1,
   });
 
   // 底部提示画在底边框上（覆盖中间的 ─），左右角保留。
-  helix.draw.text(2, box_y + box_h - 1, hint_for(prefix), {
+  PLUGIN.draw.text(2, box_y + box_h - 1, hint_for(prefix), {
     style: "ui.text.inactive",
     maxWidth: Math.max(0, w - 4),
   });
 
-  return helix.draw.done();
+  return PLUGIN.draw.done();
 }
 
-if (helix.set_prompt_render) {
+if (PLUGIN && PLUGIN.setPromptRender) {
   renderer_on = guard(() => {
-    helix.set_prompt_render(render);
+    PLUGIN.setPromptRender(render);
     return true;
   }, false);
 }

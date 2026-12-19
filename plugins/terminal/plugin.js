@@ -1,24 +1,6 @@
 // terminal.js — 终端管理器（lazyvim 风格）：浮动 toggle、分屏、列表、按 id 关闭
 // 依赖清单：无（独立功能）
-helix.plugin("terminal", {
-  deps: [],
-  version: "1.0",
-  schema_version: 1,
-  // 取默认 shell(`echo ${SHELL:-bash}`)⇒ 起进程
-  permissions: { process: true },
-  onUnload: () => {
-    const ids = new Set([floatId, lastId].filter((x) => x !== null));
-    for (const id of ids) {
-      try {
-        if (helix.term_list().some((t) => t.view_id === id)) helix.term_close(id);
-      } catch (e) {
-        /* 旧版本没有 term_list ⇒ 无法安全关闭，交给核心回收 */
-      }
-    }
-    floatId = null;
-    lastId = null;
-  },
-});
+let PLUGIN = null;
 // 依赖 Rust 增强：浮动终端层（set_terminal_mode "floating"）、C-\ 模式穿透、
 // 滚动缓冲查看、term_list/term_close、宽字符。Unix pty（Windows 不可用）。
 // 交互：
@@ -29,12 +11,12 @@ helix.plugin("terminal", {
 // 插件配置(方案 C):config.toml [plugins.terminal]
 // 注意 `shell` 与核心 `[editor] shell` **不是一回事**:后者是 `:sh`/管道用的数组,
 // 这里是终端的单个可执行名(留空 ⇒ 读 `$SHELL`,再回退 bash)。
-helix.define_config("terminal", {
+const SETTINGS = {
   shell: { type: "string", default: "", doc: "终端用的 shell 可执行名;留空 = 读 $SHELL,再回退 bash" },
   float_size: { type: "number", default: 10, doc: ":term 浮动终端的初始高度(行,>0)" },
   vterm_size: { type: "number", default: 40, doc: ":vterm 右侧分屏的宽度(列,>0)" },
   hterm_size: { type: "number", default: 15, doc: ":hterm 底部分屏的高度(行,>0)" },
-});
+};
 // 取值一律**现取**(不在顶层缓存对象):`:config-reload` 只重建配置缓存、不重跑插件脚本,
 // 缓存下来的旧对象会让改配置"没反应"。filetree 那种 `const CFG = ...` 是同一个坑的旧写法。
 //
@@ -50,11 +32,11 @@ let lastId = null;         // 最近打开的终端（term-close 默认目标）
 // 时闭包槽位会错乱（第二次调用读到的 shell 是 floatId 的数字值 → "not a callable function"）
 const shell = () => {
   // ① 显式配置优先（[plugins.terminal] shell）
-  const cfg = (helix.get_config("terminal") || {}).shell;
+  const cfg = (PLUGIN.config() || {}).shell;
   if (typeof cfg === "string" && cfg.trim()) return cfg.trim();
   // ② 否则读环境变量（每次现取，`:cd`/改环境后仍正确）
   try {
-    const s = helix.run("echo ${SHELL:-bash}").trim();
+    const s = PLUGIN.process.run("echo ${SHELL:-bash}").trim();
     return s || "bash";
   } catch (e) {
     return "cmd";
@@ -70,16 +52,16 @@ function open_term(opts, as_float) {
     if (floatId === id) floatId = null;
     if (lastId === id) lastId = null;
   };
-  id = helix.open_terminal({ ...opts, onExit: on_exit });
+  id = PLUGIN.openTerminal({ ...opts, onExit: on_exit });
   if (as_float) floatId = id;
   else lastId = id;
   return id;
 }
 
 // 浮动终端 toggle：开 → 复用单例浮窗；再开 → 关闭
-helix.register_command("term", () => {
-  if (floatId !== null && helix.term_list().some((t) => t.view_id === floatId)) {
-    helix.term_close(floatId);
+function cmd_term() {
+  if (floatId !== null && PLUGIN.termList().some((t) => t.view_id === floatId)) {
+    PLUGIN.termClose(floatId);
     floatId = null;
     return;
   }
@@ -87,62 +69,62 @@ helix.register_command("term", () => {
     {
       cmd: shell(),
       side: "bottom",
-      size: size_of((helix.get_config("terminal") || {}).float_size, 10),
+      size: size_of((PLUGIN.config() || {}).float_size, 10),
     },
     true
   );
-  helix.set_terminal_mode(id, "floating");
-}, '底部打开终端');
+  PLUGIN.setTerminalMode(id, "floating");
+}
 
 // 分屏终端：vterm 右侧 / hterm 底部
-helix.register_command("vterm", () => {
+function cmd_vterm() {
   open_term({
     cmd: shell(),
     side: "right",
-    size: size_of((helix.get_config("terminal") || {}).vterm_size, 40),
+    size: size_of((PLUGIN.config() || {}).vterm_size, 40),
   });
-}, '右侧竖分屏开终端');
-helix.register_command("hterm", () => {
+}
+function cmd_hterm() {
   open_term({
     cmd: shell(),
     side: "bottom",
-    size: size_of((helix.get_config("terminal") || {}).hterm_size, 15),
+    size: size_of((PLUGIN.config() || {}).hterm_size, 15),
   });
-}, '下侧横分屏开终端');
+}
 
 // 整宽/整高的分屏终端：在**整个区域**上切一刀（不是切当前窗口）。
 // `ed1|ed2` 之上再按 `:hterm-root` ⇒ 终端横跨整宽贴在底边（zellij/tmux 里要 split -f）。
 // 想一键化就在 plugins/init.js 里绑：helix.map("normal", "space-t", "hterm-root")
-helix.register_command("hterm-root", () => {
+function cmd_hterm_root() {
   open_term({
     cmd: shell(),
     side: "bottom",
-    size: size_of((helix.get_config("terminal") || {}).hterm_size, 15),
+    size: size_of((PLUGIN.config() || {}).hterm_size, 15),
     at: "root",
   });
-}, '底部整宽开终端(跨整个区域)');
-helix.register_command("vterm-root", () => {
+}
+function cmd_vterm_root() {
   open_term({
     cmd: shell(),
     side: "right",
-    size: size_of((helix.get_config("terminal") || {}).vterm_size, 40),
+    size: size_of((PLUGIN.config() || {}).vterm_size, 40),
     at: "root",
   });
-}, '右侧整高开终端(跨整个区域)');
+}
 
 // 列出所有终端（view_id + cmd）
-helix.register_command("term-list", () => {
-  const terms = helix.term_list();
-  helix.echo(
+function cmd_term_list() {
+  const terms = PLUGIN.termList();
+  PLUGIN.echo(
     terms.length
       ? terms.map((t) => "[" + t.view_id + "] " + t.cmd).join("  ")
       : "无终端"
   );
-}, '列出所有终端');
+}
 
 // 关闭终端：默认最近打开的；传参不可用（插件命令无参）——用浮动单例或最近
-helix.register_command("term-close", () => {
-  const terms = helix.term_list();
+function cmd_term_close() {
+  const terms = PLUGIN.termList();
   const target =
     lastId !== null && terms.some((t) => t.view_id === lastId)
       ? lastId
@@ -150,45 +132,67 @@ helix.register_command("term-close", () => {
         ? terms[terms.length - 1].view_id
         : null;
   if (target !== null) {
-    helix.term_close(target);
+    PLUGIN.termClose(target);
     if (floatId === target) floatId = null;
     if (lastId === target) lastId = null;
   } else {
-    helix.echo("无终端");
+    PLUGIN.echo("无终端");
   }
-}, '关掉当前终端');
+}
 
 // 持久化保存终端内容（scrollback + 屏幕）到文件：默认
 // ~/.cache/helix/term-<view_id>.log；终端内 normal 模式 y 可复制可视区到剪贴板
-helix.register_command("term-save", () => {
-  const terms = helix.term_list();
+function cmd_term_save() {
+  const terms = PLUGIN.termList();
   const t =
     (lastId !== null && terms.find((x) => x.view_id === lastId)) ||
     terms.find((x) => x.view_id === floatId) ||
     terms[terms.length - 1];
   if (!t) {
-    helix.echo("无终端");
+    PLUGIN.echo("无终端");
     return;
   }
-  helix.term_save(t.view_id);
-}, '把终端缓冲存成文件');
-
-// 内容提供者：核心不硬编码 C-p t；只有本插件加载时才出现该键/菜单项。
-if (helix.content && helix.content.register_provider) {
-  helix.content.register_provider({
-    id: "terminal",
-    title: "终端",
-    kind: "terminal",
-    default_key: "t",
-    command: "hterm",
-  });
+  PLUGIN.termSave(t.view_id);
 }
 
-// ============================ 事件 ============================
-
-// 终端退出（pty 进程结束）→ 清理浮动单例引用
-helix.on("buffer-open", () => {
-  if (floatId !== null && !helix.term_list().some((t) => t.view_id === floatId)) {
-    floatId = null;
-  }
-});
+if (typeof definePlugin === "function") {
+  PLUGIN = definePlugin({
+    name: "terminal",
+    deps: [],
+    permissions: { process: true },
+    settings: SETTINGS,
+    contentProviders: [
+      { id: "terminal", title: "终端", kind: "terminal", default_key: "t", command: "hterm" },
+    ],
+    commands: {
+      "term": { doc: "底部打开终端", run: cmd_term },
+      "vterm": { doc: "右侧竖分屏开终端", run: cmd_vterm },
+      "hterm": { doc: "下侧横分屏开终端", run: cmd_hterm },
+      "hterm-root": { doc: "底部整宽开终端(跨整个区域)", run: cmd_hterm_root },
+      "vterm-root": { doc: "右侧整高开终端(跨整个区域)", run: cmd_vterm_root },
+      "term-list": { doc: "列出所有终端", run: cmd_term_list },
+      "term-close": { doc: "关掉当前终端", run: cmd_term_close },
+      "term-save": { doc: "把终端缓冲存成文件", run: cmd_term_save }
+    },
+    events: {
+      // 终端退出（pty 进程结束）→ 清理浮动单例引用
+      "buffer-open": () => {
+        if (floatId !== null && !PLUGIN.termList().some((t) => t.view_id === floatId)) {
+          floatId = null;
+        }
+      },
+    },
+    onUnload: () => {
+      const ids = new Set([floatId, lastId].filter((x) => x !== null));
+      for (const id of ids) {
+        try {
+          if (PLUGIN.termList().some((t) => t.view_id === id)) PLUGIN.termClose(id);
+        } catch (e) {
+          /* 旧版本没有 term_list ⇒ 无法安全关闭，交给核心回收 */
+        }
+      }
+      floatId = null;
+      lastId = null;
+    },
+  });
+}

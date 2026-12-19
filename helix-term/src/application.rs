@@ -481,6 +481,7 @@ impl Application {
             // 布局文件目录(`:layout save/load` 与 helix.layout.save/load 用)
             js_host.set_layouts_dir(helix_loader::config_dir().join("layouts"));
             js_host.set_config_dir(helix_loader::config_dir());
+            helix_js::load_permissions(js_host.state());
             // manifest 的 `min_editor` 要跟**真实版本**比才有意义(helix-js 是库,不知道宿主版本)
             js_host.set_editor_version(helix_loader::VERSION_AND_GIT_HASH);
             // 自带 runtime 目录(`helix.runtime_path(name)` 用;让内置"内容型插件"能打开
@@ -737,10 +738,20 @@ impl Application {
     /// 深度上限 8：防止插件在命令里再触发自身（A→B→A）导致无限循环。
     fn drain_native_commands(&mut self) {
         for _ in 0..8 {
-            let reqs = match self.session.js_host.as_deref_mut() {
+            let mut reqs = match self.session.js_host.as_deref_mut() {
                 Some(host) => host.take_native_commands(),
-                None => break,
+                None => Vec::new(),
             };
+            reqs.extend(crate::plugin_protocol::with_protocol_plugins(
+                &self.session.editor,
+                |plugins| {
+                    plugins
+                        .runtimes
+                        .iter_mut()
+                        .flat_map(|runtime| runtime.take_pending_native_commands())
+                        .collect::<Vec<_>>()
+                },
+            ));
             if reqs.is_empty() {
                 break;
             }
@@ -1454,6 +1465,12 @@ impl Application {
     /// Event-loop boundary: inject real editor snapshots and apply queued UI
     /// patch batches from isolated protocol plugins.
     pub fn pump_protocol_plugins(&mut self) {
+        let plugin_overrides = self
+            .session
+            .js_host
+            .as_deref()
+            .map(|host| helix_js::plugin_overrides_json(host.state()))
+            .unwrap_or_else(|| "{}".to_string());
         let pending_loads = self
             .session
             .js_host
@@ -1480,15 +1497,21 @@ impl Application {
             if exists {
                 continue;
             }
-            match crate::plugin_protocol::ProtocolPluginRuntime::start(
-                descriptor,
+            let init_config = crate::plugin_protocol::init_config_with_host_env(
                 serde_json::json!({
                     "script": load.script,
                     "entry": load.entry_path,
                 }),
+                self.session.js_host.as_deref().map(|host| host.state()),
+            );
+            match crate::plugin_protocol::ProtocolPluginRuntime::start_with_runtime(
+                descriptor,
+                init_config,
+                load.runtime,
                 std::time::Duration::from_secs(5),
             ) {
                 Ok(mut runtime) => {
+                    runtime.set_manifest_keymaps(load.keymaps.clone());
                     let mut keymap_reqs = crate::plugin_protocol::manifest_keymap_requests(
                         &load.name,
                         &load.keymaps,
@@ -1516,6 +1539,7 @@ impl Application {
                 }
             }
         }
+        self.pump_protocol_server_bridges();
         let has_plugins =
             crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
                 !plugins.runtimes.is_empty()
@@ -1533,12 +1557,26 @@ impl Application {
             K::Diagnostics,
         ]
         .into_iter()
-        .map(|kind| (kind, self.protocol_snapshot(kind)))
+        .map(|kind| {
+            let value = if matches!(kind, K::Config) {
+                serde_json::from_str(&plugin_overrides).unwrap_or_else(|_| serde_json::json!({}))
+            } else {
+                self.protocol_snapshot(kind)
+            };
+            (kind, value)
+        })
         .collect();
-        let (mut batches, keymaps, surface_requests) =
+        let mut snapshot_errors = Vec::new();
+        let (mut batches, keymaps, actions, surface_requests) =
             crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
                 for runtime in &mut plugins.runtimes {
                     runtime.set_snapshots(&snapshots);
+                    snapshot_errors.extend(
+                        runtime.push_snapshot_deltas(
+                            &snapshots,
+                            std::time::Duration::from_millis(500),
+                        ),
+                    );
                 }
                 let surface_requests = plugins
                     .runtimes
@@ -1560,9 +1598,71 @@ impl Application {
                     .iter_mut()
                     .flat_map(|runtime| runtime.take_pending_keymaps())
                     .collect::<Vec<_>>();
-                (batches, keymaps, surface_requests)
+                let actions = plugins
+                    .runtimes
+                    .iter_mut()
+                    .flat_map(|runtime| runtime.take_pending_requests())
+                    .collect::<Vec<_>>();
+                (batches, keymaps, actions, surface_requests)
             });
+        let pending_scopes =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                plugins
+                    .runtimes
+                    .iter_mut()
+                    .flat_map(|runtime| {
+                        let owner = runtime.name().to_string();
+                        runtime
+                            .take_pending_keymap_scopes()
+                            .into_iter()
+                            .map(move |(name, scope)| (owner.clone(), name, scope))
+                    })
+                    .collect::<Vec<_>>()
+            });
+        if !pending_scopes.is_empty() {
+            if let Some(st) = self.session.js_host.as_deref().map(|host| host.state_rc()) {
+                for (owner, name, scope) in pending_scopes {
+                    if let Err(error) =
+                        helix_js::keymap_scope::register_scope_json_in(st, &name, &scope, &owner)
+                    {
+                        log::warn!(
+                            "protocol plugin keymap scope '{name}' registration failed: {error}"
+                        );
+                    }
+                }
+            }
+        }
+        let pending_providers =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                plugins
+                    .runtimes
+                    .iter_mut()
+                    .flat_map(|runtime| runtime.take_pending_providers())
+                    .collect::<Vec<_>>()
+            });
+        if !pending_providers.is_empty() {
+            if let Some(st) = self.session.js_host.as_deref().map(|host| host.state_rc()) {
+                for provider in pending_providers {
+                    if let Err(error) =
+                        helix_js::content_api::register_provider_in(st, provider.clone())
+                    {
+                        log::warn!(
+                            "protocol plugin provider '{}' registration failed: {error}",
+                            provider.id
+                        );
+                    }
+                }
+            }
+        }
+        for (kind, error) in snapshot_errors {
+            log::warn!(
+                "protocol plugin snapshot delta failed for {kind:?}: {:?}: {}",
+                error.code,
+                error.message
+            );
+        }
         let mut ui_requests = keymaps;
+        ui_requests.extend(actions);
         ui_requests.extend(surface_requests);
         if !ui_requests.is_empty() {
             if let Err(error) = crate::commands::typed::apply_ui_requests(
@@ -1585,6 +1685,69 @@ impl Application {
                 plugins.retry_patches.extend(retry);
             });
             helix_event::request_redraw();
+        }
+    }
+
+    /// Bridge worker `helix.server.rows/task` requests to the host server manager
+    /// and forward background task events back into the owning worker.
+    fn pump_protocol_server_bridges(&mut self) {
+        let timeout = std::time::Duration::from_millis(500);
+        crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+            plugins.drain_server_task_events(timeout)
+        });
+        let tasks =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                plugins.take_pending_server_tasks()
+            });
+        if !tasks.is_empty() {
+            let host_state = self
+                .session
+                .js_host
+                .as_deref()
+                .map(|host| host.state_rc().clone());
+            if let Some(st) = host_state {
+                for (plugin_name, task) in tasks {
+                    let (sender, receiver) = helix_js::server_tasks::open_task_channel_in(&st);
+                    crate::plugin_protocol::with_protocol_plugins(
+                        &self.session.editor,
+                        |plugins| {
+                            plugins.register_server_task_receiver(
+                                plugin_name.clone(),
+                                task.task_id,
+                                receiver,
+                            );
+                        },
+                    );
+                    let mapped: Vec<(String, String, Option<String>)> = task
+                        .items
+                        .into_iter()
+                        .map(|item| (item.op, item.name, item.version))
+                        .collect();
+                    crate::commands::server_tasks::submit(task.task_id, mapped, sender);
+                }
+            }
+        }
+        let rows_requests =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                plugins.take_pending_server_rows()
+            });
+        if !rows_requests.is_empty() {
+            let rows = crate::server_manager::server_rows();
+            for (plugin_name, request_id) in rows_requests {
+                let outcome = crate::plugin_protocol::with_protocol_plugins(
+                    &self.session.editor,
+                    |plugins| {
+                        plugins.deliver_server_rows(&plugin_name, request_id, rows.clone(), timeout)
+                    },
+                );
+                if let Some(Err(error)) = outcome {
+                    log::warn!(
+                        "protocol server rows for '{plugin_name}' failed: {:?}: {}",
+                        error.code,
+                        error.message
+                    );
+                }
+            }
         }
     }
 

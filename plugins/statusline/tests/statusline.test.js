@@ -116,6 +116,48 @@ function load(cfg, styles, segments, opts) {
     },
     run_async: async () => '',
   };
+  global.definePlugin = (spec) => {
+    if (spec.settings) global.helix.define_config(spec.name, spec.settings);
+    if (spec.onUnload || spec.permissions || spec.deps) {
+      global.helix.plugin(spec.name, {
+        onUnload: spec.onUnload,
+        permissions: spec.permissions,
+        deps: spec.deps,
+      });
+    }
+    return {
+      state: spec.state || {},
+      config: () => global.helix.get_config(spec.name) || {},
+      permissions: () => (global.helix.permissions ? global.helix.permissions() : null),
+      procStats: () => (global.helix.proc_stats ? global.helix.proc_stats() : undefined),
+      inputBadges: () => (global.helix.input_badges ? global.helix.input_badges() : ''),
+      dapSessions: () =>
+        global.helix.dap && global.helix.dap.sessions ? global.helix.dap.sessions() : [],
+      layout: () => (global.helix.layout && global.helix.layout.get ? global.helix.layout.get() : null),
+      log: (...args) => global.helix.log(...args),
+      statuslineSegment: (name, c) => global.helix.statusline_segment(name, c),
+      setStatusline: (fn, opts) => global.helix.set_statusline(fn, opts),
+      icons: {
+        file: (n) => global.helix.icons.file(n),
+        dir: (e) => global.helix.icons.dir(e),
+        diagnostic: (s) => global.helix.icons.diagnostic(s),
+        sys: (k) => (global.helix.icons && global.helix.icons.sys ? global.helix.icons.sys(k) : ''),
+      },
+      fs: {
+        readFile: (p) => global.helix.read_file(p),
+      },
+      process: {
+        run: (c) => global.helix.run(c),
+        runAsync: (c) => global.helix.run_async(c),
+      },
+      path: {
+        parent: (p) => global.helix.path_parent(p),
+      },
+      buffers: () => (global.helix.buffer && global.helix.buffer.list ? global.helix.buffer.list() : []),
+      currentBuffer: () =>
+        global.helix.buffer && global.helix.buffer.current ? global.helix.buffer.current() : null,
+    };
+  };
   delete require.cache[require.resolve(PLUGIN)];
   require(PLUGIN);
   assert.ok(captured.render, '插件应注册状态栏 render');

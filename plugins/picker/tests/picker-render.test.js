@@ -46,6 +46,66 @@ global.helix = {
   },
 };
 
+
+global.definePlugin = (spec) => {
+  if (spec.onUnload || spec.permissions || spec.deps) {
+    global.helix.plugin(spec.name, {
+      onUnload: spec.onUnload,
+      permissions: spec.permissions,
+      deps: spec.deps,
+    });
+  }
+  const plugin = {
+    state: spec.state || {},
+    config: () => (global.helix.get_config ? global.helix.get_config(spec.name) : {}) || {},
+    echo: (m) => global.helix.echo && global.helix.echo(m),
+    cwd: () => (global.helix.cwd ? global.helix.cwd() : ''),
+    textWidth: (s) =>
+      global.helix.text && global.helix.text.width ? global.helix.text.width(s) : String(s).length,
+    textTruncate: (s, w) =>
+      global.helix.text && global.helix.text.truncate
+        ? global.helix.text.truncate(s, w)
+        : String(s).slice(0, w),
+    path: {
+      join: (...a) =>
+        global.helix.path_join
+          ? global.helix.path_join(...a)
+          : a.filter(Boolean).join('/').replace(/\/+/g, '/'),
+    },
+    picker: {
+      define: (name, opts) => global.helix.picker.define(name, opts),
+      run: (name) => global.helix.picker.run(name),
+    },
+    fs: { readTree: (root) => global.helix.read_tree(root) },
+    process: { runAsync: (cmd) => global.helix.run_async(cmd) },
+    buffers: () => (global.helix.buffer && global.helix.buffer.list ? global.helix.buffer.list() : []),
+    focusBuffer: (id) =>
+      global.helix.buffer && global.helix.buffer.focus ? global.helix.buffer.focus(id) : false,
+    openFile: (path, opts) => global.helix.open_file && global.helix.open_file(path, opts),
+    documentSymbols: () => Promise.resolve([]),
+    setCursor: (r, c) => global.helix.set_cursor && global.helix.set_cursor(r, c),
+    commandArgs: () => (global.helix.command_args ? global.helix.command_args() : []),
+    setPickerRender: (fn) => global.helix.set_picker_render && global.helix.set_picker_render(fn),
+    draw: {
+      rect: (...a) => global.helix.draw.rect(...a),
+      fill: (...a) => global.helix.draw.fill(...a),
+      text: (...a) => global.helix.draw.text(...a),
+      hline: (...a) => global.helix.draw.hline(...a),
+      vline: (...a) => global.helix.draw.vline(...a),
+      push_clip: (...a) => global.helix.draw.push_clip(...a),
+      pop: () => global.helix.draw.pop(),
+      done: () => global.helix.draw.done(),
+    },
+  };
+  for (const [name, entry] of Object.entries(spec.commands || {})) {
+    const run = typeof entry === 'function' ? entry : entry.run;
+    if (global.helix.register_command) {
+      global.helix.register_command(name, (...args) => run(plugin.state, ...args), entry && entry.doc);
+    }
+  }
+  return plugin;
+};
+
 require('../plugin.js');
 
 function render(ctx) {

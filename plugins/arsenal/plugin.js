@@ -13,7 +13,7 @@
 //       SEARCH——一切可打印字符进查询 · Backspace 删尾 · ↑↓ 移动 · Enter 动作 ·
 //       Tab 切页签(查询保留)· Esc 清查询回 NORMAL。`q` 不是关闭键。
 // 任务运行中(S.busy)拒绝再提交(run_action/batch_run/版本 Enter 入口 echo 提示)。
-// 数据:helix.server.rows(cb) 回传行 {name,kind,languages,installed,local,version,
+// 数据:PLUGIN.server.rows(cb) 回传行 {name,kind,languages,installed,local,version,
 //       description,homepage,installable,upgradable,needs_version,bin,source};
 //       upgradable → 状态列 ▲(受管且可升级);needs_version 行:install 无记忆弹输入、
 //       update 恒弹输入(升级重询,记忆锁不死换版入口);C/Shift+C 清版本记忆;
@@ -22,19 +22,7 @@
 // permissions: arsenal 会调 helix.server.*(下载/安装/卸载受管工具 + 运行时挂接)。
 // 这些 API 自 2026-10 起受 `process` 能力检查(内置插件本就 grandfathered,显式声明是为了
 // 让 manifest 与事实一致 —— 用户层同名覆盖时按第三方对待,声明才不会被询问)。
-helix.plugin("arsenal", {
-  deps: [],
-  permissions: { process: true },
-  // v3：状态分色 + 已装优先排序 + Enter 动作菜单 + i 安装 + ? 帮助 + 去 q
-  version: "3.0",
-  onUnload: () => {
-    // 弹层由核心按属主回收；这里只清本地状态（在途 task 无法取消，但不再更新 UI）。
-    S.popup = null;
-    S.busy = null;
-    S.row_busy = {};
-    S.marks.clear();
-  },
-});
+let PLUGIN = null;
 
 const BUSY_MSG = "arsenal: a task is running, please wait…";
 const LAYERS = {
@@ -54,14 +42,14 @@ const KIND_COMPACT = { linter: "lint", formatter: "fmt", installed: "inst" };
 // ── 显示列宽助手:宽字符(CJK/全角)占 2 列;截断/补齐一律按列,绝不中腰字符 ──
 const WIDE_CHAR = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/;
 function wc_len(s) {
-  if (helix.text && typeof helix.text.width === "function") return helix.text.width(String(s || ""));
+  if (PLUGIN && typeof PLUGIN.textWidth === "function") return PLUGIN.textWidth(String(s || ""));
   let w = 0;
   for (const ch of String(s || "")) w += WIDE_CHAR.test(ch) ? 2 : 1;
   return w;
 }
 function wc_trunc(s, cols) {
-  if (helix.text && typeof helix.text.truncate === "function") {
-    return helix.text.truncate(String(s || ""), Math.max(1, cols));
+  if (PLUGIN && typeof PLUGIN.textTruncate === "function") {
+    return PLUGIN.textTruncate(String(s || ""), Math.max(1, cols));
   }
   let out = "";
   let acc = 0;
@@ -80,11 +68,9 @@ function wc_ell(s, cols) {
 }
 // 补齐到 cols 列(不足补空格;不裁切——内容侧先截好)
 function wc_pad(s, cols) {
-  if (helix.text && typeof helix.text.pad === "function") {
-    return helix.text.pad(String(s || ""), Math.max(0, cols));
-  }
-  const have = wc_len(s);
-  return s + " ".repeat(Math.max(0, cols - have));
+  const text = String(s || "");
+  const have = wc_len(text);
+  return text + " ".repeat(Math.max(0, cols - have));
 }
 
 const S = {
@@ -131,7 +117,7 @@ function on_task_event(ev) {
   delete S.row_busy[ev.name];
   if (ev.kind === "done") {
     S.busy.done += 1;
-    if (S.busy.fail.length === 0 && ev.msg) helix.echo(ev.msg); // 单项成功可直报(done 事件 msg)
+    if (S.busy.fail.length === 0 && ev.msg) PLUGIN.echo(ev.msg); // 单项成功可直报(done 事件 msg)
     S.busy.idx += 1;
   } else if (ev.kind === "error") {
     if (ev.name) {
@@ -155,7 +141,7 @@ function on_task_event(ev) {
     // 单项成功:done 事件 msg 已直报,不再补汇总(防双 echo);失败或批量才汇总
     if (items.length > 1 || fail.length > 0) {
       const all_done = fail.length === 0;
-      helix.echo(
+      PLUGIN.echo(
         "arsenal: batch done " + done + "/" + items.length + (all_done ? "" : ", failed: " + fail.join(" "))
       );
     }
@@ -172,7 +158,7 @@ function on_task_event(ev) {
 // Enter 全部汇到这里,守卫一处覆盖三入口。
 function begin_task(items) {
   if (S.busy) {
-    helix.echo(BUSY_MSG);
+    PLUGIN.echo(BUSY_MSG);
     return;
   }
   const task_items = items.map((it) => {
@@ -190,16 +176,16 @@ function begin_task(items) {
     cur: task_items[0] || null,
   };
   try {
-    S.busy.task_id = helix.server.task(task_items, on_task_event);
+    S.busy.task_id = PLUGIN.server.task(task_items, on_task_event);
   } catch (e) {
     S.busy = null;
     S.row_busy = {};
-    helix.echo("arsenal: task start failed: " + (e && e.message ? e.message : e));
+    PLUGIN.echo("arsenal: task start failed: " + (e && e.message ? e.message : e));
   }
 }
 
 function fetch_rows() {
-  helix.server.rows((rows) => {
+  PLUGIN.server.rows((rows) => {
     S.rows = rows || [];
     S.loaded = true;
     const n = visible(S.query).length;
@@ -328,11 +314,11 @@ function frame_bottom(W) {
 }
 // 小弹窗(菜单/信息/版本输入)整框构建:返回 [text节点...];body = [{text, style?}]
 function build_box(title, W, body) {
-  const nodes = [helix.el("text", frame_top(W, title, ""), { style: "ui.virtual" })];
+  const nodes = [PLUGIN.el("text", frame_top(W, title, ""), { style: "ui.virtual" })];
   for (const b of body) {
-    nodes.push(helix.el("text", frame_mid(W, b.text), b.style ? { style: b.style } : {}));
+    nodes.push(PLUGIN.el("text", frame_mid(W, b.text), b.style ? { style: b.style } : {}));
   }
-  nodes.push(helix.el("text", frame_bottom(W), { style: "ui.virtual" }));
+  nodes.push(PLUGIN.el("text", frame_bottom(W), { style: "ui.virtual" }));
   return nodes;
 }
 
@@ -481,7 +467,7 @@ function empty_list_text(query) {
 /// 自己维护 `S.sel` 与 `S.searching/S.filter`。现在这些都在核心里，本插件只给：
 /// **数据**（`items(query)`）· **行/头/脚注的画法** · **动作键**。
 function panel_spec() {
-  const [vw] = (helix.viewport && helix.viewport()) || [120, 40];
+  const [vw] = (PLUGIN.viewport && PLUGIN.viewport()) || [120, 40];
   // 只按 name 算宽会把描述/状态列挤成省略号；留出两侧空间后取 64..110。
   const width = Math.max(64, Math.min(110, Number(vw || 120) - 8));
   return {
@@ -543,13 +529,13 @@ function row_actions(r) {
 function open_version_input(r, op) {
   S.vinput = { op: op || (r.installed ? "update" : "install"), name: r.name, val: S.vinputs[r.name] || "" };
   const W = 58;
-  helix.open_popup({
+  PLUGIN.openPopup({
     layer: LAYERS.input,
     position: "center",
     width: W,
     height: 5,
     render: () =>
-      helix.el(
+      PLUGIN.el(
         "col",
         build_box(S.vinput.name + " · explicit version", W, [
           { text: "source URL contains {version} placeholder — type a tag" },
@@ -570,14 +556,14 @@ function open_version_input(r, op) {
       if (k === "Enter") {
         if (S.busy) {
           // I4:任务进行中拒新提交——保留弹窗与已输内容(不吞输入)
-          helix.echo(BUSY_MSG);
+          PLUGIN.echo(BUSY_MSG);
           return "handled";
         }
         const v = (S.vinput.val || "").trim();
         const { op, name } = S.vinput;
         S.vinput = null;
         if (!v) {
-          helix.echo("arsenal: version empty, cancelled");
+          PLUGIN.echo("arsenal: version empty, cancelled");
           return "close";
         }
         S.vinputs[name] = v;
@@ -614,13 +600,13 @@ function open_remove_confirm(r) {
     op === "remove"
       ? "uninstall managed tool? (runtime attachment is removed)"
       : "stop auto-wiring this local tool? (it stays on PATH)";
-  helix.open_popup({
+  PLUGIN.openPopup({
     layer: LAYERS.confirm,
     position: "center",
     width: W,
     height: 4,
     render: () =>
-      helix.el(
+      PLUGIN.el(
         "col",
         build_box(r.name + " · confirm", W, [
           { text: line1 },
@@ -660,13 +646,13 @@ function open_info(row) {
   ].filter((l) => l !== "");
   lines.push("Enter/Esc close");
   const W = 70;
-  helix.open_popup({
+  PLUGIN.openPopup({
     layer: LAYERS.info,
     position: "center",
     width: W,
     height: lines.length + 2,
     render: () =>
-      helix.el(
+      PLUGIN.el(
         "col",
         build_box(r.name + " · info", W, lines.map((l) => ({ text: wc_trunc(l, W - 2) })))
       ),
@@ -682,7 +668,7 @@ function run_action(op, name) {
   if (op === "info") return open_info(r);
   if (S.busy) {
     // I4:任务进行中拒新提交(信息查看不受限;写动作全拦)
-    helix.echo(BUSY_MSG);
+    PLUGIN.echo(BUSY_MSG);
     return;
   }
   if (op === "install" || op === "update") {
@@ -737,16 +723,16 @@ function open_action_menu(row) {
   const r = row || selected_row();
   const acts = menu_actions(r);
   if (!acts.length) {
-    helix.echo("arsenal: no row selected");
+    PLUGIN.echo("arsenal: no row selected");
     return;
   }
-  if (!helix.dialog || !helix.dialog.select) {
-    helix.echo("arsenal: this build has no helix.dialog.select (action menu unavailable)");
+  if (!PLUGIN.dialog || !PLUGIN.dialog.select) {
+    PLUGIN.echo("arsenal: this build has no helix.dialog.select (action menu unavailable)");
     return;
   }
   const title =
     (S.marks.size ? S.marks.size + " marked · " : "") + (r ? r.name + " · " : "") + "actions";
-  helix.dialog.select({
+  PLUGIN.dialog.select({
     title,
     width: 64, // 给 `▸ 动作 + 名字` 留够宽度，避免名字被框裁掉
     hint: "↑↓/j k move · Enter run · Esc close",
@@ -797,13 +783,13 @@ function open_help() {
     "version     type · Enter submit · C clear · Esc cancel",
     "confirm     Enter/y yes · Esc/n no",
   ];
-  helix.open_popup({
+  PLUGIN.openPopup({
     layer: LAYERS.help,
     position: "center",
     width: W,
     height: lines.length + 2,
     render: () =>
-      helix.el(
+      PLUGIN.el(
         "col",
         build_box(
           "arsenal · keys",
@@ -871,11 +857,11 @@ function plan_batch(rows, marks, visibleNames, vinputs) {
 function batch_run() {
   if (S.busy) {
     // I4:守卫在清 marks 之前——拒绝时保留标记,可稍后重试
-    helix.echo(BUSY_MSG);
+    PLUGIN.echo(BUSY_MSG);
     return;
   }
   if (!S.marks.size) {
-    helix.echo("arsenal: no rows marked — press t to mark, then Enter → batch");
+    PLUGIN.echo("arsenal: no rows marked — press t to mark, then Enter → batch");
     return;
   }
   const visibleNames = new Set(visible(S.query).map((r) => r.name));
@@ -886,38 +872,38 @@ function batch_run() {
   if (skipped.noSource.length) notes.push(skipped.noSource.length + " without download source");
   if (skipped.needsVersion.length) notes.push(skipped.needsVersion.length + " need an explicit version (run individually)");
   if (!items.length) {
-    helix.echo("arsenal: nothing batchable among marked rows" + (notes.length ? " — " + notes.join("; ") : ""));
+    PLUGIN.echo("arsenal: nothing batchable among marked rows" + (notes.length ? " — " + notes.join("; ") : ""));
     return;
   }
   // 快照即提交:只清**已提交**行的标记;跳过的保留(便于逐行处理/重试)
   for (const it of items) S.marks.delete(it.name);
   begin_task(items);
-  if (notes.length) helix.echo("arsenal: queued " + items.length + "; skipped " + notes.join("; "));
+  if (notes.length) PLUGIN.echo("arsenal: queued " + items.length + "; skipped " + notes.join("; "));
 }
 
 // ── v2 动作 ──────────────────────────────────────────────
 function open_doctor(r) {
   if (!r) return;
   try {
-    if (helix.server && typeof helix.server.doctor === "function") helix.server.doctor(r.name);
-    else helix.echo("arsenal: this build has no helix.server.doctor; use :server doctor " + r.name);
+    if (PLUGIN.server && typeof PLUGIN.server.doctor === "function") PLUGIN.server.doctor(r.name);
+    else PLUGIN.echo("arsenal: this build has no helix.server.doctor; use :server doctor " + r.name);
   } catch (e) {
-    helix.echo("arsenal: doctor failed: " + (e && e.message ? e.message : e));
+    PLUGIN.echo("arsenal: doctor failed: " + (e && e.message ? e.message : e));
   }
 }
 function open_log(r) {
   if (!r) return;
   try {
-    if (helix.server && typeof helix.server.log === "function") helix.server.log(r.name);
-    else helix.echo("arsenal: this build has no helix.server.log; use :server log " + r.name);
+    if (PLUGIN.server && typeof PLUGIN.server.log === "function") PLUGIN.server.log(r.name);
+    else PLUGIN.echo("arsenal: this build has no helix.server.log; use :server log " + r.name);
   } catch (e) {
-    helix.echo("arsenal: log failed: " + (e && e.message ? e.message : e));
+    PLUGIN.echo("arsenal: log failed: " + (e && e.message ? e.message : e));
   }
 }
 function copy_bin(r) {
   if (!r) return;
-  try { helix.set_register(r.bin || r.name); helix.echo("arsenal: copied " + (r.bin || r.name)); }
-  catch (e) { helix.echo("arsenal: copy failed: " + e); }
+  try { PLUGIN.setRegister(r.bin || r.name); PLUGIN.echo("arsenal: copied " + (r.bin || r.name)); }
+  catch (e) { PLUGIN.echo("arsenal: copy failed: " + e); }
 }
 function update_all() {
   const items = [];
@@ -932,7 +918,7 @@ function update_all() {
     items.push({ op: "update", name: r.name });
   }
   if (!items.length) {
-    helix.echo(
+    PLUGIN.echo(
       "arsenal: nothing to update" +
         (skipped.length ? " — " + skipped.length + " need an explicit version (run individually)" : ""),
     );
@@ -940,7 +926,7 @@ function update_all() {
   }
   begin_task(items);
   if (skipped.length) {
-    helix.echo(
+    PLUGIN.echo(
       "arsenal: updating " + items.length + "; skipped " + skipped.length +
         " needing explicit version",
     );
@@ -948,22 +934,26 @@ function update_all() {
 }
 function open_arsenal() {
   // 自愈:层可能被 reload / 别的弹层替换掉 ⇒ 用 `popup_exists` 自查本地句柄是否还有效
-  if (S.popup !== null && typeof helix.popup_exists === "function" && !helix.popup_exists(S.popup)) {
+  if (
+    S.popup !== null &&
+    typeof PLUGIN.popupExists === "function" &&
+    !PLUGIN.popupExists(S.popup)
+  ) {
     S.popup = null;
   }
   if (S.popup !== null) {
-    helix.echo("arsenal: already open (Esc to close)");
+    PLUGIN.echo("arsenal: already open (Esc to close)");
     return;
   }
-  if (!helix.dialog || !helix.dialog.panel) {
-    helix.echo("arsenal: this build has no helix.dialog.panel (main window unavailable)");
+  if (!PLUGIN.dialog || !PLUGIN.dialog.panel) {
+    PLUGIN.echo("arsenal: this build has no helix.dialog.panel (main window unavailable)");
     return;
   }
   S.query = "";
   S.sel = 0;
   S.marks.clear();
   fetch_rows();
-  S.popup = helix.dialog.panel(panel_spec());
+  S.popup = PLUGIN.dialog.panel(panel_spec());
 }
 
 function toggle_arsenal() {
@@ -971,7 +961,7 @@ function toggle_arsenal() {
   try {
     open_arsenal();
   } catch (e) {
-    helix.echo("arsenal: open failed: " + (e && e.message ? e.message : e));
+    PLUGIN.echo("arsenal: open failed: " + (e && e.message ? e.message : e));
     throw e;
   }
 }
@@ -994,9 +984,9 @@ function handle_action_key(key, cur) {
     if (!r) return;
     if (!r.installed && r.installable) return run_action("install", r.name);
     if (r.installed) {
-      helix.echo("arsenal: " + r.name + " is already installed — Enter for actions");
+      PLUGIN.echo("arsenal: " + r.name + " is already installed — Enter for actions");
     } else {
-      helix.echo("arsenal: " + r.name + " has no download source — Enter for info");
+      PLUGIN.echo("arsenal: " + r.name + " has no download source — Enter for info");
     }
     return;
   }
@@ -1010,8 +1000,26 @@ function handle_action_key(key, cur) {
 
 // ────────────────────────── 注册(node 环境跳过) ──────────────────────────
 
-if (typeof helix !== "undefined") {
-  helix.register_command("arsenal", toggle_arsenal, "Open the LSP/tool manager market (tabs, /-search, Enter actions)");
+if (typeof definePlugin === "function") {
+  PLUGIN = definePlugin({
+    name: "arsenal",
+    deps: [],
+    permissions: { process: true },
+    // v3：状态分色 + 已装优先排序 + Enter 动作菜单 + i 安装 + ? 帮助 + 去 q
+    commands: {
+      arsenal: {
+        doc: "Open the LSP/tool manager market (tabs, /-search, Enter actions)",
+        run: () => toggle_arsenal(),
+      },
+    },
+    onUnload: () => {
+      // 弹层由核心按属主回收；这里只清本地状态（在途 task 无法取消，但不再更新 UI）。
+      S.popup = null;
+      S.busy = null;
+      S.row_busy = {};
+      S.marks.clear();
+    },
+  });
 }
 
 if (typeof module !== "undefined" && module.exports) {

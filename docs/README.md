@@ -15,10 +15,13 @@
 
 | 文档 | 内容 |
 |---|---|
-| [`plugin-api.md`](plugin-api.md) | **单文件 API 参考**：配置 · 命令 · 键位 · 事件 · UI/鼠标 · 对象 · 进程/终端 · LSP/DAP · 生命周期 · 限制与速查 |
+| [`plugin-api.md`](plugin-api.md) | **单文件 API 参考**（含契约 v2 `definePlugin` SDK 与破坏性变更提示）：配置 · 命令 · 键位 · 事件 · UI/鼠标 · 对象 · 进程/终端 · LSP/DAP · 生命周期 · 限制与速查 |
 | [`plugin-layout.md`](plugin-layout.md) | **布局与命名约定**：一个插件 = 一个目录 + `plugin.js` · 入口 · `deps` · 覆盖 · 分发 |
 | [`plugin-vs-core.md`](plugin-vs-core.md) | 该插件化 vs 该留核心的判定清单 |
-| [`plugin-isolation.md`](plugin-isolation.md) | 第三方插件隔离设计方案（**未实现**） |
+| [`plugin-isolation.md`](plugin-isolation.md) | 契约 v2 双传输（inprocess/process）、能力边界与隔离实现 |
+| [`plugin-migration-v2.md`](plugin-migration-v2.md) | 第三方插件破坏性迁移指南（v1 manifest/API → v2 SDK 替换表） |
+| [`plugin-redesign-baseline.md`](plugin-redesign-baseline.md) | 插件系统重设计行 0 基线（构建/测试/静态盘点） |
+| [`plugin-redesign-inventory.md`](plugin-redesign-inventory.md) | 旧 API/manifest 盘点与迁移/豁免状态 |
 | [`config-precedence.md`](config-precedence.md) | 配置优先级：`init.js setup` ↔ 运行期 JS · `:config-reload` vs `:plugin-reload` |
 | [`../plugins/helix.d.ts`](../plugins/helix.d.ts) | 类型定义（编辑器补全用） |
 

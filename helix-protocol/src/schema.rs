@@ -6,8 +6,10 @@ use serde_json::{json, Map, Value};
 
 use crate::ui::{UiInputEvent, UiKeyOutcome, UiNode, UiNodeKind, UiPatch, UiPatchBatch};
 use crate::{
-    ActivationReason, Capability, ErrorCode, Frame, HostCall, HostRequest, PermissionSet,
-    PluginCall, PluginDescriptor, PluginRequest, Response, RpcError, RuntimeKind, SnapshotKind,
+    ActivationReason, Capability, EditProposal, EditRange, ErrorCode, Frame, HostCall, HostRequest,
+    LogLevel, PermissionSet, PluginCall, PluginDescriptor, PluginRequest, ResourceKind, Response,
+    RpcError, RuntimeKind, SnapshotDelta, SnapshotKind, Subscription, SurfaceDecl,
+    SurfaceInputEvent, TextEdit,
 };
 
 fn entry_types(generator: &mut SchemaGenerator) -> Vec<(&'static str, Schema)> {
@@ -24,6 +26,18 @@ fn entry_types(generator: &mut SchemaGenerator) -> Vec<(&'static str, Schema)> {
             generator.subschema_for::<ActivationReason>(),
         ),
         ("SnapshotKind", generator.subschema_for::<SnapshotKind>()),
+        ("ResourceKind", generator.subschema_for::<ResourceKind>()),
+        ("Subscription", generator.subschema_for::<Subscription>()),
+        ("SnapshotDelta", generator.subschema_for::<SnapshotDelta>()),
+        ("EditRange", generator.subschema_for::<EditRange>()),
+        ("TextEdit", generator.subschema_for::<TextEdit>()),
+        ("EditProposal", generator.subschema_for::<EditProposal>()),
+        ("SurfaceDecl", generator.subschema_for::<SurfaceDecl>()),
+        (
+            "SurfaceInputEvent",
+            generator.subschema_for::<SurfaceInputEvent>(),
+        ),
+        ("LogLevel", generator.subschema_for::<LogLevel>()),
         ("HostCall", generator.subschema_for::<HostCall>()),
         ("HostRequest", generator.subschema_for::<HostRequest>()),
         ("PluginCall", generator.subschema_for::<PluginCall>()),

@@ -1,5 +1,5 @@
 use boa_engine::JsValue;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::draw::{BorderKind, DrawOp};
 use crate::picker::RowSpec;
@@ -725,7 +725,7 @@ impl UiRequest {
 }
 
 /// server manager 一行(term → JS 回传)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerRow {
     pub name: String,
     /// "lsp" | "dap" | "linter" | "formatter"
@@ -753,7 +753,7 @@ pub struct ServerRow {
 }
 
 /// 后台任务的一项(JS → term):op 为 server_manager 任务名(install/update/remove/unmanage),name 为配方名
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerTaskItem {
     pub op: String,
     pub name: String,
@@ -761,7 +761,7 @@ pub struct ServerTaskItem {
 }
 
 /// 后台任务事件(term → JS;helix.server.task 回调收到单对象 {task_id, seq, name, kind, msg, bytes, total})
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerTaskEvent {
     /// JS 分配的 taskId(见 JS API)
     pub task_id: u64,
@@ -1566,6 +1566,10 @@ pub struct PluginStaticManifest {
     /// 运行形态：缺省/`inprocess` = 当前同进程 Boa；`process` = 独立插件宿主进程。
     #[serde(default)]
     pub runtime: Option<helix_protocol::RuntimeKind>,
+    /// Library plugin: load its `exports` into the caller realm instead of a
+    /// protocol runtime (callable constructors cannot cross the RPC boundary).
+    #[serde(default)]
+    pub library: bool,
     /// 加载期依赖（插件名，与 `helix.plugin` 的 `deps` 同语义）。
     #[serde(default)]
     pub deps: Vec<String>,

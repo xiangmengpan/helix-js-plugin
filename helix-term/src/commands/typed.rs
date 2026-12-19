@@ -7152,6 +7152,47 @@ fn emit_plugin_event_impl_ctx(
     doc_id: Option<u64>,
     doc_override: Option<(Option<String>, String)>,
 ) {
+    let protocol_handlers = crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+        plugins.has_event_handlers(name)
+    });
+    if protocol_handlers {
+        let payload = serde_json::json!({
+            "type": name,
+            "api_version": 1,
+            "extra": extra,
+        })
+        .to_string();
+        let outcomes = crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+            plugins.dispatch_event(name, payload, std::time::Duration::from_millis(500))
+        });
+        for (plugin, outcome) in outcomes {
+            match outcome {
+                Ok(result) => {
+                    if let Some(messages) =
+                        result.get("messages").and_then(serde_json::Value::as_array)
+                    {
+                        let texts: Vec<&str> = messages
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .collect();
+                        if !texts.is_empty() {
+                            editor.set_status(texts.join(" "));
+                        }
+                    }
+                }
+                Err(error) => {
+                    let text = format!(
+                        "protocol plugin '{plugin}' event '{name}' failed: {:?}: {}",
+                        error.code, error.message
+                    );
+                    if let Some(st) = crate::session_host::get(editor) {
+                        helix_js::log::error_in(&st, "event", &text);
+                    }
+                    editor.set_error(text);
+                }
+            }
+        }
+    }
     let host_state = js
         .as_deref()
         .map(|h| h.state_rc().clone())
@@ -7655,6 +7696,54 @@ fn reload_plugin_one(
     let Some(st) = host_state.as_deref() else {
         return Err(anyhow!("plugin-reload: 需要 JS 宿主"));
     };
+    let has_protocol_runtime = crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+        plugins
+            .runtimes
+            .iter()
+            .any(|runtime| runtime.name() == name)
+    });
+    if has_protocol_runtime {
+        helix_js::unload_plugin(st, name);
+        let reloaded = crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+            plugins.reload_runtime(name, std::time::Duration::from_secs(5))
+        })
+        .map_err(|error| {
+            anyhow!(
+                "plugin-reload '{name}': {:?}: {}",
+                error.code,
+                error.message
+            )
+        })?;
+        if let Some(reloaded) = reloaded {
+            for (id, panel) in reloaded.surfaces {
+                let request = if panel {
+                    helix_js::UiRequest::ClosePanel(helix_js::ClosePanelReq { id })
+                } else {
+                    helix_js::UiRequest::ClosePopup(helix_js::ClosePopupReq { id })
+                };
+                helix_js::push_ui_request_in(st, request);
+            }
+            for request in reloaded.keymaps {
+                helix_js::push_ui_request_in(st, request);
+            }
+            let msgs = take_messages_for(js.as_deref());
+            if helix_js::take_theme_dirty_in(st) {
+                let overrides = helix_js::theme_overrides_in(st);
+                apply_theme_overrides(editor, Some(&overrides));
+            }
+            let cfg_errors = helix_js::refresh_plugin_configs_in(st);
+            let reqs = take_ui_requests_for(js.as_deref());
+            apply_ui_requests(js, reqs)?;
+            crate::reload::ReloadReport::plugins(
+                format!("plugin '{name}' reloaded"),
+                msgs,
+                Vec::new(),
+                cfg_errors,
+            )
+            .apply_to_editor(editor, "plugin-reload");
+            return Ok(());
+        }
+    }
     let reloaded = helix_js::reload_one(st, name);
     match reloaded {
         Ok(()) => {
@@ -7698,6 +7787,17 @@ pub(crate) fn reload_plugins(
     let Some(st) = host_state.as_deref() else {
         return Err(anyhow!("plugin-reload: 需要 JS 宿主"));
     };
+    let protocol_surfaces = crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+        plugins.unload_all_runtimes()
+    });
+    for (id, panel) in protocol_surfaces {
+        let request = if panel {
+            helix_js::UiRequest::ClosePanel(helix_js::ClosePanelReq { id })
+        } else {
+            helix_js::UiRequest::ClosePopup(helix_js::ClosePopupReq { id })
+        };
+        helix_js::push_ui_request_in(st, request);
+    }
     let reloaded = helix_js::reload_all(st);
     match reloaded {
         Ok(()) => {
@@ -8039,14 +8139,25 @@ fn plugin_load(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
     let manifest_load = crate::plugin_protocol::manifest_load_info(path)
         .map_err(|e| anyhow!("plugin-load: {e}"))?;
     if let Some(load) = manifest_load.as_ref() {
-        if load.runtime == helix_protocol::RuntimeKind::Process {
+        if !load.library {
             let name = load.descriptor.name.clone();
-            let mut runtime = crate::plugin_protocol::ProtocolPluginRuntime::start(
-                load.descriptor.clone(),
+            let js_state = cx
+                .js
+                .as_deref()
+                .map(|host| host.state_rc().clone())
+                .or_else(|| crate::session_host::get(cx.editor));
+            let config = crate::plugin_protocol::init_config_with_host_env(
                 load.config.clone(),
+                js_state.as_deref(),
+            );
+            let mut runtime = crate::plugin_protocol::ProtocolPluginRuntime::start_with_runtime(
+                load.descriptor.clone(),
+                config,
+                load.runtime,
                 std::time::Duration::from_secs(5),
             )
             .map_err(|e| anyhow!("plugin-load: isolated host failed: {}", e.message))?;
+            runtime.set_manifest_keymaps(load.keymaps.clone());
             let mut keymap_reqs = crate::plugin_protocol::manifest_keymap_requests(
                 &name,
                 &load.keymaps,
@@ -8058,7 +8169,8 @@ fn plugin_load(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
             });
             apply_ui_requests(cx.js.as_deref_mut(), keymap_reqs)?;
             cx.editor.set_status(format!(
-                "plugin '{name}' loaded in isolated protocol runtime"
+                "plugin '{name}' loaded in isolated protocol runtime ({:?})",
+                load.runtime
             ));
             return Ok(());
         }
@@ -8145,6 +8257,20 @@ fn plugin_unload(
         return Err(anyhow!("plugin-unload: 需要 JS 宿主"));
     };
     let report = helix_js::unload_plugin(st, name);
+    let protocol_surfaces = crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+        plugins.unload_runtime(name)
+    });
+    if let Some(surfaces) = &protocol_surfaces {
+        for (id, panel) in surfaces {
+            let request = if *panel {
+                helix_js::UiRequest::ClosePanel(helix_js::ClosePanelReq { id: *id })
+            } else {
+                helix_js::UiRequest::ClosePopup(helix_js::ClosePopupReq { id: *id })
+            };
+            helix_js::push_ui_request_in(st, request);
+        }
+        helix_js::host::push_message_in(st, format!("unloaded protocol runtime {name}"));
+    }
     helix_js::host::push_message_in(
         st,
         format!(

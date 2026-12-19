@@ -3,17 +3,11 @@
 // ctx = { title: 前缀名, entries: [{keys, doc}] }
 // 平级模式(C-g Locked / C-p Pane；Pane 内 r=Resize / y=Scroll)由 compositor
 // 在进入时调 keymap_hint("C-p", ...) 等 → 本文件返回对应中文键位表。
-helix.plugin("which-key", {
-  deps: [],
-  permissions: {},
-  // v2：渐进披露三件套（截断指路 / min_entries 消噪音 / 按按键频率重排）+ 通用 `:keys`
-  // 2.1：popup 改成 LazyVim 风格（居中 + 圆角边框 + 标题 + 键/说明双色 + 底部提示）
-  version: "2.1",
-}); // permissions: 纯渲染 // 曾声明 deps: ["lib/icons.js"],但本文件根本不用图标
+let PLUGIN = null;
 // (图标已收进核心:需要时直接用 helix.icons.*,零依赖)
 
 // 插件配置(方案 C):init.js `helix.setup({ plugins: { "which-key": { ... } } })`
-helix.define_config("which-key", {
+const SETTINGS = {
   position: { type: "enum", default: "bottom-right", options: ["bottom-right", "bottom-left", "top-right", "top-left", "center"], doc: "提示框位置" },
   language: { type: "enum", default: "en", options: ["zh-CN", "en"], doc: "说明文字的语言:en 用英文(引擎 doc + desc_en) / zh-CN 用本文件的中文表" },
   show_docs: { type: "boolean", default: true, doc: "zh-CN 下未命中中文映射时是否显示英文说明(en 下不看这个开关)" },
@@ -72,7 +66,7 @@ helix.define_config("which-key", {
     options: ["off", "status", "full"],
     doc: "调试命中时那行键位提示的形态：off 不显示（默认，键位在面板 footer） / status 只写状态栏 / full 按 mode 画",
   },
-});
+};
 // cfg 每次 render 读取(config-reload 后即时生效)。
 // 动态 `:plugin-load` 时 define_config 的默认值不一定已经合并到宿主配置里，
 // 所以插件侧必须自带同一份默认值，否则会出现"默认 popup 却跑成 box"。
@@ -104,7 +98,7 @@ let SCOPE_CACHE;
 
 function current_cfg() {
   if (CFG_CACHE) return CFG_CACHE;
-  return Object.assign({}, DEFAULT_CFG, helix.get_config("which-key") || {});
+  return Object.assign({}, DEFAULT_CFG, (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {});
 }
 
 /// 运行时覆盖（`:which-key-language`）：不写盘，`:plugin-reload` 后回到配置值。
@@ -122,7 +116,7 @@ function tr(cfg, zh, en) {
 /** 当前是否在核心的 debug 工作区。拿不到 layout（旧宿主）时按 false 处理。 */
 function in_debug_workspace() {
   try {
-    const layout = helix.layout && helix.layout.get ? helix.layout.get() : null;
+    const layout = PLUGIN.layout ? PLUGIN.layout() : null;
     return !!(layout && layout.workspace === "debug");
   } catch (e) {
     return false;
@@ -140,7 +134,7 @@ function in_debug_workspace() {
   function panel_areas() {
     if (PANEL_AREAS_CACHE) return PANEL_AREAS_CACHE;
     try {
-      const list = (helix.pane && helix.pane.list && helix.pane.list()) || [];
+      const list = PLUGIN.paneList();
       PANEL_AREAS_CACHE = list
         .filter((p) => p && p.kind === "PluginPanel" && p.area && p.area.w > 0 && p.area.h > 0)
         .map((p) => p.area);
@@ -177,7 +171,7 @@ function in_debug_workspace() {
     let vw = 80;
     let vh = 24;
     try {
-      const vp = helix.viewport ? helix.viewport() : null;
+      const vp = PLUGIN.viewport();
       if (vp && vp[0] > 0 && vp[1] > 0) {
         vw = vp[0];
         vh = vp[1];
@@ -223,7 +217,7 @@ function in_debug_workspace() {
     if (!current_cfg().sort_by_frecency) return entries;
     if (FRECENCY_CACHE === null) {
       try {
-        FRECENCY_CACHE = (helix.key_frecency ? helix.key_frecency() : null) || {};
+        FRECENCY_CACHE = PLUGIN.keyFrecency() || {};
       } catch (e) {
         FRECENCY_CACHE = {};
       }
@@ -270,9 +264,9 @@ function in_debug_workspace() {
         : "";
     const line = `${title} ▸ ${head.join(" · ")}${more}`;
     try {
-      const vp = helix.viewport ? helix.viewport() : null;
+      const vp = PLUGIN.viewport();
       const w = vp && vp[0] > 8 ? vp[0] - 2 : 120;
-      return helix.text && helix.text.truncate ? helix.text.truncate(line, w) : line;
+      return PLUGIN.textTruncate(line, w);
     } catch (e) {
       return line;
     }
@@ -285,7 +279,7 @@ function in_debug_workspace() {
     if (line !== last_line) {
       last_line = line;
       try {
-        helix.echo(line);
+        PLUGIN.echo(line);
       } catch (e) {
         /* 没有 echo（测试桩）就只吞掉 */
       }
@@ -306,7 +300,7 @@ function in_debug_workspace() {
     if (detail !== last_line) {
       last_line = detail;
       try {
-        helix.echo(detail);
+        PLUGIN.echo(detail);
       } catch (e) {
         /* 同上 */
       }
@@ -497,25 +491,22 @@ function in_debug_workspace() {
 
   function compute_scope_section(cfg) {
     if (cfg.show_scope_keys === false) return [];
-    if (!helix.keymap || !helix.keymap.active_scope) return [];
     let scope = null;
     let table = null;
     try {
-      scope = helix.keymap.active_scope();
+      scope = PLUGIN.keymapActiveScope();
       if (!scope) return [];
-      if (helix.keymap.scope_entries) {
-        const rows = helix.keymap.scope_entries(scope);
-        const lang = current_language(cfg);
-        table = rows.length
-          ? rows
-              .map((e) => {
-                const doc = lang === "en" ? e.docEn || e.doc : e.doc;
-                return e.keys + "  " + doc;
-              })
-              .join("\n")
-          : null;
-      }
-      if (!table && helix.keymap.hints) table = helix.keymap.hints(scope);
+      const rows = PLUGIN.keymapScopeEntries(scope);
+      const lang = current_language(cfg);
+      table = rows.length
+        ? rows
+            .map((e) => {
+              const doc = lang === "en" ? e.docEn || e.doc : e.doc;
+              return e.keys + "  " + doc;
+            })
+            .join("\n")
+        : null;
+      if (!table) table = PLUGIN.keymapHints(scope);
     } catch (e) {
       return [];
     }
@@ -554,19 +545,11 @@ function in_debug_workspace() {
   function close_popup_view() {
     const id = popup_view.id;
     popup_view.id = null;
-    if (id != null && helix.close_popup) {
-      try {
-        helix.close_popup(id);
-      } catch (e) {
-        /* 旧宿主/已关闭：忽略 */
-      }
-    }
+    if (id != null) PLUGIN.closePopup(id);
   }
 
   function display_width(s) {
-    return helix.text && helix.text.width
-      ? helix.text.width(String(s))
-      : String(s).length;
+    return PLUGIN.textWidth(s);
   }
 
   /** 解析一个尺寸上限：绝对值与可选视口百分比取更小值。 */
@@ -582,9 +565,7 @@ function in_debug_workspace() {
 
   function truncate_to(s, width) {
     if (width <= 0) return "";
-    if (helix.text && helix.text.truncate) {
-      return helix.text.truncate(String(s), width);
-    }
+    return PLUGIN.textTruncate(s, width);
     return String(s).slice(0, width);
   }
 
@@ -700,7 +681,7 @@ function in_debug_workspace() {
   }
 
   function show_popup_view(cfg, title, items, extra, keepPaneMode) {
-    const [vw, vh] = helix.viewport ? helix.viewport() : [80, 24];
+    const [vw, vh] = PLUGIN.viewport() || [80, 24];
     const maxWidth = resolve_max_dim(cfg, "popup_width", "popup_width_pct", vw, 98);
     const maxHeight = resolve_max_dim(cfg, "popup_height", "popup_height_pct", vh, 18);
     // 宽度按内容自适应：总宽不超过 popup_width / 百分比上限；左右至少留 4 列边距。
@@ -737,7 +718,7 @@ function in_debug_workspace() {
     // 不会注销旧 popup 的 JS 注册表（render/onKey/onClose 闭包 + 属主绑定），
     // 不关就会每翻一页泄漏一份。关闭与打开都只是入队，同帧完成，不会闪。
     if (popup_view.id != null) close_popup_view();
-    const id = helix.open_popup({
+    const id = PLUGIN.openPopup({
       layer: POPUP_LAYER,
       width,
       height,
@@ -755,8 +736,8 @@ function in_debug_workspace() {
         const body = popup_view.rows.slice(start, start + popup_view.page_size);
         const children = body.map((entry) =>
           entry.extra != null
-            ? helix.el("text", entry.extra, { style: "ui.virtual" })
-            : helix.el("text", row_spans(entry)),
+            ? PLUGIN.el("text", entry.extra, { style: "ui.virtual" })
+            : PLUGIN.el("text", row_spans(entry)),
         );
         const innerW = Math.max(1, w - 2);
         const page = `${popup_view.page + 1}/${pages}`;
@@ -780,10 +761,10 @@ function in_debug_workspace() {
         }
         // body 不满一页时补空行：footer 固定在浮层最后一行，不能跟着内容上移。
         while (children.length < popup_view.page_size) {
-          children.push(helix.el("text", "", { style: "ui.virtual" }));
+          children.push(PLUGIN.el("text", "", { style: "ui.virtual" }));
         }
-        children.push(helix.el("text", footer, { style: "ui.text.inactive" }));
-        return helix.el("box", children, {
+        children.push(PLUGIN.el("text", footer, { style: "ui.text.inactive" }));
+        return PLUGIN.el("box", children, {
           border: "round",
           title: [{ text: " " + truncate_to(String(title), Math.max(1, w - 6)) + " ", style: "ui.text" }],
           // 不用带 bg 的 scope（如 onelight 的 `ui.window`）：文字 span 没有 bg，
@@ -866,9 +847,9 @@ function in_debug_workspace() {
   }
 
   function render_popup(ctx, cfg) {
-    const badges = helix.input_badges ? helix.input_badges() : "";
+    const badges = PLUGIN.inputBadges();
     const tag = (title) => (badges ? `[${badges}] ${title}` : title);
-    const pm = helix.pane_mode && helix.pane_mode.keymap ? helix.pane_mode.keymap() : null;
+    const pm = PLUGIN.paneModeKeymap();
     const in_pane = !!(pm && pm.keys && pm.keys.length);
     let title;
     let items;
@@ -907,7 +888,7 @@ function in_debug_workspace() {
   }
 
   function render(ctx) {
-    CFG_CACHE = Object.assign({}, DEFAULT_CFG, helix.get_config("which-key") || {});
+    CFG_CACHE = Object.assign({}, DEFAULT_CFG, (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {});
     FRECENCY_CACHE = null;
     PANEL_AREAS_CACHE = null;
     SCOPE_CACHE = undefined;
@@ -945,7 +926,7 @@ function in_debug_workspace() {
     if (cfg.mode !== "popup") close_popup_view();
     if (cfg.mode === "popup" && debug_policy && debug_policy !== "full") {
       close_popup_view();
-    } else if (cfg.mode === "popup" && helix.open_popup) {
+    } else if (cfg.mode === "popup" && PLUGIN.openPopup) {
       try {
         return render_popup(ctx, cfg);
       } catch (e) {
@@ -976,7 +957,7 @@ function in_debug_workspace() {
       // full ⇒ 继续走下面的常规路径（按 mode 渲染）
     }
     // 输入层徽标（栈序，来自引擎的 input_router::badges）：`[DEBUG│PANE] …`
-    const badges = helix.input_badges ? helix.input_badges() : "";
+    const badges = PLUGIN.inputBadges();
     const tag = (title) => (badges ? `[${badges}] ${title}` : title);
     // 平级模式:键位表的**唯一来源是引擎** —— helix.pane_mode.keymap() 由 compositor
     // 的 pane_mode_entries 推出。本文件**不再维护第二份**键位表(早先那份 PANE_HINTS
@@ -984,7 +965,7 @@ function in_debug_workspace() {
     {
       // 优先用引擎推来的键位表(单一来源:compositor 的 pane_mode_entries),
       // 引擎没给(旧版/未进模式)才退回本文件的内置表。
-      const pm = helix.pane_mode && helix.pane_mode.keymap ? helix.pane_mode.keymap() : null;
+      const pm = PLUGIN.paneModeKeymap();
       if (pm && pm.keys && pm.keys.length) {
         if (pm.keys.length < minEntries()) return { hide: true };
         const lang = current_language(cfg);
@@ -1060,10 +1041,9 @@ function in_debug_workspace() {
 
   /** 把**当前插件层**的键位表渲染成一个弹窗；不在插件层 ⇒ 状态栏一句话 */
   function show_scope_keys() {
-    const scope =
-      helix.keymap && helix.keymap.active_scope ? helix.keymap.active_scope() : null;
+    const scope = PLUGIN.keymapActiveScope();
     if (!scope) {
-      helix.echo(
+      PLUGIN.echo(
         tr(
           current_cfg(),
           "which-key: 当前不在插件层（作用域键位只在面板/弹层里显示）",
@@ -1075,8 +1055,8 @@ function in_debug_workspace() {
     const lang = current_language(current_cfg());
     let table = null;
     try {
-      if (helix.keymap.scope_entries) {
-        const rows = helix.keymap.scope_entries(scope);
+      {
+        const rows = PLUGIN.keymapScopeEntries(scope);
         if (rows.length) {
           table = rows
             .map((e) => {
@@ -1089,9 +1069,9 @@ function in_debug_workspace() {
     } catch (e) {
       table = null;
     }
-    if (!table) table = helix.keymap.hints(scope);
+    if (!table) table = PLUGIN.keymapHints(scope);
     if (!table) {
-      helix.echo(
+      PLUGIN.echo(
         tr(
           current_cfg(),
           "which-key: 作用域 `" + scope + "` 没有可显示的键位",
@@ -1104,7 +1084,7 @@ function in_debug_workspace() {
     let vw = 80;
     let vh = 24;
     try {
-      const vp = helix.viewport ? helix.viewport() : null;
+      const vp = PLUGIN.viewport();
       if (vp && vp[0] > 0 && vp[1] > 0) {
         vw = vp[0];
         vh = vp[1];
@@ -1112,8 +1092,7 @@ function in_debug_workspace() {
     } catch (e) {
       /* 没有视口信息 ⇒ 用兜底值 */
     }
-    const cell = (t) =>
-      helix.text && helix.text.width ? helix.text.width(t) : String(t).length;
+    const cell = (t) => PLUGIN.textWidth(t);
     const cfg = current_cfg();
     const title = tr(
       cfg,
@@ -1122,15 +1101,15 @@ function in_debug_workspace() {
     );
     const widest = lines.reduce((m, l) => Math.max(m, cell(l)), 20);
     const geo = scope_box(lines.length, widest, vw, vh, cell(title));
-    helix.open_popup({
+    PLUGIN.openPopup({
       width: geo.width,
       height: geo.height,
       position: "center",
       render: () =>
-        helix.el("col", [
-          helix.el("text", title, { style: "ui.virtual" }),
-          ...lines.map((l) => helix.el("text", l, { style: "ui.popup" })),
-          helix.el(
+        PLUGIN.el("col", [
+          PLUGIN.el("text", title, { style: "ui.virtual" }),
+          ...lines.map((l) => PLUGIN.el("text", l, { style: "ui.popup" })),
+          PLUGIN.el(
             "text",
             tr(
               cfg,
@@ -1149,48 +1128,49 @@ function in_debug_workspace() {
     return true;
   }
 
-  helix.register_command("which-key", show_scope_keys, "显示当前插件层的键位（作用域表）");
-
   /// `:which-key-language [zh-CN|en]`：运行时切换说明语言（不写盘；省略 = 在两者间切换）。
-  helix.register_command(
-    "which-key-language",
-    () => {
-      let arg = "";
-      try {
-        arg = String((helix.command_args && helix.command_args()[0]) || "").trim();
-      } catch (e) {
-        arg = "";
-      }
-      if (!arg) {
-        const next = current_language(current_cfg()) === "zh-CN" ? "en" : "zh-CN";
-        LANG_OVERRIDE = next;
-        helix.echo("which-key language: " + next);
-        return;
-      }
-      if (arg !== "zh-CN" && arg !== "en") {
-        helix.echo("用法: :which-key-language [zh-CN|en]");
-        return;
-      }
-      LANG_OVERRIDE = arg;
-      helix.echo("which-key language: " + arg);
-    },
-    "切换 which-key 说明语言（zh-CN / en）",
-  );
-
-  // 仅供 node --test 直测（渲染路径不受影响）：位置选择是纯函数
-  helix.export({ pick_position, panel_areas, box_at, render, show_scope_keys, scope_box, resolve_max_dim });
-
-  // 平级模式退出时引擎只清 autoinfo，不会再有 hint 回调 ⇒ 主动收起模式浮层，
-  // 否则 C-p / C-g 退出后底部弹层会一直挂在屏幕上，直到下一次按键。
-  if (helix.on) {
+  function toggle_language() {
+    let arg = "";
     try {
-      helix.on("pane-mode-change", (mode) => {
-        if (mode === "Normal") close_popup_view();
-      });
+      arg = String(PLUGIN.commandArgs()[0] || "").trim();
     } catch (e) {
-      /* 旧宿主没有事件接口：忽略 */
+      arg = "";
     }
+    if (!arg) {
+      const next = current_language(current_cfg()) === "zh-CN" ? "en" : "zh-CN";
+      LANG_OVERRIDE = next;
+      PLUGIN.echo("which-key language: " + next);
+      return;
+    }
+    if (arg !== "zh-CN" && arg !== "en") {
+      PLUGIN.echo("用法: :which-key-language [zh-CN|en]");
+      return;
+    }
+    LANG_OVERRIDE = arg;
+    PLUGIN.echo("which-key language: " + arg);
   }
 
-  helix.set_keymap_hint(render);
+  if (typeof definePlugin === "function") {
+    PLUGIN = definePlugin({
+      name: "which-key",
+      deps: [],
+      permissions: {},
+      settings: SETTINGS,
+      commands: {
+        "which-key": { doc: "显示当前插件层的键位（作用域表）", run: show_scope_keys },
+        "which-key-language": {
+          doc: "切换 which-key 说明语言（zh-CN / en）",
+          run: toggle_language,
+        },
+      },
+      events: {
+        "pane-mode-change": (_state, mode) => {
+          if (mode === "Normal") close_popup_view();
+        },
+      },
+      exports: { pick_position, panel_areas, box_at, render, show_scope_keys, scope_box, resolve_max_dim },
+    });
+  }
+
+  if (PLUGIN && PLUGIN.setKeymapHint) PLUGIN.setKeymapHint(render);
 })();

@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::compositor::Compositor;
 use crate::ui::overlay::overlaid;
@@ -77,6 +78,14 @@ pub(crate) fn open_picker(
             payload: r.payload,
         })
         .collect();
+    let protocol_source = helix_protocol::unqualify_protocol_picker_source(source)
+        .map(|(plugin, raw)| (plugin.to_string(), raw.to_string()));
+    let action_protocol = protocol_source.clone();
+    let preview_protocol = protocol_source.clone();
+    let display_source = protocol_source
+        .as_ref()
+        .map(|(_, raw)| raw.clone())
+        .unwrap_or_else(|| source.to_string());
     let action_src = source.to_string();
     let preview_src = source.to_string();
     // 仅**标记**该 picker 可由 JS 代绘 ✓(本片无读取者 ⇒ 零行为变化 ✓)
@@ -90,6 +99,26 @@ pub(crate) fn open_picker(
         options,
         (),
         move |cx: &mut crate::compositor::Context, row, _action| {
+            // Protocol-owned picker: route Enter to the worker's action callback.
+            if let Some((plugin, raw)) = action_protocol.as_ref() {
+                match crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+                    plugins.picker_action(plugin, raw, &row.payload, Duration::from_secs(2))
+                }) {
+                    Ok(requests) if !requests.is_empty() => {
+                        if let Err(error) = crate::commands::typed::apply_ui_requests(
+                            cx.js.as_deref_mut(),
+                            requests,
+                        ) {
+                            log::warn!("protocol picker action failed: {error}");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        log::warn!("protocol picker action failed: {error:?}");
+                    }
+                }
+                return;
+            }
             // Enter：action 回调（payload 数组）；未定义/抛错 → 忽略
             if let Some(st) = cx.session_state() {
                 helix_js::picker::invoke_action_in(&st, &action_src, &row.payload);
@@ -104,11 +133,17 @@ pub(crate) fn open_picker(
               js: Option<&mut helix_js::host::JsHost>,
               row: &PickerRow| {
             // 选中行：preview 回调 → {path, line}；未定义/返回 null → None（核心不显示预览）
-            let invoked = match js {
-                Some(host) => host.picker_invoke_preview(&preview_src, &row.payload),
-                None => crate::session_host::get(editor).and_then(|st| {
-                    helix_js::picker::invoke_preview(&st, &preview_src, &row.payload)
-                }),
+            let invoked = if let Some((plugin, raw)) = preview_protocol.as_ref() {
+                crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+                    plugins.picker_preview(plugin, raw, &row.payload, Duration::from_secs(2))
+                })
+            } else {
+                match js {
+                    Some(host) => host.picker_invoke_preview(&preview_src, &row.payload),
+                    None => crate::session_host::get(editor).and_then(|st| {
+                        helix_js::picker::invoke_preview(&st, &preview_src, &row.payload)
+                    }),
+                }
             };
             let (path, line) = invoked?;
             let path: &'static Path = {
@@ -133,7 +168,7 @@ pub(crate) fn open_picker(
     }
     compositor.push(Box::new(overlaid(
         picker
-            .with_title(source.to_string())
+            .with_title(display_source)
             .with_js_render_id(render_id)
             .with_js_key_source(source.to_string()),
     )));

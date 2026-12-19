@@ -35,6 +35,7 @@ mod test {
     mod plugin;
     mod plugin_async;
     mod plugin_components;
+    mod plugin_contract_slice;
     mod plugin_cross_buffer;
     mod plugin_cwd;
     mod plugin_dap_config;

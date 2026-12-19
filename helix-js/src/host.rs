@@ -100,6 +100,9 @@ pub struct HostState {
     pub(crate) lsp_servers_dirty: Cell<bool>,
     /// `editor` 段配置的 JSON 快照（`helix.get_option` 同步读取）。
     pub(crate) config_snapshot: RefCell<String>,
+    /// Protocol workers route `helix.open_terminal` to the host UI instead of
+    /// spawning a Pty in the worker thread.
+    pub(crate) remote_terminal: Cell<bool>,
     /// 原生命令的 advice / override 注册表。
     pub(crate) advice: RefCell<crate::advice::AdviceRegistry>,
     /// 核心 keymap 展开快照 JSON；`helix.keymap.list/lookup/layers` 读取。
@@ -498,6 +501,7 @@ impl JsHost {
             runtime_servers: RefCell::new(Vec::new()),
             lsp_servers_dirty: Cell::new(false),
             config_snapshot: RefCell::new(String::new()),
+            remote_terminal: Cell::new(false),
             advice: RefCell::new(crate::advice::AdviceRegistry::default()),
             keymaps: RefCell::new(String::new()),
             content_providers: RefCell::new(Vec::new()),

@@ -688,14 +688,114 @@ pub(crate) fn check(st: &HostState, cap: &str) -> anyhow::Result<()> {
 
 // ── helix-term 侧接口(:js-permission 命令)─────────────────────────────
 
+/// Persist path inside `<config_dir>/permissions.json` (spec §2.8).
+fn permission_store_path(st: &HostState) -> Option<std::path::PathBuf> {
+    crate::state::config_dir(st).map(|dir| dir.join("permissions.json"))
+}
+
+fn valid_cap(cap: &str) -> bool {
+    matches!(cap, CAP_PROCESS | CAP_FS_READ | CAP_FS_WRITE | CAP_EDITOR)
+}
+
+fn permission_warning(st: &HostState, message: impl AsRef<str>) {
+    crate::log::record_in(st, crate::log::Level::Warn, "permissions", message);
+}
+
+/// Load remembered `(plugin, capability)` decisions from the user store.
+/// Missing file is fine; a corrupt/invalid store is ignored with a warning
+/// (fail-closed: no decisions restored).
+pub fn load_permissions(st: &HostState) {
+    let Some(path) = permission_store_path(st) else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(error) => {
+            permission_warning(
+                st,
+                format!("permissions.json 解析失败（按空授权处理）: {error}"),
+            );
+            return;
+        }
+    };
+    if parsed.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+        permission_warning(st, "permissions.json version 非 1（按空授权处理）");
+        return;
+    }
+    let Some(plugins) = parsed.get("plugins").and_then(serde_json::Value::as_object) else {
+        return;
+    };
+    let mut loaded = Vec::new();
+    for (plugin, caps) in plugins {
+        let Some(caps) = caps.as_object() else {
+            continue;
+        };
+        for (cap, decision) in caps {
+            if !valid_cap(cap) {
+                continue;
+            }
+            match decision.as_str() {
+                Some("allow") => loaded.push((plugin.clone(), cap.clone(), true)),
+                Some("deny") => loaded.push((plugin.clone(), cap.clone(), false)),
+                _ => {}
+            }
+        }
+    }
+    with_state(st, |s| {
+        for (plugin, cap, allow) in loaded {
+            s.decisions.entry((plugin, cap)).or_insert(allow);
+        }
+    });
+}
+
+fn persist_permissions(st: &HostState) -> std::io::Result<()> {
+    let Some(path) = permission_store_path(st) else {
+        return Ok(());
+    };
+    let plugins = with_state(st, |s| {
+        let mut plugins = serde_json::Map::new();
+        for ((plugin, cap), allow) in &s.decisions {
+            if *s.builtin.get(plugin).unwrap_or(&false) || !valid_cap(cap) {
+                continue;
+            }
+            let entry = plugins
+                .entry(plugin.clone())
+                .or_insert_with(|| serde_json::Value::Object(Default::default()));
+            if let serde_json::Value::Object(caps) = entry {
+                caps.insert(
+                    cap.clone(),
+                    serde_json::Value::String(if *allow { "allow" } else { "deny" }.to_string()),
+                );
+            }
+        }
+        serde_json::Value::Object(plugins)
+    });
+    let doc = serde_json::json!({ "version": 1, "plugins": plugins });
+    let bytes = serde_json::to_vec_pretty(&doc).map_err(std::io::Error::other)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_file_name(format!("permissions.json.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
 /// 记住一个决定(允许/拒绝)。返回是否真的改变了什么。
 pub fn decide(st: &HostState, plugin: &str, cap: &str, allow: bool) -> bool {
-    with_state(st, |s| {
+    let changed = with_state(st, |s| {
         s.pending.retain(|(p, c)| !(p == plugin && c == cap));
         s.decisions
             .insert((plugin.to_string(), cap.to_string()), allow)
             .is_none()
-    })
+    });
+    if let Err(error) = persist_permissions(st) {
+        permission_warning(st, format!("permissions.json 写入失败: {error}"));
+    }
+    changed
 }
 
 /// **已记住的决定**(插件, 能力, 是否允许),按插件名+能力名排序 ⇒ `:js-permission list`
@@ -983,5 +1083,39 @@ mod tests {
             with_callback_owner(st, &CbKey::popup(9), || panic!("boom"));
         }));
         assert_eq!(current_owner(st).as_deref(), Some("evil"));
+    }
+    #[test]
+    fn permission_store_persists_reloads_and_fails_closed_on_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = crate::host::JsHost::new();
+        let st = host.state();
+        crate::state::set_config_dir(st, dir.path().to_path_buf());
+        decide(st, "demo", CAP_FS_READ, true);
+        decide(st, "demo", CAP_PROCESS, false);
+        let path = dir.path().join("permissions.json");
+        let text = std::fs::read_to_string(&path).expect("permissions.json written");
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["plugins"]["demo"]["fs_read"], "allow");
+        assert_eq!(value["plugins"]["demo"]["process"], "deny");
+
+        let host2 = crate::host::JsHost::new();
+        let st2 = host2.state();
+        crate::state::set_config_dir(st2, dir.path().to_path_buf());
+        load_permissions(st2);
+        assert_eq!(
+            decisions(st2),
+            vec![
+                ("demo".to_string(), CAP_FS_READ.to_string(), true),
+                ("demo".to_string(), CAP_PROCESS.to_string(), false),
+            ]
+        );
+
+        std::fs::write(&path, "{not json").unwrap();
+        let host3 = crate::host::JsHost::new();
+        let st3 = host3.state();
+        crate::state::set_config_dir(st3, dir.path().to_path_buf());
+        load_permissions(st3);
+        assert!(decisions(st3).is_empty());
     }
 }

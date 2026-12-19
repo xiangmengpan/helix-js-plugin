@@ -1,26 +1,5 @@
 // statusline.js — 状态栏美化（LazyVim / lualine 平直风格）
 // 依赖清单：图标已收进核心,不再需要 deps;git 分支名走 `run_async` ⇒ 起进程
-helix.plugin("statusline", {
-  deps: [],
-  // 2.0:配置键改成 left/center/right/zones(旧的 show_git_branch/show_diagnostics 已删,
-  //      老配置会以"未在 define_config 中声明(已忽略)"报出来 —— 那就是迁移提示)。
-  // 2.1：`window` 段并进 `layers`（同一个信息不再占两格）；新增 `cpu` / `mem` 段（本进程自身开销）
-  //      ⇒ manifest 多要 `fs_read`（读 /proc，见「进程采样」节）。
-  // 3.0：默认改成 LazyVim 布局；删掉 corners（不再有 `╭╮` / powerline 端帽）。
-  version: "3.0",
-  // 清单**声明面**版本(比的是本编辑器支持的 manifest 语义,现在 = 1),不是本插件配置的版本。
-  schema_version: 1,
-  permissions: { process: true, fs_read: true },
-});
-
-// 依赖：icons（统一图标映射,已进核心 `helix.icons.*`）；set_statusline replace 模式 + zones 比例。
-// 布局：left / center / right 三个**段名列表**（config.toml 可配），平直无圆角。
-//   · 每个区按列表顺序渲染,段间自动 1 空格 gap（Rust 端插）⇒ **空段必须丢**,否则双空格
-//   · zones = [左,中,右] 宽度比例；它是**注册态**(Rust `statusline_zones` 只在 set_statusline
-//     时写入)⇒ 改比例要 `:plugin-reload`。其余键每帧读,`:config-reload` 即时生效。
-
-// ============================ 配置 ============================
-
 // 默认布局 = LazyVim / lualine 风格：
 //   左：输入层徽标(有才显示) · 模式块 · git 分支 · 文件名 · 修改标记
 //   右：诊断 · 文件类型 · 光标位置 · 百分比
@@ -29,27 +8,57 @@ const DEFAULT_LEFT = ["mode", "layers", "dap", "git", "file", "modified"];
 const DEFAULT_CENTER = [];
 const DEFAULT_RIGHT = ["diagnostics", "filetype", "position", "percent"];
 
-helix.define_config("statusline", {
-  left: {
-    type: "array",
-    items: "string",
-    default: DEFAULT_LEFT,
-    doc: "左区段名列表(顺序即显示顺序);可用段见 docs 或 helix.get_config_docs",
-  },
-  center: { type: "array", items: "string", default: DEFAULT_CENTER, doc: "中区段名列表(居中)" },
-  right: { type: "array", items: "string", default: DEFAULT_RIGHT, doc: "右区段名列表(右对齐贴最右)" },
-  zones: {
-    type: "array",
-    items: "number",
-    default: [1, 3, 2],
-    startup: true,
-    doc: "左/中/右 宽度比例;**注册时读取**,改后需 :plugin-reload(其余键即时生效)",
-  },
-});
+let PLUGIN = null;
+if (typeof definePlugin === "function") {
+  PLUGIN = definePlugin({
+    name: "statusline",
+    deps: [],
+    permissions: { process: true, fs_read: true },
+    settings: {
+      left: {
+        type: "array",
+        items: "string",
+        default: DEFAULT_LEFT,
+        doc: "左区段名列表(顺序即显示顺序);可用段见 docs",
+      },
+      center: { type: "array", items: "string", default: DEFAULT_CENTER, doc: "中区段名列表(居中)" },
+      right: { type: "array", items: "string", default: DEFAULT_RIGHT, doc: "右区段名列表(右对齐贴最右)" },
+      zones: {
+        type: "array",
+        items: "number",
+        default: [1, 3, 2],
+        startup: true,
+        doc: "左/中/右 宽度比例;**注册时读取**,改后需 :plugin-reload(其余键即时生效)",
+      },
+    },
+    events: {
+      "buffer-open": (_state, doc) => {
+        refreshGit(doc && doc.path);
+      },
+      "cwd-change": () => {
+        let path = null;
+        try {
+          const id = PLUGIN.currentBuffer();
+          const b = (PLUGIN.buffers() || []).find((x) => x.id === id);
+          path = (b && b.path) || null;
+        } catch (e) {
+          /* 旧版本没有 buffer.current ⇒ 只清缓存 */
+        }
+        refreshGit(path);
+      },
+    },
+  });
+}
+
+// 依赖：icons（统一图标映射,已进核心 `helix.icons.*`）；set_statusline replace 模式 + zones 比例。
+// 布局：left / center / right 三个**段名列表**（config.toml 可配），平直无圆角。
+//   · 每个区按列表顺序渲染,段间自动 1 空格 gap（Rust 端插）⇒ **空段必须丢**,否则双空格
+//   · zones = [左,中,右] 宽度比例；它是**注册态**(Rust `statusline_zones` 只在 set_statusline
+//     时写入)⇒ 改比例要 `:plugin-reload`。其余键每帧读,`:config-reload` 即时生效。
 
 // cfg 每次渲染读取(config-reload 后即时生效)
 function current_cfg() {
-  return helix.get_config("statusline") || {};
+  return (PLUGIN && PLUGIN.config()) || {};
 }
 
 // ============================ 状态 ============================
@@ -80,7 +89,8 @@ const procSample = { at: 0, cpuMs: null, cpuAt: 0, rssKb: null, cpuPct: null };
 // 与 hasProcess() 同一套降级语义:没声明/没批准 `fs_read` ⇒ 段直接不显示。
 function hasFsRead() {
   try {
-    return !!(helix.permissions && helix.permissions().fs_read);
+    const p = PLUGIN.permissions();
+    return !!(p && p.fs_read);
   } catch (e) {
     return true;
   }
@@ -89,7 +99,7 @@ function hasFsRead() {
 // 旧二进制（没有 `helix.proc_stats`）的回退：读 `/proc`，**只有 Linux 有**。
 function readCpuMsLegacy() {
   try {
-    const ns = Number(String(helix.read_file("/proc/self/schedstat")).trim().split(/\s+/)[0]);
+    const ns = Number(String(PLUGIN.fs.readFile("/proc/self/schedstat")).trim().split(/\s+/)[0]);
     return isFinite(ns) ? Math.floor(ns / 1e6) : null;
   } catch (e) {
     return null;
@@ -98,7 +108,7 @@ function readCpuMsLegacy() {
 
 function readRssKbLegacy() {
   try {
-    const m = /VmRSS:\s+(\d+)\s+kB/.exec(helix.read_file("/proc/self/status"));
+    const m = /VmRSS:\s+(\d+)\s+kB/.exec(PLUGIN.fs.readFile("/proc/self/status"));
     return m ? Number(m[1]) : null;
   } catch (e) {
     return null;
@@ -108,17 +118,19 @@ function readRssKbLegacy() {
 // 取一次读数 → `{ cpuMs, rssKb }`（拿不到的那一项是 null）。
 // 优先核心 API（跨平台），其次旧二进制的 /proc 回退（Linux only）。
 function readProc() {
-  if (helix.proc_stats) {
+  if (PLUGIN.procStats) {
     try {
-      const s = helix.proc_stats();
-      if (!s) return { cpuMs: null, rssKb: null }; // 核心说"这个平台拿不到"
-      const cpu = Number(s.cpu_ms);
-      const rss = Number(s.rss_kb);
-      return {
-        cpuMs: isFinite(cpu) ? cpu : null,
-        // 0 = 核心表示"这一项不可用"，不是"用了 0 字节"
-        rssKb: isFinite(rss) && rss > 0 ? rss : null,
-      };
+      const s = PLUGIN.procStats();
+      if (s !== undefined) {
+        if (!s) return { cpuMs: null, rssKb: null }; // 核心说"这个平台拿不到"
+        const cpu = Number(s.cpu_ms);
+        const rss = Number(s.rss_kb);
+        return {
+          cpuMs: isFinite(cpu) ? cpu : null,
+          // 0 = 核心表示"这一项不可用"，不是"用了 0 字节"
+          rssKb: isFinite(rss) && rss > 0 ? rss : null,
+        };
+      }
     } catch (e) {
       // 落到下面的回退
     }
@@ -152,7 +164,7 @@ function sampleProc() {
 function sysIcon(kind) {
   return icon_cached("sys", kind, () => {
     try {
-      if (helix.icons && helix.icons.sys) return helix.icons.sys(kind) || "";
+      return PLUGIN.icons.sys(kind) || "";
     } catch (e) {
       // 旧二进制没有 sys 组：照样能用（纯文字）
     }
@@ -179,7 +191,8 @@ function fmtMem(kb) {
 // try/catch 兼作老编辑器兼容:没有这个 API 时按"可用"处理。
 function hasProcess() {
   try {
-    return !!(helix.permissions && helix.permissions().process);
+    const p = PLUGIN.permissions();
+    return !!(p && p.process);
   } catch (e) {
     return true;
   }
@@ -197,8 +210,8 @@ async function refreshGit(path) {
   }
   try {
     // argv 形态：不经 shell，Windows 与含空格/`&` 的目录都成立。
-    const dir = typeof helix.path_parent === "function" ? helix.path_parent(path) : dirname(path);
-    const out = await helix.run_async(["git", "-C", dir, "branch", "--show-current"]);
+    const dir = PLUGIN.path.parent(path) || dirname(path);
+    const out = await PLUGIN.process.runAsync(["git", "-C", dir, "branch", "--show-current"]);
     if (token === gitToken) gitBranch = (out || "").trim();
   } catch (e) {
     if (token === gitToken) gitBranch = "";
@@ -224,7 +237,7 @@ const SEGMENTS = {
   layers: () => {
     let b = "";
     try {
-      b = helix.input_badges ? helix.input_badges() : "";
+      b = PLUGIN.inputBadges();
     } catch (e) {
       b = "";
     }
@@ -244,7 +257,7 @@ const SEGMENTS = {
   },
   file: (ctx) => {
     const name = ctx.path ? ctx.path.split("/").pop() : "[scratch]";
-    const icon = icon_cached("file", ctx.path || "", () => (helix.icons && helix.icons.file ? helix.icons.file(ctx.path || "") : ""));
+    const icon = icon_cached("file", ctx.path || "", () => (PLUGIN.icons.file ? PLUGIN.icons.file(ctx.path || "") : ""));
     return { text: icon + " " + name, style: null };
   },
   git: () => (gitBranch ? { text: "\uf1d3 " + gitBranch, style: "ui.virtual" } : null),
@@ -252,11 +265,11 @@ const SEGMENTS = {
   diagnostics: (ctx) => {
     const out = [];
     if ((ctx.diagnostics_error || 0) > 0) {
-      const icon = icon_cached("diag", "error", () => (helix.icons && helix.icons.diagnostic ? helix.icons.diagnostic("error") : "")) || "✗";
+      const icon = icon_cached("diag", "error", () => (PLUGIN.icons.diagnostic ? PLUGIN.icons.diagnostic("error") : "")) || "✗";
       out.push({ text: icon + " " + ctx.diagnostics_error, style: "error" });
     }
     if ((ctx.diagnostics_warning || 0) > 0) {
-      const icon = icon_cached("diag", "warning", () => (helix.icons && helix.icons.diagnostic ? helix.icons.diagnostic("warning") : "")) || "!";
+      const icon = icon_cached("diag", "warning", () => (PLUGIN.icons.diagnostic ? PLUGIN.icons.diagnostic("warning") : "")) || "!";
       out.push({ text: icon + " " + ctx.diagnostics_warning, style: "warning" });
     }
     return out;
@@ -337,7 +350,7 @@ function pushMergedNotice(name) {
   if (mergedWarned[name]) return;
   mergedWarned[name] = true;
   try {
-    helix.log("statusline: 段 `" + name + "` 已并入 `" + MERGED_SEGMENTS[name] + "`,配置里那条可以删掉");
+    PLUGIN.log("statusline: 段 `" + name + "` 已并入 `" + MERGED_SEGMENTS[name] + "`,配置里那条可以删掉");
   } catch (e) {
     // 没有 log 的引擎：静默（这里只是提醒，不影响渲染）
   }
@@ -358,7 +371,7 @@ function pushSegment(out, name, ctx) {
   let seg = SEGMENTS[name];
   let external = false;
   if (!seg) {
-    seg = (c) => helix.statusline_segment(name, c);
+    seg = (c) => PLUGIN.statuslineSegment(name, c);
     external = true;
   }
   let got;
@@ -420,21 +433,6 @@ function zoneWeights() {
   return [1, 3, 2];
 }
 
-if (typeof helix !== "undefined") {
-  helix.set_statusline(render, { replace: true, zones: zoneWeights() });
-  helix.on("buffer-open", (doc) => {
-    refreshGit(doc && doc.path);
-  });
-  // `:cd` 后重新按当前 buffer 查分支（路径本身没变，但仓库可能变/分支缓存可能过期）
-  helix.on("cwd-change", () => {
-    let path = null;
-    try {
-      const id = helix.buffer.current();
-      const b = (helix.buffer.list() || []).find((x) => x.id === id);
-      path = (b && b.path) || null;
-    } catch (e) {
-      /* 旧版本没有 buffer.current ⇒ 只清缓存 */
-    }
-    refreshGit(path);
-  });
+if (PLUGIN && PLUGIN.setStatusline) {
+  PLUGIN.setStatusline(render, { replace: true, zones: zoneWeights() });
 }

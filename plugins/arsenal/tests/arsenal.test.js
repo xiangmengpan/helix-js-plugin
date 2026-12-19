@@ -65,6 +65,44 @@ global.helix = {
   },
 };
 
+// 声明式 SDK 桩：把插件用到的 PLUGIN 能力接回上面的最小 helix 桩。
+global.definePlugin = (spec) => {
+  if (spec.onUnload || spec.permissions || spec.deps) {
+    global.helix.plugin(spec.name, {
+      onUnload: spec.onUnload,
+      permissions: spec.permissions,
+      deps: spec.deps,
+    });
+  }
+  const plugin = {
+    state: spec.state || {},
+    echo: (msg) => global.helix.echo(msg),
+    el: (...args) => global.helix.el(...args),
+    openPopup: (opts) => global.helix.open_popup(opts),
+    viewport: () => [120, 40],
+    popupExists: (id) => global.helix.popup_exists(id),
+    setRegister: (text, reg) => global.helix.set_register && global.helix.set_register(text, reg),
+    dialog: {
+      panel: (opts) => global.helix.dialog.panel(opts),
+      select: (opts) => global.helix.dialog.select(opts),
+    },
+    server: {
+      rows: (cb) => global.helix.server.rows(cb),
+      task: (items, cb) => global.helix.server.task(items, cb),
+      doctor: (name) => global.helix.server.doctor && global.helix.server.doctor(name),
+      log: (name) => global.helix.server.log && global.helix.server.log(name),
+    },
+  };
+  for (const [name, entry] of Object.entries(spec.commands || {})) {
+    const run = typeof entry === 'function' ? entry : entry.run;
+    global.helix.register_command(name, (...args) => run(plugin.state, ...args), entry && entry.doc);
+  }
+  for (const [name, run] of Object.entries(spec.events || {})) {
+    global.helix.on(name, (...args) => run(plugin.state, ...args));
+  }
+  return plugin;
+};
+
 const M = require('../plugin.js');
 const S = M.S;
 
