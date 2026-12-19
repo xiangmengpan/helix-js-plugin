@@ -42,9 +42,10 @@ pub(crate) struct JsHitMapCache {
 
 const MAX_CACHED_SURFACES: usize = 64;
 
-/// 会话级 JS 表面渲染状态：挂在 `Editor` 扩展槽里；按 surface cache id 以有界
-/// LRU（64 项）保存最近渲染的行/树/视口、revision 与 hover 去重状态，组件只持
-/// cache id，不保存布局/渲染结果（无 `Context` 的布局期路径通过共享句柄访问）。
+/// 会话级 JS 表面渲染状态：挂在 `Editor` 扩展槽里；按 surface cache id 保存最近
+/// 渲染的行/树/视口、revision、hover 去重状态与代理表面，组件只持 cache id 与
+/// 共享句柄，不保存布局/渲染结果（无 `Context` 的布局期路径也经共享句柄访问）。
+/// 条目随实例分配并在 `JsSurface` Drop 时移除，只保留存活表面的状态。
 #[derive(Clone, Default)]
 pub(crate) struct JsSurfaceCache {
     inner: Rc<RefCell<JsSurfaceCacheInner>>,
@@ -54,7 +55,6 @@ pub(crate) struct JsSurfaceCache {
 struct JsSurfaceCacheInner {
     next_id: u64,
     entries: HashMap<u64, SurfaceState>,
-    order: VecDeque<u64>,
 }
 
 #[derive(Default)]
@@ -73,32 +73,31 @@ impl JsSurfaceCache {
     fn alloc_id(&self) -> u64 {
         let mut inner = self.inner.borrow_mut();
         inner.next_id = inner.next_id.saturating_add(1).max(1);
-        inner.next_id
+        let id = inner.next_id;
+        inner.entries.insert(id, SurfaceState::default());
+        id
     }
 
-    fn touch(inner: &mut JsSurfaceCacheInner, id: u64) {
-        if let Some(pos) = inner.order.iter().position(|&old| old == id) {
-            inner.order.remove(pos);
+    fn remove(&self, id: u64) {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.entries.remove(&id);
         }
-        inner.order.push_back(id);
-        while inner.order.len() > MAX_CACHED_SURFACES {
-            if let Some(old) = inner.order.pop_front() {
-                inner.entries.remove(&old);
-            }
-        }
-        inner.entries.entry(id).or_default();
     }
 
     fn with_state<R>(&self, id: u64, f: impl FnOnce(&SurfaceState) -> R) -> R {
-        let mut inner = self.inner.borrow_mut();
-        Self::touch(&mut inner, id);
-        f(inner.entries.get(&id).expect("surface cache entry"))
+        let inner = self.inner.borrow();
+        f(inner
+            .entries
+            .get(&id)
+            .expect("live js surface state exists"))
     }
 
     fn with_state_mut<R>(&self, id: u64, f: impl FnOnce(&mut SurfaceState) -> R) -> R {
         let mut inner = self.inner.borrow_mut();
-        Self::touch(&mut inner, id);
-        f(inner.entries.get_mut(&id).expect("surface cache entry"))
+        f(inner
+            .entries
+            .get_mut(&id)
+            .expect("live js surface state exists"))
     }
 }
 
@@ -174,6 +173,12 @@ pub(crate) struct JsSurface {
     cache_id: u64,
     /// 会话级 hit map 缓存 id（见 `JsHitMapCache`）；组件不保存命中表。
     hit_cache_id: u64,
+}
+
+impl Drop for JsSurface {
+    fn drop(&mut self) {
+        self.surface_cache.remove(self.cache_id);
+    }
 }
 
 impl JsSurface {
@@ -816,28 +821,26 @@ mod tests {
     use helix_protocol::{diff_frame, UiNode, UiNodeKind};
 
     #[test]
-    fn surface_cache_evicts_lru_entries() {
+    fn surface_cache_keeps_live_state_until_drop() {
         let cache = JsSurfaceCache::default();
-        let first = cache.alloc_id();
-        cache.with_state_mut(first, |state| {
+        let mut surface = JsSurface::new(1);
+        surface.surface_cache = cache.clone();
+        surface.cache_id = cache.alloc_id();
+        let id = surface.cache_id;
+        cache.with_state_mut(id, |state| {
             state.lines = vec![StyledLine::plain("a")];
+            state.proxy = Some(PatchSurface::new(1));
         });
-        let others: Vec<u64> = (0..MAX_CACHED_SURFACES - 1)
-            .map(|_| {
-                let id = cache.alloc_id();
-                cache.with_state_mut(id, |state| state.render_revision = 1);
-                id
-            })
-            .collect();
-        // 读取刷新最近使用；淘汰最旧 others[0]，保留 first。
-        assert_eq!(cache.with_state(first, |state| state.lines.len()), 1);
-        let newest = cache.alloc_id();
-        cache.with_state_mut(newest, |state| state.render_revision = 2);
-        let inner = cache.inner.borrow();
-        assert_eq!(inner.entries.len(), MAX_CACHED_SURFACES);
-        assert!(inner.entries.contains_key(&first));
-        assert!(!inner.entries.contains_key(&others[0]));
-        assert!(inner.entries.contains_key(&newest));
+        for _ in 0..MAX_CACHED_SURFACES + 4 {
+            let _ = cache.alloc_id();
+        }
+        // 大量其它 surface 分配不会淘汰存活实例的渲染/代理状态。
+        assert_eq!(cache.with_state(id, |state| state.lines.len()), 1);
+        assert!(cache.with_state(id, |state| state.proxy.is_some()));
+        assert!(cache.inner.borrow().entries.contains_key(&id));
+        drop(surface);
+        assert!(!cache.inner.borrow().entries.contains_key(&id));
+        assert_eq!(cache.inner.borrow().entries.len(), MAX_CACHED_SURFACES + 4);
     }
 
     #[test]
