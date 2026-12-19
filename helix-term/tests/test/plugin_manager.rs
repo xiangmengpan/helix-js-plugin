@@ -619,3 +619,69 @@ async fn plugin_install_git_writes_manifest() -> anyhow::Result<()> {
     .await?;
     Ok(())
 }
+
+/// Built-in plugin-manager runs through the contract runtime (manifest
+/// `contract: true`): roots/fs/command args reach the worker and `:plugin`
+/// list/install/remove stay on the JS implementation.
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_manager_contract_list_install_remove() -> anyhow::Result<()> {
+    let proot = tempfile::tempdir()?;
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello\n")?;
+    let src = dir.path().join("hello.js");
+    std::fs::write(&src, "helix.echo('hi');\n")?;
+
+    let packaged = tempfile::tempdir()?;
+    let plugin_dir = packaged.path().join("plugin-manager");
+    std::fs::create_dir_all(&plugin_dir)?;
+    std::fs::write(
+        plugin_dir.join("plugin.js"),
+        std::fs::read_to_string(repo_plugin("plugin-manager/plugin.js"))?,
+    )?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"plugin-manager","schema_version":2,"runtime":"inprocess","contract":true,"deps":[],"permissions":{"process":true,"fs_read":true,"fs_write":true}}"#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    assert_eq!(app.protocol_plugin_count(), 1);
+
+    pump(&mut app, ":plugin list<ret>").await?;
+    let status = status_text(&app);
+    assert!(
+        status.contains("installed(") && status.contains("manifests("),
+        "contract :plugin list should answer from JS: {status:?}"
+    );
+
+    let proot_path = proot.path().to_path_buf();
+    pump(&mut app, &format!(":plugin install {}<ret>", src.display())).await?;
+    let status = status_text(&app);
+    assert!(
+        status.contains("installed"),
+        "contract install failed: {status:?}"
+    );
+    assert!(
+        proot_path.join("hello/plugin.js").is_file(),
+        "installed file missing under worker plugin root: {status:?}"
+    );
+
+    pump(&mut app, ":plugin remove hello<ret>").await?;
+    let status = status_text(&app);
+    assert!(
+        status.contains("removed") || status.contains("已移除"),
+        "contract remove failed: {status:?}"
+    );
+    assert!(
+        !proot_path.join("hello/plugin.js").exists(),
+        "removed plugin file should be gone: {status:?}"
+    );
+    Ok(())
+}

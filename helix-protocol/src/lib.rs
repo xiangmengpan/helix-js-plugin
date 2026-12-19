@@ -318,6 +318,20 @@ pub enum HostCall {
         source: String,
         payload: Vec<String>,
     },
+    /// Evaluate the plugin's keymap-prefix hint hook for the given entries.
+    KeymapHint {
+        title: String,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        prefix: Option<String>,
+        #[serde(default)]
+        entries: Vec<Value>,
+    },
+    /// Publish the host's current pane-mode snapshot to the worker.
+    PaneMode {
+        snapshot: Value,
+    },
     /// v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。
     RenderSurface {
         surface_id: u64,
@@ -601,6 +615,15 @@ mod tests {
             HostCall::PickerPreview {
                 source: "filetree-find".into(),
                 payload: vec!["/tmp/a.rs".into()],
+            },
+            HostCall::KeymapHint {
+                title: "g".into(),
+                mode: Some("normal".into()),
+                prefix: Some("g".into()),
+                entries: vec![serde_json::json!({"keys":"d","doc":"goto"})],
+            },
+            HostCall::PaneMode {
+                snapshot: serde_json::json!({"mode":"C-w","title":"C-w","keys":[]}),
             },
             HostCall::RenderSurface {
                 surface_id: 12,

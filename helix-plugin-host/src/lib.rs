@@ -70,6 +70,16 @@ impl PluginWorker {
             HostCall::PickerPreview { source, payload } => {
                 (self.handle_picker_preview(id, source, payload), false)
             }
+            HostCall::KeymapHint {
+                title,
+                mode,
+                prefix,
+                entries,
+            } => (
+                self.handle_keymap_hint(id, title, mode, prefix, entries),
+                false,
+            ),
+            HostCall::PaneMode { snapshot } => (self.handle_pane_mode(id, snapshot), false),
             HostCall::RenderSurface {
                 surface_id,
                 width,
@@ -112,6 +122,34 @@ impl PluginWorker {
                 editor: plugin.permissions.editor,
             },
         );
+        if let Some(roots) = config
+            .get("plugin_roots")
+            .and_then(|value| serde_json::from_value::<Vec<std::path::PathBuf>>(value.clone()).ok())
+        {
+            self.host.set_plugin_roots(roots);
+        }
+        if let Some(dirs) = config
+            .get("runtime_dirs")
+            .and_then(|value| serde_json::from_value::<Vec<std::path::PathBuf>>(value.clone()).ok())
+        {
+            self.host.set_runtime_dirs(dirs);
+        }
+        if let Some(dir) = config.get("config_dir").and_then(Value::as_str) {
+            self.host.set_config_dir(std::path::PathBuf::from(dir));
+        }
+        if let Some([width, height]) =
+            config
+                .get("viewport")
+                .and_then(Value::as_array)
+                .and_then(|pair| {
+                    Some([
+                        pair.first()?.as_u64()? as u16,
+                        pair.get(1)?.as_u64()? as u16,
+                    ])
+                })
+        {
+            helix_js::set_viewport_in(self.host.state(), width, height);
+        }
         let plugin_overrides = config.get("plugin_overrides").map(|value| {
             value
                 .as_str()
@@ -148,12 +186,17 @@ impl PluginWorker {
                 "providers": self.providers_json(),
                 "keymap_scopes": self.keymap_scopes_json(),
                 "statusline": self.statusline_registered(),
+                "keymap_hint": self.keymap_hint_registered(),
             }),
         )
     }
 
     fn statusline_registered(&self) -> bool {
         helix_js::statusline_hook_registered_in(self.host.state())
+    }
+
+    fn keymap_hint_registered(&self) -> bool {
+        helix_js::keymap_hint_registered_in(self.host.state())
     }
 
     fn commands_json(&self) -> Vec<Value> {
@@ -241,6 +284,14 @@ impl PluginWorker {
                     "kind": "focus_leaf",
                     "id": req.id,
                 })),
+                helix_js::UiRequest::ClosePopup(req) => actions.push(json!({
+                    "kind": "close_popup",
+                    "id": req.id,
+                })),
+                helix_js::UiRequest::ClosePanel(req) => actions.push(json!({
+                    "kind": "close_panel",
+                    "id": req.id,
+                })),
                 helix_js::UiRequest::OpenPicker(req) => {
                     let source = self
                         .plugin_name
@@ -255,6 +306,9 @@ impl PluginWorker {
                     }));
                 }
                 helix_js::UiRequest::Quit => actions.push(json!({ "kind": "quit" })),
+                helix_js::UiRequest::ReloadPlugins => {
+                    actions.push(json!({ "kind": "reload_plugins" }))
+                }
                 _ => {}
             }
         }
@@ -464,6 +518,98 @@ impl PluginWorker {
         let preview = helix_js::picker::invoke_preview(self.host.state(), &source, &payload)
             .map(|(path, line)| json!({ "path": path, "line": line }));
         Response::ok(id, json!({ "preview": preview }))
+    }
+
+    fn handle_keymap_hint(
+        &mut self,
+        id: RequestId,
+        title: String,
+        mode: Option<String>,
+        prefix: Option<String>,
+        entries: Vec<Value>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let entries: Vec<helix_js::KeymapHintEntry> = entries
+            .iter()
+            .filter_map(|entry| {
+                let keys = entry.get("keys")?.as_str()?.to_string();
+                let doc = entry
+                    .get("doc")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let command = entry
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let owner = entry
+                    .get("owner")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let kind = match entry.get("kind").and_then(Value::as_str) {
+                    Some("node") => "node",
+                    Some("macro") => "macro",
+                    Some("sequence") => "sequence",
+                    _ => "command",
+                };
+                Some(helix_js::KeymapHintEntry {
+                    keys,
+                    doc,
+                    command,
+                    owner,
+                    kind,
+                })
+            })
+            .collect();
+        let hint = helix_js::keymap_hint_ctx_in(
+            self.host.state(),
+            &title,
+            mode.as_deref(),
+            prefix.as_deref(),
+            &entries,
+        );
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        let hint = match hint {
+            None => Value::Null,
+            Some(helix_js::KeymapHint::Hide) => json!({ "kind": "hide" }),
+            Some(helix_js::KeymapHint::Text { text, position }) => {
+                json!({ "kind": "text", "text": text, "position": position })
+            }
+        };
+        Response::ok(
+            id,
+            json!({
+                "hint": hint,
+                "messages": messages,
+                "commands": self.commands_json(),
+                "events": self.events_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
+                "statusline": self.statusline_registered(),
+                "keymap_hint": self.keymap_hint_registered(),
+            }),
+        )
+    }
+
+    fn handle_pane_mode(&mut self, id: RequestId, snapshot: Value) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        helix_js::cache_pane_mode(self.host.state(), &snapshot.to_string());
+        Response::ok(id, json!({ "ok": true }))
     }
 
     fn handle_surface_input(&mut self, id: RequestId, event: SurfaceInputEvent) -> Response {
@@ -765,6 +911,28 @@ impl PluginWorker {
         }
         let ctx = empty_command_context();
         let extra = payload.as_str();
+        if name == "pane-mode-change" {
+            let mode = payload.as_str().unwrap_or("Normal");
+            helix_js::emit_pane_mode_change_in(self.host.state(), mode);
+            self.settle_async_promises();
+            let messages = take_messages_in(self.host.state());
+            let (keymaps, surfaces, actions) = self.take_ui_effects();
+            return Response::ok(
+                id,
+                json!({
+                    "ok": true,
+                    "messages": messages,
+                    "commands": self.commands_json(),
+                    "events": self.events_json(),
+                    "keymaps": keymaps,
+                    "surfaces": surfaces,
+                    "actions": actions,
+                    "providers": self.providers_json(),
+                    "keymap_scopes": self.keymap_scopes_json(),
+                    "statusline": self.statusline_registered(),
+                }),
+            );
+        }
         match self.host.emit_event(&name, &ctx, extra) {
             Ok(()) => {
                 self.settle_async_promises();

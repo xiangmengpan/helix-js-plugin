@@ -89,6 +89,43 @@ function definePlugin(spec) {
     log(...args) {
       if (helix.log) helix.log(...args);
     },
+    loadedPlugins() {
+      return helix.loaded_plugins ? helix.loaded_plugins() : [];
+    },
+    manifests() {
+      return helix.plugin && helix.plugin.manifests ? helix.plugin.manifests() : [];
+    },
+    commandList() {
+      return helix.command && helix.command.list ? helix.command.list() : [];
+    },
+    reloadPlugins() {
+      if (helix.reload_plugins) helix.reload_plugins();
+    },
+    hostPluginOps(names) {
+      const saved = {};
+      for (const name of names || []) {
+        saved[name] = typeof helix.plugin === "function" ? helix.plugin[name] : undefined;
+      }
+      return saved;
+    },
+    setHostPluginOps(ops) {
+      if (typeof helix.plugin !== "function") return;
+      for (const name of Object.keys(ops || {})) helix.plugin[name] = ops[name];
+    },
+    restoreHostPluginOps(saved) {
+      if (typeof helix.plugin !== "function") return;
+      for (const name of Object.keys(saved || {})) {
+        if (saved[name] === undefined) {
+          try {
+            delete helix.plugin[name];
+          } catch (e) {
+            /* ignore */
+          }
+        } else {
+          helix.plugin[name] = saved[name];
+        }
+      }
+    },
     setStatusline(render, options) {
       if (helix.set_statusline) helix.set_statusline(render, options || {});
     },
@@ -102,6 +139,28 @@ function definePlugin(spec) {
       sys: (kind) => (helix.icons && helix.icons.sys ? helix.icons.sys(kind) : ""),
     },
     echo: (text) => helix.echo(String(text ?? "")),
+    el: (type, children, props) => helix.el(type, children, props),
+    openPopup: (callbacks) => helix.open_popup(callbacks),
+    paneList() {
+      return helix.pane && helix.pane.list ? helix.pane.list() : [];
+    },
+    paneModeKeymap() {
+      return helix.pane_mode && helix.pane_mode.keymap ? helix.pane_mode.keymap() : null;
+    },
+    keyFrecency() {
+      return helix.key_frecency ? helix.key_frecency() : null;
+    },
+    keymapActiveScope() {
+      return helix.keymap && helix.keymap.active_scope ? helix.keymap.active_scope() : null;
+    },
+    keymapScopeEntries(scope) {
+      return helix.keymap && helix.keymap.scope_entries
+        ? helix.keymap.scope_entries(scope)
+        : [];
+    },
+    setKeymapHint(render) {
+      if (helix.set_keymap_hint) helix.set_keymap_hint(render);
+    },
     openFile: (path, options) => helix.open_file(String(path), options || {}),
     closePanel: (id) => {
       if (helix.close_panel) helix.close_panel(id);
@@ -118,6 +177,10 @@ function definePlugin(spec) {
     runCommand: (name, ctx) => helix.run_command(String(name), ctx),
     textWidth: (text) =>
       helix.text && helix.text.width ? helix.text.width(String(text)) : String(text).length,
+    textTruncate: (text, width) =>
+      helix.text && helix.text.truncate
+        ? helix.text.truncate(String(text), width)
+        : String(text).slice(0, width),
     defer: (fn, ms) => (helix.defer ? helix.defer(fn, ms) : null),
     cancelDefer: (id) => {
       if (helix.cancel_defer) helix.cancel_defer(id);
@@ -153,10 +216,13 @@ function definePlugin(spec) {
       writeFile: (path, content) => helix.write_file(path, content),
       mkdir: (path) => helix.mkdir_async(path),
       writePluginFile: (rel, content) => helix.write_plugin_file(rel, content),
+      copyPluginFile: (src, rel) => helix.copy_plugin_file(src, rel),
+      removePluginFile: (rel) => helix.remove_plugin_file(rel),
     },
     process: {
       run: (cmd) => helix.run(cmd),
       runAsync: (cmd) => helix.run_async(cmd),
+      spawn: (options) => helix.spawn(options),
     },
     openSurface(key, options) {
       const def = surfaces[key];

@@ -3247,6 +3247,27 @@ impl Compositor {
             helix_js::cache_pane_mode(&st, &json);
             helix_js::emit_pane_mode_change_in(&st, title);
         }
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&json).unwrap_or_else(|_| serde_json::json!({}));
+        crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+            plugins.publish_pane_mode(snapshot, std::time::Duration::from_millis(500));
+            if plugins.has_event_handlers("pane-mode-change") {
+                let outcomes = plugins.dispatch_event(
+                    "pane-mode-change",
+                    title.to_string(),
+                    std::time::Duration::from_millis(500),
+                );
+                for (plugin, outcome) in outcomes {
+                    if let Err(error) = outcome {
+                        log::warn!(
+                            "protocol plugin '{plugin}' pane-mode-change failed: {:?}: {}",
+                            error.code,
+                            error.message
+                        );
+                    }
+                }
+            }
+        });
     }
 
     /// 键位提示（`input_router::hints()` 是唯一来源）：调试层优先，其次平级模式。
@@ -3281,9 +3302,9 @@ impl Compositor {
                 "bottom-left".to_string(),
             )
         };
-        let hinted = cx
-            .session_state()
-            .and_then(|st| helix_js::keymap_hint_in(&st, key, &owned));
+        let hint_state = cx.session_state();
+        let hinted =
+            crate::keymap::keymap_hint_for_pairs(cx.editor, hint_state.as_deref(), key, &owned);
         let (text, position) = match hinted {
             Some(helix_js::KeymapHint::Text { text, position }) => (text, position),
             Some(helix_js::KeymapHint::Hide) => return,

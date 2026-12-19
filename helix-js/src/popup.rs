@@ -2544,6 +2544,11 @@ pub fn keymap_hint_ctx(
     })
 }
 
+/// Whether a keymap hint hook is currently registered on this host (no evaluation).
+pub fn keymap_hint_registered_in(st: &HostState) -> bool {
+    crate::state::with_keymap_hint_hook(st, |hook| hook.is_some())
+}
+
 /// Whether a statusline hook is currently registered on this host (no evaluation).
 pub fn statusline_hook_registered_in(st: &HostState) -> bool {
     crate::state::with_statusline_hook(st, |hook| hook.is_some())

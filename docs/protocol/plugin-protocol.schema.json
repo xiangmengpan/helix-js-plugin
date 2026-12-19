@@ -397,6 +397,61 @@
           "type": "object"
         },
         {
+          "description": "Evaluate the plugin's keymap-prefix hint hook for the given entries.",
+          "properties": {
+            "entries": {
+              "default": [],
+              "items": true,
+              "type": "array"
+            },
+            "method": {
+              "enum": [
+                "keymap_hint"
+              ],
+              "type": "string"
+            },
+            "mode": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prefix": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Publish the host's current pane-mode snapshot to the worker.",
+          "properties": {
+            "method": {
+              "enum": [
+                "pane_mode"
+              ],
+              "type": "string"
+            },
+            "snapshot": true
+          },
+          "required": [
+            "method",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
           "description": "v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。",
           "properties": {
             "focus": {
@@ -701,6 +756,61 @@
             "method",
             "payload",
             "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Evaluate the plugin's keymap-prefix hint hook for the given entries.",
+          "properties": {
+            "entries": {
+              "default": [],
+              "items": true,
+              "type": "array"
+            },
+            "method": {
+              "enum": [
+                "keymap_hint"
+              ],
+              "type": "string"
+            },
+            "mode": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prefix": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Publish the host's current pane-mode snapshot to the worker.",
+          "properties": {
+            "method": {
+              "enum": [
+                "pane_mode"
+              ],
+              "type": "string"
+            },
+            "snapshot": true
+          },
+          "required": [
+            "method",
+            "snapshot"
           ],
           "type": "object"
         },

@@ -1238,6 +1238,7 @@ pub fn pump_jobs() -> Result<()> {
 /// returning their response batch.
 pub fn has_pending_promises_in(st: &HostState) -> bool {
     !st.term_promises.borrow().is_empty()
+        || !st.terms.borrow().is_empty()
         || !st.async_promises.borrow().is_empty()
         || !st.pending_effects.borrow().is_empty()
 }

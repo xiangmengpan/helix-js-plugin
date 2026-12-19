@@ -3,6 +3,7 @@
   "version": "2.1",
   "schema_version": 2,
   "runtime": "inprocess",
+  "contract": true,
   "deps": [],
   "permissions": {}
 }

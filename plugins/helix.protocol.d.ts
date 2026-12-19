@@ -75,6 +75,15 @@ export type HostCall = {
   payload: string[];
   source: string;
 } | {
+  entries?: any[];
+  method: "keymap_hint";
+  mode?: string | null;
+  prefix?: string | null;
+  title: string;
+} | {
+  method: "pane_mode";
+  snapshot: any;
+} | {
   focus?: string | null;
   height: number;
   method: "render_surface";
@@ -129,6 +138,15 @@ export type HostRequest = {
   method: "picker_preview";
   payload: string[];
   source: string;
+} | {
+  entries?: any[];
+  method: "keymap_hint";
+  mode?: string | null;
+  prefix?: string | null;
+  title: string;
+} | {
+  method: "pane_mode";
+  snapshot: any;
 } | {
   focus?: string | null;
   height: number;

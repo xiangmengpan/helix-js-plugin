@@ -109,6 +109,26 @@ pub fn apply_plugin_overrides_in(st: &host::HostState, json: &str) -> Vec<String
     config::rebuild_and_cache(st)
 }
 
+/// Snapshot the host's plugin roots for seeding a protocol worker.
+pub fn plugin_roots_snapshot_in(st: &host::HostState) -> Vec<std::path::PathBuf> {
+    state::plugin_roots_snapshot_in(st)
+}
+
+/// Snapshot the host's runtime dirs for seeding a protocol worker.
+pub fn runtime_dirs_snapshot_in(st: &host::HostState) -> Vec<std::path::PathBuf> {
+    state::runtime_dirs_snapshot_in(st)
+}
+
+/// Snapshot the host's config dir for seeding a protocol worker.
+pub fn config_dir_snapshot_in(st: &host::HostState) -> Option<std::path::PathBuf> {
+    state::config_dir_snapshot_in(st)
+}
+
+/// Snapshot the host viewport `(width, height)` for seeding a protocol worker.
+pub fn viewport_snapshot_in(st: &host::HostState) -> (u16, u16) {
+    state::viewport_in(st)
+}
+
 /// 旧隐式入口（测试用）。
 #[cfg(test)]
 pub fn refresh_plugin_configs_or_init() -> Vec<String> {

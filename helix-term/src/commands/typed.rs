@@ -7592,22 +7592,15 @@ fn plugin_load(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
     if let Some(load) = manifest_load.as_ref() {
         if load.contract || load.runtime == helix_protocol::RuntimeKind::Process {
             let name = load.descriptor.name.clone();
-            let plugin_overrides = cx
+            let js_state = cx
                 .js
                 .as_deref()
-                .map(|host| helix_js::plugin_overrides_json(host.state()))
-                .or_else(|| {
-                    crate::session_host::get(cx.editor)
-                        .map(|st| helix_js::plugin_overrides_json(&st))
-                })
-                .unwrap_or_else(|| "{}".to_string());
-            let mut config = load.config.clone();
-            if let Some(object) = config.as_object_mut() {
-                object.insert(
-                    "plugin_overrides".into(),
-                    serde_json::Value::String(plugin_overrides),
-                );
-            }
+                .map(|host| host.state_rc().clone())
+                .or_else(|| crate::session_host::get(cx.editor));
+            let config = crate::plugin_protocol::init_config_with_host_env(
+                load.config.clone(),
+                js_state.as_deref(),
+            );
             let mut runtime = crate::plugin_protocol::ProtocolPluginRuntime::start_with_runtime(
                 load.descriptor.clone(),
                 config,

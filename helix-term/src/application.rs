@@ -1589,13 +1589,16 @@ impl Application {
             if exists {
                 continue;
             }
-            match crate::plugin_protocol::ProtocolPluginRuntime::start_with_runtime(
-                descriptor,
+            let init_config = crate::plugin_protocol::init_config_with_host_env(
                 serde_json::json!({
                     "script": load.script,
                     "entry": load.entry_path,
-                    "plugin_overrides": plugin_overrides.clone(),
                 }),
+                self.session.js_host.as_deref().map(|host| host.state()),
+            );
+            match crate::plugin_protocol::ProtocolPluginRuntime::start_with_runtime(
+                descriptor,
+                init_config,
                 load.runtime,
                 std::time::Duration::from_secs(5),
             ) {

@@ -126,6 +126,47 @@ impl ProtocolPlugins {
             .and_then(|runtime| runtime.picker_preview(source, payload, timeout))
     }
 
+    /// Whether any protocol runtime registered a keymap hint hook.
+    pub fn has_keymap_hint(&self) -> bool {
+        self.runtimes
+            .iter()
+            .any(|runtime| runtime.has_keymap_hint())
+    }
+
+    /// Evaluate registered keymap hint hooks in isolated runtimes.
+    pub fn query_keymap_hint(
+        &mut self,
+        title: &str,
+        mode: Option<&str>,
+        prefix: Option<&str>,
+        entries: &[helix_js::KeymapHintEntry],
+        host_state: Option<&helix_js::host::HostState>,
+        timeout: Duration,
+    ) -> Option<helix_js::KeymapHint> {
+        for runtime in &mut self.runtimes {
+            if !runtime.has_keymap_hint() {
+                continue;
+            }
+            let (hint, messages) = runtime.keymap_hint(title, mode, prefix, entries, timeout);
+            if let Some(host_state) = host_state {
+                for message in messages {
+                    helix_js::host::push_message_in(host_state, message);
+                }
+            }
+            if hint.is_some() {
+                return hint;
+            }
+        }
+        None
+    }
+
+    /// Publish the current pane-mode snapshot to all protocol runtimes.
+    pub fn publish_pane_mode(&mut self, snapshot: Value, timeout: Duration) {
+        for runtime in &mut self.runtimes {
+            runtime.set_pane_mode(snapshot.clone(), timeout);
+        }
+    }
+
     /// Route a declarative UI input event to the runtime owning its surface.
     pub fn dispatch_surface_input(
         &mut self,
@@ -272,6 +313,38 @@ pub fn with_protocol_plugins<R>(
     editor.with_extension::<ProtocolPlugins, _>(f)
 }
 
+/// Seed a protocol worker's init config with the session host's environment
+/// (plugin roots, runtime dirs, config dir, viewport, and `[plugins]` overrides).
+pub(crate) fn init_config_with_host_env(
+    mut config: Value,
+    st: Option<&helix_js::host::HostState>,
+) -> Value {
+    let Some(st) = st else {
+        return config;
+    };
+    let Some(object) = config.as_object_mut() else {
+        return config;
+    };
+    object.insert(
+        "plugin_overrides".into(),
+        Value::String(helix_js::plugin_overrides_json(st)),
+    );
+    object.insert(
+        "plugin_roots".into(),
+        json!(helix_js::plugin_roots_snapshot_in(st)),
+    );
+    object.insert(
+        "runtime_dirs".into(),
+        json!(helix_js::runtime_dirs_snapshot_in(st)),
+    );
+    if let Some(dir) = helix_js::config_dir_snapshot_in(st) {
+        object.insert("config_dir".into(), json!(dir.to_string_lossy()));
+    }
+    let (width, height) = helix_js::viewport_snapshot_in(st);
+    object.insert("viewport".into(), json!([width, height]));
+    config
+}
+
 pub(crate) struct ManifestLoad {
     pub descriptor: PluginDescriptor,
     pub config: Value,
@@ -380,6 +453,7 @@ pub struct ProtocolPluginRuntime {
     snapshot_cache: std::collections::HashMap<ResourceKind, Value>,
     snapshot_subscriptions: std::collections::HashSet<ResourceKind>,
     has_statusline: bool,
+    has_keymap_hint: bool,
 }
 
 fn parse_surfaces(result: &Value) -> Vec<Value> {
@@ -517,7 +591,18 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
                             rows,
                         }))
                     }
+                    "close_popup" => {
+                        Some(helix_js::UiRequest::ClosePopup(helix_js::ClosePopupReq {
+                            id: action.get("id")?.as_u64()?,
+                        }))
+                    }
+                    "close_panel" => {
+                        Some(helix_js::UiRequest::ClosePanel(helix_js::ClosePanelReq {
+                            id: action.get("id")?.as_u64()?,
+                        }))
+                    }
                     "quit" => Some(helix_js::UiRequest::Quit),
+                    "reload_plugins" => Some(helix_js::UiRequest::ReloadPlugins),
                     _ => None,
                 })
                 .collect()
@@ -725,6 +810,12 @@ impl ProtocolPluginRuntime {
             .and_then(|result| result.get("statusline"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let has_keymap_hint = response
+            .result
+            .as_ref()
+            .and_then(|result| result.get("keymap_hint"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Ok(Self {
             name,
             descriptor: stored_descriptor,
@@ -760,6 +851,7 @@ impl ProtocolPluginRuntime {
             .into_iter()
             .collect(),
             has_statusline,
+            has_keymap_hint,
         })
     }
 
@@ -785,6 +877,10 @@ impl ProtocolPluginRuntime {
 
     pub fn has_statusline(&self) -> bool {
         self.has_statusline
+    }
+
+    pub fn has_keymap_hint(&self) -> bool {
+        self.has_keymap_hint
     }
 
     /// Remember the manifest keymaps so `:plugin-reload <name>` can rebind them.
@@ -932,6 +1028,99 @@ impl ProtocolPluginRuntime {
         let path = preview.get("path")?.as_str()?.to_string();
         let line = preview.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
         Some((path, line))
+    }
+
+    pub fn keymap_hint(
+        &mut self,
+        title: &str,
+        mode: Option<&str>,
+        prefix: Option<&str>,
+        entries: &[helix_js::KeymapHintEntry],
+        timeout: Duration,
+    ) -> (Option<helix_js::KeymapHint>, Vec<String>) {
+        let entries_json: Vec<Value> = entries
+            .iter()
+            .map(|entry| {
+                json!({
+                    "keys": entry.keys,
+                    "doc": entry.doc,
+                    "command": entry.command,
+                    "owner": entry.owner,
+                    "kind": entry.kind,
+                })
+            })
+            .collect();
+        let response = self.worker.request(
+            helix_protocol::HostCall::KeymapHint {
+                title: title.to_string(),
+                mode: mode.map(str::to_string),
+                prefix: prefix.map(str::to_string),
+                entries: entries_json,
+            },
+            timeout,
+        );
+        if let Some(error) = response.error {
+            return (
+                None,
+                vec![format!(
+                    "keymap hint failed: {:?}: {}",
+                    error.code, error.message
+                )],
+            );
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        if result.get("commands").is_some() {
+            self.commands = parse_commands(&result);
+        }
+        self.events = parse_events(&result).into_iter().collect();
+        self.update_statusline_flag(&result);
+        if let Some(flag) = result.get("keymap_hint").and_then(Value::as_bool) {
+            self.has_keymap_hint = flag;
+        }
+        self.pending_keymaps
+            .extend(parse_keymaps(&self.name, &result));
+        self.pending_surfaces.extend(parse_surfaces(&result));
+        self.pending_requests.extend(parse_actions(&result));
+        self.pending_native_commands
+            .extend(parse_native_commands(&result));
+        self.record_providers(&result);
+        self.record_keymap_scopes(&result);
+        let messages = result
+            .get("messages")
+            .and_then(Value::as_array)
+            .map(|messages| {
+                messages
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let hint = match result.get("hint") {
+            None | Some(Value::Null) => None,
+            Some(hint) => match hint.get("kind").and_then(Value::as_str) {
+                Some("hide") => Some(helix_js::KeymapHint::Hide),
+                Some("text") => hint.get("text").and_then(Value::as_str).map(|text| {
+                    let position = hint
+                        .get("position")
+                        .and_then(Value::as_str)
+                        .unwrap_or("bottom-right")
+                        .to_string();
+                    helix_js::KeymapHint::Text {
+                        text: text.to_string(),
+                        position,
+                    }
+                }),
+                _ => None,
+            },
+        };
+        (hint, messages)
+    }
+
+    pub fn set_pane_mode(&mut self, snapshot: Value, timeout: Duration) {
+        let _ = self
+            .worker
+            .request(helix_protocol::HostCall::PaneMode { snapshot }, timeout);
     }
 
     fn update_statusline_flag(&mut self, result: &Value) {
