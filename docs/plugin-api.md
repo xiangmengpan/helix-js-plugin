@@ -1871,8 +1871,10 @@ helix.el("button", "run", { id: "btn1", onPress: () => helix.echo("pressed") })
 - `text.width` 是截断上限;row/col 拼接堆叠;scroll O(内容) 而非 O(视口)。
 - 多 span 行不坍缩(一行多色);渲染走脏格 diff(只写变化的格)。
 
-**可复用构造器**：`helix.load("widgets")` 返回 `list` / `table` / `form` / `tabs` / `button` / `row` / `col` / `box`
-（`plugins/widgets/plugin.js`），基于上面的 `el` 树，点击/Enter 自动走 `onPress`。
+**可复用构造器**：SDK 在 `plugin.ui` 上提供 `list` / `table` / `form` / `tabs` / `button` / `row` / `col` / `box`，
+基于上面的 `el` 树，点击/Enter 自动走 `onPress`。`helix.load("widgets")` 保留为兼容壳，返回同一组构造器。
+默认 `box` 使用 `border: "round"`、`style: "ui.virtual"`，标题使用 `ui.text`；内置插件统一复用该基线，
+不再自绘边框或硬编码颜色。
 
 **优缺点**：优点：声明式树 + 引擎权威 input(onChange 自动)+ 焦点系统 + 鼠标命中 + 脏格 diff。局限：scroll 全量布局(大列表卡);`flex`/换行后的命中是近似值;面板节点焦点需显式开启;Shift-Tab 无。
 
@@ -2057,10 +2059,11 @@ helix.setup({
 
 ---
 
-##### widgets 组件库（`plugins/widgets/plugin.js`）
+##### 共享 UI 构造器（`plugin.ui`，`widgets` 兼容壳）
 
-`const w = helix.load("widgets")` 返回一组基于 `helix.el` 的**纯构造器**（不自动开面板，也不注册命令）。
-它们只负责拼树；焦点、Enter/Space、鼠标点击全部由核心的 `button`/`input` 路由到 `onPress`。
+`plugin.ui`（以及兼容入口 `const w = helix.load("widgets")`）返回一组基于 `helix.el` 的**纯构造器**
+（不自动开面板，也不注册命令）。它们只负责拼树；焦点、Enter/Space、鼠标点击全部由核心的
+`button`/`input` 路由到 `onPress`。默认 box 样式统一为 round 边框 + `ui.virtual` 表面，**不要**在插件内硬编码颜色。
 
 | 构造器 | 参数 | 说明 |
 |---|---|---|
@@ -2072,7 +2075,7 @@ helix.setup({
 | `w.row/col/box(children, opts)` | `gap` / `flex` / `border` / `title` / `width` / `height` | 布局容器 |
 
 ```js
-const w = helix.load("widgets");
+const w = helix.load("widgets"); // 或 definePlugin 回调里的 plugin.ui
 helix.open_panel({
   side: "left", size: 40,
   render: () => w.list(items, {
