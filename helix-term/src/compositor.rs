@@ -352,6 +352,16 @@ pub trait Component: Any + AnyComponent {
         helix_view::scene::TabBehavior::Default
     }
 
+    /// 是否为输入态覆盖层（命令行/提示/选择器/菜单/补全）；终端/面板等叶子式内容返回 false。
+    fn is_input_layer(&self) -> bool {
+        true
+    }
+
+    /// 是否为底部 UI 层（命令行 prompt/picker）：渲染与光标区域缩一行。
+    fn is_bottom_ui(&self) -> bool {
+        false
+    }
+
     /// Esc 场景按键处理；`None` 表示该组件未迁移，继续走旧的 `handle_event` 分支。
     fn handle_esc(
         &mut self,
@@ -414,6 +424,7 @@ fn overlay_meta(layer: &dyn Component) -> helix_view::scene::SceneOverlay {
         type_name: layer.type_name().to_string(),
         scope: layer.key_scope(),
         keep_pane_mode: layer.keep_pane_mode(),
+        is_input_layer: layer.is_input_layer(),
         esc: layer.esc_behavior(),
         tab: layer.tab_behavior(),
         frame: None,
@@ -899,7 +910,8 @@ impl Compositor {
         let area = self.render_area;
         let bottom_ui = self.bottom_ui_active();
         for entry in self.layers.iter_mut().rev() {
-            let layer_area = Self::overlay_layer_area(area, bottom_ui, &entry.meta.type_name);
+            let layer_is_bottom = entry.component.is_bottom_ui();
+            let layer_area = Self::overlay_layer_area(area, bottom_ui, layer_is_bottom);
             let frame = entry.meta.frame;
             match entry
                 .component
@@ -1055,20 +1067,14 @@ impl Compositor {
     }
 
     /// 底部 UI 层（命令/搜索 prompt、picker）：commandline 画在状态栏上一行
-    fn is_bottom_type(type_name: &str) -> bool {
-        type_name.contains("::prompt::Prompt")
-            || type_name.contains("picker::Picker")
-            || type_name.contains("Picker")
-    }
-
     fn bottom_ui_active(&self) -> bool {
         self.layers
             .iter()
-            .any(|entry| Self::is_bottom_type(&entry.meta.type_name))
+            .any(|entry| entry.component.is_bottom_ui())
     }
 
-    fn overlay_layer_area(area: Rect, bottom_ui: bool, type_name: &str) -> Rect {
-        if bottom_ui && Self::is_bottom_type(type_name) {
+    fn overlay_layer_area(area: Rect, bottom_ui: bool, layer_is_bottom: bool) -> Rect {
+        if bottom_ui && layer_is_bottom {
             area.clip_bottom(1)
         } else {
             area
@@ -1128,7 +1134,8 @@ impl Compositor {
             let Some(entry) = self.layers.get_mut(idx) else {
                 continue;
             };
-            let layer_area = Self::overlay_layer_area(area, bottom_ui, &entry.meta.type_name);
+            let layer_is_bottom = entry.component.is_bottom_ui();
+            let layer_area = Self::overlay_layer_area(area, bottom_ui, layer_is_bottom);
             let frame = entry.component.render_overlay(layer_area, surface, cx);
             entry.meta.frame = frame;
         }
@@ -1285,7 +1292,7 @@ impl Compositor {
             .clip_bottom(if bottom_ui { 2 } else { 1 });
         for entry in self.layers.iter().rev() {
             // 底部 UI 层（commandline）光标与渲染同用缩一行的区域
-            let layer_area = if bottom_ui && Self::is_bottom_type(&entry.meta.type_name) {
+            let layer_area = if bottom_ui && entry.component.is_bottom_ui() {
                 area.clip_bottom(1)
             } else {
                 area
@@ -3343,9 +3350,7 @@ impl Compositor {
             // which-key 这类 `keep_pane_mode` 提示层只是展示，不是输入层；
             // 否则 Pane 子前缀里的 Esc 会被当成“输入层在前的 Prefix 让路”，
             // 直接走 `Plan::Pop` 退出整个 Pane。
-            !o.keep_pane_mode
-                && !o.type_name.contains("::plugin_terminal::PluginTerminal")
-                && !o.type_name.contains("::plugin_panel::PluginPanel")
+            !o.keep_pane_mode && o.is_input_layer
         })
     }
 

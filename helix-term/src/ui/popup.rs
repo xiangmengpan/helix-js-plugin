@@ -782,6 +782,14 @@ impl<T: Component> Component for Popup<T> {
         self.contents.tab_behavior()
     }
 
+    fn is_input_layer(&self) -> bool {
+        self.contents.is_input_layer()
+    }
+
+    fn is_bottom_ui(&self) -> bool {
+        self.contents.is_bottom_ui()
+    }
+
     fn handle_event_overlay(
         &mut self,
         event: &Event,

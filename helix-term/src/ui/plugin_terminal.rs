@@ -1296,6 +1296,10 @@ impl Component for PluginTerminal {
         Some(self)
     }
 
+    fn is_input_layer(&self) -> bool {
+        false
+    }
+
     fn handle_esc(
         &mut self,
         key: &helix_view::input::KeyEvent,

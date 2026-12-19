@@ -593,6 +593,10 @@ impl Component for PluginPanel {
         Some(self)
     }
 
+    fn is_input_layer(&self) -> bool {
+        false
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         self.handle_event_with_area(event, None, cx)
     }

@@ -1666,6 +1666,10 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
         helix_view::scene::TabBehavior::Consume
     }
 
+    fn is_bottom_ui(&self) -> bool {
+        true
+    }
+
     fn render_overlay(
         &mut self,
         area: Rect,

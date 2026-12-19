@@ -104,6 +104,14 @@ impl<T: Component + 'static> Component for Overlay<T> {
     fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
         self.content.tab_behavior()
     }
+
+    fn is_input_layer(&self) -> bool {
+        self.content.is_input_layer()
+    }
+
+    fn is_bottom_ui(&self) -> bool {
+        self.content.is_bottom_ui()
+    }
 }
 
 #[cfg(test)]

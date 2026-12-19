@@ -734,6 +734,10 @@ impl Component for Prompt {
         helix_view::scene::TabBehavior::Complete
     }
 
+    fn is_bottom_ui(&self) -> bool {
+        true
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         if let Some(result) = crate::compositor::dispatch_scene_focus_key(self, event, cx) {
             return result;
