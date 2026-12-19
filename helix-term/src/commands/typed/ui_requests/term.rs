@@ -60,7 +60,8 @@ pub(crate) fn handle_open_terminal(
                 .or_else(|| crate::session_host::get(editor));
             let terminal = PluginTerminal::new(view_id, pty_id, size)
                 .with_owner(owner)
-                .with_host_state(host_state);
+                .with_host_state(host_state)
+                .with_session_cache(editor);
             let Some(panel) = compositor.find_panel_mut(panel_id) else {
                 // panel 已关/被替换：terminal 在这里 drop，Drop 会 kill pty，不留孤儿。
                 editor.set_error(format!(
@@ -81,7 +82,8 @@ pub(crate) fn handle_open_terminal(
             .or_else(|| crate::session_host::get(editor));
         let terminal = PluginTerminal::new(view_id, pty_id, size)
             .with_owner(owner)
-            .with_host_state(host_state);
+            .with_host_state(host_state)
+            .with_session_cache(editor);
         let (dir, first) = match side_enum {
             crate::ui::plugin_panel::PanelSide::Right => (SplitDir::H, false),
             crate::ui::plugin_panel::PanelSide::Left => (SplitDir::H, true),

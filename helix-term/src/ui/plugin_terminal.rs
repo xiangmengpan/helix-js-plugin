@@ -6,7 +6,9 @@
 //!
 //! 引擎不自己写 pty:DA/DSR/OSC 查询的答复经 `TermSink` 回转,由本层写回(见 `take_replies`)。
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use alacritty_terminal::event::{Event as EngineEvent, EventListener};
@@ -705,19 +707,88 @@ impl TerminalSizeCache {
     }
 }
 
+/// 会话级终端引擎状态：挂在 `Editor` 扩展槽里；按实例 engine id 保存网格、模式、
+/// 输入模式、尺寸与本地选区。组件只持 cache id 与共享句柄（无 Context 的
+/// feed/render/scroll/mouse/key/Drop 路径也经共享句柄访问）。条目随实例分配并在
+/// `PluginTerminal` Drop 时移除，只保留存活终端的引擎状态。
+#[derive(Clone, Default)]
+pub(crate) struct TerminalEngineCache {
+    inner: Rc<RefCell<TerminalEngineCacheInner>>,
+}
+
+#[derive(Default)]
+struct TerminalEngineCacheInner {
+    next_id: u64,
+    entries: HashMap<u64, TerminalEngineState>,
+}
+
+struct TerminalEngineState {
+    grid: TerminalGrid,
+    size: u16,
+    mode: TermMode,
+    input_mode: TermInputMode,
+    /// 本地鼠标选区（Shift 拖选 / 应用未开鼠标上报时的拖选）
+    sel: Option<TermSelection>,
+}
+
+impl TerminalEngineState {
+    fn new(rows: u16, cols: u16, size: u16) -> Self {
+        Self {
+            grid: TerminalGrid::new(rows, cols),
+            size,
+            mode: TermMode::Dock,
+            input_mode: TermInputMode::Insert,
+            sel: None,
+        }
+    }
+}
+
+impl TerminalEngineCache {
+    fn insert(&self, state: TerminalEngineState) -> u64 {
+        let mut inner = self.inner.borrow_mut();
+        inner.next_id = inner.next_id.saturating_add(1).max(1);
+        let id = inner.next_id;
+        inner.entries.insert(id, state);
+        id
+    }
+
+    fn take(&self, id: u64) -> Option<TerminalEngineState> {
+        self.inner.borrow_mut().entries.remove(&id)
+    }
+
+    fn remove(&self, id: u64) {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.entries.remove(&id);
+        }
+    }
+
+    fn with_state<R>(&self, id: u64, f: impl FnOnce(&TerminalEngineState) -> R) -> R {
+        let inner = self.inner.borrow();
+        f(inner
+            .entries
+            .get(&id)
+            .expect("live terminal engine state exists"))
+    }
+
+    fn with_state_mut<R>(&self, id: u64, f: impl FnOnce(&mut TerminalEngineState) -> R) -> R {
+        let mut inner = self.inner.borrow_mut();
+        f(inner
+            .entries
+            .get_mut(&id)
+            .expect("live terminal engine state exists"))
+    }
+}
+
 pub struct PluginTerminal {
     /// find_id 路由用的静态 id（每实例 Box::leak，组件生命周期同层）
     id: &'static str,
     view_id: u64,
     pty_id: u64,
-    grid: TerminalGrid,
-    size: u16,
-    mode: TermMode,
-    input_mode: TermInputMode,
+    /// 会话级引擎状态句柄（`Editor` 扩展槽持有同一份）与实例 engine id。
+    engine_cache: TerminalEngineCache,
+    engine_id: u64,
     /// 会话级渲染尺寸缓存 id（见 `TerminalSizeCache`）；组件不保存尺寸状态。
     size_cache_id: u64,
-    /// 本地鼠标选区（Shift 拖选 / 应用未开鼠标上报时的拖选）
-    sel: Option<TermSelection>,
     /// 标题条脏格 diff 渲染器(JS 视图层内容只重绘变化格)
     diff: crate::ui::comp_layout::DiffRenderer,
     /// 创建该终端的插件属主（用于隐藏内容描述符关联 provider）。
@@ -738,20 +809,51 @@ impl PluginTerminal {
     pub fn new(view_id: u64, pty_id: u64, size: u16) -> Self {
         let id: &'static str = Box::leak(format!("plugin-terminal-{view_id}").into_boxed_str());
         let cols = size.max(1);
+        let engine_cache = TerminalEngineCache::default();
+        let engine_id = engine_cache.insert(TerminalEngineState::new(24, cols, size));
         Self {
             id,
             view_id,
             pty_id,
-            grid: TerminalGrid::new(24, cols),
-            size,
-            mode: TermMode::Dock,
-            input_mode: TermInputMode::Insert,
+            engine_cache,
+            engine_id,
             size_cache_id: 0,
-            sel: None,
             diff: Default::default(),
             owner: None,
             host_state: None,
         }
+    }
+
+    /// 绑定会话级终端引擎状态缓存（由 `Editor` 扩展槽持有；组件只保存 cache id 与句柄）。
+    pub(crate) fn with_session_cache(mut self, editor: &helix_view::Editor) -> Self {
+        let cache = editor.with_extension::<TerminalEngineCache, _>(|cache| cache.clone());
+        let state = self
+            .engine_cache
+            .take(self.engine_id)
+            .expect("live terminal engine state exists");
+        self.engine_id = cache.insert(state);
+        self.engine_cache = cache;
+        self
+    }
+
+    fn engine_state<R>(&self, f: impl FnOnce(&TerminalEngineState) -> R) -> R {
+        self.engine_cache.with_state(self.engine_id, f)
+    }
+
+    fn engine_state_mut<R>(&mut self, f: impl FnOnce(&mut TerminalEngineState) -> R) -> R {
+        self.engine_cache.with_state_mut(self.engine_id, f)
+    }
+
+    fn terminal_mode(&self) -> TermMode {
+        self.engine_state(|state| state.mode)
+    }
+
+    fn set_input_mode(&mut self, mode: TermInputMode) {
+        self.engine_state_mut(|state| state.input_mode = mode);
+    }
+
+    fn engine_mode(&self) -> EngineMode {
+        self.engine_state(|state| state.grid.engine_mode())
     }
 
     /// 绑定本会话宿主态句柄（构造期捕获，供无 Context 的 Drop 与 feed 使用）。
@@ -767,16 +869,18 @@ impl PluginTerminal {
     }
 
     pub(crate) fn set_mode(&mut self, mode: TermMode) {
-        self.mode = mode;
+        self.engine_state_mut(|state| state.mode = mode);
     }
 
     pub(crate) fn set_size(&mut self, size: u16) {
-        self.size = size.max(1);
+        self.engine_state_mut(|state| state.size = size.max(1));
     }
 
     pub(crate) fn clear(&mut self) {
-        self.grid.clear();
-        self.sel = None; // 内容没了，选区也不再指着文字
+        self.engine_state_mut(|state| {
+            state.grid.clear();
+            state.sel = None; // 内容没了，选区也不再指着文字
+        });
     }
 
     pub fn view_id(&self) -> u64 {
@@ -785,16 +889,18 @@ impl PluginTerminal {
 
     /// 按行滚动回看(正值向上滚入历史,负值回底;Scroll 模式用)
     pub fn scroll_by(&mut self, lines: i32) {
-        if lines >= 0 {
-            self.grid.scroll_up_view(lines as usize);
-        } else {
-            self.grid.scroll_down_view((-lines) as usize);
-        }
+        self.engine_state_mut(|state| {
+            if lines >= 0 {
+                state.grid.scroll_up_view(lines as usize);
+            } else {
+                state.grid.scroll_down_view((-lines) as usize);
+            }
+        });
     }
 
     /// 终端输入模式(Insert = 键直通 pty;Normal = 滚动)——窗口模式 C-w 豁免判断用
     pub fn input_mode(&self) -> TermInputMode {
-        self.input_mode
+        self.engine_state(|state| state.input_mode)
     }
 
     /// 清空脏格 diff 状态(测试向不同 surface 渲染时需要重置)
@@ -806,16 +912,19 @@ impl PluginTerminal {
     /// ⚠️ 本函数里会发 `term-title`;调用方是 `job::dispatch_blocking` 的 Send 闭包
     /// (TermFeed 臂)⇒ 拿不到 `&mut JsHost`(宿主 !Send)⇒ 该事件永久走 legacy 隐式解析。
     pub fn feed(&mut self, chunk: &str) {
-        self.grid.feed(chunk.as_bytes());
+        let title = self.engine_state_mut(|state| {
+            state.grid.feed(chunk.as_bytes());
+            state.grid.take_title()
+        });
         let st = self.host_state.clone();
-        if let Some(title) = self.grid.take_title() {
+        if let Some(title) = title {
             if let Some(st) = st.as_deref() {
                 helix_js::emit_term_title_in(st, self.pty_id, &title);
             }
         }
         // 引擎对 DA/DSR/OSC 查询的答复必须写回 pty(引擎不自己写):
         // 不接的话,那些“先问终端再决定”的 TUI 会一直等回包
-        let replies = self.grid.take_replies();
+        let replies = self.engine_state_mut(|state| state.grid.take_replies());
         if !replies.is_empty() {
             if let Some(st) = st.as_deref() {
                 let _ =
@@ -826,11 +935,7 @@ impl PluginTerminal {
 
     /// 粘贴给 pty 的载荷:应用开了括号粘贴(2004)就包上 \e[200~ … \e[201~
     fn paste_payload(&self, contents: &str) -> String {
-        if self
-            .grid
-            .engine_mode()
-            .contains(EngineMode::BRACKETED_PASTE)
-        {
+        if self.engine_mode().contains(EngineMode::BRACKETED_PASTE) {
             format!("\x1b[200~{contents}\x1b[201~")
         } else {
             contents.to_string()
@@ -844,7 +949,7 @@ impl PluginTerminal {
     fn mouse_report(&self, mouse: &helix_view::input::MouseEvent, area: Rect) -> Option<String> {
         use helix_view::input::{KeyModifiers, MouseEventKind};
 
-        let mode = self.grid.engine_mode();
+        let mode = self.engine_mode();
         if !mode.intersects(EngineMode::MOUSE_MODE) {
             return None;
         }
@@ -907,7 +1012,7 @@ impl PluginTerminal {
 
     /// 全部内容纯文本（scrollback + 屏幕；term-save 导出用）
     pub(crate) fn full_text(&self) -> String {
-        self.grid.full_text()
+        self.engine_state(|state| state.grid.full_text())
     }
 
     /// 鼠标：**本地选择优先**（Shift 强制本地 / 应用未开鼠标上报时也走本地），
@@ -927,11 +1032,11 @@ impl PluginTerminal {
         if force_local || report.is_none() {
             match mouse.kind {
                 MouseEventKind::ScrollUp => {
-                    self.grid.scroll_up_view(3);
+                    self.engine_state_mut(|state| state.grid.scroll_up_view(3));
                     return EventResult::Consumed(None);
                 }
                 MouseEventKind::ScrollDown => {
-                    self.grid.scroll_down_view(3);
+                    self.engine_state_mut(|state| state.grid.scroll_down_view(3));
                     return EventResult::Consumed(None);
                 }
                 MouseEventKind::Down(_) | MouseEventKind::Drag(_) | MouseEventKind::Up(_) => {
@@ -974,57 +1079,63 @@ impl PluginTerminal {
             .column
             .saturating_sub(area.x)
             .min(area.width.saturating_sub(1));
-        let cell = self.grid.cell_pos(row, col);
-        match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                self.sel = Some(TermSelection {
-                    anchor: cell,
-                    cursor: cell,
-                });
-                Some(EventResult::Consumed(None))
-            }
-            MouseEventKind::Drag(MouseButton::Left) => {
-                let sel = self.sel.as_mut()?;
-                sel.cursor = cell;
-                Some(EventResult::Consumed(None))
-            }
-            MouseEventKind::Up(MouseButton::Left) => {
-                let sel = self.sel?;
-                if sel.is_point() {
-                    self.sel = None; // 单击：不复制，也不吞事件
-                    return None;
+        let copied = self.engine_state_mut(|state| {
+            let cell = state.grid.cell_pos(row, col);
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    state.sel = Some(TermSelection {
+                        anchor: cell,
+                        cursor: cell,
+                    });
+                    Some(None)
                 }
-                let text = self.grid.selection_text(&sel);
-                if text.trim().is_empty() {
-                    self.sel = None; // 白空格选区：不往寄存器里塞空格
-                    return None;
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    let sel = state.sel.as_mut()?;
+                    sel.cursor = cell;
+                    Some(None)
                 }
-                Some(EventResult::Consumed(Some(Box::new(
-                    move |_compositor, cx| {
-                        let values = vec![text.clone()];
-                        let _ = cx.editor.registers.write('"', values.clone());
-                        let _ = cx.editor.registers.write('+', values);
-                        cx.editor.set_status(format!(
-                            "终端选区已复制：{} 行 / {} 字符（p 粘贴）",
-                            text.lines().count().max(1),
-                            text.chars().count()
-                        ));
-                    },
-                ))))
+                MouseEventKind::Up(MouseButton::Left) => {
+                    let sel = state.sel?;
+                    if sel.is_point() {
+                        state.sel = None; // 单击：不复制，也不吞事件
+                        return None;
+                    }
+                    let text = state.grid.selection_text(&sel);
+                    if text.trim().is_empty() {
+                        state.sel = None; // 白空格选区：不往寄存器里塞空格
+                        return None;
+                    }
+                    Some(Some(text))
+                }
+                _ => None,
             }
-            _ => None,
+        });
+        match copied? {
+            None => Some(EventResult::Consumed(None)),
+            Some(text) => Some(EventResult::Consumed(Some(Box::new(
+                move |_compositor, cx| {
+                    let values = vec![text.clone()];
+                    let _ = cx.editor.registers.write('"', values.clone());
+                    let _ = cx.editor.registers.write('+', values);
+                    cx.editor.set_status(format!(
+                        "终端选区已复制：{} 行 / {} 字符（p 粘贴）",
+                        text.lines().count().max(1),
+                        text.chars().count()
+                    ));
+                },
+            )))),
         }
     }
 
     /// 把选区画成高亮（只换底色，保留终端自己的前景色）
     fn paint_selection(&self, area: Rect, surface: &mut Surface, theme: &helix_view::theme::Theme) {
-        let Some(sel) = self.sel else { return };
+        let (sel, off) = self.engine_state(|state| (state.sel, state.grid.scroll_offset() as i32));
+        let Some(sel) = sel else { return };
         let bg = theme
             .get("ui.selection")
             .bg
             .or_else(|| theme.get("ui.cursor").bg);
         let (start, end) = sel.normalized();
-        let off = self.grid.scroll_offset() as i32;
         let last_col = (area.width as usize).saturating_sub(1);
         for line in start.0..=end.0 {
             let row = line + off;
@@ -1063,7 +1174,7 @@ impl PluginTerminal {
         contents: &str,
         host_state: Option<&helix_js::host::HostState>,
     ) -> EventResult {
-        if self.input_mode == TermInputMode::Normal {
+        if self.input_mode() == TermInputMode::Normal {
             return EventResult::Ignored(None); // 滚动查看态:交给编辑器
         }
         let payload = self.paste_payload(contents);
@@ -1079,7 +1190,7 @@ impl PluginTerminal {
         let host_state = self.host_state.clone().or_else(|| cx.session_state());
         let st = host_state.as_deref();
         // 任何按键都结束本地选区（与“下次点击清除”对齐）
-        self.sel = None;
+        self.engine_state_mut(|state| state.sel = None);
         // 钩子说了算时直接返回；`None` = 无钩子/未拦截，继续本地语义
         if let Some(result) = self.term_key_decision(key, cx, st) {
             return result;
@@ -1088,16 +1199,16 @@ impl PluginTerminal {
         let is_ctrl_backslash = key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('\\'));
         if is_ctrl_backslash {
-            match self.input_mode {
+            match self.input_mode() {
                 TermInputMode::Insert => {
-                    self.input_mode = TermInputMode::Normal;
+                    self.set_input_mode(TermInputMode::Normal);
                     if let Some(st) = st {
                         helix_js::emit_term_mode_in(st, self.pty_id, "normal");
                     }
                     EventResult::Consumed(None)
                 }
                 TermInputMode::Normal => {
-                    self.input_mode = TermInputMode::Insert;
+                    self.set_input_mode(TermInputMode::Insert);
                     if let Some(st) = st {
                         helix_js::emit_term_mode_in(st, self.pty_id, "insert");
                     }
@@ -1111,7 +1222,7 @@ impl PluginTerminal {
                     )))
                 }
             }
-        } else if self.input_mode == TermInputMode::Normal {
+        } else if self.input_mode() == TermInputMode::Normal {
             self.normal_mode_key(key, st)
         } else {
             self.insert_mode_key(key, cx, st)
@@ -1140,7 +1251,7 @@ impl PluginTerminal {
             )
         }) {
             Some(helix_js::TermKeyDecision::Pass) => {
-                if let Some(bytes) = key_to_term_bytes(key, self.grid.engine_mode()) {
+                if let Some(bytes) = key_to_term_bytes(key, self.engine_mode()) {
                     if let Some(st) = host_state {
                         let _ = helix_js::term_write_with(st, self.pty_id, &bytes);
                     }
@@ -1169,7 +1280,7 @@ impl PluginTerminal {
 
     /// 复制可视区文本（含滚回行）到 " 与 + 寄存器：编辑器里 p/+p 可粘贴。
     fn copy_visible(&mut self) -> EventResult {
-        let text = self.grid.visible_text();
+        let text = self.engine_state(|state| state.grid.visible_text());
         EventResult::Consumed(Some(Box::new(
             move |_compositor: &mut Compositor, cx: &mut Context| {
                 let values = vec![text];
@@ -1189,31 +1300,40 @@ impl PluginTerminal {
         use helix_view::input::KeyCode;
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
-                self.grid.scroll_down_view(1);
+                self.engine_state_mut(|state| state.grid.scroll_down_view(1));
                 EventResult::Consumed(None)
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                self.grid.scroll_up_view(1);
+                self.engine_state_mut(|state| state.grid.scroll_up_view(1));
                 EventResult::Consumed(None)
             }
             KeyCode::PageDown => {
-                self.grid.scroll_down_view(self.grid.rows() as usize);
+                self.engine_state_mut(|state| {
+                    let rows = state.grid.rows() as usize;
+                    state.grid.scroll_down_view(rows);
+                });
                 EventResult::Consumed(None)
             }
             KeyCode::PageUp => {
-                self.grid.scroll_up_view(self.grid.rows() as usize);
+                self.engine_state_mut(|state| {
+                    let rows = state.grid.rows() as usize;
+                    state.grid.scroll_up_view(rows);
+                });
                 EventResult::Consumed(None)
             }
             KeyCode::Char('g') => {
-                self.grid.scroll_up_view(self.grid.scrollback_len());
+                self.engine_state_mut(|state| {
+                    let len = state.grid.scrollback_len();
+                    state.grid.scroll_up_view(len);
+                });
                 EventResult::Consumed(None)
             }
             KeyCode::Char('G') => {
-                self.grid.set_scroll_offset(0);
+                self.engine_state_mut(|state| state.grid.set_scroll_offset(0));
                 EventResult::Consumed(None)
             }
             KeyCode::Char('i') | KeyCode::Char('a') => {
-                self.input_mode = TermInputMode::Insert;
+                self.set_input_mode(TermInputMode::Insert);
                 EventResult::Consumed(None)
             }
             KeyCode::Char('y') => self.copy_visible(),
@@ -1223,7 +1343,7 @@ impl PluginTerminal {
             }
             // 其余键直通 pty（C-c 中断等）
             _ => {
-                if let Some(bytes) = key_to_term_bytes(key, self.grid.engine_mode()) {
+                if let Some(bytes) = key_to_term_bytes(key, self.engine_mode()) {
                     if let Some(st) = host_state {
                         let _ = helix_js::term_write_with(st, self.pty_id, &bytes);
                     }
@@ -1240,7 +1360,7 @@ impl PluginTerminal {
         _cx: &mut Context,
         host_state: Option<&helix_js::host::HostState>,
     ) -> EventResult {
-        if let Some(bytes) = key_to_term_bytes(key, self.grid.engine_mode()) {
+        if let Some(bytes) = key_to_term_bytes(key, self.engine_mode()) {
             // 按键直通 pty（非阻塞；worker 已退出时静默）
             if let Some(st) = host_state {
                 let _ = helix_js::term_write_with(st, self.pty_id, &bytes);
@@ -1256,12 +1376,12 @@ impl Drop for PluginTerminal {
         //
         // `host_state` 在创建组件的 job 闭包内捕获并随组件保存，`Send` 闭包本身
         // 不携带 `Rc<HostState>`；清理时直接使用这份显式状态，不查全局宿主。
-        let Some(st) = self.host_state.as_deref() else {
-            return; // 没有宿主 ⇒ 也没有 JS 侧登记需要撤销
-        };
-        let _ = helix_js::term_kill_with(st, self.pty_id);
-        helix_js::unregister_component_state(st, self.view_id);
-        helix_js::unregister_component_render_with(st, self.view_id);
+        if let Some(st) = self.host_state.as_deref() {
+            let _ = helix_js::term_kill_with(st, self.pty_id);
+            helix_js::unregister_component_state(st, self.view_id);
+            helix_js::unregister_component_render_with(st, self.view_id);
+        }
+        self.engine_cache.remove(self.engine_id);
     }
 }
 
@@ -1271,7 +1391,7 @@ impl Displayable for PluginTerminal {
     }
 
     fn title(&self) -> std::borrow::Cow<'_, str> {
-        std::borrow::Cow::Owned(self.grid.title())
+        std::borrow::Cow::Owned(self.engine_state(|state| state.grid.title()))
     }
 
     fn capabilities(&self) -> ContentCaps {
@@ -1305,19 +1425,19 @@ impl Component for PluginTerminal {
         key: &helix_view::input::KeyEvent,
         cx: &mut Context,
     ) -> Option<EventResult> {
-        if self.mode == TermMode::Minimized {
+        if self.terminal_mode() == TermMode::Minimized {
             return None;
         }
         let host_state = self.host_state.clone().or_else(|| cx.session_state());
         let st = host_state.as_deref();
-        self.sel = None;
+        self.engine_state_mut(|state| state.sel = None);
         // term-key 钩子优先；返回 Some(Pass) 时同样不再走本地 Esc 语义。
         if let Some(result) = self.term_key_decision(key, cx, st) {
             return Some(result);
         }
         // Insert 模式 Esc → Normal（不关闭，关闭归 window 模式 x）；Normal 的 Esc 无操作。
-        if self.input_mode == TermInputMode::Insert {
-            self.input_mode = TermInputMode::Normal;
+        if self.input_mode() == TermInputMode::Insert {
+            self.set_input_mode(TermInputMode::Normal);
             if let Some(st) = st {
                 helix_js::emit_term_mode_in(st, self.pty_id, "normal");
             }
@@ -1326,7 +1446,7 @@ impl Component for PluginTerminal {
     }
 
     fn handle_event_in(&mut self, event: &Event, area: Rect, cx: &mut Context) -> EventResult {
-        if self.mode == TermMode::Minimized {
+        if self.terminal_mode() == TermMode::Minimized {
             return EventResult::Ignored(None);
         }
         if let Event::Mouse(mouse) = event {
@@ -1342,7 +1462,7 @@ impl Component for PluginTerminal {
 
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         // minimized：不消费按键，编辑器照常工作
-        if self.mode == TermMode::Minimized {
+        if self.terminal_mode() == TermMode::Minimized {
             return EventResult::Ignored(None);
         }
         match event {
@@ -1364,18 +1484,27 @@ impl Component for PluginTerminal {
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
         // OSC 52:引擎收到的剪贴板写入请求在此落地(只有 render 拿得到 editor)。
         // 走 registers.write 而不是直接碰 config 里的 provider:选区语义与 helix 一致。
-        for (reg, text) in self.grid.take_clipboard() {
+        let clipboard = self.engine_state_mut(|state| state.grid.take_clipboard());
+        for (reg, text) in clipboard {
             let _ = cx.editor.registers.write(reg, vec![text]);
         }
         // 组件状态快照 → get_component_state(view_id)(JS 视图层读)
+        let (input_mode, title, minimized, scroll_offset) = self.engine_state(|state| {
+            (
+                state.input_mode,
+                state.grid.title(),
+                state.mode == TermMode::Minimized,
+                state.grid.scroll_offset(),
+            )
+        });
         let snap = serde_json::json!({
-            "mode": match self.input_mode {
+            "mode": match input_mode {
                 TermInputMode::Insert => "insert",
                 TermInputMode::Normal => "normal",
             },
-            "title": self.grid.title(),
-            "minimized": self.mode == TermMode::Minimized,
-            "scroll_offset": self.grid.scroll_offset(),
+            "title": title,
+            "minimized": minimized,
+            "scroll_offset": scroll_offset,
         })
         .to_string();
         let host_state = self.host_state.clone().or_else(|| cx.session_state());
@@ -1395,7 +1524,7 @@ impl Component for PluginTerminal {
             }
         }
         // minimized：标题条已由 JS 视图画(若有);无视图时画默认条
-        if self.mode == TermMode::Minimized {
+        if self.terminal_mode() == TermMode::Minimized {
             if !has_view {
                 let style = cx.editor.theme.get("ui.popup");
                 surface.set_stringn(
@@ -1426,17 +1555,17 @@ impl Component for PluginTerminal {
                 let _ = helix_js::term_resize_with(st, self.pty_id, rows, cols);
                 helix_js::emit_term_resize_in(st, self.pty_id, rows, cols);
             }
-            self.grid.resize(rows, cols);
+            self.engine_state_mut(|state| state.grid.resize(rows, cols));
             cx.editor.with_extension::<TerminalSizeCache, _>(|cache| {
                 cache.put(self.size_cache_id, (rows, cols))
             });
         }
-        self.grid.render(grid_area, surface);
+        self.engine_state(|state| state.grid.render(grid_area, surface));
         // 本地鼠标选区高亮（画在网格之上、光标之下：光标那块依旧反色可见）
         self.paint_selection(grid_area, surface, &cx.editor.theme);
         // 终端光标：insert 模式在网格光标处画反色块(主题 ui.cursor)；normal 模式隐藏(滚动查看)
-        if self.input_mode == TermInputMode::Insert {
-            let (row, col) = self.grid.cursor();
+        if self.input_mode() == TermInputMode::Insert {
+            let (row, col) = self.engine_state(|state| state.grid.cursor());
             if let Some(cell) = surface.get_mut(grid_area.x + col, grid_area.y + row) {
                 cell.set_style(cx.editor.theme.get("ui.cursor"));
             }
@@ -1953,14 +2082,17 @@ mod tests {
 
         // 普通点击：归 pty，不起本地选区
         t.on_mouse_t(&mouse_ev(MouseEventKind::Down(MouseButton::Left)), None);
-        assert!(t.sel.is_none(), "应用要鼠标时，普通点击不该抢成本地选区");
+        assert!(
+            t.engine_state(|state| state.sel.is_none()),
+            "应用要鼠标时，普通点击不该抢成本地选区"
+        );
 
         // Shift 点击：抢回本地选区
         let mut ev = mouse_ev(MouseEventKind::Down(MouseButton::Left));
         ev.modifiers = KeyModifiers::SHIFT;
         t.on_mouse_t(&ev, None);
         assert!(
-            t.sel.is_some(),
+            t.engine_state(|state| state.sel.is_some()),
             "Shift 必须抢回本地选择（tmux/zellij 约定）"
         );
     }
@@ -2116,6 +2248,53 @@ mod tests {
         assert_eq!(surface.get(0, 0).unwrap().fg, Color::Red);
         // 网格外区域不动（保持空白）
         assert_eq!(surface.get(5, 2).unwrap().symbol.as_str(), " ");
+    }
+
+    fn bind_engine_cache(terminal: &mut PluginTerminal, cache: &TerminalEngineCache) {
+        let state = terminal
+            .engine_cache
+            .take(terminal.engine_id)
+            .expect("live terminal engine state exists");
+        terminal.engine_id = cache.insert(state);
+        terminal.engine_cache = cache.clone();
+    }
+
+    #[test]
+    fn terminal_engine_cache_isolates_live_instances_and_cleans_up_on_drop() {
+        let cache = TerminalEngineCache::default();
+        let mut first = PluginTerminal::new(1, 101, 80);
+        let mut second = PluginTerminal::new(2, 102, 80);
+        bind_engine_cache(&mut first, &cache);
+        bind_engine_cache(&mut second, &cache);
+
+        first.feed("first");
+        second.feed("second");
+        first.set_mode(TermMode::Floating);
+        second.set_mode(TermMode::Minimized);
+        second.set_size(40);
+
+        assert!(first.full_text().starts_with("first\n"));
+        assert!(!first.full_text().contains("second"));
+        assert!(second.full_text().starts_with("second\n"));
+        assert!(!second.full_text().contains("first"));
+        assert_eq!(first.terminal_mode(), TermMode::Floating);
+        assert_eq!(second.terminal_mode(), TermMode::Minimized);
+        assert_eq!(second.engine_state(|state| state.size), 40);
+        assert_eq!(cache.inner.borrow().entries.len(), 2);
+
+        let first_id = first.engine_id;
+        let second_id = second.engine_id;
+        assert_ne!(first_id, second_id);
+
+        drop(first);
+        {
+            let inner = cache.inner.borrow();
+            assert_eq!(inner.entries.len(), 1);
+            assert!(!inner.entries.contains_key(&first_id));
+            assert!(inner.entries.contains_key(&second_id));
+        }
+        drop(second);
+        assert!(cache.inner.borrow().entries.is_empty());
     }
 
     #[test]

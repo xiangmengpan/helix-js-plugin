@@ -159,7 +159,8 @@ pub(crate) fn apply_ui_op(
                 "terminal" => Box::new(
                     crate::ui::plugin_terminal::PluginTerminal::new(id, id, size)
                         .with_owner(owner)
-                        .with_host_state(host_state.clone()),
+                        .with_host_state(host_state.clone())
+                        .with_session_cache(editor),
                 ),
                 _ => Box::new(
                     ui::PluginPanel::new(id, ui::PanelSide::Right, false)
