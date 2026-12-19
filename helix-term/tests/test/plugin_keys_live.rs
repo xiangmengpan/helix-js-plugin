@@ -570,6 +570,14 @@ async fn which_key_prefix_hint_includes_scope_inside_panel() -> anyhow::Result<(
     )?;
 
     let mut app = AppBuilder::new().with_file(file, None).build()?;
+    let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../plugins/which-key/plugin.json"
+    ))?)?;
+    let schema = manifest["contributes"]["settings"].to_string();
+    if let Some(host) = app.session.js_host.as_deref() {
+        host.seed_config_schema("which-key", &schema);
+    }
     feed(&mut app, &format!(":plugin-load {}<ret>", ft.display())).await?;
     feed(&mut app, &format!(":plugin-load {}<ret>", wk.display())).await?;
     feed(&mut app, ":which-key-language zh-CN<ret>").await?;

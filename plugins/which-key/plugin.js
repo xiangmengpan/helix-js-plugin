@@ -5,6 +5,20 @@
 // 在进入时调 keymap_hint("C-p", ...) 等 → 本文件返回对应中文键位表。
 let PLUGIN = null;
 // (图标已收进核心:需要时直接用 helix.icons.*,零依赖)
+const HINT_SCOPE = "which-key";
+const HELP_SCOPE = "which-key.help";
+const HINT_KEYS = {
+  "C-f": { action: "next-page", desc: "下一页", desc_en: "next page" },
+  PageDown: { action: "next-page", desc: "下一页", desc_en: "next page" },
+  "C-b": { action: "prev-page", desc: "上一页", desc_en: "previous page" },
+  PageUp: { action: "prev-page", desc: "上一页", desc_en: "previous page" },
+  esc: { action: "close", desc: "关闭", desc_en: "close" },
+};
+const HELP_KEYS = {
+  esc: { action: "close", desc: "关闭", desc_en: "close" },
+  q: { action: "close", desc: "关闭", desc_en: "close" },
+  "?": { action: "close", desc: "关闭", desc_en: "close" },
+};
 
 // 一次 render 只取一次配置/频率/面板几何（这几个都是跨边界调用，热路径上很贵）。
 let CFG_CACHE = null;
@@ -691,12 +705,11 @@ function in_debug_workspace() {
         });
       },
       onKey: (key) => {
-        const name = String((key && key.name) || "");
-        const ctrl = !!(key && key.ctrl);
-        // Emacs 风格翻页（也是 Helix 的 page down/up）：C-f 下一页 / C-b 上一页。
-        // PageUp/PageDown 保留为别名。Tab 不再参与翻页：Pane/Locked 模式里它是模式键。
-        const next = (ctrl && name === "f") || name === "PageDown";
-        const prev = (ctrl && name === "b") || name === "PageUp";
+        const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(HINT_SCOPE, key) : null;
+        const action = hit && hit.action;
+        // 翻页键全部来自声明式 scope（Emacs/Helix C-f、C-b；PageUp/PageDown 别名）。
+        const next = action === "next-page";
+        const prev = action === "prev-page";
         if (next || prev) {
           const pages = popup_page_count();
           if (pages > 1) {
@@ -1036,8 +1049,8 @@ function in_debug_workspace() {
           ),
         ], { gap: 0 }),
       onKey: (key) => {
-        const nm = key && key.name !== undefined ? String(key.name) : String(key);
-        if (nm === "Esc" || nm === "q" || nm === "?") return "close";
+        const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(HELP_SCOPE, key) : null;
+        if (hit && hit.action === "close") return "close";
         return "handled";
       },
     });
@@ -1071,6 +1084,10 @@ function in_debug_workspace() {
       name: "which-key",
       deps: [],
       permissions: {},
+      keymapScopes: {
+        [HINT_SCOPE]: { keys: HINT_KEYS, passthrough: [] },
+        [HELP_SCOPE]: { keys: HELP_KEYS, passthrough: [] },
+      },
       commands: {
         "which-key": { doc: "显示当前插件层的键位（作用域表）", run: show_scope_keys },
         "which-key-language": {
