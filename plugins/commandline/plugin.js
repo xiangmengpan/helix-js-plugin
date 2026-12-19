@@ -184,7 +184,7 @@ function render(ctx) {
   return PLUGIN.draw.done();
 }
 
-if (PLUGIN && PLUGIN.setPromptRender) {
+if (PLUGIN) {
   STATE.renderer_on = guard(() => {
     PLUGIN.setPromptRender(render);
     return true;

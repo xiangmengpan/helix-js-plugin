@@ -2247,7 +2247,7 @@ function help_geometry(line_count, widest_cell, vw, vh, title_cell) {
 
 function show_help() {
   // 内容来自作用域表（与 `:keys` 的"插件作用域"段、`[plugins.filetree.keys]` 覆盖**同源**）
-  const table = PLUGIN.keymapHints ? PLUGIN.keymapHints(SCOPE) : null;
+  const table = PLUGIN.keymapHints(SCOPE);
   const lines = table ? table.split("\n") : [];
   const pick = lines.length ? lines : ["（这个版本没有 helix.keymap.hints）"];
 

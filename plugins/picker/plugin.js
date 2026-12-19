@@ -512,7 +512,7 @@ function open_source(name) {
 }
 
 // ── 注册 / 卸载 ───────────────────────────────────────────────────────────
-if (PLUGIN && PLUGIN.setPickerRender) {
+if (PLUGIN) {
   STATE.renderer_on = guard(() => {
     PLUGIN.setPickerRender(render_picker);
     return true;

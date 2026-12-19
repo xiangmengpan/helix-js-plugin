@@ -50,7 +50,7 @@ if (typeof definePlugin === "function") {
 
 // cfg 每次渲染读取(config-reload 后即时生效)
 function current_cfg() {
-  return (PLUGIN && PLUGIN.config()) || {};
+  return PLUGIN.config() || {};
 }
 
 // ============================ 状态 ============================
@@ -418,6 +418,6 @@ function zoneWeights() {
   return [1, 3, 2];
 }
 
-if (PLUGIN && PLUGIN.setStatusline) {
+if (PLUGIN) {
   PLUGIN.setStatusline(render, { replace: true, zones: zoneWeights() });
 }

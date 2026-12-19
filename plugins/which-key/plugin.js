@@ -1109,5 +1109,5 @@ function in_debug_workspace() {
     });
   }
 
-  if (PLUGIN && PLUGIN.setKeymapHint) PLUGIN.setKeymapHint(render);
+  if (PLUGIN) PLUGIN.setKeymapHint(render);
 })();
