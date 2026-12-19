@@ -30,6 +30,7 @@ helix.define_config("filetree", {
     doc: "记住上次的过滤表达式与展开的目录（写到 <用户插件根>/filetree-state.json）；默认关 = 不写盘",
   },
 });
+let PLUGIN = null;
 const CFG = helix.get_config("filetree") || {};
 
 // ============================ 面板键位（作用域声明）============================
@@ -1462,6 +1463,109 @@ function render_with(panel, ctx) {
   }
 }
 
+// SDK 声明式表面渲染：纯数据节点树（宿主负责布局/绘制/命中）。
+function render_nodes(panel, view) {
+  const w = Math.max(1, (view && view.width) || 32);
+  const h = Math.max(1, (view && view.height) || 20);
+  try {
+    const rows = rows_for_view(panel);
+    const list_top = header_h(panel);
+    const list_h = Math.max(1, h - list_top);
+    const top = scroll_top(panel.cursor, rows.length, list_h);
+    const lines = [];
+    const header =
+      basename(panel.root || "/") +
+      (G.show_hidden ? "  H" : "") +
+      (G.follow ? "  F" : "") +
+      (panel.filter ? "  [" + panel.filter + "]" : "");
+    lines.push({ text: header, style: "ui.text" });
+    if (panel.mode !== "tree") {
+      const f = panel.flat;
+      const g = panel.grep;
+      let mark;
+      if (panel.mode === "filter") {
+        mark = "  过滤 · " + rows.length + " 行 · Enter 应用 Esc 取消";
+      } else if (panel.mode === "grep") {
+        if (!g || g.loading) mark = "  搜索中…";
+        else if (g.error) mark = "  失败: " + g.error;
+        else {
+          const total = g.groups.reduce((n, x) => n + x.matches.length, 0);
+          mark = "  内容 · " + total + " 处 / " + g.groups.length + " 文件";
+        }
+      } else if (panel.scope === "all") {
+        if (!f || f.loading) mark = "  全库载入中…";
+        else if (f.error) mark = "  全库失败: " + f.error;
+        else mark = "  全库 · " + rows.length + (rows.length ? " 项" : " · 无匹配");
+      } else {
+        mark = rows.length === 0 ? "  无匹配" : "  " + rows.length + " 行";
+      }
+      const prefix = panel.mode === "filter" ? "⊃ " : "⌕ ";
+      lines.push({
+        text: prefix + panel.query + "_" + mark,
+        style: panel.scope === "all" ? "ui.text.focus" : "ui.virtual",
+      });
+    }
+    lines.push({ text: "─".repeat(Math.max(1, w)), style: "ui.virtual" });
+    for (const { row, idx } of window_rows(rows, top, list_h)) {
+      const { node, depth } = row;
+      const is_sel = idx === panel.cursor;
+      const is_cur = node.path === G.current;
+      const is_line = node.line !== undefined && node.line !== null;
+      const glyph = is_line
+        ? String(node.line + 1).padStart(4) + " "
+        : node.is_dir
+          ? helix.icons.dir(node.expanded) + " "
+          : (helix.icons.file(node.name) || " ") + " ";
+      const style = is_sel
+        ? "ui.selection"
+        : is_cur
+          ? "ui.popup"
+          : node.is_dir || is_line
+            ? "ui.virtual"
+            : "ui.text";
+      let text = "  ".repeat(depth) + glyph + node.name;
+      if (!is_line) {
+        const diag = diag_mark(node.path);
+        const git = git_mark(panel, node.path);
+        const opened = opened_marker(node.path, G.current, G.opened);
+        if (diag) text += " " + diag.ch;
+        if (git) text += " " + git.text;
+        if (opened) text += " " + opened.ch;
+      }
+      lines.push({ text: text, style: style });
+    }
+    if (rows.length > 20000) {
+      lines.push({
+        text: "... " + (rows.length - top - list_h) + " 行未显示",
+        style: "ui.virtual",
+      });
+    }
+    return {
+      type: "col",
+      key: "root",
+      children: lines.map((line, index) => ({
+        type: "text",
+        key: "line-" + index,
+        text: line.text,
+        style: line.style,
+      })),
+    };
+  } catch (e) {
+    return {
+      type: "col",
+      key: "root",
+      children: [
+        {
+          type: "text",
+          key: "error",
+          text: "filetree 渲染错误: " + (e && e.message ? e.message : e),
+          style: "ui.popup",
+        },
+      ],
+    };
+  }
+}
+
 // ============================ 面板 ============================
 
 // 面板入口：`root` 省略时用 cwd / 持久状态里那条。超上限直接拒绝（echo 说明原因）。
@@ -1499,24 +1603,11 @@ function open_panel(root) {
   // 已经有面板时必须**先把焦点还给编辑器**：`open_panel` 是切分"当前叶子"，
   // 否则第二个面板会把第一个挤成窄条（实测：8 列 vs 24 列）
   if (G.panels.size > 0) helix.pane.focus(0);
-  panel.id = helix.open_panel({
-    side: "left",
-    size: 32,
-    // 绑键位作用域（B 阶段）：状态栏 `layers` 段显示 `FILETREE`，
-    // 且面板没消费 Esc 时核心按 `esc: "blur"` 把焦点还回编辑器（面板保留）。
-    scope: SCOPE,
-    // 在**根节点**上切：filetree 拿左边缘的整列（全高），之后的切分（编辑器 / 终端）
-    // 都发生在右边的区域里 ⇒ 想看到的布局就是 `filetree | editor / term`。
-    // 不加这条时切的是"当前叶子"：编辑器已经分过屏，树只会挂在其中一半上。
-    at: "root",
-    render: make_render(panel),
-    onKey: make_key(panel),
-    // 布局恢复 / `:plugin-reload` 关掉面板时也要摘注册表（以前没有 onClose ⇒ 状态留尸）
-    onClose: () => {
-      save_state(); // 先把当前展开/过滤写盘，再丢状态
-      dispose_panel(panel);
-    },
-  });
+  if (!PLUGIN || !PLUGIN.openSurface) {
+    helix.echo("filetree: 插件 SDK 未初始化");
+    return null;
+  }
+  panel.id = PLUGIN.openSurface("filetree", { state: panel });
   G.panels.set(panel.id, panel);
   G.active = panel.id;
   return panel;
@@ -2313,8 +2404,28 @@ if (typeof helix !== "undefined") {
   }
 
   if (typeof definePlugin === "function") {
-    definePlugin({
+    PLUGIN = definePlugin({
       name: "filetree",
+      surfaces: {
+        filetree: {
+          kind: "panel",
+          options: {
+            side: "left",
+            size: 32,
+            scope: SCOPE,
+            at: "root",
+          },
+          render: (panel, _plugin, view) => render_nodes(panel, view),
+          onInput: (key, panel) => {
+            G.active = panel.id;
+            return handle_key_with(panel, key);
+          },
+          onClose: (panel) => {
+            save_state();
+            dispose_panel(panel);
+          },
+        },
+      },
       deps: [],
       permissions: { process: true, fs_read: true, fs_write: true },
       onUnload: () => {
