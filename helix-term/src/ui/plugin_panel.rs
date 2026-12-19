@@ -445,8 +445,8 @@ impl PluginPanel {
             let Some(key) = &key else {
                 return EventResult::Ignored(None);
             };
-            if key.name == "Tab" && self.surface.tab_focus(key.shift) {
-                return EventResult::Consumed(None);
+            if let Some(result) = crate::compositor::dispatch_scene_focus_key(self, event, cx) {
+                return result;
             }
             if let Some(result) = self.surface.node_key(key, cx, self.opts()) {
                 return result;
@@ -595,6 +595,22 @@ impl Component for PluginPanel {
 
     fn handle_event_in(&mut self, event: &Event, area: Rect, cx: &mut Context) -> EventResult {
         self.handle_event_with_area(event, Some(area), cx)
+    }
+
+    fn handle_tab(
+        &mut self,
+        key_event: &helix_view::input::KeyEvent,
+        _cx: &mut Context,
+    ) -> Option<EventResult> {
+        if self.surface.is_proxy() || !self.focusable || self.surface.focusables.is_empty() {
+            return None;
+        }
+        let key = key_to_plugin_key(key_event)?;
+        if key.name == "Tab" && self.surface.tab_focus(key.shift) {
+            Some(EventResult::Consumed(None))
+        } else {
+            None
+        }
     }
 
     fn key_scope(&self) -> Option<String> {

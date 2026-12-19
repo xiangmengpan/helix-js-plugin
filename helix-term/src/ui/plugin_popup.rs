@@ -195,6 +195,22 @@ impl PluginPopup {
 }
 
 impl Component for PluginPopup {
+    fn handle_tab(
+        &mut self,
+        key_event: &helix_view::input::KeyEvent,
+        _cx: &mut Context,
+    ) -> Option<EventResult> {
+        if self.surface.is_proxy() {
+            return None;
+        }
+        let key = key_to_plugin_key(key_event)?;
+        if key.name == "Tab" && self.surface.tab_focus(key.shift) {
+            Some(EventResult::Consumed(None))
+        } else {
+            None
+        }
+    }
+
     fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
         if self.native {
             helix_view::scene::EscBehavior::Close
@@ -218,6 +234,9 @@ impl Component for PluginPopup {
     }
 
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+        if let Some(result) = crate::compositor::dispatch_scene_focus_key(self, event, cx) {
+            return result;
+        }
         // 鼠标：点击命中节点 → 焦点 + onPress；Moved/Drag → component-event
         if let Event::Mouse(_) = event {
             return EventResult::Ignored(None);
@@ -253,10 +272,7 @@ impl Component for PluginPopup {
         let Some(key) = key_to_plugin_key(key_event) else {
             return EventResult::Ignored(None);
         };
-        // 节点焦点路由:Tab 移动焦点;焦点在 button/input 时按键直接路由,不经过弹窗级 onKey。
-        if key.name == "Tab" && self.surface.tab_focus(key.shift) {
-            return EventResult::Consumed(None);
-        }
+        // 节点焦点路由:焦点在 button/input 时按键直接路由,不经过弹窗级 onKey。
         // 核心弹窗：Esc/Enter 在这里判（**必须在节点路由之前** —— 焦点在单行 input 时
         // 核心会把 Enter 交给该节点的 onKey，弹窗的 onKey 根本收不到）。
         if let Some(result) = self.native_dialog_key(&key, cx) {
