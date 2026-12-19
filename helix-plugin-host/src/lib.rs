@@ -2697,6 +2697,28 @@ mod tests {
     }
 
     #[test]
+    fn unified_timeout_marks_instance_dead() {
+        let mut host = PluginHost::for_runtime(RuntimeKind::Process, "slow-unified");
+        let mut plugin = descriptor();
+        plugin.permissions.process = true;
+        let resp = host.init(
+            plugin,
+            json!({
+                "script": r#"helix.register_command("slow", () => { helix.run("sleep 0.2"); });"#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = host.command("slow", Vec::new(), json!({}), Duration::from_millis(30));
+        assert_eq!(resp.error.expect("timeout").code, ErrorCode::Timeout);
+        let after = host.command("slow", Vec::new(), json!({}), Duration::from_millis(30));
+        assert_eq!(
+            after.error.expect("not running").code,
+            ErrorCode::NotRunning
+        );
+    }
+
+    #[test]
     fn surface_input_and_snapshot_delta_dispatch_through_unified_messages() {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "v2-input");
