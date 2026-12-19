@@ -957,8 +957,7 @@ pub enum FocusScope {
 /// 折叠候选来源（`[editor] fold-method`）。
 ///
 /// `indent` = 缩进启发式（默认，零语言工作量）；`manual` = 只认手动折；
-/// `tree-sitter` / `lsp` 已能解析，P0 行为暂按 `indent` 兜底（见
-/// `docs/superpowers/plans/2026-11-07-code-folding.md` §0 D4）。
+/// `tree-sitter` / `lsp` 已能解析，P0 行为暂按 `indent` 兜底。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FoldMethod {

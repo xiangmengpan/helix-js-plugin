@@ -2,7 +2,6 @@
 //! JS 侧：校验参数、注册回调（watcher id → JsValue）、入队 UiRequest::Watch/Unwatch；
 //! helix-term 侧建 notify watcher，变更经 `push_watch_event` 投递回本模块的通道，
 //! 主线程 `drain_watch_events` + `resolve_watch_events` 调 JS 回调（events 数组）。
-//! 设计：docs/superpowers/specs/2026-08-15-fs-watcher-design.md
 
 use anyhow::{anyhow, Result};
 use boa_engine::object::builtins::{JsArray, JsFunction};

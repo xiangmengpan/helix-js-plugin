@@ -1,5 +1,5 @@
 // cursor-move / selection-change 事件 emit(白名单已含两事件名,见 commands.rs)。
-// 参数形状见 docs/superpowers/specs/2026-08-15-cursor-move-design.md:
+// 参数形状:
 //   cursor-move:      (docId, { row, col, mode })
 //   selection-change: (docId, { count, primary: {row, col} })
 

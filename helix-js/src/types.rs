@@ -1142,7 +1142,6 @@ pub enum CursorRequest {
 //
 // 为什么不引 protobuf/WIT:收益(跨语言 IDL)在当前规模下不抵依赖与迁移成本;
 // serde 具名结构已经给出"形状有名字、改动有编译错、版本可声明"这三样。
-// 见 docs/superpowers/plans/2026-10-14-js-host-phaseD-and-boundary.md §T2。
 
 /// 边界协议的**线格式版本**。
 ///

@@ -11,7 +11,6 @@
 //! 平台差异应当落在**实现**，不该落在注册表 —— 所以这里只暴露
 //! [`PtyResize`] 这个与平台无关的能力，具体是裸 fd 还是 `HPCON` 由各平台自己决定。
 //!
-//! 见 `docs/superpowers/specs/2026-10-30-cross-platform-design.md` §4。
 
 /// pty 窗口尺寸（单元格）。
 ///

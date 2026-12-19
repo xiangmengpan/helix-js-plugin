@@ -4,10 +4,9 @@
 
 | 文件 | 是什么 | 为什么在这 |
 |---|---|---|
-| `lsp-hover.js` | `:lsp-hover` / `:lsp-goto` 的 LSP 主动请求**demo** | 功能与内置 `space k`(hover)、`gd`(跳转)重叠,只是演示 `helix.lsp.*` 怎么用 |
 | `tabbar/plugin.js` | 布局标签条**示范组件**(顶部槽位,点击聚焦) | 主观 UI 选择,不适合默认加载 |
 
-用法:`:plugin-load <path>` 或 `helix.load("<path>")`,不会自动加载。
+用法:`:plugin-load <path>` 或 `helix.load("<path>")`,不会自动加载（示例需按当前契约 v2 写法适配）。
 
 功能插件在 `plugins/<name>/`;共享库在 `plugins/lib/`(当前为空)。picker 的常用源已并入功能插件 `plugins/picker/plugin.js`。
 

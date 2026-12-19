@@ -1,7 +1,7 @@
 # 插件引擎横评：boa / QuickJS / V8（参考）
 
-> 2026-10-21 执行，计划见 `docs/superpowers/plans/2026-10-22-engine-benchmark.md`。
-> 原始数据：`tools/engine-bench/results/<commit>.json`（可复跑：`cd tools/engine-bench && cargo run --release -- run`）。
+> 2026-10-21 执行。
+> 复跑：`cd tools/engine-bench && cargo run --release -- run`（运行后写 `tools/engine-bench/results/<commit>.json`）。
 
 ## 结论（先看这个）
 

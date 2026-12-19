@@ -133,7 +133,7 @@ helix 主进程
 
 1–4 阶段已落地：协议 v2 类型/schema/TS、worker/stdio 宿主、能力代理、声明式表面与输入/增量 patch、状态栏/keymap/prompt/picker/server/dialog/terminal 桥接。
 5 阶段默认策略已生效：第三方默认 `process`，内置默认 `inprocess`；v1 manifest/协议帧明确拒绝。
-剩余收口：删除仅内部/测试仍使用的 v1 诊断变体与无 manifest 临时脚本加载（见 `docs/plugin-redesign-inventory.md` 豁免清单与执行记录）。
+剩余收口：删除仅内部/测试仍使用的 v1 诊断变体与无 manifest 临时脚本加载。
 
 ## 10. 开放问题
 

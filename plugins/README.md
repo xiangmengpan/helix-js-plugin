@@ -26,7 +26,7 @@ plugins/
 
 五条可判定的规则:
 
-1. 目录名 = 插件名 = `helix.plugin("<name>")` 的 name(kebab-case,发布后不改)
+1. 目录名 = 插件名 = manifest / `definePlugin({ name })` 的 name(kebab-case,发布后不改)
 2. 入口文件**默认 `plugin.js`**（不再 `index.js` / `<name>.js`）；复杂插件可在
    `plugin.json` 写 `"main": "src/main.js"`，但入口必须落在插件目录内。
    想**按命令/事件/键位懒加载**：同一份 manifest 写 `activationEvents`
@@ -40,7 +40,7 @@ plugins/
 
 细则与理由见 [`docs/plugin-layout.md`](../docs/plugin-layout.md) §3–§5。
 
-## 2. 内置插件一览(10 个)
+## 2. 内置插件一览(11 个)
 
 | 插件 | 提供 | 自带 `init.js` 自动加载? |
 |---|---|---|
@@ -49,7 +49,8 @@ plugins/
 | `dashboard` | `:dashboard` `:dashboard-close` `:dashboard-diag`(LazyVim 风格启动屏) | ✅ |
 | `picker` | 内置 picker 的默认 JS 渲染层(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`) | ✅ |
 | `terminal` | `:term` `:vterm` `:hterm` `:term-list` `:term-close` `:term-save`(浮动/分屏终端) | ✅ |
-| `statusline` | 状态栏三段分栏(`set_statusline`):`cpu`/`mem`(本进程,跨平台)· 诊断 · git · LSP 进度 | ✅ |
+| `statusline` | 状态栏三段分栏:`mode`/`layers`/`dap`/`git`/`file`/`modified` + 诊断 · 文件类型 · 位置 · 百分比;`cpu`/`mem` 等段按需启用 | ✅ |
+| `commandline` | `:` 命令行的默认插件渲染层(圆角浮层、补全与文档);未在默认 `init.js` 加载 | ❌ 需自己加一行 |
 | `filetree` | `:filetree` `:filetree-open` `:filetree-reveal` `:filetree-find` `:filetree-search`（侧边文件树面板（**普通分屏，非 rail**）；`/` 按名搜索（Tab 切全库）· `G` 内容搜索树 · `>` 过滤表达式（glob / git 谓词）· `?` 键位 · `:filetree-find` 原生 picker · `:filetree-search <词>` 直接内容搜；配置 `show_hidden`/`filter`/`git_status`/`persist`/`max_panels`/`close_on_esc`；键位可在 **`[plugins.filetree.keys]`** 改；支持**两个面板**（`:filetree-open`）） | ✅ |
 | `which-key` | 按键提示(`set_keymap_hint` 接管原生 Info,含中文说明);`:which-key` 与任何前缀键提示都会带上**当前插件作用域**的键位 | ❌ 需自己加一行 |
 | `arsenal` | `:arsenal`(工具市场窗,server 管理前端) | ❌ 需自己加一行 |
@@ -57,7 +58,7 @@ plugins/
 
 每个插件的细节(键位、设计取舍、已知天花板)写在**该插件 `plugin.js` 的文件头注释**里 —— 就近维护,不在本文件重复。
 
-全部内置插件都带 `plugin.json` 静态 manifest：显式 `runtime: "inprocess"`（保持同进程零开销路径），并声明与 `helix.plugin(...)` 一致的 `schema_version`/`deps`/`permissions`，与第三方插件共享同一 manifest/协议描述和 `helix.d.ts` 类型面。`plugin.json` 与运行时声明的 `name`/`schema_version`/`deps`/`permissions` 漂移会告警但不拒载。
+全部内置插件都带 `plugin.json` 静态 manifest：显式 `runtime: "inprocess"`（保持同进程零开销路径），并声明与 `definePlugin(...)` 一致的 `schema_version`/`deps`/`permissions`，与第三方插件共享同一 manifest/协议描述和 `helix.d.ts` 类型面。`plugin.json` 与运行时声明的 `name`/`schema_version`/`deps`/`permissions` 漂移会告警但不拒载。
 
 ## 3. 启动时加载什么
 
@@ -96,18 +97,24 @@ plugins/
 
 ## 5. 写一个插件(最小骨架)
 
+目录 `<name>/` 下放 `plugin.json`（`schema_version: 2`）与 `plugin.js`，入口用契约 v2 的 `definePlugin(spec)`：
+
 ```js
-helix.plugin("my-plugin", { deps: [], version: "1.0" });   // name 与目录名一致;deps 用插件名
-
-helix.register_command("my-cmd", (ctx) => {               // :my-cmd;第三个参数是提示里显示的说明
-  ctx.doc.insert(0, 0, "hi");                             // 一个命令 = 一次撤销
-}, "我的命令");
-
-helix.export({ helper: () => {} });                        // 可选:供别的插件 helix.load 取用
+definePlugin({
+  name: "demo",
+  commands: {
+    "demo.run": {
+      doc: "Run demo",
+      run(state, ctx, plugin) {
+        return [{ type: "echo", text: "hello" }];
+      },
+    },
+  },
+});
 ```
 
-- `ctx` 是**只读快照** + 编辑队列(越界会 clamp;快照坐标跨 `await` 会过期)——见 [`docs/plugin-api.md`](../docs/plugin-api.md#44-编辑与选区)
-- 依赖用**插件名**:`helix.plugin("x", { deps: ["other-plugin"] })`。
+- manifest 字段、settings、surfaces、effects 与 `plugin.*` 助手见 [`docs/plugin-migration-v2.md`](../docs/plugin-migration-v2.md) 与 [`docs/plugin-api.md`](../docs/plugin-api.md)
+- 依赖用**插件名**（manifest `deps` / `definePlugin({ deps: [...] })`）。
   ⚠️ **依赖在本脚本 `eval` 之后才加载** ⇒ 顶层代码不能假定依赖已执行(要放到回调/命令里用)
 - 类型:`plugins/helix.d.ts`。改完跑 `tsc --noEmit -p plugins/jsconfig.json`(见 §6)
 
@@ -170,17 +177,17 @@ node 侧注入最小 `global.helix` 桩即可直接 require —— 例子见 `pl
 - (已收) `plugin-manager` 的目录名、manifest 名与属主现在一致；注册的命令仍是 `:plugin`。
   如果用户配置里还写着 `safe_load("plugin")`，需要改成 `safe_load("plugin-manager")`
   —— 这里**不保留**旧目录兼容 shim。
-- 内置 `init.js` 只加载 8 个插件,**未加载 `which-key` / `arsenal`**;
-  而顶层 `README.md` 把 which-key 中文提示列为已实现特性 ⇒ 全新安装(直接用内置 init.js)看不到它,
-  需要自己加 `safe_load("which-key")`(见 §4)。
+- 内置 `init.js` 加载 7 个插件(`tutor` / `plugin-manager` / `dashboard` / `picker` / `terminal` /
+  `statusline` / `filetree`),**未加载 `commandline` / `which-key` / `arsenal` / `widgets`**;
+  需要时自己在 `init.js` 加 `safe_load("<name>")`(见 §4)。
 
 ## 10. 相关文档
 
 | 文档 | 内容 |
 |---|---|
-| [`docs/plugin-api.md`](../docs/plugin-api.md) | 插件 API 总览与索引(**从这里进**) |
 | [`docs/plugin-api.md`](../docs/plugin-api.md) | 单文件 API 参考（架构/加载/命令/键位/配置/事件/UI/对象/进程/终端/LSP/DAP/server/变量/限制/速查） |
-| [`docs/plugin-layout.md`](../docs/plugin-layout.md) | 本目录的约定与迁移史(§3 约定 / §8 分发) |
+| [`docs/plugin-layout.md`](../docs/plugin-layout.md) | 本目录的约定与分发 |
+| [`docs/plugin-isolation.md`](../docs/plugin-isolation.md) | 契约 v2 双传输、能力边界与隔离 |
+| [`docs/plugin-migration-v2.md`](../docs/plugin-migration-v2.md) | v1 → v2 迁移指南 |
 | [`docs/plugin-vs-core.md`](../docs/plugin-vs-core.md) | 什么该插件化、什么该留核心(三闸门 + 四条红线) |
-| [`docs/guide/`](../docs/guide/) | 教程 01–10(概览 → 启动/按键/编辑/渲染 → 深入 core/view/term/lsp) |
-| [`docs/superpowers/`](../docs/superpowers/README.md) | 历史设计规格与交接记录(**不要当当前行为依据**) |
+| [`docs/design/`](../docs/design/) | 当前设计记录 |

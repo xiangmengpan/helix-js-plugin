@@ -77,7 +77,7 @@ Q3 已有两份实现?  是 → 先合并,再判定
 |---|---|
 | 每帧 JS 渲染 **0.125 ms**(release;30 行 × 3 列 + 每行样式读取)= 预算 **0.75%** | `cd tools/engine-bench && cargo run --release -- run --scenario render` |
 | 「响应慢 10 多秒」的根因 = **每帧**做状态馈送 + 组件渲染 | 修复提交 `f54f0fb10`(加廉价探针守卫) |
-| 堆叠 pane:旁表表示 **~10 处**改动 vs `LayoutNode` 加变体 **~67 处**匹配点 | `docs/superpowers/specs/2026-09-11-helix-zellij-modes-design.md` 附录 A |
+| 堆叠 pane:旁表表示 **~10 处**改动 vs `LayoutNode` 加变体 **~67 处**匹配点 | 见当前布局树实现与测试 |
 | `sync_layout_cache()` **37 处**调用 / 仅 **10 处**设种类 | 实测 grep(与 `docs/plugin-api.md` §4.7 一致) |
 | 内置 picker 的**渲染层与可选源**定义在插件侧 | `plugins/picker/plugin.js` |
 | 核心功能盘点:除状态栏外**没有**「该搬的功能」 | `docs/plugin-layout.md` |

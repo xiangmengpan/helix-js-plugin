@@ -1,4 +1,4 @@
-//! `helix-js` 单元测试(从 `lib.rs` 的内联模块拆出,见 `docs/architecture-audit.md` G1)。
+//! `helix-js` 单元测试(从 `lib.rs` 的内联模块拆出)。
 //!
 //! 约定:共享夹具(`TEST_LOCK` / `wait_for_*`)只放本文件;按域的测试放子模块,
 //! 子模块靠 `use super::*;` 拿到夹具与 crate 根(父模块的私有 `use` 对子模块可见,

@@ -495,7 +495,6 @@ function main() {
   // “已安装”的判据:**镜像里有成规模的 `.js`**(≥5;`install-plugins.sh` 会装 20+)。
   // 为什么**不用**“有没有 helix.d.ts”:那个文件被**误跟踪过一次**(2026-10-13 的提交把本机镜像
   // 加进了 git)⇒ 裸 checkout 里它存在 ⇒ 走严格比对 ⇒ 报一片“镜像缺文件”而**假红**(CI 实测)。
-  // 也不用“目录是否存在”:`runtime/plugins/` 有历史遗留的跟踪文件 `one-dark.js`。
   const looksInstalled = (dir) => {
     if (!existsSync(rel(dir))) return false;
     let n = 0;

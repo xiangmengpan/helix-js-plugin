@@ -5,7 +5,6 @@
 //! 2. `?` / `:keys-buffer` 的"插件作用域"段与声明表同源（不再各写一份）；
 //! 3. `extends: "panel"` 的预设真的被展开（`Esc` = 回焦点，2026-11-04 定案）。
 //!
-//! 设计文档：`docs/superpowers/plans/2026-11-04-panel-keybinding-scopes.md`
 
 use super::*;
 

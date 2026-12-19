@@ -5,8 +5,6 @@
 
 # Server Manager(`:server`)——LSP/DAP/linter/formatter 统一管理
 
-> 实现计划:docs/superpowers/plans/2026-09-05-server-manager.md
-> 设计规格:docs/superpowers/specs/2026-09-05-server-manager-design.md
 
 mason 式工具管理器:统一注册表 + 下载安装/升级/卸载(mirror 支持 + sha256 校验)+
 把受管工具（可选含 PATH 里已有的 local）**运行时挂接**进语言配置(方案 B;不再生成 `managed/languages.toml`)。

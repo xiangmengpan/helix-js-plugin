@@ -237,7 +237,7 @@ fn folded_text_softwrap(
 
 /// 折叠的核心：隐藏行**不占屏幕行**，头行独占一行，块后那一行接在下面。
 ///
-/// 区间约定（见 `docs/superpowers/plans/2026-11-07-code-folding.md` §3）：
+/// 区间约定：
 /// conceal = `[头行行尾换行, 块最后一个换行)` ⇒ 最后的换行保留，行数才真的减。
 #[test]
 fn concealed_lines_do_not_take_a_row() {

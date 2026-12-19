@@ -8057,7 +8057,7 @@ fn server_panel(cx: &mut compositor::Context) -> anyhow::Result<()> {
 
 mod server_ops;
 
-// `:server` 的实现按子命令拆到 `typed/server_ops/`(见 architecture-audit §9 S2);
+// `:server` 的实现按子命令拆到 `typed/server_ops/`;
 // 这里 re-export 让 `commands::typed::server_op` 的老路径与 `use super::*` 都照旧可用。
 pub(crate) use server_ops::server_op;
 

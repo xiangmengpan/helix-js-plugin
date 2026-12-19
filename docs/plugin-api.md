@@ -1399,7 +1399,7 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 | 段 | 键 |
 |---|---|
 | `[plugins.dashboard]` | `enabled` / `logo` / `width` / `height` |
-| `[plugins.filetree]` | `show_hidden` / `filter` / `git_status` / `persist` / `max_panels` / `close_on_esc`（详见 [`superpowers/specs/2026-11-02-filetree-search-design.md`](superpowers/specs/2026-11-02-filetree-search-design.md) §12） |
+| `[plugins.filetree]` | `show_hidden` / `filter` / `git_status` / `persist` / `max_panels` / `close_on_esc` |
 | `[plugins.statusline]` | `left` / `center` / `right`(段名数组)· `zones`(比例数组) |
 | `[plugins.terminal]` | `shell` / `float_size` / `vterm_size` / `hterm_size` |
 | `[plugins.which-key]` | `position` / `language`（默认 `en`，可切 `zh-CN`；运行时 `:which-key-language`） / `show_docs` / `avoid_panels` / `mode` / `popup_position` / `max_lines` / `popup_width` / `popup_height` / `popup_width_pct` / `popup_height_pct` / `show_scope_keys` / `min_entries` / `sort_by_frecency` / `keys_help_command` / `on_debug_hint`（默认 `off`） / `debug_workspace_mode`（默认 `off`，可选 `status`/`hintline`/`popup`…） |
@@ -1520,7 +1520,7 @@ show_hidden = false            # 普通配置键，照旧
 | schema 注册表 / 用户覆盖 / 合并缓存(**按宿主**,`HostState` 字段) | `helix-js/src/host.rs`、`helix-js/src/state.rs` |
 | `[plugins]` TOML → JSON、启动与 `:config-reload` 时重建 | `helix-term/src/commands/typed.rs`(`build_plugin_configs`) |
 | 插件 load/reload 后重建 | `helix-term/src/commands/typed.rs`(`refresh_plugin_configs`)、`helix-js/src/commands.rs`(`refresh_configs_after_load`) |
-| 设计文档 | [`docs/superpowers/specs/2026-08-15-plugin-config-design.md`](superpowers/specs/2026-08-15-plugin-config-design.md) |
+| 设计文档 | 见本节上文与 [`plugin-migration-v2.md`](plugin-migration-v2.md) |
 
 > 内置插件有两份副本:`plugins/`(源)与 `runtime/plugins/`(随软件分发)。
 > 改完源要跑 `contrib/install-plugins.sh`;`cargo xtask api-check` 会校验两份逐文件一致。
@@ -3113,7 +3113,7 @@ helix.lsp.unregister_server("my-ls");
 
 ##### 示例:hover 弹窗 + 跳转定义
 
-完整 demo 见 `plugins/examples/lsp-hover.js`(示例,不随内置 init.js 加载):
+示例(不随内置 init.js 加载):
 
 ```js
 helix.register_command("lsp-hover", async () => {
@@ -3512,7 +3512,7 @@ helix.fuzzy.drop(sid);                       // 弹窗关闭 / 换数据源
 | `:plugin-load <path>` / `:plugin-reload` | Rust(两个**独立**命令,不是 `:plugin` 的子命令)|
 | 文件/目录读写能力(限域) | 核心:`helix.read_file` · `write_file` · `write_plugin_file` · `copy_plugin_file` · `remove_plugin_file` · `plugins_dir` · `loaded_plugins` |
 
-> ⚠️ **`docs/superpowers/` 与旧文档里的 `features/<name>`、`vendor/<name>`、入口 `index.js` 都已不存在。**
+> ⚠️ **旧文档里的 `features/<name>`、`vendor/<name>`、入口 `index.js` 都已不存在。**
 > 早先这些操作在 Rust 里实现(装进 `plugins/features/`),JS 侧接管后一并删除;
 > 现在插件默认是 `<插件根>/<name>/plugin.js`；复杂插件可用同目录 `plugin.json` 的 `main` 指向构建产物
 > (约定见 [`plugin-layout.md`](plugin-layout.md) §3)。

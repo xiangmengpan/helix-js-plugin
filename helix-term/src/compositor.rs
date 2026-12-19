@@ -71,7 +71,6 @@ pub struct Context<'a> {
     /// 为什么把宿主放进 `Context`:它是 helix-term 里"一次命令/一帧"的公共载体。
     /// 宿主一旦跟着 `cx` 走,`cx.js` 就是 **`&mut JsHost`** ⇒ 同一棵调用树里再次拿它
     /// 是**借用检查期**的错(而不是 JS 回调里那句 `RefCell` 借用冲突的 panic)。
-    /// 见 `docs/superpowers/plans/2026-10-14-js-host-phaseD-and-boundary.md` §T1/D-1。
     pub js: Option<&'a mut helix_js::host::JsHost>,
 }
 

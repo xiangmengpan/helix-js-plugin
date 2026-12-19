@@ -6,9 +6,7 @@
 
 > **阅读口径(2026-12-06 整理)**
 > 本文只讲**当前约定 §1–§8**(目录 / 命名 / 入口 / 依赖 / 覆盖 / 分发)—— 有约束力,写插件照此办。
-> 迁移施工图、功能搬迁盘点与历史决策(原 §9–§18)已移到
-> [`history/plugin-layout-migration.md`](history/plugin-layout-migration.md);
-> 那里的**行号、测试路径、「⬜ / 待办」都是当时状态**,不要当作当前依据。
+> 本文只保留当前约定；历史施工图、功能搬迁盘点与历史决策已清理。
 
 ## 1. 先看 Neovim 怎么做的(它的核心是三条)
 
@@ -204,7 +202,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
   运行时显式声明优先
 - **一致性校验**:`plugin.json` 与 `helix.plugin(...)` 的 `name`/`schema_version`/`deps`/`permissions`
   不一致 ⇒ **只警告不拒载**（运行时声明仍是权威）
-- **内置插件**：除用户明确排除的 `dapui` 外，内置插件都带 `plugin.json`（`schema_version: 2`、`runtime: "inprocess"`），经协议运行时同进程传输加载并与第三方共享同一 manifest/协议描述和 `helix.d.ts` 类型面；`widgets` 以 `"library": true` 在调用方 Realm 加载同步 `exports`。
+- **内置插件**：内置插件都带 `plugin.json`（`schema_version: 2`、`runtime: "inprocess"`），经协议运行时同进程传输加载并与第三方共享同一 manifest/协议描述和 `helix.d.ts` 类型面；`widgets` 以 `"library": true` 在调用方 Realm 加载同步 `exports`。
 - **已实现（Phase 1/2）**:只声明 `onCommand:` / `onEvent:` 的插件启动时**只注册命令桩
   与事件激活项**，首次执行命令或触发事件才 eval `plugin.js`；清单里显示为 `name→lazy`，
   加载后变 `name→loaded`
@@ -235,7 +233,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 | `features/tabbar.js` | ✅ **已迁** → `examples/tabbar/plugin.js`(示范组件) |
 | `features/which-key.js` | ✅ **已迁** → `which-key/plugin.js`,init 改为 `helix.load("which-key")` |
 | `features/{arsenal,filetree}/index.js` | ✅ **已迁** → `<name>/plugin.js`(目录整体 `git mv`,含 `tests/`) |
-| `examples/lsp-hover.js` `picker.js` | 保持(已在 `examples/`) |
+| `examples/tabbar/plugin.js` | 保持(示范组件) |
 | `lib/icons.js` | ✅ **已删**（图标表进核心 `helix.icons.*`；主题在 `runtime/icons/`） |
 | `init.js` 的 `helix.load("features/x/index.js")` | `helix.load("x")` |
 
@@ -284,7 +282,5 @@ DRY_RUN=1 sh contrib/install-plugins.sh       # 只打印将要做什么
 
 ## 迁移史
 
-功能搬迁盘点、`:layout` / `:plugin` / 状态栏的施工图、引擎重入与 `layout-change` 的排查记录，
-都是**当时的施工记录**，已移到
-[`history/plugin-layout-migration.md`](history/plugin-layout-migration.md)。
-当前只保留 §1–§8 的约定。
+功能搬迁盘点、`:layout` / `:plugin` / 状态栏的施工图、引擎重入与 `layout-change` 的排查记录
+属于历史施工记录，已不在当前文档中维护；当前只保留 §1–§8 的约定。

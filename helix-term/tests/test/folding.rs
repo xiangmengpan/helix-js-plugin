@@ -1,6 +1,5 @@
 //! 代码折叠（P0）：`zf`/`zo`/`za`/`zM`/`zR` + `fold-jump` 两种策略。
 //!
-//! 计划：`docs/superpowers/plans/2026-11-07-code-folding.md`。
 //! 排版层面的行算术在 `helix-core`（`doc_formatter` / `fold`）已单测，这里测**用户动作**。
 
 use super::*;

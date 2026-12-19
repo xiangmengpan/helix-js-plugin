@@ -1,6 +1,6 @@
 //! 调试启动配置：`launch.toml` / `.vscode/launch.json` / `languages.toml` 模板的合并层。
 //!
-//! 两条边界（设计见 `docs/superpowers/specs/2026-10-25-dap-redesign-design.md` §6）：
+//! 两条边界：
 //!
 //! - **adapter 定义**（起哪个进程、transport、port_arg）**只**来自
 //!   `languages.toml [language.debugger]`（用户手写或 server-manager 写入）；

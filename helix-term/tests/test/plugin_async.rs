@@ -13,7 +13,6 @@ const D5: Duration = Duration::from_secs(5);
 // （`HX_DBG_JS_THREAD=1`）失败时的形态是：进程 worker 线程**开始跑但迟迟不 send(Exit)**
 // （日志里 5 个 worker 只有 3–5 个打出 `worker send Exit`，且无 `spawn FAILED`），
 // 即**线程饥饿**（测试开 64 线程、或两套全量并发跑时尤其明显），不是通道串线程。
-// 证据与结论见 `docs/superpowers/specs/2026-10-19-t7-event-loss.md` §3。
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_async_run() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

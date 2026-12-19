@@ -1,6 +1,6 @@
 // helix 插件入口（启动文件，helix 自动加载 ~/.config/helix/init.js）：
 // 只列功能插件,**全部按名字点名**(裸名 → <name>/plugin.js,见 docs/plugin-layout.md §3.3)。
-// 目录分层：plugins/lib（共享层）· plugins/features（功能插件）。
+// 内置插件约定：plugins/<name>/plugin.js（详见 docs/plugin-layout.md）。
 // ── 插件加载包装:单个插件失败**不应**拖垮整个 init.js ──
 // (实测事故:某条 load 抛错 → init.js 整体失败 → 下面所有插件都不加载,
 //  于是一次版本错配变成"插件全灭"。Neovim 也不会因一个插件报错就让其余全不加载。)

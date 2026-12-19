@@ -182,7 +182,6 @@ pub struct Document {
 
     /// 代码折叠（同一文档多窗口共享）。只存世界坐标（char_idx），
     /// 屏幕行由排版器从 `concealed_ranges()` 现算 —— 见 `helix-view/src/fold.rs`
-    /// 与 `docs/superpowers/plans/2026-11-07-code-folding.md`。
     pub folds: crate::fold::Folds,
 
     /// Changes applied since the last doc-change event was triggered (old coords, new coords);

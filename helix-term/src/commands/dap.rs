@@ -1798,7 +1798,7 @@ pub fn start_or_build(
 
 /// 重启调试会话。
 ///
-/// 两条路（设计见 `docs/superpowers/specs/2026-10-26-dap-autobuild-and-restart-design.md` §4）：
+/// 两条路：
 ///
 /// 1. **adapter 支持 DAP `restart`** ⇒ 直接发请求（最快，进程不换、断点确认不丢）；
 /// 2. **不支持**（lldb-dap 就是 `supportsRestartRequest: false`）⇒ **客户端重启**：

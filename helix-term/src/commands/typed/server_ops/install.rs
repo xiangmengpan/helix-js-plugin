@@ -1,4 +1,4 @@
-//! `:server install` 分支(从 `server_op` 拆出;见 architecture-audit §9 S2)。
+//! `:server install` 分支(从 `server_op` 拆出)。
 
 use super::*;
 
