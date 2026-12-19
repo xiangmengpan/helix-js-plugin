@@ -50,6 +50,12 @@ impl PluginPopup {
         self
     }
 
+    /// 绑定会话级 JS 表面渲染状态缓存（由 `Editor` 扩展槽持有）。
+    pub(crate) fn with_session_cache(mut self, editor: &helix_view::Editor) -> Self {
+        self.surface = self.surface.with_session_cache(editor);
+        self
+    }
+
     /// 绑定键位作用域（`open_popup({scope})`）
     pub fn with_scope(mut self, scope: Option<String>) -> Self {
         self.scope = scope;
@@ -167,7 +173,7 @@ impl PluginPopup {
     }
 
     /// 测试/调试访问器:当前布局行
-    pub fn lines(&self) -> &[StyledLine] {
+    pub fn lines(&self) -> Vec<StyledLine> {
         self.surface.lines()
     }
 
@@ -381,7 +387,7 @@ impl Component for PluginPopup {
         // 首帧 lines 为空时预布局(树内容需真实 viewport 才能算出尺寸;
         // 否则 Popup 先按 required_size 得到 0×0,树布局永远被裁成空)。
         // 已被 close_popup 摘掉注册表的层不要刷新 —— 否则又会把 "popup not open" 当首帧内容。
-        if self.surface.lines.is_empty() {
+        if self.surface.with_lines(|lines| lines.is_empty()) {
             let exists = self
                 .host_state
                 .as_deref()
@@ -390,20 +396,20 @@ impl Component for PluginPopup {
                 self.refresh(viewport);
             }
         }
-        let width = self
-            .surface
-            .lines
-            .iter()
-            .map(|l| {
-                l.spans
-                    .iter()
-                    .map(|sp| sp.text.chars().count() as u16)
-                    .sum()
-            })
-            .max()
-            .unwrap_or(0)
-            .min(viewport.0);
-        let height = self.surface.lines.len() as u16;
+        let (width, height) = self.surface.with_lines(|lines| {
+            let width = lines
+                .iter()
+                .map(|l| {
+                    l.spans
+                        .iter()
+                        .map(|sp| sp.text.chars().count() as u16)
+                        .sum()
+                })
+                .max()
+                .unwrap_or(0)
+                .min(viewport.0);
+            (width, lines.len() as u16)
+        });
         let (width, height) = match self.size_hint {
             Some((w, h)) => (width.min(w), height.min(h)),
             None => (width, height),
@@ -453,21 +459,24 @@ mod tests {
     #[test]
     fn required_size_clamps_to_size_hint() {
         let mut p = PluginPopup::new(1, Some((10, 4)));
-        p.surface.lines = vec![StyledLine::plain("W".repeat(20)); 10];
+        p.surface
+            .set_lines_for_test(vec![StyledLine::plain("W".repeat(20)); 10]);
         assert_eq!(p.required_size((120, 30)), Some((10, 4)));
     }
 
     #[test]
     fn required_size_without_hint_uses_content() {
         let mut p = PluginPopup::new(1, None);
-        p.surface.lines = vec![StyledLine::plain("abc"), StyledLine::plain("a")];
+        p.surface
+            .set_lines_for_test(vec![StyledLine::plain("abc"), StyledLine::plain("a")]);
         assert_eq!(p.required_size((120, 30)), Some((3, 2)));
     }
 
     #[test]
     fn required_size_never_exceeds_viewport_width() {
         let mut p = PluginPopup::new(1, None);
-        p.surface.lines = vec![StyledLine::plain("x".repeat(200))];
+        p.surface
+            .set_lines_for_test(vec![StyledLine::plain("x".repeat(200))]);
         assert_eq!(p.required_size((50, 30)), Some((50, 1)));
     }
 

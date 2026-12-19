@@ -41,7 +41,8 @@ pub(crate) fn handle_open_popup(
                     .with_host_state(host_state)
                     .with_layer(lid)
                     .with_scope(scope.clone())
-                    .with_native(native),
+                    .with_native(native)
+                    .with_session_cache(editor),
             )
             .bottom(width, height, size_pct)
             .auto_close(false)
@@ -57,7 +58,8 @@ pub(crate) fn handle_open_popup(
                     .with_host_state(host_state)
                     .with_layer(lid)
                     .with_scope(scope.clone())
-                    .with_native(native),
+                    .with_native(native)
+                    .with_session_cache(editor),
             )
             .floating(width, height, size_pct)
             .auto_close(false)
@@ -71,7 +73,8 @@ pub(crate) fn handle_open_popup(
                     .with_host_state(host_state)
                     .with_layer(lid)
                     .with_scope(scope)
-                    .with_native(native),
+                    .with_native(native)
+                    .with_session_cache(editor),
             )
             .position(
                 position.map(|(row, col)| helix_core::Position::new(row as usize, col as usize)),

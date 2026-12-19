@@ -53,7 +53,8 @@ pub(crate) fn apply_ui_op(
         } => {
             let panel = ui::PluginPanel::new(id, side, focusable)
                 .with_scope(scope)
-                .with_owner(owner);
+                .with_owner(owner)
+                .with_session_cache(editor);
             // rail:true + left/right → 注册 rail(贴边全高)
             // rail:true + bottom    → 停靠到底部(贴底全宽)
             // 否则维持"在当前活动叶上分裂"
@@ -161,7 +162,9 @@ pub(crate) fn apply_ui_op(
                         .with_host_state(host_state.clone()),
                 ),
                 _ => Box::new(
-                    ui::PluginPanel::new(id, ui::PanelSide::Right, false).with_owner(owner),
+                    ui::PluginPanel::new(id, ui::PanelSide::Right, false)
+                        .with_owner(owner)
+                        .with_session_cache(editor),
                 ),
             };
             // 用预分配 id 直接建叶子(split 的 id 由 JS 分配,回调已注册)

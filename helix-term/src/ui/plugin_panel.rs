@@ -141,6 +141,12 @@ impl PluginPanel {
         self
     }
 
+    /// 绑定会话级 JS 表面渲染状态缓存（由 `Editor` 扩展槽持有）。
+    pub(crate) fn with_session_cache(mut self, editor: &helix_view::Editor) -> Self {
+        self.surface = self.surface.with_session_cache(editor);
+        self
+    }
+
     /// dapui 在 tab / 输入状态变化时调用：是否先尝试全局 debug key。
     pub(crate) fn set_debug_keys(&mut self, enabled: bool) {
         self.debug_keys = enabled;
@@ -241,7 +247,7 @@ impl PluginPanel {
     }
 
     /// 测试/诊断访问器：当前布局行数
-    pub fn lines(&self) -> &[StyledLine] {
+    pub fn lines(&self) -> Vec<StyledLine> {
         self.surface.lines()
     }
 
