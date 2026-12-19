@@ -32,6 +32,36 @@ function load() {
     set_terminal_mode() {},
     echo() {},
   };
+  global.definePlugin = (spec) => {
+    if (spec.settings) global.helix.define_config(spec.name, spec.settings);
+    if (spec.onUnload || spec.permissions || spec.deps) {
+      global.helix.plugin(spec.name, {
+        onUnload: spec.onUnload,
+        permissions: spec.permissions,
+        deps: spec.deps,
+      });
+    }
+    const plugin = {
+      state: spec.state || {},
+      config: () => (global.helix.get_config ? global.helix.get_config(spec.name) : {}) || {},
+      echo: (m) => global.helix.echo(m),
+      process: { run: (cmd) => global.helix.run(cmd) },
+      openTerminal: (opts) => global.helix.open_terminal(opts),
+      termList: () => (global.helix.term_list ? global.helix.term_list() : []),
+      termClose: (id) => global.helix.term_close && global.helix.term_close(id),
+      termSave: (id, path) => global.helix.term_save && global.helix.term_save(id, path),
+      setTerminalMode: (id, mode) =>
+        global.helix.set_terminal_mode && global.helix.set_terminal_mode(id, mode),
+    };
+    for (const [name, entry] of Object.entries(spec.commands || {})) {
+      const run = typeof entry === 'function' ? entry : entry.run;
+      global.helix.register_command(name, (...args) => run(plugin.state, ...args), entry && entry.doc);
+    }
+    for (const [name, run] of Object.entries(spec.events || {})) {
+      global.helix.on(name, (...args) => run(plugin.state, ...args));
+    }
+    return plugin;
+  };
   // 每次重新加载（插件脚本顶层会注册命令）
   delete require.cache[require.resolve('../plugin.js')];
   require('../plugin.js');

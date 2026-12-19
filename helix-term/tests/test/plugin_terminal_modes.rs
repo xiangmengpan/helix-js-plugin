@@ -1212,3 +1212,64 @@ async fn terminal_plugin_config_bad_size_falls_back() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Built-in terminal runs through the contract runtime (`contract: true`):
+/// worker `open_terminal` routes to a host-owned pty and term-list/term-close
+/// bridge back to the main host.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_plugin_contract_open_list_close() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "x\n")?;
+    let packed = tempfile::tempdir()?;
+    let plugin_dir = packed.path().join("terminal");
+    std::fs::create_dir_all(&plugin_dir)?;
+    std::fs::write(
+        plugin_dir.join("plugin.js"),
+        std::fs::read_to_string(repo_plugin("terminal/plugin.js"))?,
+    )?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"terminal","version":"1.0","schema_version":2,"runtime":"inprocess","contract":true,"deps":[],"permissions":{"process":true}}"#,
+    )?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    assert_eq!(app.protocol_plugin_count(), 1);
+    pump(&mut app, ":hterm<ret>").await?;
+    assert!(
+        app.compositor.has_component(term_type),
+        "contract terminal did not open a host terminal"
+    );
+    let listed = app
+        .run_protocol_plugin_command("terminal", "term-list", Vec::new())
+        .expect("contract term-list command");
+    let listed = listed["messages"]
+        .as_array()
+        .map(|messages| {
+            messages
+                .iter()
+                .filter_map(|message| message.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    assert!(
+        listed.contains('[') && !listed.contains("无终端"),
+        "contract term-list missing host terminal: {listed:?}"
+    );
+    app.run_protocol_plugin_command("terminal", "term-close", Vec::new())
+        .expect("contract term-close command");
+    pump(&mut app, "").await?;
+    assert!(
+        !app.compositor.has_component(term_type),
+        "contract term-close did not close the host terminal"
+    );
+    Ok(())
+}

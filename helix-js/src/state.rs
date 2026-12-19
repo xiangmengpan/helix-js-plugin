@@ -619,6 +619,16 @@ pub(crate) fn next_map_id(st: &crate::host::HostState) -> u64 {
     v
 }
 
+/// Route `helix.open_terminal` through the host UI instead of spawning a Pty
+/// in the current realm (used by isolated protocol workers).
+pub fn set_remote_terminal_in(st: &HostState, remote: bool) {
+    st.remote_terminal.set(remote);
+}
+
+pub(crate) fn remote_terminal_in(st: &HostState) -> bool {
+    st.remote_terminal.get()
+}
+
 pub(crate) fn next_terminal_view_id(st: &HostState) -> u64 {
     let c = &st.next_terminal_view_id;
     let v = c.get();

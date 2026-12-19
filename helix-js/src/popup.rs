@@ -744,6 +744,30 @@ pub(crate) fn js_open_terminal(
     {
         let st = crate::host::host_state_rc(ctx);
         let view_id = crate::state::next_terminal_view_id(st.as_ref());
+        if crate::state::remote_terminal_in(st.as_ref()) {
+            let pty_id = crate::state::next_term_id(st.as_ref());
+            crate::state::register_term(st.as_ref(), pty_id, view_id, cmd.clone());
+            let owner = crate::permissions::current_owner(st.as_ref())
+                .or_else(|| crate::permissions::current_declared(st.as_ref()));
+            crate::state::push_ui_request_in(
+                st.as_ref(),
+                UiRequest::OpenTerminal(OpenTerminalReq {
+                    view_id,
+                    pty_id,
+                    cmd,
+                    argv,
+                    cwd,
+                    env,
+                    at,
+                    side,
+                    size,
+                    owner,
+                    embed,
+                    top,
+                }),
+            );
+            return Ok(JsValue::from(view_id));
+        }
         // 桥接闭包经 eval 工厂构造（与 js_lazy 同款）：捕获 view_id，chunk → helix.term_feed
         let factory = ctx
             .eval(Source::from_bytes(
@@ -825,6 +849,88 @@ pub(crate) fn js_open_terminal(
         );
         Ok(JsValue::from(view_id))
     }
+}
+
+/// Spawn the host-side Pty for a terminal opened by an isolated protocol worker.
+/// The worker sent `OpenTerminalReq` with a preallocated `pty_id`; the host
+/// registers that same id so `PluginTerminal` input/resize/kill all line up.
+pub fn ensure_terminal_pty_in(
+    st: &HostState,
+    view_id: u64,
+    pty_id: u64,
+    cmd: &str,
+    argv: Option<&[String]>,
+    cwd: Option<&str>,
+    env: &[(String, Option<String>)],
+) -> Result<()> {
+    if st.term_workers.borrow().contains_key(&pty_id) {
+        return Ok(());
+    }
+    if !pty::is_supported() {
+        return Err(anyhow!(
+            "open_terminal: 本平台尚未实现伪终端（Windows 需要 ConPTY）"
+        ));
+    }
+    let bridge = crate::state::with_engine_in(st, |engine| -> Result<JsValue> {
+        let factory = engine
+            .eval(Source::from_bytes(
+                "(function(vid) { return function(chunk) { helix.term_feed(vid, chunk); }; })",
+            ))
+            .map_err(|e| anyhow!("open_terminal: bridge factory: {e}"))?;
+        let factory = factory
+            .as_callable()
+            .and_then(JsFunction::from_object)
+            .ok_or_else(|| anyhow!("open_terminal: bridge factory not callable"))?;
+        let bridge = factory
+            .call(&JsValue::undefined(), &[JsValue::from(view_id)], engine)
+            .map_err(|e| anyhow!("open_terminal: bridge: {e}"))?;
+        Ok(bridge)
+    })?;
+    crate::state::register_term(st, pty_id, view_id, cmd.to_string());
+    with_terms(st, |m| {
+        m.insert(
+            pty_id,
+            crate::types::TermCallbacks {
+                on_chunk: bridge,
+                on_exit: None,
+                on_spawn: None,
+            },
+        )
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    st.term_workers.borrow_mut().insert(pty_id, tx);
+    let (master, slave) = pty::open(pty::TermSize { rows: 24, cols: 80 })
+        .map_err(|e| anyhow!("open_terminal: pty: {e}"))?;
+    st.term_masters
+        .borrow_mut()
+        .insert(pty_id, master.resize_handle());
+    let spawn_cmd = match argv {
+        Some(argv) => crate::platform::Cmd::Argv(argv.to_vec()),
+        None => crate::platform::Cmd::Shell(cmd.to_string()),
+    };
+    crate::session_runtime::store_pending_process(
+        st,
+        pty_id,
+        crate::session_runtime::PendingProcess {
+            ctrl_rx: rx,
+            pty: Some(crate::session_runtime::PendingPty {
+                cwd: cwd.map(str::to_string),
+                env: env.to_vec(),
+                master,
+                slave,
+            }),
+        },
+    );
+    crate::session_runtime::push_effect_in(
+        st,
+        crate::session_runtime::Effect::Process(crate::session_runtime::ProcessEffect::Spawn {
+            id: pty_id,
+            cmd: crate::session_runtime::ProcessCmd::from(&spawn_cmd),
+            pty: true,
+        }),
+    );
+    crate::session_runtime::run_pending_effects(st);
+    Ok(())
 }
 
 /// helix.term_feed(view_id, chunk)：把 PTY 输出块入队 TermFeed，由 helix-term 按 view_id

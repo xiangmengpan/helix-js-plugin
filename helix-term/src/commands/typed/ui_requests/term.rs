@@ -17,12 +17,26 @@ pub(crate) fn handle_open_terminal(
         owner,
         embed,
         top,
-        // pty 已在 JS 侧按这些字段 spawn；UI 侧只负责布局/挂载。
-        argv: _,
-        cwd: _,
-        env: _,
+        argv,
+        cwd,
+        env,
     }: OpenTerminalReq,
 ) -> anyhow::Result<()> {
+    // Local plugins already spawned their pty; protocol workers route the pty
+    // here so the host terminal component can drive it with its own HostState.
+    if let Some(host) = js.as_deref() {
+        if let Err(error) = helix_js::ensure_terminal_pty_in(
+            host.state(),
+            view_id,
+            pty_id,
+            &cmd,
+            argv.as_deref(),
+            cwd.as_deref(),
+            &env,
+        ) {
+            bail!("open_terminal: failed to start host pty: {error}");
+        }
+    }
     // side 已在 JS 侧白名单校验，此处仅防御性映射（与 OpenPanel 同款）；
     // cmd 由 JS 侧 spawn 完成，这里只用于错误提示不真正执行
     match side.as_str() {

@@ -127,6 +127,7 @@ impl PluginWorker {
                 editor: plugin.permissions.editor,
             },
         );
+        helix_js::set_remote_terminal_in(self.host.state(), true);
         if let Some(roots) = config
             .get("plugin_roots")
             .and_then(|value| serde_json::from_value::<Vec<std::path::PathBuf>>(value.clone()).ok())
@@ -298,6 +299,54 @@ impl PluginWorker {
                 helix_js::UiRequest::ClosePanel(req) => actions.push(json!({
                     "kind": "close_panel",
                     "id": req.id,
+                })),
+                helix_js::UiRequest::OpenTerminal(req) => actions.push(json!({
+                    "kind": "open_terminal",
+                    "view_id": req.view_id,
+                    "pty_id": req.pty_id,
+                    "cmd": req.cmd,
+                    "argv": req.argv,
+                    "cwd": req.cwd,
+                    "env": req.env,
+                    "side": req.side,
+                    "size": req.size,
+                    "at": req.at,
+                    "owner": req.owner,
+                    "embed": req.embed,
+                    "top": req.top,
+                })),
+                helix_js::UiRequest::TermShow(req) => actions.push(json!({
+                    "kind": "term_show",
+                    "view_id": req.view_id,
+                    "visible": req.visible,
+                })),
+                helix_js::UiRequest::TermMode(req) => actions.push(json!({
+                    "kind": "term_mode",
+                    "view_id": req.view_id,
+                    "mode": req.mode,
+                })),
+                helix_js::UiRequest::TermClear(req) => actions.push(json!({
+                    "kind": "term_clear",
+                    "view_id": req.view_id,
+                })),
+                helix_js::UiRequest::TermSave(req) => actions.push(json!({
+                    "kind": "term_save",
+                    "view_id": req.view_id,
+                    "path": req.path,
+                })),
+                helix_js::UiRequest::TermResize(req) => actions.push(json!({
+                    "kind": "term_resize",
+                    "view_id": req.view_id,
+                    "size": req.size,
+                })),
+                helix_js::UiRequest::TermClose(req) => actions.push(json!({
+                    "kind": "term_close",
+                    "view_id": req.view_id,
+                })),
+                helix_js::UiRequest::TermFeed(req) => actions.push(json!({
+                    "kind": "term_feed",
+                    "view_id": req.view_id,
+                    "chunk": req.chunk,
                 })),
                 helix_js::UiRequest::OpenPicker(req) => {
                     let source = self

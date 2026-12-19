@@ -698,6 +698,85 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
                             id: action.get("id")?.as_u64()?,
                         }))
                     }
+                    "open_terminal" => {
+                        let argv = action.get("argv").and_then(Value::as_array).map(|values| {
+                            values
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect::<Vec<_>>()
+                        });
+                        let env = action
+                            .get("env")
+                            .and_then(Value::as_array)
+                            .map(|values| {
+                                values
+                                    .iter()
+                                    .filter_map(|pair| {
+                                        let pair = pair.as_array()?;
+                                        Some((
+                                            pair.first()?.as_str()?.to_string(),
+                                            pair.get(1).and_then(Value::as_str).map(str::to_string),
+                                        ))
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        Some(helix_js::UiRequest::OpenTerminal(
+                            helix_js::OpenTerminalReq {
+                                view_id: action.get("view_id")?.as_u64()?,
+                                pty_id: action.get("pty_id")?.as_u64()?,
+                                cmd: action.get("cmd")?.as_str()?.to_string(),
+                                argv,
+                                cwd: action
+                                    .get("cwd")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                env,
+                                side: action.get("side")?.as_str()?.to_string(),
+                                size: action.get("size")?.as_u64()? as u16,
+                                at: action.get("at").and_then(Value::as_str).map(str::to_string),
+                                owner: action
+                                    .get("owner")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                embed: action.get("embed").and_then(Value::as_u64),
+                                top: action.get("top").and_then(Value::as_u64).unwrap_or(0) as u16,
+                            },
+                        ))
+                    }
+                    "term_show" => Some(helix_js::UiRequest::TermShow(helix_js::TermShowReq {
+                        view_id: action.get("view_id")?.as_u64()?,
+                        visible: action.get("visible")?.as_bool()?,
+                    })),
+                    "term_mode" => Some(helix_js::UiRequest::TermMode(helix_js::TermModeReq {
+                        view_id: action.get("view_id")?.as_u64()?,
+                        mode: action.get("mode")?.as_str()?.to_string(),
+                    })),
+                    "term_clear" => Some(helix_js::UiRequest::TermClear(helix_js::TermClearReq {
+                        view_id: action.get("view_id")?.as_u64()?,
+                    })),
+                    "term_save" => Some(helix_js::UiRequest::TermSave(helix_js::TermSaveReq {
+                        view_id: action.get("view_id")?.as_u64()?,
+                        path: action
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    })),
+                    "term_resize" => {
+                        Some(helix_js::UiRequest::TermResize(helix_js::TermResizeReq {
+                            view_id: action.get("view_id")?.as_u64()?,
+                            size: action.get("size")?.as_u64()? as u16,
+                        }))
+                    }
+                    "term_close" => Some(helix_js::UiRequest::TermClose(helix_js::TermCloseReq {
+                        view_id: action.get("view_id")?.as_u64()?,
+                    })),
+                    "term_feed" => Some(helix_js::UiRequest::TermFeed(helix_js::TermFeedReq {
+                        view_id: action.get("view_id")?.as_u64()?,
+                        chunk: action.get("chunk")?.as_str()?.to_string(),
+                    })),
                     "quit" => Some(helix_js::UiRequest::Quit),
                     "reload_plugins" => Some(helix_js::UiRequest::ReloadPlugins),
                     _ => None,

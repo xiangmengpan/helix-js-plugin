@@ -266,6 +266,21 @@ function definePlugin(spec) {
       runAsync: (cmd) => helix.run_async(cmd),
       spawn: (options) => helix.spawn(options),
     },
+    openTerminal(options) {
+      return helix.open_terminal(options);
+    },
+    termList() {
+      return helix.term_list ? helix.term_list() : [];
+    },
+    termClose(id) {
+      if (helix.term_close) helix.term_close(id);
+    },
+    termSave(id, path) {
+      if (helix.term_save) helix.term_save(id, path);
+    },
+    setTerminalMode(id, mode) {
+      if (helix.set_terminal_mode) helix.set_terminal_mode(id, mode);
+    },
     openSurface(key, options) {
       const def = surfaces[key];
       if (!def) throw new Error("definePlugin(" + spec.name + "): unknown surface '" + key + "'");
