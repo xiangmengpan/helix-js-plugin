@@ -1630,7 +1630,7 @@ impl Application {
         .map(|kind| (kind, self.protocol_snapshot(kind)))
         .collect();
         let mut snapshot_errors = Vec::new();
-        let (mut batches, keymaps, surface_requests) =
+        let (mut batches, keymaps, actions, surface_requests) =
             crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
                 for runtime in &mut plugins.runtimes {
                     runtime.set_snapshots(&snapshots);
@@ -1661,7 +1661,12 @@ impl Application {
                     .iter_mut()
                     .flat_map(|runtime| runtime.take_pending_keymaps())
                     .collect::<Vec<_>>();
-                (batches, keymaps, surface_requests)
+                let actions = plugins
+                    .runtimes
+                    .iter_mut()
+                    .flat_map(|runtime| runtime.take_pending_requests())
+                    .collect::<Vec<_>>();
+                (batches, keymaps, actions, surface_requests)
             });
         for (kind, error) in snapshot_errors {
             log::warn!(
@@ -1671,6 +1676,7 @@ impl Application {
             );
         }
         let mut ui_requests = keymaps;
+        ui_requests.extend(actions);
         ui_requests.extend(surface_requests);
         if !ui_requests.is_empty() {
             if let Err(error) = crate::commands::typed::apply_ui_requests(

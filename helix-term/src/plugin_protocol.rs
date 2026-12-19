@@ -328,6 +328,7 @@ pub struct ProtocolPluginRuntime {
     broker: CapabilityBroker,
     pending_patches: Vec<UiPatchBatch>,
     pending_keymaps: Vec<helix_js::UiRequest>,
+    pending_requests: Vec<helix_js::UiRequest>,
     pending_surfaces: Vec<Value>,
     commands: Vec<(String, String)>,
     events: std::collections::HashSet<String>,
@@ -440,6 +441,35 @@ fn parse_events(result: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
+    result
+        .get("actions")
+        .and_then(Value::as_array)
+        .map(|actions| {
+            actions
+                .iter()
+                .filter_map(|action| match action.get("kind").and_then(Value::as_str)? {
+                    "open_file" => Some(helix_js::UiRequest::OpenFile(helix_js::OpenFileReq {
+                        path: action.get("path")?.as_str()?.to_string(),
+                        row: action.get("row").and_then(Value::as_u64).map(|n| n as u16),
+                        col: action.get("col").and_then(Value::as_u64).map(|n| n as u16),
+                    })),
+                    "open_scratch_file" => Some(helix_js::UiRequest::OpenScratchFile(
+                        helix_js::OpenScratchFileReq {
+                            path: action.get("path")?.as_str()?.to_string(),
+                        },
+                    )),
+                    "focus_leaf" => Some(helix_js::UiRequest::FocusLeaf(helix_js::FocusLeafReq {
+                        id: action.get("id")?.as_u64()?,
+                    })),
+                    "quit" => Some(helix_js::UiRequest::Quit),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn parse_keymaps(plugin_name: &str, result: &Value) -> Vec<helix_js::UiRequest> {
     result
         .get("keymaps")
@@ -536,6 +566,7 @@ impl ProtocolPluginRuntime {
             broker: CapabilityBroker::new(descriptor),
             pending_patches: Vec::new(),
             pending_keymaps,
+            pending_requests: Vec::new(),
             pending_surfaces,
             commands,
             events,
@@ -790,6 +821,7 @@ impl ProtocolPluginRuntime {
         self.pending_keymaps
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
+        self.pending_requests.extend(parse_actions(&result));
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
@@ -820,6 +852,7 @@ impl ProtocolPluginRuntime {
         self.pending_keymaps
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
+        self.pending_requests.extend(parse_actions(&result));
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
@@ -858,6 +891,7 @@ impl ProtocolPluginRuntime {
         self.pending_keymaps
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
+        self.pending_requests.extend(parse_actions(&result));
         if self.surface_viewports.contains_key(&surface_id) {
             self.refresh_surface(surface_id, timeout);
         }
@@ -914,11 +948,16 @@ impl ProtocolPluginRuntime {
         self.pending_keymaps
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
+        self.pending_requests.extend(parse_actions(&result));
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
         }
         Ok(result)
+    }
+
+    pub fn take_pending_requests(&mut self) -> Vec<helix_js::UiRequest> {
+        std::mem::take(&mut self.pending_requests)
     }
 
     pub fn take_pending_surfaces(&mut self) -> Vec<Value> {
@@ -1350,6 +1389,41 @@ mod tests {
         assert!(plugins
             .dispatch_event("other", String::new(), Duration::from_secs(5))
             .is_empty());
+    }
+
+    #[test]
+    fn protocol_runtime_captures_sdk_open_file_action() {
+        let mut runtime = ProtocolPluginRuntime::start_with_runtime(
+            descriptor("action-demo"),
+            json!({
+                "script": r#"
+                    definePlugin({
+                        name: "action-demo",
+                        commands: {
+                            open: { doc: "open", run: () => [{ type: "open_file", path: "/tmp/demo.txt", row: 2, col: 3 }] },
+                        },
+                    });
+                "#
+            }),
+            RuntimeKind::InProcess,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        runtime
+            .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        let requests = runtime.take_pending_requests();
+        assert_eq!(requests.len(), 1);
+        match &requests[0] {
+            helix_js::UiRequest::OpenFile(req) => {
+                assert_eq!(req.path, "/tmp/demo.txt");
+                assert_eq!(req.row, Some(2));
+                assert_eq!(req.col, Some(3));
+            }
+            other => panic!("expected OpenFile request, got {other:?}"),
+        }
+        assert!(runtime.take_pending_requests().is_empty());
+        runtime.deactivate(Duration::from_secs(5));
     }
 
     #[test]

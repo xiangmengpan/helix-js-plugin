@@ -113,7 +113,7 @@ impl PluginWorker {
         self.plugin_name = Some(plugin.name.clone());
         self.initialized = true;
         let messages = take_messages_in(self.host.state());
-        let (keymaps, surfaces) = self.take_ui_effects();
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
         Response::ok(
             id,
             json!({
@@ -124,6 +124,7 @@ impl PluginWorker {
                 "events": self.events_json(),
                 "keymaps": keymaps,
                 "surfaces": surfaces,
+                "actions": actions,
                 "statusline": self.statusline_registered(),
             }),
         )
@@ -148,10 +149,11 @@ impl PluginWorker {
     }
 
     /// Drain declarative UI requests queued by worker-side scripts into keymap
-    /// bindings and open-surface metadata for the host to apply.
-    fn take_ui_effects(&self) -> (Vec<Value>, Vec<Value>) {
+    /// bindings, open-surface metadata and host actions for the host to apply.
+    fn take_ui_effects(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
         let mut keymaps = Vec::new();
         let mut surfaces = Vec::new();
+        let mut actions = Vec::new();
         for request in helix_js::take_ui_requests_in(self.host.state()) {
             match request {
                 helix_js::UiRequest::MapKey(map) => keymaps.push(json!({
@@ -189,10 +191,25 @@ impl PluginWorker {
                     "scope": req.scope,
                     "owner": req.owner,
                 })),
+                helix_js::UiRequest::OpenFile(req) => actions.push(json!({
+                    "kind": "open_file",
+                    "path": req.path,
+                    "row": req.row,
+                    "col": req.col,
+                })),
+                helix_js::UiRequest::OpenScratchFile(req) => actions.push(json!({
+                    "kind": "open_scratch_file",
+                    "path": req.path,
+                })),
+                helix_js::UiRequest::FocusLeaf(req) => actions.push(json!({
+                    "kind": "focus_leaf",
+                    "id": req.id,
+                })),
+                helix_js::UiRequest::Quit => actions.push(json!({ "kind": "quit" })),
                 _ => {}
             }
         }
-        (keymaps, surfaces)
+        (keymaps, surfaces, actions)
     }
 
     fn handle_render_surface(
@@ -275,7 +292,7 @@ impl PluginWorker {
             Ok(handled) => {
                 self.host.pump_jobs().ok();
                 let messages = take_messages_in(self.host.state());
-                let (keymaps, surfaces) = self.take_ui_effects();
+                let (keymaps, surfaces, actions) = self.take_ui_effects();
                 Response::ok(
                     id,
                     json!({
@@ -285,6 +302,7 @@ impl PluginWorker {
                         "events": self.events_json(),
                         "keymaps": keymaps,
                         "surfaces": surfaces,
+                        "actions": actions,
                         "statusline": self.statusline_registered(),
                     }),
                 )
@@ -322,7 +340,7 @@ impl PluginWorker {
                 match helix_js::dispatch_node_event(self.host.state(), surface_id, &target, key) {
                     Ok(()) => {
                         let messages = take_messages_in(self.host.state());
-                        let (keymaps, surfaces) = self.take_ui_effects();
+                        let (keymaps, surfaces, actions) = self.take_ui_effects();
                         Response::ok(
                             id,
                             json!({
@@ -332,6 +350,7 @@ impl PluginWorker {
                                 "events": self.events_json(),
                                 "keymaps": keymaps,
                                 "surfaces": surfaces,
+                                "actions": actions,
                                 "statusline": self.statusline_registered(),
                                 "outcome": "handled",
                             }),
@@ -466,7 +485,7 @@ impl PluginWorker {
                 }
             };
             let messages = take_messages_in(self.host.state());
-            let (keymaps, surfaces) = self.take_ui_effects();
+            let (keymaps, surfaces, actions) = self.take_ui_effects();
             return Response::ok(
                 id,
                 json!({
@@ -476,6 +495,7 @@ impl PluginWorker {
                     "events": self.events_json(),
                     "keymaps": keymaps,
                     "surfaces": surfaces,
+                    "actions": actions,
                     "statusline": self.statusline_registered(),
                     "outcome": outcome,
                 }),
@@ -503,7 +523,7 @@ impl PluginWorker {
                     }
                 };
                 let messages = take_messages_in(self.host.state());
-                let (keymaps, surfaces) = self.take_ui_effects();
+                let (keymaps, surfaces, actions) = self.take_ui_effects();
                 Response::ok(
                     id,
                     json!({
@@ -513,6 +533,7 @@ impl PluginWorker {
                         "events": self.events_json(),
                         "keymaps": keymaps,
                         "surfaces": surfaces,
+                        "actions": actions,
                         "statusline": self.statusline_registered(),
                         "outcome": outcome,
                     }),
@@ -553,7 +574,7 @@ impl PluginWorker {
             "ignored"
         };
         let messages = take_messages_in(self.host.state());
-        let (keymaps, surfaces) = self.take_ui_effects();
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
         Response::ok(
             id,
             json!({
@@ -563,6 +584,7 @@ impl PluginWorker {
                 "events": self.events_json(),
                 "keymaps": keymaps,
                 "surfaces": surfaces,
+                "actions": actions,
                 "statusline": self.statusline_registered(),
                 "outcome": outcome,
             }),
@@ -581,7 +603,7 @@ impl PluginWorker {
         match self.host.emit_event(&name, &ctx, extra) {
             Ok(()) => {
                 let messages = take_messages_in(self.host.state());
-                let (keymaps, surfaces) = self.take_ui_effects();
+                let (keymaps, surfaces, actions) = self.take_ui_effects();
                 Response::ok(
                     id,
                     json!({
@@ -591,6 +613,7 @@ impl PluginWorker {
                         "events": self.events_json(),
                         "keymaps": keymaps,
                         "surfaces": surfaces,
+                        "actions": actions,
                         "statusline": self.statusline_registered(),
                     }),
                 )
