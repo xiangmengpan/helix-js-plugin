@@ -90,6 +90,7 @@ global.definePlugin = (spec) => {
   return {
     state: spec.state || {},
     handles: {},
+    config: () => (global.helix.get_config ? global.helix.get_config(spec.name) : {}) || {},
     prompt(opts) {
       global.__dialog = { kind: 'prompt', ...opts };
       return 1;

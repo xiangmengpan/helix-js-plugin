@@ -332,6 +332,9 @@ function definePlugin(spec) {
       }
     },
   };
+  if (spec.settings && typeof helix.define_config === "function") {
+    helix.define_config(spec.name, spec.settings);
+  }
   const commands = spec.commands || {};
   for (const name of Object.keys(commands)) {
     const entry = commands[name];
