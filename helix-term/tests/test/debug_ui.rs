@@ -2,6 +2,9 @@
 
 use helix_term::application::Application;
 use helix_view::{current, current_ref};
+use std::path::Path;
+
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 use super::*;
 
@@ -27,6 +30,140 @@ fn insert_fake_session(
         name: "fake".to_string(),
         transport: "stdio".to_string(),
         command: String::new(),
+        args: Vec::new(),
+        port_arg: None,
+        default_console: None,
+        templates: Vec::new(),
+        quirks: Default::default(),
+    };
+    registry.insert_client(id, client, receiver, &config, true)?;
+    Ok(id)
+}
+
+/// 带最小 DAP 应答器的假会话：能回复 stopped 流程需要的 stackTrace/scopes/variables/evaluate。
+fn insert_mock_session(
+    app: &mut Application,
+    source_path: &Path,
+) -> anyhow::Result<helix_dap::registry::DebugAdapterId> {
+    let registry = &mut app.session.editor.debug_adapters;
+    let id = registry.reserve();
+    let (client_io, adapter_io) = tokio::io::duplex(65536);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (adapter_read, mut adapter_write) = tokio::io::split(adapter_io);
+    let (client, receiver) = helix_dap::Client::streams(
+        Box::new(tokio::io::BufReader::new(client_read)),
+        Box::new(client_write),
+        None,
+        id,
+        None,
+    )?;
+    let source = source_path.to_string_lossy().into_owned();
+    tokio::spawn(async move {
+        let mut reader = tokio::io::BufReader::new(adapter_read);
+        let mut out_seq = 1u64;
+        loop {
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
+                    len = rest.trim().parse().unwrap_or(0);
+                }
+            }
+            if len == 0 {
+                return;
+            }
+            let mut buf = vec![0u8; len];
+            if reader.read_exact(&mut buf).await.is_err() {
+                return;
+            }
+            let Ok(req) = serde_json::from_slice::<serde_json::Value>(&buf) else {
+                continue;
+            };
+            let seq = req["seq"].as_u64().unwrap_or(0);
+            let command = req["command"].as_str().unwrap_or("");
+            let body = match command {
+                "threads" => Some(serde_json::json!({
+                    "threads": [{"id": 1, "name": "main"}]
+                })),
+                "stackTrace" => Some(serde_json::json!({
+                    "stackFrames": [{
+                        "id": 100,
+                        "name": "stopped_fn",
+                        "source": {"name": "main.c", "path": source},
+                        "line": 2,
+                        "column": 1,
+                        "endLine": 2,
+                        "endColumn": 1
+                    }],
+                    "totalFrames": 1
+                })),
+                "scopes" => Some(serde_json::json!({
+                    "scopes": [{
+                        "name": "Locals",
+                        "variablesReference": 10,
+                        "expensive": false
+                    }]
+                })),
+                "variables" => {
+                    let reference = req["arguments"]["variablesReference"].as_u64().unwrap_or(0);
+                    if reference == 10 {
+                        Some(serde_json::json!({
+                            "variables": [
+                                {"name": "a", "value": "42", "type": "int", "variablesReference": 0},
+                                {"name": "obj", "value": "{..}", "type": "struct", "variablesReference": 11}
+                            ]
+                        }))
+                    } else {
+                        Some(serde_json::json!({
+                            "variables": [
+                                {"name": "field", "value": "7", "type": "int", "variablesReference": 0}
+                            ]
+                        }))
+                    }
+                }
+                "evaluate" => Some(serde_json::json!({
+                    "result": "84",
+                    "type": "int",
+                    "variablesReference": 0
+                })),
+                "setVariable" | "setExpression" => Some(serde_json::json!({
+                    "value": "99",
+                    "type": "int",
+                    "variablesReference": 0
+                })),
+                _ => Some(serde_json::json!({})),
+            };
+            let Some(body) = body else { continue };
+            let response = serde_json::json!({
+                "seq": out_seq,
+                "type": "response",
+                "request_seq": seq,
+                "success": true,
+                "command": command,
+                "body": body
+            });
+            out_seq += 1;
+            let text = response.to_string();
+            let frame = format!("Content-Length: {}\r\n\r\n{}", text.len(), text);
+            if adapter_write.write_all(frame.as_bytes()).await.is_err() {
+                return;
+            }
+            let _ = adapter_write.flush().await;
+        }
+    });
+
+    let config = helix_core::syntax::config::DebugAdapterConfig {
+        name: "mock".to_string(),
+        transport: "stdio".to_string(),
+        command: "mock".to_string(),
         args: Vec::new(),
         port_arg: None,
         default_console: None,
@@ -229,5 +366,94 @@ async fn removed_debug_workspace_command_is_unknown() -> anyhow::Result<()> {
             || status.contains("未知"),
         "旧命令应明确报不存在: {status}"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_jumps_to_source_and_variables_eval_reach_native_views() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "line1\nline2\nline3\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":vsplit<ret>").await?;
+    let leaves_before = app.compositor.layout_tree().leaf_ids();
+    let id = insert_mock_session(&mut app, &file)?;
+
+    let payload: helix_dap::Payload = serde_json::from_value(serde_json::json!({
+        "type": "event",
+        "event": "stopped",
+        "body": { "reason": "breakpoint", "threadId": 1 }
+    }))?;
+    assert!(
+        app.session
+            .editor
+            .handle_debugger_message(id, payload)
+            .await,
+        "stopped 事件应被处理"
+    );
+
+    let (line, path) = {
+        let (view, doc) = current_ref!(app.session.editor);
+        (
+            doc.selection(view.id)
+                .primary()
+                .cursor_line(doc.text().slice(..)),
+            doc.path().map(|p| p.to_path_buf()),
+        )
+    };
+    assert_eq!(
+        line, 1,
+        "stopped 应跳到栈帧的源码行（DAP line 2 -> 0 基 1）"
+    );
+    assert_eq!(path.as_deref(), Some(file.as_path()));
+    let dap_status = helix_term::ui::statusline::debug_status_text(&app.session.editor)
+        .expect("活跃会话应有调试状态文本");
+    assert!(dap_status.contains("stopped_fn"), "{dap_status}");
+    assert!(dap_status.contains("main.c:2"), "{dap_status}");
+    assert!(
+        status_text(&app).contains("Thread 1 stopped"),
+        "{}",
+        status_text(&app)
+    );
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids(),
+        leaves_before,
+        "命中停止不改变分屏布局"
+    );
+
+    // `:debug-variables` -> 原生只读 buffer（含 Locals 值）
+    pump_until(
+        &mut app,
+        ":debug-variables<ret>",
+        std::time::Duration::from_secs(5),
+        "variables buffer shows a = 42",
+        |a| screen(a).contains("a = 42 :int"),
+    )
+    .await?;
+    let text = screen(&mut app);
+    assert!(text.contains("*debug-variables*"), "{text}");
+    assert!(text.contains("obj = {..} :struct"), "{text}");
+
+    // `:debug-eval` -> 结果进核心 Output 日志与只读 output buffer
+    pump_until(
+        &mut app,
+        ":debug-eval 6*7<ret>",
+        std::time::Duration::from_secs(5),
+        "eval result logged",
+        |a| {
+            a.session
+                .editor
+                .debug_output
+                .iter()
+                .any(|e| e.text.contains("6*7 = 84"))
+        },
+    )
+    .await?;
+    pump(&mut app, ":debug-output<ret>").await?;
+    let text = screen(&mut app);
+    assert!(text.contains("6*7 = 84"), "{text}");
+
+    app.session.editor.debug_adapters.remove_client(id);
     Ok(())
 }
