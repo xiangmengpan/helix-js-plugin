@@ -64,6 +64,9 @@ struct SurfaceState {
     viewport: (u16, u16),
     render_revision: u64,
     last_hover: Option<String>,
+    /// Optional host-pushed keyed-tree patch surface (Phase 5D). When attached,
+    /// renders derive from patches without calling JS on the paint path.
+    proxy: Option<PatchSurface>,
 }
 
 impl JsSurfaceCache {
@@ -171,9 +174,6 @@ pub(crate) struct JsSurface {
     cache_id: u64,
     /// 会话级 hit map 缓存 id（见 `JsHitMapCache`）；组件不保存命中表。
     hit_cache_id: u64,
-    /// Optional host-pushed keyed-tree patch surface (Phase 5D). When attached,
-    /// renders derive from patches without calling JS on the paint path.
-    proxy: Option<PatchSurface>,
 }
 
 impl JsSurface {
@@ -187,7 +187,6 @@ impl JsSurface {
             surface_cache,
             cache_id,
             hit_cache_id: 0,
-            proxy: None,
         }
     }
 
@@ -200,9 +199,11 @@ impl JsSurface {
 
     /// 清空脏格 diff 状态(测试向不同 surface 渲染时需要重置)
     pub fn reset_render_state(&mut self) {
-        if let Some(proxy) = self.proxy.as_mut() {
-            proxy.reset_render_state();
-        }
+        self.surface_cache.with_state_mut(self.cache_id, |state| {
+            if let Some(proxy) = state.proxy.as_mut() {
+                proxy.reset_render_state();
+            }
+        });
     }
 
     /// Host patch entry point; editor/plugin process wiring lands with Phase 5D completion.
@@ -211,12 +212,17 @@ impl JsSurface {
         batch: UiPatchBatch,
         opts: SurfaceOpts,
     ) -> Result<(), String> {
-        if self.proxy.is_none() {
-            self.proxy = Some(PatchSurface::new(batch.surface_id));
-        }
-        if let Some(proxy) = self.proxy.as_mut() {
-            proxy.apply_batch(batch)?;
-        }
+        let result = self.surface_cache.with_state_mut(self.cache_id, |state| {
+            if state.proxy.is_none() {
+                state.proxy = Some(PatchSurface::new(batch.surface_id));
+            }
+            state
+                .proxy
+                .as_mut()
+                .expect("proxy initialized above")
+                .apply_batch(batch)
+        });
+        result?;
         let viewport = self
             .surface_cache
             .with_state(self.cache_id, |state| state.viewport);
@@ -226,15 +232,18 @@ impl JsSurface {
 
     /// Whether host-pushed keyed patches drive this surface (no JS on render/input).
     pub fn is_proxy(&self) -> bool {
-        self.proxy.is_some()
+        self.surface_cache
+            .with_state(self.cache_id, |state| state.proxy.is_some())
     }
 
     /// Clear node focus in proxy mode as well as the shared focus slot.
     pub fn release_focus(&mut self) {
         self.focus = None;
-        if let Some(proxy) = self.proxy.as_mut() {
-            proxy.set_focus(None);
-        }
+        self.surface_cache.with_state_mut(self.cache_id, |state| {
+            if let Some(proxy) = state.proxy.as_mut() {
+                proxy.set_focus(None);
+            }
+        });
     }
 
     #[cfg(test)]
@@ -245,9 +254,12 @@ impl JsSurface {
 
     /// Route a key through the proxy surface (declarative input routing, no JS on route).
     pub fn route_patch_key(&mut self, key: &KeyEvent) -> Option<PatchInputRoute> {
-        let proxy = self.proxy.as_mut()?;
-        proxy.set_focus(self.focus.clone());
-        let route = proxy.route_key(key);
+        let focus = self.focus.clone();
+        let route = self.surface_cache.with_state_mut(self.cache_id, |state| {
+            let proxy = state.proxy.as_mut()?;
+            proxy.set_focus(focus);
+            Some(proxy.route_key(key))
+        })?;
         if let PatchInputRoute::FocusChanged { key } = &route {
             self.focus = key.clone();
         }
@@ -255,18 +267,29 @@ impl JsSurface {
     }
 
     fn apply_proxy_view(&mut self, viewport: (u16, u16), opts: SurfaceOpts) {
-        let Some(proxy) = self.proxy.as_mut() else {
+        let new_focusables = self.surface_cache.with_state_mut(self.cache_id, |state| {
+            let proxy = state.proxy.as_mut()?;
+            let lines = if viewport.0 == 0 || viewport.1 == 0 {
+                // Before layout the surface viewport is unknown; keep lines empty so
+                // required_size refreshes with the real viewport instead of caching a
+                // zero-width layout.
+                Vec::new()
+            } else {
+                proxy.refresh(viewport).to_vec()
+            };
+            let new_focusables = opts.collect_focusables.then(|| proxy.focusable_keys());
+            state.render_revision = state.render_revision.wrapping_add(1);
+            if viewport.0 != 0 && viewport.1 != 0 {
+                state.viewport = viewport;
+            }
+            state.tree = None;
+            state.last_hover = None;
+            state.lines = lines;
+            Some(new_focusables)
+        });
+        let Some(new_focusables) = new_focusables else {
             return;
         };
-        let lines = if viewport.0 == 0 || viewport.1 == 0 {
-            // Before layout the surface viewport is unknown; keep lines empty so
-            // required_size refreshes with the real viewport instead of caching a
-            // zero-width layout.
-            Vec::new()
-        } else {
-            proxy.refresh(viewport).to_vec()
-        };
-        let new_focusables = opts.collect_focusables.then(|| proxy.focusable_keys());
         if let Some(focusables) = new_focusables {
             self.focusables = focusables;
             if opts.auto_focus_first && self.focus.is_none() {
@@ -280,15 +303,6 @@ impl JsSurface {
                 }
             }
         }
-        self.surface_cache.with_state_mut(self.cache_id, |state| {
-            state.render_revision = state.render_revision.wrapping_add(1);
-            if viewport.0 != 0 && viewport.1 != 0 {
-                state.viewport = viewport;
-            }
-            state.tree = None;
-            state.last_hover = None;
-            state.lines = lines;
-        });
     }
 
     /// 测试/诊断访问器:当前布局行
@@ -305,7 +319,7 @@ impl JsSurface {
 
     /// 用**当前宿主**刷新(有 `Context` 的路径:渲染)。
     pub fn refresh(&mut self, cx: &mut Context, viewport: (u16, u16), opts: SurfaceOpts) {
-        if self.proxy.is_some() {
+        if self.is_proxy() {
             self.apply_proxy_view(viewport, opts);
             return;
         }
@@ -332,7 +346,7 @@ impl JsSurface {
         viewport: (u16, u16),
         opts: SurfaceOpts,
     ) {
-        if self.proxy.is_some() {
+        if self.is_proxy() {
             self.apply_proxy_view(viewport, opts);
             return;
         }
@@ -441,20 +455,17 @@ impl JsSurface {
         let map = match cached {
             Some(map) => map,
             None => {
-                let map = if let Some(proxy) = &self.proxy {
-                    let viewport = self
-                        .surface_cache
-                        .with_state(self.cache_id, |state| state.viewport);
-                    proxy.hit_map(viewport)
-                } else {
-                    self.surface_cache.with_state(self.cache_id, |state| {
+                let map = self.surface_cache.with_state(self.cache_id, |state| {
+                    if let Some(proxy) = &state.proxy {
+                        proxy.hit_map(state.viewport)
+                    } else {
                         state
                             .tree
                             .as_ref()
                             .map(|node| comp_layout::hit_map(node, state.viewport))
                             .unwrap_or_default()
-                    })
-                };
+                    }
+                });
                 cx.editor.with_extension::<JsHitMapCache, _>(|cache| {
                     cache.put(self.hit_cache_id, revision, map.clone())
                 });
@@ -489,13 +500,14 @@ impl JsSurface {
         }
         let x = mouse.column.saturating_sub(area.x);
         let y = mouse.row.saturating_sub(area.y);
-        if self.proxy.is_some() && !matches!(mouse.kind, MouseEventKind::Down(_)) {
+        let is_proxy = self.is_proxy();
+        if is_proxy && !matches!(mouse.kind, MouseEventKind::Down(_)) {
             return None;
         }
 
         match mouse.kind {
             MouseEventKind::Down(_) => {
-                if self.proxy.is_some() {
+                if is_proxy {
                     if let Some(id) = self.hit_test_screen(area, mouse.column, mouse.row, cx) {
                         if self.focusables.contains(&id) {
                             self.focus = Some(id.clone());
@@ -594,7 +606,7 @@ impl JsSurface {
         cx: &mut Context,
         opts: SurfaceOpts,
     ) -> Option<EventResult> {
-        if self.proxy.is_some() {
+        if self.is_proxy() {
             return None;
         }
         let fid = self.focus.as_ref()?;
@@ -893,6 +905,6 @@ mod tests {
             .collect();
         assert!(text.contains("patched"), "{text:?}");
         assert_eq!(surface.focus.as_deref(), Some("btn"));
-        assert!(surface.proxy.is_some());
+        assert!(surface.is_proxy());
     }
 }
