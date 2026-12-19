@@ -2,6 +2,7 @@
 //
 // 运行:node --test plugins/commandline/tests/*.test.js
 'use strict';
+const sharedText = require('../../tools/text.js');
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -73,6 +74,9 @@ global.definePlugin = (spec) => {
       global.helix.text && global.helix.text.truncate
         ? global.helix.text.truncate(s, w)
         : String(s).slice(0, w),
+    textPad: (s, w) => sharedText.pad(s, w),
+    textTailFit: (s, w) => sharedText.tailFit(s, w),
+    textEllipsis: (s, w) => sharedText.ellipsis(s, w),
     setPromptRender: (fn) => global.helix.set_prompt_render(fn),
     draw: {
       rect: (...args) => global.helix.draw.rect(...args),

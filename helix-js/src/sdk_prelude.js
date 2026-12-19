@@ -46,6 +46,38 @@ function _sdkToEl(node, plugin, instanceState) {
   throw new Error("definePlugin: unsupported node type " + type);
 }
 
+function _sdkTextWidth(text) {
+  return helix.text && helix.text.width ? helix.text.width(String(text)) : String(text).length;
+}
+function _sdkTextTruncate(text, width) {
+  return helix.text && helix.text.truncate
+    ? helix.text.truncate(String(text), width)
+    : String(text).slice(0, width);
+}
+function _sdkTextPad(text, width, opts) {
+  if (helix.text && helix.text.pad) return helix.text.pad(String(text), width, opts || {});
+  const s = String(text);
+  const pad = Math.max(0, Number(width || 0) - _sdkTextWidth(s));
+  return s + " ".repeat(pad);
+}
+function _sdkTextTailFit(text, width) {
+  const chars = Array.from(String(text ?? ""));
+  const total = chars.reduce((n, ch) => n + _sdkTextWidth(ch), 0);
+  const drop = Math.max(0, total - Math.max(0, Number(width) || 0));
+  let offset = 0;
+  let start = 0;
+  while (start < chars.length && offset < drop) {
+    offset += _sdkTextWidth(chars[start]);
+    start += 1;
+  }
+  return { text: chars.slice(start).join(""), offset };
+}
+function _sdkTextEllipsis(text, width) {
+  const s = String(text ?? "");
+  if (_sdkTextWidth(s) <= width) return s;
+  return _sdkTextTruncate(s, Math.max(1, width - 1)) + "…";
+}
+
 function definePlugin(spec) {
   if (!spec || typeof spec.name !== "string") {
     throw new Error("definePlugin: spec.name is required");
@@ -229,12 +261,11 @@ function definePlugin(spec) {
     config: () => (helix.get_config ? helix.get_config(spec.name) || {} : {}),
     commandArgs: () => (helix.command_args ? helix.command_args() : []),
     runCommand: (name, ctx) => helix.run_command(String(name), ctx),
-    textWidth: (text) =>
-      helix.text && helix.text.width ? helix.text.width(String(text)) : String(text).length,
-    textTruncate: (text, width) =>
-      helix.text && helix.text.truncate
-        ? helix.text.truncate(String(text), width)
-        : String(text).slice(0, width),
+    textWidth: (text) => _sdkTextWidth(text),
+    textTruncate: (text, width) => _sdkTextTruncate(text, width),
+    textPad: (text, width, opts) => _sdkTextPad(text, width, opts),
+    textTailFit: (text, width) => _sdkTextTailFit(text, width),
+    textEllipsis: (text, width) => _sdkTextEllipsis(text, width),
     defer: (fn, ms) => (helix.defer ? helix.defer(fn, ms) : null),
     cancelDefer: (id) => {
       if (helix.cancel_defer) helix.cancel_defer(id);

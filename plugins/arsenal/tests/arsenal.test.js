@@ -12,6 +12,7 @@
 
 const { test, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
+const sharedText = require('../../tools/text.js');
 
 // ── helix 最小桩(须在 require 之前就位:index.js 顶层调用 helix.plugin) ──
 const calls = { echo: [], popups: [], tasks: [], rowsFetch: [] };
@@ -76,6 +77,11 @@ global.definePlugin = (spec) => {
   }
   const plugin = {
     state: spec.state || {},
+    textWidth: (s) => sharedText.width(s),
+    textTruncate: (s, w) => sharedText.truncate(s, w),
+    textPad: (s, w) => sharedText.pad(s, w),
+    textTailFit: (s, w) => sharedText.tailFit(s, w),
+    textEllipsis: (s, w) => sharedText.ellipsis(s, w),
     echo: (msg) => global.helix.echo(msg),
     el: (...args) => global.helix.el(...args),
     openPopup: (opts) => global.helix.open_popup(opts),

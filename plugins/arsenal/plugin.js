@@ -39,39 +39,11 @@ const KINDS = ["all", "lsp", "dap", "linter", "formatter", "installed", "local"]
 // 窄窗页签缩写(只在内容宽 < 86 时使用,省出右侧计数空间)
 const KIND_COMPACT = { linter: "lint", formatter: "fmt", installed: "inst" };
 
-// ── 显示列宽助手:宽字符(CJK/全角)占 2 列;截断/补齐一律按列,绝不中腰字符 ──
-const WIDE_CHAR = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/;
-function wc_len(s) {
-  if (PLUGIN && typeof PLUGIN.textWidth === "function") return PLUGIN.textWidth(String(s || ""));
-  let w = 0;
-  for (const ch of String(s || "")) w += WIDE_CHAR.test(ch) ? 2 : 1;
-  return w;
-}
-function wc_trunc(s, cols) {
-  if (PLUGIN && typeof PLUGIN.textTruncate === "function") {
-    return PLUGIN.textTruncate(String(s || ""), Math.max(1, cols));
-  }
-  let out = "";
-  let acc = 0;
-  for (const ch of String(s || "")) {
-    const cw = WIDE_CHAR.test(ch) ? 2 : 1;
-    if (acc + cw > cols) break;
-    out += ch;
-    acc += cw;
-  }
-  return out;
-}
-// 超长时以 … 收尾(共占 cols 列);未超长原样返回
-function wc_ell(s, cols) {
-  if (wc_len(s) <= cols) return s;
-  return wc_trunc(s, Math.max(1, cols - 1)) + "…";
-}
-// 补齐到 cols 列(不足补空格;不裁切——内容侧先截好)
-function wc_pad(s, cols) {
-  const text = String(s || "");
-  const have = wc_len(text);
-  return text + " ".repeat(Math.max(0, cols - have));
-}
+// 显示列宽助手统一走 sdk_prelude 的 host 实现（宽字符/截断/补齐只保留一份规则）。
+const wc_len = (s) => PLUGIN.textWidth(String(s ?? ""));
+const wc_trunc = (s, cols) => PLUGIN.textTruncate(String(s ?? ""), Math.max(1, cols));
+const wc_ell = (s, cols) => PLUGIN.textEllipsis(String(s ?? ""), cols);
+const wc_pad = (s, cols) => PLUGIN.textPad(String(s ?? ""), cols);
 
 const S = {
   popup: null, // 主窗 open_popup id(null = 未打开)

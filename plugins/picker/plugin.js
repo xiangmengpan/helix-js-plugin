@@ -75,31 +75,6 @@ function guard(fn, fallback) {
 function say(msg) {
   guard(() => PLUGIN.echo(msg));
 }
-function dw(s) {
-  return PLUGIN.textWidth(s);
-}
-function cut(s, width) {
-  return PLUGIN.textTruncate(s, Math.max(0, width));
-}
-
-/**
- * 取字符串的**尾部**，最多 `width` 个显示列；返回可见文本和左侧被丢掉的列数。
- * 长查询时显示尾部，光标才能一直跟在正在输入的文字后面。
- */
-function tail_fit(s, width) {
-  const chars = Array.from(String(s));
-  let total = 0;
-  for (const ch of chars) total += dw(ch);
-  let drop = Math.max(0, total - Math.max(0, width));
-  let offset = 0;
-  let start = 0;
-  while (start < chars.length && offset < drop) {
-    offset += dw(chars[start]);
-    start++;
-  }
-  return { text: chars.slice(start).join(""), offset };
-}
-
 // ── 路径：存绝对、看相对 ────────────────────────────────────────────────
 function cwd_now() {
   return guard(() => String(PLUGIN.cwd() || "").replace(/\/$/, ""), "");
@@ -309,10 +284,10 @@ function fit_spans(spans, width) {
   let left = Math.max(0, width);
   for (const s of spans || []) {
     if (left <= 0) break;
-    const text = cut(s.text, left);
+    const text = PLUGIN.textTruncate(s.text, left);
     if (!text) continue;
     out.push({ text, style: s.style });
-    left -= dw(text);
+    left -= PLUGIN.textWidth(text);
   }
   return out;
 }
@@ -354,7 +329,7 @@ function render_picker(ctx) {
   const prompt_cursor = Number(ctx && ctx.prompt_cursor) || 0;
   // 留 2 列给 "> "、1 列给光标；剩下的才给查询文本。
   const prompt_w = Math.max(0, list_w - 3);
-  const prompt_view = tail_fit(prompt, prompt_w);
+  const prompt_view = PLUGIN.textTailFit(prompt, prompt_w);
   PLUGIN.draw.text(2, 1, [
     { text: "> ", style: "ui.virtual" },
     { text: prompt_view.text, style: "ui.text" },
@@ -402,11 +377,11 @@ function render_picker(ctx) {
   const preview = !!(ctx && ctx.preview);
   let footer = "[" + count + "]  ↑↓ move · Enter open · Esc close";
   if (preview) footer += " · C-e/C-y scroll · C-t preview";
-  if (dw(footer) > list_w) {
+  if (PLUGIN.textWidth(footer) > list_w) {
     footer = "[" + count + "]  ↑↓ · Enter · Esc";
     if (preview) footer += " · C-e/C-y · C-t";
   }
-  if (dw(footer) > list_w) footer = "[" + count + "]";
+  if (PLUGIN.textWidth(footer) > list_w) footer = "[" + count + "]";
   PLUGIN.draw.text(2, h - 2, footer, { style: "ui.text.inactive", maxWidth: list_w });
 
   PLUGIN.draw.pop();

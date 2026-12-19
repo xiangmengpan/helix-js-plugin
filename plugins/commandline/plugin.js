@@ -37,30 +37,6 @@ function cfg() {
   return (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {};
 }
 
-function dw(s) {
-  return PLUGIN.textWidth(s);
-}
-
-function cut(s, width) {
-  const w = Math.max(0, Number(width) || 0);
-  return PLUGIN.textTruncate(s, w);
-}
-
-/** 取尾部，最多 width 显示列；返回可见文本和左侧丢掉的列数。 */
-function tail_fit(s, width) {
-  const chars = Array.from(String(s));
-  let total = 0;
-  for (const ch of chars) total += dw(ch);
-  let drop = Math.max(0, total - Math.max(0, width));
-  let offset = 0;
-  let start = 0;
-  while (start < chars.length && offset < drop) {
-    offset += dw(chars[start]);
-    start++;
-  }
-  return { text: chars.slice(start).join(""), offset };
-}
-
 function label_for(prefix) {
   if (prefix === ":") return "command";
   if (prefix === "/") return "search";
@@ -142,9 +118,9 @@ function render(ctx) {
       { text: name, style: name_style },
     ];
     if (item.doc) {
-      const used = 2 + dw(name);
+      const used = 2 + PLUGIN.textWidth(name);
       const room = Math.max(0, inner_w - used - 2);
-      const d = cut(String(item.doc), room);
+      const d = PLUGIN.textTruncate(String(item.doc), room);
       if (d) {
         spans.push({
           text: "  " + d,
@@ -161,7 +137,7 @@ function render(ctx) {
     y += 1;
   }
   if (doc_row) {
-    PLUGIN.draw.text(2, y, cut(doc, inner_w), {
+    PLUGIN.draw.text(2, y, PLUGIN.textTruncate(doc, inner_w), {
       style: "ui.text.inactive",
       maxWidth: inner_w,
     });
@@ -171,7 +147,7 @@ function render(ctx) {
   // 输入行 = 最后一个内区行。
   const input_y = box_y + box_h - 2;
   const prompt_w = Math.max(0, inner_w - 3); // "> " + 1 列光标
-  const view = tail_fit(line, prompt_w);
+  const view = PLUGIN.textTailFit(line, prompt_w);
   PLUGIN.draw.text(
     2,
     input_y,
@@ -183,7 +159,7 @@ function render(ctx) {
   );
 
   if (line === "" && ctx && ctx.suggestion) {
-    PLUGIN.draw.text(4, input_y, cut(String(ctx.suggestion), prompt_w), {
+    PLUGIN.draw.text(4, input_y, PLUGIN.textTruncate(String(ctx.suggestion), prompt_w), {
       style: "ui.text.inactive",
       maxWidth: Math.max(1, inner_w - 3),
     });
@@ -216,5 +192,5 @@ if (PLUGIN && PLUGIN.setPromptRender) {
 
 // ============================ node 自检导出 ============================
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { tail_fit, label_for, hint_for };
+  module.exports = { label_for, hint_for };
 }

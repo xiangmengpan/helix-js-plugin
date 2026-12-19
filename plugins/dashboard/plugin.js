@@ -44,25 +44,6 @@ function say(msg) {
 // 实测:JS 引擎**没有真实时钟**(核心未提供 Date ✓,也没有任何取时间的接口 ✓)
 // ⇒ `new Date()` 返回**固定值** ⇒ 每次显示同一个时间 ⇒ **假信息** ✗
 // ⇒ 按纪律"不给假信息"直接去掉 ✓;若日后需要,应加一个 `helix.now()`(照 viewport 模式 ✓)
-/// **显示宽度**(不是码点数):CJK/全角在屏上占 2 列 ✓
-/// (块元素 █ 与制表符 ╗─ 是 1 列 —— 这一点由真机渲染自己反证过 ✓)
-function disp_width(s) {
-  let n = 0;
-  for (const ch of s) {
-    const c = ch.codePointAt(0);
-    const wide =
-      (c >= 0x1100 && c <= 0x115f) ||
-      (c >= 0x2e80 && c <= 0xa4cf) ||
-      (c >= 0xac00 && c <= 0xd7a3) ||
-      (c >= 0xf900 && c <= 0xfaff) ||
-      (c >= 0xfe30 && c <= 0xfe6f) ||
-      (c >= 0xff00 && c <= 0xff60) ||
-      (c >= 0xffe0 && c <= 0xffe6) ||
-      (c >= 0x1f300 && c <= 0x1f64f);
-    n += wide ? 2 : 1;
-  }
-  return n;
-}
 
 // ── 菜单(键 → 动作)────────────────────────────────────────────────────────
 /// 布局会话：核心 `:layout` 是 typed command，不能走 `helix.run_command`；
@@ -150,7 +131,7 @@ function build_lines(box_width) {
   const cfg = guard(() => PLUGIN.config(), {}) || {};
   const w = typeof box_width === "number" && box_width > 0 ? box_width : 0;
   const pad = (s) =>
-    w > 0 ? " ".repeat(Math.max(0, Math.floor((w - disp_width(s)) / 2))) + s : "    " + s;
+    w > 0 ? " ".repeat(Math.max(0, Math.floor((w - PLUGIN.textWidth(s)) / 2))) + s : "    " + s;
 
   const lines = [""];
   if (cfg.logo !== "none") {
@@ -160,7 +141,7 @@ function build_lines(box_width) {
   // 菜单**整体居中**:先求最宽项,再共用同一边距 ✓(逐行居中会让键位参差 —— 踩过 ✓)
   const label = (it) => "  " + it[0] + "   " + it[1];
   let item_w = 0;
-  for (const it of MENU) item_w = Math.max(item_w, disp_width(label(it)));
+  for (const it of MENU) item_w = Math.max(item_w, PLUGIN.textWidth(label(it)));
   const left = w > 0 ? " ".repeat(Math.max(0, Math.floor((w - item_w) / 2))) : "    ";
   for (const it of MENU) lines.push(left + label(it));
   lines.push("");

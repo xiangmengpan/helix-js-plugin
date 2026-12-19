@@ -2,6 +2,7 @@
 //
 // 运行:node --test plugins/picker/tests/*.test.js
 'use strict';
+const sharedText = require('../../tools/text.js');
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -72,6 +73,9 @@ global.definePlugin = (spec) => {
           ? global.helix.path_join(...a)
           : a.filter(Boolean).join('/').replace(/\/+/g, '/'),
     },
+    textPad: (s, w) => sharedText.pad(s, w),
+    textTailFit: (s, w) => sharedText.tailFit(s, w),
+    textEllipsis: (s, w) => sharedText.ellipsis(s, w),
     picker: {
       define: (name, opts) => global.helix.picker.define(name, opts),
       run: (name) => global.helix.picker.run(name),
