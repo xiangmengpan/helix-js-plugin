@@ -87,7 +87,25 @@ global.definePlugin = (spec) => {
     global.helix.on(name, (...args) => run({}, ...args));
   }
   if (spec.exports && global.helix.export) global.helix.export(spec.exports);
-  return {
+  const toStubEl = (node) => {
+    if (node == null) return node;
+    if (typeof node === 'string') return { kind: 'text', children: node, opts: {} };
+    if (Array.isArray(node)) return { kind: 'col', children: node.map(toStubEl), opts: { gap: 0 } };
+    const base = { kind: node.type, opts: {} };
+    if (node.type === 'text') {
+      base.children = node.text;
+      base.opts.style = node.style;
+      return base;
+    }
+    if (node.type === 'scroll') {
+      base.opts = { height: node.height, offset: node.offset };
+      base.children = (node.children || []).map(toStubEl);
+      return base;
+    }
+    if (node.children) base.children = node.children.map(toStubEl);
+    return base;
+  };
+  const plugin = {
     state: spec.state || {},
     handles: {},
     config: () => (global.helix.get_config ? global.helix.get_config(spec.name) : {}) || {},
@@ -98,6 +116,33 @@ global.definePlugin = (spec) => {
     confirm(opts) {
       global.__dialog = { kind: 'confirm', ...opts };
       return 1;
+    },
+    openSurface(key, options) {
+      const def = (spec.surfaces || {})[key];
+      const state = options && options.state !== undefined ? options.state : plugin.state;
+      const opts = Object.assign({}, (def && def.options) || {}, options || {});
+      delete opts.state;
+      const callbacks = Object.assign({}, opts, {
+        render: () =>
+          toStubEl(
+            def.render(state, plugin, {
+              width: opts.width,
+              height: opts.height,
+            }),
+          ),
+        onKey: (key) => {
+          const out = def.onInput ? def.onInput(key, state) : 'pass';
+          if (out && typeof out === 'object') {
+            return out.outcome === 'pass' ? 'ignore' : out.outcome || 'handled';
+          }
+          return out === 'pass' ? 'ignore' : out;
+        },
+      });
+      const id = def.kind === 'popup' ? global.helix.open_popup(callbacks) : 1;
+      return id;
+    },
+    closeSurface(id) {
+      if (global.helix.close_panel) global.helix.close_panel(id);
     },
     path: {
       join: (...a) => global.helix.path_join(...a),
@@ -123,9 +168,6 @@ global.definePlugin = (spec) => {
     },
     closePopup: (id) => {
       if (global.helix.close_popup) global.helix.close_popup(id);
-    },
-    closeSurface: (id) => {
-      if (global.helix.close_panel) global.helix.close_panel(id);
     },
     focusEditor: () => {
       if (global.helix.pane && global.helix.pane.focus) global.helix.pane.focus(0);
@@ -167,6 +209,7 @@ global.definePlugin = (spec) => {
       runAsync: (c) => global.helix.run_async(c),
     },
   };
+  return plugin;
 };
 
 const {

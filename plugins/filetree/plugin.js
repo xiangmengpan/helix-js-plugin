@@ -92,6 +92,61 @@ const KEYMAP_SCOPES = {
       name: "filetree",
       settings: FILE_TREE_SETTINGS,
       surfaces: {
+        help: {
+          kind: "popup",
+          options: { position: "center", scope: HELP_SCOPE },
+          render: (state) => {
+            const children = [{ type: "text", key: "title", text: state.title, style: "ui.virtual" }];
+            const lines = state.lines.map((line, index) => ({
+              type: "text",
+              key: "line-" + index,
+              text: line,
+              style: "ui.popup",
+            }));
+            if (state.need_scroll) {
+              children.push({
+                type: "scroll",
+                key: "scroll",
+                height: state.body_h,
+                offset: state.offset,
+                children: lines,
+              });
+            } else {
+              children.push(...lines);
+            }
+            children.push({
+              type: "text",
+              key: "footer",
+              text: state.footer + (state.need_scroll ? " · j/k 滚动" : ""),
+              style: "ui.help",
+            });
+            return { type: "col", key: "root", children };
+          },
+          onInput: (key, state) => {
+            const nm = key && key.name !== undefined ? String(key.name) : String(key);
+            if (nm === "Esc" || nm === "q" || nm === "?") return "close";
+            if (state.need_scroll && nm === "j") {
+              state.offset = Math.min(
+                Math.max(0, state.lines.length - state.body_h),
+                state.offset + 1,
+              );
+              return "handled";
+            }
+            if (state.need_scroll && nm === "k") {
+              state.offset = Math.max(0, state.offset - 1);
+              return "handled";
+            }
+            if (nm === "g") {
+              state.offset = 0;
+              return "handled";
+            }
+            if (nm === "G") {
+              state.offset = Math.max(0, state.lines.length - state.body_h);
+              return "handled";
+            }
+            return "handled";
+          },
+        },
         filetree: {
           kind: "panel",
           options: {
@@ -2264,59 +2319,17 @@ function show_help() {
   const { width, height, body_h } = geo;
   const need_scroll = geo.need_scroll;
 
-  // 放不下才滚动（放得下时用普通 col，读起来更平）
-  let offset = 0;
-  const body = () =>
-    need_scroll
-      ? [helix.el("scroll", pick.map((l) => helix.el("text", l, { style: "ui.popup" })), {
-          height: body_h,
-          offset,
-        })]
-      : pick.map((l) => helix.el("text", l, { style: "ui.popup" }));
-
-  helix.open_popup({
+  const state = {
+    title,
+    footer,
+    lines: pick,
     width,
     height,
-    position: "center",
-    // 绑**弹层**作用域 ⇒ `:`/`C-w`/`C-p` 照常可用（Esc 仍是"关闭"，不是 blur）
-    scope: HELP_SCOPE,
-    render: () =>
-      helix.el(
-        "col",
-        [
-          helix.el("text", title, { style: "ui.virtual" }),
-          ...body(),
-          helix.el(
-            "text",
-            need_scroll ? footer + " · j/k 滚动" : footer,
-            { style: "ui.help" },
-          ),
-        ],
-        { gap: 0 },
-      ),
-    onKey: (key) => {
-      const nm = key && key.name !== undefined ? String(key.name) : String(key);
-      if (nm === "Esc" || nm === "q" || nm === "?") return "close";
-      // 只在真滚动时接管 j/k（否则 j/k 该关弹窗？不 —— 关弹窗用 Esc/q，这里吞掉更省心）
-      if (need_scroll && nm === "j") {
-        offset = Math.min(Math.max(0, pick.length - body_h), offset + 1);
-        return "handled";
-      }
-      if (need_scroll && nm === "k") {
-        offset = Math.max(0, offset - 1);
-        return "handled";
-      }
-      if (nm === "g") {
-        offset = 0;
-        return "handled";
-      }
-      if (nm === "G") {
-        offset = Math.max(0, pick.length - body_h);
-        return "handled";
-      }
-      return "handled";
-    },
-  });
+    body_h,
+    need_scroll,
+    offset: 0,
+  };
+  PLUGIN.openSurface("help", { state, width, height });
 }
 
 // ============================ 事件 ============================
