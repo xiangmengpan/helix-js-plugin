@@ -13,9 +13,10 @@ use std::time::Duration;
 use helix_js::host::JsHost;
 use helix_js::{take_messages_in, unload_plugin, CommandContext, DocSnapshot};
 use helix_protocol::{
-    diff_frame, ensure_protocol_version, Capability, ErrorCode, HostCall, HostRequest, PluginCall,
-    PluginDescriptor, RequestId, Response, RpcError, SnapshotKind, UiNode, UiNodeKind,
-    UiPatchBatch, PROTOCOL_VERSION,
+    diff_frame, ensure_edit_revision, ensure_protocol_version, Capability, EditProposal, ErrorCode,
+    HostCall, HostRequest, LogLevel, PluginCall, PluginDescriptor, RequestId, Response, RpcError,
+    RuntimeKind, SnapshotKind, Subscription, SurfaceDecl, UiNode, UiNodeKind, UiPatchBatch,
+    PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -887,6 +888,11 @@ pub struct CapabilityBroker {
     snapshots: std::collections::HashMap<SnapshotKind, Value>,
     statusline: Option<Value>,
     keymap_bindings: Vec<KeymapBinding>,
+    subscriptions: Vec<Subscription>,
+    surface_decls: std::collections::HashMap<u64, SurfaceDecl>,
+    revisions: std::collections::HashMap<String, u64>,
+    pending_edits: Vec<EditProposal>,
+    logs: Vec<(LogLevel, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -938,6 +944,11 @@ impl CapabilityBroker {
             snapshots: std::collections::HashMap::new(),
             statusline: None,
             keymap_bindings: Vec::new(),
+            subscriptions: Vec::new(),
+            surface_decls: std::collections::HashMap::new(),
+            revisions: std::collections::HashMap::new(),
+            pending_edits: Vec::new(),
+            logs: Vec::new(),
         }
     }
 
@@ -955,6 +966,22 @@ impl CapabilityBroker {
 
     pub fn descriptor(&self) -> &PluginDescriptor {
         &self.plugin
+    }
+
+    pub fn subscriptions(&self) -> &[Subscription] {
+        &self.subscriptions
+    }
+
+    pub fn set_revision(&mut self, doc_id: impl Into<String>, revision: u64) {
+        self.revisions.insert(doc_id.into(), revision);
+    }
+
+    pub fn take_pending_edits(&mut self) -> Vec<EditProposal> {
+        std::mem::take(&mut self.pending_edits)
+    }
+
+    pub fn logs(&self) -> &[(LogLevel, String)] {
+        &self.logs
     }
 
     pub fn dispatch(&mut self, call: PluginCall) -> Result<Value, RpcError> {
@@ -1034,15 +1061,58 @@ impl CapabilityBroker {
                 "kind": kind,
                 "data": self.snapshots.get(&kind).cloned().unwrap_or(Value::Null),
             })),
-            PluginCall::Subscribe { .. }
-            | PluginCall::Unsubscribe { .. }
-            | PluginCall::EditPropose { .. }
-            | PluginCall::SurfaceDeclare { .. }
-            | PluginCall::SurfaceUpdate { .. }
-            | PluginCall::Log { .. } => Err(RpcError::new(
-                ErrorCode::Unsupported,
-                "contract v2 plugin call handler lands in the migration slice",
-            )),
+            PluginCall::Subscribe { subscriptions } => {
+                for subscription in subscriptions {
+                    if !self.subscriptions.contains(&subscription) {
+                        self.subscriptions.push(subscription);
+                    }
+                }
+                Ok(json!({ "subscribed": self.subscriptions.len() }))
+            }
+            PluginCall::Unsubscribe { subscriptions } => {
+                self.subscriptions
+                    .retain(|existing| !subscriptions.contains(existing));
+                Ok(json!({ "subscribed": self.subscriptions.len() }))
+            }
+            PluginCall::EditPropose { proposal } => {
+                let current = self.revisions.get(&proposal.doc_id).copied().unwrap_or(0);
+                ensure_edit_revision(&proposal, current)?;
+                let proposal_id = self.pending_edits.len() as u64;
+                self.pending_edits.push(proposal);
+                Ok(json!({ "queued": true, "proposal_id": proposal_id }))
+            }
+            PluginCall::SurfaceDeclare { surface } => {
+                if surface
+                    .title
+                    .as_deref()
+                    .is_some_and(|title| title.len() > 256)
+                {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        "surface.declare title exceeds 256 bytes",
+                    ));
+                }
+                self.surface_decls.insert(surface.surface_id, surface);
+                Ok(json!({ "declared": true }))
+            }
+            PluginCall::SurfaceUpdate { surface_id, tree } => {
+                let kind = self
+                    .surface_decls
+                    .get(&surface_id)
+                    .map(|decl| if decl.panel { 1 } else { 0 })
+                    .unwrap_or(0);
+                self.handle_ui_frame(kind, json!({ "surface_id": surface_id, "node": tree }))
+            }
+            PluginCall::Log { level, message } => {
+                if message.len() > 4096 {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        "log message exceeds 4096 bytes",
+                    ));
+                }
+                self.logs.push((level, message));
+                Ok(json!({ "logged": true }))
+            }
         }
     }
 
@@ -1138,6 +1208,184 @@ fn config_value_at(config: &Value, path: Option<&str>) -> Value {
         current = next;
     }
     current.clone()
+}
+
+/// Host-side handle to one plugin instance over either transport.
+///
+/// Both transports carry the same `HostCall` messages; `InProcess` runs the
+/// worker on the caller thread and cannot enforce a timeout or contain a hung
+/// loop (matching the contract: only `process` promises crash/timeout isolation).
+pub struct PluginHost {
+    backend: PluginHostBackend,
+}
+
+enum PluginHostBackend {
+    Process(IsolatedPluginHost),
+    InProcess(InProcessPluginHost),
+}
+
+impl PluginHost {
+    pub fn for_runtime(runtime: RuntimeKind, label: impl Into<String>) -> Self {
+        match runtime {
+            RuntimeKind::InProcess => Self {
+                backend: PluginHostBackend::InProcess(InProcessPluginHost::new(label)),
+            },
+            RuntimeKind::Process => Self {
+                backend: PluginHostBackend::Process(IsolatedPluginHost::spawn(label)),
+            },
+        }
+    }
+
+    pub fn request(&mut self, call: HostCall, timeout: Duration) -> Response {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.request(call, timeout),
+            PluginHostBackend::InProcess(host) => host.request(call, timeout),
+        }
+    }
+
+    pub fn init(&mut self, plugin: PluginDescriptor, config: Value, timeout: Duration) -> Response {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.init(plugin, config, timeout),
+            PluginHostBackend::InProcess(host) => host.init(plugin, config, timeout),
+        }
+    }
+
+    pub fn command(
+        &mut self,
+        name: impl Into<String>,
+        args: Vec<String>,
+        context: Value,
+        timeout: Duration,
+    ) -> Response {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.command(name, args, context, timeout),
+            PluginHostBackend::InProcess(host) => host.command(name, args, context, timeout),
+        }
+    }
+
+    pub fn event(
+        &mut self,
+        name: impl Into<String>,
+        payload: Value,
+        timeout: Duration,
+    ) -> Response {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.event(name, payload, timeout),
+            PluginHostBackend::InProcess(host) => host.event(name, payload, timeout),
+        }
+    }
+
+    pub fn deactivate(&mut self, timeout: Duration) -> Response {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.deactivate(timeout),
+            PluginHostBackend::InProcess(host) => host.deactivate(timeout),
+        }
+    }
+}
+
+/// Synchronous in-process transport: same messages as the worker thread, no IPC.
+pub struct InProcessPluginHost {
+    next_id: RequestId,
+    worker: PluginWorker,
+    alive: bool,
+}
+
+impl InProcessPluginHost {
+    pub fn new(_label: impl Into<String>) -> Self {
+        Self {
+            next_id: 1,
+            worker: PluginWorker::new(),
+            alive: true,
+        }
+    }
+
+    pub fn request(&mut self, call: HostCall, timeout: Duration) -> Response {
+        let _ = timeout;
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        if !self.alive {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin host is not running"),
+            );
+        }
+        let worker = &mut self.worker;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            worker.handle(HostRequest::new(id, call))
+        }));
+        match result {
+            Ok((response, stop)) => {
+                if stop {
+                    self.alive = false;
+                }
+                response
+            }
+            Err(_) => {
+                self.alive = false;
+                Response::err(
+                    id,
+                    RpcError::new(ErrorCode::ScriptError, "plugin panicked in-process"),
+                )
+            }
+        }
+    }
+
+    pub fn init(&mut self, plugin: PluginDescriptor, config: Value, timeout: Duration) -> Response {
+        self.request(
+            HostCall::Init {
+                protocol_version: PROTOCOL_VERSION,
+                plugin,
+                config,
+            },
+            timeout,
+        )
+    }
+
+    pub fn activate(
+        &mut self,
+        reason: helix_protocol::ActivationReason,
+        timeout: Duration,
+    ) -> Response {
+        self.request(HostCall::Activate { reason }, timeout)
+    }
+
+    pub fn command(
+        &mut self,
+        name: impl Into<String>,
+        args: Vec<String>,
+        context: Value,
+        timeout: Duration,
+    ) -> Response {
+        self.request(
+            HostCall::Command {
+                name: name.into(),
+                args,
+                context,
+            },
+            timeout,
+        )
+    }
+
+    pub fn event(
+        &mut self,
+        name: impl Into<String>,
+        payload: Value,
+        timeout: Duration,
+    ) -> Response {
+        self.request(
+            HostCall::Event {
+                name: name.into(),
+                payload,
+            },
+            timeout,
+        )
+    }
+
+    pub fn deactivate(&mut self, timeout: Duration) -> Response {
+        let response = self.request(HostCall::Deactivate { timeout_ms: 2000 }, timeout);
+        self.alive = false;
+        response
+    }
 }
 
 /// Main-thread handle to an isolated plugin worker thread.
@@ -2208,5 +2456,156 @@ mod tests {
             })
             .unwrap();
         assert_eq!(result["data"][0]["path"], "a");
+    }
+
+    #[test]
+    fn capability_denied_on_unified_path() {
+        let mut broker = CapabilityBroker::new(descriptor_with(Default::default()));
+        let denied = broker
+            .dispatch(PluginCall::FsRead {
+                path: "/etc/passwd".into(),
+            })
+            .unwrap_err();
+        assert_eq!(denied.code, ErrorCode::CapabilityDenied);
+        let denied = broker
+            .dispatch(PluginCall::ProcessRun {
+                argv: vec!["false".into()],
+                cwd: None,
+            })
+            .unwrap_err();
+        assert_eq!(denied.code, ErrorCode::CapabilityDenied);
+
+        let mut allowed = CapabilityBroker::new(descriptor_with(helix_protocol::PermissionSet {
+            fs_read: true,
+            ..Default::default()
+        }));
+        let error = allowed
+            .dispatch(PluginCall::FsRead {
+                path: "/definitely/not/here".into(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+    }
+
+    #[test]
+    fn stale_edit_proposal_is_rejected_without_queueing() {
+        let mut broker = CapabilityBroker::new(descriptor());
+        broker.set_revision("doc-1", 4);
+        let proposal = EditProposal {
+            doc_id: "doc-1".into(),
+            base_revision: 3,
+            edits: vec![helix_protocol::TextEdit {
+                range: helix_protocol::EditRange {
+                    start_row: 0,
+                    start_col: 0,
+                    end_row: 0,
+                    end_col: 0,
+                },
+                text: "x".into(),
+            }],
+            metadata: None,
+        };
+        let error = broker
+            .dispatch(PluginCall::EditPropose {
+                proposal: proposal.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::StaleRevision);
+        assert!(broker.take_pending_edits().is_empty());
+
+        let mut fresh = proposal;
+        fresh.base_revision = 4;
+        let result = broker
+            .dispatch(PluginCall::EditPropose {
+                proposal: fresh.clone(),
+            })
+            .unwrap();
+        assert_eq!(result["queued"], true);
+        assert_eq!(broker.take_pending_edits(), vec![fresh]);
+    }
+
+    #[test]
+    fn v2_subscribe_log_and_surface_update_dispatch() {
+        let mut broker = CapabilityBroker::new(descriptor());
+        let sub = Subscription {
+            kind: helix_protocol::ResourceKind::Buffer,
+            key: "doc-1".into(),
+        };
+        let result = broker
+            .dispatch(PluginCall::Subscribe {
+                subscriptions: vec![sub.clone()],
+            })
+            .unwrap();
+        assert_eq!(result["subscribed"], 1);
+        assert_eq!(broker.subscriptions(), std::slice::from_ref(&sub));
+        broker
+            .dispatch(PluginCall::Unsubscribe {
+                subscriptions: vec![sub],
+            })
+            .unwrap();
+        assert!(broker.subscriptions().is_empty());
+
+        let surface = SurfaceDecl {
+            surface_id: 3,
+            panel: true,
+            focusable: true,
+            title: Some("Demo".into()),
+        };
+        let result = broker
+            .dispatch(PluginCall::SurfaceDeclare { surface })
+            .unwrap();
+        assert_eq!(result["declared"], true);
+        let tree = UiNode::new(
+            "root",
+            UiNodeKind::Text {
+                text: "hi".into(),
+                style: None,
+            },
+        );
+        let batch = broker
+            .dispatch(PluginCall::SurfaceUpdate {
+                surface_id: 3,
+                tree,
+            })
+            .unwrap();
+        assert_eq!(batch["surface_id"], 3);
+        assert!(batch["patches"].as_array().is_some_and(|p| !p.is_empty()));
+
+        let result = broker
+            .dispatch(PluginCall::Log {
+                level: LogLevel::Warn,
+                message: "hello".into(),
+            })
+            .unwrap();
+        assert_eq!(result["logged"], true);
+        assert_eq!(broker.logs()[0].1, "hello");
+        let error = broker
+            .dispatch(PluginCall::Log {
+                level: LogLevel::Info,
+                message: "x".repeat(5000),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams);
+    }
+
+    #[test]
+    fn unified_transport_parity_inprocess_and_process() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "parity");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"helix.register_command("ping", () => helix.echo("pong"));"#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.command("ping", Vec::new(), json!({}), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("result");
+            assert_eq!(result["handled"], true, "{runtime:?}");
+            assert_eq!(result["messages"], json!(["pong"]), "{runtime:?}");
+            host.deactivate(Duration::from_secs(5));
+        }
     }
 }

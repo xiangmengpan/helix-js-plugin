@@ -6,9 +6,10 @@
 
 use std::time::Duration;
 
-use helix_plugin_host::{CapabilityBroker, IsolatedPluginHost};
+use helix_plugin_host::{CapabilityBroker, PluginHost};
 use helix_protocol::{
-    ErrorCode, PluginCall, PluginDescriptor, RpcError, SnapshotKind, UiNode, UiPatchBatch,
+    ErrorCode, PluginCall, PluginDescriptor, RpcError, RuntimeKind, SnapshotKind, UiNode,
+    UiPatchBatch,
 };
 use serde_json::{json, Value};
 
@@ -209,7 +210,7 @@ pub struct ProtocolStatusline {
 
 pub struct ProtocolPluginRuntime {
     name: String,
-    worker: IsolatedPluginHost,
+    worker: PluginHost,
     broker: CapabilityBroker,
     pending_patches: Vec<UiPatchBatch>,
     pending_keymaps: Vec<helix_js::UiRequest>,
@@ -344,8 +345,19 @@ impl ProtocolPluginRuntime {
         config: Value,
         timeout: Duration,
     ) -> Result<Self, RpcError> {
+        Self::start_with_runtime(descriptor, config, RuntimeKind::Process, timeout)
+    }
+
+    /// Start the runtime on an explicit transport. Both transports carry the same
+    /// contract messages; in-process is the fast path for built-in plugins.
+    pub fn start_with_runtime(
+        descriptor: PluginDescriptor,
+        config: Value,
+        runtime: RuntimeKind,
+        timeout: Duration,
+    ) -> Result<Self, RpcError> {
         let name = descriptor.name.clone();
-        let mut worker = IsolatedPluginHost::spawn(name.clone());
+        let mut worker = PluginHost::for_runtime(runtime, name.clone());
         let response = worker.init(descriptor.clone(), config, timeout);
         if let Some(error) = response.error {
             let _ = worker.deactivate(timeout);
@@ -802,6 +814,27 @@ mod tests {
             .collect();
         assert_eq!(texts, vec!["line-one", "line-two"]);
         runtime.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn runtime_runs_command_on_both_transports() {
+        for transport in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut runtime = ProtocolPluginRuntime::start_with_runtime(
+                descriptor("parity"),
+                json!({
+                    "script": r#"helix.register_command("ping", () => helix.echo("pong"));"#
+                }),
+                transport,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let result = runtime
+                .command("ping", Vec::new(), json!({}), Duration::from_secs(5))
+                .unwrap();
+            assert_eq!(result["handled"], true, "{transport:?}");
+            assert_eq!(result["messages"], json!(["pong"]), "{transport:?}");
+            runtime.deactivate(Duration::from_secs(5));
+        }
     }
 
     #[test]
