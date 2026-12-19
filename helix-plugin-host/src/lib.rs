@@ -3291,4 +3291,74 @@ mod tests {
             host.deactivate(Duration::from_secs(5));
         }
     }
+
+    #[test]
+    fn worker_runs_repo_filetree_plugin_vertical_slice() {
+        let script = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../plugins/filetree/plugin.js"
+        ))
+        .expect("repo filetree plugin");
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "filetree");
+            let mut plugin = descriptor();
+            plugin.name = "filetree".into();
+            plugin.permissions.fs_read = true;
+            plugin.permissions.fs_write = true;
+            plugin.permissions.process = true;
+            let resp = host.init(plugin, json!({ "script": script }), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("init result");
+            let commands = result["commands"].as_array().expect("commands");
+            assert!(
+                commands
+                    .iter()
+                    .any(|command| command["name"].as_str() == Some("filetree")),
+                "{runtime:?}: {commands:?}"
+            );
+            let resp = host.command("filetree", Vec::new(), json!({}), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("command result");
+            let surfaces = result["surfaces"].as_array().expect("surfaces");
+            if surfaces.is_empty() {
+                // open_panel failed (for example an unresolvable root) — record why
+                panic!("{runtime:?}: filetree opened no surface: {result}");
+            }
+            let surface_id = surfaces[0]["id"].as_u64().expect("surface id");
+            let resp = host.request(
+                HostCall::RenderSurface {
+                    surface_id,
+                    width: 48,
+                    height: 12,
+                    focus: None,
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let node = resp.result.expect("render result")["node"].clone();
+            assert!(
+                node["children"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty()),
+                "{runtime:?}: rendered tree empty: {node}"
+            );
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id,
+                            target: None,
+                            key: "j".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
 }
