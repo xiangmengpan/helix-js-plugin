@@ -1074,26 +1074,6 @@ impl EditorView {
     ) -> Option<KeymapResult> {
         let mut last_mode = mode;
 
-        // ── gdb 式调试键接管（**仅限 dapui 焦点**）────────────────────────────
-        // 会话暂停 **且** 焦点在 dapui 面板（tree/bottom）时，`dap_keymap()` 的键才生效。
-        // 编辑器聚焦时返回 `debug_keys_active() == false` ⇒ `n/c/p/r/...` 全部按 Helix 原义；
-        // 全局键（F5/F9/F10/F11）仍走 normal keymap，不受影响。
-        if mode == Mode::Normal
-            && cxt.editor.count.is_none()
-            && self.keymaps.pending().is_empty()
-            && self.pseudo_pending.is_empty()
-            && cxt.editor.debug_keys_active()
-        {
-            if let Some(cmd) = crate::input_router::debug_key(event) {
-                cmd.execute(cxt);
-                helix_event::dispatch(PostCommand {
-                    command: &cmd,
-                    cx: cxt,
-                });
-                return None;
-            }
-        }
-
         self.pseudo_pending.extend(self.keymaps.pending());
         let (doc_id, doc_path, filetype) = {
             let (_, doc) = current_ref!(cxt.editor);

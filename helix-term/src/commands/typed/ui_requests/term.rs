@@ -16,7 +16,8 @@ pub(crate) fn handle_open_terminal(
         at,
         owner,
         embed,
-        top,
+        // Local plugins already spawned their pty; protocol workers route it
+        // through the host pty bridge below. UI 侧只负责布局/挂载。
         argv,
         cwd,
         env,
@@ -82,7 +83,7 @@ pub(crate) fn handle_open_terminal(
                 ));
                 return;
             };
-            panel.attach_terminal(terminal, top);
+            panel.attach_terminal(terminal);
         });
         return Ok(());
     }
@@ -238,7 +239,7 @@ pub(crate) fn handle_term_feed(TermFeedReq { view_id, chunk }: TermFeedReq) -> a
         if let Some(terminal) = compositor.find_terminal_mut(view_id) {
             terminal.feed(&chunk);
         }
-        // 隐藏的嵌入终端有输出 ⇒ 可能有 prompt/报错在等用户；通知 dapui 切回。
+        // 隐藏的嵌入终端有输出 ⇒ 可能有 prompt/报错在等用户；由插件按需切回。
         // 普通终端叶子/已可见终端不发，避免事件噪声。
         if hidden {
             if let Some(st) = js.as_deref().map(|h| h.state_rc().clone()) {

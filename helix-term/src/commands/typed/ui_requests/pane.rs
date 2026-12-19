@@ -86,12 +86,6 @@ pub(crate) fn handle_focus_panel(
     Ok(Some(UiOp::FocusPanel { id }))
 }
 
-pub(crate) fn handle_set_panel_debug_keys(
-    SetPanelDebugKeysReq { id, enabled }: SetPanelDebugKeysReq,
-) -> anyhow::Result<Option<UiOp>> {
-    Ok(Some(UiOp::SetPanelDebugKeys { id, enabled }))
-}
-
 pub(crate) fn handle_split_leaf(
     SplitLeafReq {
         id,

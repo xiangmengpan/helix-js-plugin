@@ -33,9 +33,9 @@ use helix_js::{
     MoveBufferReq, MovePanelReq, OpenBufferLeafReq, OpenFileReq, OpenPanelReq, OpenPickerReq,
     OpenPopupReq, OpenScratchFileReq, OpenTerminalReq, PaneEmbedReq, PaneFloatReq, PaneMoveIntoReq,
     PanePinReq, PaneRaiseReq, ResizeLeafDirReq, ResizeLeafReq, ServerListRowsReq, ServerOpReq,
-    ServerTaskReq, SetPanelDebugKeysReq, SetReadonlyReq, SetRegisterReq, SetThemeReq, SplitLeafReq,
-    StackActivateReq, StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq,
-    TermCloseReq, TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
+    ServerTaskReq, SetReadonlyReq, SetRegisterReq, SetThemeReq, SplitLeafReq, StackActivateReq,
+    StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq, TermCloseReq,
+    TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
 };
 use helix_stdx::path::home_dir;
 use helix_view::document::{read_to_string, DEFAULT_LANGUAGE_NAME};
@@ -2653,6 +2653,414 @@ fn hsplit_new(
 }
 
 // ── DAP：把"只有键位"的动作接成 `:` 命令（`:` 补全能看见 = 找得到） ──
+
+fn debug_output(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::debug_output_open(cx.editor);
+    }
+    Ok(())
+}
+
+fn debug_output_clear(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::debug_output_clear(cx.editor);
+    }
+    Ok(())
+}
+
+fn debug_breakpoints(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::debug_breakpoints_picker(cx);
+    }
+    Ok(())
+}
+
+fn debug_exception_filters(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::debug_exception_filters_picker(cx);
+    }
+    Ok(())
+}
+
+fn debug_add_watch(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let expr = if args.is_empty() {
+            None
+        } else {
+            Some(args.join(" "))
+        };
+        crate::commands::dap::add_watch(cx, expr);
+    }
+    Ok(())
+}
+
+fn debug_clear_watches(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::clear_watches(cx);
+    }
+    Ok(())
+}
+
+fn debug_copy_value(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::copy_value(cx);
+    }
+    Ok(())
+}
+
+fn debug_set_value(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let value = args.join(" ");
+        if value.trim().is_empty() {
+            bail!("debug-set-value: 需要一个值");
+        }
+        crate::commands::dap::set_value(cx, value);
+    }
+    Ok(())
+}
+
+fn debug_expand(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::set_expanded(cx, true);
+    }
+    Ok(())
+}
+
+fn debug_collapse(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::set_expanded(cx, false);
+    }
+    Ok(())
+}
+
+fn debug_disassemble(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let args: Vec<String> = args.into_iter().map(|s| s.to_string()).collect();
+        crate::commands::dap::disassemble(cx, &args);
+    }
+    Ok(())
+}
+
+fn debug_memory(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let args: Vec<String> = args.into_iter().map(|s| s.to_string()).collect();
+        crate::commands::dap::memory(cx, &args);
+    }
+    Ok(())
+}
+
+fn debug_modules(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::modules_picker(cx, false);
+    }
+    Ok(())
+}
+
+fn debug_loaded_sources(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::modules_picker(cx, true);
+    }
+    Ok(())
+}
+
+fn debug_exception_info(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::exception_info(cx);
+    }
+    Ok(())
+}
+
+fn debug_function_breakpoint(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        crate::commands::dap::function_breakpoint(cx, args.join(" "));
+    }
+    Ok(())
+}
+
+fn debug_pause(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let mut c = crate::commands::Context {
+            editor: cx.editor,
+            count: None,
+            register: None,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        crate::commands::dap::dap_pause(&mut c);
+    }
+    Ok(())
+}
+
+fn debug_step_back(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let mut c = crate::commands::Context {
+            editor: cx.editor,
+            count: None,
+            register: None,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        crate::commands::dap::dap_step_back(&mut c);
+    }
+    Ok(())
+}
+
+fn debug_reverse_continue(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let mut c = crate::commands::Context {
+            editor: cx.editor,
+            count: None,
+            register: None,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        crate::commands::dap::dap_reverse_continue(&mut c);
+    }
+    Ok(())
+}
+
+fn debug_terminate_thread(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let mut c = crate::commands::Context {
+            editor: cx.editor,
+            count: None,
+            register: None,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        crate::commands::dap::dap_terminate_thread(&mut c);
+    }
+    Ok(())
+}
+
+fn debug_restart_frame(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let mut c = crate::commands::Context {
+            editor: cx.editor,
+            count: None,
+            register: None,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        crate::commands::dap::dap_restart_frame(&mut c);
+    }
+    Ok(())
+}
+
+fn debug_switch_thread(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let mut c = crate::commands::Context {
+            editor: cx.editor,
+            count: None,
+            register: None,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        crate::commands::dap::dap_switch_thread(&mut c);
+    }
+    Ok(())
+}
+
+fn debug_switch_stack_frame(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let mut c = crate::commands::Context {
+            editor: cx.editor,
+            count: None,
+            register: None,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        crate::commands::dap::dap_switch_stack_frame(&mut c);
+    }
+    Ok(())
+}
+
+fn debug_edit_condition(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let mut c = crate::commands::Context {
+            editor: cx.editor,
+            count: None,
+            register: None,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        crate::commands::dap::dap_edit_condition(&mut c);
+    }
+    Ok(())
+}
+
+fn debug_edit_log(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let mut c = crate::commands::Context {
+            editor: cx.editor,
+            count: None,
+            register: None,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        crate::commands::dap::dap_edit_log(&mut c);
+    }
+    Ok(())
+}
+
+fn debug_enable_exceptions(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let mut c = crate::commands::Context {
+            editor: cx.editor,
+            count: None,
+            register: None,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        crate::commands::dap::dap_enable_exceptions(&mut c);
+    }
+    Ok(())
+}
+
+fn debug_disable_exceptions(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event == PromptEvent::Validate {
+        let mut c = crate::commands::Context {
+            editor: cx.editor,
+            count: None,
+            register: None,
+            callback: Vec::new(),
+            on_next_key_callback: None,
+            jobs: cx.jobs,
+            js: cx.js.as_deref_mut(),
+        };
+        crate::commands::dap::dap_disable_exceptions(&mut c);
+    }
+    Ok(())
+}
+
 fn debug_toggle_breakpoint(
     cx: &mut compositor::Context,
     _args: Args,
@@ -2813,41 +3221,10 @@ fn debug_eval(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> a
     }
     let expr = args.join(" ");
     if expr.trim().is_empty() {
-        bail!("debug-eval: 需要一个表达式");
+        crate::commands::dap::eval_prompt(cx);
+    } else {
+        crate::commands::dap::eval_expression(cx, expr);
     }
-    let Some(debugger) = cx.editor.debug_adapters.get_active_client() else {
-        bail!("没有活动调试会话（先 :debug-start）");
-    };
-    let (Some(frame), Some(thread_id)) = (debugger.active_frame, debugger.thread_id) else {
-        bail!("Cannot find current stack frame to access variables")
-    };
-    let Some(frame_id) = debugger
-        .stack_frames
-        .get(&thread_id)
-        .and_then(|frames| frames.get(frame))
-        .map(|f| f.id)
-    else {
-        bail!("Failed to get stack frame for thread {thread_id}");
-    };
-    let handle = debugger.handle();
-    let job = Box::pin(async move {
-        let response = handle
-            .request::<helix_dap::requests::Evaluate>(helix_dap::requests::EvaluateArguments {
-                expression: expr,
-                frame_id: Some(frame_id),
-                context: None,
-                format: None,
-            })
-            .await;
-        let call: Callback = Callback::EditorCompositor(Box::new(
-            move |editor: &mut Editor, _compositor: &mut Compositor, mut _js| match response {
-                Ok(resp) => editor.set_status(resp.result),
-                Err(err) => editor.set_error(format!("debug-eval 失败: {err}")),
-            },
-        ));
-        Ok(call)
-    });
-    cx.jobs.callback(job);
     Ok(())
 }
 
@@ -2868,39 +3245,6 @@ fn debug_start(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
         _ => Some(args.remove(0)),
     };
     dap_start_impl(cx, name.as_deref(), None, Some(args), release)
-}
-
-/// `:debug-workspace [user|debug|toggle]`：在 user / debug 工作区之间切换。
-fn debug_workspace(
-    _cx: &mut compositor::Context,
-    args: Args,
-    event: PromptEvent,
-) -> anyhow::Result<()> {
-    if event != PromptEvent::Validate {
-        return Ok(());
-    }
-    let target = args.first().map(|s| s.to_string());
-    crate::job::dispatch_blocking(move |editor, compositor, js| match target.as_deref() {
-        None | Some("") | Some("toggle") => {
-            if !compositor.toggle_debug_workspace(editor, js) {
-                crate::commands::dap::set_workspace_switch_error(editor, compositor);
-            }
-        }
-        Some("user") => {
-            if !compositor.switch_to_user(editor, js) {
-                crate::commands::dap::set_workspace_switch_error(editor, compositor);
-            }
-        }
-        Some("debug") => {
-            if !compositor.switch_to_debug(editor, js) {
-                crate::commands::dap::set_workspace_switch_error(editor, compositor);
-            }
-        }
-        Some(other) => editor.set_error(format!(
-            "debug-workspace: 未知目标 '{other}'（user|debug|toggle）"
-        )),
-    });
-    Ok(())
 }
 
 /// `:debug-build [--release]`：按项目检测 / launch 配置里的 `build` 跑一次构建（不启动会话）。
@@ -3318,9 +3662,9 @@ fn set_option(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> a
 fn plugin_target(input: &str) -> anyhow::Result<(&str, &str)> {
     let (plugin, key) = input
         .split_once('.')
-        .ok_or_else(|| anyhow::anyhow!("用法: <plugin>.<key>（例如 dapui.inline_values）"))?;
+        .ok_or_else(|| anyhow::anyhow!("用法: <plugin>.<key>（例如 demo.inline_values）"))?;
     if plugin.is_empty() || key.is_empty() || key.contains('.') {
-        bail!("用法: <plugin>.<key>（例如 dapui.inline_values）");
+        bail!("用法: <plugin>.<key>（例如 demo.inline_values）");
     }
     Ok((plugin, key))
 }
@@ -3355,7 +3699,7 @@ fn plugin_value(raw: &str, ftype: &str) -> anyhow::Result<Value> {
     }
 }
 
-/// 运行时修改插件配置：`:plugin-set dapui.inline_values true`。
+/// 运行时修改插件配置：`:plugin-set demo.inline_values true`。
 fn plugin_set(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());
@@ -3385,7 +3729,7 @@ fn plugin_set(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> a
     Ok(())
 }
 
-/// 切换布尔插件配置：`:plugin-toggle dapui.inline_values`。
+/// 切换布尔插件配置：`:plugin-toggle demo.inline_values`。
 fn plugin_toggle(
     cx: &mut compositor::Context,
     args: Args,
@@ -5546,17 +5890,6 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         },
     },
     TypableCommand {
-        name: "debug-workspace",
-        aliases: &["dbg-ws"],
-        doc: "Switch between the user and debug workspaces (user|debug|toggle).",
-        fun: debug_workspace,
-        completer: CommandCompleter::none(),
-        signature: Signature {
-            positionals: (0, Some(1)),
-            ..Signature::DEFAULT
-        },
-    },
-    TypableCommand {
         name: "debug-remote",
         aliases: &["dbg-tcp"],
         doc: "Connect to a debug adapter by TCP address and start a debugging session from a given template with given parameters.",
@@ -5570,11 +5903,11 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "debug-eval",
         aliases: &[],
-        doc: "Evaluate expression in current debug context.",
+        doc: "Evaluate expression in current debug context; with no argument opens a prompt prefilled from the selection/word.",
         fun: debug_eval,
         completer: CommandCompleter::none(),
         signature: Signature {
-            positionals: (1, Some(1)),
+            positionals: (0, None),
             ..Signature::DEFAULT
         },
     },
@@ -5632,6 +5965,222 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
             positionals: (0, Some(0)),
             ..Signature::DEFAULT
         },
+    },
+    TypableCommand {
+        name: "debug-output",
+        aliases: &[],
+        doc: "Open the read-only debug output buffer.",
+        fun: debug_output,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-output-clear",
+        aliases: &[],
+        doc: "Clear the debug output log.",
+        fun: debug_output_clear,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-breakpoints",
+        aliases: &[],
+        doc: "List breakpoints in a picker; Enter jumps to the location.",
+        fun: debug_breakpoints,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-exception-filters",
+        aliases: &[],
+        doc: "Toggle exception filters in a picker.",
+        fun: debug_exception_filters,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-add-watch",
+        aliases: &[],
+        doc: "Add a watch expression (defaults to selection or word under cursor).",
+        fun: debug_add_watch,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, None), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-clear-watches",
+        aliases: &[],
+        doc: "Clear all watch expressions.",
+        fun: debug_clear_watches,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-copy-value",
+        aliases: &[],
+        doc: "Copy the value on the current variable/watch line or selection.",
+        fun: debug_copy_value,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-set-value",
+        aliases: &[],
+        doc: "Set the variable or watch on the current line to a new value.",
+        fun: debug_set_value,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (1, None), raw_after: Some(0), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-expand",
+        aliases: &[],
+        doc: "Expand the variable on the current line.",
+        fun: debug_expand,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-collapse",
+        aliases: &[],
+        doc: "Collapse the variable on the current line.",
+        fun: debug_collapse,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-disassemble",
+        aliases: &[],
+        doc: "Disassemble at address (or current frame instruction pointer) into a read-only buffer.",
+        fun: debug_disassemble,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(2)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-memory",
+        aliases: &[],
+        doc: "Read memory at address (or current frame instruction pointer) into a hex buffer.",
+        fun: debug_memory,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(2)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-modules",
+        aliases: &[],
+        doc: "List debug modules in a picker.",
+        fun: debug_modules,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-loaded-sources",
+        aliases: &[],
+        doc: "List loaded sources in a picker.",
+        fun: debug_loaded_sources,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-exception-info",
+        aliases: &[],
+        doc: "Show current exception details in a read-only buffer.",
+        fun: debug_exception_info,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-function-breakpoint",
+        aliases: &[],
+        doc: "Set a breakpoint on a function name.",
+        fun: debug_function_breakpoint,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (1, None), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-pause",
+        aliases: &[],
+        doc: "Pause the debuggee.",
+        fun: debug_pause,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-step-back",
+        aliases: &[],
+        doc: "Step back (adapter support required).",
+        fun: debug_step_back,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-reverse-continue",
+        aliases: &[],
+        doc: "Reverse continue (adapter support required).",
+        fun: debug_reverse_continue,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-switch-thread",
+        aliases: &[],
+        doc: "Pick a thread to switch to.",
+        fun: debug_switch_thread,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-switch-stack-frame",
+        aliases: &[],
+        doc: "Pick a stack frame to switch to.",
+        fun: debug_switch_stack_frame,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-edit-condition",
+        aliases: &[],
+        doc: "Edit the condition of the breakpoint on the current line.",
+        fun: debug_edit_condition,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-edit-log",
+        aliases: &[],
+        doc: "Edit the log message of the breakpoint on the current line.",
+        fun: debug_edit_log,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-terminate-thread",
+        aliases: &[],
+        doc: "Terminate the current debug thread (adapter support required).",
+        fun: debug_terminate_thread,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-restart-frame",
+        aliases: &[],
+        doc: "Restart the current stack frame (adapter support required).",
+        fun: debug_restart_frame,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-enable-exceptions",
+        aliases: &[],
+        doc: "Enable all exception breakpoint filters.",
+        fun: debug_enable_exceptions,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-disable-exceptions",
+        aliases: &[],
+        doc: "Disable exception breakpoints.",
+        fun: debug_disable_exceptions,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
     },
     TypableCommand {
         name: "vsplit",
@@ -5727,7 +6276,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "plugin-set",
         aliases: &[],
-        doc: "Set a plugin config option at runtime.\nFor example `:plugin-set dapui.inline_values true`.",
+        doc: "Set a plugin config option at runtime.\nFor example `:plugin-set demo.inline_values true`.",
         fun: plugin_set,
         completer: CommandCompleter::positional(&[completers::plugin_setting]),
         signature: Signature {
@@ -5739,7 +6288,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "plugin-toggle",
         aliases: &[],
-        doc: "Toggle a boolean plugin config option at runtime.\nFor example `:plugin-toggle dapui.inline_values`.",
+        doc: "Toggle a boolean plugin config option at runtime.\nFor example `:plugin-toggle demo.inline_values`.",
         fun: plugin_toggle,
         completer: CommandCompleter::positional(&[completers::plugin_toggle_setting]),
         signature: Signature {
@@ -8731,11 +9280,11 @@ mod plugin_config_tests {
     fn plugin_set_parses_target_and_values() {
         use super::{plugin_target, plugin_value};
         assert_eq!(
-            plugin_target("dapui.inline_values").unwrap(),
-            ("dapui", "inline_values")
+            plugin_target("demo.inline_values").unwrap(),
+            ("demo", "inline_values")
         );
-        assert!(plugin_target("dapui").is_err());
-        assert!(plugin_target("dapui.a.b").is_err());
+        assert!(plugin_target("demo").is_err());
+        assert!(plugin_target("demo.a.b").is_err());
         assert_eq!(
             plugin_value("true", "boolean").unwrap(),
             serde_json::json!(true)
@@ -8760,21 +9309,21 @@ mod plugin_config_tests {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let host = helix_js::host::JsHost::new();
         host.seed_config_schema(
-            "dapui",
+            "demo",
             r#"{"inline_values":{"type":"boolean","default":false},"panel_size":{"type":"number","default":40}}"#,
         );
         host.cache_plugin_overrides("{}");
-        host.set_plugin_config("dapui", "inline_values", serde_json::json!(true))
+        host.set_plugin_config("demo", "inline_values", serde_json::json!(true))
             .unwrap();
         assert_eq!(
-            host.plugin_config_value("dapui", "inline_values"),
+            host.plugin_config_value("demo", "inline_values"),
             Some(serde_json::json!(true))
         );
         assert!(host
-            .set_plugin_config("dapui", "panel_size", serde_json::json!("bad"))
+            .set_plugin_config("demo", "panel_size", serde_json::json!("bad"))
             .is_err());
         assert!(host
-            .set_plugin_config("dapui", "missing", serde_json::json!(1))
+            .set_plugin_config("demo", "missing", serde_json::json!(1))
             .is_err());
     }
 }

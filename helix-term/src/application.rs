@@ -343,13 +343,6 @@ fn snapshot_revision_diagnostics(editor: &helix_view::Editor) -> u64 {
     h.finish()
 }
 
-/// 判断 dapui 插件是否已加载（事件处理器是按插件注册的）。
-fn dapui_loaded(st: &helix_js::host::HostState) -> bool {
-    helix_js::loaded_scripts_in(st)
-        .iter()
-        .any(|name| name == "dapui/plugin.js" || name.ends_with("/dapui/plugin.js"))
-}
-
 impl Application {
     pub fn new(
         args: Args,
@@ -426,7 +419,7 @@ impl Application {
 
         Self::load_configured_theme(&mut editor, &config.load(), &mut terminal, theme_mode);
 
-        // 启动时也把"可忽略但要说一声"的配置问题显示出来（如未知的 `[keys.debug]`）——
+        // 启动时也把"可忽略但要说一声"的配置问题显示出来（如写错的键位段名）——
         // 早先这类段名会让整份 config 解析失败；现在降级成一条可见警告。
         if let Some(first) = config.load().warnings.first().cloned() {
             editor.set_warning(first);
@@ -435,7 +428,7 @@ impl Application {
         // 每个 app 从自己的 config.keys（已含默认+用户合并）建键位槽：进程内多个 app
         // （集成测试并行构造）互不污染，插件 helix.map 绑定经 job 通道写入同一槽。
         // ponytail: 启动快照——config-reload 不再热更新键位（需重启才能重载插件绑定）。
-        // `:keys` 需要"用户覆盖后的表"：存一份全局快照（与 `debug_keymap()` 同一套做法）
+        // `:keys` 需要"用户覆盖后的表"：存一份全局快照（与 普通模式键表同一套做法）
         crate::keymap::set_runtime_keymaps(&config.load().keys);
         let editor_view = Box::new(ui::EditorView::new(Keymaps::new(
             config.load().keys.clone(),
@@ -690,7 +683,7 @@ impl Application {
             if let Err(e) = js_host.emit_startup(&ctx, open_paths) {
                 log::warn!("startup event failed: {e}");
             }
-            // 配置里的"可忽略但要说一声"的问题（如 `[keys.debug]` 之外写错的段名）
+            // 配置里的"可忽略但要说一声"的问题（写错的段名会警告并忽略）
             // 要在 startup 事件**之后**再设一次：dashboard 之类会往同一行写消息，早设会被盖掉。
             if let Some(first) = config.load().warnings.first().cloned() {
                 editor.set_warning(first);
@@ -1074,27 +1067,6 @@ impl Application {
         Ok(())
     }
 
-    /// 插件在 2s 内没有回复 `runInTerminal` ⇒ 外部终端兜底。
-    fn expire_dap_terminal_pending(editor: &mut helix_view::Editor) {
-        let now = std::time::Instant::now();
-        let expired: Vec<(u64, u64)> = editor
-            .dap_terminal_pending
-            .iter()
-            .filter(|(_, (deadline, _))| *deadline <= now)
-            .map(|(key, _)| *key)
-            .collect();
-        for key in expired {
-            if let Some((_, request)) = editor.dap_terminal_pending.remove(&key) {
-                log::warn!(
-                    "dap: runInTerminal {}#{} 未在 2s 内由 dapui 回复，fallback 外部终端",
-                    key.0,
-                    key.1
-                );
-                crate::commands::dap::fallback_run_in_terminal(editor, request);
-            }
-        }
-    }
-
     /// JS 插件异步事件泵：worker 结果 → 主线程 JS 回调 → 应用回调入队的编辑/消息。
     /// 返回 true 表示消费了事件（调用方据此决定是否强制重绘）。
     /// 幂等：drain 到空队列，重复调用为 no-op。
@@ -1104,12 +1076,6 @@ impl Application {
             .js_host
             .as_deref()
             .map(|h| h.state_rc().clone());
-        // 调试工作区：有会话就进入（先把布局收拢，dapui 本轮才可能开面板）。
-        // 用**会话级**判断而不是事件：spawn 失败/多会话/重启都不会漏掉恢复。
-        self.compositor.ensure_debug_perspective(
-            &mut self.session.editor,
-            self.session.js_host.as_deref_mut(),
-        );
         // 局部键位回收：buffer 关闭后它那层 `buffer:` scope 不能留给下一个同 id 文档。
         // 只在确实有局部 buffer 键位时才做（绝大多数会话没有，省掉每帧遍历）。
         if self
@@ -1187,6 +1153,9 @@ impl Application {
         let streamed = crate::dap_output::drain(&crate::dap_output::queue(&self.session.editor));
         if !streamed.is_empty() {
             for line in streamed {
+                self.session
+                    .editor
+                    .push_debug_output(0, &line.category, &line.line);
                 self.session.editor.emit_dap_event(
                     "dap-output",
                     serde_json::json!({
@@ -1198,62 +1167,11 @@ impl Application {
             }
         }
 
-        // `runInTerminal`：dapui 已加载 ⇒ 发事件让插件按需打开 Terminal 页并回复；
-        // 否则沿用外部终端兜底（不能自己起 pty：`helix-view` 不依赖 helix-js）。
+        // `runInTerminal`：核心直接走外部终端兜底（不再有内嵌终端插件 UI）。
         let terminal_requests = std::mem::take(&mut self.session.editor.dap_terminal_requests);
-        if !terminal_requests.is_empty() {
-            let dapui = st.as_deref().is_some_and(dapui_loaded);
-            if dapui {
-                for request in terminal_requests {
-                    // VS Code `console = externalTerminal`：不交给 dapui 内嵌 pty，
-                    // 直接走外部终端 provider（仍需要回复 adapter）。
-                    if request.console.as_deref() == Some("externalTerminal") {
-                        crate::commands::dap::fallback_run_in_terminal(
-                            &mut self.session.editor,
-                            request,
-                        );
-                        continue;
-                    }
-                    let key = (request.id, request.request_seq);
-                    self.session.editor.dap_terminal_pending.insert(
-                        key,
-                        (
-                            std::time::Instant::now() + std::time::Duration::from_secs(2),
-                            request.clone(),
-                        ),
-                    );
-                    // 无后续事件时事件循环可能不再 pump：2s 后主动唤醒一次，
-                    // 让 expire_dap_terminal_pending 能跑（try_current 避免测试环境无 runtime）。
-                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        handle.spawn(async {
-                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                            helix_event::request_redraw();
-                        });
-                    }
-                    self.session.editor.emit_dap_event(
-                        "dap-run-in-terminal",
-                        serde_json::json!({
-                            "id": request.id,
-                            "seq": request.request_seq,
-                            "cwd": request.arguments.cwd,
-                            "args": request.arguments.args,
-                            "env": request.arguments.env,
-                            "title": request.arguments.title,
-                            "kind": request.arguments.kind,
-                            "args_can_be_interpreted_by_shell": request.arguments.args_can_be_interpreted_by_shell,
-                        }),
-                    );
-                }
-            } else {
-                for request in terminal_requests {
-                    crate::commands::dap::fallback_run_in_terminal(
-                        &mut self.session.editor,
-                        request,
-                    );
-                }
-            }
+        for request in terminal_requests {
+            crate::commands::dap::fallback_run_in_terminal(&mut self.session.editor, request);
         }
-        Self::expire_dap_terminal_pending(&mut self.session.editor);
 
         let dap_events = std::mem::take(&mut self.session.editor.pending_dap_events);
         if !dap_events.is_empty() {
@@ -1315,11 +1233,6 @@ impl Application {
             {
                 self.session.editor.set_error(err.to_string());
             }
-            // 最后一个会话已结束 ⇒ 恢复进入调试前的布局/视图（dapui 的关闭请求已应用）。
-            self.compositor.release_debug_perspective(
-                &mut self.session.editor,
-                self.session.js_host.as_deref_mut(),
-            );
             self.drain_native_commands();
             self.apply_option_writes();
             self.reconcile_language_overlays(false);
@@ -1469,11 +1382,6 @@ impl Application {
         {
             self.session.editor.set_error(err.to_string());
         }
-        // 最后一个会话已结束 ⇒ 恢复进入调试前的布局/视图（dapui 的关闭请求已应用）。
-        self.compositor.release_debug_perspective(
-            &mut self.session.editor,
-            self.session.js_host.as_deref_mut(),
-        );
         self.drain_native_commands();
         self.apply_option_writes();
         self.reconcile_language_overlays(false);
@@ -2687,21 +2595,6 @@ impl Application {
                 helix_event::request_redraw();
             }
             EditorEvent::DebuggerEvent((id, payload)) => {
-                // 命中停止时若人在原工作区：先切回调试工作区，再让 handler 跳源码。
-                if let helix_dap::Payload::Event(event) = &payload {
-                    if event.event == "stopped" {
-                        self.compositor.ensure_debug_perspective(
-                            &mut self.session.editor,
-                            self.session.js_host.as_deref_mut(),
-                        );
-                        if self.session.editor.config().debug_switch_on_stop {
-                            self.compositor.switch_to_debug(
-                                &mut self.session.editor,
-                                self.session.js_host.as_deref_mut(),
-                            );
-                        }
-                    }
-                }
                 let needs_render = self
                     .session
                     .editor

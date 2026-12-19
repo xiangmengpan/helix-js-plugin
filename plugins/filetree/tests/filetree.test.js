@@ -1126,7 +1126,7 @@ test('help_geometry:极窄视口也不返回 0/负数，内容区保底 3 行', 
 });
 
 // ─────────────── `?` 帮助弹窗的**接线**（不只是 help_geometry 的数学） ───────────────
-// 与 dapui 那边同一套做法：拿桩截到的 `global.__popup` 检查尺寸，并**真调 render()**
+// 与其它弹层同一套做法：拿桩截到的 `global.__popup` 检查尺寸，并**真调 render()**
 // 检查内容结构（放得下用 col、放不下套 scroll）。上面三条只测纯函数，覆盖不到接线。
 const HELPER_LINES = Array.from({ length: 30 }, (_, i) => `k${i}  说明${i}`);
 

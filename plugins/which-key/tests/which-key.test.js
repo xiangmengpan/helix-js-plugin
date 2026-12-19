@@ -663,10 +663,10 @@ test('show_scope_keys = false ⇒ 关掉追加（只看原生表）', () => {
 });
 
 test('status 模式：作用域段也进那一行摘要', () => {
-  const cap = load({ mode: 'status', language: 'zh-CN' }, null, { scope: 'dapui', hints: () => SCOPE_TABLE });
+  const cap = load({ mode: 'status', language: 'zh-CN' }, null, { scope: 'panel', hints: () => SCOPE_TABLE });
   cap.hint({ title: 'space', entries: goto() });
   const line = cap.echoes.at(-1);
-  assert.ok(line.includes('dapui 面板键位'), `状态栏摘要应含作用域段: ${line}`);
+  assert.ok(line.includes('panel 面板键位'), `状态栏摘要应含作用域段: ${line}`);
 });
 
 test('原生子表很长时，截断只截原生表 —— 作用域段必须留着', () => {

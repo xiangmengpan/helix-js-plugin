@@ -13,10 +13,9 @@ use crate::types::{
     AsyncEvent, CacheLayoutReq, CloseLeafReq, ClosePanelReq, EqualizeLeafReq, FocusLeafDirReq,
     FocusLeafReq, FocusPanelReq, LayoutFixReq, MinimizeLeafReq, MovePanelReq, OpenPanelReq,
     OpenTerminalReq, PaneEmbedReq, PaneFloatReq, PaneMoveIntoReq, PanePinReq, PaneRaiseReq,
-    ResizeLeafDirReq, ResizeLeafReq, SetPanelDebugKeysReq, SetReadonlyReq, SetRegisterReq,
-    SplitLeafReq, StackActivateReq, StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq,
-    TermClearReq, TermCloseReq, TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq,
-    ZoomLeafReq,
+    ResizeLeafDirReq, ResizeLeafReq, SetReadonlyReq, SetRegisterReq, SplitLeafReq,
+    StackActivateReq, StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq,
+    TermCloseReq, TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -71,10 +70,6 @@ pub enum PaneOp {
     },
     FocusPanel {
         id: u64,
-    },
-    SetPanelDebugKeys {
-        id: u64,
-        enabled: bool,
     },
     SetReadonly {
         on: bool,
@@ -179,7 +174,6 @@ pub enum PaneCommand {
     ClosePanel(ClosePanelReq),
     MovePanel(MovePanelReq),
     FocusPanel(FocusPanelReq),
-    SetPanelDebugKeys(SetPanelDebugKeysReq),
     SetReadonly(SetReadonlyReq),
     SetRegister(SetRegisterReq),
     SplitLeaf(SplitLeafReq),

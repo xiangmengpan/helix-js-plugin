@@ -6,6 +6,7 @@ use crate::{
 };
 use dap::{StackFrame, Thread, ThreadStates};
 use helix_core::syntax::config::{DebugAdapterConfig, DebugConfigCompletion, DebugTemplate};
+use helix_core::Selection;
 use helix_dap::{
     self as dap,
     requests::{DisconnectArguments, TerminateArguments},
@@ -14,13 +15,14 @@ use helix_view::editor::Breakpoint;
 
 use serde_json::{json, to_value, Value};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 
 use anyhow::{anyhow, bail};
 
 use crate::dap_config;
+use crate::debug_ui::{self, DebugVariablesUi, VarKind, VarNode};
 use helix_dap::registry::DebugAdapterId;
 use helix_view::editor::{DapIntent, DapTerminalRequest};
 use helix_view::handlers::dap::{check_breakpoint_caps, jump_to_stack_frame};
@@ -104,7 +106,7 @@ fn get_breakpoint_at_current_line(editor: &mut Editor) -> Option<(PathBuf, usize
 /// 断点表**本地**变了（切花/删除/条件/日志/编辑重映射）⇒ 通知插件刷新。
 ///
 /// 为什么单独发一个事件:adapter 的 `dap-breakpoint` 只在 `setBreakpoints` **回包**时发，
-/// 而"还没启动会话就打断点"根本没有回包 ⇒ dapui 的行首 `●/◯` 会一直是旧的。
+/// 而"还没启动会话就打断点"根本没有回包 ⇒ 断点标记会一直是旧的。
 fn emit_breakpoints_changed(editor: &mut Editor) {
     // **先刷快照再发事件**：`helix.dap.list_breakpoints()` 读的是缓存快照，
     // 而快照平时只在"有 DAP 请求完成"时才刷新 —— 没会话时打断点就没人刷，
@@ -254,7 +256,7 @@ fn dispatch_one(editor: &mut Editor, jobs: &mut Jobs, intent: DapIntent) {
             });
             jobs.callback(job);
         }
-        DapIntent::Variables { frame_id } => {
+        DapIntent::Variables { frame_id, focus } => {
             let Some(handle) = editor
                 .debug_adapters
                 .get_active_client()
@@ -263,91 +265,25 @@ fn dispatch_one(editor: &mut Editor, jobs: &mut Jobs, intent: DapIntent) {
                 editor.set_error("没有活动调试会话（先 :debug-start）");
                 return;
             };
+            let expanded = debug_ui::variables_ui(editor).expanded;
+            let watches = editor.debug_watches.clone();
             let job = Box::pin(async move {
-                let scopes = handle.scopes(frame_id).await?;
-                // 每个作用域 + 它的**直接**成员，摊平成一张表（真正的树在 dapui 面板里，
-                // 这里只是"不开面板也能快速看一眼"）。表头用真列 ⇒ 名字/值/类型各自对齐。
-                let mut rows: Vec<VarRow> = Vec::new();
-                for scope in &scopes {
-                    // 寄存器动不动几百项、对"看变量"没帮助 ⇒ 这个快速视图里跳过
-                    // （需要看就去 dapui 面板里展开 `Registers`）
-                    if scope.name.eq_ignore_ascii_case("registers") {
-                        continue;
-                    }
-                    let vars = handle
-                        .variables(scope.variables_reference)
-                        .await
-                        .map_err(|e| {
-                            helix_dap::Error::Other(anyhow::anyhow!("{}: {e}", scope.name))
-                        })?;
-                    if vars.is_empty() {
-                        continue; // 空作用域不占行（Globals/Registers 常常空）
-                    }
-                    for var in vars {
-                        rows.push(VarRow {
-                            scope: scope.name.clone(),
-                            name: var.name,
-                            ty: var.ty.unwrap_or_default(),
-                            value: var.value,
-                            label: String::new(),
-                        });
-                    }
-                }
+                let fetched = fetch_variables_ui(&handle, frame_id, expanded, watches).await;
                 let call: Callback = Callback::EditorCompositor(Box::new(
-                    move |editor: &mut Editor, compositor: &mut Compositor, mut _js| {
-                        if rows.is_empty() {
-                            editor.set_status("当前帧没有可显示的变量");
-                            return;
-                        }
-                        // **自己算列宽**拼一行（不用多列）：picker 的多列在窄终端会把
-                        // 表头折成 `…`（列宽 = 数据宽度），反而更乱。
-                        // 名字（非 Locals 时带作用域前缀）/ 值 / 类型 三段等宽对齐。
-                        let name_of = |r: &VarRow| -> String {
-                            if r.scope.eq_ignore_ascii_case("locals") {
-                                r.name.clone()
-                            } else {
-                                format!("{}.{}", r.scope, r.name)
-                            }
-                        };
-                        // 先按**全表最长**算出两列宽度，再把每行排版好塞进 `label`
-                        // （`PickerColumn` 的格式化函数是 fn 指针，拿不到外部变量）
-                        let mut w_name = 4usize;
-                        let mut w_value = 5usize;
-                        for r in &rows {
-                            w_name = w_name.max(name_of(r).chars().count());
-                            w_value = w_value.max(r.value.chars().count().min(40));
-                        }
-                        let w_name = w_name.min(28);
-                        let w_value = w_value.min(40);
-                        for r in &mut rows {
-                            let ty = if r.ty.is_empty() {
-                                "-".to_string()
-                            } else {
-                                r.ty.clone()
-                            };
-                            r.label = format!(
-                                "{}  {}  {}",
-                                pad_display(&name_of(r), w_name),
-                                pad_display(&r.value, w_value),
-                                ty
+                    move |editor: &mut Editor, _compositor: &mut Compositor, mut _js| match fetched
+                    {
+                        Ok(mut ui) => {
+                            let text = render_variables_ui(&mut ui);
+                            debug_ui::set_variables_ui(editor, ui);
+                            debug_ui::open_debug_view(
+                                editor,
+                                debug_ui::VARIABLES_KEY,
+                                debug_ui::VARIABLES_TITLE,
+                                &text,
+                                focus,
                             );
                         }
-                        let columns = [ui::PickerColumn::new("变量", |r: &VarRow, _| {
-                            r.label.as_str().into()
-                        })];
-                        let picker = Picker::new(columns, 0, rows, (), |cx, row, _action| {
-                            // Enter = 复制值（与面板里 `y` 同款行为：`"` + 系统剪贴板），
-                            // 列表留在原地好继续看其它行。Esc 不会走到这里（不触发回调）。
-                            let val = row.value.clone();
-                            let _ = cx.editor.registers.write('"', vec![val.clone()]);
-                            let _ = cx.editor.registers.write('+', vec![val.clone()]);
-                            cx.editor
-                                .set_status(format!("已复制 {} = {}", row.name, val));
-                        })
-                        .with_title("dap variables");
-                        // `overlaid`：做成**浮层**（与配置 picker 同一种观感），
-                        // 而不是塞满整个编辑器区域的面板。
-                        compositor.replace_or_push("dap-variables", overlaid(picker));
+                        Err(err) => editor.set_error(format!("debug-variables: {err}")),
                     },
                 ));
                 Ok(call)
@@ -357,37 +293,204 @@ fn dispatch_one(editor: &mut Editor, jobs: &mut Jobs, intent: DapIntent) {
     }
 }
 
-/// 按**显示宽度**截断并补齐到 `w` 列（CJK 算 2 列；超出用 `…`）。
-fn pad_display(s: &str, w: usize) -> String {
-    use helix_core::unicode::width::UnicodeWidthStr;
-    let mut out = String::new();
-    let mut used = 0usize;
-    let mut truncated = false;
-    for ch in s.chars() {
-        let cw = ch.to_string().width();
-        if used + cw > w {
-            truncated = true;
-            break;
+fn collect_variables<'a>(
+    handle: &'a helix_dap::DapHandle,
+    reference: usize,
+    depth: usize,
+    parent_path: &'a str,
+    expanded: &'a HashSet<String>,
+    nodes: &'a mut Vec<VarNode>,
+) -> futures_util::future::BoxFuture<'a, helix_dap::Result<()>> {
+    Box::pin(async move {
+        let vars = handle.variables(reference).await?;
+        for var in vars {
+            let path = format!("{parent_path}/{}", var.name);
+            let has_children = var.variables_reference > 0;
+            let is_expanded = has_children && expanded.contains(&path);
+            nodes.push(VarNode {
+                name: var.name.clone(),
+                value: var.value,
+                ty: var.ty.unwrap_or_default(),
+                variables_reference: var.variables_reference,
+                parent_ref: Some(reference),
+                parent_name: Some(var.name.clone()),
+                path: path.clone(),
+                depth,
+                kind: VarKind::Variable,
+                has_children,
+                expanded: is_expanded,
+            });
+            if is_expanded && depth < 4 && var.variables_reference > 0 {
+                collect_variables(
+                    handle,
+                    var.variables_reference,
+                    depth + 1,
+                    &path,
+                    expanded,
+                    nodes,
+                )
+                .await?;
+            }
         }
-        out.push(ch);
-        used += cw;
-    }
-    if truncated {
-        out.push('…');
-        used += 1;
-    }
-    out.push_str(&" ".repeat(w.saturating_sub(used)));
-    out
+        Ok(())
+    })
 }
 
-/// `v` 弹层（`:debug-variables`）里的一行：作用域 + 变量。
-struct VarRow {
-    scope: String,
-    name: String,
-    ty: String,
-    value: String,
-    /// 排版好的整行（名字 / 值 / 类型，列宽在拿到全部数据后算）
-    label: String,
+async fn fetch_variables_ui(
+    handle: &helix_dap::DapHandle,
+    frame_id: usize,
+    expanded: HashSet<String>,
+    watches: Vec<String>,
+) -> Result<DebugVariablesUi, String> {
+    let scopes = handle
+        .scopes(frame_id)
+        .await
+        .map_err(|e| format!("scopes 失败: {e}"))?;
+    let mut nodes = Vec::new();
+    for scope in scopes {
+        if scope.name.eq_ignore_ascii_case("registers") {
+            continue;
+        }
+        let scope_path = format!("scope:{}", scope.name);
+        nodes.push(VarNode {
+            name: scope.name.clone(),
+            value: String::new(),
+            ty: String::new(),
+            variables_reference: scope.variables_reference,
+            parent_ref: None,
+            parent_name: None,
+            path: scope_path.clone(),
+            depth: 0,
+            kind: VarKind::Scope,
+            has_children: true,
+            expanded: true,
+        });
+        if let Err(err) = collect_variables(
+            handle,
+            scope.variables_reference,
+            1,
+            &scope_path,
+            &expanded,
+            &mut nodes,
+        )
+        .await
+        {
+            nodes.push(VarNode {
+                name: "<error>".to_string(),
+                value: format!("{err}"),
+                ty: String::new(),
+                variables_reference: 0,
+                parent_ref: Some(scope.variables_reference),
+                parent_name: None,
+                path: format!("{scope_path}/<error>"),
+                depth: 1,
+                kind: VarKind::Variable,
+                has_children: false,
+                expanded: false,
+            });
+        }
+    }
+    for expr in watches {
+        let path = format!("watch:{expr}");
+        let result = handle
+            .request::<dap::requests::Evaluate>(dap::requests::EvaluateArguments {
+                expression: expr.clone(),
+                frame_id: Some(frame_id),
+                context: None,
+                format: None,
+            })
+            .await;
+        let node = match result {
+            Ok(resp) => VarNode {
+                name: expr,
+                value: resp.result,
+                ty: resp.ty.unwrap_or_default(),
+                variables_reference: resp.variables_reference,
+                parent_ref: None,
+                parent_name: None,
+                path,
+                depth: 0,
+                kind: VarKind::Watch,
+                has_children: false,
+                expanded: false,
+            },
+            Err(err) => VarNode {
+                name: expr,
+                value: format!("<error: {err}>"),
+                ty: String::new(),
+                variables_reference: 0,
+                parent_ref: None,
+                parent_name: None,
+                path,
+                depth: 0,
+                kind: VarKind::Watch,
+                has_children: false,
+                expanded: false,
+            },
+        };
+        nodes.push(node);
+    }
+    Ok(DebugVariablesUi {
+        nodes,
+        line_nodes: Vec::new(),
+        expanded,
+        frame_id: Some(frame_id),
+    })
+}
+
+fn render_variables_ui(ui: &mut DebugVariablesUi) -> String {
+    let mut lines: Vec<(String, Option<usize>)> = Vec::new();
+    lines.push(("Debug Variables (read-only)".to_string(), None));
+    lines.push((String::new(), None));
+    if ui.nodes.is_empty() {
+        lines.push(("(no variables)".to_string(), None));
+    }
+    for (idx, node) in ui.nodes.iter().enumerate() {
+        let line = match node.kind {
+            VarKind::Scope => format!("▾ {}", node.name),
+            VarKind::Variable => {
+                let mark = if node.has_children {
+                    if node.expanded {
+                        "▾"
+                    } else {
+                        "▸"
+                    }
+                } else {
+                    " "
+                };
+                let ty = if node.ty.is_empty() {
+                    String::new()
+                } else {
+                    format!(" :{}", node.ty)
+                };
+                format!(
+                    "{}{} {} = {}{}",
+                    "  ".repeat(node.depth),
+                    mark,
+                    node.name,
+                    node.value,
+                    ty
+                )
+            }
+            VarKind::Watch => {
+                let ty = if node.ty.is_empty() {
+                    String::new()
+                } else {
+                    format!(" :{}", node.ty)
+                };
+                format!("⌚ {} = {}{}", node.name, node.value, ty)
+            }
+        };
+        lines.push((line, Some(idx)));
+    }
+    let mut text = String::new();
+    ui.line_nodes.clear();
+    for (line, node) in lines {
+        text.push_str(&line);
+        text.push('\n');
+        ui.line_nodes.push(node);
+    }
+    text
 }
 
 // -- DAP
@@ -766,24 +869,6 @@ struct LaunchEntry {
     cfg: dap_config::LaunchConfig,
 }
 
-/// 工作区切换失败时的提示：区分“没有调试工作区”和“有工作区但当前没有可用的编辑器 view”。
-pub(crate) fn set_workspace_switch_error(editor: &mut Editor, compositor: &Compositor) {
-    if compositor.has_debug_workspace() {
-        editor.set_status("无法切换工作区（没有可用的编辑器 view）");
-    } else {
-        editor.set_status("没有调试工作区（先 :debug-start）");
-    }
-}
-
-/// `space G w`：在 user / debug 工作区之间切换。
-pub fn debug_workspace_toggle(_cx: &mut Context) {
-    crate::job::dispatch_blocking(move |editor, compositor, js| {
-        if !compositor.toggle_debug_workspace(editor, js) {
-            set_workspace_switch_error(editor, compositor);
-        }
-    });
-}
-
 pub fn dap_launch(cx: &mut Context) {
     if let Some(layer) = launch_picker(cx.editor) {
         cx.push_layer(layer);
@@ -814,7 +899,7 @@ fn launch_picker(editor: &mut Editor) -> Option<Box<dyn compositor::Component>> 
     let entries: Vec<LaunchEntry> = configs
         .into_iter()
         .map(|cfg| {
-            // 只有显式 externalTerminal 才依赖外部终端；integratedTerminal 走 dapui
+            // 只有显式 externalTerminal 才依赖外部终端；integratedTerminal 走外部终端兜底
             // 内嵌 pty，不再因为没配 `[editor] terminal` 标警告。
             let needs_terminal = cfg
                 .args
@@ -1345,7 +1430,7 @@ pub fn dap_start_or_continue(cx: &mut Context) {
 
 /// 跑一次构建（**不阻塞 UI**：整段丢给 job，回主线程后再把输出与结果一次性落地）。
 ///
-/// 输出走 `dap-output` 事件（`category: "build"`）⇒ dapui 的 Output tab 直接显示，
+/// 输出走 `dap-output` 事件（`category: "build"`）⇒ 核心 Output 日志/命令直接显示，
 /// 不需要新事件、也不需要新面板。
 pub fn dap_build_run(
     editor: &mut Editor,
@@ -1459,7 +1544,7 @@ pub fn dap_build_run(
                         }
                     } else {
                         editor.set_error(format!(
-                            "{}；先看 Output（:dapui-output）",
+                            "{}；先看 Output（:debug-output）",
                             build_failure_text(&build, status)
                         ));
                     }
@@ -1805,7 +1890,7 @@ pub fn dap_restart(cx: &mut Context) {
         dap::ConnectionType::Attach => "attach",
     };
     // 旧会话先留 handle：新会话起来之后再收尸，避免 terminate 的 terminated 事件抢在
-    // 新会话的 stopped 之前把 dapui 的装饰清掉（插件侧也已按会话 id 过滤）。
+    // 新会话的 stopped 之前清理旧的调试视图状态。
     let old = cx
         .editor
         .debug_adapters
@@ -2514,9 +2599,10 @@ pub fn dap_variables(cx: &mut Context) {
         }
     };
 
-    cx.editor
-        .dap_intents
-        .push(DapIntent::Variables { frame_id });
+    cx.editor.dap_intents.push(DapIntent::Variables {
+        frame_id,
+        focus: true,
+    });
 }
 
 /// 切换活动调试会话（多会话时才有意义）。
@@ -2568,7 +2654,7 @@ pub fn dap_sessions(cx: &mut Context) {
 pub fn dap_terminate(cx: &mut Context) {
     cx.editor.set_status("Terminating debug session...");
     // 我们**主动**结束会话时，adapter 未必再回 `terminated` 事件（有的直接断连接）。
-    // 所以这里自己发一条 `dap-terminated`：dapui 据此收面板、清只读/视角/标记，
+    // 所以这里自己发一条 `dap-terminated`：核心据此收起旧会话状态，
     // 核心据此关掉"本次会话打开的文档"。早先漏了 ⇒ 按 `T` 之后面板/多余 buffer 一直留着。
     // 注意顺序：`debugger!` 会拿走 `&mut`，所有只读查询都要在它之前做完。
     let active = cx.editor.debug_adapters.active_id();
@@ -2666,12 +2752,15 @@ fn teardown_session(editor: &mut Editor, id: Option<DebugAdapterId>) {
 pub fn dap_enable_exceptions(cx: &mut Context) {
     let debugger = debugger!(cx.editor);
 
-    let filters = match &debugger.capabilities().exception_breakpoint_filters {
+    let filters: Vec<String> = match &debugger.capabilities().exception_breakpoint_filters {
         Some(filters) => filters.iter().map(|f| f.filter.clone()).collect(),
         None => return,
     };
 
-    let request = debugger.set_exception_breakpoints(filters);
+    let request = debugger.set_exception_breakpoints(filters.clone());
+    if let Some(debugger) = cx.editor.debug_adapters.get_active_client_mut() {
+        debugger.exception_filters = filters;
+    }
 
     dap_callback(
         cx.jobs,
@@ -2686,6 +2775,9 @@ pub fn dap_disable_exceptions(cx: &mut Context) {
     let debugger = debugger!(cx.editor);
 
     let request = debugger.set_exception_breakpoints(Vec::new());
+    if let Some(debugger) = cx.editor.debug_adapters.get_active_client_mut() {
+        debugger.exception_filters.clear();
+    }
 
     dap_callback(
         cx.jobs,
@@ -3269,9 +3361,9 @@ fn thread_id_from(n: i64) -> Option<helix_dap::ThreadId> {
     serde_json::from_value(json!(n)).ok()
 }
 
-/// dapui 不可用时保留旧行为：用 `[editor] terminal` 起外部终端并回复 adapter。
+/// 用 `[editor] terminal` 起外部终端并回复 adapter。
 ///
-/// 这条路径只在没有 dapui 事件处理器时调用；仍必须回复，否则 adapter 会等
+/// 仍必须回复，否则 adapter 会等
 /// `runInTerminal` 到 20s 超时后被 cancel。
 pub fn fallback_run_in_terminal(editor: &mut Editor, request: DapTerminalRequest) {
     let terminal = editor.config().terminal.clone();
@@ -3334,19 +3426,10 @@ pub fn dispatch_dap_request(
             }
         };
 
-    // 回复 dapui 已经启动的 `runInTerminal`。参数来自插件的事件回调，不是用户输入；
-    // 仍然只按 public id 找会话，不信任任意 slotmap id。
+    // 回复 `runInTerminal`（外部扩展调用；只按 public id 找会话，不信任任意 slotmap id）。
     if kind == "reply_run_in_terminal" {
         let public = params.get("id").and_then(|v| v.as_u64());
         let seq = params.get("seq").and_then(|v| v.as_u64());
-        // 超时兜底可能已经回过 adapter；迟到的插件回复直接忽略，避免一个
-        // `runInTerminal` 收到两份响应。
-        if let (Some(public), Some(seq)) = (public, seq) {
-            if editor.dap_terminal_pending.remove(&(public, seq)).is_none() {
-                resolve_here(&session_host, id, DapOutcome::unit());
-                return;
-            }
-        }
         let reply = match (public, seq) {
             (Some(public), Some(seq)) => match editor.debug_adapters.by_public_id(public) {
                 Some(session) => match editor.debug_adapters.get_client(session) {
@@ -3409,7 +3492,7 @@ pub fn dispatch_dap_request(
         return;
     }
 
-    // 切换活动栈帧：同样是纯本地状态（dapui 的 Enter-on-frame 用）。
+    // 切换活动栈帧：同样是纯本地状态（栈帧 Picker 使用）。
     if kind == "switch_frame" {
         let frame = params.get("frame").and_then(|v| v.as_u64());
         let outcome = match frame {
@@ -3440,7 +3523,7 @@ pub fn dispatch_dap_request(
     }
 
     // 断点三件套只改**本地**断点表 ⇒ 没有会话也要能改：先打点、后启动是常态，
-    // 而且 `:dapui-breakpoints` 里的 d/c/l 在手写配置阶段最常用。
+    // 而且断点管理与条件/日志编辑在启动前很常用。
     // 有会话就顺带推给 adapter；没会话留给 `initialized` 事件全量重放
     // （`DapIntent::SyncBreakpoints` 已经这么处理了）。
     let local_only = matches!(
@@ -4403,6 +4486,767 @@ fn dispatch_dap_start(
 // 用户的原话就是"完全找不到怎么进入"。这里把常用的几个接成 typed 命令，
 // 实现一律走 `DapIntent`（与键位路径完全同一条代码）。
 
+// ============================ 核心调试视图命令 ============================
+
+fn open_path_at_line(editor: &mut Editor, path: &std::path::Path, line: usize) -> bool {
+    if let Err(err) = editor.open(path, helix_view::editor::Action::Replace) {
+        editor.set_error(format!("无法打开 {}: {err}", path.display()));
+        return false;
+    }
+    let (view, doc) = current!(editor);
+    let last = doc.text().len_lines().saturating_sub(1);
+    let pos = doc.text().line_to_char(line.min(last));
+    doc.set_selection(view.id, Selection::point(pos));
+    true
+}
+
+fn active_debug_handle(
+    editor: &Editor,
+) -> Result<(helix_dap::DapHandle, Option<usize>, u64), String> {
+    let client = editor
+        .debug_adapters
+        .get_active_client()
+        .ok_or_else(|| "没有活动调试会话（先 :debug-start）".to_string())?;
+    let public = editor
+        .debug_adapters
+        .active_id()
+        .and_then(|id| editor.debug_adapters.public_id(id))
+        .unwrap_or(0);
+    Ok((
+        client.handle(),
+        client.current_stack_frame().map(|f| f.id),
+        public,
+    ))
+}
+
+fn refresh_variables_intent(editor: &mut Editor, focus: bool) -> bool {
+    let Some(client) = editor.debug_adapters.get_active_client() else {
+        editor.set_error("没有活动调试会话（先 :debug-start）");
+        return false;
+    };
+    let Some(frame_id) = client.current_stack_frame().map(|f| f.id) else {
+        editor.set_status("Cannot access variables while target is running.");
+        return false;
+    };
+    editor
+        .dap_intents
+        .push(DapIntent::Variables { frame_id, focus });
+    true
+}
+
+/// `:debug-output`
+pub fn debug_output_open(editor: &mut Editor) {
+    if debug_ui::refresh_output(editor, true).is_none() {
+        editor.set_error("无法打开调试输出 buffer");
+    }
+}
+
+/// `:debug-output-clear`
+pub fn debug_output_clear(editor: &mut Editor) {
+    editor.debug_output.clear();
+    debug_ui::refresh_output(editor, false);
+    editor.set_status("调试输出已清空");
+}
+
+/// `:debug-breakpoints`：picker 列出全部断点，Enter 跳转。
+pub fn debug_breakpoints_picker(cx: &mut crate::compositor::Context) {
+    let job = Box::pin(async move {
+        let call: Callback = Callback::EditorCompositor(Box::new(
+            |editor: &mut Editor, compositor: &mut Compositor, _js| {
+                let items: Vec<(PathBuf, usize, String)> = editor
+                    .breakpoints
+                    .list(None)
+                    .into_iter()
+                    .map(|(path, bp)| {
+                        let mut extra = String::new();
+                        if let Some(cond) = &bp.condition {
+                            extra.push_str(&format!(" cond:{cond}"));
+                        }
+                        if let Some(log) = &bp.log_message {
+                            extra.push_str(&format!(" log:{log}"));
+                        }
+                        if !bp.verified {
+                            extra.push_str(" (unverified)");
+                        }
+                        let mark = if bp.enabled { "●" } else { "◯" };
+                        (
+                            path.to_path_buf(),
+                            bp.line,
+                            format!(
+                                "{mark} {}:{} {}{}",
+                                path.display(),
+                                bp.line + 1,
+                                bp.message.clone().unwrap_or_default(),
+                                extra
+                            ),
+                        )
+                    })
+                    .collect();
+                if items.is_empty() {
+                    editor.set_status("没有断点");
+                    return;
+                }
+                let columns = [ui::PickerColumn::new(
+                    "breakpoints",
+                    |item: &(PathBuf, usize, String), _| item.2.as_str().into(),
+                )];
+                let picker = Picker::new(columns, 0, items, (), move |cx, item, _action| {
+                    let (path, line, _) = item;
+                    open_path_at_line(cx.editor, path, *line);
+                })
+                .with_title("debug breakpoints");
+                compositor.push(Box::new(picker));
+            },
+        ));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+}
+
+/// `:debug-exception-filters`：picker 切换异常过滤器。
+pub fn debug_exception_filters_picker(cx: &mut crate::compositor::Context) {
+    let Some(client) = cx.editor.debug_adapters.get_active_client() else {
+        cx.editor.set_error("没有活动调试会话（先 :debug-start）");
+        return;
+    };
+    let filters: Vec<(String, String, bool, bool)> = client
+        .caps
+        .as_ref()
+        .and_then(|c| c.exception_breakpoint_filters.as_ref())
+        .map(|list| {
+            list.iter()
+                .map(|f| {
+                    let enabled = client.exception_filters.contains(&f.filter);
+                    (
+                        f.filter.clone(),
+                        f.label.clone(),
+                        f.supports_condition.unwrap_or(false),
+                        enabled,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if filters.is_empty() {
+        cx.editor.set_status("这个 adapter 没有异常过滤器");
+        return;
+    }
+    let job = Box::pin(async move {
+        let call: Callback = Callback::EditorCompositor(Box::new(
+            move |_editor: &mut Editor, compositor: &mut Compositor, _js| {
+                let items: Vec<(String, String, bool)> = filters
+                    .into_iter()
+                    .map(|(filter, label, _cond, enabled)| {
+                        let mark = if enabled { "[x]" } else { "[ ]" };
+                        (filter, format!("{mark} {label}"), enabled)
+                    })
+                    .collect();
+                let columns = [ui::PickerColumn::new(
+                    "exception filter",
+                    |item: &(String, String, bool), _| item.1.as_str().into(),
+                )];
+                let picker = Picker::new(columns, 0, items, (), move |cx, item, _action| {
+                    let filter = item.0.clone();
+                    let Some(client) = cx.editor.debug_adapters.get_active_client_mut() else {
+                        cx.editor.set_error("没有活动调试会话");
+                        return;
+                    };
+                    if let Some(pos) = client.exception_filters.iter().position(|f| *f == filter) {
+                        client.exception_filters.remove(pos);
+                    } else {
+                        client.exception_filters.push(filter);
+                    }
+                    let active = client.exception_filters.clone();
+                    cx.editor.dap_intents.push(DapIntent::Request {
+                        kind: "set_exception_breakpoints".to_string(),
+                        params: json!({ "filters": active }),
+                    });
+                    cx.editor.set_status(format!(
+                        "异常过滤器: {}",
+                        if active.is_empty() {
+                            "(none)".into()
+                        } else {
+                            active.join(", ")
+                        }
+                    ));
+                })
+                .with_title("debug exception filters");
+                compositor.push(Box::new(picker));
+            },
+        ));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+}
+
+/// `:debug-eval [expr]`：无参数时打开提示符（预填选区/光标词）。
+pub fn eval_expression(cx: &mut crate::compositor::Context, expr: String) {
+    if expr.trim().is_empty() {
+        cx.editor.set_error("debug-eval: 需要一个表达式");
+        return;
+    }
+    let (handle, frame_id, session) = match active_debug_handle(cx.editor) {
+        Ok(v) => v,
+        Err(err) => {
+            cx.editor.set_error(err);
+            return;
+        }
+    };
+    let job = Box::pin(async move {
+        let result = handle
+            .request::<dap::requests::Evaluate>(dap::requests::EvaluateArguments {
+                expression: expr.clone(),
+                frame_id,
+                context: None,
+                format: None,
+            })
+            .await;
+        let call: Callback = Callback::EditorCompositor(Box::new(
+            move |editor: &mut Editor, _compositor: &mut Compositor, _js| match result {
+                Ok(resp) => {
+                    let ty = resp
+                        .ty
+                        .filter(|t| !t.is_empty())
+                        .map(|t| format!(" :{t}"))
+                        .unwrap_or_default();
+                    let line = format!("{expr} = {}{ty}", resp.result);
+                    editor.push_debug_output(session, "eval", &line);
+                    debug_ui::refresh_output(editor, false);
+                    editor.set_status(line);
+                }
+                Err(err) => editor.set_error(format!("debug-eval 失败: {err}")),
+            },
+        ));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+}
+
+pub fn eval_prompt(cx: &mut crate::compositor::Context) {
+    let prefill = selected_expression(cx.editor).unwrap_or_default();
+    let job = Box::pin(async move {
+        let call: Callback = Callback::EditorCompositor(Box::new(
+            move |editor: &mut Editor, compositor: &mut Compositor, _js| {
+                let mut prompt = Prompt::new(
+                    "debug-eval:".into(),
+                    None,
+                    ui::completers::none,
+                    move |cx, input: &str, event: PromptEvent| {
+                        if event == PromptEvent::Validate {
+                            eval_expression(cx, input.to_string());
+                        }
+                    },
+                );
+                if !prefill.is_empty() {
+                    prompt.insert_str(&prefill, editor);
+                }
+                compositor.push(Box::new(prompt));
+            },
+        ));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+}
+
+fn selected_expression(editor: &mut Editor) -> Option<String> {
+    let selected = {
+        let (view, doc) = current!(editor);
+        let sel = doc.selection(view.id).primary();
+        doc.text().slice(sel.from()..sel.to()).to_string()
+    };
+    let trimmed = selected.trim();
+    if !trimmed.is_empty() {
+        return Some(trimmed.to_string());
+    }
+    word_under_cursor(editor)
+}
+
+/// `:debug-add-watch [expr]`
+pub fn add_watch(cx: &mut crate::compositor::Context, expr: Option<String>) {
+    let expr = match expr {
+        Some(expr) if !expr.trim().is_empty() => expr,
+        _ => match selected_expression(cx.editor) {
+            Some(e) => e,
+            None => {
+                cx.editor
+                    .set_error("debug-add-watch: 需要表达式或光标下的词");
+                return;
+            }
+        },
+    };
+    if !cx.editor.debug_watches.contains(&expr) {
+        cx.editor.debug_watches.push(expr.clone());
+    }
+    let focus = cx.editor.debug_variables_doc.is_none();
+    if !refresh_variables_intent(cx.editor, focus) {
+        return;
+    }
+    cx.editor.set_status(format!("Watch: {expr}"));
+}
+
+/// `:debug-clear-watches`
+pub fn clear_watches(cx: &mut crate::compositor::Context) {
+    cx.editor.debug_watches.clear();
+    if cx.editor.debug_variables_doc.is_some() {
+        refresh_variables_intent(cx.editor, false);
+    }
+    cx.editor.set_status("Watches 已清空");
+}
+
+/// `:debug-copy-value`：复制当前变量行 / 选区的值。
+pub fn copy_value(cx: &mut crate::compositor::Context) {
+    let value = if let Some(node) = debug_ui::node_at_cursor(cx.editor) {
+        node.value
+    } else {
+        let selected = {
+            let (view, doc) = current_ref!(cx.editor);
+            let sel = doc.selection(view.id).primary();
+            doc.text().slice(sel.from()..sel.to()).to_string()
+        };
+        if selected.trim().is_empty() {
+            cx.editor
+                .set_error("debug-copy-value: 光标不在变量行且没有选区");
+            return;
+        }
+        selected
+    };
+    let _ = cx.editor.registers.write('"', vec![value.clone()]);
+    let _ = cx.editor.registers.write('+', vec![value.clone()]);
+    cx.editor.set_status(format!("已复制: {value}"));
+}
+
+/// `:debug-set-value <value>`
+pub fn set_value(cx: &mut crate::compositor::Context, value: String) {
+    let Some(node) = debug_ui::node_at_cursor(cx.editor) else {
+        cx.editor.set_error("debug-set-value: 光标不在变量/监视行");
+        return;
+    };
+    let (handle, frame_id, _) = match active_debug_handle(cx.editor) {
+        Ok(v) => v,
+        Err(err) => {
+            cx.editor.set_error(err);
+            return;
+        }
+    };
+    let job = Box::pin(async move {
+        let result = match node.kind {
+            VarKind::Watch => handle
+                .set_expression(node.name.clone(), value.clone(), frame_id)
+                .await
+                .map(|r| r.value),
+            VarKind::Variable => match (node.parent_ref, node.parent_name.clone()) {
+                (Some(reference), Some(name)) => handle
+                    .set_variable(reference, name, value.clone())
+                    .await
+                    .map(|r| r.value),
+                _ => Err(helix_dap::Error::Other(anyhow::anyhow!(
+                    "这个节点没有父引用，无法设值"
+                ))),
+            },
+            VarKind::Scope => Err(helix_dap::Error::Other(anyhow::anyhow!("作用域不能设值"))),
+        };
+        let call: Callback = Callback::EditorCompositor(Box::new(
+            move |editor: &mut Editor, _compositor: &mut Compositor, _js| match result {
+                Ok(now) => {
+                    let line = format!("{} = {now}", node.name);
+                    let session = editor
+                        .debug_adapters
+                        .active_id()
+                        .and_then(|id| editor.debug_adapters.public_id(id))
+                        .unwrap_or(0);
+                    editor.push_debug_output(session, "set", &line);
+                    debug_ui::refresh_output(editor, false);
+                    editor.set_status(format!("已设值: {line}"));
+                    refresh_variables_intent(editor, false);
+                }
+                Err(err) => editor.set_error(format!("debug-set-value 失败: {err}")),
+            },
+        ));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+}
+
+/// `:debug-expand` / `:debug-collapse`
+pub fn set_expanded(cx: &mut crate::compositor::Context, expand: bool) {
+    let Some(node) = debug_ui::node_at_cursor(cx.editor) else {
+        cx.editor.set_error("debug-expand: 光标不在变量行");
+        return;
+    };
+    if !node.has_children {
+        cx.editor.set_status("该变量没有子节点");
+        return;
+    }
+    let mut ui = debug_ui::variables_ui(cx.editor);
+    if expand {
+        ui.expanded.insert(node.path.clone());
+    } else {
+        ui.expanded.remove(&node.path);
+    }
+    debug_ui::set_variables_ui(cx.editor, ui);
+    refresh_variables_intent(cx.editor, false);
+}
+
+fn frame_instruction_pointer(editor: &Editor) -> Option<String> {
+    editor
+        .debug_adapters
+        .get_active_client()
+        .and_then(|c| c.current_stack_frame())
+        .and_then(|f| f.instruction_pointer_reference.clone())
+}
+
+fn parse_count(args: &[String], idx: usize, default: usize) -> usize {
+    args.get(idx)
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(default)
+}
+
+/// `:debug-disassemble [address]`
+pub fn disassemble(cx: &mut crate::compositor::Context, args: &[String]) {
+    let (handle, _frame_id, _) = match active_debug_handle(cx.editor) {
+        Ok(v) => v,
+        Err(err) => {
+            cx.editor.set_error(err);
+            return;
+        }
+    };
+    let address = args
+        .first()
+        .cloned()
+        .or_else(|| frame_instruction_pointer(cx.editor));
+    let Some(address) = address else {
+        cx.editor
+            .set_error("debug-disassemble: 需要地址（当前帧没有 instructionPointerReference）");
+        return;
+    };
+    let count = parse_count(args, 1, 32);
+    let job = Box::pin(async move {
+        let result = handle.disassemble(address.clone(), count, None, None).await;
+        let call: Callback = Callback::EditorCompositor(Box::new(
+            move |editor: &mut Editor, _compositor: &mut Compositor, _js| match result {
+                Ok(instructions) => {
+                    let mut text = format!("Disassembly @ {address}\n\n");
+                    for ins in instructions {
+                        let symbol = ins.symbol.unwrap_or_default();
+                        let location = ins
+                            .location
+                            .and_then(|s| s.path)
+                            .map(|p| format!(" {}", p.display()))
+                            .unwrap_or_default();
+                        text.push_str(&format!(
+                            "{}  {}{}  {}\n",
+                            ins.address, ins.instruction, location, symbol
+                        ));
+                    }
+                    debug_ui::open_debug_view(
+                        editor,
+                        debug_ui::DISASSEMBLY_KEY,
+                        debug_ui::DISASSEMBLY_TITLE,
+                        &text,
+                        true,
+                    );
+                }
+                Err(err) => editor.set_error(format!("debug-disassemble 失败: {err}")),
+            },
+        ));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+}
+
+fn decode_base64(input: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => continue,
+        } as u32;
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
+/// `:debug-memory [address] [count]`
+pub fn memory(cx: &mut crate::compositor::Context, args: &[String]) {
+    let (handle, _frame_id, _) = match active_debug_handle(cx.editor) {
+        Ok(v) => v,
+        Err(err) => {
+            cx.editor.set_error(err);
+            return;
+        }
+    };
+    let address = args
+        .first()
+        .cloned()
+        .or_else(|| frame_instruction_pointer(cx.editor));
+    let Some(address) = address else {
+        cx.editor
+            .set_error("debug-memory: 需要地址（当前帧没有 instructionPointerReference）");
+        return;
+    };
+    let count = parse_count(args, 1, 64);
+    let job = Box::pin(async move {
+        let result = handle.read_memory(address.clone(), count, None).await;
+        let call: Callback = Callback::EditorCompositor(Box::new(
+            move |editor: &mut Editor, _compositor: &mut Compositor, _js| match result {
+                Ok(resp) => {
+                    let bytes = decode_base64(&resp.data);
+                    let base = u64::from_str_radix(
+                        resp.address
+                            .trim_start_matches("0x")
+                            .trim_start_matches("0X"),
+                        16,
+                    )
+                    .ok();
+                    let mut text = format!("Memory @ {}\n\n", resp.address);
+                    for (chunk_idx, chunk) in bytes.chunks(16).enumerate() {
+                        let addr = base.map(|b| b + (chunk_idx * 16) as u64);
+                        let mut hex = String::new();
+                        for (i, byte) in chunk.iter().enumerate() {
+                            if i == 8 {
+                                hex.push(' ');
+                            }
+                            hex.push_str(&format!("{byte:02x} "));
+                        }
+                        let ascii: String = chunk
+                            .iter()
+                            .map(|b| {
+                                if (0x20..0x7f).contains(b) {
+                                    *b as char
+                                } else {
+                                    '.'
+                                }
+                            })
+                            .collect();
+                        if let Some(addr) = addr {
+                            text.push_str(&format!("{addr:016x}  {:<48}  {ascii}\n", hex));
+                        } else {
+                            text.push_str(&format!(
+                                "{:<16}  {:<48}  {ascii}\n",
+                                chunk_idx * 16,
+                                hex
+                            ));
+                        }
+                    }
+                    if let Some(n) = resp.unreadable_bytes {
+                        if n > 0 {
+                            text.push_str(&format!("\nunreadable bytes: {n}\n"));
+                        }
+                    }
+                    debug_ui::open_debug_view(
+                        editor,
+                        debug_ui::MEMORY_KEY,
+                        debug_ui::MEMORY_TITLE,
+                        &text,
+                        true,
+                    );
+                }
+                Err(err) => editor.set_error(format!("debug-memory 失败: {err}")),
+            },
+        ));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+}
+
+/// `:debug-modules` / `:debug-loaded-sources`：异步拉取后用原生 picker 展示。
+pub fn modules_picker(cx: &mut crate::compositor::Context, loaded_sources: bool) {
+    let (handle, _, _) = match active_debug_handle(cx.editor) {
+        Ok(v) => v,
+        Err(err) => {
+            cx.editor.set_error(err);
+            return;
+        }
+    };
+    let job = Box::pin(async move {
+        let items: Vec<(Option<PathBuf>, String)> = if loaded_sources {
+            match handle.loaded_sources().await {
+                Ok(sources) => sources
+                    .into_iter()
+                    .map(|s| {
+                        let path = s.path;
+                        let label = format!(
+                            "{}  {}",
+                            s.name.unwrap_or_default(),
+                            path.as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_else(|| "<no path>".into())
+                        );
+                        (path, label)
+                    })
+                    .collect(),
+                Err(err) => {
+                    let call: Callback =
+                        Callback::EditorCompositor(Box::new(move |editor, _, _| {
+                            editor.set_error(format!("debug-loaded-sources 失败: {err}"));
+                        }));
+                    return Ok(call);
+                }
+            }
+        } else {
+            match handle.modules(None, None).await {
+                Ok(modules) => modules
+                    .into_iter()
+                    .map(|m| {
+                        let path = m.path;
+                        let label = format!(
+                            "{}  {}  {}",
+                            m.name,
+                            m.version.unwrap_or_default(),
+                            path.as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default()
+                        );
+                        (path, label)
+                    })
+                    .collect(),
+                Err(err) => {
+                    let call: Callback =
+                        Callback::EditorCompositor(Box::new(move |editor, _, _| {
+                            editor.set_error(format!("debug-modules 失败: {err}"));
+                        }));
+                    return Ok(call);
+                }
+            }
+        };
+        let title = if loaded_sources {
+            "debug loaded sources"
+        } else {
+            "debug modules"
+        };
+        let call: Callback = Callback::EditorCompositor(Box::new(
+            move |editor: &mut Editor, compositor: &mut Compositor, _js| {
+                if items.is_empty() {
+                    editor.set_status("列表为空");
+                    return;
+                }
+                let columns = [ui::PickerColumn::new(
+                    "item",
+                    |item: &(Option<PathBuf>, String), _| item.1.as_str().into(),
+                )];
+                let picker = Picker::new(columns, 0, items, (), move |cx, item, _action| {
+                    if let Some(path) = &item.0 {
+                        open_path_at_line(cx.editor, path, 0);
+                    } else {
+                        cx.editor.set_status("没有本地路径");
+                    }
+                })
+                .with_title(title);
+                compositor.push(Box::new(picker));
+            },
+        ));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+}
+
+/// `:debug-exception-info`：把当前线程的异常详情写成只读 buffer。
+pub fn exception_info(cx: &mut crate::compositor::Context) {
+    let (handle, _, _) = match active_debug_handle(cx.editor) {
+        Ok(v) => v,
+        Err(err) => {
+            cx.editor.set_error(err);
+            return;
+        }
+    };
+    let Some(thread_id) = cx
+        .editor
+        .debug_adapters
+        .get_active_client()
+        .and_then(|c| c.thread_id)
+    else {
+        cx.editor
+            .set_error("debug-exception-info: 当前没有停止线程");
+        return;
+    };
+    let job = Box::pin(async move {
+        let result = handle.exception_info(thread_id).await;
+        let call: Callback = Callback::EditorCompositor(Box::new(
+            move |editor: &mut Editor, _compositor: &mut Compositor, _js| match result {
+                Ok(info) => {
+                    let mut text = String::new();
+                    text.push_str(&format!("Exception: {}\n", info.exception_id));
+                    if let Some(desc) = info.description {
+                        text.push_str(&format!("Description: {desc}\n"));
+                    }
+                    if let Some(mode) = info.break_mode {
+                        text.push_str(&format!("Break mode: {mode}\n"));
+                    }
+                    if let Some(details) = info.details {
+                        text.push_str(&format!(
+                            "Details:\n{}\n",
+                            serde_json::to_string_pretty(&details).unwrap_or_default()
+                        ));
+                    }
+                    debug_ui::open_debug_view(
+                        editor,
+                        debug_ui::EXCEPTIONS_KEY,
+                        debug_ui::EXCEPTIONS_TITLE,
+                        &text,
+                        true,
+                    );
+                }
+                Err(err) => editor.set_error(format!("debug-exception-info 失败: {err}")),
+            },
+        ));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+}
+
+/// `:debug-function-breakpoint <name>`
+pub fn function_breakpoint(cx: &mut crate::compositor::Context, name: String) {
+    if name.trim().is_empty() {
+        cx.editor.set_error("debug-function-breakpoint: 需要函数名");
+        return;
+    }
+    let (handle, _, session) = match active_debug_handle(cx.editor) {
+        Ok(v) => v,
+        Err(err) => {
+            cx.editor.set_error(err);
+            return;
+        }
+    };
+    let job = Box::pin(async move {
+        let result = handle
+            .set_function_breakpoints(vec![dap::requests::FunctionBreakpoint {
+                name: name.clone(),
+                condition: None,
+                hit_condition: None,
+            }])
+            .await;
+        let call: Callback = Callback::EditorCompositor(Box::new(
+            move |editor: &mut Editor, _compositor: &mut Compositor, _js| match result {
+                Ok(bps) => {
+                    let line = format!(
+                        "function breakpoint {name}: {} verified",
+                        bps.iter().filter(|b| b.verified).count()
+                    );
+                    editor.push_debug_output(session, "breakpoint", &line);
+                    debug_ui::refresh_output(editor, false);
+                    editor.set_status(line);
+                }
+                Err(err) => editor.set_error(format!("debug-function-breakpoint 失败: {err}")),
+            },
+        ));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+}
+
 /// `:debug-toggle-breakpoint`
 pub fn typed_toggle_breakpoint(cx: &mut crate::compositor::Context) {
     let Some((path, line)) = current_path_line(cx.editor) else {
@@ -4452,9 +5296,10 @@ pub fn typed_variables(cx: &mut crate::compositor::Context) {
             .set_error(format!("Failed to get stack frame for thread {thread_id}"));
         return;
     };
-    cx.editor
-        .dap_intents
-        .push(DapIntent::Variables { frame_id });
+    cx.editor.dap_intents.push(DapIntent::Variables {
+        frame_id,
+        focus: true,
+    });
 }
 
 /// `:debug-sessions`（多会话切换）
@@ -4725,5 +5570,78 @@ mod attach_process_tests {
         assert_eq!(list[1].name, "zeta.exe");
         assert!(list.iter().all(|p| p.pid != 999), "应跳过自身");
         assert!(list.iter().all(|p| p.cmd.is_empty()), "tasklist 没有命令行");
+    }
+}
+
+#[cfg(test)]
+mod debug_view_tests {
+    use super::*;
+
+    #[test]
+    fn renders_variables_tree_lines_and_node_map() {
+        let mut ui = DebugVariablesUi {
+            nodes: vec![
+                VarNode {
+                    name: "Locals".into(),
+                    value: String::new(),
+                    ty: String::new(),
+                    variables_reference: 1,
+                    parent_ref: None,
+                    parent_name: None,
+                    path: "scope:Locals".into(),
+                    depth: 0,
+                    kind: VarKind::Scope,
+                    has_children: true,
+                    expanded: true,
+                },
+                VarNode {
+                    name: "a".into(),
+                    value: "2".into(),
+                    ty: "i32".into(),
+                    variables_reference: 0,
+                    parent_ref: Some(1),
+                    parent_name: Some("a".into()),
+                    path: "scope:Locals/a".into(),
+                    depth: 1,
+                    kind: VarKind::Variable,
+                    has_children: false,
+                    expanded: false,
+                },
+                VarNode {
+                    name: "a + b".into(),
+                    value: "5".into(),
+                    ty: "i32".into(),
+                    variables_reference: 0,
+                    parent_ref: None,
+                    parent_name: None,
+                    path: "watch:a + b".into(),
+                    depth: 0,
+                    kind: VarKind::Watch,
+                    has_children: false,
+                    expanded: false,
+                },
+            ],
+            line_nodes: Vec::new(),
+            expanded: HashSet::new(),
+            frame_id: Some(7),
+        };
+        let text = render_variables_ui(&mut ui);
+        assert!(text.contains("Debug Variables (read-only)"), "{text}");
+        assert!(text.contains("▾ Locals"), "{text}");
+        assert!(text.contains("  a = 2 :i32"), "{text}");
+        assert!(text.contains("⌚ a + b = 5 :i32"), "{text}");
+        // 行映射与输出行一一对应；只有节点行有下标。
+        assert_eq!(ui.line_nodes.len(), text.lines().count());
+        assert!(ui.line_nodes[0].is_none());
+        assert_eq!(ui.line_nodes[2], Some(0));
+        assert_eq!(ui.line_nodes[3], Some(1));
+        assert_eq!(ui.line_nodes[4], Some(2));
+    }
+
+    #[test]
+    fn decodes_base64_for_memory_view() {
+        assert_eq!(decode_base64("aGVsbG8="), b"hello");
+        assert_eq!(decode_base64("AAEC"), vec![0, 1, 2]);
+        assert_eq!(decode_base64(""), Vec::<u8>::new());
     }
 }

@@ -258,6 +258,8 @@ pub struct Document {
     // when document was used for most-recent-used buffer picker
     pub focused_at: std::time::Instant,
 
+    /// 自定义 scratch buffer 显示名（`*debug-output*` 之类）；`None` 用默认 `[scratch]`。
+    pub scratch_name: Option<String>,
     pub readonly: bool,
     /// **强制只读**（`:read-only` / 调试态自动置位）。与 `readonly`（文件权限位）分开：
     /// 后者只影响状态栏指示，这个是真的**编辑闸门**（`apply_inner` early-return）。
@@ -821,6 +823,7 @@ impl Document {
             config,
             version_control_head: None,
             focused_at: std::time::Instant::now(),
+            scratch_name: None,
             readonly: false,
             readonly_forced: false,
             jump_labels: HashMap::new(),
@@ -2415,8 +2418,20 @@ impl Document {
     }
 
     pub fn display_name(&self) -> Cow<'_, str> {
-        self.relative_path()
-            .map_or_else(|| SCRATCH_BUFFER_NAME.into(), |path| path.to_string_lossy())
+        self.relative_path().map_or_else(
+            || {
+                self.scratch_name
+                    .as_deref()
+                    .unwrap_or(SCRATCH_BUFFER_NAME)
+                    .into()
+            },
+            |path| path.to_string_lossy(),
+        )
+    }
+
+    /// 给无路径 scratch buffer 设置显示名。
+    pub fn set_scratch_name(&mut self, name: impl Into<String>) {
+        self.scratch_name = Some(name.into());
     }
 
     // transact(Fn) ?

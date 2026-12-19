@@ -128,6 +128,7 @@ pub(crate) fn statusline_ctx() -> crate::types::StatuslineCtx {
         workspace_diagnostics_info: 0,
         workspace_diagnostics_hint: 0,
         spinner: None,
+        debug: None,
     }
 }
 

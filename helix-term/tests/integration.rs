@@ -23,7 +23,7 @@ mod test {
     mod commandline_plugin_render;
     mod commands;
     mod content;
-    mod debug_perspective;
+    mod debug_ui;
     mod filetree;
     mod folding;
     mod ibuffer;
@@ -39,7 +39,6 @@ mod test {
     mod plugin_cross_buffer;
     mod plugin_cwd;
     mod plugin_dap_config;
-    mod plugin_dapui;
     mod plugin_decorations;
     mod plugin_doc;
     mod plugin_docchange;

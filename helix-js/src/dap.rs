@@ -388,7 +388,7 @@ pub(crate) fn js_dap_threads(
 ) -> boa_engine::JsResult<JsValue> {
     // 契约是 `threads(id?: number)`（见 helix.d.ts）。`enqueue_simple` 只认对象
     // ⇒ 之前 `threads(1)` 直接抛 "argument must be an object"，
-    // dapui 的变量树按 `t` 切线程就是这么撞上的。数字与对象两种都收。
+    // 变量树按 `t` 切线程就是这么撞上的。数字与对象两种都收。
     const API: &str = "helix.dap.threads";
     let mut params = serde_json::Map::new();
     if let Some(v) = args.first() {
@@ -989,7 +989,7 @@ pub(crate) fn js_dap_set_breakpoint(
                 opts.insert(field.into(), Value::from(s));
             }
         }
-        // 早先漏了 enabled：dapui 的 Space 禁用只改了本地显示，从没真正发给 adapter。
+        // 早先漏了 enabled：面板的 Space 禁用只改了本地显示，从没真正发给 adapter。
         let enabled = obj.get(JsString::from("enabled"), ctx)?;
         if !enabled.is_null_or_undefined() {
             let b: bool = enabled
@@ -1269,7 +1269,7 @@ pub fn has_pending_requests(st: &crate::host::HostState) -> bool {
 
 /// `reply_run_in_terminal(id, seq, { process_id?, shell_process_id?, error? })`
 ///
-/// dapui 收到 `dap-run-in-terminal` 后，用内嵌终端 spawn 完再回 adapter。
+/// 外部扩展可在收到终端请求后回复 adapter。
 pub(crate) fn js_dap_reply_run_in_terminal(
     _: &JsValue,
     args: &[JsValue],

@@ -831,7 +831,6 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
                                     .and_then(Value::as_str)
                                     .map(str::to_string),
                                 embed: action.get("embed").and_then(Value::as_u64),
-                                top: action.get("top").and_then(Value::as_u64).unwrap_or(0) as u16,
                             },
                         ))
                     }
@@ -2761,7 +2760,6 @@ mod tests {
         for name in [
             "arsenal",
             "commandline",
-            "dapui",
             "dashboard",
             "filetree",
             "picker",

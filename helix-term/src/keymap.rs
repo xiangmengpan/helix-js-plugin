@@ -994,7 +994,7 @@ impl Default for Keymaps {
 /// 运行时普通模式 keymap 的快照（`Application` 建 Keymaps 时写入）。
 ///
 /// `:keys` 需要"用户覆盖后的表"，但它只有 `&mut Editor`，拿不到 `EditorView::keymaps`
-/// ⇒ 学 `debug_keymap()` 那套：配置加载后把合并结果存一份全局。
+/// ⇒ 学运行时键表同一套做法：配置加载后把合并结果存一份全局。
 static RUNTIME_KEYMAPS: std::sync::OnceLock<
     std::sync::RwLock<std::collections::HashMap<Mode, std::sync::Arc<KeyTrie>>>,
 > = std::sync::OnceLock::new();
@@ -1663,7 +1663,7 @@ mod reverse_macro_tests {
     #[test]
     fn reverse_map_includes_macros() {
         use std::str::FromStr;
-        let cmd = crate::commands::MappableCommand::from_str("@:dapui-focus tree<ret>").unwrap();
+        let cmd = crate::commands::MappableCommand::from_str("@:debug-variables<ret>").unwrap();
         let k: helix_view::input::KeyEvent = "A-1".parse().unwrap();
         let trie = KeyTrie::Node(KeyTrieNode::new(
             "test",
@@ -1673,7 +1673,7 @@ mod reverse_macro_tests {
         let _ = Mode::Normal;
         let hit = rev
             .iter()
-            .find(|(name, _)| name.contains("dapui-focus"))
+            .find(|(name, _)| name.contains("debug-variables"))
             .map(|(name, _)| name.clone());
         assert!(
             hit.is_some(),

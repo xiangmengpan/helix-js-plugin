@@ -38,7 +38,7 @@ pub(crate) const EVENT_WHITELIST: [&str; 43] = [
     "content-blur",
     "pane-content-change",
     "layout-change",
-    "workspace-change", // user/debug 工作区切换（dapui 据此应用/暂停调试布局）
+    "workspace-change", // 旧双工作区事件（保留事件名，核心不再触发调试切换）
     "startup", // 启动完成（发在 application.rs 的初始文件处理之后；由插件自行判断“是否空白无名 buffer”）
     "dap-session",
     "dap-stopped",
@@ -575,12 +575,10 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         let builtin_root =
             crate::state::is_builtin_root_in(crate::host::host_state(ctx), &entry.root);
         let effective = entry.manifest.effective_runtime(builtin_root);
-        // dapui is explicitly excluded from this redesign (to be deleted) and
-        // library plugins must be evaluated in the caller realm for synchronous
+        // Library plugins must be evaluated in the caller realm for synchronous
         // exports; every other manifest-backed builtin runs on the protocol
         // runtime (inprocess builtins, process third-party).
         let protocol_route = !entry.manifest.library
-            && entry.manifest.name != "dapui"
             && (effective == helix_protocol::RuntimeKind::Process
                 || builtin_root
                 || entry.root.as_os_str().is_empty());

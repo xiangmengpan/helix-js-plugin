@@ -320,7 +320,6 @@ impl PluginWorker {
                     "at": req.at,
                     "owner": req.owner,
                     "embed": req.embed,
-                    "top": req.top,
                 })),
                 helix_js::UiRequest::TermShow(req) => actions.push(json!({
                     "kind": "term_show",
@@ -1482,6 +1481,7 @@ fn statusline_ctx_from_value(value: &Value) -> helix_js::StatuslineCtx {
         workspace_diagnostics_info: count("workspace_diagnostics_info"),
         workspace_diagnostics_hint: count("workspace_diagnostics_hint"),
         spinner: text("spinner"),
+        debug: text("debug"),
     }
 }
 

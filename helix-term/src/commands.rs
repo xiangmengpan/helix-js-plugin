@@ -735,7 +735,10 @@ impl MappableCommand {
         dap_switch_thread, "Switch current thread",
         dap_switch_stack_frame, "Switch stack frame",
         dap_sessions, "Switch debug session",
-        debug_workspace_toggle, "Toggle debug/user workspace",
+        dap_breakpoints, "List debug breakpoints",
+        dap_output, "Open debug output buffer",
+        dap_exception_filters, "Toggle debug exception filters",
+        dap_eval_prompt, "Evaluate debug expression (prompt)",
         dap_enable_exceptions, "Enable exception breakpoints",
         dap_disable_exceptions, "Disable exception breakpoints",
         shell_pipe, "Pipe selections through shell command",
@@ -884,6 +887,40 @@ fn dap_run_to_cursor_key(cx: &mut Context) {
 /// 键位入口：`K` = 光标下标识符求值。
 fn dap_eval_under_cursor_key(cx: &mut Context) {
     crate::commands::dap::dap_eval_under_cursor(cx);
+}
+
+fn dap_breakpoints(cx: &mut Context) {
+    let mut c = crate::compositor::Context {
+        editor: cx.editor,
+        scroll: None,
+        jobs: cx.jobs,
+        js: cx.js.as_deref_mut(),
+    };
+    crate::commands::dap::debug_breakpoints_picker(&mut c);
+}
+
+fn dap_output(cx: &mut Context) {
+    crate::commands::dap::debug_output_open(cx.editor);
+}
+
+fn dap_exception_filters(cx: &mut Context) {
+    let mut c = crate::compositor::Context {
+        editor: cx.editor,
+        scroll: None,
+        jobs: cx.jobs,
+        js: cx.js.as_deref_mut(),
+    };
+    crate::commands::dap::debug_exception_filters_picker(&mut c);
+}
+
+fn dap_eval_prompt(cx: &mut Context) {
+    let mut c = crate::compositor::Context {
+        editor: cx.editor,
+        scroll: None,
+        jobs: cx.jobs,
+        js: cx.js.as_deref_mut(),
+    };
+    crate::commands::dap::eval_prompt(&mut c);
 }
 
 /// `:keys` 的一行。
@@ -1125,24 +1162,6 @@ fn collect_keymap_help(
                     .collect(),
             );
         }
-    } else if editor.is_debug_paused() {
-        if let Some((_title, entries)) = crate::input_router::hints(pane, true) {
-            // 编辑器聚焦时，真正生效的是普通键位；dapui 聚焦时才是调试单键。
-            // 两套都列出来（分段），避免用户只看到一张"按了没反应"的表。
-            if !editor.debug_panel_focus {
-                let mode = editor.mode();
-                let tree = crate::keymap::runtime_keymap(mode);
-                collect_normal_help(&mut items, mode, tree.as_ref());
-            }
-            push_flat_help(
-                &mut items,
-                "debug · dapui",
-                entries
-                    .into_iter()
-                    .map(|(keys, doc)| (keys, doc, None))
-                    .collect(),
-            );
-        }
     } else {
         let mode = editor.mode();
         let tree = crate::keymap::runtime_keymap(mode);
@@ -1216,7 +1235,7 @@ fn keys_help(cx: &mut Context) {
 ///
 /// 三层同源，绝不自己维护第二张表：
 /// - 平级模式在栈上 ⇒ `input_router::pane_hints`
-/// - 调试暂停 ⇒ `dap_keymap()`（含 `[keys.debug]` 覆盖）
+/// - 普通模式（不再有隐藏调试键层）
 /// - 否则 ⇒ **运行时**的普通模式 keymap（`[keys.normal]` 的覆盖也在里面），递归展开
 pub(crate) fn keys_help_buffer(editor: &mut Editor, js: Option<&mut helix_js::host::JsHost>) {
     use crate::keymap::KeyTrie;
@@ -1237,14 +1256,6 @@ pub(crate) fn keys_help_buffer(editor: &mut Editor, js: Option<&mut helix_js::ho
     if pane != crate::compositor::PaneMode::Normal {
         if let Some((title, entries)) = crate::input_router::hints(pane, editor.is_debug_paused()) {
             text.push_str(&format!("// {} 模式（Esc 退出 / 前缀键切换）\n\n", title));
-            push_entries(&mut text, &entries, "");
-        }
-    } else if editor.is_debug_paused() {
-        text.push_str(
-            "// 调试暂停时的键位（表来自运行时键位，`[keys.debug]` 的覆盖也在里面）\n             // 仅在 **dapui 面板聚焦**时生效；编辑器聚焦时用 F5/F9/F10/F11 或 `space G`。\n             // 关掉这页：`:bc`\n\n",
-        );
-        if let KeyTrie::Node(node) = crate::keymap::default::debug_keymap().as_ref().clone() {
-            let entries: Vec<(String, String)> = node.entries();
             push_entries(&mut text, &entries, "");
         }
     } else {
@@ -1329,78 +1340,35 @@ pub(crate) fn keys_help_buffer(editor: &mut Editor, js: Option<&mut helix_js::ho
 }
 
 fn debug_help(cx: &mut Context) {
-    use crate::keymap::KeyTrie;
-    let tree = crate::keymap::default::debug_keymap();
-    let entries = match tree.as_ref() {
-        KeyTrie::Node(node) => node.entries(),
-        _ => Vec::new(),
-    };
-    let key_width = entries
-        .iter()
-        .map(|(k, _)| k.chars().count())
-        .max()
-        .unwrap_or(2)
-        .max(2);
     let mut text = String::new();
-    text.push_str("// 调试键位（**仅在 dapui 面板聚焦时生效**；本页由 `space G ?` 生成）\n");
     text.push_str(
-        "// dapui 面板里的 `?` 打开 `:keys` picker；编辑器聚焦时用全局 F 键或 `space G` 菜单。\n",
+        "// 调试命令速查（本页由 `space G ?` 生成；完整键表用 `:keys` / `:keys-buffer`）\n",
     );
-    text.push_str("// 表来自运行时键位（[keys.debug] 的覆盖也在里面）\n");
-    // 关掉用 `:buffer-close`（`:q` 关的是"视图"；这是主叶子唯一的视图，会被拒绝）
     text.push_str("// 关掉：`:buffer-close`（简写 `:bc`）。完整参考：docs/dap-usage.md\n\n");
-    // 有中文就用中文，没有就退回引擎的英文 doc（不维护第二张"键位表"，只做文案映射）
-    let zh = |cmd_doc: &str| -> Option<&'static str> {
-        Some(match cmd_doc {
-            "Restart debugging session" => "重启（会先重建）",
-            "End debug session" => "结束会话",
-            "Continue program execution" => "继续",
-            "Pause program execution" => "暂停",
-            "Step to next" => "单步跳过",
-            "Step in" => "单步进入",
-            "Step out" => "单步跳出",
-            "Switch current thread" => "切线程",
-            "Switch stack frame" => "切栈帧",
-            "Switch debug session" => "切会话",
-            "Toggle breakpoint" => "切换断点",
-            "Edit breakpoint condition on current line" => "条件断点",
-            "Edit log breakpoint message on current line" => "日志断点",
-            "Enable exception breakpoints" => "启用异常断点",
-            "Disable exception breakpoints" => "禁用异常断点",
-            "Show variable popup" => "变量弹层",
-            "Select a variable from the tree to inspect" => "变量弹层",
-            "Evaluate identifier under cursor" => "光标下求值（hover 弹层）",
-            "Evaluate the identifier under the cursor" => "光标下求值（hover 弹层）",
-            "Continue until the line under the cursor (temporary breakpoint)" => "跑到光标",
-            "Select a debug configuration" => "启动（选择配置）",
-            _ => return None,
-        })
-    };
-    for (keys, doc) in &entries {
-        let text_doc = zh(doc).unwrap_or(doc);
-        text.push_str(&format!(
-            "{:<width$}  {}\n",
-            keys,
-            text_doc,
-            width = key_width
-        ));
-    }
-    text.push_str("\n面板里（焦点在树/底部时；业务动作走 a 菜单/命令）\n");
-    if let Some(js) = cx.js.as_deref() {
-        let st = js.state();
-        for (label, scope) in [("变量树", "dapui"), ("底部", "dapui.bottom")] {
-            if let Some(hints) = helix_js::keymap_scope::hints(st, scope) {
-                text.push_str(&format!("  {label}\n"));
-                for line in hints.lines() {
-                    text.push_str(&format!("         {line}\n"));
-                }
-            }
-        }
-    }
+    text.push_str("键位（普通 normal 键表，无隐藏模式）\n");
+    text.push_str("  F5      启动 / 继续          F9   切换断点\n");
+    text.push_str("  F10     单步跳过             F11  单步进入\n");
+    text.push_str("  S-F11   单步跳出             S-F10 反向单步\n");
+    text.push_str("  space G 调试会话菜单（l 启动 · b 断点 · B 断点列表 · C-c/C-l 条件/日志\n");
+    text.push_str("          e/E 异常启停 · F 异常过滤器 · p 暂停 · r 重启 · t/f 线程/帧\n");
+    text.push_str("          v 变量 · O 输出 · x 求值 · K 光标下求值 · R 跑到光标\n");
+    text.push_str("          S 会话 · T 结束 · D 断开 · ? 本页）\n\n");
+    text.push_str("常用命令\n");
+    text.push_str("  :debug-start / :debug-build / :debug-continue / :debug-pause\n");
+    text.push_str("  :debug-next / :debug-step-in / :debug-step-out / :debug-step-back\n");
+    text.push_str("  :debug-restart / :debug-terminate / :debug-detach\n");
+    text.push_str("  :debug-toggle-breakpoint / :debug-breakpoints\n");
+    text.push_str("  :debug-edit-condition / :debug-edit-log / :debug-breakpoint-locations\n");
     text.push_str(
-        "         业务动作 ：a 菜单 / :dapui-* 命令（全局调试键在面板里同样生效）\n\n         其它入口\n         :debug-start     启动（无参=配置 picker）    :debug-build [--release]  只构建\n         :debug-remote    远程 attach                 :debug-log [N|clear]      协议流水\n         :debug-step-granularity [line|statement|instruction|default]  单步粒度\n         :debug-step-in-targets / :debug-goto-targets  选择 step-in / goto 目标\n         :dapui / :dapui-repl / :dapui-output / :dapui-breakpoints / :dapui-close\n         A-1 / A-2        焦点进树 / 底部（可自行改键）\n",
+        "  :debug-exception-filters / :debug-exception-info / :debug-function-breakpoint\n",
     );
-    // 复用同一个临时 buffer
+    text.push_str("  :debug-variables / :debug-add-watch / :debug-clear-watches\n");
+    text.push_str("  :debug-set-value / :debug-copy-value / :debug-expand / :debug-collapse\n");
+    text.push_str("  :debug-eval [expr] / :debug-output / :debug-output-clear\n");
+    text.push_str(
+        "  :debug-disassemble / :debug-memory / :debug-modules / :debug-loaded-sources\n",
+    );
+    text.push_str("  :debug-switch-thread / :debug-switch-stack-frame / :debug-sessions\n");
     let reuse = cx
         .editor
         .debug_help_doc
@@ -1419,12 +1387,9 @@ fn debug_help(cx: &mut Context) {
         std::iter::once((0, 0, Some(text.as_str().into()))),
     );
     doc.apply(&transaction, view.id);
-    // 生成的内容不算"未保存的修改"（否则 `:q` 会拦你、buffer 名后面挂 `[+]`）
     doc.mark_saved_now();
-    // 从头开始看（光标放到第 0 字节）
     doc.set_selection(view.id, helix_core::Selection::point(0));
 }
-
 type MoveFn =
     fn(RopeSlice, Range, Direction, usize, Movement, &TextFormat, &mut TextAnnotations) -> Range;
 

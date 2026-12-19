@@ -1919,42 +1919,9 @@ fn real_statusline_layout_is_config_driven() {
     );
 }
 
-/// 真插件 `plugins/dapui/plugin.js` 能在这个引擎里**加载并跑通基本路径**。
-///
-/// 为什么必须有这条：内置插件最终跑在 boa 里，node 测试通过 ≠ 引擎通过
-/// （本仓历史上栽过："可选链/新语法在 boa 里不支持" ⇒ 插件整个加载失败，而 node 全绿）。
-/// 这里用**私有宿主**（不污染共享宿主的钩子表），断言：
-/// ① 加载不抛；② 注册了 `dap` 状态栏段；③ 注册了 3 个命令；④ 快照为空时段函数返回 null。
-#[test]
-fn real_dapui_plugin_loads_in_engine() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../plugins/dapui/plugin.js");
-    let src = std::fs::read_to_string(path).expect("仓库里的真实 dapui 插件应可读");
-    let mut host = crate::host::JsHost::new();
-    // 用绝对路径：plugin.js 里的 `helix.load("./lib/…")` 相对**当前脚本目录**解析。
-    host.load_script_named(path, &src)
-        .expect("dapui 应能在 boa 里加载（语法/API 都要对）");
-
-    // ① 命令注册了（名字与插件里一致）
-    let names =
-        crate::state::with_registry(host.state(), |r| r.keys().cloned().collect::<Vec<_>>());
-    for want in ["dapui", "dapui-breakpoints", "dapui-repl"] {
-        assert!(
-            names.contains(&want.to_string()),
-            "命令 {want} 应已注册；实际: {names:?}"
-        );
-    }
-
-    // ② 状态栏段注册了，且没有会话时返回 null（不能画半条）
-    let seg = crate::state::with_statusline_segments(host.state(), |m| m.contains_key("dap"));
-    assert!(seg, "应注册 statusline 段 'dap'");
-    let parts = host.statusline_parts(&statusline_ctx());
-    // 没注册状态栏钩子（dapui 不接管整条状态栏）⇒ 这里应为 None
-    assert!(parts.is_none(), "dapui 不该接管整条状态栏");
-}
-
 /// 主题 scope 的**回收**：`set_theme` 注册的 scope 要按属主记住，卸载插件时一起摘掉。
 ///
-/// 这条盯的是 dapui/statusline 这类"派生 scope"（statusline 的 `statusline.cap.<mode>`
+/// 这条盯的是 statusline 这类"派生 scope"（statusline 的 `statusline.cap.<mode>`
 /// 就是运行时算出来再 `set_theme` 注册的）：如果属主没记或卸载没摘，它们会永久留在覆盖表里，
 /// 换主题后还盖着旧颜色。
 #[test]
