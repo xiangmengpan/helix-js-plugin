@@ -30,3 +30,7 @@
 - 12 个内置插件当前全部 `runtime: "inprocess"`；第三方缺省 `process`（`helix-protocol::effective_runtime`）。
 - 运行时权限决定目前仅在内存（`helix-js/src/permissions.rs` 的 `PermissionState.decisions`），行 5 要落持久化 `<config_dir>/permissions.json`。
 - `PROTOCOL_VERSION` 行 3 起为 2；manifest `schema_version` 行 3 起要求为 2（`helix-protocol::MANIFEST_SCHEMA_VERSION`）。
+
+## 4. 隔离 worktree 回归结果（2026-12-19）
+
+- 在 worktree `plugin-contract-v2`（分支同名）上运行 `cargo test -p helix-term --features integration --test integration`：**597 passed / 0 failed / 0 ignored**（746.55s，退出 0）；该次二进制对应提交 `3cf4e011a`（契约 v2 + 双传输基础 + broker 处理器）。
