@@ -3170,6 +3170,50 @@ mod tests {
     }
 
     #[test]
+    fn declarative_sdk_fs_and_process_helpers_follow_manifest_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sdk.txt");
+        let file_json = serde_json::to_string(file.to_string_lossy().as_ref()).unwrap();
+        let dir_json = serde_json::to_string(dir.path().to_string_lossy().as_ref()).unwrap();
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-fs");
+            let mut plugin = descriptor();
+            plugin.permissions.fs_read = true;
+            plugin.permissions.fs_write = true;
+            plugin.permissions.process = true;
+            let script = format!(
+                r#"
+                    definePlugin({{
+                        name: "sdk-fs",
+                        commands: {{
+                            roundtrip: (state, ctx, plugin) => {{
+                                plugin.fs.writeFile({file_json}, "hello");
+                                const text = plugin.fs.readFile({file_json});
+                                const names = plugin.fs.readDir({dir_json}).map((entry) => entry.name).join(",");
+                                const out = plugin.process.run("printf ok").trim();
+                                return [{{ type: "echo", text: text + ":" + names + ":" + out }}];
+                            }},
+                        }},
+                    }});
+                "#
+            );
+            let resp = host.init(plugin, json!({ "script": script }), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("roundtrip", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("roundtrip result");
+            assert_eq!(
+                result["messages"],
+                json!(["hello:sdk.txt:ok"]),
+                "{runtime:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
     fn worker_draw_ops_render_to_keyed_node_on_both_transports() {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "draw-demo");

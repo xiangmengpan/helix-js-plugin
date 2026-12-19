@@ -72,6 +72,18 @@ function definePlugin(spec) {
       parent: (path) => helix.path_parent(path),
       name: (path) => helix.path_name(path),
     },
+    fs: {
+      readDir: (dir) => helix.read_dir(dir),
+      readTree: (root, options) => helix.read_tree(root, options),
+      readFile: (path) => helix.read_file(path),
+      writeFile: (path, content) => helix.write_file(path, content),
+      mkdir: (path) => helix.mkdir_async(path),
+      writePluginFile: (rel, content) => helix.write_plugin_file(rel, content),
+    },
+    process: {
+      run: (cmd) => helix.run(cmd),
+      runAsync: (cmd) => helix.run_async(cmd),
+    },
     openSurface(key, options) {
       const def = surfaces[key];
       if (!def) throw new Error("definePlugin(" + spec.name + "): unknown surface '" + key + "'");
