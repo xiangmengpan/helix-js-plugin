@@ -694,12 +694,8 @@ function in_debug_workspace() {
           children.push(PLUGIN.el("text", "", { style: "ui.virtual" }));
         }
         children.push(PLUGIN.el("text", footer, { style: "ui.text.inactive" }));
-        return PLUGIN.el("box", children, {
-          border: "round",
+        return PLUGIN.ui.box(children, {
           title: [{ text: " " + truncate_to(String(title), Math.max(1, w - 6)) + " ", style: "ui.text" }],
-          // 不用带 bg 的 scope（如 onelight 的 `ui.window`）：文字 span 没有 bg，
-          // DiffRenderer 会回退到 `ui.background`，浅色主题会在每个字符格留下白块。
-          style: "ui.virtual",
           width: w,
           height: h,
         });

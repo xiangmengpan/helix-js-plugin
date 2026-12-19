@@ -300,10 +300,8 @@ function build_box(title, W, body) {
   const children = body.map((b) =>
     PLUGIN.el("text", wc_trunc(String(b.text ?? ""), inner), b.style ? { style: b.style } : {}),
   );
-  return PLUGIN.el("box", children, {
-    border: "round",
+  return PLUGIN.ui.box(children, {
     title: [{ text: " " + wc_trunc(String(title), Math.max(1, W - 6)) + " ", style: "ui.text" }],
-    style: "ui.virtual",
     width: W,
   });
 }

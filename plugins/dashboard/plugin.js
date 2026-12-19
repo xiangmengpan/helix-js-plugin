@@ -179,13 +179,10 @@ function open_dashboard() {
         render: (_focus, ctx) => {
           const width = ctx && ctx.width;
           const inner = typeof width === "number" && width > 2 ? width - 2 : width;
-          return PLUGIN.el(
-            "box",
+          return PLUGIN.ui.box(
             build_lines(inner).map((line) => PLUGIN.el("text", line, { style: "ui.text" })),
             {
-              border: "round",
               title: [{ text: " HELIX ", style: "ui.text" }],
-              style: "ui.virtual",
               width,
             },
           );

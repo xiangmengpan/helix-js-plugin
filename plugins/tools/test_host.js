@@ -41,6 +41,127 @@ function textMethods(helix) {
   };
 }
 
+function uiMethods(helix) {
+  const h = helix || global.helix || {};
+  const el = (type, children, props) => (h.el ? h.el(type, children, props) : { type, children, props });
+  const span = (text, style) => ({ text: String(text ?? ''), style: style ?? null });
+  const box = (children, opts) => {
+    const o = opts || {};
+    return el('box', children, {
+      border: o.border || 'round',
+      title: o.title || '',
+      style: o.style ?? 'ui.virtual',
+      width: o.width,
+      height: o.height,
+    });
+  };
+  const button = (id, label, onPress, opts) => {
+    const o = opts || {};
+    return el('button', label, {
+      id,
+      onPress,
+      style: o.style ?? null,
+      width: o.width,
+      flex: o.flex,
+    });
+  };
+  const row = (children, opts) =>
+    el('row', children, { gap: (opts && opts.gap) || 0, flex: opts && opts.flex });
+  const col = (children, opts) =>
+    el('col', children, { gap: (opts && opts.gap) || 0, flex: opts && opts.flex });
+  const list = (items, opts) => {
+    const o = opts || {};
+    const label = o.label || ((it) => String(it));
+    const idOf = o.idOf || ((_, i) => 'list-' + i);
+    return col(
+      (items || []).map((item, i) =>
+        button(
+          idOf(item, i),
+          (o.prefix || '') + label(item, i) + (o.suffix || ''),
+          () => o.onSelect && o.onSelect(item, i),
+          { style: o.styleOf ? o.styleOf(item, i) : null },
+        ),
+      ),
+      { gap: o.gap || 0 },
+    );
+  };
+  const table = (rows, columns, opts) => {
+    const o = opts || {};
+    const idOf = o.idOf || ((_, i) => 'row-' + i);
+    const cell = (r, c) => String((Array.isArray(r) ? r[c] : r[columns[c]]) ?? '');
+    const header = el(
+      'text',
+      columns.map((c) => span(c, o.headerStyle || 'ui.text.directory')),
+    );
+    const body = (rows || []).map((r, i) =>
+      button(
+        idOf(r, i),
+        columns.map((_, c) => span(cell(r, c), o.cellStyle ?? null)),
+        () => o.onSelect && o.onSelect(r, i),
+      ),
+    );
+    return box([col([header].concat(body), { gap: o.gap || 0 })], {
+      title: o.title || '',
+      width: o.width,
+      height: o.height,
+      border: o.border || 'round',
+    });
+  };
+  const form = (fields, opts) => {
+    const o = opts || {};
+    const state = {};
+    const rows = (fields || []).map((f) => {
+      state[f.id] = f.value ?? '';
+      return row(
+        [
+          el('text', [span(f.label || f.id, o.labelStyle || null)]),
+          el('input', {
+            id: 'form-' + f.id,
+            value: state[f.id],
+            width: f.width || o.inputWidth || 24,
+            onChange: (v) => {
+              state[f.id] = v;
+              o.onChange && o.onChange(f.id, v);
+            },
+          }),
+        ],
+        { gap: 1 },
+      );
+    });
+    rows.push(
+      button(
+        'form-submit',
+        o.submitLabel || 'Submit',
+        () => o.onSubmit && o.onSubmit(Object.assign({}, state)),
+        { style: o.submitStyle || null },
+      ),
+    );
+    return box([col(rows, { gap: o.gap ?? 1 })], {
+      title: o.title || 'Form',
+      width: o.width,
+      height: o.height,
+      border: o.border || 'round',
+    });
+  };
+  const tabs = (items, active, opts) => {
+    const o = opts || {};
+    const label = o.label || ((it) => String(it));
+    const idOf = o.idOf || ((_, i) => 'tab-' + i);
+    return row(
+      (items || []).map((item, i) =>
+        button(
+          idOf(item, i),
+          ' ' + label(item, i) + ' ',
+          () => o.onSelect && o.onSelect(item, i),
+          { style: i === active ? o.activeStyle || 'ui.selection' : o.style || null },
+        ),
+      ),
+      { gap: o.gap ?? 1 },
+    );
+  };
+  return { span, text: (v, style) => el('text', [span(v, style)]), button, row, col, box, list, table, form, tabs };
+}
+
 function createDefinePlugin(options) {
   const o = options || {};
   let scopes = {};
@@ -62,6 +183,7 @@ function createDefinePlugin(options) {
         config: () => (helix.get_config ? helix.get_config(spec.name) : {}) || {},
         echo: (m) => helix.echo && helix.echo(String(m ?? '')),
         keymapResolve: (scope, key) => resolveScope(scopes, scope, key),
+        ui: uiMethods(helix),
       },
       textMethods(helix),
     );

@@ -78,6 +78,130 @@ function _sdkTextEllipsis(text, width) {
   return _sdkTextTruncate(s, Math.max(1, width - 1)) + "…";
 }
 
+function _sdkUi(plugin) {
+  const el = (type, children, props) => plugin.el(type, children, props);
+  const span = (text, style) => ({ text: String(text ?? ""), style: style ?? null });
+  const text = (value, style) => el("text", [span(value, style)]);
+  const box = (children, opts) => {
+    const o = opts || {};
+    return el("box", children, {
+      border: o.border || "round",
+      title: o.title || "",
+      style: o.style ?? "ui.virtual",
+      width: o.width,
+      height: o.height,
+    });
+  };
+  const button = (id, label, onPress, opts) => {
+    const o = opts || {};
+    return el("button", label, {
+      id,
+      onPress,
+      style: o.style ?? null,
+      width: o.width,
+      flex: o.flex,
+    });
+  };
+  const row = (children, opts) =>
+    el("row", children, { gap: (opts && opts.gap) || 0, flex: opts && opts.flex });
+  const col = (children, opts) =>
+    el("col", children, { gap: (opts && opts.gap) || 0, flex: opts && opts.flex });
+  const list = (items, opts) => {
+    const o = opts || {};
+    const label = o.label || ((it) => String(it));
+    const idOf = o.idOf || ((_, i) => "list-" + i);
+    const prefix = o.prefix || "";
+    const suffix = o.suffix || "";
+    return col(
+      (items || []).map((item, i) =>
+        button(
+          idOf(item, i),
+          prefix + label(item, i) + suffix,
+          () => o.onSelect && o.onSelect(item, i),
+          { style: o.styleOf ? o.styleOf(item, i) : null },
+        ),
+      ),
+      { gap: o.gap || 0 },
+    );
+  };
+  const table = (rows, columns, opts) => {
+    const o = opts || {};
+    const sep = o.separator || "  ";
+    const idOf = o.idOf || ((_, i) => "row-" + i);
+    const cell = (r, c) => String((Array.isArray(r) ? r[c] : r[columns[c]]) ?? "");
+    const header = el(
+      "text",
+      columns.map((c) => span(c, o.headerStyle || "ui.text.directory")),
+    );
+    const body = (rows || []).map((r, i) =>
+      button(
+        idOf(r, i),
+        columns.map((_, c) => span(cell(r, c), o.cellStyle ?? null)),
+        () => o.onSelect && o.onSelect(r, i),
+      ),
+    );
+    return box([col([header].concat(body), { gap: o.gap || 0 })], {
+      title: o.title || "",
+      width: o.width,
+      height: o.height,
+      border: o.border || "round",
+    });
+  };
+  const form = (fields, opts) => {
+    const o = opts || {};
+    const state = {};
+    const rows = (fields || []).map((f) => {
+      state[f.id] = f.value ?? "";
+      return row(
+        [
+          text(f.label || f.id, o.labelStyle || null),
+          el("input", {
+            id: "form-" + f.id,
+            value: state[f.id],
+            width: f.width || o.inputWidth || 24,
+            onChange: (v) => {
+              state[f.id] = v;
+              o.onChange && o.onChange(f.id, v);
+            },
+          }),
+        ],
+        { gap: 1 },
+      );
+    });
+    rows.push(
+      button(
+        "form-submit",
+        o.submitLabel || "Submit",
+        () => o.onSubmit && o.onSubmit(Object.assign({}, state)),
+        { style: o.submitStyle || null },
+      ),
+    );
+    return box([col(rows, { gap: o.gap ?? 1 })], {
+      title: o.title || "Form",
+      width: o.width,
+      height: o.height,
+      border: o.border || "round",
+    });
+  };
+  const tabs = (items, active, opts) => {
+    const o = opts || {};
+    const label = o.label || ((it) => String(it));
+    const idOf = o.idOf || ((_, i) => "tab-" + i);
+    return row(
+      (items || []).map((item, i) =>
+        button(
+          idOf(item, i),
+          " " + label(item, i) + " ",
+          () => o.onSelect && o.onSelect(item, i),
+          { style: i === active ? o.activeStyle || "ui.selection" : o.style || null },
+        ),
+      ),
+      { gap: o.gap ?? 1 },
+    );
+  };
+  return { span, text, button, row, col, box, list, table, form, tabs };
+}
+
 function definePlugin(spec) {
   if (!spec || typeof spec.name !== "string") {
     throw new Error("definePlugin: spec.name is required");
@@ -577,6 +701,7 @@ function definePlugin(spec) {
     }
     helix.plugin(spec.name, meta);
   }
+  plugin.ui = _sdkUi(plugin);
   if (spec.exports && typeof helix.export === "function") {
     helix.export(spec.exports);
   }
