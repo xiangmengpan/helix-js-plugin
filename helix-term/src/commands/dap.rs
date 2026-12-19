@@ -110,7 +110,7 @@ fn get_breakpoint_at_current_line(editor: &mut Editor) -> Option<(PathBuf, usize
 fn emit_breakpoints_changed(editor: &mut Editor) {
     // **先刷快照再发事件**：`helix.dap.list_breakpoints()` 读的是缓存快照，
     // 而快照平时只在"有 DAP 请求完成"时才刷新 —— 没会话时打断点就没人刷，
-    // 插件拿到的还是旧的空表（现象：按 F9 打了断点，行首标记/断点页都不动）。
+    // 插件拿到的还是旧的空表（现象：打了断点，行首标记/断点页都不动）。
     refresh_dap_snapshots(editor, None);
     editor.emit_dap_event("dap-breakpoints", serde_json::json!({}));
 }
@@ -1394,7 +1394,7 @@ fn write_launch_toml_once(
     }
 }
 
-/// F5：无会话时打开 launch picker；暂停时 continue；运行中只提示。
+/// `space G s`：无会话时打开 launch picker；暂停时 continue；运行中只提示。
 pub fn dap_start_or_continue(cx: &mut Context) {
     if cx.editor.debug_adapters.active_id().is_none() {
         dap_launch(cx);
@@ -1404,7 +1404,7 @@ pub fn dap_start_or_continue(cx: &mut Context) {
         dap_continue(cx);
     } else {
         cx.editor
-            .set_status("调试器正在运行；F9 断点 · T 结束 · D 断开");
+            .set_status("调试器正在运行；space G b 断点 · space G T 结束 · space G D 断开");
     }
 }
 
@@ -2405,7 +2405,7 @@ pub fn dap_goto_targets(cx: &mut Context) {
     );
 }
 
-/// Shift+F10：反向单步（`stepBack`，adapter 需支持）。
+/// `space G u`：反向单步（`stepBack`，adapter 需支持）。
 pub fn dap_step_back(cx: &mut Context) {
     let debugger = debugger!(cx.editor);
     if !debugger
@@ -2431,7 +2431,7 @@ pub fn dap_step_back(cx: &mut Context) {
     });
 }
 
-/// `A-S-F10` / `:debug-reverse-continue`：反向继续（`reverseContinue`，与 `stepBack`
+/// `:debug-reverse-continue`：反向继续（`reverseContinue`，与 `stepBack`
 /// 共用 `supportsStepBack`）。
 pub fn dap_reverse_continue(cx: &mut Context) {
     let debugger = debugger!(cx.editor);

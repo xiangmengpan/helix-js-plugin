@@ -3204,9 +3204,9 @@ helix.on("dap-stopped", async (e) => {
 | `:debug-switch-thread` / `:debug-switch-stack-frame` / `:debug-sessions` | 线程 / 栈帧 / 会话 Picker |
 | `:debug-step-granularity` / `:debug-step-in-targets` / `:debug-goto-targets` / `:debug-source` / `:debug-log` | 单步粒度 / step-in 目标 / goto 目标 / adapter 源码 / 协议流水 |
 
-键位只走普通 normal 键表：`F5/F9/F10/F11/S-F11/S-F10` 与 `space G` 普通菜单；
+键位只走普通 normal 键表：`space G` 普通菜单（默认不占用 F 功能键）；
 没有 `[keys.debug]`、没有面板专属键位、没有 `F6` 或 focus 作用域。
-暂停时无论焦点在源码、变量 buffer 还是 Picker，普通模式 `n/s/o/c/p/r` 都保持 Helix 原义。
+未按 `space G` 前缀时，普通模式 `n/s/o/c/p/r` 保持 Helix 原义。
 
 #### 状态栏 / 只读 buffer
 

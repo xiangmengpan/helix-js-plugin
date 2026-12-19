@@ -1345,14 +1345,12 @@ fn debug_help(cx: &mut Context) {
         "// 调试命令速查（本页由 `space G ?` 生成；完整键表用 `:keys` / `:keys-buffer`）\n",
     );
     text.push_str("// 关掉：`:buffer-close`（简写 `:bc`）。完整参考：docs/dap-usage.md\n\n");
-    text.push_str("键位（普通 normal 键表，无隐藏模式）\n");
-    text.push_str("  F5      启动 / 继续          F9   切换断点\n");
-    text.push_str("  F10     单步跳过             F11  单步进入\n");
-    text.push_str("  S-F11   单步跳出             S-F10 反向单步\n");
-    text.push_str("  space G 调试会话菜单（l 启动 · b 断点 · B 断点列表 · C-c/C-l 条件/日志\n");
-    text.push_str("          e/E 异常启停 · F 异常过滤器 · p 暂停 · r 重启 · t/f 线程/帧\n");
-    text.push_str("          v 变量 · O 输出 · x 求值 · K 光标下求值 · R 跑到光标\n");
-    text.push_str("          S 会话 · T 结束 · D 断开 · ? 本页）\n\n");
+    text.push_str("键位（普通 normal 键表，无隐藏模式；调试动作都在 space G 下）\n");
+    text.push_str("  l 启动 · s 启动/继续 · c 继续 · p 暂停 · r 重启\n");
+    text.push_str("  n 单步跳过 · i 单步进入 · o 单步跳出 · u 反向单步\n");
+    text.push_str("  b 断点 · B 断点列表 · C-c/C-l 条件/日志 · v 变量 · O 输出\n");
+    text.push_str("  x 求值 · K 光标下求值 · R 跑到光标 · t/f 线程/帧\n");
+    text.push_str("  S 会话 · T 结束 · D 断开 · e/E 异常启停 · F 异常过滤器 · ? 本页\n\n");
     text.push_str("常用命令\n");
     text.push_str("  :debug-start / :debug-build / :debug-continue / :debug-pause\n");
     text.push_str("  :debug-next / :debug-step-in / :debug-step-out / :debug-step-back\n");

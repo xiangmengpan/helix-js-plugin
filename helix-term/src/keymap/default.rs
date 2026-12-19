@@ -28,13 +28,6 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
 
         "w" => move_next_word_start,
         "b" => move_prev_word_start,
-        // 调试：F9 = 在当前行切换断点（比 `<space>G b` 顺手；调试键在暂停时也可直接按 `b`）
-        "F5" => dap_start_or_continue,
-        "F9" => dap_toggle_breakpoint,
-        "F10" => dap_next,
-        "F11" => dap_step_in,
-        "S-F11" => dap_step_out,
-        "S-F10" => dap_step_back,
         "e" => move_next_word_end,
 
         "W" => move_next_long_word_start,
@@ -229,6 +222,12 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             "K" => keys_help,
             "G" => { "Debug" sticky=false
                 "l" => dap_launch,
+                "s" => dap_start_or_continue,
+                "c" => dap_continue,
+                "n" => dap_next,
+                "i" => dap_step_in,
+                "o" => dap_step_out,
+                "u" => dap_step_back,
                 "b" => dap_toggle_breakpoint,
                 "C-c" => dap_edit_condition,
                 "C-l" => dap_edit_log,
@@ -421,7 +420,7 @@ mod debug_commands_tests {
     use crate::key;
 
     #[test]
-    fn debug_fkeys_are_bound_in_normal_mode() {
+    fn debug_fkeys_are_not_bound_in_normal_mode() {
         use std::str::FromStr;
         let maps = super::default();
         let normal = maps
@@ -429,7 +428,7 @@ mod debug_commands_tests {
             .expect("Normal 键位表");
         for key in ["F5", "F9", "F10", "F11", "S-F10", "S-F11"] {
             let ev = helix_view::input::KeyEvent::from_str(key).unwrap_or_else(|_| panic!("{key}"));
-            assert!(normal.search(&[ev]).is_some(), "{key} 应绑定到调试命令");
+            assert!(normal.search(&[ev]).is_none(), "{key} 不应默认绑定");
         }
     }
 
@@ -456,5 +455,23 @@ mod debug_commands_tests {
             );
         }
         assert!(!keys.iter().any(|k| k == "w"), "space G w 工作区切换应删除");
+
+        for (key, cmd) in [
+            ("s", "dap_start_or_continue"),
+            ("c", "dap_continue"),
+            ("n", "dap_next"),
+            ("i", "dap_step_in"),
+            ("o", "dap_step_out"),
+            ("u", "dap_step_back"),
+        ] {
+            let ev = helix_view::input::KeyEvent::from_str(key).unwrap();
+            let ntrie = normal
+                .search(&[space, key!('G'), ev])
+                .unwrap_or_else(|| panic!("space G {key} 应存在"));
+            let crate::keymap::KeyTrie::MappableCommand(mapped) = ntrie else {
+                panic!("space G {key} 应映射到命令");
+            };
+            assert_eq!(mapped.name(), cmd, "space G {key} 映射错误");
+        }
     }
 }

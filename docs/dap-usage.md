@@ -9,9 +9,11 @@
 hx main.c
 ```
 
-1. 光标移到想停的行，按 **`F9`**（或 `:debug-toggle-breakpoint`）打断点（行首出现 `●`）。
-2. **`:debug-start`** 回车 —— 自动探测构建方式 → 构建（输出进 `:debug-output`）→ 启动 → 命中。
-3. 用全局键单步：`F10` 单步跳过、`F11` 单步进入、`S-F11` 单步跳出、`F5` 继续、`F9` 断点。
+1. 光标移到想停的行，按 **`space G b`**（或 `:debug-toggle-breakpoint`）打断点（行首出现 `●`）。
+2. **`:debug-start`** 回车（或 `space G l` 打开启动 Picker；`space G s` 无会话启动、暂停时继续）——
+   自动探测构建方式 → 构建（输出进 `:debug-output`）→ 启动 → 命中。
+3. 用 `space G` 菜单控制：`space G n` 单步跳过、`space G i` 单步进入、`space G o` 单步跳出、
+   `space G u` 反向单步、`space G c` 继续、`space G p` 暂停、`space G b` 断点。
 4. 想看变量：**`:debug-variables`** 打开只读 `*debug-variables*` buffer；
    光标放到某一行执行 `:debug-set-value 42` / `:debug-copy-value` / `:debug-expand`。
 5. 想改代码：直接回编辑器就是完整 Helix（`i` 插入、`c` 修改、`p` 粘贴、`r` 替换都照旧）。
@@ -39,39 +41,34 @@ hx main.c
 ## 2. 键位
 
 只有普通 normal 键表和 `space G` 普通菜单，没有隐藏调试模式，也没有面板专属键位。
+默认不占用 F 功能键；所有调试动作都在 `space G` 下。
 
-### 2.1 全局键（普通 normal 表）
-
-| 键 | 动作 |
-|---|---|
-| `F5` | 无会话打开 launch picker；暂停时继续 |
-| `F9` | 切换当前行断点 |
-| `F10` / `F11` / `S-F11` | 单步跳过 / 单步进入 / 单步跳出 |
-| `S-F10` | 反向单步 |
-
-### 2.2 `<space>G` 调试菜单（普通键位，一次性）
+### 2.1 `<space>G` 调试菜单（普通键位，一次性）
 
 | 键 | 动作 | 键 | 动作 |
 |---|---|---|---|
-| `l` | 启动 / attach | `b` | 切换断点 |
+| `s` | 启动 / 继续（无会话开 Picker，暂停时继续） | `l` | 启动 / attach Picker |
+| `c` | 继续 | `p` | 暂停 |
+| `n` | 单步跳过 | `i` | 单步进入 |
+| `o` | 单步跳出 | `u` | 反向单步 |
+| `r` | 重启（先重建） | `b` | 切换断点 |
 | `B` | 断点 picker | `C-c` / `C-l` | 条件 / 日志断点 |
 | `e` / `E` | 启用 / 禁用异常 | `F` | 异常过滤器 picker |
-| `p` | 暂停 | `r` | 重启（先重建） |
 | `t` / `f` | 线程 / 栈帧 picker | `S` | 会话 picker |
 | `v` | 变量 buffer | `O` | Output buffer |
 | `x` | `:debug-eval` 提示符 | `K` | 光标下求值 |
 | `R` | 跑到光标 | `T` | 结束会话 |
 | `D` | 断开（进程继续） | `?` | 命令速查 buffer |
 
-在源码、变量 buffer、Output buffer 或 picker 中，普通模式 `n/s/o/c/p/r` 始终是 Helix 原义。
-需要改键就在 `init.js` 的 `setup.keys.normal` / legacy `[keys.normal]` 里把命令绑成普通映射；
-`[keys.debug]` 与 `keys.debug` 已删除（会得到警告并被忽略）。
+这些键只在 `space G` 前缀后生效；未按前缀时，普通模式 `n/s/o/c/p/r` 仍保持 Helix 原义。
+需要更多快捷键就在 `init.js` 里用 `helix.map("normal", ...)` 绑成单键或组合键，
+或写进 legacy `[keys.normal]`；`[keys.debug]` 与 `keys.debug` 已删除（会得到警告并被忽略）。
 
 ## 3. 常用任务
 
 ### 3.1 断点
 
-- 当前行开关：`F9` / `:debug-toggle-breakpoint`。
+- 当前行开关：`space G b` / `:debug-toggle-breakpoint`。
 - 条件/日志：`:debug-edit-condition` / `:debug-edit-log`。
 - 查看/跳转：`:debug-breakpoints` picker；未验证断点会显示 adapter 给的原因。
 - 函数断点：`:debug-function-breakpoint <name>`。

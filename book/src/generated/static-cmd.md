@@ -291,18 +291,18 @@
 | `goto_next_paragraph` | Goto next paragraph | normal: `` ]p ``, select: `` ]p `` |
 | `goto_prev_paragraph` | Goto previous paragraph | normal: `` [p ``, select: `` [p `` |
 | `dap_launch` | Launch debug target | normal: `` <space>Gl ``, select: `` <space>Gl `` |
-| `dap_start_or_continue` | Start or continue debug session | normal: `` <F5> ``, select: `` <F5> `` |
+| `dap_start_or_continue` | Start or continue debug session | normal: `` <space>Gs ``, select: `` <space>Gs `` |
 | `dap_restart` | Restart debugging session | normal: `` <space>Gr ``, select: `` <space>Gr `` |
-| `dap_toggle_breakpoint` | Toggle breakpoint | normal: `` <F9> ``, `` <space>Gb ``, select: `` <F9> ``, `` <space>Gb `` |
-| `dap_continue` | Continue program execution |  |
+| `dap_toggle_breakpoint` | Toggle breakpoint | normal: `` <space>Gb ``, select: `` <space>Gb `` |
+| `dap_continue` | Continue program execution | normal: `` <space>Gc ``, select: `` <space>Gc `` |
 | `dap_pause` | Pause program execution | normal: `` <space>Gp ``, select: `` <space>Gp `` |
-| `dap_step_in` | Step in | normal: `` <F11> ``, select: `` <F11> `` |
-| `dap_step_out` | Step out | normal: `` <S-F11> ``, select: `` <S-F11> `` |
-| `dap_step_back` | Step back | normal: `` <S-F10> ``, select: `` <S-F10> `` |
+| `dap_step_in` | Step in | normal: `` <space>Gi ``, select: `` <space>Gi `` |
+| `dap_step_out` | Step out | normal: `` <space>Go ``, select: `` <space>Go `` |
+| `dap_step_back` | Step back | normal: `` <space>Gu ``, select: `` <space>Gu `` |
 | `dap_reverse_continue` | Reverse continue |  |
 | `dap_terminate_thread` | Terminate a thread |  |
 | `dap_restart_frame` | Restart current stack frame |  |
-| `dap_next` | Step to next | normal: `` <F10> ``, select: `` <F10> `` |
+| `dap_next` | Step to next | normal: `` <space>Gn ``, select: `` <space>Gn `` |
 | `dap_variables` | List variables | normal: `` <space>Gv ``, select: `` <space>Gv `` |
 | `dap_terminate` | End debug session | normal: `` <space>GT ``, select: `` <space>GT `` |
 | `dap_detach` | Detach debug session (keep process running) | normal: `` <space>GD ``, select: `` <space>GD `` |
