@@ -715,12 +715,22 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             }
         }
         eval_result?;
-        // Phase 0：静态 manifest 与运行时 `helix.plugin` 的一致性**只警告**，不拒载。
-        // 静态声明是索引的输入，运行时声明仍是权威；两者漂移时让人看见，而不是猜。
         if let Some(static_manifest) = static_manifest.as_ref() {
             if let Some(declared) = crate::permissions::last_declared(crate::host::host_state(ctx))
                 .and_then(|n| crate::permissions::manifest(crate::host::host_state(ctx), &n))
             {
+                let mismatches =
+                    static_runtime_contributes_mismatches(static_manifest, &declared);
+                if !mismatches.is_empty() {
+                    rollback_failed_load(ctx, name, &attempted_owner, lazy_manifest);
+                    if let Some(prev) = prev_owner.take() {
+                        crate::permissions::restore_owner(crate::host::host_state(ctx), prev);
+                    }
+                    return Err(crate::js_err(format!(
+                        "helix.load('{key}'): manifest 与运行时声明不一致: {}",
+                        mismatches.join("；")
+                    )));
+                }
                 warn_static_manifest_mismatch(
                     crate::host::host_state(ctx),
                     static_manifest,
@@ -960,6 +970,48 @@ fn register_lazy_plugin(
     Ok(())
 }
 
+/// `definePlugin` 通过 `helix.plugin({ contributes })` 回传名称集合；静态 manifest
+/// 声明了 commands/events 时，运行时实现必须完全一致（缺失/多余/改名都拒绝）。
+/// 旧直接 API 脚本不回传 contributes，保留旧路径不强行校验。
+fn static_runtime_contributes_mismatches(
+    stat: &PluginStaticManifest,
+    declared: &crate::types::PluginManifest,
+) -> Vec<String> {
+    let runtime_has_contributes = declared
+        .contributes
+        .iter()
+        .any(|c| c.starts_with("command:") || c.starts_with("event:"));
+    if !runtime_has_contributes {
+        return Vec::new();
+    }
+    let mut mismatches = Vec::new();
+    let mut compare = |label: &str, prefix: &str, mut stat_items: Vec<String>| {
+        let mut runtime: Vec<String> = declared
+            .contributes
+            .iter()
+            .filter_map(|c| c.strip_prefix(prefix).map(str::to_string))
+            .collect();
+        stat_items.sort();
+        runtime.sort();
+        if stat_items != runtime {
+            mismatches.push(format!(
+                "{label} 不一致（plugin.json={stat_items:?}，运行时={runtime:?}）"
+            ));
+        }
+    };
+    compare(
+        "commands",
+        "command:",
+        stat.contributes
+            .commands
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect(),
+    );
+    compare("events", "event:", stat.contributes.events.clone());
+    mismatches
+}
+
 /// 静态 manifest（`plugin.json`）与运行时 `helix.plugin(...)` 声明的漂移告警。
 ///
 /// Phase 0 只**警告**：运行时声明仍是权威（命令/依赖/权限以代码为准），
@@ -1006,39 +1058,6 @@ fn warn_static_manifest_mismatch(
             ));
         }
     }
-    let mut exact = |label: &str, prefix: &str, stat_items: Vec<String>| {
-        if stat_items.is_empty()
-            || !declared
-                .contributes
-                .iter()
-                .any(|c| c.starts_with(prefix))
-        {
-            return;
-        }
-        let mut a = stat_items;
-        a.sort();
-        let mut b: Vec<String> = declared
-            .contributes
-            .iter()
-            .filter_map(|c| c.strip_prefix(prefix).map(str::to_string))
-            .collect();
-        b.sort();
-        if a != b {
-            warnings.push(format!(
-                "{label} 不一致（plugin.json={a:?}，helix.plugin={b:?}）"
-            ));
-        }
-    };
-    exact(
-        "commands",
-        "command:",
-        stat.contributes
-            .commands
-            .iter()
-            .map(|c| c.name().to_string())
-            .collect(),
-    );
-    exact("events", "event:", stat.contributes.events.clone());
     for text in warnings {
         let text = format!("helix.plugin('{}'): {text}", declared.name);
         crate::log::record_in(st, crate::log::Level::Warn, &declared.name, &text);

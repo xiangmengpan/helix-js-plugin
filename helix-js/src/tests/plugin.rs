@@ -2368,6 +2368,44 @@ fn static_manifest_runtime_mismatch_warns_but_loads() {
     assert!(crate::host::with_state_or_init(|st| run_command(st, "demo-cmd", &ctx)).unwrap());
 }
 
+/// 静态 manifest 的 commands/events 与 definePlugin 回传不一致时必须拒载并回滚。
+#[test]
+fn manifest_runtime_contributes_mismatch_is_rejected() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{
+            "name":"demo",
+            "schema_version":2,
+            "runtime":"inprocess",
+            "activationEvents":["onStartup"],
+            "contributes":{"commands":["expected"]}
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        demo.join("plugin.js"),
+        r#"definePlugin({ name: "demo", commands: { unexpected: { run: () => [] } } });"#,
+    )
+    .unwrap();
+    let err = crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#)
+    })
+    .expect_err("manifest 未声明的运行时命令应拒载");
+    let text = err.to_string();
+    assert!(text.contains("commands 不一致"), "{text}");
+    assert!(
+        !command_names().contains(&"unexpected".to_string()),
+        "拒载后不应留下注册命令"
+    );
+}
+
 /// Phase 1：声明 `onCommand:` 的插件启动时只注册命令桩，首次执行命令才 eval。
 #[test]
 fn manifest_oncommand_is_lazy_until_command_runs() {
