@@ -1606,7 +1606,7 @@ function toggle_panel() {
 // ── 输入 / 确认弹窗 ────────────────────────────────────────────────
 // 交给**核心**（`helix.dialog.*`）：渲染（圆角框 + 标题）、输入（值/光标/方向键/粘贴/IME）、
 // Esc/Enter 全在核心里，插件只给标题与回调。早先这里自己拼字符 —— 天花板写在文件头
-// 注释里："不支持粘贴/IME"。dapui 也用同一套 ⇒ 两个插件的外观与行为不会再漂。
+// 注释里："不支持粘贴/IME"。filetree 也用同一套 ⇒ 两个插件的外观与行为不会再漂。
 function prompt(title, initial, on_submit) {
   if (!helix.dialog || !helix.dialog.prompt) {
     helix.echo("filetree: 这个版本没有 helix.dialog.prompt（输入弹窗不可用）");

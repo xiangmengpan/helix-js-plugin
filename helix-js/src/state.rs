@@ -388,7 +388,7 @@ pub(crate) fn set_statusline_replace(st: &HostState, v: bool) {
 ///
 /// 存在的理由：`statusline` 插件的段是**闭集**(它自己的 `SEGMENTS` 常量)，别的插件无法往
 /// 状态栏加段；而 `set_statusline` 的追加模式会被 `replace: true` 短路(核心全替换分支直接
-/// `return`)。这道口子让"渲染方"(statusline 插件)能按段名拿到"注册方"(dapui 等)的函数。
+/// `return`)。这道口子让"渲染方"(statusline 插件)能按段名拿到"注册方"(外部插件)的函数。
 pub(crate) fn with_statusline_segments<T>(
     st: &HostState,
     f: impl FnOnce(&mut std::collections::HashMap<String, JsValue>) -> T,

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use helix_view::editor::Editor;
 
 /// 单条输出。`category` 直接并进 `dap-output` 事件的 `category` 字段
-/// （`build` / `stderr` …，dapui 用它上色）。
+/// （`build` / `stderr` …，用于输出上色）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DapOutputLine {
     pub category: String,

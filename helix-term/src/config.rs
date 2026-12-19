@@ -84,7 +84,7 @@ impl Default for LoggingConfig {
     }
 }
 
-/// `[keys.*]` 的容错解析：未知的模式名（`[keys.debug]`、写错的 `[keys.nromal]`）
+/// `[keys.*]` 的容错解析：未知的模式名（写错的 `[keys.nromal]`）
 /// **只警告并跳过**，不再让整份 config 解析失败。
 ///
 /// 为什么重要:早先 `keys` 直接是 `HashMap<Mode, KeyTrie>` ⇒ 一个不认识的段名让

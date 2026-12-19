@@ -1917,7 +1917,7 @@ fn real_statusline_layout_is_config_driven() {
 
 /// 主题 scope 的**回收**：`set_theme` 注册的 scope 要按属主记住，卸载插件时一起摘掉。
 ///
-/// 这条盯的是 dapui/statusline 这类"派生 scope"（statusline 的 `statusline.cap.<mode>`
+/// 这条盯的是 statusline 这类"派生 scope"（statusline 的 `statusline.cap.<mode>`
 /// 就是运行时算出来再 `set_theme` 注册的）：如果属主没记或卸载没摘，它们会永久留在覆盖表里，
 /// 换主题后还盖着旧颜色。
 #[test]

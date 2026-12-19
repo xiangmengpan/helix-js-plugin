@@ -2,7 +2,7 @@
 //!
 //! 设计：调试状态全部在 `Editor`；这里只负责把状态渲染成普通文本 buffer。
 //! 变量/监视 buffer 的每一行可以映射到一个 `VarNode`，命令按当前行解析节点；
-//! 不再有 dapui 自绘面板或专属按键模式。
+//! 不再有自绘插件面板或专属按键模式。
 
 use helix_core::{Selection, Transaction};
 use helix_view::{editor::Action, DocumentId, Editor};

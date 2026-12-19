@@ -1235,7 +1235,7 @@ fn keys_help(cx: &mut Context) {
 ///
 /// 三层同源，绝不自己维护第二张表：
 /// - 平级模式在栈上 ⇒ `input_router::pane_hints`
-/// - 调试暂停 ⇒ `dap_keymap()`（含 `[keys.debug]` 覆盖）
+/// - 普通模式（不再有隐藏调试键层）
 /// - 否则 ⇒ **运行时**的普通模式 keymap（`[keys.normal]` 的覆盖也在里面），递归展开
 pub(crate) fn keys_help_buffer(editor: &mut Editor, js: Option<&mut helix_js::host::JsHost>) {
     use crate::keymap::KeyTrie;

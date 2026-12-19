@@ -50,7 +50,6 @@ plugins/
 | `picker` | 内置 picker 的默认 JS 渲染层(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`) | ✅ |
 | `terminal` | `:term` `:vterm` `:hterm` `:term-list` `:term-close` `:term-save`(浮动/分屏终端) | ✅ |
 | `statusline` | 状态栏三段分栏(`set_statusline`):`cpu`/`mem`(本进程,跨平台)· 诊断 · git · LSP 进度 | ✅ |
-| `dapui` | DAP 前端:`:dapui-focus tree\|bottom` · 变量/监视树(右)+ REPL/Output/断点三页(底);键位以**作用域**声明(`[plugins.dapui.keys]` 可改) | ✅ |
 | `filetree` | `:filetree` `:filetree-open` `:filetree-reveal` `:filetree-find` `:filetree-search`（侧边文件树面板（**普通分屏，非 rail**）；`/` 按名搜索（Tab 切全库）· `G` 内容搜索树 · `>` 过滤表达式（glob / git 谓词）· `?` 键位 · `:filetree-find` 原生 picker · `:filetree-search <词>` 直接内容搜；配置 `show_hidden`/`filter`/`git_status`/`persist`/`max_panels`/`close_on_esc`；键位可在 **`[plugins.filetree.keys]`** 改；支持**两个面板**（`:filetree-open`）） | ✅ |
 | `which-key` | 按键提示(`set_keymap_hint` 接管原生 Info,含中文说明);`:which-key` 与任何前缀键提示都会带上**当前插件作用域**的键位 | ❌ 需自己加一行 |
 | `arsenal` | `:arsenal`(工具市场窗,server 管理前端) | ❌ 需自己加一行 |

@@ -225,8 +225,7 @@ interface TerminalOptions {
   size?: number;
   /** 嵌入已有 PluginPanel（open_panel 返回值），不 split 新叶子。 */
   embed?: number;
-  /** 嵌入时顶部留给 JS 面板头部的行数（dapui tab 条通常为 2）。 */
-  top?: number;
+    top?: number;
   /** 子进程工作目录。 */
   cwd?: string;
   /** 环境变量增删；`null` 表示从继承环境里删除。 */
@@ -666,8 +665,7 @@ interface DapNamespace {
   switch_frame(frame: number): Promise<void>;
   /**
    * 回复 adapter 的 `runInTerminal` 反向请求。
-   * dapui 收到 `dap-run-in-terminal` 后，用内嵌 pty 启动完再调用。
-   */
+     */
   reply_run_in_terminal(
     id: number,
     seq: number,
@@ -1351,7 +1349,6 @@ interface Helix {
   on(event: "startup", fn: (doc: Doc, payload: EventStartup) => void): void;
   /** `layout-change` 的形状恒定:`kind` 缺省时是 **null**(不是"没有第一参"),`doc` 恒在第二参;第三参是具名 payload。 */
   on(event: "layout-change", fn: (kind: string | null, doc: Doc, payload: EventLayoutChange) => void): void;
-  /** `workspace-change`: user/debug 工作区切换（dapui 据此应用/暂停调试布局）。 */
   on(event: "workspace-change", fn: (payload: { active: "user" | "debug"; debug_exists: boolean }) => void): void;
   /** `save`:文档已保存(`:w`) */
   on(event: "save", fn: (doc: Doc, payload: EventDoc) => void): void;
@@ -1389,7 +1386,6 @@ interface Helix {
   on(event: "dap-process", fn: (payload: { id: number; name: string; system_process_id?: number | null; is_local_process?: boolean | null; start_method?: string | null }) => void): void;
   on(event: "dap-module", fn: (payload: { id: number; reason: "new" | "changed" | "removed"; module: Record<string, unknown> }) => void): void;
   on(event: "dap-loaded-source", fn: (payload: { id: number; reason: "new" | "changed" | "removed"; source: { name?: string | null; path?: string | null; sourceReference?: number | null } }) => void): void;
-  /** adapter 要求开终端跑 debuggee；dapui 据此打开 Terminal 页并回复。 */
   on(event: "dap-run-in-terminal", fn: (payload: { id: number; seq: number; cwd: string; args: string[]; env?: Record<string, string | null> | null; title?: string | null; kind?: string | null; args_can_be_interpreted_by_shell?: boolean | null }) => void): void;
   /** `cursor-move`:光标移动 */
   on(event: "cursor-move", fn: (docId: number, ev: { row: number; col: number; mode: string }, payload: EventCursorMove) => void): void;
@@ -1397,7 +1393,6 @@ interface Helix {
   on(event: "selection-change", fn: (docId: number, ev: { count: number; primary: EvPos }, payload: EventSelectionChange) => void): void;
   /** `term-open`:终端面板打开(`id` = pty id) */
   on(event: "term-open", fn: (id: number, cmd: string, payload: EventTermOpen) => void): void;
-  /** `term-activity`:嵌入面板但当前隐藏的终端有输出（view_id）；dapui 据此切回。 */
   on(event: "term-activity", fn: (viewId: number) => void): void;
   /** `term-mode-change`:终端显示模式 */
   on(event: "term-mode-change", fn: (id: number, mode: string, payload: EventTermModeChange) => void): void;
@@ -1942,7 +1937,6 @@ interface Helix {
      */
     focus_panel(id: number): void;
     /**
-     * 面板级全局调试键开关（dapui 用）：Output/Memory/Terminal Normal 等页面
      * 设为 true；REPL、Terminal Insert 设为 false。
      */
     focus_dir(id: number, dir: SplitDir): void;
@@ -2042,7 +2036,6 @@ interface Helix {
    *
    * 为什么要有：手写输入弹窗（`el("input")` + 自绘框）每个插件都得写一遍，行为必然漂移 ——
    * 早先 filetree 只能追加/退格、没有粘贴与 IME（它自己在文件头注明了这条天花板），
-   * dapui 另画一套。这里把外壳收进核心：渲染（圆角框 + 标题）、输入
    * （值/光标/方向键/**粘贴/IME**）、`Esc`/`Enter` 全归核心，插件只给标题与回调。
    *
    * 行为契约：`Esc` = 取消（调 `on_cancel` 并关层）；`Enter` 或点确认 = 提交；

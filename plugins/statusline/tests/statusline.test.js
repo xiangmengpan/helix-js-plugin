@@ -39,6 +39,7 @@ function ctx() {
     workspace_diagnostics_info: 0,
     workspace_diagnostics_hint: 0,
     spinner: null,
+    debug: null,
   };
 }
 
@@ -189,14 +190,14 @@ test('zones 从 config 读(注册态):合法值生效、非法回默认', () => 
 });
 
 test('外部段:别的插件注册的段能被渲染,且受空段规则约束', () => {
-  // dapui 这类插件:注册 "dap",由 statusline 按段名取
-  const segments = { dap: () => ({ text: 'DAP', style: 'error' }) };
-  const cap = load({ left: ['file', 'dap'] }, null, segments);
+  // 外部插件注册 "ext",由 statusline 按段名取
+  const segments = { ext: () => ({ text: 'EXT', style: 'error' }) };
+  const cap = load({ left: ['file', 'ext'] }, null, segments);
   const parts = cap.render(ctx());
-  const seg = parts.find((p) => p.text === 'DAP');
+  const seg = parts.find((p) => p.text === 'EXT');
   assert.ok(seg, `外部段应出现: ${joined(parts)}`);
   assert.equal(seg.style, 'error', 'style 原样透传');
-  assert.ok(!parts.some((p) => p.text === '!dap'), '已注册就不该出现 !dap');
+  assert.ok(!parts.some((p) => p.text === '!ext'), '已注册就不该出现 !ext');
 });
 
 test('外部段:未注册(拼错)⇒ !段名 红字;段自己返回 null ⇒ 静默跳过', () => {
@@ -208,7 +209,7 @@ test('外部段:未注册(拼错)⇒ !段名 红字;段自己返回 null ⇒ 静
   assert.equal(bad.style, 'error');
 
   // 已注册但本帧没内容:返回 null ⇒ 跳过(不显示 !,也不留空段)
-  const silent = load({ center: ['dap'], left: ['file'] }, null, { dap: () => null });
+  const silent = load({ center: ['ext'], left: ['file'] }, null, { ext: () => null });
   const p2 = silent.render(ctx());
   assert.deepEqual(zone(p2, 'center'), [], '空的外部段应被丢弃');
 });
@@ -247,85 +248,28 @@ test('layers:没有挂着的层 ⇒ 整段隐藏(不留孤立图标/空格)', ()
   assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['F a.rs']);
 });
 
-test('debug workspace: DBG(state) 替代重复 DEBUG,并保留其他层', () => {
-  const cap = load({ left: ['layers'] }, null, null, {
-    badges: 'DEBUG│PANE',
-    layout: { workspace: 'debug' },
-    dap: { sessions: () => [{ id: 1, state: 'stopped', active: true }] },
-  });
-  const parts = zone(cap.render(ctx()), 'left');
-  assert.deepEqual(texts(parts), ['DBG(paused) │ PANE']);
+test('dap 段显示核心提供的调试状态(有才显示)', () => {
+  let cap = load({ left: ['dap', 'file'] }, null, null, {});
+  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['F a.rs']);
+
+  cap = load({ left: ['dap'] }, null, null, {});
+  const c = ctx();
+  c.debug = 'DBG ⏸ add · main.c:4 · t1';
+  const parts = zone(cap.render(c), 'left');
+  assert.deepEqual(texts(parts), ['DBG ⏸ add · main.c:4 · t1']);
   assert.equal(parts[0].style, 'error');
-});
 
-test('debug workspace: paused badge 带栈帧 函数:行', () => {
-  const cap = load({ left: ['layers'] }, null, null, {
-    badges: 'DEBUG│PANE',
-    layout: { workspace: 'debug' },
-    dap: {
-      sessions: () => [
-        { id: 1, state: 'stopped', active: true, frame: { name: 'main', line: 41 } },
-      ],
-    },
-  });
-  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), [
-    'DBG(paused) main:42 │ PANE',
-  ]);
-});
-
-test('debug workspace: running / idle 与多会话编号', () => {
-  let cap = load({ left: ['layers'] }, null, null, {
-    badges: '',
-    layout: { workspace: 'debug' },
-    dap: { sessions: () => [{ id: 1, state: 'running', active: true }] },
-  });
-  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['DBG(running)']);
-
-  cap = load({ left: ['layers'] }, null, null, {
-    badges: '',
-    layout: { workspace: 'debug' },
-    dap: { sessions: () => [] },
-  });
-  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['DBG(idle)']);
-
-  cap = load({ left: ['layers'] }, null, null, {
-    badges: 'DEBUG│PANE│RESIZE',
-    layout: { workspace: 'debug' },
-    dap: {
-      sessions: () => [
-        { id: 1, state: 'running', active: false },
-        { id: 2, state: 'stopped', active: true },
-      ],
-    },
-  });
-  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), [
-    'DBG #2(paused) │ PANE(RESIZE)',
-  ]);
+  c.debug = 'DBG ▶ fake';
+  assert.equal(cap.render(c)[0].style, 'ui.virtual');
 });
 
 test('默认 left 顺序: NORMAL 在 DBG 前面', () => {
-  const cap = load({}, null, null, {
-    badges: 'DEBUG│PANE',
-    layout: { workspace: 'debug' },
-    dap: {
-      sessions: () => [
-        { id: 1, state: 'stopped', active: true, frame: { name: 'main', line: 41 } },
-      ],
-    },
-  });
+  const cap = load({}, null, null, {});
   const on = ctx();
   on.mode = 'normal';
+  on.debug = 'DBG ⏸ main · main.c:4';
   const line = joined(zone(cap.render(on), 'left'));
   assert.ok(line.indexOf('NORMAL') >= 0 && line.indexOf('NORMAL') < line.indexOf('DBG'), line);
-});
-
-test('user workspace 暂停仍显示 DEBUG（不被 workspace 徽标接管）', () => {
-  const cap = load({ left: ['layers'] }, null, null, {
-    badges: 'DEBUG│PANE',
-    layout: { workspace: 'user' },
-    dap: { sessions: () => [{ id: 1, state: 'stopped', active: true }] },
-  });
-  assert.deepEqual(texts(zone(cap.render(ctx()), 'left')), ['DEBUG│PANE']);
 });
 
 test('window 是旧段名:老配置写了不渲染、不报红字，只提醒一次', () => {

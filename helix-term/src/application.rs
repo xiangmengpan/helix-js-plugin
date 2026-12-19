@@ -419,7 +419,7 @@ impl Application {
 
         Self::load_configured_theme(&mut editor, &config.load(), &mut terminal, theme_mode);
 
-        // 启动时也把"可忽略但要说一声"的配置问题显示出来（如未知的 `[keys.debug]`）——
+        // 启动时也把"可忽略但要说一声"的配置问题显示出来（如写错的键位段名）——
         // 早先这类段名会让整份 config 解析失败；现在降级成一条可见警告。
         if let Some(first) = config.load().warnings.first().cloned() {
             editor.set_warning(first);
@@ -428,7 +428,7 @@ impl Application {
         // 每个 app 从自己的 config.keys（已含默认+用户合并）建键位槽：进程内多个 app
         // （集成测试并行构造）互不污染，插件 helix.map 绑定经 job 通道写入同一槽。
         // ponytail: 启动快照——config-reload 不再热更新键位（需重启才能重载插件绑定）。
-        // `:keys` 需要"用户覆盖后的表"：存一份全局快照（与 `debug_keymap()` 同一套做法）
+        // `:keys` 需要"用户覆盖后的表"：存一份全局快照（与 普通模式键表同一套做法）
         crate::keymap::set_runtime_keymaps(&config.load().keys);
         let editor_view = Box::new(ui::EditorView::new(Keymaps::new(
             config.load().keys.clone(),
@@ -682,7 +682,7 @@ impl Application {
             if let Err(e) = js_host.emit_startup(&ctx, open_paths) {
                 log::warn!("startup event failed: {e}");
             }
-            // 配置里的"可忽略但要说一声"的问题（如 `[keys.debug]` 之外写错的段名）
+            // 配置里的"可忽略但要说一声"的问题（写错的段名会警告并忽略）
             // 要在 startup 事件**之后**再设一次：dashboard 之类会往同一行写消息，早设会被盖掉。
             if let Some(first) = config.load().warnings.first().cloned() {
                 editor.set_warning(first);

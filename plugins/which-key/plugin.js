@@ -17,7 +17,7 @@ helix.define_config("which-key", {
   position: { type: "enum", default: "bottom-right", options: ["bottom-right", "bottom-left", "top-right", "top-left", "center"], doc: "提示框位置" },
   language: { type: "enum", default: "en", options: ["zh-CN", "en"], doc: "说明文字的语言:en 用英文(引擎 doc + desc_en) / zh-CN 用本文件的中文表" },
   show_docs: { type: "boolean", default: true, doc: "zh-CN 下未命中中文映射时是否显示英文说明(en 下不看这个开关)" },
-  avoid_panels: { type: "boolean", default: true, doc: "自动躲开插件面板(dapui/filetree 等):按 pane.list() 的 area 挑一个不重叠的角" },
+  avoid_panels: { type: "boolean", default: true, doc: "自动躲开插件面板(filetree 等):按 pane.list() 的 area 挑一个不重叠的角" },
   mode: {
     type: "enum",
     default: "popup",
@@ -131,7 +131,7 @@ function in_debug_workspace() {
 
 (function () {
   // ── 提示框位置:躲开插件面板 ─────────────────────────────────────────────
-  // 为什么要算:pane 是有 `area`(绝对单元格几何)的,而 dapui 这类面板正好占住右侧/底部,
+  // 为什么要算:pane 是有 `area`(绝对单元格几何)的,而插件面板正好占住右侧/底部,
   // 提示框固定"右下"就会糊在面板上(实测:变量树 + 底面板 + which-key 三层叠在一起)。
   // 策略:配置的 position 只当**首选**,首选与面板重叠就按优先级换下一个角;都重叠取重叠最小的。
   const CANDIDATE_POSITIONS = ["bottom-right", "bottom-left", "top-right", "top-left"];
@@ -1045,7 +1045,7 @@ function in_debug_workspace() {
   // ── 插件作用域键位（B 阶段）─────────────────────────────────────────────
   // 面板/弹层里的键位表在 `helix.keymap`（与 `?` 帮助、`:keys` 同源）。which-key 只多提供
   // **一个统一入口** `:which-key`：不用记每个插件自己把帮助放在哪个键上。
-  // 弹层尺寸按视口算（与 filetree/dapui 的弹窗同一套做法），放不下就滚动。
+  // 弹层尺寸按视口算（与 filetree 的弹窗同一套做法），放不下就滚动。
   function scope_box(line_count, widest, vw, vh, title_w) {
     const CHROME = 3; // 标题 + footer + 上下边框
     const width = Math.min(Math.max(title_w || 24, widest + 2) + 4, Math.max(20, vw - 4));

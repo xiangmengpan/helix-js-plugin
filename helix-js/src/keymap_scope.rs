@@ -239,7 +239,7 @@ pub struct Scope {
     pub swallow_unmapped_only: bool,
     /// `unmapped: "consume"`：JS 返回 Ignore 时由面板吞掉（不落给编辑器）。
     ///
-    /// dapui 用这个把未定义编辑键挡在面板里；真正要给编辑器的键（`:`, `space` 等）
+    /// 插件用这个把未定义编辑键挡在面板里；真正要给编辑器的键（`:`, `space` 等）
     /// 必须写进 `passthrough`。核心在消费前会先查一次 `debug_key`，保证
     /// `n/s/o/...` 这类暂停时接管键仍然执行。
     pub consume_unmapped: bool,
