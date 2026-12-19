@@ -97,23 +97,85 @@ fn measure_cache(editor: &helix_view::Editor) -> MarkdownMeasureCache {
     editor.with_extension::<MarkdownMeasureCache, _>(|cache| cache.clone())
 }
 
+/// 会话级 Markdown 预览解析内容：挂在 `Editor` 扩展槽里；按预览实例 id 保存解析后的
+/// 渲染文本、源 offset 映射与光标锚点行，组件只持共享句柄与 id，不保存解析结果。
+/// 条目随实例分配并在 `MarkdownPreview` Drop 时移除，只保留存活预览的内容。
+#[derive(Clone, Default)]
+pub(crate) struct MarkdownContentCache {
+    inner: Rc<RefCell<MarkdownContentCacheInner>>,
+}
+
+#[derive(Default)]
+struct MarkdownContentCacheInner {
+    next_id: u64,
+    entries: HashMap<u64, ParsedMarkdown>,
+}
+
+struct ParsedMarkdown {
+    text: tui::text::Text<'static>,
+    /// `(源 byte offset, 渲染后逻辑行)`，按源 offset 升序。
+    source_map: Vec<(usize, usize)>,
+    /// 光标所在块对应的渲染逻辑行。
+    anchor_line: Option<usize>,
+}
+
+impl MarkdownContentCache {
+    fn insert(&self, content: ParsedMarkdown) -> u64 {
+        let mut inner = self.inner.borrow_mut();
+        inner.next_id = inner.next_id.saturating_add(1).max(1);
+        let id = inner.next_id;
+        inner.entries.insert(id, content);
+        id
+    }
+
+    fn take(&self, id: u64) -> Option<ParsedMarkdown> {
+        self.inner.borrow_mut().entries.remove(&id)
+    }
+
+    fn remove(&self, id: u64) {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.entries.remove(&id);
+        }
+    }
+
+    fn with<R>(&self, id: u64, f: impl FnOnce(&ParsedMarkdown) -> R) -> R {
+        let inner = self.inner.borrow();
+        f(inner
+            .entries
+            .get(&id)
+            .expect("live markdown preview content exists"))
+    }
+
+    fn with_mut<R>(&self, id: u64, f: impl FnOnce(&mut ParsedMarkdown) -> R) -> R {
+        let mut inner = self.inner.borrow_mut();
+        f(inner
+            .entries
+            .get_mut(&id)
+            .expect("live markdown preview content exists"))
+    }
+}
+
 /// 只读 Markdown 预览：圆角框 + 文件名标题 + 底部提示。
 ///
-/// 始终持有整篇文档；光标位置只决定滚动锚点：
+/// 整篇渲染文本与源映射保存在会话级内容缓存；光标位置只决定滚动锚点：
 /// - float：首帧由外层 `Popup` 通过 `initial_scroll` 应用一次；
 /// - pane：`internal_scroll = true`，每次渲染按光标块重新定位。
 pub struct MarkdownPreview {
     title: String,
-    text: tui::text::Text<'static>,
-    /// `(源 byte offset, 渲染后逻辑行)`，按源 offset 升序。
-    source_map: Vec<(usize, usize)>,
     footer: String,
-    /// 光标所在块对应的渲染逻辑行。
-    anchor_line: Option<usize>,
     /// pane 自行滚动；float 保持 `false`，把滚动交给 `Popup`。
     internal_scroll: bool,
     measure_cache: MarkdownMeasureCache,
     cache_id: u64,
+    /// 会话级解析内容句柄与实例 id（内容本身不在组件里）。
+    content_cache: MarkdownContentCache,
+    content_id: u64,
+}
+
+impl Drop for MarkdownPreview {
+    fn drop(&mut self) {
+        self.content_cache.remove(self.content_id);
+    }
 }
 
 impl MarkdownPreview {
@@ -125,15 +187,20 @@ impl MarkdownPreview {
         footer: impl Into<String>,
     ) -> Self {
         let (text, source_map) = Markdown::new(contents, loader).parse_with_source_map(Some(theme));
-        Self {
-            title,
+        let content_cache = MarkdownContentCache::default();
+        let content_id = content_cache.insert(ParsedMarkdown {
             text,
             source_map,
-            footer: footer.into(),
             anchor_line: None,
+        });
+        Self {
+            title,
+            footer: footer.into(),
             internal_scroll: false,
             measure_cache: MarkdownMeasureCache::default(),
             cache_id: 0,
+            content_cache,
+            content_id,
         }
     }
 
@@ -142,9 +209,24 @@ impl MarkdownPreview {
         self
     }
 
-    /// 绑定会话级派生测量缓存（由 `Editor` 扩展槽持有；组件不保存布局结果）。
-    pub(crate) fn with_session_cache(mut self, editor: &helix_view::Editor) -> Self {
-        self.measure_cache = measure_cache(editor);
+    /// 绑定会话级派生内容/测量缓存（由 `Editor` 扩展槽持有；组件不保存解析/布局结果）。
+    pub(crate) fn with_session_cache(self, editor: &helix_view::Editor) -> Self {
+        let content_cache = editor.with_extension::<MarkdownContentCache, _>(|cache| cache.clone());
+        self.with_caches(content_cache, measure_cache(editor))
+    }
+
+    fn with_caches(
+        mut self,
+        content_cache: MarkdownContentCache,
+        measure_cache: MarkdownMeasureCache,
+    ) -> Self {
+        let content = self
+            .content_cache
+            .take(self.content_id)
+            .expect("preview content entry exists before binding cache");
+        self.content_cache = content_cache;
+        self.content_id = self.content_cache.insert(content);
+        self.measure_cache = measure_cache;
         self.cache_id = 0;
         self
     }
@@ -158,28 +240,36 @@ impl MarkdownPreview {
 
     /// 把光标源 offset 映射到光标所在块的渲染逻辑行。
     pub fn scroll_to_source(&mut self, byte: usize) {
-        let index = self
-            .source_map
-            .partition_point(|(source, _)| *source <= byte);
-        let line = index
-            .checked_sub(1)
-            .map(|i| self.source_map[i].1)
-            .unwrap_or(0)
-            .min(self.text.lines.len().saturating_sub(1));
-        if self.anchor_line != Some(line) {
-            self.anchor_line = Some(line);
-        }
+        self.content_cache.with_mut(self.content_id, |content| {
+            let index = content
+                .source_map
+                .partition_point(|(source, _)| *source <= byte);
+            let line = index
+                .checked_sub(1)
+                .map(|i| content.source_map[i].1)
+                .unwrap_or(0)
+                .min(content.text.lines.len().saturating_sub(1));
+            if content.anchor_line != Some(line) {
+                content.anchor_line = Some(line);
+            }
+        });
     }
 
     fn anchored_scroll(&mut self, width: u16) -> Option<usize> {
-        let line = self.anchor_line?.min(self.text.lines.len());
+        let line = self.content_cache.with(self.content_id, |content| {
+            content
+                .anchor_line
+                .map(|line| line.min(content.text.lines.len()))
+        })?;
         let id = self.ensure_cache_id();
         if let Some(scroll) = self.measure_cache.get_anchor(id, line, width) {
             return Some(scroll);
         }
-        let prefix = tui::text::Text {
-            lines: self.text.lines[..line].to_vec(),
-        };
+        let prefix = self
+            .content_cache
+            .with(self.content_id, |content| tui::text::Text {
+                lines: content.text.lines[..line].to_vec(),
+            });
         let scroll = wrapped_height(&prefix, width);
         self.measure_cache.put_anchor(id, line, width, scroll);
         Some(scroll)
@@ -252,10 +342,12 @@ impl Component for MarkdownPreview {
         } else {
             cx.scroll.unwrap_or_default()
         } as u16;
-        let par = Paragraph::new(&self.text)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0));
-        par.render(content_area, surface);
+        self.content_cache.with(self.content_id, |content| {
+            let par = Paragraph::new(&content.text)
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0));
+            par.render(content_area, surface);
+        });
     }
 
     fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {
@@ -265,7 +357,9 @@ impl Component for MarkdownPreview {
         let (w, h) = match self.measure_cache.get_size(id, max_text_width) {
             Some(size) => size,
             None => {
-                let size = wrapped_size(&self.text, max_text_width);
+                let size = self.content_cache.with(self.content_id, |content| {
+                    wrapped_size(&content.text, max_text_width)
+                });
                 self.measure_cache.put_size(id, max_text_width, size);
                 size
             }
@@ -522,26 +616,83 @@ impl Component for MarkdownPreviewPanel {
 #[cfg(test)]
 mod tests {
     use super::{
-        wrapped_height, MarkdownMeasureCache, MarkdownPanelCache, MarkdownPreview, PanelState,
-        MAX_CACHED_PANELS, MAX_CACHED_PREVIEWS,
+        wrapped_height, MarkdownContentCache, MarkdownMeasureCache, MarkdownPanelCache,
+        MarkdownPreview, PanelState, MAX_CACHED_PANELS, MAX_CACHED_PREVIEWS,
     };
     use arc_swap::ArcSwap;
     use std::sync::Arc;
 
-    fn test_panel_state() -> PanelState {
+    fn test_preview(content: &str) -> MarkdownPreview {
         let loader = Arc::new(ArcSwap::from_pointee(
             helix_core::config::default_lang_loader(),
         ));
         let theme_loader = helix_view::theme::Loader::new(&[]);
         let theme = theme_loader.default();
-        let preview = MarkdownPreview::new("t".into(), "hello".into(), loader, &theme, "footer");
+        MarkdownPreview::new("t".into(), content.into(), loader, &theme, "footer")
+    }
+
+    fn rendered_line(preview: &MarkdownPreview, line: usize) -> String {
+        preview.content_cache.with(preview.content_id, |content| {
+            content.text.lines[line]
+                .0
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+    }
+
+    fn test_panel_state() -> PanelState {
         PanelState {
             doc_id: helix_view::DocumentId::default(),
             version: 0,
             theme: "default".into(),
             title: "t".into(),
-            preview,
+            preview: test_preview("hello"),
         }
+    }
+
+    #[test]
+    fn content_cache_reuses_bound_preview_state_and_maps_anchor() {
+        let cache = MarkdownContentCache::default();
+        let source = "# Top\n\nbody\n";
+        let preview = test_preview(source);
+        let local_cache = preview.content_cache.clone();
+        assert_eq!(local_cache.inner.borrow().entries.len(), 1);
+
+        let mut preview = preview.with_caches(cache.clone(), MarkdownMeasureCache::default());
+        let content_id = preview.content_id;
+        assert!(local_cache.inner.borrow().entries.is_empty());
+        assert_eq!(cache.inner.borrow().entries.len(), 1);
+
+        preview.scroll_to_source(source.find("body").unwrap());
+        let line = cache
+            .with(content_id, |content| content.anchor_line)
+            .expect("anchor line stored in session content");
+        assert_eq!(rendered_line(&preview, line), "body");
+        assert_eq!(preview.anchored_scroll(20), Some(line));
+        assert_eq!(preview.content_id, content_id);
+        assert_eq!(cache.inner.borrow().entries.len(), 1);
+    }
+
+    #[test]
+    fn content_cache_isolates_new_preview_and_cleans_up_on_drop() {
+        let cache = MarkdownContentCache::default();
+        let first =
+            test_preview("# One\n").with_caches(cache.clone(), MarkdownMeasureCache::default());
+        let first_id = first.content_id;
+        let second =
+            test_preview("# Two\n").with_caches(cache.clone(), MarkdownMeasureCache::default());
+        let second_id = second.content_id;
+        assert_ne!(first_id, second_id);
+        assert_eq!(cache.inner.borrow().entries.len(), 2);
+        assert!(rendered_line(&first, 0).contains("One"));
+        assert!(rendered_line(&second, 0).contains("Two"));
+
+        drop(first);
+        assert!(!cache.inner.borrow().entries.contains_key(&first_id));
+        assert!(cache.inner.borrow().entries.contains_key(&second_id));
+        drop(second);
+        assert!(cache.inner.borrow().entries.is_empty());
     }
 
     #[test]
