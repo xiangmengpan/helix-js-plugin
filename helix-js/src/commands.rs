@@ -9,9 +9,9 @@ use boa_engine::NativeFunction;
 use boa_engine::{Context, JsString, JsValue, Source};
 
 /// 事件名白名单：helix.on 只接受这些事件。
-/// 通知型（save/buffer-*/theme-* 等）用 emit_event；终端钩子（term-*）用 emit_hook，
-/// 其中 term-key/term-close 的返回值参与决策（见 emit_term_key / emit_hook）。
-pub(crate) const EVENT_WHITELIST: [&str; 43] = [
+/// 通知型（save/buffer-*/theme-* 等）用 emit_event；终端生命周期钩子（term-*）用 emit_hook，
+/// 其中 term-close 的返回值参与关闭决策（见 emit_term_close_in）。
+pub(crate) const EVENT_WHITELIST: [&str; 41] = [
     "save",
     "mode-change",
     "cwd-change", // 工作目录真的变了（:cd / :lcd / :pop-directory）——插件据此重取根目录
@@ -21,12 +21,10 @@ pub(crate) const EVENT_WHITELIST: [&str; 43] = [
     "theme-change",
     "term-open",
     "term-activity",
-    "term-mode-change",
     "term-exit",
     "term-close",
     "term-resize",
     "term-title",
-    "term-key",
     "component-event",
     "lsp-diagnostics",
     "cursor-move",
@@ -2628,91 +2626,6 @@ fn emit_hook_args_in(
     })
 }
 
-/// term-key 钩子的决策结果（插件返回值映射）
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TermKeyDecision {
-    /// 直通 pty
-    Pass,
-    /// 消费按键（不直通）
-    Consume,
-    /// 最小化终端叶子
-    Minimize,
-    /// 关闭终端（杀 pty）
-    Close,
-}
-
-/// term-key 钩子：构造 { code, shift, ctrl, alt } 对象传给 handler；
-/// 返回 "pass" | "consume" | "minimize" | "close"（字符串）→ 对应决策；其他/无 handler → None（走默认）。
-pub fn emit_term_key(
-    st: &HostState,
-    pty_id: u64,
-    code: &str,
-    shift: bool,
-    ctrl: bool,
-    alt: bool,
-) -> Option<TermKeyDecision> {
-    let handlers = crate::state::with_event_handlers(st, |h| h.get("term-key").cloned())?;
-    if handlers.is_empty() {
-        return None;
-    }
-    crate::state::with_engine_in(st, |engine| {
-        let key = ObjectInitializer::new(engine)
-            .property(
-                JsString::from("code"),
-                JsValue::from(JsString::from(code)),
-                Attribute::all(),
-            )
-            .property(
-                JsString::from("shift"),
-                JsValue::from(shift),
-                Attribute::all(),
-            )
-            .property(
-                JsString::from("ctrl"),
-                JsValue::from(ctrl),
-                Attribute::all(),
-            )
-            .property(JsString::from("alt"), JsValue::from(alt), Attribute::all())
-            .build();
-        let mut args = vec![JsValue::from(pty_id), JsValue::from(key)];
-        // B-1:具名 payload 追加为最后一个参数(位置参数不变)
-        if let Ok(p) = payload_js(
-            engine,
-            &EventPayload::TermKey(TermKeyPayload {
-                hdr: BusHeader::new("term-key"),
-                pty_id,
-                code: code.to_string(),
-                shift,
-                ctrl,
-                alt,
-            }),
-        ) {
-            args.push(p);
-        }
-        let undefined = JsValue::undefined();
-        for handler in &handlers {
-            let Some(func) = handler.as_callable().and_then(JsFunction::from_object) else {
-                continue;
-            };
-            let Ok(ret) = func.call(&undefined, &args, engine) else {
-                continue;
-            };
-            let s = ret.as_string().map(|s| s.to_std_string_escaped());
-            let decision = match s.as_deref() {
-                Some("pass") => Some(TermKeyDecision::Pass),
-                Some("consume") => Some(TermKeyDecision::Consume),
-                Some("minimize") => Some(TermKeyDecision::Minimize),
-                Some("close") => Some(TermKeyDecision::Close),
-                _ => None,
-            };
-            if let Some(d) = decision {
-                return Some(d);
-            }
-        }
-        None
-    })
-}
-
 /// 显式会话版本：平级模式切换通知。
 pub fn emit_pane_mode_change_in(st: &HostState, mode: &str) {
     emit_hook_args_in(
@@ -2734,7 +2647,7 @@ pub fn emit_pane_mode_change(mode: &str) {
 }
 
 /// 通知型终端钩子封装（helix-term 侧不依赖 boa，统一走这里）：
-/// term-open / term-mode-change / term-exit / term-resize / term-title 通知；
+/// term-open / term-exit / term-resize / term-title 通知；
 /// term-close 返回 true=放行关闭 / false=阻止。
 ///
 /// B-1 起：位置参数不变，**末尾**追加一个具名 payload（`{api_version, type, …}`）。
@@ -2767,25 +2680,6 @@ pub fn emit_term_activity_in(st: &HostState, view_id: u64) {
 #[cfg(test)]
 pub fn emit_term_activity(view_id: u64) {
     crate::host::with_host_ref_or_init(|h| emit_term_activity_in(h.state(), view_id));
-}
-
-pub fn emit_term_mode_in(st: &HostState, pty_id: u64, mode: &str) {
-    emit_hook_args_in(
-        st,
-        "term-mode-change",
-        &[JsValue::from(pty_id), JsValue::from(JsString::from(mode))],
-        Some(&EventPayload::TermModeChange(TermModeChangePayload {
-            hdr: BusHeader::new("term-mode-change"),
-            pty_id,
-            mode: mode.to_string(),
-        })),
-    );
-}
-
-/// 旧隐式入口（测试用）。
-#[cfg(test)]
-pub fn emit_term_mode(pty_id: u64, mode: &str) {
-    crate::host::with_host_ref_or_init(|h| emit_term_mode_in(h.state(), pty_id, mode));
 }
 
 pub(crate) fn emit_term_exit_in(st: &HostState, pty_id: u64, code: i32) {
@@ -2911,96 +2805,6 @@ pub fn emit_term_close_in(st: &HostState, pty_id: u64, reason: &str) -> bool {
 #[cfg(test)]
 pub fn emit_term_close(pty_id: u64, reason: &str) -> bool {
     crate::host::with_host_ref_or_init(|h| emit_term_close_in(h.state(), pty_id, reason))
-}
-
-/// term_state(ptyId, key[, value])：终端任意状态持久化（跨会话存盘）。
-/// 读：值不存在返回 undefined；写：value 必须是字符串（覆盖）。
-/// 存储：~/.local/state/helix/term-state.json（`{"<ptyId>": {"<key>": "<value>"}}`）。
-pub(crate) fn js_term_state(
-    _this: &JsValue,
-    args: &[JsValue],
-    context: &mut Context,
-) -> boa_engine::JsResult<JsValue> {
-    let pty_id: u64 = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .try_js_into(context)
-        .map_err(|_| crate::js_err("term_state: ptyId must be a number"))?;
-    let key: String = args
-        .get(1)
-        .unwrap_or(&JsValue::undefined())
-        .try_js_into(context)
-        .map_err(|_| crate::js_err("term_state: key must be a string"))?;
-    let value = match args.get(2) {
-        Some(v) => v,
-        None => &JsValue::undefined(),
-    };
-    if value.is_undefined() {
-        // 读
-        return Ok(read_term_state(pty_id, &key)
-            .map(|v| JsValue::from(JsString::from(v)))
-            .unwrap_or(JsValue::undefined()));
-    }
-    let v: String = value
-        .try_js_into(context)
-        .map_err(|_| crate::js_err("term_state: value must be a string"))?;
-    write_term_state(pty_id, &key, &v);
-    Ok(JsValue::undefined())
-}
-
-/// 终端状态文件路径（跨平台）。
-///
-/// 为什么不直接读 `HOME`:`HOME` 是 Unix 约定,Windows 用 `USERPROFILE` ⇒ 读不到时
-/// 这里会静默回退,状态文件就落进**当前工作目录**。`home_dir()` 按平台选变量
-/// (Unix 仍读 `$HOME`,所以 `term_state_persist_roundtrip` 的临时 HOME 隔离照旧有效)。
-/// 路径形状保持原样(`~/.local/state/helix/…`),规范化另立一项。
-pub(crate) fn term_state_path() -> PathBuf {
-    helix_stdx::path::home_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join(".local/state/helix")
-        .join("term-state.json")
-}
-
-fn load_term_state() -> serde_json::Map<String, serde_json::Value> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _g = LOCK.lock().unwrap();
-    let path = term_state_path();
-    let content = std::fs::read_to_string(&path).unwrap_or_default();
-    serde_json::from_str::<serde_json::Value>(&content)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
-}
-
-fn save_term_state(map: &serde_json::Map<String, serde_json::Value>) {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _g = LOCK.lock().unwrap();
-    let path = term_state_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(&path, serde_json::to_string_pretty(map).unwrap_or_default());
-}
-
-fn read_term_state(pty_id: u64, key: &str) -> Option<String> {
-    load_term_state()
-        .get(&pty_id.to_string())
-        .and_then(|m| m.get(key))
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-}
-
-fn write_term_state(pty_id: u64, key: &str, value: &str) {
-    let mut map = load_term_state();
-    let entry = map
-        .entry(pty_id.to_string())
-        .or_insert_with(|| serde_json::Value::Object(Default::default()));
-    if let Some(obj) = entry.as_object_mut() {
-        obj.insert(
-            key.to_string(),
-            serde_json::Value::String(value.to_string()),
-        );
-    }
-    save_term_state(&map);
 }
 
 pub(crate) fn js_set_cursor(

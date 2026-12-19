@@ -1887,14 +1887,6 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Root,
-        "term_state",
-        3,
-        crate::commands::js_term_state,
-        "js_term_state",
-        &[],
-    ),
-    e(
-        Target::Root,
         "run_async",
         1,
         crate::shell::js_run_async,
@@ -1947,14 +1939,6 @@ pub static API: &[Entry] = &[
         2,
         crate::popup::js_term_show,
         "js_term_show",
-        &[],
-    ),
-    e(
-        Target::Root,
-        "set_terminal_mode",
-        2,
-        crate::popup::js_set_terminal_mode,
-        "js_set_terminal_mode",
         &[],
     ),
     e(

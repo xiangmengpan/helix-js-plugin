@@ -40,7 +40,7 @@ plugins/
 
 细则与理由见 [`docs/plugin-layout.md`](../docs/plugin-layout.md) §3–§5。
 
-## 2. 内置插件一览(11 个)
+## 2. 内置插件一览(10 个)
 
 | 插件 | 提供 | 自带 `init.js` 自动加载? |
 |---|---|---|
@@ -48,7 +48,6 @@ plugins/
 | `plugin-manager` | `:plugin`（插件管理器的 JS 侧实现：list/status/install/remove/update/pin/unpin/reload/doctor） | ✅ |
 | `dashboard` | `:dashboard` `:dashboard-close` `:dashboard-diag`(LazyVim 风格启动屏) | ✅ |
 | `picker` | 内置 picker 的默认 JS 渲染层(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`) | ✅ |
-| `terminal` | `:term` `:vterm` `:hterm` `:term-list` `:term-close` `:term-save`(浮动/分屏终端) | ✅ |
 | `statusline` | 状态栏三段分栏:`mode`/`layers`/`dap`/`git`/`file`/`modified` + 诊断 · 文件类型 · 位置 · 百分比;`cpu`/`mem` 等段按需启用 | ✅ |
 | `commandline` | `:` 命令行的默认插件渲染层(圆角浮层、补全与文档);未在默认 `init.js` 加载 | ❌ 需自己加一行 |
 | `filetree` | `:filetree` `:filetree-open` `:filetree-reveal` `:filetree-find` `:filetree-search`（侧边文件树面板（**普通分屏，非 rail**）；`/` 按名搜索（Tab 切全库）· `G` 内容搜索树 · `>` 过滤表达式（glob / git 谓词）· `?` 键位 · `:filetree-find` 原生 picker · `:filetree-search <词>` 直接内容搜；配置 `show_hidden`/`filter`/`git_status`/`persist`/`max_panels`/`close_on_esc`；键位可在 **`[plugins.filetree.keys]`** 改；支持**两个面板**（`:filetree-open`）） | ✅ |
@@ -177,7 +176,7 @@ node 侧注入最小 `global.helix` 桩即可直接 require —— 例子见 `pl
 - (已收) `plugin-manager` 的目录名、manifest 名与属主现在一致；注册的命令仍是 `:plugin`。
   如果用户配置里还写着 `safe_load("plugin")`，需要改成 `safe_load("plugin-manager")`
   —— 这里**不保留**旧目录兼容 shim。
-- 内置 `init.js` 加载 7 个插件(`tutor` / `plugin-manager` / `dashboard` / `picker` / `terminal` /
+- 内置 `init.js` 加载 6 个插件(`tutor` / `plugin-manager` / `dashboard` / `picker` /
   `statusline` / `filetree`),**未加载 `commandline` / `which-key` / `arsenal` / `widgets`**;
   需要时自己在 `init.js` 加 `safe_load("<name>")`(见 §4)。
 

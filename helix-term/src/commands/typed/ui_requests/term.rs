@@ -1,4 +1,4 @@
-//! 终端请求(7 个 arm:打开/模式/关闭/清屏/保存/尺寸/喂数据)。
+//! 终端请求(6 个 arm:打开/关闭/清屏/保存/尺寸/喂数据)。
 //!
 //! 从 `typed.rs` 的 `apply_ui_requests` 拆出(G7):每个 arm 变成一个 handler,
 //! 顶层只留分派。请求结构体的字段解构写在 handler 签名里,handler 体内是原 arm 的原文。
@@ -122,30 +122,6 @@ pub(crate) fn handle_term_show(
     job::dispatch_blocking(move |_editor, compositor, _js| {
         if let Some(panel) = compositor.find_panel_with_terminal_mut(view_id) {
             panel.show_terminal(view_id, visible);
-        }
-    });
-    Ok(())
-}
-
-pub(crate) fn handle_term_mode(TermModeReq { view_id, mode }: TermModeReq) -> anyhow::Result<()> {
-    let Some(tm) = crate::ui::plugin_terminal::TermMode::from_str(&mode) else {
-        bail!("set_terminal_mode: unknown mode '{mode}'");
-    };
-    job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        if let Some(term) = compositor.find_terminal_mut(view_id) {
-            term.set_mode(tm);
-            // Floating：叶子浮动到视口中央浮窗（最上层）；其他模式取消浮动
-            let leaf_id = compositor
-                .layout_tree()
-                .find_leaf_id::<crate::ui::plugin_terminal::PluginTerminal>(|t| {
-                    t.view_id() == view_id
-                });
-            match (tm, leaf_id) {
-                (crate::ui::plugin_terminal::TermMode::Floating, Some(id)) => {
-                    compositor.set_float(id, _js.as_deref_mut());
-                }
-                _ => compositor.unfloat(_js),
-            }
         }
     });
     Ok(())

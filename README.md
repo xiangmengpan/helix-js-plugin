@@ -24,13 +24,14 @@ zellij-style pane modes, enhanced terminals, and core DAP debugging UI.
   native pickers, manifest-declared commands/events/keymaps, and a bundled plugin set.
 - **zellij-style flat modes**: `C-w` Pane and `C-g` Locked, with resize/scroll sub-prefixes and a
   compositor layout tree where every window is a leaf.
-- **Terminal**: native terminal panels backed by `alacritty_terminal` (reflow, mouse reporting,
-  bracketed paste, scrollback, host PTY bridge).
+- **Terminal**: core `:term [cmd...]` opens a native `alacritty_terminal` pane with Helix
+  Normal/Insert semantics (`Esc` returns to Normal; `C-w`/`:` stay Helix globals), reflow, mouse
+  reporting, bracketed paste, scrollback, and host PTY bridge; layout/hide/close reuse pane commands.
 - **DAP debugging**: core owns debug state and `:debug-*` commands; views are native pickers and
   read-only scratch buffers (`*debug-output*`, `*debug-variables*`, `*debug-disassembly*`,
   `*debug-memory*`, `*debug-exceptions*`), with a core `dap` statusline segment.
 - **Markdown preview**: `:markdown-preview-float` and `:markdown-preview-pane`.
-- **Bundled plugins**: `tutor`, `plugin-manager`, `dashboard`, `picker`, `terminal`, `statusline`,
+- **Bundled plugins**: `tutor`, `plugin-manager`, `dashboard`, `picker`, `statusline`,
   `filetree`, `commandline`, `which-key`, `arsenal`, and the `widgets` library.
 
 Upstream Helix docs: [Website](https://helix-editor.com) · [Documentation](https://docs.helix-editor.com/) · [Keymap](https://docs.helix-editor.com/keymap.html)

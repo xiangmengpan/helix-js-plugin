@@ -52,8 +52,8 @@ async fn term_native_opens_and_renders_feed() -> anyhow::Result<()> {
         "terminal text rendered: {all:?}"
     );
 
-    // 真实回环：按键直通 pty → cat 回显 → chunk → bridge 闭包 → term_feed → 网格
-    for key_event in parse_macro("xyz")? {
+    // 真实回环：Normal 下 i 进 Insert → 按键直通 pty → cat 回显 → chunk → bridge 闭包 → term_feed → 网格
+    for key_event in parse_macro("ixyz")? {
         tx.send(Ok(Event::Key(KeyEvent::from(key_event))))?;
     }
     // **有界等待**:pty 回显经真实进程回环,"泵一轮就断言"隐含"机器安静"这个前提 ——

@@ -326,11 +326,6 @@ impl PluginWorker {
                     "view_id": req.view_id,
                     "visible": req.visible,
                 })),
-                helix_js::UiRequest::TermMode(req) => actions.push(json!({
-                    "kind": "term_mode",
-                    "view_id": req.view_id,
-                    "mode": req.mode,
-                })),
                 helix_js::UiRequest::TermClear(req) => actions.push(json!({
                     "kind": "term_clear",
                     "view_id": req.view_id,

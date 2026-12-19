@@ -35,7 +35,7 @@ use helix_js::{
     PanePinReq, PaneRaiseReq, ResizeLeafDirReq, ResizeLeafReq, ServerListRowsReq, ServerOpReq,
     ServerTaskReq, SetReadonlyReq, SetRegisterReq, SetThemeReq, SplitLeafReq, StackActivateReq,
     StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq, TermCloseReq,
-    TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
+    TermFeedReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
 };
 use helix_stdx::path::home_dir;
 use helix_view::document::{read_to_string, DEFAULT_LANGUAGE_NAME};
@@ -4437,6 +4437,149 @@ fn pipe_impl(
     Ok(())
 }
 
+/// `:term` 与 `C-w T` 共用的默认交互 shell。
+pub(crate) fn default_terminal_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                "cmd".to_string()
+            } else {
+                "sh".to_string()
+            }
+        })
+}
+
+/// terminal 只读命令的公共执行器：在 job 边界访问 compositor 的活动终端。
+fn terminal_readonly_op(
+    event: PromptEvent,
+    op: impl FnOnce(&mut PluginTerminal) + Send + 'static,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::job::dispatch_blocking(move |_editor, compositor, _js| {
+        if let Some(term) = compositor.active_terminal_mut() {
+            op(term);
+        }
+    });
+    Ok(())
+}
+
+fn term_scroll_up(
+    _cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let n = match args.first() {
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|_| anyhow!("term-scroll-up: lines must be a non-negative integer"))?,
+        None => 1,
+    };
+    terminal_readonly_op(event, move |term| {
+        term.scroll_by(i32::try_from(n).unwrap_or(i32::MAX));
+    })
+}
+
+fn term_scroll_down(
+    _cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let n = match args.first() {
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|_| anyhow!("term-scroll-down: lines must be a non-negative integer"))?,
+        None => 1,
+    };
+    terminal_readonly_op(event, move |term| {
+        term.scroll_by(-i32::try_from(n).unwrap_or(i32::MAX));
+    })
+}
+
+fn term_scroll_page_up(
+    _cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    terminal_readonly_op(event, |term| term.scroll_page(true))
+}
+
+fn term_scroll_page_down(
+    _cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    terminal_readonly_op(event, |term| term.scroll_page(false))
+}
+
+fn term_scroll_top(
+    _cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    terminal_readonly_op(event, |term| term.scroll_top())
+}
+
+fn term_scroll_bottom(
+    _cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    terminal_readonly_op(event, |term| term.scroll_bottom())
+}
+
+fn term_yank(_cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::job::dispatch_blocking(|editor, compositor, _js| {
+        let Some(term) = compositor.active_terminal_mut() else {
+            editor.set_status("当前 pane 不是终端");
+            return;
+        };
+        let text = term.yank_visible_text();
+        let values = vec![text];
+        let _ = editor.registers.write('"', values.clone());
+        let _ = editor.registers.write('+', values);
+        editor.set_status("终端可视区已复制（p 粘贴）");
+    });
+    Ok(())
+}
+
+/// `:term [cmd...]` —— 在底部分屏打开核心原生终端（无需 terminal 插件）。
+fn terminal(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let host_state = cx
+        .js
+        .as_deref()
+        .map(|host| host.state_rc().clone())
+        .or_else(|| crate::session_host::get(cx.editor));
+    let Some(st) = host_state else {
+        bail!("term: 需要 JS 宿主");
+    };
+    let explicit = args.join(" ");
+    let cmd = if explicit.trim().is_empty() {
+        default_terminal_shell()
+    } else {
+        explicit
+    };
+    helix_js::open_terminal_in(&st, &cmd, "bottom", 15, None).map_err(|e| anyhow!("term: {e}"))?;
+    let reqs = take_ui_requests_for(cx.js.as_deref());
+    apply_ui_requests(cx.js.as_deref_mut(), reqs)?;
+    Ok(())
+}
+
 fn run_shell_command(
     cx: &mut compositor::Context,
     args: Args,
@@ -6516,6 +6659,79 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         fun: run_shell_command,
         completer: SHELL_COMPLETER,
         signature: SHELL_SIGNATURE,
+    },
+    TypableCommand {
+        name: "term",
+        aliases: &[],
+        doc: "Open a native terminal in a bottom split (default shell: $SHELL).",
+        fun: terminal,
+        completer: SHELL_COMPLETER,
+        signature: Signature {
+            positionals: (0, None),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "term-scroll-up",
+        aliases: &[],
+        doc: "Scroll the active terminal scrollback up (default 1 line).",
+        fun: term_scroll_up,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(1)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "term-scroll-down",
+        aliases: &[],
+        doc: "Scroll the active terminal scrollback down (default 1 line).",
+        fun: term_scroll_down,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(1)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "term-scroll-page-up",
+        aliases: &[],
+        doc: "Scroll the active terminal scrollback up by one page.",
+        fun: term_scroll_page_up,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
+        name: "term-scroll-page-down",
+        aliases: &[],
+        doc: "Scroll the active terminal scrollback down by one page.",
+        fun: term_scroll_page_down,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
+        name: "term-scroll-top",
+        aliases: &[],
+        doc: "Scroll the active terminal to the top of scrollback.",
+        fun: term_scroll_top,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
+        name: "term-scroll-bottom",
+        aliases: &[],
+        doc: "Scroll the active terminal to the bottom.",
+        fun: term_scroll_bottom,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
+        name: "term-yank",
+        aliases: &[],
+        doc: "Yank the active terminal visible text into registers.",
+        fun: term_yank,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
     },
     TypableCommand {
         name: "reset-diff-change",

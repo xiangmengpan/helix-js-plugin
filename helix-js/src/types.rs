@@ -353,13 +353,6 @@ pub struct TermShowReq {
     pub visible: bool,
 }
 
-/// 终端显示模式：dock / fullscreen / floating / minimized
-#[derive(Debug)]
-pub struct TermModeReq {
-    pub view_id: u64,
-    pub mode: String,
-}
-
 /// 清空终端网格
 #[derive(Debug)]
 pub struct TermClearReq {
@@ -648,8 +641,6 @@ pub enum UiRequest {
     TermFeed(TermFeedReq),
     /// 显示/隐藏终端（嵌入面板时只切换可见性）
     TermShow(TermShowReq),
-    /// 终端显示模式：dock / fullscreen / floating / minimized
-    TermMode(TermModeReq),
     /// 清空终端网格
     TermClear(TermClearReq),
     /// 导出终端全部内容（scrollback + 屏幕）到文件（持久化保存）
@@ -1341,15 +1332,6 @@ pub struct TermOpenPayload {
     pub cmd: String,
 }
 
-/// `term-mode-change` —— 终端显示模式(dock/fullscreen/floating/minimized)
-#[derive(Debug, Clone, Serialize)]
-pub struct TermModeChangePayload {
-    #[serde(flatten)]
-    pub hdr: BusHeader,
-    pub pty_id: u64,
-    pub mode: String,
-}
-
 /// `term-exit` —— 终端进程退出(`code` 为退出码)
 #[derive(Debug, Clone, Serialize)]
 pub struct TermExitPayload {
@@ -1387,18 +1369,6 @@ pub struct TermClosePayload {
     pub reason: String,
 }
 
-/// `term-key` —— 终端按键(处理器返回值决定 pass/consume/minimize/close)
-#[derive(Debug, Clone, Serialize)]
-pub struct TermKeyPayload {
-    #[serde(flatten)]
-    pub hdr: BusHeader,
-    pub pty_id: u64,
-    pub code: String,
-    pub shift: bool,
-    pub ctrl: bool,
-    pub alt: bool,
-}
-
 /// `component-event` —— 组件节点上的鼠标/输入事件
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentEventPayload {
@@ -1431,12 +1401,10 @@ pub enum EventPayload {
     SelectionChange(SelectionChangePayload),
     LspDiagnostics(LspDiagnosticsPayload),
     TermOpen(TermOpenPayload),
-    TermModeChange(TermModeChangePayload),
     TermExit(TermExitPayload),
     TermResize(TermResizePayload),
     TermTitle(TermTitlePayload),
     TermClose(TermClosePayload),
-    TermKey(TermKeyPayload),
     ComponentEvent(ComponentEventPayload),
 }
 
@@ -1463,12 +1431,10 @@ impl EventPayload {
             EventPayload::SelectionChange(p) => &p.hdr.event_type,
             EventPayload::LspDiagnostics(p) => &p.hdr.event_type,
             EventPayload::TermOpen(p) => &p.hdr.event_type,
-            EventPayload::TermModeChange(p) => &p.hdr.event_type,
             EventPayload::TermExit(p) => &p.hdr.event_type,
             EventPayload::TermResize(p) => &p.hdr.event_type,
             EventPayload::TermTitle(p) => &p.hdr.event_type,
             EventPayload::TermClose(p) => &p.hdr.event_type,
-            EventPayload::TermKey(p) => &p.hdr.event_type,
             EventPayload::ComponentEvent(p) => &p.hdr.event_type,
         }
     }

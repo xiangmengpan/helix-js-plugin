@@ -10,7 +10,8 @@
 //! ```
 //!
 //! 之所以先做这三层：它们正是"散沙"最明显的部分（路由在 compositor 与 editor 各一处、
-//! 提示各一套、`Esc` 语义各一套）。终端输入层（`TermInputMode`）与 `Esc` 统一是下一步。
+//! 提示各一套、`Esc` 语义各一套）。终端输入层直接跟随 Helix 的 Insert 模式
+//! （终端聚焦且处于 Insert 时键直通 pty）。
 
 use crate::commands::MappableCommand;
 use crate::compositor::{PaneMode, PanePrefix};
@@ -495,8 +496,8 @@ pub(crate) fn pane_hints_with_prefix(
                     ("a", "avy 标签聚焦", "avy label focus", true),
                     (
                         "T",
-                        "整宽终端(跨整个区域,靠 terminal 插件)",
-                        "full-width terminal (entire area, via terminal plugin)",
+                        "整宽终端(跨整个区域)",
+                        "full-width terminal (entire area)",
                         true,
                     ),
                     (

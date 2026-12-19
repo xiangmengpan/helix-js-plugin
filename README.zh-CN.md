@@ -24,13 +24,14 @@ zellij 式平级窗格模式、增强终端和核心 DAP 调试界面。
   与内置插件集合。
 - **zellij 式平级模式**：`C-w` Pane / `C-g` Locked，内建 resize/scroll 子前缀；
   compositor 布局树中每个窗口都是叶子。
-- **终端**：基于 `alacritty_terminal` 的原生终端面板（reflow、鼠标上报、括号粘贴、滚动缓冲、
-  host PTY 桥接）。
+- **终端**：核心 `:term [cmd...]` 打开基于 `alacritty_terminal` 的原生终端 pane，使用 Helix
+  Normal/Insert 语义（`Esc` 回 Normal；`C-w`/`:` 保持 Helix 全局键），支持 reflow、鼠标上报、
+  括号粘贴、滚动缓冲与 host PTY 桥接；布局/隐藏/关闭复用 pane 命令。
 - **DAP 调试**：核心持有调试状态与 `:debug-*` 命令；界面使用原生 picker 与只读 scratch buffer
   （`*debug-output*`、`*debug-variables*`、`*debug-disassembly*`、`*debug-memory*`、
   `*debug-exceptions*`），状态栏提供核心 `dap` 段。
 - **Markdown 预览**：`:markdown-preview-float` 与 `:markdown-preview-pane`。
-- **内置插件**：`tutor`、`plugin-manager`、`dashboard`、`picker`、`terminal`、`statusline`、
+- **内置插件**：`tutor`、`plugin-manager`、`dashboard`、`picker`、`statusline`、
   `filetree`、`commandline`、`which-key`、`arsenal` 与 `widgets` 库。
 
 原版 Helix 文档：[官网](https://helix-editor.com) · [文档](https://docs.helix-editor.com/) · [键位表](https://docs.helix-editor.com/keymap.html)

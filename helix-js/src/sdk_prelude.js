@@ -290,9 +290,6 @@ function definePlugin(spec) {
     termSave(id, path) {
       if (helix.term_save) helix.term_save(id, path);
     },
-    setTerminalMode(id, mode) {
-      if (helix.set_terminal_mode) helix.set_terminal_mode(id, mode);
-    },
     openSurface(key, options) {
       const def = surfaces[key];
       if (!def) throw new Error("definePlugin(" + spec.name + "): unknown surface '" + key + "'");

@@ -48,7 +48,7 @@
 |---|---|
 | [`architecture.md`](architecture.md) | crate 概览、模块地图、上游 Helix 数据流 |
 | [`architecture-plugin-engine-bench.md`](architecture-plugin-engine-bench.md) | 插件引擎横评（boa / QuickJS / V8） |
-| [`design/`](design/) | 当前两次重设计的设计记录：插件系统契约 v2、DAP/dapui 重构 |
+| [`design/`](design/) | 当前设计记录：插件系统契约 v2、DAP/dapui 重构、terminal Helix 式重设计 |
 
 ## 五、使用与运维
 

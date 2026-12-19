@@ -159,6 +159,14 @@
 | `:pipe`, `:\|` | Pipe each selection to the shell command. |
 | `:pipe-to` | Pipe each selection to the shell command, ignoring output. |
 | `:run-shell-command`, `:sh`, `:!` | Run a shell command |
+| `:term` | Open a native terminal in a bottom split (default shell: $SHELL). |
+| `:term-scroll-up` | Scroll the active terminal scrollback up (default 1 line). |
+| `:term-scroll-down` | Scroll the active terminal scrollback down (default 1 line). |
+| `:term-scroll-page-up` | Scroll the active terminal scrollback up by one page. |
+| `:term-scroll-page-down` | Scroll the active terminal scrollback down by one page. |
+| `:term-scroll-top` | Scroll the active terminal to the top of scrollback. |
+| `:term-scroll-bottom` | Scroll the active terminal to the bottom. |
+| `:term-yank` | Yank the active terminal visible text into registers. |
 | `:reset-diff-change`, `:diffget`, `:diffg` | Reset the diff change at the cursor position. |
 | `:clear-register` | Clear given register. If no argument is provided, clear all registers. |
 | `:set-register` | Set contents of the given register. |

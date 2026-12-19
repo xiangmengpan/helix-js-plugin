@@ -601,7 +601,7 @@ impl JsSurface {
         if !msgs.is_empty() {
             cx.editor.set_status(msgs.join(" "));
         }
-        // onKey 里发起的 UI 请求(open_file / move_panel / set_terminal_mode 等)即时应用——
+        // onKey 里发起的 UI 请求(open_file / move_panel / open_terminal 等)即时应用——
         // 否则请求搁置到下一个 :命令才被 drain
         let reqs = st
             .as_deref()

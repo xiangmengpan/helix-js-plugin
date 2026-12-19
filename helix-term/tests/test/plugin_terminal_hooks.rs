@@ -37,44 +37,6 @@ async fn pump_mouse(app: &mut Application, col: u16, row: u16) -> anyhow::Result
     Ok(())
 }
 
-/// term-key 钩子:Esc → minimize(终端保活,叶子收起)
-#[tokio::test(flavor = "multi_thread")]
-async fn term_key_hook_minimize_on_esc() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let plugin_path = dir.path().join("thooks.js");
-    std::fs::write(
-        &plugin_path,
-        r#"
-        // 测试夹具:fail-closed 之后,脚本必须声明它用的能力(否则被拒)
-        helix.plugin("test-fixture", { deps: [], permissions: { process: true, fs_read: true, fs_write: true } });
-
-
-        helix.on("term-key", (id, key) => { if (key.code === "esc") return "minimize"; });
-        helix.register_command("th-open", () => { helix.open_terminal({ cmd: "cat", side: "right", size: 30 }); });
-        "#,
-    )?;
-    let mut app = AppBuilder::new().build()?;
-    pump(
-        &mut app,
-        &format!(":plugin-load {}<ret>", plugin_path.display()),
-    )
-    .await?;
-    pump(&mut app, ":th-open<ret>").await?;
-    // Esc → term-key 返回 minimize → 叶子最小化(而非关闭)
-    pump(&mut app, "<esc>").await?;
-    assert!(
-        app.compositor.layout_tree().minimized().is_some(),
-        "Esc 触发 term-key=minimize → 叶子最小化"
-    );
-    assert!(
-        app.compositor.has_component(std::any::type_name::<
-            helix_term::ui::plugin_terminal::PluginTerminal,
-        >()),
-        "终端未被关闭(pty 保活)"
-    );
-    Ok(())
-}
-
 /// Esc 切 terminal normal(滚动)模式;q 无操作——关闭统一交给 window 模式 x
 #[tokio::test(flavor = "multi_thread")]
 async fn esc_switches_to_normal_q_noop() -> anyhow::Result<()> {
@@ -136,7 +98,7 @@ async fn esc_switches_to_normal_q_noop() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 通知型钩子:term-open / term-mode-change / term-title / term-exit
+/// 通知型钩子:term-open / term-title / term-exit
 #[tokio::test(flavor = "multi_thread")]
 async fn term_hooks_notify_events() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -149,13 +111,12 @@ async fn term_hooks_notify_events() -> anyhow::Result<()> {
 
 
         helix.on("term-open", (id, cmd) => helix.echo("open:" + cmd));
-        helix.on("term-mode-change", (id, m) => helix.echo("mode:" + m));
         helix.on("term-title", (id, t) => helix.echo("title:" + t));
         helix.on("term-exit", (id, code) => helix.echo("exit:" + code));
         helix.register_command("th-open", () => { helix.open_terminal({ cmd: "cat", side: "right", size: 30 }); });
         helix.register_command("th-feed-title", () => {
             const t = helix.term_list()[0];
-            if (t) helix.term_feed(t.id, "\x1b]0;hello\x1b\\");
+            if (t) helix.term_feed(t.view_id, "\x1b]0;hello\x1b\\");
         });
         "#,
     )?;
@@ -190,20 +151,6 @@ async fn term_hooks_notify_events() -> anyhow::Result<()> {
     } else {
         eprintln!("[skip] term-open 消息被并行测试抢走(单跑验证)");
     }
-    // term-mode-change:C-\ Insert → Normal(parse_macro 反斜杠不可靠,显式构造)
-    let ctrl_bs = Event::Key(KeyEvent::from(helix_view::input::KeyEvent {
-        code: helix_view::input::KeyCode::Char('\\'),
-        modifiers: helix_view::input::KeyModifiers::CONTROL,
-    }));
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    tx.send(Ok(ctrl_bs))?;
-    app.event_loop_until_idle(&mut UnboundedReceiverStream::new(rx))
-        .await;
-    if let Some(m) = wait_for(&app, "mode:normal", 2000) {
-        assert_eq!(m, "mode:normal", "term-mode-change 参数");
-    } else {
-        eprintln!("[skip] term-mode-change 消息被并行测试抢走(单跑验证)");
-    }
     // term-title:OSC 0
     pump(&mut app, ":th-feed-title<ret>").await?;
     if let Some(m) = wait_for(&app, "title:hello", 2000) {
@@ -215,7 +162,7 @@ async fn term_hooks_notify_events() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 终端状态通道:get_component_state(view_id) → {mode, title, minimized, scroll_offset}
+/// 终端状态通道:get_component_state(view_id) → {mode, title, scroll_offset}
 #[tokio::test(flavor = "multi_thread")]
 async fn terminal_state_via_get_component_state() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -251,9 +198,7 @@ async fn terminal_state_via_get_component_state() -> anyhow::Result<()> {
         .unwrap_or_default();
     // 回编辑器序列的 esc 已切 normal;此处验状态结构完整(通道工作)
     assert!(
-        status.contains("minimized")
-            && status.contains("scroll_offset")
-            && status.contains("title"),
+        status.contains("scroll_offset") && status.contains("title"),
         "get_component_state 状态结构完整: {status:?}"
     );
     // Esc → normal 模式(切模式;仍在终端焦点,先回编辑器再 dump)

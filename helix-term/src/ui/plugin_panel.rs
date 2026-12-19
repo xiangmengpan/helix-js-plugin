@@ -1,6 +1,6 @@
 use crate::compositor::{Component, Compositor, Context, Event, EventResult};
 use crate::ui::displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable};
-use crate::ui::plugin_terminal::{PluginTerminal, TermInputMode};
+use crate::ui::plugin_terminal::PluginTerminal;
 use helix_js::{PopupKeyResult, StyledLine};
 use helix_view::graphics::Rect;
 use tui::buffer::Buffer as Surface;
@@ -131,16 +131,9 @@ impl PluginPanel {
         self
     }
 
-    /// 可见终端的输入模式；没有可见终端 = None。
-    pub(crate) fn visible_terminal_input_mode(&self) -> Option<TermInputMode> {
-        if !self.terminal_visible {
-            return None;
-        }
-        let active = self.terminal_active?;
-        self.terminals
-            .iter()
-            .find(|t| t.view_id() == active)
-            .map(|t| t.input_mode())
+    /// 当前是否有可见的嵌入终端。
+    pub(crate) fn has_visible_terminal(&self) -> bool {
+        self.terminal_visible && self.terminal_active.is_some()
     }
 
     /// 标记插件属主：只影响内容持久化匹配，不改变面板行为。
@@ -268,7 +261,7 @@ impl PluginPanel {
                 Event::Key(key) => {
                     use helix_view::input::KeyCode;
                     matches!(key.code, KeyCode::Tab)
-                        && terminal.input_mode() == TermInputMode::Normal
+                        && cx.editor.mode() != helix_view::document::Mode::Insert
                 }
                 _ => false,
             };
@@ -473,9 +466,8 @@ impl Component for PluginPanel {
     }
 
     fn key_scope(&self) -> Option<String> {
-        // Terminal Insert：按键语义是 pty。
-        // Terminal Normal：调试键交给全局层，仍保留 scope 供 which-key/帮助显示。
-        if self.visible_terminal_input_mode() == Some(TermInputMode::Insert) {
+        // 终端内容自己接管按键（Insert 直通 pty / Normal 终端只读导航），不声明插件 scope。
+        if self.has_visible_terminal() {
             None
         } else {
             self.scope.clone()

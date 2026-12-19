@@ -19,12 +19,8 @@ declare const TABBAR_ID: number;
 
 type PanelSide = "right" | "left" | "bottom";
 type SplitDir = "right" | "left" | "top" | "bottom";
-type TerminalMode = "dock" | "fullscreen" | "floating" | "minimized";
 type Mode = "normal" | "insert" | "select";
 type KeyResult = "close" | "handled" | "ignore";
-/** `term-key` 钩子的返回值:`pass` 直通 pty / `consume` 消费 / `minimize` 最小化 / `close` 关闭终端 */
-type TermKeyResult = "pass" | "consume" | "minimize" | "close" | void;
-
 /** 0-based 行列坐标 */
 interface Pos {
   row: number;
@@ -909,10 +905,6 @@ interface EventTermOpen extends EventHeader {
   pty_id: number;
   cmd: string;
 }
-interface EventTermModeChange extends EventHeader {
-  pty_id: number;
-  mode: string;
-}
 interface EventTermExit extends EventHeader {
   pty_id: number;
   code: number;
@@ -929,13 +921,6 @@ interface EventTermTitle extends EventHeader {
 interface EventTermClose extends EventHeader {
   pty_id: number;
   reason: string;
-}
-interface EventTermKey extends EventHeader {
-  pty_id: number;
-  code: string;
-  shift: boolean;
-  ctrl: boolean;
-  alt: boolean;
 }
 interface EventComponentEvent extends EventHeader {
   id: number;
@@ -956,12 +941,10 @@ type EventPayload =
   | EventSelectionChange
   | EventLspDiagnostics
   | EventTermOpen
-  | EventTermModeChange
   | EventTermExit
   | EventTermResize
   | EventTermTitle
   | EventTermClose
-  | EventTermKey
   | EventComponentEvent;
 
 // <generated:helix-events>
@@ -976,12 +959,10 @@ type EventName =
   | "theme-change"
   | "term-open"
   | "term-activity"
-  | "term-mode-change"
   | "term-exit"
   | "term-close"
   | "term-resize"
   | "term-title"
-  | "term-key"
   | "component-event"
   | "lsp-diagnostics"
   | "cursor-move"
@@ -1397,8 +1378,6 @@ interface Helix {
   on(event: "term-open", fn: (id: number, cmd: string, payload: EventTermOpen) => void): void;
   /** `term-activity`:嵌入面板但当前隐藏的终端有输出（view_id）。 */
   on(event: "term-activity", fn: (viewId: number) => void): void;
-  /** `term-mode-change`:终端显示模式 */
-  on(event: "term-mode-change", fn: (id: number, mode: string, payload: EventTermModeChange) => void): void;
   /** `term-exit`:终端进程退出 */
   on(event: "term-exit", fn: (id: number, code: number, payload: EventTermExit) => void): void;
   /** `term-close`:终端关闭请求;返回 **false** 阻止关闭 */
@@ -1407,8 +1386,6 @@ interface Helix {
   on(event: "term-resize", fn: (id: number, rows: number, cols: number, payload: EventTermResize) => void): void;
   /** `term-title`:终端标题(OSC) */
   on(event: "term-title", fn: (id: number, title: string, payload: EventTermTitle) => void): void;
-  /** `term-key`:终端按键;返回 `TermKeyResult` 决定这次按键怎么处理 */
-  on(event: "term-key", fn: (id: number, key: PluginKey, payload: EventTermKey) => TermKeyResult): void;
   /** `pane-mode-change`:平级 pane 模式切换 */
   on(event: "pane-mode-change", fn: (mode: string, payload: EventPaneModeChange) => void): void;
   /** 内容打开/销毁/焦点变化；payload 带 content_id/kind/pane_id/title。 */
@@ -1641,8 +1618,6 @@ interface Helix {
   term_resize(id: number, rows: number, cols: number): void; // Unix
   term_clear(id: number): void;
   term_save(id: number, path?: string): void;
-  term_state(id: number, action: string, arg?: unknown): unknown;
-  set_terminal_mode(view_id: number, mode: TerminalMode): void;
   resize_term(id: number, size: number): void;
 
   // ── 布局(扁平名只剩没有新对应物的这三个)──

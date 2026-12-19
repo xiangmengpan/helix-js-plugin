@@ -838,10 +838,6 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
                         view_id: action.get("view_id")?.as_u64()?,
                         visible: action.get("visible")?.as_bool()?,
                     })),
-                    "term_mode" => Some(helix_js::UiRequest::TermMode(helix_js::TermModeReq {
-                        view_id: action.get("view_id")?.as_u64()?,
-                        mode: action.get("mode")?.as_str()?.to_string(),
-                    })),
                     "term_clear" => Some(helix_js::UiRequest::TermClear(helix_js::TermClearReq {
                         view_id: action.get("view_id")?.as_u64()?,
                     })),
@@ -2765,7 +2761,6 @@ mod tests {
             "picker",
             "plugin-manager",
             "statusline",
-            "terminal",
             "tutor",
             "which-key",
             "widgets",

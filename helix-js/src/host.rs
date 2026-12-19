@@ -982,23 +982,6 @@ impl JsHost {
         self.pump(|st| crate::commands::emit_component_event(st, id, kind, x, y))
     }
 
-    /// 泵入口·终端按键钩子(`term-key`),返回决策
-    pub fn emit_term_key(
-        &mut self,
-        pty_id: u64,
-        code: &str,
-        shift: bool,
-        ctrl: bool,
-        alt: bool,
-    ) -> Option<crate::commands::TermKeyDecision> {
-        self.pump(|st| crate::commands::emit_term_key(st, pty_id, code, shift, ctrl, alt))
-    }
-
-    /// 泵入口·终端显示模式通知(`term-mode-change`)
-    pub fn emit_term_mode(&mut self, pty_id: u64, mode: &str) {
-        self.pump(|st| crate::commands::emit_term_mode_in(st, pty_id, mode))
-    }
-
     /// 泵入口·终端尺寸通知(`term-resize`)
     pub fn emit_term_resize(&mut self, pty_id: u64, rows: u16, cols: u16) {
         self.pump(|st| crate::commands::emit_term_resize_in(st, pty_id, rows, cols))

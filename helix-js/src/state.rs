@@ -2119,7 +2119,6 @@ mod static_manifest_tests {
             "picker",
             "plugin-manager",
             "statusline",
-            "terminal",
             "tutor",
             "which-key",
             "widgets",
