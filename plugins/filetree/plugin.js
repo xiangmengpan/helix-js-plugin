@@ -6,7 +6,7 @@
 // 根目录用 `helix.cwd()`（现取；旧写法 `helix.run("pwd")` 只能取一次且会陈旧）
 helix.plugin("filetree", {
   deps: [],
-  schema_version: 1,
+  schema_version: 2,
   // fs_write：建文件/建目录走核心的 write_file / mkdir_async（比走 shell 更窄、更跨平台）；
   // process 仍要：重命名/删除需要平台 shell（mv/rm vs move/del/rmdir），全库列表用 `rg --files`
   permissions: { process: true, fs_read: true, fs_write: true },

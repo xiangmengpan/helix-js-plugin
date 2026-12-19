@@ -75,7 +75,10 @@ async fn isolated_plugin_statusline_renders() -> anyhow::Result<()> {
     let proc_dir = dir.path().join("iso-sl");
     std::fs::create_dir_all(&proc_dir)?;
     let manifest = proc_dir.join("plugin.json");
-    std::fs::write(&manifest, r#"{"name":"iso-statusline","main":"main.js"}"#)?;
+    std::fs::write(
+        &manifest,
+        r#"{"name":"iso-statusline","schema_version":2,"main":"main.js"}"#,
+    )?;
     std::fs::write(
         proc_dir.join("main.js"),
         r#"helix.set_statusline((ctx) => "ISO|" + ctx.mode + "|" + ctx.path);"#,

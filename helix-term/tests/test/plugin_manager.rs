@@ -13,7 +13,7 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
     std::fs::create_dir_all(proot.path().join("demo/src"))?;
     std::fs::write(
         proot.path().join("demo/plugin.json"),
-        r#"{"name":"demo","main":"src/main.js"}"#,
+        r#"{"name":"demo","schema_version":2,"main":"src/main.js"}"#,
     )?;
     std::fs::write(proot.path().join("demo/src/main.js"), "")?;
     // 冲突夹具：两个 manifest 抢同一个命令 → :plugin doctor 应报告
@@ -22,7 +22,7 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
         std::fs::write(
             proot.path().join(name).join("plugin.json"),
             format!(
-                r#"{{"name":"{name}","activationEvents":["onCommand:dup-cmd"],
+                r#"{{"name":"{name}","schema_version":2,"activationEvents":["onCommand:dup-cmd"],
                     "contributes":{{"commands":["dup-cmd"]}}}}"#
             ),
         )?;
@@ -32,7 +32,7 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
     std::fs::create_dir_all(proot.path().join("keymap-a"))?;
     std::fs::write(
         proot.path().join("keymap-a/plugin.json"),
-        r#"{"name":"keymap-a","activationEvents":["onStartup"],
+        r#"{"name":"keymap-a","schema_version":2,"activationEvents":["onStartup"],
             "contributes":{"commands":["ghost-cmd"],
             "keymaps":[{"mode":"normal","key":"space g","command":"ghost-cmd"}]}}"#,
     )?;

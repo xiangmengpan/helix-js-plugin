@@ -975,14 +975,7 @@ fn validate_static_manifest(
             manifest.name
         ));
     }
-    if let Some(v) = manifest.schema_version {
-        if v > u32::from(crate::types::API_VERSION) {
-            return Err(format!(
-                "schema_version {v} 高于本编辑器支持的 {}（升级编辑器或降级插件）",
-                crate::types::API_VERSION
-            ));
-        }
-    }
+    helix_protocol::ensure_manifest_schema_version(manifest.schema_version)?;
     if let Some(main) = manifest.main.as_deref() {
         validate_static_main(main)?;
     }
@@ -2068,7 +2061,12 @@ mod static_manifest_tests {
     }
 
     fn manifest(name: &str, extra: &str) -> String {
-        format!(r#"{{"name":"{name}"{extra}}}"#)
+        let schema = if extra.contains("schema_version") {
+            ""
+        } else {
+            r#","schema_version":2"#
+        };
+        format!(r#"{{"name":"{name}"{schema}{extra}}}"#)
     }
 
     /// 没有 `plugin.json` ⇒ 完全走旧路径（`entry_keys` 的二选一），不产生新行为。

@@ -21,7 +21,7 @@ let buffer_items = [];
 helix.plugin("picker", {
   deps: [],
   version: "0.2",
-  schema_version: 1,
+  schema_version: 2,
   permissions: { process: true, fs_read: true },
   onUnload: () => {
     if (renderer_on) guard(() => helix.set_picker_render(null));

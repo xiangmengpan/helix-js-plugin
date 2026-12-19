@@ -12,7 +12,7 @@
 helix.plugin("plugin-manager", {
   deps: [],
   version: "0.1",
-  schema_version: 1,
+  schema_version: 2,
   permissions: { process: true, fs_read: true, fs_write: true },
   onUnload: () => {
     if (typeof restore_plugin_api === "function") restore_plugin_api();

@@ -13,7 +13,7 @@ let renderer_on = false;
 helix.plugin("commandline", {
   deps: [],
   version: "0.1",
-  schema_version: 1,
+  schema_version: 2,
   onUnload: () => {
     if (renderer_on) guard(() => helix.set_prompt_render(null));
     renderer_on = false;

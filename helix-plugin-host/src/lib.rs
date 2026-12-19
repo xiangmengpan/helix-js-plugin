@@ -13,9 +13,9 @@ use std::time::Duration;
 use helix_js::host::JsHost;
 use helix_js::{take_messages_in, unload_plugin, CommandContext, DocSnapshot};
 use helix_protocol::{
-    diff_frame, Capability, ErrorCode, HostCall, HostRequest, PluginCall, PluginDescriptor,
-    RequestId, Response, RpcError, SnapshotKind, UiNode, UiNodeKind, UiPatchBatch,
-    PROTOCOL_VERSION,
+    diff_frame, ensure_protocol_version, Capability, ErrorCode, HostCall, HostRequest, PluginCall,
+    PluginDescriptor, RequestId, Response, RpcError, SnapshotKind, UiNode, UiNodeKind,
+    UiPatchBatch, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -54,6 +54,31 @@ impl PluginWorker {
                 context,
             } => (self.handle_command(id, name, args, context), false),
             HostCall::Event { name, payload } => (self.handle_event(id, name, payload), false),
+            HostCall::SnapshotDelta { delta } => (
+                Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::Unsupported,
+                        format!(
+                            "snapshot_delta handler for {}/{} lands in the contract migration slice",
+                            delta.kind as u8, delta.key
+                        ),
+                    ),
+                ),
+                false,
+            ),
+            HostCall::SurfaceInput { event } => (
+                Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::Unsupported,
+                        format!(
+                            "surface_input handler ({event:?}) lands in the contract migration slice"
+                        ),
+                    ),
+                ),
+                false,
+            ),
             HostCall::UiInput { event } => (self.handle_ui_input(id, event), false),
             HostCall::UiPaste {
                 surface_id,
@@ -84,16 +109,8 @@ impl PluginWorker {
         plugin: PluginDescriptor,
         config: Value,
     ) -> Response {
-        if protocol_version != PROTOCOL_VERSION {
-            return Response::err(
-                id,
-                RpcError::new(
-                    ErrorCode::Unsupported,
-                    format!(
-                        "protocol version {protocol_version} unsupported (expected {PROTOCOL_VERSION})"
-                    ),
-                ),
-            );
+        if let Err(error) = ensure_protocol_version(protocol_version) {
+            return Response::err(id, error);
         }
         let script = match script_from_config(&config) {
             Ok(script) => script,
@@ -1017,6 +1034,15 @@ impl CapabilityBroker {
                 "kind": kind,
                 "data": self.snapshots.get(&kind).cloned().unwrap_or(Value::Null),
             })),
+            PluginCall::Subscribe { .. }
+            | PluginCall::Unsubscribe { .. }
+            | PluginCall::EditPropose { .. }
+            | PluginCall::SurfaceDeclare { .. }
+            | PluginCall::SurfaceUpdate { .. }
+            | PluginCall::Log { .. } => Err(RpcError::new(
+                ErrorCode::Unsupported,
+                "contract v2 plugin call handler lands in the migration slice",
+            )),
         }
     }
 

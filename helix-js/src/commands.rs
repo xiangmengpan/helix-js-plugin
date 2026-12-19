@@ -998,10 +998,10 @@ pub(crate) fn js_plugin(
         {
             // 声明面版本**要比一比**:高于编辑器支持的版本 ⇒ 直接报错，不默默降级
             // (插件按它不认识的语义跑，比"加载失败"更糟)。
-            if v > u32::from(crate::types::API_VERSION) {
+            if v > helix_protocol::MANIFEST_SCHEMA_VERSION {
                 return Err(crate::js_err(format!(
                     "helix.plugin('{name}'): schema_version {v} 高于本编辑器支持的 {}（升级编辑器或降级插件）",
-                    crate::types::API_VERSION
+                    helix_protocol::MANIFEST_SCHEMA_VERSION
                 )));
             }
             manifest.schema_version = Some(v);

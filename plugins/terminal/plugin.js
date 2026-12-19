@@ -3,7 +3,7 @@
 helix.plugin("terminal", {
   deps: [],
   version: "1.0",
-  schema_version: 1,
+  schema_version: 2,
   // 取默认 shell(`echo ${SHELL:-bash}`)⇒ 起进程
   permissions: { process: true },
   onUnload: () => {

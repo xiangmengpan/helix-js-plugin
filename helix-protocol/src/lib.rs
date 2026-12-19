@@ -20,7 +20,10 @@ pub use ui::{
 };
 
 /// Current wire protocol version. Bumped on breaking changes.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
+
+/// Manifest declaration schema version supported by contract v2.
+pub const MANIFEST_SCHEMA_VERSION: u32 = 2;
 
 /// Maximum accepted single JSON frame (bytes, excluding the trailing newline).
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -114,6 +117,143 @@ pub enum SnapshotKind {
     Diagnostics,
 }
 
+/// Check the protocol version carried by an `Init` call. v1 is rejected with an
+/// explicit migration hint instead of being silently accepted.
+pub fn ensure_protocol_version(version: u16) -> Result<(), RpcError> {
+    if version == PROTOCOL_VERSION {
+        Ok(())
+    } else {
+        Err(RpcError::new(
+            ErrorCode::Unsupported,
+            format!(
+                "protocol version {version} unsupported (expected {PROTOCOL_VERSION}); v1 plugins must migrate to contract v2"
+            ),
+        ))
+    }
+}
+
+/// Static manifest `schema_version` must be exactly [`MANIFEST_SCHEMA_VERSION`].
+pub fn ensure_manifest_schema_version(version: Option<u32>) -> Result<(), String> {
+    match version {
+        Some(v) if v == MANIFEST_SCHEMA_VERSION => Ok(()),
+        Some(1) => Err(format!(
+            "plugin.json schema_version 1 已不再支持；请升到 schema_version: {MANIFEST_SCHEMA_VERSION}（契约 v2，见 docs/plugin-redesign-inventory.md）"
+        )),
+        None => Err(format!(
+            "plugin.json 缺少 schema_version；契约 v2 需要 schema_version: {MANIFEST_SCHEMA_VERSION}"
+        )),
+        Some(v) => Err(format!(
+            "plugin.json schema_version {v} 与本编辑器支持的 {MANIFEST_SCHEMA_VERSION} 不一致"
+        )),
+    }
+}
+
+/// An edit proposal based on a stale document revision is rejected as a whole.
+pub fn ensure_edit_revision(
+    proposal: &EditProposal,
+    current_revision: u64,
+) -> Result<(), RpcError> {
+    if proposal.base_revision != current_revision {
+        return Err(RpcError::new(
+            ErrorCode::StaleRevision,
+            format!(
+                "edit.propose base_revision {} != current revision {current_revision}",
+                proposal.base_revision
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Subscription resource kinds for revisioned incremental snapshots (contract v2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceKind {
+    Buffer,
+    Layout,
+    Diagnostics,
+    Config,
+    Registry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Subscription {
+    pub kind: ResourceKind,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotDelta {
+    pub kind: ResourceKind,
+    pub key: String,
+    pub base_revision: u64,
+    pub revision: u64,
+    pub delta: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EditRange {
+    pub start_row: u32,
+    pub start_col: u32,
+    pub end_row: u32,
+    pub end_col: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TextEdit {
+    pub range: EditRange,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EditProposal {
+    pub doc_id: String,
+    pub base_revision: u64,
+    pub edits: Vec<TextEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+}
+
+/// Declarative surface registration (contract v2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SurfaceDecl {
+    pub surface_id: u64,
+    #[serde(default)]
+    pub panel: bool,
+    #[serde(default)]
+    pub focusable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// Frame-batched surface input (contract v2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SurfaceInputEvent {
+    Key {
+        event: UiInputEvent,
+    },
+    Paste {
+        surface_id: u64,
+        target: String,
+        text: String,
+    },
+    Node {
+        surface_id: u64,
+        target: String,
+        event: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
 /// Host→plugin call. Serialized with an internal `method` tag.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "method", rename_all = "snake_case")]
@@ -135,9 +275,17 @@ pub enum HostCall {
         name: String,
         payload: Value,
     },
+    SnapshotDelta {
+        delta: SnapshotDelta,
+    },
+    SurfaceInput {
+        event: SurfaceInputEvent,
+    },
+    /// v1 迁移诊断：由 `surface_input` 取代，行 7 删除。
     UiInput {
         event: UiInputEvent,
     },
+    /// v1 迁移诊断：由 `surface_input` 取代，行 7 删除。
     UiPaste {
         surface_id: u64,
         target: String,
@@ -146,6 +294,7 @@ pub enum HostCall {
     Statusline {
         context: Value,
     },
+    /// v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。
     RenderSurface {
         surface_id: u64,
         width: u16,
@@ -196,10 +345,13 @@ pub enum PluginCall {
         #[serde(default)]
         cwd: Option<String>,
     },
+    /// v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。
     #[serde(rename = "ui.popup")]
     UiPopup { request: Value },
+    /// v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。
     #[serde(rename = "ui.panel")]
     UiPanel { request: Value },
+    /// v1 迁移诊断：由 manifest `contributes.statusline` 取代，行 7 删除。
     #[serde(rename = "ui.statusline")]
     UiStatusline { content: Value },
     #[serde(rename = "keymap.bind")]
@@ -213,8 +365,21 @@ pub enum PluginCall {
         #[serde(default)]
         path: Option<String>,
     },
+    /// v1 迁移诊断：由 `subscribe` + `snapshot_delta` 取代，行 7 删除。
     #[serde(rename = "state.snapshot")]
     StateSnapshot { kind: SnapshotKind },
+    #[serde(rename = "subscribe")]
+    Subscribe { subscriptions: Vec<Subscription> },
+    #[serde(rename = "unsubscribe")]
+    Unsubscribe { subscriptions: Vec<Subscription> },
+    #[serde(rename = "edit.propose")]
+    EditPropose { proposal: EditProposal },
+    #[serde(rename = "surface.declare")]
+    SurfaceDeclare { surface: SurfaceDecl },
+    #[serde(rename = "surface.update")]
+    SurfaceUpdate { surface_id: u64, tree: UiNode },
+    #[serde(rename = "log")]
+    Log { level: LogLevel, message: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -239,6 +404,7 @@ pub enum ErrorCode {
     ScriptError,
     NotRunning,
     Unsupported,
+    StaleRevision,
     Internal,
 }
 
@@ -602,5 +768,161 @@ mod tests {
             decode_frame::<Response>(b"{not json"),
             Err(FrameError::Json(_))
         ));
+    }
+
+    #[test]
+    fn protocol_v2_rejects_v1_frames() {
+        let req: HostRequest = decode_frame(
+            br#"{"id":1,"method":"init","protocol_version":1,"plugin":{"name":"old","permissions":{}},"config":{}}"#,
+        )
+        .unwrap();
+        let HostCall::Init {
+            protocol_version, ..
+        } = req.call
+        else {
+            panic!("expected init");
+        };
+        assert_eq!(protocol_version, 1);
+        let err = ensure_protocol_version(protocol_version).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unsupported);
+        assert!(err.message.contains("expected 2"), "{}", err.message);
+        assert!(ensure_protocol_version(PROTOCOL_VERSION).is_ok());
+    }
+
+    #[test]
+    fn manifest_schema_v1_rejected() {
+        assert!(ensure_manifest_schema_version(Some(2)).is_ok());
+        for version in [None, Some(1)] {
+            let err = ensure_manifest_schema_version(version).unwrap_err();
+            assert!(err.contains("schema_version"), "{err}");
+        }
+        assert!(ensure_manifest_schema_version(Some(3)).is_err());
+    }
+
+    #[test]
+    fn stale_revision_edit_rejected() {
+        let proposal = EditProposal {
+            doc_id: "doc-1".into(),
+            base_revision: 3,
+            edits: vec![TextEdit {
+                range: EditRange {
+                    start_row: 0,
+                    start_col: 0,
+                    end_row: 0,
+                    end_col: 0,
+                },
+                text: "x".into(),
+            }],
+            metadata: None,
+        };
+        assert!(ensure_edit_revision(&proposal, 3).is_ok());
+        let err = ensure_edit_revision(&proposal, 4).unwrap_err();
+        assert_eq!(err.code, ErrorCode::StaleRevision);
+    }
+
+    #[test]
+    fn roundtrip_all_v2_messages() {
+        let key_event = UiInputEvent {
+            surface_id: 7,
+            target: Some("btn".into()),
+            key: "Enter".into(),
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        let host_calls = [
+            HostCall::SnapshotDelta {
+                delta: SnapshotDelta {
+                    kind: ResourceKind::Buffer,
+                    key: "doc-1".into(),
+                    base_revision: 2,
+                    revision: 3,
+                    delta: serde_json::json!({"lines": 1}),
+                },
+            },
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Key {
+                    event: key_event.clone(),
+                },
+            },
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Paste {
+                    surface_id: 7,
+                    target: "inp".into(),
+                    text: "hi".into(),
+                },
+            },
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Node {
+                    surface_id: 7,
+                    target: "btn".into(),
+                    event: "press".into(),
+                },
+            },
+        ];
+        for call in host_calls {
+            let req = HostRequest::new(11, call);
+            let decoded: HostRequest = decode_frame(&encode_frame(&req).unwrap()).unwrap();
+            assert_eq!(decoded, req);
+        }
+
+        let plugin_calls = [
+            PluginCall::Subscribe {
+                subscriptions: vec![Subscription {
+                    kind: ResourceKind::Buffer,
+                    key: "doc-1".into(),
+                }],
+            },
+            PluginCall::Unsubscribe {
+                subscriptions: vec![Subscription {
+                    kind: ResourceKind::Config,
+                    key: "plugins.demo".into(),
+                }],
+            },
+            PluginCall::EditPropose {
+                proposal: EditProposal {
+                    doc_id: "doc-1".into(),
+                    base_revision: 3,
+                    edits: vec![TextEdit {
+                        range: EditRange {
+                            start_row: 0,
+                            start_col: 0,
+                            end_row: 0,
+                            end_col: 1,
+                        },
+                        text: "y".into(),
+                    }],
+                    metadata: Some(serde_json::json!({"owner": "demo"})),
+                },
+            },
+            PluginCall::SurfaceDeclare {
+                surface: SurfaceDecl {
+                    surface_id: 9,
+                    panel: true,
+                    focusable: true,
+                    title: Some("Demo".into()),
+                },
+            },
+            PluginCall::SurfaceUpdate {
+                surface_id: 9,
+                tree: UiNode::new(
+                    "root",
+                    UiNodeKind::Text {
+                        text: "hello".into(),
+                        style: None,
+                    },
+                ),
+            },
+            PluginCall::Log {
+                level: LogLevel::Info,
+                message: "hello".into(),
+            },
+        ];
+        for call in plugin_calls {
+            let req = PluginRequest::new(12, call);
+            let text = String::from_utf8(encode_frame(&req).unwrap()).unwrap();
+            let decoded: PluginRequest = decode_frame(text.as_bytes()).unwrap();
+            assert_eq!(decoded, req);
+        }
     }
 }

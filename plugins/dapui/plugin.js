@@ -134,7 +134,7 @@ const {
 helix.plugin("dapui", {
   deps: [],
   version: "0.2",
-  schema_version: 1,
+  schema_version: 2,
   // fs_read/fs_write: 只用于 `~/.cache/helix/dapui-repl-history`（REPL 历史持久化）
   // process: 底栏 Terminal 页用 `helix.open_terminal` 起内嵌 ptys。
   permissions: { fs_read: true, fs_write: true, process: true },

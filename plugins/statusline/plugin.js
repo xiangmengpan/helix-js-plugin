@@ -9,7 +9,7 @@ helix.plugin("statusline", {
   // 3.0：默认改成 LazyVim 布局；删掉 corners（不再有 `╭╮` / powerline 端帽）。
   version: "3.0",
   // 清单**声明面**版本(比的是本编辑器支持的 manifest 语义,现在 = 1),不是本插件配置的版本。
-  schema_version: 1,
+  schema_version: 2,
   permissions: { process: true, fs_read: true },
 });
 
