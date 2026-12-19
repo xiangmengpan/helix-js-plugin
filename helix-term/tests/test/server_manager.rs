@@ -448,6 +448,7 @@ async fn server_arsenal_contract_runtime_smoke() -> anyhow::Result<()> {
         repo_plugin("arsenal/plugin.js"),
         plugin_dir.join("plugin.js"),
     )?;
+    copy_repo_plugin_lib(&plugin_dir, "arsenal")?;
     let manifest = plugin_dir.join("plugin.json");
     std::fs::write(
         &manifest,

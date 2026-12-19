@@ -52,6 +52,7 @@ function load(cfg, pane_mode, opts) {
       return Object.assign({}, cap.cfg);
     },
     revision: () => cap.revision,
+    load: (rel) => require(path.resolve(__dirname, "..", rel)),
     set_keymap_hint(fn) {
       cap.hint = fn;
     },
@@ -494,8 +495,8 @@ test('g 菜单的 a/c/r 是 goto 语义,不是 space 前缀的意思', () => {
 // (曾经 g a 先写成「上次访问文件」、后面又写成 space 的「代码操作」⇒ g 菜单显示错的)。
 // 这类错没有任何运行时症状,所以只能在源码上钉死。
 test('CN 表里没有重复键(重复 = 静默覆盖 = 描述错)', () => {
-  const src = require('node:fs').readFileSync(PLUGIN, 'utf8');
-  const body = src.split('const CN = {')[1].split('\n  };')[0];
+  const src = require('node:fs').readFileSync(path.join(__dirname, '..', 'lib', 'i18n.js'), 'utf8');
+  const body = src.split('const CN = {')[1].split('\n};')[0];
   const keys = [...body.matchAll(/"((?:[^"\\]|\\.)*)"\s*:/g)].map((m) => m[1]);
   assert.ok(keys.length > 150, `CN 解析应当拿到上百个键,实际 ${keys.length}`);
   const seen = new Map();

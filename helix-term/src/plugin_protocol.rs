@@ -568,7 +568,11 @@ pub(crate) fn manifest_load_info(path: &str) -> anyhow::Result<Option<ManifestLo
     };
     Ok(Some(ManifestLoad {
         descriptor,
-        config: json!({ "script": script, "settings_schema": settings_schema }),
+        config: json!({
+            "script": script,
+            "entry": entry.to_string_lossy(),
+            "settings_schema": settings_schema,
+        }),
         runtime,
         library: manifest.library,
         entry_path: entry.to_string_lossy().into_owned(),

@@ -31,10 +31,7 @@ helix.define_config("tabbar", {
 
   // 估算文本宽度(列):ASCII 1 列,其余(CJK/图标)2 列
   function text_width(s) {
-    if (helix.text && typeof helix.text.width === "function") return helix.text.width(String(s));
-    let w = 0;
-    for (const ch of String(s)) w += ch.codePointAt(0) > 0x2ff ? 2 : 1;
-    return w;
+    return helix.text.width(String(s));
   }
 
   helix.set_component_render(TABBAR_ID, (ctx) => {

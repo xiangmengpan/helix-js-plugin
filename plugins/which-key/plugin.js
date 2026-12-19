@@ -4,6 +4,9 @@
 // 平级模式(C-g Locked / C-p Pane；Pane 内 r=Resize / y=Scroll)由 compositor
 // 在进入时调 keymap_hint("C-p", ...) 等 → 本文件返回对应中文键位表。
 let PLUGIN = null;
+const I18N = helix.load("./lib/i18n.js");
+const LAYOUT = helix.load("./lib/layout.js");
+
 // (图标已收进核心:需要时直接用 helix.icons.*,零依赖)
 const HINT_SCOPE = "which-key";
 const HELP_SCOPE = "which-key.help";
@@ -86,6 +89,12 @@ function in_debug_workspace() {
 }
 
 (function () {
+  const { CN, WINDOW_CN, PREFIX_KEY } = I18N;
+  const {
+    display_width, truncate_to, pad_to, resolve_max_dim, layout_rows, row_width, row_spans,
+    box_at, overlap_area, key_bar, scope_box,
+  } = LAYOUT;
+
   // ── 提示框位置:躲开插件面板 ─────────────────────────────────────────────
   // 为什么要算:pane 是有 `area`(绝对单元格几何)的,而插件面板正好占住右侧/底部,
   // 提示框固定"右下"就会糊在面板上(实测:变量树 + 底面板 + which-key 三层叠在一起)。
@@ -109,19 +118,6 @@ function in_debug_workspace() {
     }
     cache.panesRev = panesRev;
     return cache.panelAreas;
-  }
-
-  /** 某个角上的提示框矩形(宽高按文本行数/最长行估算,与核心的 Info 尺寸同一口径)。 */
-  function box_at(position, w, h, vw, vh) {
-    const x = position.endsWith("right") ? Math.max(0, vw - w) : 0;
-    const y = position.startsWith("bottom") ? Math.max(0, vh - h) : 0;
-    return { x, y, w: Math.min(w, vw), h: Math.min(h, vh) };
-  }
-
-  function overlap_area(a, b) {
-    const dx = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
-    const dy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
-    return dx > 0 && dy > 0 ? dx * dy : 0;
   }
 
   /** 选位置:首选(配置)→ 其余三个角;全重叠时取重叠面积最小的那个。 */
@@ -210,15 +206,6 @@ function in_debug_workspace() {
     return lines.slice(0, keep).concat([more_hint(lines.length - keep)]);
   }
 
-  /** line 模式:只列键名的**一行**（浮层用,宽度小到几乎不可能冲突）。 */
-  function key_bar(lines, max) {
-    const keys = lines
-      .map((l) => l.split(/\s{2,}/)[0].trim())
-      .filter(Boolean)
-      .slice(0, max && max > 0 ? max : 24);
-    return keys.join(" ");
-  }
-
   /** 带说明的一行摘要（状态栏用）。 */
   function summarize(title, lines) {
     const head = lines.slice(0, 6).map((l) => l.replace(/\s+/g, " ").trim());
@@ -287,168 +274,6 @@ function in_debug_workspace() {
   // 1 行浮层的候选位置（比完整浮层更自由：一行高几乎总能塞下）
   let last_bar_position = "bottom-right";
 
-  // 中文说明:键组合 → 中文(按 keys 字符串匹配;未命中显示原 doc)
-  const CN = {
-    // ── 移动 ──
-    "h": "左移一字符", "l": "右移一字符", "j": "下移一行", "k": "上移一行",
-    "w": "前进一词", "b": "后退一词", "e": "词尾",
-    "W": "前进一词(空白分隔)", "B": "后退一词(空白)", "E": "词尾(空白)",
-    "t": "查找字符(光标前)", "f": "查找字符(光标后)",
-    "T": "向前查找字符", "F": "向后查找字符",
-    "0": "行首(第 0 列)", "$": "行尾", "home": "行首", "end": "行尾",
-    "gg": "文档首行", "G": "跳转到行", "H": "屏幕顶行", "M": "屏幕中行", "L": "屏幕底行",
-    "{": "上一段落", "}": "下一段落",
-    "C-b": "上翻页", "C-f": "下翻页", "C-u": "上半页", "C-d": "下半页",
-    "A-.": "重复上次移动",
-    // ── 编辑 ──
-    "i": "插入(光标前)", "a": "插入(光标后)", "I": "行首插入", "A": "行尾插入",
-    "o": "下方新行", "O": "上方新行",
-    "d": "删除选中", "dd": "删除整行",
-    "A-d": "删除(不存入寄存器)", "c": "更改(删除并插入)", "A-c": "更改(不存寄存器)",
-    "u": "撤销", "U": "重做", "A-u": "更早", "A-U": "更晚",
-    "y": "复制选中", "yy": "复制整行", "p": "粘贴(后)", "P": "粘贴(前)",
-    "r": "替换字符", "R": "用寄存器替换", "~": "切换大小写", "`": "转小写",
-    ".": "重复上次操作",
-    "C-c": "切换注释",
-    "C-i": "前进跳转", "tab": "前进跳转", "C-o": "后退跳转",
-    "C-s": "保存选择",
-    // ── 选择 ──
-    "v": "进入选择模式", "V": "行选择", "C-v": "块选择",
-    "s": "正则选择", "S": "分割选择", "A-s": "按换行分割选择",
-    ";": "折叠选择", "A-;": "翻转选择",
-    "%": "全选", "x": "向下扩展行", "X": "扩展到行边界", "A-x": "收缩到行边界",
-    "C": "下一行复制选择", "A-C": "上一行复制选择",
-    "A-o": "扩展选择", "A-i": "收缩选择", "A-p": "上一同级", "A-n": "下一同级",
-    "A-a": "选择全部同级",
-    "J": "合并选择", "A-J": "空格合并", "K": "保留选择", "A-K": "移除选择",
-    ",": "保留主选择", "A-,": "移除主选择",
-    "&": "对齐选择", "_": "修剪选择",
-    "(": "旋转选择(后)", ")": "旋转选择(前)",
-    "A-(": "旋转内容(后)", "A-)": "旋转内容(前)", "A-:": "确保选择向前",
-    // ── 搜索 ──
-    "/": "搜索", "?": "反向搜索", "n": "下一匹配", "N": "上一匹配",
-    "*": "搜索选中词", "A-*": "搜索选中(无词界)",
-    // ── 宏 ──
-    "Q": "录制宏", "q": "重放宏",
-    // ── 缩进/格式 ──
-    ">": "缩进", "<": "反缩进", "=": "格式化",
-    // ── g 前缀 ──
-    "g g": "文档首行", "g |": "跳转列", "g e": "跳转末行", "g f": "打开文件",
-    "g h": "行首", "g l": "行尾", "g s": "行首非空白",
-    "g d": "跳转定义", "g D": "跳转声明", "g y": "跳转类型定义",
-    "g r": "跳转引用", "g i": "跳转实现",
-    "g t": "窗口顶行", "g c": "窗口中间", "g b": "窗口底行",
-    "g a": "上次访问文件", "g m": "上次修改文件",
-    "g n": "下一缓冲", "g p": "上一缓冲",
-    "g k": "上移一行", "g j": "下移一行",
-    "g .": "上次修改", "g w": "跳转词", "g o": "符号大纲",
-    // g 前缀下没有「代码操作/切换注释/重命名符号」(那是 space 的):它们曾被重复写进 g 段,
-    // 对象字面量后写者覆盖前者 ⇒ g 菜单的 a/c/r 显示成 space 的意思。已删,勿再加。
-    // ── m 前缀(匹配/包围) ──
-    "m m": "匹配括号", "m s": "添加包围", "m r": "替换包围", "m d": "删除包围",
-    "m a": "选择环绕(外)", "m i": "选择环绕(内)",
-    // ── [ 前缀 ──
-    "[ d": "上一诊断", "[ D": "首个诊断", "[ g": "上一修改", "[ G": "首次修改",
-    "[ f": "上一函数", "[ t": "上一类", "[ a": "上一参数", "[ c": "上一注释",
-    "[ e": "上一条目", "[ T": "上一测试", "[ p": "上一段落", "[ x": "上一 XML 元素",
-    "[ space": "上方新行",
-    // ── ] 前缀 ──
-    "] d": "下一诊断", "] D": "末诊断", "] g": "下一修改", "] G": "末修改",
-    "] f": "下一函数", "] t": "下一类", "] a": "下一参数", "] c": "下一注释",
-    "] e": "下一条目", "] T": "下一测试", "] p": "下一段落", "] x": "下一 XML 元素",
-    "] space": "下方新行",
-    // ── space 前缀 ──
-    "space f": "文件选择器", "space F": "当前目录文件", "space e": "文件浏览器",
-    "space .": "当前目录浏览器", "space b": "缓冲选择器", "space j": "跳转列表",
-    "space s": "符号大纲", "space S": "工作区符号",
-    "space d": "诊断列表", "space D": "工作区诊断", "space g": "修改文件",
-    "space a": "代码操作", "space '": "上次选择器",
-    "space G": "调试(DAP)", "space w": "窗口操作",
-    // 暂停时（调试层提示表）—— 前缀 "dap "
-    "dap r": "重启", "dap T": "结束会话", "dap c": "继续", "dap p": "暂停",
-    "dap n": "单步跳过", "dap s": "单步进入", "dap o": "单步跳出",
-    "dap t": "切换线程", "dap f": "切换栈帧", "dap S": "切换会话",
-    "dap b": "切换断点", "dap v": "变量弹层",
-    "dap K": "光标下求值", "dap R": "跑到光标", "dap ?": "键位速查",
-    "dap C-c": "条件断点", "dap C-l": "日志断点",
-    "dap e": "启用异常断点", "dap E": "禁用异常断点",
-    "space y": "复制到剪贴板", "space Y": "复制主选择",
-    "space p": "粘贴剪贴板(后)", "space P": "粘贴剪贴板(前)", "space R": "剪贴板替换",
-    "space /": "全局搜索", "space k": "悬停", "space r": "重命名符号",
-    "space h": "选择引用", "space c": "切换注释", "space C": "块注释",
-    "space ?": "命令面板",
-    // K / A-c 没有短中文时回退 49/33 列的英文,会把 popup 从 4 列挤回 2 列。
-    "space K": "显示当前层全部键位", "space A-c": "整行注释/取消注释",
-    // ── space G 前缀(DAP 调试) ──
-    // 必须写全 "space G <键>":Debug 子菜单里的 l/v/c/i/t/s 都是单键,
-    // 少了前缀就会退回下面的单键匹配,显示成别的前缀里的中文(如 v → 进入选择模式)。
-    "space G l": "启动调试", "space G r": "重启调试会话",
-    "space G b": "切换断点", "space G c": "继续执行", "space G h": "暂停执行",
-    "space G i": "单步进入", "space G o": "单步跳出", "space G n": "单步跳过",
-    "space G v": "变量视图", "space G t": "结束调试会话",
-    "space G C-c": "编辑断点条件", "space G C-l": "编辑断点日志",
-    "space G s": "切换线程/栈帧",
-    "space G s t": "切换线程", "space G s f": "切换栈帧",
-    "space G S": "切换调试会话",
-    "space G e": "启用异常断点", "space G E": "禁用异常断点",
-    // ── z/Z 前缀(视图) ──
-    "z z": "居中视图", "z c": "居中视图", "z t": "顶部对齐", "z b": "底部对齐",
-    "z m": "中间对齐", "z k": "上滚", "z j": "下滚",
-    "z C-b": "上翻页", "z C-f": "下翻页", "z C-u": "上半页", "z C-d": "下半页",
-    "z /": "搜索", "z ?": "反向搜索", "z n": "下一匹配", "z N": "上一匹配",
-    // ── 其他 ──
-    "esc": "返回普通模式", "space": "空间模式(命令组)",
-    "C-p": "窗口模式(Pane)", "C-n": "调整尺寸", "C-h": "移动窗口",
-    "C-y": "滚动回看", "C-g": "锁定(全部键交给窗口)",
-    "C-space": "空间模式",
-  };
-
-  // Window 菜单在 C-w 与 space w 下是同一棵树：同一份中文展开到两种前缀。
-  const WINDOW_CN = {
-    "C-w": "下一个窗口", "w": "下一个窗口",
-    "C-s": "下分屏", "s": "下分屏",
-    "C-v": "右分屏", "v": "右分屏",
-    "C-t": "转置分屏", "t": "转置分屏",
-    "f": "在下分屏打开文件",
-    "F": "在右分屏打开文件",
-    "C-q": "关闭窗口", "q": "关闭窗口",
-    "C-o": "只保留当前窗口", "o": "只保留当前窗口",
-    "C-h": "聚焦左窗口", "h": "聚焦左窗口", "left": "聚焦左窗口",
-    "C-j": "聚焦下窗口", "j": "聚焦下窗口", "down": "聚焦下窗口",
-    "C-k": "聚焦上窗口", "k": "聚焦上窗口", "up": "聚焦上窗口",
-    "C-l": "聚焦右窗口", "l": "聚焦右窗口", "right": "聚焦右窗口",
-    "H": "与左窗口交换", "J": "与下窗口交换",
-    "K": "与上窗口交换", "L": "与右窗口交换",
-    "n": "新分屏空 buffer",
-  };
-  for (const base of ["C-w", "space w"]) {
-    for (const [k, v] of Object.entries(WINDOW_CN)) {
-      CN[base + " " + k] = v;
-    }
-    CN[base + " n C-s"] = "下分屏空 buffer";
-    CN[base + " n s"] = "下分屏空 buffer";
-    CN[base + " n C-v"] = "右分屏空 buffer";
-    CN[base + " n v"] = "右分屏空 buffer";
-  }
-
-  // 平级模式中文键位表(阶段①)。compositor 进入某模式时以 title=该模式前缀键调用。
-  // 条目与 Rust 侧 pane_mode_hint / pane_mode_key 的键位表一一对应。
-  // 前缀名(title) → 前缀键(拼完整键序列用)
-  const PREFIX_KEY = {
-    "Goto": "g", "Match": "m",
-    "Left bracket": "[", "Right bracket": "]",
-    "Space": "space", "View": "z",
-    // 标题取自引擎的 keymap 名(default.rs 的 `{ "..." ... }`),**不是**我们起的名字。
-    // DAP 子菜单的真实标题是 "Debug (experimental)";写成 "Debug" 就匹配不上 →
-    // 前缀丢失 → 退回单键匹配 → 整张表的中文全是别人的(这就是原来的错描述)。
-    "Debug (experimental)": "space G",
-    // 暂停时引擎推来的"调试层"提示表，标题就是 "Debug"（input_router::hints）
-    "Debug": "dap",
-    "Switch": "space G s", // space G 下的 s 子菜单
-    // 旧宿主没有 ctx.prefix 时用它兜底；C-w 与 space w 是同一张表。
-    "Window": "C-w",
-  };
-
   /// 当前插件层的作用域键位，变成「分隔行 + 若干 键/说明」；不在插件层 ⇒ 空数组。
   /// 数据源与 `?`/`:keys` 完全同一份（`helix.keymap.hints`）。
   function scope_section(cfg) {
@@ -504,114 +329,6 @@ function in_debug_workspace() {
     const id = popup_view.id;
     popup_view.id = null;
     if (id != null) PLUGIN.closePopup(id);
-  }
-
-  function display_width(s) {
-    return PLUGIN.textWidth(s);
-  }
-
-  /** 解析一个尺寸上限：绝对值与可选视口百分比取更小值。 */
-  function resolve_max_dim(cfg, abs_key, pct_key, viewport, fallback) {
-    const abs = Number(cfg && cfg[abs_key]);
-    const base = Number.isFinite(abs) && abs > 0 ? abs : fallback;
-    const pct = Number(cfg && cfg[pct_key]);
-    if (Number.isFinite(pct) && pct > 0) {
-      return Math.max(1, Math.min(base, Math.floor((viewport * pct) / 100)));
-    }
-    return Math.max(1, base);
-  }
-
-  function truncate_to(s, width) {
-    if (width <= 0) return "";
-    return PLUGIN.textTruncate(s, width);
-    return String(s).slice(0, width);
-  }
-
-  function pad_to(s, width) {
-    const w = display_width(s);
-    return w >= width ? s : s + " ".repeat(width - w);
-  }
-
-  /**
-   * 把条目排成多列，返回**结构化行**（每格保留 key / desc，渲染时才能分别上色）。
-   * 列数从多到少试，直到“列宽总和 + 间隔”塞得下；窄终端退化成 1 列并截断说明。
-   */
-  function layout_rows(items, width, gap) {
-    const n = items.length;
-    if (!n) return [];
-    const g = gap == null ? 2 : gap;
-    const cells = items.map((it) => ({
-      key: String(it.key || ""),
-      desc: String(it.desc || ""),
-    }));
-    const max_cols = Math.max(1, Math.min(n, 6));
-    for (let cols = max_cols; cols >= 1; cols--) {
-      const key_widths = new Array(cols).fill(0);
-      const desc_widths = new Array(cols).fill(0);
-      for (let i = 0; i < n; i++) {
-        const c = i % cols;
-        key_widths[c] = Math.max(key_widths[c], display_width(cells[i].key));
-        desc_widths[c] = Math.max(desc_widths[c], display_width(cells[i].desc));
-      }
-      let col_widths = key_widths.map(
-        (kw, c) => kw + (desc_widths[c] ? 2 + desc_widths[c] : 0),
-      );
-      let total = col_widths.reduce((a, b) => a + b, 0) + g * (cols - 1);
-      if (cols !== 1 && total > width) continue;
-      if (cols === 1) {
-        // 单列必须塞进给定宽度：先压说明，再压 key（key 很短，通常轮不到）。
-        const avail_desc = Math.max(0, width - key_widths[0] - 2);
-        desc_widths[0] = Math.min(desc_widths[0], avail_desc);
-        col_widths[0] = key_widths[0] + (desc_widths[0] ? 2 + desc_widths[0] : 0);
-        total = col_widths[0];
-      }
-
-      const rows = Math.ceil(n / cols);
-      const out = [];
-      for (let r = 0; r < rows; r++) {
-        const row = [];
-        for (let c = 0; c < cols; c++) {
-          const i = r * cols + c;
-          if (i >= n) break;
-          let key = cells[i].key;
-          let desc = cells[i].desc;
-          if (display_width(key) > key_widths[c]) key = truncate_to(key, key_widths[c]);
-          if (display_width(desc) > desc_widths[c]) desc = truncate_to(desc, desc_widths[c]);
-          row.push({
-            key: pad_to(key, key_widths[c]),
-            desc: pad_to(desc, desc_widths[c]),
-            has_desc: desc_widths[c] > 0,
-          });
-        }
-        out.push(row);
-      }
-      return out;
-    }
-    // 理论上到不了这里（cols=1 永远成立），保底仍返回单列。
-    return cells.map((c) => [{ key: c.key, desc: c.desc, has_desc: !!c.desc }]);
-  }
-
-  function row_width(row, gap) {
-    let w = 0;
-    for (let i = 0; i < row.length; i++) {
-      if (i) w += gap == null ? 2 : gap;
-      w += display_width(row[i].key);
-      if (row[i].has_desc) w += 2 + display_width(row[i].desc);
-    }
-    return w;
-  }
-
-  function row_spans(row, gap) {
-    const spans = [];
-    const g = gap == null ? 2 : gap;
-    for (let i = 0; i < row.length; i++) {
-      if (i) spans.push({ text: " ".repeat(g) });
-      spans.push({ text: row[i].key, style: "ui.text.directory" });
-      if (row[i].has_desc) {
-        spans.push({ text: "  " + row[i].desc, style: "ui.virtual" });
-      }
-    }
-    return spans;
   }
 
   function reflow_popup(inner_width, inner_height) {
@@ -971,22 +688,6 @@ function in_debug_workspace() {
     last_line = null; // 回到 box 形态时清掉状态栏去重记忆
     const text = all.join("\n");
     return { text, position: pick_position(cfg, text) };
-  }
-
-  // ── 插件作用域键位（B 阶段）─────────────────────────────────────────────
-  // 面板/弹层里的键位表在 `helix.keymap`（与 `?` 帮助、`:keys` 同源）。which-key 只多提供
-  // **一个统一入口** `:which-key`：不用记每个插件自己把帮助放在哪个键上。
-  // 弹层尺寸按视口算（与 filetree 的弹窗同一套做法），放不下就滚动。
-  function scope_box(line_count, widest, vw, vh, title_w) {
-    const CHROME = 3; // 标题 + footer + 上下边框
-    const width = Math.min(Math.max(title_w || 24, widest + 2) + 4, Math.max(20, vw - 4));
-    const max_body = Math.max(3, vh - CHROME - 2);
-    return {
-      width,
-      height: Math.min(Math.max(line_count, 1), max_body) + CHROME,
-      body_h: Math.min(Math.max(line_count, 1), max_body),
-      need_scroll: line_count > max_body,
-    };
   }
 
   /** 把**当前插件层**的键位表渲染成一个弹窗；不在插件层 ⇒ 状态栏一句话 */

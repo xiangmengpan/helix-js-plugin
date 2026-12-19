@@ -55,6 +55,7 @@ async fn setup() -> anyhow::Result<(tempfile::TempDir, Application)> {
     let src = std::fs::read_to_string(repo_plugin("filetree/plugin.js"))?;
     let plugin = dir.path().join("filetree.js");
     std::fs::write(&plugin, src)?;
+    copy_repo_plugin_lib(dir.path(), "filetree")?;
     let mut app = AppBuilder::new().build()?;
     seed_filetree_schema(&app)?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
@@ -231,6 +232,7 @@ async fn filetree_config_show_hidden_applies() -> anyhow::Result<()> {
         &plugin,
         std::fs::read_to_string(repo_plugin("filetree/plugin.js"))?,
     )?;
+    copy_repo_plugin_lib(dir.path(), "filetree")?;
 
     let mut cfg = test_config();
     cfg.plugins = Some(toml::from_str("[filetree]\nshow_hidden = true\n")?);
@@ -573,6 +575,7 @@ async fn filetree_git_status_and_hash_predicates() -> anyhow::Result<()> {
         &plugin,
         std::fs::read_to_string(repo_plugin("filetree/plugin.js"))?,
     )?;
+    copy_repo_plugin_lib(dir.path(), "filetree")?;
     let mut cfg = test_config();
     cfg.plugins = Some(toml::from_str("[filetree]\ngit_status = true\n")?);
     let mut app = AppBuilder::new().with_config(cfg).build()?;
@@ -976,6 +979,7 @@ async fn filetree_close_on_esc_false_keeps_panel() -> anyhow::Result<()> {
         &plugin,
         std::fs::read_to_string(repo_plugin("filetree/plugin.js"))?,
     )?;
+    copy_repo_plugin_lib(dir.path(), "filetree")?;
 
     let mut cfg = test_config();
     cfg.plugins = Some(toml::from_str("[filetree]\nclose_on_esc = false\n")?);

@@ -94,6 +94,7 @@ async fn filetree_panel_follows_cd() -> anyhow::Result<()> {
     let src = std::fs::read_to_string(repo_plugin("filetree/plugin.js"))?;
     let plugin = dir.path().join("filetree.js");
     std::fs::write(&plugin, src)?;
+    copy_repo_plugin_lib(dir.path(), "filetree")?;
 
     let _cwd = CwdScope::enter(dir.path()).await;
     let mut app = AppBuilder::new().build()?;

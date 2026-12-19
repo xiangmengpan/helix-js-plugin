@@ -3505,6 +3505,17 @@ fn eval_wrapped(engine: &mut boa_engine::Context, src: &str) -> boa_engine::JsRe
 
 /// 求值并记录脚本（名字用于报错定位与热重载）
 pub fn load_script_named(st: &HostState, name: &str, src: &str) -> Result<()> {
+    load_script_at(st, name, None, src)
+}
+
+/// 同 [`load_script_named`]，但显式给出入口文件路径（协议 worker 的 `entry`）：
+/// 脚本内相对 `helix.load("./lib/...")` 以入口所在目录为基准。
+pub fn load_script_at(
+    st: &HostState,
+    name: &str,
+    entry_path: Option<&str>,
+    src: &str,
+) -> Result<()> {
     // 脚本(重)加载不继承旧装饰:全局 Clear(term 侧 doc: None = 清空所有 doc)
     crate::state::with_decoration_requests(st, |c| {
         c.push(DecorationRequest {
@@ -3522,11 +3533,17 @@ pub fn load_script_named(st: &HostState, name: &str, src: &str) -> Result<()> {
     let prev_owner = owner
         .as_deref()
         .map(|o| crate::permissions::set_current_owner(st, Some(o)));
-    // `:plugin-load /abs/plugin.js` 也可能在脚本里 `helix.load("./lib/x.js")`；
-    // 相对路径的基准必须是这个脚本所在目录，而不是 plugin roots。
-    let script_dir = std::path::Path::new(name)
-        .parent()
+    // `:plugin-load /abs/plugin.js` / 协议 worker 的 `entry` 也可能在脚本里
+    // `helix.load("./lib/x.js")`；相对路径的基准必须是这个脚本所在目录。
+    let script_dir = entry_path
+        .and_then(|p| std::path::Path::new(p).parent())
+        .filter(|p| !p.as_os_str().is_empty())
         .map(std::path::Path::to_path_buf)
+        .or_else(|| {
+            std::path::Path::new(name)
+                .parent()
+                .map(std::path::Path::to_path_buf)
+        })
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     crate::state::push_load_path(st, script_dir);
     let result = crate::state::with_engine_in(st, |engine| {

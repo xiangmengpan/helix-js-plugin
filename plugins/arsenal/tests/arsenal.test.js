@@ -12,6 +12,7 @@
 
 const { test, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
+const nodePath = require('node:path');
 const { createDefinePlugin } = require('../../tools/test_host.js');
 
 // ── helix 最小桩(须在 require 之前就位:index.js 顶层调用 helix.plugin) ──
@@ -22,6 +23,7 @@ let popup_seq = 1;
 global.helix = {
   plugin() {},
   register_command() {},
+  load: (rel) => require(nodePath.resolve(__dirname, '..', rel)),
   echo(msg) {
     calls.echo.push(msg);
   },

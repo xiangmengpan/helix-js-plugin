@@ -178,7 +178,10 @@ impl PluginWorker {
         if let Some(schema) = settings_schema.as_deref() {
             self.host.seed_config_schema(&plugin.name, schema);
         }
-        if let Err(error) = self.host.load_script_named(&plugin.name, &script) {
+        let entry_path = config.get("entry").and_then(Value::as_str);
+        if let Err(error) =
+            helix_js::load_script_at(self.host.state(), &plugin.name, entry_path, &script)
+        {
             return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
         }
         if let Some(overrides) = plugin_overrides.as_deref() {

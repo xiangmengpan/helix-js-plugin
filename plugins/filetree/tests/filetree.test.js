@@ -10,6 +10,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const nodePath = require('node:path');
 const { createDefinePlugin, resolveScope } = require('../../tools/test_host.js');
 
 let capturedKeymapScopes = {};
@@ -21,6 +22,7 @@ global.helix = {
   plugin() {},
   define_config() {},
   register_command() {},
+  load: (rel) => require(nodePath.resolve(__dirname, '..', rel)),
   echo() {},
   // persist=true：让 save_state/load_state 的**接线**也被测到（下面用内存文件系统兜住写盘）
   get_config: () => ({ persist: true }),

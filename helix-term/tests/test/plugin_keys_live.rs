@@ -294,6 +294,7 @@ async fn filetree_help_popup_is_rendered_from_scope() -> anyhow::Result<()> {
         "/../plugins/filetree/plugin.js"
     ))?;
     std::fs::write(&plugin, src)?;
+    copy_repo_plugin_lib(dir.path(), "filetree")?;
 
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     feed(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
@@ -501,6 +502,7 @@ async fn real_filetree_panel_binds_scope() -> anyhow::Result<()> {
         "/../plugins/filetree/plugin.js"
     ))?;
     std::fs::write(&plugin, src)?;
+    copy_repo_plugin_lib(dir.path(), "filetree")?;
 
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     feed(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
@@ -526,6 +528,7 @@ async fn real_filetree_panel_binds_scope() -> anyhow::Result<()> {
             "/../plugins/which-key/plugin.js"
         ))?,
     )?;
+    copy_repo_plugin_lib(dir.path(), "which-key")?;
     feed(&mut app, &format!(":plugin-load {}<ret>", wk.display())).await?;
     feed(&mut app, ":which-key<ret>").await?;
     let status = app
@@ -568,6 +571,8 @@ async fn which_key_prefix_hint_includes_scope_inside_panel() -> anyhow::Result<(
             "/../plugins/which-key/plugin.js"
         ))?,
     )?;
+    copy_repo_plugin_lib(dir.path(), "filetree")?;
+    copy_repo_plugin_lib(dir.path(), "which-key")?;
 
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(concat!(

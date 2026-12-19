@@ -241,6 +241,7 @@ async fn panel_yields_to_insert_mode() -> anyhow::Result<()> {
     let src = std::fs::read_to_string(repo_plugin("filetree/plugin.js"))?;
     let plugin = dir.path().join("filetree.js");
     std::fs::write(&plugin, src)?;
+    copy_repo_plugin_lib(dir.path(), "filetree")?;
     let mut app = AppBuilder::new()
         .with_file(dir.path().join("readme.md"), None)
         .build()?;
@@ -287,6 +288,7 @@ async fn bar_cursor_stays_in_editor_when_panel_is_focused() -> anyhow::Result<()
     let src = std::fs::read_to_string(repo_plugin("filetree/plugin.js"))?;
     let plugin = dir.path().join("filetree.js");
     std::fs::write(&plugin, src)?;
+    copy_repo_plugin_lib(dir.path(), "filetree")?;
 
     let mut config = test_config();
     // 用户配置就是 insert = "bar"（`CursorShapeConfig` 只有 Deserialize ⇒ 从 JSON 构造）

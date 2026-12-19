@@ -507,7 +507,7 @@ function main() {
   section("── 镜像副本(仓库头号事故:改了源忘了同步)──");
   const mirror = MIRROR_PATH;
   const explicitMirror = !!EXPLICIT_RUNTIME;
-  const MIRROR_SKIP = ["tools"]; // 开发脚本不随软件分发(见 contrib/install-plugins.sh)
+  const MIRROR_SKIP = ["tools", "examples"]; // 开发脚本/示例不随软件分发
   // “已安装”的判据:**镜像里有成规模的 `.js`**(≥5;`install-plugins.sh` 会装 20+)。
   // 为什么**不用**“有没有 helix.d.ts”:那个文件被**误跟踪过一次**(2026-10-13 的提交把本机镜像
   // 加进了 git)⇒ 裸 checkout 里它存在 ⇒ 走严格比对 ⇒ 报一片“镜像缺文件”而**假红**(CI 实测)。

@@ -74,9 +74,9 @@ pub fn run(args: Vec<String>) -> Result<(), DynError> {
 
 /// 枚举「分发面」的相对路径（与旧 `.sh` 的 glob 集合逐条对应）。
 ///
-/// 刻意**不**递归整棵树：`plugins/` 里还有 `lib/`（将来若有）、`<plugin>/lib/` 等私有模块，
-/// 是否分发由 `install-plugins` 决定（它拷整棵树）；同步只维护已知的分发面，
-/// 免得把一个正在开发的私有模块推送到用户的运行时里。
+/// 只收录明确分发的面：根级脚本/声明、`<plugin>/*.js|json|md`、`<plugin>/tests/*.js`
+/// 以及 `<plugin>/lib/` 下的私有模块（它们随插件一起加载/重载，必须与源同步）。
+/// `tools/`、`examples/` 与任意其它目录仍不自动分发。
 fn distribution_files(src: &Path) -> Result<Vec<PathBuf>, DynError> {
     let mut out = Vec::new();
     let root_exts = ["js", "json", "md"];
@@ -95,6 +95,11 @@ fn distribution_files(src: &Path) -> Result<Vec<PathBuf>, DynError> {
             if tests.is_dir() {
                 push_with_ext(&mut out, &tests, src, &["js"])?;
             }
+            // `<plugin>/lib/**` 私有模块（入口用 `helix.load("./lib/...")` 加载）
+            let lib = path.join("lib");
+            if lib.is_dir() {
+                push_tree_files(&mut out, &lib, src)?;
+            }
         } else if root_exts.iter().any(|e| name.ends_with(&format!(".{e}")))
             || name.ends_with(".d.ts")
         {
@@ -103,6 +108,20 @@ fn distribution_files(src: &Path) -> Result<Vec<PathBuf>, DynError> {
     }
     out.sort();
     Ok(out)
+}
+
+/// 递归推入目录下的全部文件（相对 `root`）。
+fn push_tree_files(out: &mut Vec<PathBuf>, dir: &Path, root: &Path) -> Result<(), DynError> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            push_tree_files(out, &path, root)?;
+        } else if path.is_file() {
+            out.push(path.strip_prefix(root)?.to_path_buf());
+        }
+    }
+    Ok(())
 }
 
 /// 把 `dir` 下扩展名属于 `exts` 的**文件**（相对 `root`）推入 `out`。

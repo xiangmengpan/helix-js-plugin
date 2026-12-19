@@ -224,6 +224,7 @@ async fn which_key_contract_pane_hint_popup() -> anyhow::Result<()> {
         plugin_dir.join("plugin.js"),
         std::fs::read_to_string(repo_plugin("which-key/plugin.js"))?,
     )?;
+    copy_repo_plugin_lib(&plugin_dir, "which-key")?;
     let manifest = plugin_dir.join("plugin.json");
     std::fs::copy(repo_plugin("which-key/plugin.json"), &manifest)?;
     let mut app = AppBuilder::new().build()?;

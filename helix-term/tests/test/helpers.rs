@@ -654,6 +654,23 @@ pub fn repo_plugin(rel: &str) -> std::path::PathBuf {
     repo_plugins_dir().join(rel)
 }
 
+/// 把内置插件的私有 `lib/` 一起复制到测试夹具目录（入口脚本随后可 `helix.load("./lib/...")`）。
+pub fn copy_repo_plugin_lib(dest_dir: &std::path::Path, plugin: &str) -> anyhow::Result<()> {
+    let src = repo_plugins_dir().join(plugin).join("lib");
+    if !src.is_dir() {
+        return Ok(());
+    }
+    let dst = dest_dir.join("lib");
+    std::fs::create_dir_all(&dst)?;
+    for entry in std::fs::read_dir(&src)? {
+        let entry = entry?;
+        if entry.path().is_file() {
+            std::fs::copy(entry.path(), dst.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn reload_file(file: &mut NamedTempFile) -> anyhow::Result<()> {
     let path = file.path();
     let f = std::fs::OpenOptions::new()

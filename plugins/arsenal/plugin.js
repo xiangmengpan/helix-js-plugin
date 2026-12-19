@@ -23,21 +23,12 @@
 // 这些 API 自 2026-10 起受 `process` 能力检查(内置插件本就 grandfathered,显式声明是为了
 // 让 manifest 与事实一致 —— 用户层同名覆盖时按第三方对待,声明才不会被询问)。
 let PLUGIN = null;
+const MODEL = helix.load("./lib/model.js");
+const { KINDS, KIND_COMPACT, LAYERS, row_rank, sort_rows, row_actions, plan_batch } = MODEL;
 
 const BUSY_MSG = "arsenal: a task is running, please wait…";
-const LAYERS = {
-  main: "arsenal",
-  menu: "arsenal-menu",
-  input: "arsenal-input",
-  info: "arsenal-info",
-  confirm: "arsenal-confirm",
-  help: "arsenal-help",
-};
 
-// 分类页签序(all 与 installed/local 为状态过滤,其余 kind 过滤)
-const KINDS = ["all", "lsp", "dap", "linter", "formatter", "installed", "local"];
 // 窄窗页签缩写(只在内容宽 < 86 时使用,省出右侧计数空间)
-const KIND_COMPACT = { linter: "lint", formatter: "fmt", installed: "inst" };
 
 const ARSENAL_SCOPE = "arsenal";
 const HELP_SCOPE = "arsenal.help";
@@ -88,6 +79,20 @@ const S = {
   busy: null, // 批量进度 { task_id, items, idx, done, fail, pct };非空 = 任务在跑
   row_busy: {}, // name → { phase, pct };行状态优先显示(进度覆写)
 };
+
+// 视图包装：把实例状态喂给纯逻辑模块（node 测试可直接测 lib/model.js 或导出的这些包装）。
+function visible(query) {
+  return MODEL.filter_visible(S.rows, S.kind, query);
+}
+function status_text(r) {
+  return MODEL.status_text(r, S.row_busy);
+}
+function status_style(r) {
+  return MODEL.status_style(r, S.row_busy);
+}
+function menu_actions(r) {
+  return MODEL.menu_actions(r, S.marks);
+}
 
 // 下载/任务事件 → S.row_busy / S.busy;kind 见 helix.server.task 事件约定
 function on_task_event(ev) {
@@ -230,66 +235,13 @@ function toggle_mark(row) {
 
 // 排序优先级:可升级 → 受管已装 → 本机已有 → 未装可装 → 无下载源。
 // 同档保持配方原顺序(稳定排序),避免每次刷新跳动。
-function row_rank(r) {
-  if (r.installed && !r.local && r.upgradable) return 0;
-  if (r.installed && !r.local) return 1;
-  if (r.local) return 2;
-  if (r.installable) return 3;
-  return 4;
-}
-function sort_rows(rows) {
-  return (rows || [])
-    .map((r, i) => ({ r, i }))
-    .sort((a, b) => row_rank(a.r) - row_rank(b.r) || a.i - b.i)
-    .map((x) => x.r);
-}
 
 // 过滤:页签 + 查询(名/语言/描述子串;大小写不敏感),再按状态优先级排序。
 // 查询串**由核心弹层传入**（`items(query)`）—— 搜索输入不再由本插件维护。
-function visible(query) {
-  const f = String(query === undefined || query === null ? "" : query).toLowerCase();
-  const rows = S.rows.filter((r) => {
-    if (S.kind === "installed" && !r.installed) return false;
-    if (S.kind === "local" && !r.local) return false;
-    if (S.kind !== "all" && S.kind !== "installed" && S.kind !== "local" && r.kind !== S.kind)
-      return false;
-    if (!f) return true;
-    return (r.name + " " + (r.bin || "") + " " + (r.languages || []).join(" ") + " " + (r.description || ""))
-      .toLowerCase()
-      .includes(f);
-  });
-  return sort_rows(rows);
-}
 
 // 行状态:行 busy 进度 > 可升级 ▲/✓/local/–;upgradable 字段驱动 ▲
-function status_text(r) {
-  const busy = S.row_busy[r.name];
-  if (busy) {
-    if (busy.pct != null) {
-      const n = Math.max(0, Math.min(8, Math.round(busy.pct / 12.5)));
-      return "█".repeat(n) + "░".repeat(8 - n) + " " + busy.pct + "%";
-    }
-    return (busy.phase || "…").replace(/^\[\d+\/\d+\]\s*/, "");
-  }
-  // 缺前置工具链先于"可装 –"显示：否则用户点了才失败（mason 的 prerequisite）
-  const need = r.missing_requires || [];
-  if (!r.installed && need.length) return "needs " + need.join("/");
-  if (r.installed && r.local) return r.version ? "local " + r.version : "local";
-  if (r.installed) return (r.upgradable ? "▲ " : "✓ ") + (r.version || "");
-  if (r.installable) return "–";
-  return "no source";
-}
 
 // 状态列颜色:warning/error 是主题通用 scope;其余复用现有 ui.*。
-function status_style(r) {
-  if (S.row_busy[r.name]) return "ui.text.focus";
-  const need = r.missing_requires || [];
-  if (!r.installed && need.length) return "warning";
-  if (r.installed && r.local) return "ui.text.inactive";
-  if (r.installed && r.upgradable) return "warning";
-  if (r.installed) return "ui.text";
-  return "ui.virtual";
-}
 
 // ────────────────────────── 小弹窗框与行版式（统一走核心 box 节点） ──────────────────────────
 
@@ -497,15 +449,6 @@ function panel_spec() {
 // ────────────────────────── 动作(M4:真实任务执行/菜单/版本输入) ──────────────────────────
 
 // 行可用动作清单(菜单项与 x/u 直达的判定源;label = op 英文短词)
-function row_actions(r) {
-  const acts = [];
-  if (r.installed && r.local) acts.push({ op: "unmanage", label: "unmanage" });
-  else if (r.installed && !r.local) {
-    acts.push({ op: "update", label: "update" });
-    acts.push({ op: "remove", label: "remove" });
-  } else if (r.installable) acts.push({ op: "install", label: "install" });
-  return acts;
-}
 
 // 打开版本输入弹窗(needs_version 的 install/update 先取版本)。
 // e:update 恒弹(升级重询——记忆只在弹窗里预填,绝不跳过输入直发);
@@ -662,39 +605,6 @@ function run_action(op, name) {
 
 // 动作菜单的内容：有标记时先给批量项，再给当前行操作。
 // 行操作按状态分组，保证未装/受管/本机/无源都能看到自己需要的动作。
-function menu_actions(r) {
-  const acts = [];
-  if (S.marks.size) {
-    acts.push({ op: "batch", label: "batch install/update (" + S.marks.size + ")" });
-    acts.push({ op: "unmark", label: "unmark all" });
-  }
-  if (!r) return acts;
-  if (r.installed && r.local) {
-    acts.push({ op: "info", label: "info" });
-    acts.push({ op: "doctor", label: "doctor" });
-    acts.push({ op: "log", label: "log" });
-    acts.push({ op: "copy", label: "copy path" });
-    acts.push({ op: "unmanage", label: "unmanage" });
-  } else if (r.installed) {
-    acts.push({ op: "update", label: "update" });
-    acts.push({ op: "info", label: "info" });
-    if (r.needs_version) acts.push({ op: "version", label: "version…" });
-    acts.push({ op: "remove", label: "remove" });
-    acts.push({ op: "doctor", label: "doctor" });
-    acts.push({ op: "log", label: "log" });
-    acts.push({ op: "copy", label: "copy path" });
-  } else if (r.installable) {
-    acts.push({ op: "install", label: "install" });
-    acts.push({ op: "info", label: "info" });
-    if (r.needs_version) acts.push({ op: "version", label: "version…" });
-    acts.push({ op: "copy", label: "copy name" });
-  } else {
-    acts.push({ op: "info", label: "info" });
-    acts.push({ op: "copy", label: "copy name" });
-  }
-  acts.push({ op: "toggle_mark", label: S.marks.has(r.name) ? "unmark" : "mark" });
-  return acts;
-}
 
 // 动作菜单：`Enter` 打开，交给核心列表弹层（`helix.dialog.select`）。
 // 菜单内只用 j/k/Enter/Esc；不再有 i/q 等额外键。
@@ -793,45 +703,6 @@ function open_help() {
 ///
 /// 返回 `{ items, skipped: { hidden, local, noSource, needsVersion } }`;
 /// `items` 直接就是 `helix.server.task` 的载荷(去掉 undefined 字段)。
-function plan_batch(rows, marks, visibleNames, vinputs) {
-  const items = [];
-  const skipped = { hidden: [], local: [], noSource: [], needsVersion: [] };
-  const seen = new Set();
-  for (const name of marks) {
-    if (seen.has(name)) continue;
-    seen.add(name);
-    const r = rows.find((x) => x.name === name);
-    if (!r) continue;
-    if (visibleNames && !visibleNames.has(name)) {
-      skipped.hidden.push(name);
-      continue;
-    }
-    if (r.installed && r.local) {
-      skipped.local.push(name); // 本机已有:既不能装也不能卸(batch 不做 unmanage)
-      continue;
-    }
-    if (r.installed) {
-      // 受管已装 → update。needs_version 的 update **恒需显式版本**(不读记忆,防锁死换版入口)
-      if (r.needs_version) {
-        skipped.needsVersion.push(name);
-        continue;
-      }
-      items.push({ op: "update", name });
-      continue;
-    }
-    if (!r.installable) {
-      skipped.noSource.push(name);
-      continue;
-    }
-    const version = r.needs_version ? (vinputs || {})[name] : undefined;
-    if (r.needs_version && !version) {
-      skipped.needsVersion.push(name); // 没有记忆就不猜版本
-      continue;
-    }
-    items.push(version ? { op: "install", name, version } : { op: "install", name });
-  }
-  return { items, skipped };
-}
 
 function batch_run() {
   if (S.busy) {
@@ -864,8 +735,7 @@ function batch_run() {
 function open_doctor(r) {
   if (!r) return;
   try {
-    if (PLUGIN.server && typeof PLUGIN.server.doctor === "function") PLUGIN.server.doctor(r.name);
-    else PLUGIN.echo("arsenal: this build has no helix.server.doctor; use :server doctor " + r.name);
+    PLUGIN.server.doctor(r.name);
   } catch (e) {
     PLUGIN.echo("arsenal: doctor failed: " + (e && e.message ? e.message : e));
   }
@@ -873,8 +743,7 @@ function open_doctor(r) {
 function open_log(r) {
   if (!r) return;
   try {
-    if (PLUGIN.server && typeof PLUGIN.server.log === "function") PLUGIN.server.log(r.name);
-    else PLUGIN.echo("arsenal: this build has no helix.server.log; use :server log " + r.name);
+    PLUGIN.server.log(r.name);
   } catch (e) {
     PLUGIN.echo("arsenal: log failed: " + (e && e.message ? e.message : e));
   }
@@ -913,11 +782,7 @@ function update_all() {
 }
 function open_arsenal() {
   // 自愈:层可能被 reload / 别的弹层替换掉 ⇒ 用 `popup_exists` 自查本地句柄是否还有效
-  if (
-    S.popup !== null &&
-    typeof PLUGIN.popupExists === "function" &&
-    !PLUGIN.popupExists(S.popup)
-  ) {
+  if (S.popup !== null && !PLUGIN.popupExists(S.popup)) {
     S.popup = null;
   }
   if (S.popup !== null) {
