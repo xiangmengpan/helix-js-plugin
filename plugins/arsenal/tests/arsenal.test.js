@@ -16,6 +16,7 @@ const sharedText = require('../../tools/text.js');
 
 // ── helix 最小桩(须在 require 之前就位:index.js 顶层调用 helix.plugin) ──
 const calls = { echo: [], popups: [], tasks: [], rowsFetch: [] };
+let capturedScopes = {};
 // 哪些 popup id 仍存活(popup_exists 桩的依据)
 const alivePopups = new Set();
 let popup_seq = 1;
@@ -75,8 +76,30 @@ global.definePlugin = (spec) => {
       deps: spec.deps,
     });
   }
+  capturedScopes = spec.keymapScopes || {};
   const plugin = {
     state: spec.state || {},
+    keymapResolve: (scope, key) => {
+      const def = capturedScopes[scope];
+      if (!def || !def.keys) return null;
+      const nm = key && key.name !== undefined ? String(key.name) : String(key);
+      const mods = [];
+      if (key && key.ctrl) mods.push("C");
+      if (key && key.shift) mods.push("S");
+      if (key && key.alt) mods.push("A");
+      const candidates = [];
+      if (mods.length) candidates.push(mods.join("-") + "-" + nm);
+      candidates.push(nm);
+      if (nm === "Esc") candidates.push("esc");
+      for (const cand of candidates) {
+        if (Object.prototype.hasOwnProperty.call(def.keys, cand)) {
+          const entry = def.keys[cand];
+          return typeof entry === "string" ? { action: entry } : entry;
+        }
+      }
+      return null;
+    },
+    runCommand: (name, ctx) => global.helix.run_command && global.helix.run_command(name, ctx),
     textWidth: (s) => sharedText.width(s),
     textTruncate: (s, w) => sharedText.truncate(s, w),
     textPad: (s, w) => sharedText.pad(s, w),

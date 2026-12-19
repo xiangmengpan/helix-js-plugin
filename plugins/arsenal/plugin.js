@@ -39,6 +39,34 @@ const KINDS = ["all", "lsp", "dap", "linter", "formatter", "installed", "local"]
 // 窄窗页签缩写(只在内容宽 < 86 时使用,省出右侧计数空间)
 const KIND_COMPACT = { linter: "lint", formatter: "fmt", installed: "inst" };
 
+const ARSENAL_SCOPE = "arsenal";
+const HELP_SCOPE = "arsenal.help";
+const INFO_SCOPE = "arsenal.info";
+const CONFIRM_SCOPE = "arsenal.confirm";
+const ARSENAL_KEYS = {
+  Tab: { action: "next-tab", desc: "下一页签", desc_en: "next tab" },
+  "S-Tab": { action: "prev-tab", desc: "上一页签", desc_en: "previous tab" },
+  "?": { action: "help", desc: "帮助", desc_en: "help" },
+  i: { action: "install", desc: "安装", desc_en: "install" },
+  t: { action: "mark", desc: "标记", desc_en: "mark" },
+  U: { action: "update-all", desc: "全部升级", desc_en: "update all" },
+};
+const HELP_KEYS = {
+  esc: { action: "close", desc: "关闭", desc_en: "close" },
+  Enter: { action: "close", desc: "关闭", desc_en: "close" },
+  "?": { action: "close", desc: "关闭", desc_en: "close" },
+};
+const INFO_KEYS = {
+  esc: { action: "close", desc: "关闭", desc_en: "close" },
+  Enter: { action: "close", desc: "关闭", desc_en: "close" },
+};
+const CONFIRM_KEYS = {
+  Enter: { action: "confirm", desc: "确认", desc_en: "confirm" },
+  y: { action: "confirm", desc: "确认", desc_en: "confirm" },
+  esc: { action: "cancel", desc: "取消", desc_en: "cancel" },
+  n: { action: "cancel", desc: "取消", desc_en: "cancel" },
+};
+
 // 显示列宽助手统一走 sdk_prelude 的 host 实现（宽字符/截断/补齐只保留一份规则）。
 const wc_len = (s) => PLUGIN.textWidth(String(s ?? ""));
 const wc_trunc = (s, cols) => PLUGIN.textTruncate(String(s ?? ""), Math.max(1, cols));
@@ -574,6 +602,7 @@ function open_remove_confirm(r) {
       : "stop auto-wiring this local tool? (it stays on PATH)";
   PLUGIN.openPopup({
     layer: LAYERS.confirm,
+    scope: CONFIRM_SCOPE,
     position: "center",
     width: W,
     height: 4,
@@ -586,10 +615,10 @@ function open_remove_confirm(r) {
         ])
       ),
     onKey: (key) => {
-      if (key.ctrl || key.alt) return "handled";
-      const k = key.name;
-      if (k === "Esc" || k === "n") return "close";
-      if (k === "Enter" || k === "y") {
+      const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(CONFIRM_SCOPE, key) : null;
+      const action = hit && hit.action;
+      if (action === "cancel") return "close";
+      if (action === "confirm") {
         run_action(op, r.name);
         return "close";
       }
@@ -620,6 +649,7 @@ function open_info(row) {
   const W = 70;
   PLUGIN.openPopup({
     layer: LAYERS.info,
+    scope: INFO_SCOPE,
     position: "center",
     width: W,
     height: lines.length + 2,
@@ -628,8 +658,10 @@ function open_info(row) {
         "col",
         build_box(r.name + " · info", W, lines.map((l) => ({ text: wc_trunc(l, W - 2) })))
       ),
-    onKey: (key) =>
-      key.name === "Esc" || key.name === "Enter" ? "close" : "handled",
+    onKey: (key) => {
+      const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(INFO_SCOPE, key) : null;
+      return hit && hit.action === "close" ? "close" : "handled";
+    },
   });
 }
 
@@ -757,6 +789,7 @@ function open_help() {
   ];
   PLUGIN.openPopup({
     layer: LAYERS.help,
+    scope: HELP_SCOPE,
     position: "center",
     width: W,
     height: lines.length + 2,
@@ -769,8 +802,10 @@ function open_help() {
           lines.map((l) => ({ text: wc_trunc(l, W - 2) }))
         )
       ),
-    onKey: (key) =>
-      key.name === "Esc" || key.name === "Enter" || key.name === "?" ? "close" : "handled",
+    onKey: (key) => {
+      const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(HELP_SCOPE, key) : null;
+      return hit && hit.action === "close" ? "close" : "handled";
+    },
   });
 }
 
@@ -944,14 +979,19 @@ function toggle_arsenal() {
 /// 这里只处理"对当前行走一个动作"的键，`cur` = 当前游标行（核心给的）。
 /// 主窗只保留：Tab / ? / i(install) / t(mark) / U(update all)。
 function handle_action_key(key, cur) {
-  const k = key && key.name ? key.name : key;
-  if (key && (key.ctrl || key.alt)) return;
-  if (k === "Tab") {
-    tab_step(key && key.shift ? -1 : 1); // 切页签（核心不消费 Tab）
+  const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(ARSENAL_SCOPE, key) : null;
+  if (!hit) return;
+  if (hit.command) {
+    PLUGIN.runCommand(hit.command);
     return;
   }
-  if (k === "?") return open_help();
-  if (k === "i") {
+  const action = hit.action;
+  if (action === "next-tab" || action === "prev-tab") {
+    tab_step(action === "prev-tab" ? -1 : 1);
+    return;
+  }
+  if (action === "help") return open_help();
+  if (action === "install") {
     const r = cur || selected_row();
     if (!r) return;
     if (!r.installed && r.installable) return run_action("install", r.name);
@@ -962,12 +1002,11 @@ function handle_action_key(key, cur) {
     }
     return;
   }
-  if (k === "t") {
+  if (action === "mark") {
     toggle_mark(cur);
     return;
   }
-  if (k === "U") return update_all();
-  // 其余键已移除（u/x/v/d/L/y/C/r/l/a/q）；完整动作走 Enter 菜单或 ? 帮助。
+  if (action === "update-all") return update_all();
 }
 
 // ────────────────────────── 注册(node 环境跳过) ──────────────────────────
@@ -977,6 +1016,12 @@ if (typeof definePlugin === "function") {
     name: "arsenal",
     deps: [],
     permissions: { process: true },
+    keymapScopes: {
+      [ARSENAL_SCOPE]: { keys: ARSENAL_KEYS, passthrough: [] },
+      [HELP_SCOPE]: { keys: HELP_KEYS, passthrough: [] },
+      [INFO_SCOPE]: { keys: INFO_KEYS, passthrough: [] },
+      [CONFIRM_SCOPE]: { keys: CONFIRM_KEYS, passthrough: [] },
+    },
     // v3：状态分色 + 已装优先排序 + Enter 动作菜单 + i 安装 + ? 帮助 + 去 q
     commands: {
       arsenal: {
