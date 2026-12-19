@@ -404,10 +404,14 @@ fn dashboard_skips_startup_when_a_file_was_opened() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     crate::permissions::reset_for_test();
-    // 把插件根指到仓库里的 plugins/(加载**真实**插件)
+    // 把插件根指到仓库里的 plugins/,并直接 eval 真实插件脚本
+    // (manifest 带 `contract: true` 时 `helix.load` 会交给协议运行时;这里测
+    // 主宿主 startup 事件语义,所以直接加载脚本本体)。
     let plugins = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../plugins"));
-    set_plugins_dir(plugins);
-    load_script(r#"helix.load("dashboard");"#).unwrap();
+    set_plugins_dir(plugins.clone());
+    let src = std::fs::read_to_string(plugins.join("dashboard/plugin.js")).unwrap();
+    crate::host::with_state_or_init(|st| load_script_named(st, "dashboard/plugin.js", &src))
+        .unwrap();
     take_ui_requests(); // 清掉加载期可能入队的请求
 
     let has_popup = |reqs: &[UiRequest]| {
