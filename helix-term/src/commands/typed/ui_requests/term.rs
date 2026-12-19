@@ -70,7 +70,6 @@ pub(crate) fn handle_open_terminal(
                 editor.set_error(format!(
                     "open_terminal: panel {panel_id} not found; terminal closed"
                 ));
-                return;
             }
         });
         return Ok(());

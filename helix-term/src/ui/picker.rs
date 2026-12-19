@@ -987,6 +987,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         editor: &'editor Editor,
         js: Option<&mut helix_js::host::JsHost>,
     ) -> Option<(Preview<'picker, 'editor>, Option<(usize, usize)>)> {
+        self.bind_preview_cache(editor);
         let current = self.selection()?;
         let (path_or_id, range) = (self.file_fn.as_ref()?)(editor, js, current)?;
 
@@ -996,7 +997,6 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                     return Some((Preview::EditorDocument(doc), range));
                 }
 
-                self.bind_preview_cache(editor);
                 let id = self.preview_cache_id.get();
                 self.preview_cache.touch(id);
 

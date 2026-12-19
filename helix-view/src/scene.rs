@@ -793,7 +793,7 @@ mod tests {
             frame: None,
         };
         s.overlays.push(meta("Hint", true, true, false));
-        assert!(s.input_layer_active(), "keep_pane_mode 展示层不算输入层");
+        assert!(!s.input_layer_active(), "keep_pane_mode 展示层不算输入层");
         assert!(!s.bottom_ui_active());
         s.overlays.push(meta("Prompt", false, true, true));
         assert!(s.input_layer_active());

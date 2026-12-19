@@ -54,20 +54,21 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> AsyncHook
         };
 
         job::dispatch_blocking(move |editor, compositor, mut _js| {
-            let Some((text, language)) = compositor.with_find_mut::<Overlay<Picker<T, D>>, _>(
-                |Overlay {
-                     content: picker, ..
-                 }| {
-                    let Some(doc) = picker.preview_cache_document_mut(&path) else {
-                        return None;
-                    };
-                    if doc.syntax().is_some() {
-                        return None;
-                    }
-                    let language = doc.language_config().map(|config| config.language())?;
-                    Some((doc.text().clone(), language))
-                },
-            ) else {
+            let Some((text, language)) = compositor
+                .with_find_mut::<Overlay<Picker<T, D>>, _>(
+                    |Overlay {
+                         content: picker, ..
+                     }| {
+                        let doc = picker.preview_cache_document_mut(&path)?;
+                        if doc.syntax().is_some() {
+                            return None;
+                        }
+                        let language = doc.language_config().map(|config| config.language())?;
+                        Some((doc.text().clone(), language))
+                    },
+                )
+                .flatten()
+            else {
                 return;
             };
 
@@ -93,7 +94,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> AsyncHook
                             let diagnostics = helix_view::Editor::doc_diagnostics(
                                 &editor.language_servers,
                                 &editor.diagnostics,
-                                doc,
+                                &doc,
                             );
                             doc.replace_diagnostics(diagnostics, &[], None);
                             doc.syntax = Some(syntax);
