@@ -1424,14 +1424,8 @@ function reveal(panel, file_path) {
   if (idx >= 0) panel.cursor = idx;
 }
 
-// ============================ 渲染(helix.draw 样板)============================
-//
-// 面板骨架:头(根名 + 状态标记)→ 分隔线 → **滚动树**。
-// 核心已经画了面板边框 ⇒ 这里的 `(0,0)` 就是边框内区的左上角。
-//
-// 树的写法是关键:用 `push_scroll` 的**内容坐标系** —— 内容第 i 行就写在 y = list_top + i,
-// 滚动时只改 `dy`,屏幕 y 由光栅化统一算。旧实现是每帧在 JS 里 `idx - start` 手动折算,
-// 折错一次就是整棵树错位。
+// ============================ 渲染纯逻辑 ============================
+// 面板骨架由 SDK 节点树渲染；这里只保留窗口切片与滚动位置计算。
 
 /// 纯逻辑:可见窗口。返回 `[{ row, idx }]`,`idx` = **内容行号**(与屏幕无关)
 function window_rows(rows, top, list_h) {
@@ -1454,125 +1448,6 @@ const HEADER_H = 2; // 头 + 分隔线（find 模式多一行查询行）
 // 头部高度随模式变：查询行插在"头"与"分隔线"之间
 function header_h(panel) {
   return HEADER_H + (panel.mode === "tree" ? 0 : 1);
-}
-
-function render_with(panel, ctx) {
-  const w = Math.max(1, (ctx && ctx.width) || 32);
-  const h = Math.max(1, (ctx && ctx.height) || 20);
-  try {
-    const rows = rows_for_view(panel);
-    const list_top = header_h(panel);
-    const list_h = Math.max(1, h - list_top);
-    const top = scroll_top(panel.cursor, rows.length, list_h);
-
-    // ── 头:根目录名 + 开关状态(H 隐藏 / F 跟随)──
-    helix.draw.text(1, 0, [
-      { text: basename(panel.root || "/"), style: "ui.text" },
-      { text: (G.show_hidden ? "  H" : "") + (G.follow ? "  F" : ""), style: "ui.virtual" },
-      // 已应用的过滤表达式：一直显示（不然"为什么少了文件"会变成一个谜）
-      { text: panel.filter ? "  [" + panel.filter + "]" : "", style: "ui.text.focus" },
-      // 头从 x=1 起 ⇒ 可用宽度是 w-1(用 w-2 会把尾巴上的状态标记截掉,实测踩过)
-    ], { maxWidth: Math.max(1, w - 1) });
-
-    // ── 查询行(find 模式):命中数右靠,空结果/载入中/失败都直说(不留给用户猜)──
-    if (panel.mode !== "tree") {
-      const f = panel.flat;
-      const g = panel.grep;
-      let mark;
-      if (panel.mode === "filter") {
-        mark = "  过滤 · " + rows.length + " 行 · Enter 应用 Esc 取消";
-      } else if (panel.mode === "grep") {
-        if (!g || g.loading) mark = "  搜索中…";
-        else if (g.error) mark = "  失败: " + g.error;
-        else {
-          const total = g.groups.reduce((n, x) => n + x.matches.length, 0);
-          mark = "  内容 · " + total + " 处 / " + g.groups.length + " 文件";
-        }
-      } else if (panel.scope === "all") {
-        if (!f || f.loading) mark = "  全库载入中…";
-        else if (f.error) mark = "  全库失败: " + f.error;
-        else mark = "  全库 · " + rows.length + (rows.length ? " 项" : " · 无匹配");
-      } else {
-        mark = rows.length === 0 ? "  无匹配" : "  " + rows.length + " 行";
-      }
-      helix.draw.text(1, 1, [
-        { text: panel.mode === "filter" ? "⊃ " : "⌕ ", style: "ui.text.focus" },
-        { text: panel.query, style: "ui.text" },
-        { text: "_", style: "ui.text.focus" },
-        { text: mark, style: panel.scope === "all" ? "ui.text.focus" : "ui.virtual" },
-      ], { maxWidth: Math.max(1, w - 1) });
-    }
-    helix.draw.hline(0, list_top - 1, w, { style: "ui.virtual" });
-
-    // ── 树:内容坐标 + 滚动偏移 ──
-    helix.draw.push_scroll(0, list_top, w, list_h, { dy: top });
-      for (const { row, idx } of window_rows(rows, top, list_h)) {
-        const y = list_top + idx;             // 内容坐标(与屏幕无关)
-        const { node, depth } = row;
-        const is_sel = idx === panel.cursor;
-        const is_cur = node.path === G.current;
-        if (is_sel) helix.draw.fill(0, y, w, 1, { style: "ui.selection" });
-        // 图标:直接用核心 API(单一来源);关图标时目录回退 ▸/▾、文件留空格(保持两格对齐)
-        const is_line = node.line !== undefined && node.line !== null;
-        // 内容命中行没有图标：图标位换成**右对齐行号**（一眼看出 Enter 会跳到哪）
-        const glyph = is_line
-          ? String(node.line + 1).padStart(4) + " "
-          : node.is_dir
-            ? PLUGIN.icons.dir(node.expanded) + " "
-            : (PLUGIN.icons.file(node.name) || " ") + " ";
-        const style = is_sel
-          ? "ui.selection"
-          : is_cur
-            ? "ui.popup"
-            : node.is_dir || is_line
-              ? "ui.virtual"
-              : "ui.text";
-        // 命中字符单独着色(只对**可见窗口**算:命中下标已在 filter_rows 里算好,这里只分段)
-        const segs = highlight_segments(node.name, row.hit).map((seg) => ({
-          text: seg.text,
-          style: seg.hit ? "ui.text.focus" : style,
-        }));
-        helix.draw.text(1, y, [{ text: "  ".repeat(depth) + glyph, style }].concat(segs), {
-          maxWidth: Math.max(1, w - 2),
-        });
-        // 诊断列（w-6）：E/W/i/h（只在文件行画；内容命中行共用一个 path，不重复标）
-        if (!is_line && w > 8) {
-          const dm = diag_mark(node.path);
-          if (dm) helix.draw.text(w - 6, y, dm.ch, { style: is_sel ? "ui.selection" : dm.style });
-        }
-        // git 状态列:右缘倒数第二格(只在文件行画;内容命中行共用一个 path,不重复标)
-        if (!is_line && w > 6) {
-          const gm = git_mark(panel, node.path);
-          if (gm) helix.draw.text(w - 4, y, gm.text, { style: is_sel ? "ui.selection" : gm.style });
-        }
-        // 右缘标记:● 当前文件 / · 已打开但非当前（内容命中行不画:同一个 path 会每行都冒出来）
-        if (!is_line && w > 3) {
-          const om = opened_marker(node.path, G.current, G.opened);
-          if (om) {
-            // 选中底色之上仍要看得见 ⇒ 当前文件与选中行用 focus 色
-            const st = is_sel || om.ch === "●" ? "ui.text.focus" : om.style;
-            helix.draw.text(w - 2, y, om.ch, { style: st });
-          }
-        }
-      }
-    helix.draw.pop();
-
-    // ── 超大目录:末尾提示(与旧行为一致)──
-    if (rows.length > 20000) {
-      helix.draw.text(1, h - 1, "... " + (rows.length - top - list_h) + " 行未显示", {
-        style: "ui.virtual",
-        maxWidth: Math.max(1, w - 2),
-      });
-    }
-    return helix.draw.done();
-  } catch (e) {
-    // 绘制出错也要给出**可见**内容(否则面板一片空白,连报错都看不到)
-    helix.draw.text(0, 0, "filetree 渲染错误: " + (e && e.message ? e.message : e), {
-      style: "ui.popup",
-      maxWidth: w,
-    });
-    return helix.draw.done();
-  }
 }
 
 // SDK 声明式表面渲染：纯数据节点树（宿主负责布局/绘制/命中）。
@@ -1723,18 +1598,6 @@ function open_panel(root) {
   G.panels.set(panel.id, panel);
   G.active = panel.id;
   return panel;
-}
-
-// 每个实例一份渲染/按键闭包 —— 支持双实例的**支点**：状态在闭包里，不在模块级
-function make_render(panel) {
-  return (_focus, ctx) => render_with(panel, ctx);
-}
-
-function make_key(panel) {
-  return (key) => {
-    G.active = panel.id;
-    return handle_key_with(panel, key);
-  };
 }
 
 /// 面板的统一回收：摘注册表、清搜索态、释放 nucleo 会话。
@@ -2525,7 +2388,7 @@ if (typeof helix !== "undefined") {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     sort_entries, visible_rows, make_tree, rel_parts, find_node, find_parent,
-    collect_expanded, shq, G, new_panel, render_with, reveal, open_panel, window_rows, scroll_top,
+    collect_expanded, shq, G, new_panel, reveal, open_panel, window_rows, scroll_top,
     target_panel, panel_for_path, first_panel, close_panel,
     dispose_panel,
     state_encode, state_decode, save_state, load_state, state_for_root,
