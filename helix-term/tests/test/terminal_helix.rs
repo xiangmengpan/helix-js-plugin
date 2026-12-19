@@ -248,3 +248,141 @@ async fn terminal_helix_removed_api_surface() -> anyhow::Result<()> {
     let _ = app.close().await;
     Ok(())
 }
+
+/// Normal 模式经 Helix normal keymap 解析：用户/插件映射到终端命令会生效。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_helix_normal_keymap_override() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("f.txt");
+    std::fs::write(&file, "x\n")?;
+    let keymap_plugin = dir.path().join("term_keymap.js");
+    std::fs::write(
+        &keymap_plugin,
+        r#"
+        helix.plugin("term-keymap", { deps: [], permissions: { process: true } });
+        helix.map("normal", "K", "term-yank");
+        "#,
+    )?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", keymap_plugin.display()),
+    )
+    .await?;
+    open_term(&mut app).await?;
+
+    pump(&mut app, "i").await?;
+    pump(&mut app, "mapped-yank").await?;
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut seen = false;
+    while std::time::Instant::now() < deadline {
+        pump(&mut app, "").await?;
+        if render_rows(&mut app, area)
+            .join("\n")
+            .contains("mapped-yank")
+        {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(seen, "终端应回显 mapped-yank");
+    pump(&mut app, "<esc>").await?;
+    assert_eq!(app.session.editor.mode(), Mode::Normal);
+
+    // 用户 keymap 覆盖：K → term-yank
+    pump(&mut app, "K").await?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut yanked = false;
+    while std::time::Instant::now() < deadline {
+        let reg = app
+            .session
+            .editor
+            .registers
+            .first('"', &app.session.editor)
+            .map(|c| c.to_string());
+        if reg.as_deref().is_some_and(|s| s.contains("mapped-yank")) {
+            yanked = true;
+            break;
+        }
+        pump(&mut app, "").await?;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(yanked, "Normal 模式下用户映射 K -> term-yank 应生效");
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// Normal `v` 打开键盘选区，`gg`/`h` 扩展，`y` 复制选区文本。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_helix_keyboard_selection_yanks_region() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("g.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin = dir.path().join("term_sel.js");
+    std::fs::write(
+        &plugin,
+        r#"
+        helix.plugin("term-sel", { deps: [], permissions: { process: true } });
+        helix.register_command("sel-open", () => {
+            globalThis.__sel_tid = helix.open_terminal({ cmd: "cat", side: "bottom", size: 10 });
+        });
+        helix.register_command("sel-feed", () => {
+            helix.term_feed(globalThis.__sel_tid, "alpha\r\nbeta");
+        });
+        "#,
+    )?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>:sel-open<ret>", plugin.display()),
+    )
+    .await?;
+    wait_for_terminal(&mut app, true).await?;
+    pump(&mut app, ":sel-feed<ret>").await?;
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut fed = false;
+    while std::time::Instant::now() < deadline {
+        pump(&mut app, "").await?;
+        let text = render_rows(&mut app, area).join("\n");
+        if text.contains("alpha") && text.contains("beta") {
+            fed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(fed, "term_feed 内容应渲染到终端");
+
+    // 光标在 beta 末尾：v 起锚 → gg 到顶行 → h×4 到列 0 → y 复制 alpha\nbeta
+    pump(&mut app, "v").await?;
+    pump(&mut app, "gg").await?;
+    pump(&mut app, "hhhh").await?;
+    pump(&mut app, "y").await?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut copied = None;
+    while std::time::Instant::now() < deadline {
+        let reg = app
+            .session
+            .editor
+            .registers
+            .first('"', &app.session.editor)
+            .map(|c| c.to_string());
+        if reg.as_deref().is_some_and(|s| s.contains("alpha")) {
+            copied = reg;
+            break;
+        }
+        pump(&mut app, "").await?;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let copied = copied.expect("键盘选区 y 应复制到寄存器");
+    assert!(
+        copied.contains("alpha") && copied.contains("beta"),
+        "选区内容应覆盖 alpha/beta: {copied:?}"
+    );
+    let _ = app.close().await;
+    Ok(())
+}

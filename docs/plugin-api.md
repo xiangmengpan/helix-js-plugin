@@ -2858,8 +2858,10 @@ helix.term_show(term, true);         // 切回
   `C-w x`/`:content-hide` 隐藏但保留 pty，`:content-close`/`C-w X` 销毁并回收 pty，
   `C-w z`/`:pane-zoom` 最大化。不再有 `[plugins.terminal]` 配置或 terminal 插件。
 - 打开时默认 Normal 模式；Insert 按键直通 pty，`Esc` 回 Normal（不关闭）。
-- Normal 下 `C-w` 进入 Pane 模式，`:` 打开 Helix 命令提示符，`i`/`a` 进入 Insert；
-  `j/k`、`PageUp/PageDown`、`C-u/C-d`、`C-b/C-f`、`gg/G` 滚动缓冲，`y` 把可视区复制到 `"`/`+` 寄存器。
+- Normal 下 `C-w` 进入 Pane 模式，`:` 打开 Helix 命令提示符，`i`/`a` 进入 Insert。
+  Normal 键先经当前 Helix Normal keymap 解析（用户 `[keys.normal]` / `helix.map("normal", …)` 可把键覆盖为终端命令）；
+  默认映射：`j/k`、`PageUp/PageDown`、`C-u/C-d`、`C-b/C-f`、`gg/G` 滚动缓冲，`y` 复制可视区或键盘选区到 `"`/`+` 寄存器。
+- 键盘选区：Normal `v` 起锚，`h/j/k/l` 扩展，`gg/G`/`home`/`end` 跳转，`y` 或 `:term-yank` 复制，`Esc` 取消；鼠标拖选仍可用。
 - 只读核心命令：`:term-scroll-up [n]`、`:term-scroll-down [n]`、`:term-scroll-page-up`、
   `:term-scroll-page-down`、`:term-scroll-top`、`:term-scroll-bottom`、`:term-yank`。
 - 钩子：`term-open`、`term-activity`、`term-exit`、`term-close`、`term-resize`、`term-title`。

@@ -24,10 +24,11 @@
 - 删除 `TermInputMode` 与 `C-\` 切换；终端聚焦时的 Insert/Normal 状态直接使用 Helix 的 `Editor::mode`。
 - 打开 terminal 默认处于 Normal 模式。
 - Insert：按键直通 pty；`Esc` 回到 Normal，不关闭/不最小化终端。
-- Normal：`C-w` 走全局 Pane 模式；`:` 交给 Helix 打开命令提示符；`i`/`a` 进入 Insert；终端只读导航/复制由核心终端命令处理：
+- Normal：`C-w` 走全局 Pane 模式；`:` 交给 Helix 打开命令提示符；`i`/`a` 进入 Insert。
+  终端 Normal 键先经当前 `EditorView` 的 Helix Normal keymap 解析（用户 `[keys.normal]` 与插件 `helix.map("normal", …)` 可把键映射到核心终端命令 `term-scroll-*` / `term-yank`；默认 Normal 命令映射到只读终端动作），未识别命令消费，不落入隐藏的编辑器文档：
   - 滚动：`j/k`、`PageUp/PageDown`、`C-u/C-d`、`C-b/C-f`、`gg/G`。
-  - 复制：`y` 复制当前可视区到 `"`/`+` 寄存器；鼠标本地拖选保留。
-  - 其他 Normal 键被消费，不落入隐藏的编辑器文档。
+  - 复制：`y` 把可视区或键盘选区写入 `"`/`+` 寄存器；鼠标本地拖选保留。
+  - 键盘选区：`v` 起锚，`h/j/k/l` 扩展，`gg/G`/`home`/`end` 跳转，`y`/`:term-yank` 复制，`Esc` 取消。
 
 ### 2.3 清理的 API / 事件
 

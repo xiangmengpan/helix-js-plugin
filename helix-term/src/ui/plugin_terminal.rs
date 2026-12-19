@@ -450,6 +450,23 @@ impl TerminalGrid {
         }
         out
     }
+
+    /// 网格允许的绝对行列范围（含 scrollback）。
+    fn line_bounds(&self) -> (i32, i32) {
+        let grid = self.term.grid();
+        (grid.topmost_line().0, grid.bottommost_line().0)
+    }
+
+    fn clamp_cell(&self, line: i32, col: usize) -> (i32, usize) {
+        let (lo, hi) = self.line_bounds();
+        let max_col = self.cols.saturating_sub(1) as usize;
+        (line.clamp(lo, hi), col.min(max_col))
+    }
+
+    fn current_abs_cell(&self) -> (i32, usize) {
+        let (row, col) = self.cursor();
+        self.cell_pos(row, col)
+    }
 }
 
 /// 引擎单元 → 渲染视图
@@ -655,11 +672,13 @@ pub struct PluginTerminal {
     pty_id: u64,
     grid: TerminalGrid,
     size: u16,
-    /// Normal 模式下 `g` 前缀等待第二次 `g`（`gg` 跳到顶部）。
-    pending_g: bool,
+    /// Normal 模式经 Helix keymap 解析时的待决前缀键（如 `g` / `space`）。
+    pending_keys: Vec<helix_view::input::KeyEvent>,
+    /// 键盘可视选区是否激活（与鼠标本地选区共用 `sel`）。
+    keyboard_selecting: bool,
     /// 会话级渲染尺寸缓存 id（见 `TerminalSizeCache`）；组件不保存尺寸状态。
     size_cache_id: u64,
-    /// 本地鼠标选区（Shift 拖选 / 应用未开鼠标上报时的拖选）
+    /// 本地选区（鼠标拖选 / Normal 键盘 `v` 选择）
     sel: Option<TermSelection>,
     /// 标题条脏格 diff 渲染器(JS 视图层内容只重绘变化格)
     diff: crate::ui::comp_layout::DiffRenderer,
@@ -687,7 +706,8 @@ impl PluginTerminal {
             pty_id,
             grid: TerminalGrid::new(24, cols),
             size,
-            pending_g: false,
+            pending_keys: Vec::new(),
+            keyboard_selecting: false,
             size_cache_id: 0,
             sel: None,
             diff: Default::default(),
@@ -735,6 +755,11 @@ impl PluginTerminal {
         self.scroll_by(if up { n } else { -n });
     }
 
+    fn scroll_half_page(&mut self, up: bool) {
+        let n = (self.grid.rows().max(1) / 2).max(1) as i32;
+        self.scroll_by(if up { n } else { -n });
+    }
+
     pub(crate) fn scroll_top(&mut self) {
         let top = self.grid.scrollback_len();
         self.grid.set_scroll_offset(top);
@@ -745,7 +770,77 @@ impl PluginTerminal {
     }
 
     pub(crate) fn yank_visible_text(&self) -> String {
+        if self.keyboard_selecting {
+            if let Some(sel) = self.sel.as_ref() {
+                return self.grid.selection_text(sel);
+            }
+        }
         self.grid.visible_text()
+    }
+
+    fn clear_terminal_selection(&mut self) {
+        self.sel = None;
+        self.keyboard_selecting = false;
+    }
+
+    fn start_keyboard_selection(&mut self) {
+        let cell = self.grid.current_abs_cell();
+        self.sel = Some(TermSelection {
+            anchor: cell,
+            cursor: cell,
+        });
+        self.keyboard_selecting = true;
+    }
+
+    fn ensure_selection_visible(&mut self, line: i32) {
+        let rows = self.grid.rows() as i32;
+        let off = self.grid.scroll_offset() as i32;
+        let row = line + off;
+        if row < 0 || row >= rows {
+            let want = (-line).clamp(0, self.grid.scrollback_len() as i32);
+            self.grid.set_scroll_offset(want as usize);
+        }
+    }
+
+    fn move_selection_to(&mut self, line: i32, col: usize) {
+        let Some(sel) = self.sel else { return };
+        let cell = self.grid.clamp_cell(line, col);
+        self.sel = Some(TermSelection {
+            anchor: sel.anchor,
+            cursor: cell,
+        });
+        self.ensure_selection_visible(cell.0);
+    }
+
+    fn move_selection_by(&mut self, dline: i32, dcol: i32) {
+        let Some(sel) = self.sel else { return };
+        let max_col = self.grid.cols().saturating_sub(1) as i32;
+        let line = sel.cursor.0.saturating_add(dline);
+        let col = (sel.cursor.1 as i32 + dcol).clamp(0, max_col) as usize;
+        self.move_selection_to(line, col);
+    }
+
+    fn selection_line_start(&mut self) {
+        let Some(sel) = self.sel else { return };
+        self.move_selection_to(sel.cursor.0, 0);
+    }
+
+    fn selection_line_end(&mut self) {
+        let Some(sel) = self.sel else { return };
+        let col = self.grid.cols().saturating_sub(1) as usize;
+        self.move_selection_to(sel.cursor.0, col);
+    }
+
+    fn selection_top(&mut self) {
+        let (lo, _) = self.grid.line_bounds();
+        let col = self.sel.map_or(0, |sel| sel.cursor.1);
+        self.move_selection_to(lo, col);
+    }
+
+    fn selection_bottom(&mut self) {
+        let (_, hi) = self.grid.line_bounds();
+        let col = self.sel.map_or(0, |sel| sel.cursor.1);
+        self.move_selection_to(hi, col);
     }
 
     /// 清空脏格 diff 状态(测试向不同 surface 渲染时需要重置)
@@ -924,6 +1019,7 @@ impl PluginTerminal {
         let cell = self.grid.cell_pos(row, col);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                self.keyboard_selecting = false;
                 self.sel = Some(TermSelection {
                     anchor: cell,
                     cursor: cell,
@@ -1042,109 +1138,39 @@ impl PluginTerminal {
 
     /// 按键总入口：使用 Helix 的 Normal/Insert 模态语义。
     fn on_key(&mut self, key: &helix_view::input::KeyEvent, cx: &mut Context) -> EventResult {
-        use helix_view::input::KeyCode;
+        use helix_view::input::{KeyCode, KeyModifiers};
         let host_state = self.host_state.clone().or_else(|| cx.session_state());
         let st = host_state.as_deref();
-        // 任何按键都结束本地选区（与“下次点击清除”对齐）
-        self.sel = None;
         let mode = cx.editor.mode();
         if key.code == KeyCode::Esc {
-            self.pending_g = false;
+            self.pending_keys.clear();
             if mode == Mode::Insert {
                 self.apply_mode(cx, Mode::Normal);
+            } else if self.keyboard_selecting || self.sel.is_some() {
+                self.clear_terminal_selection();
             }
             return EventResult::Consumed(None);
         }
         if mode == Mode::Insert {
-            self.insert_mode_key(key, st)
-        } else {
-            self.normal_mode_key(key, cx, st)
+            self.pending_keys.clear();
+            self.clear_terminal_selection();
+            return self.insert_mode_key(key, st);
         }
-    }
-
-    /// 复制可视区文本（含滚回行）到 " 与 + 寄存器：编辑器里 p/+p 可粘贴。
-    fn copy_visible(&mut self) -> EventResult {
-        let text = self.grid.visible_text();
-        EventResult::Consumed(Some(Box::new(
-            move |_compositor: &mut Compositor, cx: &mut Context| {
-                let values = vec![text];
-                let _ = cx.editor.registers.write('"', values.clone());
-                let _ = cx.editor.registers.write('+', values);
-                cx.editor.set_status("终端可视区已复制（p 粘贴）");
-            },
-        )))
-    }
-
-    /// 终端 Normal 模式：只读滚动/复制 + Helix 全局语义（`:` 交回编辑器提示符，
-    /// `C-w` 在到达本组件前已由 input_router 接管）。其余键消费掉，不落入隐藏文档。
-    fn normal_mode_key(
-        &mut self,
-        key: &helix_view::input::KeyEvent,
-        cx: &mut Context,
-        host_state: Option<&helix_js::host::HostState>,
-    ) -> EventResult {
-        use helix_view::input::{KeyCode, KeyModifiers};
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let plain = !ctrl && !alt;
-        if self.pending_g {
-            self.pending_g = false;
-            if plain && key.code == KeyCode::Char('g') {
-                let top = self.grid.scrollback_len();
-                self.grid.set_scroll_offset(top);
-                return EventResult::Consumed(None);
-            }
+        let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT);
+        if plain && key.code == KeyCode::Char(':') {
+            // 让事件冒泡到编辑器叶子，由 Helix normal keymap 打开 `:` 提示符。
+            self.pending_keys.clear();
+            return EventResult::Ignored(None);
         }
-        let page = self.grid.rows().max(1) as usize;
-        match key.code {
-            KeyCode::Char('g') if plain => {
-                self.pending_g = true;
-                EventResult::Consumed(None)
-            }
-            KeyCode::Char('G') if plain => {
-                self.grid.set_scroll_offset(0);
-                EventResult::Consumed(None)
-            }
-            KeyCode::Char('j') | KeyCode::Down if plain => {
-                self.grid.scroll_down_view(1);
-                EventResult::Consumed(None)
-            }
-            KeyCode::Char('k') | KeyCode::Up if plain => {
-                self.grid.scroll_up_view(1);
-                EventResult::Consumed(None)
-            }
-            KeyCode::PageDown | KeyCode::Char('f')
-                if ctrl || matches!(key.code, KeyCode::PageDown) =>
-            {
-                self.grid.scroll_down_view(page);
-                EventResult::Consumed(None)
-            }
-            KeyCode::PageUp | KeyCode::Char('b') if ctrl || matches!(key.code, KeyCode::PageUp) => {
-                self.grid.scroll_up_view(page);
-                EventResult::Consumed(None)
-            }
-            KeyCode::Char('d') if ctrl => {
-                self.grid.scroll_down_view((page / 2).max(1));
-                EventResult::Consumed(None)
-            }
-            KeyCode::Char('u') if ctrl => {
-                self.grid.scroll_up_view((page / 2).max(1));
-                EventResult::Consumed(None)
-            }
-            KeyCode::Char('i') | KeyCode::Char('a') if plain => {
-                self.apply_mode(cx, Mode::Insert);
-                EventResult::Consumed(None)
-            }
-            KeyCode::Char(':') if plain => {
-                // 让事件冒泡到编辑器叶子，由 Helix normal keymap 打开 `:` 提示符。
-                EventResult::Ignored(None)
-            }
-            KeyCode::Char('y') if plain => {
-                let _ = host_state;
-                self.copy_visible()
-            }
-            _ => EventResult::Consumed(None),
+        if !self.keyboard_selecting {
+            // 鼠标本地选区在按键后清除；键盘选区由 normal keymap 回调维护。
+            self.sel = None;
         }
+        let key = *key;
+        EventResult::Consumed(Some(Box::new(move |compositor, cx| {
+            handle_terminal_normal_key(compositor, cx, key);
+        })))
     }
 
     /// 终端 Insert 模式：`Esc` 已在 on_key 处理；其余键直通 pty。
@@ -1159,6 +1185,135 @@ impl PluginTerminal {
             }
         }
         EventResult::Consumed(None)
+    }
+}
+
+fn parse_terminal_count(args: Option<&str>, default: usize) -> usize {
+    args.and_then(|raw| raw.trim().parse::<usize>().ok())
+        .unwrap_or(default)
+}
+
+/// Normal 键经 Helix Normal keymap 解析后映射到终端只读动作。
+fn execute_terminal_mapped(
+    compositor: &mut Compositor,
+    cx: &mut Context,
+    command: &crate::commands::MappableCommand,
+) {
+    use crate::commands::MappableCommand;
+    let (name, args) = match command {
+        MappableCommand::Typable { name, args, .. } => (name.as_str(), Some(args.as_str())),
+        MappableCommand::Static { name, .. } => (*name, None),
+        MappableCommand::Macro { .. } => return,
+    };
+    let Some(term) = compositor.active_terminal_mut() else {
+        return;
+    };
+    match name {
+        "term-scroll-up" => {
+            let n = parse_terminal_count(args, 1).min(i32::MAX as usize) as i32;
+            term.scroll_by(n);
+            return;
+        }
+        "term-scroll-down" => {
+            let n = parse_terminal_count(args, 1).min(i32::MAX as usize) as i32;
+            term.scroll_by(-n);
+            return;
+        }
+        "term-scroll-page-up" => {
+            term.scroll_page(true);
+            return;
+        }
+        "term-scroll-page-down" => {
+            term.scroll_page(false);
+            return;
+        }
+        "term-scroll-top" => {
+            term.scroll_top();
+            return;
+        }
+        "term-scroll-bottom" => {
+            term.scroll_bottom();
+            return;
+        }
+        "term-yank" | "yank" => {
+            let text = term.yank_visible_text();
+            let values = vec![text];
+            let _ = cx.editor.registers.write('"', values.clone());
+            let _ = cx.editor.registers.write('+', values);
+            cx.editor.set_status("终端选区已复制（p 粘贴）");
+            term.clear_terminal_selection();
+            return;
+        }
+        _ => {}
+    }
+    if term.keyboard_selecting {
+        match name {
+            "move_char_left" => term.move_selection_by(0, -1),
+            "move_char_right" => term.move_selection_by(0, 1),
+            "move_visual_line_down" | "move_line_down" => term.move_selection_by(1, 0),
+            "move_visual_line_up" | "move_line_up" => term.move_selection_by(-1, 0),
+            "goto_line_start" => term.selection_line_start(),
+            "goto_line_end" => term.selection_line_end(),
+            "goto_file_start" => term.selection_top(),
+            "goto_line" | "goto_last_line" => term.selection_bottom(),
+            "select_mode" => term.clear_terminal_selection(),
+            "insert_mode" | "append_mode" => {
+                term.clear_terminal_selection();
+                term.apply_mode(cx, Mode::Insert);
+            }
+            _ => {}
+        }
+        return;
+    }
+    match name {
+        "move_visual_line_down" => term.scroll_by(-1),
+        "move_visual_line_up" => term.scroll_by(1),
+        "page_down" => term.scroll_page(false),
+        "page_up" => term.scroll_page(true),
+        "page_cursor_half_down" => term.scroll_half_page(false),
+        "page_cursor_half_up" => term.scroll_half_page(true),
+        "goto_file_start" => term.scroll_top(),
+        "goto_line" | "goto_last_line" => term.scroll_bottom(),
+        "insert_mode" | "append_mode" => term.apply_mode(cx, Mode::Insert),
+        "select_mode" => term.start_keyboard_selection(),
+        _ => {}
+    }
+}
+
+/// Normal 模式按键：用 `PluginTerminal::pending_keys` 解析活动键表；未识别命令消费不落入隐藏文档。
+fn handle_terminal_normal_key(
+    compositor: &mut Compositor,
+    cx: &mut Context,
+    key: helix_view::input::KeyEvent,
+) {
+    let mut pending = match compositor.active_terminal_mut() {
+        Some(term) => std::mem::take(&mut term.pending_keys),
+        None => return,
+    };
+    let result = match compositor.find::<crate::ui::EditorView>() {
+        Some(view) => view.keymaps.resolve_normal_with(&mut pending, key),
+        None => {
+            if let Some(term) = compositor.active_terminal_mut() {
+                term.pending_keys = pending;
+            }
+            return;
+        }
+    };
+    match result {
+        crate::keymap::KeymapResult::Pending(_) => {
+            if let Some(term) = compositor.active_terminal_mut() {
+                term.pending_keys = pending;
+            }
+        }
+        crate::keymap::KeymapResult::Matched(command) => {
+            execute_terminal_mapped(compositor, cx, &command);
+        }
+        crate::keymap::KeymapResult::MatchedSequence(commands) => {
+            for command in commands {
+                execute_terminal_mapped(compositor, cx, &command);
+            }
+        }
+        crate::keymap::KeymapResult::NotFound | crate::keymap::KeymapResult::Cancelled(_) => {}
     }
 }
 
@@ -1210,6 +1365,7 @@ impl Component for PluginTerminal {
 
     fn handle_event_in(&mut self, event: &Event, area: Rect, cx: &mut Context) -> EventResult {
         if let Event::Mouse(mouse) = event {
+            self.pending_keys.clear();
             let st = self.host_state.clone().or_else(|| cx.session_state());
             let has_view = st
                 .as_deref()
