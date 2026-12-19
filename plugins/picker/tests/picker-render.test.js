@@ -22,7 +22,7 @@ global.helix = {
   register_command() {},
   picker: { define() {}, run() {} },
   echo() {},
-  get_config: () => ({}),
+  get_config: () => ({ renderer: 'plugin' }),
   cwd: () => '/proj',
   set_picker_render(fn) {
     renderer = fn;

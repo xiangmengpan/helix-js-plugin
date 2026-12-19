@@ -513,10 +513,13 @@ function open_source(name) {
 
 // ── 注册 / 卸载 ───────────────────────────────────────────────────────────
 if (PLUGIN) {
-  STATE.renderer_on = guard(() => {
-    PLUGIN.setPickerRender(render_picker);
-    return true;
-  }, false);
+  const cfg = PLUGIN.config ? PLUGIN.config() || {} : {};
+  if (cfg.renderer === "plugin") {
+    STATE.renderer_on = guard(() => {
+      PLUGIN.setPickerRender(render_picker);
+      return true;
+    }, false);
+  }
 }
 
 // ============================ node 自检导出 ============================

@@ -50,6 +50,17 @@
         "name": "pick-diag"
       }
     ],
-    "events": []
+    "events": [],
+    "settings": {
+      "renderer": {
+        "type": "enum",
+        "options": [
+          "core",
+          "plugin"
+        ],
+        "default": "core",
+        "doc": "Picker 渲染层：core=核心原生渲染（默认）；plugin=启用内置 JS 渲染覆盖"
+      }
+    }
   }
 }

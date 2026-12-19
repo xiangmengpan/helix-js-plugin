@@ -9,9 +9,22 @@ fn screen(app: &mut Application) -> String {
     render_rows(app, helix_view::graphics::Rect::new(0, 0, 110, 30)).concat()
 }
 
+fn enable_picker_plugin_render(app: &Application) -> anyhow::Result<()> {
+    let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
+        repo_plugin("picker/plugin.json"),
+    )?)?;
+    let schema = manifest["contributes"]["settings"].to_string();
+    if let Some(host) = app.session.js_host.as_deref() {
+        host.seed_config_schema("picker", &schema);
+        host.cache_plugin_overrides(r#"{"picker":{"renderer":"plugin"}}"#);
+    }
+    Ok(())
+}
+
 async fn load_picker(app: &mut Application) -> anyhow::Result<()> {
     let plugin = repo_plugin("picker/plugin.js");
     assert!(plugin.is_file(), "仓库里应有 {}", plugin.display());
+    enable_picker_plugin_render(app)?;
     pump(app, &format!(":plugin-load {}<ret>", plugin.display())).await
 }
 
@@ -257,12 +270,12 @@ async fn picker_plugin_contract_file_picker_is_rounded() -> anyhow::Result<()> {
         std::fs::read_to_string(repo_plugin("picker/plugin.js"))?,
     )?;
     let manifest = plugin_dir.join("plugin.json");
-    std::fs::write(
-        &manifest,
-        r#"{"name":"picker","version":"0.2","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{"process":true,"fs_read":true}}"#,
-    )?;
+    std::fs::copy(repo_plugin("picker/plugin.json"), &manifest)?;
 
     let mut app = AppBuilder::new().with_file(&readme, None).build()?;
+    if let Some(host) = app.session.js_host.as_deref() {
+        host.cache_plugin_overrides(r#"{"picker":{"renderer":"plugin"}}"#);
+    }
     pump(
         &mut app,
         &format!(":plugin-load {}<ret>", manifest.display()),
