@@ -3003,6 +3003,120 @@ mod tests {
     }
 
     #[test]
+    fn declarative_sdk_prompt_and_confirm_dialogs() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-dialog");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        const plugin = definePlugin({
+                            name: "sdk-dialog",
+                            state: {},
+                            commands: {
+                                ask: (state, ctx, p) => {
+                                    p.prompt({
+                                        title: "Name",
+                                        value: "old",
+                                        onSubmit: (value) => [{ type: "echo", text: "submitted:" + value }],
+                                        onCancel: () => [{ type: "echo", text: "cancelled" }],
+                                    });
+                                },
+                                confirm: (state, ctx, p) => {
+                                    p.confirm({
+                                        message: "Proceed?",
+                                        onConfirm: () => [{ type: "echo", text: "confirmed" }],
+                                        onCancel: () => [{ type: "echo", text: "aborted" }],
+                                    });
+                                },
+                            },
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("ask", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("ask result");
+            let id = result["surfaces"][0]["id"].as_u64().expect("prompt id");
+            let resp = host.request(
+                HostCall::RenderSurface {
+                    surface_id: id,
+                    width: 60,
+                    height: 3,
+                    focus: Some("prompt-input".into()),
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id: id,
+                            target: Some("prompt-input".into()),
+                            key: "a".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id: id,
+                            target: Some("prompt-input".into()),
+                            key: "Enter".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let messages = resp.result.expect("prompt submit result")["messages"].to_string();
+            assert!(
+                messages.contains("submitted:olda"),
+                "{runtime:?}: {messages}"
+            );
+
+            let result = host
+                .command("confirm", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("confirm result");
+            let confirm_id = result["surfaces"][0]["id"].as_u64().expect("confirm id");
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id: confirm_id,
+                            target: None,
+                            key: "y".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let messages = resp.result.expect("confirm result")["messages"].to_string();
+            assert!(messages.contains("confirmed"), "{runtime:?}: {messages}");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
     fn worker_draw_ops_render_to_keyed_node_on_both_transports() {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "draw-demo");

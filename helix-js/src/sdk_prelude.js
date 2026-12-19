@@ -86,6 +86,103 @@ function definePlugin(spec) {
         helix.close_panel(handle.id);
       }
     },
+    prompt(opts) {
+      let value = opts && opts.value != null ? String(opts.value) : "";
+      let popupId = null;
+      let finished = false;
+      const finish = (submitted) => {
+        if (finished) return;
+        finished = true;
+        const current = popupId;
+        popupId = null;
+        if (current != null && helix.close_popup) helix.close_popup(current);
+        const callback = submitted ? opts && opts.onSubmit : opts && opts.onCancel;
+        if (typeof callback === "function") {
+          const effects = callback(value, plugin.state, plugin);
+          if (effects) plugin.runEffects(effects);
+        }
+      };
+      const width = opts && opts.width ? opts.width : 60;
+      popupId = helix.open_popup({
+        width: width,
+        height: 3,
+        position: "center",
+        render: () =>
+          helix.el("col", [
+            helix.el("text", String((opts && opts.title) || "Input"), { style: "ui.virtual" }),
+            helix.el("input", {
+              id: "prompt-input",
+              value: value,
+              onChange: (v) => {
+                value = String(v);
+              },
+              onKey: (k) => {
+                if (k === "Enter") finish(true);
+                else if (k === "Esc") finish(false);
+              },
+            }),
+          ]),
+        onKey: (key) => {
+          const nm = key && key.name !== undefined ? String(key.name) : String(key);
+          if (nm === "Enter") {
+            finish(true);
+            return "close";
+          }
+          if (nm === "Esc" || nm === "C-c") {
+            finish(false);
+            return "close";
+          }
+          return "handled";
+        },
+        onClose: () => {
+          popupId = null;
+          if (!finished) finish(false);
+        },
+      });
+      return popupId;
+    },
+    confirm(opts) {
+      let popupId = null;
+      let finished = false;
+      const finish = (accepted) => {
+        if (finished) return;
+        finished = true;
+        const current = popupId;
+        popupId = null;
+        if (current != null && helix.close_popup) helix.close_popup(current);
+        const callback = accepted
+          ? opts && opts.onConfirm
+          : opts && opts.onCancel;
+        if (typeof callback === "function") {
+          const effects = callback(plugin.state, plugin);
+          if (effects) plugin.runEffects(effects);
+        }
+      };
+      const message = String((opts && (opts.message || opts.title)) || "Confirm?");
+      popupId = helix.open_popup({
+        width: (opts && opts.width) || 50,
+        height: 3,
+        position: "center",
+        render: () => [message, "y 确认 · n/Esc 取消"],
+        onKey: (key) => {
+          const nm = key && key.name !== undefined ? String(key.name) : String(key);
+          if (nm === "y" || nm === "Y" || nm === "Enter") {
+            finish(true);
+            return "close";
+          }
+          if (nm === "n" || nm === "N" || nm === "Esc" || nm === "C-c") {
+            finish(false);
+            return "close";
+          }
+          return "handled";
+        },
+        onClose: () => {
+          popupId = null;
+          if (!finished) finish(false);
+        },
+      });
+      return popupId;
+    },
     runEffects(effects) {
       const list = Array.isArray(effects) ? effects : [effects];
       for (const effect of list) {
