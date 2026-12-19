@@ -1579,10 +1579,28 @@ impl Compositor {
         view_id: u64,
         apply: impl FnOnce(&mut crate::ui::plugin_panel::PluginPanel) -> R,
     ) -> Option<R> {
-        self.with_find_where_mut::<crate::ui::plugin_panel::PluginPanel, R>(
+        let mut apply = Some(apply);
+        let found = self.with_find_where_mut::<crate::ui::plugin_panel::PluginPanel, R>(
             |panel| panel.has_terminal(view_id),
-            apply,
-        )
+            |panel| {
+                let apply = apply.take().expect("once");
+                apply(panel)
+            },
+        );
+        if found.is_some() {
+            return found;
+        }
+        let apply = apply.take()?;
+        let workspace = self
+            .inactive_workspace
+            .as_mut()
+            .filter(|workspace| workspace.kind == WorkspaceKind::Debug)?;
+        let panel = workspace
+            .tree
+            .find_component_where::<crate::ui::plugin_panel::PluginPanel>(|panel| {
+                panel.has_terminal(view_id)
+            })?;
+        Some(apply(panel))
     }
 
     /// Apply a mutation to the terminal for `view_id` (leaf terminal or panel-embedded).
@@ -4740,5 +4758,35 @@ mod scene_snapshot_tests {
             }))
         );
         assert!(comp.route_ui_key(12345, &tab).is_none());
+    }
+
+    #[test]
+    fn panel_terminal_lookup_falls_back_to_inactive_debug_workspace() {
+        let mut comp = Compositor::new(Rect::new(0, 0, 80, 24));
+        let mut debug_tree = crate::ui::layout::LayoutTree::default();
+        debug_tree.set_editor(Box::new(DummyLayer {
+            id: Some("editor"),
+            scope: None,
+            keep: false,
+        }));
+        let mut panel =
+            crate::ui::PluginPanel::new(7, crate::ui::plugin_panel::PanelSide::Bottom, false);
+        panel.attach_terminal(crate::ui::PluginTerminal::new(42, 43, 80), 0);
+        debug_tree
+            .split_side(0, crate::ui::layout::SplitDir::H, false, Box::new(panel))
+            .expect("split debug tree");
+        comp.inactive_workspace = Some(StoredWorkspace {
+            kind: WorkspaceKind::Debug,
+            tree: debug_tree,
+            view: None,
+        });
+        assert_eq!(
+            comp.with_panel_with_terminal_mut(42, |panel| panel.has_terminal(42)),
+            Some(true)
+        );
+        assert_eq!(
+            comp.with_terminal_mut(42, |terminal| terminal.view_id()),
+            Some(42)
+        );
     }
 }
