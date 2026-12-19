@@ -87,6 +87,12 @@ export type HostCall = {
   method: "close_surface";
   surface_id: number;
 } | {
+  method: "prompt_render";
+  state: any;
+} | {
+  method: "picker_render";
+  state: any;
+} | {
   focus?: string | null;
   height: number;
   method: "render_surface";
@@ -153,6 +159,12 @@ export type HostRequest = {
 } | {
   method: "close_surface";
   surface_id: number;
+} | {
+  method: "prompt_render";
+  state: any;
+} | {
+  method: "picker_render";
+  state: any;
 } | {
   focus?: string | null;
   height: number;

@@ -336,6 +336,14 @@ pub enum HostCall {
     CloseSurface {
         surface_id: u64,
     },
+    /// Render one command-line frame through the plugin's prompt hook.
+    PromptRender {
+        state: Value,
+    },
+    /// Render one picker frame through the plugin's picker-render hook.
+    PickerRender {
+        state: Value,
+    },
     /// v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。
     RenderSurface {
         surface_id: u64,
@@ -630,6 +638,12 @@ mod tests {
                 snapshot: serde_json::json!({"mode":"C-w","title":"C-w","keys":[]}),
             },
             HostCall::CloseSurface { surface_id: 7 },
+            HostCall::PromptRender {
+                state: serde_json::json!({"prefix": ":", "line": "sp", "width": 80, "height": 24}),
+            },
+            HostCall::PickerRender {
+                state: serde_json::json!({"title": "files", "rows": [["a.rs"]], "width": 80, "height": 24}),
+            },
             HostCall::RenderSurface {
                 surface_id: 12,
                 width: 80,

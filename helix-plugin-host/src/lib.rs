@@ -83,6 +83,8 @@ impl PluginWorker {
             HostCall::CloseSurface { surface_id } => {
                 (self.handle_close_surface(id, surface_id), false)
             }
+            HostCall::PromptRender { state } => (self.handle_prompt_render(id, state), false),
+            HostCall::PickerRender { state } => (self.handle_picker_render(id, state), false),
             HostCall::RenderSurface {
                 surface_id,
                 width,
@@ -190,6 +192,8 @@ impl PluginWorker {
                 "keymap_scopes": self.keymap_scopes_json(),
                 "statusline": self.statusline_registered(),
                 "keymap_hint": self.keymap_hint_registered(),
+                "prompt_render": helix_js::prompt_render::has_prompt_render_in(self.host.state()),
+                "picker_render": helix_js::picker_render::has_picker_render_in(self.host.state()),
             }),
         )
     }
@@ -632,6 +636,123 @@ impl PluginWorker {
                 "statusline": self.statusline_registered(),
             }),
         )
+    }
+
+    fn handle_prompt_render(&mut self, id: RequestId, state: Value) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let width = state.get("width").and_then(Value::as_u64).unwrap_or(80) as u16;
+        let height = state.get("height").and_then(Value::as_u64).unwrap_or(24) as u16;
+        let text = |key: &str| state.get(key).and_then(Value::as_str).map(str::to_string);
+        let completions = state
+            .get("completions")
+            .and_then(Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| helix_js::prompt_render::PromptCompletion {
+                        text: entry
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        style: entry
+                            .get("style")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        doc: entry.get("doc").and_then(Value::as_str).map(str::to_string),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let selected = state
+            .get("selected")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        let prompt_state = helix_js::prompt_render::PromptRenderState {
+            prefix: text("prefix").unwrap_or_default(),
+            line: text("line").unwrap_or_default(),
+            cursor: state.get("cursor").and_then(Value::as_u64).unwrap_or(0) as u16,
+            suggestion: text("suggestion"),
+            doc: text("doc"),
+            completions,
+            selected,
+            width,
+            height,
+        };
+        let content = helix_js::prompt_render::render_prompt_in(
+            self.host.state(),
+            &prompt_state,
+            width,
+            height,
+        );
+        let content = content
+            .map(|content| protocol_content_json(content, width, height))
+            .unwrap_or(Value::Null);
+        Response::ok(id, json!({ "content": content }))
+    }
+
+    fn handle_picker_render(&mut self, id: RequestId, state: Value) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let width = state.get("width").and_then(Value::as_u64).unwrap_or(80) as u16;
+        let height = state.get("height").and_then(Value::as_u64).unwrap_or(24) as u16;
+        let text = |key: &str| state.get(key).and_then(Value::as_str).map(str::to_string);
+        let count = |key: &str| state.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
+        let picker_state = helix_js::picker_render::PickerRenderState {
+            title: text("title").unwrap_or_default(),
+            query: text("query").unwrap_or_default(),
+            prompt_cursor: count("prompt_cursor") as u16,
+            matched: count("matched"),
+            total: count("total"),
+            cursor: count("cursor"),
+            offset: count("offset"),
+            running: state
+                .get("running")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            preview: state
+                .get("preview")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            rows: state
+                .get("rows")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| {
+                            row.as_array()
+                                .map(|cells| {
+                                    cells
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let content = helix_js::picker_render::render_picker_in(
+            self.host.state(),
+            &picker_state,
+            width,
+            height,
+        );
+        let content = content
+            .map(|content| protocol_content_json(content, width, height))
+            .unwrap_or(Value::Null);
+        Response::ok(id, json!({ "content": content }))
     }
 
     fn handle_pane_mode(&mut self, id: RequestId, snapshot: Value) -> Response {
@@ -1168,6 +1289,30 @@ fn statusline_ctx_from_value(value: &Value) -> helix_js::StatuslineCtx {
         workspace_diagnostics_info: count("workspace_diagnostics_info"),
         workspace_diagnostics_hint: count("workspace_diagnostics_hint"),
         spinner: text("spinner"),
+    }
+}
+
+fn lines_content_json(lines: &[helix_js::StyledLine]) -> Value {
+    json!({
+        "kind": "lines",
+        "lines": lines.iter().map(|line| {
+            line.spans.iter().map(|span| {
+                json!({ "text": span.text, "style": span.style })
+            }).collect::<Vec<_>>()
+        }).collect::<Vec<_>>()
+    })
+}
+
+fn protocol_content_json(content: helix_js::Content, width: u16, height: u16) -> Value {
+    match content {
+        helix_js::Content::Lines(lines) => lines_content_json(&lines),
+        helix_js::Content::Ops(ops) => {
+            let lines = helix_js::draw::rasterize(&ops, width, height);
+            lines_content_json(&lines)
+        }
+        helix_js::Content::Tree(node) => {
+            json!({"kind": "node", "node": comp_node_to_ui(node, "root".to_string())})
+        }
     }
 }
 

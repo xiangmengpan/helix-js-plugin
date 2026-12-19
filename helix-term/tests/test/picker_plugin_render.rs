@@ -237,3 +237,73 @@ async fn picker_plugin_unload_falls_back_to_rust() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Built-in picker renderer runs through the contract runtime
+/// (manifest `contract: true`): the picker-render hook draws from the worker
+/// and unloading restores the native picker.
+#[tokio::test(flavor = "multi_thread")]
+async fn picker_plugin_contract_file_picker_is_rounded() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(dir.path().join("docs/api"))?;
+    std::fs::write(dir.path().join("docs/api/config.md"), "# config\n")?;
+    std::fs::write(dir.path().join("other.txt"), "x\n")?;
+    let readme = dir.path().join("README.md");
+    std::fs::write(&readme, "# readme\n")?;
+    let packed = tempfile::tempdir()?;
+    let plugin_dir = packed.path().join("picker");
+    std::fs::create_dir_all(&plugin_dir)?;
+    std::fs::write(
+        plugin_dir.join("plugin.js"),
+        std::fs::read_to_string(repo_plugin("picker/plugin.js"))?,
+    )?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"picker","version":"0.2","schema_version":2,"runtime":"inprocess","contract":true,"deps":[],"permissions":{"process":true,"fs_read":true}}"#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(&readme, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    assert_eq!(app.protocol_plugin_count(), 1);
+
+    let picker_type =
+        std::any::type_name::<Overlay<Picker<PathBuf, helix_term::ui::FilePickerData>>>();
+    pump_until(
+        &mut app,
+        &format!(":open {}<ret>", dir.path().display()),
+        Duration::from_secs(10),
+        "file picker open",
+        |app| app.compositor.has_component(picker_type),
+    )
+    .await?;
+
+    let text = screen(&mut app);
+    assert!(
+        text.contains("picker · files"),
+        "contract picker title: {text}"
+    );
+    assert!(text.contains("config.md"), "contract picker row: {text}");
+    assert!(
+        text.contains("docs/api/"),
+        "contract picker dir cell: {text}"
+    );
+    assert!(
+        !text.contains("path"),
+        "contract picker column header: {text}"
+    );
+
+    pump(&mut app, "api/config").await?;
+    let text = screen(&mut app);
+    assert!(text.contains("config.md"), "contract picker filter: {text}");
+    assert!(
+        !text.contains("other.txt"),
+        "contract picker filtered row: {text}"
+    );
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":plugin-unload picker<ret>").await?;
+    Ok(())
+}

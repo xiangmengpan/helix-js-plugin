@@ -180,6 +180,88 @@ impl ProtocolPlugins {
         }
     }
 
+    /// Whether any protocol runtime registered a command-line render hook.
+    pub fn has_prompt_render(&self) -> bool {
+        self.runtimes
+            .iter()
+            .any(|runtime| runtime.has_prompt_render())
+    }
+
+    /// Render one command-line frame through the first protocol runtime that
+    /// registered a prompt render hook.
+    pub fn query_prompt_render(
+        &mut self,
+        state: &helix_js::prompt_render::PromptRenderState,
+        width: u16,
+        height: u16,
+        timeout: Duration,
+    ) -> Option<helix_js::Content> {
+        let state = json!({
+            "prefix": state.prefix,
+            "line": state.line,
+            "cursor": state.cursor,
+            "suggestion": state.suggestion,
+            "doc": state.doc,
+            "width": width,
+            "height": height,
+            "selected": state.selected,
+            "completions": state.completions.iter().map(|completion| json!({
+                "text": completion.text,
+                "style": completion.style,
+                "doc": completion.doc,
+            })).collect::<Vec<_>>(),
+        });
+        for runtime in &mut self.runtimes {
+            if !runtime.has_prompt_render() {
+                continue;
+            }
+            if let Some(content) = runtime.prompt_render(state.clone(), timeout) {
+                return Some(content);
+            }
+        }
+        None
+    }
+
+    /// Whether any protocol runtime registered a picker render hook.
+    pub fn has_picker_render(&self) -> bool {
+        self.runtimes
+            .iter()
+            .any(|runtime| runtime.has_picker_render())
+    }
+
+    /// Render one picker frame through the first protocol runtime with a hook.
+    pub fn query_picker_render(
+        &mut self,
+        state: &helix_js::picker_render::PickerRenderState,
+        width: u16,
+        height: u16,
+        timeout: Duration,
+    ) -> Option<helix_js::Content> {
+        let state = json!({
+            "title": state.title,
+            "query": state.query,
+            "prompt_cursor": state.prompt_cursor,
+            "matched": state.matched,
+            "total": state.total,
+            "cursor": state.cursor,
+            "offset": state.offset,
+            "running": state.running,
+            "preview": state.preview,
+            "width": width,
+            "height": height,
+            "rows": state.rows,
+        });
+        for runtime in &mut self.runtimes {
+            if !runtime.has_picker_render() {
+                continue;
+            }
+            if let Some(content) = runtime.picker_render(state.clone(), timeout) {
+                return Some(content);
+            }
+        }
+        None
+    }
+
     /// Route a declarative UI input event to the runtime owning its surface.
     pub fn dispatch_surface_input(
         &mut self,
@@ -467,6 +549,8 @@ pub struct ProtocolPluginRuntime {
     snapshot_subscriptions: std::collections::HashSet<ResourceKind>,
     has_statusline: bool,
     has_keymap_hint: bool,
+    has_prompt_render: bool,
+    has_picker_render: bool,
 }
 
 fn parse_surfaces(result: &Value) -> Vec<Value> {
@@ -719,6 +803,48 @@ fn parse_native_commands(result: &Value) -> Vec<helix_js::NativeCommandReq> {
         .unwrap_or_default()
 }
 
+fn parse_render_content(content: &Value) -> Option<helix_js::Content> {
+    if content.is_null() {
+        return None;
+    }
+    match content.get("kind").and_then(Value::as_str)? {
+        "lines" => {
+            let lines = content
+                .get("lines")?
+                .as_array()?
+                .iter()
+                .map(|line| helix_js::StyledLine {
+                    spans: line
+                        .as_array()
+                        .map(|spans| {
+                            spans
+                                .iter()
+                                .filter_map(|span| {
+                                    Some(helix_js::TextSpan {
+                                        text: span.get("text")?.as_str()?.to_string(),
+                                        style: span
+                                            .get("style")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect();
+            Some(helix_js::Content::Lines(lines))
+        }
+        "node" => {
+            let node: UiNode = serde_json::from_value(content.get("node")?.clone()).ok()?;
+            Some(helix_js::Content::Tree(crate::ui::ui_proxy::to_comp_node(
+                &node,
+            )))
+        }
+        _ => None,
+    }
+}
+
 fn parse_keymaps(plugin_name: &str, result: &Value) -> Vec<helix_js::UiRequest> {
     result
         .get("keymaps")
@@ -829,6 +955,18 @@ impl ProtocolPluginRuntime {
             .and_then(|result| result.get("keymap_hint"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let has_prompt_render = response
+            .result
+            .as_ref()
+            .and_then(|result| result.get("prompt_render"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let has_picker_render = response
+            .result
+            .as_ref()
+            .and_then(|result| result.get("picker_render"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Ok(Self {
             name,
             descriptor: stored_descriptor,
@@ -865,6 +1003,8 @@ impl ProtocolPluginRuntime {
             .collect(),
             has_statusline,
             has_keymap_hint,
+            has_prompt_render,
+            has_picker_render,
         })
     }
 
@@ -894,6 +1034,14 @@ impl ProtocolPluginRuntime {
 
     pub fn has_keymap_hint(&self) -> bool {
         self.has_keymap_hint
+    }
+
+    pub fn has_prompt_render(&self) -> bool {
+        self.has_prompt_render
+    }
+
+    pub fn has_picker_render(&self) -> bool {
+        self.has_picker_render
     }
 
     /// Remember the manifest keymaps so `:plugin-reload <name>` can rebind them.
@@ -1041,6 +1189,22 @@ impl ProtocolPluginRuntime {
         let path = preview.get("path")?.as_str()?.to_string();
         let line = preview.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
         Some((path, line))
+    }
+
+    pub fn prompt_render(&mut self, state: Value, timeout: Duration) -> Option<helix_js::Content> {
+        let response = self
+            .worker
+            .request(helix_protocol::HostCall::PromptRender { state }, timeout);
+        let result = response.result?;
+        parse_render_content(result.get("content")?)
+    }
+
+    pub fn picker_render(&mut self, state: Value, timeout: Duration) -> Option<helix_js::Content> {
+        let response = self
+            .worker
+            .request(helix_protocol::HostCall::PickerRender { state }, timeout);
+        let result = response.result?;
+        parse_render_content(result.get("content")?)
     }
 
     pub fn keymap_hint(

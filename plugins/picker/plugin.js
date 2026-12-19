@@ -18,16 +18,52 @@ let last_source = "";
 let last_count = 0;
 let buffer_items = [];
 
-helix.plugin("picker", {
-  deps: [],
-  version: "0.2",
-  schema_version: 2,
-  permissions: { process: true, fs_read: true },
-  onUnload: () => {
-    if (renderer_on) guard(() => helix.set_picker_render(null));
-    renderer_on = false;
-  },
-});
+let PLUGIN = null;
+if (typeof definePlugin === "function") {
+  PLUGIN = definePlugin({
+    name: "picker",
+    deps: [],
+    permissions: { process: true, fs_read: true },
+    onUnload: () => {
+      if (renderer_on) guard(() => PLUGIN.setPickerRender(null));
+      renderer_on = false;
+    },
+    commands: {
+      pick: {
+        run: () => {
+          const a = PLUGIN.commandArgs();
+          open_source(String((a && a[0]) || "").trim() || "files");
+        },
+      },
+      "pick-files": { run: () => open_source("files") },
+      "pick-buffers": { run: () => open_source("buffers") },
+      "pick-grep": { run: () => open_source("grep") },
+      "pick-symbols": { run: () => open_source("symbols") },
+      "pick-changes": { run: () => open_source("changes") },
+      "picker-files": { run: () => open_source("files") },
+      "picker-buffers": { run: () => open_source("buffers") },
+      "picker-grep": { run: () => open_source("grep") },
+      "picker-symbols": { run: () => open_source("symbols") },
+      "picker-changes": { run: () => open_source("changes") },
+      "pick-diag": {
+        run: () => {
+          say(
+            "pick-diag: renderer=" +
+              (renderer_on ? "on" : "off") +
+              " sources=" +
+              SOURCE_NAMES.join(",") +
+              " opens=" +
+              open_count +
+              " last=" +
+              (last_source || "-") +
+              " all=" +
+              last_count
+          );
+        },
+      },
+    },
+  });
+}
 
 function guard(fn, fallback) {
   try {
@@ -37,13 +73,13 @@ function guard(fn, fallback) {
   }
 }
 function say(msg) {
-  guard(() => helix.echo(msg));
+  guard(() => PLUGIN.echo(msg));
 }
 function dw(s) {
-  return helix.text.width(String(s));
+  return PLUGIN.textWidth(s);
 }
 function cut(s, width) {
-  return helix.text.truncate(String(s), Math.max(0, width));
+  return PLUGIN.textTruncate(s, Math.max(0, width));
 }
 
 /**
@@ -66,7 +102,7 @@ function tail_fit(s, width) {
 
 // ── 路径：存绝对、看相对 ────────────────────────────────────────────────
 function cwd_now() {
-  return guard(() => String(helix.cwd() || "").replace(/\/$/, ""), "");
+  return guard(() => String(PLUGIN.cwd() || "").replace(/\/$/, ""), "");
 }
 function to_abs(p, prefix) {
   const s = String(p).replace(/^\.\//, "");
@@ -74,7 +110,7 @@ function to_abs(p, prefix) {
     s.startsWith("/") || /^[A-Za-z]:[\\/]/.test(s) || s.startsWith("\\\\");
   if (is_abs) return s;
   if (!prefix) return s;
-  return helix.path_join ? helix.path_join(prefix, s) : prefix + "/" + s;
+  return PLUGIN.path.join(prefix, s);
 }
 let cwd_view = "";
 function refresh_cwd_view() {
@@ -304,7 +340,7 @@ function render_picker(ctx) {
   const list_w = Math.max(1, w - 4);
   const selected = cursor - offset;
 
-  helix.draw.rect(0, 0, w, h, {
+  PLUGIN.draw.rect(0, 0, w, h, {
     border: "round",
     title: [{ text: " picker" + (title ? " · " + title : "") + " ", style: "ui.text" }],
     style: "ui.virtual",
@@ -312,14 +348,14 @@ function render_picker(ctx) {
   });
 
   // 内容裁到边框内区：查询/列表/滚动条/底栏即使宽度算错也画不到边框上。
-  helix.draw.push_clip(1, 1, Math.max(1, w - 2), Math.max(1, h - 2));
+  PLUGIN.draw.push_clip(1, 1, Math.max(1, w - 2), Math.max(1, h - 2));
 
   const prompt = String((ctx && ctx.query) || "");
   const prompt_cursor = Number(ctx && ctx.prompt_cursor) || 0;
   // 留 2 列给 "> "、1 列给光标；剩下的才给查询文本。
   const prompt_w = Math.max(0, list_w - 3);
   const prompt_view = tail_fit(prompt, prompt_w);
-  helix.draw.text(2, 1, [
+  PLUGIN.draw.text(2, 1, [
     { text: "> ", style: "ui.virtual" },
     { text: prompt_view.text, style: "ui.text" },
   ], { maxWidth: list_w });
@@ -327,12 +363,12 @@ function render_picker(ctx) {
     2,
     Math.min(4 + Math.max(0, prompt_cursor - prompt_view.offset), Math.max(2, w - 3)),
   );
-  helix.draw.text(cursor_x, 1, "▏", { style: "ui.text.focus", maxWidth: 1 });
-  helix.draw.hline(1, 2, Math.max(0, w - 2), { style: "ui.virtual" });
+  PLUGIN.draw.text(cursor_x, 1, "▏", { style: "ui.text.focus", maxWidth: 1 });
+  PLUGIN.draw.hline(1, 2, Math.max(0, w - 2), { style: "ui.virtual" });
 
   if (rows.length === 0) {
     const msg = ctx && ctx.running ? "loading …" : "no matches";
-    helix.draw.text(2, list_top, "  " + msg, {
+    PLUGIN.draw.text(2, list_top, "  " + msg, {
       style: "ui.virtual",
       maxWidth: list_w,
     });
@@ -344,7 +380,7 @@ function render_picker(ctx) {
     if (is_sel) {
       // 选中行用 ui.text.focus（原生 picker 的 highlight_style）：fill 与所有
       // span 必须是同一个 scope，否则字形格缺 bg 会回退到 ui.background，高亮被切碎。
-      helix.draw.fill(1, y, Math.max(1, w - 2), 1, { style: "ui.text.focus" });
+      PLUGIN.draw.fill(1, y, Math.max(1, w - 2), 1, { style: "ui.text.focus" });
     }
     const per_cell = cell_spans(title, rows[i]);
     const content = fit_spans(join_cell_spans(per_cell), list_w);
@@ -352,14 +388,14 @@ function render_picker(ctx) {
       { text: is_sel ? "▸ " : "  ", style: is_sel ? "ui.text.focus" : "ui.virtual" },
       ...(is_sel ? content.map((s) => ({ text: s.text, style: "ui.text.focus" })) : content),
     ];
-    helix.draw.text(2, y, spans, { maxWidth: list_w });
+    PLUGIN.draw.text(2, y, spans, { maxWidth: list_w });
   }
 
   if (matched > list_h && list_h > 0) {
     const max = Math.max(1, matched - list_h);
     const pos = Math.min(list_h - 1, Math.round((offset / max) * (list_h - 1)));
-    helix.draw.vline(w - 2, list_top, list_h, { ch: "│", style: "ui.virtual" });
-    helix.draw.text(w - 2, list_top + pos, "█", { style: "ui.text" });
+    PLUGIN.draw.vline(w - 2, list_top, list_h, { ch: "│", style: "ui.virtual" });
+    PLUGIN.draw.text(w - 2, list_top + pos, "█", { style: "ui.text" });
   }
 
   const count = (ctx && ctx.running ? "running " : "") + matched + "/" + total;
@@ -371,18 +407,18 @@ function render_picker(ctx) {
     if (preview) footer += " · C-e/C-y · C-t";
   }
   if (dw(footer) > list_w) footer = "[" + count + "]";
-  helix.draw.text(2, h - 2, footer, { style: "ui.text.inactive", maxWidth: list_w });
+  PLUGIN.draw.text(2, h - 2, footer, { style: "ui.text.inactive", maxWidth: list_w });
 
-  helix.draw.pop();
-  return helix.draw.done();
+  PLUGIN.draw.pop();
+  return PLUGIN.draw.done();
 }
 
 // ── 源 ────────────────────────────────────────────────────────────────────
-helix.picker.define("files", {
+PLUGIN.picker.define("files", {
   columns: ["path"],
   items: () => {
     const prefix = cwd_now();
-    return helix.read_tree(".").then((entries) => {
+    return PLUGIN.fs.readTree(".").then((entries) => {
       const rows = files_only(entries).map((e) => {
         const rel = String((e && (e.path || e.name)) || "").replace(/^\.\//, "");
         return { cells: [rel], payload: [to_abs(rel, prefix)] };
@@ -392,13 +428,13 @@ helix.picker.define("files", {
     });
   },
   preview: (row) => ({ path: row[0], line: 0 }),
-  action: (row) => helix.open_file(row[0], {}),
+  action: (row) => PLUGIN.openFile(row[0], {}),
 });
 
-helix.picker.define("buffers", {
+PLUGIN.picker.define("buffers", {
   columns: ["name"],
   items: () => {
-    const raw = guard(() => (helix.buffer && helix.buffer.list ? helix.buffer.list() : []), []);
+    const raw = guard(() => PLUGIN.buffers(), []);
     buffer_items = (Array.isArray(raw) ? raw : [])
       .map((b) => (b && (b.name || b.path) ? { id: b.id, label: String(b.name || b.path) } : null))
       .filter((x) => x !== null);
@@ -407,15 +443,15 @@ helix.picker.define("buffers", {
   },
   action: (row) => {
     const id = Number(row[0]);
-    return guard(() => helix.buffer.focus(id), false);
+    return guard(() => PLUGIN.focusBuffer(id), false);
   },
 });
 
-helix.picker.define("grep", {
+PLUGIN.picker.define("grep", {
   columns: ["match"],
   items: () =>
-    helix
-      .run_async("rg -n --no-heading -g '!target' -g '!.git' .")
+    PLUGIN.process
+      .runAsync("rg -n --no-heading -g '!target' -g '!.git' .")
       .then((out) => {
         const rows = [];
         for (const line of String(out).split("\n")) {
@@ -436,13 +472,13 @@ helix.picker.define("grep", {
         throw e;
       }),
   preview: (row) => ({ path: row[0], line: Number(row[1]) }),
-  action: (row) => helix.open_file(row[0], { row: Number(row[1]), col: 0 }),
+  action: (row) => PLUGIN.openFile(row[0], { row: Number(row[1]), col: 0 }),
 });
 
-helix.picker.define("symbols", {
+PLUGIN.picker.define("symbols", {
   columns: ["symbol"],
   items: () =>
-    helix.lsp.document_symbols().then((syms) => {
+    PLUGIN.documentSymbols().then((syms) => {
       const rows = [];
       (function walk(list) {
         for (const x of list || []) {
@@ -457,13 +493,13 @@ helix.picker.define("symbols", {
       last_count = rows.length;
       return rows;
     }),
-  action: (row) => helix.set_cursor(Number(row[1]), 0),
+  action: (row) => PLUGIN.setCursor(Number(row[1]), 0),
 });
 
-helix.picker.define("changes", {
+PLUGIN.picker.define("changes", {
   columns: ["change"],
   items: () =>
-    helix.run_async("git status --porcelain=v1").then((out) => {
+    PLUGIN.process.runAsync("git status --porcelain=v1").then((out) => {
       const rows = [];
       for (const line of String(out).split("\n")) {
         if (!line || line.length < 3) continue;
@@ -480,7 +516,7 @@ helix.picker.define("changes", {
       last_count = rows.length;
       return rows;
     }),
-  action: (row) => helix.open_file(row[0], {}),
+  action: (row) => PLUGIN.openFile(row[0], {}),
 });
 
 const SOURCE_NAMES = ["files", "buffers", "grep", "symbols", "changes"];
@@ -491,46 +527,16 @@ function open_source(name) {
   open_count++;
   refresh_cwd_view();
   const ok = guard(() => {
-    helix.picker.run(src);
+    PLUGIN.picker.run(src);
     return true;
   }, false);
   if (!ok) say("picker: failed to open " + src);
 }
 
-helix.register_command("pick", () => {
-  const a = helix.command_args();
-  open_source(String((a && a[0]) || "").trim() || "files");
-});
-helix.register_command("pick-files", () => open_source("files"));
-helix.register_command("pick-buffers", () => open_source("buffers"));
-helix.register_command("pick-grep", () => open_source("grep"));
-helix.register_command("pick-symbols", () => open_source("symbols"));
-helix.register_command("pick-changes", () => open_source("changes"));
-helix.register_command("picker-files", () => open_source("files"));
-helix.register_command("picker-buffers", () => open_source("buffers"));
-helix.register_command("picker-grep", () => open_source("grep"));
-helix.register_command("picker-symbols", () => open_source("symbols"));
-helix.register_command("picker-changes", () => open_source("changes"));
-
-helix.register_command("pick-diag", () => {
-  say(
-    "pick-diag: renderer=" +
-      (renderer_on ? "on" : "off") +
-      " sources=" +
-      SOURCE_NAMES.join(",") +
-      " opens=" +
-      open_count +
-      " last=" +
-      (last_source || "-") +
-      " all=" +
-      last_count
-  );
-});
-
 // ── 注册 / 卸载 ───────────────────────────────────────────────────────────
-if (helix.set_picker_render) {
+if (PLUGIN && PLUGIN.setPickerRender) {
   renderer_on = guard(() => {
-    helix.set_picker_render(render_picker);
+    PLUGIN.setPickerRender(render_picker);
     return true;
   }, false);
 }

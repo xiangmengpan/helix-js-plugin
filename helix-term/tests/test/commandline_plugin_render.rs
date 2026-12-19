@@ -55,3 +55,61 @@ async fn commandline_plugin_renders_rounded_prompt_and_restores_native() -> anyh
     assert!(text.contains("split"), "原生补全仍应显示: {text}");
     Ok(())
 }
+
+/// Built-in commandline runs through the contract runtime (manifest
+/// `contract: true`): prompt render hook is queried from the worker each frame
+/// and unloading restores the native prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn commandline_plugin_render_contract() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello from the buffer\n")?;
+    let plugin_dir = dir.path().join("commandline");
+    std::fs::create_dir_all(&plugin_dir)?;
+    std::fs::write(
+        plugin_dir.join("plugin.js"),
+        std::fs::read_to_string(repo_plugin("commandline/plugin.js"))?,
+    )?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"commandline","schema_version":2,"runtime":"inprocess","contract":true,"deps":[],"permissions":{}}"#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    assert_eq!(app.protocol_plugin_count(), 1);
+
+    pump(&mut app, ":spli").await?;
+    let text = screen(&mut app);
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains(":command"),
+        "contract prompt title missing: {text}"
+    );
+    assert!(text.contains("╭"), "contract prompt border missing: {text}");
+    assert!(
+        text.contains("split"),
+        "contract completion missing: {text}"
+    );
+    assert!(
+        text.contains("> spli"),
+        "contract input line missing: {text}"
+    );
+
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":plugin-unload commandline<ret>").await?;
+    pump(&mut app, ":spli").await?;
+    let text = screen(&mut app);
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        !compact.contains(":command"),
+        "contract prompt should be unloaded: {text}"
+    );
+    assert!(text.contains("split"), "native completion missing: {text}");
+    Ok(())
+}

@@ -473,6 +473,40 @@
           "type": "object"
         },
         {
+          "description": "Render one command-line frame through the plugin's prompt hook.",
+          "properties": {
+            "method": {
+              "enum": [
+                "prompt_render"
+              ],
+              "type": "string"
+            },
+            "state": true
+          },
+          "required": [
+            "method",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Render one picker frame through the plugin's picker-render hook.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_render"
+              ],
+              "type": "string"
+            },
+            "state": true
+          },
+          "required": [
+            "method",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
           "description": "v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。",
           "properties": {
             "focus": {
@@ -853,6 +887,40 @@
           "required": [
             "method",
             "surface_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Render one command-line frame through the plugin's prompt hook.",
+          "properties": {
+            "method": {
+              "enum": [
+                "prompt_render"
+              ],
+              "type": "string"
+            },
+            "state": true
+          },
+          "required": [
+            "method",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Render one picker frame through the plugin's picker-render hook.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_render"
+              ],
+              "type": "string"
+            },
+            "state": true
+          },
+          "required": [
+            "method",
+            "state"
           ],
           "type": "object"
         },

@@ -622,16 +622,32 @@ impl Prompt {
         if area.height < 5 || area.width < 24 {
             return false;
         }
-        let Some(st) = cx.session_state() else {
-            return false;
-        };
-        if !helix_js::prompt_render::has_prompt_render_in(&st) {
+        let main_state = cx.session_state();
+        let main_has = main_state
+            .as_deref()
+            .is_some_and(helix_js::prompt_render::has_prompt_render_in);
+        let protocol_has = crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+            plugins.has_prompt_render()
+        });
+        if !main_has && !protocol_has {
             return false;
         }
         let state = self.plugin_state(area, cx);
-        let Some(content) =
-            helix_js::prompt_render::render_prompt_in(&st, &state, area.width, area.height)
-        else {
+        let content = if main_has {
+            main_state.as_deref().and_then(|st| {
+                helix_js::prompt_render::render_prompt_in(st, &state, area.width, area.height)
+            })
+        } else {
+            crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+                plugins.query_prompt_render(
+                    &state,
+                    area.width,
+                    area.height,
+                    std::time::Duration::from_millis(500),
+                )
+            })
+        };
+        let Some(content) = content else {
             return false;
         };
         let lines = ui::comp_layout::render(content, (area.width, area.height));

@@ -3,6 +3,7 @@
   "version": "1.0",
   "schema_version": 2,
   "runtime": "inprocess",
+  "contract": true,
   "deps": [],
   "permissions": {},
   "activationEvents": ["onCommand:tutor"],

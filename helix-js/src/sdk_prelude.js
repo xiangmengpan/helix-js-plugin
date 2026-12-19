@@ -144,6 +144,33 @@ function definePlugin(spec) {
     setStatusline(render, options) {
       if (helix.set_statusline) helix.set_statusline(render, options || {});
     },
+    setPromptRender(render) {
+      if (helix.set_prompt_render) helix.set_prompt_render(render);
+    },
+    setPickerRender(render) {
+      if (helix.set_picker_render) helix.set_picker_render(render);
+    },
+    focusBuffer(id) {
+      return helix.buffer && helix.buffer.focus ? helix.buffer.focus(id) : false;
+    },
+    documentSymbols() {
+      return helix.lsp && helix.lsp.document_symbols
+        ? helix.lsp.document_symbols()
+        : Promise.resolve([]);
+    },
+    setCursor(row, col) {
+      if (helix.set_cursor) helix.set_cursor(row, col);
+    },
+    draw: {
+      rect: (...args) => helix.draw.rect(...args),
+      fill: (...args) => helix.draw.fill(...args),
+      text: (...args) => helix.draw.text(...args),
+      hline: (...args) => helix.draw.hline(...args),
+      vline: (...args) => helix.draw.vline(...args),
+      push_clip: (...args) => helix.draw.push_clip(...args),
+      pop: () => helix.draw.pop(),
+      done: () => helix.draw.done(),
+    },
     statuslineSegment(name, ctx) {
       return helix.statusline_segment(String(name), ctx);
     },

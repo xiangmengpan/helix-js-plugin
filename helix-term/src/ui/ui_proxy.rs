@@ -445,7 +445,7 @@ fn collect_focusables(node: &UiNode, out: &mut Vec<String>) {
     }
 }
 
-fn to_comp_node(node: &UiNode) -> CompNode {
+pub(crate) fn to_comp_node(node: &UiNode) -> CompNode {
     let children = || node.children.iter().map(to_comp_node).collect::<Vec<_>>();
     match &node.kind {
         UiNodeKind::Text { text, style } => CompNode::Text {
