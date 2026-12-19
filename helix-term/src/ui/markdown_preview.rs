@@ -200,6 +200,18 @@ fn wrapped_size(text: &tui::text::Text, width: u16) -> (u16, u16) {
 }
 
 impl Component for MarkdownPreview {
+    fn handle_esc(&mut self, _cx: &mut Context) -> Option<EventResult> {
+        Some(EventResult::Consumed(Some(Box::new(
+            |compositor: &mut crate::compositor::Compositor, _| {
+                compositor.pop();
+            },
+        ))))
+    }
+
+    fn handle_tab(&mut self, _backward: bool, _cx: &mut Context) -> Option<EventResult> {
+        Some(EventResult::Consumed(None))
+    }
+
     fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
         helix_view::scene::EscBehavior::Close
     }
@@ -276,11 +288,13 @@ impl Component for MarkdownPreview {
         self.anchored_scroll(area.width.saturating_sub(4))
     }
 
-    fn handle_event(&mut self, event: &Event, _cx: &mut Context) -> EventResult {
+    fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+        if let Some(result) = crate::compositor::dispatch_scene_focus_key(self, event, cx) {
+            return result;
+        }
         match event {
             Event::Key(key) => {
-                if key!(Esc) == *key || (key.code == KeyCode::Char('q') && key.modifiers.is_empty())
-                {
+                if key.code == KeyCode::Char('q') && key.modifiers.is_empty() {
                     return EventResult::Consumed(Some(Box::new(
                         |compositor: &mut crate::compositor::Compositor, _| {
                             compositor.pop();

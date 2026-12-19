@@ -695,6 +695,29 @@ impl Prompt {
 }
 
 impl Component for Prompt {
+    fn handle_esc(&mut self, cx: &mut Context) -> Option<EventResult> {
+        (self.callback_fn)(cx, &self.line, PromptEvent::Abort);
+        Some(EventResult::Consumed(Some(Box::new(
+            |compositor: &mut Compositor, _| {
+                compositor.pop();
+            },
+        ))))
+    }
+
+    fn handle_tab(&mut self, backward: bool, cx: &mut Context) -> Option<EventResult> {
+        if backward {
+            self.change_completion_selection(CompletionDirection::Backward);
+        } else {
+            self.change_completion_selection(CompletionDirection::Forward);
+            // if single completion candidate is a directory list content in completion
+            if self.completion.len() == 1 && self.line.ends_with(std::path::MAIN_SEPARATOR) {
+                self.recalculate_completion(cx.editor);
+            }
+        }
+        (self.callback_fn)(cx, &self.line, PromptEvent::Update);
+        Some(EventResult::Consumed(None))
+    }
+
     fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
         helix_view::scene::EscBehavior::Cancel
     }
@@ -704,6 +727,9 @@ impl Component for Prompt {
     }
 
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+        if let Some(result) = crate::compositor::dispatch_scene_focus_key(self, event, cx) {
+            return result;
+        }
         let event = match event {
             Event::Paste(data) => {
                 self.insert_str(data, cx.editor);
@@ -724,7 +750,7 @@ impl Component for Prompt {
         })));
 
         match event {
-            ctrl!('c') | key!(Esc) => {
+            ctrl!('c') => {
                 (self.callback_fn)(cx, &self.line, PromptEvent::Abort);
                 return close_fn;
             }
@@ -817,18 +843,6 @@ impl Component for Prompt {
                 if let Some(register) = self.history_register {
                     self.change_history(cx, register, CompletionDirection::Forward);
                 }
-            }
-            key!(Tab) => {
-                self.change_completion_selection(CompletionDirection::Forward);
-                // if single completion candidate is a directory list content in completion
-                if self.completion.len() == 1 && self.line.ends_with(std::path::MAIN_SEPARATOR) {
-                    self.recalculate_completion(cx.editor);
-                }
-                (self.callback_fn)(cx, &self.line, PromptEvent::Update)
-            }
-            shift!(Tab) => {
-                self.change_completion_selection(CompletionDirection::Backward);
-                (self.callback_fn)(cx, &self.line, PromptEvent::Update)
             }
             ctrl!('q') => self.exit_selection(),
             ctrl!('r') => {

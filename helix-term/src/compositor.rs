@@ -342,7 +342,7 @@ pub trait Component: Any + AnyComponent {
         false
     }
 
-    /// 组件对 Esc 键的显式语义声明（Scene/FocusPath 统一读取；实际处理仍由组件执行）。
+    /// 组件对 Esc 键的显式语义声明（Scene/FocusPath 统一读取）。
     fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
         helix_view::scene::EscBehavior::Default
     }
@@ -350,6 +350,16 @@ pub trait Component: Any + AnyComponent {
     /// 组件对 Tab 键的显式语义声明。
     fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
         helix_view::scene::TabBehavior::Default
+    }
+
+    /// Esc 场景按键处理；`None` 表示该组件未迁移，继续走旧的 `handle_event` 分支。
+    fn handle_esc(&mut self, _cx: &mut Context) -> Option<EventResult> {
+        None
+    }
+
+    /// Tab/Shift-Tab 场景按键处理；`None` 表示未迁移。
+    fn handle_tab(&mut self, _backward: bool, _cx: &mut Context) -> Option<EventResult> {
+        None
     }
 
     /// 内容协议视图（Phase A 影子层）。没实现 `Displayable` 的组件返回 `None`，
@@ -366,6 +376,28 @@ pub trait Component: Any + AnyComponent {
     /// 焦点钩子需要可变 Displayable；默认内容没有钩子。
     fn as_displayable_mut(&mut self) -> Option<&mut dyn crate::ui::displayable::Displayable> {
         None
+    }
+}
+
+/// 统一 Esc/Tab 场景分发：迁移后的组件实现 [`Component::handle_esc`] /
+/// [`Component::handle_tab`]；返回 `None` 时调用方继续旧的事件路径，保持兼容。
+pub(crate) fn dispatch_scene_focus_key(
+    component: &mut dyn Component,
+    event: &Event,
+    cx: &mut Context,
+) -> Option<EventResult> {
+    let Event::Key(key) = event else {
+        return None;
+    };
+    match key.code {
+        helix_view::input::KeyCode::Esc => component.handle_esc(cx),
+        helix_view::input::KeyCode::Tab => {
+            let backward = key
+                .modifiers
+                .contains(helix_view::input::KeyModifiers::SHIFT);
+            component.handle_tab(backward, cx)
+        }
+        _ => None,
     }
 }
 

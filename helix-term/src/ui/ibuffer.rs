@@ -364,12 +364,6 @@ impl Ibuffer {
             return EventResult::Consumed(None);
         }
         match (self.input, key.code) {
-            (InputMode::Filter, KeyCode::Esc) => {
-                self.state.filter.clear();
-                self.input = InputMode::None;
-                self.cursor = 0;
-                self.scroll = 0;
-            }
             (InputMode::Filter, KeyCode::Enter) => {
                 self.input = InputMode::None;
                 self.cursor = 0;
@@ -384,10 +378,6 @@ impl Ibuffer {
                 self.state.filter.push(c);
                 self.cursor = 0;
                 self.scroll = 0;
-            }
-            (InputMode::MarkRegex { .. }, KeyCode::Esc) => {
-                self.input = InputMode::None;
-                self.mark_text.clear();
             }
             (InputMode::MarkRegex { unmark }, KeyCode::Enter) => {
                 self.input = InputMode::None;
@@ -418,7 +408,6 @@ impl Ibuffer {
             {
                 c
             }
-            KeyCode::Esc => return EventResult::Consumed(None),
             _ => return EventResult::Consumed(None),
         };
         match prefix {
@@ -450,24 +439,15 @@ impl Ibuffer {
     }
 
     fn handle_normal(&mut self, key: &helix_view::input::KeyEvent) -> EventResult {
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.close(),
+            KeyCode::Char('q') => self.close(),
             KeyCode::Char('n') | KeyCode::Down if !ctrl => {
                 self.move_by(1);
                 EventResult::Consumed(None)
             }
             KeyCode::Char('p') | KeyCode::Up if !ctrl => {
                 self.move_by(-1);
-                EventResult::Consumed(None)
-            }
-            KeyCode::Tab if shift => {
-                self.move_by(-1);
-                EventResult::Consumed(None)
-            }
-            KeyCode::Tab => {
-                self.move_by(1);
                 EventResult::Consumed(None)
             }
             KeyCode::PageDown => {
@@ -529,6 +509,42 @@ impl Ibuffer {
 }
 
 impl Component for Ibuffer {
+    fn handle_esc(&mut self, _cx: &mut Context) -> Option<EventResult> {
+        let result = match self.input {
+            InputMode::Filter => {
+                self.state.filter.clear();
+                self.input = InputMode::None;
+                self.cursor = 0;
+                self.scroll = 0;
+                EventResult::Consumed(None)
+            }
+            InputMode::MarkRegex { .. } => {
+                self.input = InputMode::None;
+                self.mark_text.clear();
+                EventResult::Consumed(None)
+            }
+            InputMode::None => {
+                if self.prefix.take().is_some() {
+                    EventResult::Consumed(None)
+                } else {
+                    self.close()
+                }
+            }
+        };
+        Some(result)
+    }
+
+    fn handle_tab(&mut self, backward: bool, _cx: &mut Context) -> Option<EventResult> {
+        if self.input != InputMode::None {
+            return Some(EventResult::Consumed(None));
+        }
+        if self.prefix.take().is_some() {
+            return Some(EventResult::Consumed(None));
+        }
+        self.move_by(if backward { -1 } else { 1 });
+        Some(EventResult::Consumed(None))
+    }
+
     fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
         if self.input != InputMode::None || self.prefix.is_some() {
             helix_view::scene::EscBehavior::Cancel
@@ -542,6 +558,9 @@ impl Component for Ibuffer {
     }
 
     fn handle_event(&mut self, event: &Event, ctx: &mut Context) -> EventResult {
+        if let Some(result) = crate::compositor::dispatch_scene_focus_key(self, event, ctx) {
+            return result;
+        }
         let key = match event {
             Event::Key(key) => *key,
             Event::Paste(text) => {
