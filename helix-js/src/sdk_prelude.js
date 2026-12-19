@@ -713,7 +713,7 @@ function definePlugin(spec) {
   plugin.dispose = disposeInstance;
   if (typeof helix.plugin === "function") {
     const meta = {};
-    meta.onUnload = disposeInstance;
+    if (typeof spec.onUnload === "function") meta.onUnload = disposeInstance;
     if (spec.permissions) meta.permissions = spec.permissions;
     if (spec.deps) meta.deps = spec.deps;
     const commandNames = Object.keys(commands);
