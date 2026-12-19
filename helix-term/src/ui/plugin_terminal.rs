@@ -1216,10 +1216,6 @@ impl PluginTerminal {
                 self.input_mode = TermInputMode::Insert;
                 EventResult::Consumed(None)
             }
-            KeyCode::Esc => {
-                // normal 模式 Esc 无操作(与全局一致:只在 insert→normal 单向;回 insert 用 i/a)
-                EventResult::Consumed(None)
-            }
             KeyCode::Char('y') => self.copy_visible(),
             KeyCode::Char('q') => {
                 // 终端关闭统一交给 window 模式(x);此处仅消费,不再关闭
@@ -1237,21 +1233,13 @@ impl PluginTerminal {
         }
     }
 
-    /// 终端 Insert 模式：`Esc` → Normal（不关闭，关闭归 window 模式 x）；其余直通 pty。
+    /// 终端 Insert 模式：`Esc` 已由 `handle_esc` 切到 Normal（不关闭）；其余键直通 pty。
     fn insert_mode_key(
         &mut self,
         key: &helix_view::input::KeyEvent,
         _cx: &mut Context,
         host_state: Option<&helix_js::host::HostState>,
     ) -> EventResult {
-        use helix_view::input::KeyCode;
-        if key.code == KeyCode::Esc {
-            self.input_mode = TermInputMode::Normal;
-            if let Some(st) = host_state {
-                helix_js::emit_term_mode_in(st, self.pty_id, "normal");
-            }
-            return EventResult::Consumed(None);
-        }
         if let Some(bytes) = key_to_term_bytes(key, self.grid.engine_mode()) {
             // 按键直通 pty（非阻塞；worker 已退出时静默）
             if let Some(st) = host_state {
@@ -1308,6 +1296,31 @@ impl Component for PluginTerminal {
         Some(self)
     }
 
+    fn handle_esc(
+        &mut self,
+        key: &helix_view::input::KeyEvent,
+        cx: &mut Context,
+    ) -> Option<EventResult> {
+        if self.mode == TermMode::Minimized {
+            return None;
+        }
+        let host_state = self.host_state.clone().or_else(|| cx.session_state());
+        let st = host_state.as_deref();
+        self.sel = None;
+        // term-key 钩子优先；返回 Some(Pass) 时同样不再走本地 Esc 语义。
+        if let Some(result) = self.term_key_decision(key, cx, st) {
+            return Some(result);
+        }
+        // Insert 模式 Esc → Normal（不关闭，关闭归 window 模式 x）；Normal 的 Esc 无操作。
+        if self.input_mode == TermInputMode::Insert {
+            self.input_mode = TermInputMode::Normal;
+            if let Some(st) = st {
+                helix_js::emit_term_mode_in(st, self.pty_id, "normal");
+            }
+        }
+        Some(EventResult::Consumed(None))
+    }
+
     fn handle_event_in(&mut self, event: &Event, area: Rect, cx: &mut Context) -> EventResult {
         if self.mode == TermMode::Minimized {
             return EventResult::Ignored(None);
@@ -1334,7 +1347,12 @@ impl Component for PluginTerminal {
                 let st = self.host_state.clone().or_else(|| cx.session_state());
                 self.on_paste(contents, st.as_deref())
             }
-            Event::Key(key) => self.on_key(key, cx),
+            Event::Key(key) => {
+                if let Some(result) = crate::compositor::dispatch_scene_focus_key(self, event, cx) {
+                    return result;
+                }
+                self.on_key(key, cx)
+            }
             _ => EventResult::Ignored(None),
         }
     }
