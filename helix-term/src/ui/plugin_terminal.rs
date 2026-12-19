@@ -6,6 +6,7 @@
 //!
 //! 引擎不自己写 pty:DA/DSR/OSC 查询的答复经 `TermSink` 回转,由本层写回(见 `take_replies`)。
 
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use alacritty_terminal::event::{Event as EngineEvent, EventListener};
@@ -661,6 +662,49 @@ pub enum TermInputMode {
     Normal,
 }
 
+/// 会话级终端渲染尺寸缓存：挂在 `Editor` 扩展槽里；按实例 id 以有界 LRU 保存
+/// 上次渲染并下发的（行,列）尺寸，组件只持 id，不保存渲染尺寸状态。
+#[derive(Default)]
+pub(crate) struct TerminalSizeCache {
+    next_id: u64,
+    entries: HashMap<u64, (u16, u16)>,
+    order: VecDeque<u64>,
+}
+
+const MAX_CACHED_TERMINAL_SIZES: usize = 64;
+
+impl TerminalSizeCache {
+    fn alloc_id(&mut self) -> u64 {
+        self.next_id = self.next_id.saturating_add(1).max(1);
+        self.next_id
+    }
+
+    fn touch(&mut self, id: u64) {
+        if let Some(pos) = self.order.iter().position(|&old| old == id) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(id);
+        while self.order.len() > MAX_CACHED_TERMINAL_SIZES {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+    }
+
+    fn get(&mut self, id: u64) -> Option<(u16, u16)> {
+        let size = self.entries.get(&id).copied();
+        if size.is_some() {
+            self.touch(id);
+        }
+        size
+    }
+
+    fn put(&mut self, id: u64, size: (u16, u16)) {
+        self.touch(id);
+        self.entries.insert(id, size);
+    }
+}
+
 pub struct PluginTerminal {
     /// find_id 路由用的静态 id（每实例 Box::leak，组件生命周期同层）
     id: &'static str,
@@ -670,8 +714,8 @@ pub struct PluginTerminal {
     size: u16,
     mode: TermMode,
     input_mode: TermInputMode,
-    /// 上次渲染尺寸（None = 尚未渲染；首次渲染触发 resize + TIOCSWINSZ）
-    last_size: Option<(u16, u16)>,
+    /// 会话级渲染尺寸缓存 id（见 `TerminalSizeCache`）；组件不保存尺寸状态。
+    size_cache_id: u64,
     /// 本地鼠标选区（Shift 拖选 / 应用未开鼠标上报时的拖选）
     sel: Option<TermSelection>,
     /// 标题条脏格 diff 渲染器(JS 视图层内容只重绘变化格)
@@ -702,7 +746,7 @@ impl PluginTerminal {
             size,
             mode: TermMode::Dock,
             input_mode: TermInputMode::Insert,
-            last_size: None,
+            size_cache_id: 0,
             sel: None,
             diff: Default::default(),
             owner: None,
@@ -1345,15 +1389,25 @@ impl Component for PluginTerminal {
         let grid_area = Self::grid_area(area, has_view);
         let rows = grid_area.height.max(1);
         let cols = grid_area.width.max(1);
-        // 尺寸变化 → TIOCSWINSZ + 网格 resize（首次渲染 last_size=None 也会触发）
-        if self.last_size != Some((rows, cols)) {
+        if self.size_cache_id == 0 {
+            self.size_cache_id = cx
+                .editor
+                .with_extension::<TerminalSizeCache, _>(|cache| cache.alloc_id());
+        }
+        let last_size = cx
+            .editor
+            .with_extension::<TerminalSizeCache, _>(|cache| cache.get(self.size_cache_id));
+        // 尺寸变化 → TIOCSWINSZ + 网格 resize（首帧无缓存项也会触发）
+        if last_size != Some((rows, cols)) {
             if let Some(st) = host_state.as_deref() {
                 #[cfg(unix)]
                 let _ = helix_js::term_resize_with(st, self.pty_id, rows, cols);
                 helix_js::emit_term_resize_in(st, self.pty_id, rows, cols);
             }
             self.grid.resize(rows, cols);
-            self.last_size = Some((rows, cols));
+            cx.editor.with_extension::<TerminalSizeCache, _>(|cache| {
+                cache.put(self.size_cache_id, (rows, cols))
+            });
         }
         self.grid.render(grid_area, surface);
         // 本地鼠标选区高亮（画在网格之上、光标之下：光标那块依旧反色可见）
@@ -2040,5 +2094,30 @@ mod tests {
         assert_eq!(surface.get(0, 0).unwrap().fg, Color::Red);
         // 网格外区域不动（保持空白）
         assert_eq!(surface.get(5, 2).unwrap().symbol.as_str(), " ");
+    }
+
+    #[test]
+    fn terminal_size_cache_tracks_lru_and_eviction() {
+        let mut cache = TerminalSizeCache::default();
+        let first = cache.alloc_id();
+        assert_eq!(cache.get(first), None);
+        cache.put(first, (24, 80));
+        assert_eq!(cache.get(first), Some((24, 80)));
+
+        let others: Vec<u64> = (0..MAX_CACHED_TERMINAL_SIZES - 1)
+            .map(|i| {
+                let id = cache.alloc_id();
+                cache.put(id, (i as u16, 1));
+                id
+            })
+            .collect();
+        // get(first) 刷新最近使用；淘汰最旧 others[0]，保留 first。
+        assert_eq!(cache.get(first), Some((24, 80)));
+        let newest = cache.alloc_id();
+        cache.put(newest, (1, 1));
+        assert_eq!(cache.entries.len(), MAX_CACHED_TERMINAL_SIZES);
+        assert!(cache.entries.contains_key(&first));
+        assert!(!cache.entries.contains_key(&others[0]));
+        assert!(cache.entries.contains_key(&newest));
     }
 }
