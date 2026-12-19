@@ -1613,7 +1613,7 @@ mod reverse_macro_tests {
     #[test]
     fn reverse_map_includes_macros() {
         use std::str::FromStr;
-        let cmd = crate::commands::MappableCommand::from_str("@:dapui-focus tree<ret>").unwrap();
+        let cmd = crate::commands::MappableCommand::from_str("@:debug-variables<ret>").unwrap();
         let k: helix_view::input::KeyEvent = "A-1".parse().unwrap();
         let trie = KeyTrie::Node(KeyTrieNode::new(
             "test",
@@ -1623,7 +1623,7 @@ mod reverse_macro_tests {
         let _ = Mode::Normal;
         let hit = rev
             .iter()
-            .find(|(name, _)| name.contains("dapui-focus"))
+            .find(|(name, _)| name.contains("debug-variables"))
             .map(|(name, _)| name.clone());
         assert!(
             hit.is_some(),

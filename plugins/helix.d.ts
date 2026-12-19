@@ -1945,7 +1945,6 @@ interface Helix {
      * 面板级全局调试键开关（dapui 用）：Output/Memory/Terminal Normal 等页面
      * 设为 true；REPL、Terminal Insert 设为 false。
      */
-    set_debug_keys(id: number, enabled: boolean): void;
     focus_dir(id: number, dir: SplitDir): void;
     /** 与方向邻居交换(浮窗则搬位置) */
     move(id: number, dir: SplitDir): void;

@@ -369,7 +369,6 @@ pub struct Config {
     ///
     /// 关掉后仍会 `ensure_debug_perspective`（保持调试布局就绪），但不抢当前工作区；
     /// 用户可随时 `space G w` / `:debug-workspace debug` 手动进入。
-    pub debug_switch_on_stop: bool,
     /// `layout-change` 事件的投递时机(D-2 收尾的可选开关)。
     ///
     /// * `false`(默认)= **逐点发**:每个变更点当场发一条,处理器看到的是**该变更点当时**
@@ -1343,7 +1342,6 @@ impl Default for Config {
             preview_completion_insert: true,
             completion_trigger_len: 2,
             auto_info: true,
-            debug_switch_on_stop: true,
             js_layout_change_batch: false,
             focus_scope: FocusScope::default(),
             fold_method: FoldMethod::default(),
@@ -1423,7 +1421,7 @@ pub const DEBUG_OUTPUT_CAP: usize = 4096;
 /// 待 UI 处理的 DAP `runInTerminal` 反向请求。
 ///
 /// `Editor` 不依赖 helix-js / compositor，不能自己起 pty；这里只排队，由
-/// `application.rs::pump_term_events` 交给插件（dapui）或外部终端兜底。
+/// `application.rs::pump_term_events` 交给外部终端兜底。
 #[derive(Debug, Clone)]
 pub struct DapTerminalRequest {
     /// 对插件可见的会话 id（`debug_adapters.public_id`）。
@@ -1433,8 +1431,7 @@ pub struct DapTerminalRequest {
     pub request_seq: u64,
     pub command: String,
     pub arguments: dap::requests::RunInTerminalArguments,
-    /// launch 配置里的 `console`。`externalTerminal` 时由外部终端 provider 处理，
-    /// 其余值交给 dapui 内嵌 pty。
+    /// launch 配置里的 `console`。
     pub console: Option<String>,
 }
 
@@ -1548,9 +1545,6 @@ pub struct Editor {
     pub pending_dap_events: Vec<(String, String)>,
     /// 待 UI 处理的 `runInTerminal`（见 [`DapTerminalRequest`]）。
     pub dap_terminal_requests: Vec<DapTerminalRequest>,
-    /// 已发给 dapui、等待插件回复的 `(会话 id, request_seq)` → `(deadline, 请求)`。
-    /// 超时未回复时走外部终端兜底，避免插件没装/旧版时 adapter 等到 20s cancel。
-    pub dap_terminal_pending: HashMap<(u64, u64), (std::time::Instant, DapTerminalRequest)>,
     pub breakpoints: helix_dap::breakpoints::BreakpointStore,
 
     pub syn_loader: Arc<ArcSwap<syntax::Loader>>,
@@ -1726,7 +1720,6 @@ impl Editor {
             dap_intents: Vec::new(),
             pending_dap_events: Vec::new(),
             dap_terminal_requests: Vec::new(),
-            dap_terminal_pending: HashMap::new(),
             syn_loader,
             theme_loader,
             last_theme: None,

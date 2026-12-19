@@ -976,7 +976,6 @@ mod tests {
         for name in [
             "arsenal",
             "commandline",
-            "dapui",
             "dashboard",
             "filetree",
             "picker",

@@ -38,7 +38,7 @@ pub(crate) const EVENT_WHITELIST: [&str; 43] = [
     "content-blur",
     "pane-content-change",
     "layout-change",
-    "workspace-change", // user/debug 工作区切换（dapui 据此应用/暂停调试布局）
+    "workspace-change", // 旧双工作区事件（保留事件名，核心不再触发调试切换）
     "startup", // 启动完成（发在 application.rs 的初始文件处理之后；由插件自行判断“是否空白无名 buffer”）
     "dap-session",
     "dap-stopped",

@@ -90,7 +90,7 @@ fn embedded_terminal_and_term_show_api() {
     load_script(
         r#"
     helix.register_command("et", () => {
-        const id = helix.open_terminal({ cmd: "cat", side: "bottom", size: 10, embed: 7, top: 2 });
+        const id = helix.open_terminal({ cmd: "cat", side: "bottom", size: 10, embed: 7 });
         helix.term_show(id, false);
     });
     "#,
@@ -109,7 +109,6 @@ fn embedded_terminal_and_term_show_api() {
         &reqs[0],
         UiRequest::OpenTerminal(OpenTerminalReq {
             embed: Some(7),
-            top: 2,
             ..
         })
     ));
@@ -120,10 +119,6 @@ fn embedded_terminal_and_term_show_api() {
     // 类型校验
     assert!(load_script(
         r#"helix.open_terminal({ cmd: "x", side: "bottom", size: 10, embed: "panel" });"#
-    )
-    .is_err());
-    assert!(load_script(
-        r#"helix.open_terminal({ cmd: "x", side: "bottom", size: 10, top: -1 });"#
     )
     .is_err());
 }

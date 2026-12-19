@@ -16,7 +16,6 @@ pub(crate) fn handle_open_terminal(
         at,
         owner,
         embed,
-        top,
         // pty 已在 JS 侧按这些字段 spawn；UI 侧只负责布局/挂载。
         argv: _,
         cwd: _,
@@ -68,7 +67,7 @@ pub(crate) fn handle_open_terminal(
                 ));
                 return;
             };
-            panel.attach_terminal(terminal, top);
+            panel.attach_terminal(terminal);
         });
         return Ok(());
     }

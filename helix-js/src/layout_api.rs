@@ -327,24 +327,6 @@ pub(crate) fn js_focus_panel(
     Ok(JsValue::undefined())
 }
 
-/// `helix.pane.set_debug_keys(id, enabled)`：面板级全局调试键开关。
-pub(crate) fn js_set_panel_debug_keys(
-    _this: &JsValue,
-    args: &[JsValue],
-    ctx: &mut Context,
-) -> boa_engine::JsResult<JsValue> {
-    let id: u64 = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .try_js_into(ctx)?;
-    let enabled = args.get(1).unwrap_or(&JsValue::undefined()).to_boolean();
-    crate::state::push_ui_request_in(
-        crate::host::host_state(ctx),
-        UiRequest::SetPanelDebugKeys(SetPanelDebugKeysReq { id, enabled }),
-    );
-    Ok(JsValue::undefined())
-}
-
 /// helix.layout_resize(id, "h"|"v", delta)：方向感知调整叶子份额。
 /// delta>0 增大该叶子（clamp 0.05~0.95）；方向与直接父 Split 不匹配则不生效。
 pub(crate) fn js_resize_leaf_dir(

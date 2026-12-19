@@ -2093,7 +2093,6 @@ mod static_manifest_tests {
         let expected = [
             "arsenal",
             "commandline",
-            "dapui",
             "dashboard",
             "filetree",
             "picker",

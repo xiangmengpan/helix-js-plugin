@@ -869,24 +869,6 @@ struct LaunchEntry {
     cfg: dap_config::LaunchConfig,
 }
 
-/// 工作区切换失败时的提示：区分“没有调试工作区”和“有工作区但当前没有可用的编辑器 view”。
-pub(crate) fn set_workspace_switch_error(editor: &mut Editor, compositor: &Compositor) {
-    if compositor.has_debug_workspace() {
-        editor.set_status("无法切换工作区（没有可用的编辑器 view）");
-    } else {
-        editor.set_status("没有调试工作区（先 :debug-start）");
-    }
-}
-
-/// `space G w`：在 user / debug 工作区之间切换。
-pub fn debug_workspace_toggle(_cx: &mut Context) {
-    crate::job::dispatch_blocking(move |editor, compositor, js| {
-        if !compositor.toggle_debug_workspace(editor, js) {
-            set_workspace_switch_error(editor, compositor);
-        }
-    });
-}
-
 pub fn dap_launch(cx: &mut Context) {
     if let Some(layer) = launch_picker(cx.editor) {
         cx.push_layer(layer);
@@ -1562,7 +1544,7 @@ pub fn dap_build_run(
                         }
                     } else {
                         editor.set_error(format!(
-                            "{}；先看 Output（:dapui-output）",
+                            "{}；先看 Output（:debug-output）",
                             build_failure_text(&build, status)
                         ));
                     }
@@ -3444,19 +3426,10 @@ pub fn dispatch_dap_request(
             }
         };
 
-    // 回复 dapui 已经启动的 `runInTerminal`。参数来自插件的事件回调，不是用户输入；
-    // 仍然只按 public id 找会话，不信任任意 slotmap id。
+    // 回复 `runInTerminal`（外部扩展调用；只按 public id 找会话，不信任任意 slotmap id）。
     if kind == "reply_run_in_terminal" {
         let public = params.get("id").and_then(|v| v.as_u64());
         let seq = params.get("seq").and_then(|v| v.as_u64());
-        // 超时兜底可能已经回过 adapter；迟到的插件回复直接忽略，避免一个
-        // `runInTerminal` 收到两份响应。
-        if let (Some(public), Some(seq)) = (public, seq) {
-            if editor.dap_terminal_pending.remove(&(public, seq)).is_none() {
-                resolve_here(&session_host, id, DapOutcome::unit());
-                return;
-            }
-        }
         let reply = match (public, seq) {
             (Some(public), Some(seq)) => match editor.debug_adapters.by_public_id(public) {
                 Some(session) => match editor.debug_adapters.get_client(session) {

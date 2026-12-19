@@ -674,7 +674,7 @@ mod tests {
             "没有插件层 ⇒ 与改动前一致（不留空徽标）"
         );
         assert_eq!(
-            badges_with_plugin(PaneMode::Pane, true, false, Some("dapui")),
+            badges_with_plugin(PaneMode::Pane, true, false, Some("panel")),
             "DAPUI│PANE",
             "栈序：终端 → 插件 → 平级模式"
         );

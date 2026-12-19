@@ -300,7 +300,7 @@ async fn builtin_manifests_align_and_load_inprocess() -> anyhow::Result<()> {
         r#"helix.register_command("probe-builtin-manifests", () => {
   const widgets = helix.load("widgets");
   const expected = [
-    "arsenal", "commandline", "dapui", "dashboard", "filetree", "picker",
+    "arsenal", "commandline", "dashboard", "filetree", "picker",
     "plugin-manager", "statusline", "terminal", "tutor", "which-key", "widgets",
   ];
   const manifests = helix.plugin.manifests()

@@ -710,23 +710,6 @@ pub(crate) fn js_open_terminal(
             Some(n as u64)
         }
     };
-    // 嵌入时顶部留给 JS 面板头部的行数；默认 0（终端占满整个面板）。
-    let top = {
-        let v = opts.get(JsString::from("top"), ctx)?;
-        if v.is_null_or_undefined() {
-            0
-        } else {
-            let n: f64 = v
-                .try_js_into(ctx)
-                .map_err(|_| crate::js_err("open_terminal: 'top' must be a row count"))?;
-            if !n.is_finite() || n < 0.0 || n > u16::MAX as f64 || n.fract() != 0.0 {
-                return Err(crate::js_err(
-                    "open_terminal: 'top' must be an integer in [0, 65535]",
-                ));
-            }
-            n as u16
-        }
-    };
     let on_exit = opts.get(JsString::from("onExit"), ctx)?;
     let on_exit = on_exit.as_callable().map(|_| on_exit);
     let on_spawn = opts.get(JsString::from("onSpawn"), ctx)?;
@@ -735,7 +718,7 @@ pub(crate) fn js_open_terminal(
     // 能力查询（而不是 `#[cfg]` 死分支）：Unix 是 POSIX pty，Windows 是 ConPTY。
     // 真跑到别的平台上再报错，理由与替代方案一起给全。
     if !pty::is_supported() {
-        let _ = (cmd, argv, cwd, env, side, size, at, on_exit, embed, top);
+        let _ = (cmd, argv, cwd, env, side, size, at, on_exit, embed);
         return Err(crate::js_err(
             "open_terminal: 本平台尚未实现伪终端（Windows 需要 ConPTY，Win10 1809+）；\
              同步命令请用 helix.run([...])；详见 docs/api/process-fs.md",
@@ -820,7 +803,6 @@ pub(crate) fn js_open_terminal(
                 size,
                 owner,
                 embed,
-                top,
             }),
         );
         Ok(JsValue::from(view_id))

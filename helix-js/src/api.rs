@@ -779,14 +779,6 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Ns("pane"),
-        "set_debug_keys",
-        2,
-        crate::layout_api::js_set_panel_debug_keys,
-        "js_set_panel_debug_keys",
-        &[],
-    ),
-    e(
-        Target::Ns("pane"),
         "focus_dir",
         2,
         crate::layout_api::js_focus_leaf_dir,

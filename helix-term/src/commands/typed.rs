@@ -33,7 +33,7 @@ use helix_js::{
     MoveBufferReq, MovePanelReq, OpenBufferLeafReq, OpenFileReq, OpenPanelReq, OpenPickerReq,
     OpenPopupReq, OpenScratchFileReq, OpenTerminalReq, PaneEmbedReq, PaneFloatReq, PaneMoveIntoReq,
     PanePinReq, PaneRaiseReq, ResizeLeafDirReq, ResizeLeafReq, ServerListRowsReq, ServerOpReq,
-    ServerTaskReq, SetPanelDebugKeysReq, SetReadonlyReq, SetRegisterReq, SetThemeReq, SplitLeafReq,
+    ServerTaskReq, SetReadonlyReq, SetRegisterReq, SetThemeReq, SplitLeafReq,
     StackActivateReq, StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq,
     TermCloseReq, TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
 };
@@ -3247,39 +3247,6 @@ fn debug_start(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
     dap_start_impl(cx, name.as_deref(), None, Some(args), release)
 }
 
-/// `:debug-workspace [user|debug|toggle]`：在 user / debug 工作区之间切换。
-fn debug_workspace(
-    _cx: &mut compositor::Context,
-    args: Args,
-    event: PromptEvent,
-) -> anyhow::Result<()> {
-    if event != PromptEvent::Validate {
-        return Ok(());
-    }
-    let target = args.first().map(|s| s.to_string());
-    crate::job::dispatch_blocking(move |editor, compositor, js| match target.as_deref() {
-        None | Some("") | Some("toggle") => {
-            if !compositor.toggle_debug_workspace(editor, js) {
-                crate::commands::dap::set_workspace_switch_error(editor, compositor);
-            }
-        }
-        Some("user") => {
-            if !compositor.switch_to_user(editor, js) {
-                crate::commands::dap::set_workspace_switch_error(editor, compositor);
-            }
-        }
-        Some("debug") => {
-            if !compositor.switch_to_debug(editor, js) {
-                crate::commands::dap::set_workspace_switch_error(editor, compositor);
-            }
-        }
-        Some(other) => editor.set_error(format!(
-            "debug-workspace: 未知目标 '{other}'（user|debug|toggle）"
-        )),
-    });
-    Ok(())
-}
-
 /// `:debug-build [--release]`：按项目检测 / launch 配置里的 `build` 跑一次构建（不启动会话）。
 fn debug_build(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
@@ -3695,9 +3662,9 @@ fn set_option(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> a
 fn plugin_target(input: &str) -> anyhow::Result<(&str, &str)> {
     let (plugin, key) = input
         .split_once('.')
-        .ok_or_else(|| anyhow::anyhow!("用法: <plugin>.<key>（例如 dapui.inline_values）"))?;
+        .ok_or_else(|| anyhow::anyhow!("用法: <plugin>.<key>（例如 demo.inline_values）"))?;
     if plugin.is_empty() || key.is_empty() || key.contains('.') {
-        bail!("用法: <plugin>.<key>（例如 dapui.inline_values）");
+        bail!("用法: <plugin>.<key>（例如 demo.inline_values）");
     }
     Ok((plugin, key))
 }
@@ -3732,7 +3699,7 @@ fn plugin_value(raw: &str, ftype: &str) -> anyhow::Result<Value> {
     }
 }
 
-/// 运行时修改插件配置：`:plugin-set dapui.inline_values true`。
+/// 运行时修改插件配置：`:plugin-set demo.inline_values true`。
 fn plugin_set(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());
@@ -3762,7 +3729,7 @@ fn plugin_set(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> a
     Ok(())
 }
 
-/// 切换布尔插件配置：`:plugin-toggle dapui.inline_values`。
+/// 切换布尔插件配置：`:plugin-toggle demo.inline_values`。
 fn plugin_toggle(
     cx: &mut compositor::Context,
     args: Args,
@@ -5923,17 +5890,6 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         },
     },
     TypableCommand {
-        name: "debug-workspace",
-        aliases: &["dbg-ws"],
-        doc: "Switch between the user and debug workspaces (user|debug|toggle).",
-        fun: debug_workspace,
-        completer: CommandCompleter::none(),
-        signature: Signature {
-            positionals: (0, Some(1)),
-            ..Signature::DEFAULT
-        },
-    },
-    TypableCommand {
         name: "debug-remote",
         aliases: &["dbg-tcp"],
         doc: "Connect to a debug adapter by TCP address and start a debugging session from a given template with given parameters.",
@@ -6320,7 +6276,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "plugin-set",
         aliases: &[],
-        doc: "Set a plugin config option at runtime.\nFor example `:plugin-set dapui.inline_values true`.",
+        doc: "Set a plugin config option at runtime.\nFor example `:plugin-set demo.inline_values true`.",
         fun: plugin_set,
         completer: CommandCompleter::positional(&[completers::plugin_setting]),
         signature: Signature {
@@ -6332,7 +6288,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "plugin-toggle",
         aliases: &[],
-        doc: "Toggle a boolean plugin config option at runtime.\nFor example `:plugin-toggle dapui.inline_values`.",
+        doc: "Toggle a boolean plugin config option at runtime.\nFor example `:plugin-toggle demo.inline_values`.",
         fun: plugin_toggle,
         completer: CommandCompleter::positional(&[completers::plugin_toggle_setting]),
         signature: Signature {
@@ -9198,11 +9154,11 @@ mod plugin_config_tests {
     fn plugin_set_parses_target_and_values() {
         use super::{plugin_target, plugin_value};
         assert_eq!(
-            plugin_target("dapui.inline_values").unwrap(),
-            ("dapui", "inline_values")
+            plugin_target("demo.inline_values").unwrap(),
+            ("demo", "inline_values")
         );
-        assert!(plugin_target("dapui").is_err());
-        assert!(plugin_target("dapui.a.b").is_err());
+        assert!(plugin_target("demo").is_err());
+        assert!(plugin_target("demo.a.b").is_err());
         assert_eq!(
             plugin_value("true", "boolean").unwrap(),
             serde_json::json!(true)
@@ -9227,21 +9183,21 @@ mod plugin_config_tests {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let host = helix_js::host::JsHost::new();
         host.seed_config_schema(
-            "dapui",
+            "demo",
             r#"{"inline_values":{"type":"boolean","default":false},"panel_size":{"type":"number","default":40}}"#,
         );
         host.cache_plugin_overrides("{}");
-        host.set_plugin_config("dapui", "inline_values", serde_json::json!(true))
+        host.set_plugin_config("demo", "inline_values", serde_json::json!(true))
             .unwrap();
         assert_eq!(
-            host.plugin_config_value("dapui", "inline_values"),
+            host.plugin_config_value("demo", "inline_values"),
             Some(serde_json::json!(true))
         );
         assert!(host
-            .set_plugin_config("dapui", "panel_size", serde_json::json!("bad"))
+            .set_plugin_config("demo", "panel_size", serde_json::json!("bad"))
             .is_err());
         assert!(host
-            .set_plugin_config("dapui", "missing", serde_json::json!(1))
+            .set_plugin_config("demo", "missing", serde_json::json!(1))
             .is_err());
     }
 }

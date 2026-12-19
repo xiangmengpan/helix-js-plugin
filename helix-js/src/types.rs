@@ -299,14 +299,6 @@ pub struct MovePanelReq {
     pub side: String,
 }
 
-/// `helix.pane.set_debug_keys(id, enabled)`：dapui 在 Output/Memory/Terminal
-/// Normal 等页面统一开启全局调试键；REPL/终端 Insert 关闭。
-#[derive(Debug)]
-pub struct SetPanelDebugKeysReq {
-    pub id: u64,
-    pub enabled: bool,
-}
-
 #[derive(Debug)]
 pub struct MapKeyReq {
     pub mode: String,
@@ -345,8 +337,6 @@ pub struct OpenTerminalReq {
     pub owner: Option<String>,
     /// 嵌入到已有 `PluginPanel`（`open_panel` 返回值）而不是 split 新叶子。
     pub embed: Option<u64>,
-    /// 嵌入时顶部留给 JS 面板头部的行数（dapui 的 tab 条通常为 2）。
-    pub top: u16,
 }
 
 /// 把 PTY 输出块喂给对应终端视图（按 view_id 找层，找不到丢弃）
@@ -634,8 +624,6 @@ pub enum UiRequest {
     FoldOpenAll,
     FoldCloseAll,
     MovePanel(MovePanelReq),
-    /// `helix.pane.set_debug_keys(id, enabled)`：面板级全局调试键开关。
-    SetPanelDebugKeys(SetPanelDebugKeysReq),
     /// `helix.set_readonly(on, all?)`：切换**强制只读**（编辑闸门，不是文件权限位）。
     SetReadonly(SetReadonlyReq),
     /// `helix.buffer.*` 的对象写操作（统一对象模型 Phase 1）。

@@ -224,11 +224,8 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             "g" => changed_file_picker,
             "a" => code_action,
             "'" => last_picker,
-            // 调试**会话级**菜单：单步/变量/条件断点等只在暂停时有意义，
-            // 那时 `dap_keymap()` 已经自动接管，不需要在这里重复一遍。
-            // 菜单只留不暂停也要做的动作，which-key 的浮层因此短很多（不挡 dapui/代码）。
+            // 调试会话菜单：全部是普通命令；没有隐藏调试模式。
             // **不 sticky**：按完一个动作立刻回到普通模式。
-            // `?` = 完整调试键表（含暂停时才用的单步/变量等）。
             "K" => keys_help,
             "G" => { "Debug" sticky=false
                 "l" => dap_launch,
