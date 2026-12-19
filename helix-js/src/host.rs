@@ -34,7 +34,7 @@ pub(crate) type ComponentStateMap = HashMap<u64, Box<dyn Fn(u64) -> String>>;
 
 use crate::types::{
     CursorRequest, DecorationRequest, DocSnapshot, Edit, NativeCommandReq, NodeHandlers,
-    PopupCallbacks, ProtocolLoadRequest, TermCallbacks,
+    PopupCallbacks, ProtocolLoadRequest, SpawnResultCallback, TermCallbacks,
 };
 use boa_engine::builtins::promise::ResolvingFunctions;
 use boa_engine::{Context, JsValue};
@@ -302,8 +302,7 @@ pub struct HostState {
 
     /// 非 JS 调用方（如 DAP `runInTerminal`）的 pty spawn 结果回调：
     /// `Spawn` 调 `Ok(pid)`，未 spawn 就 `Exit` 调 `Err(code)`。
-    pub(crate) term_spawn_hooks:
-        RefCell<HashMap<u64, Box<dyn FnOnce(std::result::Result<u32, i32>) + Send>>>,
+    pub(crate) term_spawn_hooks: RefCell<HashMap<u64, SpawnResultCallback>>,
 
     /// 终端 Promise(1b-3b:原 thread_local `Option<&'static mut …>` + leak)
     pub(crate) term_promises: RefCell<HashMap<u64, ResolvingFunctions>>,

@@ -930,7 +930,7 @@ pub struct TerminalOpenOptions<'a> {
     /// 复用键（如 DAP `"dap"`）。
     pub reuse_key: Option<&'a str>,
     /// pty spawn 成功时回调 pid；失败则 `Err(exit_code)`。
-    pub on_spawn: Option<Box<dyn FnOnce(std::result::Result<u32, i32>) + Send>>,
+    pub on_spawn: Option<SpawnResultCallback>,
 }
 
 /// Core `:term [cmd...]` 入口：启动 host pty 并入队 `OpenTerminal`。

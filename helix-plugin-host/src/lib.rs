@@ -4135,11 +4135,8 @@ mod tests {
 
     #[test]
     fn worker_runs_repo_filetree_plugin_vertical_slice() {
-        let script = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../plugins/filetree/plugin.js"
-        ))
-        .expect("repo filetree plugin");
+        let entry = concat!(env!("CARGO_MANIFEST_DIR"), "/../plugins/filetree/plugin.js");
+        let script = std::fs::read_to_string(entry).expect("repo filetree plugin");
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "filetree");
             let mut plugin = descriptor();
@@ -4147,7 +4144,11 @@ mod tests {
             plugin.permissions.fs_read = true;
             plugin.permissions.fs_write = true;
             plugin.permissions.process = true;
-            let resp = host.init(plugin, json!({ "script": script }), Duration::from_secs(5));
+            let resp = host.init(
+                plugin,
+                json!({ "script": script, "entry": entry }),
+                Duration::from_secs(5),
+            );
             assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
             let result = resp.result.expect("init result");
             let commands = result["commands"].as_array().expect("commands");

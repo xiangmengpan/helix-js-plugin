@@ -4515,7 +4515,7 @@ fn dispatch_dap_start(
                         "state": "running",
                     }),
                 );
-                refresh_dap_snapshots(editor, js.as_deref_mut());
+                refresh_dap_snapshots(editor, js);
                 let handle_for_launch = handle.clone();
                 let kind_for_launch = kind_for_job.clone();
                 tokio::spawn(async move {

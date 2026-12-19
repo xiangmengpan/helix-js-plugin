@@ -1523,7 +1523,7 @@ impl Compositor {
         &mut self,
         editor: &mut Editor,
         view_id: u64,
-        mut js: Option<&mut helix_js::host::JsHost>,
+        js: Option<&mut helix_js::host::JsHost>,
     ) -> bool {
         use crate::ui::plugin_panel::PluginPanel;
         use crate::ui::plugin_terminal::PluginTerminal;
@@ -1548,7 +1548,7 @@ impl Compositor {
         {
             panel.show_terminal(view_id, true);
         }
-        self.focus_leaf(leaf_id, js.as_deref_mut());
+        self.focus_leaf(leaf_id, js);
         self.sync_editor_focus(editor);
         true
     }

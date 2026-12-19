@@ -316,6 +316,9 @@ pub struct MapKeyReq {
 
 /// 打开原生终端面板：view_id 是面板 id（open_terminal 返回值，term_feed 按它路由），
 /// pty_id 是内部 spawn 的 pty 进程 id（term_write/term_resize/关闭时 kill 用）。
+/// pty spawn 结果回调（`Ok(pid)` / `Err(exit_code)`）；终端打开选项与宿主桥共用。
+pub type SpawnResultCallback = Box<dyn FnOnce(std::result::Result<u32, i32>) + Send>;
+
 #[derive(Debug)]
 pub struct OpenTerminalReq {
     pub view_id: u64,
