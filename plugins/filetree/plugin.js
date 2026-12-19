@@ -230,7 +230,7 @@ const KEYMAP_SCOPES = {
 /// 查键 → 动作名（`null` = 没绑定 → 穿透）。唯一来源是声明式作用域表
 /// （`keymapScopes` / 用户 `[plugins.filetree.keys]` 覆盖），不再保留第二份键名表。
 function tree_action(key) {
-  const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(SCOPE, key) : null;
+  const hit = PLUGIN.keymapResolve(SCOPE, key);
   if (!hit) return null;
   if (hit.command) {
     // 用户把键覆盖成了命令 ⇒ 直接执行（`[plugins.filetree.keys]` 的语义）

@@ -86,28 +86,11 @@ function open_layouts() {
 }
 /// 退出程序:优先用专用接口 `helix.quit()` ✓;退化时提示可用 `:q` ✓
 function quit_now() {
-  // ⚠️ 2026-10-10:核心 `UiRequest::Quit` 当前实现会在**关掉最后一个视图**时 panic ✗
-  //    (`helix-view/src/tree.rs:323` unwrap None ✓)—— 根因是照猜用了 `Editor::close` ✗
-  //    ⇒ 暂停使用该接口(改为明确提示),待核心按 `:quit` 的真实实现修好再开 ✓
-  //    这里**故意不调用** helix.quit(),避免用户一按 q 就崩 ✗
-  // ⚠️ 2026-10-10 第二次事故:即便照抄了 `fn quit` 的四步,真机按 q **仍然崩溃** ✗
-  //    (`helix-view/src/tree.rs:323` try_get().unwrap() on None ✓)
-  //    ⇒ 说明"关视图"这条路在**插件请求**上下文里本质上不安全 ✗(与 :quit 的执行环境不同 ✓)
-  //    ⇒ **停用**,改用绝对安全的路径;真因待 `RUST_BACKTRACE=1` 的栈定位 ✓
-  // ✅ 2026-10-10 已修复并**验证**:
-  //    真因(RUST_BACKTRACE 定位 ✓):关掉最后一个视图后,主循环在检查 should_close() **之前**就渲染
-  //      ⇒ 渲染查已移除的视图 ⇒ tree.rs:323 try_get().unwrap() panic ✓
-  //    修法:在 event_loop_until_idle 的 render 调用前加 `if should_close { return false }` ✓
-  //    验证:回归测试 `quit_request_survives_last_view_close` —— 修复前**必崩**,现通过 ✓
-  if (PLUGIN.hasQuit()) {
-    try {
-      PLUGIN.quit();
-      return;
-    } catch (e) {
-      say("dashboard: PLUGIN.quit 失败 —— " + (e && e.message ? e.message : e));
-    }
+  try {
+    PLUGIN.quit();
+  } catch (e) {
+    say("dashboard: PLUGIN.quit 失败 —— " + (e && e.message ? e.message : e));
   }
-  say("dashboard: 该版本无 helix.quit,请按 Esc 后用 :q 退出");
 }
 
 function try_command(name) {
@@ -185,7 +168,7 @@ function open_dashboard() {
         },
         onKey: (key) => {
           PLUGIN.state.n_key++;
-          const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(DASHBOARD_SCOPE, key) : null;
+          const hit = PLUGIN.keymapResolve(DASHBOARD_SCOPE, key);
           if (!hit) return "close";
           if (hit.command) {
             PLUGIN.runCommand(hit.command);
@@ -213,20 +196,11 @@ function close_dashboard() {
   const id = PLUGIN.state.popup_id;
   PLUGIN.state.popup_id = null;
   if (id === null) return;
-  // ⚠ 只关**弹层**:dashboard 开的是 popup 不是 panel。
-  // 曾按 ["close_panel", "close_popup"] 逐个探测 —— 而 id 是 **popup id**,
-  // `close_panel` 找不到同名面板时**静默返回 false**,这里就 return 了,
-  // 结果 `:dashboard-close` 什么也没关(2026-10 随 close_popup 落地一起修)。
-  if (typeof PLUGIN.closePopup === "function") {
-    try {
-      PLUGIN.closePopup(id);
-      return;
-    } catch (e) {
-      say("dashboard: close_popup 失败 —— " + (e && e.message ? e.message : e));
-    }
+  try {
+    PLUGIN.closePopup(id);
+  } catch (e) {
+    say("dashboard: close_popup 失败 —— " + (e && e.message ? e.message : e));
   }
-  // 老版本兜底:没有 close_popup 时只能靠按键路径
-  say("dashboard: 该版本没有 close_popup,请按 Esc 关闭");
 }
 
 // ── 启动自动显示 ──────────────────────────────────────────────────────────

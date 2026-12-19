@@ -593,7 +593,7 @@ function open_remove_confirm(r) {
         { text: "Enter/y confirm · Esc/n cancel", style: "ui.virtual" },
       ]),
     onKey: (key) => {
-      const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(CONFIRM_SCOPE, key) : null;
+      const hit = PLUGIN.keymapResolve(CONFIRM_SCOPE, key);
       const action = hit && hit.action;
       if (action === "cancel") return "close";
       if (action === "confirm") {
@@ -634,7 +634,7 @@ function open_info(row) {
     render: () =>
       build_box(r.name + " · info", W, lines.map((l) => ({ text: wc_trunc(l, W - 2) }))),
     onKey: (key) => {
-      const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(INFO_SCOPE, key) : null;
+      const hit = PLUGIN.keymapResolve(INFO_SCOPE, key);
       return hit && hit.action === "close" ? "close" : "handled";
     },
   });
@@ -775,7 +775,7 @@ function open_help() {
         lines.map((l) => ({ text: wc_trunc(l, W - 2) }))
       ),
     onKey: (key) => {
-      const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(HELP_SCOPE, key) : null;
+      const hit = PLUGIN.keymapResolve(HELP_SCOPE, key);
       return hit && hit.action === "close" ? "close" : "handled";
     },
   });
@@ -951,7 +951,7 @@ function toggle_arsenal() {
 /// 这里只处理"对当前行走一个动作"的键，`cur` = 当前游标行（核心给的）。
 /// 主窗只保留：Tab / ? / i(install) / t(mark) / U(update all)。
 function handle_action_key(key, cur) {
-  const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(ARSENAL_SCOPE, key) : null;
+  const hit = PLUGIN.keymapResolve(ARSENAL_SCOPE, key);
   if (!hit) return;
   if (hit.command) {
     PLUGIN.runCommand(hit.command);
@@ -988,6 +988,7 @@ if (typeof definePlugin === "function") {
     name: "arsenal",
     deps: [],
     permissions: { process: true },
+    state: S,
     keymapScopes: {
       [ARSENAL_SCOPE]: { keys: ARSENAL_KEYS, passthrough: [":", "C-w", "C-p"] },
       [HELP_SCOPE]: { keys: HELP_KEYS, passthrough: [":", "C-w", "C-p"] },

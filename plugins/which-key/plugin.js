@@ -701,7 +701,7 @@ function in_debug_workspace() {
         });
       },
       onKey: (key) => {
-        const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(HINT_SCOPE, key) : null;
+        const hit = PLUGIN.keymapResolve(HINT_SCOPE, key);
         const action = hit && hit.action;
         // 翻页键全部来自声明式 scope（Emacs/Helix C-f、C-b；PageUp/PageDown 别名）。
         const next = action === "next-page";
@@ -1051,7 +1051,7 @@ function in_debug_workspace() {
           },
         ),
       onKey: (key) => {
-        const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(HELP_SCOPE, key) : null;
+        const hit = PLUGIN.keymapResolve(HELP_SCOPE, key);
         if (hit && hit.action === "close") return "close";
         return "handled";
       },
