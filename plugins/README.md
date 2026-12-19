@@ -47,7 +47,7 @@ plugins/
 | `tutor` | `:tutor`(教程;打开随软件分发的内容,不绑定路径) | ✅ |
 | `plugin-manager` | `:plugin`（插件管理器的 JS 侧实现：list/status/install/remove/update/pin/unpin/reload/doctor） | ✅ |
 | `dashboard` | `:dashboard` `:dashboard-close` `:dashboard-diag`(LazyVim 风格启动屏) | ✅ |
-| `picker` | 内置 picker 的默认 JS 渲染层(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`) | ✅ |
+| `picker` | 内置 picker 的数据源与命令(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`)；默认使用核心原生渲染，`[plugins.picker] renderer = "plugin"` 可显式启用内置 JS 渲染层 | ✅ |
 | `statusline` | 状态栏三段分栏:`mode`/`layers`/`dap`/`git`/`file`/`modified` + 诊断 · 文件类型 · 位置 · 百分比;`cpu`/`mem` 等段按需启用 | ✅ |
 | `commandline` | `:` 命令行的默认插件渲染层(圆角浮层、补全与文档);未在默认 `init.js` 加载 | ❌ 需自己加一行 |
 | `filetree` | `:filetree` `:filetree-open` `:filetree-reveal` `:filetree-find` `:filetree-search`（侧边文件树面板（**普通分屏，非 rail**）；`/` 按名搜索（Tab 切全库）· `G` 内容搜索树 · `>` 过滤表达式（glob / git 谓词）· `?` 键位 · `:filetree-find` 原生 picker · `:filetree-search <词>` 直接内容搜；配置 `show_hidden`/`filter`/`git_status`/`persist`/`max_panels`/`close_on_esc`；键位可在 **`[plugins.filetree.keys]`** 改；支持**两个面板**（`:filetree-open`）） | ✅ |
@@ -159,8 +159,8 @@ node 侧注入最小 `global.helix` 桩即可直接 require —— 例子见 `pl
      `plugins/tools/check_api_surface.mjs`,xtask 只是它的门禁入口,CI 也跑这一条)。
 2. **`deps` 的时序反直觉**:依赖在本脚本 `eval` **之后**才加载(见 §5)。
 3. **每帧路径别引 JS**:实测 **release** JS 自绘 picker ≈ **0.125 ms/帧/个可见 picker** = 60fps 预算的 **0.75%**
-   (旧的 debug 3.2ms 数字已作废)。`picker` 插件是**默认加载**的渲染层,只在 picker 打开时付这个成本;
-   编辑路径不付。若在慢机器/大列表上觉得卡,`:plugin-unload picker` 会回退核心 Rust 渲染。
+   (旧的 debug 3.2ms 数字已作废)。核心原生 picker 是默认渲染；仅当用户把
+   `[plugins.picker] renderer` 设为 `"plugin"` 时才支付 JS 渲染成本，编辑路径始终不付。
    判定清单见 [`docs/plugin-vs-core.md`](../docs/plugin-vs-core.md)。
 4. **改了 API 忘了改 `helix.d.ts`**:d.ts 是**手工维护**的 ⇒ 加/改/删 API 后跑 §6 的对账脚本。
 5. **在加载时缓存 cwd**:cwd 是**可变**的(`:cd` / `:lcd` / `:pop-directory` 会真 chdir),

@@ -79,7 +79,7 @@ Q3 已有两份实现?  是 → 先合并,再判定
 | 「响应慢 10 多秒」的根因 = **每帧**做状态馈送 + 组件渲染 | 修复提交 `f54f0fb10`(加廉价探针守卫) |
 | 堆叠 pane:旁表表示 **~10 处**改动 vs `LayoutNode` 加变体 **~67 处**匹配点 | 见当前布局树实现与测试 |
 | `sync_layout_cache()` **37 处**调用 / 仅 **10 处**设种类 | 实测 grep(与 `docs/plugin-api.md` §4.7 一致) |
-| 内置 picker 的**渲染层与可选源**定义在插件侧 | `plugins/picker/plugin.js` |
+| 内置 picker 的**默认渲染**在核心；插件提供可选源与显式 renderer override | `plugins/picker/plugin.js`（`renderer = "plugin"` 才启用 JS 外观） |
 | 核心功能盘点:除状态栏外**没有**「该搬的功能」 | `docs/plugin-layout.md` |
 
 ## 相关文档

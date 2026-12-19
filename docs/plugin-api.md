@@ -2386,9 +2386,12 @@ tsc --noEmit -p plugins/jsconfig.json
 
 ### 4.10 Picker 与主题
 
-#### 内置 picker 的 JS 渲染层(`helix.set_picker_render`)
+#### 内置 picker 的 JS 渲染层（可选 override，`helix.set_picker_render`）
 
-内置 picker 默认由 `plugins/picker` 插件绘制外观；核心仍负责 nucleo 匹配、分页、预览、模态键和数据源。
+核心原生 picker 是默认渲染路径；内置 `plugins/picker` 默认只提供数据源与命令。
+需要旧版 JS 外观时，在 `init.js` 配置 `setup.plugins.picker.renderer = "plugin"`
+（legacy `[plugins.picker] renderer = "plugin"`）或在插件中显式调用 `helix.set_picker_render`；
+核心仍负责 nucleo 匹配、分页、预览、模态键和数据源。
 
 ```js
 helix.set_picker_render((ctx) => {
