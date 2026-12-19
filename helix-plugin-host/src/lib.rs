@@ -14,9 +14,9 @@ use helix_js::host::JsHost;
 use helix_js::{take_messages_in, unload_plugin, CommandContext, DocSnapshot};
 use helix_protocol::{
     diff_frame, ensure_edit_revision, ensure_protocol_version, Capability, EditProposal, ErrorCode,
-    HostCall, HostRequest, LogLevel, PluginCall, PluginDescriptor, RequestId, Response, RpcError,
-    RuntimeKind, SnapshotKind, Subscription, SurfaceDecl, UiNode, UiNodeKind, UiPatchBatch,
-    PROTOCOL_VERSION,
+    HostCall, HostRequest, LogLevel, PluginCall, PluginDescriptor, RequestId, ResourceKind,
+    Response, RpcError, RuntimeKind, SnapshotDelta, SnapshotKind, Subscription, SurfaceDecl,
+    SurfaceInputEvent, UiNode, UiNodeKind, UiPatchBatch, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -55,31 +55,8 @@ impl PluginWorker {
                 context,
             } => (self.handle_command(id, name, args, context), false),
             HostCall::Event { name, payload } => (self.handle_event(id, name, payload), false),
-            HostCall::SnapshotDelta { delta } => (
-                Response::err(
-                    id,
-                    RpcError::new(
-                        ErrorCode::Unsupported,
-                        format!(
-                            "snapshot_delta handler for {}/{} lands in the contract migration slice",
-                            delta.kind as u8, delta.key
-                        ),
-                    ),
-                ),
-                false,
-            ),
-            HostCall::SurfaceInput { event } => (
-                Response::err(
-                    id,
-                    RpcError::new(
-                        ErrorCode::Unsupported,
-                        format!(
-                            "surface_input handler ({event:?}) lands in the contract migration slice"
-                        ),
-                    ),
-                ),
-                false,
-            ),
+            HostCall::SnapshotDelta { delta } => (self.handle_snapshot_delta(id, delta), false),
+            HostCall::SurfaceInput { event } => (self.handle_surface_input(id, event), false),
             HostCall::UiInput { event } => (self.handle_ui_input(id, event), false),
             HostCall::UiPaste {
                 surface_id,
@@ -302,6 +279,116 @@ impl PluginWorker {
                 Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()))
             }
         }
+    }
+
+    fn handle_surface_input(&mut self, id: RequestId, event: SurfaceInputEvent) -> Response {
+        match event {
+            SurfaceInputEvent::Key { event } => self.handle_ui_input(id, event),
+            SurfaceInputEvent::Paste {
+                surface_id,
+                target,
+                text,
+            } => self.handle_ui_paste(id, surface_id, target, text),
+            SurfaceInputEvent::Node {
+                surface_id,
+                target,
+                event,
+            } => {
+                if !self.initialized {
+                    return Response::err(
+                        id,
+                        RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+                    );
+                }
+                let key = if event == "press" {
+                    None
+                } else {
+                    Some(event.as_str())
+                };
+                match helix_js::dispatch_node_event(self.host.state(), surface_id, &target, key) {
+                    Ok(()) => {
+                        let messages = take_messages_in(self.host.state());
+                        let (keymaps, surfaces) = self.take_ui_effects();
+                        Response::ok(
+                            id,
+                            json!({
+                                "ok": true,
+                                "messages": messages,
+                                "commands": self.commands_json(),
+                                "keymaps": keymaps,
+                                "surfaces": surfaces,
+                                "statusline": self.statusline_registered(),
+                                "outcome": "handled",
+                            }),
+                        )
+                    }
+                    Err(error) => {
+                        Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()))
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_snapshot_delta(&mut self, id: RequestId, delta: SnapshotDelta) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let payload = delta.delta.to_string();
+        let st = self.host.state();
+        let published_kind = match delta.kind {
+            ResourceKind::Buffer => Some((helix_js::SnapshotKind::Buffers, {
+                helix_js::cache_buffers(st, &payload);
+            })),
+            ResourceKind::Diagnostics => Some((helix_js::SnapshotKind::Diagnostics, {
+                helix_js::cache_diagnostics(st, &payload);
+            })),
+            ResourceKind::Layout => {
+                helix_js::cache_layout(st, &payload);
+                None
+            }
+            ResourceKind::Config => {
+                helix_js::cache_configs(st, &payload);
+                None
+            }
+            ResourceKind::Registry => {
+                return Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::Unsupported,
+                        "snapshot_delta Registry resources land in a later contract slice",
+                    ),
+                );
+            }
+        };
+        if let Some((kind, ())) = published_kind {
+            let current = helix_js::snapshot_published_revision_in(st, kind).unwrap_or(0);
+            if delta.base_revision != current {
+                return Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::StaleRevision,
+                        format!(
+                            "snapshot_delta base_revision {} != published revision {current}",
+                            delta.base_revision
+                        ),
+                    ),
+                );
+            }
+            helix_js::set_snapshot_published_in(st, kind, delta.revision);
+        }
+        Response::ok(
+            id,
+            json!({
+                "applied": true,
+                "kind": delta.kind,
+                "key": delta.key,
+                "revision": delta.revision,
+            }),
+        )
     }
 
     fn handle_ui_input(&mut self, id: RequestId, event: helix_protocol::UiInputEvent) -> Response {
@@ -2605,6 +2692,129 @@ mod tests {
             let result = resp.result.expect("result");
             assert_eq!(result["handled"], true, "{runtime:?}");
             assert_eq!(result["messages"], json!(["pong"]), "{runtime:?}");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn surface_input_and_snapshot_delta_dispatch_through_unified_messages() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "v2-input");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        helix.register_command("open", () => {
+                            helix.open_popup({
+                                width: 20,
+                                height: 3,
+                                render: () => helix.el("button", "Go", {
+                                    id: "go",
+                                    onPress: () => helix.echo("PRESSED"),
+                                }),
+                                onKey: (key) => {
+                                    helix.echo("KEY:" + key.name);
+                                    return key.name === "x" ? "handled" : "ignore";
+                                },
+                            });
+                        });
+                        helix.register_command("buffers", () => helix.echo(JSON.stringify(helix.buffer.list())));
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("open result");
+            let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id: id,
+                            target: None,
+                            key: "x".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("key result");
+            assert_eq!(result["outcome"], "handled", "{runtime:?}");
+            assert_eq!(result["messages"], json!(["KEY:x"]), "{runtime:?}");
+
+            let resp = host.request(
+                HostCall::RenderSurface {
+                    surface_id: id,
+                    width: 20,
+                    height: 3,
+                    focus: Some("go".into()),
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Node {
+                        surface_id: id,
+                        target: "go".into(),
+                        event: "press".into(),
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            assert_eq!(
+                resp.result.expect("node result")["messages"],
+                json!(["PRESSED"]),
+                "{runtime:?}"
+            );
+
+            let payload = json!({
+                "current": 0,
+                "buffers": [{"id": 1, "path": "/tmp/a.txt", "name": "a.txt", "dirty": false, "language": "rust"}]
+            });
+            let resp = host.request(
+                HostCall::SnapshotDelta {
+                    delta: SnapshotDelta {
+                        kind: ResourceKind::Buffer,
+                        key: "main".into(),
+                        base_revision: 0,
+                        revision: 1,
+                        delta: payload,
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let resp = host.command("buffers", Vec::new(), json!({}), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let messages = resp.result.expect("buffers result")["messages"].to_string();
+            assert!(messages.contains("a.txt"), "{runtime:?}: {messages}");
+
+            let resp = host.request(
+                HostCall::SnapshotDelta {
+                    delta: SnapshotDelta {
+                        kind: ResourceKind::Buffer,
+                        key: "main".into(),
+                        base_revision: 0,
+                        revision: 2,
+                        delta: json!({}),
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert_eq!(
+                resp.error.expect("stale error").code,
+                ErrorCode::StaleRevision,
+                "{runtime:?}"
+            );
             host.deactivate(Duration::from_secs(5));
         }
     }

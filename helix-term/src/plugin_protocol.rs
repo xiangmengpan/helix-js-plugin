@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use helix_plugin_host::{CapabilityBroker, PluginHost};
 use helix_protocol::{
-    ErrorCode, PluginCall, PluginDescriptor, RpcError, RuntimeKind, SnapshotKind, UiNode,
-    UiPatchBatch,
+    ErrorCode, PluginCall, PluginDescriptor, RpcError, RuntimeKind, SnapshotDelta, SnapshotKind,
+    SurfaceInputEvent, UiNode, UiPatchBatch,
 };
 use serde_json::{json, Value};
 
@@ -626,6 +626,36 @@ impl ProtocolPluginRuntime {
         Ok(result)
     }
 
+    /// Deliver a revisioned snapshot update to the connected transport.
+    pub fn snapshot_delta(
+        &mut self,
+        delta: SnapshotDelta,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
+        let response = self
+            .worker
+            .request(helix_protocol::HostCall::SnapshotDelta { delta }, timeout);
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        Ok(response.result.unwrap_or(Value::Null))
+    }
+
+    /// Deliver a frame-batched surface input event to the connected transport.
+    pub fn surface_input(
+        &mut self,
+        event: SurfaceInputEvent,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
+        let response = self
+            .worker
+            .request(helix_protocol::HostCall::SurfaceInput { event }, timeout);
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        Ok(response.result.unwrap_or(Value::Null))
+    }
+
     pub fn take_pending_surfaces(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.pending_surfaces)
     }
@@ -833,6 +863,69 @@ mod tests {
                 .unwrap();
             assert_eq!(result["handled"], true, "{transport:?}");
             assert_eq!(result["messages"], json!(["pong"]), "{transport:?}");
+            runtime.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn runtime_routes_surface_input_and_snapshot_delta_on_both_transports() {
+        for transport in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut runtime = ProtocolPluginRuntime::start_with_runtime(
+                descriptor("v2-runtime"),
+                json!({
+                    "script": r#"
+                        helix.register_command("open", () => {
+                            helix.open_popup({
+                                width: 20,
+                                height: 3,
+                                render: () => helix.el("text", "hi"),
+                                onKey: (key) => {
+                                    helix.echo("KEY:" + key.name);
+                                    return "handled";
+                                },
+                            });
+                        });
+                    "#
+                }),
+                transport,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let result = runtime
+                .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+                .unwrap();
+            let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
+            let out = runtime
+                .surface_input(
+                    SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id: id,
+                            target: None,
+                            key: "x".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                    Duration::from_secs(5),
+                )
+                .unwrap();
+            assert_eq!(out["outcome"], "handled", "{transport:?}");
+            assert_eq!(out["messages"], json!(["KEY:x"]), "{transport:?}");
+
+            let out = runtime
+                .snapshot_delta(
+                    SnapshotDelta {
+                        kind: helix_protocol::ResourceKind::Buffer,
+                        key: "main".into(),
+                        base_revision: 0,
+                        revision: 1,
+                        delta: json!({"current": 0, "buffers": []}),
+                    },
+                    Duration::from_secs(5),
+                )
+                .unwrap();
+            assert_eq!(out["applied"], true, "{transport:?}");
             runtime.deactivate(Duration::from_secs(5));
         }
     }
