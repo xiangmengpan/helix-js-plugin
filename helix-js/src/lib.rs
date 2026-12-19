@@ -1,5 +1,8 @@
 //! JavaScript plugin runtime for the Helix editor (PoC).
 
+/// Declarative contract-v2 SDK prelude prepended to worker/contract plugin scripts.
+pub const DECLARATIVE_SDK_PRELUDE: &str = include_str!("sdk_prelude.js");
+
 pub mod api;
 mod command_api;
 mod commands;

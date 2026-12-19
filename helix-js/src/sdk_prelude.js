@@ -1,0 +1,142 @@
+// Declarative contract-v2 SDK prelude, prepended to worker/contract plugin scripts.
+// Plugin scripts call definePlugin(spec) instead of imperative helix.* registration.
+
+function _sdkToEl(node, plugin) {
+  if (node == null) throw new Error("definePlugin: render returned null/undefined");
+  if (typeof node === "string") return helix.el("text", node, {});
+  if (Array.isArray(node)) {
+    return helix.el("col", node.map((child) => _sdkToEl(child, plugin)), { gap: 0 });
+  }
+  const type = node.type || node.tag;
+  const key = node.key || node.id;
+  const wrap = (handler) => function (...args) {
+    if (typeof handler !== "function") return undefined;
+    const effects = handler(plugin.state, ...args);
+    if (effects) plugin.runEffects(effects);
+    return effects;
+  };
+  if (type === "text") {
+    return helix.el("text", String(node.text ?? ""), { style: node.style || null });
+  }
+  if (type === "row" || type === "col" || type === "box" || type === "scroll") {
+    const children = (node.children || []).map((child) => _sdkToEl(child, plugin));
+    const props = {};
+    for (const k of Object.keys(node)) {
+      if (!["type", "tag", "key", "id", "children"].includes(k)) props[k] = node[k];
+    }
+    if (key) props.id = key;
+    return helix.el(type, children, props);
+  }
+  if (type === "button") {
+    return helix.el("button", String(node.label ?? ""), {
+      id: key,
+      disabled: node.disabled || false,
+      onPress: wrap(node.onPress),
+    });
+  }
+  if (type === "input") {
+    const props = {};
+    for (const k of Object.keys(node)) {
+      if (!["type", "tag", "key", "id"].includes(k)) props[k] = node[k];
+    }
+    props.id = key;
+    props.onChange = wrap(node.onChange);
+    return helix.el("input", props);
+  }
+  throw new Error("definePlugin: unsupported node type " + type);
+}
+
+function definePlugin(spec) {
+  if (!spec || typeof spec.name !== "string") {
+    throw new Error("definePlugin: spec.name is required");
+  }
+  const surfaces = spec.surfaces || {};
+  const plugin = {
+    name: spec.name,
+    state: spec.state || {},
+    handles: {},
+    openSurface(key, options) {
+      const def = surfaces[key];
+      if (!def) throw new Error("definePlugin(" + spec.name + "): unknown surface '" + key + "'");
+      const opts = Object.assign({}, def.options || {}, options || {});
+      const render = () => _sdkToEl(def.render(plugin.state, plugin), plugin);
+      const onKey = (key) => {
+        const out = def.onInput ? def.onInput(key, plugin.state, plugin) : "pass";
+        if (out && typeof out === "object") {
+          if (out.effects) plugin.runEffects(out.effects);
+          const outcome = out.outcome || "pass";
+          return outcome === "pass" ? "ignore" : outcome;
+        }
+        if (typeof out === "string") return out === "pass" ? "ignore" : out;
+        return "ignore";
+      };
+      const callbacks = Object.assign({}, opts, { render, onKey });
+      const kind = def.kind || "panel";
+      const id = kind === "popup" ? helix.open_popup(callbacks) : helix.open_panel(callbacks);
+      plugin.handles[key] = { id: id, kind: kind };
+      return id;
+    },
+    closeSurface(key) {
+      const handle = key ? plugin.handles[key] : null;
+      if (!handle) return;
+      delete plugin.handles[key];
+      if (handle.kind === "popup") {
+        if (helix.close_popup) helix.close_popup(handle.id);
+      } else if (helix.close_panel) {
+        helix.close_panel(handle.id);
+      }
+    },
+    runEffects(effects) {
+      const list = Array.isArray(effects) ? effects : [effects];
+      for (const effect of list) {
+        if (!effect) continue;
+        switch (effect.type) {
+          case "echo":
+            helix.echo(String(effect.text ?? ""));
+            break;
+          case "open_file":
+            helix.open_file(String(effect.path), { row: effect.row, col: effect.col });
+            break;
+          case "run_command":
+            helix.run_command(String(effect.name), effect.ctx);
+            break;
+          case "open_surface":
+            plugin.openSurface(String(effect.key), effect.options);
+            break;
+          case "close_surface":
+            plugin.closeSurface(effect.key);
+            break;
+          case "log":
+            helix.log(effect.level || "info", String(effect.text ?? ""));
+            break;
+          default:
+            throw new Error("definePlugin: unknown effect type " + effect.type);
+        }
+      }
+    },
+  };
+  const commands = spec.commands || {};
+  for (const name of Object.keys(commands)) {
+    const entry = commands[name];
+    const run = typeof entry === "function" ? entry : entry && entry.run;
+    const doc = typeof entry === "object" && entry ? entry.doc : undefined;
+    if (typeof run !== "function") throw new Error("definePlugin: command '" + name + "' has no run");
+    helix.register_command(
+      name,
+      (ctx) => {
+        const effects = run(plugin.state, ctx, plugin);
+        if (effects) plugin.runEffects(effects);
+      },
+      doc,
+    );
+  }
+  const events = spec.events || {};
+  for (const name of Object.keys(events)) {
+    const run = events[name];
+    helix.on(name, (payload, ctx) => {
+      const effects = run(plugin.state, payload, ctx, plugin);
+      if (effects) plugin.runEffects(effects);
+    });
+  }
+  return plugin;
+}

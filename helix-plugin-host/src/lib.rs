@@ -91,7 +91,7 @@ impl PluginWorker {
             return Response::err(id, error);
         }
         let script = match script_from_config(&config) {
-            Ok(script) => script,
+            Ok(script) => format!("{}\n{}", helix_js::DECLARATIVE_SDK_PRELUDE, script),
             Err(message) => {
                 return Response::err(id, RpcError::new(ErrorCode::InvalidParams, message))
             }
@@ -2835,6 +2835,111 @@ mod tests {
             assert_eq!(
                 resp.error.expect("stale error").code,
                 ErrorCode::StaleRevision,
+                "{runtime:?}"
+            );
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn declarative_sdk_define_plugin_runs_on_both_transports() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-demo");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        definePlugin({
+                            name: "sdk-demo",
+                            state: { count: 0 },
+                            commands: {
+                                ping: { doc: "ping", run: (state) => [{ type: "echo", text: "pong:" + state.count }] },
+                                open: (state) => [{ type: "open_surface", key: "main" }],
+                            },
+                            surfaces: {
+                                main: {
+                                    kind: "popup",
+                                    options: { width: 20, height: 3 },
+                                    render: (state) => ({
+                                        type: "col",
+                                        key: "root",
+                                        children: [
+                                            { type: "text", key: "t", text: "items:" + state.count },
+                                            { type: "button", key: "go", label: "Go", onPress: (s) => { s.count += 1; return [{ type: "echo", text: "pressed:" + s.count }]; } },
+                                        ],
+                                    }),
+                                    onInput: (key, state) => {
+                                        if (key.name === "q") return { outcome: "close" };
+                                        return { outcome: "pass" };
+                                    },
+                                },
+                            },
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("ping", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("ping result");
+            assert_eq!(result["messages"], json!(["pong:0"]), "{runtime:?}");
+
+            let result = host
+                .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("open result");
+            let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
+            let resp = host.request(
+                HostCall::RenderSurface {
+                    surface_id: id,
+                    width: 20,
+                    height: 3,
+                    focus: Some("go".into()),
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let node = resp.result.expect("render result")["node"].clone();
+            let texts = node["children"][0]["text"].as_str().unwrap_or("");
+            assert_eq!(texts, "items:0", "{runtime:?}: {node}");
+
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Node {
+                        surface_id: id,
+                        target: "go".into(),
+                        event: "press".into(),
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            assert_eq!(
+                resp.result.expect("node result")["messages"],
+                json!(["pressed:1"]),
+                "{runtime:?}"
+            );
+            let resp = host.request(
+                HostCall::SurfaceInput {
+                    event: SurfaceInputEvent::Key {
+                        event: helix_protocol::UiInputEvent {
+                            surface_id: id,
+                            target: None,
+                            key: "q".into(),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    },
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            assert_eq!(
+                resp.result.expect("key result")["outcome"],
+                "close",
                 "{runtime:?}"
             );
             host.deactivate(Duration::from_secs(5));
