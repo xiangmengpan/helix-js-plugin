@@ -18,6 +18,12 @@ pub struct ProtocolPlugins {
     pub runtimes: Vec<ProtocolPluginRuntime>,
     /// Patch batches waiting for their target proxy surface to be pushed.
     pub(crate) retry_patches: Vec<UiPatchBatch>,
+    /// Event receivers for `helix.server.task` batches submitted by workers.
+    pub(crate) server_task_receivers: Vec<(
+        String,
+        u64,
+        std::sync::mpsc::Receiver<helix_js::ServerTaskEvent>,
+    )>,
 }
 
 impl ProtocolPlugins {
@@ -260,6 +266,80 @@ impl ProtocolPlugins {
             }
         }
         None
+    }
+
+    pub fn take_pending_server_rows(&mut self) -> Vec<(String, u64)> {
+        let mut out = Vec::new();
+        for runtime in &mut self.runtimes {
+            let name = runtime.name().to_string();
+            out.extend(
+                runtime
+                    .take_pending_server_rows()
+                    .into_iter()
+                    .map(|id| (name.clone(), id)),
+            );
+        }
+        out
+    }
+
+    pub fn take_pending_server_tasks(&mut self) -> Vec<(String, PendingServerTask)> {
+        let mut out = Vec::new();
+        for runtime in &mut self.runtimes {
+            let name = runtime.name().to_string();
+            out.extend(
+                runtime
+                    .take_pending_server_tasks()
+                    .into_iter()
+                    .map(|task| (name.clone(), task)),
+            );
+        }
+        out
+    }
+
+    pub fn register_server_task_receiver(
+        &mut self,
+        plugin: String,
+        task_id: u64,
+        receiver: std::sync::mpsc::Receiver<helix_js::ServerTaskEvent>,
+    ) {
+        self.server_task_receivers.push((plugin, task_id, receiver));
+    }
+
+    pub fn deliver_server_rows(
+        &mut self,
+        plugin: &str,
+        request_id: u64,
+        rows: Vec<helix_js::ServerRow>,
+        timeout: Duration,
+    ) -> Option<Result<(), RpcError>> {
+        let runtime = self.runtimes.iter_mut().find(|r| r.name() == plugin)?;
+        Some(runtime.deliver_server_rows(request_id, rows, timeout))
+    }
+
+    pub fn drain_server_task_events(&mut self, timeout: Duration) {
+        use std::sync::mpsc::TryRecvError;
+        let mut events = Vec::new();
+        let mut keep = Vec::new();
+        for (plugin, task_id, receiver) in self.server_task_receivers.drain(..) {
+            loop {
+                match receiver.try_recv() {
+                    Ok(event) => events.push((plugin.clone(), event)),
+                    Err(TryRecvError::Empty) => {
+                        keep.push((plugin, task_id, receiver));
+                        break;
+                    }
+                    Err(TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+        self.server_task_receivers = keep;
+        for (plugin, event) in events {
+            if let Some(runtime) = self.runtimes.iter_mut().find(|r| r.name() == plugin) {
+                if let Err(error) = runtime.deliver_server_task_event(event, timeout) {
+                    log::warn!("protocol server task event for '{plugin}' failed: {error:?}");
+                }
+            }
+        }
     }
 
     /// Route a declarative UI input event to the runtime owning its surface.
@@ -532,6 +612,8 @@ pub struct ProtocolPluginRuntime {
     pending_keymaps: Vec<helix_js::UiRequest>,
     pending_requests: Vec<helix_js::UiRequest>,
     pending_native_commands: Vec<helix_js::NativeCommandReq>,
+    pending_server_rows: Vec<u64>,
+    pending_server_tasks: Vec<PendingServerTask>,
     pending_providers: Vec<helix_js::content_api::ContentProviderInfo>,
     known_providers: std::collections::HashSet<String>,
     pending_keymap_scopes: Vec<(String, Value)>,
@@ -593,10 +675,18 @@ fn parse_surface_open(value: &Value) -> Option<(helix_js::UiRequest, u64, (u16, 
                 scope: text("scope").map(str::to_string),
                 esc_blur: flag("esc_blur"),
             };
+            let (mut view_w, mut view_h) = (width.unwrap_or(80), height.unwrap_or(24));
+            if flag("native") {
+                // The popup component supplies the border around the proxy
+                // surface; worker render callbacks expect the inner content box
+                // (matching the host native dialog render area).
+                view_w = view_w.saturating_sub(2).max(1);
+                view_h = view_h.saturating_sub(2).max(1);
+            }
             Some((
                 helix_js::UiRequest::OpenPopup(request),
                 id,
-                (width.unwrap_or(80), height.unwrap_or(24)),
+                (view_w, view_h),
             ))
         }
         "panel" => {
@@ -777,6 +867,22 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
                         view_id: action.get("view_id")?.as_u64()?,
                         chunk: action.get("chunk")?.as_str()?.to_string(),
                     })),
+                    "server_op" => Some(helix_js::UiRequest::ServerOp(helix_js::ServerOpReq {
+                        op: action.get("op")?.as_str()?.to_string(),
+                        arg: action
+                            .get("arg")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    })),
+                    "set_register" => {
+                        Some(helix_js::UiRequest::SetRegister(helix_js::SetRegisterReq {
+                            text: action.get("text")?.as_str()?.to_string(),
+                            register: action
+                                .get("register")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        }))
+                    }
                     "quit" => Some(helix_js::UiRequest::Quit),
                     "reload_plugins" => Some(helix_js::UiRequest::ReloadPlugins),
                     _ => None,
@@ -784,6 +890,47 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// A worker-originated `helix.server.task` submission awaiting host dispatch.
+#[derive(Debug, Clone)]
+pub struct PendingServerTask {
+    pub task_id: u64,
+    pub items: Vec<helix_js::ServerTaskItem>,
+}
+
+fn parse_server_requests(result: &Value) -> (Vec<u64>, Vec<PendingServerTask>) {
+    let mut rows = Vec::new();
+    let mut tasks = Vec::new();
+    let Some(actions) = result.get("actions").and_then(Value::as_array) else {
+        return (rows, tasks);
+    };
+    for action in actions {
+        match action.get("kind").and_then(Value::as_str) {
+            Some("server_rows") => {
+                if let Some(id) = action.get("id").and_then(Value::as_u64) {
+                    rows.push(id);
+                }
+            }
+            Some("server_task") => {
+                let Some(task_id) = action.get("task_id").and_then(Value::as_u64) else {
+                    continue;
+                };
+                let items = action
+                    .get("items")
+                    .cloned()
+                    .and_then(|items| {
+                        serde_json::from_value::<Vec<helix_js::ServerTaskItem>>(items).ok()
+                    })
+                    .unwrap_or_default();
+                if !items.is_empty() {
+                    tasks.push(PendingServerTask { task_id, items });
+                }
+            }
+            _ => {}
+        }
+    }
+    (rows, tasks)
 }
 
 fn parse_providers(
@@ -1058,6 +1205,8 @@ impl ProtocolPluginRuntime {
             pending_keymaps,
             pending_requests: Vec::new(),
             pending_native_commands: Vec::new(),
+            pending_server_rows: Vec::new(),
+            pending_server_tasks: Vec::new(),
             pending_providers: initial_providers,
             known_providers,
             pending_keymap_scopes: initial_scopes,
@@ -1247,6 +1396,7 @@ impl ProtocolPluginRuntime {
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
         self.record_keymap_scopes(&result);
+        self.record_server_requests(&result);
         Ok(parse_actions(&result))
     }
 
@@ -1337,6 +1487,7 @@ impl ProtocolPluginRuntime {
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
         self.pending_requests.extend(parse_actions(&result));
+        self.record_server_requests(&result);
         self.pending_native_commands
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
@@ -1396,6 +1547,7 @@ impl ProtocolPluginRuntime {
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
         self.pending_requests.extend(parse_actions(&result));
+        self.record_server_requests(&result);
         self.pending_native_commands
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
@@ -1522,6 +1674,7 @@ impl ProtocolPluginRuntime {
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
         self.pending_requests.extend(parse_actions(&result));
+        self.record_server_requests(&result);
         self.pending_native_commands
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
@@ -1557,6 +1710,7 @@ impl ProtocolPluginRuntime {
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
         self.pending_requests.extend(parse_actions(&result));
+        self.record_server_requests(&result);
         self.pending_native_commands
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
@@ -1600,6 +1754,7 @@ impl ProtocolPluginRuntime {
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
         self.pending_requests.extend(parse_actions(&result));
+        self.record_server_requests(&result);
         self.pending_native_commands
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
@@ -1661,6 +1816,7 @@ impl ProtocolPluginRuntime {
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
         self.pending_requests.extend(parse_actions(&result));
+        self.record_server_requests(&result);
         self.pending_native_commands
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
@@ -1670,6 +1826,93 @@ impl ProtocolPluginRuntime {
             self.pending_patches.push(batch);
         }
         Ok(result)
+    }
+
+    fn record_server_requests(&mut self, result: &Value) {
+        let (rows, tasks) = parse_server_requests(result);
+        self.pending_server_rows.extend(rows);
+        self.pending_server_tasks.extend(tasks);
+    }
+
+    pub fn take_pending_server_rows(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.pending_server_rows)
+    }
+
+    pub fn take_pending_server_tasks(&mut self) -> Vec<PendingServerTask> {
+        std::mem::take(&mut self.pending_server_tasks)
+    }
+
+    fn record_common_result(&mut self, result: &Value) {
+        if result.get("commands").is_some() {
+            self.commands = parse_commands(result);
+        }
+        self.events = parse_events(result).into_iter().collect();
+        self.update_statusline_flag(result);
+        self.pending_keymaps
+            .extend(parse_keymaps(&self.name, result));
+        self.pending_surfaces.extend(parse_surfaces(result));
+        self.pending_requests.extend(parse_actions(result));
+        self.record_server_requests(result);
+        self.pending_native_commands
+            .extend(parse_native_commands(result));
+        self.record_providers(result);
+        self.record_keymap_scopes(result);
+    }
+
+    fn refresh_all_surfaces(&mut self, timeout: Duration) {
+        let mut ids: Vec<u64> = self.surface_viewports.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            self.refresh_surface(id, timeout);
+        }
+    }
+
+    /// Deliver host-computed rows to a pending `helix.server.rows` callback.
+    pub fn deliver_server_rows(
+        &mut self,
+        request_id: u64,
+        rows: Vec<helix_js::ServerRow>,
+        timeout: Duration,
+    ) -> Result<(), RpcError> {
+        let rows: Vec<Value> = rows
+            .into_iter()
+            .filter_map(|row| serde_json::to_value(row).ok())
+            .collect();
+        let response = self.worker.request(
+            helix_protocol::HostCall::ServerRowsResult { request_id, rows },
+            timeout,
+        );
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        self.record_common_result(&result);
+        self.refresh_all_surfaces(timeout);
+        Ok(())
+    }
+
+    /// Forward one server task event to the worker's task callback.
+    pub fn deliver_server_task_event(
+        &mut self,
+        event: helix_js::ServerTaskEvent,
+        timeout: Duration,
+    ) -> Result<(), RpcError> {
+        let event = serde_json::to_value(event).map_err(|error| {
+            RpcError::new(
+                ErrorCode::Internal,
+                format!("encode server task event: {error}"),
+            )
+        })?;
+        let response = self
+            .worker
+            .request(helix_protocol::HostCall::ServerTaskEvent { event }, timeout);
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        self.record_common_result(&result);
+        self.refresh_all_surfaces(timeout);
+        Ok(())
     }
 
     pub fn take_pending_requests(&mut self) -> Vec<helix_js::UiRequest> {

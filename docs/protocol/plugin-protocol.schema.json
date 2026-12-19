@@ -507,6 +507,49 @@
           "type": "object"
         },
         {
+          "description": "Deliver host-computed rows for a worker `helix.server.rows` request.",
+          "properties": {
+            "method": {
+              "enum": [
+                "server_rows_result"
+              ],
+              "type": "string"
+            },
+            "request_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "rows": {
+              "items": true,
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "request_id",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Forward one background server-manager task event into the worker.",
+          "properties": {
+            "event": true,
+            "method": {
+              "enum": [
+                "server_task_event"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
           "description": "v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。",
           "properties": {
             "focus": {
@@ -921,6 +964,49 @@
           "required": [
             "method",
             "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deliver host-computed rows for a worker `helix.server.rows` request.",
+          "properties": {
+            "method": {
+              "enum": [
+                "server_rows_result"
+              ],
+              "type": "string"
+            },
+            "request_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "rows": {
+              "items": true,
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "request_id",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Forward one background server-manager task event into the worker.",
+          "properties": {
+            "event": true,
+            "method": {
+              "enum": [
+                "server_task_event"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "method"
           ],
           "type": "object"
         },

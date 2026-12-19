@@ -1731,6 +1731,12 @@ pub fn render_popup(
     height: u16,
     focus: Option<&str>,
 ) -> Result<Content> {
+    // Native dialogs (`helix.dialog.panel/select/...`) own their renderer in
+    // the JS host; isolated protocol workers surface them through the same
+    // `render_popup` entry as script-rendered popups.
+    if let Some(content) = crate::dialog::native_dialog_content(st, id, (width, height)) {
+        return Ok(content);
+    }
     // 上一次 render 忘调 `done()` / 画完又返回别的内容 ⇒ 脏 op 不能跨帧
     crate::draw::reset_in(st);
     crate::state::with_engine_in(st, |engine| {

@@ -85,6 +85,12 @@ impl PluginWorker {
             }
             HostCall::PromptRender { state } => (self.handle_prompt_render(id, state), false),
             HostCall::PickerRender { state } => (self.handle_picker_render(id, state), false),
+            HostCall::ServerRowsResult { request_id, rows } => {
+                (self.handle_server_rows_result(id, request_id, rows), false)
+            }
+            HostCall::ServerTaskEvent { event } => {
+                (self.handle_server_task_event(id, event), false)
+            }
             HostCall::RenderSurface {
                 surface_id,
                 width,
@@ -263,7 +269,8 @@ impl PluginWorker {
                     "keep_pane_mode": req.keep_pane_mode,
                     "delegate_unhandled": req.delegate_unhandled,
                     "size_pct": req.size_pct.map(|(w, h)| json!([w, h])),
-                    "native": req.native,
+                    "native": req.native
+                        || helix_js::is_native_dialog_in(self.host.state(), req.id),
                     "scope": req.scope,
                     "esc_blur": req.esc_blur,
                 })),
@@ -361,6 +368,25 @@ impl PluginWorker {
                         "rows": req.rows,
                     }));
                 }
+                helix_js::UiRequest::ServerOp(req) => actions.push(json!({
+                    "kind": "server_op",
+                    "op": req.op,
+                    "arg": req.arg,
+                })),
+                helix_js::UiRequest::SetRegister(req) => actions.push(json!({
+                    "kind": "set_register",
+                    "text": req.text,
+                    "register": req.register,
+                })),
+                helix_js::UiRequest::ServerListRows(req) => actions.push(json!({
+                    "kind": "server_rows",
+                    "id": req.id,
+                })),
+                helix_js::UiRequest::ServerTask(req) => actions.push(json!({
+                    "kind": "server_task",
+                    "task_id": req.task_id,
+                    "items": req.items,
+                })),
                 helix_js::UiRequest::Quit => actions.push(json!({ "kind": "quit" })),
                 helix_js::UiRequest::ReloadPlugins => {
                     actions.push(json!({ "kind": "reload_plugins" }))
@@ -422,6 +448,85 @@ impl PluginWorker {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
+    }
+
+    fn handle_server_rows_result(
+        &mut self,
+        id: RequestId,
+        request_id: u64,
+        rows: Vec<Value>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let rows: Vec<helix_js::ServerRow> = rows
+            .into_iter()
+            .filter_map(|value| serde_json::from_value(value).ok())
+            .collect();
+        if let Err(error) = helix_js::server_rows::deliver_in(self.host.state(), request_id, rows) {
+            return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
+        }
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "messages": messages,
+                "commands": self.commands_json(),
+                "events": self.events_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
+                "statusline": self.statusline_registered(),
+            }),
+        )
+    }
+
+    fn handle_server_task_event(&mut self, id: RequestId, event: Value) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let event: helix_js::ServerTaskEvent = match serde_json::from_value(event) {
+            Ok(event) => event,
+            Err(error) => {
+                return Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::InvalidParams,
+                        format!("invalid server task event: {error}"),
+                    ),
+                )
+            }
+        };
+        if let Err(error) = helix_js::server_tasks::deliver_event_in(self.host.state(), event) {
+            return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
+        }
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "messages": messages,
+                "commands": self.commands_json(),
+                "events": self.events_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
+                "statusline": self.statusline_registered(),
+            }),
+        )
     }
 
     fn handle_render_surface(
@@ -938,6 +1043,45 @@ impl PluginWorker {
             );
         }
         let ctx = empty_command_context();
+        // Native dialogs (`helix.dialog.*`) render and dispatch keys inside the
+        // worker; forward the key before generic popup routing.
+        let native_key = helix_js::PluginKey {
+            name: event.key.clone(),
+            shift: event.shift,
+            ctrl: event.ctrl,
+            alt: event.alt,
+        };
+        match helix_js::native_dialog_input_outcome_in(
+            self.host.state(),
+            event.surface_id,
+            &native_key,
+        ) {
+            Ok(Some(outcome)) => {
+                self.settle_async_promises();
+                let messages = take_messages_in(self.host.state());
+                let (keymaps, surfaces, actions) = self.take_ui_effects();
+                return Response::ok(
+                    id,
+                    json!({
+                        "ok": true,
+                        "messages": messages,
+                        "commands": self.commands_json(),
+                        "events": self.events_json(),
+                        "keymaps": keymaps,
+                        "surfaces": surfaces,
+                        "actions": actions,
+                        "providers": self.providers_json(),
+                        "keymap_scopes": self.keymap_scopes_json(),
+                        "statusline": self.statusline_registered(),
+                        "outcome": outcome,
+                    }),
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                return Response::err(id, RpcError::new(ErrorCode::ScriptError, error));
+            }
+        }
         // Real popup/panel surfaces registered in the worker route keys through
         // popup_key / node callbacks instead of the generic component-event hook.
         if helix_js::popup_exists_in(self.host.state(), event.surface_id) {

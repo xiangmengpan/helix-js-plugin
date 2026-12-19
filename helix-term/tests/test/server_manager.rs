@@ -417,6 +417,98 @@ async fn server_arsenal_task_install_background_file_source() -> anyhow::Result<
     Ok(())
 }
 
+// Arsenal 契约运行时冒烟：同一插件经 manifest `contract: true` 在协议 worker
+// 中打开原生 dialog.panel/select（渲染/按键/搜索/动作菜单），并通过
+// `helix.server.rows` / `helix.server.task` 桥拿到真实行并完成一次假源安装。
+#[tokio::test(flavor = "multi_thread")]
+async fn server_arsenal_contract_runtime_smoke() -> anyhow::Result<()> {
+    let _sm_guard = SERVER_MANAGER_TEST_LOCK.lock().await;
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "x\n")?;
+    let _sm = sm_env(dir.path());
+
+    let rel_dir = dir.path().join("rel").join("1.0.0");
+    write_fake_tar_gz(&rel_dir.join("demo.tar.gz"), "demo-bin", "1.0.0")?;
+    let cfg = dir.path().join("sm-config.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "[server-manager]\n\n[server-manager.registry.demo-bin]\nurl = \"file://{}/rel/{{version}}/demo.tar.gz\"\nversion = \"1.0.0\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"demo\"]\ndescription = \"Fake demo tool\"\nhomepage = \"https://example.invalid/demo\"\n",
+            js_path(dir.path()),
+            fixture_bin("demo-bin")
+        ),
+    )?;
+    let _sm_cfg = EnvGuard::new("SM_SERVER_CONFIG", cfg.to_string_lossy().into_owned());
+
+    let plugin_dir = dir.path().join("arsenal-contract");
+    std::fs::create_dir_all(&plugin_dir)?;
+    std::fs::copy(
+        repo_plugin("arsenal/plugin.js"),
+        plugin_dir.join("plugin.js"),
+    )?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"arsenal","version":"3.0","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{"process":true},"contract":true}"#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    let popup_type = std::any::type_name::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>();
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    pump(&mut app, ":arsenal<ret>").await?;
+    let text = wait_until_rows(&mut app, "<down>", "rust-analyzer", 1, "合同行").await?;
+    assert!(
+        text.contains("arsenal") && text.contains("Enter actions") && text.contains("i install"),
+        "契约主窗应渲染标题/行/footer: {text:?}"
+    );
+    assert!(
+        app.compositor.has_component(popup_type),
+        "契约主窗应仍是 popup 代理层"
+    );
+
+    // `/` 搜索（原生 panel 搜索态）→ demo-bin 可见
+    pump(&mut app, "/demo").await?;
+    let filtered = arsenal_text(&mut app);
+    assert!(
+        filtered.contains("demo-bin"),
+        "契约路径 / 搜索应过滤出 demo-bin: {filtered:?}"
+    );
+
+    // Enter 开原生 select 动作菜单 → install → 后台任务经协议桥执行 → 行 ✓
+    pump(&mut app, "<ret>").await?;
+    pump(&mut app, "<ret>").await?;
+    let text = wait_until_rows(&mut app, "<down>", "✓ 1.0.0", 1, "合同安装").await?;
+    assert!(
+        text.contains("✓ 1.0.0"),
+        "契约任务桥安装后行应显示 ✓ 1.0.0: {text:?}"
+    );
+    let managed_bin = dir.path().join("managed").join("bin");
+    assert!(
+        managed_bin.join(fixture_bin("demo-bin")).exists(),
+        "后台安装应落盘受管 bin"
+    );
+
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, "<esc>").await?;
+    assert!(
+        !app.compositor.has_component(popup_type),
+        "Esc+Esc 应关闭契约主窗"
+    );
+    pump(&mut app, ":server status<ret>").await?;
+    let (status, _) = app.session.editor.get_status().unwrap();
+    assert!(
+        status.as_ref().contains("受管/"),
+        "关闭后 :server status 正常, got: {status}"
+    );
+    Ok(())
+}
+
 // ────────────────────────── arsenal M3 冒烟本地辅助（渲染到 buffer 读面板文本） ──────────────────────────
 
 use helix_term::application::Application;
@@ -430,7 +522,7 @@ use crossterm::event::{Event, KeyEvent};
 
 /// 全宽拼接当前 compositor 渲染文本(浮层居中,64 列切片不再适用;contains 断言跨全行)
 fn arsenal_text(app: &mut Application) -> String {
-    render_rows(app, helix_view::graphics::Rect::new(0, 0, 120, 40))
+    render_rows(app, helix_view::graphics::Rect::new(0, 0, 120, 150))
         .iter()
         .map(|r| r.trim_end().to_string())
         .collect::<Vec<_>>()

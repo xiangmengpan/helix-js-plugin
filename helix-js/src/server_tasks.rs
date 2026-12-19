@@ -90,71 +90,85 @@ pub fn drain_events() -> Vec<ServerTaskEvent> {
     crate::host::with_host_ref_or_init(|h| drain_events_in(h.state()))
 }
 
+/// 显式会话版本：把一条任务事件投递给对应 task_id 的 JS 回调。
+pub fn deliver_event_in(st: &HostState, ev: ServerTaskEvent) -> Result<()> {
+    let task_id = ev.task_id;
+    crate::state::with_engine_in(st, |engine| -> Result<()> {
+        let cb = with_callbacks_in(st, |m| m.get(&task_id).cloned());
+        let Some(cb) = cb else {
+            // 无回调(未知 task_id / 已由别的宿主处理)⇒ 静默跳过。
+            return Ok(());
+        };
+        let func = cb
+            .as_callable()
+            .and_then(JsFunction::from_object)
+            .ok_or_else(|| anyhow!("server task {task_id} callback not callable"))?;
+        let obj = ObjectInitializer::new(engine)
+            .property(
+                JsString::from("task_id"),
+                JsValue::from(ev.task_id),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("seq"),
+                JsValue::from(ev.seq),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("name"),
+                JsValue::from(JsString::from(ev.name.clone())),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("kind"),
+                JsValue::from(JsString::from(ev.kind.clone())),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("msg"),
+                ev.msg
+                    .as_ref()
+                    .map(|m| JsValue::from(JsString::from(m.clone())))
+                    .unwrap_or(JsValue::null()),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("bytes"),
+                ev.bytes.map(JsValue::from).unwrap_or(JsValue::null()),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("total"),
+                ev.total.map(JsValue::from).unwrap_or(JsValue::null()),
+                Attribute::all(),
+            )
+            .build();
+        let _: JsValue = crate::permissions::with_callback_owner(
+            st,
+            &crate::permissions::CbKey::server_task(task_id),
+            || func.call(&JsValue::undefined(), &[JsValue::from(obj)], engine),
+        )
+        .map_err(|e| anyhow!("server task {task_id} callback failed: {e}"))?;
+        Ok(())
+    })
+}
+
 /// 显式会话版本：把待处理任务事件投递到对应 task_id 的 JS 回调。
 pub fn resolve_events_in(st: &HostState) -> Result<()> {
     let events = drain_events_in(st);
     for ev in events {
-        let task_id = ev.task_id;
-        crate::state::with_engine_in(st, |engine| -> Result<()> {
-            let cb = with_callbacks_in(st, |m| m.get(&task_id).cloned());
-            let Some(cb) = cb else {
-                // 无回调(未知 task_id / 已由别的宿主处理)⇒ 静默跳过。
-                return Ok(());
-            };
-            let func = cb
-                .as_callable()
-                .and_then(JsFunction::from_object)
-                .ok_or_else(|| anyhow!("server task {task_id} callback not callable"))?;
-            let obj = ObjectInitializer::new(engine)
-                .property(
-                    JsString::from("task_id"),
-                    JsValue::from(ev.task_id),
-                    Attribute::all(),
-                )
-                .property(
-                    JsString::from("seq"),
-                    JsValue::from(ev.seq),
-                    Attribute::all(),
-                )
-                .property(
-                    JsString::from("name"),
-                    JsValue::from(JsString::from(ev.name.clone())),
-                    Attribute::all(),
-                )
-                .property(
-                    JsString::from("kind"),
-                    JsValue::from(JsString::from(ev.kind.clone())),
-                    Attribute::all(),
-                )
-                .property(
-                    JsString::from("msg"),
-                    ev.msg
-                        .as_ref()
-                        .map(|m| JsValue::from(JsString::from(m.clone())))
-                        .unwrap_or(JsValue::null()),
-                    Attribute::all(),
-                )
-                .property(
-                    JsString::from("bytes"),
-                    ev.bytes.map(JsValue::from).unwrap_or(JsValue::null()),
-                    Attribute::all(),
-                )
-                .property(
-                    JsString::from("total"),
-                    ev.total.map(JsValue::from).unwrap_or(JsValue::null()),
-                    Attribute::all(),
-                )
-                .build();
-            let _: JsValue = crate::permissions::with_callback_owner(
-                st,
-                &crate::permissions::CbKey::server_task(task_id),
-                || func.call(&JsValue::undefined(), &[JsValue::from(obj)], engine),
-            )
-            .map_err(|e| anyhow!("server task {task_id} callback failed: {e}"))?;
-            Ok(())
-        })?;
+        deliver_event_in(st, ev)?;
     }
     Ok(())
+}
+
+/// Create a task event channel whose wake hook triggers the host redraw hook.
+/// Used by the protocol bridge to forward events into a worker.
+pub fn open_task_channel_in(
+    st: &HostState,
+) -> (TaskEventSender, std::sync::mpsc::Receiver<ServerTaskEvent>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    (wake_sender(tx, st.term_wake.clone()), rx)
 }
 
 /// 把全部待处理任务事件投递到对应 task_id 的 JS 回调。

@@ -93,6 +93,13 @@ export type HostCall = {
   method: "picker_render";
   state: any;
 } | {
+  method: "server_rows_result";
+  request_id: number;
+  rows: any[];
+} | {
+  event: any;
+  method: "server_task_event";
+} | {
   focus?: string | null;
   height: number;
   method: "render_surface";
@@ -165,6 +172,13 @@ export type HostRequest = {
 } | {
   method: "picker_render";
   state: any;
+} | {
+  method: "server_rows_result";
+  request_id: number;
+  rows: any[];
+} | {
+  event: any;
+  method: "server_task_event";
 } | {
   focus?: string | null;
   height: number;

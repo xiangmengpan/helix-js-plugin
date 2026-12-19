@@ -59,7 +59,10 @@ pub mod setup;
 pub mod watch;
 
 pub use commands::*;
-pub use dialog::{native_dialog_content, native_dialog_ids, native_dialog_key, DialogKey};
+pub use dialog::{
+    is_native_dialog_in, native_dialog_content, native_dialog_ids, native_dialog_input_outcome_in,
+    native_dialog_key, DialogKey,
+};
 pub use icons::*;
 pub use input::{
     dispatch_input_key, dispatch_input_paste, input_edit, with_input_states, InputState,

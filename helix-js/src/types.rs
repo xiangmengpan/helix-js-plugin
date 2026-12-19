@@ -1,5 +1,5 @@
 use boa_engine::JsValue;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::draw::{BorderKind, DrawOp};
 use crate::picker::RowSpec;
@@ -737,7 +737,7 @@ impl UiRequest {
 }
 
 /// server manager 一行(term → JS 回传)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerRow {
     pub name: String,
     /// "lsp" | "dap" | "linter" | "formatter"
@@ -765,7 +765,7 @@ pub struct ServerRow {
 }
 
 /// 后台任务的一项(JS → term):op 为 server_manager 任务名(install/update/remove/unmanage),name 为配方名
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerTaskItem {
     pub op: String,
     pub name: String,
@@ -773,7 +773,7 @@ pub struct ServerTaskItem {
 }
 
 /// 后台任务事件(term → JS;helix.server.task 回调收到单对象 {task_id, seq, name, kind, msg, bytes, total})
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerTaskEvent {
     /// JS 分配的 taskId(见 JS API)
     pub task_id: u64,

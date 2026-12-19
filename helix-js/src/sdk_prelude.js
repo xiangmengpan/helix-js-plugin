@@ -182,6 +182,18 @@ function definePlugin(spec) {
     },
     echo: (text) => helix.echo(String(text ?? "")),
     el: (type, children, props) => helix.el(type, children, props),
+    dialog: {
+      panel: (opts) => helix.dialog.panel(opts),
+      select: (opts) => helix.dialog.select(opts),
+    },
+    server: {
+      rows: (cb) => helix.server.rows(cb),
+      task: (items, cb) => helix.server.task(items, cb),
+      doctor: (name) => helix.server.doctor(String(name)),
+      log: (name) => helix.server.log(String(name)),
+    },
+    popupExists: (id) => (helix.popup_exists ? helix.popup_exists(id) : true),
+    setRegister: (text, register) => helix.set_register(String(text), register),
     openPopup: (callbacks) => helix.open_popup(callbacks),
     paneList() {
       return helix.pane && helix.pane.list ? helix.pane.list() : [];

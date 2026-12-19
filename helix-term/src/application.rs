@@ -1631,6 +1631,7 @@ impl Application {
                 }
             }
         }
+        self.pump_protocol_server_bridges();
         let has_plugins =
             crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
                 !plugins.runtimes.is_empty()
@@ -1776,6 +1777,69 @@ impl Application {
                 plugins.retry_patches.extend(retry);
             });
             helix_event::request_redraw();
+        }
+    }
+
+    /// Bridge worker `helix.server.rows/task` requests to the host server manager
+    /// and forward background task events back into the owning worker.
+    fn pump_protocol_server_bridges(&mut self) {
+        let timeout = std::time::Duration::from_millis(500);
+        crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+            plugins.drain_server_task_events(timeout)
+        });
+        let tasks =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                plugins.take_pending_server_tasks()
+            });
+        if !tasks.is_empty() {
+            let host_state = self
+                .session
+                .js_host
+                .as_deref()
+                .map(|host| host.state_rc().clone());
+            if let Some(st) = host_state {
+                for (plugin_name, task) in tasks {
+                    let (sender, receiver) = helix_js::server_tasks::open_task_channel_in(&st);
+                    crate::plugin_protocol::with_protocol_plugins(
+                        &self.session.editor,
+                        |plugins| {
+                            plugins.register_server_task_receiver(
+                                plugin_name.clone(),
+                                task.task_id,
+                                receiver,
+                            );
+                        },
+                    );
+                    let mapped: Vec<(String, String, Option<String>)> = task
+                        .items
+                        .into_iter()
+                        .map(|item| (item.op, item.name, item.version))
+                        .collect();
+                    crate::commands::server_tasks::submit(task.task_id, mapped, sender);
+                }
+            }
+        }
+        let rows_requests =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                plugins.take_pending_server_rows()
+            });
+        if !rows_requests.is_empty() {
+            let rows = crate::server_manager::server_rows();
+            for (plugin_name, request_id) in rows_requests {
+                let outcome = crate::plugin_protocol::with_protocol_plugins(
+                    &self.session.editor,
+                    |plugins| {
+                        plugins.deliver_server_rows(&plugin_name, request_id, rows.clone(), timeout)
+                    },
+                );
+                if let Some(Err(error)) = outcome {
+                    log::warn!(
+                        "protocol server rows for '{plugin_name}' failed: {:?}: {}",
+                        error.code,
+                        error.message
+                    );
+                }
+            }
         }
     }
 

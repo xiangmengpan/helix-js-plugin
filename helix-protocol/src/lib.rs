@@ -344,6 +344,15 @@ pub enum HostCall {
     PickerRender {
         state: Value,
     },
+    /// Deliver host-computed rows for a worker `helix.server.rows` request.
+    ServerRowsResult {
+        request_id: u64,
+        rows: Vec<Value>,
+    },
+    /// Forward one background server-manager task event into the worker.
+    ServerTaskEvent {
+        event: Value,
+    },
     /// v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。
     RenderSurface {
         surface_id: u64,
@@ -643,6 +652,13 @@ mod tests {
             },
             HostCall::PickerRender {
                 state: serde_json::json!({"title": "files", "rows": [["a.rs"]], "width": 80, "height": 24}),
+            },
+            HostCall::ServerRowsResult {
+                request_id: 4,
+                rows: vec![serde_json::json!({"name": "demo", "kind": "lsp"})],
+            },
+            HostCall::ServerTaskEvent {
+                event: serde_json::json!({"task_id": 9, "seq": 0, "name": "demo", "kind": "progress"}),
             },
             HostCall::RenderSurface {
                 surface_id: 12,
