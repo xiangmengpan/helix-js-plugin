@@ -12,6 +12,8 @@
 //! 设计约束:**这一层不实现 `Component`**,也不写 `if 是面板 / 是弹窗` —— 差异一律由
 //! `SurfaceOpts` 或调用方显式传入。这样加第四个 JS 组件时,复制的是"调用顺序",不是 200 行。
 
+use std::collections::{HashMap, VecDeque};
+
 use helix_view::graphics::Rect;
 use helix_view::input::{KeyEvent, MouseEvent, MouseEventKind};
 
@@ -25,6 +27,54 @@ use helix_js::{CommandContext, PluginKey, StyledLine};
 use helix_protocol::{UiInputEvent, UiPatchBatch};
 use helix_view::theme::Theme;
 use tui::buffer::Buffer as Surface;
+
+/// 会话级 JS 表面命中矩形派生缓存：挂在 `Editor` 扩展槽里；按 `(surface cache_id,
+/// render revision)` 以有界 LRU（64 项）保存从最近渲染树/代理表面派生的 hit map，
+/// 组件只持 cache id 与内容 revision，不保存命中表。
+#[derive(Default)]
+pub(crate) struct JsHitMapCache {
+    next_id: u64,
+    entries: HashMap<u64, (u64, Vec<(String, Rect)>)>,
+    order: VecDeque<u64>,
+}
+
+const MAX_CACHED_SURFACES: usize = 64;
+
+impl JsHitMapCache {
+    fn alloc_id(&mut self) -> u64 {
+        self.next_id = self.next_id.saturating_add(1).max(1);
+        self.next_id
+    }
+
+    fn touch(&mut self, id: u64) {
+        if let Some(pos) = self.order.iter().position(|&old| old == id) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(id);
+        while self.order.len() > MAX_CACHED_SURFACES {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+    }
+
+    fn get(&mut self, id: u64, revision: u64) -> Option<Vec<(String, Rect)>> {
+        let map = self
+            .entries
+            .get(&id)
+            .filter(|(cached_revision, _)| *cached_revision == revision)
+            .map(|(_, map)| map.clone());
+        if map.is_some() {
+            self.touch(id);
+        }
+        map
+    }
+
+    fn put(&mut self, id: u64, revision: u64, map: Vec<(String, Rect)>) {
+        self.touch(id);
+        self.entries.insert(id, (revision, map));
+    }
+}
 
 /// 共享层的运行时差异(由容器提供,避免在这里写类型判断)。
 #[derive(Clone, Copy)]
@@ -64,10 +114,12 @@ pub(crate) struct JsSurface {
     pub lines: Vec<StyledLine>,
     /// 最近一次 render 的组件树（鼠标命中用；行 API / draw ops ⇒ None）
     tree: Option<helix_js::CompNode>,
-    /// `tree` 的命中矩形（懒计算；render 后置 None，首次鼠标事件才建表）
-    hit_map: Option<Vec<(String, Rect)>>,
     /// 最近一次布局的 viewport（命中坐标空间）
     viewport: (u16, u16),
+    /// 渲染内容/尺寸每次变化递增，用于使会话 hit map 缓存失效。
+    render_revision: u64,
+    /// 会话级 hit map 缓存 id（见 `JsHitMapCache`）；组件不保存命中表。
+    hit_cache_id: u64,
     /// 悬停节点去重（Moved 每帧都来，避免重复派发 component-event）
     last_hover: Option<String>,
     /// 脏格 diff 渲染器(只重绘变化格)
@@ -85,8 +137,9 @@ impl JsSurface {
             focusables: Vec::new(),
             lines: Vec::new(),
             tree: None,
-            hit_map: None,
             viewport: (0, 0),
+            render_revision: 0,
+            hit_cache_id: 0,
             last_hover: None,
             diff: Default::default(),
             proxy: None,
@@ -146,6 +199,7 @@ impl JsSurface {
         let Some(proxy) = self.proxy.as_mut() else {
             return;
         };
+        self.render_revision = self.render_revision.wrapping_add(1);
         let lines = if viewport.0 == 0 || viewport.1 == 0 {
             // Before layout the surface viewport is unknown; keep lines empty so
             // required_size refreshes with the real viewport instead of caching a
@@ -156,7 +210,6 @@ impl JsSurface {
             proxy.refresh(viewport).to_vec()
         };
         self.tree = None;
-        self.hit_map = None;
         self.last_hover = None;
         if opts.collect_focusables {
             self.focusables = proxy.focusable_keys();
@@ -227,6 +280,7 @@ impl JsSurface {
         viewport: (u16, u16),
         opts: SurfaceOpts,
     ) {
+        self.render_revision = self.render_revision.wrapping_add(1);
         match rendered {
             Ok(content) => {
                 self.viewport = viewport;
@@ -234,7 +288,6 @@ impl JsSurface {
                     helix_js::Content::Tree(node) => Some(node.clone()),
                     _ => None,
                 };
-                self.hit_map = None;
                 // 重新渲染后旧 hover 可能指向已消失/换位的节点
                 self.last_hover = None;
                 if opts.collect_focusables {
@@ -260,7 +313,6 @@ impl JsSurface {
             }
             Err(err) => {
                 self.tree = None;
-                self.hit_map = None;
                 self.last_hover = None;
                 self.lines = vec![opts.error_line(&err)];
             }
@@ -273,7 +325,13 @@ impl JsSurface {
     }
 
     /// 屏幕坐标 → 本 surface 内的命中节点 id（无树/越界 ⇒ `None`）。
-    pub fn hit_test_screen(&mut self, area: Rect, column: u16, row: u16) -> Option<String> {
+    pub fn hit_test_screen(
+        &mut self,
+        area: Rect,
+        column: u16,
+        row: u16,
+        cx: &mut Context,
+    ) -> Option<String> {
         if column < area.x
             || row < area.y
             || column >= area.x.saturating_add(area.width)
@@ -281,19 +339,33 @@ impl JsSurface {
         {
             return None;
         }
-        if self.hit_map.is_none() {
-            let map = if let Some(proxy) = &self.proxy {
-                proxy.hit_map(self.viewport)
-            } else {
-                self.tree
-                    .as_ref()
-                    .map(|node| comp_layout::hit_map(node, self.viewport))
-                    .unwrap_or_default()
-            };
-            self.hit_map = Some(map);
+        if self.hit_cache_id == 0 {
+            self.hit_cache_id = cx
+                .editor
+                .with_extension::<JsHitMapCache, _>(|cache| cache.alloc_id());
         }
+        let cached = cx.editor.with_extension::<JsHitMapCache, _>(|cache| {
+            cache.get(self.hit_cache_id, self.render_revision)
+        });
+        let map = match cached {
+            Some(map) => map,
+            None => {
+                let map = if let Some(proxy) = &self.proxy {
+                    proxy.hit_map(self.viewport)
+                } else {
+                    self.tree
+                        .as_ref()
+                        .map(|node| comp_layout::hit_map(node, self.viewport))
+                        .unwrap_or_default()
+                };
+                cx.editor.with_extension::<JsHitMapCache, _>(|cache| {
+                    cache.put(self.hit_cache_id, self.render_revision, map.clone())
+                });
+                map
+            }
+        };
         comp_layout::hit_map_at(
-            self.hit_map.as_deref().unwrap_or_default(),
+            &map,
             column.saturating_sub(area.x),
             row.saturating_sub(area.y),
         )
@@ -327,7 +399,7 @@ impl JsSurface {
         match mouse.kind {
             MouseEventKind::Down(_) => {
                 if self.proxy.is_some() {
-                    if let Some(id) = self.hit_test_screen(area, mouse.column, mouse.row) {
+                    if let Some(id) = self.hit_test_screen(area, mouse.column, mouse.row, cx) {
                         if self.focusables.contains(&id) {
                             self.focus = Some(id.clone());
                             let event = UiInputEvent {
@@ -349,7 +421,7 @@ impl JsSurface {
                 if cx.js_emit_component_event(self.id, "click", x, y) {
                     return Some(EventResult::Consumed(None));
                 }
-                let id = self.hit_test_screen(area, mouse.column, mouse.row)?;
+                let id = self.hit_test_screen(area, mouse.column, mouse.row, cx)?;
                 // 只有可聚焦节点（button/input）能 onPress；Text 的 id 不派发。
                 if !self.focusables.contains(&id) {
                     return Some(EventResult::Consumed(None));
@@ -368,7 +440,7 @@ impl JsSurface {
                 }
             }
             MouseEventKind::Moved => {
-                let id = self.hit_test_screen(area, mouse.column, mouse.row);
+                let id = self.hit_test_screen(area, mouse.column, mouse.row, cx);
                 if id != self.last_hover {
                     self.last_hover = id;
                     let _ = cx.js_emit_component_event(self.id, "hover", x, y);
@@ -636,6 +708,31 @@ fn drain_light(cx: &mut Context) {
 mod tests {
     use super::*;
     use helix_protocol::{diff_frame, UiNode, UiNodeKind};
+
+    #[test]
+    fn hit_map_cache_keys_revision_and_evicts_lru() {
+        let mut cache = JsHitMapCache::default();
+        let first = cache.alloc_id();
+        assert!(cache.get(first, 1).is_none());
+        cache.put(first, 1, vec![("a".into(), Rect::new(0, 0, 1, 1))]);
+        assert!(cache.get(first, 1).is_some());
+        assert!(cache.get(first, 2).is_none());
+
+        let others: Vec<u64> = (0..MAX_CACHED_SURFACES - 1)
+            .map(|_| {
+                let id = cache.alloc_id();
+                cache.put(id, 1, Vec::new());
+                id
+            })
+            .collect();
+        assert!(cache.get(first, 1).is_some());
+        let newest = cache.alloc_id();
+        cache.put(newest, 1, Vec::new());
+        assert_eq!(cache.entries.len(), MAX_CACHED_SURFACES);
+        assert!(cache.entries.contains_key(&first));
+        assert!(!cache.entries.contains_key(&others[0]));
+        assert!(cache.entries.contains_key(&newest));
+    }
 
     fn opts() -> SurfaceOpts {
         SurfaceOpts {
