@@ -772,7 +772,10 @@ async fn picker_ui_opens() -> anyhow::Result<()> {
         .get_status()
         .map(|(s, _)| s.clone())
         .unwrap_or_default();
-    assert!(d.contains("renderer=on"), "插件渲染器应已注册,实得 {d}");
+    assert!(
+        d.contains("renderer=off"),
+        "默认走核心渲染,不应注册插件渲染器,实得 {d}"
+    );
     assert!(d.contains("opens=1"), "应开过一次,实得 {d}");
     assert!(
         d.contains("sources=") && d.contains("files"),

@@ -262,6 +262,14 @@ async fn picker_ui_draws_with_draw_api() -> anyhow::Result<()> {
     assert!(plugin.is_file(), "仓库里应有 {}", plugin.display());
 
     let mut app = AppBuilder::new().build()?;
+    // 默认核心渲染；这里显式启用插件渲染器，保留 helix.draw.* 真实表面回归。
+    let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
+        root.join("plugins/picker/plugin.json"),
+    )?)?;
+    if let Some(host) = app.session.js_host.as_deref() {
+        host.seed_config_schema("picker", &manifest["contributes"]["settings"].to_string());
+        host.cache_plugin_overrides(r#"{"picker":{"renderer":"plugin"}}"#);
+    }
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
 
     let picker_type = std::any::type_name::<Overlay<Picker<PickerRow, ()>>>();
