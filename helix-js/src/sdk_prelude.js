@@ -79,6 +79,36 @@ function definePlugin(spec) {
       dir: (expanded) => helix.icons.dir(expanded),
       diagnostic: (severity) => helix.icons.diagnostic(severity),
     },
+    echo: (text) => helix.echo(String(text ?? "")),
+    openFile: (path, options) => helix.open_file(String(path), options || {}),
+    closePanel: (id) => {
+      if (helix.close_panel) helix.close_panel(id);
+    },
+    closePopup: (id) => {
+      if (helix.close_popup) helix.close_popup(id);
+    },
+    focusEditor: () => {
+      if (helix.pane && helix.pane.focus) helix.pane.focus(0);
+    },
+    pluginsDir: () => (helix.plugins_dir ? helix.plugins_dir() : null),
+    config: () => (helix.get_config ? helix.get_config(spec.name) || {} : {}),
+    commandArgs: () => (helix.command_args ? helix.command_args() : []),
+    runCommand: (name, ctx) => helix.run_command(String(name), ctx),
+    textWidth: (text) =>
+      helix.text && helix.text.width ? helix.text.width(String(text)) : String(text).length,
+    defer: (fn, ms) => (helix.defer ? helix.defer(fn, ms) : null),
+    cancelDefer: (id) => {
+      if (helix.cancel_defer) helix.cancel_defer(id);
+    },
+    fuzzy: {
+      session: (items) => helix.fuzzy.session(items),
+      run: (id, query, options) => helix.fuzzy.run(id, query, options),
+      drop: (id) => helix.fuzzy.drop(id),
+    },
+    keymapHints: (scope) =>
+      helix.keymap && helix.keymap.hints ? helix.keymap.hints(scope) : null,
+    keymapResolve: (scope, key) =>
+      helix.keymap && helix.keymap.resolve ? helix.keymap.resolve(scope, key) : undefined,
     path: {
       join: (...parts) => helix.path_join(...parts),
       parent: (path) => helix.path_parent(path),

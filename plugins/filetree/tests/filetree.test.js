@@ -98,6 +98,73 @@ global.definePlugin = (spec) => {
       global.__dialog = { kind: 'confirm', ...opts };
       return 1;
     },
+    path: {
+      join: (...a) => global.helix.path_join(...a),
+      parent: (p) => global.helix.path_parent(p),
+      name: (p) => global.helix.path_name(p),
+    },
+    cwd: () => (global.helix.cwd ? global.helix.cwd() : null),
+    buffers: () => (global.helix.buffer && global.helix.buffer.list ? global.helix.buffer.list() : []),
+    currentBuffer: () =>
+      global.helix.buffer && global.helix.buffer.current ? global.helix.buffer.current() : null,
+    diagnostics: () => (global.helix.diagnostics ? global.helix.diagnostics() : null),
+    layout: () => (global.helix.layout ? global.helix.layout.get() : null),
+    viewport: () => (global.helix.viewport ? global.helix.viewport() : [120, 40]),
+    icons: {
+      file: (n) => global.helix.icons.file(n),
+      dir: (e) => global.helix.icons.dir(e),
+      diagnostic: () => '',
+    },
+    echo: (t) => global.helix.echo(String(t ?? '')),
+    openFile: (p, o) => global.helix.open_file && global.helix.open_file(p, o),
+    closePanel: (id) => {
+      if (global.helix.close_panel) global.helix.close_panel(id);
+    },
+    closePopup: (id) => {
+      if (global.helix.close_popup) global.helix.close_popup(id);
+    },
+    closeSurface: (id) => {
+      if (global.helix.close_panel) global.helix.close_panel(id);
+    },
+    focusEditor: () => {
+      if (global.helix.pane && global.helix.pane.focus) global.helix.pane.focus(0);
+    },
+    pluginsDir: () => (global.helix.plugins_dir ? global.helix.plugins_dir() : null),
+    commandArgs: () => (global.helix.command_args ? global.helix.command_args() : []),
+    runCommand: (n, c) => global.helix.run_command && global.helix.run_command(n, c),
+    textWidth: (t) =>
+      global.helix.text && global.helix.text.width
+        ? global.helix.text.width(t)
+        : String(t).length,
+    defer: (fn, ms) => (global.helix.defer ? global.helix.defer(fn, ms) : null),
+    cancelDefer: (id) => {
+      if (global.helix.cancel_defer) global.helix.cancel_defer(id);
+    },
+    fuzzy: {
+      session: (items) => global.helix.fuzzy.session(items),
+      run: (id, q, o) => global.helix.fuzzy.run(id, q, o),
+      drop: (id) => global.helix.fuzzy.drop(id),
+    },
+    keymapResolve: (scope, key) =>
+      global.helix.keymap && global.helix.keymap.resolve
+        ? global.helix.keymap.resolve(scope, key)
+        : undefined,
+    keymapHints: (scope) =>
+      global.helix.keymap && global.helix.keymap.hints
+        ? global.helix.keymap.hints(scope)
+        : null,
+    fs: {
+      readDir: (d) => global.helix.read_dir(d),
+      readTree: (r, o) => global.helix.read_tree(r, o),
+      readFile: (p) => global.helix.read_file(p),
+      writeFile: (p, c) => global.helix.write_file(p, c),
+      mkdir: (p) => global.helix.mkdir_async(p),
+      writePluginFile: (rel, text) => global.helix.write_plugin_file(rel, text),
+    },
+    process: {
+      run: (c) => global.helix.run(c),
+      runAsync: (c) => global.helix.run_async(c),
+    },
   };
 };
 

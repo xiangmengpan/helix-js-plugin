@@ -3,7 +3,7 @@
 // 图标已收进核心，不再需要 deps；列目录 ⇒ fs_read，文件操作走 shell(`run_async`) ⇒ process。
 // **路径数学一律走 `helix.path_*`**：Windows 的分隔符是 `\`、`C:\Users\x` 没有 `/` 可切，
 // 自己拼 `/` 与 `split("/")` 会让 basename 变成整条路径、reveal 永远不成立（实测过）。
-// 根目录用 `helix.cwd()`（现取；旧写法 `helix.run("pwd")` 只能取一次且会陈旧）
+// 根目录用 `PLUGIN.cwd()`（现取；旧写法 `PLUGIN.process.run("pwd")` 只能取一次且会陈旧）
 
 // 插件配置(方案 C):config.toml [plugins.filetree]
 helix.define_config("filetree", {
@@ -90,12 +90,12 @@ const KEYMAP_SCOPES = {
 /// 查键 → 动作名（`null` = 没绑定 → 穿透）。旧编辑器没有 `helix.keymap` 时用内置表兜底，
 /// 保证**行为不变**（只是不可覆盖、不进 `?`/`:keys`）。
 function tree_action(key) {
-  if (helix.keymap && helix.keymap.resolve) {
-    const hit = helix.keymap.resolve(SCOPE, key);
+  const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(SCOPE, key) : undefined;
+  if (hit !== undefined) {
     if (!hit) return null;
     if (hit.command) {
       // 用户把键覆盖成了命令 ⇒ 直接执行（`[plugins.filetree.keys]` 的语义）
-      helix.run_command(hit.command);
+      PLUGIN.runCommand(hit.command);
       return "done";
     }
     return hit.action || null;
@@ -137,7 +137,7 @@ function tree_action(key) {
 //       **C-\ 保留面板、焦点回编辑器**；其余 C-*/M-* **穿透给编辑器**（面板非模态，
 //       用户在 `[keys]` / `helix.map` 里绑的修饰键组合必须照常生效）。
 // 搜索的已知天花板：① 内容搜索是**字面量**（`rg -F`，不解释正则）；过滤 DSL 有 git 谓词但**没有诊断谓词**
-//       （`helix.diagnostics()` 只给聚合计数，拿不到逐文件映射）；
+//       （`PLUGIN.diagnostics()` 只给聚合计数，拿不到逐文件映射）；
 //       ② 诊断标记/`#E` 谓词**当前只对"当前文档"生效**（核心 `emit_lsp_diagnostics` 还没有调用点，
 //       见设计文档 §14）；树范围只能看到“已加载 + 补加载预算内”的节点（EAGER_DIRS/EAGER_ENTRIES）——
 //       跨预算/大仓库用 Tab 切**全库**（`rg --files`，尊重 .gitignore；无 rg 时降级 read_tree）；
@@ -174,7 +174,7 @@ function visible_rows(node, show_hidden, depth, out, seen) {
 // 从根构建一个目录节点（root 本身不渲染，children 即其内容）
 function make_tree(root_path, entries) {
   return {
-    name: helix.path_name(root_path) || root_path,
+    name: PLUGIN.path.name(root_path) || root_path,
     path: root_path,
     is_dir: true,
     expanded: true,
@@ -192,7 +192,7 @@ function make_tree(root_path, entries) {
 function rel_parts(root, file_path) {
   if (file_path === root) return [];
   // 前缀也走 join：Windows 上直接 `root + "/"` 拼出来的前缀永远比真实路径多一个 `/`
-  const prefix = helix.path_join(root, "");
+  const prefix = PLUGIN.path.join(root, "");
   if (!file_path.startsWith(prefix)) return null;
   // 相对部分按**平台分隔符**切（`\` 或 `/`）
   return file_path.slice(prefix.length).split(/[\\/]/).filter(Boolean);
@@ -483,7 +483,7 @@ function parse_git_status(out, root) {
     if (e.length < 4) continue;
     const x = e[0];
     const y = e[1];
-    map.set(helix.path_join(root, e.slice(3)), git_letter(x, y));
+    map.set(PLUGIN.path.join(root, e.slice(3)), git_letter(x, y));
     if (x === "R" || x === "C" || y === "R" || y === "C") i++; // 跳过原路径
   }
   return map;
@@ -499,7 +499,7 @@ function git_letter(x, y) {
 }
 
 // 纯逻辑：`rg --json` 的输出 → 分组 `[{ path, rel, matches: [{ line, text }] }]`
-// - `line` 是 **0 起始**（与 `helix.open_file({row})` 同口径）；rg 给的是 1 起始，这里减 1
+// - `line` 是 **0 起始**（与 `PLUGIN.openFile({row})` 同口径）；rg 给的是 1 起始，这里减 1
 // - 只认 `type: "match"` 事件（`begin`/`end`/`summary`/`context` 全跳过）
 // - 不用 `path:line:text` 的 `split(":")`：Windows 上 `C:\\repo\\a.rs:12:x` 会被切错
 //   （`plugins/picker/plugin.js` 的 to_abs 已避开这个写法，Unix / Windows 都对）
@@ -541,7 +541,7 @@ function grep_groups(raw, root, limits) {
 
 // shell 单引号转义
 // 平台识别：核心给的 join 用的是**本平台**分隔符，据此判 Windows（比猜 USERPROFILE 可靠）
-const IS_WINDOWS = helix.path_join("a", "b").includes("\\");
+const IS_WINDOWS = (typeof PLUGIN !== "undefined" && PLUGIN ? PLUGIN.path.join("a", "b") : helix.path_join("a", "b")).includes("\\");
 
 // shell 引号：POSIX 单引号 vs cmd 双引号（cmd 不认单引号，这是"换个平台就炸"的典型）
 function shq(s) {
@@ -584,7 +584,7 @@ function bump_diag_version() {
   G.diag_version++;
 }
 // 首次 `cwd-change` 不能把显式 root 的面板全重置：用启动 cwd 作为基线。
-G.last_cwd = typeof helix !== "undefined" && helix.cwd ? helix.cwd() || null : null;
+G.last_cwd = typeof helix !== "undefined" && helix.cwd ? (PLUGIN ? PLUGIN.cwd() : helix.cwd()) || null : null;
 
 // 面板实例：每面板一份的**视图状态**
 function new_panel(root) {
@@ -641,7 +641,7 @@ function panel_for_path(path) {
   for (const panel of G.panels.values()) {
     if (!panel.root) continue;
     if (path === panel.root) return panel;
-    if (path.startsWith(helix.path_join(panel.root, ""))) return panel;
+    if (path.startsWith(PLUGIN.path.join(panel.root, ""))) return panel;
   }
   return null;
 }
@@ -651,16 +651,16 @@ function panel_for_path(path) {
 // `quiet`：批量补加载（eager_load）时每个没权限的目录都 echo 一条会刷屏 ⇒ 静默失败
 function read_dir_sync(dir, quiet) {
   try {
-    return helix.read_dir(dir);
+    return PLUGIN.fs.readDir(dir);
   } catch (e) {
-    if (!quiet) helix.echo("filetree: 读取目录失败 " + dir + ": " + e.message);
+    if (!quiet) PLUGIN.echo("filetree: 读取目录失败 " + dir + ": " + e.message);
     return [];
   }
 }
 
 // 路径数学一律走核心：Windows 上 `\` 是分隔符、`C:\Users\x` 没有 `/` 可切
 function basename(p) {
-  return helix.path_name(p) || p;
+  return PLUGIN.path.name(p) || p;
 }
 
 // 目录节点的子节点（懒加载 + 缓存）
@@ -692,7 +692,7 @@ const FLAT_LIMIT = 200;      // 展示/打分的上限（query 非空时参与�
 const FLAT_MAX_ITEMS = 50000; // 索引上限：session 构建成本随条目线性增长，超出就不再收纳
 
 function base_dir(panel) {
-  return panel.root || helix.cwd() || "/";
+  return panel.root || PLUGIN.cwd() || "/";
 }
 
 // 纯逻辑：`rg --files` 的输出 → flat 条目 `[{ path, rel }]`（去空行/去 CR，相对根的显示名）
@@ -708,14 +708,14 @@ function flat_items(raw, root) {
 }
 
 function list_files(root) {
-  return helix.run_async(["rg", "--files", "--", root]).then(
+  return PLUGIN.process.runAsync(["rg", "--files", "--", root]).then(
     (out) => flat_items(out, root),
     (err) => {
       // rg 无匹配 = exit 1（常规退出，不是错误）⇒ 空表
       if (is_no_match(err)) return [];
       // 真的没 rg / 参数错 ⇒ 降级 read_tree（不忽略 .gitignore，有 FLAT_MAX_ITEMS 封顶）
-      helix.echo("filetree: 未找到 rg，已降级为目录遍历（不忽略 .gitignore）");
-      return helix.read_tree(root, { depth: 12 }).then((es) =>
+      PLUGIN.echo("filetree: 未找到 rg，已降级为目录遍历（不忽略 .gitignore）");
+      return PLUGIN.fs.readTree(root, { depth: 12 }).then((es) =>
         flat_items(es.filter((e) => !e.is_dir).map((e) => e.path).join("\n"), root),
       );
     },
@@ -724,7 +724,7 @@ function list_files(root) {
 
 // 丢掉索引 + 释放 nucleo 会话（换根 / 刷新 / 关面板 / 卸载都要走这里）
 function drop_flat(panel) {
-  if (panel.flat && panel.flat.sid !== null) helix.fuzzy.drop(panel.flat.sid);
+  if (panel.flat && panel.flat.sid !== null) PLUGIN.fuzzy.drop(panel.flat.sid);
   panel.flat = null;
 }
 
@@ -764,8 +764,8 @@ function flat_rows(panel) {
     return f.items.slice(0, FLAT_LIMIT).map((it) => ({ node: flat_node(it), depth: 0, hit: null }));
   }
   if (f.cache_key === panel.query) return f.cache_rows;
-  if (f.sid === null) f.sid = helix.fuzzy.session(f.items.map((it) => it.rel));
-  const rows = helix.fuzzy.run(f.sid, panel.query, { limit: FLAT_LIMIT }).map((h) => {
+  if (f.sid === null) f.sid = PLUGIN.fuzzy.session(f.items.map((it) => it.rel));
+  const rows = PLUGIN.fuzzy.run(f.sid, panel.query, { limit: FLAT_LIMIT }).map((h) => {
     const it = f.items[h.index];
     // nucleo 不给匹配位置（docs/api/fuzzy.md）⇒ 高亮下标自己算（只有 <=FLAT_LIMIT 行）
     return { node: flat_node(it), depth: 0, hit: match_name(it.rel, panel.query) || [] };
@@ -877,9 +877,9 @@ function open_selected(panel) {
     }
     bump_tree_version();
   } else {
-    helix.open_file(hit.node.path);
+    PLUGIN.openFile(hit.node.path);
     // 打开后聚焦编辑器叶子(该文件所在),面板保留
-    helix.pane.focus(0);
+    PLUGIN.focusEditor();
   }
 }
 
@@ -933,7 +933,7 @@ function refresh_git(panel) {
   let repo = panel.git_repo;
   if (!repo) {
     try {
-      repo = (helix.run(["git", "-C", root, "rev-parse", "--show-toplevel"]) || "").trim() || root;
+      repo = (PLUGIN.process.run(["git", "-C", root, "rev-parse", "--show-toplevel"]) || "").trim() || root;
     } catch (e) {
       repo = root;
     }
@@ -967,8 +967,8 @@ function git_mark(panel, path) {
 // ============================ 诊断标记（数据来源见设计文档 §14）============================
 //
 // **现状**：核心的 `emit_lsp_diagnostics` 没有调用点 ⇒ `lsp-diagnostics` 事件今天不会触发。
-// 所以当下只有"当前文档"的诊断可拿（`helix.diagnostics()` 就是这个口径，
-// 配 `helix.buffer.current()` 才知道它属于哪个文件）。事件 handler 仍然注册 ——
+// 所以当下只有"当前文档"的诊断可拿（`PLUGIN.diagnostics()` 就是这个口径，
+// 配 `PLUGIN.currentBuffer()` 才知道它属于哪个文件）。事件 handler 仍然注册 ——
 // 核心一接上，逐文档标记与 `#E` 跨文件过滤就自动生效，不用改这里。
 
 function set_diag(path, list) {
@@ -980,11 +980,11 @@ function set_diag(path, list) {
   bump_diag_version();
 }
 
-// 当前文档路径（`helix.buffer.current()` + `buffer.list()` 拼出来）
+// 当前文档路径（`PLUGIN.currentBuffer()` + `buffer.list()` 拼出来）
 function current_doc_path() {
   try {
-    const cur = helix.buffer.current();
-    const list = helix.buffer.list() || [];
+    const cur = PLUGIN.currentBuffer();
+    const list = PLUGIN.buffers() || [];
     const hit = list.find((b) => b.id === cur);
     return hit ? hit.path || null : null;
   } catch (e) {
@@ -994,12 +994,12 @@ function current_doc_path() {
 
 // 拉一次当前文档的诊断（只在"人-rate"的触发点上调用：面板按键 / 打开 / R）
 function poll_diagnostics() {
-  if (!helix.diagnostics) return;
+  if (!PLUGIN.diagnostics) return;
   const path = current_doc_path();
   if (!path) return;
   let diags = null;
   try {
-    diags = helix.diagnostics();
+    diags = PLUGIN.diagnostics();
   } catch (e) {
     return;
   }
@@ -1009,7 +1009,7 @@ function poll_diagnostics() {
 // 逐文档诊断事件（core 接上 emit 后才有数据）
 function on_lsp_diagnostics(docId, diags) {
   try {
-    const list = helix.buffer.list() || [];
+    const list = PLUGIN.buffers() || [];
     const hit = list.find((b) => b.id === docId);
     if (hit && hit.path) set_diag(hit.path, Array.isArray(diags) ? diags : []);
   } catch (e) {
@@ -1041,8 +1041,8 @@ const STATE_FILE = "filetree-state.json";
 const STATE_MAX_EXPANDED = 200; // 单条记录最多记多少个展开目录
 
 function state_path() {
-  const dir = helix.plugins_dir ? helix.plugins_dir() : null;
-  return dir ? helix.path_join(dir, STATE_FILE) : null;
+  const dir = PLUGIN.pluginsDir();
+  return dir ? PLUGIN.path.join(dir, STATE_FILE) : null;
 }
 
 // 纯逻辑：面板快照 → 持久化字符串。
@@ -1112,7 +1112,7 @@ function save_state() {
   }
   if (!entries.length) return; // 没面板就不覆盖旧文件（关到空不该抹掉记忆）
   try {
-    helix.write_plugin_file(STATE_FILE, state_encode(entries, MAX_PANELS));
+    PLUGIN.fs.writePluginFile(STATE_FILE, state_encode(entries, MAX_PANELS));
   } catch (e) {
     // 只读安装 / 没批 fs_write：持久化失败不该影响用面板
   }
@@ -1123,7 +1123,7 @@ function load_state() {
   const p = state_path();
   if (!p) return [];
   try {
-    return state_decode(helix.read_file(p));
+    return state_decode(PLUGIN.fs.readFile(p));
   } catch (e) {
     return []; // 首次运行 / 文件坏了 / 没权限 ⇒ 当作"没有状态"
   }
@@ -1216,7 +1216,7 @@ function eager_load_once(panel) {
       push_dirs(c);
     }
     if (stack.length && budget.dirs > 0 && budget.entries > 0) {
-      if (helix.defer) helix.defer(step, 0);
+      if (PLUGIN.defer) PLUGIN.defer(step, 0);
       else step();
     }
   };
@@ -1281,12 +1281,12 @@ function reload_tree(panel) {
 function reveal(panel, file_path) {
   if (!file_path) return;
   if (panel.root === null) {
-    set_root(panel, helix.path_parent(file_path) || panel.root);
+    set_root(panel, PLUGIN.path.parent(file_path) || panel.root);
     return;
   }
   const parts = rel_parts(panel.root, file_path);
   if (parts === null) {
-    set_root(panel, helix.path_parent(file_path) || file_path);
+    set_root(panel, PLUGIN.path.parent(file_path) || file_path);
   }
   const chain = rel_parts(panel.root, file_path);
   if (chain === null) return;
@@ -1406,8 +1406,8 @@ function render_with(panel, ctx) {
         const glyph = is_line
           ? String(node.line + 1).padStart(4) + " "
           : node.is_dir
-            ? helix.icons.dir(node.expanded) + " "
-            : (helix.icons.file(node.name) || " ") + " ";
+            ? PLUGIN.icons.dir(node.expanded) + " "
+            : (PLUGIN.icons.file(node.name) || " ") + " ";
         const style = is_sel
           ? "ui.selection"
           : is_cur
@@ -1514,8 +1514,8 @@ function render_nodes(panel, view) {
       const glyph = is_line
         ? String(node.line + 1).padStart(4) + " "
         : node.is_dir
-          ? helix.icons.dir(node.expanded) + " "
-          : (helix.icons.file(node.name) || " ") + " ";
+          ? PLUGIN.icons.dir(node.expanded) + " "
+          : (PLUGIN.icons.file(node.name) || " ") + " ";
       const style = is_sel
         ? "ui.selection"
         : is_cur
@@ -1571,14 +1571,14 @@ function render_nodes(panel, view) {
 // 面板入口：`root` 省略时用 cwd / 持久状态里那条。超上限直接拒绝（echo 说明原因）。
 function open_panel(root) {
   if (G.panels.size >= MAX_PANELS) {
-    helix.echo("filetree: 最多 " + MAX_PANELS + " 个面板（[plugins.filetree] max_panels）");
+    PLUGIN.echo("filetree: 最多 " + MAX_PANELS + " 个面板（[plugins.filetree] max_panels）");
     return null;
   }
   const panel = new_panel(root);
   if (panel.root === null) {
     // 没指定 root：取**当前**工作目录（现取；`:cd` 后由 cwd-change 处理器重设）
     try {
-      panel.root = helix.cwd() || "/";
+      panel.root = PLUGIN.cwd() || "/";
     } catch (e) {
       panel.root = "/";
     }
@@ -1602,9 +1602,9 @@ function open_panel(root) {
   poll_diagnostics();
   // 已经有面板时必须**先把焦点还给编辑器**：`open_panel` 是切分"当前叶子"，
   // 否则第二个面板会把第一个挤成窄条（实测：8 列 vs 24 列）
-  if (G.panels.size > 0) helix.pane.focus(0);
+  if (G.panels.size > 0) PLUGIN.focusEditor();
   if (!PLUGIN || !PLUGIN.openSurface) {
-    helix.echo("filetree: 插件 SDK 未初始化");
+    PLUGIN.echo("filetree: 插件 SDK 未初始化");
     return null;
   }
   panel.id = PLUGIN.openSurface("filetree", { state: panel });
@@ -1654,7 +1654,7 @@ function close_panel(target) {
   // 删的是 `null` 键 ⇒ 真条目泄漏 ⇒ `toggle_panel` 永远走"关"分支，面板再也打不开
   // （2026-11-03 实测：Esc 关闭后 `:filetree` 无效且状态栏无任何提示）。
   const id = panel.id;
-  if (id !== null) helix.close_panel(id);
+  if (id !== null && PLUGIN && PLUGIN.closeSurface) PLUGIN.closeSurface(id);
   // 核心关闭会触发 onClose；再调一次是幂等的（id 已是 null）。
   dispose_panel(panel);
 }
@@ -1675,7 +1675,7 @@ function toggle_panel() {
 // 注释里："不支持粘贴/IME"。dapui 也用同一套 ⇒ 两个插件的外观与行为不会再漂。
 function prompt(title, initial, on_submit) {
   if (!PLUGIN || typeof PLUGIN.prompt !== "function") {
-    helix.echo("filetree: 插件 SDK 未提供 prompt（输入弹窗不可用）");
+    PLUGIN.echo("filetree: 插件 SDK 未提供 prompt（输入弹窗不可用）");
     return;
   }
   PLUGIN.prompt({
@@ -1687,7 +1687,7 @@ function prompt(title, initial, on_submit) {
 
 function confirm(title, on_ok) {
   if (!PLUGIN || typeof PLUGIN.confirm !== "function") {
-    helix.echo("filetree: 插件 SDK 未提供 confirm（确认弹窗不可用）");
+    PLUGIN.echo("filetree: 插件 SDK 未提供 confirm（确认弹窗不可用）");
     return;
   }
   PLUGIN.confirm({
@@ -1700,11 +1700,11 @@ function confirm(title, on_ok) {
 
 async function run_fs(cmd, panel, ok_msg) {
   try {
-    await helix.run_async(cmd);
-    if (ok_msg) helix.echo(ok_msg);
+    await PLUGIN.process.runAsync(cmd);
+    if (ok_msg) PLUGIN.echo(ok_msg);
     if (panel) reload_tree(panel);
   } catch (err) {
-    helix.echo("filetree: " + err.message);
+    PLUGIN.echo("filetree: " + err.message);
   }
 }
 
@@ -1715,17 +1715,17 @@ function new_file(panel) {
   prompt("新建文件（" + dir + "）", "", (name) => {
     try {
       const n = safe_child_name(name);
-      const path = helix.path_join(dir, n);
+      const path = PLUGIN.path.join(dir, n);
       // 已存在就不覆盖（`touch` 的语义；`write_file` 会截断，必须先挡一下）
-      if (helix.read_dir(dir).some((e) => e.name === n)) {
-        helix.echo(path + " 已存在");
+      if (PLUGIN.fs.readDir(dir).some((e) => e.name === n)) {
+        PLUGIN.echo(path + " 已存在");
         return;
       }
-      helix.write_file(path, "");
-      helix.echo("已创建 " + n);
+      PLUGIN.fs.writeFile(path, "");
+      PLUGIN.echo("已创建 " + n);
       reload_tree(panel);
     } catch (err) {
-      helix.echo("filetree: " + err.message);
+      PLUGIN.echo("filetree: " + err.message);
     }
   });
 }
@@ -1735,15 +1735,15 @@ function new_dir(panel) {
   prompt("新建目录（" + dir + "）", "", (name) => {
     try {
       const n = safe_child_name(name);
-      helix.mkdir_async(helix.path_join(dir, n)).then(
+      PLUGIN.fs.mkdir(PLUGIN.path.join(dir, n)).then(
         () => {
-          helix.echo("已创建目录 " + n);
+          PLUGIN.echo("已创建目录 " + n);
           reload_tree(panel);
         },
-        (err) => helix.echo("filetree: " + err.message),
+        (err) => PLUGIN.echo("filetree: " + err.message),
       );
     } catch (err) {
-      helix.echo("filetree: " + err.message);
+      PLUGIN.echo("filetree: " + err.message);
     }
   });
 }
@@ -1756,12 +1756,12 @@ function rename(panel) {
     try {
       n = safe_child_name(name);
     } catch (err) {
-      helix.echo("filetree: " + err.message);
+      PLUGIN.echo("filetree: " + err.message);
       return;
     }
     if (n === hit.node.name) return;
-    const parent = helix.path_parent(hit.node.path);
-    const dst = helix.path_join(parent, n);
+    const parent = PLUGIN.path.parent(hit.node.path);
+    const dst = PLUGIN.path.join(parent, n);
     const do_rename = () => {
       if (IS_WINDOWS) {
         run_fs("move " + shq(hit.node.path) + " " + shq(dst), panel, "已重命名");
@@ -1771,7 +1771,7 @@ function rename(panel) {
     };
     let exists = false;
     try {
-      exists = helix.read_dir(parent).some((e) => e.name === n);
+      exists = PLUGIN.fs.readDir(parent).some((e) => e.name === n);
     } catch (err) {
       /* 读不到父目录 ⇒ 交给 mv/move 报错 */
     }
@@ -1857,8 +1857,8 @@ function find_key(panel, key) {
       panel.mode = "tree";
       panel.query = "";
       panel.pre_query = null;
-      helix.open_file(path);
-      helix.pane.focus(0);
+      PLUGIN.openFile(path);
+      PLUGIN.focusEditor();
       reveal(panel, path);
       return "handled";
     }
@@ -2001,7 +2001,7 @@ const GREP_DEBOUNCE_MS = 180;
 function cancel_grep_timer(panel) {
   if (panel.grep_timer === null) return;
   try {
-    if (helix.cancel_defer) helix.cancel_defer(panel.grep_timer);
+    PLUGIN.cancelDefer(panel.grep_timer);
   } catch (e) {
     /* 旧二进制没有 cancel_defer：让回调靠序号/身份检查自行作废 */
   }
@@ -2017,12 +2017,12 @@ function start_grep(panel) {
     start_grep_now(panel);
     return;
   }
-  if (!helix.defer) {
+  if (!PLUGIN.defer) {
     start_grep_now(panel);
     return;
   }
   const q = panel.query;
-  const id = helix.defer(() => {
+  const id = PLUGIN.defer(() => {
     if (panel.grep_timer !== id) return; // 已被更晚的按键取消/替换
     panel.grep_timer = null;
     if (panel.grep !== g || panel.query !== q) return;
@@ -2117,8 +2117,8 @@ function grep_key(panel, key) {
       panel.pre_query = null;
       cancel_grep_timer(panel);
       panel.grep = null;
-      helix.open_file(path, { row: line, col: 0 });
-      helix.pane.focus(0);
+      PLUGIN.openFile(path, { row: line, col: 0 });
+      PLUGIN.focusEditor();
       reveal(panel, path);
       return "handled";
     }
@@ -2177,7 +2177,7 @@ function handle_key_with(panel, key) {
   if (action === "done") return "handled"; // 用户把键覆盖成了命令，已执行
   // C-\ 回编辑器（保留面板；与终端 C-\ 语义统一）—— 必须在"修饰键放行"之前判
   if (action === "leave") {
-    helix.pane.focus(0);
+    PLUGIN.focusEditor();
     return "handled";
   }
   // ③ 修饰键组合（C-x / M-x）**穿透给编辑器** —— 面板是非模态的（`open_panel`，不是 popup），
@@ -2191,7 +2191,7 @@ function handle_key_with(panel, key) {
       // `close_on_esc = false`：Esc 只回焦点（面板保留），关面板改用 `q` —— 这是"树常驻"的用法。
       // 搜索/过滤态里的 Esc 走各自的分支（先退出那种态），语义不受此配置影响。
       if (CFG.close_on_esc === false) {
-        helix.pane.focus(0);
+        PLUGIN.focusEditor();
         return "handled";
       }
       close_panel();
@@ -2207,7 +2207,7 @@ function handle_key_with(panel, key) {
     case "enter-dir": enter_dir(panel); return "handled";
     case "leave-dir": leave_dir(panel); return "handled";
     case "up-root": {
-      const parent = helix.path_parent(panel.root);
+      const parent = PLUGIN.path.parent(panel.root);
       if (parent && parent !== panel.root) set_root(panel, parent);
       return "handled";
     }
@@ -2219,7 +2219,7 @@ function handle_key_with(panel, key) {
       }
       return "handled";
     case "reload": reload_tree(panel); refresh_git(panel); poll_diagnostics(); return "handled";
-    case "toggle-follow": G.follow = !G.follow; helix.echo(G.follow ? "跟随当前文件: 开" : "跟随当前文件: 关"); return "handled";
+    case "toggle-follow": G.follow = !G.follow; PLUGIN.echo(G.follow ? "跟随当前文件: 开" : "跟随当前文件: 关"); return "handled";
     case "new-file": new_file(panel); return "handled";
     case "new-dir": new_dir(panel); return "handled";
     case "rename": rename(panel); return "handled";
@@ -2238,7 +2238,7 @@ function pick_open(path) {
   if (!path) return;
   const panel = target_panel();
   if (panel && panel.mode === "find") exit_search(panel, false);
-  helix.open_file(path);
+  PLUGIN.openFile(path);
   if (panel && panel.id !== null) reveal(panel, path);
 }
 
@@ -2261,7 +2261,7 @@ function help_geometry(line_count, widest_cell, vw, vh, title_cell) {
 
 function show_help() {
   // 内容来自作用域表（与 `:keys` 的"插件作用域"段、`[plugins.filetree.keys]` 覆盖**同源**）
-  const table = helix.keymap && helix.keymap.hints ? helix.keymap.hints(SCOPE) : null;
+  const table = PLUGIN.keymapHints ? PLUGIN.keymapHints(SCOPE) : null;
   const lines = table ? table.split("\n") : [];
   const pick = lines.length ? lines : ["（这个版本没有 helix.keymap.hints）"];
 
@@ -2272,7 +2272,7 @@ function show_help() {
   let vw = 80;
   let vh = 24;
   try {
-    const vp = helix.viewport ? helix.viewport() : null;
+    const vp = PLUGIN.viewport ? PLUGIN.viewport() : null;
     if (vp && vp[0] > 0 && vp[1] > 0) {
       vw = vp[0];
       vh = vp[1];
@@ -2281,7 +2281,7 @@ function show_help() {
     // 没有视口信息（旧二进制 / 测试夹具）⇒ 用保守默认值
   }
   const text_width = (t) =>
-    helix.text && helix.text.width ? helix.text.width(t) : String(t).length;
+    PLUGIN.textWidth(t);
   const widest = pick.reduce((m, l) => Math.max(m, text_width(l)), 24);
   const title = "filetree 键位（[plugins.filetree.keys] 可改）";
   const footer = "搜索/过滤态：字符即输入 · Tab 切全库 · Enter 应用 · Esc 逐级退出";
@@ -2349,7 +2349,7 @@ function show_help() {
 function seed_opened() {
   // 面板打开时播种一次（每帧调 buffer.list() 是浪费；之后由 open/close 事件增量维护）
   try {
-    G.opened = new Set(helix.buffer.list().map((b) => b.path).filter(Boolean));
+    G.opened = new Set(PLUGIN.buffers().map((b) => b.path).filter(Boolean));
   } catch (e) {
     G.opened = new Set();
   }
@@ -2393,10 +2393,10 @@ if (typeof helix !== "undefined") {
       columns: ["name", "path"],
       items: () => {
         const panel = target_panel() || first_panel();
-        const root = panel ? base_dir(panel) : (helix.cwd() || "/");
+        const root = panel ? base_dir(panel) : (PLUGIN.cwd() || "/");
         return list_files(root).then((items) =>
           items.map((it) => ({
-            cells: [helix.path_name(it.path) || it.rel, it.rel],
+            cells: [PLUGIN.path.name(it.path) || it.rel, it.rel],
             payload: [it.path],
           })),
         );
@@ -2448,11 +2448,11 @@ if (typeof helix !== "undefined") {
         "filetree-open": {
           doc: "再开一个文件树面板（root = 参数或当前文件所在目录）",
           run: (_state, ctx) => {
-            const arg = helix.command_args()[0];
+            const arg = PLUGIN.commandArgs()[0];
             const path = arg || (ctx && (ctx.doc ? ctx.doc.path : ctx.path));
             let root = null;
             if (arg) root = arg;
-            else if (path) root = helix.path_parent(path) || null;
+            else if (path) root = PLUGIN.path.parent(path) || null;
             const panel = open_panel(root);
             if (panel && path) reveal(panel, path);
           },
@@ -2473,7 +2473,7 @@ if (typeof helix !== "undefined") {
         "filetree-search": {
           doc: "内容搜索（rg）：:filetree-search <关键词>",
           run: () => {
-            const q = helix.command_args().join(" ").trim();
+            const q = PLUGIN.commandArgs().join(" ").trim();
             const panel = panel_or_open();
             if (panel) enter_grep(panel, q);
           },
@@ -2485,7 +2485,7 @@ if (typeof helix !== "undefined") {
         "lsp-diagnostics": (_state, ...args) => on_lsp_diagnostics(...args),
         "cwd-change": (_state, ...args) => {
           const ev = args.length > 1 ? args[1] : args[0];
-          const next = (ev && ev.cwd) || helix.cwd() || "/";
+          const next = (ev && ev.cwd) || PLUGIN.cwd() || "/";
           const prev = G.last_cwd;
           G.last_cwd = next;
           for (const panel of G.panels.values()) {
@@ -2493,7 +2493,7 @@ if (typeof helix !== "undefined") {
             try {
               set_root(panel, next);
             } catch (e) {
-              helix.echo("filetree: 切换目录失败 " + (e && e.message ? e.message : e));
+              PLUGIN.echo("filetree: 切换目录失败 " + (e && e.message ? e.message : e));
             }
           }
         },
