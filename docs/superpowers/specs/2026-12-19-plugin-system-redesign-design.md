@@ -66,6 +66,7 @@ Plugin Runtime（Boa realm；不持有宿主引用）
 
 - 契约 v2 的插件作者入口是全局 `definePlugin(spec)`（由 contract 运行时注入，内联在 worker/同一进程传输的脚本作用域内）；新插件不再直接用 `helix.*` 注册 UI/命令。
 - `spec` 形状：`{ name, state?, subscriptions?, commands?: { name: fn | { doc, run } }, events?: { event: fn }, surfaces?: { key: { kind: "panel"|"popup", options?, render(state, plugin) -> Node, onInput(key, state, plugin) -> outcome|{outcome, effects} } } }`。
+- 表面可开关多个实例：`openSurface(key, { state })` 每次返回独立 id（`state` 为该实例状态，默认 `plugin.state`）；`render(state, plugin, view)` 收到 `view = { focus, width, height }`；`closeSurface(keyOrId)` 按 key 或 id 关闭。
 - `render` 返回纯数据节点：`text` / `row` / `col` / `box` / `scroll` / `button`（`key`, `label`, `onPress`）/ `input`（`key`, `value`, `onChange`）；SDK 在 worker 内转成 keyed 节点树，宿主持有布局/命中/焦点。
 - 处理函数（命令、事件、节点回调、onInput）可返回 `effects` 数组：`echo`、`open_file`（可选 `scratch`）、`runtime_file`（`name`/`scratch`/`missing`，打开 runtime 内容）、`run_command`（默认走插件命令；`native: true` 走宿主原生命令队列）、`open_surface`、`close_surface`、`log`（后续按需扩展编辑提案/状态栏等）；`onInput` 返回 `{outcome: "handled"|"pass"|"close", effects?}`。
 - `plugin.state` 是该插件实例的声明式状态对象；`plugin.openSurface(key, options?)` / `plugin.closeSurface(key?)` 管理声明式表面。

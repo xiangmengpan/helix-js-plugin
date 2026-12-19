@@ -1,17 +1,17 @@
 // Declarative contract-v2 SDK prelude, prepended to worker/contract plugin scripts.
 // Plugin scripts call definePlugin(spec) instead of imperative helix.* registration.
 
-function _sdkToEl(node, plugin) {
+function _sdkToEl(node, plugin, instanceState) {
   if (node == null) throw new Error("definePlugin: render returned null/undefined");
   if (typeof node === "string") return helix.el("text", node, {});
   if (Array.isArray(node)) {
-    return helix.el("col", node.map((child) => _sdkToEl(child, plugin)), { gap: 0 });
+    return helix.el("col", node.map((child) => _sdkToEl(child, plugin, instanceState)), { gap: 0 });
   }
   const type = node.type || node.tag;
   const key = node.key || node.id;
   const wrap = (handler) => function (...args) {
     if (typeof handler !== "function") return undefined;
-    const effects = handler(plugin.state, ...args);
+    const effects = handler(instanceState, ...args);
     if (effects) plugin.runEffects(effects);
     return effects;
   };
@@ -19,7 +19,7 @@ function _sdkToEl(node, plugin) {
     return helix.el("text", String(node.text ?? ""), { style: node.style || null });
   }
   if (type === "row" || type === "col" || type === "box" || type === "scroll") {
-    const children = (node.children || []).map((child) => _sdkToEl(child, plugin));
+    const children = (node.children || []).map((child) => _sdkToEl(child, plugin, instanceState));
     const props = {};
     for (const k of Object.keys(node)) {
       if (!["type", "tag", "key", "id", "children"].includes(k)) props[k] = node[k];
@@ -55,6 +55,7 @@ function definePlugin(spec) {
     name: spec.name,
     state: spec.state || {},
     handles: {},
+    _handlesById: {},
     buffers() {
       return helix.buffer.list();
     },
@@ -99,9 +100,21 @@ function definePlugin(spec) {
       const def = surfaces[key];
       if (!def) throw new Error("definePlugin(" + spec.name + "): unknown surface '" + key + "'");
       const opts = Object.assign({}, def.options || {}, options || {});
-      const render = () => _sdkToEl(def.render(plugin.state, plugin), plugin);
+      const instanceState = opts.state !== undefined ? opts.state : plugin.state;
+      delete opts.state;
+      let id = null;
+      const render = (focus, ctx) =>
+        _sdkToEl(
+          def.render(instanceState, plugin, {
+            focus: focus,
+            width: ctx && ctx.width,
+            height: ctx && ctx.height,
+          }),
+          plugin,
+          instanceState,
+        );
       const onKey = (key) => {
-        const out = def.onInput ? def.onInput(key, plugin.state, plugin) : "pass";
+        const out = def.onInput ? def.onInput(key, instanceState, plugin) : "pass";
         if (out && typeof out === "object") {
           if (out.effects) plugin.runEffects(out.effects);
           const outcome = out.outcome || "pass";
@@ -111,22 +124,36 @@ function definePlugin(spec) {
         return "ignore";
       };
       const onClose = () => {
-        delete plugin.handles[key];
+        if (plugin.handles[key] && plugin.handles[key].id === id) {
+          delete plugin.handles[key];
+        }
+        if (id !== null) delete plugin._handlesById[id];
         if (typeof def.onClose === "function") {
-          const effects = def.onClose(plugin.state, plugin);
+          const effects = def.onClose(instanceState, plugin);
           if (effects) plugin.runEffects(effects);
         }
       };
       const callbacks = Object.assign({}, opts, { render, onKey, onClose });
       const kind = def.kind || "panel";
-      const id = kind === "popup" ? helix.open_popup(callbacks) : helix.open_panel(callbacks);
+      id = kind === "popup" ? helix.open_popup(callbacks) : helix.open_panel(callbacks);
       plugin.handles[key] = { id: id, kind: kind };
+      plugin._handlesById[id] = { id: id, kind: kind, key: key };
       return id;
     },
-    closeSurface(key) {
-      const handle = key ? plugin.handles[key] : null;
+    closeSurface(keyOrId) {
+      const handle =
+        typeof keyOrId === "number"
+          ? plugin._handlesById[keyOrId]
+          : keyOrId
+            ? plugin.handles[keyOrId]
+            : null;
       if (!handle) return;
-      delete plugin.handles[key];
+      if (plugin.handles[handle.key || keyOrId]) {
+        if (plugin.handles[handle.key || keyOrId].id === handle.id) {
+          delete plugin.handles[handle.key || keyOrId];
+        }
+      }
+      delete plugin._handlesById[handle.id];
       if (handle.kind === "popup") {
         if (helix.close_popup) helix.close_popup(handle.id);
       } else if (helix.close_panel) {

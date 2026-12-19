@@ -3289,6 +3289,67 @@ mod tests {
     }
 
     #[test]
+    fn declarative_sdk_supports_multiple_surface_instances() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "sdk-multi");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        definePlugin({
+                            name: "sdk-multi",
+                            commands: {
+                                open: (state, ctx, plugin) => {
+                                    plugin.openSurface("box", { state: { label: "one" } });
+                                    plugin.openSurface("box", { state: { label: "two" } });
+                                },
+                            },
+                            surfaces: {
+                                box: {
+                                    kind: "popup",
+                                    options: { width: 20, height: 3 },
+                                    render: (state, plugin, view) => ({
+                                        type: "text",
+                                        key: "t",
+                                        text: state.label + ":" + (view.width || 0),
+                                    }),
+                                },
+                            },
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("open result");
+            let surfaces = result["surfaces"].as_array().expect("surfaces");
+            assert_eq!(surfaces.len(), 2, "{runtime:?}: {surfaces:?}");
+            let mut texts = Vec::new();
+            for surface in surfaces {
+                let id = surface["id"].as_u64().expect("surface id");
+                let resp = host.request(
+                    HostCall::RenderSurface {
+                        surface_id: id,
+                        width: 20,
+                        height: 3,
+                        focus: None,
+                    },
+                    Duration::from_secs(5),
+                );
+                assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+                let node = resp.result.expect("render result")["node"].clone();
+                texts.push(node["text"].as_str().unwrap_or("").to_string());
+            }
+            texts.sort();
+            assert_eq!(texts, vec!["one:20", "two:20"], "{runtime:?}");
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
     fn worker_draw_ops_render_to_keyed_node_on_both_transports() {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "draw-demo");
