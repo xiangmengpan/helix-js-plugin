@@ -11,6 +11,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
+let capturedKeymapScopes = {};
+
 // helix 最小桩(plugin.js 顶层会调 helix.plugin / define_config / path_join)
 // 注:`path_join` 是 2026-10 才加进加载期路径的(IS_WINDOWS 判定),之前没写进桩 ⇒ 本文件
 // 整份 require 就抛错(测试红但没人复跑)。桩里按 POSIX 语义实现就够了,与真实主机无关。
@@ -63,6 +65,19 @@ global.helix = {
   // 与"旧二进制没有 helix.keymap"完全同路径 —— 正是这组接线用例要覆盖的那条。
   keymap: {
     hints: (scope) => (global.__hints ? global.__hints(scope) : null),
+    resolve: (scope, key) => {
+      const sc = capturedKeymapScopes[scope];
+      if (!sc || !sc.keys) return undefined;
+      const nm = key && key.name !== undefined ? String(key.name) : String(key);
+      const aliases = [nm, nm === 'Esc' ? 'esc' : nm, `<${nm === 'Esc' ? 'esc' : nm}>`];
+      for (const alias of aliases) {
+        if (Object.prototype.hasOwnProperty.call(sc.keys, alias)) {
+          const entry = sc.keys[alias];
+          return typeof entry === 'string' ? { action: entry } : entry;
+        }
+      }
+      return null;
+    },
   },
   read_dir: () => [],
   path_join: (a, b) => (b === '' ? a + '/' : a.replace(/\/+$/, '') + '/' + b),
@@ -77,6 +92,7 @@ global.helix = {
 
 // 新声明式 SDK：node 侧只需把命令/事件注册照旧接到 stub 上；不跑 surfaces。
 global.definePlugin = (spec) => {
+  capturedKeymapScopes = spec.keymapScopes || {};
   const commands = spec.commands || {};
   for (const name of Object.keys(commands)) {
     const entry = commands[name];
@@ -1130,7 +1146,7 @@ test('help_geometry:极窄视口也不返回 0/负数，内容区保底 3 行', 
 // 检查内容结构（放得下用 col、放不下套 scroll）。上面三条只测纯函数，覆盖不到接线。
 const HELPER_LINES = Array.from({ length: 30 }, (_, i) => `k${i}  说明${i}`);
 
-test('? 的派发：按键 → "help" 动作（兜底表路径＝旧二进制的行为）', () => {
+test('? 的派发：按键 → "help" 动作（声明式作用域表）', () => {
   assert.equal(tree_action({ name: '?', ctrl: false, alt: false }), 'help');
   assert.equal(tree_action({ name: 'q', ctrl: false, alt: false }), 'close');
   // 未声明的键不产生动作（⇒ handle_key_with 会 return "ignore" 穿透给编辑器）

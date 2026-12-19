@@ -227,33 +227,17 @@ const KEYMAP_SCOPES = {
     CFG = PLUGIN.config ? PLUGIN.config() : {};
   }
 
-/// 查键 → 动作名（`null` = 没绑定 → 穿透）。旧编辑器没有 `helix.keymap` 时用内置表兜底，
-/// 保证**行为不变**（只是不可覆盖、不进 `?`/`:keys`）。
+/// 查键 → 动作名（`null` = 没绑定 → 穿透）。唯一来源是声明式作用域表
+/// （`keymapScopes` / 用户 `[plugins.filetree.keys]` 覆盖），不再保留第二份键名表。
 function tree_action(key) {
-  const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(SCOPE, key) : undefined;
-  if (hit !== undefined) {
-    if (!hit) return null;
-    if (hit.command) {
-      // 用户把键覆盖成了命令 ⇒ 直接执行（`[plugins.filetree.keys]` 的语义）
-      PLUGIN.runCommand(hit.command);
-      return "done";
-    }
-    return hit.action || null;
+  const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(SCOPE, key) : null;
+  if (!hit) return null;
+  if (hit.command) {
+    // 用户把键覆盖成了命令 ⇒ 直接执行（`[plugins.filetree.keys]` 的语义）
+    PLUGIN.runCommand(hit.command);
+    return "done";
   }
-  const nm = key && key.name !== undefined ? String(key.name) : String(key);
-  if (key && key.ctrl && nm === "\\") return "leave";
-  if (key && (key.ctrl || key.alt)) return null;
-  const byName = {
-    q: "close", Esc: "esc",
-    Up: "up", k: "up", Down: "down", j: "down",
-    PageUp: "page-up", PageDown: "page-down", Home: "top", End: "bottom",
-    Enter: "open", o: "open", Right: "enter-dir", l: "enter-dir",
-    Left: "leave-dir", h: "leave-dir", Backspace: "up-root", P: "up-root",
-    H: "toggle-hidden", R: "reload", F: "toggle-follow",
-    a: "new-file", A: "new-dir", m: "rename", d: "remove",
-    "?": "help", "/": "find", G: "grep", ">": "filter",
-  };
-  return byName[nm] || null;
+  return hit.action || null;
 }
 // 用法:init.js 里 helix.load("filetree")(裸名 → filetree/plugin.js),:filetree 开关面板。
 // 键位：Enter/o 打开或展开，h/l 折叠/进入，Up/Down 导航，H 隐藏文件，
