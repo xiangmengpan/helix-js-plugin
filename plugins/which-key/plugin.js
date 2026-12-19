@@ -19,6 +19,22 @@ const HELP_KEYS = {
   q: { action: "close", desc: "关闭", desc_en: "close" },
   "?": { action: "close", desc: "关闭", desc_en: "close" },
 };
+const STATE = {
+  langOverride: null,
+  popup: {
+    id: null,
+    page: 0,
+    page_size: 1,
+    title: "",
+    items: [],
+    extra: [],
+    rows: [],
+    total_rows: 0,
+    inner_width: 80,
+    inner_height: 18,
+    keep_pane_mode: false,
+  },
+};
 
 // 一次 render 只取一次配置/频率/面板几何（这几个都是跨边界调用，热路径上很贵）。
 let CFG_CACHE = null;
@@ -32,10 +48,8 @@ function current_cfg() {
 }
 
 /// 运行时覆盖（`:which-key-language`）：不写盘，`:plugin-reload` 后回到配置值。
-let LANG_OVERRIDE = null;
-
 function current_language(cfg) {
-  return (LANG_OVERRIDE || cfg.language) === "zh-CN" ? "zh-CN" : "en";
+  return (STATE.langOverride || cfg.language) === "zh-CN" ? "zh-CN" : "en";
 }
 
 /** 小段界面文案：zh 优先，en 回退。 */
@@ -458,19 +472,7 @@ function in_debug_workspace() {
   // 关键顺序：非翻页键必须先 close_popup（入队），再返回 "ignore"；
   // 这样当前键先被编辑器消费，旧弹层在事件结束后移除。反过来会吞键。
   const POPUP_LAYER = "which-key";
-  const popup_view = {
-    id: null,
-    page: 0,
-    page_size: 1,
-    title: "",
-    items: [],
-    extra: [],
-    rows: [],
-    total_rows: 0,
-    inner_width: 80,
-    inner_height: 18,
-    keep_pane_mode: false,
-  };
+  const popup_view = STATE.popup;
 
   function close_popup_view() {
     const id = popup_view.id;
@@ -1069,7 +1071,7 @@ function in_debug_workspace() {
     }
     if (!arg) {
       const next = current_language(current_cfg()) === "zh-CN" ? "en" : "zh-CN";
-      LANG_OVERRIDE = next;
+      STATE.langOverride = next;
       PLUGIN.echo("which-key language: " + next);
       return;
     }
@@ -1077,7 +1079,7 @@ function in_debug_workspace() {
       PLUGIN.echo("用法: :which-key-language [zh-CN|en]");
       return;
     }
-    LANG_OVERRIDE = arg;
+    STATE.langOverride = arg;
     PLUGIN.echo("which-key language: " + arg);
   }
 
@@ -1086,6 +1088,7 @@ function in_debug_workspace() {
       name: "which-key",
       deps: [],
       permissions: {},
+      state: STATE,
       keymapScopes: {
         [HINT_SCOPE]: { keys: HINT_KEYS, passthrough: [":", "C-w", "C-p"] },
         [HELP_SCOPE]: { keys: HELP_KEYS, passthrough: [":", "C-w", "C-p"] },

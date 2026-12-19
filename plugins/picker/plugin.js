@@ -12,11 +12,13 @@
 // 命令保留 :pick · :pick-files · :pick-buffers · :pick-grep · :pick-symbols ·
 // :pick-changes · :pick-diag。默认键位仍走核心命令；本插件源是可选入口。
 
-let renderer_on = false;
-let open_count = 0;
-let last_source = "";
-let last_count = 0;
-let buffer_items = [];
+const STATE = {
+  renderer_on: false,
+  open_count: 0,
+  last_source: "",
+  last_count: 0,
+  buffer_items: [],
+};
 
 let PLUGIN = null;
 if (typeof definePlugin === "function") {
@@ -24,9 +26,10 @@ if (typeof definePlugin === "function") {
     name: "picker",
     deps: [],
     permissions: { process: true, fs_read: true },
-    onUnload: () => {
-      if (renderer_on) guard(() => PLUGIN.setPickerRender(null));
-      renderer_on = false;
+    state: STATE,
+    onUnload: (state) => {
+      if (state.renderer_on) guard(() => PLUGIN.setPickerRender(null));
+      state.renderer_on = false;
     },
     commands: {
       pick: {
@@ -49,15 +52,15 @@ if (typeof definePlugin === "function") {
         run: () => {
           say(
             "pick-diag: renderer=" +
-              (renderer_on ? "on" : "off") +
+              (STATE.renderer_on ? "on" : "off") +
               " sources=" +
               SOURCE_NAMES.join(",") +
               " opens=" +
-              open_count +
+              STATE.open_count +
               " last=" +
-              (last_source || "-") +
+              (STATE.last_source || "-") +
               " all=" +
-              last_count
+              STATE.last_count
           );
         },
       },
@@ -398,7 +401,7 @@ PLUGIN.picker.define("files", {
         const rel = String((e && (e.path || e.name)) || "").replace(/^\.\//, "");
         return { cells: [rel], payload: [to_abs(rel, prefix)] };
       });
-      last_count = rows.length;
+      STATE.last_count = rows.length;
       return rows;
     });
   },
@@ -410,11 +413,11 @@ PLUGIN.picker.define("buffers", {
   columns: ["name"],
   items: () => {
     const raw = guard(() => PLUGIN.buffers(), []);
-    buffer_items = (Array.isArray(raw) ? raw : [])
+    STATE.buffer_items = (Array.isArray(raw) ? raw : [])
       .map((b) => (b && (b.name || b.path) ? { id: b.id, label: String(b.name || b.path) } : null))
       .filter((x) => x !== null);
-    last_count = buffer_items.length;
-    return buffer_items.map((x) => ({ cells: [x.label], payload: [String(x.id)] }));
+    STATE.last_count = STATE.buffer_items.length;
+    return STATE.buffer_items.map((x) => ({ cells: [x.label], payload: [String(x.id)] }));
   },
   action: (row) => {
     const id = Number(row[0]);
@@ -439,7 +442,7 @@ PLUGIN.picker.define("grep", {
             payload: [to_abs(rel, cwd_now()), String(Number(m[2]) - 1)],
           });
         }
-        last_count = rows.length;
+        STATE.last_count = rows.length;
         return rows;
       })
       .catch((e) => {
@@ -465,7 +468,7 @@ PLUGIN.picker.define("symbols", {
           if (x.children) walk(x.children);
         }
       })(syms || []);
-      last_count = rows.length;
+      STATE.last_count = rows.length;
       return rows;
     }),
   action: (row) => PLUGIN.setCursor(Number(row[1]), 0),
@@ -488,7 +491,7 @@ PLUGIN.picker.define("changes", {
         const path = rest.includes(" -> ") ? rest.split(" -> ").pop() : rest;
         rows.push({ cells: [glyph + "  " + path], payload: [path] });
       }
-      last_count = rows.length;
+      STATE.last_count = rows.length;
       return rows;
     }),
   action: (row) => PLUGIN.openFile(row[0], {}),
@@ -498,8 +501,8 @@ const SOURCE_NAMES = ["files", "buffers", "grep", "symbols", "changes"];
 
 function open_source(name) {
   const src = SOURCE_NAMES.includes(name) ? name : "files";
-  last_source = src;
-  open_count++;
+  STATE.last_source = src;
+  STATE.open_count++;
   refresh_cwd_view();
   const ok = guard(() => {
     PLUGIN.picker.run(src);
@@ -510,7 +513,7 @@ function open_source(name) {
 
 // ── 注册 / 卸载 ───────────────────────────────────────────────────────────
 if (PLUGIN && PLUGIN.setPickerRender) {
-  renderer_on = guard(() => {
+  STATE.renderer_on = guard(() => {
     PLUGIN.setPickerRender(render_picker);
     return true;
   }, false);

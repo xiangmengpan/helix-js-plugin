@@ -8,7 +8,7 @@
 // 核心没有注册渲染器、插件抛错、或卸载后 ⇒ 自动回退原生 `Prompt`。
 // 只对 `:` 命令模式启用；`/` 搜索等仍走原生。
 
-let renderer_on = false;
+const STATE = { renderer_on: false };
 
 let PLUGIN = null;
 
@@ -18,9 +18,10 @@ if (typeof definePlugin === "function") {
   PLUGIN = definePlugin({
     name: "commandline",
     deps: [],
-    onUnload: () => {
-      if (renderer_on) guard(() => PLUGIN.setPromptRender(null));
-      renderer_on = false;
+    state: STATE,
+    onUnload: (state) => {
+      if (state.renderer_on) guard(() => PLUGIN.setPromptRender(null));
+      state.renderer_on = false;
     },
   });
 };
@@ -184,7 +185,7 @@ function render(ctx) {
 }
 
 if (PLUGIN && PLUGIN.setPromptRender) {
-  renderer_on = guard(() => {
+  STATE.renderer_on = guard(() => {
     PLUGIN.setPromptRender(render);
     return true;
   }, false);
