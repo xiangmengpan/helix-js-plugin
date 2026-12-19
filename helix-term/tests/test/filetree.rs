@@ -31,6 +31,17 @@ fn panel_body(app: &mut Application) -> String {
         .join("\n")
 }
 
+/// 配置 schema 现在来自 manifest（单源）；裸 `:plugin-load plugin.js` 需手动预置。
+fn seed_filetree_schema(app: &Application) -> anyhow::Result<()> {
+    let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
+        repo_plugin("filetree/plugin.json"),
+    )?)?;
+    if let Some(host) = app.session.js_host.as_deref() {
+        host.seed_config_schema("filetree", &manifest["contributes"]["settings"].to_string());
+    }
+    Ok(())
+}
+
 /// 建临时目录结构 + 加载真实插件(读仓库 `plugins/filetree/plugin.js`)
 async fn setup() -> anyhow::Result<(tempfile::TempDir, Application)> {
     // 配置合并缓存是进程级的:插件加载时会读 [plugins.filetree],别的用例写过的覆盖会漏进来
@@ -45,6 +56,7 @@ async fn setup() -> anyhow::Result<(tempfile::TempDir, Application)> {
     let plugin = dir.path().join("filetree.js");
     std::fs::write(&plugin, src)?;
     let mut app = AppBuilder::new().build()?;
+    seed_filetree_schema(&app)?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
     Ok((dir, app))
 }
@@ -223,6 +235,7 @@ async fn filetree_config_show_hidden_applies() -> anyhow::Result<()> {
     let mut cfg = test_config();
     cfg.plugins = Some(toml::from_str("[filetree]\nshow_hidden = true\n")?);
     let mut app = AppBuilder::new().with_config(cfg).build()?;
+    seed_filetree_schema(&app)?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
     pump(
         &mut app,
@@ -563,6 +576,7 @@ async fn filetree_git_status_and_hash_predicates() -> anyhow::Result<()> {
     let mut cfg = test_config();
     cfg.plugins = Some(toml::from_str("[filetree]\ngit_status = true\n")?);
     let mut app = AppBuilder::new().with_config(cfg).build()?;
+    seed_filetree_schema(&app)?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
     pump(
         &mut app,
@@ -966,6 +980,7 @@ async fn filetree_close_on_esc_false_keeps_panel() -> anyhow::Result<()> {
     let mut cfg = test_config();
     cfg.plugins = Some(toml::from_str("[filetree]\nclose_on_esc = false\n")?);
     let mut app = AppBuilder::new().with_config(cfg).build()?;
+    seed_filetree_schema(&app)?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
     pump(
         &mut app,
