@@ -37,6 +37,6 @@
 
 ## 相关
 
-- 命令文档：[`generated/typable-cmd.md`](generated/typable-cmd.md)
+- 命令文档：[`../book/src/generated/typable-cmd.md`](../book/src/generated/typable-cmd.md)
 - 实现：`helix-term/src/ui/markdown.rs`、`helix-term/src/ui/markdown_preview.rs`
 - 弹层滚动：[`plugin-api.md` §4.8](plugin-api.md#48-ui面板与鼠标) 的弹窗与 `Popup` 滚动说明

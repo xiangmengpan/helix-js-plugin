@@ -192,6 +192,6 @@ pub fn lang_features() -> Result<String, DynError> {
 
 pub fn write(filename: &str, data: &str) {
     let error = format!("Could not write to {}", filename);
-    let path = path::docs_generated().join(filename);
+    let path = path::book_gen().join(filename);
     fs::write(path, data).expect(&error);
 }

@@ -62,12 +62,13 @@
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 贡献指南 |
 | [`vision.md`](vision.md) | 项目愿景（上游） |
 
-## 六、生成文档
+## 六、上游文档与生成文档
 
 | 位置 | 内容 |
 |---|---|
-| [`generated/typable-cmd.md`](generated/typable-cmd.md) · [`generated/static-cmd.md`](generated/static-cmd.md) | `cargo xtask docgen` 生成的命令表 |
-| [`generated/lang-support.md`](generated/lang-support.md) | 语言/语法支持表 |
+| [`../book/`](../book/) | 上游 Helix mdBook 文档（GitHub Pages 构建） |
+| `../book/src/generated/typable-cmd.md` · `static-cmd.md` | `cargo xtask docgen` 生成的命令表 |
+| `../book/src/generated/lang-support.md` | 语言/语法支持表 |
 
 ## 七、仓库根
 

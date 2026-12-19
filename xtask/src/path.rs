@@ -31,8 +31,8 @@ pub fn plugin_doc_surface_script() -> PathBuf {
         .join("check_doc_surface.mjs")
 }
 
-pub fn docs_generated() -> PathBuf {
-    project_root().join("docs/generated/")
+pub fn book_gen() -> PathBuf {
+    project_root().join("book/src/generated/")
 }
 
 /// Generated `helix.*` JS API IDL artifact (from `helix_js::api::describe`).

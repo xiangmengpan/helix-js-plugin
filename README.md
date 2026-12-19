@@ -58,7 +58,7 @@ cargo build --release
 - **Architecture**: [`docs/architecture.md`](docs/architecture.md)
 - **Type definitions**: [`plugins/helix.d.ts`](plugins/helix.d.ts)
 - **Design records**: [`docs/design/`](docs/design/)
-- **Generated command/language docs**: [`docs/generated/`](docs/generated/)
+- **Generated command/language docs**: [`book/src/generated/`](book/src/generated/)
 
 ## Credits
 

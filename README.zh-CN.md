@@ -58,7 +58,7 @@ cargo build --release
 - **架构**：[`docs/architecture.md`](docs/architecture.md)
 - **类型定义**：[`plugins/helix.d.ts`](plugins/helix.d.ts)
 - **设计记录**：[`docs/design/`](docs/design/)
-- **生成的命令/语言文档**：[`docs/generated/`](docs/generated/)
+- **生成的命令/语言文档**：[`book/src/generated/`](book/src/generated/)
 
 ## 致谢
 
