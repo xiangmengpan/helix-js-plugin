@@ -7596,6 +7596,20 @@ fn plugin_unload(
         return Err(anyhow!("plugin-unload: 需要 JS 宿主"));
     };
     let report = helix_js::unload_plugin(st, name);
+    let protocol_surfaces = crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+        plugins.unload_runtime(name)
+    });
+    if let Some(surfaces) = &protocol_surfaces {
+        for (id, panel) in surfaces {
+            let request = if *panel {
+                helix_js::UiRequest::ClosePanel(helix_js::ClosePanelReq { id: *id })
+            } else {
+                helix_js::UiRequest::ClosePopup(helix_js::ClosePopupReq { id: *id })
+            };
+            helix_js::push_ui_request_in(st, request);
+        }
+        helix_js::host::push_message_in(st, format!("unloaded protocol runtime {name}"));
+    }
     helix_js::host::push_message_in(
         st,
         format!(

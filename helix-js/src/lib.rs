@@ -75,11 +75,11 @@ pub use state::{
     cache_active_scope, cache_buffers, cache_configs, cache_diagnostics, cache_input_badges,
     cache_layout, cache_pane_mode, cache_panes, cache_plugin_overrides, cache_windows,
     clear_command_args, config_schemas, configs_json, mark_snapshot_read_in, plugin_overrides_json,
-    register_component_state, seed_config_schema, set_command_args, set_key_frecency_source_in,
-    set_layouts_dir, set_picker_state_in, set_plugin_roots, set_runtime_dirs,
-    set_snapshot_published_in, set_term_wake_in, set_viewport_in, snapshot_published_revision_in,
-    snapshot_stats_in, snapshot_wanted_in, statusline_replaces, statusline_zones, take_messages_in,
-    take_ui_requests_in, unregister_component_state,
+    push_ui_request_in, register_component_state, seed_config_schema, set_command_args,
+    set_key_frecency_source_in, set_layouts_dir, set_picker_state_in, set_plugin_roots,
+    set_runtime_dirs, set_snapshot_published_in, set_term_wake_in, set_viewport_in,
+    snapshot_published_revision_in, snapshot_stats_in, snapshot_wanted_in, statusline_replaces,
+    statusline_zones, take_messages_in, take_ui_requests_in, unregister_component_state,
 };
 // 插件配置合并(纯函数):schema 注册表 + 已缓存用户覆盖 → 合并 JSON。
 // 插件 load/reload 之后必须重建一次(见 helix-term `refresh_plugin_configs`)。

@@ -107,6 +107,22 @@ impl ProtocolPlugins {
         Some(runtime.input_event(event, timeout))
     }
 
+    /// Deactivate and remove a protocol runtime, returning its open surfaces
+    /// `(surface_id, is_panel)` so the caller can close proxy windows.
+    pub fn unload_runtime(&mut self, name: &str) -> Option<Vec<(u64, bool)>> {
+        let index = self
+            .runtimes
+            .iter()
+            .position(|runtime| runtime.name() == name)?;
+        let mut runtime = self.runtimes.remove(index);
+        let surfaces = runtime.take_surface_ids();
+        runtime.deactivate(Duration::from_millis(2000));
+        let ids: Vec<u64> = surfaces.iter().map(|(id, _)| *id).collect();
+        self.retry_patches
+            .retain(|batch| !ids.contains(&batch.surface_id));
+        Some(surfaces)
+    }
+
     /// Route a paste into an input node to the runtime owning its surface.
     pub fn dispatch_surface_paste(
         &mut self,
@@ -217,6 +233,7 @@ pub struct ProtocolPluginRuntime {
     pending_surfaces: Vec<Value>,
     commands: Vec<(String, String)>,
     surfaces: std::collections::HashSet<u64>,
+    surface_panels: std::collections::HashMap<u64, bool>,
     surface_viewports: std::collections::HashMap<u64, (u16, u16)>,
     surface_frames: std::collections::HashMap<u64, Option<UiNode>>,
     surface_revisions: std::collections::HashMap<u64, u64>,
@@ -393,6 +410,7 @@ impl ProtocolPluginRuntime {
             pending_surfaces,
             commands,
             surfaces: std::collections::HashSet::new(),
+            surface_panels: std::collections::HashMap::new(),
             surface_viewports: std::collections::HashMap::new(),
             surface_frames: std::collections::HashMap::new(),
             surface_revisions: std::collections::HashMap::new(),
@@ -432,7 +450,9 @@ impl ProtocolPluginRuntime {
             let Some((request, id, viewport)) = parse_surface_open(&value) else {
                 continue;
             };
+            let panel = value.get("kind").and_then(Value::as_str) == Some("panel");
             self.surfaces.insert(id);
+            self.surface_panels.insert(id, panel);
             self.surface_viewports.insert(id, viewport);
             self.refresh_surface(id, timeout);
             requests.push(request);
@@ -517,6 +537,17 @@ impl ProtocolPluginRuntime {
     /// Associate a UI surface id with this runtime for declarative input routing.
     pub(crate) fn claim_surface(&mut self, surface_id: u64) {
         self.surfaces.insert(surface_id);
+    }
+
+    /// Drain owned surface ids together with their panel flag for unload cleanup.
+    pub fn take_surface_ids(&mut self) -> Vec<(u64, bool)> {
+        let ids: Vec<u64> = self.surfaces.drain().collect();
+        ids.into_iter()
+            .map(|id| {
+                let panel = self.surface_panels.remove(&id).unwrap_or(false);
+                (id, panel)
+            })
+            .collect()
     }
 
     pub fn broker(&self) -> &CapabilityBroker {
@@ -928,6 +959,43 @@ mod tests {
             assert_eq!(out["applied"], true, "{transport:?}");
             runtime.deactivate(Duration::from_secs(5));
         }
+    }
+
+    #[test]
+    fn plugin_contract_unload_clears_owned_registrations() {
+        let mut runtime = ProtocolPluginRuntime::start_with_runtime(
+            descriptor("unload-demo"),
+            json!({
+                "script": r#"
+                    helix.register_command("open", () => {
+                        helix.open_popup({
+                            width: 20,
+                            height: 3,
+                            render: () => helix.el("text", "hi"),
+                        });
+                    });
+                "#
+            }),
+            RuntimeKind::InProcess,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        runtime
+            .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        let opens = runtime.take_pending_surface_opens(Duration::from_secs(5));
+        assert_eq!(opens.len(), 1);
+        let mut plugins = ProtocolPlugins::default();
+        plugins.runtimes.push(runtime);
+        assert_eq!(plugins.command_entries().len(), 1);
+        let surfaces = plugins
+            .unload_runtime("unload-demo")
+            .expect("runtime unloaded");
+        assert_eq!(surfaces.len(), 1);
+        assert!(!surfaces[0].1, "popup surface flagged as popup");
+        assert!(plugins.runtimes.is_empty());
+        assert!(plugins.command_entries().is_empty());
+        assert!(plugins.unload_runtime("unload-demo").is_none());
     }
 
     #[test]
