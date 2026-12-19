@@ -2,7 +2,6 @@
 //
 // 运行:node --test plugins/commandline/tests/*.test.js
 'use strict';
-const sharedText = require('../../tools/text.js');
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -56,37 +55,21 @@ global.helix = {
   },
 };
 
-global.definePlugin = (spec) => {
-  if (spec.settings) global.helix.define_config(spec.name, spec.settings);
-  if (spec.onUnload || spec.permissions || spec.deps) {
-    global.helix.plugin(spec.name, {
-      onUnload: spec.onUnload,
-      permissions: spec.permissions,
-      deps: spec.deps,
-    });
-  }
-  return {
-    state: spec.state || {},
-    config: () => (global.helix.get_config ? global.helix.get_config(spec.name) : {}) || {},
-    textWidth: (s) =>
-      global.helix.text && global.helix.text.width ? global.helix.text.width(s) : String(s).length,
-    textTruncate: (s, w) =>
-      global.helix.text && global.helix.text.truncate
-        ? global.helix.text.truncate(s, w)
-        : String(s).slice(0, w),
-    textPad: (s, w) => sharedText.pad(s, w),
-    textTailFit: (s, w) => sharedText.tailFit(s, w),
-    textEllipsis: (s, w) => sharedText.ellipsis(s, w),
-    setPromptRender: (fn) => global.helix.set_prompt_render(fn),
+const { createDefinePlugin } = require('../../tools/test_host.js');
+
+global.definePlugin = createDefinePlugin({
+  plugin: (spec, base, h) => ({
+    ...base,
+    setPromptRender: (fn) => h.set_prompt_render(fn),
     draw: {
-      rect: (...args) => global.helix.draw.rect(...args),
-      fill: (...args) => global.helix.draw.fill(...args),
-      text: (...args) => global.helix.draw.text(...args),
-      hline: (...args) => global.helix.draw.hline(...args),
-      done: () => global.helix.draw.done(),
+      rect: (...args) => h.draw.rect(...args),
+      fill: (...args) => h.draw.fill(...args),
+      text: (...args) => h.draw.text(...args),
+      hline: (...args) => h.draw.hline(...args),
+      done: () => h.draw.done(),
     },
-  };
-};
+  }),
+});
 
 global.helix.define_config("commandline", MANIFEST.contributes.settings);
 

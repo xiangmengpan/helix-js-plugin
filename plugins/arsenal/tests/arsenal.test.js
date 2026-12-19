@@ -12,11 +12,10 @@
 
 const { test, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const sharedText = require('../../tools/text.js');
+const { createDefinePlugin } = require('../../tools/test_host.js');
 
 // ── helix 最小桩(须在 require 之前就位:index.js 顶层调用 helix.plugin) ──
 const calls = { echo: [], popups: [], tasks: [], rowsFetch: [] };
-let capturedScopes = {};
 // 哪些 popup id 仍存活(popup_exists 桩的依据)
 const alivePopups = new Set();
 let popup_seq = 1;
@@ -68,69 +67,27 @@ global.helix = {
 };
 
 // 声明式 SDK 桩：把插件用到的 PLUGIN 能力接回上面的最小 helix 桩。
-global.definePlugin = (spec) => {
-  if (spec.onUnload || spec.permissions || spec.deps) {
-    global.helix.plugin(spec.name, {
-      onUnload: spec.onUnload,
-      permissions: spec.permissions,
-      deps: spec.deps,
-    });
-  }
-  capturedScopes = spec.keymapScopes || {};
-  const plugin = {
-    state: spec.state || {},
-    keymapResolve: (scope, key) => {
-      const def = capturedScopes[scope];
-      if (!def || !def.keys) return null;
-      const nm = key && key.name !== undefined ? String(key.name) : String(key);
-      const mods = [];
-      if (key && key.ctrl) mods.push("C");
-      if (key && key.shift) mods.push("S");
-      if (key && key.alt) mods.push("A");
-      const candidates = [];
-      if (mods.length) candidates.push(mods.join("-") + "-" + nm);
-      candidates.push(nm);
-      if (nm === "Esc") candidates.push("esc");
-      for (const cand of candidates) {
-        if (Object.prototype.hasOwnProperty.call(def.keys, cand)) {
-          const entry = def.keys[cand];
-          return typeof entry === "string" ? { action: entry } : entry;
-        }
-      }
-      return null;
-    },
-    runCommand: (name, ctx) => global.helix.run_command && global.helix.run_command(name, ctx),
-    textWidth: (s) => sharedText.width(s),
-    textTruncate: (s, w) => sharedText.truncate(s, w),
-    textPad: (s, w) => sharedText.pad(s, w),
-    textTailFit: (s, w) => sharedText.tailFit(s, w),
-    textEllipsis: (s, w) => sharedText.ellipsis(s, w),
-    echo: (msg) => global.helix.echo(msg),
-    el: (...args) => global.helix.el(...args),
-    openPopup: (opts) => global.helix.open_popup(opts),
+global.definePlugin = createDefinePlugin({
+  plugin: (spec, base, h) => ({
+    ...base,
+    runCommand: (name, ctx) => h.run_command && h.run_command(name, ctx),
+    el: (...args) => h.el(...args),
+    openPopup: (opts) => h.open_popup(opts),
     viewport: () => [120, 40],
-    popupExists: (id) => global.helix.popup_exists(id),
-    setRegister: (text, reg) => global.helix.set_register && global.helix.set_register(text, reg),
+    popupExists: (id) => h.popup_exists(id),
+    setRegister: (text, reg) => h.set_register && h.set_register(text, reg),
     dialog: {
-      panel: (opts) => global.helix.dialog.panel(opts),
-      select: (opts) => global.helix.dialog.select(opts),
+      panel: (opts) => h.dialog.panel(opts),
+      select: (opts) => h.dialog.select(opts),
     },
     server: {
-      rows: (cb) => global.helix.server.rows(cb),
-      task: (items, cb) => global.helix.server.task(items, cb),
-      doctor: (name) => global.helix.server.doctor && global.helix.server.doctor(name),
-      log: (name) => global.helix.server.log && global.helix.server.log(name),
+      rows: (cb) => h.server.rows(cb),
+      task: (items, cb) => h.server.task(items, cb),
+      doctor: (name) => h.server.doctor && h.server.doctor(name),
+      log: (name) => h.server.log && h.server.log(name),
     },
-  };
-  for (const [name, entry] of Object.entries(spec.commands || {})) {
-    const run = typeof entry === 'function' ? entry : entry.run;
-    global.helix.register_command(name, (...args) => run(plugin.state, ...args), entry && entry.doc);
-  }
-  for (const [name, run] of Object.entries(spec.events || {})) {
-    global.helix.on(name, (...args) => run(plugin.state, ...args));
-  }
-  return plugin;
-};
+  }),
+});
 
 const M = require('../plugin.js');
 const S = M.S;

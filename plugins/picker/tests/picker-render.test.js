@@ -2,7 +2,6 @@
 //
 // 运行:node --test plugins/picker/tests/*.test.js
 'use strict';
-const sharedText = require('../../tools/text.js');
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -48,67 +47,41 @@ global.helix = {
 };
 
 
-global.definePlugin = (spec) => {
-  if (spec.onUnload || spec.permissions || spec.deps) {
-    global.helix.plugin(spec.name, {
-      onUnload: spec.onUnload,
-      permissions: spec.permissions,
-      deps: spec.deps,
-    });
-  }
-  const plugin = {
-    state: spec.state || {},
-    config: () => (global.helix.get_config ? global.helix.get_config(spec.name) : {}) || {},
-    echo: (m) => global.helix.echo && global.helix.echo(m),
-    cwd: () => (global.helix.cwd ? global.helix.cwd() : ''),
-    textWidth: (s) =>
-      global.helix.text && global.helix.text.width ? global.helix.text.width(s) : String(s).length,
-    textTruncate: (s, w) =>
-      global.helix.text && global.helix.text.truncate
-        ? global.helix.text.truncate(s, w)
-        : String(s).slice(0, w),
+const { createDefinePlugin } = require('../../tools/test_host.js');
+
+global.definePlugin = createDefinePlugin({
+  plugin: (spec, base, h) => ({
+    ...base,
+    cwd: () => (h.cwd ? h.cwd() : ''),
     path: {
       join: (...a) =>
-        global.helix.path_join
-          ? global.helix.path_join(...a)
-          : a.filter(Boolean).join('/').replace(/\/+/g, '/'),
+        h.path_join ? h.path_join(...a) : a.filter(Boolean).join('/').replace(/\/+/g, '/'),
     },
-    textPad: (s, w) => sharedText.pad(s, w),
-    textTailFit: (s, w) => sharedText.tailFit(s, w),
-    textEllipsis: (s, w) => sharedText.ellipsis(s, w),
     picker: {
-      define: (name, opts) => global.helix.picker.define(name, opts),
-      run: (name) => global.helix.picker.run(name),
+      define: (name, opts) => h.picker.define(name, opts),
+      run: (name) => h.picker.run(name),
     },
-    fs: { readTree: (root) => global.helix.read_tree(root) },
-    process: { runAsync: (cmd) => global.helix.run_async(cmd) },
-    buffers: () => (global.helix.buffer && global.helix.buffer.list ? global.helix.buffer.list() : []),
-    focusBuffer: (id) =>
-      global.helix.buffer && global.helix.buffer.focus ? global.helix.buffer.focus(id) : false,
-    openFile: (path, opts) => global.helix.open_file && global.helix.open_file(path, opts),
+    fs: { readTree: (root) => h.read_tree(root) },
+    process: { runAsync: (cmd) => h.run_async(cmd) },
+    buffers: () => (h.buffer && h.buffer.list ? h.buffer.list() : []),
+    focusBuffer: (id) => (h.buffer && h.buffer.focus ? h.buffer.focus(id) : false),
+    openFile: (path, opts) => h.open_file && h.open_file(path, opts),
     documentSymbols: () => Promise.resolve([]),
-    setCursor: (r, c) => global.helix.set_cursor && global.helix.set_cursor(r, c),
-    commandArgs: () => (global.helix.command_args ? global.helix.command_args() : []),
-    setPickerRender: (fn) => global.helix.set_picker_render && global.helix.set_picker_render(fn),
+    setCursor: (r, c) => h.set_cursor && h.set_cursor(r, c),
+    commandArgs: () => (h.command_args ? h.command_args() : []),
+    setPickerRender: (fn) => h.set_picker_render && h.set_picker_render(fn),
     draw: {
-      rect: (...a) => global.helix.draw.rect(...a),
-      fill: (...a) => global.helix.draw.fill(...a),
-      text: (...a) => global.helix.draw.text(...a),
-      hline: (...a) => global.helix.draw.hline(...a),
-      vline: (...a) => global.helix.draw.vline(...a),
-      push_clip: (...a) => global.helix.draw.push_clip(...a),
-      pop: () => global.helix.draw.pop(),
-      done: () => global.helix.draw.done(),
+      rect: (...a) => h.draw.rect(...a),
+      fill: (...a) => h.draw.fill(...a),
+      text: (...a) => h.draw.text(...a),
+      hline: (...a) => h.draw.hline(...a),
+      vline: (...a) => h.draw.vline(...a),
+      push_clip: (...a) => h.draw.push_clip(...a),
+      pop: () => h.draw.pop(),
+      done: () => h.draw.done(),
     },
-  };
-  for (const [name, entry] of Object.entries(spec.commands || {})) {
-    const run = typeof entry === 'function' ? entry : entry.run;
-    if (global.helix.register_command) {
-      global.helix.register_command(name, (...args) => run(plugin.state, ...args), entry && entry.doc);
-    }
-  }
-  return plugin;
-};
+  }),
+});
 
 require('../plugin.js');
 

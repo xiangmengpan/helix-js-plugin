@@ -7,6 +7,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { createDefinePlugin, resolveScope } = require('../../tools/test_host.js');
 
 const PLUGIN = path.join(__dirname, '..', 'plugin.js');
 const MANIFEST = require('../plugin.json');
@@ -15,27 +16,6 @@ const DEFAULTS = Object.fromEntries(
   Object.entries(MANIFEST.contributes.settings).map(([k, v]) => [k, v.default]),
 );
 
-function resolve_scope(scopes, scope, key) {
-  const def = scopes[scope];
-  if (!def || !def.keys) return null;
-  const nm = key && key.name !== undefined ? String(key.name) : String(key);
-  const mods = [];
-  if (key && key.ctrl) mods.push("C");
-  if (key && key.shift) mods.push("S");
-  if (key && key.alt) mods.push("A");
-  const candidates = [];
-  if (mods.length) candidates.push(mods.join("-") + "-" + nm);
-  candidates.push(nm);
-  if (nm === "Esc") candidates.push("esc");
-  if (nm === "?") candidates.push("?");
-  for (const cand of candidates) {
-    if (Object.prototype.hasOwnProperty.call(def.keys, cand)) {
-      const entry = def.keys[cand];
-      return typeof entry === "string" ? { action: entry } : entry;
-    }
-  }
-  return null;
-}
 
 function load(cfg, pane_mode, opts) {
   const o = opts || {};
@@ -93,67 +73,33 @@ function load(cfg, pane_mode, opts) {
       active_scope: () => (o.scope === undefined ? null : o.scope),
       hints: (scope) => (o.hints ? o.hints(scope) : null),
       scope_entries: (scope) => (o.scope_entries ? o.scope_entries(scope) : []),
-      resolve: (scope, key) => resolve_scope(capturedScopes, scope, key),
+      resolve: (scope, key) => resolveScope(capturedScopes, scope, key),
     },
   };
-  global.definePlugin = (spec) => {
-    capturedScopes = spec.keymapScopes || {};
-    if (spec.settings) global.helix.define_config(spec.name, spec.settings);
-    if (spec.onUnload || spec.permissions || spec.deps) {
-      global.helix.plugin(spec.name, {
-        onUnload: spec.onUnload,
-        permissions: spec.permissions,
-        deps: spec.deps,
-      });
-    }
-    const plugin = {
-      state: spec.state || {},
-      config: () => global.helix.get_config(spec.name) || {},
-      layout: () => (global.helix.layout && global.helix.layout.get ? global.helix.layout.get() : null),
-      paneList: () => (global.helix.pane && global.helix.pane.list ? global.helix.pane.list() : []),
-      paneModeKeymap: () =>
-        global.helix.pane_mode && global.helix.pane_mode.keymap
-          ? global.helix.pane_mode.keymap()
-          : null,
-      viewport: () => (global.helix.viewport ? global.helix.viewport() : [80, 24]),
-      keyFrecency: () => (global.helix.key_frecency ? global.helix.key_frecency() : null),
-      inputBadges: () => (global.helix.input_badges ? global.helix.input_badges() : ''),
-      textWidth: (s) =>
-        global.helix.text && global.helix.text.width ? global.helix.text.width(s) : String(s).length,
-      textTruncate: (s, w) =>
-        global.helix.text && global.helix.text.truncate
-          ? global.helix.text.truncate(s, w)
-          : String(s).slice(0, w),
-      echo: (m) => global.helix.echo(m),
-      el: (kind, children, opts) => global.helix.el(kind, children, opts),
-      openPopup: (opts) => global.helix.open_popup(opts),
-      closePopup: (id) => global.helix.close_popup(id),
+  global.definePlugin = createDefinePlugin({
+    onScopes: (scopes) => {
+      capturedScopes = scopes;
+    },
+    plugin: (spec, base, h) => ({
+      ...base,
+      layout: () => (h.layout && h.layout.get ? h.layout.get() : null),
+      paneList: () => (h.pane && h.pane.list ? h.pane.list() : []),
+      paneModeKeymap: () => (h.pane_mode && h.pane_mode.keymap ? h.pane_mode.keymap() : null),
+      viewport: () => (h.viewport ? h.viewport() : [80, 24]),
+      keyFrecency: () => (h.key_frecency ? h.key_frecency() : null),
+      inputBadges: () => (h.input_badges ? h.input_badges() : ''),
+      el: (kind, children, opts) => h.el(kind, children, opts),
+      openPopup: (opts) => h.open_popup(opts),
+      closePopup: (id) => h.close_popup(id),
       keymapActiveScope: () =>
-        global.helix.keymap && global.helix.keymap.active_scope
-          ? global.helix.keymap.active_scope()
-          : null,
+        h.keymap && h.keymap.active_scope ? h.keymap.active_scope() : null,
       keymapScopeEntries: (scope) =>
-        global.helix.keymap && global.helix.keymap.scope_entries
-          ? global.helix.keymap.scope_entries(scope)
-          : [],
-      keymapHints: (scope) =>
-        global.helix.keymap && global.helix.keymap.hints
-          ? global.helix.keymap.hints(scope)
-          : null,
-      keymapResolve: (scope, key) => resolve_scope(capturedScopes, scope, key),
-      setKeymapHint: (fn) => global.helix.set_keymap_hint(fn),
-      commandArgs: () => (global.helix.command_args ? global.helix.command_args() : []),
-    };
-    for (const [name, entry] of Object.entries(spec.commands || {})) {
-      const run = typeof entry === 'function' ? entry : entry.run;
-      global.helix.register_command(name, (...args) => run(plugin.state, ...args), entry && entry.doc);
-    }
-    for (const [name, run] of Object.entries(spec.events || {})) {
-      global.helix.on(name, (...args) => run(plugin.state, ...args));
-    }
-    if (spec.exports && global.helix.export) global.helix.export(spec.exports);
-    return plugin;
-  };
+        h.keymap && h.keymap.scope_entries ? h.keymap.scope_entries(scope) : [],
+      keymapHints: (scope) => (h.keymap && h.keymap.hints ? h.keymap.hints(scope) : null),
+      setKeymapHint: (fn) => h.set_keymap_hint(fn),
+      commandArgs: () => (h.command_args ? h.command_args() : []),
+    }),
+  });
   global.helix.define_config("which-key", MANIFEST.contributes.settings);
   delete require.cache[require.resolve(PLUGIN)];
   require(PLUGIN);

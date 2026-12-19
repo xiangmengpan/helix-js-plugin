@@ -10,6 +10,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { createDefinePlugin, resolveScope } = require('../../tools/test_host.js');
 
 let capturedKeymapScopes = {};
 
@@ -91,146 +92,129 @@ global.helix = {
 };
 
 // 新声明式 SDK：node 侧只需把命令/事件注册照旧接到 stub 上；不跑 surfaces。
-global.definePlugin = (spec) => {
-  capturedKeymapScopes = spec.keymapScopes || {};
-  const commands = spec.commands || {};
-  for (const name of Object.keys(commands)) {
-    const entry = commands[name];
-    const run = typeof entry === 'function' ? entry : entry.run;
-    global.helix.register_command(name, run, typeof entry === 'object' ? entry.doc : undefined);
-  }
-  for (const [name, run] of Object.entries(spec.events || {})) {
-    global.helix.on(name, (...args) => run({}, ...args));
-  }
-  if (spec.exports && global.helix.export) global.helix.export(spec.exports);
-  const toStubEl = (node) => {
-    if (node == null) return node;
-    if (typeof node === 'string') return { kind: 'text', children: node, opts: {} };
-    if (Array.isArray(node)) return { kind: 'col', children: node.map(toStubEl), opts: { gap: 0 } };
-    const base = { kind: node.type, opts: {} };
-    if (node.type === 'text') {
-      base.children = node.text;
-      base.opts.style = node.style;
-      return base;
-    }
-    if (node.type === 'scroll') {
-      base.opts = { height: node.height, offset: node.offset };
-      base.children = (node.children || []).map(toStubEl);
-      return base;
-    }
-    if (node.children) base.children = node.children.map(toStubEl);
-    return base;
-  };
-  const plugin = {
-    state: spec.state || {},
-    handles: {},
-    config: () => (global.helix.get_config ? global.helix.get_config(spec.name) : {}) || {},
-    prompt(opts) {
-      global.__dialog = { kind: 'prompt', ...opts };
-      return 1;
-    },
-    confirm(opts) {
-      global.__dialog = { kind: 'confirm', ...opts };
-      return 1;
-    },
-    openSurface(key, options) {
-      const def = (spec.surfaces || {})[key];
-      const state = options && options.state !== undefined ? options.state : plugin.state;
-      const opts = Object.assign({}, (def && def.options) || {}, options || {});
-      delete opts.state;
-      const callbacks = Object.assign({}, opts, {
-        render: () =>
-          toStubEl(
-            def.render(state, plugin, {
-              width: opts.width,
-              height: opts.height,
-            }),
-          ),
-        onKey: (key) => {
-          const out = def.onInput ? def.onInput(key, state) : 'pass';
-          if (out && typeof out === 'object') {
-            return out.outcome === 'pass' ? 'ignore' : out.outcome || 'handled';
-          }
-          return out === 'pass' ? 'ignore' : out;
-        },
-      });
-      const id = def.kind === 'popup' ? global.helix.open_popup(callbacks) : 1;
-      return id;
-    },
-    closeSurface(id) {
-      if (global.helix.close_panel) global.helix.close_panel(id);
-    },
-    path: {
-      join: (...a) => global.helix.path_join(...a),
-      parent: (p) => global.helix.path_parent(p),
-      name: (p) => global.helix.path_name(p),
-    },
-    cwd: () => (global.helix.cwd ? global.helix.cwd() : null),
-    buffers: () => (global.helix.buffer && global.helix.buffer.list ? global.helix.buffer.list() : []),
-    currentBuffer: () =>
-      global.helix.buffer && global.helix.buffer.current ? global.helix.buffer.current() : null,
-    diagnostics: () => (global.helix.diagnostics ? global.helix.diagnostics() : null),
-    layout: () => (global.helix.layout ? global.helix.layout.get() : null),
-    viewport: () => (global.helix.viewport ? global.helix.viewport() : [120, 40]),
-    icons: {
-      file: (n) => global.helix.icons.file(n),
-      dir: (e) => global.helix.icons.dir(e),
-      diagnostic: () => '',
-    },
-    echo: (t) => global.helix.echo(String(t ?? '')),
-    openFile: (p, o) => global.helix.open_file && global.helix.open_file(p, o),
-    closePanel: (id) => {
-      if (global.helix.close_panel) global.helix.close_panel(id);
-    },
-    closePopup: (id) => {
-      if (global.helix.close_popup) global.helix.close_popup(id);
-    },
-    focusEditor: () => {
-      if (global.helix.pane && global.helix.pane.focus) global.helix.pane.focus(0);
-    },
-    pluginsDir: () => (global.helix.plugins_dir ? global.helix.plugins_dir() : null),
-    commandArgs: () => (global.helix.command_args ? global.helix.command_args() : []),
-    runCommand: (n, c) => global.helix.run_command && global.helix.run_command(n, c),
-    textWidth: (t) =>
-      global.helix.text && global.helix.text.width
-        ? global.helix.text.width(t)
-        : String(t).length,
-    defer: (fn, ms) => (global.helix.defer ? global.helix.defer(fn, ms) : null),
-    cancelDefer: (id) => {
-      if (global.helix.cancel_defer) global.helix.cancel_defer(id);
-    },
-    fuzzy: {
-      session: (items) => global.helix.fuzzy.session(items),
-      run: (id, q, o) => global.helix.fuzzy.run(id, q, o),
-      drop: (id) => global.helix.fuzzy.drop(id),
-    },
-    picker: {
-      define: (name, config) => global.helix.picker.define(name, config),
-      run: (name) => global.helix.picker.run(name),
-    },
-    keymapResolve: (scope, key) =>
-      global.helix.keymap && global.helix.keymap.resolve
-        ? global.helix.keymap.resolve(scope, key)
-        : undefined,
-    keymapHints: (scope) =>
-      global.helix.keymap && global.helix.keymap.hints
-        ? global.helix.keymap.hints(scope)
-        : null,
-    fs: {
-      readDir: (d) => global.helix.read_dir(d),
-      readTree: (r, o) => global.helix.read_tree(r, o),
-      readFile: (p) => global.helix.read_file(p),
-      writeFile: (p, c) => global.helix.write_file(p, c),
-      mkdir: (p) => global.helix.mkdir_async(p),
-      writePluginFile: (rel, text) => global.helix.write_plugin_file(rel, text),
-    },
-    process: {
-      run: (c) => global.helix.run(c),
-      runAsync: (c) => global.helix.run_async(c),
-    },
-  };
-  return plugin;
-};
+global.definePlugin = createDefinePlugin({
+  onScopes: (scopes) => {
+    capturedKeymapScopes = scopes;
+  },
+  plugin: (spec, base, h) => {
+    const toStubEl = (node) => {
+      if (node == null) return node;
+      if (typeof node === 'string') return { kind: 'text', children: node, opts: {} };
+      if (Array.isArray(node)) return { kind: 'col', children: node.map(toStubEl), opts: { gap: 0 } };
+      const out = { kind: node.type, opts: {} };
+      if (node.type === 'text') {
+        out.children = node.text;
+        out.opts.style = node.style;
+        return out;
+      }
+      if (node.type === 'scroll') {
+        out.opts = { height: node.height, offset: node.offset };
+        out.children = (node.children || []).map(toStubEl);
+        return out;
+      }
+      if (node.children) out.children = node.children.map(toStubEl);
+      return out;
+    };
+    const p = {
+      ...base,
+      handles: {},
+      prompt(opts) {
+        global.__dialog = { kind: 'prompt', ...opts };
+        return 1;
+      },
+      confirm(opts) {
+        global.__dialog = { kind: 'confirm', ...opts };
+        return 1;
+      },
+      openSurface(key, options) {
+        const def = (spec.surfaces || {})[key];
+        const state = options && options.state !== undefined ? options.state : p.state;
+        const opts = Object.assign({}, (def && def.options) || {}, options || {});
+        delete opts.state;
+        const callbacks = Object.assign({}, opts, {
+          render: () =>
+            toStubEl(
+              def.render(state, p, {
+                width: opts.width,
+                height: opts.height,
+              }),
+            ),
+          onKey: (key) => {
+            const out = def.onInput ? def.onInput(key, state) : 'pass';
+            if (out && typeof out === 'object') {
+              return out.outcome === 'pass' ? 'ignore' : out.outcome || 'handled';
+            }
+            return out === 'pass' ? 'ignore' : out;
+          },
+        });
+        return def.kind === 'popup' ? h.open_popup(callbacks) : 1;
+      },
+      closeSurface(id) {
+        if (h.close_panel) h.close_panel(id);
+      },
+      path: {
+        join: (...a) => h.path_join(...a),
+        parent: (p) => h.path_parent(p),
+        name: (p) => h.path_name(p),
+      },
+      cwd: () => (h.cwd ? h.cwd() : null),
+      buffers: () => (h.buffer && h.buffer.list ? h.buffer.list() : []),
+      currentBuffer: () => (h.buffer && h.buffer.current ? h.buffer.current() : null),
+      diagnostics: () => (h.diagnostics ? h.diagnostics() : null),
+      layout: () => (h.layout && h.layout.get ? h.layout.get() : null),
+      viewport: () => (h.viewport ? h.viewport() : [120, 40]),
+      icons: {
+        file: (n) => h.icons.file(n),
+        dir: (e) => h.icons.dir(e),
+        diagnostic: () => '',
+      },
+      openFile: (path, o) => h.open_file && h.open_file(path, o),
+      closePanel: (id) => {
+        if (h.close_panel) h.close_panel(id);
+      },
+      closePopup: (id) => {
+        if (h.close_popup) h.close_popup(id);
+      },
+      focusEditor: () => {
+        if (h.pane && h.pane.focus) h.pane.focus(0);
+      },
+      pluginsDir: () => (h.plugins_dir ? h.plugins_dir() : null),
+      commandArgs: () => (h.command_args ? h.command_args() : []),
+      runCommand: (n, c) => h.run_command && h.run_command(n, c),
+      defer: (fn, ms) => (h.defer ? h.defer(fn, ms) : null),
+      cancelDefer: (id) => {
+        if (h.cancel_defer) h.cancel_defer(id);
+      },
+      fuzzy: {
+        session: (items) => h.fuzzy.session(items),
+        run: (id, q, o) => h.fuzzy.run(id, q, o),
+        drop: (id) => h.fuzzy.drop(id),
+      },
+      picker: {
+        define: (name, config) => h.picker.define(name, config),
+        run: (name) => h.picker.run(name),
+      },
+      keymapResolve: (scope, key) =>
+        h.keymap && h.keymap.resolve
+          ? h.keymap.resolve(scope, key)
+          : resolveScope(capturedKeymapScopes, scope, key),
+      keymapHints: (scope) => (h.keymap && h.keymap.hints ? h.keymap.hints(scope) : null),
+      fs: {
+        readDir: (d) => h.read_dir(d),
+        readTree: (r, o) => h.read_tree(r, o),
+        readFile: (p) => h.read_file(p),
+        writeFile: (p, c) => h.write_file(p, c),
+        mkdir: (p) => h.mkdir_async(p),
+        writePluginFile: (rel, text) => h.write_plugin_file(rel, text),
+      },
+      process: {
+        run: (c) => h.run(c),
+        runAsync: (c) => h.run_async(c),
+      },
+    };
+    return p;
+  },
+});
 
 const {
   window_rows, scroll_top, match_name, filter_rows, highlight_segments, flat_items,
