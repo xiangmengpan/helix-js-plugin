@@ -8,7 +8,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use helix_js::host::JsHost;
 use helix_js::{take_messages_in, unload_plugin, CommandContext, DocSnapshot};
@@ -64,6 +64,12 @@ impl PluginWorker {
                 text,
             } => (self.handle_ui_paste(id, surface_id, target, text), false),
             HostCall::Statusline { context } => (self.handle_statusline(id, context), false),
+            HostCall::PickerAction { source, payload } => {
+                (self.handle_picker_action(id, source, payload), false)
+            }
+            HostCall::PickerPreview { source, payload } => {
+                (self.handle_picker_preview(id, source, payload), false)
+            }
             HostCall::RenderSurface {
                 surface_id,
                 width,
@@ -221,6 +227,19 @@ impl PluginWorker {
                     "kind": "focus_leaf",
                     "id": req.id,
                 })),
+                helix_js::UiRequest::OpenPicker(req) => {
+                    let source = self
+                        .plugin_name
+                        .as_deref()
+                        .map(|name| helix_protocol::protocol_picker_source(name, &req.source))
+                        .unwrap_or(req.source);
+                    actions.push(json!({
+                        "kind": "open_picker",
+                        "source": source,
+                        "columns": req.columns,
+                        "rows": req.rows,
+                    }));
+                }
                 helix_js::UiRequest::Quit => actions.push(json!({ "kind": "quit" })),
                 _ => {}
             }
@@ -240,6 +259,45 @@ impl PluginWorker {
             }));
         }
         (keymaps, surfaces, actions)
+    }
+
+    /// Contract requests are synchronous, so resolve awaited process/fs work
+    /// before collecting UI effects. Mirrors the host event-pump semantics for
+    /// async picker item sources (`rg --files`) and filesystem helpers.
+    fn settle_async_promises(&mut self) {
+        let deadline = Instant::now() + Duration::from_millis(2000);
+        loop {
+            let st = self.host.state();
+            let term_events = helix_js::drain_term_events_in(st);
+            let async_events = helix_js::drain_async_events_in(st);
+            let had_events = !term_events.is_empty() || !async_events.is_empty();
+            for event in term_events {
+                let id = match &event {
+                    helix_js::TermEvent::Spawn(id, _)
+                    | helix_js::TermEvent::Chunk(id, _)
+                    | helix_js::TermEvent::Exit(id, _, _) => *id,
+                };
+                let _ = helix_js::resolve_term_event(st, id, event);
+            }
+            for event in async_events {
+                let id = match &event {
+                    helix_js::AsyncEvent::FsRead(id, _)
+                    | helix_js::AsyncEvent::FsWrite(id, _)
+                    | helix_js::AsyncEvent::FsStat(id, _)
+                    | helix_js::AsyncEvent::FsGlob(id, _)
+                    | helix_js::AsyncEvent::BufferText(id, _)
+                    | helix_js::AsyncEvent::FsTree(id, _) => *id,
+                };
+                let _ = helix_js::resolve_async_event(st, id, event);
+            }
+            self.host.pump_jobs().ok();
+            if !helix_js::has_pending_promises_in(self.host.state()) || Instant::now() >= deadline {
+                break;
+            }
+            if !had_events {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
     }
 
     fn handle_render_surface(
@@ -320,7 +378,7 @@ impl PluginWorker {
         helix_js::clear_command_args(self.host.state());
         match outcome {
             Ok(handled) => {
-                self.host.pump_jobs().ok();
+                self.settle_async_promises();
                 let messages = take_messages_in(self.host.state());
                 let (keymaps, surfaces, actions) = self.take_ui_effects();
                 Response::ok(
@@ -343,6 +401,55 @@ impl PluginWorker {
                 Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()))
             }
         }
+    }
+
+    fn handle_picker_action(
+        &mut self,
+        id: RequestId,
+        source: String,
+        payload: Vec<String>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        helix_js::picker::invoke_action_in(self.host.state(), &source, &payload);
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "messages": messages,
+                "commands": self.commands_json(),
+                "events": self.events_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
+                "statusline": self.statusline_registered(),
+            }),
+        )
+    }
+
+    fn handle_picker_preview(
+        &mut self,
+        id: RequestId,
+        source: String,
+        payload: Vec<String>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let preview = helix_js::picker::invoke_preview(self.host.state(), &source, &payload)
+            .map(|(path, line)| json!({ "path": path, "line": line }));
+        Response::ok(id, json!({ "preview": preview }))
     }
 
     fn handle_surface_input(&mut self, id: RequestId, event: SurfaceInputEvent) -> Response {
@@ -371,6 +478,7 @@ impl PluginWorker {
                 };
                 match helix_js::dispatch_node_event(self.host.state(), surface_id, &target, key) {
                     Ok(()) => {
+                        self.settle_async_promises();
                         let messages = take_messages_in(self.host.state());
                         let (keymaps, surfaces, actions) = self.take_ui_effects();
                         Response::ok(
@@ -518,6 +626,7 @@ impl PluginWorker {
                     }
                 }
             };
+            self.settle_async_promises();
             let messages = take_messages_in(self.host.state());
             let (keymaps, surfaces, actions) = self.take_ui_effects();
             return Response::ok(
@@ -558,6 +667,7 @@ impl PluginWorker {
                         _ => "handled",
                     }
                 };
+                self.settle_async_promises();
                 let messages = take_messages_in(self.host.state());
                 let (keymaps, surfaces, actions) = self.take_ui_effects();
                 Response::ok(
@@ -611,6 +721,7 @@ impl PluginWorker {
         } else {
             "ignored"
         };
+        self.settle_async_promises();
         let messages = take_messages_in(self.host.state());
         let (keymaps, surfaces, actions) = self.take_ui_effects();
         Response::ok(
@@ -642,6 +753,7 @@ impl PluginWorker {
         let extra = payload.as_str();
         match self.host.emit_event(&name, &ctx, extra) {
             Ok(()) => {
+                self.settle_async_promises();
                 let messages = take_messages_in(self.host.state());
                 let (keymaps, surfaces, actions) = self.take_ui_effects();
                 Response::ok(

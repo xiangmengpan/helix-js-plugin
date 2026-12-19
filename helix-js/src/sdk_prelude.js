@@ -105,6 +105,16 @@ function definePlugin(spec) {
       run: (id, query, options) => helix.fuzzy.run(id, query, options),
       drop: (id) => helix.fuzzy.drop(id),
     },
+    picker: {
+      define: (name, config) => {
+        if (helix.picker && helix.picker.define) {
+          helix.picker.define(String(name), config);
+        }
+      },
+      run: (name) => {
+        if (helix.picker && helix.picker.run) helix.picker.run(String(name));
+      },
+    },
     keymapHints: (scope) =>
       helix.keymap && helix.keymap.hints ? helix.keymap.hints(scope) : null,
     keymapResolve: (scope, key) =>

@@ -67,6 +67,14 @@ export type HostCall = {
   context: any;
   method: "statusline";
 } | {
+  method: "picker_action";
+  payload: string[];
+  source: string;
+} | {
+  method: "picker_preview";
+  payload: string[];
+  source: string;
+} | {
   focus?: string | null;
   height: number;
   method: "render_surface";
@@ -113,6 +121,14 @@ export type HostRequest = {
 } | {
   context: any;
   method: "statusline";
+} | {
+  method: "picker_action";
+  payload: string[];
+  source: string;
+} | {
+  method: "picker_preview";
+  payload: string[];
+  source: string;
 } | {
   focus?: string | null;
   height: number;

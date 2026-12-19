@@ -51,6 +51,20 @@ pub fn effective_runtime(declared: Option<RuntimeKind>, builtin: bool) -> Runtim
     })
 }
 
+/// Encode a worker-owned picker source for a host UI request. The host UI opens
+/// the native picker and routes action/preview back to the owning protocol
+/// runtime through this qualified source.
+pub fn protocol_picker_source(plugin: &str, source: &str) -> String {
+    format!("protocol:{plugin}:{source}")
+}
+
+/// Split a qualified protocol picker source into `(plugin, source)`.
+pub fn unqualify_protocol_picker_source(source: &str) -> Option<(&str, &str)> {
+    let rest = source.strip_prefix("protocol:")?;
+    let (plugin, raw) = rest.split_once(':')?;
+    (!plugin.is_empty() && !raw.is_empty()).then_some((plugin, raw))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(default)]
 pub struct PermissionSet {
@@ -293,6 +307,16 @@ pub enum HostCall {
     },
     Statusline {
         context: Value,
+    },
+    /// Invoke a picker source's selection callback in the owning plugin.
+    PickerAction {
+        source: String,
+        payload: Vec<String>,
+    },
+    /// Ask a picker source for preview metadata for the selected row.
+    PickerPreview {
+        source: String,
+        payload: Vec<String>,
     },
     /// v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。
     RenderSurface {
@@ -569,6 +593,14 @@ mod tests {
             },
             HostCall::Statusline {
                 context: serde_json::json!({"mode": "normal", "path": "src/main.rs"}),
+            },
+            HostCall::PickerAction {
+                source: "filetree-find".into(),
+                payload: vec!["/tmp/a.rs".into()],
+            },
+            HostCall::PickerPreview {
+                source: "filetree-find".into(),
+                payload: vec!["/tmp/a.rs".into()],
             },
             HostCall::RenderSurface {
                 surface_id: 12,

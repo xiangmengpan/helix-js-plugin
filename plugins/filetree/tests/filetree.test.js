@@ -188,6 +188,10 @@ global.definePlugin = (spec) => {
       run: (id, q, o) => global.helix.fuzzy.run(id, q, o),
       drop: (id) => global.helix.fuzzy.drop(id),
     },
+    picker: {
+      define: (name, config) => global.helix.picker.define(name, config),
+      run: (name) => global.helix.picker.run(name),
+    },
     keymapResolve: (scope, key) =>
       global.helix.keymap && global.helix.keymap.resolve
         ? global.helix.keymap.resolve(scope, key)

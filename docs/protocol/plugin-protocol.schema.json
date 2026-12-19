@@ -345,6 +345,58 @@
           "type": "object"
         },
         {
+          "description": "Invoke a picker source's selection callback in the owning plugin.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_action"
+              ],
+              "type": "string"
+            },
+            "payload": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "payload",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Ask a picker source for preview metadata for the selected row.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_preview"
+              ],
+              "type": "string"
+            },
+            "payload": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "payload",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
           "description": "v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。",
           "properties": {
             "focus": {
@@ -597,6 +649,58 @@
           "required": [
             "context",
             "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Invoke a picker source's selection callback in the owning plugin.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_action"
+              ],
+              "type": "string"
+            },
+            "payload": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "payload",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Ask a picker source for preview metadata for the selected row.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_preview"
+              ],
+              "type": "string"
+            },
+            "payload": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "payload",
+            "source"
           ],
           "type": "object"
         },

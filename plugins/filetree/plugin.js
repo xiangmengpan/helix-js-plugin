@@ -205,7 +205,7 @@ const KEYMAP_SCOPES = {
         },
         "filetree-find": {
           doc: "全库找文件（rg --files + 原生 picker）",
-          run: () => helix.picker.run("filetree-find"),
+          run: () => PLUGIN.picker.run("filetree-find"),
         },
         "filetree-search": {
           doc: "内容搜索（rg）：:filetree-search <关键词>",
@@ -248,7 +248,7 @@ const KEYMAP_SCOPES = {
           const panel = panel_or_open();
           if (panel) set_root(panel, dir);
         },
-        find: () => helix.picker.run("filetree-find"),
+        find: () => PLUGIN.picker.run("filetree-find"),
       },
     });
     CFG = PLUGIN.config ? PLUGIN.config() : {};
@@ -708,7 +708,7 @@ function grep_groups(raw, root, limits) {
 
 // shell 单引号转义
 // 平台识别：核心给的 join 用的是**本平台**分隔符，据此判 Windows（比猜 USERPROFILE 可靠）
-const IS_WINDOWS = (typeof PLUGIN !== "undefined" && PLUGIN ? PLUGIN.path.join("a", "b") : helix.path_join("a", "b")).includes("\\");
+const IS_WINDOWS = PLUGIN.path.join("a", "b").includes("\\");
 
 // shell 引号：POSIX 单引号 vs cmd 双引号（cmd 不认单引号，这是"换个平台就炸"的典型）
 function shq(s) {
@@ -751,7 +751,7 @@ function bump_diag_version() {
   G.diag_version++;
 }
 // 首次 `cwd-change` 不能把显式 root 的面板全重置：用启动 cwd 作为基线。
-G.last_cwd = typeof helix !== "undefined" && helix.cwd ? (PLUGIN ? PLUGIN.cwd() : helix.cwd()) || null : null;
+G.last_cwd = PLUGIN.cwd ? PLUGIN.cwd() || null : null;
 
 // 面板实例：每面板一份的**视图状态**
 function new_panel(root) {
@@ -1105,8 +1105,8 @@ function refresh_git(panel) {
       repo = root;
     }
   }
-  helix
-    .run_async(["git", "-C", repo, "status", "--porcelain", "-z", "--untracked-files=all"])
+  PLUGIN.process
+    .runAsync(["git", "-C", repo, "status", "--porcelain", "-z", "--untracked-files=all"])
     .then(
       (out) => {
         if (root !== base_dir(panel)) return; // 期间换过根 ⇒ 旧结果丢弃
@@ -2077,8 +2077,8 @@ function start_grep_now(panel) {
   const seq = ++g.seq;
   g.loading = true;
   // `-F` 字面量（写 `(` 不会报正则错）·`-m` 单文件封顶·`--json` 可解析且带行号
-  helix
-    .run_async(["rg", "--json", "-n", "-F", "-m", String(GREP_PER_FILE), "-e", q, "--", root])
+  PLUGIN.process
+    .runAsync(["rg", "--json", "-n", "-F", "-m", String(GREP_PER_FILE), "-e", q, "--", root])
     .then(
       (out) => {
         if (panel.grep !== g || g.seq !== seq) return; // 过期结果
@@ -2374,26 +2374,23 @@ function panel_or_open(path) {
   return resolve_panel(path) || open_panel();
 }
 
-if (typeof helix !== "undefined") {
-  // 全库找文件：交给**原生 picker**（nucleo 打分 + 预览 + 核心键位），插件只供数据源。
-  if (helix.picker && helix.picker.define) {
-    helix.picker.define("filetree-find", {
-      columns: ["name", "path"],
-      items: () => {
-        const panel = target_panel() || first_panel();
-        const root = panel ? base_dir(panel) : (PLUGIN.cwd() || "/");
-        return list_files(root).then((items) =>
-          items.map((it) => ({
-            cells: [PLUGIN.path.name(it.path) || it.rel, it.rel],
-            payload: [it.path],
-          })),
-        );
-      },
-      preview: (row) => ({ path: row[0], line: 0 }),
-      action: (row) => pick_open(row[0]),
-    });
-  }
-
+// 全库找文件：交给**原生 picker**（nucleo 打分 + 预览 + 核心键位），插件只供数据源。
+if (PLUGIN && PLUGIN.picker && PLUGIN.picker.define) {
+  PLUGIN.picker.define("filetree-find", {
+    columns: ["name", "path"],
+    items: () => {
+      const panel = target_panel() || first_panel();
+      const root = panel ? base_dir(panel) : (PLUGIN.cwd() || "/");
+      return list_files(root).then((items) =>
+        items.map((it) => ({
+          cells: [PLUGIN.path.name(it.path) || it.rel, it.rel],
+          payload: [it.path],
+        })),
+      );
+    },
+    preview: (row) => ({ path: row[0], line: 0 }),
+    action: (row) => pick_open(row[0]),
+  });
 }
 
 // ============================ node 自检导出 ============================

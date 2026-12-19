@@ -94,6 +94,38 @@ impl ProtocolPlugins {
             .collect()
     }
 
+    /// Invoke a picker selection callback in the owning protocol runtime and
+    /// return the resulting host UI requests.
+    pub fn picker_action(
+        &mut self,
+        plugin: &str,
+        source: &str,
+        payload: &[String],
+        timeout: Duration,
+    ) -> Result<Vec<helix_js::UiRequest>, RpcError> {
+        let Some(runtime) = self.runtimes.iter_mut().find(|r| r.name() == plugin) else {
+            return Err(RpcError::new(
+                ErrorCode::NotRunning,
+                format!("protocol plugin '{plugin}' is not running"),
+            ));
+        };
+        runtime.picker_action(source, payload, timeout)
+    }
+
+    /// Ask the owning protocol runtime for picker preview metadata.
+    pub fn picker_preview(
+        &mut self,
+        plugin: &str,
+        source: &str,
+        payload: &[String],
+        timeout: Duration,
+    ) -> Option<(String, usize)> {
+        self.runtimes
+            .iter_mut()
+            .find(|r| r.name() == plugin)
+            .and_then(|runtime| runtime.picker_preview(source, payload, timeout))
+    }
+
     /// Route a declarative UI input event to the runtime owning its surface.
     pub fn dispatch_surface_input(
         &mut self,
@@ -469,6 +501,22 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
                     "focus_leaf" => Some(helix_js::UiRequest::FocusLeaf(helix_js::FocusLeafReq {
                         id: action.get("id")?.as_u64()?,
                     })),
+                    "open_picker" => {
+                        let source = action.get("source")?.as_str()?.to_string();
+                        let columns = action
+                            .get("columns")?
+                            .as_array()?
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>();
+                        let rows = serde_json::from_value(action.get("rows")?.clone()).ok()?;
+                        Some(helix_js::UiRequest::OpenPicker(helix_js::OpenPickerReq {
+                            source,
+                            columns,
+                            rows,
+                        }))
+                    }
                     "quit" => Some(helix_js::UiRequest::Quit),
                     _ => None,
                 })
@@ -832,6 +880,58 @@ impl ProtocolPluginRuntime {
             return Err(error);
         }
         Ok(response.result.unwrap_or(Value::Null))
+    }
+
+    pub fn picker_action(
+        &mut self,
+        source: &str,
+        payload: &[String],
+        timeout: Duration,
+    ) -> Result<Vec<helix_js::UiRequest>, RpcError> {
+        let response = self.worker.request(
+            helix_protocol::HostCall::PickerAction {
+                source: source.to_string(),
+                payload: payload.to_vec(),
+            },
+            timeout,
+        );
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        if result.get("commands").is_some() {
+            self.commands = parse_commands(&result);
+        }
+        self.events = parse_events(&result).into_iter().collect();
+        self.update_statusline_flag(&result);
+        self.pending_keymaps
+            .extend(parse_keymaps(&self.name, &result));
+        self.pending_surfaces.extend(parse_surfaces(&result));
+        self.pending_native_commands
+            .extend(parse_native_commands(&result));
+        self.record_providers(&result);
+        self.record_keymap_scopes(&result);
+        Ok(parse_actions(&result))
+    }
+
+    pub fn picker_preview(
+        &mut self,
+        source: &str,
+        payload: &[String],
+        timeout: Duration,
+    ) -> Option<(String, usize)> {
+        let response = self.worker.request(
+            helix_protocol::HostCall::PickerPreview {
+                source: source.to_string(),
+                payload: payload.to_vec(),
+            },
+            timeout,
+        );
+        let result = response.result?;
+        let preview = result.get("preview")?;
+        let path = preview.get("path")?.as_str()?.to_string();
+        let line = preview.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
+        Some((path, line))
     }
 
     fn update_statusline_flag(&mut self, result: &Value) {

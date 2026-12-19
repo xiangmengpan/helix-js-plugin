@@ -1233,6 +1233,15 @@ pub fn pump_jobs() -> Result<()> {
     crate::host::with_host_ref_or_init(|h| pump_jobs_in(h.state()))
 }
 
+/// Whether any awaited process/filesystem promise or queued effect is still
+/// outstanding. Contract workers use this to wait for async command work before
+/// returning their response batch.
+pub fn has_pending_promises_in(st: &HostState) -> bool {
+    !st.term_promises.borrow().is_empty()
+        || !st.async_promises.borrow().is_empty()
+        || !st.pending_effects.borrow().is_empty()
+}
+
 /// 显式会话版本：取走全部待处理进程事件。
 pub fn drain_term_events_in(st: &HostState) -> Vec<TermEvent> {
     let has_rx = st.term_events_rx.borrow().is_some();
