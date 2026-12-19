@@ -114,8 +114,8 @@ pub fn refresh_plugin_configs_or_init() -> Vec<String> {
 // 把 lib.rs 从**第一个** `#[cfg(test)]` 处截断来跳过测试代码,这里放一个就等于把注册表清零
 // (本轮亲手踩过:members=0,报成"d.ts 多出一堆")。
 pub use permissions::{
-    decide as decide_permission, decisions as permission_decisions, manifests as plugin_manifests,
-    pending as pending_permissions, with_user_context,
+    decide as decide_permission, decisions as permission_decisions, load_permissions,
+    manifests as plugin_manifests, pending as pending_permissions, with_user_context,
 };
 
 /// Host-authoritative permission seed for isolated plugin workers.

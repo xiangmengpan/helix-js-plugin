@@ -488,6 +488,7 @@ impl Application {
             // 布局文件目录(`:layout save/load` 与 helix.layout.save/load 用)
             js_host.set_layouts_dir(helix_loader::config_dir().join("layouts"));
             js_host.set_config_dir(helix_loader::config_dir());
+            helix_js::load_permissions(js_host.state());
             // manifest 的 `min_editor` 要跟**真实版本**比才有意义(helix-js 是库,不知道宿主版本)
             js_host.set_editor_version(helix_loader::VERSION_AND_GIT_HASH);
             // 自带 runtime 目录(`helix.runtime_path(name)` 用;让内置"内容型插件"能打开
