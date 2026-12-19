@@ -292,5 +292,10 @@ function definePlugin(spec) {
       helix.content.register_provider(Object.assign({}, provider));
     }
   }
+  for (const [scopeName, scopeSpec] of Object.entries(spec.keymapScopes || {})) {
+    if (helix.keymap && helix.keymap.scope) {
+      helix.keymap.scope(scopeName, scopeSpec);
+    }
+  }
   return plugin;
 }

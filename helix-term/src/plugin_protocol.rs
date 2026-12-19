@@ -332,6 +332,8 @@ pub struct ProtocolPluginRuntime {
     pending_native_commands: Vec<helix_js::NativeCommandReq>,
     pending_providers: Vec<helix_js::content_api::ContentProviderInfo>,
     known_providers: std::collections::HashSet<String>,
+    pending_keymap_scopes: Vec<(String, Value)>,
+    known_keymap_scopes: std::collections::HashSet<String>,
     pending_surfaces: Vec<Value>,
     commands: Vec<(String, String)>,
     events: std::collections::HashSet<String>,
@@ -519,6 +521,22 @@ fn parse_providers(
         .unwrap_or_default()
 }
 
+fn parse_keymap_scopes(result: &Value) -> Vec<(String, Value)> {
+    result
+        .get("keymap_scopes")
+        .and_then(Value::as_array)
+        .map(|scopes| {
+            scopes
+                .iter()
+                .filter_map(|scope| {
+                    let name = scope.get("name")?.as_str()?.to_string();
+                    Some((name, scope.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn parse_native_commands(result: &Value) -> Vec<helix_js::NativeCommandReq> {
     result
         .get("actions")
@@ -642,6 +660,15 @@ impl ProtocolPluginRuntime {
             .iter()
             .map(|provider| provider.id.clone())
             .collect();
+        let initial_scopes = response
+            .result
+            .as_ref()
+            .map(parse_keymap_scopes)
+            .unwrap_or_default();
+        let known_keymap_scopes: std::collections::HashSet<String> = initial_scopes
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
         let has_statusline = response
             .result
             .as_ref()
@@ -662,6 +689,8 @@ impl ProtocolPluginRuntime {
             pending_native_commands: Vec::new(),
             pending_providers: initial_providers,
             known_providers,
+            pending_keymap_scopes: initial_scopes,
+            known_keymap_scopes,
             pending_surfaces,
             commands,
             events,
@@ -919,6 +948,7 @@ impl ProtocolPluginRuntime {
         self.pending_native_commands
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
+        self.record_keymap_scopes(&result);
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
@@ -953,6 +983,7 @@ impl ProtocolPluginRuntime {
         self.pending_native_commands
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
+        self.record_keymap_scopes(&result);
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
@@ -995,6 +1026,7 @@ impl ProtocolPluginRuntime {
         self.pending_native_commands
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
+        self.record_keymap_scopes(&result);
         if self.surface_viewports.contains_key(&surface_id) {
             self.refresh_surface(surface_id, timeout);
         }
@@ -1055,6 +1087,7 @@ impl ProtocolPluginRuntime {
         self.pending_native_commands
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
+        self.record_keymap_scopes(&result);
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
@@ -1070,6 +1103,14 @@ impl ProtocolPluginRuntime {
         std::mem::take(&mut self.pending_native_commands)
     }
 
+    fn record_keymap_scopes(&mut self, result: &Value) {
+        for (name, scope) in parse_keymap_scopes(result) {
+            if self.known_keymap_scopes.insert(name.clone()) {
+                self.pending_keymap_scopes.push((name, scope));
+            }
+        }
+    }
+
     fn record_providers(&mut self, result: &Value) {
         for provider in parse_providers(result, &self.name) {
             if self.known_providers.insert(provider.id.clone()) {
@@ -1080,6 +1121,10 @@ impl ProtocolPluginRuntime {
 
     pub fn take_pending_providers(&mut self) -> Vec<helix_js::content_api::ContentProviderInfo> {
         std::mem::take(&mut self.pending_providers)
+    }
+
+    pub fn take_pending_keymap_scopes(&mut self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.pending_keymap_scopes)
     }
 
     pub fn take_pending_surfaces(&mut self) -> Vec<Value> {
@@ -1674,6 +1719,54 @@ mod tests {
             .reload_runtime("missing", Duration::from_secs(5))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn protocol_runtime_registers_sdk_keymap_scope() {
+        let runtime = ProtocolPluginRuntime::start_with_runtime(
+            descriptor("scope-demo"),
+            json!({
+                "script": r#"
+                    definePlugin({
+                        name: "scope-demo",
+                        keymapScopes: {
+                            "scope-demo": {
+                                keys: {
+                                    q: { action: "close", desc: "close panel" },
+                                    "<esc>": "blur",
+                                },
+                                passthrough: [":"],
+                            },
+                        },
+                        commands: { ping: () => [] },
+                    });
+                "#
+            }),
+            RuntimeKind::InProcess,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let mut plugins = ProtocolPlugins::default();
+        plugins.runtimes.push(runtime);
+        let scopes = plugins
+            .runtimes
+            .iter_mut()
+            .flat_map(|runtime| runtime.take_pending_keymap_scopes())
+            .collect::<Vec<_>>();
+        assert_eq!(scopes.len(), 1);
+        assert_eq!(scopes[0].0, "scope-demo");
+        let host = helix_js::host::JsHost::new();
+        helix_js::keymap_scope::register_scope_json_in(
+            host.state(),
+            &scopes[0].0,
+            &scopes[0].1,
+            "scope-demo",
+        )
+        .unwrap();
+        let entries = helix_js::keymap_scope::entries(host.state(), "scope-demo");
+        assert!(entries.iter().any(|entry| entry.keys == "q"));
+        helix_js::unload_plugin(host.state(), "scope-demo");
+        assert!(helix_js::keymap_scope::scope_names(host.state()).is_empty());
     }
 
     #[test]

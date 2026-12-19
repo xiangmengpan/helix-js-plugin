@@ -1678,6 +1678,33 @@ impl Application {
                     .collect::<Vec<_>>();
                 (batches, keymaps, actions, surface_requests)
             });
+        let pending_scopes =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                plugins
+                    .runtimes
+                    .iter_mut()
+                    .flat_map(|runtime| {
+                        let owner = runtime.name().to_string();
+                        runtime
+                            .take_pending_keymap_scopes()
+                            .into_iter()
+                            .map(move |(name, scope)| (owner.clone(), name, scope))
+                    })
+                    .collect::<Vec<_>>()
+            });
+        if !pending_scopes.is_empty() {
+            if let Some(st) = self.session.js_host.as_deref().map(|host| host.state_rc()) {
+                for (owner, name, scope) in pending_scopes {
+                    if let Err(error) =
+                        helix_js::keymap_scope::register_scope_json_in(st, &name, &scope, &owner)
+                    {
+                        log::warn!(
+                            "protocol plugin keymap scope '{name}' registration failed: {error}"
+                        );
+                    }
+                }
+            }
+        }
         let pending_providers =
             crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
                 plugins
