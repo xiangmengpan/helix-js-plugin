@@ -745,10 +745,20 @@ impl Application {
     /// 深度上限 8：防止插件在命令里再触发自身（A→B→A）导致无限循环。
     fn drain_native_commands(&mut self) {
         for _ in 0..8 {
-            let reqs = match self.session.js_host.as_deref_mut() {
+            let mut reqs = match self.session.js_host.as_deref_mut() {
                 Some(host) => host.take_native_commands(),
-                None => break,
+                None => Vec::new(),
             };
+            reqs.extend(crate::plugin_protocol::with_protocol_plugins(
+                &self.session.editor,
+                |plugins| {
+                    plugins
+                        .runtimes
+                        .iter_mut()
+                        .flat_map(|runtime| runtime.take_pending_native_commands())
+                        .collect::<Vec<_>>()
+                },
+            ));
             if reqs.is_empty() {
                 break;
             }

@@ -66,7 +66,7 @@ Plugin Runtime（Boa realm；不持有宿主引用）
 - 契约 v2 的插件作者入口是全局 `definePlugin(spec)`（由 contract 运行时注入，内联在 worker/同一进程传输的脚本作用域内）；新插件不再直接用 `helix.*` 注册 UI/命令。
 - `spec` 形状：`{ name, state?, subscriptions?, commands?: { name: fn | { doc, run } }, events?: { event: fn }, surfaces?: { key: { kind: "panel"|"popup", options?, render(state, plugin) -> Node, onInput(key, state, plugin) -> outcome|{outcome, effects} } } }`。
 - `render` 返回纯数据节点：`text` / `row` / `col` / `box` / `scroll` / `button`（`key`, `label`, `onPress`）/ `input`（`key`, `value`, `onChange`）；SDK 在 worker 内转成 keyed 节点树，宿主持有布局/命中/焦点。
-- 处理函数（命令、事件、节点回调、onInput）可返回 `effects` 数组：`echo`、`open_file`（可选 `scratch`）、`runtime_file`（`name`/`scratch`/`missing`，打开 runtime 内容）、`run_command`、`open_surface`、`close_surface`、`log`（后续按需扩展编辑提案/状态栏等）；`onInput` 返回 `{outcome: "handled"|"pass"|"close", effects?}`。
+- 处理函数（命令、事件、节点回调、onInput）可返回 `effects` 数组：`echo`、`open_file`（可选 `scratch`）、`runtime_file`（`name`/`scratch`/`missing`，打开 runtime 内容）、`run_command`（默认走插件命令；`native: true` 走宿主原生命令队列）、`open_surface`、`close_surface`、`log`（后续按需扩展编辑提案/状态栏等）；`onInput` 返回 `{outcome: "handled"|"pass"|"close", effects?}`。
 - `plugin.state` 是该插件实例的声明式状态对象；`plugin.openSurface(key, options?)` / `plugin.closeSurface(key?)` 管理声明式表面。
 - 迁移策略：行 4 的 `filetree` 垂直切片首先重写到该 SDK（双传输），6a–6d 的内置插件逐批重写；首个已迁移：`tutor`（`runtime_file` effect，行为由 `tutor_plugin_opens_unbound_doc` 与 `plugin_entry` 集成测试覆盖）；旧 `helix.*` 直接 API 与无 manifest 路径在行 7 删除。SDK 本身不暴露宿主内存，只通过契约效果与消息与宿主交互；测试插件在 `helix-plugin-host` 的 `declarative_sdk_define_plugin_runs_on_both_transports` 中同时跑 inprocess 与 process。
 

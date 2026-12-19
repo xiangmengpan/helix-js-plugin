@@ -110,7 +110,11 @@ function definePlugin(spec) {
             break;
           }
           case "run_command":
-            helix.run_command(String(effect.name), effect.ctx);
+            if (effect.native) {
+              helix.cmd(String(effect.name), effect.args);
+            } else {
+              helix.run_command(String(effect.name), effect.ctx);
+            }
             break;
           case "open_surface":
             plugin.openSurface(String(effect.key), effect.options);

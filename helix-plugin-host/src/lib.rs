@@ -209,6 +209,20 @@ impl PluginWorker {
                 _ => {}
             }
         }
+        for req in self.host.take_native_commands() {
+            let command_kind = match req.kind {
+                helix_js::NativeCommandKind::Auto => "auto",
+                helix_js::NativeCommandKind::Static => "static",
+                helix_js::NativeCommandKind::Typed => "typed",
+            };
+            actions.push(json!({
+                "kind": "native_command",
+                "name": req.name,
+                "args": req.args,
+                "command_kind": command_kind,
+                "raw": req.raw,
+            }));
+        }
         (keymaps, surfaces, actions)
     }
 

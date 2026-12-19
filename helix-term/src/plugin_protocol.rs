@@ -329,6 +329,7 @@ pub struct ProtocolPluginRuntime {
     pending_patches: Vec<UiPatchBatch>,
     pending_keymaps: Vec<helix_js::UiRequest>,
     pending_requests: Vec<helix_js::UiRequest>,
+    pending_native_commands: Vec<helix_js::NativeCommandReq>,
     pending_surfaces: Vec<Value>,
     commands: Vec<(String, String)>,
     events: std::collections::HashSet<String>,
@@ -470,6 +471,40 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
         .unwrap_or_default()
 }
 
+fn parse_native_commands(result: &Value) -> Vec<helix_js::NativeCommandReq> {
+    result
+        .get("actions")
+        .and_then(Value::as_array)
+        .map(|actions| {
+            actions
+                .iter()
+                .filter_map(|action| {
+                    if action.get("kind").and_then(Value::as_str)? != "native_command" {
+                        return None;
+                    }
+                    let name = action.get("name")?.as_str()?.to_string();
+                    let args = action
+                        .get("args")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let kind = match action.get("command_kind").and_then(Value::as_str) {
+                        Some("static") => helix_js::NativeCommandKind::Static,
+                        Some("typed") => helix_js::NativeCommandKind::Typed,
+                        _ => helix_js::NativeCommandKind::Auto,
+                    };
+                    let raw = action.get("raw").and_then(Value::as_bool).unwrap_or(false);
+                    Some(helix_js::NativeCommandReq {
+                        name,
+                        args,
+                        kind,
+                        raw,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn parse_keymaps(plugin_name: &str, result: &Value) -> Vec<helix_js::UiRequest> {
     result
         .get("keymaps")
@@ -567,6 +602,7 @@ impl ProtocolPluginRuntime {
             pending_patches: Vec::new(),
             pending_keymaps,
             pending_requests: Vec::new(),
+            pending_native_commands: Vec::new(),
             pending_surfaces,
             commands,
             events,
@@ -822,6 +858,8 @@ impl ProtocolPluginRuntime {
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
         self.pending_requests.extend(parse_actions(&result));
+        self.pending_native_commands
+            .extend(parse_native_commands(&result));
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
@@ -853,6 +891,8 @@ impl ProtocolPluginRuntime {
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
         self.pending_requests.extend(parse_actions(&result));
+        self.pending_native_commands
+            .extend(parse_native_commands(&result));
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
@@ -892,6 +932,8 @@ impl ProtocolPluginRuntime {
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
         self.pending_requests.extend(parse_actions(&result));
+        self.pending_native_commands
+            .extend(parse_native_commands(&result));
         if self.surface_viewports.contains_key(&surface_id) {
             self.refresh_surface(surface_id, timeout);
         }
@@ -949,6 +991,8 @@ impl ProtocolPluginRuntime {
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
         self.pending_requests.extend(parse_actions(&result));
+        self.pending_native_commands
+            .extend(parse_native_commands(&result));
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
@@ -958,6 +1002,10 @@ impl ProtocolPluginRuntime {
 
     pub fn take_pending_requests(&mut self) -> Vec<helix_js::UiRequest> {
         std::mem::take(&mut self.pending_requests)
+    }
+
+    pub fn take_pending_native_commands(&mut self) -> Vec<helix_js::NativeCommandReq> {
+        std::mem::take(&mut self.pending_native_commands)
     }
 
     pub fn take_pending_surfaces(&mut self) -> Vec<Value> {
@@ -1423,6 +1471,39 @@ mod tests {
             other => panic!("expected OpenFile request, got {other:?}"),
         }
         assert!(runtime.take_pending_requests().is_empty());
+        runtime.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn protocol_runtime_captures_sdk_native_command_action() {
+        let mut descriptor = descriptor("cmd-demo");
+        descriptor.permissions.editor = true;
+        let mut runtime = ProtocolPluginRuntime::start_with_runtime(
+            descriptor,
+            json!({
+                "script": r#"
+                    definePlugin({
+                        name: "cmd-demo",
+                        commands: {
+                            save: { doc: "save", run: () => [{ type: "run_command", name: "write", native: true, args: "" }] },
+                        },
+                    });
+                "#
+            }),
+            RuntimeKind::InProcess,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        runtime
+            .command("save", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        let commands = runtime.take_pending_native_commands();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].name, "write");
+        assert_eq!(commands[0].args.as_deref(), Some(""));
+        assert_eq!(commands[0].kind, helix_js::NativeCommandKind::Auto);
+        assert!(!commands[0].raw);
+        assert!(runtime.take_pending_native_commands().is_empty());
         runtime.deactivate(Duration::from_secs(5));
     }
 
