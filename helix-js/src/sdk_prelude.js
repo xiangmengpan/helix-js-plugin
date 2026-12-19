@@ -485,7 +485,9 @@ function definePlugin(spec) {
     runEffects(effects) {
       const list = Array.isArray(effects) ? effects : [effects];
       for (const effect of list) {
-        if (!effect) continue;
+        // Commands may return a boolean/void as legacy control value; only
+        // object effects carry side effects.
+        if (!effect || typeof effect !== "object") continue;
         switch (effect.type) {
           case "echo":
             helix.echo(String(effect.text ?? ""));
