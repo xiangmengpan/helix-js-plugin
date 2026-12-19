@@ -287,5 +287,10 @@ function definePlugin(spec) {
       if (effects) plugin.runEffects(effects);
     });
   }
+  for (const provider of spec.contentProviders || []) {
+    if (helix.content && helix.content.register_provider) {
+      helix.content.register_provider(Object.assign({}, provider));
+    }
+  }
   return plugin;
 }

@@ -68,6 +68,7 @@ Plugin Runtime（Boa realm；不持有宿主引用）
 - `render` 返回纯数据节点：`text` / `row` / `col` / `box` / `scroll` / `button`（`key`, `label`, `onPress`）/ `input`（`key`, `value`, `onChange`）；SDK 在 worker 内转成 keyed 节点树，宿主持有布局/命中/焦点。
 - 处理函数（命令、事件、节点回调、onInput）可返回 `effects` 数组：`echo`、`open_file`（可选 `scratch`）、`runtime_file`（`name`/`scratch`/`missing`，打开 runtime 内容）、`run_command`（默认走插件命令；`native: true` 走宿主原生命令队列）、`open_surface`、`close_surface`、`log`（后续按需扩展编辑提案/状态栏等）；`onInput` 返回 `{outcome: "handled"|"pass"|"close", effects?}`。
 - `plugin.state` 是该插件实例的声明式状态对象；`plugin.openSurface(key, options?)` / `plugin.closeSurface(key?)` 管理声明式表面。
+- 声明式贡献：`spec.contentProviders`（`id`/`title`/`kind`/`default_key`/`command`）在加载时注册，由协议运行时镜像到主宿主并按属主回收。
 - 只读数据面：`plugin.buffers()` / `plugin.currentBuffer()` / `plugin.cwd()` / `plugin.diagnostics()` / `plugin.path.{join,parent,name}`；`surfaces.<key>.onClose` 在表面关闭时调用并清句柄。
 - 能力封装：`plugin.fs.{readDir,readTree,readFile,writeFile,mkdir,writePluginFile}` 与 `plugin.process.{run,runAsync}`（沿用 manifest 能力检查）；文件/进程操作在契约 v2 中仍由宿主侧能力规则约束。
 - SDK 内置 `plugin.prompt({ title, value?, onSubmit, onCancel? })` 与 `plugin.confirm({ message, onConfirm, onCancel? })`：用声明式 popup + input/button 实现，不依赖旧 `helix.dialog.*` 宿主原生弹窗。

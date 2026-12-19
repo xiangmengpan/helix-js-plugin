@@ -330,6 +330,8 @@ pub struct ProtocolPluginRuntime {
     pending_keymaps: Vec<helix_js::UiRequest>,
     pending_requests: Vec<helix_js::UiRequest>,
     pending_native_commands: Vec<helix_js::NativeCommandReq>,
+    pending_providers: Vec<helix_js::content_api::ContentProviderInfo>,
+    known_providers: std::collections::HashSet<String>,
     pending_surfaces: Vec<Value>,
     commands: Vec<(String, String)>,
     events: std::collections::HashSet<String>,
@@ -471,6 +473,52 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
         .unwrap_or_default()
 }
 
+fn parse_providers(
+    result: &Value,
+    plugin_name: &str,
+) -> Vec<helix_js::content_api::ContentProviderInfo> {
+    result
+        .get("providers")
+        .and_then(Value::as_array)
+        .map(|providers| {
+            providers
+                .iter()
+                .filter_map(|provider| {
+                    let id = provider.get("id")?.as_str()?.to_string();
+                    let title = provider
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&id)
+                        .to_string();
+                    let command = provider.get("command")?.as_str()?.to_string();
+                    let kind = provider
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("panel")
+                        .to_string();
+                    let default_key = provider
+                        .get("default_key")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.chars().next());
+                    let owner = provider
+                        .get("owner")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| Some(plugin_name.to_string()));
+                    Some(helix_js::content_api::ContentProviderInfo {
+                        id,
+                        title,
+                        kind,
+                        default_key,
+                        command,
+                        owner,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn parse_native_commands(result: &Value) -> Vec<helix_js::NativeCommandReq> {
     result
         .get("actions")
@@ -585,6 +633,15 @@ impl ProtocolPluginRuntime {
             .unwrap_or_default()
             .into_iter()
             .collect();
+        let initial_providers = response
+            .result
+            .as_ref()
+            .map(|result| parse_providers(result, &name))
+            .unwrap_or_default();
+        let known_providers: std::collections::HashSet<String> = initial_providers
+            .iter()
+            .map(|provider| provider.id.clone())
+            .collect();
         let has_statusline = response
             .result
             .as_ref()
@@ -603,6 +660,8 @@ impl ProtocolPluginRuntime {
             pending_keymaps,
             pending_requests: Vec::new(),
             pending_native_commands: Vec::new(),
+            pending_providers: initial_providers,
+            known_providers,
             pending_surfaces,
             commands,
             events,
@@ -852,7 +911,6 @@ impl ProtocolPluginRuntime {
             self.commands = parse_commands(&result);
         }
         self.events = parse_events(&result).into_iter().collect();
-        self.events = parse_events(&result).into_iter().collect();
         self.update_statusline_flag(&result);
         self.pending_keymaps
             .extend(parse_keymaps(&self.name, &result));
@@ -860,6 +918,7 @@ impl ProtocolPluginRuntime {
         self.pending_requests.extend(parse_actions(&result));
         self.pending_native_commands
             .extend(parse_native_commands(&result));
+        self.record_providers(&result);
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
@@ -893,6 +952,7 @@ impl ProtocolPluginRuntime {
         self.pending_requests.extend(parse_actions(&result));
         self.pending_native_commands
             .extend(parse_native_commands(&result));
+        self.record_providers(&result);
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
@@ -934,6 +994,7 @@ impl ProtocolPluginRuntime {
         self.pending_requests.extend(parse_actions(&result));
         self.pending_native_commands
             .extend(parse_native_commands(&result));
+        self.record_providers(&result);
         if self.surface_viewports.contains_key(&surface_id) {
             self.refresh_surface(surface_id, timeout);
         }
@@ -993,6 +1054,7 @@ impl ProtocolPluginRuntime {
         self.pending_requests.extend(parse_actions(&result));
         self.pending_native_commands
             .extend(parse_native_commands(&result));
+        self.record_providers(&result);
         if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
             self.surfaces.insert(batch.surface_id);
             self.pending_patches.push(batch);
@@ -1006,6 +1068,18 @@ impl ProtocolPluginRuntime {
 
     pub fn take_pending_native_commands(&mut self) -> Vec<helix_js::NativeCommandReq> {
         std::mem::take(&mut self.pending_native_commands)
+    }
+
+    fn record_providers(&mut self, result: &Value) {
+        for provider in parse_providers(result, &self.name) {
+            if self.known_providers.insert(provider.id.clone()) {
+                self.pending_providers.push(provider);
+            }
+        }
+    }
+
+    pub fn take_pending_providers(&mut self) -> Vec<helix_js::content_api::ContentProviderInfo> {
+        std::mem::take(&mut self.pending_providers)
     }
 
     pub fn take_pending_surfaces(&mut self) -> Vec<Value> {
@@ -1505,6 +1579,45 @@ mod tests {
         assert!(!commands[0].raw);
         assert!(runtime.take_pending_native_commands().is_empty());
         runtime.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn protocol_runtime_registers_sdk_content_provider() {
+        let runtime = ProtocolPluginRuntime::start_with_runtime(
+            descriptor("provider-demo"),
+            json!({
+                "script": r#"
+                    definePlugin({
+                        name: "provider-demo",
+                        contentProviders: [
+                            { id: "demo-panel", title: "Demo", kind: "panel", default_key: "g", command: "demo-panel" },
+                        ],
+                        commands: {
+                            "demo-panel": () => [],
+                        },
+                    });
+                "#
+            }),
+            RuntimeKind::InProcess,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let mut plugins = ProtocolPlugins::default();
+        plugins.runtimes.push(runtime);
+        let providers = plugins
+            .runtimes
+            .iter_mut()
+            .flat_map(|runtime| runtime.take_pending_providers())
+            .collect::<Vec<_>>();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, "demo-panel");
+        assert_eq!(providers[0].default_key, Some('g'));
+
+        let host = helix_js::host::JsHost::new();
+        helix_js::content_api::register_provider_in(host.state(), providers[0].clone()).unwrap();
+        assert_eq!(helix_js::content_api::providers(host.state()).len(), 1);
+        helix_js::unload_plugin(host.state(), "provider-demo");
+        assert!(helix_js::content_api::providers(host.state()).is_empty());
     }
 
     #[test]

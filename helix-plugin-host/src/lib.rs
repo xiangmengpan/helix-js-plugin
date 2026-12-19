@@ -125,6 +125,7 @@ impl PluginWorker {
                 "keymaps": keymaps,
                 "surfaces": surfaces,
                 "actions": actions,
+                "providers": self.providers_json(),
                 "statusline": self.statusline_registered(),
             }),
         )
@@ -146,6 +147,13 @@ impl PluginWorker {
 
     fn events_json(&self) -> Vec<String> {
         helix_js::event_names_in(self.host.state())
+    }
+
+    fn providers_json(&self) -> Vec<Value> {
+        helix_js::content_api::providers(self.host.state())
+            .into_iter()
+            .map(|provider| provider.to_json())
+            .collect()
     }
 
     /// Drain declarative UI requests queued by worker-side scripts into keymap
@@ -317,6 +325,7 @@ impl PluginWorker {
                         "keymaps": keymaps,
                         "surfaces": surfaces,
                         "actions": actions,
+                        "providers": self.providers_json(),
                         "statusline": self.statusline_registered(),
                     }),
                 )
@@ -365,6 +374,7 @@ impl PluginWorker {
                                 "keymaps": keymaps,
                                 "surfaces": surfaces,
                                 "actions": actions,
+                                "providers": self.providers_json(),
                                 "statusline": self.statusline_registered(),
                                 "outcome": "handled",
                             }),
@@ -510,6 +520,7 @@ impl PluginWorker {
                     "keymaps": keymaps,
                     "surfaces": surfaces,
                     "actions": actions,
+                    "providers": self.providers_json(),
                     "statusline": self.statusline_registered(),
                     "outcome": outcome,
                 }),
@@ -548,6 +559,7 @@ impl PluginWorker {
                         "keymaps": keymaps,
                         "surfaces": surfaces,
                         "actions": actions,
+                        "providers": self.providers_json(),
                         "statusline": self.statusline_registered(),
                         "outcome": outcome,
                     }),
@@ -599,6 +611,7 @@ impl PluginWorker {
                 "keymaps": keymaps,
                 "surfaces": surfaces,
                 "actions": actions,
+                "providers": self.providers_json(),
                 "statusline": self.statusline_registered(),
                 "outcome": outcome,
             }),
@@ -628,6 +641,7 @@ impl PluginWorker {
                         "keymaps": keymaps,
                         "surfaces": surfaces,
                         "actions": actions,
+                        "providers": self.providers_json(),
                         "statusline": self.statusline_registered(),
                     }),
                 )

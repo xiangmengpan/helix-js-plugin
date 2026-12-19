@@ -1678,6 +1678,28 @@ impl Application {
                     .collect::<Vec<_>>();
                 (batches, keymaps, actions, surface_requests)
             });
+        let pending_providers =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                plugins
+                    .runtimes
+                    .iter_mut()
+                    .flat_map(|runtime| runtime.take_pending_providers())
+                    .collect::<Vec<_>>()
+            });
+        if !pending_providers.is_empty() {
+            if let Some(st) = self.session.js_host.as_deref().map(|host| host.state_rc()) {
+                for provider in pending_providers {
+                    if let Err(error) =
+                        helix_js::content_api::register_provider_in(&st, provider.clone())
+                    {
+                        log::warn!(
+                            "protocol plugin provider '{}' registration failed: {error}",
+                            provider.id
+                        );
+                    }
+                }
+            }
+        }
         for (kind, error) in snapshot_errors {
             log::warn!(
                 "protocol plugin snapshot delta failed for {kind:?}: {:?}: {}",
