@@ -1674,23 +1674,26 @@ function toggle_panel() {
 // Esc/Enter 全在核心里，插件只给标题与回调。早先这里自己拼字符 —— 天花板写在文件头
 // 注释里："不支持粘贴/IME"。dapui 也用同一套 ⇒ 两个插件的外观与行为不会再漂。
 function prompt(title, initial, on_submit) {
-  if (!helix.dialog || !helix.dialog.prompt) {
-    helix.echo("filetree: 这个版本没有 helix.dialog.prompt（输入弹窗不可用）");
+  if (!PLUGIN || typeof PLUGIN.prompt !== "function") {
+    helix.echo("filetree: 插件 SDK 未提供 prompt（输入弹窗不可用）");
     return;
   }
-  helix.dialog.prompt({
+  PLUGIN.prompt({
     title,
     value: initial === null || initial === undefined ? "" : String(initial),
-    on_submit,
+    onSubmit: (value) => on_submit(value),
   });
 }
 
 function confirm(title, on_ok) {
-  if (!helix.dialog || !helix.dialog.confirm) {
-    helix.echo("filetree: 这个版本没有 helix.dialog.confirm（确认弹窗不可用）");
+  if (!PLUGIN || typeof PLUGIN.confirm !== "function") {
+    helix.echo("filetree: 插件 SDK 未提供 confirm（确认弹窗不可用）");
     return;
   }
-  helix.dialog.confirm({ title, on_ok });
+  PLUGIN.confirm({
+    message: title,
+    onConfirm: () => on_ok(),
+  });
 }
 
 // ============================ 文件操作 ============================
