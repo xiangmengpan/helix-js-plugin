@@ -107,6 +107,18 @@ impl ProtocolPlugins {
         Some(runtime.input_event(event, timeout))
     }
 
+    /// Deactivate and remove every protocol runtime (used by reload-all before
+    /// re-running init.js, which re-queues manifest-backed protocol plugins).
+    pub fn unload_all_runtimes(&mut self) -> Vec<(u64, bool)> {
+        let mut surfaces = Vec::new();
+        for mut runtime in self.runtimes.drain(..) {
+            surfaces.extend(runtime.take_surface_ids());
+            runtime.deactivate(Duration::from_millis(2000));
+        }
+        self.retry_patches.clear();
+        surfaces
+    }
+
     /// Deactivate and remove a protocol runtime, returning its open surfaces
     /// `(surface_id, is_panel)` so the caller can close proxy windows.
     pub fn unload_runtime(&mut self, name: &str) -> Option<Vec<(u64, bool)>> {
@@ -996,6 +1008,39 @@ mod tests {
         assert!(plugins.runtimes.is_empty());
         assert!(plugins.command_entries().is_empty());
         assert!(plugins.unload_runtime("unload-demo").is_none());
+    }
+
+    #[test]
+    fn unload_all_runtimes_clears_runtimes_and_returns_surfaces() {
+        let mut plugins = ProtocolPlugins::default();
+        let popup_script = json!({
+            "script": r#"helix.register_command("open", () => { helix.open_popup({ width: 20, height: 3, render: () => helix.el("text", "hi") }); });"#
+        });
+        let panel_script = json!({
+            "script": r#"helix.register_command("open", () => { helix.open_panel({ side: "right", size: 20, render: () => helix.el("text", "hi") }); });"#
+        });
+        for (name, config) in [("reload-a", popup_script), ("reload-b", panel_script)] {
+            let mut runtime = ProtocolPluginRuntime::start_with_runtime(
+                descriptor(name),
+                config,
+                RuntimeKind::InProcess,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            runtime
+                .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+                .unwrap();
+            let opens = runtime.take_pending_surface_opens(Duration::from_secs(5));
+            assert_eq!(opens.len(), 1, "{name}");
+            plugins.runtimes.push(runtime);
+        }
+        assert_eq!(plugins.runtimes.len(), 2);
+        let surfaces = plugins.unload_all_runtimes();
+        assert_eq!(surfaces.len(), 2);
+        assert!(surfaces.iter().any(|(_, panel)| !panel));
+        assert!(surfaces.iter().any(|(_, panel)| *panel));
+        assert!(plugins.runtimes.is_empty());
+        assert!(plugins.command_entries().is_empty());
     }
 
     #[test]

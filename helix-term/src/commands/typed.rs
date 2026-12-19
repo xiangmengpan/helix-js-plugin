@@ -7149,6 +7149,17 @@ pub(crate) fn reload_plugins(
     let Some(st) = host_state.as_deref() else {
         return Err(anyhow!("plugin-reload: 需要 JS 宿主"));
     };
+    let protocol_surfaces = crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+        plugins.unload_all_runtimes()
+    });
+    for (id, panel) in protocol_surfaces {
+        let request = if panel {
+            helix_js::UiRequest::ClosePanel(helix_js::ClosePanelReq { id })
+        } else {
+            helix_js::UiRequest::ClosePopup(helix_js::ClosePopupReq { id })
+        };
+        helix_js::push_ui_request_in(st, request);
+    }
     let reloaded = helix_js::reload_all(st);
     match reloaded {
         Ok(()) => {
