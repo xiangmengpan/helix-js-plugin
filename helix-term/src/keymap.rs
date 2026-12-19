@@ -64,8 +64,12 @@ impl KeyTrieNode {
     ///
     /// `None` = **不画**（两种来源：JS 显式 `{hide: true}`；或当前模式没有键位条目）。
     /// 无回调/回调返回 null ⇒ 内置 Info（英文 doc 兜底）。
-    pub fn hint_info(&self, st: Option<&helix_js::host::HostState>) -> Option<Info> {
-        match st.and_then(|st| helix_js::keymap_hint_in(st, &self.name, &self.entries())) {
+    pub fn hint_info(
+        &self,
+        st: Option<&helix_js::host::HostState>,
+        editor: &helix_view::Editor,
+    ) -> Option<Info> {
+        match keymap_hint_for_pairs(editor, st, &self.name, &self.entries()) {
             Some(helix_js::KeymapHint::Hide) => None,
             Some(helix_js::KeymapHint::Text { text, position }) => {
                 let width = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as u16;
@@ -124,6 +128,52 @@ impl KeyTrieNode {
             })
             .collect()
     }
+}
+
+/// Resolve a keymap prefix hint from the in-process host hook when present,
+/// otherwise from a protocol runtime that advertised a keymap hint hook.
+pub(crate) fn resolve_keymap_hint(
+    editor: &helix_view::Editor,
+    st: Option<&helix_js::host::HostState>,
+    title: &str,
+    mode: Option<&str>,
+    prefix: Option<&str>,
+    entries: &[helix_js::KeymapHintEntry],
+) -> Option<helix_js::KeymapHint> {
+    if let Some(st) = st {
+        if helix_js::keymap_hint_registered_in(st) {
+            return helix_js::keymap_hint_ctx_in(st, title, mode, prefix, entries);
+        }
+    }
+    crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+        plugins.query_keymap_hint(
+            title,
+            mode,
+            prefix,
+            entries,
+            st,
+            std::time::Duration::from_millis(250),
+        )
+    })
+}
+
+pub(crate) fn keymap_hint_for_pairs(
+    editor: &helix_view::Editor,
+    st: Option<&helix_js::host::HostState>,
+    title: &str,
+    entries: &[(String, String)],
+) -> Option<helix_js::KeymapHint> {
+    let entries: Vec<helix_js::KeymapHintEntry> = entries
+        .iter()
+        .map(|(keys, doc)| helix_js::KeymapHintEntry {
+            keys: keys.clone(),
+            doc: doc.clone(),
+            command: None,
+            owner: None,
+            kind: "command",
+        })
+        .collect();
+    resolve_keymap_hint(editor, st, title, None, None, &entries)
 }
 
 /// JS 位置字符串 → InfoPosition(未知值回退右下角)
@@ -709,6 +759,7 @@ impl Keymaps {
     pub fn hint_info_for(
         &self,
         st: Option<&helix_js::host::HostState>,
+        editor: &helix_view::Editor,
         mode: Mode,
         node: &KeyTrieNode,
     ) -> Option<Info> {
@@ -721,15 +772,14 @@ impl Keymaps {
         };
         let mode_label = mode.to_string();
         let prefix_label = hint_prefix_label(&prefix);
-        match st.and_then(|st| {
-            helix_js::keymap_hint_ctx_in(
-                st,
-                &title,
-                Some(&mode_label),
-                Some(&prefix_label),
-                &entries,
-            )
-        }) {
+        match resolve_keymap_hint(
+            editor,
+            st,
+            &title,
+            Some(&mode_label),
+            Some(&prefix_label),
+            &entries,
+        ) {
             Some(helix_js::KeymapHint::Hide) => None,
             Some(helix_js::KeymapHint::Text { text, position }) => {
                 let width = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as u16;
@@ -944,7 +994,7 @@ impl Default for Keymaps {
 /// 运行时普通模式 keymap 的快照（`Application` 建 Keymaps 时写入）。
 ///
 /// `:keys` 需要"用户覆盖后的表"，但它只有 `&mut Editor`，拿不到 `EditorView::keymaps`
-/// ⇒ 学 `debug_keymap()` 那套：配置加载后把合并结果存一份全局。
+/// ⇒ 学运行时键表同一套做法：配置加载后把合并结果存一份全局。
 static RUNTIME_KEYMAPS: std::sync::OnceLock<
     std::sync::RwLock<std::collections::HashMap<Mode, std::sync::Arc<KeyTrie>>>,
 > = std::sync::OnceLock::new();
@@ -1613,7 +1663,7 @@ mod reverse_macro_tests {
     #[test]
     fn reverse_map_includes_macros() {
         use std::str::FromStr;
-        let cmd = crate::commands::MappableCommand::from_str("@:dapui-focus tree<ret>").unwrap();
+        let cmd = crate::commands::MappableCommand::from_str("@:debug-variables<ret>").unwrap();
         let k: helix_view::input::KeyEvent = "A-1".parse().unwrap();
         let trie = KeyTrie::Node(KeyTrieNode::new(
             "test",
@@ -1623,7 +1673,7 @@ mod reverse_macro_tests {
         let _ = Mode::Normal;
         let hit = rev
             .iter()
-            .find(|(name, _)| name.contains("dapui-focus"))
+            .find(|(name, _)| name.contains("debug-variables"))
             .map(|(name, _)| name.clone());
         assert!(
             hit.is_some(),

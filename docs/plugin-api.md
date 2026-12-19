@@ -1,5 +1,7 @@
 # Helix JS 插件系统:总览、API 参考与索引
 
+> **Breaking change（契约 v2）**：插件 manifest 必须为 `schema_version: 2`，入口使用 `definePlugin(spec)` 声明式 SDK；v1 manifest / 协议帧不再兼容。旧 `helix.*` 注册写法与 v2 SDK 的替换表、manifest 升级步骤见 [`plugin-migration-v2.md`](plugin-migration-v2.md)。内置插件经协议运行时（`inprocess` 传输）加载，第三方插件默认 `process`；声明式 SDK 与契约消息是新的插件作者入口。
+>
 > 本文档描述 helix 魔改版的 JavaScript 插件系统(`helix-js` crate,boa 引擎)。插件为 `.js` 文件。
 > 所有 API 通过全局 `helix` 对象暴露。**本文是唯一权威文档：总览、各域详细说明（签名/示例/优缺点）、能力模型与速查索引都在这里。**
 
@@ -238,7 +240,7 @@ if (hit && hit.command) { helix.run_command(hit.command); return "handled"; }
   `passthrough: [":", "C-w"]` ⇒ 这些**全局前缀**在弹层里照常可用（核心在调 `onKey` **之前**放行）；
   `swallow: "unmapped"` ⇒ JS 没给明确答复（`undefined`）时交回编辑器。
   `unmapped: "consume"` ⇒ JS 返回 `"ignore"` 时由面板**吞掉**，不落给编辑器；
-  暂停时核心会先查 `debug_keymap()`（含 `[keys.debug]` 覆盖），所以 dapui 的 `n/s/o` 仍生效。
+  调试动作全部是普通模式命令，不再有隐藏调试键层。
   通常和 `passthrough: [":", "space", "C-w", "C-p"]` 一起用。
   **不要**把 `:` 加给文本输入弹层 —— 那里 `:` 是要输入的字符。
 
@@ -253,7 +255,7 @@ if (hit && hit.command) { helix.run_command(hit.command); return "handled"; }
 `replace: true` 短路 ⇒ 其他插件本来无法往状态栏加段。现在两道 API 把这个口子做成正式契约：
 
 ```js
-// 注册方（比如 dapui）
+// 注册方（外部插件）
 helix.register_statusline_segment("dap", (ctx) => (dapRunning ? { text: "#1 ⏸", style: "error" } : null));
 // 用户配置：setup.plugins.statusline.right = ["position", "dap"]（legacy [plugins.statusline]）
 
@@ -1289,7 +1291,7 @@ helix.setup({
     "which-key": {
       position: "center",
       language: "en", // 默认英文；改成 "zh-CN" 切中文（含平级模式/面板作用域）
-      avoid_panels: true, // 自动躲开 dapui/filetree 等插件面板(见下)
+      avoid_panels: true, // 自动躲开 filetree 等插件面板(见下)
       mode: "popup", // popup=浮层+分页 / box=旧 autoinfo 浮层 / line / status
       popup_position: "bottom", // bottom=贴底居中(默认) / center=屏幕正中
       popup_width: 98, // 最大总宽度(含边框；默认保持旧行为)
@@ -1323,7 +1325,7 @@ helix.setup({
 
 `avoid_panels`(默认开):提示框按 `helix.pane.list()` 里各 **PluginPanel** 的 `area` 挑一个
 不重叠的角(首选仍是 `position`,其次另外三个角,全重叠时取重叠面积最小的)。
-不开就是老行为 —— 固定 `position`,在 dapui 面板开着时会被糊住。
+不开就是老行为 —— 固定 `position`,在插件面板开着时会被糊住。
 
 - `setup.plugins`（legacy `[plugins]`）的**顶层键**是全局插件设置(如 `plugin_dir`),不是某个插件的配置。
 - 类型 / 枚举写错:该键报错并回退默认值,其余键照常生效 ——
@@ -1380,9 +1382,9 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 运行期临时覆盖插件配置：
 
 ```vim
-:plugin-set dapui.inline_values true
-:plugin-set dapui.panel_size 50
-:plugin-toggle dapui.inline_values
+:plugin-set demo.inline_values true
+:plugin-set demo.panel_size 50
+:plugin-toggle demo.inline_values
 ```
 
 - 参数补全来自 `define_config` 的 schema：`<plugin>.<key>`；`plugin-toggle` 只列 boolean。
@@ -2822,8 +2824,7 @@ helix.plugin("my-plugin", {
 `at` 决定切分目标：缺省 = 在**当前窗口**上切；`"root"` = 整窗切一刀（新终端跨满
 整个区域的宽/高，即"地板上的 term"）；数字 = 在那个组（容器节点）的区域上切。
 
-`embed` 把终端嵌进已有 `open_panel` 面板（dapui 底栏 Terminal 页用），不再 split
-新叶子；`top` 是顶部留给 JS 面板头部的行数（dapui 的 tab 条通常为 2）。嵌入后用
+`embed` 把终端嵌进已有 `open_panel` 面板，不再 split 新叶子。嵌入后用
 `helix.term_show(view_id, false)` 隐藏但保留 pty，切回时 `true` 即可。
 
 ```js
@@ -2843,7 +2844,7 @@ helix.term_resize(id, 30, 100);      // pty TIOCSWINSZ(Unix)
 helix.term_clear(id);                // 清屏
 helix.set_terminal_mode(id, "floating");  // dock|fullscreen|floating|minimized
 
-// dapui 式：终端填进现有面板正文，顶部 2 行仍由插件画 tab 条
+// 终端填进现有面板正文
 const term = helix.open_terminal({
   cmd: "${SHELL:-bash}", side: "bottom", size: 12,
   embed: panelId, top: 2,
@@ -3135,24 +3136,19 @@ helix.register_command("lsp-hover", async () => {
 
 ### 4.15 DAP
 
-> **会用** → [`docs/dap-usage.md`](dap-usage.md)（上手/键位/任务食谱/排错）
-> 总览见 `docs/plugin-api.md`;设计见
-> [`docs/superpowers/specs/2026-10-25-dap-api-p1.md`](superpowers/specs/2026-10-25-dap-api-p1.md)。
+> **会用** → [`docs/dap-usage.md`](dap-usage.md)（上手/键位/任务/排错）。
+> 设计：核心持有全部调试状态与 `:debug-*` 命令；UI 只用原生 Picker / 只读 scratch buffer / gutter / 状态栏；
+> 不再有 `dapui` 插件、面板专属键位、hydra、debug 工作区或项目内布局/断点持久化文件。
 
-三条入口:**同步快照**(`sessions`/`configs`/`list_breakpoints`,零 IO)、
-**Promise**(其余 37 个,失败即 reject)、**事件**(15 个 `dap-*`)。
+三条入口：**同步快照**（`sessions`/`configs`/`list_breakpoints`，零 IO）、
+**Promise**（其余成员）、**事件**（`dap-*`）。
 
-- `row`/`line` 一律 **0 起始**(与 `helix.lsp.*` / `set_virtual_text` 一致);DAP 协议的 1 起始换算在内核里。
-- `id` 省略 = **当前活动会话**;没有会话时**reject**,不静默返回 null。
+- `row`/`line` 一律 **0 起始**（与 `helix.lsp.*` 一致）；DAP 协议的 1 起始换算在内核里。
+- `id` 省略 = **当前活动会话**；没有会话时 reject，不静默返回 null。
 - `launch`/`attach` 声明了 `process` 能力 ⇒ 插件 manifest 里要写 `permissions: { process: true }`。
 
 ```js
-// 最小用法:状态栏显示会话 + 命中时列变量
-helix.register_statusline_segment("dap", () => {
-  const s = (helix.dap.sessions() || [])[0];
-  return s ? { text: `#${s.id} ${s.state}` } : null;
-});
-
+// 最小用法：监听停止事件并读当前帧作用域
 helix.on("dap-stopped", async (e) => {
   const frames = await helix.dap.stack_frames(e.thread_id);
   const scopes = await helix.dap.scopes(frames[0].id);
@@ -3165,330 +3161,110 @@ helix.on("dap-stopped", async (e) => {
 
 | 成员 | 说明 |
 |---|---|
-| `sessions()` | 会话快照 `[{id,name,language,state,active,thread?,frame?,filters}]`(同步;`language` 来自 launch 配置或当前文档) |
-| `configs()` | 可用调试配置 `[{name,request,language?,source,adapter}]`(P1 只有 `source:"lang"`) |
-| `list_breakpoints(path?)` | 断点快照 `[{path,line,column?,condition?,hit?,log?,verified,message?,id?}]`,顺序稳定 |
-| `launch(name?, args?, id?)` / `attach(...)` | 起会话;`name` 是 `languages.toml` 的模板名(省略 = 第一个) |
+| `sessions()` | 会话快照 `[{id,name,language,state,active,thread?,frame?,filters,caps}]`（同步） |
+| `configs()` | 可用调试配置 `[{name,request,language?,source,adapter}]`（同步） |
+| `list_breakpoints(path?)` | 断点快照 `[{path,line,column?,condition?,hit?,log?,verified,message?,id?,enabled}]`（同步） |
+| `launch(name?, args?, id?)` / `attach(...)` | 起会话；`name` 是模板名（省略 = 第一个） |
 | `terminate(id?)` / `restart(id?)` | 结束 / 重启 |
-| `switch_session(id)` | 把某个**已存在**的会话设为 active(纯本地状态,`id` 必填) |
-| `switch_frame(frame)` | 把活动线程的 active frame 切到指定栈帧(纯本地状态；dapui 树里 Enter 帧节点用) |
-| `reply_run_in_terminal(id, seq, result)` | 回复 adapter 的 `runInTerminal` 反向请求。dapui 收到 `dap-run-in-terminal` 后用内嵌 pty 启动，再回 `{process_id?,shell_process_id?}` 或 `{error}` |
-| `continue(id?)` / `pause(thread?, id?)` / `step_in` / `step_out` / `next` | 执行控制(线程省略 = 当前停止线程) |
+| `switch_session(id)` | 把已存在会话设为 active（本地状态，`id` 必填） |
+| `switch_frame(frame)` | 把活动线程的 active frame 切到指定栈帧（本地状态） |
+| `reply_run_in_terminal(id, seq, result)` | 回复 adapter 的 `runInTerminal` 反向请求（外部扩展用；核心默认走外部终端兜底） |
+| `continue(id?)` / `pause(thread?, id?)` / `step_in` / `step_out` / `next` | 执行控制（线程省略 = 当前停止线程） |
 | `threads(id?)` / `stack_frames(thread,id?)` / `scopes(frame,id?)` / `variables(ref,id?)` | 查询 |
 | `eval(expr, frame?, id?)` | 表达式求值 → `{result,type?,variablesReference}` |
-| `modules(start?, count?, id?)` | 模块列表(`modules`)；路径已按 `pathMappings` 映射 |
-| `loaded_sources(id?)` | 已加载源码(`loadedSources`) |
-| `set_variable(reference, name, value, id?)` | 设置变量值(`setVariable`) |
-| `completions(text, column, frame?, id?)` | 表达式补全(`completions`) → `[{label,text?,sortText?,detail?}]` |
-| `exception_info(thread, id?)` | 异常详情(`exceptionInfo`) → `{exceptionId,description?,breakMode?,details?}` |
-| `disassemble(memoryReference, count, offset?, instructionOffset?, id?)` | 反汇编(`disassemble`) → `[{address,instruction,symbol?,location?,line?,column?}]`；`instructionOffset` 可为负 |
-| `read_memory(memoryReference, count, offset?, id?)` | 读内存(`readMemory`) → `{address,data,unreadableBytes?}`；`data` 为 base64 |
-| `write_memory(memoryReference, data, offset?, allowPartial?, id?)` | 写内存(`writeMemory`) → `{bytesWritten?,offset?}`；`data` 为 base64 |
-| `data_breakpoint_info(reference, name, frame?, id?)` | 数据断点信息(`dataBreakpointInfo`) → `{dataId?,description,accessTypes?,canPersist?}` |
-| `set_data_breakpoints(breakpoints, id?)` | 设置数据断点(`setDataBreakpoints`)，整表替换；元素 `{dataId,accessType?,condition?,hitCondition?}` |
-| `set_function_breakpoints(breakpoints, id?)` | 设置函数断点(`setFunctionBreakpoints`)，整表替换；元素 `{name,condition?,hitCondition?}` |
-| `set_instruction_breakpoints(breakpoints, id?)` | 设置指令断点(`setInstructionBreakpoints`)，整表替换；元素 `{instructionReference,offset?,condition?,hitCondition?}` |
-| `breakpoint_locations(path, row, opts?)` | 查询某行所有断点位置（`breakpointLocations`）→ `[{line,column?,end_line?,end_column?}]`；`row` 0 起始、`column` 1 起始 |
-| `set_expression(expr, value, frame?, id?)` | 给表达式赋值(`setExpression`) → `{value,type?,variablesReference}`；监视表达式/`obj.field` 等没有 `variablesReference` 的 lvalue 用它 |
-| `reverse_continue(id?)` | 反向继续(`reverseContinue`，需 `supportsStepBack`) |
-| `terminate_threads(ids, id?)` | 结束一个/多个线程(`terminateThreads`)；`ids` 是数字或数字数组 |
-| `set_breakpoint(path,row,opts?)` / `remove_breakpoint(path,row)` / `clear_breakpoints(path?)` | 断点(同步改本地断点表,adapter 回填 `verified`)。`opts = {condition,hit,log,enabled,column}`（`column` 为 DAP 1 起始列号）；`enabled:false` 只从发给 adapter 的列表里移除，条件/命中/日志仍保留。**不需要活动会话**:无会话时只改本地表并成功兑现,启动后由 `initialized` 事件全量重放 |
-| `set_exception_breakpoints(filters)` | 异常断点 |
-| `request(name, args?, id?)` | **进阶逃生口**:任意 DAP 请求,响应 body 原样返回 |
+| `modules(start?, count?, id?)` / `loaded_sources(id?)` | 模块 / 已加载源码（路径按 `pathMappings` 映射） |
+| `set_variable(reference, name, value, id?)` / `set_expression(expr, value, frame?, id?)` | 变量 / 表达式赋值 |
+| `completions(text, column, frame?, id?)` | 表达式补全 → `[{label,text?,sortText?,detail?}]` |
+| `exception_info(thread, id?)` | 异常详情 → `{exceptionId,description?,breakMode?,details?}` |
+| `disassemble(memoryReference, count, offset?, instructionOffset?, id?)` | 反汇编 → `[{address,instruction,symbol?,location?,line?,column?}]` |
+| `read_memory(memoryReference, count, offset?, id?)` / `write_memory(...)` | 读写内存（`data` 为 base64） |
+| `data_breakpoint_info(...)` / `set_data_breakpoints(...)` / `set_function_breakpoints(...)` / `set_instruction_breakpoints(...)` | 数据/函数/指令断点；默认核心 UI 提供函数断点命令，数据/指令断点保留 API |
+| `breakpoint_locations(path, row, opts?)` | 查询某行断点位置（`row` 0 起始、`column` 1 起始） |
+| `reverse_continue(id?)` / `terminate_threads(ids, id?)` | 反向继续 / 结束线程 |
+| `set_breakpoint(path,row,opts?)` / `remove_breakpoint(path,row)` / `clear_breakpoints(path?)` | 断点表（本地立即生效，welcome 会话后 `initialized` 重放；`enabled:false` 仅从发送列表移除） |
+| `set_exception_breakpoints(filters)` | 异常断点过滤器 |
+| `request(name, args?, id?)` | 进阶逃生口：任意 DAP 请求，响应原样返回 |
 
 #### 事件
 
 | 事件 | payload |
 |---|---|
 | `dap-session` | `{id, kind:"created"\|"removed", name?, language?, state?}` |
-| `dap-stopped` | `{id, reason?, thread_id?, text?, description?, all_threads_stopped?}`（**当前线程**栈帧已拉完才发；其它线程按需拉） |
+| `dap-stopped` | `{id, reason?, thread_id?, text?, description?, all_threads_stopped?}` |
 | `dap-continued` | `{id, thread_id?}` |
 | `dap-exited` / `dap-terminated` | `{id, exit_code?}` / `{id, restart?}` |
 | `dap-output` | `{id, category?, output}` |
 | `dap-thread` | `{id, reason, thread_id}` |
 | `dap-breakpoint` | `{id, path, line, verified, message?, removed?}` |
 | `dap-progress` | `{id, kind:"start"\|"update"\|"end", text?, percentage?}` |
-| `dap-invalidated` | `{id, areas: string[], thread_id?, stack_frame_id?}`（adapter 声明引用失效；dapui 据此重建变量树） |
+| `dap-invalidated` | `{id, areas: string[], thread_id?, stack_frame_id?}`（引用失效；核心变量视图按需重取） |
 | `dap-process` | `{id, name, system_process_id?, is_local_process?, start_method?}` |
-| `dap-module` | `{id, reason:"new"\|"changed"\|"removed", module}`（dapui 用它增量维护模块列表） |
-| `dap-loaded-source` | `{id, reason:"new"\|"changed"\|"removed", source}`（已加载源码列表） |
-| `dap-run-in-terminal` | `{id, seq, cwd, args, env?, title?, kind?, args_can_be_interpreted_by_shell?}`（adapter 要求启动终端里的 debuggee；dapui 据此打开 Terminal 并回复） |
+| `dap-module` / `dap-loaded-source` | `{id, reason:"new"\|"changed"\|"removed", module/source}` |
+
+#### 调试命令与原生视图
+
+| 命令 | 作用 |
+|---|---|
+| `:debug-start [--release] [模板] [参数…]` / `:debug-build [--release]` | 启动 / 只构建（构建输出进核心 Output 日志） |
+| `:debug-continue` / `:debug-pause` / `:debug-next` / `:debug-step-in` / `:debug-step-out` / `:debug-step-back` / `:debug-reverse-continue` | 执行控制 |
+| `:debug-restart` / `:debug-terminate` / `:debug-detach` / `:debug-terminate-thread` / `:debug-restart-frame` | 会话/线程/帧控制 |
+| `:debug-toggle-breakpoint` / `:debug-breakpoints` | 当前行断点开关 / 断点 Picker（Enter 跳转） |
+| `:debug-edit-condition` / `:debug-edit-log` / `:debug-breakpoint-locations` | 断点条件/日志/位置 |
+| `:debug-function-breakpoint <name>` / `:debug-exception-filters` / `:debug-enable-exceptions` / `:debug-disable-exceptions` / `:debug-exception-info` | 函数断点 / 异常过滤器 Picker / 异常详情只读 buffer |
+| `:debug-variables` / `:debug-add-watch [expr]` / `:debug-clear-watches` / `:debug-set-value <value>` / `:debug-copy-value` / `:debug-expand` / `:debug-collapse` | 只读 `*debug-variables*` buffer（Locals + Watches；命令按光标行解析节点） |
+| `:debug-eval [expr]` / `:debug-eval-under-cursor` / `:debug-run-to-cursor` | 求值（无参数打开提示符，结果写 Output）/ hover 求值 / 临时断点跑到光标 |
+| `:debug-output` / `:debug-output-clear` | 只读 `*debug-output*` buffer（核心 `debug_output` 日志）/ 清空 |
+| `:debug-disassemble [address]` / `:debug-memory [address] [count]` | 只读 `*debug-disassembly*` / `*debug-memory*` buffer |
+| `:debug-modules` / `:debug-loaded-sources` | 原生 Picker（Enter 打开本地路径） |
+| `:debug-switch-thread` / `:debug-switch-stack-frame` / `:debug-sessions` | 线程 / 栈帧 / 会话 Picker |
+| `:debug-step-granularity` / `:debug-step-in-targets` / `:debug-goto-targets` / `:debug-source` / `:debug-log` | 单步粒度 / step-in 目标 / goto 目标 / adapter 源码 / 协议流水 |
+
+键位只走普通 normal 键表：`F5/F9/F10/F11/S-F11/S-F10` 与 `space G` 普通菜单；
+没有 `[keys.debug]`、没有面板专属键位、没有 `F6` 或 focus 作用域。
+暂停时无论焦点在源码、变量 buffer 还是 Picker，普通模式 `n/s/o/c/p/r` 都保持 Helix 原义。
+
+#### 状态栏 / 只读 buffer
+
+- 状态栏段 **`dap`**：核心计算调试状态文本（`DBG ⏸ add · main.c:4 · t1` / `DBG ▶ adapter`），
+  原生 `StatusLineElement::Debug` 与 statusline 插件内置 `dap` 段共用同一份核心数据；
+  不再由插件注册 `helix.register_statusline_segment("dap")`。
+- 只读 scratch buffer：`*debug-output*`、`*debug-variables*`、`*debug-disassembly*`、
+  `*debug-memory*`、`*debug-exceptions*`；普通搜索/yank/滚动，`:buffer-close` 关闭。
+- 命中停止只跳到停止位置并更新状态栏，不自动改变分屏布局；同一个 `debug_views` 文档被复用刷新。
+- 强制只读仍可用 `:read-only` / `:read-only all`（与调试无自动联动）。
 
 #### 启动配置从哪来（三级合并）
 
 | 优先级 | 来源 | 说明 |
 |---|---|---|
-| 高 | `<workspace>/.helix/launch.toml` | 自有格式，可带注释；同名时**逐字段覆盖**下一级 |
-| 中 | `<workspace>/.vscode/launch.json` | VS Code 子集（JSONC：允许注释）；`type` 当 adapter 名 |
+| 高 | `<workspace>/.helix/launch.toml` | 自有格式，可带注释；同名时逐字段覆盖下一级 |
+| 中 | `<workspace>/.vscode/launch.json` | VS Code 子集（JSONC 允许注释）；`type` 当 adapter 名 |
 | 低 | `languages.toml [language.debugger].templates` | 兜底，永远可用（`source: "lang"`） |
 
 ```toml
 # .helix/launch.toml
 [[config]]
 name = "run"
-language = "rust"            # 省略 = 不按语言过滤
-request = "launch"           # launch | attach
+language = "rust"
+request = "launch"
 program = "${workspaceFolder}/target/debug/app"
 cwd = "${workspaceFolder}"
 args = ["--flag"]
 env = { RUST_BACKTRACE = "1" }
 ```
 
-支持的变量（**未知变量报错，不静默留字面量**）：
+支持的变量（未知变量报错，不静默留字面量）：
 `${workspaceFolder}` `${file}` `${fileBasename}` `${fileDirname}` `${fileBasenameNoExtension}`
 `${cwd}` `${env:VAR}`。
 
-**明确不支持**（遇到就报错，不静默忽略）：`preLaunchTask` / `compounds` / `inputs`。
-`launch.json` 的 `type`（adapter 名）会被解析成对应语言的 `[language.debugger]`。
-
-远程/容器调试可用 `pathMappings` / `substitutePath` 把 adapter 路径映射到本地
-（DAP `startDebugging` 子会话默认继承父会话映射；子会话显式配置优先）；
-完整示例与边界见 `docs/dap-usage.md` §4.3。映射字段启动前会从 adapter 参数里移除。
-
-`:debug-start`（或 `<space>G l`）的 Picker 里能看到合并结果，`来源` 列即 `toml`/`json`/`lang`。
-
-#### 同名 `:` 命令（键位之外的入口）
-
-DAP 动作原先**只有键位**（`<space>G b` 之类），`:` 补全里一个都看不到。现在都接成了 typed 命令：
-
-| 命令 | 别名 | 作用 |
-|---|---|---|
-| `:debug-start [--release] [模板] [参数…]` | `:dbg` | 起会话。**参数可省略**：能检测到产物就直接用；产物不存在且认出构建方式 ⇒ 先构建再启动；`.helix/launch.toml` / `.vscode/launch.json` 里**写了 `build` 则每次启动前都跑**。`--release` 影响语言模板/项目检测那条路（`cargo build --release`、`target/release/…`）|
-| `:debug-build [--release]` | `:dbgb` | 只构建、不起会话（输出进 dapui 的 Output tab） |
-| `:debug-toggle-breakpoint` | `:dbgb` | 当前行断点开关 |
-| `:debug-continue` / `:debug-next` / `:debug-step-in` / `:debug-step-out` | `:dbgc/:dbgn/:dbgi/:dbgo` | 执行控制 |
-| `:debug-eval <expr>` | — | 在当前帧求值（结果显示在状态栏） |
-| `:debug-step-granularity [line\|statement\|instruction\|default]` | `:debug-granularity` | 设置单步粒度（adapter 支持 `steppingGranularity` 时） |
-| `:debug-step-in-targets` | — | 选择 `stepInTargets` 目标（adapter 支持时） |
-| `:debug-goto-targets` | — | 选择当前帧位置的 `gotoTargets`（adapter 支持时） |
-| `:debug-breakpoint-locations` | — | 查询当前行所有断点位置（`breakpointLocations`，adapter 支持时） |
-| `:debug-source` | — | 打开 adapter 提供的源码（DAP `source`） |
-| `:debug-variables` | `:dbgv` | 弹层列作用域/变量（Picker） |
-| `:debug-terminate` / `:debug-restart` | `:dbgq` | 结束 / 重启 |
-| `:debug-sessions` | — | 多会话切换 |
-
-`helix.dap.*` 与这些命令**共用同一份实现**（内部都走 `DapIntent` → `helix.dap.*` 的派发路径）。
-
-#### 状态栏 / 面板
-
-- 状态栏:段名 **`dap`** 由内置插件 `dapui` 注册(`helix.register_statusline_segment`),
-  把它写进 `setup.plugins.statusline.left/center/right`（legacy `[plugins.statusline]`）即显示。
-- 面板:内置插件 `dapui` —— **右侧**面板是变量树(`:dapui`,面板内 `t` 切线程 / `f` 切栈帧);
-  **底部**面板是 `REPL / Output / Breakpoints` 三 tab(`:dapui-repl` / `:dapui-output` /
-  `:dapui-breakpoints`,面板内 `Tab` 循环、`1/2/3` 直达)。
-  断点页键位:`d` 删 · `c` 条件 · `l` 日志消息 · `e` 异常断点 · `Enter` 跳转。
-  未验证的断点会把 adapter 给的原因一起显示（`◯ !no executable` 这种）。
-  变量树键位（**面板聚焦时**）：`jk/l/h` 移动展开 · `t/f` 线程/帧 · `s` 会话 ·
-  **`n/i/o` 单步(跳过/进入/跳出)** · `c` 继续 · `p` 暂停 · **`b` 在编辑器光标行切花断点** ·
-  **`w` 加监视 · `W` 清空监视** · `R` 重取 · `Esc` 回编辑器 · `q` 关。
-- 帧分组：**有源码的**帧平铺（`max_frames` 个），`__libc_start_main` 这类无源码的折成
-  「… N 个系统帧（无源码）」一行；当前帧永远排第一。
-- 监视：`w` 输入表达式（单行有选中文本时用它预填），每命中/切帧用 `eval(expr, frame)` 重算，
-  显示在树顶「⌚ Watches」；失败显示为红字节点。
-- **调试键（gdb 式：一套键、无模式）**：会话**暂停且焦点在 dapui 面板**（tree/bottom）时，
-  下面这些键直接生效；焦点回到编辑器后它们**全部还原成 Helix 语义**
-  （`n` = 下一个匹配、`c` = change、`p` = paste、`r` = replace）：
-
-  | 键 | 动作 | 键 | 动作 |
-  |---|---|---|---|
-  | `n` | 单步跳过 | `s` | 单步进入 |
-  | `o` | 单步跳出 | `c` | 继续 |
-  | `p` | 暂停 | `T` | 结束会话 |
-  | `r` | 重启（**会先重建**：会话记住了起它时的构建命令） | `b` | 切换断点 |
-  | `t` | 切线程 | `f` | 切栈帧 |
-  | `S` | 切会话 | `v` | 变量弹层 |
-  | `R` | 跑到光标 | `K` | 光标下求值 |
-  | `C-c` / `C-l` | 条件 / 日志断点 | `e` / `E` | 启用 / 禁用异常 |
-  | `?` | 键位速查（`:keys` picker） | | |
-
-  **编辑器聚焦时 100% Helix**（`i` 插入、`d` 删除、`c/p/r` 原义）；全局 F 键和 `<space>G`
-  不受影响。`<space>G` 是**会话级菜单**（`l` 启动 / `w` 工作区 / `b` 断点 /
-  `C-c`/`C-l` 条件/日志 / `e`/`E` 异常 / `p` 暂停 / `r` 重启 / `t`/`f` 线程/帧 /
-  `v` 变量 / `K`/`R` 求值/跑到光标 / `S` 会话 / `T` 结束 / `D` 断开 / `?` 完整表）；
-  条件/日志/异常过滤器在启动前/运行中也能用，所以留在菜单。
-- **命中后的三件事**（gdb 里"你看得见自己在哪"）：
-  1. 状态栏：`add  —  Thread 1  /path/hello.c:4`（函数 + 线程 + 位置）；
-  2. 光标与视口**跟到停止行并居中**（只在你当前 buffer 就是它时移动，不抢 buffer）；
-  3. 右侧树头部一行 Locals 摘要：`#1 ⏸ t1  │ a=2 b=3 s=5`。
-- **多会话**：树里每个会话一个节点（`▾ #2 ⏸ t1 (当前)` / `▸ #1 ⏸ t5`），当前会话展开、
-  其余折叠；选中别的会话按 **`Enter`** 直接切过去（不必记 `S` 弹层），展开它也能看栈帧。
-  `setup.plugins.dapui show_all_sessions = false` 或只有单会话时保持老样子（帧直接铺在顶层）。
-- **dapui 面板**只在**有会话**时出现（`open_on`），命中即开；正常退出（exit 0）自动全部收起，**异常退出**则保留底部并切到 `Output`（崩溃信息在那儿）；
-  面板里保留"导航 + 调试单键"：`j k h l g G` 导航/展开、`Tab` 切 section、`Enter` 跳转、
-  `/` 过滤、`V` 多选、`n/s/o/c/p/r/...` 调试单键（仅面板聚焦时生效）、
-  `a` 动作菜单（监视/设值/模块/反汇编/断点批量…）、`?` 速查、`q` 关、`Esc` 回编辑器。
-  （`inline_values` 仍是实验项、默认关；现在优先写在当前行行尾，不再右移代码。Locals 也走树头部摘要。）
-- **真只读**：`:read-only`（当前 buffer）/ `:read-only all`（全部打开的 buffer）切换**强制只读**；
-  闸门在 `Document::apply`（命令编辑 / 插件 `doc.insert` / LSP code action 全覆盖）+ `:write`。
-  调试联动：`setup.plugins.dapui readonly_on_stop = "off"|"doc"|"all"`（继续/结束时自动解除，
-  只撤销自己置的那次，不会解开你手动的只读）。JS 侧对应 `helix.set_readonly(on, all?)`。
-- **调试工作区（核心，双布局树）**：调试会话使用独立的 debug 布局树，原 user 布局树**保留**；
-  `:debug-workspace`（或 `space G w`）在两者间切换，各自记住主编辑器文档/光标/滚动。
-  停止时若人在 user 布局，会先切回 debug 再跳源码；最后一个会话结束后收掉 debug 树，
-  回到 user（分屏、终端、面板、文档都原样恢复）。旧 dapui 的 stop 级 `perspective` 已删除。
-  dapui 通过 `helix.layout.get().workspace`（`"user"|"debug"`）判断当前工作区，并用
-  `workspace-change` 事件跟进切换。
-##### 自定义调试键：`setup.keys.debug`（legacy `[keys.debug]`）
-
-调试键表（暂停且聚焦 dapui 时生效的那一张）现在**可以用配置覆盖**——语法与 `setup.keys.normal`
-（legacy `[keys.normal]`）完全一致，写在引擎内置表**之上**合并（只写你要改/加的键）：
-
-```js
-helix.setup({
-  keys: {
-    debug: {
-      "A-1": "@:dapui-focus tree<ret>",   // 暂停时一键跳进变量树
-      "A-2": "@:dapui-focus bottom<ret>", // 暂停时一键跳到底部面板
-      i: "dap_step_in",                   // 例：把 i 也变成单步进入（代价：dapui 聚焦时按 i 不能进插入）
-    },
-  },
-});
-```
-
-legacy `config.toml`（仅在不存在 `init.js` 时读取）：
-
-```toml
-[keys.debug]
-"A-1" = "@:dapui-focus tree<ret>"
-"A-2" = "@:dapui-focus bottom<ret>"
-"i"   = "dap_step_in"
-```
-
-- 生效范围：**只影响"暂停且焦点在 dapui 面板时的接管"**；编辑器聚焦或未暂停时 `normal` 那套照旧。
-- 覆盖关系：`debug` 里的同名键**替换**内置（如 `"s" = "dap_next"`），新键**追加**。
-- 提示自动跟随：把 `on_debug_hint` 设为 `status`/`full` 后，which-key 的 `Debug ▸ …`（聚焦 dapui 时）会显示你加的键；默认关闭，键位在 dapui footer。
-- `:config-reload` 即刻生效（表在 `Config::load` 时重建）。
-
-> 注：`keys.debug`（legacy `[keys.debug]`）是**唯一**的非 `Mode` 段名。写错其它名字
-> （如 `keys.nromal`）会被**警告并忽略那一段**，其余配置照常生效
-> （以前会让整份 config 报 `Invalid mode`）。
-
-##### `setup.plugins.dapui` 全部配置
-
-| 键 | 默认 | 作用 |
-|---|---|---|
-| `layout` | `"full"` | 调试工作区布局：`full`=右栏+底部 / `compact`=只有右栏 / `console`=只有底部 |
-| `open_on` | `"first_stop"` | 展开时机：`first_stop` / `start` / `off` |
-| `bottom_page` | `"output"` | 底部默认页：`output` / `repl` / `breakpoints` |
-| `focus_on_auto_open` | `false` | 自动开面板时**抢焦点**（默认不抢，你继续按调试键） |
-| `persist_layout` | `true` | 把 `:dapui-layout` 的 preset、树宽、底部高与底部页存到工作区 `.helix/dapui-layout.json` |
-| `panel_size` | `40` | 变量树宽度（列） |
-| `tree_side` | `"right"` | 变量树位置：`right` / `left` |
-| `max_frames` | `20` | 树里最多列几个"有源码"的栈帧（无源码折成一行） |
-| `max_depth` | `2` | 停止时自动展开到第几层（0=全折叠） |
-| `max_nodes` | `2000` | 树节点上限（超出截断） |
-| `sort_variables` | `"none"` | 变量排序：`none` / `name` / `value`（数值优先）/ `type`；运行时 `:dapui-sort-variables` |
-| `inline_values` | `false` | （实验）Locals 写成当前行行尾虚拟文本；运行时 `:dapui-inline-values [on\|off\|toggle]` |
-| `show_all_sessions` | `true` | 多会话并排（当前展开、其余折叠，`Enter` 切换） |
-| `breakpoint_marks` | `false` | 断点行首画 `●`/`◯`（默认关：核心 gutter 已画） |
-| `inline_values` | `false` | （实验）Locals 写成当前行行尾虚拟文本 |
-| `inline_count` | `8` | 行尾内联值最多显示几个 Locals |
-| `output_lines` | `500` | Output 缓冲区保留的最大行数 |
-| `output_timestamps` | `false` | Output 每行前显示时间戳 |
-| `var_page` | `200` | 变量分页每页条数 |
-| `var_max_pages` | `20` | 变量分页最多翻多少页 |
-| `highlight_current_line` | `true` | 高亮当前执行行 |
-| `current_line_scope` | `"dap.current-line"` | 用哪个主题 scope 画当前行 |
-| `readonly_on_stop` | `"off"` | 命中时强制只读：`off`/`doc`/`all` |
-
-> 旧配置 `auto_open` / `auto_open_bottom` / `auto_open_repl` / `perspective` 已删除；
-> 关闭自动展开用 `open_on = "off"`，底部页用 `bottom_page`。
-
-- **零配置配方**：C/C++/Rust/Go 走 `dap_build` 自动检测+构建（`:debug-start` 不带参数即可）。
-  脚本语言（`.py/.js/.ts`）会被当成 "program = 当前文件"，但**适配器命令要自己配**：
-  ```toml
-  # ~/.config/helix/languages.toml
-  [[language]]
-  name = "javascript"
-  scope = "source.js"
-  file-types = ["js", "mjs", "cjs"]
-  [language.debugger]
-  name = "js-debug-dap"
-  transport = "tcp"
-  port-arg = "{} 127.0.0.1"
-  command = "node"
-  args = ["/path/to/js-debug/src/dapDebugServer.js"]   # 不配 → 报错会直接告诉你缺什么
-  [[language.debugger.templates]]
-  name = "source"
-  request = "launch"
-  completion = [ { name = "main", completion = "filename" } ]
-  args = { program = "{0}", skipFiles = [ "<node_internals>/**" ] }
-  ```
-  **js-debug 探测**：`js-debug-dap` 的模板不带 `command`，编辑器会在
-  `~/.vscode{,-server,-insiders}/extensions/ms-vscode.js-debug-*/src/dapDebugServer.js`
-  与 `~/vscode-js-debug/src/dapDebugServer.js` 里找（多版本取最近修改），找到就自动
-  `node <server>`；找不到仍给"怎么配"的报错。
-  **python 零配置已可用**：`pip install debugpy` 之后，在 `.py` 上 `:debug-start` 直接跑当前文件
-  （内置模板见 `languages.toml` 的 `[language.debugger] name = "debugpy"`）。
-  两个坑都修了：① debugpy 的 `launch` 要等 `configurationDone` ⇒ launch 必须在客户端进注册表
-  之后再发（`DapIntent::StartRequest`）；② debugpy 会把被调试进程设成 tty 前台进程组、把编辑器
-  变成后台组 ⇒ 读 tty 拿 EIO、按键全死 ⇒ spawn adapter 时 `setsid()` 隔离。
-
-- **REPL（底部第 1 页）**：`Enter` 求值（当前帧上下文）· **`Tab`/`Shift-Tab` 补全并循环** ·
-  `↑/↓` 历史 · **`C-l` 清屏** ·
-  **未配平括号自动续行**（`foo({` 回车后提示 `... `，补齐再回车才求值）·
-  历史持久化到 `~/.cache/helix/dapui-repl-history`（最多 200 条，多行表达式按 `\n` 转义存一行）。
-  多行草稿按真实换行画（最多 4 行 / 面板一半高），转录区自动收缩。
-  注意 `q` 在 REPL 页是**普通字符**（要能输入），关面板用 `:dapui-close`。
-  补全走 DAP 的 `completions` 请求（lldb-dap 支持），候选条画在提示行上一行 `[2/7] …`；
-  lldb 会把文档塞进 `label`（`s -- int &`）并塞一个空候选，两者都已处理。
-- **断点可见**：断点行首会画标记 —— `●` 已验证 / `◯` 未验证（`setup.plugins.dapui breakpoint_marks = false` 可关；
-  实现只能插在列 0，所以该行文字会右移约 2 格）。
-- **REPL**：`Esc` 在**有输入时先清输入**（gdb 里 `C-c` 的手感），清空后再按才回编辑器。
-- **复制帧位置**：树里选中栈帧按 `y` = 复制 `file:line`（贴 issue/聊天用）；变量上 `y` 仍复制值。
-- **数据断点**：树里选中变量按 `B`：`dataBreakpointInfo` 拿到 `dataId` 后，按 `accessTypes` 写入
-  （多个类型时弹选择）；再按一次删除。`setDataBreakpoints` 每次推整表，状态按会话 id 隔离；
-  会话重启/结束时清空。adapter 未声明 `supportsDataBreakpoints` 时直接提示不支持。
-  数据断点会以 `◆` 行出现在底部 Breakpoints 页，可在那里按 `d` 删除、按 `c` 修改
-  `accessType`（`read` / `write` / `readWrite`）。持久化保存的是
-  `adapter + 变量路径 + accessType`（如 `["Local","self","field"]`）；每次停止后按路径
-  逐层 `variables` 重新解析，再用最后一段调 `dataBreakpointInfo` 取 `dataId`，嵌套变量
-  也能恢复。路径/作用域/变量不存在时在 Output 显示 `[data-breakpoint] 跳过 …`，不影响
-  停止流程；旧格式 `scope + name` 仍可读取。
-- **反汇编 / 指令断点 / 内存**：adapter 声明 `supportsDisassembleRequest` 时，
-  `:dapui-disassemble [address]` 打开反汇编弹层（无地址用当前帧的 `instructionPointerReference`）；
-  `j/k` 移动、`Enter` 加/删该地址的指令断点、`o` 打开指令源码、`r` 刷新。
-  `:dapui-disassembly` 打开底部 **Disassembly tab**（`n/p` 翻页、`i` 跟随 IP、`r` 刷新、`Enter` 指令断点）；
-  adapter 声明 `supportsInstructionBreakpoints` 时，指令断点以 `⌖` 出现在 Breakpoints 页，
-  可用 `d` 删除；持久化为 `adapter + address`，每次停止后通过 `setInstructionBreakpoints` 重推。
-  adapter 声明 `supportsReadMemoryRequest` 时，`:dapui-memory [address] [count]` 打开十六进制视图
-  （`j/k` 滚动、`a` 换地址、`r` 刷新）；声明 `supportsWriteMemoryRequest` 时按 `w` 输入
-  `0x地址 十六进制字节`（省略地址则写当前地址）走 `writeMemory`。
-- **模块 / 已加载源码**：adapter 声明 `supportsModulesRequest` / `supportsLoadedSourcesRequest` 时，
-  树里按 `M` / `L`（或 `:dapui-modules` / `:dapui-loaded-sources`）打开原生 Picker；
-  `modules` 显示名称/路径/版本，`loadedSources` 显示名称/路径，Enter 打开有本地路径的条目。
-  这两类 raw 响应里的路径也会经过 `pathMappings` 映射，容器/远程场景可直接打开本地文件。
-- **多会话断点/监视状态**：函数断点与监视表达式按 adapter 名隔离（同名 adapter 的多个会话共享），
-  切会话时恢复对应表并重推函数断点；异常过滤器勾选按会话 id 记住，切走再回来仍是上次选择。
-  监视持久化文件仍是工作区级，只保存最近一次落盘的列表。
-  旧版 `.helix/breakpoints.json` 里没有 `adapter` 的函数断点会归第一个建立的会话。
-- **异常过滤器条件**：Breakpoints 页按 `E` 打开编辑器：`j/k` 移动、`Space` 启用/禁用、
-  `c` 编辑当前行条件（`supportsCondition` 为 false 时只提示）、`Enter` 应用、`Esc` 取消。
-  也可用 `:dapui-exception-condition uncaught "err.code == 1"` 设置；发送时转成
-  `setExceptionBreakpoints.filterOptions`，空条件清除。勾选与条件按 **adapter 名**持久化到
-  `.helix/breakpoints.json`（`kind:"exception"`），新会话创建时自动恢复为初始状态。
-- **构建输出是流式的**：`:debug-start` 触发的构建（`dap_build` 检测 + `make`/`cargo`/`cmake`）
-  逐行推 `dap-output` 事件 ⇒ 底部面板**第一行到达就自动打开并切到 Output**，`cargo build` 期间
-  不再是一片空白。实现是进程级小队列（`helix-term/src/dap_output.rs`，4096 行上限，
-  worker 线程 push + `request_redraw` 唤醒，主线程在 `pump_term_events` 里 drain 成事件）。
-- **协议流水**：`:debug-log [N|clear]` 把最近 N 条 DAP 收发放进临时 buffer
-  （环形缓冲保留 500 条，不需要 `-vv`、不用翻 `helm.log`）。
-- 默认显示哪些面板：`setup.plugins.dapui layout = "full"|"compact"|"console"`，底部页由
-  `bottom_page = "output"|"repl"|"breakpoints"|"memory"|"terminal"` 决定；`:dapui-layout` 可在本次运行内切换。
-  adapter 的 `runInTerminal` 会通过 `dap-run-in-terminal` 事件交给 dapui：dapui 按需打开
-  Terminal 页、用 argv/cwd/env 启动内嵌 pty，并通过 `reply_run_in_terminal` 回复。
-  (为什么不是 Picker:核心合同规定纯字符键永不交给 picker 的 `onKey`,那三键在 picker 里收不到。)
-  配置见 `setup.plugins.dapui`(`layout` / `open_on` / `bottom_page` / `terminal_shell` / `terminal_top` /
-  `panel_size` / `bottom_size` / `terminal_auto_focus` / `terminal_auto_switch` / `persist_layout` / `inline_values` / `inline_count` / `output_lines` / `var_page` /
-  `var_max_pages` / `highlight_current_line` / `current_line_scope` / `max_depth` / `max_nodes`)。
-- 语义 scope:`dap.stopped` / `dap.running` / `dap.breakpoint.disabled` / `dap.current-line`；
-  主题没定义时分别回退到 `error` / `ui.virtual` / `ui.virtual` / cursorline 派生的底色。
-- 编辑器内:命中时**高亮当前执行行**(默认开,scope `dap.current-line`,主题没定义时按
-  `ui.cursorline.primary` 的底色派生)+ 行尾内联值(默认关)。
+明确不支持（遇到就报错）：`preLaunchTask` / `compounds` / `inputs`。
+`launch.json` 的 `type` 会被解析成对应语言的 `[language.debugger]`。
+远程/容器调试可用 `pathMappings` / `substitutePath`；`startDebugging` 子会话默认继承父会话映射。
+`:debug-start`（或 `<space>G l`）的 Picker 里能看到合并结果。
 
 #### 不用手填二进制（项目检测）
 
-`:debug-start` / `space G l` 的 Picker 会按项目**自动推导** `(build, program)`，规则：
+`:debug-start` / `space G l` 的 Picker 会按项目自动推导 `(build, program)`：
 
 | 项目信号 | 构建命令 | 产物 |
 |---|---|---|
@@ -3499,89 +3275,27 @@ legacy `config.toml`（仅在不存在 `init.js` 时读取）：
 | `go.mod` | `go build -o <dir> .` | 同目录 `<dir>` |
 | `*.py` / `*.js` | 不需要构建 | 当前文件 |
 
-覆盖方式：`.helix/launch.toml` 的 `build = "…"` / `program = "…"`（新增变量
-`${cargoBin}` `${cargoProfile}` `${program}`）。
-
-产物不存在时**先构建再启动**（输出在 `:dapui-output`）；构建失败/产物缺失都会明确报错且**不启动**会话。
+覆盖方式：`.helix/launch.toml` 的 `build` / `program`（变量 `${cargoBin}` `${cargoProfile}` `${program}`）。
+产物不存在时先构建再启动（输出进核心 `:debug-output`）；构建失败/产物缺失会明确报错且不启动会话。
 
 ##### 显式 `build` 每次启动前都跑（= preLaunchTask）
 
-`.helix/launch.toml` / `.vscode/launch.json` 里写了 `build` ⇒ **每次** `l`/`:debug-start`
-前都执行它（cargo 增量，通常 <0.3s）。检测/模板猜出来的 `build` 仍只在"产物不存在"时跑。
-
-为什么：检测路只有"产物缺失才构建"，于是改了源码再按 `l` 跑的还是旧二进制，而旧 DWARF
-行号表会让断点/单步落在旧行号上（看起来像"跳错文件/跳错行"）。写在配置里的 `build` 是
-用户自己的意图，按 preLaunchTask 语义每次都跑才是对的。
+配置里写了 `build` ⇒ 每次 `l`/`:debug-start` 前都执行；检测/模板猜出来的 `build` 仍只在产物不存在时跑。
 
 ##### 首次构建自动生成 `.helix/launch.toml`
 
-第一次自动构建（能检测出 `program` + `build` 时）会往项目里写一份 `.helix/launch.toml`：
-
-```toml
-[[config]]
-name = "temp"
-request = "launch"
-language = "rust"
-program = "/abs/path/target/debug/temp"
-cwd = "/abs/path"
-build = "cargo build"
-```
-
-规则：**文件已存在就一个字都不动**（那是用户写的）；写入成功时状态栏提示一次
-（`已生成 .helix/launch.toml（build 将随每次启动执行）`）。
+第一次自动构建（能检测出 `program` + `build` 时）会往项目里写一份 `.helix/launch.toml`；
+文件已存在就一个字都不动。
 
 #### `r`（重启）在 lldb-dap 上也能用
 
-- adapter 支持 DAP `restart` ⇒ 直接发（快，进程不换）；
-- 不支持（**lldb-dap 实测 `supportsRestartRequest: false`**）⇒ **客户端重启**：用记住的
-  `(adapter, launch/attach, 参数, socket)` 开新会话，旧会话随后断开。断点表自动重放，
-  dapui 面板不重建；`dapui` 的事件已按会话 id 过滤，旧会话的收尾事件不会清掉新会话的装饰。
+- adapter 支持 DAP `restart` ⇒ 直接发；
+- 不支持 ⇒ 客户端重启：用记住的 `(adapter, launch/attach, 参数, socket)` 开新会话，旧会话随后断开；
+  断点表自动重放，核心只读 buffer 不重建（旧会话收尾不会清掉新会话状态）。
 
-adapter 能力见会话快照的 `caps`（例如 `conditionBreakpoints` / `restart` / `modules` / `memoryReferences`）。
-**回到面板**（`Esc` 出来之后）：
-
-| 想去 | 命令 | 说明 |
-|---|---|---|
-| 右侧变量树 | `:dapui-focus tree` | 没开就开，已开只聚焦 |
-| 底部面板 | `:dapui-focus bottom` | 没开就按上次的页打开（REPL/Output/Breakpoints） |
-| 底部指定页 | `:dapui-breakpoints` / `:dapui-repl` / `:dapui-output` | 已开 = 切页 + 聚焦 |
-| 焦点循环 | `:dapui-focus`（不带参数）/ `F6` | 编辑器 → 树 → 底 → 编辑器；面板没开时按需补开 |
-| 一次性动作菜单 | `:dapui-hydra` / `<space>G h` | Emacs hydra 风格：弹出后单键 `n/s/o/c/...`，执行一个动作或 Esc 关闭 |
-| 任意叶子 | `C-w` + `h/j/k/l` | 窗口模式（与其它 pane 一致） |
-
-也可以自己绑一个键，例如 `init.js`：
-
-```js
-helix.setup({
-  keys: {
-    normal: {
-      "A-1": ":dapui-focus tree<ret>",
-      "A-2": ":dapui-focus bottom<ret>",
-    },
-  },
-});
-```
-
-legacy `config.toml`（仅在不存在 `init.js` 时读取）用 `[keys.normal]` 表。
-
-#### 调试不通时先看这两条
-
-1. **断点没拦住**:先看 adapter 的 `setBreakpoints` 回包。用 `hx -vv` 起编辑器,
-   `~/.cache/helix/helix.log` 里会看到
-   `dap -> setBreakpoints (...) {"breakpoints":[{"line":N}]}` 与 `dap <- setBreakpoints ok {"breakpoints":[]}`。
-   回**空数组** = adapter 认不出这行,不是 helix 没发。
-   最常见原因:**adapter 的 lldb 太老,读不了编译器的新 DWARF**。例如
-   `lldb 10` + `gcc 11`(默认 DWARF 5)会在 lldb 里报
-   `unsupported DW_FORM value: 0x1f` / `Breakpoint: no locations (pending)`,
-   用 `-gdwarf-4` 重编就能命中:
-   ```sh
-   cc -g -gdwarf-4 -O0 -o app main.c
-   ```
-   验证一条命令:`lldb --batch -o "break set -f main.c -l 2" -o run -- ./app`,
-   打出 `Breakpoint 1: where = ...` 才算 adapter 能解析。
-2. **`:dapui-*` 没反应** / 报 `面板 N 状态丢失`:插件没加载成功,先 `:plugin-reload dapui`
-   看状态栏;装的是旧二进制时 `dapui` 会因 `helix.on('dap-stopped')` 未知而整插件加载失败
-   (见 `plugin-reload` 提示),重新 `cargo build --release --bin hx` 安装即可。
+**常见问题**：
+1. **断点没拦住**：先看 adapter 的 `setBreakpoints` 回包（`:debug-log`）；回空数组表示 adapter 认不出该行，常见是旧 lldb 读不了新 DWARF（用 `-gdwarf-4` 重编）。
+2. **命令没反应**：先确认会话/停止线程存在；核心命令都会在状态栏给出明确错误。旧的 `:dapui-*` 命令、F6、hydra 已删除，请改用 `:debug-*` 或 `space G` 菜单。
 
 ---
 
@@ -4077,7 +3791,6 @@ helix.pane.move_into(id, {at?, dir?, size?})     // 事后修形:把 pane/整组
                                                  // at: "root"(缺省)/"active"/组 id;dir: bottom(缺省)/top/left/right
                                                  // size: **绝对单元格数**(缺省 10);拒绝搬 rail/dock/根组
 helix.pane.focus_panel(id)                      // **面板实例 id**(open_panel 的返回值)
-helix.pane.set_debug_keys(id, enabled)         // 面板级全局调试键开关（dapui 用）
                                                  // 面板在 inactive 的 debug 工作区时，自动切过去再聚焦
 helix.layout.get()                              // {tree, active, zoomed, workspace: "user"|"debug"} | null
 helix.layout.restore(layoutObj)                 // 仅写缓存
@@ -4168,7 +3881,7 @@ helix.plugin.unload(name)                       // 卸载**单个**插件(入队
 > 下面这块与 `helix.d.ts` / Rust 注册表**逐名一致**(生成方式见本节末尾)。
 
 ```
-helix.pane.*   close, content, describe, embed, equalize, fix, float, focus, focus_dir, focus_panel, info, list, minimize, move, move_into, open, pin, raise, ref, resize, set_buffer, set_content, set_debug_keys, unzoom, zoom
+helix.pane.*   close, content, describe, embed, equalize, fix, float, focus, focus_dir, focus_panel, info, list, minimize, move, move_into, open, pin, raise, ref, resize, set_buffer, set_content, unzoom, zoom
 helix.layout.*   delete, get, list, load, restore, save
 helix.stack.*   activate, create, list, remove
 helix.buffer.*   current, current_ref, describe, focus, list, move, ref, save, set_readonly, set_selection, text

@@ -79,7 +79,11 @@ helix.load("which-key");
 ```json
 {
   "name": "filetree",
-  "main": "src/main.js"
+  "version": "1.0.0",
+  "schema_version": 2,
+  "main": "src/main.js",
+  "runtime": "inprocess",
+  "permissions": { "process": false, "fs_read": true, "fs_write": false }
 }
 ```
 
@@ -98,9 +102,13 @@ helix.load("which-key");
 - 有 `plugin.json` 时它是入口的**唯一来源**，不会拿内置的 `plugin.js` 顶上（目录级覆盖）；
 - 显式 `helix.load("filetree/plugin.js")` / 绝对路径不受 `main` 影响。
 
-`plugin.json` 目前还支持 `schema_version` / `min_editor` / `deps` / `permissions` /
-`activationEvents` / `contributes`；其中 `activationEvents` 已驱动命令级懒加载（见下），
-`contributes.keymaps` 等字段目前只做**解析 + 校验 + 记录**。
+`plugin.json` 现在要求 `schema_version: 2`（v1 拒绝并提示迁移），正式字段包括
+`name` / `version` / `schema_version` / `min_editor` / `main` / `runtime` / `deps` /
+`permissions` / `activationEvents` / `contributes`，以及库插件的 `"library": true`。
+内置插件经协议运行时（`inprocess` 传输）加载，第三方缺省 `process`；库插件的同步 `exports`
+在调用方 Realm 加载。`activationEvents` 驱动命令级懒加载（见下），
+`contributes.commands/events/keymaps` 为声明面；旧 `helix.*` 注册 API 与 v2 SDK 替换表见
+[`plugin-migration-v2.md`](plugin-migration-v2.md)。
 
 #### 命令/事件级懒加载（已实现）
 
@@ -174,14 +182,16 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 ```json
 { "name": "filetree", "version": "1.0",
   "main": "src/main.js",
+  "runtime": "inprocess",
   "deps": ["other-plugin"],
-  "schema_version": 1,
+  "schema_version": 2,
   "min_editor": "0.1.0",
   "permissions": { "process": false, "fs_read": true, "fs_write": true },
   "activationEvents": ["onCommand:filetree"],
   "contributes": {
     "commands": [{ "name": "filetree", "doc": "打开文件树" }],
-    "events": ["save"]
+    "events": ["save"],
+    "keymaps": []
   } }
 ```
 
@@ -194,7 +204,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
   运行时显式声明优先
 - **一致性校验**:`plugin.json` 与 `helix.plugin(...)` 的 `name`/`schema_version`/`deps`/`permissions`
   不一致 ⇒ **只警告不拒载**（运行时声明仍是权威）
-- **内置插件**：随软件分发的 12 个内置插件都带 `plugin.json`，显式写 `runtime: "inprocess"`（保持零开销同进程路径），并声明与运行时一致的 `schema_version`/`deps`/`permissions`；它们与第三方插件共享同一 manifest/协议描述和 `helix.d.ts` 类型面。无 `plugin.json` 的裸 JS 旧插件仍走兼容路径。
+- **内置插件**：除用户明确排除的 `dapui` 外，内置插件都带 `plugin.json`（`schema_version: 2`、`runtime: "inprocess"`），经协议运行时同进程传输加载并与第三方共享同一 manifest/协议描述和 `helix.d.ts` 类型面；`widgets` 以 `"library": true` 在调用方 Realm 加载同步 `exports`。
 - **已实现（Phase 1/2）**:只声明 `onCommand:` / `onEvent:` 的插件启动时**只注册命令桩
   与事件激活项**，首次执行命令或触发事件才 eval `plugin.js`；清单里显示为 `name→lazy`，
   加载后变 `name→loaded`
@@ -202,7 +212,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
   （与 `helix.map` 同一条 MapKey 队列；`:plugin-unload` 能解绑，which-key/`:keys` 可见）；
   运行时 `helix.plugin(name, { contributes })` 同时接受旧字符串数组与
   `{commands,events,keymaps}` 对象
-- **尚未实现**:`contributes.statusline` / `panels` 等更多类型化贡献点（当前只覆盖命令/事件/键位）
+- **贡献面**：命令 / 事件 / 键位已解析校验；状态栏通过声明式 `setStatusline` / 状态栏 hook 注册，面板通过 `definePlugin({ surfaces })` 声明
 - 与代码的关系:`helix.plugin(name, {deps})` 保留为**运行时校验** —— manifest 与代码不一致就报错
 - `plugin.json` 与 `<user>/manifest.json` 不是同一个东西:后者是 `:plugin` 安装管理器的账本
 
@@ -214,7 +224,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 > 都会让该插件**加载失败**。这里**不保留**“无效 manifest 自动回退 `plugin.js`”的兼容路径
 > —— 已有第三方插件如果带了旧式 `plugin.json`，需要先改成这份 schema。
 
-> 第三方不可信插件的进程/Worker/WASM 隔离方案是**设计稿、未实现**，见
+> 契约 v2 的 inprocess / process 双传输、能力检查与隔离边界见
 > [`plugin-isolation.md`](plugin-isolation.md)。
 
 ## 6. 迁移步骤(现有插件 → 本约定)

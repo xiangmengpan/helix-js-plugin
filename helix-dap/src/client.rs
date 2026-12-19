@@ -233,6 +233,8 @@ pub struct Client {
     path_mappings: Arc<Vec<PathMapping>>,
     /// 单步粒度（`line` / `statement` / `instruction`；None = adapter 默认）。
     stepping_granularity: Option<String>,
+    /// 当前启用的异常断点过滤器（核心状态）。
+    pub exception_filters: Vec<String>,
 }
 
 impl Client {
@@ -293,6 +295,7 @@ impl Client {
             language: None,
             path_mappings: Arc::new(Vec::new()),
             stepping_granularity: None,
+            exception_filters: Vec::new(),
         };
 
         tokio::spawn(Self::recv(id, server_rx, client_tx));

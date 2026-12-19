@@ -224,15 +224,11 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             "g" => changed_file_picker,
             "a" => code_action,
             "'" => last_picker,
-            // 调试**会话级**菜单：单步/变量/条件断点等只在暂停时有意义，
-            // 那时 `dap_keymap()` 已经自动接管，不需要在这里重复一遍。
-            // 菜单只留不暂停也要做的动作，which-key 的浮层因此短很多（不挡 dapui/代码）。
+            // 调试会话菜单：全部是普通命令；没有隐藏调试模式。
             // **不 sticky**：按完一个动作立刻回到普通模式。
-            // `?` = 完整调试键表（含暂停时才用的单步/变量等）。
             "K" => keys_help,
             "G" => { "Debug" sticky=false
                 "l" => dap_launch,
-                "w" => debug_workspace_toggle,
                 "b" => dap_toggle_breakpoint,
                 "C-c" => dap_edit_condition,
                 "C-l" => dap_edit_log,
@@ -248,6 +244,10 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
                 "S" => dap_sessions,
                 "T" => dap_terminate,
                 "D" => dap_detach,
+                "B" => dap_breakpoints,
+                "O" => dap_output,
+                "F" => dap_exception_filters,
+                "x" => dap_eval_prompt,
                 "?" => debug_help,
             },
             "w" => { "Window"
@@ -416,121 +416,9 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
     )
 }
 
-/// 暂停时接管的调试键（**唯一来源**）。
-///
-/// 这是**暂停时的完整表**；`space G` 只是会话级子集（启动/工作区/断点条件/
-/// 异常过滤/暂停/会话/结束/断开）。暂停时单步、变量、切帧等都在这里自动接管。
-/// 不含 `l`/`w`：暂停时没有"启动"可做；面板里 `l` 是"展开节点"（j/k/h/l 树导航），
-/// 保留它才不会出现"同键异义"。
-pub fn dap_keymap() -> KeyTrie {
-    keymap!({ "Debug" sticky=true
-        "r" => dap_restart,
-        "T" => dap_terminate,
-        "D" => dap_detach,
-        "c" => dap_continue,
-        "p" => dap_pause,
-        "n" => dap_next,
-        "s" => dap_step_in,
-        "o" => dap_step_out,
-        "t" => dap_switch_thread,
-        "f" => dap_switch_stack_frame,
-        "S" => dap_sessions,
-        "b" => dap_toggle_breakpoint,
-        "C-c" => dap_edit_condition,
-        "C-l" => dap_edit_log,
-        "e" => dap_enable_exceptions,
-        "E" => dap_disable_exceptions,
-        "v" => dap_variables,
-        "K" => dap_eval_under_cursor_key,
-        "R" => dap_run_to_cursor_key,
-        "S-F10" => dap_step_back,
-        "A-S-F10" => dap_reverse_continue,
-        "A-T" => dap_terminate_thread,
-        "A-r" => dap_restart_frame,
-        "?" => debug_help,
-    })
-}
-
-/// 运行时生效的调试键表（`dap_keymap()` + `[keys.debug]` 覆盖）。
-///
-/// 为什么用全局缓存:`input_router::debug_key()` 在**每次按键**上被调用，而它拿不到
-/// `Config`（keymap 在 `EditorView` 里、config 在 `Application` 里）。所以配置加载时把
-/// 合并结果存这里，按键时只做一次廉价 clone。
-static DEBUG_KEYMAP: std::sync::OnceLock<
-    std::sync::RwLock<std::sync::Arc<crate::keymap::KeyTrie>>,
-> = std::sync::OnceLock::new();
-
-fn debug_keymap_slot() -> &'static std::sync::RwLock<std::sync::Arc<crate::keymap::KeyTrie>> {
-    DEBUG_KEYMAP.get_or_init(|| std::sync::RwLock::new(std::sync::Arc::new(dap_keymap())))
-}
-
-/// 配置加载/重载时写入（`Config::load` 调）。`None` = 回到内置表。
-pub fn set_debug_keymap(tree: Option<crate::keymap::KeyTrie>) {
-    let next = std::sync::Arc::new(tree.unwrap_or_else(dap_keymap));
-    *debug_keymap_slot()
-        .write()
-        .unwrap_or_else(|e| e.into_inner()) = next;
-}
-
-/// 当前生效的调试键表（含用户 `[keys.debug]` 覆盖）。
-pub fn debug_keymap() -> std::sync::Arc<crate::keymap::KeyTrie> {
-    debug_keymap_slot()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-}
-
 #[cfg(test)]
-mod dap_keymap_tests {
+mod debug_commands_tests {
     use crate::key;
-    use crate::keymap::KeyTrie;
-
-    fn keys_of(tree: &KeyTrie) -> Vec<String> {
-        let KeyTrie::Node(root) = tree else {
-            panic!("应该是 Node");
-        };
-        root.entries().into_iter().map(|(k, _)| k).collect()
-    }
-
-    /// `space G` 是精简的会话级菜单；暂停接管表包含它（除 `l`/`w`）。
-    #[test]
-    fn space_g_menu_is_compact_session_level_menu() {
-        let maps = super::default();
-        let menu = maps
-            .get(&helix_view::document::Mode::Normal)
-            .cloned()
-            .expect("Normal 键位表");
-        use std::str::FromStr;
-        let space_key = helix_view::input::KeyEvent::from_str("space").expect("space 键");
-        let space = menu.search(&[space_key]);
-        assert!(space.is_some(), "应有 space 前缀");
-        let g = space.unwrap().search(&[key!('G')]).expect("space G 存在");
-        let mut menu = keys_of(g);
-        menu.sort();
-        let expected: Vec<String> = [
-            "?", "C-c", "C-l", "D", "E", "K", "R", "S", "T", "b", "e", "f", "l", "p", "r", "t",
-            "v", "w",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        assert_eq!(menu, expected, "space G 只保留会话级动作");
-
-        // 暂停表是菜单的超集（菜单没有的单步/变量键在暂停时仍可用）。
-        let paused = keys_of(&super::dap_keymap());
-        for key in ["l", "w"] {
-            assert!(
-                !paused.iter().any(|k| k == key),
-                "{key} 只属于菜单，不抢暂停键"
-            );
-        }
-        for key in ["b", "C-c", "C-l", "e", "E", "p", "S", "T", "D", "?"] {
-            assert!(paused.iter().any(|k| k == key), "{key} 应在暂停表里");
-        }
-        for key in ["r", "c", "n", "s", "o", "t", "f", "v", "K", "R"] {
-            assert!(paused.iter().any(|k| k == key), "暂停时 {key} 应仍可用");
-        }
-    }
 
     #[test]
     fn debug_fkeys_are_bound_in_normal_mode() {
@@ -545,15 +433,28 @@ mod dap_keymap_tests {
         }
     }
 
-    /// 表本身钉住：删/加键必须是有意的（gdb 式单键，无两键序列）。
     #[test]
-    fn dap_keymap_keys_are_stable() {
-        assert_eq!(
-            keys_of(&super::dap_keymap()),
-            vec![
-                "r", "T", "D", "c", "p", "n", "s", "o", "t", "f", "S", "b", "C-c", "C-l", "e", "E",
-                "v", "K", "R", "S-F10", "S-A-F10", "A-T", "A-r", "?"
-            ]
-        );
+    fn space_g_menu_has_new_core_entries_and_no_workspace_toggle() {
+        let maps = super::default();
+        let normal = maps
+            .get(&helix_view::document::Mode::Normal)
+            .expect("Normal 键位表");
+        use std::str::FromStr;
+        let space = helix_view::input::KeyEvent::from_str("space").unwrap();
+        let g = normal
+            .search(&[space])
+            .and_then(|t| t.search(&[key!('G')]))
+            .expect("space G 存在");
+        let crate::keymap::KeyTrie::Node(node) = g else {
+            panic!("space G 应是节点");
+        };
+        let keys: Vec<String> = node.entries().into_iter().map(|(k, _)| k).collect();
+        for want in ["B", "O", "F", "x", "b", "v", "p", "T"] {
+            assert!(
+                keys.iter().any(|k| k == want),
+                "space G 缺 {want}: {keys:?}"
+            );
+        }
+        assert!(!keys.iter().any(|k| k == "w"), "space G w 工作区切换应删除");
     }
 }

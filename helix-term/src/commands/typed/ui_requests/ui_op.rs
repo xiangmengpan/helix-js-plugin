@@ -133,12 +133,6 @@ pub(crate) fn apply_ui_op(
                 editor.set_error("focus_panel: 没有这个面板");
             }
         }
-        UiOp::SetPanelDebugKeys { id, enabled } => {
-            let found = compositor.with_panel_mut(id, |panel| panel.set_debug_keys(enabled));
-            if found.is_none() {
-                editor.set_error(format!("set_debug_keys: no panel with id {id}"));
-            }
-        }
         UiOp::MovePanel { id, side } => {
             if !compositor.set_panel_side(id, side, js.as_deref_mut()) {
                 editor.set_error(format!("move_panel: no panel with id {id}"));

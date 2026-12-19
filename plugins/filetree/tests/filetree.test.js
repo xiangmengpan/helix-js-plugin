@@ -75,6 +75,147 @@ global.helix = {
   draw: {},         // render 在 node 侧不跑(端到端归集成测试)
 };
 
+// 新声明式 SDK：node 侧只需把命令/事件注册照旧接到 stub 上；不跑 surfaces。
+global.definePlugin = (spec) => {
+  const commands = spec.commands || {};
+  for (const name of Object.keys(commands)) {
+    const entry = commands[name];
+    const run = typeof entry === 'function' ? entry : entry.run;
+    global.helix.register_command(name, run, typeof entry === 'object' ? entry.doc : undefined);
+  }
+  for (const [name, run] of Object.entries(spec.events || {})) {
+    global.helix.on(name, (...args) => run({}, ...args));
+  }
+  if (spec.exports && global.helix.export) global.helix.export(spec.exports);
+  const toStubEl = (node) => {
+    if (node == null) return node;
+    if (typeof node === 'string') return { kind: 'text', children: node, opts: {} };
+    if (Array.isArray(node)) return { kind: 'col', children: node.map(toStubEl), opts: { gap: 0 } };
+    const base = { kind: node.type, opts: {} };
+    if (node.type === 'text') {
+      base.children = node.text;
+      base.opts.style = node.style;
+      return base;
+    }
+    if (node.type === 'scroll') {
+      base.opts = { height: node.height, offset: node.offset };
+      base.children = (node.children || []).map(toStubEl);
+      return base;
+    }
+    if (node.children) base.children = node.children.map(toStubEl);
+    return base;
+  };
+  const plugin = {
+    state: spec.state || {},
+    handles: {},
+    config: () => (global.helix.get_config ? global.helix.get_config(spec.name) : {}) || {},
+    prompt(opts) {
+      global.__dialog = { kind: 'prompt', ...opts };
+      return 1;
+    },
+    confirm(opts) {
+      global.__dialog = { kind: 'confirm', ...opts };
+      return 1;
+    },
+    openSurface(key, options) {
+      const def = (spec.surfaces || {})[key];
+      const state = options && options.state !== undefined ? options.state : plugin.state;
+      const opts = Object.assign({}, (def && def.options) || {}, options || {});
+      delete opts.state;
+      const callbacks = Object.assign({}, opts, {
+        render: () =>
+          toStubEl(
+            def.render(state, plugin, {
+              width: opts.width,
+              height: opts.height,
+            }),
+          ),
+        onKey: (key) => {
+          const out = def.onInput ? def.onInput(key, state) : 'pass';
+          if (out && typeof out === 'object') {
+            return out.outcome === 'pass' ? 'ignore' : out.outcome || 'handled';
+          }
+          return out === 'pass' ? 'ignore' : out;
+        },
+      });
+      const id = def.kind === 'popup' ? global.helix.open_popup(callbacks) : 1;
+      return id;
+    },
+    closeSurface(id) {
+      if (global.helix.close_panel) global.helix.close_panel(id);
+    },
+    path: {
+      join: (...a) => global.helix.path_join(...a),
+      parent: (p) => global.helix.path_parent(p),
+      name: (p) => global.helix.path_name(p),
+    },
+    cwd: () => (global.helix.cwd ? global.helix.cwd() : null),
+    buffers: () => (global.helix.buffer && global.helix.buffer.list ? global.helix.buffer.list() : []),
+    currentBuffer: () =>
+      global.helix.buffer && global.helix.buffer.current ? global.helix.buffer.current() : null,
+    diagnostics: () => (global.helix.diagnostics ? global.helix.diagnostics() : null),
+    layout: () => (global.helix.layout ? global.helix.layout.get() : null),
+    viewport: () => (global.helix.viewport ? global.helix.viewport() : [120, 40]),
+    icons: {
+      file: (n) => global.helix.icons.file(n),
+      dir: (e) => global.helix.icons.dir(e),
+      diagnostic: () => '',
+    },
+    echo: (t) => global.helix.echo(String(t ?? '')),
+    openFile: (p, o) => global.helix.open_file && global.helix.open_file(p, o),
+    closePanel: (id) => {
+      if (global.helix.close_panel) global.helix.close_panel(id);
+    },
+    closePopup: (id) => {
+      if (global.helix.close_popup) global.helix.close_popup(id);
+    },
+    focusEditor: () => {
+      if (global.helix.pane && global.helix.pane.focus) global.helix.pane.focus(0);
+    },
+    pluginsDir: () => (global.helix.plugins_dir ? global.helix.plugins_dir() : null),
+    commandArgs: () => (global.helix.command_args ? global.helix.command_args() : []),
+    runCommand: (n, c) => global.helix.run_command && global.helix.run_command(n, c),
+    textWidth: (t) =>
+      global.helix.text && global.helix.text.width
+        ? global.helix.text.width(t)
+        : String(t).length,
+    defer: (fn, ms) => (global.helix.defer ? global.helix.defer(fn, ms) : null),
+    cancelDefer: (id) => {
+      if (global.helix.cancel_defer) global.helix.cancel_defer(id);
+    },
+    fuzzy: {
+      session: (items) => global.helix.fuzzy.session(items),
+      run: (id, q, o) => global.helix.fuzzy.run(id, q, o),
+      drop: (id) => global.helix.fuzzy.drop(id),
+    },
+    picker: {
+      define: (name, config) => global.helix.picker.define(name, config),
+      run: (name) => global.helix.picker.run(name),
+    },
+    keymapResolve: (scope, key) =>
+      global.helix.keymap && global.helix.keymap.resolve
+        ? global.helix.keymap.resolve(scope, key)
+        : undefined,
+    keymapHints: (scope) =>
+      global.helix.keymap && global.helix.keymap.hints
+        ? global.helix.keymap.hints(scope)
+        : null,
+    fs: {
+      readDir: (d) => global.helix.read_dir(d),
+      readTree: (r, o) => global.helix.read_tree(r, o),
+      readFile: (p) => global.helix.read_file(p),
+      writeFile: (p, c) => global.helix.write_file(p, c),
+      mkdir: (p) => global.helix.mkdir_async(p),
+      writePluginFile: (rel, text) => global.helix.write_plugin_file(rel, text),
+    },
+    process: {
+      run: (c) => global.helix.run(c),
+      runAsync: (c) => global.helix.run_async(c),
+    },
+  };
+  return plugin;
+};
+
 const {
   window_rows, scroll_top, match_name, filter_rows, highlight_segments, flat_items,
   literal_hits, grep_groups, grep_rows,
@@ -985,7 +1126,7 @@ test('help_geometry:极窄视口也不返回 0/负数，内容区保底 3 行', 
 });
 
 // ─────────────── `?` 帮助弹窗的**接线**（不只是 help_geometry 的数学） ───────────────
-// 与 dapui 那边同一套做法：拿桩截到的 `global.__popup` 检查尺寸，并**真调 render()**
+// 与其它弹层同一套做法：拿桩截到的 `global.__popup` 检查尺寸，并**真调 render()**
 // 检查内容结构（放得下用 col、放不下套 scroll）。上面三条只测纯函数，覆盖不到接线。
 const HELPER_LINES = Array.from({ length: 30 }, (_, i) => `k${i}  说明${i}`);
 
@@ -1085,7 +1226,7 @@ test('? 帮助用例的全局桩复位（顺序无关）', () => {
 // ─────────────── 输入/确认弹窗：委托核心 `helix.dialog.*` ───────────────
 // 由来：这两处曾经自己拼字符（只能追加/退格），天花板写在文件头——"不支持粘贴/IME"。
 // 现在渲染、输入（光标/方向键/粘贴/IME）、Esc/Enter 都在核心里，插件只给标题与回调。
-test('prompt 委托给 helix.dialog.prompt（初值/回调原样传下去）', () => {
+test('prompt 委托给 SDK plugin.prompt（初值/回调原样传下去）', () => {
   let got = null;
   api.prompt('重命名 a.rs', 'a.rs', (v) => {
     got = v;
@@ -1093,31 +1234,21 @@ test('prompt 委托给 helix.dialog.prompt（初值/回调原样传下去）', (
   assert.equal(global.__dialog.kind, 'prompt');
   assert.equal(global.__dialog.title, '重命名 a.rs');
   assert.equal(global.__dialog.value, 'a.rs', '初值透传');
-  global.__dialog.on_submit('b.rs');
+  global.__dialog.onSubmit('b.rs');
   assert.equal(got, 'b.rs', '核心提交时把值交回插件');
 });
 
-test('confirm 委托给 helix.dialog.confirm', () => {
+test('confirm 委托给 SDK plugin.confirm', () => {
   let ok = false;
   api.confirm('删除 /tmp/x ?', () => {
     ok = true;
   });
   assert.equal(global.__dialog.kind, 'confirm');
-  assert.equal(global.__dialog.title, '删除 /tmp/x ?');
-  global.__dialog.on_ok();
+  assert.equal(global.__dialog.message, '删除 /tmp/x ?');
+  global.__dialog.onConfirm();
   assert.equal(ok, true);
 });
 
-test('没有 helix.dialog 的旧二进制：给一句可见提示，不抛错', () => {
-  const saved = global.helix.dialog;
-  delete global.helix.dialog;
-  try {
-    assert.doesNotThrow(() => api.prompt('x', '', () => {}));
-    assert.doesNotThrow(() => api.confirm('x', () => {}));
-  } finally {
-    global.helix.dialog = saved;
-  }
-});
 
 test('safe_child_name:只接受单段名字(拒绝 . / .. / 分隔符 / 盘符)', () => {
   const { safe_child_name } = require('../plugin.js');

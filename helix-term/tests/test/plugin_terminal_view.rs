@@ -264,7 +264,7 @@ async fn open_terminal_embed_attaches_to_panel_and_show_hides() -> anyhow::Resul
                 onKey: () => "ignore",
             });
             const term = helix.open_terminal({
-                cmd: "cat", side: "bottom", size: 8, embed: panel, top: 2,
+                cmd: "cat", side: "bottom", size: 8, embed: panel,
             });
             globalThis.__embed_term = term;
             helix.echo("term:" + term);

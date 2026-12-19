@@ -67,6 +67,62 @@
       ],
       "type": "string"
     },
+    "EditProposal": {
+      "properties": {
+        "base_revision": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "doc_id": {
+          "type": "string"
+        },
+        "edits": {
+          "items": {
+            "$ref": "#/definitions/TextEdit"
+          },
+          "type": "array"
+        },
+        "metadata": true
+      },
+      "required": [
+        "base_revision",
+        "doc_id",
+        "edits"
+      ],
+      "type": "object"
+    },
+    "EditRange": {
+      "properties": {
+        "end_col": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "end_row": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "start_col": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "start_row": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "end_col",
+        "end_row",
+        "start_col",
+        "start_row"
+      ],
+      "type": "object"
+    },
     "ErrorCode": {
       "enum": [
         "invalid_params",
@@ -75,6 +131,7 @@
         "script_error",
         "not_running",
         "unsupported",
+        "stale_revision",
         "internal"
       ],
       "type": "string"
@@ -189,6 +246,43 @@
         },
         {
           "properties": {
+            "delta": {
+              "$ref": "#/definitions/SnapshotDelta"
+            },
+            "method": {
+              "enum": [
+                "snapshot_delta"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "delta",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "$ref": "#/definitions/SurfaceInputEvent"
+            },
+            "method": {
+              "enum": [
+                "surface_input"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "v1 迁移诊断：由 `surface_input` 取代，行 7 删除。",
+          "properties": {
             "event": {
               "$ref": "#/definitions/UiInputEvent"
             },
@@ -206,6 +300,7 @@
           "type": "object"
         },
         {
+          "description": "v1 迁移诊断：由 `surface_input` 取代，行 7 删除。",
           "properties": {
             "method": {
               "enum": [
@@ -250,6 +345,212 @@
           "type": "object"
         },
         {
+          "description": "Invoke a picker source's selection callback in the owning plugin.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_action"
+              ],
+              "type": "string"
+            },
+            "payload": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "payload",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Ask a picker source for preview metadata for the selected row.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_preview"
+              ],
+              "type": "string"
+            },
+            "payload": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "payload",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Evaluate the plugin's keymap-prefix hint hook for the given entries.",
+          "properties": {
+            "entries": {
+              "default": [],
+              "items": true,
+              "type": "array"
+            },
+            "method": {
+              "enum": [
+                "keymap_hint"
+              ],
+              "type": "string"
+            },
+            "mode": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prefix": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Publish the host's current pane-mode snapshot to the worker.",
+          "properties": {
+            "method": {
+              "enum": [
+                "pane_mode"
+              ],
+              "type": "string"
+            },
+            "snapshot": true
+          },
+          "required": [
+            "method",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Notify the worker that the host closed one of its surfaces.",
+          "properties": {
+            "method": {
+              "enum": [
+                "close_surface"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "method",
+            "surface_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Render one command-line frame through the plugin's prompt hook.",
+          "properties": {
+            "method": {
+              "enum": [
+                "prompt_render"
+              ],
+              "type": "string"
+            },
+            "state": true
+          },
+          "required": [
+            "method",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Render one picker frame through the plugin's picker-render hook.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_render"
+              ],
+              "type": "string"
+            },
+            "state": true
+          },
+          "required": [
+            "method",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deliver host-computed rows for a worker `helix.server.rows` request.",
+          "properties": {
+            "method": {
+              "enum": [
+                "server_rows_result"
+              ],
+              "type": "string"
+            },
+            "request_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "rows": {
+              "items": true,
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "request_id",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Forward one background server-manager task event into the worker.",
+          "properties": {
+            "event": true,
+            "method": {
+              "enum": [
+                "server_task_event"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。",
           "properties": {
             "focus": {
               "default": null,
@@ -406,6 +707,43 @@
         },
         {
           "properties": {
+            "delta": {
+              "$ref": "#/definitions/SnapshotDelta"
+            },
+            "method": {
+              "enum": [
+                "snapshot_delta"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "delta",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "$ref": "#/definitions/SurfaceInputEvent"
+            },
+            "method": {
+              "enum": [
+                "surface_input"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "v1 迁移诊断：由 `surface_input` 取代，行 7 删除。",
+          "properties": {
             "event": {
               "$ref": "#/definitions/UiInputEvent"
             },
@@ -423,6 +761,7 @@
           "type": "object"
         },
         {
+          "description": "v1 迁移诊断：由 `surface_input` 取代，行 7 删除。",
           "properties": {
             "method": {
               "enum": [
@@ -467,6 +806,212 @@
           "type": "object"
         },
         {
+          "description": "Invoke a picker source's selection callback in the owning plugin.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_action"
+              ],
+              "type": "string"
+            },
+            "payload": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "payload",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Ask a picker source for preview metadata for the selected row.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_preview"
+              ],
+              "type": "string"
+            },
+            "payload": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "payload",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Evaluate the plugin's keymap-prefix hint hook for the given entries.",
+          "properties": {
+            "entries": {
+              "default": [],
+              "items": true,
+              "type": "array"
+            },
+            "method": {
+              "enum": [
+                "keymap_hint"
+              ],
+              "type": "string"
+            },
+            "mode": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prefix": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Publish the host's current pane-mode snapshot to the worker.",
+          "properties": {
+            "method": {
+              "enum": [
+                "pane_mode"
+              ],
+              "type": "string"
+            },
+            "snapshot": true
+          },
+          "required": [
+            "method",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Notify the worker that the host closed one of its surfaces.",
+          "properties": {
+            "method": {
+              "enum": [
+                "close_surface"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "method",
+            "surface_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Render one command-line frame through the plugin's prompt hook.",
+          "properties": {
+            "method": {
+              "enum": [
+                "prompt_render"
+              ],
+              "type": "string"
+            },
+            "state": true
+          },
+          "required": [
+            "method",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Render one picker frame through the plugin's picker-render hook.",
+          "properties": {
+            "method": {
+              "enum": [
+                "picker_render"
+              ],
+              "type": "string"
+            },
+            "state": true
+          },
+          "required": [
+            "method",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deliver host-computed rows for a worker `helix.server.rows` request.",
+          "properties": {
+            "method": {
+              "enum": [
+                "server_rows_result"
+              ],
+              "type": "string"
+            },
+            "request_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "rows": {
+              "items": true,
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "request_id",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Forward one background server-manager task event into the worker.",
+          "properties": {
+            "event": true,
+            "method": {
+              "enum": [
+                "server_task_event"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。",
           "properties": {
             "focus": {
               "default": null,
@@ -537,6 +1082,15 @@
         "id"
       ],
       "type": "object"
+    },
+    "LogLevel": {
+      "enum": [
+        "error",
+        "warn",
+        "info",
+        "debug"
+      ],
+      "type": "string"
     },
     "PermissionSet": {
       "properties": {
@@ -653,6 +1207,7 @@
           "type": "object"
         },
         {
+          "description": "v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。",
           "properties": {
             "method": {
               "enum": [
@@ -669,6 +1224,7 @@
           "type": "object"
         },
         {
+          "description": "v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。",
           "properties": {
             "method": {
               "enum": [
@@ -685,6 +1241,7 @@
           "type": "object"
         },
         {
+          "description": "v1 迁移诊断：由 manifest `contributes.statusline` 取代，行 7 删除。",
           "properties": {
             "content": true,
             "method": {
@@ -748,6 +1305,7 @@
           "type": "object"
         },
         {
+          "description": "v1 迁移诊断：由 `subscribe` + `snapshot_delta` 取代，行 7 删除。",
           "properties": {
             "kind": {
               "$ref": "#/definitions/SnapshotKind"
@@ -761,6 +1319,130 @@
           },
           "required": [
             "kind",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "subscribe"
+              ],
+              "type": "string"
+            },
+            "subscriptions": {
+              "items": {
+                "$ref": "#/definitions/Subscription"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "subscriptions"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "unsubscribe"
+              ],
+              "type": "string"
+            },
+            "subscriptions": {
+              "items": {
+                "$ref": "#/definitions/Subscription"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "subscriptions"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "edit.propose"
+              ],
+              "type": "string"
+            },
+            "proposal": {
+              "$ref": "#/definitions/EditProposal"
+            }
+          },
+          "required": [
+            "method",
+            "proposal"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "surface.declare"
+              ],
+              "type": "string"
+            },
+            "surface": {
+              "$ref": "#/definitions/SurfaceDecl"
+            }
+          },
+          "required": [
+            "method",
+            "surface"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "surface.update"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tree": {
+              "$ref": "#/definitions/UiNode"
+            }
+          },
+          "required": [
+            "method",
+            "surface_id",
+            "tree"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "level": {
+              "$ref": "#/definitions/LogLevel"
+            },
+            "message": {
+              "type": "string"
+            },
+            "method": {
+              "enum": [
+                "log"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "level",
+            "message",
             "method"
           ],
           "type": "object"
@@ -906,6 +1588,7 @@
           "type": "object"
         },
         {
+          "description": "v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。",
           "properties": {
             "method": {
               "enum": [
@@ -922,6 +1605,7 @@
           "type": "object"
         },
         {
+          "description": "v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。",
           "properties": {
             "method": {
               "enum": [
@@ -938,6 +1622,7 @@
           "type": "object"
         },
         {
+          "description": "v1 迁移诊断：由 manifest `contributes.statusline` 取代，行 7 删除。",
           "properties": {
             "content": true,
             "method": {
@@ -1001,6 +1686,7 @@
           "type": "object"
         },
         {
+          "description": "v1 迁移诊断：由 `subscribe` + `snapshot_delta` 取代，行 7 删除。",
           "properties": {
             "kind": {
               "$ref": "#/definitions/SnapshotKind"
@@ -1017,6 +1703,130 @@
             "method"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "subscribe"
+              ],
+              "type": "string"
+            },
+            "subscriptions": {
+              "items": {
+                "$ref": "#/definitions/Subscription"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "subscriptions"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "unsubscribe"
+              ],
+              "type": "string"
+            },
+            "subscriptions": {
+              "items": {
+                "$ref": "#/definitions/Subscription"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "subscriptions"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "edit.propose"
+              ],
+              "type": "string"
+            },
+            "proposal": {
+              "$ref": "#/definitions/EditProposal"
+            }
+          },
+          "required": [
+            "method",
+            "proposal"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "surface.declare"
+              ],
+              "type": "string"
+            },
+            "surface": {
+              "$ref": "#/definitions/SurfaceDecl"
+            }
+          },
+          "required": [
+            "method",
+            "surface"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "surface.update"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tree": {
+              "$ref": "#/definitions/UiNode"
+            }
+          },
+          "required": [
+            "method",
+            "surface_id",
+            "tree"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "level": {
+              "$ref": "#/definitions/LogLevel"
+            },
+            "message": {
+              "type": "string"
+            },
+            "method": {
+              "enum": [
+                "log"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "level",
+            "message",
+            "method"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -1030,6 +1840,17 @@
         "id"
       ],
       "type": "object"
+    },
+    "ResourceKind": {
+      "description": "Subscription resource kinds for revisioned incremental snapshots (contract v2).",
+      "enum": [
+        "buffer",
+        "layout",
+        "diagnostics",
+        "config",
+        "registry"
+      ],
+      "type": "string"
     },
     "Response": {
       "properties": {
@@ -1077,6 +1898,35 @@
       ],
       "type": "string"
     },
+    "SnapshotDelta": {
+      "properties": {
+        "base_revision": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "delta": true,
+        "key": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/ResourceKind"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "base_revision",
+        "delta",
+        "key",
+        "kind",
+        "revision"
+      ],
+      "type": "object"
+    },
     "SnapshotKind": {
       "enum": [
         "buffers",
@@ -1087,6 +1937,143 @@
         "diagnostics"
       ],
       "type": "string"
+    },
+    "Subscription": {
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/ResourceKind"
+        }
+      },
+      "required": [
+        "key",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SurfaceDecl": {
+      "description": "Declarative surface registration (contract v2).",
+      "properties": {
+        "focusable": {
+          "default": false,
+          "type": "boolean"
+        },
+        "panel": {
+          "default": false,
+          "type": "boolean"
+        },
+        "surface_id": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "surface_id"
+      ],
+      "type": "object"
+    },
+    "SurfaceInputEvent": {
+      "description": "Frame-batched surface input (contract v2).",
+      "oneOf": [
+        {
+          "properties": {
+            "event": {
+              "$ref": "#/definitions/UiInputEvent"
+            },
+            "kind": {
+              "enum": [
+                "key"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "paste"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "target": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "surface_id",
+            "target",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "node"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "kind",
+            "surface_id",
+            "target"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TextEdit": {
+      "properties": {
+        "range": {
+          "$ref": "#/definitions/EditRange"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "range",
+        "text"
+      ],
+      "type": "object"
     },
     "UiInputEvent": {
       "description": "Input event routed to a declarative surface (optionally a focused node key).",
@@ -1641,5 +2628,5 @@
     }
   },
   "title": "Helix Plugin Protocol",
-  "version": 1
+  "version": 2
 }

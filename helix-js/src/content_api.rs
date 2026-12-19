@@ -78,6 +78,36 @@ fn required_string(
     Ok(text)
 }
 
+/// Host-side provider registration (used by protocol runtimes to mirror
+/// declarative providers into the main JS host).
+pub fn register_provider_in(st: &HostState, info: ContentProviderInfo) -> Result<(), String> {
+    if info.id.trim().is_empty() || info.title.trim().is_empty() || info.command.trim().is_empty() {
+        return Err("content provider id/title/command must not be empty".to_string());
+    }
+    if !["terminal", "panel", "custom"].contains(&info.kind.as_str()) {
+        return Err("content provider kind must be terminal/panel/custom".to_string());
+    }
+    if let Some(key) = info.default_key {
+        if RESERVED_KEYS.contains(&key) {
+            return Err(format!("default_key '{key}' is reserved by core Pane keys"));
+        }
+    }
+    let mut providers = st.content_providers.borrow_mut();
+    if providers.iter().any(|p| p.id == info.id) {
+        return Err(format!("provider '{}' is already registered", info.id));
+    }
+    if let Some(key) = info.default_key {
+        if let Some(existing) = providers.iter().find(|p| p.default_key == Some(key)) {
+            return Err(format!(
+                "default_key '{key}' already used by provider '{}'",
+                existing.id
+            ));
+        }
+    }
+    providers.push(info);
+    Ok(())
+}
+
 pub(crate) fn js_content_register_provider(
     _this: &JsValue,
     args: &[JsValue],

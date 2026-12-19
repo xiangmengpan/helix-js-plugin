@@ -239,7 +239,7 @@ pub struct Scope {
     pub swallow_unmapped_only: bool,
     /// `unmapped: "consume"`：JS 返回 Ignore 时由面板吞掉（不落给编辑器）。
     ///
-    /// dapui 用这个把未定义编辑键挡在面板里；真正要给编辑器的键（`:`, `space` 等）
+    /// 插件用这个把未定义编辑键挡在面板里；真正要给编辑器的键（`:`, `space` 等）
     /// 必须写进 `passthrough`。核心在消费前会先查一次 `debug_key`，保证
     /// `n/s/o/...` 这类暂停时接管键仍然执行。
     pub consume_unmapped: bool,
@@ -492,6 +492,113 @@ fn key_arg(v: &JsValue, ctx: &mut Context) -> Result<KeyId, String> {
         .try_js_into(ctx)
         .map_err(|_| "key 必须是 {name,ctrl,alt,shift} 对象或字符串".to_string())?;
     KeyId::parse(&s)
+}
+
+/// Serialize keymap scopes owned by `owner` for protocol hosting.
+pub fn scopes_json_for_owner(st: &HostState, owner: &str) -> Vec<serde_json::Value> {
+    with_scopes(st, |scopes| {
+        let mut out = Vec::new();
+        for (name, scope) in scopes.iter() {
+            if scope.owner.as_deref() != Some(owner) {
+                continue;
+            }
+            let mut keys = serde_json::Map::new();
+            for (key, binding) in &scope.keys {
+                keys.insert(
+                    key.display(),
+                    serde_json::json!({
+                        "action": binding.action,
+                        "command": binding.command,
+                        "desc": binding.desc,
+                        "desc_en": binding.desc_en,
+                    }),
+                );
+            }
+            out.push(serde_json::json!({
+                "name": name,
+                "extends": scope.extends,
+                "swallow_unmapped_only": scope.swallow_unmapped_only,
+                "consume_unmapped": scope.consume_unmapped,
+                "esc": match scope.esc { EscAction::Blur => "blur", EscAction::Ignore => "ignore" },
+                "passthrough": scope.passthrough.iter().map(|k| k.display()).collect::<Vec<_>>(),
+                "keys": keys,
+            }));
+        }
+        out
+    })
+}
+
+/// Register a scope JSON object emitted by a protocol plugin.
+pub fn register_scope_json_in(
+    st: &HostState,
+    name: &str,
+    value: &serde_json::Value,
+    owner: &str,
+) -> Result<(), String> {
+    let mut scope = Scope {
+        owner: Some(owner.to_string()),
+        ..Default::default()
+    };
+    scope.extends = value
+        .get("extends")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    scope.swallow_unmapped_only = value
+        .get("swallow_unmapped_only")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    scope.consume_unmapped = value
+        .get("consume_unmapped")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    scope.esc = match value.get("esc").and_then(serde_json::Value::as_str) {
+        Some("blur") => EscAction::Blur,
+        _ => EscAction::Ignore,
+    };
+    if let Some(items) = value
+        .get("passthrough")
+        .and_then(serde_json::Value::as_array)
+    {
+        for raw in items.iter().filter_map(serde_json::Value::as_str) {
+            let id = KeyId::parse(raw)?;
+            scope.passthrough.insert(id);
+        }
+    }
+    if let Some(keys) = value.get("keys").and_then(serde_json::Value::as_object) {
+        for (raw, entry) in keys {
+            let id = KeyId::parse(raw)?;
+            let binding = if let Some(action) =
+                entry.get("action").and_then(serde_json::Value::as_str)
+            {
+                let mut binding = Binding::action(
+                    action,
+                    entry
+                        .get("desc")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(action),
+                );
+                binding.desc_en = entry
+                    .get("desc_en")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string);
+                binding
+            } else if let Some(command) = entry.get("command").and_then(serde_json::Value::as_str) {
+                let mut binding = Binding::command(command);
+                if let Some(desc) = entry.get("desc").and_then(serde_json::Value::as_str) {
+                    binding.desc = desc.to_string();
+                }
+                binding.desc_en = entry
+                    .get("desc_en")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string);
+                binding
+            } else {
+                continue;
+            };
+            scope.keys.insert(id, binding);
+        }
+    }
+    register(st, name, scope)
 }
 
 /// `helix.keymap.scope(name, spec)`；`spec = { extends?, keys: { "<键>": {action, desc?} | "<动作>" } }`

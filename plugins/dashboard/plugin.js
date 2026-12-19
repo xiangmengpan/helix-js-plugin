@@ -17,15 +17,15 @@
 // ## 安全设计
 // 所有 API 探测/动作都包 guard();失败一律 echo(**绝不静默**,更不 throw ✗
 // —— 真机上抛出的异常不可见,这一路被它坑过三次 ✓)
-helix.plugin("dashboard", { deps: [], version: "2.1", permissions: {} }); // permissions: 不碰 fs/进程（fail-closed 前置） // 2.1:仅"启动时已打开文件"不再自动弹(2.0 无条件弹,与文件选择器叠加)
+let PLUGIN = null;
 
 // ── 可配置 ────────────────────────────────────────────────────────────────
-helix.define_config("dashboard", {
+const SETTINGS = {
   enabled: { type: "boolean", default: true, doc: "无文件启动时是否自动显示启动屏(`:dashboard` 始终可手动打开)" },
   logo: { type: "string", default: "blocks", doc: "logo 风格:blocks | slim | none" },
   width: { type: "string", default: "80%", doc: "弹窗宽度(数字或百分比)" },
   height: { type: "string", default: "70%", doc: "弹窗高度" },
-});
+};
 
 const LOGO_BLOCKS = [
   "  ██╗  ██╗███████╗██╗     ██╗██╗  ██╗",
@@ -46,7 +46,7 @@ function guard(fn, fallback) {
   }
 }
 function say(msg) {
-  guard(() => helix.echo(msg));
+  guard(() => PLUGIN.echo(msg));
 }
 // 【已移除】曾用 `new Date()` 显示"启动于 …" ✗
 // 实测:JS 引擎**没有真实时钟**(核心未提供 Date ✓,也没有任何取时间的接口 ✓)
@@ -76,24 +76,24 @@ function disp_width(s) {
 /// 布局会话：核心 `:layout` 是 typed command，不能走 `helix.run_command`；
 /// 这里用核心 picker 列出已保存的布局，选中后 `helix.layout.load`。
 function open_layouts() {
-  const names = guard(() => helix.layout.list(), []);
+  const names = guard(() => PLUGIN.layoutList(), []);
   if (!names || names.length === 0) {
     say("dashboard: 没有已保存的布局(先用 :layout save <name>)");
     return;
   }
   guard(() =>
-    helix.picker.define("dashboard-layouts", {
+    PLUGIN.picker.define("dashboard-layouts", {
       columns: ["布局"],
       items: () =>
-        (guard(() => helix.layout.list(), []) || []).map((n) => ({
+        (guard(() => PLUGIN.layoutList(), []) || []).map((n) => ({
           cells: [n],
           payload: [n],
         })),
-      action: (row) => guard(() => helix.layout.load(row[0])),
+      action: (row) => guard(() => PLUGIN.layoutLoad(row[0])),
     })
   );
   try {
-    helix.picker.run("dashboard-layouts");
+    PLUGIN.picker.run("dashboard-layouts");
   } catch (e) {
     say("dashboard: 打开布局列表失败 —— " + (e && e.message ? e.message : e));
   }
@@ -113,12 +113,12 @@ function quit_now() {
   //      ⇒ 渲染查已移除的视图 ⇒ tree.rs:323 try_get().unwrap() panic ✓
   //    修法:在 event_loop_until_idle 的 render 调用前加 `if should_close { return false }` ✓
   //    验证:回归测试 `quit_request_survives_last_view_close` —— 修复前**必崩**,现通过 ✓
-  if (typeof helix.quit === "function") {
+  if (PLUGIN.hasQuit()) {
     try {
-      helix.quit();
+      PLUGIN.quit();
       return;
     } catch (e) {
-      say("dashboard: helix.quit 失败 —— " + (e && e.message ? e.message : e));
+      say("dashboard: PLUGIN.quit 失败 —— " + (e && e.message ? e.message : e));
     }
   }
   say("dashboard: 该版本无 helix.quit,请按 Esc 后用 :q 退出");
@@ -126,7 +126,7 @@ function quit_now() {
 
 function try_command(name) {
   try {
-    helix.run_command(name);
+    PLUGIN.runCommand(name);
   } catch (e) {
     say("dashboard: 命令 " + name + " 不可用 —— " + (e && e.message ? e.message : e));
   }
@@ -137,10 +137,10 @@ const MENU = [
   ["r", "打开 buffer", () => try_command("pick-buffers")],
   ["e", "文件树", () => try_command("filetree")],
   ["c", "配置", () => {
-    const dir = guard(() => helix.config_dir(), null);
-    if (!dir) return say("dashboard: 该版本没有 helix.config_dir,请用 :config-open");
-    const path = guard(() => (helix.path_join ? helix.path_join(dir, "init.js") : dir + "/init.js"), null);
-    if (path) guard(() => helix.open_file(path, {}));
+    const dir = guard(() => PLUGIN.configDir(), null);
+    if (!dir) return say("dashboard: 该版本没有 PLUGIN.configDir(),请用 :config-open");
+    const path = guard(() => PLUGIN.path.join(dir, "init.js"), null);
+    if (path) guard(() => PLUGIN.openFile(path, {}));
   }],
   ["m", "市场", () => try_command("arsenal")],
   ["l", "布局", () => open_layouts()],
@@ -155,7 +155,7 @@ const MENU = [
 
 // ── 内容 ──────────────────────────────────────────────────────────────────
 function build_lines(box_width) {
-  const cfg = guard(() => helix.get_config("dashboard"), {}) || {};
+  const cfg = guard(() => PLUGIN.config(), {}) || {};
   const w = typeof box_width === "number" && box_width > 0 ? box_width : 0;
   const pad = (s) =>
     w > 0 ? " ".repeat(Math.max(0, Math.floor((w - disp_width(s)) / 2))) + s : "    " + s;
@@ -185,11 +185,11 @@ let n_key = 0;
 
 function open_dashboard() {
   if (popup_id !== null) return;
-  const cfg = guard(() => helix.get_config("dashboard"), {}) || {};
+  const cfg = guard(() => PLUGIN.config(), {}) || {};
   n_open++;
   const id = guard(
     () =>
-      helix.open_popup({
+      PLUGIN.openPopup({
         width: cfg.width || "80%",
         height: cfg.height || "70%",
         position: "center",
@@ -233,9 +233,9 @@ function close_dashboard() {
   // 曾按 ["close_panel", "close_popup"] 逐个探测 —— 而 id 是 **popup id**,
   // `close_panel` 找不到同名面板时**静默返回 false**,这里就 return 了,
   // 结果 `:dashboard-close` 什么也没关(2026-10 随 close_popup 落地一起修)。
-  if (typeof helix.close_popup === "function") {
+  if (typeof PLUGIN.closePopup === "function") {
     try {
-      helix.close_popup(id);
+      PLUGIN.closePopup(id);
       return;
     } catch (e) {
       say("dashboard: close_popup 失败 —— " + (e && e.message ? e.message : e));
@@ -245,36 +245,39 @@ function close_dashboard() {
   say("dashboard: 该版本没有 close_popup,请按 Esc 关闭");
 }
 
-// ── 命令(永远可用,不依赖 startup ✓)──────────────────────────────────────
-helix.register_command("dashboard", () => open_dashboard(), '回到启动面板');
-helix.register_command("dashboard-close", () => close_dashboard());
-/// 自诊断:把"居中/触发"依赖的事实打出来 ✓
-helix.register_command("dashboard-diag", () => {
-  const v = guard(() => helix.viewport(), null);
-  say(
-    "dashboard-diag: vw=" + (v ? v[0] : "n/a") + " vh=" + (v ? v[1] : "n/a") +
-      " popup=" + (popup_id === null ? "closed" : popup_id) +
-      " opens=" + n_open + " keys=" + n_key +
-      " quit=" + (typeof helix.quit === "function" ? "fn" : "none")
-  );
-});
-
 // ── 启动自动显示 ──────────────────────────────────────────────────────────
 // 只在"**启动时没打开任何文件**"的情况下显示 —— 这是本插件唯一该自动弹出的场景。
-//
-// ⚠️ 两次实测 bug,都把这条判据往前推了一步:
-//   1. 最初无条件 `open_dashboard()` ⇒ `hx some/file` 也弹,和编辑区叠在一起。
-//      根因是"看不到事实"(payload 那时是写死的空 ctx)⇒ 改为看 `doc.path`。
-//   2. **`doc.path` 不够**:`hx <目录>` 会先弹文件选择器、再建一个**无名** buffer;
-//      `hx --tutor` 的 buffer 被刻意 `set_path(None)`;`cat x | hx` 也没有路径。
-//      这三种都是"用户已经指定了要打开什么",却长得和空启动一模一样。
-//      ⇒ 改用 `payload.open_paths`(命令行让打开的东西数量,0 = 真的空启动)。
-helix.on("startup", (doc, ev) => {
-  const cfg = guard(() => helix.get_config("dashboard"), {}) || {};
+function on_startup(_state, doc, ev) {
+  const cfg = guard(() => PLUGIN.config(), {}) || {};
   if (cfg.enabled === false) return;
-  // 有路径 ⇒ 启动时打开了文件(即使文件是空的)⇒ **不弹**
   if (doc && doc.path) return;
-  // 命令行指定了东西(目录 → 选择器 / --tutor / 管道 stdin)⇒ 也不弹
   if (ev && ev.open_paths > 0) return;
   open_dashboard();
-});
+}
+
+if (typeof definePlugin === "function") {
+  PLUGIN = definePlugin({
+    name: "dashboard",
+    deps: [],
+    permissions: {},
+    settings: SETTINGS,
+    commands: {
+      dashboard: { doc: "回到启动面板", run: () => open_dashboard() },
+      "dashboard-close": { run: () => close_dashboard() },
+      "dashboard-diag": {
+        run: () => {
+          const v = guard(() => PLUGIN.viewport(), null);
+          say(
+            "dashboard-diag: vw=" + (v ? v[0] : "n/a") + " vh=" + (v ? v[1] : "n/a") +
+              " popup=" + (popup_id === null ? "closed" : popup_id) +
+              " opens=" + n_open + " keys=" + n_key +
+              " quit=" + (PLUGIN.hasQuit() ? "fn" : "none")
+          );
+        },
+      },
+    },
+    events: {
+      startup: on_startup,
+    },
+  });
+}

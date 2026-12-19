@@ -211,3 +211,51 @@ async fn which_key_popup_pages_inside_pane_mode() -> anyhow::Result<()> {
     assert!(back.contains("1/"), "C-b 应翻回第 1 页: {back:?}");
     Ok(())
 }
+
+/// Built-in which-key runs through the contract runtime (manifest
+/// `contract: true`): the keymap hint hook opens its popup from the worker and
+/// exiting pane mode closes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn which_key_contract_pane_hint_popup() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let plugin_dir = dir.path().join("which-key");
+    std::fs::create_dir_all(&plugin_dir)?;
+    std::fs::write(
+        plugin_dir.join("plugin.js"),
+        std::fs::read_to_string(repo_plugin("which-key/plugin.js"))?,
+    )?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"which-key","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{}}"#,
+    )?;
+    let mut app = AppBuilder::new().build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    assert_eq!(app.protocol_plugin_count(), 1);
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
+
+    pump(&mut app, "<C-w>").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("C-w"),
+        "contract which-key popup missing: {screen:?}"
+    );
+
+    // Popup onKey crosses back into the worker and re-opens the resize subtable.
+    pump(&mut app, "r").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("C-w r") || screen.contains("宽度"),
+        "contract resize subtable missing: {screen:?}"
+    );
+
+    pump(&mut app, "<C-p>").await?;
+    assert_eq!(app.compositor.pane_mode(), PaneMode::Normal);
+    Ok(())
+}

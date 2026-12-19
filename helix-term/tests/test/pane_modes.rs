@@ -474,7 +474,7 @@ fn split_right_panel(app: &mut Application) {
 }
 
 /// Pane 模式进入**插件面板**后自动退出：否则 `n` 会被当成 split，
-/// dapui/filetree 自己的键位永远收不到。
+/// 插件面板自己的键位永远收不到。
 #[tokio::test(flavor = "multi_thread")]
 async fn pane_mode_exits_when_focusing_plugin_panel() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
@@ -484,7 +484,7 @@ async fn pane_mode_exits_when_focusing_plugin_panel() -> anyhow::Result<()> {
         40,
         Box::new(
             PluginPanel::new(1, PanelSide::Right, false)
-                .with_scope(Some("dapui.bottom".to_string())),
+                .with_scope(Some("panel.scope".to_string())),
         ),
         None,
     );
@@ -497,7 +497,7 @@ async fn pane_mode_exits_when_focusing_plugin_panel() -> anyhow::Result<()> {
     assert_eq!(
         app.compositor.pane_mode(),
         PaneMode::Normal,
-        "进入插件面板后应退出 Pane，让 n/s/o 等面板键生效"
+        "进入插件面板后应退出 Pane，让面板键生效"
     );
     Ok(())
 }

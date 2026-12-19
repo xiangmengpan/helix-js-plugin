@@ -2,7 +2,7 @@
 //!
 //! 为什么需要（由来）：面板插件各自手写「圆角框 + 自己拼字符」的输入弹窗，
 //! 于是行为必然漂移 —— filetree 曾经只能追加/退格、没有粘贴与 IME（它自己在文件头
-//! 注明了这条天花板），dapui 另画一套（`draw.rect` + 自绘光标）。核心的 `el("input")`
+//! 注明了这条天花板），插件另画一套（`draw.rect` + 自绘光标）。核心的 `el("input")`
 //! 明明已经把这些做好了（引擎权威值 + 光标 + 方向键 + 粘贴 + 多行），但没人用它
 //! —— 因为它藏在 `open_popup` 的树里，每个插件都要重写一遍外壳。
 //!
@@ -612,6 +612,50 @@ pub fn native_dialog_content(
             .and_then(|cb| cb.native.as_ref().map(NativeDialog::clone_shallow))
     })?;
     Some(content(st, popup_id, &dlg, area))
+}
+
+/// Protocol-worker entry: apply one key to a native dialog, invoke its
+/// callback, and return `Some("close"|"handled")` when the popup is native.
+/// Isolated runtimes forward host `UiInput` here instead of routing through
+/// the in-process `PluginPopup` component.
+pub fn native_dialog_input_outcome_in(
+    st: &crate::host::HostState,
+    popup_id: u64,
+    key: &crate::types::PluginKey,
+) -> Result<Option<&'static str>, String> {
+    let Some((action, submit, cancel)) = native_dialog_key(st, popup_id, key) else {
+        return Ok(None);
+    };
+    let cb = match &action {
+        DialogKey::Cancel => cancel,
+        DialogKey::Nav => None,
+        DialogKey::Submit(_) | DialogKey::SubmitMany(_) | DialogKey::Pick(_) => submit,
+    };
+    if let Some(cb) = cb {
+        let outcome = crate::permissions::with_popup_owner(st, popup_id, || match &action {
+            DialogKey::Submit(value) => call_dialog_callback_in(st, &cb, value),
+            DialogKey::SubmitMany(values) | DialogKey::Pick(values) => {
+                call_dialog_callback_values_in(st, &cb, values)
+            }
+            DialogKey::Cancel => call_dialog_callback_in(st, &cb, ""),
+            DialogKey::Nav => Ok(()),
+        });
+        outcome?;
+    }
+    match action {
+        DialogKey::Nav | DialogKey::Pick(_) => Ok(Some("handled")),
+        DialogKey::Submit(_) | DialogKey::SubmitMany(_) | DialogKey::Cancel => {
+            let _ = crate::popup::close_popup_in(st, popup_id);
+            Ok(Some("close"))
+        }
+    }
+}
+
+/// Whether the popup id belongs to a native dialog (`helix.dialog.*`).
+pub fn is_native_dialog_in(st: &crate::host::HostState, popup_id: u64) -> bool {
+    crate::state::with_popups(st, |p| {
+        p.get(&popup_id).is_some_and(|cb| cb.native.is_some())
+    })
 }
 
 /// 当前登记的核心弹窗 id（调试用）

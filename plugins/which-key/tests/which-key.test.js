@@ -68,6 +68,62 @@ function load(cfg, pane_mode, opts) {
       scope_entries: (scope) => (o.scope_entries ? o.scope_entries(scope) : []),
     },
   };
+  global.definePlugin = (spec) => {
+    if (spec.settings) global.helix.define_config(spec.name, spec.settings);
+    if (spec.onUnload || spec.permissions || spec.deps) {
+      global.helix.plugin(spec.name, {
+        onUnload: spec.onUnload,
+        permissions: spec.permissions,
+        deps: spec.deps,
+      });
+    }
+    const plugin = {
+      state: spec.state || {},
+      config: () => global.helix.get_config(spec.name) || {},
+      layout: () => (global.helix.layout && global.helix.layout.get ? global.helix.layout.get() : null),
+      paneList: () => (global.helix.pane && global.helix.pane.list ? global.helix.pane.list() : []),
+      paneModeKeymap: () =>
+        global.helix.pane_mode && global.helix.pane_mode.keymap
+          ? global.helix.pane_mode.keymap()
+          : null,
+      viewport: () => (global.helix.viewport ? global.helix.viewport() : [80, 24]),
+      keyFrecency: () => (global.helix.key_frecency ? global.helix.key_frecency() : null),
+      inputBadges: () => (global.helix.input_badges ? global.helix.input_badges() : ''),
+      textWidth: (s) =>
+        global.helix.text && global.helix.text.width ? global.helix.text.width(s) : String(s).length,
+      textTruncate: (s, w) =>
+        global.helix.text && global.helix.text.truncate
+          ? global.helix.text.truncate(s, w)
+          : String(s).slice(0, w),
+      echo: (m) => global.helix.echo(m),
+      el: (kind, children, opts) => global.helix.el(kind, children, opts),
+      openPopup: (opts) => global.helix.open_popup(opts),
+      closePopup: (id) => global.helix.close_popup(id),
+      keymapActiveScope: () =>
+        global.helix.keymap && global.helix.keymap.active_scope
+          ? global.helix.keymap.active_scope()
+          : null,
+      keymapScopeEntries: (scope) =>
+        global.helix.keymap && global.helix.keymap.scope_entries
+          ? global.helix.keymap.scope_entries(scope)
+          : [],
+      keymapHints: (scope) =>
+        global.helix.keymap && global.helix.keymap.hints
+          ? global.helix.keymap.hints(scope)
+          : null,
+      setKeymapHint: (fn) => global.helix.set_keymap_hint(fn),
+      commandArgs: () => (global.helix.command_args ? global.helix.command_args() : []),
+    };
+    for (const [name, entry] of Object.entries(spec.commands || {})) {
+      const run = typeof entry === 'function' ? entry : entry.run;
+      global.helix.register_command(name, (...args) => run(plugin.state, ...args), entry && entry.doc);
+    }
+    for (const [name, run] of Object.entries(spec.events || {})) {
+      global.helix.on(name, (...args) => run(plugin.state, ...args));
+    }
+    if (spec.exports && global.helix.export) global.helix.export(spec.exports);
+    return plugin;
+  };
   delete require.cache[require.resolve(PLUGIN)];
   require(PLUGIN);
   assert.ok(cap.hint, '插件应注册 set_keymap_hint');
@@ -607,10 +663,10 @@ test('show_scope_keys = false ⇒ 关掉追加（只看原生表）', () => {
 });
 
 test('status 模式：作用域段也进那一行摘要', () => {
-  const cap = load({ mode: 'status', language: 'zh-CN' }, null, { scope: 'dapui', hints: () => SCOPE_TABLE });
+  const cap = load({ mode: 'status', language: 'zh-CN' }, null, { scope: 'panel', hints: () => SCOPE_TABLE });
   cap.hint({ title: 'space', entries: goto() });
   const line = cap.echoes.at(-1);
-  assert.ok(line.includes('dapui 面板键位'), `状态栏摘要应含作用域段: ${line}`);
+  assert.ok(line.includes('panel 面板键位'), `状态栏摘要应含作用域段: ${line}`);
 });
 
 test('原生子表很长时，截断只截原生表 —— 作用域段必须留着', () => {

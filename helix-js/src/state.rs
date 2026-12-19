@@ -388,7 +388,7 @@ pub(crate) fn set_statusline_replace(st: &HostState, v: bool) {
 ///
 /// 存在的理由：`statusline` 插件的段是**闭集**(它自己的 `SEGMENTS` 常量)，别的插件无法往
 /// 状态栏加段；而 `set_statusline` 的追加模式会被 `replace: true` 短路(核心全替换分支直接
-/// `return`)。这道口子让"渲染方"(statusline 插件)能按段名拿到"注册方"(dapui 等)的函数。
+/// `return`)。这道口子让"渲染方"(statusline 插件)能按段名拿到"注册方"(外部插件)的函数。
 pub(crate) fn with_statusline_segments<T>(
     st: &HostState,
     f: impl FnOnce(&mut std::collections::HashMap<String, JsValue>) -> T,
@@ -619,6 +619,16 @@ pub(crate) fn next_map_id(st: &crate::host::HostState) -> u64 {
     v
 }
 
+/// Route `helix.open_terminal` through the host UI instead of spawning a Pty
+/// in the current realm (used by isolated protocol workers).
+pub fn set_remote_terminal_in(st: &HostState, remote: bool) {
+    st.remote_terminal.set(remote);
+}
+
+pub(crate) fn remote_terminal_in(st: &HostState) -> bool {
+    st.remote_terminal.get()
+}
+
 pub(crate) fn next_terminal_view_id(st: &HostState) -> u64 {
     let c = &st.next_terminal_view_id;
     let v = c.get();
@@ -728,9 +738,13 @@ pub fn set_plugin_roots(st: &HostState, roots: Vec<PathBuf>) {
 }
 
 /// 当前宿主的插件根;未设置 ⇒ 空切片(集成测试依赖这个语义)
-/// 当前宿主的插件根;未设置 ⇒ 空切片(集成测试依赖这个语义)
 pub(crate) fn plugin_roots(st: &HostState) -> &'static [PathBuf] {
     *st.plugin_roots.borrow()
+}
+
+/// 宿主插件根快照（用于给协议 worker 注入同一套插件根）。
+pub fn plugin_roots_snapshot_in(st: &HostState) -> Vec<PathBuf> {
+    plugin_roots(st).to_vec()
 }
 
 /// 某个提供根是不是"内置"(随软件分发的 runtime)。
@@ -786,9 +800,13 @@ pub fn set_runtime_dirs(st: &HostState, dirs: Vec<PathBuf>) {
 }
 
 /// 当前宿主的 runtime 目录(`runtime_path()` 的读取口);未设置 ⇒ 空切片
-/// 当前宿主的 runtime 目录(`runtime_path()` 的读取口);未设置 ⇒ 空切片
 pub(crate) fn runtime_dirs(st: &HostState) -> &'static [PathBuf] {
     *st.runtime_dirs.borrow()
+}
+
+/// 宿主 runtime 目录快照（用于给协议 worker 注入同一套 runtime 目录）。
+pub fn runtime_dirs_snapshot_in(st: &HostState) -> Vec<PathBuf> {
+    runtime_dirs(st).to_vec()
 }
 
 /// `name` → runtime 里的绝对路径(**按序取第一个存在的**)。
@@ -975,14 +993,7 @@ fn validate_static_manifest(
             manifest.name
         ));
     }
-    if let Some(v) = manifest.schema_version {
-        if v > u32::from(crate::types::API_VERSION) {
-            return Err(format!(
-                "schema_version {v} 高于本编辑器支持的 {}（升级编辑器或降级插件）",
-                crate::types::API_VERSION
-            ));
-        }
-    }
+    helix_protocol::ensure_manifest_schema_version(manifest.schema_version)?;
     if let Some(main) = manifest.main.as_deref() {
         validate_static_main(main)?;
     }
@@ -1653,6 +1664,11 @@ pub(crate) fn config_dir(st: &HostState) -> Option<&'static PathBuf> {
     *st.config_dir.borrow()
 }
 
+/// 宿主用户配置目录快照（用于给协议 worker 注入同一套 config dir）。
+pub fn config_dir_snapshot_in(st: &HostState) -> Option<PathBuf> {
+    config_dir(st).cloned()
+}
+
 /// 显式会话版本：读当前布局 dump(还没缓存过 → 空串)
 pub(crate) fn layout_json_in(st: &HostState) -> String {
     st.layout.borrow().clone()
@@ -2068,7 +2084,12 @@ mod static_manifest_tests {
     }
 
     fn manifest(name: &str, extra: &str) -> String {
-        format!(r#"{{"name":"{name}"{extra}}}"#)
+        let schema = if extra.contains("schema_version") {
+            ""
+        } else {
+            r#","schema_version":2"#
+        };
+        format!(r#"{{"name":"{name}"{schema}{extra}}}"#)
     }
 
     /// 没有 `plugin.json` ⇒ 完全走旧路径（`entry_keys` 的二选一），不产生新行为。
@@ -2093,7 +2114,6 @@ mod static_manifest_tests {
         let expected = [
             "arsenal",
             "commandline",
-            "dapui",
             "dashboard",
             "filetree",
             "picker",

@@ -1,5 +1,5 @@
 use boa_engine::JsValue;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::draw::{BorderKind, DrawOp};
 use crate::picker::RowSpec;
@@ -299,14 +299,6 @@ pub struct MovePanelReq {
     pub side: String,
 }
 
-/// `helix.pane.set_debug_keys(id, enabled)`：dapui 在 Output/Memory/Terminal
-/// Normal 等页面统一开启全局调试键；REPL/终端 Insert 关闭。
-#[derive(Debug)]
-pub struct SetPanelDebugKeysReq {
-    pub id: u64,
-    pub enabled: bool,
-}
-
 #[derive(Debug)]
 pub struct MapKeyReq {
     pub mode: String,
@@ -345,8 +337,6 @@ pub struct OpenTerminalReq {
     pub owner: Option<String>,
     /// 嵌入到已有 `PluginPanel`（`open_panel` 返回值）而不是 split 新叶子。
     pub embed: Option<u64>,
-    /// 嵌入时顶部留给 JS 面板头部的行数（dapui 的 tab 条通常为 2）。
-    pub top: u16,
 }
 
 /// 把 PTY 输出块喂给对应终端视图（按 view_id 找层，找不到丢弃）
@@ -634,8 +624,6 @@ pub enum UiRequest {
     FoldOpenAll,
     FoldCloseAll,
     MovePanel(MovePanelReq),
-    /// `helix.pane.set_debug_keys(id, enabled)`：面板级全局调试键开关。
-    SetPanelDebugKeys(SetPanelDebugKeysReq),
     /// `helix.set_readonly(on, all?)`：切换**强制只读**（编辑闸门，不是文件权限位）。
     SetReadonly(SetReadonlyReq),
     /// `helix.buffer.*` 的对象写操作（统一对象模型 Phase 1）。
@@ -737,7 +725,7 @@ impl UiRequest {
 }
 
 /// server manager 一行(term → JS 回传)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerRow {
     pub name: String,
     /// "lsp" | "dap" | "linter" | "formatter"
@@ -765,7 +753,7 @@ pub struct ServerRow {
 }
 
 /// 后台任务的一项(JS → term):op 为 server_manager 任务名(install/update/remove/unmanage),name 为配方名
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerTaskItem {
     pub op: String,
     pub name: String,
@@ -773,7 +761,7 @@ pub struct ServerTaskItem {
 }
 
 /// 后台任务事件(term → JS;helix.server.task 回调收到单对象 {task_id, seq, name, kind, msg, bytes, total})
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerTaskEvent {
     /// JS 分配的 taskId(见 JS API)
     pub task_id: u64,
@@ -1068,6 +1056,9 @@ pub struct StatuslineCtx {
 
     /// LSP 进度帧(spinner);无进行中任务时为 None(核心 `render_lsp_spinner`)
     pub spinner: Option<String>,
+
+    /// 活动调试会话状态文本（核心生成；`DBG ⏸ add · main.c:4 · t1`）。
+    pub debug: Option<String>,
 }
 
 /// 状态栏分段：text + 可选 theme scope（null = 跟随状态栏基样式）。
@@ -1575,6 +1566,10 @@ pub struct PluginStaticManifest {
     /// 运行形态：缺省/`inprocess` = 当前同进程 Boa；`process` = 独立插件宿主进程。
     #[serde(default)]
     pub runtime: Option<helix_protocol::RuntimeKind>,
+    /// Library plugin: load its `exports` into the caller realm instead of a
+    /// protocol runtime (callable constructors cannot cross the RPC boundary).
+    #[serde(default)]
+    pub library: bool,
     /// 加载期依赖（插件名，与 `helix.plugin` 的 `deps` 同语义）。
     #[serde(default)]
     pub deps: Vec<String>,

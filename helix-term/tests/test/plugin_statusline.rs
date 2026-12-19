@@ -75,7 +75,10 @@ async fn isolated_plugin_statusline_renders() -> anyhow::Result<()> {
     let proc_dir = dir.path().join("iso-sl");
     std::fs::create_dir_all(&proc_dir)?;
     let manifest = proc_dir.join("plugin.json");
-    std::fs::write(&manifest, r#"{"name":"iso-statusline","main":"main.js"}"#)?;
+    std::fs::write(
+        &manifest,
+        r#"{"name":"iso-statusline","schema_version":2,"main":"main.js"}"#,
+    )?;
     std::fs::write(
         proc_dir.join("main.js"),
         r#"helix.set_statusline((ctx) => "ISO|" + ctx.mode + "|" + ctx.path);"#,
@@ -113,6 +116,71 @@ async fn isolated_plugin_statusline_renders() -> anyhow::Result<()> {
     assert!(
         rendered.contains("ISO|normal|") && rendered.contains("iso.txt"),
         "isolated statusline missing expected parts: {rendered:?}"
+    );
+    Ok(())
+}
+
+/// Repo statusline plugin runs through the contract runtime (manifest
+/// `contract: true`) and still registers its declarative statusline hook.
+#[tokio::test(flavor = "multi_thread")]
+async fn repo_statusline_contract_renders() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("st.txt");
+    std::fs::write(&file, "data\n")?;
+    let plugin_dir = dir.path().join("statusline");
+    std::fs::create_dir_all(&plugin_dir)?;
+    std::fs::write(
+        plugin_dir.join("plugin.js"),
+        std::fs::read_to_string(repo_plugin("statusline/plugin.js"))?,
+    )?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"statusline","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{"process":true,"fs_read":true}}"#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    assert_eq!(app.protocol_plugin_count(), 1);
+    let has_statusline = app
+        .session
+        .editor
+        .with_extension::<helix_term::plugin_protocol::ProtocolPlugins, _>(|plugins| {
+            plugins.has_statusline()
+        });
+    assert!(
+        has_statusline,
+        "protocol runtime should advertise statusline hook"
+    );
+    let area = helix_view::graphics::Rect::new(0, 0, 200, 1);
+    let mut buf = tui::buffer::Buffer::empty(area);
+    let spinners = helix_term::ui::ProgressSpinners::default();
+    {
+        let (view, doc) = current_ref!(app.session.editor);
+        let mut rc = helix_term::ui::statusline::RenderContext::new(
+            &app.session.editor,
+            doc,
+            view,
+            true,
+            &spinners,
+            false,
+            None,
+            String::new(),
+            "editor",
+            None,
+            None,
+        )
+        .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
+        helix_term::ui::statusline::render(&mut rc, area, &mut buf);
+    }
+    let rendered: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
+    assert!(
+        rendered.contains("NORMAL") && rendered.contains("st.txt"),
+        "contract statusline missing expected text: {rendered:?}"
     );
     Ok(())
 }

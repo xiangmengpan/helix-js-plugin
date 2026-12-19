@@ -228,7 +228,7 @@ impl Editor {
                             // 只刷新线程状态，**不预抓每个线程的栈**：
                             // 线程多时（JVM/JS/Go）N 次串行 `stackTrace` 会把首个
                             // `dap-stopped` 拖慢好几秒，而且当前线程马上还会再抓一次。
-                            // 非当前线程由 dapui 展开/线程 Picker 选中时按需拉取。
+                            // 非当前线程由线程 Picker 选中时按需拉取。
                             if let Ok(response) = debugger
                                 .request::<dap::requests::Threads>(Some(ThreadsArguments {}))
                                 .await
@@ -259,6 +259,22 @@ impl Editor {
                         // 可能没有配对的 `continued`（attach/pause），旧 frames 不可信。
                         if let Some(tid) = thread_id {
                             select_thread_id(self, tid, true).await;
+                        }
+                        if self
+                            .debug_variables_doc
+                            .is_some_and(|id| self.documents.contains_key(&id))
+                        {
+                            if let Some(frame_id) = self
+                                .debug_adapters
+                                .get_active_client()
+                                .and_then(|c| c.current_stack_frame())
+                                .map(|f| f.id)
+                            {
+                                self.dap_intents.push(DapIntent::Variables {
+                                    frame_id,
+                                    focus: false,
+                                });
+                            }
                         }
 
                         let text_for_event = text.clone();
@@ -470,6 +486,11 @@ impl Editor {
                         log::info!("{}", output);
                         self.set_status(format!("{} {}", prefix, output));
                         let public = self.debug_adapters.public_id(id).unwrap_or(0);
+                        self.push_debug_output(
+                            public,
+                            category_for_event.as_deref().unwrap_or("console"),
+                            &output,
+                        );
                         self.emit_dap_event(
                             "dap-output",
                             json!({
@@ -550,7 +571,7 @@ impl Editor {
                     }
                     Event::Invalidated(body) => {
                         // adapter 说某些引用失效（setVariable / 内存写 / JIT 重编译）。
-                        // 核心只负责转发：变量缓存在 dapui 里，清它并重建树。
+                        // 核心负责转发；变量视图按需重取。
                         let Some(debugger) = self.debug_adapters.get_client_mut(id) else {
                             return false;
                         };
@@ -596,7 +617,7 @@ impl Editor {
                         );
                     }
                     Event::Module(body) => {
-                        // 模块加载/卸载：dapui 维护一份按会话的缓存，下次按 `M` 直接显示。
+                        // 模块加载/卸载事件转发给外部扩展。
                         let public = self.debug_adapters.public_id(id).unwrap_or(0);
                         self.emit_dap_event(
                             "dap-module",
@@ -765,9 +786,9 @@ impl Editor {
                 let reply = match Request::parse(&request.command, request.arguments) {
                     Ok(Request::RunInTerminal(mut arguments)) => {
                         // 不在 helix-view 里起进程/回复：runInTerminal 经常发生在 launch
-                        // 阶段（早于第一次 stop），此时 dapui 底栏可能还不存在。把请求
-                        // 排队给 `application.rs::pump_term_events`，由插件按需打开
-                        // Terminal 页；插件不可用时那边走外部终端兜底。
+                        // 阶段（早于第一次 stop）. 把请求
+                        // 排队给 `application.rs::pump_term_events` 走外部终端兜底
+                        // ；并回复 adapter。
                         //
                         // lldb-dap <=20 的 runInTerminal 会再启动一个 **lldb-dap 自己**：
                         //   argv[0] = /prefix/lib/llvm-20/bin/lldb-dap --comm-file ... --launch-target ...

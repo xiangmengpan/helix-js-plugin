@@ -16,13 +16,28 @@ pub(crate) fn handle_open_terminal(
         at,
         owner,
         embed,
-        top,
-        // pty 已在 JS 侧按这些字段 spawn；UI 侧只负责布局/挂载。
-        argv: _,
-        cwd: _,
-        env: _,
+        // Local plugins already spawned their pty; protocol workers route it
+        // through the host pty bridge below. UI 侧只负责布局/挂载。
+        argv,
+        cwd,
+        env,
     }: OpenTerminalReq,
 ) -> anyhow::Result<()> {
+    // Local plugins already spawned their pty; protocol workers route the pty
+    // here so the host terminal component can drive it with its own HostState.
+    if let Some(host) = js.as_deref() {
+        if let Err(error) = helix_js::ensure_terminal_pty_in(
+            host.state(),
+            view_id,
+            pty_id,
+            &cmd,
+            argv.as_deref(),
+            cwd.as_deref(),
+            &env,
+        ) {
+            bail!("open_terminal: failed to start host pty: {error}");
+        }
+    }
     // side 已在 JS 侧白名单校验，此处仅防御性映射（与 OpenPanel 同款）；
     // cmd 由 JS 侧 spawn 完成，这里只用于错误提示不真正执行
     match side.as_str() {
@@ -63,7 +78,7 @@ pub(crate) fn handle_open_terminal(
                 .with_host_state(host_state)
                 .with_session_cache(editor);
             let attached = compositor.with_panel_mut(panel_id, |panel| {
-                panel.attach_terminal(terminal, top);
+                panel.attach_terminal(terminal);
             });
             if attached.is_none() {
                 // panel 已关/被替换：terminal 在这里 drop，Drop 会 kill pty，不留孤儿。
@@ -225,7 +240,7 @@ pub(crate) fn handle_term_feed(TermFeedReq { view_id, chunk }: TermFeedReq) -> a
             .with_panel_with_terminal_mut(view_id, |panel| !panel.terminal_visible_for(view_id))
             .unwrap_or(false);
         compositor.with_terminal_mut(view_id, |terminal| terminal.feed(&chunk));
-        // 隐藏的嵌入终端有输出 ⇒ 可能有 prompt/报错在等用户；通知 dapui 切回。
+        // 隐藏的嵌入终端有输出 ⇒ 可能有 prompt/报错在等用户；由插件按需切回。
         // 普通终端叶子/已可见终端不发，避免事件噪声。
         if hidden {
             if let Some(st) = js.as_deref().map(|h| h.state_rc().clone()) {

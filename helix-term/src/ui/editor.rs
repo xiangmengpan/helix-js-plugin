@@ -1074,26 +1074,6 @@ impl EditorView {
     ) -> Option<KeymapResult> {
         let mut last_mode = mode;
 
-        // ── gdb 式调试键接管（**仅限 dapui 焦点**）────────────────────────────
-        // 会话暂停 **且** 焦点在 dapui 面板（tree/bottom）时，`dap_keymap()` 的键才生效。
-        // 编辑器聚焦时返回 `debug_keys_active() == false` ⇒ `n/c/p/r/...` 全部按 Helix 原义；
-        // 全局键（F5/F9/F10/F11）仍走 normal keymap，不受影响。
-        if mode == Mode::Normal
-            && cxt.editor.count.is_none()
-            && self.keymaps.pending().is_empty()
-            && self.pseudo_pending.is_empty()
-            && cxt.editor.debug_keys_active()
-        {
-            if let Some(cmd) = crate::input_router::debug_key(event) {
-                cmd.execute(cxt);
-                helix_event::dispatch(PostCommand {
-                    command: &cmd,
-                    cx: cxt,
-                });
-                return None;
-            }
-        }
-
         self.pseudo_pending.extend(self.keymaps.pending());
         let (doc_id, doc_path, filetype) = {
             let (_, doc) = current_ref!(cxt.editor);
@@ -1115,10 +1095,11 @@ impl EditorView {
             .as_deref()
             .map(|h| h.state_rc().clone())
             .or_else(|| crate::session_host::get(cxt.editor));
-        cxt.editor.autoinfo = self
+        let sticky_info = self
             .keymaps
             .sticky()
-            .and_then(|node| node.hint_info(hint_host.as_deref()));
+            .and_then(|node| node.hint_info(hint_host.as_deref(), cxt.editor));
+        cxt.editor.autoinfo = sticky_info;
         let frecency = crate::frecency::handle(cxt.editor);
 
         let mut execute_command = |command: &commands::MappableCommand| {
@@ -1154,7 +1135,10 @@ impl EditorView {
                 execute_command(command);
             }
             KeymapResult::Pending(node) => {
-                cxt.editor.autoinfo = self.keymaps.hint_info_for(hint_host.as_deref(), mode, node)
+                let pending_info =
+                    self.keymaps
+                        .hint_info_for(hint_host.as_deref(), cxt.editor, mode, node);
+                cxt.editor.autoinfo = pending_info;
             }
             KeymapResult::MatchedSequence(commands) => {
                 crate::frecency::record_sequence_in(&frecency, &self.pseudo_pending, event);

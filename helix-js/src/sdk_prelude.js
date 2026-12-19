@@ -1,0 +1,551 @@
+// Declarative contract-v2 SDK prelude, prepended to worker/contract plugin scripts.
+// Plugin scripts call definePlugin(spec) instead of imperative helix.* registration.
+
+function _sdkToEl(node, plugin, instanceState) {
+  if (node == null) throw new Error("definePlugin: render returned null/undefined");
+  if (typeof node === "string") return helix.el("text", node, {});
+  if (Array.isArray(node)) {
+    return helix.el("col", node.map((child) => _sdkToEl(child, plugin, instanceState)), { gap: 0 });
+  }
+  const type = node.type || node.tag;
+  const key = node.key || node.id;
+  const wrap = (handler) => function (...args) {
+    if (typeof handler !== "function") return undefined;
+    const effects = handler(instanceState, ...args);
+    if (effects) plugin.runEffects(effects);
+    return effects;
+  };
+  if (type === "text") {
+    return helix.el("text", String(node.text ?? ""), { style: node.style || null });
+  }
+  if (type === "row" || type === "col" || type === "box" || type === "scroll") {
+    const children = (node.children || []).map((child) => _sdkToEl(child, plugin, instanceState));
+    const props = {};
+    for (const k of Object.keys(node)) {
+      if (!["type", "tag", "key", "id", "children"].includes(k)) props[k] = node[k];
+    }
+    if (key) props.id = key;
+    return helix.el(type, children, props);
+  }
+  if (type === "button") {
+    return helix.el("button", String(node.label ?? ""), {
+      id: key,
+      disabled: node.disabled || false,
+      onPress: wrap(node.onPress),
+    });
+  }
+  if (type === "input") {
+    const props = {};
+    for (const k of Object.keys(node)) {
+      if (!["type", "tag", "key", "id"].includes(k)) props[k] = node[k];
+    }
+    props.id = key;
+    props.onChange = wrap(node.onChange);
+    return helix.el("input", props);
+  }
+  throw new Error("definePlugin: unsupported node type " + type);
+}
+
+function definePlugin(spec) {
+  if (!spec || typeof spec.name !== "string") {
+    throw new Error("definePlugin: spec.name is required");
+  }
+  const surfaces = spec.surfaces || {};
+  const plugin = {
+    name: spec.name,
+    state: spec.state || {},
+    handles: {},
+    _handlesById: {},
+    buffers() {
+      return helix.buffer.list();
+    },
+    currentBuffer() {
+      return helix.buffer.current();
+    },
+    cwd() {
+      return helix.cwd();
+    },
+    diagnostics() {
+      return helix.diagnostics();
+    },
+    layout() {
+      return helix.layout ? helix.layout.get() : null;
+    },
+    viewport() {
+      return helix.viewport ? helix.viewport() : null;
+    },
+    permissions() {
+      return helix.permissions ? helix.permissions() : null;
+    },
+    procStats() {
+      return helix.proc_stats ? helix.proc_stats() : undefined;
+    },
+    inputBadges() {
+      return helix.input_badges ? helix.input_badges() : "";
+    },
+    dapSessions() {
+      return helix.dap && helix.dap.sessions ? helix.dap.sessions() : [];
+    },
+    log(...args) {
+      if (helix.log) helix.log(...args);
+    },
+    loadedPlugins() {
+      return helix.loaded_plugins ? helix.loaded_plugins() : [];
+    },
+    manifests() {
+      return helix.plugin && helix.plugin.manifests ? helix.plugin.manifests() : [];
+    },
+    commandList() {
+      return helix.command && helix.command.list ? helix.command.list() : [];
+    },
+    reloadPlugins() {
+      if (helix.reload_plugins) helix.reload_plugins();
+    },
+    hostPluginOps(names) {
+      const saved = {};
+      for (const name of names || []) {
+        saved[name] = typeof helix.plugin === "function" ? helix.plugin[name] : undefined;
+      }
+      return saved;
+    },
+    setHostPluginOps(ops) {
+      if (typeof helix.plugin !== "function") return;
+      for (const name of Object.keys(ops || {})) helix.plugin[name] = ops[name];
+    },
+    restoreHostPluginOps(saved) {
+      if (typeof helix.plugin !== "function") return;
+      for (const name of Object.keys(saved || {})) {
+        if (saved[name] === undefined) {
+          try {
+            delete helix.plugin[name];
+          } catch (e) {
+            /* ignore */
+          }
+        } else {
+          helix.plugin[name] = saved[name];
+        }
+      }
+    },
+    quit() {
+      if (helix.quit) helix.quit();
+    },
+    hasQuit() {
+      return typeof helix.quit === "function";
+    },
+    configDir() {
+      return helix.config_dir ? helix.config_dir() : null;
+    },
+    layoutList() {
+      return helix.layout && helix.layout.list ? helix.layout.list() : [];
+    },
+    layoutLoad(name) {
+      if (helix.layout && helix.layout.load) helix.layout.load(String(name));
+    },
+    setStatusline(render, options) {
+      if (helix.set_statusline) helix.set_statusline(render, options || {});
+    },
+    setPromptRender(render) {
+      if (helix.set_prompt_render) helix.set_prompt_render(render);
+    },
+    setPickerRender(render) {
+      if (helix.set_picker_render) helix.set_picker_render(render);
+    },
+    focusBuffer(id) {
+      return helix.buffer && helix.buffer.focus ? helix.buffer.focus(id) : false;
+    },
+    documentSymbols() {
+      return helix.lsp && helix.lsp.document_symbols
+        ? helix.lsp.document_symbols()
+        : Promise.resolve([]);
+    },
+    setCursor(row, col) {
+      if (helix.set_cursor) helix.set_cursor(row, col);
+    },
+    draw: {
+      rect: (...args) => helix.draw.rect(...args),
+      fill: (...args) => helix.draw.fill(...args),
+      text: (...args) => helix.draw.text(...args),
+      hline: (...args) => helix.draw.hline(...args),
+      vline: (...args) => helix.draw.vline(...args),
+      push_clip: (...args) => helix.draw.push_clip(...args),
+      pop: () => helix.draw.pop(),
+      done: () => helix.draw.done(),
+    },
+    statuslineSegment(name, ctx) {
+      return helix.statusline_segment(String(name), ctx);
+    },
+    icons: {
+      file: (name) => helix.icons.file(name),
+      dir: (expanded) => helix.icons.dir(expanded),
+      diagnostic: (severity) => helix.icons.diagnostic(severity),
+      sys: (kind) => (helix.icons && helix.icons.sys ? helix.icons.sys(kind) : ""),
+    },
+    echo: (text) => helix.echo(String(text ?? "")),
+    el: (type, children, props) => helix.el(type, children, props),
+    dialog: {
+      panel: (opts) => helix.dialog.panel(opts),
+      select: (opts) => helix.dialog.select(opts),
+    },
+    server: {
+      rows: (cb) => helix.server.rows(cb),
+      task: (items, cb) => helix.server.task(items, cb),
+      doctor: (name) => helix.server.doctor(String(name)),
+      log: (name) => helix.server.log(String(name)),
+    },
+    popupExists: (id) => (helix.popup_exists ? helix.popup_exists(id) : true),
+    setRegister: (text, register) => helix.set_register(String(text), register),
+    openPopup: (callbacks) => helix.open_popup(callbacks),
+    paneList() {
+      return helix.pane && helix.pane.list ? helix.pane.list() : [];
+    },
+    paneModeKeymap() {
+      return helix.pane_mode && helix.pane_mode.keymap ? helix.pane_mode.keymap() : null;
+    },
+    keyFrecency() {
+      return helix.key_frecency ? helix.key_frecency() : null;
+    },
+    keymapActiveScope() {
+      return helix.keymap && helix.keymap.active_scope ? helix.keymap.active_scope() : null;
+    },
+    keymapScopeEntries(scope) {
+      return helix.keymap && helix.keymap.scope_entries
+        ? helix.keymap.scope_entries(scope)
+        : [];
+    },
+    setKeymapHint(render) {
+      if (helix.set_keymap_hint) helix.set_keymap_hint(render);
+    },
+    openFile: (path, options) => helix.open_file(String(path), options || {}),
+    closePanel: (id) => {
+      if (helix.close_panel) helix.close_panel(id);
+    },
+    closePopup: (id) => {
+      if (helix.close_popup) helix.close_popup(id);
+    },
+    focusEditor: () => {
+      if (helix.pane && helix.pane.focus) helix.pane.focus(0);
+    },
+    pluginsDir: () => (helix.plugins_dir ? helix.plugins_dir() : null),
+    config: () => (helix.get_config ? helix.get_config(spec.name) || {} : {}),
+    commandArgs: () => (helix.command_args ? helix.command_args() : []),
+    runCommand: (name, ctx) => helix.run_command(String(name), ctx),
+    textWidth: (text) =>
+      helix.text && helix.text.width ? helix.text.width(String(text)) : String(text).length,
+    textTruncate: (text, width) =>
+      helix.text && helix.text.truncate
+        ? helix.text.truncate(String(text), width)
+        : String(text).slice(0, width),
+    defer: (fn, ms) => (helix.defer ? helix.defer(fn, ms) : null),
+    cancelDefer: (id) => {
+      if (helix.cancel_defer) helix.cancel_defer(id);
+    },
+    fuzzy: {
+      session: (items) => helix.fuzzy.session(items),
+      run: (id, query, options) => helix.fuzzy.run(id, query, options),
+      drop: (id) => helix.fuzzy.drop(id),
+    },
+    picker: {
+      define: (name, config) => {
+        if (helix.picker && helix.picker.define) {
+          helix.picker.define(String(name), config);
+        }
+      },
+      run: (name) => {
+        if (helix.picker && helix.picker.run) helix.picker.run(String(name));
+      },
+    },
+    keymapHints: (scope) =>
+      helix.keymap && helix.keymap.hints ? helix.keymap.hints(scope) : null,
+    keymapResolve: (scope, key) =>
+      helix.keymap && helix.keymap.resolve ? helix.keymap.resolve(scope, key) : undefined,
+    path: {
+      join: (...parts) => helix.path_join(...parts),
+      parent: (path) => helix.path_parent(path),
+      name: (path) => helix.path_name(path),
+    },
+    fs: {
+      readDir: (dir) => helix.read_dir(dir),
+      readTree: (root, options) => helix.read_tree(root, options),
+      readFile: (path) => helix.read_file(path),
+      writeFile: (path, content) => helix.write_file(path, content),
+      mkdir: (path) => helix.mkdir_async(path),
+      writePluginFile: (rel, content) => helix.write_plugin_file(rel, content),
+      copyPluginFile: (src, rel) => helix.copy_plugin_file(src, rel),
+      removePluginFile: (rel) => helix.remove_plugin_file(rel),
+    },
+    process: {
+      run: (cmd) => helix.run(cmd),
+      runAsync: (cmd) => helix.run_async(cmd),
+      spawn: (options) => helix.spawn(options),
+    },
+    openTerminal(options) {
+      return helix.open_terminal(options);
+    },
+    termList() {
+      return helix.term_list ? helix.term_list() : [];
+    },
+    termClose(id) {
+      if (helix.term_close) helix.term_close(id);
+    },
+    termSave(id, path) {
+      if (helix.term_save) helix.term_save(id, path);
+    },
+    setTerminalMode(id, mode) {
+      if (helix.set_terminal_mode) helix.set_terminal_mode(id, mode);
+    },
+    openSurface(key, options) {
+      const def = surfaces[key];
+      if (!def) throw new Error("definePlugin(" + spec.name + "): unknown surface '" + key + "'");
+      const opts = Object.assign({}, def.options || {}, options || {});
+      const instanceState = opts.state !== undefined ? opts.state : plugin.state;
+      delete opts.state;
+      let id = null;
+      const render = (focus, ctx) =>
+        _sdkToEl(
+          def.render(instanceState, plugin, {
+            focus: focus,
+            width: ctx && ctx.width,
+            height: ctx && ctx.height,
+          }),
+          plugin,
+          instanceState,
+        );
+      const onKey = (key) => {
+        const out = def.onInput ? def.onInput(key, instanceState, plugin) : "pass";
+        if (out && typeof out === "object") {
+          if (out.effects) plugin.runEffects(out.effects);
+          const outcome = out.outcome || "pass";
+          return outcome === "pass" ? "ignore" : outcome;
+        }
+        if (typeof out === "string") return out === "pass" ? "ignore" : out;
+        return "ignore";
+      };
+      const onClose = () => {
+        if (plugin.handles[key] && plugin.handles[key].id === id) {
+          delete plugin.handles[key];
+        }
+        if (id !== null) delete plugin._handlesById[id];
+        if (typeof def.onClose === "function") {
+          const effects = def.onClose(instanceState, plugin);
+          if (effects) plugin.runEffects(effects);
+        }
+      };
+      const callbacks = Object.assign({}, opts, { render, onKey, onClose });
+      const kind = def.kind || "panel";
+      id = kind === "popup" ? helix.open_popup(callbacks) : helix.open_panel(callbacks);
+      plugin.handles[key] = { id: id, kind: kind };
+      plugin._handlesById[id] = { id: id, kind: kind, key: key };
+      return id;
+    },
+    closeSurface(keyOrId) {
+      const handle =
+        typeof keyOrId === "number"
+          ? plugin._handlesById[keyOrId]
+          : keyOrId
+            ? plugin.handles[keyOrId]
+            : null;
+      if (!handle) return;
+      if (plugin.handles[handle.key || keyOrId]) {
+        if (plugin.handles[handle.key || keyOrId].id === handle.id) {
+          delete plugin.handles[handle.key || keyOrId];
+        }
+      }
+      delete plugin._handlesById[handle.id];
+      if (handle.kind === "popup") {
+        if (helix.close_popup) helix.close_popup(handle.id);
+      } else if (helix.close_panel) {
+        helix.close_panel(handle.id);
+      }
+    },
+    prompt(opts) {
+      let value = opts && opts.value != null ? String(opts.value) : "";
+      let popupId = null;
+      let finished = false;
+      const finish = (submitted) => {
+        if (finished) return;
+        finished = true;
+        const current = popupId;
+        popupId = null;
+        if (current != null && helix.close_popup) helix.close_popup(current);
+        const callback = submitted ? opts && opts.onSubmit : opts && opts.onCancel;
+        if (typeof callback === "function") {
+          const effects = callback(value, plugin.state, plugin);
+          if (effects) plugin.runEffects(effects);
+        }
+      };
+      const width = opts && opts.width ? opts.width : 60;
+      popupId = helix.open_popup({
+        width: width,
+        height: 3,
+        position: "center",
+        render: () =>
+          helix.el("col", [
+            helix.el("text", String((opts && opts.title) || "Input"), { style: "ui.virtual" }),
+            helix.el("input", {
+              id: "prompt-input",
+              value: value,
+              onChange: (v) => {
+                value = String(v);
+              },
+              onKey: (k) => {
+                if (k === "Enter") finish(true);
+                else if (k === "Esc") finish(false);
+              },
+            }),
+          ]),
+        onKey: (key) => {
+          const nm = key && key.name !== undefined ? String(key.name) : String(key);
+          if (nm === "Enter") {
+            finish(true);
+            return "close";
+          }
+          if (nm === "Esc" || nm === "C-c") {
+            finish(false);
+            return "close";
+          }
+          return "handled";
+        },
+        onClose: () => {
+          popupId = null;
+          if (!finished) finish(false);
+        },
+      });
+      return popupId;
+    },
+    confirm(opts) {
+      let popupId = null;
+      let finished = false;
+      const finish = (accepted) => {
+        if (finished) return;
+        finished = true;
+        const current = popupId;
+        popupId = null;
+        if (current != null && helix.close_popup) helix.close_popup(current);
+        const callback = accepted
+          ? opts && opts.onConfirm
+          : opts && opts.onCancel;
+        if (typeof callback === "function") {
+          const effects = callback(plugin.state, plugin);
+          if (effects) plugin.runEffects(effects);
+        }
+      };
+      const message = String((opts && (opts.message || opts.title)) || "Confirm?");
+      popupId = helix.open_popup({
+        width: (opts && opts.width) || 50,
+        height: 3,
+        position: "center",
+        render: () => [message, "y 确认 · n/Esc 取消"],
+        onKey: (key) => {
+          const nm = key && key.name !== undefined ? String(key.name) : String(key);
+          if (nm === "y" || nm === "Y" || nm === "Enter") {
+            finish(true);
+            return "close";
+          }
+          if (nm === "n" || nm === "N" || nm === "Esc" || nm === "C-c") {
+            finish(false);
+            return "close";
+          }
+          return "handled";
+        },
+        onClose: () => {
+          popupId = null;
+          if (!finished) finish(false);
+        },
+      });
+      return popupId;
+    },
+    runEffects(effects) {
+      const list = Array.isArray(effects) ? effects : [effects];
+      for (const effect of list) {
+        if (!effect) continue;
+        switch (effect.type) {
+          case "echo":
+            helix.echo(String(effect.text ?? ""));
+            break;
+          case "open_file": {
+            const opts = { row: effect.row, col: effect.col };
+            if (effect.scratch) opts.scratch = true;
+            helix.open_file(String(effect.path), opts);
+            break;
+          }
+          case "runtime_file": {
+            const path = helix.runtime_path(String(effect.name));
+            if (!path) {
+              helix.echo(effect.missing || ("找不到 runtime/" + effect.name));
+              break;
+            }
+            helix.open_file(path, { scratch: effect.scratch !== false });
+            break;
+          }
+          case "run_command":
+            if (effect.native) {
+              helix.cmd(String(effect.name), effect.args);
+            } else {
+              helix.run_command(String(effect.name), effect.ctx);
+            }
+            break;
+          case "open_surface":
+            plugin.openSurface(String(effect.key), effect.options);
+            break;
+          case "close_surface":
+            plugin.closeSurface(effect.key);
+            break;
+          case "log":
+            helix.log(effect.level || "info", String(effect.text ?? ""));
+            break;
+          default:
+            throw new Error("definePlugin: unknown effect type " + effect.type);
+        }
+      }
+    },
+  };
+  if (spec.settings && typeof helix.define_config === "function") {
+    helix.define_config(spec.name, spec.settings);
+  }
+  const commands = spec.commands || {};
+  for (const name of Object.keys(commands)) {
+    const entry = commands[name];
+    const run = typeof entry === "function" ? entry : entry && entry.run;
+    const doc = typeof entry === "object" && entry ? entry.doc : undefined;
+    if (typeof run !== "function") throw new Error("definePlugin: command '" + name + "' has no run");
+    helix.register_command(
+      name,
+      (ctx) => {
+        const effects = run(plugin.state, ctx, plugin);
+        if (effects) plugin.runEffects(effects);
+      },
+      doc,
+    );
+  }
+  const events = spec.events || {};
+  for (const name of Object.keys(events)) {
+    const run = events[name];
+    helix.on(name, (...args) => {
+      const effects = run(plugin.state, ...args);
+      if (effects) plugin.runEffects(effects);
+    });
+  }
+  for (const provider of spec.contentProviders || []) {
+    if (helix.content && helix.content.register_provider) {
+      helix.content.register_provider(Object.assign({}, provider));
+    }
+  }
+  for (const [scopeName, scopeSpec] of Object.entries(spec.keymapScopes || {})) {
+    if (helix.keymap && helix.keymap.scope) {
+      helix.keymap.scope(scopeName, scopeSpec);
+    }
+  }
+  if (spec.onUnload || spec.permissions || spec.deps) {
+    if (typeof helix.plugin === "function") {
+      const meta = {};
+      if (spec.onUnload) meta.onUnload = spec.onUnload;
+      if (spec.permissions) meta.permissions = spec.permissions;
+      if (spec.deps) meta.deps = spec.deps;
+      helix.plugin(spec.name, meta);
+    }
+  }
+  if (spec.exports && typeof helix.export === "function") {
+    helix.export(spec.exports);
+  }
+  return plugin;
+}

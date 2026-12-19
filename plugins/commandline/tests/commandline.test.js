@@ -50,6 +50,35 @@ global.helix = {
   },
 };
 
+global.definePlugin = (spec) => {
+  if (spec.settings) global.helix.define_config(spec.name, spec.settings);
+  if (spec.onUnload || spec.permissions || spec.deps) {
+    global.helix.plugin(spec.name, {
+      onUnload: spec.onUnload,
+      permissions: spec.permissions,
+      deps: spec.deps,
+    });
+  }
+  return {
+    state: spec.state || {},
+    config: () => (global.helix.get_config ? global.helix.get_config(spec.name) : {}) || {},
+    textWidth: (s) =>
+      global.helix.text && global.helix.text.width ? global.helix.text.width(s) : String(s).length,
+    textTruncate: (s, w) =>
+      global.helix.text && global.helix.text.truncate
+        ? global.helix.text.truncate(s, w)
+        : String(s).slice(0, w),
+    setPromptRender: (fn) => global.helix.set_prompt_render(fn),
+    draw: {
+      rect: (...args) => global.helix.draw.rect(...args),
+      fill: (...args) => global.helix.draw.fill(...args),
+      text: (...args) => global.helix.draw.text(...args),
+      hline: (...args) => global.helix.draw.hline(...args),
+      done: () => global.helix.draw.done(),
+    },
+  };
+};
+
 require('../plugin.js');
 
 function render(overrides) {

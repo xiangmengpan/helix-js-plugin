@@ -369,7 +369,6 @@ pub struct Config {
     ///
     /// 关掉后仍会 `ensure_debug_perspective`（保持调试布局就绪），但不抢当前工作区；
     /// 用户可随时 `space G w` / `:debug-workspace debug` 手动进入。
-    pub debug_switch_on_stop: bool,
     /// `layout-change` 事件的投递时机(D-2 收尾的可选开关)。
     ///
     /// * `false`(默认)= **逐点发**:每个变更点当场发一条,处理器看到的是**该变更点当时**
@@ -761,6 +760,7 @@ impl Default for StatusLineConfig {
                 E::FileName,
                 E::ReadOnlyIndicator,
                 E::FileModificationIndicator,
+                E::Debug,
             ],
             center: vec![],
             right: vec![
@@ -870,6 +870,9 @@ pub enum StatusLineElement {
 
     /// Indicator for when code actions are available
     CodeActionHint,
+
+    /// Active debug session status (`DBG ...`).
+    Debug,
 }
 
 // Cursor shape is read and used on every rendered frame and so needs
@@ -1339,7 +1342,6 @@ impl Default for Config {
             preview_completion_insert: true,
             completion_trigger_len: 2,
             auto_info: true,
-            debug_switch_on_stop: true,
             js_layout_change_batch: false,
             focus_scope: FocusScope::default(),
             fold_method: FoldMethod::default(),
@@ -1405,10 +1407,21 @@ impl Default for SearchConfig {
 /// `Breakpoint` 两张表搞出了"谁推 setBreakpoints / 谁回填 verified"的两处真相。
 pub use helix_dap::breakpoints::Breakpoint;
 
+/// 核心持有的调试输出行（事件与构建输出都写入这里，供只读 Output buffer 渲染）。
+#[derive(Debug, Clone)]
+pub struct DebugOutputLine {
+    /// 对外会话 id（构建输出为 0）。
+    pub session: u64,
+    pub category: String,
+    pub text: String,
+}
+
+pub const DEBUG_OUTPUT_CAP: usize = 4096;
+
 /// 待 UI 处理的 DAP `runInTerminal` 反向请求。
 ///
 /// `Editor` 不依赖 helix-js / compositor，不能自己起 pty；这里只排队，由
-/// `application.rs::pump_term_events` 交给插件（dapui）或外部终端兜底。
+/// `application.rs::pump_term_events` 交给外部终端兜底。
 #[derive(Debug, Clone)]
 pub struct DapTerminalRequest {
     /// 对插件可见的会话 id（`debug_adapters.public_id`）。
@@ -1418,8 +1431,7 @@ pub struct DapTerminalRequest {
     pub request_seq: u64,
     pub command: String,
     pub arguments: dap::requests::RunInTerminalArguments,
-    /// launch 配置里的 `console`。`externalTerminal` 时由外部终端 provider 处理，
-    /// 其余值交给 dapui 内嵌 pty。
+    /// launch 配置里的 `console`。
     pub console: Option<String>,
 }
 
@@ -1442,8 +1454,9 @@ pub enum DapIntent {
     },
     /// 切换当前线程：拉栈帧 + 跳第一个帧
     SwitchThread(helix_dap::ThreadId),
-    /// 变量视图：拉 scopes + variables 后开弹层
-    Variables { frame_id: usize },
+    /// 变量视图：拉 scopes + variables 后渲染只读 scratch buffer。
+    /// `focus = true` 打开/聚焦；`false` 只刷新已打开的 buffer。
+    Variables { frame_id: usize, focus: bool },
     /// 发 `launch`/`attach`（在客户端插入注册表**之后**；debugpy 要等 configurationDone）
     StartRequest {
         request: String,
@@ -1466,11 +1479,14 @@ pub struct Editor {
     pub debug_opened_docs: std::collections::HashSet<DocumentId>,
     /// 会话**开始时**已经开着的文档。这些永远不自动关（用户自己的文件）。
     pub debug_docs_before: std::collections::HashSet<DocumentId>,
-    /// 当前焦点是否在 dapui 面板（tree / bottom）。
-    ///
-    /// `Compositor` 在每次按键分发前和每帧渲染时刷新。暂停时的调试单键只在这个焦点下
-    /// 生效：编辑器聚焦时完全不抢 Helix 的 `n/c/p/r/...`，用全局 F 键或 `space G` 菜单。
-    pub debug_panel_focus: bool,
+    /// 调试输出日志（核心状态；`:debug-output` 渲染它）。
+    pub debug_output: Vec<DebugOutputLine>,
+    /// watch 表达式（核心状态；`:debug-variables` 的 Watches 区渲染它）。
+    pub debug_watches: Vec<String>,
+    /// 调试只读 scratch buffer 文档 id（键：output/variables/disassembly/memory/exceptions）。
+    pub debug_views: HashMap<String, DocumentId>,
+    /// 当前变量/监视 buffer 文档 id（停止事件据此决定是否刷新）。
+    pub debug_variables_doc: Option<DocumentId>,
     /// `:debug-log` 用的那个临时 buffer（**复用**，不然每敲一次就多一个无名 buffer）。
     pub debug_log_doc: Option<DocumentId>,
     /// `:debug-source` 用的临时 buffer（复用：adapter 源码每次覆盖同一个窗口）。
@@ -1529,9 +1545,6 @@ pub struct Editor {
     pub pending_dap_events: Vec<(String, String)>,
     /// 待 UI 处理的 `runInTerminal`（见 [`DapTerminalRequest`]）。
     pub dap_terminal_requests: Vec<DapTerminalRequest>,
-    /// 已发给 dapui、等待插件回复的 `(会话 id, request_seq)` → `(deadline, 请求)`。
-    /// 超时未回复时走外部终端兜底，避免插件没装/旧版时 adapter 等到 20s cancel。
-    pub dap_terminal_pending: HashMap<(u64, u64), (std::time::Instant, DapTerminalRequest)>,
     pub breakpoints: helix_dap::breakpoints::BreakpointStore,
 
     pub syn_loader: Arc<ArcSwap<syntax::Loader>>,
@@ -1676,7 +1689,10 @@ impl Editor {
             debug_temp_breakpoint: None,
             debug_opened_docs: Default::default(),
             debug_docs_before: Default::default(),
-            debug_panel_focus: false,
+            debug_output: Vec::new(),
+            debug_watches: Vec::new(),
+            debug_views: HashMap::new(),
+            debug_variables_doc: None,
             debug_log_doc: None,
             debug_source_doc: None,
             debug_help_doc: None,
@@ -1704,7 +1720,6 @@ impl Editor {
             dap_intents: Vec::new(),
             pending_dap_events: Vec::new(),
             dap_terminal_requests: Vec::new(),
-            dap_terminal_pending: HashMap::new(),
             syn_loader,
             theme_loader,
             last_theme: None,
@@ -1843,7 +1858,7 @@ impl Editor {
     /// 清状态消息 —— 但**不打断刚设置的那条**。
     ///
     /// 为什么：`application.rs` 在 **LSP 进度结束**时无条件调这个。clangd 这类服务器
-    /// 每秒都在结束/开始进度 ⇒ 用户或插件（arsenal/dapui）刚 echo 的提示会在 ~1s 内被
+    /// 每秒都在结束/开始进度 ⇒ 用户或插件（arsenal 等）刚 echo 的提示会在 ~1s 内被
     /// 抹掉，看起来就是"按了没反应/什么都不提示"（实测 `:echo` 也活不过 1.5s）。
     /// 这里给一个**最短展示时长**：新消息在 2s 内免疫清理；更老的照旧清掉
     /// （进度收尾那条语义不变）。
@@ -2408,12 +2423,16 @@ impl Editor {
             .unwrap_or(false)
     }
 
-    /// 调试单键是否生效：暂停 **且** 焦点在 dapui 面板里。
-    ///
-    /// 焦点在编辑器时返回 `false` ⇒ `n/s/o/c/p/r/...` 全部按 Helix 原义执行，
-    /// 不再出现"半调试、半编辑"的割裂状态。全局键（F5/F9/F10/F11）不受影响。
-    pub fn debug_keys_active(&self) -> bool {
-        self.debug_panel_focus && self.is_debug_paused()
+    /// 把一条输出追加进核心日志（超上限丢最旧）。
+    pub fn push_debug_output(&mut self, session: u64, category: &str, text: &str) {
+        if self.debug_output.len() == DEBUG_OUTPUT_CAP {
+            self.debug_output.remove(0);
+        }
+        self.debug_output.push(DebugOutputLine {
+            session,
+            category: category.to_string(),
+            text: text.to_string(),
+        });
     }
 
     pub fn new_file(&mut self, action: Action) -> DocumentId {

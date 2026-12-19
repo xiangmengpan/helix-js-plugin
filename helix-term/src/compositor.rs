@@ -464,16 +464,8 @@ pub struct Compositor {
     /// 批量模式下的待发意图(每项 = 一次 `sync_layout_cache`;`None` = 该次没标种类)。
     /// 逐点模式下**恒为空**。
     pending_layout_changes: Vec<Option<&'static str>>,
-    /// 上一帧的"调试是否暂停"（用于"暂停瞬间弹一次 Debug 键位提示"）
-    last_debug_paused: bool,
-    /// 上一次暂停期间的 dapui 焦点（焦点切换时刷新调试键提示）
-    last_debug_panel_focus: Option<bool>,
     /// 上一次已通知的内容；focus 变化时触发 on_blur/on_focus 与事件
     last_focused_content: Option<crate::ui::content::ContentId>,
-    /// 当前 active 的 workspace（user / debug）
-    active_workspace: WorkspaceKind,
-    /// 另一个 workspace（只有调试期间存在）
-    inactive_workspace: Option<StoredWorkspace>,
     /// 缓存上一帧构建的统一场景（overlay/layout/focus/mode 的只读视图）。
     scene_cache: std::cell::RefCell<Option<(SceneCacheKey, std::rc::Rc<helix_view::scene::Scene>)>>,
     /// 布局/overlay/focus/模式变更后置脏，查询或下一帧重新构建。
@@ -485,28 +477,6 @@ struct SceneCacheKey {
     area: Rect,
     debug_paused: bool,
     terminal_insert: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum WorkspaceKind {
-    User,
-    Debug,
-}
-
-/// 暂存的一个 workspace。
-struct StoredWorkspace {
-    kind: WorkspaceKind,
-    tree: crate::ui::layout::LayoutTree,
-    /// 该 workspace 的主编辑器（未认领 view）状态
-    view: Option<SavedEditorView>,
-}
-
-#[derive(Clone)]
-struct SavedEditorView {
-    id: helix_view::ViewId,
-    view: helix_view::view::View,
-    selection: helix_core::Selection,
-    offset: helix_view::view::ViewPosition,
 }
 
 /// 状态栏是否按“聚焦”样式渲染。
@@ -530,15 +500,11 @@ impl Compositor {
             pane_prefix: PanePrefix::None,
             pane_labels: None,
             tree_area: area,
-            last_debug_paused: false,
-            last_debug_panel_focus: None,
             last_focused_content: None,
             tabbar_diff: Default::default(),
             layout_change_stash: None,
             layout_change_batch: false,
             pending_layout_changes: Vec::new(),
-            active_workspace: WorkspaceKind::User,
-            inactive_workspace: None,
             scene_cache: std::cell::RefCell::new(None),
             scene_dirty: std::cell::Cell::new(true),
         }
@@ -766,20 +732,6 @@ impl Compositor {
             self.sync_layout_cache(js);
             return true;
         }
-
-        // 面板在 inactive 的 debug 工作区：直接在那棵树里摘掉，不要把用户切过去。
-        if let Some(other) = self.inactive_workspace.as_mut() {
-            if other.kind == WorkspaceKind::Debug {
-                if let Some(leaf) = other.tree.find_leaf_id::<PluginPanel>(|p| p.id() == id) {
-                    if other.tree.is_rail(leaf) {
-                        other.tree.take_rail();
-                    } else {
-                        other.tree.remove(leaf);
-                    }
-                    return true;
-                }
-            }
-        }
         false
     }
 
@@ -827,9 +779,6 @@ impl Compositor {
     pub fn handle_event(&mut self, event: &Event, cx: &mut Context) -> bool {
         // 投递模式从配置刷新:键盘路径可能在下一帧之前就改布局(批量模式下要按最新开关排队)
         self.refresh_layout_change_batch(cx);
-        // 调试单键只在 dapui 面板聚焦时生效：每次按键前同步一次焦点，
-        // 这样编辑器聚焦时 `n/c/p/r` 不会被调试层抢走。
-        self.sync_debug_panel_focus(cx);
         self.refresh_layer_metadata();
         // Overlay dispatch classification comes from the unified Scene snapshot.
         let scene = self.cached_scene_query();
@@ -1124,8 +1073,6 @@ impl Compositor {
         // 投递模式从配置刷新(热重载即时生效);批量模式下这里就是**边界**:
         // 本帧之前攒下的 layout-change 全部发出(处理器看到的是最终布局)。
         self.refresh_layout_change_batch(cx);
-        // 渲染期也要同步：焦点切换后下一帧的 Debug 提示才知道该显示完整表还是只显示 F 键。
-        self.sync_debug_panel_focus(cx);
         self.refresh_layer_metadata();
         self.flush_layout_change(cx.js.as_deref_mut());
         let scene = self.cached_scene_query();
@@ -1191,27 +1138,6 @@ impl Compositor {
                 None => self.sync_panes_cache(None),
             }
         }
-        // 调试层进入的**边沿**：暂停那一刻弹一次 Debug 键位提示（层有了、提示也要有）。
-        // 退出时不弹（避免"继续之后屏幕闪一下"）。
-        {
-            let paused = cx.editor.is_debug_paused();
-            let dapui_focused = cx.editor.debug_panel_focus;
-            if paused && !self.last_debug_paused {
-                self.pane_mode_hint(self.pane_mode, cx);
-            } else if !paused && self.last_debug_paused {
-                // 继续执行 ⇒ 收起提示（否则那行 Debug 表会一直挂在屏幕上）
-                if self.pane_mode == PaneMode::Normal {
-                    cx.editor.autoinfo = None;
-                }
-            } else if paused && self.last_debug_panel_focus != Some(dapui_focused) {
-                // 暂停期间切换焦点：编辑器 ↔ dapui 的键位提示不同（全局 F 键 vs 完整表），
-                // 焦点一变就刷新，避免提示和实际按键对不上。
-                self.pane_mode_hint(self.pane_mode, cx);
-            }
-            self.last_debug_paused = paused;
-            self.last_debug_panel_focus = if paused { Some(dapui_focused) } else { None };
-        }
-
         // 全局状态栏：永远屏幕最底 1 行
         let statusline_area = area.clip_top(area.height.saturating_sub(1)).clip_bottom(1);
         let spinners = crate::ui::ProgressSpinners::default();
@@ -1284,15 +1210,6 @@ impl Compositor {
 
     pub fn top_plugin_scope(&self) -> Option<String> {
         self.cached_scene_query().top_plugin_scope()
-    }
-
-    /// 把"当前焦点是否在 dapui 面板"同步给 `Editor`。
-    ///
-    /// 暂停时的调试单键（`n/s/o/c/...`）只在 dapui tree/bottom 聚焦时生效；
-    /// 编辑器聚焦时保持 100% Helix 键位。见 `Editor::debug_keys_active`。
-    fn sync_debug_panel_focus(&mut self, cx: &mut Context) {
-        let focused = crate::input_router::is_dapui_scope(self.top_plugin_scope().as_deref());
-        cx.editor.debug_panel_focus = focused;
     }
 
     /// 活动窗口类型与路径(状态栏窗口图标用):editor/buffer 带文件路径,terminal/panel 无。
@@ -1471,28 +1388,10 @@ impl Compositor {
         panel_id: u64,
         apply: impl FnOnce(&mut crate::ui::plugin_panel::PluginPanel) -> R,
     ) -> Option<R> {
-        let mut apply = Some(apply);
-        let found = self.with_find_where_mut::<crate::ui::plugin_panel::PluginPanel, R>(
+        self.with_find_where_mut::<crate::ui::plugin_panel::PluginPanel, R>(
             |panel| panel.id() == panel_id,
-            |panel| {
-                let apply = apply.take().expect("once");
-                apply(panel)
-            },
-        );
-        if found.is_some() {
-            return found;
-        }
-        let apply = apply.take()?;
-        let workspace = self
-            .inactive_workspace
-            .as_mut()
-            .filter(|workspace| workspace.kind == WorkspaceKind::Debug)?;
-        let panel = workspace
-            .tree
-            .find_component_where::<crate::ui::plugin_panel::PluginPanel>(|panel| {
-                panel.id() == panel_id
-            })?;
-        Some(apply(panel))
+            apply,
+        )
     }
 
     /// Route a key to a proxy-mode popup/panel surface by id (declarative UI routing).
@@ -1579,28 +1478,10 @@ impl Compositor {
         view_id: u64,
         apply: impl FnOnce(&mut crate::ui::plugin_panel::PluginPanel) -> R,
     ) -> Option<R> {
-        let mut apply = Some(apply);
-        let found = self.with_find_where_mut::<crate::ui::plugin_panel::PluginPanel, R>(
+        self.with_find_where_mut::<crate::ui::plugin_panel::PluginPanel, R>(
             |panel| panel.has_terminal(view_id),
-            |panel| {
-                let apply = apply.take().expect("once");
-                apply(panel)
-            },
-        );
-        if found.is_some() {
-            return found;
-        }
-        let apply = apply.take()?;
-        let workspace = self
-            .inactive_workspace
-            .as_mut()
-            .filter(|workspace| workspace.kind == WorkspaceKind::Debug)?;
-        let panel = workspace
-            .tree
-            .find_component_where::<crate::ui::plugin_panel::PluginPanel>(|panel| {
-                panel.has_terminal(view_id)
-            })?;
-        Some(apply(panel))
+            apply,
+        )
     }
 
     /// Apply a mutation to the terminal for `view_id` (leaf terminal or panel-embedded).
@@ -1649,326 +1530,6 @@ impl Compositor {
     /// 设置主编辑器（布局树的 id=0 叶子；替换原来的 push EditorView）
     pub fn set_main_editor(&mut self, component: Box<dyn Component>) {
         self.main_tree.set_editor(component);
-    }
-
-    /// 是否已经存在调试工作区（active 或 inactive 任一为 Debug）。
-    pub fn has_debug_workspace(&self) -> bool {
-        self.active_workspace == WorkspaceKind::Debug
-            || self
-                .inactive_workspace
-                .as_ref()
-                .is_some_and(|w| w.kind == WorkspaceKind::Debug)
-    }
-
-    /// 工作区切换/创建/销毁后通知插件（dapui 据此应用/暂停调试布局）。
-    fn emit_workspace_change(&self, editor: &mut Editor) {
-        editor.emit_dap_event(
-            "workspace-change",
-            serde_json::json!({
-                "active": match self.active_workspace {
-                    WorkspaceKind::User => "user",
-                    WorkspaceKind::Debug => "debug",
-                },
-                "debug_exists": self.has_debug_workspace(),
-            }),
-        );
-    }
-
-    /// 捕获 active 树的**规范 view**（未被 BufferLeaf 认领的那个）的文档/光标/滚动。
-    fn capture_canonical_view(&self, editor: &Editor) -> Option<SavedEditorView> {
-        let claimed = self.main_tree.claimed_view_ids();
-        let id = editor
-            .views
-            .views()
-            .find(|(view, _)| !claimed.contains(&view.id))
-            .map(|(view, _)| view.id)?;
-        let view = editor.views.try_get(id)?.clone();
-        let doc = editor.document(view.doc)?;
-        Some(SavedEditorView {
-            id,
-            view,
-            selection: doc.selection(id).clone(),
-            offset: doc.view_offset(id),
-        })
-    }
-
-    /// 把某个 workspace 的规范 view 写回共享的 view id；不在这里设 focus。
-    fn restore_canonical_view(editor: &mut Editor, saved: Option<SavedEditorView>) {
-        let Some(saved) = saved else {
-            return;
-        };
-        if !editor.views.contains(saved.id) {
-            return;
-        }
-        let doc_id = saved.view.doc;
-        if !editor.documents.contains_key(&doc_id) {
-            return;
-        }
-        *editor.views.get_mut(saved.id) = saved.view;
-        if let Some(doc) = editor.document_mut(doc_id) {
-            doc.set_selection(saved.id, saved.selection);
-            doc.set_view_offset(saved.id, saved.offset);
-        }
-    }
-
-    /// 进入调试工作区：新建一棵 debug tree，把 user tree 原样存进 inactive。
-    ///
-    /// **会话级**：只在有调试会话时创建一次；`continue` 不切换、不重建。
-    pub fn ensure_debug_perspective(
-        &mut self,
-        editor: &mut Editor,
-        mut js: Option<&mut helix_js::host::JsHost>,
-    ) {
-        if self.has_debug_workspace() || !editor.debug_adapters.has_sessions() {
-            return;
-        }
-
-        // 进入前先把当前树里的 stale BufferLeaf 清掉，再退出 Insert：
-        // 否则自动切到 debug 后继续输入会写进调试源码。
-        self.prune_stale_buffer_contents(editor, js.as_deref_mut());
-        editor.enter_normal_mode();
-
-        let Some(user_view) = self.capture_canonical_view(editor) else {
-            return;
-        };
-
-        // 用户可能在启动调试前就手动开着 dapui 面板：先关掉，让插件在首次 stop 时
-        // 按调试布局重新打开；否则旧面板留在 user tree 里，`T.panel_id` 会指错树。
-        self.close_panels_owned_by("dapui", editor, js.as_deref_mut());
-
-        let Some(editor_component) = self.main_tree.take_editor() else {
-            return;
-        };
-        let mut debug_tree = crate::ui::layout::LayoutTree::default();
-        debug_tree.set_editor(editor_component);
-        let user_tree = std::mem::replace(&mut self.main_tree, debug_tree);
-        let external = user_tree.intrinsic_claimed_view_ids();
-        self.main_tree.set_external_claimed(external);
-        self.inactive_workspace = Some(StoredWorkspace {
-            kind: WorkspaceKind::User,
-            tree: user_tree,
-            view: Some(user_view),
-        });
-        self.active_workspace = WorkspaceKind::Debug;
-        // 旧标签/前缀指向 user tree 的叶子 ⇒ 直接作废。
-        self.pane_labels = None;
-        self.pane_prefix = PanePrefix::None;
-        self.sync_editor_focus(editor);
-        self.sync_layout_cache(js);
-        self.emit_workspace_change(editor);
-    }
-
-    /// 切到原工作区。没有调试工作区时返回 false。
-    pub fn switch_to_user(
-        &mut self,
-        editor: &mut Editor,
-        js: Option<&mut helix_js::host::JsHost>,
-    ) -> bool {
-        self.switch_workspace(editor, WorkspaceKind::User, js)
-    }
-
-    /// 切到调试工作区。没有调试工作区时返回 false。
-    pub fn switch_to_debug(
-        &mut self,
-        editor: &mut Editor,
-        js: Option<&mut helix_js::host::JsHost>,
-    ) -> bool {
-        self.switch_workspace(editor, WorkspaceKind::Debug, js)
-    }
-
-    /// user ⇄ debug 切换；没有调试工作区时返回 false。
-    pub fn toggle_debug_workspace(
-        &mut self,
-        editor: &mut Editor,
-        js: Option<&mut helix_js::host::JsHost>,
-    ) -> bool {
-        if !self.has_debug_workspace() {
-            return false;
-        }
-        let target = match self.active_workspace {
-            WorkspaceKind::User => WorkspaceKind::Debug,
-            WorkspaceKind::Debug => WorkspaceKind::User,
-        };
-        self.switch_workspace(editor, target, js)
-    }
-
-    fn switch_workspace(
-        &mut self,
-        editor: &mut Editor,
-        target: WorkspaceKind,
-        mut js: Option<&mut helix_js::host::JsHost>,
-    ) -> bool {
-        if self.active_workspace == target {
-            return true;
-        }
-        let Some(mut other) = self.inactive_workspace.take() else {
-            return false;
-        };
-        if other.kind != target {
-            self.inactive_workspace = Some(other);
-            return false;
-        }
-
-        // 当前树可能有在其他工作区被 `:bc` 关掉后留下的 stale BufferLeaf；
-        // 先清掉再捕获，避免把 dead view 的 focus/selection 存进快照。
-        self.prune_stale_buffer_contents(editor, js.as_deref_mut());
-        // 切工作区等于换“当前编辑器”：和 `Editor::focus` 一样退出 Insert，
-        // 否则自动切回 debug 后继续输入会写进调试源码。
-        editor.enter_normal_mode();
-
-        let Some(leaving_view) = self.capture_canonical_view(editor) else {
-            self.inactive_workspace = Some(other);
-            return false;
-        };
-        let Some(editor_component) = self.main_tree.take_editor() else {
-            self.inactive_workspace = Some(other);
-            return false;
-        };
-        let old_tree = std::mem::replace(&mut self.main_tree, other.tree);
-        self.main_tree.set_editor(editor_component);
-        Self::restore_canonical_view(editor, other.view.take());
-
-        // 新 active 不能把旧 active 的 BufferLeaf view 当未认领 view 再画一遍。
-        self.main_tree
-            .set_external_claimed(old_tree.intrinsic_claimed_view_ids());
-
-        self.inactive_workspace = Some(StoredWorkspace {
-            kind: self.active_workspace,
-            tree: old_tree,
-            view: Some(leaving_view),
-        });
-        self.active_workspace = target;
-        self.pane_labels = None;
-        self.pane_prefix = PanePrefix::None;
-        // 目标树也可能有 stale BufferLeaf（inactive 期间文档被关掉）。
-        self.prune_stale_buffer_contents(editor, js.as_deref_mut());
-        self.sync_editor_focus(editor);
-        self.sync_layout_cache(js);
-        self.emit_workspace_change(editor);
-        true
-    }
-
-    /// 最后一个会话结束：若人在调试工作区先切回 user，然后收掉 debug tree。
-    pub fn release_debug_perspective(
-        &mut self,
-        editor: &mut Editor,
-        mut js: Option<&mut helix_js::host::JsHost>,
-    ) {
-        if editor.debug_adapters.has_sessions() || !self.has_debug_workspace() {
-            return;
-        }
-
-        if self.active_workspace == WorkspaceKind::Debug
-            && !self.switch_workspace(editor, WorkspaceKind::User, js.as_deref_mut())
-        {
-            // 没有可切回的 user tree（异常状态）：不要丢掉当前树。
-            return;
-        }
-
-        let Some(debug) = self.inactive_workspace.take() else {
-            return;
-        };
-        if debug.kind != WorkspaceKind::Debug {
-            self.inactive_workspace = Some(debug);
-            return;
-        }
-
-        let mut tree = debug.tree;
-        self.close_workspace_leaves(&mut tree, editor, js.as_deref_mut());
-        drop(tree);
-        self.main_tree.clear_external_claimed();
-        self.sync_editor_focus(editor);
-        self.sync_layout_cache(js);
-        self.emit_workspace_change(editor);
-    }
-
-    /// 关闭指定插件属主的面板（用于进入调试前重置 dapui 的旧面板）。
-    fn close_panels_owned_by(
-        &mut self,
-        owner: &str,
-        editor: &mut Editor,
-        mut js: Option<&mut helix_js::host::JsHost>,
-    ) {
-        use crate::ui::plugin_panel::PluginPanel;
-        let leaves: Vec<u64> = self
-            .main_tree
-            .leaf_ids()
-            .into_iter()
-            .filter(|id| *id != 0)
-            .filter(|id| {
-                let Some(entry) = self.main_tree.content_entry_of(*id) else {
-                    return false;
-                };
-                entry.owner.as_deref() == Some(owner)
-                    || entry
-                        .component()
-                        .as_any()
-                        .downcast_ref::<PluginPanel>()
-                        .and_then(|panel| panel.scope())
-                        == Some(owner)
-            })
-            .collect();
-        for leaf in leaves {
-            if let Some(panel) = self
-                .main_tree
-                .component(leaf)
-                .and_then(|c| c.as_any().downcast_ref::<PluginPanel>())
-            {
-                if let Some(host) = js.as_deref() {
-                    helix_js::close_panel_state_in(host.state(), panel.id());
-                }
-            }
-            self.close_leaf_clean(editor, leaf, js.as_deref_mut());
-        }
-    }
-
-    /// 关闭任意 workspace 树里所有非主编辑器叶（面板先清 JS 状态，buffer 叶同步关 view）。
-    fn close_workspace_leaves(
-        &mut self,
-        tree: &mut crate::ui::layout::LayoutTree,
-        editor: &mut Editor,
-        js: Option<&mut helix_js::host::JsHost>,
-    ) {
-        use crate::ui::plugin_panel::PluginPanel;
-        let leaves: Vec<u64> = tree.leaf_ids().into_iter().filter(|id| *id != 0).collect();
-        for leaf in leaves {
-            if let Some(panel) = tree
-                .component(leaf)
-                .and_then(|c| c.as_any().downcast_ref::<PluginPanel>())
-            {
-                if let Some(host) = js.as_deref() {
-                    helix_js::close_panel_state_in(host.state(), panel.id());
-                }
-            }
-            if tree.is_rail(leaf) {
-                tree.take_rail();
-                continue;
-            }
-            if let Some(vid) = tree.view_id_of(leaf) {
-                let doc_id = editor
-                    .views
-                    .contains(vid)
-                    .then(|| editor.views.get(vid).doc);
-                tree.remove(leaf);
-                if editor.views.contains(vid) {
-                    editor.close(vid);
-                }
-                if let Some(doc_id) = doc_id {
-                    let orphan_scratch = editor
-                        .document(doc_id)
-                        .map(|d| !d.is_modified() && d.path().is_none())
-                        .unwrap_or(false)
-                        && !editor.views.views().any(|(v, _)| v.doc == doc_id);
-                    if orphan_scratch {
-                        let _ = editor.close_document(doc_id, false);
-                    }
-                }
-            } else {
-                tree.remove(leaf);
-            }
-        }
-        self.sync_editor_focus(editor);
-        self.sync_layout_cache(js);
     }
 
     /// 把活动叶子按方向切分，新叶子挂 component（new_first=false：右/下侧）；返回新叶子 id
@@ -3257,11 +2818,11 @@ impl Compositor {
         self.exit_pane_mode_on_plugin_focus(cx);
     }
 
-    /// Pane 模式落到插件面板（dapui/filetree）后自动退出。
+    /// Pane 模式落到插件面板后自动退出。
     ///
-    /// Pane 模式里 `n` 是 split、`j/k` 是窗口导航；如果用户用 `C-w l` 进了 dapui
+    /// Pane 模式里 `n` 是 split、`j/k` 是窗口导航；如果用户用 `C-w l` 进了插件面板
     /// 还留在 Pane，下一个 `n` 会被当成 split 并把焦点送回新 editor。退出后
-    /// dapui 的 `n/s/o` 才会生效。要再切面板，`C-w` 本身是 toggle，按一次即可。
+    /// 面板自己的键位才会生效。要再切面板，`C-w` 本身是 toggle，按一次即可。
     fn exit_pane_mode_on_plugin_focus(&mut self, cx: &mut Context) {
         if self.pane_mode == PaneMode::Pane && self.main_tree.active_leaf_scope().is_some() {
             self.set_pane_mode(PaneMode::Normal, cx);
@@ -3442,24 +3003,34 @@ impl Compositor {
             helix_js::cache_pane_mode(&st, &json);
             helix_js::emit_pane_mode_change_in(&st, title);
         }
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&json).unwrap_or_else(|_| serde_json::json!({}));
+        crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+            plugins.publish_pane_mode(snapshot, std::time::Duration::from_millis(500));
+            if plugins.has_event_handlers("pane-mode-change") {
+                let outcomes = plugins.dispatch_event(
+                    "pane-mode-change",
+                    title.to_string(),
+                    std::time::Duration::from_millis(500),
+                );
+                for (plugin, outcome) in outcomes {
+                    if let Err(error) = outcome {
+                        log::warn!(
+                            "protocol plugin '{plugin}' pane-mode-change failed: {:?}: {}",
+                            error.code,
+                            error.message
+                        );
+                    }
+                }
+            }
+        });
     }
 
     /// 键位提示（`input_router::hints()` 是唯一来源）：调试层优先，其次平级模式。
     /// 经 `keymap_hint` 可由 JS `set_keymap_hint` 接管，缺省用内置文本。
     fn pane_mode_hint(&mut self, mode: PaneMode, cx: &mut Context) {
         use helix_view::info::Info;
-        let debug = cx.editor.is_debug_paused();
-        let dapui_focused = cx.editor.debug_panel_focus;
-        // 暂停但焦点在编辑器：只提示全局 F 键；`n/s/o` 要聚焦 dapui 才生效，
-        // 不能在这里列出来让人以为"按了没反应"。
-        let hint = if mode == PaneMode::Normal && debug && !dapui_focused {
-            Some((
-                "Debug".to_string(),
-                crate::input_router::debug_global_hints(),
-            ))
-        } else {
-            crate::input_router::hints_with_prefix_en(mode, debug, self.pane_prefix)
-        };
+        let hint = crate::input_router::hints_with_prefix_en(mode, false, self.pane_prefix);
         let Some((title, owned)) = hint else {
             return;
         };
@@ -3476,9 +3047,9 @@ impl Compositor {
                 "bottom-left".to_string(),
             )
         };
-        let hinted = cx
-            .session_state()
-            .and_then(|st| helix_js::keymap_hint_in(&st, key, &owned));
+        let hint_state = cx.session_state();
+        let hinted =
+            crate::keymap::keymap_hint_for_pairs(cx.editor, hint_state.as_deref(), key, &owned);
         let (text, position) = match hinted {
             Some(helix_js::KeymapHint::Text { text, position }) => (text, position),
             Some(helix_js::KeymapHint::Hide) => return,
@@ -4115,16 +3686,7 @@ impl Compositor {
         self.invalidate_scene();
         self.sync_panes_cache(js.as_deref_mut());
         let dump = self.main_tree.dump();
-        let mut value = serde_json::to_value(&dump).unwrap_or_else(|_| serde_json::json!({}));
-        if let Some(obj) = value.as_object_mut() {
-            obj.insert(
-                "workspace".to_string(),
-                serde_json::json!(match self.active_workspace {
-                    WorkspaceKind::User => "user",
-                    WorkspaceKind::Debug => "debug",
-                }),
-            );
-        }
+        let value = serde_json::to_value(&dump).unwrap_or_else(|_| serde_json::json!({}));
         let json = value.to_string();
         let host_state = js.as_deref().map(|h| h.state_rc().clone());
         if let Some(st) = host_state.as_deref() {
@@ -4222,43 +3784,19 @@ impl Compositor {
         &mut self,
         editor: &mut Editor,
         panel_id: u64,
-        mut js: Option<&mut helix_js::host::JsHost>,
+        js: Option<&mut helix_js::host::JsHost>,
     ) -> bool {
         use crate::ui::plugin_panel::PluginPanel;
         if let Some(leaf_id) = self
             .main_tree
             .find_leaf_id::<PluginPanel>(|p| p.id() == panel_id)
         {
-            self.focus_leaf(leaf_id, js.as_deref_mut());
+            self.focus_leaf(leaf_id, js);
             self.sync_editor_focus(editor);
             return true;
         }
 
-        // 面板在另一个 workspace（典型：人在 user，dapui 想聚焦自己的树）：
-        // 自动切过去再聚焦。
-        let Some(other) = self.inactive_workspace.as_ref() else {
-            return false;
-        };
-        if other.kind != WorkspaceKind::Debug
-            || other
-                .tree
-                .find_leaf_id::<PluginPanel>(|p| p.id() == panel_id)
-                .is_none()
-        {
-            return false;
-        }
-        if !self.switch_workspace(editor, WorkspaceKind::Debug, js.as_deref_mut()) {
-            return false;
-        }
-        let Some(leaf_id) = self
-            .main_tree
-            .find_leaf_id::<PluginPanel>(|p| p.id() == panel_id)
-        else {
-            return false;
-        };
-        self.focus_leaf(leaf_id, js);
-        self.sync_editor_focus(editor);
-        true
+        false
     }
 
     pub fn focus_leaf(&mut self, id: u64, js: Option<&mut helix_js::host::JsHost>) {
@@ -4518,7 +4056,7 @@ mod scene_snapshot_tests {
         let base = comp.cached_scene(area, false, false);
         let debug = comp.cached_scene(area, true, false);
         assert!(!std::rc::Rc::ptr_eq(&base, &debug));
-        assert!(debug
+        assert!(!debug
             .modes
             .layers
             .iter()
@@ -4570,7 +4108,7 @@ mod scene_snapshot_tests {
             keep: false,
         }));
 
-        // Pre-render query (sync_debug_panel_focus) seeds a clean scene before
+        // Pre-render query seeds a clean scene before
         // LayoutTree::render fills leaf_rects.
         let _ = comp.top_plugin_scope();
         let pane_area = |comp: &Compositor| {
@@ -4758,35 +4296,5 @@ mod scene_snapshot_tests {
             }))
         );
         assert!(comp.route_ui_key(12345, &tab).is_none());
-    }
-
-    #[test]
-    fn panel_terminal_lookup_falls_back_to_inactive_debug_workspace() {
-        let mut comp = Compositor::new(Rect::new(0, 0, 80, 24));
-        let mut debug_tree = crate::ui::layout::LayoutTree::default();
-        debug_tree.set_editor(Box::new(DummyLayer {
-            id: Some("editor"),
-            scope: None,
-            keep: false,
-        }));
-        let mut panel =
-            crate::ui::PluginPanel::new(7, crate::ui::plugin_panel::PanelSide::Bottom, false);
-        panel.attach_terminal(crate::ui::PluginTerminal::new(42, 43, 80), 0);
-        debug_tree
-            .split_side(0, crate::ui::layout::SplitDir::H, false, Box::new(panel))
-            .expect("split debug tree");
-        comp.inactive_workspace = Some(StoredWorkspace {
-            kind: WorkspaceKind::Debug,
-            tree: debug_tree,
-            view: None,
-        });
-        assert_eq!(
-            comp.with_panel_with_terminal_mut(42, |panel| panel.has_terminal(42)),
-            Some(true)
-        );
-        assert_eq!(
-            comp.with_terminal_mut(42, |terminal| terminal.view_id()),
-            Some(42)
-        );
     }
 }
