@@ -1,6 +1,5 @@
 //! 光标/选区变化检测(插件 cursor-move / selection-change 事件的数据源)。
-//! 检测点:渲染帧。主代理在 render 里调用 `cursor_change`(帧级节流,见
-//! docs/superpowers/specs/2026-08-15-cursor-move-design.md)与 `selection_count`,
+//! 检测点:渲染帧。主代理在 render 里调用 `cursor_change`(帧级节流)与 `selection_count`,
 //! 变化后经 helix-js::cursor::emit_* 通知 JS。
 
 use helix_view::Editor;

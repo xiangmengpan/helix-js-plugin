@@ -216,26 +216,6 @@ impl Context<'_> {
             .is_some_and(|st| helix_js::emit_component_event(&st, id, kind, x, y))
     }
 
-    /// 终端按键钩子(`term-key`)
-    pub fn js_emit_term_key(
-        &mut self,
-        pty_id: u64,
-        code: &str,
-        shift: bool,
-        ctrl: bool,
-        alt: bool,
-    ) -> Option<helix_js::TermKeyDecision> {
-        self.session_state()
-            .and_then(|st| helix_js::emit_term_key(&st, pty_id, code, shift, ctrl, alt))
-    }
-
-    /// 终端显示模式通知(`term-mode-change`)
-    pub fn js_emit_term_mode(&mut self, pty_id: u64, mode: &str) {
-        if let Some(st) = self.session_state() {
-            helix_js::emit_term_mode_in(&st, pty_id, mode);
-        }
-    }
-
     /// 终端尺寸通知(`term-resize`)
     pub fn js_emit_term_resize(&mut self, pty_id: u64, rows: u16, cols: u16) {
         if let Some(st) = self.session_state() {
@@ -605,8 +585,8 @@ impl Compositor {
         self.cached_scene(self.render_area, false, false)
     }
 
-    fn refresh_scene_cache(&mut self, area: Rect, debug_paused: bool) {
-        let terminal_insert = self.terminal_passthrough();
+    fn refresh_scene_cache(&mut self, area: Rect, debug_paused: bool, mode: Mode) {
+        let terminal_insert = self.terminal_passthrough(mode);
         let key = SceneCacheKey {
             area,
             debug_paused,
@@ -820,7 +800,7 @@ impl Compositor {
             // 前缀键的"让路"条件只剩两条：输入态层在前、插入模式。
             // 终端直通不再在这里判断 —— 它已经是 `plan_layered` 里的一层（`Plan::Terminal`）。
             let allow_prefix = !self.input_layer_active() && cx.editor.mode() != Mode::Insert;
-            let terminal_insert = self.terminal_passthrough();
+            let terminal_insert = self.terminal_passthrough(cx.editor.mode());
             // Pane/Locked 模式默认吞掉所有键；但 which-key 的提示层是 keep_pane_mode
             // （非模态），C-f/C-b 在 Pane 模式里本来是空动作。把这两个翻页键先让给
             // 顶层提示层，提示层不消费时再回退给 pane_mode_key。
@@ -1021,7 +1001,7 @@ impl Compositor {
             return false;
         }
         let (x, y) = (mouse.column, mouse.row);
-        let terminal_insert = self.terminal_passthrough();
+        let terminal_insert = self.terminal_passthrough(cx.editor.mode());
         let scene = self.cached_scene(
             self.render_area,
             cx.editor.is_debug_paused(),
@@ -1032,6 +1012,18 @@ impl Compositor {
         // 浮窗/zoom 的排除规则统一由 `Scene::focus_target_at` 实现。
         if let Some(id) = scene.focus_target_at(x, y) {
             if self.main_tree.active() != id {
+                // 终端 Insert 时点了别的叶子：退出终端 Insert，避免下一个普通按键被当正文/pty 输入。
+                if cx.editor.mode() == Mode::Insert
+                    && self.with_active_terminal_mut(|_| ()).is_some()
+                {
+                    cx.editor.mode = Mode::Normal;
+                    crate::commands::typed::emit_plugin_event_with(
+                        cx.js.as_deref_mut(),
+                        cx.editor,
+                        "mode-change",
+                        Some("normal"),
+                    );
+                }
                 self.main_tree.focus(id);
                 self.sync_editor_focus(cx.editor);
                 self.sync_layout_cache(cx.js.as_deref_mut());
@@ -1145,7 +1137,7 @@ impl Compositor {
         let is_focused = statusline_focused(active_leaf_type);
         let (view, doc) = current_ref!(cx.editor);
         // 输入层徽标（栈序）同步给插件（`helix.input_badges()`）：which-key 的 line 提示要用
-        let terminal_insert = self.terminal_passthrough();
+        let terminal_insert = self.terminal_passthrough(cx.editor.mode());
         // B 阶段：当前占着键的**插件层**（最上层带 scope 的弹层/面板）⇒ 徽标 `FILETREE`
         let plugin_scope = self.top_plugin_scope();
         let badges = crate::input_router::badges_with_plugin(
@@ -1189,7 +1181,7 @@ impl Compositor {
         if let Some(labels) = &self.pane_labels {
             labels.render(surface, &cx.editor.theme);
         }
-        self.refresh_scene_cache(area, cx.editor.is_debug_paused());
+        self.refresh_scene_cache(area, cx.editor.is_debug_paused(), cx.editor.mode());
     }
 
     /// 当前**占着键盘**的插件层作用域（B 阶段）。
@@ -2790,14 +2782,8 @@ impl Compositor {
     /// 窗口模式:方向聚焦(h/j/k/l)。委托 focus_leaf_dir(内部 neighbor_leaf+focus,含缓存同步)
     /// 终端 Insert 直通模式:前缀键放行给 pty(终端内 vim/emacs 需要),
     /// 模式不在直通态下进入;Normal(滚动)态的终端/编辑器/面板焦点照常进模式。
-    fn terminal_passthrough(&mut self) -> bool {
-        self.with_active_terminal_mut(|terminal| {
-            matches!(
-                terminal.input_mode(),
-                crate::ui::plugin_terminal::TermInputMode::Insert
-            )
-        })
-        .unwrap_or(false)
+    fn terminal_passthrough(&mut self, mode: Mode) -> bool {
+        mode == Mode::Insert && self.with_active_terminal_mut(|_| ()).is_some()
     }
 
     fn window_mode_focus(&mut self, c: char, cx: &mut Context) {
@@ -3332,41 +3318,20 @@ impl Compositor {
         crate::commands::scroll_view(cx.editor, view_id, n, direction);
     }
 
-    /// `C-w T`：在**整窗底边**开一个终端。
-    ///
-    /// 核心不起 pty（那是 JS 侧的活：`helix.open_terminal` 里 spawn worker），
-    /// 所以这里做一次**尽力而为**的命令派发：内置 terminal 插件注册的 `hterm-root`
-    /// 就是 `open_terminal({side:"bottom", at:"root"})`。没装插件/没注册该命令时
-    /// 不静默失败 —— 状态栏直接告诉用户装什么、或该按什么命令。
+    /// `C-w T`：在**整窗底边**开一个核心原生终端（复用 `:term` 的 pty 机制）。
     fn open_full_width_terminal(&mut self, cx: &mut Context) {
-        let ctx = helix_js::CommandContext {
-            docs: vec![],
-            path: None,
-            text: String::new(),
-            cursor: (0, 0),
-            selection: ((0, 0), (0, 0)),
+        let Some(st) = cx.session_state() else {
+            cx.editor.set_error("没有 JS 宿主：无法打开终端");
+            return;
         };
-        let outcome = cx.with_js(|host| host.run_command("hterm-root", &ctx));
-        match outcome {
-            // `Ok(false)` = 没有这个命令（插件没加载）—— `run_command` 对未注册的名字
-            // 返回的是 Ok(false) 而不是 Err，不区分就会变成"按了没反应"。
-            Some(Ok(false)) => cx.editor.set_status(
-                "整宽终端需要内置 terminal 插件：:plugin-load terminal（之后 C-w T，或直接 :hterm-root）",
-            ),
-            Some(Ok(true)) => {
-                // 插件的命令把请求入队了 ⇒ 在**命令边界**统一应用（与 typed 命令同一条路）
-                let reqs =
-                    crate::commands::typed::take_ui_requests_for(cx.js.as_deref());
-                if let Err(e) = crate::commands::apply_ui_requests(cx.js.as_deref_mut(), reqs) {
-                    cx.editor.set_status(format!("打开终端失败: {e}"));
-                }
-            }
-            Some(Err(e)) => cx.editor.set_status(format!(
-                "整宽终端打不开：{e}（需要内置 terminal 插件：:plugin-load terminal，或直接 :hterm-root）"
-            )),
-            None => cx.editor.set_status(
-                "没有 JS 宿主：:plugin-load terminal 之后 C-w T 才有整宽终端（或 :hterm-root）",
-            ),
+        let cmd = crate::commands::typed::default_terminal_shell();
+        if let Err(e) = helix_js::open_terminal_in(&st, &cmd, "bottom", 15, Some("root")) {
+            cx.editor.set_error(format!("打开终端失败: {e}"));
+            return;
+        }
+        let reqs = crate::commands::typed::take_ui_requests_for(cx.js.as_deref());
+        if let Err(e) = crate::commands::apply_ui_requests(cx.js.as_deref_mut(), reqs) {
+            cx.editor.set_error(format!("打开终端失败: {e}"));
         }
     }
 

@@ -1,8 +1,8 @@
 //! worker 线程预算（T7 单线程化后的回归锁）
 //!
 //! 背景：每个进程 worker 曾经是 **1 主 + 2 读线程 = 3 个线程**；并行测试里这会直接把机器
-//! 压到线程饥饿 —— worker 起得来却迟迟不 `send(Exit)`，表现为"事件没回来"（见
-//! `docs/superpowers/specs/2026-10-19-t7-event-loss.md` §9）。现在改成一个线程用
+//! 压到线程饥饿 —— worker 起得来却迟迟不 `send(Exit)`，表现为"事件没回来"。
+//! 现在改成一个线程用
 //! `poll` 同时盯 stdout/stderr。
 //!
 //! 这条用例用 `/proc/self/status` 的 `Threads:` 直接量增量 —— 只有**串行**跑才有意义，

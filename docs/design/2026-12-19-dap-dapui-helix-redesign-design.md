@@ -1,7 +1,7 @@
 # DAP / dapui Helix 式重设计规格
 
 > 状态：已批准（2026-12-19，用户确认按推荐方向执行）
-> 计划：`docs/superpowers/plans/2026-12-19-dap-dapui-helix-redesign.md`（本地 ignored）
+> 实现计划：本地 agent 计划（不随仓库分发）
 > 基线：worktree `.worktrees/dap-redesign`，起始 commit `89e6779e1`；`cargo fmt --all --check` 0；`cargo test -p helix-dap` 28 passed；主工作区另有未提交的插件系统重设计改动，本 worktree 不触碰。
 
 ## 1. 目标与非目标

@@ -3,6 +3,8 @@
 //! normal 模式 `C-w` 仍作为上游 Window 菜单前缀存在（与 `space w` 同树），
 //! insert 模式的 `C-w` 仍是删词命令。
 
+use std::time::Duration;
+
 use super::*;
 use helix_term::application::Application;
 use helix_term::compositor::PaneMode;
@@ -995,16 +997,45 @@ async fn pane_mode_cap_t_opens_full_width_terminal_via_plugin() -> anyhow::Resul
     Ok(())
 }
 
-/// 没装 terminal 插件时按 `C-p T`：不崩，状态栏说明去哪儿开。
+/// 没装 terminal 插件时按 `C-p T`：核心直接打开整宽终端（不再依赖插件命令）。
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn pane_mode_cap_t_without_plugin_says_where_to_get_it() -> anyhow::Result<()> {
-    let mut app = AppBuilder::new().build()?;
-    pump(&mut app, "<C-p>T").await?;
-    let st = status_text(&app);
-    assert!(
-        st.contains("terminal") || st.contains("hterm-root"),
-        "应当提示插件/命令（实得 {st:?}）"
-    );
+async fn pane_mode_cap_t_without_plugin_opens_core_terminal() -> anyhow::Result<()> {
+    use helix_term::ui::PluginTerminal;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hi\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, "<C-p>v").await?;
+    pump(&mut app, "T").await?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if app
+            .compositor
+            .layout_tree()
+            .find_leaf_id::<PluginTerminal>(|_| true)
+            .is_some()
+        {
+            break;
+        }
+        pump(&mut app, "").await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    pump(&mut app, "<esc>").await?;
+    let area = app.compositor.area();
+    render_rows(&mut app, area);
+    let tid = app
+        .compositor
+        .layout_tree()
+        .find_leaf_id::<PluginTerminal>(|_| true)
+        .expect("核心 C-p T 应打开终端");
+    let trect = app
+        .compositor
+        .layout_tree()
+        .leaf_rect(tid)
+        .expect("终端有几何");
+    assert_eq!(trect.width, area.width, "C-p T 终端应横跨整宽");
+    let _ = app.close().await;
     Ok(())
 }
 

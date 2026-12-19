@@ -151,7 +151,7 @@ pub fn ensure_manifest_schema_version(version: Option<u32>) -> Result<(), String
     match version {
         Some(v) if v == MANIFEST_SCHEMA_VERSION => Ok(()),
         Some(1) => Err(format!(
-            "plugin.json schema_version 1 已不再支持；请升到 schema_version: {MANIFEST_SCHEMA_VERSION}（契约 v2，见 docs/plugin-redesign-inventory.md）"
+            "plugin.json schema_version 1 已不再支持；请升到 schema_version: {MANIFEST_SCHEMA_VERSION}（契约 v2，见 docs/plugin-migration-v2.md）"
         )),
         None => Err(format!(
             "plugin.json 缺少 schema_version；契约 v2 需要 schema_version: {MANIFEST_SCHEMA_VERSION}"

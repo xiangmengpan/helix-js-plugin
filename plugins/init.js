@@ -1,6 +1,6 @@
 // helix 插件入口（启动文件，helix 自动加载 ~/.config/helix/init.js）：
 // 只列功能插件,**全部按名字点名**(裸名 → <name>/plugin.js,见 docs/plugin-layout.md §3.3)。
-// 目录分层：plugins/lib（共享层）· plugins/features（功能插件）。
+// 内置插件约定：plugins/<name>/plugin.js（详见 docs/plugin-layout.md）。
 // ── 插件加载包装:单个插件失败**不应**拖垮整个 init.js ──
 // (实测事故:某条 load 抛错 → init.js 整体失败 → 下面所有插件都不加载,
 //  于是一次版本错配变成"插件全灭"。Neovim 也不会因一个插件报错就让其余全不加载。)
@@ -18,7 +18,6 @@ safe_load("tutor");
 safe_load("plugin-manager");
 safe_load("dashboard"); // 启动屏(LazyVim 风格,buffer 式)—— 已验证"离开即解绑" ✓
 safe_load("picker"); // 内置 picker 的默认插件渲染层(策略外移,机制留核心)
-safe_load("terminal");
 safe_load("statusline");
 safe_load("filetree");
 
@@ -30,8 +29,7 @@ safe_load("filetree");
 
 // 可选键位绑定（默认不绑，避免与既有键位冲突）
 // helix.map("normal", "C-e", "filetree");
-// helix.map("normal", "space-t", "hterm-root");  // 底部整宽终端（跨整个区域）
-// helix.map("normal", "space-T", "vterm-root");  // 右侧整高终端
+// helix.map("normal", "space-t", "term");       // 底部终端（核心 :term）
 
 // picker 插件已默认加载；如需把默认键改成插件源（可选）：
 // helix.map("normal", "space-f", () => helix.picker.run("files"));

@@ -1,7 +1,6 @@
 //! 插件配置(方案 C:声明式 schema + 合并校验)。
 //! JS:helix.define_config(name, schema) / helix.get_config(name) / helix.get_config_docs(name)
 //! Rust 侧 build_plugin_configs 合并用户 config.toml 覆盖并校验,结果经 cache_configs 写入。
-//! 设计:docs/superpowers/specs/2026-08-15-plugin-config-design.md
 
 use crate::host::host_state;
 use crate::host::HostState;

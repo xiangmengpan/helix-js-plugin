@@ -2,7 +2,6 @@
 //!
 //! 为什么要有它:语言模板的 `completion = filename` 让用户手填 `target/debug/<bin>` ——
 //! 而这些信息**完全可以推出来**（`Cargo.toml` / `CMakeLists.txt` / `Makefile` / 单文件 C…）。
-//! 设计见 `docs/superpowers/specs/2026-10-26-dap-autobuild-and-restart-design.md` §3。
 //!
 //! **纯函数**（只读文件/元数据，不执行任何命令），所以能单测；
 //! 歧义（多个候选产物）一律**列候选**，不静默猜。

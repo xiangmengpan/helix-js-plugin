@@ -8,7 +8,7 @@
 mason 式工具市场:自绘窗框浮层主窗(高度 70%,与 picker 一致,英文界面),页签式分类
 (LSP/DAP/Linter/Formatter…)、`/` 模态搜索、标记批量、版本输入、行内/底栏实时
 进度;安装/升级/卸载动作直接落到 server-manager 的受管目录，并在下一帧刷新运行时挂接，
-`:arsenal` 即点即装。UI 改版规格:docs/superpowers/specs/2026-09-07-arsenal-ui-v2-design.md。
+`:arsenal` 即点即装。
 
 ## 用法
 

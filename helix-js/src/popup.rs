@@ -914,6 +914,104 @@ pub fn ensure_terminal_pty_in(
     Ok(())
 }
 
+/// Core `:term [cmd...]` 入口：启动 host pty 并入队 `OpenTerminal`。
+/// 与 `helix.open_terminal` 共用同一套 pty/回调/桥接机制，但由核心命令直接调用，
+/// 不走 JS 权限属主校验。
+pub fn open_terminal_in(
+    st: &HostState,
+    cmd: &str,
+    side: &str,
+    size: u16,
+    at: Option<&str>,
+) -> Result<u64> {
+    if cmd.trim().is_empty() {
+        return Err(anyhow!("open_terminal: empty cmd"));
+    }
+    if !matches!(side, "right" | "left" | "bottom") {
+        return Err(anyhow!("open_terminal: unknown side '{side}'"));
+    }
+    if !pty::is_supported() {
+        return Err(anyhow!(
+            "open_terminal: 本平台尚未实现伪终端（Windows 需要 ConPTY）"
+        ));
+    }
+    let view_id = crate::state::next_terminal_view_id(st);
+    let pty_id = crate::state::next_term_id(st);
+    let bridge = crate::state::with_engine_in(st, |engine| -> Result<JsValue> {
+        let factory = engine
+            .eval(Source::from_bytes(
+                "(function(vid) { return function(chunk) { helix.term_feed(vid, chunk); }; })",
+            ))
+            .map_err(|e| anyhow!("open_terminal: bridge factory: {e}"))?;
+        let factory = factory
+            .as_callable()
+            .and_then(JsFunction::from_object)
+            .ok_or_else(|| anyhow!("open_terminal: bridge factory not callable"))?;
+        let bridge = factory
+            .call(&JsValue::undefined(), &[JsValue::from(view_id)], engine)
+            .map_err(|e| anyhow!("open_terminal: bridge: {e}"))?;
+        Ok(bridge)
+    })?;
+    crate::state::register_term(st, pty_id, view_id, cmd.to_string());
+    crate::state::with_terms(st, |m| {
+        m.insert(
+            pty_id,
+            crate::types::TermCallbacks {
+                on_chunk: bridge,
+                on_exit: None,
+                on_spawn: None,
+            },
+        )
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    st.term_workers.borrow_mut().insert(pty_id, tx);
+    let (master, slave) = pty::open(pty::TermSize { rows: 24, cols: 80 })
+        .map_err(|e| anyhow!("open_terminal: pty: {e}"))?;
+    st.term_masters
+        .borrow_mut()
+        .insert(pty_id, master.resize_handle());
+    let spawn_cmd = crate::platform::Cmd::Shell(cmd.to_string());
+    crate::session_runtime::store_pending_process(
+        st,
+        pty_id,
+        crate::session_runtime::PendingProcess {
+            ctrl_rx: rx,
+            pty: Some(crate::session_runtime::PendingPty {
+                cwd: None,
+                env: Vec::new(),
+                master,
+                slave,
+            }),
+        },
+    );
+    crate::session_runtime::push_effect_in(
+        st,
+        crate::session_runtime::Effect::Process(crate::session_runtime::ProcessEffect::Spawn {
+            id: pty_id,
+            cmd: crate::session_runtime::ProcessCmd::from(&spawn_cmd),
+            pty: true,
+        }),
+    );
+    crate::state::push_ui_request_in(
+        st,
+        UiRequest::OpenTerminal(OpenTerminalReq {
+            view_id,
+            pty_id,
+            cmd: cmd.to_string(),
+            argv: None,
+            cwd: None,
+            env: Vec::new(),
+            side: side.to_string(),
+            size: size.max(1),
+            at: at.map(str::to_string),
+            owner: None,
+            embed: None,
+        }),
+    );
+    crate::session_runtime::run_pending_effects(st);
+    Ok(view_id)
+}
+
 /// helix.term_feed(view_id, chunk)：把 PTY 输出块入队 TermFeed，由 helix-term 按 view_id
 /// 找终端层喂进 vte 网格。层不存在时 helix-term 侧丢弃（feed 早于层 push 的竞态）。
 pub(crate) fn js_term_feed(
@@ -961,31 +1059,6 @@ pub(crate) fn js_term_show(
     );
     Ok(JsValue::undefined())
 }
-pub(crate) fn js_set_terminal_mode(
-    _this: &JsValue,
-    args: &[JsValue],
-    context: &mut Context,
-) -> boa_engine::JsResult<JsValue> {
-    let view_id: u64 = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .try_js_into(context)?;
-    let mode: String = args
-        .get(1)
-        .unwrap_or(&JsValue::undefined())
-        .try_js_into(context)?;
-    if !["dock", "fullscreen", "floating", "minimized"].contains(&mode.as_str()) {
-        return Err(crate::js_err(format!(
-            "helix.set_terminal_mode: unknown mode '{mode}'"
-        )));
-    }
-    crate::state::push_ui_request_in(
-        crate::host::host_state(context),
-        UiRequest::TermMode(TermModeReq { view_id, mode }),
-    );
-    Ok(JsValue::undefined())
-}
-
 pub(crate) fn js_term_clear(
     _this: &JsValue,
     args: &[JsValue],
@@ -1049,7 +1122,7 @@ pub(crate) fn js_resize_term(
 ///
 /// **为什么需要它**:`helix-js` 原本只有 `read_file_async`(同步的仅 `read_dir`)⇒
 /// 插件读文件被迫进异步;而**在命令处理函数里跑异步**会撞上引擎重入
-/// (`with_engine_slot` 的 `borrow_mut`,见 docs/history/plugin-layout-migration.md §14)。
+/// (`with_engine_slot` 的 `borrow_mut`)。
 /// 有同步版本后,插件管理这类"读—判断—写"的流程可以全程同步,**构造性地**避开那一类 ✗
 pub(crate) fn js_read_file(
     _this: &JsValue,

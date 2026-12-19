@@ -7,7 +7,7 @@
 | `:open`, `:o`, `:edit`, `:e` | Open a file from disk into the current view. |
 | `:buffer-close`, `:bc`, `:bclose` | Close the current buffer. |
 | `:pane-close` | Close the active pane (buffer view closes, terminal/panel is destroyed). Use :content-hide to keep a terminal. |
-| `:content-hide` | Hide the active persistent content (native terminal); buffers/panels are refused. |
+| `:content-hide` | Hide the active non-buffer content (terminal/panel); buffers are refused. |
 | `:content-close` | Destroy the active non-buffer content; buffers must use :buffer-close. |
 | `:buffer-close!`, `:bc!`, `:bclose!` | Close the current buffer forcefully, ignoring unsaved changes. |
 | `:buffer-close-others`, `:bco`, `:bcloseother` | Close all buffers but the currently focused one. |
@@ -83,18 +83,52 @@
 | `:debug-step-in`, `:dbgi` | Step in. |
 | `:debug-step-out`, `:dbgo` | Step out. |
 | `:debug-terminate`, `:dbgq` | Terminate the debug session. |
+| `:debug-detach`, `:dbgd` | Detach the debugger but keep the debuggee running. |
 | `:debug-restart` | Restart the debug session. |
 | `:debug-variables`, `:dbgv` | Show variables of the current stack frame. |
 | `:debug-sessions` | Switch the active debug session. |
 | `:lint` | Run installed linter recipes for the current file and show their diagnostics (`lint <name>` for one). |
-| `:keys`, `:keymap` | Open the full keymap of the current layer as a buffer (same source as which-key hints). |
+| `:keys`, `:keymap` | Open the full keymap of the current layer as a picker (same source as which-key hints; Enter copies a key sequence). |
+| `:keys-buffer`, `:keymap-buffer` | Open the full keymap of the current layer as a searchable buffer. |
 | `:debug-log` | Open the recent DAP protocol transcript in a scratch buffer (`debug-log 50`, `debug-log clear`). |
 | `:debug-run-to-cursor` | Continue until the line under the cursor (temporary breakpoint, auto-removed on hit). |
 | `:debug-eval-under-cursor` | Evaluate the identifier under the cursor and show the result in the status line. |
 | `:debug-build`, `:dbgb` | Build the debug target (auto-detected: cargo/cmake/make/cc/go); no session is started. |
 | `:debug-start`, `:dbg` | Start a debug session from a given template with given parameters. |
 | `:debug-remote`, `:dbg-tcp` | Connect to a debug adapter by TCP address and start a debugging session from a given template with given parameters. |
-| `:debug-eval` | Evaluate expression in current debug context. |
+| `:debug-eval` | Evaluate expression in current debug context; with no argument opens a prompt prefilled from the selection/word. |
+| `:debug-step-granularity`, `:debug-granularity` | Set debug stepping granularity (line|statement|instruction|default). |
+| `:debug-step-in-targets` | Pick a step-in target (adapter must support stepInTargets). |
+| `:debug-goto-targets` | Pick a goto target for the current frame (adapter must support gotoTargets). |
+| `:debug-breakpoint-locations` | List breakpoint locations on the current line (adapter must support breakpointLocations). |
+| `:debug-source` | Open the adapter-provided source for the current frame (DAP `source`). |
+| `:debug-output` | Open the read-only debug output buffer. |
+| `:debug-output-clear` | Clear the debug output log. |
+| `:debug-breakpoints` | List breakpoints in a picker; Enter jumps to the location. |
+| `:debug-exception-filters` | Toggle exception filters in a picker. |
+| `:debug-add-watch` | Add a watch expression (defaults to selection or word under cursor). |
+| `:debug-clear-watches` | Clear all watch expressions. |
+| `:debug-copy-value` | Copy the value on the current variable/watch line or selection. |
+| `:debug-set-value` | Set the variable or watch on the current line to a new value. |
+| `:debug-expand` | Expand the variable on the current line. |
+| `:debug-collapse` | Collapse the variable on the current line. |
+| `:debug-disassemble` | Disassemble at address (or current frame instruction pointer) into a read-only buffer. |
+| `:debug-memory` | Read memory at address (or current frame instruction pointer) into a hex buffer. |
+| `:debug-modules` | List debug modules in a picker. |
+| `:debug-loaded-sources` | List loaded sources in a picker. |
+| `:debug-exception-info` | Show current exception details in a read-only buffer. |
+| `:debug-function-breakpoint` | Set a breakpoint on a function name. |
+| `:debug-pause` | Pause the debuggee. |
+| `:debug-step-back` | Step back (adapter support required). |
+| `:debug-reverse-continue` | Reverse continue (adapter support required). |
+| `:debug-switch-thread` | Pick a thread to switch to. |
+| `:debug-switch-stack-frame` | Pick a stack frame to switch to. |
+| `:debug-edit-condition` | Edit the condition of the breakpoint on the current line. |
+| `:debug-edit-log` | Edit the log message of the breakpoint on the current line. |
+| `:debug-terminate-thread` | Terminate the current debug thread (adapter support required). |
+| `:debug-restart-frame` | Restart the current stack frame (adapter support required). |
+| `:debug-enable-exceptions` | Enable all exception breakpoint filters. |
+| `:debug-disable-exceptions` | Disable exception breakpoints. |
 | `:vsplit`, `:vs` | Open the file in a vertical split. |
 | `:vsplit-new`, `:vnew` | Open a scratch buffer in a vertical split. |
 | `:hsplit`, `:hs`, `:sp` | Open the file in a horizontal split. |
@@ -103,6 +137,8 @@
 | `:set-language`, `:lang` | Set the language of current buffer (show current language if no value specified). |
 | `:set-option`, `:set` | Set a config option at runtime.<br>For example to disable smart case search, use `:set search.smart-case false`. |
 | `:toggle-option`, `:toggle` | Toggle a config option at runtime.<br>For example to toggle smart case search, use `:toggle search.smart-case`. |
+| `:plugin-set` | Set a plugin config option at runtime.<br>For example `:plugin-set demo.inline_values true`. |
+| `:plugin-toggle` | Toggle a boolean plugin config option at runtime.<br>For example `:plugin-toggle demo.inline_values`. |
 | `:get-option`, `:get` | Get the current value of a config option. |
 | `:sort` | Sort ranges in selection. |
 | `:reflow` | Hard-wrap the current selection of lines to a given width. |
@@ -123,6 +159,14 @@
 | `:pipe`, `:\|` | Pipe each selection to the shell command. |
 | `:pipe-to` | Pipe each selection to the shell command, ignoring output. |
 | `:run-shell-command`, `:sh`, `:!` | Run a shell command |
+| `:term` | Open a native terminal in a bottom split (default shell: $SHELL). |
+| `:term-scroll-up` | Scroll the active terminal scrollback up (default 1 line). |
+| `:term-scroll-down` | Scroll the active terminal scrollback down (default 1 line). |
+| `:term-scroll-page-up` | Scroll the active terminal scrollback up by one page. |
+| `:term-scroll-page-down` | Scroll the active terminal scrollback down by one page. |
+| `:term-scroll-top` | Scroll the active terminal to the top of scrollback. |
+| `:term-scroll-bottom` | Scroll the active terminal to the bottom. |
+| `:term-yank` | Yank the active terminal visible text into registers. |
 | `:reset-diff-change`, `:diffget`, `:diffg` | Reset the diff change at the cursor position. |
 | `:clear-register` | Clear given register. If no argument is provided, clear all registers. |
 | `:set-register` | Set contents of the given register. |
@@ -141,7 +185,7 @@
 | `:plugin-reload` | Reload JavaScript plugins. With <name>: only that plugin (deps are not reloaded). |
 | `:plugin-unload` | Unload a single JavaScript plugin (its commands/keymaps/hooks/theme overrides go away). |
 | `:plugin-load` | Load a JavaScript plugin file. |
-| `:server` | Manage LSP/DAP/linter/formatter servers (list|search|install|update|remove|status); sources from [server-manager.registry] config. |
+| `:server` | Manage LSP/DAP/linter/formatter servers (list|search|install|update|remove|status|registry); sources from server-manager-recipes.toml. |
 | `:js-permission` | Plugin capabilities (C-2): list | allow <plugin> <cap> | deny <plugin> <cap>. Caps: process, fs_read, fs_write. |
 | `:panel-close` | Close the most recently opened plugin side panel. |
 | `:markdown-preview-float` | Open a rendered Markdown preview popup, initially scrolled to the cursor's block. |

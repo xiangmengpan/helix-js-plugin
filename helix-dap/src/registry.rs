@@ -13,7 +13,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 /// registry）→ `insert_client()` 填坑。
 ///
 /// 旧的实现把 spawn+initialize 用 `futures_executor::block_on` 塞在同步路径上，等于在 UI 线程
-/// 等 adapter 启进程 —— 那条路已经删掉（见 `docs/superpowers/plans/2026-10-25-dap-redesign.md`）。
+/// 等 adapter 启进程 —— 那条路已经删掉。
 pub struct Registry {
     inner: SlotMap<DebugAdapterId, Option<Client>>,
     /// 对外的**稳定数字 id**（`helix.dap.sessions()` 的 `id`）：slotmap 的键不能跨进程/跨槽

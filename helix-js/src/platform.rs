@@ -10,7 +10,6 @@
 //! Unix 成立；搬到 `cmd` 上不是报错，而是**静默做错事**（参数被拆开、`%` 被展开成空）。
 //! 所以给插件的是「别经过 shell」这条路，而不是「把转义写得更聪明」。
 //!
-//! 见 `docs/superpowers/specs/2026-10-30-cross-platform-design.md` §3。
 
 use std::process::Command;
 

@@ -2,7 +2,7 @@
 | --- | --- | --- |
 | `no_op` | Do nothing |  |
 | `debug_help` | Show debug-mode key hints | normal: `` <space>G? ``, select: `` <space>G? `` |
-| `keys_help` | Show the full keymap of the current layer (:keys) | normal: `` <space>K ``, select: `` <space>K `` |
+| `keys_help` | Open the keymap picker for the current layer (:keys) | normal: `` <space>K ``, select: `` <space>K `` |
 | `dap_run_to_cursor_key` | Continue until the line under the cursor | normal: `` <space>GR ``, select: `` <space>GR `` |
 | `dap_eval_under_cursor_key` | Evaluate the identifier under the cursor | normal: `` <space>GK ``, select: `` <space>GK `` |
 | `move_char_left` | Move left | normal: `` h ``, `` <left> ``, insert: `` <left> `` |
@@ -109,6 +109,8 @@
 | `file_explorer_in_current_directory` | Open file explorer at current working directory |  |
 | `code_action` | Perform code action | normal: `` <space>a ``, select: `` <space>a `` |
 | `buffer_picker` | Open buffer picker | normal: `` <space>b ``, select: `` <space>b `` |
+| `ibuffer` | Open ibuffer (buffers + contents) | normal: `` <space>B ``, select: `` <space>B `` |
+| `provider_picker` | Open provider menu (plugin content entrypoints) | normal: `` <space>p ``, select: `` <space>p `` |
 | `jumplist_picker` | Open jumplist picker | normal: `` <space>j ``, select: `` <space>j `` |
 | `symbol_picker` | Open symbol picker |  |
 | `syntax_symbol_picker` | Open symbol picker from syntax information |  |
@@ -139,8 +141,8 @@
 | `extend_to_file_start` | Extend to line number `<n>` else file start | select: `` gg `` |
 | `extend_to_file_end` | Extend to file end |  |
 | `goto_file` | Goto files/URLs in selections | normal: `` gf ``, select: `` gf `` |
-| `goto_file_hsplit` | Goto files in selections (hsplit) | normal: `` <C-w>f ``, `` <space>wf ``, select: `` <C-w>f ``, `` <space>wf `` |
-| `goto_file_vsplit` | Goto files in selections (vsplit) | normal: `` <C-w>F ``, `` <space>wF ``, select: `` <C-w>F ``, `` <space>wF `` |
+| `goto_file_hsplit` | Goto files in selections (hsplit) | normal: `` <space>wf ``, select: `` <space>wf `` |
+| `goto_file_vsplit` | Goto files in selections (vsplit) | normal: `` <space>wF ``, select: `` <space>wF `` |
 | `goto_reference` | Goto references | normal: `` gr ``, select: `` gr `` |
 | `goto_window_top` | Goto window top | normal: `` gt ``, select: `` gt `` |
 | `goto_window_center` | Goto window center | normal: `` gc ``, select: `` gc `` |
@@ -202,7 +204,7 @@
 | `replace_selections_with_primary_clipboard` | Replace selections by primary clipboard |  |
 | `paste_after` | Paste after selection | normal: `` p ``, select: `` p `` |
 | `paste_before` | Paste before selection | normal: `` P ``, select: `` P `` |
-| `paste_clipboard_after` | Paste clipboard after selections | normal: `` <space>p ``, select: `` <space>p `` |
+| `paste_clipboard_after` | Paste clipboard after selections |  |
 | `paste_clipboard_before` | Paste clipboard before selections | normal: `` <space>P ``, select: `` <space>P `` |
 | `paste_primary_clipboard_after` | Paste primary clipboard after selections |  |
 | `paste_primary_clipboard_before` | Paste primary clipboard before selections |  |
@@ -235,23 +237,23 @@
 | `jump_forward` | Jump forward on jumplist | normal: `` <C-i> ``, `` <tab> ``, select: `` <C-i> ``, `` <tab> `` |
 | `jump_backward` | Jump backward on jumplist | normal: `` <C-o> ``, select: `` <C-o> `` |
 | `save_selection` | Save current selection to jumplist | normal: `` <C-s> ``, select: `` <C-s> `` |
-| `jump_view_right` | Jump to right split | normal: `` <C-w>l ``, `` <space>wl ``, `` <C-w><C-l> ``, `` <C-w><right> ``, `` <space>w<C-l> ``, `` <space>w<right> ``, select: `` <C-w>l ``, `` <space>wl ``, `` <C-w><C-l> ``, `` <C-w><right> ``, `` <space>w<C-l> ``, `` <space>w<right> `` |
-| `jump_view_left` | Jump to left split | normal: `` <C-w>h ``, `` <space>wh ``, `` <C-w><C-h> ``, `` <C-w><left> ``, `` <space>w<C-h> ``, `` <space>w<left> ``, select: `` <C-w>h ``, `` <space>wh ``, `` <C-w><C-h> ``, `` <C-w><left> ``, `` <space>w<C-h> ``, `` <space>w<left> `` |
-| `jump_view_up` | Jump to split above | normal: `` <C-w>k ``, `` <C-w><up> ``, `` <space>wk ``, `` <C-w><C-k> ``, `` <space>w<up> ``, `` <space>w<C-k> ``, select: `` <C-w>k ``, `` <C-w><up> ``, `` <space>wk ``, `` <C-w><C-k> ``, `` <space>w<up> ``, `` <space>w<C-k> `` |
-| `jump_view_down` | Jump to split below | normal: `` <C-w>j ``, `` <space>wj ``, `` <C-w><C-j> ``, `` <C-w><down> ``, `` <space>w<C-j> ``, `` <space>w<down> ``, select: `` <C-w>j ``, `` <space>wj ``, `` <C-w><C-j> ``, `` <C-w><down> ``, `` <space>w<C-j> ``, `` <space>w<down> `` |
-| `swap_view_right` | Swap with right split | normal: `` <C-w>L ``, `` <space>wL ``, select: `` <C-w>L ``, `` <space>wL `` |
-| `swap_view_left` | Swap with left split | normal: `` <C-w>H ``, `` <space>wH ``, select: `` <C-w>H ``, `` <space>wH `` |
-| `swap_view_up` | Swap with split above | normal: `` <C-w>K ``, `` <space>wK ``, select: `` <C-w>K ``, `` <space>wK `` |
-| `swap_view_down` | Swap with split below | normal: `` <C-w>J ``, `` <space>wJ ``, select: `` <C-w>J ``, `` <space>wJ `` |
-| `transpose_view` | Transpose splits | normal: `` <C-w>t ``, `` <space>wt ``, `` <C-w><C-t> ``, `` <space>w<C-t> ``, select: `` <C-w>t ``, `` <space>wt ``, `` <C-w><C-t> ``, `` <space>w<C-t> `` |
-| `rotate_view` | Goto next window | normal: `` <C-w>w ``, `` <space>ww ``, `` <C-w><C-w> ``, `` <space>w<C-w> ``, select: `` <C-w>w ``, `` <space>ww ``, `` <C-w><C-w> ``, `` <space>w<C-w> `` |
+| `jump_view_right` | Jump to right split | normal: `` <space>wl ``, `` <space>w<C-l> ``, `` <space>w<right> ``, select: `` <space>wl ``, `` <space>w<C-l> ``, `` <space>w<right> `` |
+| `jump_view_left` | Jump to left split | normal: `` <space>wh ``, `` <space>w<C-h> ``, `` <space>w<left> ``, select: `` <space>wh ``, `` <space>w<C-h> ``, `` <space>w<left> `` |
+| `jump_view_up` | Jump to split above | normal: `` <space>wk ``, `` <space>w<up> ``, `` <space>w<C-k> ``, select: `` <space>wk ``, `` <space>w<up> ``, `` <space>w<C-k> `` |
+| `jump_view_down` | Jump to split below | normal: `` <space>wj ``, `` <space>w<C-j> ``, `` <space>w<down> ``, select: `` <space>wj ``, `` <space>w<C-j> ``, `` <space>w<down> `` |
+| `swap_view_right` | Swap with right split | normal: `` <space>wL ``, select: `` <space>wL `` |
+| `swap_view_left` | Swap with left split | normal: `` <space>wH ``, select: `` <space>wH `` |
+| `swap_view_up` | Swap with split above | normal: `` <space>wK ``, select: `` <space>wK `` |
+| `swap_view_down` | Swap with split below | normal: `` <space>wJ ``, select: `` <space>wJ `` |
+| `transpose_view` | Transpose splits | normal: `` <space>wt ``, `` <space>w<C-t> ``, select: `` <space>wt ``, `` <space>w<C-t> `` |
+| `rotate_view` | Goto next window | normal: `` <space>ww ``, `` <space>w<C-w> ``, select: `` <space>ww ``, `` <space>w<C-w> `` |
 | `rotate_view_reverse` | Goto previous window |  |
-| `hsplit` | Horizontal bottom split | normal: `` <C-w>s ``, `` <space>ws ``, `` <C-w><C-s> ``, `` <space>w<C-s> ``, select: `` <C-w>s ``, `` <space>ws ``, `` <C-w><C-s> ``, `` <space>w<C-s> `` |
-| `hsplit_new` | Horizontal bottom split scratch buffer | normal: `` <C-w>ns ``, `` <space>wns ``, `` <C-w>n<C-s> ``, `` <space>wn<C-s> ``, select: `` <C-w>ns ``, `` <space>wns ``, `` <C-w>n<C-s> ``, `` <space>wn<C-s> `` |
-| `vsplit` | Vertical right split | normal: `` <C-w>v ``, `` <space>wv ``, `` <C-w><C-v> ``, `` <space>w<C-v> ``, select: `` <C-w>v ``, `` <space>wv ``, `` <C-w><C-v> ``, `` <space>w<C-v> `` |
-| `vsplit_new` | Vertical right split scratch buffer | normal: `` <C-w>nv ``, `` <space>wnv ``, `` <C-w>n<C-v> ``, `` <space>wn<C-v> ``, select: `` <C-w>nv ``, `` <space>wnv ``, `` <C-w>n<C-v> ``, `` <space>wn<C-v> `` |
-| `wclose` | Close window | normal: `` <C-w>q ``, `` <space>wq ``, `` <C-w><C-q> ``, `` <space>w<C-q> ``, select: `` <C-w>q ``, `` <space>wq ``, `` <C-w><C-q> ``, `` <space>w<C-q> `` |
-| `wonly` | Close windows except current | normal: `` <C-w>o ``, `` <space>wo ``, `` <C-w><C-o> ``, `` <space>w<C-o> ``, select: `` <C-w>o ``, `` <space>wo ``, `` <C-w><C-o> ``, `` <space>w<C-o> `` |
+| `hsplit` | Horizontal bottom split | normal: `` <space>ws ``, `` <space>w<C-s> ``, select: `` <space>ws ``, `` <space>w<C-s> `` |
+| `hsplit_new` | Horizontal bottom split scratch buffer | normal: `` <space>wns ``, `` <space>wn<C-s> ``, select: `` <space>wns ``, `` <space>wn<C-s> `` |
+| `vsplit` | Vertical right split | normal: `` <space>wv ``, `` <space>w<C-v> ``, select: `` <space>wv ``, `` <space>w<C-v> `` |
+| `vsplit_new` | Vertical right split scratch buffer | normal: `` <space>wnv ``, `` <space>wn<C-v> ``, select: `` <space>wnv ``, `` <space>wn<C-v> `` |
+| `wclose` | Close window | normal: `` <space>wq ``, `` <space>w<C-q> ``, select: `` <space>wq ``, `` <space>w<C-q> `` |
+| `wonly` | Close windows except current | normal: `` <space>wo ``, `` <space>w<C-o> ``, select: `` <space>wo ``, `` <space>w<C-o> `` |
 | `select_register` | Select register | normal: `` " ``, select: `` " `` |
 | `insert_register` | Insert register | insert: `` <C-r> `` |
 | `copy_between_registers` | Copy between two registers |  |
@@ -289,20 +291,30 @@
 | `goto_next_paragraph` | Goto next paragraph | normal: `` ]p ``, select: `` ]p `` |
 | `goto_prev_paragraph` | Goto previous paragraph | normal: `` [p ``, select: `` [p `` |
 | `dap_launch` | Launch debug target | normal: `` <space>Gl ``, select: `` <space>Gl `` |
+| `dap_start_or_continue` | Start or continue debug session | normal: `` <F5> ``, select: `` <F5> `` |
 | `dap_restart` | Restart debugging session | normal: `` <space>Gr ``, select: `` <space>Gr `` |
 | `dap_toggle_breakpoint` | Toggle breakpoint | normal: `` <F9> ``, `` <space>Gb ``, select: `` <F9> ``, `` <space>Gb `` |
-| `dap_continue` | Continue program execution | normal: `` <space>Gc ``, select: `` <space>Gc `` |
+| `dap_continue` | Continue program execution |  |
 | `dap_pause` | Pause program execution | normal: `` <space>Gp ``, select: `` <space>Gp `` |
-| `dap_step_in` | Step in | normal: `` <space>Gs ``, select: `` <space>Gs `` |
-| `dap_step_out` | Step out | normal: `` <space>Go ``, select: `` <space>Go `` |
-| `dap_next` | Step to next | normal: `` <space>Gn ``, select: `` <space>Gn `` |
+| `dap_step_in` | Step in | normal: `` <F11> ``, select: `` <F11> `` |
+| `dap_step_out` | Step out | normal: `` <S-F11> ``, select: `` <S-F11> `` |
+| `dap_step_back` | Step back | normal: `` <S-F10> ``, select: `` <S-F10> `` |
+| `dap_reverse_continue` | Reverse continue |  |
+| `dap_terminate_thread` | Terminate a thread |  |
+| `dap_restart_frame` | Restart current stack frame |  |
+| `dap_next` | Step to next | normal: `` <F10> ``, select: `` <F10> `` |
 | `dap_variables` | List variables | normal: `` <space>Gv ``, select: `` <space>Gv `` |
 | `dap_terminate` | End debug session | normal: `` <space>GT ``, select: `` <space>GT `` |
+| `dap_detach` | Detach debug session (keep process running) | normal: `` <space>GD ``, select: `` <space>GD `` |
 | `dap_edit_condition` | Edit breakpoint condition on current line | normal: `` <space>G<C-c> ``, select: `` <space>G<C-c> `` |
 | `dap_edit_log` | Edit breakpoint log message on current line | normal: `` <space>G<C-l> ``, select: `` <space>G<C-l> `` |
 | `dap_switch_thread` | Switch current thread | normal: `` <space>Gt ``, select: `` <space>Gt `` |
 | `dap_switch_stack_frame` | Switch stack frame | normal: `` <space>Gf ``, select: `` <space>Gf `` |
 | `dap_sessions` | Switch debug session | normal: `` <space>GS ``, select: `` <space>GS `` |
+| `dap_breakpoints` | List debug breakpoints | normal: `` <space>GB ``, select: `` <space>GB `` |
+| `dap_output` | Open debug output buffer | normal: `` <space>GO ``, select: `` <space>GO `` |
+| `dap_exception_filters` | Toggle debug exception filters | normal: `` <space>GF ``, select: `` <space>GF `` |
+| `dap_eval_prompt` | Evaluate debug expression (prompt) | normal: `` <space>Gx ``, select: `` <space>Gx `` |
 | `dap_enable_exceptions` | Enable exception breakpoints | normal: `` <space>Ge ``, select: `` <space>Ge `` |
 | `dap_disable_exceptions` | Disable exception breakpoints | normal: `` <space>GE ``, select: `` <space>GE `` |
 | `shell_pipe` | Pipe selections through shell command | normal: `` \| ``, select: `` \| `` |

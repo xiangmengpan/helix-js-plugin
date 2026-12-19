@@ -73,5 +73,5 @@
 
 - [`docs/plugin-api.md` §4.6](plugin-api.md#46-插件配置) —— `helix.setup` / 诊断 / 迁移命令
 - [`docs/plugin-api.md`](plugin-api.md) —— `helix.map` / `set_theme` / `define_config` 的签名与局限
-- [`docs/superpowers/specs/2026-08-15-plugin-config-design.md`](superpowers/specs/2026-08-15-plugin-config-design.md) —— 插件配置（schema + 合并校验）的设计
+- [`docs/plugin-api.md`](plugin-api.md) §4.6 —— 插件配置（schema + 合并校验）
 - [`docs/plugin-vs-core.md`](plugin-vs-core.md) —— R3「别留两套实现」红线

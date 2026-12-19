@@ -1,21 +1,25 @@
-# Helix 架构概览（上游）
+# Helix 架构概览
 
-> 本文件来自上游 Helix 的架构说明，描述 crate 分层与数据流。
-> 本 fork 的重构进度与边界见 [`architecture-audit.md`](architecture-audit.md) 与
-> [`explicit-host-inventory.md`](explicit-host-inventory.md)。
+> crate 表与模块地图反映当前工作区；数据流一节保留上游 Helix 的架构说明。
+> 插件 API 见 [`plugin-api.md`](plugin-api.md)，隔离与传输见 [`plugin-isolation.md`](plugin-isolation.md)。
 
-| Crate           | Description                                                      |
-| -----------     | -----------                                                      |
-| helix-stdx      | Extensions to the standard library (similar to [`rust-analyzer`'s](https://github.com/rust-lang/rust-analyzer/blob/ea413f67a8f730b4211c09e103f8207c62e7dbc3/crates/stdx/Cargo.toml#L5)) |
-| helix-core      | Core editing primitives, functional.                             |
-| helix-lsp       | Language server client                                           |
-| helix-lsp-types | Language Server Protocol type definitions                        |
-| helix-dap       | Debug Adapter Protocol (DAP) client                              |
-| helix-event     | Primitives for defining and handling events within the editor    |
-| helix-loader    | Functions for building, fetching, and loading external resources |
-| helix-view      | UI abstractions for use in backends, imperative shell.           |
-| helix-term      | Terminal UI                                                      |
-| helix-tui       | TUI primitives, forked from tui-rs, inspired by Cursive          |
+| Crate | Description |
+|---|---|
+| `helix-stdx` | Extensions to the standard library |
+| `helix-core` | Core editing primitives, functional |
+| `helix-view` | Editor state: `Editor` / `Document` / `View` / `History` |
+| `helix-term` | Terminal UI, commands, keymap, event loop |
+| `helix-tui` | TUI primitives, forked from tui-rs |
+| `helix-lsp` / `helix-lsp-types` | Language Server Protocol client and types |
+| `helix-dap` / `helix-dap-types` | Debug Adapter Protocol client and DAP protocol types |
+| `helix-event` | Event primitives and async hooks |
+| `helix-loader` | Runtime resource discovery and loading |
+| `helix-vcs` | Version-control integration |
+| `helix-parsec` | Parser combinators used by snippets |
+| `helix-js` | Boa JS plugin host and `helix.*` API implementation |
+| `helix-protocol` | Plugin contract v2 messages, manifests and protocol schema |
+| `helix-plugin-host` | Plugin worker process host and action bridge |
+| `xtask` | Development tasks (`api-check`, `docgen`, `install-plugins`, ...) |
 
 
 This document contains a high-level overview of Helix internals.

@@ -1,5 +1,5 @@
 ; StrictDoc symbols, mapped to recognized `@definition.*` kinds
-; (see book/src/guides/tags.md). The previous query used hierarchical
+; See the Helix docs for tags. The previous query used hierarchical
 ; `definition.<area>.<field>` scopes that the symbol picker does not
 ; recognize, so it produced no symbols. @definition.* captures the whole
 ; item; @name captures the identifier shown in the picker.

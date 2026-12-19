@@ -359,15 +359,13 @@ fn sidecar_apis() {
 // Windows:pty 未实现(`is_supported()` 为 false,见 `pty/windows.rs`)⇒ 跳过。
 #[cfg(unix)]
 #[test]
-fn terminal_modes_api() {
+fn terminal_clear_resize_api() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     load_script(
         r#"
         helix.register_command("tm", () => {
             const id = helix.open_terminal({ cmd: "cat", side: "right", size: 40 });
-            helix.set_terminal_mode(id, "fullscreen");
-            helix.set_terminal_mode(id, "minimized");
             helix.term_clear(id);
             helix.resize_term(id, 60);
         });
@@ -387,23 +385,11 @@ fn terminal_modes_api() {
         &reqs[0],
         UiRequest::OpenTerminal(OpenTerminalReq { .. })
     ));
-    assert!(
-        matches!(&reqs[1], UiRequest::TermMode(TermModeReq { mode, .. }) if mode == "fullscreen")
-    );
-    assert!(
-        matches!(&reqs[2], UiRequest::TermMode(TermModeReq { mode, .. }) if mode == "minimized")
-    );
     assert!(matches!(
-        &reqs[3],
+        &reqs[1],
         UiRequest::TermClear(TermClearReq { .. })
     ));
-    assert!(matches!(&reqs[4], UiRequest::TermResize(TermResizeReq { size, .. }) if *size == 60));
-    // 非法 mode → 命令报错
-    load_script(
-        r#"helix.register_command("tm-bad2", () => { helix.set_terminal_mode(1, "sideways"); });"#,
-    )
-    .unwrap();
-    assert!(crate::host::with_state_or_init(|st| run_command(st, "tm-bad2", &ctx)).is_err());
+    assert!(matches!(&reqs[2], UiRequest::TermResize(TermResizeReq { size, .. }) if *size == 60));
     // 类型校验（load 时即报错）
     assert!(load_script(r#"helix.term_clear("x");"#).is_err());
     assert!(load_script(r#"helix.resize_term(1, "wide");"#).is_err());
@@ -575,43 +561,13 @@ fn pty_resize() {
     );
 }
 
-/// 终端钩子:emit_hook 返回第一个非 undefined;无 handler → None
+/// 终端生命周期钩子:term-close 返回 false 阻止关闭；通知型钩子可触发。
 #[test]
-fn term_hook_emit_and_term_key() {
+fn term_hook_emit_and_close() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
-    // 无 handler:None
-    assert_eq!(emit_hook("term-key", &[JsValue::from(1_i32)]), None);
-    crate::host::with_state_or_init(|st| {
-        assert_eq!(emit_term_key(st, 1, "esc", false, false, false), None)
-    });
     assert!(!emit_term_close(1, "esc"), "无 handler 不阻止");
-
-    load_script(
-        r#"
-        helix.on("term-close", () => false);
-        helix.on("term-key", (id, key) => {
-            if (key.code === "esc") return "minimize";
-            if (key.code === "x" && key.ctrl) return "close";
-            return "pass";
-        });
-        "#,
-    )
-    .unwrap();
-    use crate::commands::TermKeyDecision;
-    // term-key 映射
-    assert!(matches!(
-        crate::host::with_state_or_init(|st| emit_term_key(st, 1, "esc", false, false, false)),
-        Some(TermKeyDecision::Minimize)
-    ));
-    assert!(matches!(
-        crate::host::with_state_or_init(|st| emit_term_key(st, 1, "x", false, true, false)),
-        Some(TermKeyDecision::Close)
-    ));
-    assert!(matches!(
-        crate::host::with_state_or_init(|st| emit_term_key(st, 1, "a", false, false, false)),
-        Some(TermKeyDecision::Pass)
-    ));
+    load_script(r#"helix.on("term-close", () => false);"#).unwrap();
     // term-close:false → 阻止
     assert!(emit_term_close(7, "esc"), "handler 返回 false → 阻止关闭");
     // 通知型钩子(参数不经 boa 也可构造)
@@ -622,64 +578,6 @@ fn term_hook_emit_and_term_key() {
             JsValue::from(24_i32),
             JsValue::from(80_i32),
         ],
-    );
-}
-
-/// term_state 持久化读写(临时 HOME 隔离)
-#[test]
-fn term_state_persist_roundtrip() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init();
-    let dir = tempfile::tempdir().unwrap();
-    // 家目录变量按平台选：`helix_stdx::path::home_dir()` 在 Unix 读 `HOME`、Windows 读 `USERPROFILE`
-    #[cfg(windows)]
-    const HOME_VAR: &str = "USERPROFILE";
-    #[cfg(not(windows))]
-    const HOME_VAR: &str = "HOME";
-    let old_home = std::env::var(HOME_VAR).ok();
-    std::env::set_var(HOME_VAR, dir.path());
-    load_script(
-        r#"
-        globalThis.__st = helix.term_state(42, "cwd");   // 不存在 → undefined
-        helix.term_state(42, "cwd", "/tmp/proj");
-        globalThis.__st2 = helix.term_state(42, "cwd");  // 写后读回
-        "#,
-    )
-    .unwrap();
-    crate::state::with_engine(|engine| {
-        let v1 = engine
-            .global_object()
-            .get(JsString::from("__st"), engine)
-            .unwrap();
-        assert!(v1.is_undefined(), "不存在 → undefined");
-        let v2 = engine
-            .global_object()
-            .get(JsString::from("__st2"), engine)
-            .unwrap();
-        assert_eq!(
-            v2.as_string().unwrap().to_std_string_escaped(),
-            "/tmp/proj",
-            "写后读回"
-        );
-    });
-    if let Some(old) = old_home {
-        std::env::set_var(HOME_VAR, old);
-    }
-    drop(dir);
-}
-
-/// 回归:状态文件路径必须是**绝对路径**。
-///
-/// 修前直接读 `HOME`;Windows 没有这个变量 ⇒ 回退 `.` ⇒ 状态文件落进当前工作目录
-/// (相对路径,跨项目互相污染)。`home_dir()` 按平台选变量(Unix `$HOME` / Windows
-/// `USERPROFILE`)—— 这是本仓库唯一能在非 Windows 机器上钉住这条的断言。
-/// 不取 `TEST_LOCK`:纯函数,不碰全局状态。
-#[test]
-fn term_state_path_is_absolute() {
-    assert!(
-        crate::commands::term_state_path().is_absolute(),
-        "term_state_path 必须是绝对路径(否则状态文件写进 cwd):{:?}",
-        crate::commands::term_state_path()
     );
 }
 

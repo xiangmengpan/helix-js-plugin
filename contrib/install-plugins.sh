@@ -4,7 +4,6 @@
 #   位置参数 [<runtime-dir>] · --runtime <dir> · --dry-run · HELIX_RUNTIME · DRY_RUN
 #
 # 实现与等价性验证（与旧 46 行脚本逐字节对比过）见
-# docs/superpowers/specs/2026-10-30-cross-platform-design.md §5。
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"

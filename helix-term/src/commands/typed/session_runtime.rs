@@ -44,7 +44,6 @@ pub(crate) fn route_request(req: helix_js::UiRequest) -> Result<Command, Box<hel
         R::OpenTerminal(r) => Command::Terminal(TerminalCommand::Open(r)),
         R::TermFeed(r) => Command::Terminal(TerminalCommand::Feed(r)),
         R::TermShow(r) => Command::Terminal(TerminalCommand::Show(r)),
-        R::TermMode(r) => Command::Terminal(TerminalCommand::Mode(r)),
         R::TermClear(r) => Command::Terminal(TerminalCommand::Clear(r)),
         R::TermSave(r) => Command::Terminal(TerminalCommand::Save(r)),
         R::TermResize(r) => Command::Terminal(TerminalCommand::Resize(r)),
@@ -119,7 +118,6 @@ pub(crate) fn execute_effect(
                 }
                 TerminalCommand::Feed(r) => term::handle_term_feed(r),
                 TerminalCommand::Show(r) => term::handle_term_show(r),
-                TerminalCommand::Mode(r) => term::handle_term_mode(r),
                 TerminalCommand::Clear(r) => term::handle_term_clear(r),
                 TerminalCommand::Save(r) => term::handle_term_save(r),
                 TerminalCommand::Resize(r) => term::handle_term_resize(r),

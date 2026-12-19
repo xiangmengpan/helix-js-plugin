@@ -1,7 +1,6 @@
 //! 折叠状态：挂 `Document` 上（同一文档多窗口共享），只存**世界坐标**（char_idx），
 //! 不存屏幕行号 —— 屏幕行由 `helix-core` 的排版器从 `concealed_ranges()` 现算。
 //!
-//! 设计见 `docs/superpowers/plans/2026-11-07-code-folding.md`：
 //! 折叠不是"渲染时跳行"，而是把隐藏区间喂给 `TextAnnotations`，
 //! 让 `DocumentFormatter` 走字时跳过 ⇒ 滚动/点击/`:goto` 的行算术自动看到同一个世界。
 //!

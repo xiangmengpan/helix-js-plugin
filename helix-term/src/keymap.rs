@@ -946,6 +946,17 @@ impl Keymaps {
         resolve_key(&mut self.state, &mut self.sticky, key, keymap)
     }
 
+    /// 用调用方自己的 pending 缓冲解析 Normal 键（不改 `self.state`）。
+    ///
+    /// 供终端等非文档内容复用 Helix Normal keymap（含用户 `[keys.normal]` 与
+    /// 插件 `helix.map("normal", …)` 覆盖），而不干扰编辑器叶子的按键状态。
+    pub fn resolve_normal_with(&self, pending: &mut Vec<KeyEvent>, key: KeyEvent) -> KeymapResult {
+        let keymaps = self.map.load();
+        let mut sticky = None;
+        let keymap = &keymaps[&Mode::Normal];
+        resolve_key(pending, &mut sticky, key, keymap)
+    }
+
     /// 带 **buffer / filetype 局部层**的查询（A3）。
     ///
     /// 合并顺序：全局 → `filetype:<语言>` → `buffer:<路径|#id>`（后者覆盖前者）。

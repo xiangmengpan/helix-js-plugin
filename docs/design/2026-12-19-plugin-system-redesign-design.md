@@ -1,8 +1,8 @@
 # 插件系统重设计规格：单一契约与双传输
 
 > 状态：**已批准**（用户 2026-12-19 以“按你推荐”确认：内置插件走统一契约、垂直切片 `filetree`、破坏性更新不做 v1 适配层）。
-> 计划：`docs/superpowers/plans/2026-12-19-plugin-system-redesign.md`
-> 前置：阶段 0–6 完成（`docs/superpowers/plans/2026-12-14-helix-redesign-from-scratch.md`）。
+> 实现计划：本地 agent 计划（不随仓库分发）。
+> 前置：阶段 0–6 完成。
 
 ## 1. 目标与非目标
 
@@ -174,7 +174,7 @@ Plugin Runtime（Boa realm；不持有宿主引用）
 
 - `PROTOCOL_VERSION` 升为 2；manifest `schema_version` 升为 2。收到 v1 帧或 v1 manifest ⇒ 明确错误并指向迁移指南，不尝试兼容。
 - 行 4–6 迁移过程中新旧路径可暂时并存，但**同一功能不得新增第二份实现**；迁移完一个插件即删除该插件旧 API 调用，旧注册/API 在行 7 全部删除。
-- 行 7 删除无 manifest 的裸 JS 加载（`:plugin-load /abs/x.js`、`helix.load("legacy")` 等），错误信息给出“补 plugin.json 并升 schema_version:2”的迁移提示；任何豁免必须在 `docs/plugin-redesign-inventory.md` 逐条列明，默认豁免清单为空。
+- 行 7 删除无 manifest 的裸 JS 加载（`:plugin-load /abs/x.js`、`helix.load("legacy")` 等），错误信息给出“补 plugin.json 并升 schema_version:2”的迁移提示；任何豁免必须逐条列明，默认豁免清单为空。
 - 迁移指南放 `docs/plugin-isolation.md` 或独立文档，并在 `docs/plugin-api.md` 顶部给出 breaking-change 提示。
 
 ## 3. 批次与每插件验证方式（固定）
@@ -195,7 +195,7 @@ Plugin Runtime（Boa realm；不持有宿主引用）
 | 6d | `dashboard` | 无 | `dashboard_popup_opens_and_closes` |
 | 6d | `widgets` | 无 | `builtin_manifests_align_and_load_inprocess` |
 
-所有批次共同验证：`cargo xtask api-check`、`cargo xtask api-idl --check`（删 API 后重新生成）、`cargo integration-test` 全绿；按 `docs/plugin-redesign-inventory.md` 固定的符号清单扫描 `plugins/<name>` 旧 API 调用，输出为 0 并留档。
+所有批次共同验证：`cargo xtask api-check`、`cargo xtask api-idl --check`（删 API 后重新生成）、`cargo integration-test` 全绿；按固定的符号清单扫描 `plugins/<name>` 旧 API 调用，输出为 0 并留档。
 
 ## 4. 行 4 与行 5 的固定验收面
 
@@ -217,4 +217,4 @@ Plugin Runtime（Boa realm；不持有宿主引用）
 1. `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --lib`、`cargo integration-test`、`cargo xtask api-check`、`cargo xtask protocol-schema --check`、`cargo xtask api-idl --check`、`tsc --noEmit -p plugins/jsconfig.json`、`contrib/ci/check_global_state.sh` 全部退出 0。
 2. 除 `dapui` 外的 11 个内置插件全部经契约 v2 加载（`dapui` 不参与、待用户删除）；插件 realm 不暴露旧直接 API；`helix-js`/`helix-term` 无第二套插件消息/注册类型。
 3. 权限、卸载、process 容错测试通过；性能阈值不回退。
-4. `docs/plugin-redesign-inventory.md` 全部条目标记完成/删除/豁免；旧符号扫描清零。
+4. 旧 API 名盘点全部标记完成/删除/豁免；旧符号扫描清零。

@@ -130,32 +130,6 @@ pub(crate) fn handle_term_show(
     Ok(())
 }
 
-pub(crate) fn handle_term_mode(TermModeReq { view_id, mode }: TermModeReq) -> anyhow::Result<()> {
-    let Some(tm) = crate::ui::plugin_terminal::TermMode::from_str(&mode) else {
-        bail!("set_terminal_mode: unknown mode '{mode}'");
-    };
-    job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        if compositor
-            .with_terminal_mut(view_id, |term| term.set_mode(tm))
-            .is_some()
-        {
-            // Floating：叶子浮动到视口中央浮窗（最上层）；其他模式取消浮动
-            let leaf_id = compositor
-                .layout_tree()
-                .find_leaf_id::<crate::ui::plugin_terminal::PluginTerminal>(|t| {
-                    t.view_id() == view_id
-                });
-            match (tm, leaf_id) {
-                (crate::ui::plugin_terminal::TermMode::Floating, Some(id)) => {
-                    compositor.set_float(id, _js.as_deref_mut());
-                }
-                _ => compositor.unfloat(_js),
-            }
-        }
-    });
-    Ok(())
-}
-
 pub(crate) fn handle_term_close(TermCloseReq { view_id }: TermCloseReq) -> anyhow::Result<()> {
     job::dispatch_blocking(move |_editor, compositor, mut _js| {
         // 嵌入终端没有独立 layout leaf：从 panel 摘掉，Drop 回收 pty。

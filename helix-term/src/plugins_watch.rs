@@ -1,7 +1,6 @@
 //! 文件系统 watcher 宿主侧：处理 UiRequest::Watch/Unwatch —— 用 notify 建
 //! watcher（递归目录 / 单文件），变更经防抖线程批量投递到 helix-js 事件通道
 //! （helix_js::push_watch_event），主线程每帧 drain + resolve 调 JS 回调。
-//! 设计：docs/superpowers/specs/2026-08-15-fs-watcher-design.md
 
 use anyhow::{anyhow, Result};
 use helix_js::{UnwatchReq, WatchReq};

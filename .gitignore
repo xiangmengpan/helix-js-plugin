@@ -9,14 +9,12 @@ runtime/grammars
 # agent 工具产物(非项目内容)
 .pi/
 
-# agent 工作产物(实施计划与会话交接),非项目文档
-docs/superpowers/plans/
-docs/superpowers/handoff/
+# agent 计划产物(非项目内容)
+.opencode/plans/
 
-# 运行副本由 contrib/install-plugins.sh 在本机安装(只有历史遗留的 one-dark.js 受跟踪)。
+# 运行副本由 contrib/install-plugins.sh 在本机安装,不随仓库跟踪。
 # 曾被误 `git add` 过一次 ⇒ 那会让 CI 裸检出误判"已装副本"而假红(见 check_api_surface.mjs)。
 runtime/plugins/
-!runtime/plugins/one-dark.js
 
 # 编辑器交换文件(本仓库工作区出现过仓库根的 .swp)。只忽略,不代删 —— 可能是别人的恢复数据。
 *.swp
@@ -24,3 +22,7 @@ runtime/plugins/
 # per-workspace debug state (conditions/logs/enabled)
 .helix/breakpoints.json
 .helix/dapui-layout.json
+
+# Python bytecode
+__pycache__/
+*.pyc

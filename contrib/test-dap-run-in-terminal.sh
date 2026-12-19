@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test lldb-dap + DAP runInTerminal before involving hx/dapui.
+# Test lldb-dap + DAP runInTerminal before involving hx.
 # Usage: /tmp/opencode/test-dap-terminal.sh
 # Env:
 #   LLDB_DAP=/path/to/lldb-dap

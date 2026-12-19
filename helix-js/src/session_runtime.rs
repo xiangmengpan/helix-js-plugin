@@ -15,7 +15,7 @@ use crate::types::{
     OpenTerminalReq, PaneEmbedReq, PaneFloatReq, PaneMoveIntoReq, PanePinReq, PaneRaiseReq,
     ResizeLeafDirReq, ResizeLeafReq, SetReadonlyReq, SetRegisterReq, SplitLeafReq,
     StackActivateReq, StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq,
-    TermCloseReq, TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
+    TermCloseReq, TermFeedReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -206,7 +206,6 @@ pub enum TerminalCommand {
     Open(OpenTerminalReq),
     Feed(TermFeedReq),
     Show(TermShowReq),
-    Mode(TermModeReq),
     Clear(TermClearReq),
     Save(TermSaveReq),
     Resize(TermResizeReq),

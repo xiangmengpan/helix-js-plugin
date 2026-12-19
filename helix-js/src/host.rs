@@ -21,8 +21,7 @@
 //! | `TERM_WAKE` | **进程级** | 跨线程唤醒回调(`request_redraw`) |
 //!
 //! 结论:**"进程级"对第二、三类是本质属性,不是遗漏**(宿主持有 boa `Context`,是 `!Send`)。
-//! 完整论证与"若真需要两个隔离宿主 ⇒ 用两个进程"的结论见
-//! `docs/superpowers/specs/2026-10-17-host-ownership-design.md`。
+//! 完整论证与"若真需要两个隔离宿主 ⇒ 用两个进程"的结论见模块内说明。
 //!
 //! ⚠️ **宿主永不 drop**(`ManuallyDrop`):引擎析构会释放 realm 堆,而 20 处**刻意不朽**的
 //! JsValue 表(见 `state.rs`)经 Gc 句柄仍指向它 —— 实测(2026-10-11)drop 已用过的共享引擎
@@ -66,7 +65,7 @@ pub struct HostState {
     /// 引擎里 `insert_data` 持有同一个 `Rc<HostState>` ⇒ 宿主按既有设计永不 drop。
     pub(crate) engine: RefCell<Context>,
     /// echo 消息队列(**按宿主**隔离 —— 原来是进程级 `OnceLock<Mutex<..>>`)。
-    /// 访问点实测只在主线程(见 docs/superpowers/plans/2026-10-11-js-host-phaseB.md 的闸门结论),
+    /// 访问点实测只在主线程,
     /// 所以用 `RefCell` 而不是 `Mutex`;若将来真有非主线程访问,它会先撞上"host not registered"。
     messages: RefCell<Vec<String>>,
     /// Manifest-declared process plugins queued for the session runtime.
@@ -749,8 +748,7 @@ pub fn park_or_forget(host: Box<JsHost>) {
 /// 关键性质:这些方法拿的是**独占借用**。同一个宿主在同一棵 Rust 调用树里
 /// 只需两次就会撞上借用检查器 ⇒ “JS 回调里再调一次 `render_component`”
 /// 不再是一个运行期 panic(借用冲突),而是**编译不过**。
-/// 反例见 `helix-term/src/compositor.rs` 的 `Context::with_js` 文档与
-/// `docs/superpowers/plans/2026-10-14-js-host-phaseD-and-boundary.md` §D-4。
+/// 反例见 `helix-term/src/compositor.rs` 的 `Context::with_js` 文档。
 /// **原生回调路径**：从引擎取回宿主状态。
 ///
 /// 引擎里没有状态 = 有人绕过了 `JsHost::new` 自己建 `Context` —— 明确 panic 并说清原因
@@ -982,23 +980,6 @@ impl JsHost {
     /// 泵入口·组件节点上的鼠标/输入事件;返回 true = 插件消费了该事件
     pub fn emit_component_event(&mut self, id: u64, kind: &str, x: u16, y: u16) -> bool {
         self.pump(|st| crate::commands::emit_component_event(st, id, kind, x, y))
-    }
-
-    /// 泵入口·终端按键钩子(`term-key`),返回决策
-    pub fn emit_term_key(
-        &mut self,
-        pty_id: u64,
-        code: &str,
-        shift: bool,
-        ctrl: bool,
-        alt: bool,
-    ) -> Option<crate::commands::TermKeyDecision> {
-        self.pump(|st| crate::commands::emit_term_key(st, pty_id, code, shift, ctrl, alt))
-    }
-
-    /// 泵入口·终端显示模式通知(`term-mode-change`)
-    pub fn emit_term_mode(&mut self, pty_id: u64, mode: &str) {
-        self.pump(|st| crate::commands::emit_term_mode_in(st, pty_id, mode))
     }
 
     /// 泵入口·终端尺寸通知(`term-resize`)
@@ -1732,8 +1713,7 @@ mod engine_ownership_tests {
     /// ⚠️ **边界(实测)**:命令/事件/钩子的注册表(`REGISTRY`/`EVENT_HANDLERS`…)
     /// **仍在进程级**、不随宿主走 ⇒ 今天能断言的隔离只是**引擎级**的。
     /// 第一版测试写成断言「命令隔离」⇒ 当场红 —— 这个红正好把真实边界钉了下来。
-    /// 为什么**不再**计划把它们搬进宿主:见模块头「状态所有权地图」与
-    /// `docs/superpowers/specs/2026-10-17-host-ownership-design.md` §0.1。
+    /// 为什么**不再**计划把它们搬进宿主:见模块头「状态所有权地图」。
     #[test]
     fn two_hosts_are_isolated() {
         let _g = crate::tests::TEST_LOCK

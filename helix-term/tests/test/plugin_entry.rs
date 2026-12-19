@@ -301,7 +301,7 @@ async fn builtin_manifests_align_and_load_inprocess() -> anyhow::Result<()> {
   const widgets = helix.load("widgets");
   const expected = [
     "arsenal", "commandline", "dashboard", "filetree", "picker",
-    "plugin-manager", "statusline", "terminal", "tutor", "which-key", "widgets",
+    "plugin-manager", "statusline", "tutor", "which-key", "widgets",
   ];
   const manifests = helix.plugin.manifests()
     .filter((m) => expected.includes(m.name))
@@ -339,7 +339,7 @@ async fn builtin_manifests_align_and_load_inprocess() -> anyhow::Result<()> {
                         "widgets must load through its inprocess builtin manifest: {probe}"
                     );
                     let manifests = probe["manifests"].as_array().unwrap();
-                    assert_eq!(manifests.len(), 11, "all builtin manifests listed: {probe}");
+                    assert_eq!(manifests.len(), 10, "all builtin manifests listed: {probe}");
                     for entry in manifests {
                         let name = entry["name"].as_str().unwrap();
                         assert_eq!(entry["has_manifest"], true, "{name}: {entry}");

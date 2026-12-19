@@ -38,7 +38,6 @@ let CFG = {};
 //   · 用户可写 `[plugins.filetree.keys]` 改键（值 = `":命令"`），不用改插件源码
 //   · `?` 帮助、`:keys` 末尾的「插件作用域」段、将来看 which-key 都是**同一份**数据
 //   · 覆盖内置键时状态栏会有提示（"插件 x 覆盖了 …"），不再静默
-// 设计：docs/superpowers/plans/2026-11-04-panel-keybinding-scopes.md
 const SCOPE = "filetree";
 /// 帮助弹层单独一个作用域：它是**模态**层，Esc 语义是"关闭"而不是 blur
 /// （模态层声明 `esc:"blur"` 等于空动作 —— 按键仍先到它，见 compositor 的注释）。
@@ -297,7 +296,6 @@ function tree_action(key) {
 //       之后的切分（编辑器 / 终端）都发生在右边 ⇒ `filetree | editor / term`。
 // 状态分层：`G` 是编辑器事实/全局偏好（含 `panels` 注册表 + `active`），每面板一份的视图状态
 // 在 `new_panel()` 的实例里；`:filetree-open` 开第二个（上限 `[plugins.filetree] max_panels`）。
-// 设计：docs/superpowers/specs/2026-11-03-filetree-multi-instance-design.md
 // 配置（config.toml `[plugins.filetree]`）：show_hidden · filter（初始表达式）· close_on_esc（false = Esc 只回焦点、面板保留）·
 //       git_status（行尾 M/A/D/R/? 列 + `#` 谓词）· persist（记住表达式与展开目录，
 //       **默认关**；写到 <用户插件根>/filetree-state.json —— 插件没有写 config.toml 的 API）。
@@ -309,7 +307,6 @@ function tree_action(key) {
 //       见设计文档 §14）；树范围只能看到“已加载 + 补加载预算内”的节点（EAGER_DIRS/EAGER_ENTRIES）——
 //       跨预算/大仓库用 Tab 切**全库**（`rg --files`，尊重 .gitignore；无 rg 时降级 read_tree）；
 //       ③ 手写输入**不支持粘贴/IME**（与 `prompt()` 同一套按键拼接）。方案见
-//       docs/superpowers/specs/2026-11-02-filetree-search-design.md。
 // 说明：面板无节点点击命中（helix 限制），选中行由 JS 维护行号；纯键盘操作。
 
 // ============================ 纯逻辑（不依赖 helix，node 可测） ============================
@@ -724,7 +721,6 @@ function shq(s) {
 // **归属规则**（加字段前先想清楚属于哪一边 —— 两个面板"串味"的根因永远是这一行）：
 //   G（全局）：编辑器事实（current/opened/diag）与全局偏好（show_hidden/follow），以及注册表
 //   panel（实例）：一切"这个视图怎么摆"的东西（root/tree/cursor/mode/query/filter/索引/git）
-// 设计：docs/superpowers/specs/2026-11-03-filetree-multi-instance-design.md §4.1
 
 // 统一图标源已收进核心(helix-js/src/icons.rs):直接用 `helix.icons.*`,零依赖
 

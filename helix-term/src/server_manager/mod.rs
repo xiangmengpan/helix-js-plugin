@@ -1,6 +1,6 @@
 //! Server Manager（mason 式）——LSP/DAP/linter/formatter 的安装/升级/卸载管理。
 //!
-//! 设计(见 docs/superpowers/specs/2026-09-05-server-manager-design.md):
+//! 设计:
 //! - 注册表:内置 ServerSpec 常量 + config 扩展(T4)
 //! - 受管目录 `~/.local/share/helix/managed/<name>`(T1 默认;T4 可配)
 //! - archive 配方:mirror URL 改写 + sha256 校验 + tar.gz/zip 解压 + managed/bin 软链
