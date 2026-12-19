@@ -207,6 +207,8 @@ function definePlugin(spec) {
     throw new Error("definePlugin: spec.name is required");
   }
   const surfaces = spec.surfaces || {};
+  const pendingDefers = new Set();
+  let disposed = false;
   const plugin = {
     name: spec.name,
     state: spec.state || {},
@@ -390,8 +392,13 @@ function definePlugin(spec) {
     textPad: (text, width, opts) => _sdkTextPad(text, width, opts),
     textTailFit: (text, width) => _sdkTextTailFit(text, width),
     textEllipsis: (text, width) => _sdkTextEllipsis(text, width),
-    defer: (fn, ms) => (helix.defer ? helix.defer(fn, ms) : null),
+    defer: (fn, ms) => {
+      const id = helix.defer ? helix.defer(fn, ms) : null;
+      if (id != null) pendingDefers.add(id);
+      return id;
+    },
     cancelDefer: (id) => {
+      pendingDefers.delete(id);
       if (helix.cancel_defer) helix.cancel_defer(id);
     },
     fuzzy: {
@@ -689,9 +696,24 @@ function definePlugin(spec) {
       helix.keymap.scope(scopeName, scopeSpec);
     }
   }
+  const disposeInstance = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const id of pendingDefers) {
+      if (helix.cancel_defer) helix.cancel_defer(id);
+    }
+    pendingDefers.clear();
+    plugin.handles = {};
+    plugin._handlesById = {};
+    if (typeof spec.onUnload === "function") {
+      const effects = spec.onUnload(plugin.state, plugin);
+      if (effects) plugin.runEffects(effects);
+    }
+  };
+  plugin.dispose = disposeInstance;
   if (typeof helix.plugin === "function") {
     const meta = {};
-    if (spec.onUnload) meta.onUnload = spec.onUnload;
+    meta.onUnload = disposeInstance;
     if (spec.permissions) meta.permissions = spec.permissions;
     if (spec.deps) meta.deps = spec.deps;
     const commandNames = Object.keys(commands);

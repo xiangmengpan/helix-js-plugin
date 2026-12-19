@@ -160,14 +160,10 @@ function build_lines(box_width) {
 }
 
 // ── 开屏 / 关屏 ───────────────────────────────────────────────────────────
-let popup_id = null;
-let n_open = 0;
-let n_key = 0;
-
 function open_dashboard() {
-  if (popup_id !== null) return;
+  if (PLUGIN.state.popup_id !== null) return;
   const cfg = guard(() => PLUGIN.config(), {}) || {};
-  n_open++;
+  PLUGIN.state.n_open++;
   const id = guard(
     () =>
       PLUGIN.openPopup({
@@ -188,7 +184,7 @@ function open_dashboard() {
           );
         },
         onKey: (key) => {
-          n_key++;
+          PLUGIN.state.n_key++;
           const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(DASHBOARD_SCOPE, key) : null;
           if (!hit) return "close";
           if (hit.command) {
@@ -201,7 +197,7 @@ function open_dashboard() {
           return "close";
         },
         onClose: () => {
-          popup_id = null;
+          PLUGIN.state.popup_id = null;
         },
       }),
     null
@@ -210,12 +206,12 @@ function open_dashboard() {
     say("dashboard: open_popup 失败(该版本可能不支持)");
     return;
   }
-  popup_id = id;
+  PLUGIN.state.popup_id = id;
 }
 
 function close_dashboard() {
-  const id = popup_id;
-  popup_id = null;
+  const id = PLUGIN.state.popup_id;
+  PLUGIN.state.popup_id = null;
   if (id === null) return;
   // ⚠ 只关**弹层**:dashboard 开的是 popup 不是 panel。
   // 曾按 ["close_panel", "close_popup"] 逐个探测 —— 而 id 是 **popup id**,
@@ -248,6 +244,10 @@ if (typeof definePlugin === "function") {
     name: "dashboard",
     deps: [],
     permissions: {},
+    state: { popup_id: null, n_open: 0, n_key: 0 },
+    onUnload: (state) => {
+      state.popup_id = null;
+    },
     keymapScopes: {
       [DASHBOARD_SCOPE]: { keys: DASHBOARD_KEYS, passthrough: [":", "C-w", "C-p"] },
     },
@@ -259,8 +259,8 @@ if (typeof definePlugin === "function") {
           const v = guard(() => PLUGIN.viewport(), null);
           say(
             "dashboard-diag: vw=" + (v ? v[0] : "n/a") + " vh=" + (v ? v[1] : "n/a") +
-              " popup=" + (popup_id === null ? "closed" : popup_id) +
-              " opens=" + n_open + " keys=" + n_key +
+              " popup=" + (PLUGIN.state.popup_id === null ? "closed" : PLUGIN.state.popup_id) +
+              " opens=" + PLUGIN.state.n_open + " keys=" + PLUGIN.state.n_key +
               " quit=" + (PLUGIN.hasQuit() ? "fn" : "none")
           );
         },

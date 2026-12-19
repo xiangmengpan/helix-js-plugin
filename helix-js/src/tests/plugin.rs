@@ -1609,6 +1609,51 @@ fn dep_library_inherits_parent_plugin_owner() {
     assert!(err.contains("fs_read"), "错误应指出缺的能力: {err}");
 }
 
+/// SDK dispose：卸载时自动清 surface 句柄、取消本插件 defer、调用 onUnload(state)。
+#[test]
+fn sdk_dispose_clears_handles_and_cancels_defers() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    crate::permissions::reset_for_test();
+    let _ = take_messages();
+    crate::host::with_state_or_init(|st| {
+        load_script_named(
+            st,
+            "life.js",
+            r#"
+            const p = definePlugin({
+                name: "life-demo",
+                state: { n: 7 },
+                onUnload: (state) => helix.echo("unloaded:" + state.n),
+            });
+            globalThis.__life = p;
+            p.handles.demo = { id: 1, kind: "popup" };
+            p._handlesById[1] = { id: 1, kind: "popup", key: "demo" };
+            p.defer(() => helix.echo("late"), 60000);
+            "#,
+        )
+        .unwrap()
+    });
+    let pending_before = crate::host::with_state_or_init(|st| st.deferred.borrow().len());
+    assert_eq!(pending_before, 1, "defer 应登记到宿主");
+    crate::host::with_state_or_init(|st| unload_plugin(st, "life-demo"));
+    let msgs = take_messages();
+    assert!(
+        msgs.iter().any(|m| m == "unloaded:7"),
+        "onUnload 应收到 instance state: {msgs:?}"
+    );
+    assert_eq!(
+        crate::host::with_state_or_init(|st| st.deferred.borrow().len()),
+        0,
+        "dispose 应取消本插件的 defer"
+    );
+    assert_eq!(
+        crate::host::eval_active("JSON.stringify(globalThis.__life.handles)").unwrap(),
+        "{}",
+        "dispose 应清空 surface handles"
+    );
+}
+
 /// `:plugin-unload <name>` 的核心语义:**只**回收该插件注册的东西。
 ///
 /// 两个插件同时在场(审查重点 1:属主判据写错就会误删另一个的键位/钩子),
