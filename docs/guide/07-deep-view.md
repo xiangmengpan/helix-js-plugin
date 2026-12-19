@@ -155,7 +155,6 @@ pub struct View {
 pub struct Tree {
     root: ViewId,
     pub focus: ViewId,            // 当前聚焦的分屏
-    area: Rect,
     nodes: SlotMap<ViewId, Node>, // ViewId 是 slotmap 键
 }
 pub enum Content {
@@ -170,7 +169,7 @@ pub enum Layout { Horizontal, Vertical }
 - `Tree::views()` / `views_mut()`：按遍历顺序产出 `(View, is_focused)`，渲染和
   `current!` 宏都依赖它；
 - `focus` / `prev` / `next`：焦点移动（`Ctrl+w+w` 等）；
-- `find_split_in_direction`：方向导航（`Ctrl+w+h/j/k/l`）。
+- `Tree` 仅负责 View 存储、焦点与遍历结构，不再持有 `area`/几何缓存或 `resize`/`recalculate`/`set_area` API；方向导航、交换、transpose 与全部视图几何由 `LayoutTree`/`Scene` 负责。
 
 ## 5. 输入原语（input.rs / keyboard）
 

@@ -55,7 +55,7 @@ async fn plugin_cwd_change_event() -> anyhow::Result<()> {
             (
                 Some(&format!(":cd {}<ret>", sub.display())),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     let status = status.as_ref();
                     // 处理器 echo 的是最后一条消息 ⇒ 会覆盖 `:cd` 自己的状态栏提示
                     assert!(

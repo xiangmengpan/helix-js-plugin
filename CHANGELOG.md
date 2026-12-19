@@ -20,10 +20,14 @@ Updated languages and queries:
 Packaging:
 -->
 
-# Unreleased
+# 25.07.2 (2026-12-19)
 
 Features:
 
+* Architecture redesign phases 0–6 and Phase 3D structural closure: explicit Session/World
+  ownership, typed commands/events/effects, unified Scene/LayoutState geometry, anchored
+  annotation store, isolated plugin protocol host, unified settings/contract generation, and
+  incremental removal of legacy Tree/component layout state.
 * The `filetree` panel can now **find** things, not just navigate: `/` filters the tree
   (subsequence on names, substring on relative paths when the query contains `/`), `Tab`
   switches to a whole-repo list (`rg --files` + in-process nucleo matching), and `G` (or

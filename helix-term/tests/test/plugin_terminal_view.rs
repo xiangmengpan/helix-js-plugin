@@ -38,7 +38,7 @@ async fn term_native_opens_and_renders_feed() -> anyhow::Result<()> {
         let mut buf = tui::buffer::Buffer::empty(area);
         let mut jobs = Jobs::new();
         let mut cx = helix_term::compositor::Context {
-            editor: &mut app.editor,
+            editor: &mut app.session.editor,
             scroll: None,
             jobs: &mut jobs,
             js: None,
@@ -131,7 +131,7 @@ async fn mouse_drag_select_copies_terminal_text() -> anyhow::Result<()> {
         let mut buf = tui::buffer::Buffer::empty(area);
         let mut jobs = Jobs::new();
         let mut cx = helix_term::compositor::Context {
-            editor: &mut app.editor,
+            editor: &mut app.session.editor,
             scroll: None,
             jobs: &mut jobs,
             js: None,
@@ -167,9 +167,10 @@ async fn mouse_drag_select_copies_terminal_text() -> anyhow::Result<()> {
 
     let copied: Vec<String> = {
         let reg = app
+            .session
             .editor
             .registers
-            .read('"', &app.editor)
+            .read('"', &app.session.editor)
             .expect("选区已写入无名寄存器");
         reg.map(|r| r.to_string()).collect()
     };
@@ -281,7 +282,7 @@ async fn open_terminal_embed_attaches_to_panel_and_show_hides() -> anyhow::Resul
     )
     .await?;
 
-    let (status, _) = app.editor.get_status().expect("term id status");
+    let (status, _) = app.session.editor.get_status().expect("term id status");
     let view_id: u64 = status
         .trim()
         .strip_prefix("term:")

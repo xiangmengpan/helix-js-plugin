@@ -67,7 +67,7 @@ async fn test_exit_wo_buffer_wo_path() -> anyhow::Result<()> {
         &mut AppBuilder::new().build()?,
         Some(":x<ret>"),
         Some(&|app| {
-            assert!(!app.editor.is_err());
+            assert!(!app.session.editor.is_err());
         }),
         true,
     )
@@ -92,7 +92,7 @@ async fn test_exit_w_buffer_wo_file() -> anyhow::Result<()> {
         &mut AppBuilder::new().build()?,
         Some(format!("iMicCheck<esc>:x {}<ret>", file.path().to_string_lossy()).as_ref()),
         Some(&|app| {
-            assert!(!app.editor.is_err());
+            assert!(!app.session.editor.is_err());
         }),
         true,
     )
@@ -114,7 +114,7 @@ async fn test_write_quit_fail() -> anyhow::Result<()> {
         &mut app,
         Some("ihello<esc>:wq<ret>"),
         Some(&|app| {
-            let mut docs: Vec<_> = app.editor.documents().collect();
+            let mut docs: Vec<_> = app.session.editor.documents().collect();
             assert_eq!(1, docs.len());
 
             let doc = docs.pop().unwrap();
@@ -122,7 +122,7 @@ async fn test_write_quit_fail() -> anyhow::Result<()> {
                 Some(path::normalize(file.path())),
                 doc.path().map(ToOwned::to_owned)
             );
-            assert_eq!(&Severity::Error, app.editor.get_status().unwrap().1);
+            assert_eq!(&Severity::Error, app.session.editor.get_status().unwrap().1);
         }),
         false,
     )
@@ -139,22 +139,22 @@ async fn test_buffer_close_concurrent() -> anyhow::Result<()> {
             (
                 None,
                 Some(&|app| {
-                    assert_eq!(1, app.editor.documents().count());
-                    assert!(!app.editor.is_err());
+                    assert_eq!(1, app.session.editor.documents().count());
+                    assert!(!app.session.editor.is_err());
                 }),
             ),
             (
                 Some("ihello<esc>:new<ret>"),
                 Some(&|app| {
-                    assert_eq!(2, app.editor.documents().count());
-                    assert!(!app.editor.is_err());
+                    assert_eq!(2, app.session.editor.documents().count());
+                    assert!(!app.session.editor.is_err());
                 }),
             ),
             (
                 Some(":buffer<minus>close<ret>"),
                 Some(&|app| {
-                    assert_eq!(1, app.editor.documents().count());
-                    assert!(!app.editor.is_err());
+                    assert_eq!(1, app.session.editor.documents().count());
+                    assert!(!app.session.editor.is_err());
                 }),
             ),
         ],
@@ -182,9 +182,13 @@ async fn test_buffer_close_concurrent() -> anyhow::Result<()> {
         &mut app,
         Some(&command),
         Some(&|app| {
-            assert!(!app.editor.is_err(), "error: {:?}", app.editor.get_status());
+            assert!(
+                !app.session.editor.is_err(),
+                "error: {:?}",
+                app.session.editor.get_status()
+            );
 
-            let doc = app.editor.document_by_path(file.path());
+            let doc = app.session.editor.document_by_path(file.path());
             assert!(doc.is_none(), "found doc: {:?}", doc);
         }),
         false,
@@ -320,23 +324,23 @@ async fn test_write_fail_mod_flag() -> anyhow::Result<()> {
             (
                 None,
                 Some(&|app| {
-                    let doc = doc!(app.editor);
+                    let doc = doc!(app.session.editor);
                     assert!(!doc.is_modified());
                 }),
             ),
             (
                 Some("ihello<esc>"),
                 Some(&|app| {
-                    let doc = doc!(app.editor);
+                    let doc = doc!(app.session.editor);
                     assert!(doc.is_modified());
                 }),
             ),
             (
                 Some(":w<ret>"),
                 Some(&|app| {
-                    assert_eq!(&Severity::Error, app.editor.get_status().unwrap().1);
+                    assert_eq!(&Severity::Error, app.session.editor.get_status().unwrap().1);
 
-                    let doc = doc!(app.editor);
+                    let doc = doc!(app.session.editor);
                     assert!(doc.is_modified());
                 }),
             ),
@@ -356,9 +360,9 @@ async fn test_write_scratch_to_new_path() -> anyhow::Result<()> {
         &mut AppBuilder::new().build()?,
         Some(format!("ihello<esc>:w {}<ret>", file.path().to_string_lossy()).as_ref()),
         Some(&|app| {
-            assert!(!app.editor.is_err());
+            assert!(!app.session.editor.is_err());
 
-            let mut docs: Vec<_> = app.editor.documents().collect();
+            let mut docs: Vec<_> = app.session.editor.documents().collect();
             assert_eq!(1, docs.len());
 
             let doc = docs.pop().unwrap();
@@ -385,9 +389,9 @@ async fn test_write_scratch_to_new_path_force_creates_file() -> anyhow::Result<(
         &mut AppBuilder::new().build()?,
         Some(format!("ihello<esc>:w! {}<ret>", new_path.to_string_lossy()).as_ref()),
         Some(&|app| {
-            assert!(!app.editor.is_err());
+            assert!(!app.session.editor.is_err());
 
-            let mut docs: Vec<_> = app.editor.documents().collect();
+            let mut docs: Vec<_> = app.session.editor.documents().collect();
             assert_eq!(1, docs.len());
 
             let doc = docs.pop().unwrap();
@@ -412,9 +416,9 @@ async fn test_write_scratch_no_path_fails() -> anyhow::Result<()> {
         None,
         ("#[\n|]#", "ihello<esc>:w<ret>", "hello#[\n|]#"),
         &|app| {
-            assert!(app.editor.is_err());
+            assert!(app.session.editor.is_err());
 
-            let mut docs: Vec<_> = app.editor.documents().collect();
+            let mut docs: Vec<_> = app.session.editor.documents().collect();
             assert_eq!(1, docs.len());
 
             let doc = docs.pop().unwrap();
@@ -515,18 +519,18 @@ async fn test_write_new_path() -> anyhow::Result<()> {
             (
                 Some("ii can eat glass, it will not hurt me<ret><esc>:w<ret>"),
                 Some(&|app| {
-                    let doc = doc!(app.editor);
-                    assert!(!app.editor.is_err());
+                    let doc = doc!(app.session.editor);
+                    assert!(!app.session.editor.is_err());
                     assert_eq!(&path::normalize(file1.path()), doc.path().unwrap());
                 }),
             ),
             (
                 Some(&format!(":w {}<ret>", file2.path().to_string_lossy())),
                 Some(&|app| {
-                    let doc = doc!(app.editor);
-                    assert!(!app.editor.is_err());
+                    let doc = doc!(app.session.editor);
+                    assert!(!app.session.editor.is_err());
                     assert_eq!(&path::normalize(file2.path()), doc.path().unwrap());
-                    assert!(app.editor.document_by_path(file1.path()).is_none());
+                    assert!(app.session.editor.document_by_path(file1.path()).is_none());
                 }),
             ),
         ],
@@ -557,10 +561,10 @@ async fn test_write_fail_new_path() -> anyhow::Result<()> {
             (
                 None,
                 Some(&|app| {
-                    let doc = doc!(app.editor);
+                    let doc = doc!(app.session.editor);
                     assert_ne!(
                         Some(&Severity::Error),
-                        app.editor.get_status().map(|status| status.1)
+                        app.session.editor.get_status().map(|status| status.1)
                     );
                     assert_eq!(None, doc.path());
                 }),
@@ -568,10 +572,10 @@ async fn test_write_fail_new_path() -> anyhow::Result<()> {
             (
                 Some(&format!(":w {}<ret>", file.path().to_string_lossy())),
                 Some(&|app| {
-                    let doc = doc!(app.editor);
+                    let doc = doc!(app.session.editor);
                     assert_eq!(
                         Some(&Severity::Error),
-                        app.editor.get_status().map(|status| status.1)
+                        app.session.editor.get_status().map(|status| status.1)
                     );
                     assert_eq!(None, doc.path());
                 }),
@@ -841,7 +845,7 @@ async fn test_symlink_write_fail() -> anyhow::Result<()> {
         &mut app,
         Some("ihello<esc>:wq<ret>"),
         Some(&|app| {
-            let mut docs: Vec<_> = app.editor.documents().collect();
+            let mut docs: Vec<_> = app.session.editor.documents().collect();
             assert_eq!(1, docs.len());
 
             let doc = docs.pop().unwrap();
@@ -849,7 +853,7 @@ async fn test_symlink_write_fail() -> anyhow::Result<()> {
                 Some(path::normalize(&symlink_path)),
                 doc.path().map(ToOwned::to_owned)
             );
-            assert_eq!(&Severity::Error, app.editor.get_status().unwrap().1);
+            assert_eq!(&Severity::Error, app.session.editor.get_status().unwrap().1);
         }),
         false,
     )
@@ -1042,7 +1046,7 @@ async fn test_write_then_open_does_not_panic_on_closed_scratch() -> anyhow::Resu
         &mut AppBuilder::new().build()?, // scratch buffer
         Some(format!(":write<ret>:open {}<ret>", other.path().to_string_lossy()).as_ref()),
         Some(&|app| {
-            assert_eq!(1, app.editor.documents().count());
+            assert_eq!(1, app.session.editor.documents().count());
         }), // Reaching here at all means the deferred tail did not panic
         false,
     )

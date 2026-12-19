@@ -37,7 +37,7 @@ async fn buffer_snapshot_is_available_after_first_read() -> anyhow::Result<()> {
             (
                 Some(":snap-report<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "count:1",

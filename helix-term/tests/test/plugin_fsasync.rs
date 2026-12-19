@@ -36,7 +36,7 @@ async fn plugin_fsasync_read() -> anyhow::Result<()> {
                 Some(":fs-demo<ret>"),
                 Some(&|app| {
                     // read_file_async promise 兑现（render 泵）→ echo → 状态栏
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "fs::hello fs");
                 }),
             ),

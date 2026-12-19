@@ -45,7 +45,7 @@ async fn debug_configs_merge_toml_json_and_lang() -> anyhow::Result<()> {
     )?;
 
     let app = AppBuilder::new().with_file(file, None).build()?;
-    let (configs, warnings) = helix_term::commands::load_launch_configs(&app.editor);
+    let (configs, warnings) = helix_term::commands::load_launch_configs(&app.session.editor);
     assert_eq!(warnings, Vec::<String>::new(), "两个文件都应能解析");
 
     let run = configs.iter().find(|c| c.name == "run").expect("run 配置");
@@ -75,7 +75,7 @@ async fn debug_configs_merge_toml_json_and_lang() -> anyhow::Result<()> {
     );
 
     // 快照（`helix.dap.configs()` 的数据源）与之一致
-    let json = helix_term::commands::dap_configs_json(&app.editor);
+    let json = helix_term::commands::dap_configs_json(&app.session.editor);
     assert!(json.contains("\"source\":\"toml\""), "{json}");
     assert!(json.contains("\"source\":\"json\""), "{json}");
     Ok(())
@@ -100,7 +100,7 @@ async fn debug_config_with_bad_variable_is_skipped_loudly() -> anyhow::Result<()
     )?;
 
     let app = AppBuilder::new().with_file(file, None).build()?;
-    let (configs, warnings) = helix_term::commands::load_launch_configs(&app.editor);
+    let (configs, warnings) = helix_term::commands::load_launch_configs(&app.session.editor);
     assert!(
         !configs.iter().any(|c| c.name == "broken"),
         "坏变量那条应被跳过: {configs:?}"
@@ -162,11 +162,11 @@ async fn configs_snapshot_cache_invalidates_on_file_change() -> anyhow::Result<(
     )?;
 
     let app = AppBuilder::new().with_file(file, None).build()?;
-    let first = helix_term::commands::dap_configs_json(&app.editor);
+    let first = helix_term::commands::dap_configs_json(&app.session.editor);
     assert!(first.contains("first"), "初始快照: {first}");
 
     // 再读一次：应命中缓存（内容相同）
-    let again = helix_term::commands::dap_configs_json(&app.editor);
+    let again = helix_term::commands::dap_configs_json(&app.session.editor);
     assert_eq!(first, again, "文件没变 ⇒ 快照应完全一致");
 
     // 改文件（内容 + mtime 都变）⇒ 必须看到新配置
@@ -175,7 +175,7 @@ async fn configs_snapshot_cache_invalidates_on_file_change() -> anyhow::Result<(
         &toml_path,
         "[[config]]\nname = \"second\"\nprogram = \"/b\"\n",
     )?;
-    let after = helix_term::commands::dap_configs_json(&app.editor);
+    let after = helix_term::commands::dap_configs_json(&app.session.editor);
     assert!(
         after.contains("second"),
         "改文件后快照必须跟着变（缓存按 mtime 失效）: {after}"
@@ -194,7 +194,7 @@ async fn debug_eval_without_session_errors_clearly() -> anyhow::Result<()> {
     let file = workspace(dir.path());
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     pump(&mut app, ":debug-eval 1+1<ret>").await?;
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     assert!(
         status.contains("没有活动调试会话"),
         "没有会话时应给出明确错误: {status:?}"

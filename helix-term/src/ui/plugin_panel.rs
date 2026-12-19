@@ -1,21 +1,16 @@
 use crate::compositor::{Component, Compositor, Context, Event, EventResult};
 use crate::events::PostCommand;
-use helix_view::input::KeyModifiers;
 use crate::ui::displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable};
 use crate::ui::plugin_terminal::{PluginTerminal, TermInputMode};
 use helix_js::{PopupKeyResult, StyledLine};
 use helix_view::graphics::Rect;
+use helix_view::input::KeyModifiers;
 use tui::buffer::Buffer as Surface;
 
 use super::plugin_popup::key_to_plugin_key;
 
-/// 侧边面板停靠边（与 open_panel 的 side 白名单对应）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PanelSide {
-    Right,
-    Left,
-    Bottom,
-}
+/// 侧边面板停靠边（与 open_panel 的 side 白名单对应；协议类型在 helix-js）
+pub use helix_js::session_runtime::PaneSide as PanelSide;
 
 /// JS 插件侧边面板层：内容由 JS `render` 回调绘制（复用 render_popup 注册表），
 /// 按键由 JS `onKey` 回调处理（未注册 onKey 时缺省全 Ignore——事件穿透给编辑器）。
@@ -62,11 +57,7 @@ impl PluginPanel {
     pub(crate) fn attach_terminal(&mut self, terminal: PluginTerminal, top: u16) {
         let view_id = terminal.view_id();
         // 同 view_id 重挂：替换旧组件（Drop 会回收旧 pty）。
-        if let Some(slot) = self
-            .terminals
-            .iter_mut()
-            .find(|t| t.view_id() == view_id)
-        {
+        if let Some(slot) = self.terminals.iter_mut().find(|t| t.view_id() == view_id) {
             *slot = terminal;
         } else {
             self.terminals.push(terminal);
@@ -261,6 +252,23 @@ impl PluginPanel {
         self.surface.id
     }
 
+    /// Apply a host-pushed keyed UI patch batch; proxy rendering skips JS.
+    pub(crate) fn apply_ui_patch_batch(
+        &mut self,
+        batch: helix_protocol::UiPatchBatch,
+    ) -> Result<(), String> {
+        let opts = self.opts();
+        self.surface.apply_patch_batch(batch, opts)
+    }
+
+    /// Route a key through the proxy surface when patch mode is active.
+    pub(crate) fn route_ui_key(
+        &mut self,
+        key: &helix_view::input::KeyEvent,
+    ) -> Option<crate::ui::ui_proxy::PatchInputRoute> {
+        self.surface.route_patch_key(key)
+    }
+
     /// 绑定的键位作用域名（`open_panel({scope})`）；按属主清理时作为 owner 的兜底。
     pub(crate) fn scope(&self) -> Option<&str> {
         self.scope.as_deref()
@@ -278,7 +286,9 @@ impl PluginPanel {
         let id = self.surface.id;
         EventResult::Consumed(Some(Box::new(
             move |compositor: &mut Compositor, cx: &mut Context| {
-                helix_js::close_panel_state(id);
+                if let Some(st) = cx.session_state() {
+                    helix_js::close_panel_state_in(&st, id);
+                }
                 // popup id ≠ leaf id：按 popup id 找面板 leaf 再移除（remove_panel 只清 layers）
                 if let Some(leaf) = compositor
                     .layout_tree()
@@ -319,16 +329,13 @@ impl Displayable for PluginPanel {
     }
 }
 
-impl Component for PluginPanel {
-    fn as_displayable(&self) -> Option<&dyn Displayable> {
-        Some(self)
-    }
-
-    fn as_displayable_mut(&mut self) -> Option<&mut dyn Displayable> {
-        Some(self)
-    }
-
-    fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+impl PluginPanel {
+    fn handle_event_with_area(
+        &mut self,
+        event: &Event,
+        area: Option<Rect>,
+        cx: &mut Context,
+    ) -> EventResult {
         // 先查全局 debug key：dapui 的 Output/Memory/Terminal Normal 等页面
         // 都走同一条路径，不再各自复制按键逻辑。Insert/REPL 由 debug_keys 关闭。
         if let Some(result) = self.try_debug_key(event, cx) {
@@ -338,6 +345,15 @@ impl Component for PluginPanel {
         // - F6：dapui 的焦点循环；
         // - 终端 Normal 模式下的 Tab/S-Tab：dapui 用它切底部页。
         // Insert 模式的 Tab 必须直通 shell（补全），不能被 tab 切换抢走。
+        let terminal_area = area.map(|area| {
+            let top = self.terminal_top.min(area.height);
+            Rect {
+                x: area.x,
+                y: area.y.saturating_add(top),
+                width: area.width,
+                height: area.height.saturating_sub(top),
+            }
+        });
         if let Some(terminal) = self.visible_terminal_mut() {
             let bubble = match event {
                 Event::Key(key) => {
@@ -349,16 +365,22 @@ impl Component for PluginPanel {
                 _ => false,
             };
             if !bubble {
-                return terminal.handle_event(event, cx);
+                return match terminal_area {
+                    Some(area) => terminal.handle_event_in(event, area, cx),
+                    None => terminal.handle_event(event, cx),
+                };
             }
         }
         // 鼠标：点击命中节点 → 焦点 + onPress；Moved/Drag → component-event。
         // 放在 insert 模式让路之前：点面板上的按钮/输入框不该被"正在打字"挡住。
         if let Event::Mouse(mouse) = event {
+            let Some(area) = area else {
+                return EventResult::Ignored(None);
+            };
             let opts = self.opts();
             return self
                 .surface
-                .mouse(mouse, cx, opts)
+                .mouse(mouse, area, cx, opts)
                 .unwrap_or(EventResult::Ignored(None));
         }
         // **编辑器在 insert 模式 ⇒ 非模态面板完全让路**（面板没有节点持焦点时）。
@@ -374,6 +396,17 @@ impl Component for PluginPanel {
         }
         // 粘贴：焦点在 input → 批量插入整段 + 一次 onChange；否则忽略（冒泡给编辑器正文粘贴）
         if let Event::Paste(contents) = event {
+            if self.surface.is_proxy() {
+                let Some(target) = self.surface.focus.clone() else {
+                    return EventResult::Ignored(None);
+                };
+                return crate::ui::ui_proxy::proxy_paste_event_result(
+                    self.surface.id,
+                    target,
+                    contents,
+                    cx,
+                );
+            }
             return self
                 .surface
                 .paste(contents, cx, self.opts())
@@ -382,6 +415,29 @@ impl Component for PluginPanel {
         let Event::Key(key_event) = event else {
             return EventResult::Ignored(None);
         };
+        if self.surface.is_proxy() {
+            if key_event.code == helix_view::input::KeyCode::Esc && self.surface.focus.is_some() {
+                self.surface.release_focus();
+                return EventResult::Consumed(None);
+            }
+            let route = self
+                .surface
+                .route_patch_key(key_event)
+                .unwrap_or(crate::ui::ui_proxy::PatchInputRoute::Ignored);
+            return match route {
+                crate::ui::ui_proxy::PatchInputRoute::FocusChanged { .. } => {
+                    helix_event::request_redraw();
+                    EventResult::Consumed(None)
+                }
+                crate::ui::ui_proxy::PatchInputRoute::Input(event) => {
+                    crate::ui::ui_proxy::proxy_key_event_result(
+                        crate::ui::ui_proxy::PatchInputRoute::Input(event),
+                        cx,
+                    )
+                }
+                crate::ui::ui_proxy::PatchInputRoute::Ignored => EventResult::Ignored(None),
+            };
+        }
         let key = key_to_plugin_key(key_event);
         // 节点焦点路由（focusable 面板启用）：Tab 移动焦点；焦点在节点时按键直达；
         // Esc 取消焦点回 onKey；无焦点时走 onKey（现状）。未启用 → 走下方既有逻辑。
@@ -401,14 +457,13 @@ impl Component for PluginPanel {
         // 活性检查必须问**同一个宿主**（`cx.js`）。走隐式解析时若当前没有 active host,
         // 解析会建一个空的新宿主 ⇒ 面板被判成僵尸（真实现象：按 `t` 时面板被自愈关掉）。
         let id = self.surface.id;
-        let alive = cx
-            .with_js(|host| {
-                (
-                    helix_js::panel_has_onkey_in(host.state(), id),
-                    helix_js::popup_exists_in(host.state(), id),
-                )
-            })
-            .unwrap_or_else(|| (helix_js::panel_has_onkey(id), helix_js::popup_exists(id)));
+        let alive = match cx.session_state() {
+            Some(st) => (
+                helix_js::panel_has_onkey_in(&st, id),
+                helix_js::popup_exists_in(&st, id),
+            ),
+            None => (false, true),
+        };
         if !alive.0 {
             if !alive.1 {
                 return self.zombie_selfheal();
@@ -430,9 +485,14 @@ impl Component for PluginPanel {
                 // echo 消息刷成状态栏（与命令路径取消息的约定一致）。
                 EventResult::Consumed(Some(Box::new(
                     move |compositor: &mut Compositor, cx: &mut Context| {
-                        let _ = helix_js::close_popup(id);
+                        if let Some(st) = cx.session_state() {
+                            let _ = helix_js::close_popup_in(&st, id);
+                        }
                         compositor.close_panel_by_id(id, cx.js.as_deref_mut());
-                        let msgs = helix_js::take_messages();
+                        let msgs = cx
+                            .session_state()
+                            .map(|st| helix_js::take_messages_in(&st))
+                            .unwrap_or_default();
                         if !msgs.is_empty() {
                             cx.editor.set_status(msgs.join(" "));
                         }
@@ -506,8 +566,8 @@ impl Component for PluginPanel {
             Err(err) => {
                 let id = self.surface.id;
                 let registered = cx
-                    .with_js(|host| helix_js::popup_exists_in(host.state(), id))
-                    .unwrap_or_else(|| helix_js::popup_exists(id));
+                    .session_state()
+                    .is_some_and(|st| helix_js::popup_exists_in(&st, id));
                 if !registered {
                     self.zombie_selfheal()
                 } else {
@@ -517,6 +577,24 @@ impl Component for PluginPanel {
                 }
             }
         }
+    }
+}
+
+impl Component for PluginPanel {
+    fn as_displayable(&self) -> Option<&dyn Displayable> {
+        Some(self)
+    }
+
+    fn as_displayable_mut(&mut self) -> Option<&mut dyn Displayable> {
+        Some(self)
+    }
+
+    fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+        self.handle_event_with_area(event, None, cx)
+    }
+
+    fn handle_event_in(&mut self, event: &Event, area: Rect, cx: &mut Context) -> EventResult {
+        self.handle_event_with_area(event, Some(area), cx)
     }
 
     fn key_scope(&self) -> Option<String> {

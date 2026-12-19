@@ -589,8 +589,7 @@ fn map_language(name: &str, ids: &BTreeSet<String>) -> Option<String> {
         .replace("c#", "c-sharp")
         .replace("f#", "f-sharp")
         .replace(".net", "c-sharp")
-        .replace(' ', "-")
-        .replace('/', "-");
+        .replace([' ', '/'], "-");
     let aliased = match normalized.as_str() {
         "shell" | "sh" => "bash",
         "r-markdown" => "rmarkdown",

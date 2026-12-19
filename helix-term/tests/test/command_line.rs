@@ -8,7 +8,7 @@ async fn history_completion() -> anyhow::Result<()> {
         &mut AppBuilder::new().build()?,
         Some(":asdf<ret>:theme d<C-n><tab>"),
         Some(&|app| {
-            assert!(!app.editor.is_err());
+            assert!(!app.session.editor.is_err());
         }),
         false,
     )
@@ -23,7 +23,7 @@ async fn prompt_reset_anchor() -> anyhow::Result<()> {
         &mut AppBuilder::new().build()?,
         Some(":string wider than the terminal window causing the anchor location to be non zero which would panic when the line is deleted<C-u>"),
         Some(&|app| {
-            assert!(!app.editor.is_err());
+            assert!(!app.session.editor.is_err());
         }),
         false,
     )
@@ -41,7 +41,7 @@ async fn test_statusline(
         &mut AppBuilder::new().build()?,
         Some(&format!("{line}<ret>")),
         Some(&|app| {
-            let (status, &severity) = app.editor.get_status().unwrap();
+            let (status, &severity) = app.session.editor.get_status().unwrap();
             assert_eq!(
                 severity, expected_severity,
                 "'{line}' printed {severity:?}: {status}"

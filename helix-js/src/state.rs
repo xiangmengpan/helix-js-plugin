@@ -4,17 +4,18 @@
 use crate::host::HostState;
 use boa_engine::builtins::promise::ResolvingFunctions;
 use boa_engine::{Context, JsValue};
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 // 加载缓存 / 已加载脚本清单已按宿主分桶(T5-b1),见 host.rs
+#[cfg(test)]
 pub(crate) use crate::host::{with_loaded_scripts, with_script_exports};
+pub(crate) use crate::host::{with_loaded_scripts_in, with_script_exports_in};
 
 use crate::types::{
-    AsyncEvent, CursorRequest, DecorationRequest, DocSnapshot, Edit, NodeHandlers, PopupCallbacks,
-    TermCallbacks, TermCtrl, TermEvent, UiRequest,
+    CursorRequest, DecorationRequest, DocSnapshot, Edit, NodeHandlers, PopupCallbacks,
+    TermCallbacks, UiRequest,
 };
 
 /// T7 诊断开关：`HX_DBG_JS_THREAD=1` 时把"通道建在哪个线程 / 在哪个线程 spawn / 在哪个线程 drain"
@@ -30,15 +31,29 @@ pub(crate) fn js_dbg(args: std::fmt::Arguments<'_>) {
     }
 }
 
+/// 宿主注册的跨线程唤醒回调（helix-term 启动时设置：request_redraw）。
+/// `Arc<Mutex<..>>` 让通道发送端与宿主共享同一个可重注册的槽位，
+/// 且发送端跨线程持有它，不需要全局 `TERM_WAKE`。
+pub(crate) type WakeHook = std::sync::Arc<dyn Fn() + Send + Sync>;
+pub(crate) type WakeCell = std::sync::Arc<Mutex<Option<WakeHook>>>;
+
 pub struct WakeSender<T> {
     inner: std::sync::mpsc::Sender<T>,
+    wake: WakeCell,
 }
 
 impl<T> Clone for WakeSender<T> {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
+            wake: std::sync::Arc::clone(&self.wake),
         }
+    }
+}
+
+impl<T> std::fmt::Debug for WakeSender<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WakeSender").finish_non_exhaustive()
     }
 }
 
@@ -46,38 +61,39 @@ impl<T> WakeSender<T> {
     pub fn send(&self, t: T) -> Result<(), std::sync::mpsc::SendError<T>> {
         let r = self.inner.send(t);
         // 发送时触发当前注册的唤醒回调（set_term_wake 随时生效）
-        fire_term_wake();
+        fire_term_wake(&self.wake);
         r
     }
 }
 
-/// 宿主注册的跨线程唤醒回调（helix-term 启动时设置：request_redraw）
-/// Mutex 而非 OnceLock：可重复注册（helix-js/term 单测各自设自己的探针 flag，
-/// 后设者生效）；生产只注册一次，语义不变。
-static TERM_WAKE: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
-
 /// 注册跨线程唤醒回调（worker 发事件时调用；未注册时 no-op）
+pub fn set_term_wake_in(st: &HostState, f: Box<dyn Fn() + Send + Sync>) {
+    *st.term_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::from(f));
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn set_term_wake(f: Box<dyn Fn() + Send + Sync>) {
-    *TERM_WAKE.lock().unwrap() = Some(std::sync::Arc::from(f));
+    crate::host::with_host_ref_or_init(|h| set_term_wake_in(h.state(), f));
 }
 
 /// 触发注册的唤醒回调（无注册 no-op）。worker 任意线程可调。
-pub(crate) fn fire_term_wake() {
-    let wake = TERM_WAKE.lock().unwrap().clone();
+fn fire_term_wake(wake: &WakeCell) {
+    let wake = wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(w) = wake {
         (w)();
     }
 }
 
-pub(crate) fn wake_sender<T>(inner: std::sync::mpsc::Sender<T>) -> WakeSender<T> {
-    WakeSender { inner }
+pub(crate) fn wake_sender<T>(inner: std::sync::mpsc::Sender<T>, wake: WakeCell) -> WakeSender<T> {
+    WakeSender { inner, wake }
 }
 
-thread_local! {}
-
 // 引擎的存储/借出/归还已搬进 `host.rs`:
-//   所有权 → `JsHost`;排他/重入检测(引擎的 `RefCell` + DEFAULT_HOST)→ `host::with_engine`
+//   所有权 → `JsHost` / `HostState`;显式引擎访问走 `host::with_engine_in`
+#[cfg(test)]
 pub(crate) use crate::host::with_engine;
+pub(crate) use crate::host::with_engine_in;
 
 /// 访问 REGISTRY：首次触达惰性 Box::leak 创建；线程退出时内容泄漏（见上）
 /// 命令注册表访问器。**显式**取态(L3):有 `ctx` 的调用点传 `host_state(ctx)`。
@@ -89,6 +105,7 @@ pub(crate) fn with_registry<T>(
 }
 
 /// 同 [`with_registry`],但**没有宿主时给 `None`**(查询类入口不得为了回答而建宿主)。
+#[cfg(test)]
 pub(crate) fn try_with_registry<T>(
     f: impl FnOnce(&mut HashMap<String, JsValue>) -> T,
 ) -> Option<T> {
@@ -98,10 +115,6 @@ pub(crate) fn try_with_registry<T>(
 /// 访问 LAST_EXPORT：同上（内容泄漏）
 pub(crate) fn with_last_export<T>(st: &HostState, f: impl FnOnce(&mut Option<JsValue>) -> T) -> T {
     f(&mut st.last_export.borrow_mut())
-}
-
-pub(crate) fn with_last_export_current<T>(f: impl FnOnce(&mut Option<JsValue>) -> T) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.last_export.borrow_mut()))
 }
 
 /// 当前 eval 脚本声明的依赖（helix.plugin deps 累积处；load eval 后 take 递归加载）
@@ -137,6 +150,27 @@ pub fn config_schemas(st: &HostState) -> Vec<(String, String)> {
 /// 不必再碰 helix-term 的 Config(`Editor::config()` 只含 editor 段,拿不到 plugins 表)。
 pub fn cache_plugin_overrides(st: &HostState, json: &str) {
     *st.config_overrides.borrow_mut() = json.to_string();
+    // A config reload replaces setup/user overrides wholesale; runtime-only
+    // `:plugin-set` marks from the previous generation no longer apply.
+    st.runtime_plugin_overrides.borrow_mut().clear();
+}
+
+/// Write the merged override map while preserving runtime-source marks.
+pub(crate) fn cache_plugin_overrides_keep_runtime(st: &HostState, json: &str) {
+    *st.config_overrides.borrow_mut() = json.to_string();
+}
+
+/// Mark one plugin config key as overridden at runtime (`:plugin-set`).
+pub(crate) fn mark_runtime_plugin_override(st: &HostState, plugin: &str, key: &str) {
+    st.runtime_plugin_overrides
+        .borrow_mut()
+        .insert((plugin.to_string(), key.to_string()));
+}
+
+pub(crate) fn runtime_plugin_override_keys(
+    st: &HostState,
+) -> std::collections::HashSet<(String, String)> {
+    st.runtime_plugin_overrides.borrow().clone()
 }
 
 /// 读取用户覆盖(未写入过 ⇒ `{}`)
@@ -164,6 +198,21 @@ pub fn configs_json(st: &HostState) -> String {
     configs(st)
 }
 
+/// Write cached per-key plugin config sources.
+pub(crate) fn cache_config_sources(st: &HostState, json: &str) {
+    *st.config_sources.borrow_mut() = json.to_string();
+}
+
+/// Read cached per-key plugin config sources (`{}` when unbuilt).
+pub(crate) fn config_sources(st: &HostState) -> String {
+    let s = st.config_sources.borrow().clone();
+    if s.is_empty() {
+        "{}".to_string()
+    } else {
+        s
+    }
+}
+
 /// 用户 `[plugins]` 覆盖的原始 JSON（供运行时改写）。
 pub fn plugin_overrides_json(st: &HostState) -> String {
     plugin_overrides(st)
@@ -178,14 +227,8 @@ pub(crate) fn with_event_handlers<T>(
     f(&mut st.event_handlers.borrow_mut())
 }
 
-/// **L3 过渡 shim**(见 `with_registry_current` 的说明)
-pub(crate) fn with_event_handlers_current<T>(
-    f: impl FnOnce(&mut HashMap<String, Vec<JsValue>>) -> T,
-) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.event_handlers.borrow_mut()))
-}
-
 /// 同 [`with_event_handlers`],但**没有宿主时给 `None`**(查询类入口不得为了回答而建宿主)。
+#[cfg(test)]
 pub(crate) fn try_with_event_handlers<T>(
     f: impl FnOnce(&mut HashMap<String, Vec<JsValue>>) -> T,
 ) -> Option<T> {
@@ -227,11 +270,13 @@ pub(crate) fn with_popups<T>(
 }
 
 /// **L3 过渡 shim**(见 `with_registry_current` 的说明)
+#[cfg(test)]
 pub(crate) fn with_popups_current<T>(f: impl FnOnce(&mut HashMap<u64, PopupCallbacks>) -> T) -> T {
     crate::host::with_host_ref_or_init(|h| f(&mut h.popups.borrow_mut()))
 }
 
 /// 同 [`with_popups`],但**没有宿主时给 `None`**(查询类入口不得为了回答而建宿主)。
+#[cfg(test)]
 pub(crate) fn try_with_popups<T>(
     f: impl FnOnce(&mut HashMap<u64, PopupCallbacks>) -> T,
 ) -> Option<T> {
@@ -245,19 +290,18 @@ pub(crate) fn with_buffer_icon_hook<T>(
     f(&mut st.buffer_icon_hook.borrow_mut())
 }
 
-/// 过渡 shim
-pub(crate) fn with_buffer_icon_hook_current<T>(f: impl FnOnce(&mut Option<JsValue>) -> T) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.buffer_icon_hook.borrow_mut()))
-}
-
-pub(crate) fn with_completion_icon_hook_current<T>(f: impl FnOnce(&mut Option<JsValue>) -> T) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.completion_icon_hook.borrow_mut()))
-}
-
-pub(crate) fn with_completion_render_hook_current<T>(
+pub(crate) fn with_completion_icon_hook<T>(
+    st: &HostState,
     f: impl FnOnce(&mut Option<JsValue>) -> T,
 ) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.completion_render_hook.borrow_mut()))
+    f(&mut st.completion_icon_hook.borrow_mut())
+}
+
+pub(crate) fn with_completion_render_hook<T>(
+    st: &HostState,
+    f: impl FnOnce(&mut Option<JsValue>) -> T,
+) -> T {
+    f(&mut st.completion_render_hook.borrow_mut())
 }
 
 /// 访问 PICKER_SOURCES：同上（内容泄漏）
@@ -268,27 +312,30 @@ pub(crate) fn with_picker_sources<T>(
     f(&mut st.picker_sources.borrow_mut())
 }
 
+#[cfg(test)]
 pub(crate) fn with_picker_sources_current<T>(
     f: impl FnOnce(&mut HashMap<String, JsValue>) -> T,
 ) -> T {
     crate::host::with_host_ref_or_init(|h| f(&mut h.picker_sources.borrow_mut()))
 }
 
-pub(crate) fn with_keymap_hint_hook_current<T>(f: impl FnOnce(&mut Option<JsValue>) -> T) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.keymap_hint_hook.borrow_mut()))
-}
-
-/// 同 `with_keymap_hint_hook`,但**没有宿主时给 `None`**(查询类入口不得为了回答而建宿主)。
-pub(crate) fn try_with_keymap_hint_hook<T>(f: impl FnOnce(&mut Option<JsValue>) -> T) -> Option<T> {
-    crate::host::try_with_host_ref(|h| f(&mut h.keymap_hint_hook.borrow_mut()))
+pub(crate) fn with_keymap_hint_hook<T>(
+    st: &HostState,
+    f: impl FnOnce(&mut Option<JsValue>) -> T,
+) -> T {
+    f(&mut st.keymap_hint_hook.borrow_mut())
 }
 
 /// 整块 picker 渲染器槽（单例钩子）。
-pub(crate) fn with_picker_render_hook_current<T>(f: impl FnOnce(&mut Option<JsValue>) -> T) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.picker_render_hook.borrow_mut()))
+pub(crate) fn with_picker_render_hook<T>(
+    st: &HostState,
+    f: impl FnOnce(&mut Option<JsValue>) -> T,
+) -> T {
+    f(&mut st.picker_render_hook.borrow_mut())
 }
 
 /// 查询类入口：无宿主直接返回 `None`，不得为了回答而建宿主。
+#[cfg(test)]
 pub(crate) fn try_with_picker_render_hook<T>(
     f: impl FnOnce(&mut Option<JsValue>) -> T,
 ) -> Option<T> {
@@ -296,11 +343,15 @@ pub(crate) fn try_with_picker_render_hook<T>(
 }
 
 /// 整块命令行渲染器槽（单例钩子）。
-pub(crate) fn with_prompt_render_hook_current<T>(f: impl FnOnce(&mut Option<JsValue>) -> T) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.prompt_render_hook.borrow_mut()))
+pub(crate) fn with_prompt_render_hook<T>(
+    st: &HostState,
+    f: impl FnOnce(&mut Option<JsValue>) -> T,
+) -> T {
+    f(&mut st.prompt_render_hook.borrow_mut())
 }
 
-/// 查询类入口：无宿主直接返回 `None`，不得为了回答而建宿主。
+/// 旧隐式查询入口（测试用）：无宿主直接返回 `None`，不得为了回答而建宿主。
+#[cfg(test)]
 pub(crate) fn try_with_prompt_render_hook<T>(
     f: impl FnOnce(&mut Option<JsValue>) -> T,
 ) -> Option<T> {
@@ -383,7 +434,8 @@ pub(crate) fn with_txn_depth<T>(st: &HostState, f: impl FnOnce(&mut usize) -> T)
     out
 }
 
-/// **L3 过渡 shim**(见 `with_registry_current` 的说明)
+/// 测试兜底 shim（生产路径已改显式 `with_txn_depth`）。
+#[cfg(test)]
 pub(crate) fn with_txn_depth_current<T>(f: impl FnOnce(&mut usize) -> T) -> T {
     crate::host::with_host_ref_or_init(|h| {
         let d = &h.edit_txn_depth;
@@ -400,7 +452,8 @@ pub(crate) fn with_edits<T>(st: &HostState, f: impl FnOnce(&mut Vec<Edit>) -> T)
     f(&mut st.current_edits.borrow_mut())
 }
 
-/// **L3 过渡 shim**(见 `with_registry_current` 的说明)
+/// 测试兜底 shim（生产路径已改显式 `with_edits`）。
+#[cfg(test)]
 pub(crate) fn with_edits_current<T>(f: impl FnOnce(&mut Vec<Edit>) -> T) -> T {
     crate::host::with_host_ref_or_init(|h| {
         let e = &h.current_edits;
@@ -417,15 +470,6 @@ pub(crate) fn with_decoration_requests<T>(
         let c = &st.decoration_requests;
         f(&mut c.borrow_mut())
     }
-}
-
-pub(crate) fn with_decoration_requests_current<T>(
-    f: impl FnOnce(&mut Vec<DecorationRequest>) -> T,
-) -> T {
-    crate::host::with_host_ref_or_init(|h| {
-        let c = &h.decoration_requests;
-        f(&mut c.borrow_mut())
-    })
 }
 
 /// 写入其它已打开 buffer 快照（命令/事件入口调用，覆盖上次）
@@ -449,13 +493,6 @@ pub(crate) fn with_cursor_requests<T>(
     }
 }
 
-pub(crate) fn with_cursor_requests_current<T>(f: impl FnOnce(&mut Vec<CursorRequest>) -> T) -> T {
-    crate::host::with_host_ref_or_init(|h| {
-        let c = &h.cursor_requests;
-        f(&mut c.borrow_mut())
-    })
-}
-
 /// 访问 COMMAND_DOCS（宿主字段;1b-3c 前为 thread_local）
 pub(crate) fn with_command_docs<T>(
     st: &HostState,
@@ -467,6 +504,7 @@ pub(crate) fn with_command_docs<T>(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn with_command_docs_current<T>(f: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
     crate::host::with_host_ref_or_init(|h| {
         let d = &h.command_docs;
@@ -526,15 +564,6 @@ pub(crate) fn with_theme_overrides<T>(
         let o = &st.theme_overrides;
         f(&mut o.borrow_mut())
     }
-}
-
-pub(crate) fn with_theme_overrides_current<T>(
-    f: impl FnOnce(&mut HashMap<String, crate::theme::StyleOverride>) -> T,
-) -> T {
-    crate::host::with_host_ref_or_init(|h| {
-        let o = &h.theme_overrides;
-        f(&mut o.borrow_mut())
-    })
 }
 
 /// 主题覆盖属主(scope → 插件名;`helix.set_theme` 写,卸载读)
@@ -606,12 +635,11 @@ pub(crate) fn next_term_id(st: &HostState) -> u64 {
     v
 }
 
-pub(crate) fn next_async_id() -> u64 {
-    NEXT_ASYNC_ID.with(|c| {
-        let v = c.get();
-        c.set(v + 1);
-        v
-    })
+pub(crate) fn next_async_id_in(st: &HostState) -> u64 {
+    let c = &st.next_async_id;
+    let v = c.get();
+    c.set(v + 1);
+    v
 }
 
 pub(crate) fn last_panel_id(st: &HostState) -> Option<u64> {
@@ -631,59 +659,63 @@ pub(crate) fn with_open_panels<T>(st: &HostState, f: impl FnOnce(&mut Vec<u64>) 
     f(&mut st.open_panels.borrow_mut())
 }
 
-/// 过渡 shim(见 `with_registry_current`)
+/// 测试兜底 shim（生产路径已改显式 `with_open_panels`）。
+#[cfg(test)]
 pub(crate) fn with_open_panels_current<T>(f: impl FnOnce(&mut Vec<u64>) -> T) -> T {
-    crate::host::with_open_panels(f)
+    crate::host::with_host_ref_or_init(|h| with_open_panels(h.state(), f))
 }
 
-/// **picker 状态摘要** —— 由核心在渲染 picker 时推进来 ✓
+/// **picker 状态摘要** —— 由核心在渲染 picker 时推进来 ✓（存 `HostState.picker_state`）。
 ///
 /// 为什么需要:渲染回调只拿到 `(focus, {width,height})` ✗ —— **没有数据** ✗
 /// (弹窗探针实测:`POP-RENDER focus=null w=96 h=105` ✓)
 /// ⇒ 要把"绘 UI"交给 JS,必须先把**状态**喂过去 ✓ —— 这正是本字段的作用 ✓
-pub(crate) static PICKER_STATE: OnceLock<Mutex<String>> = OnceLock::new();
-
-/// 记录 picker 的状态摘要(由核心渲染路径调用 ✓;每帧一次,代价≈一次加锁+分配 ✓)
-pub fn set_picker_state(s: &str) {
-    let cell = PICKER_STATE.get_or_init(|| Mutex::new(String::new()));
-    if let Ok(mut v) = cell.lock() {
-        v.clear();
-        v.push_str(s);
-    }
+/// 记录 picker 的状态摘要(由核心渲染路径调用 ✓;每帧一次,代价≈一次借用+分配 ✓)
+pub fn set_picker_state_in(st: &HostState, s: &str) {
+    *st.picker_state.borrow_mut() = s.to_string();
 }
 
-/// 读取 picker 状态摘要(JS 侧 `helix.picker_state()` 用 ✓)
-pub(crate) fn picker_state() -> String {
-    PICKER_STATE
-        .get()
-        .and_then(|c| c.lock().ok().map(|v| v.clone()))
-        .unwrap_or_default()
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn set_picker_state(s: &str) {
+    crate::host::with_host_ref_or_init(|h| set_picker_state_in(h.state(), s));
+}
+
+/// 显式会话版本（JS 回调优先用这个）。
+pub(crate) fn picker_state_in(st: &HostState) -> String {
+    st.picker_state.borrow().clone()
 }
 
 /// 最近一次的**视口尺寸** (width, height) —— 由 `Compositor::resize` 推进来 ✓
 /// 为什么需要:插件要"真正居中/铺满"就必须知道列数,而此前**没有任何接口**能读到 ✗
 /// (曾据此猜过 `helix.width`/`helix.rows` ⇒ 都是 undefined ✗ —— 探针实测过)
-pub(crate) static VIEWPORT: OnceLock<Mutex<(u16, u16)>> = OnceLock::new();
-
+///
 /// 记录视口尺寸(由核心在 `Compositor::resize` 里调用 ✓)
+pub fn set_viewport_in(st: &HostState, width: u16, height: u16) {
+    *st.viewport.borrow_mut() = (width, height);
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn set_viewport(width: u16, height: u16) {
-    let cell = VIEWPORT.get_or_init(|| Mutex::new((width, height)));
-    if let Ok(mut v) = cell.lock() {
-        *v = (width, height);
-    }
+    crate::host::with_host_ref_or_init(|h| set_viewport_in(h.state(), width, height));
 }
 
-/// 读取视口尺寸(JS 侧 `helix.viewport()` 用 ✓)
+/// 显式会话版本（JS 回调优先用这个）。
+pub(crate) fn viewport_in(st: &HostState) -> (u16, u16) {
+    *st.viewport.borrow()
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub(crate) fn viewport() -> (u16, u16) {
-    VIEWPORT
-        .get()
-        .and_then(|c| c.lock().ok().map(|v| *v))
-        .unwrap_or((0, 0))
+    crate::host::with_host_ref_or_init(|h| viewport_in(h.state()))
 }
 
-/// UI 请求队列:**按宿主分桶**(见 `host::UiRequests`)—— 63 个 push 点因此无需改动。
-pub(crate) use crate::host::UiRequests;
-pub(crate) static UI_REQUESTS: OnceLock<UiRequests> = OnceLock::new();
+/// 显式会话版本：入队一条插件 UI 请求。
+pub fn push_ui_request_in(st: &HostState, req: UiRequest) {
+    st.ui_requests.borrow_mut().push(req);
+}
 
 /// 设置插件根(**有序**)。1b:值存进宿主字段;`Box::leak` 保留只为不动 `plugin_roots()` 的
 /// `&'static` 签名。同宿主重复设置 = **覆盖**(与 T5-a/T5-b 的"首设生效"相反,那正是并行串台的根源)。
@@ -706,14 +738,14 @@ pub(crate) fn plugin_roots(st: &HostState) -> &'static [PathBuf] {
 /// 判据取**根而不是名字**:用户可以用 `config/plugins/<同名>/plugin.js` 覆盖内置插件,
 /// 那份是**第三方代码**,不该继承内置的豁免。
 /// 只剩一个根时(set_plugins_dir 的单根语义 / 单测)那个根就是用户层 ⇒ 都不是内置。
-pub(crate) fn is_builtin_root(root: &std::path::Path) -> bool {
+pub(crate) fn is_builtin_root_in(st: &HostState, root: &std::path::Path) -> bool {
     // **空根 = 无提供根**(绝对路径加载 / `load_script_named`,如 `:plugin-load /abs/x.js`)
     // ⇒ 按**第三方**对待:这不是"内置",只是"没有根信息"。
     // 早先的写法(`last() != root`)会把这个情形判成内置 ⇒ 检查点对 `:plugin-load` 失效(假阴性)。
     if root.as_os_str().is_empty() {
         return false;
     }
-    let roots = crate::host::with_state_or_init(plugin_roots);
+    let roots = plugin_roots(st);
     // 内置 = 提供根是**用户插件目录(末位)以外**的已知根(即随软件分发的 runtime roots)
     roots.len() > 1 && roots[..roots.len() - 1].iter().any(|r| r == root)
 }
@@ -721,8 +753,8 @@ pub(crate) fn is_builtin_root(root: &std::path::Path) -> bool {
 /// 插件目录(**用户层 = 最后一个根**;`resolve_in` 用 `rev()` 迭代 ⇒ 末位优先级最高)。
 /// `manifest.json` 与插件文件都在这里 —— `:plugin` 管理器必需
 /// (此前 JS 侧**没有任何** config/插件目录访问器,实测 `config_dir`/`plugin_dir` 注册数为 0)。
-pub(crate) fn plugins_dir() -> Option<PathBuf> {
-    crate::host::with_state_or_init(|st| plugin_roots(st).last().cloned())
+pub(crate) fn plugins_dir_in(st: &HostState) -> Option<PathBuf> {
+    plugin_roots(st).last().cloned()
 }
 
 // ── 键入命令的参数通道(§12.0)──────────────────────────────────────
@@ -769,8 +801,8 @@ pub(crate) fn runtime_file_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
 }
 
 /// 给 JS 侧用的包装:`helix.runtime_path(name)`
-pub(crate) fn runtime_path(name: &str) -> Option<PathBuf> {
-    crate::host::with_state_or_init(|st| runtime_file_in(runtime_dirs(st), name))
+pub(crate) fn runtime_path_in(st: &HostState, name: &str) -> Option<PathBuf> {
+    runtime_file_in(runtime_dirs(st), name)
 }
 
 /// 加载参数 → **候选 key(按序尝试)**。
@@ -855,11 +887,17 @@ pub(crate) struct StaticManifestInfo {
     pub loaded: bool,
     /// manifest 只靠 `onCommand:` 激活且尚未加载
     pub lazy: bool,
+    /// Resolved runtime policy for diagnostics (`None` when manifest is missing/invalid).
+    pub effective_runtime: Option<helix_protocol::RuntimeKind>,
 }
 
 impl StaticManifestInfo {
     pub(crate) fn to_json(&self) -> serde_json::Value {
         let m = self.manifest.as_ref();
+        let runtime_str = |runtime: helix_protocol::RuntimeKind| match runtime {
+            helix_protocol::RuntimeKind::InProcess => "inprocess",
+            helix_protocol::RuntimeKind::Process => "process",
+        };
         serde_json::json!({
             "name": &self.name,
             "root": self.root.to_string_lossy(),
@@ -869,6 +907,8 @@ impl StaticManifestInfo {
             "entry": &self.entry,
             "main": m.and_then(|m| m.main.clone()),
             "version": m.and_then(|m| m.version.clone()),
+            "runtime": m.and_then(|m| m.runtime.map(runtime_str)),
+            "effective_runtime": self.effective_runtime.map(runtime_str),
             "schema_version": m.and_then(|m| m.schema_version),
             "min_editor": m.and_then(|m| m.min_editor.clone()),
             "deps": m.map(|m| m.deps.clone()).unwrap_or_default(),
@@ -1260,7 +1300,9 @@ pub(crate) fn scan_static_manifests(st: &HostState) -> Vec<StaticManifestInfo> {
     }
 
     let entry_loaded = |key: Option<&str>| {
-        key.is_some_and(|k| crate::host::with_loaded_scripts(|s| s.iter().any(|(n, _)| n == k)))
+        key.is_some_and(|k| {
+            crate::host::with_loaded_scripts_in(st, |s| s.iter().any(|(n, _)| n == k))
+        })
     };
     dirs.into_iter()
         .map(
@@ -1270,6 +1312,8 @@ pub(crate) fn scan_static_manifests(st: &HostState) -> Vec<StaticManifestInfo> {
                         Ok(entry) => {
                             let loaded = entry_loaded(Some(&entry.key));
                             let lazy = is_lazy_activation_manifest(&manifest) && !loaded;
+                            let effective_runtime =
+                                Some(manifest.effective_runtime(is_builtin_root_in(st, &root)));
                             StaticManifestInfo {
                                 name,
                                 root,
@@ -1278,9 +1322,13 @@ pub(crate) fn scan_static_manifests(st: &HostState) -> Vec<StaticManifestInfo> {
                                 error: None,
                                 loaded,
                                 lazy,
+                                effective_runtime,
                             }
                         }
                         Err(error) => StaticManifestInfo {
+                            effective_runtime: Some(
+                                manifest.effective_runtime(is_builtin_root_in(st, &root)),
+                            ),
                             name,
                             root,
                             manifest: Some(manifest),
@@ -1299,6 +1347,7 @@ pub(crate) fn scan_static_manifests(st: &HostState) -> Vec<StaticManifestInfo> {
                     error: None,
                     loaded: false,
                     lazy: false,
+                    effective_runtime: None,
                 },
                 Err(error) => StaticManifestInfo {
                     name,
@@ -1308,6 +1357,7 @@ pub(crate) fn scan_static_manifests(st: &HostState) -> Vec<StaticManifestInfo> {
                     error: Some(error),
                     loaded: false,
                     lazy: false,
+                    effective_runtime: None,
                 },
             },
         )
@@ -1328,8 +1378,8 @@ pub(crate) fn plugin_name_for_entry_key_in(roots: &[PathBuf], key: &str) -> Opti
     (rel == main).then(|| name.to_string())
 }
 
-pub(crate) fn plugin_name_for_entry_key(key: &str) -> Option<String> {
-    crate::host::with_state_or_init(|st| plugin_name_for_entry_key_in(plugin_roots(st), key))
+pub(crate) fn plugin_name_for_entry_key_in_st(st: &HostState, key: &str) -> Option<String> {
+    plugin_name_for_entry_key_in(plugin_roots(st), key)
 }
 
 // ── 插件文件删除(§12.2 的唯一新接口)──────────────────────────────
@@ -1397,9 +1447,9 @@ pub(crate) fn remove_plugin_file_in(roots: &[PathBuf], rel: &str) -> Result<bool
     Ok(false) // 本来就不存在 → 幂等
 }
 
-/// 用当前插件根
-pub(crate) fn remove_plugin_file(rel: &str) -> Result<bool, String> {
-    crate::host::with_state_or_init(|st| remove_plugin_file_in(plugin_roots(st), rel))
+/// 用当前插件根（显式宿主）
+pub(crate) fn remove_plugin_file_in_st(st: &HostState, rel: &str) -> Result<bool, String> {
+    remove_plugin_file_in(plugin_roots(st), rel)
 }
 
 // ── 插件文件写入(§12.2:`install` 需要)────────────────────────────
@@ -1426,9 +1476,13 @@ pub(crate) fn write_plugin_file_in(
     Ok(p)
 }
 
-/// 用当前插件根
-pub(crate) fn write_plugin_file(rel: &str, text: &str) -> Result<PathBuf, String> {
-    crate::host::with_state_or_init(|st| write_plugin_file_in(plugin_roots(st), rel, text))
+/// 用当前插件根（显式宿主）
+pub(crate) fn write_plugin_file_in_st(
+    st: &HostState,
+    rel: &str,
+    text: &str,
+) -> Result<PathBuf, String> {
+    write_plugin_file_in(plugin_roots(st), rel, text)
 }
 
 /// **字节级**复制到用户层插件根内（`helix.copy_plugin_file`）。
@@ -1453,8 +1507,12 @@ pub(crate) fn copy_plugin_file_in(
     Ok(p)
 }
 
-pub(crate) fn copy_plugin_file(src: &str, rel: &str) -> Result<PathBuf, String> {
-    crate::host::with_state_or_init(|st| copy_plugin_file_in(plugin_roots(st), src, rel))
+pub(crate) fn copy_plugin_file_in_st(
+    st: &HostState,
+    src: &str,
+    rel: &str,
+) -> Result<PathBuf, String> {
+    copy_plugin_file_in(plugin_roots(st), src, rel)
 }
 
 /// 相对名 → **(绝对路径, 提供它的根)**。从后往前找第一个存在的 = 后加的根覆盖先加的。
@@ -1495,13 +1553,11 @@ pub(crate) fn resolve_in_pref(
     resolve_in(roots, key)
 }
 
-/// 相对名 → 绝对路径(用当前插件根)
-pub(crate) fn resolve_plugin_path(key: &str) -> Option<PathBuf> {
+/// 相对名 → 绝对路径(显式宿主插件根)
+pub(crate) fn resolve_plugin_path_in(st: &HostState, key: &str) -> Option<PathBuf> {
     // 目录级覆盖(§4-2):优先在"提供当前插件的那个根"内解析
-    crate::host::with_state_or_init(|st| {
-        let pref = current_load_root(st);
-        resolve_in_pref(plugin_roots(st), key, pref.as_deref())
-    })
+    let pref = current_load_root(st);
+    resolve_in_pref(plugin_roots(st), key, pref.as_deref())
 }
 
 /// 终端实例注册表(pty_id → (view_id, cmd);`term_kill(pty_id)` 清理、`term_list` 查询)。
@@ -1525,84 +1581,8 @@ pub(crate) fn list_terms(st: &HostState) -> Vec<(u64, String)> {
         .map(|(view_id, cmd)| (*view_id, cmd.clone()))
         .collect()
 }
-// 事件通道按线程存放：回调注册表（TERM_CALLBACKS）是线程本地的，通道也必须同线程配对——
-// 全局单通道会被并发测试的 render 泵互偷（别的线程 drain 后 resolve 时找不到本线程的回调，静默丢弃）。
-// worker 在 std 线程上持发起线程的 Sender 克隆；drain 只读本线程的 Receiver。
-thread_local! {
-    static TERM_EVENTS: RefCell<Option<WakeSender<TermEvent>>> = const { RefCell::new(None) };
-    static TERM_EVENTS_RX: RefCell<Option<std::sync::mpsc::Receiver<TermEvent>>> = const { RefCell::new(None) };
-    // 进程 id → 控制通道（term_write / term_kill 用）。按线程存放：id 由本线程计数器
-    // 分配，若 map 全局则并发线程的同 id 互相覆盖（与 TERM_EVENTS 同模式）；
-    // worker 线程不访问此表，只在发起线程的 Sender 克隆上发事件。
-    static TERM_WORKERS: RefCell<HashMap<u64, std::sync::mpsc::Sender<TermCtrl>>> = RefCell::new(HashMap::new());
-    // 进程 id → pty resize 句柄（term_resize 用）。
-    // 生命周期：worker 线程持 master 所有权；表在 Exit 清理时移除条目。
-    // worker 先退出、清理后发生 resize → fd 陈旧返回 EBADF → Err，良性。
-    // 存的是**与平台无关**的句柄（`Arc<dyn PtyResize>`），不是 `RawFd` ——
-    // 平台差异应当在实现里，不在注册表里。
-    static TERM_MASTERS: RefCell<HashMap<u64, std::sync::Arc<dyn crate::pty::PtyResize>>> =
-        RefCell::new(HashMap::new());
-    // 异步 fs 事件通道：与 TERM_EVENTS 同模式——发起线程持有 Sender 克隆，
-    // 一次性 worker 线程发结果，发起线程 drain 消费。
-    static ASYNC_EVENTS: RefCell<Option<WakeSender<AsyncEvent>>> = const { RefCell::new(None) };
-    static ASYNC_EVENTS_RX: RefCell<Option<std::sync::mpsc::Receiver<AsyncEvent>>> = const { RefCell::new(None) };
-    // 异步 fs 的 promise 解析函数（id → resolve/reject）；内容泄漏（同上）
-    static NEXT_ASYNC_ID: Cell<u64> = const { Cell::new(1) };
-    // helix.lsp.* 请求的 promise 解析函数（id → resolve/reject）；内容泄漏（同上）
-    // LSP 响应通道：与 ASYNC_EVENTS 同模式——发起线程（helix-term 泵）克隆 Sender 给
-    // tokio 任务发结果，主线程 drain 消费。
-    static LSP_RESULTS: RefCell<Option<WakeSender<crate::lsp::LspResult>>> = const { RefCell::new(None) };
-    static LSP_RESULTS_RX: RefCell<Option<std::sync::mpsc::Receiver<crate::lsp::LspResult>>> =
-        const { RefCell::new(None) };
-}
-
-/// 访问 TERM_EVENTS 发送端（init 时创建；worker 克隆持有）
-pub(crate) fn with_term_events<T>(f: impl FnOnce(&mut Option<WakeSender<TermEvent>>) -> T) -> T {
-    TERM_EVENTS.with(|t| f(&mut t.borrow_mut()))
-}
-
-pub(crate) fn with_term_events_rx<T>(
-    f: impl FnOnce(&mut Option<std::sync::mpsc::Receiver<TermEvent>>) -> T,
-) -> T {
-    TERM_EVENTS_RX.with(|t| f(&mut t.borrow_mut()))
-}
-
-/// 访问 TERM_WORKERS（进程 id → 控制通道）
-pub(crate) fn with_term_workers<T>(
-    f: impl FnOnce(&mut HashMap<u64, std::sync::mpsc::Sender<TermCtrl>>) -> T,
-) -> T {
-    TERM_WORKERS.with(|t| f(&mut t.borrow_mut()))
-}
-
-/// 访问 TERM_MASTERS（进程 id → pty resize 句柄）
-pub(crate) fn with_term_masters<T>(
-    f: impl FnOnce(&mut HashMap<u64, std::sync::Arc<dyn crate::pty::PtyResize>>) -> T,
-) -> T {
-    TERM_MASTERS.with(|t| f(&mut t.borrow_mut()))
-}
-
-pub(crate) fn with_async_events<T>(f: impl FnOnce(&mut Option<WakeSender<AsyncEvent>>) -> T) -> T {
-    ASYNC_EVENTS.with(|t| f(&mut t.borrow_mut()))
-}
-
-pub(crate) fn with_async_events_rx<T>(
-    f: impl FnOnce(&mut Option<std::sync::mpsc::Receiver<AsyncEvent>>) -> T,
-) -> T {
-    ASYNC_EVENTS_RX.with(|t| f(&mut t.borrow_mut()))
-}
-
-/// 访问 LSP_RESULTS 发送端（init 时创建；helix-term tokio 任务克隆持有）
-pub(crate) fn with_lsp_results<T>(
-    f: impl FnOnce(&mut Option<WakeSender<crate::lsp::LspResult>>) -> T,
-) -> T {
-    LSP_RESULTS.with(|t| f(&mut t.borrow_mut()))
-}
-
-pub(crate) fn with_lsp_results_rx<T>(
-    f: impl FnOnce(&mut Option<std::sync::mpsc::Receiver<crate::lsp::LspResult>>) -> T,
-) -> T {
-    LSP_RESULTS_RX.with(|t| f(&mut t.borrow_mut()))
-}
+// 事件通道与 pty 表存 `HostState`（按会话隔离）；worker 线程只持有 Send 发送端。
+// 原 thread_local 在并发测试/多会话下会串或丢；迁入会话后主线程 drain 自己那份。
 
 /// 访问 TERM_CALLBACKS：同上（内容泄漏）
 pub(crate) fn with_terms<T>(
@@ -1645,6 +1625,7 @@ pub fn take_messages_in(st: &HostState) -> Vec<String> {
     crate::host::with_messages_for(st, std::mem::take)
 }
 
+#[cfg(test)]
 pub fn take_messages() -> Vec<String> {
     // 取走:队列按宿主隔离(T1 步骤 2);无宿主 ⇒ 空(**不得** init —— 那会建整个引擎)
     crate::host::try_with_messages(std::mem::take).unwrap_or_default()
@@ -1672,13 +1653,33 @@ pub(crate) fn config_dir(st: &HostState) -> Option<&'static PathBuf> {
     *st.config_dir.borrow()
 }
 
-/// 读当前布局 dump(还没缓存过 → 空串)
-pub(crate) fn layout_json() -> String {
-    crate::host::with_host_ref(|h| h.layout.borrow().clone())
+/// 显式会话版本：读当前布局 dump(还没缓存过 → 空串)
+pub(crate) fn layout_json_in(st: &HostState) -> String {
+    st.layout.borrow().clone()
 }
 
 pub fn cache_layout(st: &HostState, json: &str) {
     *st.layout.borrow_mut() = json.to_string();
+    bump_session_revision(st);
+}
+
+/// 会话级修订号递增（任意快照/布局发布后调用）。
+pub(crate) fn bump_session_revision(st: &HostState) {
+    st.session_revision
+        .set(st.session_revision.get().wrapping_add(1));
+}
+
+/// 读取某类快照上次发布的修订号。
+pub fn snapshot_published_revision_in(st: &HostState, kind: SnapshotKind) -> Option<u64> {
+    st.snapshot_published.get()[kind.index()]
+}
+
+/// 记录某类快照已发布到指定修订号。
+pub fn set_snapshot_published_in(st: &HostState, kind: SnapshotKind, revision: u64) {
+    let mut published = st.snapshot_published.get();
+    published[kind.index()] = Some(revision);
+    st.snapshot_published.set(published);
+    bump_session_revision(st);
 }
 
 /// 写入打开文档序列化缓存(helix-term 每帧更新;buffers/current_buffer 读取)
@@ -1702,6 +1703,13 @@ pub(crate) fn bump_snapshot_epoch(st: &HostState) {
 pub fn cache_windows(st: &HostState, json: &str) {
     *st.windows.borrow_mut() = json.to_string();
     bump_snapshot_epoch(st);
+    bump_session_revision(st);
+}
+
+/// 显式会话版本：窗口快照（并标记有人读取）。
+pub(crate) fn windows_json_in(st: &HostState) -> String {
+    note_snapshot_read(st, SnapshotKind::Windows);
+    st.windows.borrow().clone()
 }
 
 /// 写入原生命令元数据（启动时一次；静态数据，不参与 snapshot epoch）。
@@ -1718,21 +1726,24 @@ pub(crate) fn cache_keymaps(st: &HostState, json: &str) {
 /// `helix.layout.get()` / `save()` 会把它并进布局 JSON —— 这样命名布局能带上折叠态。
 pub fn cache_layout_folds(st: &HostState, json: &str) {
     *st.layout_folds.borrow_mut() = json.to_string();
+    bump_session_revision(st);
 }
 
-/// 布局用的折叠快照(还没缓存过 → 空串)
-pub(crate) fn layout_folds_json() -> String {
-    crate::host::with_host_ref(|h| h.layout_folds.borrow().clone())
+/// 显式会话版本：布局用的折叠快照(还没缓存过 → 空串；并标记有人读取)
+pub(crate) fn layout_folds_json_in(st: &HostState) -> String {
+    note_snapshot_read(st, SnapshotKind::LayoutFolds);
+    st.layout_folds.borrow().clone()
 }
 
-/// 当前宿主的 pane 清单快照(还没缓存过 → 空串)。`helix.pane.*` 的读取口。
-pub(crate) fn panes_json() -> String {
-    crate::host::with_host_ref(|h| h.panes.borrow().clone())
+/// 显式会话版本：pane 清单快照(还没缓存过 → 空串)。
+pub(crate) fn panes_json_in(st: &HostState) -> String {
+    note_snapshot_read(st, SnapshotKind::Panes);
+    st.panes.borrow().clone()
 }
 
-/// 当前宿主的平级模式快照(还没缓存过 → 空串)。**which-key 的键位表唯一来源**。
-pub(crate) fn pane_mode_json() -> String {
-    crate::host::with_host_ref(|h| h.pane_mode.borrow().clone())
+/// 显式会话版本：平级模式快照(还没缓存过 → 空串)。
+pub(crate) fn pane_mode_json_in(st: &HostState) -> String {
+    st.pane_mode.borrow().clone()
 }
 
 /// 当前宿主的打开文档快照(还没缓存过 → 空串)。
@@ -1740,16 +1751,19 @@ pub(crate) fn pane_mode_json() -> String {
 /// 写入折叠快照(helix-term 每帧更新;`helix.fold.list()` 读取)
 pub fn cache_folds(st: &HostState, json: &str) {
     *st.folds.borrow_mut() = json.to_string();
+    bump_session_revision(st);
 }
 
-/// 折叠快照(还没缓存过 → 空串)
-pub(crate) fn folds_json() -> String {
-    crate::host::with_host_ref(|h| h.folds.borrow().clone())
+/// 显式会话版本：折叠快照(还没缓存过 → 空串；并标记有人读取)
+pub(crate) fn folds_json_in(st: &HostState) -> String {
+    note_snapshot_read(st, SnapshotKind::Folds);
+    st.folds.borrow().clone()
 }
 
-pub(crate) fn buffers_json() -> String {
-    crate::host::with_state_or_init(|st| note_snapshot_read(st, SnapshotKind::Buffers));
-    crate::host::with_host_ref(|h| h.buffers.borrow().clone())
+/// 显式会话版本：打开文档快照（并标记有人读取）。
+pub(crate) fn buffers_json_in(st: &HostState) -> String {
+    note_snapshot_read(st, SnapshotKind::Buffers);
+    st.buffers.borrow().clone()
 }
 
 /// 写入平级模式快照(模式切换时由 helix-term 调用)
@@ -1758,6 +1772,7 @@ pub(crate) fn buffers_json() -> String {
 pub fn cache_panes(st: &HostState, json: &str) {
     *st.panes.borrow_mut() = json.to_string();
     bump_snapshot_epoch(st);
+    bump_session_revision(st);
 }
 
 /// 写输入层徽标串（`DEBUG│PANE`）。只在变化时写（compositor 每帧调）。
@@ -1796,11 +1811,15 @@ pub(crate) fn js_active_scope(
 ///
 /// 为什么是**回调**而不是缓存值：统计随每次按键变化，缓存就得每键序列化一遍
 /// （512 条约 10KB）；而真正读它的只有 which-key 渲染提示那一瞬间。
-static KEY_FRECENCY_SOURCE: std::sync::OnceLock<Box<dyn Fn() -> String + Send + Sync>> =
-    std::sync::OnceLock::new();
+/// 回调存 `HostState.key_frecency_source`（按会话隔离；兼容 shim 无宿主时回落默认宿主）。
+pub fn set_key_frecency_source_in(st: &HostState, f: Box<dyn Fn() -> String + Send + Sync>) {
+    *st.key_frecency_source.borrow_mut() = Some(f);
+}
 
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn set_key_frecency_source(f: Box<dyn Fn() -> String + Send + Sync>) {
-    let _ = KEY_FRECENCY_SOURCE.set(f);
+    crate::host::with_host_ref_or_init(|h| set_key_frecency_source_in(h.state(), f));
 }
 
 pub(crate) fn js_key_frecency(
@@ -1808,8 +1827,11 @@ pub(crate) fn js_key_frecency(
     _args: &[boa_engine::JsValue],
     ctx: &mut boa_engine::Context,
 ) -> boa_engine::JsResult<boa_engine::JsValue> {
-    let json = KEY_FRECENCY_SOURCE
-        .get()
+    let st = crate::host::host_state(ctx);
+    let json = st
+        .key_frecency_source
+        .borrow()
+        .as_ref()
         .map(|f| f())
         .unwrap_or_else(|| "{}".to_string());
     // JSON → JS 对象（非法/空都退化成 `{}`，绝不让 which-key 因为统计坏了而崩）
@@ -1820,16 +1842,16 @@ pub(crate) fn js_key_frecency(
 pub(crate) fn js_input_badges(
     _this: &boa_engine::JsValue,
     _args: &[boa_engine::JsValue],
-    _ctx: &mut boa_engine::Context,
+    ctx: &mut boa_engine::Context,
 ) -> boa_engine::JsResult<boa_engine::JsValue> {
     Ok(boa_engine::JsValue::from(boa_engine::JsString::from(
-        input_badges_str(),
+        input_badges_str_in(crate::host::host_state(ctx)),
     )))
 }
 
-/// 读输入层徽标串（`helix.input_badges()` 的唯一来源）。
-pub(crate) fn input_badges_str() -> String {
-    crate::host::with_host_ref(|h| h.input_badges.borrow().clone())
+/// 显式会话版本：读输入层徽标串。
+pub(crate) fn input_badges_str_in(st: &HostState) -> String {
+    st.input_badges.borrow().clone()
 }
 
 /// 平级模式快照(宿主字段;1b 同上)。模式切换时写,`helix.pane_mode.current()/keymap()` 读。
@@ -1843,29 +1865,75 @@ pub fn cache_diagnostics(st: &HostState, json: &str) {
     *st.diagnostics.borrow_mut() = json.to_string();
     let (b, d) = st.serialized.get();
     st.serialized.set((b, d + 1));
+    bump_session_revision(st);
 }
 
-/// 诊断快照(还没缓存过 → 空串)。`helix.diagnostics()` 的唯一读取口。
-pub(crate) fn diagnostics_json() -> String {
-    crate::host::with_state_or_init(|st| note_snapshot_read(st, SnapshotKind::Diagnostics));
-    crate::host::with_host_ref(|h| h.diagnostics.borrow().clone())
+/// 显式会话版本：诊断快照（并标记有人读取）。
+pub(crate) fn diagnostics_json_in(st: &HostState) -> String {
+    note_snapshot_read(st, SnapshotKind::Diagnostics);
+    st.diagnostics.borrow().clone()
 }
 
-/// 快照种类:只有"帧路径上无条件重建"的两类需要兴趣标记
-/// (布局/pane/模式是**变更时**写,不在帧路径上)。
+/// 快照种类：帧路径上按兴趣位 + 修订号按需重建。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotKind {
     Buffers,
+    Windows,
+    Folds,
+    LayoutFolds,
     Diagnostics,
+    Panes,
 }
 
 impl SnapshotKind {
+    pub const COUNT: usize = 6;
+
     fn bit(self) -> u8 {
         match self {
             SnapshotKind::Buffers => 1,
-            SnapshotKind::Diagnostics => 2,
+            SnapshotKind::Windows => 2,
+            SnapshotKind::Folds => 4,
+            SnapshotKind::LayoutFolds => 8,
+            SnapshotKind::Diagnostics => 16,
+            SnapshotKind::Panes => 32,
         }
     }
+
+    pub fn index(self) -> usize {
+        match self {
+            SnapshotKind::Buffers => 0,
+            SnapshotKind::Windows => 1,
+            SnapshotKind::Folds => 2,
+            SnapshotKind::LayoutFolds => 3,
+            SnapshotKind::Diagnostics => 4,
+            SnapshotKind::Panes => 5,
+        }
+    }
+}
+
+/// `helix.revision()`：只读暴露当前会话与各类快照已发布的修订号。
+pub(crate) fn revision_json_in(st: &HostState) -> String {
+    let published = st.snapshot_published.get();
+    let get = |kind: SnapshotKind| published[kind.index()].unwrap_or(0);
+    serde_json::json!({
+        "session": st.session_revision.get(),
+        "buffers": get(SnapshotKind::Buffers),
+        "windows": get(SnapshotKind::Windows),
+        "folds": get(SnapshotKind::Folds),
+        "layout_folds": get(SnapshotKind::LayoutFolds),
+        "diagnostics": get(SnapshotKind::Diagnostics),
+        "panes": get(SnapshotKind::Panes),
+    })
+    .to_string()
+}
+
+pub(crate) fn js_revision(
+    _this: &boa_engine::JsValue,
+    _args: &[boa_engine::JsValue],
+    ctx: &mut boa_engine::Context,
+) -> boa_engine::JsResult<boa_engine::JsValue> {
+    let json = revision_json_in(crate::host::host_state(ctx));
+    crate::layout_api::js_json_parse(json, ctx, "revision")
 }
 
 /// 记下"有人读过这类快照"。**读点自己打标** —— 这是唯一不会漂的时刻
@@ -1874,15 +1942,33 @@ pub(crate) fn note_snapshot_read(st: &HostState, kind: SnapshotKind) {
     st.snapshot_reads.set(st.snapshot_reads.get() | kind.bit());
 }
 
-/// 这类快照有人读吗?(帧路径上每帧问一次;没人读 ⇒ 不序列化)
-pub fn snapshot_wanted(kind: SnapshotKind) -> bool {
-    crate::host::try_with_host_ref(|h| h.snapshot_reads.get() & kind.bit() != 0).unwrap_or(false)
+/// 公开标记某类快照被读取（测试/宿主显式订阅用）。
+pub fn mark_snapshot_read_in(st: &HostState, kind: SnapshotKind) {
+    note_snapshot_read(st, kind);
 }
 
-/// 序列化次数快照 `(buffers, diagnostics)` —— 测试与诊断用,证明"没人读 ⇒ 零次"。
+/// 这类快照有人读吗?(帧路径上每帧问一次;没人读 ⇒ 不序列化)
+pub fn snapshot_wanted_in(st: &HostState, kind: SnapshotKind) -> bool {
+    st.snapshot_reads.get() & kind.bit() != 0
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn snapshot_wanted(kind: SnapshotKind) -> bool {
+    crate::host::try_with_host_ref(|h| snapshot_wanted_in(h.state(), kind)).unwrap_or(false)
+}
+
+/// 显式会话版本：序列化次数快照 `(buffers, diagnostics)`。
 #[doc(hidden)]
+pub fn snapshot_stats_in(st: &HostState) -> (u64, u64) {
+    st.serialized.get()
+}
+
+/// 旧隐式入口（测试用）。
+#[doc(hidden)]
+#[cfg(test)]
 pub fn snapshot_stats() -> (u64, u64) {
-    crate::host::try_with_host_ref(|h| h.serialized.get()).unwrap_or((0, 0))
+    crate::host::try_with_host_ref(|h| snapshot_stats_in(h.state())).unwrap_or((0, 0))
 }
 
 /// `helix.fuzzy.session` 的会话表（按宿主隔离；随 `:plugin-reload` 清空）。
@@ -1893,12 +1979,6 @@ pub(crate) fn with_fuzzy_sessions<T>(
     f(&mut st.fuzzy_sessions.borrow_mut())
 }
 
-pub(crate) fn with_fuzzy_sessions_current<T>(
-    f: impl FnOnce(&mut HashMap<u64, Vec<String>>) -> T,
-) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.fuzzy_sessions.borrow_mut()))
-}
-
 /// 取下一个会话 id（单调，避免 drop 之后复用造成"旧句柄命中新数据"）
 pub(crate) fn next_fuzzy_session_id(st: &HostState) -> u64 {
     let c = &st.next_fuzzy_session;
@@ -1907,16 +1987,15 @@ pub(crate) fn next_fuzzy_session_id(st: &HostState) -> u64 {
     id
 }
 
-/// 取走并清空 UI 请求队列
+/// 显式会话版本：取走并清空 UI 请求队列
+pub fn take_ui_requests_in(st: &HostState) -> Vec<UiRequest> {
+    std::mem::take(&mut *st.ui_requests.borrow_mut())
+}
+
+/// 取走并清空当前会话的 UI 请求队列
+#[cfg(test)]
 pub fn take_ui_requests() -> Vec<UiRequest> {
-    crate::init();
-    std::mem::take(
-        &mut *UI_REQUESTS
-            .get()
-            .expect("UI_REQUESTS initialized")
-            .lock()
-            .expect("ui requests lock"),
-    )
+    crate::host::with_host_ref_or_init(|h| take_ui_requests_in(h.state()))
 }
 
 #[cfg(test)]
@@ -2000,6 +2079,132 @@ mod static_manifest_tests {
         let roots = vec![root.path().to_path_buf()];
         assert_eq!(static_manifest_in(&roots, "demo").unwrap(), None);
         assert_eq!(static_entry_in(&roots, "demo").unwrap(), None);
+    }
+
+    #[test]
+    fn builtin_plugin_manifests_are_present_and_inprocess() {
+        let repo_plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("plugins");
+        let user = tempfile::tempdir().unwrap();
+        let host = crate::host::JsHost::new();
+        set_plugin_roots(host.state(), vec![repo_plugins, user.path().to_path_buf()]);
+        let infos = scan_static_manifests(host.state());
+        let expected = [
+            "arsenal",
+            "commandline",
+            "dapui",
+            "dashboard",
+            "filetree",
+            "picker",
+            "plugin-manager",
+            "statusline",
+            "terminal",
+            "tutor",
+            "which-key",
+            "widgets",
+        ];
+        for name in expected {
+            let info = infos
+                .iter()
+                .find(|info| info.name == name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing builtin plugin {name}: {:?}",
+                        infos.iter().map(|i| &i.name).collect::<Vec<_>>()
+                    )
+                });
+            assert!(
+                info.manifest.is_some(),
+                "builtin plugin {name} must ship plugin.json"
+            );
+            assert_eq!(info.error, None, "builtin manifest {name} must be valid");
+            assert_eq!(
+                info.effective_runtime,
+                Some(helix_protocol::RuntimeKind::InProcess),
+                "builtin manifest {name} must resolve inprocess"
+            );
+            let expected_entry = format!("{name}/plugin.js");
+            assert_eq!(
+                info.entry.as_deref(),
+                Some(expected_entry.as_str()),
+                "builtin manifest {name} must resolve its default entry"
+            );
+            assert_eq!(
+                info.lazy,
+                name == "tutor",
+                "only tutor's onCommand manifest is lazy ({name})"
+            );
+            assert_eq!(
+                info.manifest.as_ref().and_then(|m| m.runtime),
+                Some(helix_protocol::RuntimeKind::InProcess),
+                "builtin manifest {name} must declare runtime=inprocess"
+            );
+        }
+        assert!(
+            infos.iter().all(|info| info.error.is_none()),
+            "every bundled manifest must parse cleanly"
+        );
+    }
+
+    #[test]
+    fn manifest_runtime_field_parses_inprocess_and_process() {
+        let root = tempfile::tempdir().unwrap();
+        mk(
+            root.path(),
+            "demo/plugin.json",
+            &manifest("demo", r#","runtime":"process""#),
+        );
+        let roots = vec![root.path().to_path_buf()];
+        let (_, parsed) = static_manifest_in(&roots, "demo").unwrap().unwrap();
+        assert_eq!(parsed.runtime, Some(helix_protocol::RuntimeKind::Process));
+
+        mk(
+            root.path(),
+            "demo/plugin.json",
+            &manifest("demo", r#","runtime":"inprocess""#),
+        );
+        let (_, parsed) = static_manifest_in(&roots, "demo").unwrap().unwrap();
+        assert_eq!(parsed.runtime, Some(helix_protocol::RuntimeKind::InProcess));
+
+        mk(root.path(), "demo/plugin.json", &manifest("demo", ""));
+        let (_, parsed) = static_manifest_in(&roots, "demo").unwrap().unwrap();
+        assert_eq!(parsed.runtime, None);
+        assert_eq!(
+            parsed.effective_runtime(false),
+            helix_protocol::RuntimeKind::Process,
+            "third-party plugins default to isolated process runtime"
+        );
+        assert_eq!(
+            parsed.effective_runtime(true),
+            helix_protocol::RuntimeKind::InProcess,
+            "built-in plugins default to in-process runtime"
+        );
+    }
+
+    #[test]
+    fn manifest_json_reports_declared_and_effective_runtime() {
+        let root = tempfile::tempdir().unwrap();
+        mk(
+            root.path(),
+            "demo/plugin.json",
+            &manifest("demo", r#","runtime":"inprocess""#),
+        );
+        let host = crate::host::JsHost::new();
+        set_plugin_roots(host.state(), vec![root.path().to_path_buf()]);
+        let infos = scan_static_manifests(host.state());
+        let demo = infos.iter().find(|i| i.name == "demo").unwrap();
+        let json = demo.to_json();
+        assert_eq!(json["runtime"], "inprocess");
+        // Temp root is the user root (third-party); explicit inprocess wins.
+        assert_eq!(json["effective_runtime"], "inprocess");
+
+        mk(root.path(), "demo/plugin.json", &manifest("demo", ""));
+        clear_static_manifests(host.state());
+        let infos = scan_static_manifests(host.state());
+        let json = infos.iter().find(|i| i.name == "demo").unwrap().to_json();
+        assert!(json["runtime"].is_null());
+        assert_eq!(json["effective_runtime"], "process");
     }
 
     /// `main` 缺省 = `plugin.js`；声明后入口以它为准。
@@ -2430,11 +2635,42 @@ mod snapshot_tests {
         crate::host::with_host_ref_or_init(|h| h.snapshot_reads.set(0));
         assert!(!snapshot_wanted(SnapshotKind::Buffers));
         assert!(!snapshot_wanted(SnapshotKind::Diagnostics));
-        let _ = buffers_json();
+        let _ = crate::host::with_state_or_init(buffers_json_in);
         assert!(snapshot_wanted(SnapshotKind::Buffers), "读过一次就该被标记");
         assert!(!snapshot_wanted(SnapshotKind::Diagnostics), "两类互不影响");
-        let _ = diagnostics_json();
+        let _ = crate::host::with_state_or_init(diagnostics_json_in);
         assert!(snapshot_wanted(SnapshotKind::Diagnostics));
+    }
+
+    #[test]
+    fn revision_api_exposes_published_revisions() {
+        let host = crate::host::JsHost::new();
+        let st = host.state();
+        let before: serde_json::Value =
+            serde_json::from_str(&revision_json_in(st)).expect("revision json");
+        for key in [
+            "session",
+            "buffers",
+            "windows",
+            "folds",
+            "layout_folds",
+            "diagnostics",
+            "panes",
+        ] {
+            assert_eq!(before.get(key).and_then(|v| v.as_u64()), Some(0), "{key}");
+        }
+        set_snapshot_published_in(st, SnapshotKind::Buffers, 7);
+        let after: serde_json::Value =
+            serde_json::from_str(&revision_json_in(st)).expect("revision json");
+        assert_eq!(after["buffers"], 7);
+        assert!(after["session"].as_u64().unwrap() > before["session"].as_u64().unwrap());
+        // 读取各新增快照访问器会打兴趣位
+        let _ = folds_json_in(st);
+        let _ = layout_folds_json_in(st);
+        let _ = windows_json_in(st);
+        assert!(snapshot_wanted_in(st, SnapshotKind::Folds));
+        assert!(snapshot_wanted_in(st, SnapshotKind::LayoutFolds));
+        assert!(snapshot_wanted_in(st, SnapshotKind::Windows));
     }
 
     /// 序列化计数只在 cache_* 里加(证明"没人读 ⇒ 一次都不做"可观测)
@@ -2450,8 +2686,9 @@ mod snapshot_tests {
     }
 }
 
-// ── 过渡入口(L3):helix-term 的"无宿主分支"与 `Drop` 实现拿不到 `&HostState`,
-//    这些 `*_current` 是对应的显式访问器的隐式版本。L4 删 `ACTIVE` 前必须消灭。
+// ── 测试兜底旧入口：这些 `*_current` 是对应显式访问器的隐式版本，仅保留给
+//    尚未按宿主拆分的既有单元测试；生产路径一律走显式 `*_in` / `&HostState` API。
+#[cfg(test)]
 pub fn unregister_component_state_current(id: u64) {
     {
         crate::host::with_host_ref_or_init(|h| {
@@ -2460,6 +2697,7 @@ pub fn unregister_component_state_current(id: u64) {
     }
 }
 
+#[cfg(test)]
 pub fn register_component_state_current(id: u64, f: impl Fn(u64) -> String + 'static) {
     {
         crate::host::with_host_ref_or_init(|h| {
@@ -2468,6 +2706,7 @@ pub fn register_component_state_current(id: u64, f: impl Fn(u64) -> String + 'st
     }
 }
 
+#[cfg(test)]
 pub fn set_plugin_roots_current(roots: Vec<PathBuf>) {
     crate::host::with_host_ref_or_init(|h| {
         let leaked: &'static [PathBuf] = Box::leak(roots.into_boxed_slice());
@@ -2477,6 +2716,7 @@ pub fn set_plugin_roots_current(roots: Vec<PathBuf>) {
     });
 }
 
+#[cfg(test)]
 pub fn set_runtime_dirs_current(dirs: Vec<PathBuf>) {
     crate::host::with_host_ref_or_init(|h| {
         let leaked: &'static [PathBuf] = Box::leak(dirs.into_boxed_slice());
@@ -2484,6 +2724,7 @@ pub fn set_runtime_dirs_current(dirs: Vec<PathBuf>) {
     });
 }
 
+#[cfg(test)]
 pub fn set_layouts_dir_current(dir: PathBuf) {
     crate::host::with_host_ref_or_init(|h| {
         let leaked: &'static PathBuf = Box::leak(Box::new(dir));
@@ -2491,6 +2732,7 @@ pub fn set_layouts_dir_current(dir: PathBuf) {
     });
 }
 
+#[cfg(test)]
 pub fn cache_buffers_current(json: &str) {
     crate::host::with_host_ref_or_init(|h| {
         *h.buffers.borrow_mut() = json.to_string();
@@ -2499,6 +2741,7 @@ pub fn cache_buffers_current(json: &str) {
     });
 }
 
+#[cfg(test)]
 pub fn cache_diagnostics_current(json: &str) {
     crate::host::with_host_ref_or_init(|h| {
         *h.diagnostics.borrow_mut() = json.to_string();

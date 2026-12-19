@@ -119,7 +119,7 @@ async fn rail_focused_can_type_colon_commands() -> anyhow::Result<()> {
     assert_eq!(app.compositor.layout_tree().active(), rid, "rail 活动");
     // rail 聚焦态输入 :no-such 命令 → 应出现错误(证明 prompt 能从 rail 打开)
     pump(&mut app, ":no-such-cmd-xyz<ret>").await?;
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     assert!(
         status.contains("no-such-cmd-xyz") || status.contains("no such"),
         "命令应执行并报错: {status}"
@@ -141,26 +141,26 @@ async fn probe_key_dispatch_under_rail() -> anyhow::Result<()> {
     pump(&mut app, ":filetree<ret>").await?;
     eprintln!(
         "DBG open status: {:?}",
-        app.editor.get_status().map(|(s, _)| s.to_string())
+        app.session.editor.get_status().map(|(s, _)| s.to_string())
     );
     pump(&mut app, ":filetree-reveal<ret>").await?;
     eprintln!(
         "DBG reveal status: {:?}",
-        app.editor.get_status().map(|(s, _)| s.to_string())
+        app.session.editor.get_status().map(|(s, _)| s.to_string())
     );
     let act = |app: &mut Application| app.compositor.layout_tree().active();
     eprintln!("DBG open active={}", act(&mut app));
     pump(&mut app, "H").await?;
     eprintln!(
         "DBG after H1: {:?}",
-        app.editor.get_status().map(|(s, _)| s.to_string())
+        app.session.editor.get_status().map(|(s, _)| s.to_string())
     );
     // dump rail rows
     let area = app.compositor.area();
     let mut buf = tui::buffer::Buffer::empty(area);
     let mut jobs = Jobs::new();
     let mut cx = helix_term::compositor::Context {
-        editor: &mut app.editor,
+        editor: &mut app.session.editor,
         scroll: None,
         jobs: &mut jobs,
         js: None,
@@ -212,7 +212,7 @@ async fn press_and_get_status(rail: bool) -> anyhow::Result<String> {
     pump(&mut app, ":open-keyed<ret>").await?;
     // 面板已开：按一个普通键，看它落到哪
     pump(&mut app, "a").await?;
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     Ok(status.to_string())
 }
 
@@ -264,7 +264,7 @@ async fn panel_opened_from_event_receives_keys() -> anyhow::Result<()> {
     pump(&mut app, &format!(":plugin-load {}<ret>", p.display())).await?;
     pump(&mut app, ":w<ret>").await?; // 触发 save → 事件里开面板
     pump(&mut app, "a").await?;
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     assert!(
         status.to_string().contains("EVENTPANEL:a"),
         "事件里打开的面板同样应拿到按键: {status:?}"

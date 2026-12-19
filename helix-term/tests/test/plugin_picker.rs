@@ -45,7 +45,7 @@ async fn plugin_picker_define_run_enter() -> anyhow::Result<()> {
                 Some("<ret>"),
                 Some(&|app| {
                     // Enter 选中第一行(one) → action echo
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "picked:one");
                 }),
             ),
@@ -86,7 +86,7 @@ async fn plugin_picker_async_items_enter() -> anyhow::Result<()> {
             (
                 Some("<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "picked:async-one");
                 }),
             ),
@@ -110,7 +110,7 @@ async fn plugin_picker_run_unknown_source_errors() -> anyhow::Result<()> {
         vec![(
             Some(&format!(":plugin-load {}<ret>", plugin.display())),
             Some(&|app| {
-                let (status, severity) = app.editor.get_status().unwrap();
+                let (status, severity) = app.session.editor.get_status().unwrap();
                 assert!(
                     matches!(severity, helix_core::diagnostic::Severity::Error),
                     "expected Error severity, got {severity:?}"
@@ -146,7 +146,7 @@ async fn plugin_picker_builtin_plugin_buffers_source() -> anyhow::Result<()> {
             (
                 Some(&format!(":plugin-load {}<ret>", picker_js.display())),
                 Some(&|app| {
-                    assert_status_not_error(&app.editor);
+                    assert_status_not_error(&app.session.editor);
                 }),
             ),
             (
@@ -171,7 +171,7 @@ async fn plugin_picker_builtin_plugin_buffers_source() -> anyhow::Result<()> {
                         !app.compositor.has_component(picker_type),
                         "picker layer should close on Enter"
                     );
-                    assert_status_not_error(&app.editor);
+                    assert_status_not_error(&app.session.editor);
                 }),
             ),
             (Some(":plugin-unload picker<ret>"), None),
@@ -216,7 +216,7 @@ async fn plugin_picker_empty_rows_still_opens() -> anyhow::Result<()> {
                         app.compositor.has_component(picker_type),
                         "picker layer should open even with empty rows"
                     );
-                    assert_status_not_error(&app.editor);
+                    assert_status_not_error(&app.session.editor);
                 }),
             ),
         ],
@@ -255,7 +255,7 @@ async fn plugin_picker_width_mismatch_reports_error() -> anyhow::Result<()> {
             (
                 Some(":pick<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("不匹配"),
                         "expected width mismatch status, got {status}"
@@ -318,7 +318,7 @@ async fn plugin_picker_on_key_hook_keeps_esc() -> anyhow::Result<()> {
             (
                 Some("<C-y>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     let s = status.as_ref().to_string();
                     // 只有"认领分支"会 echo ⇒ 未认领时 status 里**不会**出现 CLAIMED ✓
                     assert!(
@@ -403,7 +403,7 @@ async fn plugin_picker_preview_callback_runs() -> anyhow::Result<()> {
             (
                 Some(":pickp-report<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     let s = status.as_ref();
                     assert!(
                         s.starts_with("preview:") && s.ends_with(":one"),

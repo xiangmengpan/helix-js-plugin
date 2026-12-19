@@ -1,7 +1,9 @@
-# 第三方插件隔离：设计方案（未实现）
+# 第三方插件隔离：设计方案（5A 协议落地中）
 
-> 状态：**设计草稿，未实现**。当前所有插件仍在编辑器进程内、同一个 Boa 引擎里运行，
-> 权限检查是**协作式**的（`helix-js/src/permissions.rs` 的 fail-closed 检查）。
+> 状态：**设计草稿，部分落地**：`helix-protocol` RPC 类型、`plugin.json` 的 `runtime` 字段解析、`helix-plugin-host` 的线程 worker/stdio 宿主与 `CapabilityBroker` 宿主侧 fail-closed 能力校验已落地；`effective_runtime` 策略已强制：带 `plugin.json` 的第三方插件缺省 `process`、内置根缺省 `inprocess`、显式 `runtime` 可覆盖；`:plugin-load <plugin.json>` 与 `helix.load(name)` 均按 `effective_runtime` 分流（第三方缺省启动隔离 runtime 并把已广告命令接入主命令回退/命令面板/补全，manifest `contributes.keymaps` 绑定静态键位）；无 `plugin.json` 的裸 JS `:plugin-load`/`helix.load("legacy")` 没有 manifest 可判定，仍走 inprocess 兼容路径。全部 12 个内置插件现带 `plugin.json`（显式 `runtime: "inprocess"`，`schema_version`/`deps`/`permissions` 与运行时声明对齐，`permissions` 漂移纳入告警），共享同一 manifest/协议描述与 `helix.d.ts` 类型面，但按非目标保持同进程零开销路径。proxy popup/panel 渲染与按键路径在 proxy 模式下不调用主 JS 宿主：无 JS 注册表也可渲染 keyed patch 树，按键经 `PatchSurface::route_key` 派发 `HostCall::UiInput` 给所属隔离 runtime，鼠标点击只更新节点焦点。worker 内脚本的 `helix.map` 会在 init/command/event 响应中作为声明式 keymap 请求回传宿主绑定；`UiInput` 响应携带 `outcome`（close/pass/ignored/handled），宿主据此冒泡、关闭 proxy 弹层/面板或消费按键；worker 内 `helix.set_statusline` 通过 `HostCall::Statusline` 求值并回传 `{parts, replace, zones}`，状态栏渲染在进程内 hook 未命中时查询隔离 runtime（250ms 超时）；worker 内 `open_popup`/`open_panel` 会捕获为 surfaces 元数据并可通过 `HostCall::RenderSurface` 渲染为 keyed UiNode 树；宿主据此打开 proxy 表面、帧边界应用增量 patch（表面未就绪时重试），输入经 `popup_key`/`dispatch_node_event` 路由并回流 outcome。输入节点编辑/粘贴与面板非聚焦 onKey 语义已接入；proxy 鼠标点击命中可聚焦节点时更新焦点并派发节点 onPress。
+> 权限检查是**协作式**的（`helix-js/src/permissions.rs` 的 fail-closed 检查），隔离 worker 的权限由 host manifest 注入并锁定。
+>
+> 延迟基线（空载本机，debug 单测）：worker 无 UI `command` RPC 往返 p50≈0.21ms / p95≈0.37ms（预算 p95 ≤ 25ms），`HostRequest` 帧 JSON 编解码 p50≈14µs / p95≈17µs（预算 p95 ≤ 5ms）。
 >
 > 本文只回答一个问题：**如果将来允许运行不可信的第三方插件，边界画在哪、代价是什么。**
 > 不改变现有内置插件的加载方式。
@@ -118,8 +120,8 @@ helix 主进程
 { "runtime": "inprocess" }
 ```
 
-  - 缺省 `inprocess`（现有插件零改动）；
-  - 第三方插件安装时可标记 `process`，由 `:plugin` 管理器写入。
+  - 缺省策略：内置根 `inprocess`，第三方根 `process`（`effective_runtime`）；
+  - 显式 `runtime: "inprocess"` 可覆盖第三方默认，保留同进程兼容路径。
 - `helix.*` API 在 host 侧由 RPC 客户端实现，插件代码尽量不改；
 - 需要新增的诊断：`:plugin doctor` 显示 runtime / 隔离状态、host 是否存活。
 

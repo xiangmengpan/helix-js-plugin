@@ -25,7 +25,7 @@ async fn plugin_load_and_run_command() -> anyhow::Result<()> {
             (
                 Some(":hello<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), "cursor: 0,0");
                 }),
@@ -79,7 +79,7 @@ async fn plugin_popup_open_and_close() -> anyhow::Result<()> {
                         !app.compositor.has_component(popup_type),
                         "popup layer should close on Esc"
                     );
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), "box closed");
                 }),
@@ -133,7 +133,7 @@ async fn plugin_close_popup_by_id() -> anyhow::Result<()> {
                         !app.compositor.has_component(popup_type),
                         "helix.close_popup 必须移除层"
                     );
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "box2 closed", "onClose 必须被调用");
                 }),
             ),
@@ -141,7 +141,7 @@ async fn plugin_close_popup_by_id() -> anyhow::Result<()> {
                 Some(":close-box2-again<ret>"),
                 Some(&|app| {
                     assert!(!app.compositor.has_component(popup_type), "重复关闭应幂等");
-                    assert!(!app.editor.is_err(), "重复关闭不应报错");
+                    assert!(!app.session.editor.is_err(), "重复关闭不应报错");
                 }),
             ),
         ],
@@ -230,7 +230,7 @@ async fn plugin_popup_layer_close_removes_only_own() -> anyhow::Result<()> {
 
     let popup_type = std::any::type_name::<ui::Popup<ui::PluginPopup>>();
     let assert_status = |app: &Application, want: &str| {
-        let (status, severity) = app.editor.get_status().unwrap();
+        let (status, severity) = app.session.editor.get_status().unwrap();
         assert_eq!(*severity, Severity::Info, "status: {status}");
         assert_eq!(status.as_ref(), want, "status 应为 {want}");
     };
@@ -325,7 +325,7 @@ async fn plugin_bufferline_icons() -> anyhow::Result<()> {
                     // 测试里没有 compositor::Context ⇒ 传 None(legacy 回落:走 ACTIVE 宿主)
                     helix_term::ui::EditorView::render_bufferline(
                         None,
-                        &app.editor,
+                        &app.session.editor,
                         area,
                         &mut buf,
                     );
@@ -380,7 +380,7 @@ async fn plugin_edit_document() -> anyhow::Result<()> {
             (
                 Some(":inshello<ret>"),
                 Some(&|app| {
-                    let (view, doc) = current_ref!(app.editor);
+                    let (view, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "hello world\n");
                     let sel = doc.selection(view.id).primary();
                     let pos = sel.cursor(doc.text().slice(..));
@@ -391,14 +391,14 @@ async fn plugin_edit_document() -> anyhow::Result<()> {
             (
                 Some("u"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "world\n");
                 }),
             ),
             (
                 Some(":delfirst<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     // delete(0,0,0,5) 删 [0,5)="world"（5 字符）→ 余 "\n"
                     assert_eq!(doc.text().to_string(), "\n");
                 }),
@@ -454,7 +454,7 @@ async fn plugin_events() -> anyhow::Result<()> {
             (
                 Some(":w<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "pre-data\n");
                     let on_disk = std::fs::read_to_string(&file).unwrap();
                     assert_eq!(on_disk, "pre-data\n");
@@ -464,7 +464,7 @@ async fn plugin_events() -> anyhow::Result<()> {
             (
                 Some("i"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), "mode:insert");
                 }),
@@ -479,7 +479,7 @@ async fn plugin_events() -> anyhow::Result<()> {
             (
                 Some(&format!(":open {}<ret>", file2.display())),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), format!("opened:{}", file2.display()));
                 }),
@@ -494,7 +494,7 @@ async fn plugin_events() -> anyhow::Result<()> {
             (
                 Some(":w<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(
                         doc.text().to_string(),
                         "two\n",
@@ -543,26 +543,26 @@ async fn plugin_keymap() -> anyhow::Result<()> {
             (
                 Some("X"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "hello");
                 }),
             ),
             (
                 Some("j"),
                 Some(&|app| {
-                    let (view, doc) = current_ref!(app.editor);
+                    let (view, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "hello\nworld\n");
                     let sel = doc.selection(view.id).primary();
                     let pos = sel.cursor(doc.text().slice(..));
                     assert_eq!(pos, 0, "j must be overridden, cursor should not move");
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "hello");
                 }),
             ),
             (
                 Some("Y"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "cb");
                 }),
             ),
@@ -608,7 +608,7 @@ async fn plugin_log_visible_via_js_log_command() -> anyhow::Result<()> {
     );
 
     pump(&mut app, ":js-log<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     let text = doc.text().to_string();
     assert!(
         text.contains("boom from plugin"),
@@ -650,7 +650,7 @@ async fn plugin_reload_error_visible_in_js_log() -> anyhow::Result<()> {
         status_text(&app)
     );
     pump(&mut app, ":js-log<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     let text = doc.text().to_string();
     assert!(
         text.contains("reload kaboom 7f3a"),
@@ -682,7 +682,7 @@ async fn plugin_load_error_visible_in_js_log() -> anyhow::Result<()> {
         status_text(&app)
     );
     pump(&mut app, ":js-log<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     let text = doc.text().to_string();
     assert!(
         text.contains("load kaboom 7f3a"),
@@ -718,7 +718,7 @@ async fn plugin_log_clear_and_empty_notice() -> anyhow::Result<()> {
         status_text(&app)
     );
     pump(&mut app, ":js-log<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     let text = doc.text().to_string();
     assert!(!text.contains("only one"), "清空后不该还有旧条目: {text}");
     // 不断言"日志为空"：缓冲是**进程级**的，别的用例（并行跑）可能在这两步之间写进条目。
@@ -756,7 +756,7 @@ async fn plugin_log_level_filter() -> anyhow::Result<()> {
 
     // 只留 error（warn/info 不该出现）
     pump(&mut app, ":js-log error<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     let text = doc.text().to_string();
     assert!(
         text.contains("error-line"),
@@ -768,7 +768,7 @@ async fn plugin_log_level_filter() -> anyhow::Result<()> {
 
     // `warn` = warn + error
     pump(&mut app, ":js-log warn<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     let text = doc.text().to_string();
     assert!(
         text.contains("warn-line") && text.contains("error-line"),
@@ -778,7 +778,7 @@ async fn plugin_log_level_filter() -> anyhow::Result<()> {
 
     // 不带参数 = 全部
     pump(&mut app, ":js-log<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     let text = doc.text().to_string();
     assert!(text.contains("info-line"), "不过滤时 info 也要在: {text}");
 

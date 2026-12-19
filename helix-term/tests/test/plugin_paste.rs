@@ -52,7 +52,7 @@ async fn plugin_paste_inserts_batch_into_focused_input() -> anyhow::Result<()> {
     tx.send(Ok(Event::Paste("line1\nline2".to_string())))?;
     app.event_loop_until_idle(&mut rx_stream).await;
     // onChange 应触发一次,值为整段(含 \n)
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     assert_eq!(
         status.as_ref(),
         r#"chg:"line1\nline2""#,
@@ -99,21 +99,24 @@ async fn plugin_paste_unfocused_bubbles_to_editor() -> anyhow::Result<()> {
     tx.send(Ok(Event::Paste("paste-here".to_string())))?;
     app.event_loop_until_idle(&mut rx_stream).await;
     // 断言:正文被插入(光标 0,0 → 前插),input 未被修改(事件未消费)
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "paste-herex\n",
         "未聚焦时 Paste 冒泡给编辑器正文插入"
     );
     // input 值仍为空(未被 Paste 修改)
-    let val = helix_js::with_input_states_current(
-        |m: &mut std::collections::HashMap<(u64, String), helix_js::InputState>| {
-            m.iter()
-                .find(|((_, id), _)| id == "i1")
-                .map(|(_, s)| s.value.clone())
-                .unwrap_or_default()
-        },
-    );
+    let host = app
+        .session
+        .js_host
+        .as_deref()
+        .expect("Application 应持有 JS 宿主");
+    let val = helix_js::with_input_states(host.state(), |m| {
+        m.iter()
+            .find(|((_, id), _)| id == "i1")
+            .map(|(_, s)| s.value.clone())
+            .unwrap_or_default()
+    });
     assert_eq!(val, "", "未聚焦时 Paste 不应进 input");
     Ok(())
 }

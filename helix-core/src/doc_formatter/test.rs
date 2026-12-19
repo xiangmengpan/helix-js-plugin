@@ -248,7 +248,10 @@ fn concealed_lines_do_not_take_a_row() {
         "head \nhidden1 \nhidden2 \nafter \n ",
         "换行字渲染成空格（`Grapheme::Newline` 的 Display）"
     );
-    assert_eq!(folded_text(text, [4..20]), "head \nafter \n ");
+    assert_eq!(
+        folded_text(text, std::iter::once(4..20)),
+        "head \nafter \n "
+    );
 }
 
 /// 折叠后行算术必须跟着变：`visual_offset_from_block` 的行号少 2。
@@ -270,7 +273,7 @@ fn concealed_lines_shrink_visual_rows() {
     );
 
     let mut folded = TextAnnotations::default();
-    folded.set_concealed([4..20]);
+    folded.set_concealed(std::iter::once(4..20));
     assert_eq!(
         visual_offset_from_block(text, 0, after, &fmt, &folded)
             .0
@@ -290,7 +293,7 @@ fn concealed_rows_round_trip() {
     let text = rope.slice(..);
     let fmt = TextFormat::new_test(false);
     let mut annotations = TextAnnotations::default();
-    annotations.set_concealed([4..15]);
+    annotations.set_concealed(std::iter::once(4..15));
 
     // 折掉 "bbbb"、"ccccc" 两行（第 1、2 行）
     for row in 0..3 {
@@ -310,7 +313,7 @@ fn concealed_rows_round_trip() {
 fn concealed_lines_with_softwrap() {
     // 关掉软折后就是两行文本；软折开着但每行都短 ⇒ 依旧两行
     assert_eq!(
-        folded_text_softwrap("head\nhidden1\nhidden2\nafter\n", [4..20]),
+        folded_text_softwrap("head\nhidden1\nhidden2\nafter\n", std::iter::once(4..20),),
         "head \nafter \n "
     );
 }

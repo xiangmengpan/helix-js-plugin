@@ -1,0 +1,12 @@
+{
+  "name": "dapui",
+  "version": "0.2",
+  "schema_version": 1,
+  "runtime": "inprocess",
+  "deps": [],
+  "permissions": {
+    "process": true,
+    "fs_read": true,
+    "fs_write": true
+  }
+}

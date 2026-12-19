@@ -1,0 +1,1645 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "ActivationReason": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "startup"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "command"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "event"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Capability": {
+      "enum": [
+        "process",
+        "fs_read",
+        "fs_write",
+        "editor",
+        "ui",
+        "config",
+        "state"
+      ],
+      "type": "string"
+    },
+    "ErrorCode": {
+      "enum": [
+        "invalid_params",
+        "capability_denied",
+        "timeout",
+        "script_error",
+        "not_running",
+        "unsupported",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "Frame": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Response"
+        },
+        {
+          "$ref": "#/definitions/HostRequest"
+        },
+        {
+          "$ref": "#/definitions/PluginRequest"
+        }
+      ],
+      "description": "Any frame decoded from the wire: request/response direction is determined by context."
+    },
+    "HostCall": {
+      "description": "Host→plugin call. Serialized with an internal `method` tag.",
+      "oneOf": [
+        {
+          "properties": {
+            "config": true,
+            "method": {
+              "enum": [
+                "init"
+              ],
+              "type": "string"
+            },
+            "plugin": {
+              "$ref": "#/definitions/PluginDescriptor"
+            },
+            "protocol_version": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "config",
+            "method",
+            "plugin",
+            "protocol_version"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "activate"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/definitions/ActivationReason"
+            }
+          },
+          "required": [
+            "method",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "context": true,
+            "method": {
+              "enum": [
+                "command"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "args",
+            "context",
+            "method",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "event"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "payload": true
+          },
+          "required": [
+            "method",
+            "name",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "$ref": "#/definitions/UiInputEvent"
+            },
+            "method": {
+              "enum": [
+                "ui_input"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "ui_paste"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "target": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "surface_id",
+            "target",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "context": true,
+            "method": {
+              "enum": [
+                "statusline"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "context",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "focus": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "height": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "method": {
+              "enum": [
+                "render_surface"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "width": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "height",
+            "method",
+            "surface_id",
+            "width"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "deactivate"
+              ],
+              "type": "string"
+            },
+            "timeout_ms": {
+              "default": 2000,
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HostRequest": {
+      "description": "Host→plugin call. Serialized with an internal `method` tag.",
+      "oneOf": [
+        {
+          "properties": {
+            "config": true,
+            "method": {
+              "enum": [
+                "init"
+              ],
+              "type": "string"
+            },
+            "plugin": {
+              "$ref": "#/definitions/PluginDescriptor"
+            },
+            "protocol_version": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "config",
+            "method",
+            "plugin",
+            "protocol_version"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "activate"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/definitions/ActivationReason"
+            }
+          },
+          "required": [
+            "method",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "context": true,
+            "method": {
+              "enum": [
+                "command"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "args",
+            "context",
+            "method",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "event"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "payload": true
+          },
+          "required": [
+            "method",
+            "name",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "$ref": "#/definitions/UiInputEvent"
+            },
+            "method": {
+              "enum": [
+                "ui_input"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "ui_paste"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "target": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "surface_id",
+            "target",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "context": true,
+            "method": {
+              "enum": [
+                "statusline"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "context",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "focus": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "height": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "method": {
+              "enum": [
+                "render_surface"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "width": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "height",
+            "method",
+            "surface_id",
+            "width"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "deactivate"
+              ],
+              "type": "string"
+            },
+            "timeout_ms": {
+              "default": 2000,
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "id": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "PermissionSet": {
+      "properties": {
+        "editor": {
+          "default": false,
+          "type": "boolean"
+        },
+        "fs_read": {
+          "default": false,
+          "type": "boolean"
+        },
+        "fs_write": {
+          "default": false,
+          "type": "boolean"
+        },
+        "process": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "PluginCall": {
+      "description": "Plugin→host call. Capability checks happen on the host before execution.",
+      "oneOf": [
+        {
+          "properties": {
+            "capability": {
+              "$ref": "#/definitions/Capability"
+            },
+            "method": {
+              "enum": [
+                "cap.request"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "default": "",
+              "type": "string"
+            }
+          },
+          "required": [
+            "capability",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "fs.read"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "method": {
+              "enum": [
+                "fs.write"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "content",
+            "method",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "argv": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "cwd": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "method": {
+              "enum": [
+                "process.run"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "argv",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "ui.popup"
+              ],
+              "type": "string"
+            },
+            "request": true
+          },
+          "required": [
+            "method",
+            "request"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "ui.panel"
+              ],
+              "type": "string"
+            },
+            "request": true
+          },
+          "required": [
+            "method",
+            "request"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "content": true,
+            "method": {
+              "enum": [
+                "ui.statusline"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "content",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "method": {
+              "enum": [
+                "keymap.bind"
+              ],
+              "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "key",
+            "method",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "config.get"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/SnapshotKind"
+            },
+            "method": {
+              "enum": [
+                "state.snapshot"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "method"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PluginDescriptor": {
+      "properties": {
+        "main": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "permissions": {
+          "$ref": "#/definitions/PermissionSet",
+          "default": {
+            "editor": false,
+            "fs_read": false,
+            "fs_write": false,
+            "process": false
+          }
+        },
+        "runtime": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RuntimeKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "PluginRequest": {
+      "description": "Plugin→host call. Capability checks happen on the host before execution.",
+      "oneOf": [
+        {
+          "properties": {
+            "capability": {
+              "$ref": "#/definitions/Capability"
+            },
+            "method": {
+              "enum": [
+                "cap.request"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "default": "",
+              "type": "string"
+            }
+          },
+          "required": [
+            "capability",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "fs.read"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "method": {
+              "enum": [
+                "fs.write"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "content",
+            "method",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "argv": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "cwd": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "method": {
+              "enum": [
+                "process.run"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "argv",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "ui.popup"
+              ],
+              "type": "string"
+            },
+            "request": true
+          },
+          "required": [
+            "method",
+            "request"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "ui.panel"
+              ],
+              "type": "string"
+            },
+            "request": true
+          },
+          "required": [
+            "method",
+            "request"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "content": true,
+            "method": {
+              "enum": [
+                "ui.statusline"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "content",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "method": {
+              "enum": [
+                "keymap.bind"
+              ],
+              "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "key",
+            "method",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "config.get"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/SnapshotKind"
+            },
+            "method": {
+              "enum": [
+                "state.snapshot"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "method"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "id": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "Response": {
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RpcError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "result": true
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "RpcError": {
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "RuntimeKind": {
+      "enum": [
+        "inprocess",
+        "process"
+      ],
+      "type": "string"
+    },
+    "SnapshotKind": {
+      "enum": [
+        "buffers",
+        "windows",
+        "panes",
+        "layout",
+        "config",
+        "diagnostics"
+      ],
+      "type": "string"
+    },
+    "UiInputEvent": {
+      "description": "Input event routed to a declarative surface (optionally a focused node key).",
+      "properties": {
+        "alt": {
+          "default": false,
+          "type": "boolean"
+        },
+        "ctrl": {
+          "default": false,
+          "type": "boolean"
+        },
+        "key": {
+          "type": "string"
+        },
+        "shift": {
+          "default": false,
+          "type": "boolean"
+        },
+        "surface_id": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "surface_id"
+      ],
+      "type": "object"
+    },
+    "UiKeyOutcome": {
+      "description": "Result of routing a key inside a declarative surface.",
+      "oneOf": [
+        {
+          "properties": {
+            "outcome": {
+              "enum": [
+                "handled"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "outcome": {
+              "enum": [
+                "ignored"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "outcome": {
+              "enum": [
+                "close"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "outcome": {
+              "enum": [
+                "focus_changed"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UiNode": {
+      "oneOf": [
+        {
+          "properties": {
+            "style": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "text"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "text",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "gap": {
+              "default": 0,
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "row"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "gap": {
+              "default": 0,
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "col"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "height": {
+              "default": 0,
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "offset": {
+              "default": 0,
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "scroll"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "disabled": {
+              "default": false,
+              "type": "boolean"
+            },
+            "label": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "button"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "label",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "cursor": {
+              "default": 0,
+              "format": "uint",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "focused": {
+              "default": false,
+              "type": "boolean"
+            },
+            "type": {
+              "enum": [
+                "input"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#/definitions/UiNode"
+          },
+          "type": "array"
+        },
+        "key": {
+          "description": "Stable node identity used for diffing across frames.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "UiNodeKind": {
+      "oneOf": [
+        {
+          "properties": {
+            "style": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "text"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "text",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "gap": {
+              "default": 0,
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "row"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "gap": {
+              "default": 0,
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "col"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "height": {
+              "default": 0,
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "offset": {
+              "default": 0,
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "scroll"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "disabled": {
+              "default": false,
+              "type": "boolean"
+            },
+            "label": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "button"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "label",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "cursor": {
+              "default": 0,
+              "format": "uint",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "focused": {
+              "default": false,
+              "type": "boolean"
+            },
+            "type": {
+              "enum": [
+                "input"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UiPatch": {
+      "oneOf": [
+        {
+          "properties": {
+            "op": {
+              "enum": [
+                "clear"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "index": {
+              "format": "uint",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "node": {
+              "$ref": "#/definitions/UiNode"
+            },
+            "op": {
+              "enum": [
+                "insert"
+              ],
+              "type": "string"
+            },
+            "parent": {
+              "description": "`None` = root node; `Some(key)` = child of that container key.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "index",
+            "node",
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "op": {
+              "enum": [
+                "remove"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "op": {
+              "enum": [
+                "update"
+              ],
+              "type": "string"
+            },
+            "props": {
+              "$ref": "#/definitions/UiNodeKind"
+            }
+          },
+          "required": [
+            "key",
+            "op",
+            "props"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "from": {
+              "format": "uint",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "op": {
+              "enum": [
+                "move"
+              ],
+              "type": "string"
+            },
+            "parent": {
+              "type": "string"
+            },
+            "to": {
+              "format": "uint",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "from",
+            "op",
+            "parent",
+            "to"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UiPatchBatch": {
+      "properties": {
+        "patches": {
+          "items": {
+            "$ref": "#/definitions/UiPatch"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "surface_id": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "surface_id"
+      ],
+      "type": "object"
+    }
+  },
+  "title": "Helix Plugin Protocol",
+  "version": 1
+}

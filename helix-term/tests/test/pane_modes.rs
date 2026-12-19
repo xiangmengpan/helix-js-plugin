@@ -105,22 +105,22 @@ async fn scroll_mode_scrolls_editor_viewport() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().with_file(file.path(), None).build()?;
 
     let focused_doc = |app: &mut Application| {
-        let vid = app.editor.tree.focus;
-        let doc_id = app.editor.tree.get(vid).doc;
+        let vid = app.session.editor.tree.focus;
+        let doc_id = app.session.editor.tree.get(vid).doc;
         (vid, doc_id)
     };
     // 视口顶端在第几行（view_offset 的 anchor 就是“视口第一行”那个字符：
     // 无 soft-wrap 时 `vertical_offset` 始终为 0，滚动体现在 anchor 上）
     let top_line = |app: &mut Application| {
         let (vid, doc_id) = focused_doc(app);
-        let doc = &app.editor.documents[&doc_id];
+        let doc = &app.session.editor.documents[&doc_id];
         let len = doc.text().len_chars();
         doc.text()
             .char_to_line(doc.view_offset(vid).anchor.min(len))
     };
     let cursor = |app: &mut Application| {
         let (vid, doc_id) = focused_doc(app);
-        let doc = &app.editor.documents[&doc_id];
+        let doc = &app.session.editor.documents[&doc_id];
         doc.selection(vid).primary().cursor(doc.text().slice(..))
     };
 
@@ -298,14 +298,17 @@ async fn resize_mode_equals_and_minus_are_safe() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn each_pane_mode_shows_its_keymap_hint() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
-    assert!(app.editor.autoinfo.is_none(), "初始无提示");
+    assert!(app.session.editor.autoinfo.is_none(), "初始无提示");
 
     pump(&mut app, "<C-p>").await?;
-    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-w");
+    assert_eq!(
+        app.session.editor.autoinfo.as_ref().unwrap().title.as_ref(),
+        "C-w"
+    );
 
     // Pane 内部子前缀：r → resize，y → scroll；标题必须是子表，不再复用 C-p。
     pump(&mut app, "r").await?;
-    let resize = app.editor.autoinfo.as_ref().unwrap();
+    let resize = app.session.editor.autoinfo.as_ref().unwrap();
     assert_eq!(resize.title.as_ref(), "C-w r");
     assert!(
         resize.text.contains("h / l"),
@@ -314,10 +317,13 @@ async fn each_pane_mode_shows_its_keymap_hint() -> anyhow::Result<()> {
     );
 
     pump(&mut app, "<esc>").await?;
-    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-w");
+    assert_eq!(
+        app.session.editor.autoinfo.as_ref().unwrap().title.as_ref(),
+        "C-w"
+    );
 
     pump(&mut app, "y").await?;
-    let scroll = app.editor.autoinfo.as_ref().unwrap();
+    let scroll = app.session.editor.autoinfo.as_ref().unwrap();
     assert_eq!(scroll.title.as_ref(), "C-w y");
     assert!(
         scroll.text.contains("PgDn"),
@@ -326,10 +332,16 @@ async fn each_pane_mode_shows_its_keymap_hint() -> anyhow::Result<()> {
     );
 
     pump(&mut app, "<esc>").await?; // 子前缀 → Pane
-    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-w");
+    assert_eq!(
+        app.session.editor.autoinfo.as_ref().unwrap().title.as_ref(),
+        "C-w"
+    );
 
     pump(&mut app, "<C-h>").await?; // 旧 Move 键退出 Pane
-    assert!(app.editor.autoinfo.is_none(), "C-h 退出 Pane 后提示消失");
+    assert!(
+        app.session.editor.autoinfo.is_none(),
+        "C-h 退出 Pane 后提示消失"
+    );
 
     // C-n / C-y 的旧顶层入口已删：普通态按它们不应进入 Pane。
     for keys in ["<C-n>", "<C-y>"] {
@@ -339,13 +351,19 @@ async fn each_pane_mode_shows_its_keymap_hint() -> anyhow::Result<()> {
             PaneMode::Normal,
             "{keys} 不应再进入 Pane"
         );
-        assert!(app.editor.autoinfo.is_none(), "{keys} 不应有 Pane 提示");
+        assert!(
+            app.session.editor.autoinfo.is_none(),
+            "{keys} 不应有 Pane 提示"
+        );
     }
 
     pump(&mut app, "<C-g>").await?;
-    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-g");
+    assert_eq!(
+        app.session.editor.autoinfo.as_ref().unwrap().title.as_ref(),
+        "C-g"
+    );
     pump(&mut app, "<C-g>").await?; // Locked → Normal
-    assert!(app.editor.autoinfo.is_none(), "退出模式后提示消失");
+    assert!(app.session.editor.autoinfo.is_none(), "退出模式后提示消失");
     Ok(())
 }
 
@@ -567,7 +585,7 @@ async fn enter_confirms_and_enters_the_focused_pane() -> anyhow::Result<()> {
     // 真的“进去了”:之后的普通键回到编辑器,不再被平级模式吞掉
     pump(&mut app, "i").await?;
     assert_eq!(
-        app.editor.mode(),
+        app.session.editor.mode(),
         helix_view::document::Mode::Insert,
         "Enter 之后 `i` 必须落到编辑器"
     );
@@ -614,9 +632,15 @@ async fn legacy_c_n_c_y_removed_but_c_h_still_toggles_pane() -> anyhow::Result<(
     // Pane 内的 C-n/C-y 也不应再切子前缀；标题仍是 C-p。
     pump(&mut app, "<C-n>").await?;
     assert_eq!(app.compositor.pane_mode(), PaneMode::Pane);
-    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-w");
+    assert_eq!(
+        app.session.editor.autoinfo.as_ref().unwrap().title.as_ref(),
+        "C-w"
+    );
     pump(&mut app, "<C-y>").await?;
-    assert_eq!(app.editor.autoinfo.as_ref().unwrap().title.as_ref(), "C-w");
+    assert_eq!(
+        app.session.editor.autoinfo.as_ref().unwrap().title.as_ref(),
+        "C-w"
+    );
 
     pump(&mut app, "<C-h>").await?;
     assert_eq!(app.compositor.pane_mode(), PaneMode::Normal);
@@ -745,9 +769,9 @@ async fn assert_split_geometry(
         .layout_tree()
         .active_view_id()
         .expect("分屏后活动叶应为 BufferLeaf");
-    let doc = app.editor.tree.get(vid).doc;
+    let doc = app.session.editor.tree.get(vid).doc;
     assert_eq!(
-        app.editor.document(doc).unwrap().text().to_string(),
+        app.session.editor.document(doc).unwrap().text().to_string(),
         "hello\n",
         "新叶应显示当前 doc"
     );
@@ -1165,6 +1189,31 @@ async fn pane_mode_only_and_transpose() -> anyhow::Result<()> {
     assert!(
         app.compositor.layout_tree().minimized_ids().contains(&0),
         "主编辑器叶子应让位（本 fork 不能 remove id=0）"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_palette_transpose_uses_layout_tree() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("transpose.txt");
+    std::fs::write(&file, "hello\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, "<C-w>v").await?;
+    let area = app.compositor.area();
+    render_rows(&mut app, area);
+    let left = app.compositor.layout_tree().leaf_rect(0).expect("0 有几何");
+    let right = app.compositor.layout_tree().leaf_rect(1).expect("1 有几何");
+    assert!(left.x < right.x && left.y == right.y, "初始左右分屏");
+
+    pump(&mut app, "<space>?").await?;
+    pump(&mut app, "transpose_view<ret>").await?;
+    render_rows(&mut app, area);
+    let top = app.compositor.layout_tree().leaf_rect(0).expect("0 有几何");
+    let bottom = app.compositor.layout_tree().leaf_rect(1).expect("1 有几何");
+    assert!(
+        top.y < bottom.y && top.x == bottom.x,
+        "命令面板 transpose_view 应走 LayoutTree 交换切分方向（上下）"
     );
     Ok(())
 }

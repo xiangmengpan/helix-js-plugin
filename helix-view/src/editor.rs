@@ -5,13 +5,13 @@ use crate::{
         DocumentOpenError, DocumentSavedEventFuture, DocumentSavedEventResult, Mode, SavePoint,
     },
     events::{DocumentDidClose, DocumentDidOpen, DocumentFocusLost},
-    graphics::{CursorKind, Rect},
+    graphics::CursorKind,
     handlers::Handlers,
     info::Info,
     input::KeyEvent,
     register::Registers,
     theme::{self, Theme},
-    tree::{self, Tree},
+    tree::Tree,
     Document, DocumentId, View, ViewId,
 };
 use helix_event::dispatch;
@@ -26,7 +26,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use std::{
     borrow::Cow,
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     io::{self, stdin},
@@ -1508,6 +1508,12 @@ pub struct Editor {
     pub language_servers: helix_lsp::Registry,
     pub diagnostics: Diagnostics,
     pub diff_providers: DiffProviderRegistry,
+    /// 诊断标记图标覆盖集（severity 名 → 图标字符；由 helix-term 从 JS 同步）。
+    pub diagnostic_icons: HashMap<String, String>,
+    /// 诊断变更后待发 JS 事件的文档 id（去重；由应用层 render drain）。
+    pending_diagnostics: Vec<u64>,
+    /// advice 抑制计数（raw 原生命令执行期间跳过 advice；原 helix-term thread_local）。
+    pub advice_suppress: u32,
 
     pub debug_adapters: dap::registry::Registry,
     /// `status_msg` 的**设置时刻**：用来区分"刚设置的用户/插件消息"和"早就该被进度收尾清掉的旧消息"。
@@ -1525,8 +1531,7 @@ pub struct Editor {
     pub dap_terminal_requests: Vec<DapTerminalRequest>,
     /// 已发给 dapui、等待插件回复的 `(会话 id, request_seq)` → `(deadline, 请求)`。
     /// 超时未回复时走外部终端兜底，避免插件没装/旧版时 adapter 等到 20s cancel。
-    pub dap_terminal_pending:
-        HashMap<(u64, u64), (std::time::Instant, DapTerminalRequest)>,
+    pub dap_terminal_pending: HashMap<(u64, u64), (std::time::Instant, DapTerminalRequest)>,
     pub breakpoints: helix_dap::breakpoints::BreakpointStore,
 
     pub syn_loader: Arc<ArcSwap<syntax::Loader>>,
@@ -1582,6 +1587,8 @@ pub struct Editor {
     pub mouse_down_range: Option<Range>,
     pub cursor_cache: CursorCache,
     pub workspace_trust: WorkspaceTrust,
+    /// 上层 crate（helix-term）的会话级扩展对象，按类型存一份。
+    extensions: RefCell<HashMap<std::any::TypeId, Box<dyn std::any::Any>>>,
 }
 
 pub type Motion = Box<dyn Fn(&mut Editor)>;
@@ -1653,7 +1660,6 @@ pub enum CloseError {
 
 impl Editor {
     pub fn new(
-        mut area: Rect,
         theme_loader: Arc<theme::Loader>,
         syn_loader: Arc<ArcSwap<syntax::Loader>>,
         config: Arc<dyn DynAccess<Config>>,
@@ -1663,9 +1669,6 @@ impl Editor {
         let language_servers = helix_lsp::Registry::new(syn_loader.clone());
         let conf = config.load();
         let auto_pairs = (&conf.auto_pairs).into();
-
-        // HAXX: offset the render area height by 1 to account for prompt/commandline
-        area.height -= 1;
 
         Self {
             mode: Mode::Normal,
@@ -1682,7 +1685,7 @@ impl Editor {
             server_log_doc: None,
             server_status_doc: None,
             server_sync_doc: None,
-            tree: Tree::new(area),
+            tree: Tree::new(),
             next_document_id: DocumentId::default(),
             documents: IndexMap::new(),
             saves: HashMap::new(),
@@ -1713,6 +1716,9 @@ impl Editor {
             status_msg: None,
             last_error: None,
             autoinfo: None,
+            diagnostic_icons: HashMap::new(),
+            pending_diagnostics: Vec::new(),
+            advice_suppress: 0,
             idle_timer: Box::pin(sleep(conf.idle_timeout)),
             redraw_timer: Box::pin(sleep(Duration::MAX)),
             signature_help_timer: Box::pin(sleep(Duration::MAX)),
@@ -1729,7 +1735,31 @@ impl Editor {
             cursor_cache: CursorCache::default(),
             dir_stack: VecDeque::with_capacity(DIR_STACK_CAP),
             workspace_trust,
+            extensions: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// 排队一个待发 `lsp-diagnostics` JS 事件的文档 id（去重）。
+    pub fn queue_diagnostics(&mut self, doc_id: u64) {
+        if !self.pending_diagnostics.contains(&doc_id) {
+            self.pending_diagnostics.push(doc_id);
+        }
+    }
+
+    /// 取走待发诊断事件文档 id。
+    pub fn take_pending_diagnostics(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.pending_diagnostics)
+    }
+
+    /// 取本编辑器的按类型扩展对象（不存在则 `Default::default()`）。
+    pub fn with_extension<T: 'static + Default, R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        let mut ext = self.extensions.borrow_mut();
+        let slot = ext
+            .entry(std::any::TypeId::of::<T>())
+            .or_insert_with(|| Box::new(T::default()));
+        f(slot
+            .downcast_mut::<T>()
+            .expect("editor extension type mismatch"))
     }
 
     pub fn popup_border(&self) -> bool {
@@ -2213,7 +2243,11 @@ impl Editor {
             view.sync_changes(doc);
             view.gutters = config.gutters.clone();
             view.fold_column = config.fold_column;
-            view.ensure_cursor_in_view(doc, config.scrolloff)
+            // 首帧渲染前 view.area 尚未由 LayoutTree 叶子赋值；零视口上的 ensure
+            // 会算出错误滚动偏移，首帧赋值后由渲染路径重新 ensure。
+            if view.area.width > 0 && view.area.height > 0 {
+                view.ensure_cursor_in_view(doc, config.scrolloff)
+            }
         }
     }
 
@@ -2622,12 +2656,6 @@ impl Editor {
         Ok(())
     }
 
-    pub fn resize(&mut self, area: Rect) {
-        if self.tree.resize(area) {
-            self._refresh();
-        };
-    }
-
     pub fn focus(&mut self, view_id: ViewId) {
         if self.tree.focus == view_id {
             return;
@@ -2660,21 +2688,6 @@ impl Editor {
 
     pub fn focus_prev(&mut self) {
         self.focus(self.tree.prev());
-    }
-
-    pub fn focus_direction(&mut self, direction: tree::Direction) {
-        let current_view = self.tree.focus;
-        if let Some(id) = self.tree.find_split_in_direction(current_view, direction) {
-            self.focus(id)
-        }
-    }
-
-    pub fn swap_split_in_direction(&mut self, direction: tree::Direction) {
-        self.tree.swap_split_in_direction(direction);
-    }
-
-    pub fn transpose_view(&mut self) {
-        self.tree.transpose();
     }
 
     pub fn should_close(&self) -> bool {
@@ -2719,7 +2732,7 @@ impl Editor {
                     .filter(|cursor| doc.folds.is_hidden(text, *cursor))
                     .collect();
                 for cursor in hidden {
-                    if doc.folds.remove_at(cursor) {
+                    if doc.remove_fold_at(cursor) {
                         changed = true;
                     }
                 }
@@ -3147,10 +3160,7 @@ impl CursorCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        graphics::Rect,
-        handlers::{completion::CompletionHandler, word_index},
-    };
+    use crate::handlers::{completion::CompletionHandler, word_index};
     use arc_swap::{access::Map, ArcSwap};
     use tokio::sync::mpsc;
 
@@ -3180,7 +3190,6 @@ mod tests {
             code_action_hint,
         };
         Editor::new(
-            Rect::new(0, 0, 80, 24),
             theme_loader,
             syn_loader,
             Arc::new(Map::new(config, |c: &Config| c)),

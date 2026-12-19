@@ -145,7 +145,6 @@ pub fn dispatch_input_key(
     use anyhow::anyhow;
     use boa_engine::object::builtins::JsFunction;
 
-    crate::init();
     let changed = with_input_states(st, |m| {
         let entry = m
             .entry((popup_id, node_id.to_string()))
@@ -160,7 +159,7 @@ pub fn dispatch_input_key(
         return Ok(());
     };
     // 调 onChange(若有)：注册在 NODE_HANDLERS，与 onKey 同机制
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let on_change = crate::state::with_node_handlers(st, |h| {
             h.get(&(popup_id, node_id.to_string()))
                 .and_then(|hd| hd.on_change.clone())
@@ -204,7 +203,6 @@ pub fn dispatch_input_paste(
     use anyhow::anyhow;
     use boa_engine::object::builtins::JsFunction;
 
-    crate::init();
     let new_value = with_input_states(st, |m| {
         let entry = m
             .entry((popup_id, node_id.to_string()))
@@ -216,7 +214,7 @@ pub fn dispatch_input_paste(
         input_insert_batch(entry, text)
     });
     // 调 onChange(若有)：与 dispatch_input_key 同机制
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let on_change = crate::state::with_node_handlers(st, |h| {
             h.get(&(popup_id, node_id.to_string()))
                 .and_then(|hd| hd.on_change.clone())
@@ -259,31 +257,27 @@ pub(crate) fn js_set_input_value(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("set_input_value: value must be a string"))?;
-    crate::host::with_state_or_init(|st| {
-        with_input_states(st, |m| {
-            // 保留既有 multiline 标志：set_input_value 只改值,不改节点的多行属性
-            let multiline = m
-                .get(&(popup_id, node_id.clone()))
-                .map(|s| s.multiline)
-                .unwrap_or(false);
-            m.insert(
-                (popup_id, node_id),
-                InputState {
-                    cursor: value.chars().count(),
-                    value,
-                    multiline,
-                },
-            );
-        })
+    with_input_states(crate::host::host_state(ctx), |m| {
+        // 保留既有 multiline 标志：set_input_value 只改值,不改节点的多行属性
+        let multiline = m
+            .get(&(popup_id, node_id.clone()))
+            .map(|s| s.multiline)
+            .unwrap_or(false);
+        m.insert(
+            (popup_id, node_id),
+            InputState {
+                cursor: value.chars().count(),
+                value,
+                multiline,
+            },
+        );
     });
     Ok(JsValue::undefined())
 }
 
 /// 弹窗关闭清理：删该 popup 的全部 InputStates（生命周期）。
-pub(crate) fn clear_popup_inputs(popup_id: u64) {
-    crate::host::with_state_or_init(|st| {
-        with_input_states(st, |m| m.retain(|(pid, _), _| *pid != popup_id))
-    });
+pub(crate) fn clear_popup_inputs_in(st: &HostState, popup_id: u64) {
+    with_input_states(st, |m| m.retain(|(pid, _), _| *pid != popup_id));
 }
 
 /// 该 input 节点是否已渲染（有引擎状态）。未渲染的节点返回 false。
@@ -316,10 +310,6 @@ pub fn state_value(st: &HostState, popup_id: u64, node_id: &str) -> Option<Strin
     })
 }
 
-pub fn input_has_state(popup_id: u64, node_id: &str) -> bool {
-    crate::host::with_state_or_init(|st| input_has_state_in(st, popup_id, node_id))
-}
-
 /// 显式宿主版：**键路由必须用调用方那份宿主**。
 ///
 /// 为什么：`dispatch_input_key` 与 `node` 的 `onChange` 处理器都挂在**应用宿主**上，
@@ -331,10 +321,6 @@ pub fn input_has_state_in(st: &HostState, popup_id: u64, node_id: &str) -> bool 
 
 /// 该 input 是否多行（按键路由用）：multiline 时 Enter/Up/Down 是编辑键
 /// （换行/行间移动,走 dispatch_input_key）；单行时 Enter/Up/Down 走 onKey（提交/候选导航）。
-pub fn input_is_multiline(popup_id: u64, node_id: &str) -> bool {
-    crate::host::with_state_or_init(|st| input_is_multiline_in(st, popup_id, node_id))
-}
-
 /// 显式宿主版（同上：路由必须问同一个宿主）
 pub fn input_is_multiline_in(st: &HostState, popup_id: u64, node_id: &str) -> bool {
     with_input_states(st, |m| {
@@ -342,13 +328,6 @@ pub fn input_is_multiline_in(st: &HostState, popup_id: u64, node_id: &str) -> bo
             .map(|s| s.multiline)
             .unwrap_or(false)
     })
-}
-
-/// **L3 过渡入口**:helix-term 集成测试/边界拿不到 `&HostState` 时用(隐式解析)。
-pub fn with_input_states_current<T>(
-    f: impl FnOnce(&mut std::collections::HashMap<(u64, String), InputState>) -> T,
-) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.input_states.borrow_mut()))
 }
 
 #[cfg(test)]
@@ -428,6 +407,7 @@ mod tests {
     fn input_dispatch_and_set() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::init();
+        let st = crate::host::state_handle_or_init();
         load_script(
             r#"
         helix.open_popup({
@@ -444,7 +424,7 @@ mod tests {
             _ => unreachable!("expected OpenPopup"),
         };
         // 未渲染的 input：无状态（任务 3 按键路由据此判断）
-        assert!(!input_has_state(id, "q"));
+        assert!(!input_has_state_in(&st, id, "q"));
         // 首次渲染：JS 传 value 初始化 InputStates
         match crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap() {
             Content::Tree(CompNode::Col { children, .. }) => {
@@ -453,7 +433,7 @@ mod tests {
             }
             _ => panic!("expected tree"),
         }
-        assert!(input_has_state(id, "q"));
+        assert!(input_has_state_in(&st, id, "q"));
         // 编辑键：改状态 + 触发 onChange（onChange 里 echo）
         crate::host::with_state_or_init(|st| dispatch_input_key(st, id, "q", "b")).unwrap();
         assert_eq!(take_messages(), vec!["chg:ab"]);

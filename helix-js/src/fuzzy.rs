@@ -144,10 +144,10 @@ pub(crate) fn js_fuzzy_run(
 pub(crate) fn js_fuzzy_drop(
     _this: &JsValue,
     args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     if let Some(id) = args.first().and_then(|v| v.as_number()) {
-        crate::state::with_fuzzy_sessions_current(|m| {
+        crate::state::with_fuzzy_sessions(crate::host::host_state(ctx), |m| {
             m.remove(&(id as u64));
         });
     }
@@ -218,7 +218,8 @@ mod tests {
             .unwrap()
             .as_number()
             .unwrap() as u64;
-        assert!(crate::state::with_fuzzy_sessions_current(
+        assert!(crate::state::with_fuzzy_sessions(
+            crate::host::host_state(ctx),
             |m| m.contains_key(&id)
         ));
 

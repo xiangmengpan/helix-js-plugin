@@ -34,7 +34,7 @@ async fn plugin_by_path_reads_other_buffer() -> anyhow::Result<()> {
             (
                 Some(":show-other<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), "two");
                 }),
@@ -70,7 +70,7 @@ async fn plugin_by_path_missing_returns_null() -> anyhow::Result<()> {
             (
                 Some(":show-null<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "null");
                 }),
             ),
@@ -114,7 +114,7 @@ async fn plugin_edit_other_buffer_undo_per_doc() -> anyhow::Result<()> {
                 // 当前 doc = file2,已被插入 "X"
                 Some(&format!(":open {}<ret>", file1.display())),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(
                         doc.text().to_string(),
                         "one\n",
@@ -125,7 +125,7 @@ async fn plugin_edit_other_buffer_undo_per_doc() -> anyhow::Result<()> {
             (
                 Some(&format!(":open {}<ret>", file2.display())),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "Xtwo\n");
                 }),
             ),
@@ -135,7 +135,7 @@ async fn plugin_edit_other_buffer_undo_per_doc() -> anyhow::Result<()> {
             (
                 Some(&format!(":open {}<ret>", file2.display())),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "two\n", "undo 回退跨 buffer 编辑");
                 }),
             ),
@@ -182,14 +182,14 @@ async fn plugin_mixed_edits_undo_independent() -> anyhow::Result<()> {
                 // 当前 doc = file1
                 Some("u"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "one\n", "undo 回退当前 buffer 的 A");
                 }),
             ),
             (
                 Some(&format!(":open {}<ret>", file2.display())),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(
                         doc.text().to_string(),
                         "Btwo\n",
@@ -201,7 +201,7 @@ async fn plugin_mixed_edits_undo_independent() -> anyhow::Result<()> {
             (
                 Some(&format!(":open {}<ret>", file2.display())),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "two\n", "第二处 undo 独立回退 B");
                 }),
             ),
@@ -247,7 +247,7 @@ async fn plugin_edit_same_doc_two_routes_one_undo() -> anyhow::Result<()> {
                 Some(&|app| {
                     // ⚠️ 先钉住"两处编辑真的都生效" —— 否则 by_path 返回 null 时本用例会**空跑**
                     //(只有一处编辑 ⇒ 一次撤销当然通过),这正是第一版踩到的假绿。
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     let t = doc.text().to_string();
                     assert!(
                         t.contains('A') && t.contains('B'),
@@ -258,7 +258,7 @@ async fn plugin_edit_same_doc_two_routes_one_undo() -> anyhow::Result<()> {
             (
                 Some("u"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(
                         doc.text().to_string(),
                         "one\n",
@@ -270,7 +270,7 @@ async fn plugin_edit_same_doc_two_routes_one_undo() -> anyhow::Result<()> {
             (
                 Some("u"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(
                         doc.text().to_string(),
                         "one\n",
@@ -339,7 +339,7 @@ async fn plugin_async_begin_edit_cross_buffer() -> anyhow::Result<()> {
             (
                 Some(&format!(":open {}<ret>", file2.display())),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(
                         doc.text().to_string(),
                         "Xtwo\nZthree\n",
@@ -352,7 +352,7 @@ async fn plugin_async_begin_edit_cross_buffer() -> anyhow::Result<()> {
             (
                 Some(&format!(":open {}<ret>", file2.display())),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "two\nthree\n");
                 }),
             ),
@@ -399,7 +399,7 @@ async fn plugin_edit_other_buffer_vsplit_no_panic() -> anyhow::Result<()> {
             (
                 Some("<space>ww"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "one\n", "焦点应回到 file1(view A)");
                 }),
             ),
@@ -409,7 +409,7 @@ async fn plugin_edit_other_buffer_vsplit_no_panic() -> anyhow::Result<()> {
             (
                 Some("<space>ww"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "Xtwo\n");
                 }),
             ),
@@ -453,7 +453,7 @@ async fn plugin_by_path_relative_resolves_from_cwd() -> anyhow::Result<()> {
             (
                 Some(":show-rel<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "two");
                 }),
             ),

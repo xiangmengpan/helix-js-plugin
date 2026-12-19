@@ -26,7 +26,7 @@ async fn plugin_command_doc_shown() -> anyhow::Result<()> {
             (
                 Some(":docdemo<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), "docdemo-ran");
                 }),

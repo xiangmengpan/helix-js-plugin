@@ -352,7 +352,7 @@ fn dialog_panel_height_is_70pct_of_viewport() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let old = crate::state::viewport();
-    crate::set_viewport(120, 40);
+    crate::state::set_viewport(120, 40);
     let _ = take_ui_requests();
 
     load_script(
@@ -373,7 +373,7 @@ fn dialog_panel_height_is_70pct_of_viewport() {
         other => panic!("expected OpenPopup, got {other:?}"),
     }
 
-    crate::set_viewport(old.0, old.1);
+    crate::state::set_viewport(old.0, old.1);
 }
 
 #[test]
@@ -773,7 +773,7 @@ fn statusline_external_segments() {
     use crate::permissions::CbKey;
     load_script(r#"helix.register_statusline_segment("orph", () => "O");"#).unwrap();
     let key = CbKey::statusline_segment("orph");
-    crate::permissions::bind_callback_to(key.clone(), "some-plugin");
+    crate::permissions::bind_callback_to(&crate::tests::test_state(), key.clone(), "some-plugin");
     let removed = crate::host::with_state_or_init(crate::commands::unload_orphans);
     assert_eq!(removed, 0, "有属主的段不该被回收");
     load_script(r#"globalThis.__orph = helix.statusline_segment("orph", {});"#).unwrap();
@@ -781,7 +781,7 @@ fn statusline_external_segments() {
         read("__orph").as_string().unwrap().to_std_string_escaped(),
         "O"
     );
-    crate::permissions::forget_callback(&key);
+    crate::permissions::forget_callback(&crate::tests::test_state(), &key);
     let removed = crate::host::with_state_or_init(crate::commands::unload_orphans);
     assert_eq!(removed, 1, "属主消失后应回收这一段");
     assert!(
@@ -1796,7 +1796,7 @@ fn dialog_select_compact_height_and_hint() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let old = crate::state::viewport();
-    crate::set_viewport(120, 40);
+    crate::state::set_viewport(120, 40);
     let _ = take_ui_requests();
     load_script(
         r#"
@@ -1846,7 +1846,7 @@ fn dialog_select_compact_height_and_hint() {
         other => panic!("expected tree, got {other:?}"),
     }
     close_popup(id).unwrap();
-    crate::set_viewport(old.0, old.1);
+    crate::state::set_viewport(old.0, old.1);
 }
 
 /// 主窗短列表也要把 footer 顶到底框：补空行后 Scroll 高度 = 列表区高度。
@@ -1855,7 +1855,7 @@ fn dialog_panel_pads_short_rows_before_footer() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let old = crate::state::viewport();
-    crate::set_viewport(120, 40);
+    crate::state::set_viewport(120, 40);
     let _ = take_ui_requests();
     load_script(
         r#"
@@ -1901,7 +1901,7 @@ fn dialog_panel_pads_short_rows_before_footer() {
         other => panic!("expected tree, got {other:?}"),
     }
     close_popup(id).unwrap();
-    crate::set_viewport(old.0, old.1);
+    crate::state::set_viewport(old.0, old.1);
 }
 
 /// 组件默认提示统一英文；未传 `hint` 时 select / panel 都不再回中文。
@@ -1910,7 +1910,7 @@ fn dialog_default_hints_are_english() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let old = crate::state::viewport();
-    crate::set_viewport(120, 40);
+    crate::state::set_viewport(120, 40);
 
     let _ = take_ui_requests();
     load_script(
@@ -1971,7 +1971,7 @@ fn dialog_default_hints_are_english() {
         other => panic!("expected tree, got {other:?}"),
     }
     close_popup(id).unwrap();
-    crate::set_viewport(old.0, old.1);
+    crate::state::set_viewport(old.0, old.1);
 }
 
 /// `extends: "panel"` 的默认键位描述统一英文（which-key / ? / :keys 共用这份表）。

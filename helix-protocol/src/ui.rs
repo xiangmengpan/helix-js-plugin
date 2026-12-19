@@ -1,0 +1,399 @@
+//! Declarative keyed UI tree + per-frame incremental patch protocol (Phase 5D).
+//!
+//! Plugins describe UI as keyed nodes; the host diffs frames by key and sends
+//! patches instead of re-rendering or invoking JS during paint.
+
+use std::collections::HashSet;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UiNode {
+    /// Stable node identity used for diffing across frames.
+    pub key: String,
+    #[serde(flatten)]
+    pub kind: UiNodeKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<UiNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UiNodeKind {
+    Text {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<String>,
+    },
+    Row {
+        #[serde(default)]
+        gap: u16,
+    },
+    Col {
+        #[serde(default)]
+        gap: u16,
+    },
+    Scroll {
+        #[serde(default)]
+        height: u16,
+        #[serde(default)]
+        offset: u16,
+    },
+    Button {
+        label: String,
+        #[serde(default)]
+        disabled: bool,
+    },
+    Input {
+        value: String,
+        #[serde(default)]
+        cursor: usize,
+        #[serde(default)]
+        focused: bool,
+    },
+}
+
+impl UiNode {
+    pub fn new(key: impl Into<String>, kind: UiNodeKind) -> Self {
+        Self {
+            key: key.into(),
+            kind,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn with_children(mut self, children: Vec<UiNode>) -> Self {
+        self.children = children;
+        self
+    }
+}
+
+/// Input event routed to a declarative surface (optionally a focused node key).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UiInputEvent {
+    pub surface_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub key: String,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+}
+
+/// Result of routing a key inside a declarative surface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum UiKeyOutcome {
+    Handled,
+    Ignored,
+    Close,
+    FocusChanged { key: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum UiPatch {
+    Clear,
+    Insert {
+        /// `None` = root node; `Some(key)` = child of that container key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+        index: usize,
+        node: UiNode,
+    },
+    Remove {
+        key: String,
+    },
+    Update {
+        key: String,
+        props: UiNodeKind,
+    },
+    Move {
+        parent: String,
+        from: usize,
+        to: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UiPatchBatch {
+    pub surface_id: u64,
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patches: Vec<UiPatch>,
+}
+
+impl UiPatchBatch {
+    pub fn is_empty(&self) -> bool {
+        self.patches.is_empty()
+    }
+}
+
+/// Diff one keyed frame into an incremental patch batch.
+/// An unchanged frame yields an empty patch list.
+pub fn diff_frame(
+    surface_id: u64,
+    revision: u64,
+    previous: Option<&UiNode>,
+    next: Option<&UiNode>,
+) -> UiPatchBatch {
+    let patches = diff_ui(previous, next);
+    UiPatchBatch {
+        surface_id,
+        revision,
+        patches,
+    }
+}
+
+/// Diff two keyed roots into patches. Keys must be unique among siblings.
+pub fn diff_ui(old: Option<&UiNode>, new: Option<&UiNode>) -> Vec<UiPatch> {
+    let mut patches = Vec::new();
+    match (old, new) {
+        (None, None) => {}
+        (Some(_), None) => patches.push(UiPatch::Clear),
+        (None, Some(root)) => patches.push(UiPatch::Insert {
+            parent: None,
+            index: 0,
+            node: root.clone(),
+        }),
+        (Some(old_root), Some(new_root)) if old_root.key != new_root.key => {
+            patches.push(UiPatch::Clear);
+            patches.push(UiPatch::Insert {
+                parent: None,
+                index: 0,
+                node: new_root.clone(),
+            });
+        }
+        (Some(old_root), Some(new_root)) => diff_node(old_root, new_root, &mut patches),
+    }
+    patches
+}
+
+fn diff_node(old: &UiNode, new: &UiNode, patches: &mut Vec<UiPatch>) {
+    if old.kind != new.kind {
+        patches.push(UiPatch::Update {
+            key: new.key.clone(),
+            props: new.kind.clone(),
+        });
+    }
+    let new_keys: HashSet<&str> = new.children.iter().map(|c| c.key.as_str()).collect();
+    let mut order: Vec<String> = old
+        .children
+        .iter()
+        .map(|c| c.key.clone())
+        .filter(|key| new_keys.contains(key.as_str()))
+        .collect();
+
+    for old_child in &old.children {
+        if !new_keys.contains(old_child.key.as_str()) {
+            patches.push(UiPatch::Remove {
+                key: old_child.key.clone(),
+            });
+        }
+    }
+
+    for (index, new_child) in new.children.iter().enumerate() {
+        if let Some(old_child) = old.children.iter().find(|c| c.key == new_child.key) {
+            diff_node(old_child, new_child, patches);
+            let current = order
+                .iter()
+                .position(|key| key == &new_child.key)
+                .expect("new key present in old order");
+            if current != index {
+                patches.push(UiPatch::Move {
+                    parent: new.key.clone(),
+                    from: current,
+                    to: index,
+                });
+                let key = order.remove(current);
+                order.insert(index, key);
+            }
+        } else {
+            patches.push(UiPatch::Insert {
+                parent: Some(new.key.clone()),
+                index,
+                node: new_child.clone(),
+            });
+            order.insert(index, new_child.key.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(key: &str, value: &str) -> UiNode {
+        UiNode::new(
+            key,
+            UiNodeKind::Text {
+                text: value.into(),
+                style: None,
+            },
+        )
+    }
+
+    fn col(children: Vec<UiNode>) -> UiNode {
+        UiNode::new("root", UiNodeKind::Col { gap: 0 }).with_children(children)
+    }
+
+    #[test]
+    fn first_frame_inserts_root_and_unchanged_frame_is_empty() {
+        let root = col(vec![text("a", "hello"), text("b", "world")]);
+        let batch = diff_frame(7, 1, None, Some(&root));
+        assert_eq!(batch.surface_id, 7);
+        assert_eq!(batch.revision, 1);
+        assert!(matches!(
+            batch.patches.as_slice(),
+            [UiPatch::Insert { parent: None, index: 0, node }] if node == &root
+        ));
+        let batch = diff_frame(7, 2, Some(&root), Some(&root));
+        assert!(batch.is_empty(), "unchanged frame must emit no patches");
+    }
+
+    #[test]
+    fn diff_updates_changed_text_by_key_without_touching_siblings() {
+        let old = col(vec![text("a", "one"), text("b", "two")]);
+        let new = col(vec![text("a", "one"), text("b", "TWO")]);
+        let patches = diff_ui(Some(&old), Some(&new));
+        assert_eq!(
+            patches,
+            vec![UiPatch::Update {
+                key: "b".into(),
+                props: UiNodeKind::Text {
+                    text: "TWO".into(),
+                    style: None
+                }
+            }]
+        );
+    }
+
+    #[test]
+    fn diff_insert_remove_and_move_use_keyed_identity() {
+        let old = col(vec![text("a", "1"), text("b", "2"), text("c", "3")]);
+        let new = col(vec![text("c", "3"), text("a", "1"), text("d", "4")]);
+        let patches = diff_ui(Some(&old), Some(&new));
+        assert!(patches
+            .iter()
+            .any(|p| matches!(p, UiPatch::Remove { key } if key == "b")));
+        assert!(patches.iter().any(|p| matches!(
+            p,
+            UiPatch::Insert { parent: Some(parent), index: 2, node } if parent == "root" && node.key == "d"
+        )));
+        assert!(patches.iter().any(|p| matches!(
+            p,
+            UiPatch::Move { parent, .. } if parent == "root"
+        )));
+        // Sibling "a" is unchanged, so no Update for it.
+        assert!(!patches.iter().any(|p| matches!(
+            p,
+            UiPatch::Update { key, .. } if key == "a" || key == "c"
+        )));
+    }
+
+    #[test]
+    fn nested_child_patch_targets_nested_parent() {
+        let old = col(vec![UiNode::new("row", UiNodeKind::Row { gap: 0 })
+            .with_children(vec![text("x", "1"), text("y", "2")])]);
+        let new = col(vec![UiNode::new("row", UiNodeKind::Row { gap: 0 })
+            .with_children(vec![text("x", "1"), text("y", "changed")])]);
+        let patches = diff_ui(Some(&old), Some(&new));
+        assert_eq!(
+            patches,
+            vec![UiPatch::Update {
+                key: "y".into(),
+                props: UiNodeKind::Text {
+                    text: "changed".into(),
+                    style: None
+                }
+            }]
+        );
+    }
+
+    #[test]
+    fn root_key_change_clears_then_inserts() {
+        let old = text("old", "a");
+        let new = text("new", "b");
+        let patches = diff_ui(Some(&old), Some(&new));
+        assert!(matches!(
+            patches.as_slice(),
+            [UiPatch::Clear, UiPatch::Insert { parent: None, .. }]
+        ));
+    }
+
+    #[test]
+    fn keyed_tree_and_patches_roundtrip_json() {
+        let root = UiNode::new("root", UiNodeKind::Col { gap: 1 }).with_children(vec![
+            text("title", "hi"),
+            UiNode::new(
+                "btn",
+                UiNodeKind::Button {
+                    label: "Run".into(),
+                    disabled: false,
+                },
+            ),
+            UiNode::new(
+                "input",
+                UiNodeKind::Input {
+                    value: "abc".into(),
+                    cursor: 3,
+                    focused: true,
+                },
+            ),
+            UiNode::new(
+                "scroll",
+                UiNodeKind::Scroll {
+                    height: 3,
+                    offset: 1,
+                },
+            ),
+        ]);
+        let json = serde_json::to_string(&root).unwrap();
+        assert!(json.contains("\"key\":\"btn\""));
+        assert!(json.contains("\"type\":\"button\""));
+        let decoded: UiNode = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, root);
+
+        let patch = UiPatch::Insert {
+            parent: Some("root".into()),
+            index: 1,
+            node: text("new", "x"),
+        };
+        let decoded: UiPatch =
+            serde_json::from_str(&serde_json::to_string(&patch).unwrap()).unwrap();
+        assert_eq!(decoded, patch);
+    }
+
+    #[test]
+    fn input_event_and_outcome_roundtrip_json() {
+        let event = UiInputEvent {
+            surface_id: 4,
+            target: Some("input".into()),
+            key: "Tab".into(),
+            shift: true,
+            ctrl: false,
+            alt: false,
+        };
+        let text = serde_json::to_string(&event).unwrap();
+        assert!(text.contains("\"key\":\"Tab\""));
+        let decoded: UiInputEvent = serde_json::from_str(&text).unwrap();
+        assert_eq!(decoded, event);
+
+        for outcome in [
+            UiKeyOutcome::Handled,
+            UiKeyOutcome::Ignored,
+            UiKeyOutcome::Close,
+            UiKeyOutcome::FocusChanged {
+                key: Some("btn".into()),
+            },
+        ] {
+            let text = serde_json::to_string(&outcome).unwrap();
+            let decoded: UiKeyOutcome = serde_json::from_str(&text).unwrap();
+            assert_eq!(decoded, outcome);
+        }
+    }
+}

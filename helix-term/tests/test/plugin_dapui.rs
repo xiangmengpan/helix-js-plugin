@@ -23,20 +23,21 @@ async fn help_key_opens_core_keys_picker() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().with_file(a, None).build()?;
     pump(&mut app, &format!(":plugin-load {}<ret>", dapui_plugin())).await?;
     assert!(
-        !app.editor
+        !app.session
+            .editor
             .get_status()
             .is_some_and(|(_, s)| *s == helix_core::diagnostic::Severity::Error),
         "dapui 加载失败: {:?}",
-        app.editor.get_status()
+        app.session.editor.get_status()
     );
     let _ = screen(&mut app);
     pump(&mut app, ":dapui-output<ret>").await?;
     pump(&mut app, ":dapui-focus bottom<ret>").await?;
     let text = screen(&mut app);
     assert!(
-        app.editor.debug_panel_focus,
+        app.session.editor.debug_panel_focus,
         "`:dapui-focus bottom` 后底栏应聚焦:\n{text}\nstatus={:?}",
-        app.editor.get_status()
+        app.session.editor.get_status()
     );
     pump(&mut app, "?").await?;
 
@@ -146,7 +147,7 @@ async fn dapui_focus_toggles_debug_key_scope() -> anyhow::Result<()> {
     pump(&mut app, ":dapui-focus bottom<ret>").await?;
     let _ = screen(&mut app);
     assert!(
-        app.editor.debug_panel_focus,
+        app.session.editor.debug_panel_focus,
         "底部面板聚焦时 debug_panel_focus 应为 true"
     );
 
@@ -154,7 +155,7 @@ async fn dapui_focus_toggles_debug_key_scope() -> anyhow::Result<()> {
     pump(&mut app, ":dapui-close<ret>").await?;
     let _ = screen(&mut app);
     assert!(
-        !app.editor.debug_panel_focus,
+        !app.session.editor.debug_panel_focus,
         "面板关闭后调试单键必须关闭（n 恢复为搜索）"
     );
     Ok(())
@@ -229,33 +230,41 @@ async fn run_in_terminal_event_opens_terminal_page() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().with_file(a, None).build()?;
     pump(&mut app, &format!(":plugin-load {}<ret>", dapui_plugin())).await?;
 
-    let adapter_id = app.editor.debug_adapters.reserve();
-    let public = app.editor.debug_adapters.public_id(adapter_id).unwrap();
-    app.editor.dap_terminal_requests.push(DapTerminalRequest {
-        id: public,
-        adapter_id,
-        request_seq: 7,
-        command: "runInTerminal".to_string(),
-        arguments: helix_dap::requests::RunInTerminalArguments {
-            kind: Some("integrated".to_string()),
-            title: Some("Debuggee".to_string()),
-            cwd: dir.path().to_string_lossy().into_owned(),
-            args: vec![
-                "/bin/sh".to_string(),
-                "-c".to_string(),
-                "echo run-in-terminal".to_string(),
-            ],
-            env: None,
-            args_can_be_interpreted_by_shell: None,
-        },
-        console: None,
-    });
+    let adapter_id = app.session.editor.debug_adapters.reserve();
+    let public = app
+        .session
+        .editor
+        .debug_adapters
+        .public_id(adapter_id)
+        .unwrap();
+    app.session
+        .editor
+        .dap_terminal_requests
+        .push(DapTerminalRequest {
+            id: public,
+            adapter_id,
+            request_seq: 7,
+            command: "runInTerminal".to_string(),
+            arguments: helix_dap::requests::RunInTerminalArguments {
+                kind: Some("integrated".to_string()),
+                title: Some("Debuggee".to_string()),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                args: vec![
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    "echo run-in-terminal".to_string(),
+                ],
+                env: None,
+                args_can_be_interpreted_by_shell: None,
+            },
+            console: None,
+        });
     let _ = pump(&mut app, "<esc>").await?;
     let text = screen(&mut app);
     assert!(
         text.contains("Terminal"),
         "runInTerminal 应打开 dapui Terminal 页:\n{text}\nstatus={:?}",
-        app.editor.get_status()
+        app.session.editor.get_status()
     );
     let _ = app.close().await;
     Ok(())

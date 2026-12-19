@@ -152,3 +152,9 @@ mod var_model;
 // 否则 macOS/Windows 上文件里 0 个测试而 `use super::*;` 变成 unused import。
 #[cfg(target_os = "linux")]
 mod worker_threads;
+
+/// 测试专用：确保默认宿主已初始化并返回其状态句柄（显式 API 用）。
+pub(crate) fn test_state() -> std::rc::Rc<crate::host::HostState> {
+    crate::init();
+    crate::host::state_handle_or_init()
+}

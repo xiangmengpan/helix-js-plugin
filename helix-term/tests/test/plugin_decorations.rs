@@ -39,7 +39,7 @@ async fn plugin_decorations_applied_and_replaced() -> anyhow::Result<()> {
             (
                 Some(":dec1<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     let pd = &doc.plugin_decorations;
                     assert_eq!(pd.virtual_text.len(), 1);
                     assert_eq!(pd.virtual_text[0].char_idx, 5); // (1,1) → line2 起点4 + 1
@@ -55,7 +55,7 @@ async fn plugin_decorations_applied_and_replaced() -> anyhow::Result<()> {
             (
                 Some(":dec2<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.plugin_decorations.virtual_text.len(), 1);
                     assert_eq!(doc.plugin_decorations.virtual_text[0].char_idx, 0);
                     assert_eq!(doc.plugin_decorations.virtual_text[0].text.to_string(), "Y");
@@ -70,7 +70,7 @@ async fn plugin_decorations_applied_and_replaced() -> anyhow::Result<()> {
             (
                 Some(":dec-clear<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert!(doc.plugin_decorations.virtual_text.is_empty());
                     assert!(doc.plugin_decorations.highlights.is_empty());
                 }),
@@ -107,7 +107,7 @@ async fn plugin_decorations_unknown_path_ignored() -> anyhow::Result<()> {
             (
                 Some(":dec-unknown<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert!(
                         doc.plugin_decorations.virtual_text.is_empty(),
                         "未打开 path 静默忽略"
@@ -155,7 +155,7 @@ async fn plugin_decorations_repush_on_doc_change() -> anyhow::Result<()> {
             (
                 Some(":dec-init<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.plugin_decorations.virtual_text.len(), 1);
                     assert_eq!(doc.plugin_decorations.virtual_text[0].char_idx, 0);
                 }),
@@ -165,7 +165,7 @@ async fn plugin_decorations_repush_on_doc_change() -> anyhow::Result<()> {
             (
                 Some("iX<esc>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.plugin_decorations.virtual_text.len(), 1);
                     // "Xone\n" 长度 5 → 重推位置 (0,5) → char_idx 5;旧的 (0,0) 被替换
                     assert_eq!(doc.plugin_decorations.virtual_text[0].char_idx, 5);
@@ -219,7 +219,7 @@ async fn plugin_decorations_async_begin_edit() -> anyhow::Result<()> {
             (
                 Some(":dec-async<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.plugin_decorations.virtual_text.len(), 1);
                     assert_eq!(doc.plugin_decorations.virtual_text[0].text.to_string(), "A");
                     assert_eq!(doc.plugin_decorations.highlights.len(), 1);
@@ -263,7 +263,7 @@ async fn plugin_decorations_unsorted_virtual_text_renders() -> anyhow::Result<()
             (
                 Some(":dec-unsorted<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.plugin_decorations.virtual_text.len(), 2);
                     // 应用时已按 char_idx 排序:0 在前,5 在后
                     assert_eq!(doc.plugin_decorations.virtual_text[0].char_idx, 0);
@@ -304,7 +304,7 @@ async fn plugin_decorations_reversed_highlight_normalized() -> anyhow::Result<()
             (
                 Some(":dec-rev<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.plugin_decorations.highlights.len(), 1);
                     // (1,0) char 4,(0,0) char 0 → swap 后 start 0, end 4
                     assert_eq!(
@@ -315,6 +315,73 @@ async fn plugin_decorations_reversed_highlight_normalized() -> anyhow::Result<()
                         (0, 4),
                         "反向区间应归一化为 start<=end"
                     );
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+    Ok(())
+}
+
+// 编辑后装饰位置自动跟随事务重映射（统一注解存储）
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_decorations_remap_automatically_on_edit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("d.txt");
+    std::fs::write(&file, "one\ntwo\n")?;
+    let plugin_path = dir.path().join("dec-remap.js");
+    std::fs::write(
+        &plugin_path,
+        format!(
+            r#"helix.register_command("dec-remap", () => {{
+                helix.set_virtual_text("{f}", 1, 1, "X", "ui.help");
+                helix.set_highlight("{f}", 0, 0, 1, 3, "ui.selection");
+            }});"#,
+            f = js_path(&file)
+        ),
+    )?;
+
+    test_key_sequences(
+        &mut AppBuilder::new().with_file(file, None).build()?,
+        vec![
+            (
+                Some(&format!(":plugin-load {}<ret>", plugin_path.display())),
+                None,
+            ),
+            (
+                Some(":dec-remap<ret>"),
+                Some(&|app| {
+                    let (_, doc) = current_ref!(app.session.editor);
+                    assert_eq!(doc.plugin_decorations.virtual_text[0].char_idx, 5);
+                    assert_eq!(
+                        (
+                            doc.plugin_decorations.highlights[0].start,
+                            doc.plugin_decorations.highlights[0].end
+                        ),
+                        (0, 7)
+                    );
+                    let ids: Vec<_> = doc.annotations().iter().map(|a| a.id.as_u64()).collect();
+                    assert_eq!(ids, vec![1, 2]);
+                    assert!(doc.annotation_revision() > 0);
+                }),
+            ),
+            (
+                Some("iX<esc>"),
+                Some(&|app| {
+                    let (_, doc) = current_ref!(app.session.editor);
+                    assert_eq!(doc.plugin_decorations.virtual_text[0].char_idx, 6);
+                    assert_eq!(
+                        (
+                            doc.plugin_decorations.highlights[0].start,
+                            doc.plugin_decorations.highlights[0].end
+                        ),
+                        (0, 8),
+                        "高亮范围随开头插入一起变宽"
+                    );
+                    let ids: Vec<_> = doc.annotations().iter().map(|a| a.id.as_u64()).collect();
+                    assert_eq!(ids, vec![1, 2], "事务重映射保留稳定 ID");
+                    assert!(doc.annotation_revision() > 2);
                 }),
             ),
         ],

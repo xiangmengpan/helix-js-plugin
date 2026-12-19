@@ -95,9 +95,7 @@ pub fn jump_to_stack_frame(editor: &mut Editor, frame: &helix_dap::StackFrame) {
     {
         path.clone()
     } else {
-        editor.set_status(
-            "停止帧没有源码位置（adapter 未提供 source.path）；可试 :debug-source",
-        );
+        editor.set_status("停止帧没有源码位置（adapter 未提供 source.path）；可试 :debug-source");
         return;
     };
 
@@ -236,9 +234,7 @@ impl Editor {
                                 .await
                             {
                                 for thread in response.threads {
-                                    debugger
-                                        .thread_states
-                                        .insert(thread.id, reason.clone());
+                                    debugger.thread_states.insert(thread.id, reason.clone());
                                 }
                             }
                         } else if let Some(tid) = thread_id {
@@ -435,8 +431,7 @@ impl Editor {
                                     warn!("DAP breakpoint event missing id");
                                     return false;
                                 };
-                                let public =
-                                    self.debug_adapters.public_id(adapter_id).unwrap_or(0);
+                                let public = self.debug_adapters.public_id(adapter_id).unwrap_or(0);
                                 match self.breakpoints.remove_by_id(public, id) {
                                     Some((path, line)) => {
                                         self.emit_dap_event(
@@ -710,8 +705,7 @@ impl Editor {
 
                         match restart_arg {
                             Some(Value::Bool(false)) | None => {
-                                let public =
-                                    self.debug_adapters.public_id(id).unwrap_or(0);
+                                let public = self.debug_adapters.public_id(id).unwrap_or(0);
                                 self.debug_adapters.remove_client(id);
                                 self.debug_adapters.unset_active_client();
                                 self.set_status(
@@ -794,20 +788,16 @@ impl Editor {
                             .and_then(Value::as_str)
                             .map(str::to_string);
                         let body = serde_json::to_string(&arguments).unwrap_or_default();
-                        helix_dap::transcript::record(
-                            "<-",
-                            "runInTerminal",
-                            request.seq,
-                            &body,
-                        );
-                        self.dap_terminal_requests.push(crate::editor::DapTerminalRequest {
-                            id: public,
-                            adapter_id: id,
-                            request_seq: request.seq,
-                            command: request.command.clone(),
-                            arguments,
-                            console,
-                        });
+                        helix_dap::transcript::record("<-", "runInTerminal", request.seq, &body);
+                        self.dap_terminal_requests
+                            .push(crate::editor::DapTerminalRequest {
+                                id: public,
+                                adapter_id: id,
+                                request_seq: request.seq,
+                                command: request.command.clone(),
+                                arguments,
+                                console,
+                            });
                         return true;
                     }
                     Ok(Request::StartDebugging(arguments)) => {
@@ -923,7 +913,11 @@ mod tests {
     fn dap_columns_are_utf16_code_units() {
         let rope = Rope::from("a中b\n");
         assert_eq!(dap_pos_to_pos(&rope, 1, 1), Some(0));
-        assert_eq!(dap_pos_to_pos(&rope, 1, 2), Some(1), "1 个 UTF-16 单元 = 'a'");
+        assert_eq!(
+            dap_pos_to_pos(&rope, 1, 2),
+            Some(1),
+            "1 个 UTF-16 单元 = 'a'"
+        );
         assert_eq!(dap_pos_to_pos(&rope, 1, 3), Some(2), "过 'a中' 两个单元");
         assert_eq!(dap_pos_to_pos(&rope, 1, 4), Some(3), "过 'a中b'");
         // 超出范围夹到行尾，不 panic

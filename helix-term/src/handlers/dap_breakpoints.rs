@@ -15,15 +15,7 @@ pub(super) fn register_hooks(_handlers: &super::Handlers) {
         if event.ghost_transaction || event.changes.is_empty() {
             return Ok(());
         }
-        let Some(path) = event.doc.path() else {
-            return Ok(());
-        };
-        helix_view::breakpoint_remap::queue_edit(
-            path,
-            event.old_text,
-            event.doc.text(),
-            event.changes,
-        );
+        helix_view::breakpoint_remap::queue_edit_on_doc(event.doc, event.old_text, event.changes);
         Ok(())
     });
 }

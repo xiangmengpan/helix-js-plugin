@@ -63,7 +63,7 @@ async fn plugin_lsp_mock_format_applies() -> anyhow::Result<()> {
     assert_eq!(status, r#"fmt:{"applied":true}"#);
 
     run_and_wait(&mut app, ":mock-fmt", "fmt:").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(doc.text().to_string(), "ONE\n", "format 编辑已应用");
     Ok(())
 }
@@ -103,7 +103,7 @@ async fn plugin_lsp_mock_rename_cross_file() -> anyhow::Result<()> {
     assert_eq!(status, r#"ren:{"applied":true,"files":2}"#);
 
     pump(&mut app, &format!(":open {}<ret>", file_b.display())).await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(doc.text().to_string(), "new\n", "第二文件被 rename 编辑");
     Ok(())
 }
@@ -140,7 +140,7 @@ async fn plugin_lsp_mock_rename_stale_version() -> anyhow::Result<()> {
     assert_eq!(status, "stale:null", "过期版本 → null");
 
     run_and_wait(&mut app, ":mock-ren-stale", "stale:").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(doc.text().to_string(), "old\n", "陈旧编辑不落地");
     Ok(())
 }
@@ -217,7 +217,7 @@ async fn plugin_lsp_mock_code_actions_execute() -> anyhow::Result<()> {
     // 键唤醒(线程局部 REDRAW_NOTIFY 跨线程 wake 丢失)。250ms idle 窗口在重负载下不够,故轮询。
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some((status, _)) = app.editor.get_status() {
+        if let Some((status, _)) = app.session.editor.get_status() {
             if status.as_ref().contains("exec:") {
                 assert_eq!(status.as_ref(), r#"exec:{"applied":true}"#);
                 break;
@@ -236,7 +236,7 @@ async fn plugin_lsp_mock_code_actions_execute() -> anyhow::Result<()> {
         }
         app.event_loop_until_idle(&mut rx_stream).await;
     }
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "ONE-A\n",
@@ -287,7 +287,7 @@ async fn plugin_lsp_mock_multiserver_execute_routes_to_owner() -> anyhow::Result
     // 键唤醒(线程局部 REDRAW_NOTIFY 跨线程 wake 丢失)。250ms idle 窗口在重负载下不够,故轮询。
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some((status, _)) = app.editor.get_status() {
+        if let Some((status, _)) = app.session.editor.get_status() {
             if status.as_ref().contains("exec2:") {
                 assert_eq!(status.as_ref(), r#"exec2:{"applied":true}"#);
                 break;
@@ -309,7 +309,7 @@ async fn plugin_lsp_mock_multiserver_execute_routes_to_owner() -> anyhow::Result
         }
         app.event_loop_until_idle(&mut rx_stream).await;
     }
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "ONE-B\n",
@@ -484,7 +484,8 @@ async fn plugin_lsp_mock_timeout_rejects() -> anyhow::Result<()> {
     // 等 server 初始化完成(否则 hover 被 is_initialized 短路 resolve null,测不到超时)。
     // 空 keys 只推进事件循环；条件与原来的手写 deadline 循环等价(5s 预算)。
     pump_until(&mut app, "", D5, "mock server 完成 initialize", |a| {
-        a.editor
+        a.session
+            .editor
             .language_servers
             .iter_clients()
             .any(|c| c.is_initialized())
@@ -499,7 +500,7 @@ async fn plugin_lsp_mock_timeout_rejects() -> anyhow::Result<()> {
     // 轮询 status：1s 超时 → reject → catch → echo；idle 周期泵结果,最多等 10s
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some((status, _)) = app.editor.get_status() {
+        if let Some((status, _)) = app.session.editor.get_status() {
             // 只对终态断言:echo 的 "err:...timed out" → 通过;"resolved" → 超时未触发(行为错误);
             // 其它瞬态状态(非插件 echo)继续轮询,避免急切断言误报
             if status.as_ref().contains("timed out") {
@@ -566,7 +567,7 @@ async fn plugin_lsp_mock_execute_manual_action_falls_back_first_server() -> anyh
     // 轮询 status：execute 完成(execm: echo)→ 断言；键唤醒(线程局部 REDRAW_NOTIFY 跨线程 wake 丢失)
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some((status, _)) = app.editor.get_status() {
+        if let Some((status, _)) = app.session.editor.get_status() {
             assert_eq!(status.as_ref(), r#"execm:{"applied":true}"#);
             break;
         }
@@ -579,7 +580,7 @@ async fn plugin_lsp_mock_execute_manual_action_falls_back_first_server() -> anyh
         }
         app.event_loop_until_idle(&mut rx_stream).await;
     }
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "ONE-A\n",
@@ -637,6 +638,7 @@ async fn completion_icon_hook_is_called() -> anyhow::Result<()> {
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
     // 先确认插件真的加载了(加载失败 ⇒ 钩子没注册 ⇒ 测的就不是这条路径)
     let after_load = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.clone())
@@ -653,14 +655,14 @@ async fn completion_icon_hook_is_called() -> anyhow::Result<()> {
         "i<C-x>",
         D5,
         "补全菜单被创建（mock LSP 就绪）",
-        |a| a.editor.last_completion.is_some(),
+        |a| a.session.editor.last_completion.is_some(),
     )
     .await?;
 
     // 回到普通模式,再读计数器:钩子应在菜单布局/渲染时被调过至少一次
     pump(&mut app, "<esc>").await?;
     pump(&mut app, ":icon-report<ret>").await?;
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     let s = status.as_ref();
     let calls: u64 = s
         .strip_prefix("icon_calls:")

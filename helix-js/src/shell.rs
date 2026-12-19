@@ -6,7 +6,7 @@ use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsError, JsNativeError, JsString, JsValue};
 
-use crate::commands::emit_term_exit;
+use crate::commands::emit_term_exit_in;
 use crate::pty;
 
 use crate::state::with_async_promises;
@@ -480,17 +480,29 @@ fn spawn_pty_child(
 ///
 /// 宿主端由 `Box<dyn PtyMaster>` 持有（Drop 时关闭）；子进程侧 stdio 由
 /// `PtyChildStdio::into_stdio()` **在 worker 线程里**拆出来 —— 这个时机是行为的一部分。
+pub(crate) struct PtyWorkerArgs {
+    pub(crate) id: u64,
+    pub(crate) cmd: crate::platform::Cmd,
+    pub(crate) cwd: Option<String>,
+    pub(crate) env: Vec<(String, Option<String>)>,
+    pub(crate) tx: WakeSender<TermEvent>,
+    pub(crate) ctrl_rx: std::sync::mpsc::Receiver<TermCtrl>,
+    pub(crate) master: Box<dyn pty::PtyMaster>,
+    pub(crate) slave: pty::PtyChildStdio,
+}
+
 #[cfg_attr(not(unix), allow(dead_code))] // 非 unix 暂无调用点（ConPTY 未落地），但保持编译
-pub(crate) fn spawn_pty_worker(
-    id: u64,
-    cmd: crate::platform::Cmd,
-    cwd: Option<String>,
-    env: Vec<(String, Option<String>)>,
-    tx: WakeSender<TermEvent>,
-    ctrl_rx: std::sync::mpsc::Receiver<TermCtrl>,
-    master: Box<dyn pty::PtyMaster>,
-    slave: pty::PtyChildStdio,
-) {
+pub(crate) fn spawn_pty_worker(args: PtyWorkerArgs) {
+    let PtyWorkerArgs {
+        id,
+        cmd,
+        cwd,
+        env,
+        tx,
+        ctrl_rx,
+        master,
+        slave,
+    } = args;
     std::thread::spawn(move || {
         let mut master = master;
         // 先构造 Command（argv/shell + cwd/env），再把它交给平台相关的 spawn。
@@ -587,6 +599,47 @@ pub(crate) fn spawn_pty_worker(
     });
 }
 
+/// runtime 执行进程效果：使用 JS API 阶段准备好的控制通道 / pty 资源起 worker 线程。
+pub(crate) fn execute_process_effect(
+    st: &HostState,
+    effect: crate::session_runtime::ProcessEffect,
+) {
+    use crate::session_runtime::ProcessEffect;
+    let (id, cmd, aggregate_or_pty) = match effect {
+        ProcessEffect::RunAsync { id, cmd } => (id, cmd, (true, false)),
+        ProcessEffect::Spawn { id, cmd, pty } => (id, cmd, (false, pty)),
+    };
+    let term_tx = st
+        .term_events
+        .borrow()
+        .clone()
+        .expect("TERM_EVENTS initialized");
+    let Some(pending) = crate::session_runtime::take_pending_process(st, id) else {
+        let _ = term_tx.send(TermEvent::Exit(id, 127, None));
+        return;
+    };
+    let cmd = cmd.to_platform_cmd();
+    let (aggregate, pty) = aggregate_or_pty;
+    if pty {
+        let Some(pty_pending) = pending.pty else {
+            let _ = term_tx.send(TermEvent::Exit(id, 127, None));
+            return;
+        };
+        spawn_pty_worker(PtyWorkerArgs {
+            id,
+            cmd,
+            cwd: pty_pending.cwd,
+            env: pty_pending.env,
+            tx: term_tx,
+            ctrl_rx: pending.ctrl_rx,
+            master: pty_pending.master,
+            slave: pty_pending.slave,
+        });
+    } else {
+        spawn_worker(id, cmd, aggregate, term_tx, pending.ctrl_rx);
+    }
+}
+
 pub(crate) fn js_run_async(
     _this: &JsValue,
     args: &[JsValue],
@@ -598,16 +651,32 @@ pub(crate) fn js_run_async(
     // C-2 检查点:异步起进程同属 `process`(与 helix.run 同一能力)
     // 返回 promise：Exit 事件经 resolve_term_event 调 resolve/reject 兑现；.then/.catch 由 pump_jobs 泵
     let (promise, resolving) = JsPromise::new_pending(context);
-    let id = crate::state::next_term_id(crate::host::host_state(context));
-    crate::permissions::bind_callback(crate::permissions::CbKey::term(id));
-    crate::state::with_term_promises(crate::host::host_state(context), |m| {
+    let st = crate::host::host_state_rc(context);
+    let id = crate::state::next_term_id(st.as_ref());
+    crate::permissions::bind_callback(
+        crate::host::host_state(context),
+        crate::permissions::CbKey::term(id),
+    );
+    crate::state::with_term_promises(st.as_ref(), |m| {
         m.insert(id, resolving);
     });
     let (tx, rx) = std::sync::mpsc::channel();
-    crate::state::with_term_workers(|m| m.insert(id, tx.clone()));
-    let term_tx = crate::state::with_term_events(|t| t.clone().expect("TERM_EVENTS initialized"));
-    crate::state::js_dbg(format_args!("spawn term id={id} (run_async)"));
-    spawn_worker(id, cmd, true, term_tx, rx);
+    st.term_workers.borrow_mut().insert(id, tx);
+    crate::session_runtime::store_pending_process(
+        st.as_ref(),
+        id,
+        crate::session_runtime::PendingProcess {
+            ctrl_rx: rx,
+            pty: None,
+        },
+    );
+    crate::session_runtime::push_effect_in(
+        st.as_ref(),
+        crate::session_runtime::Effect::Process(crate::session_runtime::ProcessEffect::RunAsync {
+            id,
+            cmd: crate::session_runtime::ProcessCmd::from(&cmd),
+        }),
+    );
     Ok(promise.into())
 }
 
@@ -640,16 +709,26 @@ pub(crate) fn js_spawn(
                 .map_err(|_| crate::js_err("helix.spawn: 'pty' must be a boolean"))?
         }
     };
-    let id = crate::state::next_term_id(crate::host::host_state(ctx));
+    let st = crate::host::host_state_rc(ctx);
+    let id = crate::state::next_term_id(st.as_ref());
     // 注册期绑定属主：onChunk/onExit 由核心在进程事件里调用，执行期 owner 是 None，
     // 不绑定的话回调里的受保护 API 会被 fail-closed 拒绝。
-    crate::permissions::bind_callback(crate::permissions::CbKey::term(id));
-    crate::state::with_terms(crate::host::host_state(ctx), |m| {
-        m.insert(id, TermCallbacks { on_chunk, on_exit, on_spawn: None })
+    crate::permissions::bind_callback(
+        crate::host::host_state(ctx),
+        crate::permissions::CbKey::term(id),
+    );
+    crate::state::with_terms(st.as_ref(), |m| {
+        m.insert(
+            id,
+            TermCallbacks {
+                on_chunk,
+                on_exit,
+                on_spawn: None,
+            },
+        )
     });
     let (tx, rx) = std::sync::mpsc::channel();
-    crate::state::with_term_workers(|m| m.insert(id, tx));
-    let term_tx = crate::state::with_term_events(|t| t.clone().expect("TERM_EVENTS initialized"));
+    st.term_workers.borrow_mut().insert(id, tx);
     if pty {
         // 能力查询而不是 `#[cfg(not(unix))]` 死分支：本函数已是 unix-only（见下方桩），
         // 那半永远编不进来；用 `is_supported()` 表达「这条路要求什么」，ConPTY 落地时
@@ -661,12 +740,41 @@ pub(crate) fn js_spawn(
         }
         let (master, slave) = pty::open(pty::TermSize { rows: 24, cols: 80 })
             .map_err(|e| crate::js_err(format!("helix.spawn: pty: {e}")))?;
-        // 先注册 resize 句柄再起 worker：spawn 返回后 JS 立即可 term_resize
-        crate::state::with_term_masters(|m| m.insert(id, master.resize_handle()));
-        spawn_pty_worker(id, cmd, None, Vec::new(), term_tx, rx, master, slave);
+        // 先注册 resize 句柄再入队效果：spawn 返回后 JS 立即可 term_resize
+        st.term_masters
+            .borrow_mut()
+            .insert(id, master.resize_handle());
+        crate::session_runtime::store_pending_process(
+            st.as_ref(),
+            id,
+            crate::session_runtime::PendingProcess {
+                ctrl_rx: rx,
+                pty: Some(crate::session_runtime::PendingPty {
+                    cwd: None,
+                    env: Vec::new(),
+                    master,
+                    slave,
+                }),
+            },
+        );
     } else {
-        spawn_worker(id, cmd, false, term_tx, rx);
+        crate::session_runtime::store_pending_process(
+            st.as_ref(),
+            id,
+            crate::session_runtime::PendingProcess {
+                ctrl_rx: rx,
+                pty: None,
+            },
+        );
     }
+    crate::session_runtime::push_effect_in(
+        st.as_ref(),
+        crate::session_runtime::Effect::Process(crate::session_runtime::ProcessEffect::Spawn {
+            id,
+            cmd: crate::session_runtime::ProcessCmd::from(&cmd),
+            pty,
+        }),
+    );
     Ok(JsValue::from(id))
 }
 
@@ -683,19 +791,31 @@ pub(crate) fn js_term_write(
         .get(1)
         .unwrap_or(&JsValue::undefined())
         .try_js_into(context)?;
-    term_write(id, &text).map_err(|e| crate::js_err(e.to_string()))?;
+    let st = crate::host::host_state_rc(context);
+    term_write_with(st.as_ref(), id, &text).map_err(|e| crate::js_err(e.to_string()))?;
     Ok(JsValue::undefined())
 }
 
-/// 向进程 stdin 写数据（Rust 侧入口，PluginTerminal 按键直通用；js_term_write 转发到这里）。
-/// 不调 init()：可能从渲染/事件循环（CONTEXT 未借用）触发，但保持与 term_kill 同款约束。
-pub fn term_write(id: u64, text: &str) -> Result<()> {
-    let sender = crate::state::with_term_workers(|m| m.get(&id).cloned())
+/// 显式会话版本：向进程 stdin 写数据。
+pub fn term_write_with(st: &HostState, id: u64, text: &str) -> Result<()> {
+    let sender = st
+        .term_workers
+        .borrow()
+        .get(&id)
+        .cloned()
         .ok_or_else(|| anyhow!("term_write: unknown id"))?;
     sender
         .send(TermCtrl::Write(text.to_string()))
         .map_err(|_| anyhow!("term_write: worker gone"))?;
     Ok(())
+}
+
+/// 向进程 stdin 写数据（Rust 侧入口，PluginTerminal 按键直通用；js_term_write 转发到这里）。
+/// 不调 init()：可能从渲染/事件循环（CONTEXT 未借用）触发，但保持与 term_kill 同款约束。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn term_write(id: u64, text: &str) -> Result<()> {
+    crate::host::with_host_ref_or_init(|h| term_write_with(h.state(), id, text))
 }
 
 pub(crate) fn js_term_kill(
@@ -707,13 +827,16 @@ pub(crate) fn js_term_kill(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(context)?;
-    term_kill(id).map_err(|e| crate::js_err(e.to_string()))?;
+    let st = crate::host::host_state_rc(context);
+    term_kill_with(st.as_ref(), id).map_err(|e| crate::js_err(e.to_string()))?;
     Ok(JsValue::undefined())
 }
 
 /// 杀进程（Rust 侧入口，helix-term 关闭终端面板时用；js_term_kill 转发到这里）。
 /// 未知 id / worker 已退出 → Err。Kill 后 worker 的 Exit 事件照常发（回调幂等）。
 /// 不调 init()：可能从命令执行（CONTEXT 已借用）里触发，且 TERM_WORKERS 是普通 thread_local。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn term_kill(id: u64) -> Result<()> {
     crate::host::with_state_or_init(|st| term_kill_with(st, id))
 }
@@ -721,7 +844,10 @@ pub fn term_kill(id: u64) -> Result<()> {
 /// **显式变体**(L4-③):调用方自己有 `&HostState`(如 `PluginTerminal` 在构造时捕获的)。
 pub fn term_kill_with(st: &HostState, id: u64) -> Result<()> {
     crate::state::unregister_term(st, id);
-    let sender = crate::state::with_term_workers(|m| m.remove(&id))
+    let sender = st
+        .term_workers
+        .borrow_mut()
+        .remove(&id)
         .ok_or_else(|| anyhow!("term_kill: unknown id"))?;
     sender
         .send(TermCtrl::Kill)
@@ -734,11 +860,20 @@ pub fn term_kill_with(st: &HostState, id: u64) -> Result<()> {
 /// winsize 是 tty 设备属性（Unix 走 TIOCSWINSZ），spawn 后立即调用也在子进程启动前生效，
 /// 无消息时序竞态。句柄与平台无关 ⇒ 本函数**跨平台**存在：非 pty worker / 未知 id / 本平台
 /// 没有 pty（Windows）一律 Err，错误信息由具体实现给。
-pub fn term_resize(id: u64, rows: u16, cols: u16) -> Result<()> {
-    crate::init();
-    let handle = crate::state::with_term_masters(|m| m.get(&id).cloned())
+pub fn term_resize_with(st: &HostState, id: u64, rows: u16, cols: u16) -> Result<()> {
+    let handle = st
+        .term_masters
+        .borrow()
+        .get(&id)
+        .cloned()
         .ok_or_else(|| anyhow!("term_resize: unknown id (not a pty worker)"))?;
     handle.resize(pty::TermSize { rows, cols })
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn term_resize(id: u64, rows: u16, cols: u16) -> Result<()> {
+    crate::host::with_host_ref_or_init(|h| term_resize_with(h.state(), id, rows, cols))
 }
 
 pub(crate) fn js_term_resize(
@@ -761,10 +896,8 @@ pub(crate) fn js_term_resize(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("helix.term_resize: cols must be a number"))?;
-    let handle = crate::state::with_term_masters(|m| m.get(&id).cloned())
-        .ok_or_else(|| crate::js_err("helix.term_resize: unknown id (not a pty worker)"))?;
-    handle
-        .resize(pty::TermSize { rows, cols })
+    let st = crate::host::host_state_rc(ctx);
+    term_resize_with(st.as_ref(), id, rows, cols)
         .map_err(|e| crate::js_err(format!("helix.term_resize: {e}")))?;
     Ok(JsValue::undefined())
 }
@@ -799,7 +932,10 @@ pub(crate) fn glob_matches(pattern: &str) -> std::result::Result<Vec<String>, St
 
 /// 递归列出目录树(先序):目录先行、同级按名排序、depth 限制(Some(n) = 最多 n 层子目录)。
 /// 返回 (name, is_dir, path);失败返回 Err 字符串。
-fn tree_matches(root: &str, depth: Option<usize>) -> Result<Vec<(String, bool, String)>, String> {
+pub(crate) fn tree_matches(
+    root: &str,
+    depth: Option<usize>,
+) -> Result<Vec<(String, bool, String)>, String> {
     fn walk(
         dir: &std::path::Path,
         cur_depth: usize,
@@ -856,20 +992,6 @@ fn walk_glob(
     Ok(())
 }
 
-/// 注册异步 fs 回调并 spawn 一次性 worker：操作在线程里执行，
-/// 结果（Ok 或 Err 字符串）经 ASYNC_EVENTS 通道送回发起线程。
-fn spawn_async_op<T: Send + 'static>(
-    id: u64,
-    op: impl FnOnce() -> std::result::Result<T, String> + Send + 'static,
-    mk: impl FnOnce(u64, std::result::Result<T, String>) -> AsyncEvent + Send + 'static,
-) {
-    let tx = crate::state::with_async_events(|t| t.clone().expect("ASYNC_EVENTS initialized"));
-    crate::state::js_dbg(format_args!("spawn async id={id}"));
-    std::thread::spawn(move || {
-        let _ = tx.send(mk(id, op()));
-    });
-}
-
 pub(crate) fn js_read_file_async(
     _this: &JsValue,
     args: &[JsValue],
@@ -883,18 +1005,19 @@ pub(crate) fn js_read_file_async(
     // C-2 检查点:异步读同属 `fs_read`
     // 返回 promise：worker 结果经 resolve_async_event 调 resolve/reject 兑现；.then/.catch 由 pump_jobs 泵
     let (promise, resolving) = JsPromise::new_pending(context);
-    let id = crate::state::next_async_id();
+    let st = crate::host::host_state_rc(context);
+    let id = crate::state::next_async_id_in(st.as_ref());
     // 注册期绑定属主:.then/.catch 的续体在 resolve 时恢复这个属主
-    crate::permissions::bind_callback(crate::permissions::CbKey::async_promise(id));
-    with_async_promises(crate::host::host_state(context), |m| {
+    crate::permissions::bind_callback(
+        crate::host::host_state(context),
+        crate::permissions::CbKey::async_promise(id),
+    );
+    with_async_promises(st.as_ref(), |m| {
         m.insert(id, resolving);
     });
-    spawn_async_op(
-        id,
-        move || {
-            std::fs::read_to_string(&path).map_err(|e| format!("read_file_async('{path}'): {e}"))
-        },
-        AsyncEvent::FsRead,
+    crate::session_runtime::push_effect_in(
+        st.as_ref(),
+        crate::session_runtime::Effect::Fs(crate::session_runtime::FsEffect::Read { id, path }),
     );
     Ok(promise.into())
 }
@@ -916,18 +1039,23 @@ pub(crate) fn js_write_file_async(
         .try_js_into(context)
         .map_err(|_| crate::js_err("helix.write_file_async: content must be a string"))?;
     let (promise, resolving) = JsPromise::new_pending(context);
-    let id = crate::state::next_async_id();
+    let st = crate::host::host_state_rc(context);
+    let id = crate::state::next_async_id_in(st.as_ref());
     // 注册期绑定属主:.then/.catch 的续体在 resolve 时恢复这个属主
-    crate::permissions::bind_callback(crate::permissions::CbKey::async_promise(id));
-    with_async_promises(crate::host::host_state(context), |m| {
+    crate::permissions::bind_callback(
+        crate::host::host_state(context),
+        crate::permissions::CbKey::async_promise(id),
+    );
+    with_async_promises(st.as_ref(), |m| {
         m.insert(id, resolving);
     });
-    spawn_async_op(
-        id,
-        move || {
-            std::fs::write(&path, &content).map_err(|e| format!("write_file_async('{path}'): {e}"))
-        },
-        AsyncEvent::FsWrite,
+    crate::session_runtime::push_effect_in(
+        st.as_ref(),
+        crate::session_runtime::Effect::Fs(crate::session_runtime::FsEffect::Write {
+            id,
+            path,
+            content,
+        }),
     );
     Ok(promise.into())
 }
@@ -948,17 +1076,19 @@ pub(crate) fn js_mkdir_async(
         .try_js_into(context)
         .map_err(|_| crate::js_err("helix.mkdir_async: path must be a string"))?;
     let (promise, resolving) = JsPromise::new_pending(context);
-    let id = crate::state::next_async_id();
+    let st = crate::host::host_state_rc(context);
+    let id = crate::state::next_async_id_in(st.as_ref());
     // 注册期绑定属主:.then/.catch 的续体在 resolve 时恢复这个属主
-    crate::permissions::bind_callback(crate::permissions::CbKey::async_promise(id));
-    with_async_promises(crate::host::host_state(context), |m| {
+    crate::permissions::bind_callback(
+        crate::host::host_state(context),
+        crate::permissions::CbKey::async_promise(id),
+    );
+    with_async_promises(st.as_ref(), |m| {
         m.insert(id, resolving);
     });
-    spawn_async_op(
-        id,
-        move || std::fs::create_dir_all(&path).map_err(|e| format!("mkdir_async('{path}'): {e}")),
-        // 复用 FsWrite 事件：载荷同为 `Result<(), String>`
-        AsyncEvent::FsWrite,
+    crate::session_runtime::push_effect_in(
+        st.as_ref(),
+        crate::session_runtime::Effect::Fs(crate::session_runtime::FsEffect::Mkdir { id, path }),
     );
     Ok(promise.into())
 }
@@ -975,31 +1105,19 @@ pub(crate) fn js_stat_async(
         .try_js_into(context)
         .map_err(|_| crate::js_err("helix.stat_async: path must be a string"))?;
     let (promise, resolving) = JsPromise::new_pending(context);
-    let id = crate::state::next_async_id();
+    let st = crate::host::host_state_rc(context);
+    let id = crate::state::next_async_id_in(st.as_ref());
     // 注册期绑定属主:.then/.catch 的续体在 resolve 时恢复这个属主
-    crate::permissions::bind_callback(crate::permissions::CbKey::async_promise(id));
-    with_async_promises(crate::host::host_state(context), |m| {
+    crate::permissions::bind_callback(
+        crate::host::host_state(context),
+        crate::permissions::CbKey::async_promise(id),
+    );
+    with_async_promises(st.as_ref(), |m| {
         m.insert(id, resolving);
     });
-    spawn_async_op(
-        id,
-        move || {
-            std::fs::metadata(&path)
-                .map(|m| FsStat {
-                    size: m.len(),
-                    is_dir: m.is_dir(),
-                    mtime: m
-                        .modified()
-                        .and_then(|t| {
-                            t.duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_secs())
-                                .map_err(std::io::Error::other)
-                        })
-                        .unwrap_or(0),
-                })
-                .map_err(|e| format!("stat_async('{path}'): {e}"))
-        },
-        AsyncEvent::FsStat,
+    crate::session_runtime::push_effect_in(
+        st.as_ref(),
+        crate::session_runtime::Effect::Fs(crate::session_runtime::FsEffect::Stat { id, path }),
     );
     Ok(promise.into())
 }
@@ -1016,13 +1134,20 @@ pub(crate) fn js_glob_async(
         .try_js_into(context)
         .map_err(|_| crate::js_err("helix.glob_async: pattern must be a string"))?;
     let (promise, resolving) = JsPromise::new_pending(context);
-    let id = crate::state::next_async_id();
+    let st = crate::host::host_state_rc(context);
+    let id = crate::state::next_async_id_in(st.as_ref());
     // 注册期绑定属主:.then/.catch 的续体在 resolve 时恢复这个属主
-    crate::permissions::bind_callback(crate::permissions::CbKey::async_promise(id));
-    with_async_promises(crate::host::host_state(context), |m| {
+    crate::permissions::bind_callback(
+        crate::host::host_state(context),
+        crate::permissions::CbKey::async_promise(id),
+    );
+    with_async_promises(st.as_ref(), |m| {
         m.insert(id, resolving);
     });
-    spawn_async_op(id, move || glob_matches(&pattern), AsyncEvent::FsGlob);
+    crate::session_runtime::push_effect_in(
+        st.as_ref(),
+        crate::session_runtime::Effect::Fs(crate::session_runtime::FsEffect::Glob { id, pattern }),
+    );
     Ok(promise.into())
 }
 
@@ -1046,64 +1171,77 @@ pub(crate) fn js_read_tree(
         None => None,
     };
     let (promise, resolving) = JsPromise::new_pending(context);
-    let id = crate::state::next_async_id();
+    let st = crate::host::host_state_rc(context);
+    let id = crate::state::next_async_id_in(st.as_ref());
     // 注册期绑定属主:.then/.catch 的续体在 resolve 时恢复这个属主
-    crate::permissions::bind_callback(crate::permissions::CbKey::async_promise(id));
-    crate::state::with_async_promises(crate::host::host_state(context), |m| {
-        m.insert(id, resolving)
-    });
-    spawn_async_op(id, move || tree_matches(&path, depth), AsyncEvent::FsTree);
+    crate::permissions::bind_callback(
+        crate::host::host_state(context),
+        crate::permissions::CbKey::async_promise(id),
+    );
+    crate::state::with_async_promises(st.as_ref(), |m| m.insert(id, resolving));
+    crate::session_runtime::push_effect_in(
+        st.as_ref(),
+        crate::session_runtime::Effect::Fs(crate::session_runtime::FsEffect::ReadTree {
+            id,
+            path,
+            depth,
+        }),
+    );
     Ok(promise.into())
 }
 
-thread_local! {
-    /// 是否正处在一次 `run_jobs` 里。**重入会挂死**：boa 的 job 队列不是可重入的
-    /// （实测：python 会话停止后 `helix.dap.*` 的 `.then` 在泵内再触发一次泵 ⇒ 整个
-    /// 事件循环卡住，按键全部不响应）。
-    static IN_PUMP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// 显式会话版本：当前是否在泵里。
+pub(crate) fn in_pump_in(st: &HostState) -> bool {
+    st.in_pump.get()
 }
 
 /// 当前是否在泵里（`resolve` 侧据此决定"泵一次"还是"只请求重绘"）。
+/// 状态存 `HostState.in_pump`（原 thread_local，按会话隔离）。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn in_pump() -> bool {
-    IN_PUMP.with(|f| f.get())
+    crate::host::with_host_ref_or_init(|h| in_pump_in(h.state()))
+}
+
+/// 显式会话版本：泵 boa promise job 队列。
+pub fn pump_jobs_in(st: &HostState) -> Result<()> {
+    if in_pump_in(st) {
+        // 重入：本次不泵，交给外层那次循环（`run_jobs` 会一直排空到队列空）
+        return Ok(());
+    }
+    st.in_pump.set(true);
+    let res = (|| {
+        // 先跑到期的 `helix.defer` 任务（它们可能再排 promise，下面的 run_jobs 会接着泵）。
+        crate::defer::pump_due(st)?;
+        crate::state::with_engine_in(st, |engine| {
+            engine
+                .run_jobs()
+                .map_err(|e| anyhow!("promise job queue: {e}"))
+        })
+    })();
+    st.in_pump.set(false);
+    res
 }
 
 /// 泵 boa promise job 队列（.then/.catch/await 恢复）。主线程每帧调用；空队列即返回。
 ///
 /// 带**重入保护**：已经在泵里时直接返回（外层那次 `run_jobs` 会排空队列）。
 /// 重入 boa 的 job 队列会挂死事件循环（实测：调试会话停止后 `.then` 里再触发一次泵）。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn pump_jobs() -> Result<()> {
-    crate::init();
-    if in_pump() {
-        // 重入：本次不泵，交给外层那次循环（`run_jobs` 会一直排空到队列空）
-        return Ok(());
-    }
-    IN_PUMP.with(|f| f.set(true));
-    let res = (|| {
-        // 先跑到期的 `helix.defer` 任务（它们可能再排 promise，下面的 run_jobs 会接着泵）。
-        crate::host::with_state_or_init(crate::defer::pump_due)?;
-        crate::state::with_engine(|engine| {
-            engine
-                .run_jobs()
-                .map_err(|e| anyhow!("promise job queue: {e}"))
-        })
-    })();
-    IN_PUMP.with(|f| f.set(false));
-    res
+    crate::host::with_host_ref_or_init(|h| pump_jobs_in(h.state()))
 }
 
-/// 取走全部待处理进程事件（主线程轮询用）
-pub fn drain_term_events() -> Vec<TermEvent> {
-    crate::init();
-    let has_rx = crate::state::with_term_events_rx(|r| r.is_some());
+/// 显式会话版本：取走全部待处理进程事件。
+pub fn drain_term_events_in(st: &HostState) -> Vec<TermEvent> {
+    let has_rx = st.term_events_rx.borrow().is_some();
     let mut events = Vec::new();
-    crate::state::with_term_events_rx(|r| {
-        if let Some(rx) = r.as_mut() {
-            while let Ok(e) = rx.try_recv() {
-                events.push(e);
-            }
+    if let Some(rx) = st.term_events_rx.borrow_mut().as_mut() {
+        while let Ok(e) = rx.try_recv() {
+            events.push(e);
         }
-    });
+    }
     // 只在"有事件"或"本线程还没建过通道"时打印：否则每帧一行会把日志淹掉
     if !events.is_empty() || !has_rx {
         crate::state::js_dbg(format_args!(
@@ -1114,18 +1252,25 @@ pub fn drain_term_events() -> Vec<TermEvent> {
     events
 }
 
+/// 取走全部待处理进程事件（主线程轮询用）
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn drain_term_events() -> Vec<TermEvent> {
+    crate::host::with_host_ref_or_init(|h| drain_term_events_in(h.state()))
+}
+
 /// 把一条进程事件投递到对应 id 的 JS 回调。
 /// Chunk → onChunk(chunk)；Exit → spawn 调 onExit(code)；run_async 调 promise resolve/reject；
 /// 进程结束（Exit）后清理回调/worker 注册，防止重复回调。
 /// **L4-④**:状态由调用方给出(`JsHost::resolve_term_event` 经 `pump` 传入)。
 pub fn resolve_term_event(st: &HostState, id: u64, event: TermEvent) -> Result<()> {
-    // term-exit 钩子在 engine 上下文之外触发（emit_hook 自带 with_engine，避免 RefCell 嵌套）
+    // term-exit 钩子在 engine 上下文之外触发（显式 st 版本，避免 RefCell 嵌套）
     if let TermEvent::Exit(_, code, _) = &event {
-        emit_term_exit(id, *code);
+        emit_term_exit_in(st, id, *code);
     }
     // 终端/进程回调(含 run_async 的 .then)执行时的属主
-    crate::permissions::with_callback_owner(&crate::permissions::CbKey::term(id), || {
-        crate::state::with_engine(|engine| {
+    crate::permissions::with_callback_owner(st, &crate::permissions::CbKey::term(id), || {
+        crate::state::with_engine_in(st, |engine| {
             // run_async 的 promise 分支：resolve/reject 后立即清理并返回（无 TermCallbacks 注册）
             if let Some(resolving) = crate::state::with_term_promises(st, |m| m.remove(&id)) {
                 match event {
@@ -1156,10 +1301,10 @@ pub fn resolve_term_event(st: &HostState, id: u64, event: TermEvent) -> Result<(
                             .map_err(|e| anyhow!("term {id} promise settle failed: {e}"))?;
                     }
                 }
-                crate::state::with_term_workers(|m| m.remove(&id));
+                st.term_workers.borrow_mut().remove(&id);
                 #[cfg(unix)]
-                crate::state::with_term_masters(|m| m.remove(&id));
-                crate::permissions::forget_callback(&crate::permissions::CbKey::term(id));
+                st.term_masters.borrow_mut().remove(&id);
+                crate::permissions::forget_callback(st, &crate::permissions::CbKey::term(id));
                 return Ok(());
             }
             let callbacks = crate::state::with_terms(st, |m| {
@@ -1206,10 +1351,10 @@ pub fn resolve_term_event(st: &HostState, id: u64, event: TermEvent) -> Result<(
                             .map_err(|e| anyhow!("term {id} onExit failed: {e}"))?;
                     }
                     crate::state::with_terms(st, |m| m.remove(&id));
-                    crate::state::with_term_workers(|m| m.remove(&id));
+                    st.term_workers.borrow_mut().remove(&id);
                     #[cfg(unix)]
-                    crate::state::with_term_masters(|m| m.remove(&id));
-                    crate::permissions::forget_callback(&crate::permissions::CbKey::term(id));
+                    st.term_masters.borrow_mut().remove(&id);
+                    crate::permissions::forget_callback(st, &crate::permissions::CbKey::term(id));
                 }
             }
             Ok(())
@@ -1217,18 +1362,17 @@ pub fn resolve_term_event(st: &HostState, id: u64, event: TermEvent) -> Result<(
     })
 }
 
-/// 取走全部待处理异步 fs 事件（主线程轮询用）
-pub fn drain_async_events() -> Vec<AsyncEvent> {
-    crate::init();
-    let has_rx = crate::state::with_async_events_rx(|r| r.is_some());
+/// 显式会话版本：取走全部待处理异步 fs 事件。
+pub fn drain_async_events_in(st: &HostState) -> Vec<AsyncEvent> {
+    let has_rx = st.async_events_rx.borrow().is_some();
     let mut events = Vec::new();
-    crate::state::with_async_events_rx(|r| {
-        if let Some(rx) = r.as_mut() {
-            while let Ok(e) = rx.try_recv() {
-                events.push(e);
+    if let Some(rx) = st.async_events_rx.borrow_mut().as_mut() {
+        while let Ok(e) = rx.try_recv() {
+            if let crate::session_runtime::Event::Fs(event) = e {
+                events.push(event);
             }
         }
-    });
+    }
     if !events.is_empty() || !has_rx {
         crate::state::js_dbg(format_args!(
             "drain async rx_present={has_rx} n={}",
@@ -1236,6 +1380,13 @@ pub fn drain_async_events() -> Vec<AsyncEvent> {
         ));
     }
     events
+}
+
+/// 取走全部待处理异步 fs 事件（主线程轮询用）
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn drain_async_events() -> Vec<AsyncEvent> {
+    crate::host::with_host_ref_or_init(|h| drain_async_events_in(h.state()))
 }
 
 /// stat 快照 → JS 对象 { size, is_dir, mtime }
@@ -1267,91 +1418,94 @@ fn stat_to_js(st: &FsStat, ctx: &mut Context) -> boa_engine::JsResult<JsValue> {
 /// 成功 resolve 值：read → content；write → undefined；stat → {size,is_dir,mtime}；glob → paths[]。
 /// 失败 reject Error 对象（e.message 可用）。一次性语义：settle 后从注册表移除。
 pub fn resolve_async_event(st: &HostState, id: u64, event: AsyncEvent) -> Result<()> {
-    crate::init();
     // .then/.catch 的续体在 `resolve` 里跑 ⇒ 属主必须是**注册这个 promise 的插件**
-    crate::permissions::with_callback_owner(&crate::permissions::CbKey::async_promise(id), || {
-        crate::state::with_engine(|engine| {
-            let resolving = crate::state::with_async_promises(st, |m| m.remove(&id));
-            let Some(resolving) = resolving else {
-                return Ok(());
-            }; // 已 resolve / 未知 id → no-op（幂等）
-            let undefined = JsValue::undefined();
-            let result: Result<(), JsError> = match event {
-                AsyncEvent::FsRead(_, Ok(content)) => resolving
-                    .resolve
-                    .call(
-                        &undefined,
-                        &[JsValue::from(JsString::from(content))],
-                        engine,
-                    )
-                    .map(|_| ()),
-                AsyncEvent::FsRead(_, Err(e)) => reject_msg(&resolving, &e, engine),
-                AsyncEvent::FsWrite(_, Ok(())) => {
-                    resolving.resolve.call(&undefined, &[], engine).map(|_| ())
-                }
-                AsyncEvent::FsWrite(_, Err(e)) => reject_msg(&resolving, &e, engine),
-                AsyncEvent::FsStat(_, Ok(st)) => resolving
-                    .resolve
-                    .call(
-                        &undefined,
-                        &[stat_to_js(&st, engine)
-                            .map_err(|e| anyhow!("async fs {id} stat result failed: {e}"))?],
-                        engine,
-                    )
-                    .map(|_| ()),
-                AsyncEvent::FsStat(_, Err(e)) => reject_msg(&resolving, &e, engine),
-                AsyncEvent::FsGlob(_, Ok(paths)) => {
-                    let arr = paths
-                        .iter()
-                        .map(|p| JsValue::from(JsString::from(p.clone())))
-                        .collect::<Vec<_>>();
-                    let js_arr = JsArray::from_iter(arr, engine);
-                    resolving
+    crate::permissions::with_callback_owner(
+        st,
+        &crate::permissions::CbKey::async_promise(id),
+        || {
+            crate::state::with_engine_in(st, |engine| {
+                let resolving = crate::state::with_async_promises(st, |m| m.remove(&id));
+                let Some(resolving) = resolving else {
+                    return Ok(());
+                }; // 已 resolve / 未知 id → no-op（幂等）
+                let undefined = JsValue::undefined();
+                let result: Result<(), JsError> = match event {
+                    AsyncEvent::FsRead(_, Ok(content)) => resolving
                         .resolve
-                        .call(&undefined, &[js_arr.into()], engine)
-                        .map(|_| ())
-                }
-                AsyncEvent::FsGlob(_, Err(e)) => reject_msg(&resolving, &e, engine),
-                AsyncEvent::FsTree(_, Ok(entries)) => {
-                    let arr = entries
-                        .into_iter()
-                        .map(|(name, is_dir, path)| {
-                            let obj = ObjectInitializer::new(engine)
-                                .property(
-                                    JsString::from("name"),
-                                    JsValue::from(JsString::from(name)),
-                                    Attribute::all(),
-                                )
-                                .property(
-                                    JsString::from("is_dir"),
-                                    JsValue::from(is_dir),
-                                    Attribute::all(),
-                                )
-                                .property(
-                                    JsString::from("path"),
-                                    JsValue::from(JsString::from(path)),
-                                    Attribute::all(),
-                                )
-                                .build();
-                            JsValue::from(obj)
-                        })
-                        .collect::<Vec<_>>();
-                    let js_arr = JsArray::from_iter(arr, engine);
-                    resolving
+                        .call(
+                            &undefined,
+                            &[JsValue::from(JsString::from(content))],
+                            engine,
+                        )
+                        .map(|_| ()),
+                    AsyncEvent::FsRead(_, Err(e)) => reject_msg(&resolving, &e, engine),
+                    AsyncEvent::FsWrite(_, Ok(())) => {
+                        resolving.resolve.call(&undefined, &[], engine).map(|_| ())
+                    }
+                    AsyncEvent::FsWrite(_, Err(e)) => reject_msg(&resolving, &e, engine),
+                    AsyncEvent::FsStat(_, Ok(st)) => resolving
                         .resolve
-                        .call(&undefined, &[js_arr.into()], engine)
-                        .map(|_| ())
-                }
-                AsyncEvent::FsTree(_, Err(e)) => reject_msg(&resolving, &e, engine),
-                AsyncEvent::BufferText(_, Ok(text)) => resolving
-                    .resolve
-                    .call(&undefined, &[JsValue::from(JsString::from(text))], engine)
-                    .map(|_| ()),
-                AsyncEvent::BufferText(_, Err(e)) => reject_msg(&resolving, &e, engine),
-            };
-            result.map_err(|e| anyhow!("async fs {id} settle failed: {e}"))
-        })
-    })
+                        .call(
+                            &undefined,
+                            &[stat_to_js(&st, engine)
+                                .map_err(|e| anyhow!("async fs {id} stat result failed: {e}"))?],
+                            engine,
+                        )
+                        .map(|_| ()),
+                    AsyncEvent::FsStat(_, Err(e)) => reject_msg(&resolving, &e, engine),
+                    AsyncEvent::FsGlob(_, Ok(paths)) => {
+                        let arr = paths
+                            .iter()
+                            .map(|p| JsValue::from(JsString::from(p.clone())))
+                            .collect::<Vec<_>>();
+                        let js_arr = JsArray::from_iter(arr, engine);
+                        resolving
+                            .resolve
+                            .call(&undefined, &[js_arr.into()], engine)
+                            .map(|_| ())
+                    }
+                    AsyncEvent::FsGlob(_, Err(e)) => reject_msg(&resolving, &e, engine),
+                    AsyncEvent::FsTree(_, Ok(entries)) => {
+                        let arr = entries
+                            .into_iter()
+                            .map(|(name, is_dir, path)| {
+                                let obj = ObjectInitializer::new(engine)
+                                    .property(
+                                        JsString::from("name"),
+                                        JsValue::from(JsString::from(name)),
+                                        Attribute::all(),
+                                    )
+                                    .property(
+                                        JsString::from("is_dir"),
+                                        JsValue::from(is_dir),
+                                        Attribute::all(),
+                                    )
+                                    .property(
+                                        JsString::from("path"),
+                                        JsValue::from(JsString::from(path)),
+                                        Attribute::all(),
+                                    )
+                                    .build();
+                                JsValue::from(obj)
+                            })
+                            .collect::<Vec<_>>();
+                        let js_arr = JsArray::from_iter(arr, engine);
+                        resolving
+                            .resolve
+                            .call(&undefined, &[js_arr.into()], engine)
+                            .map(|_| ())
+                    }
+                    AsyncEvent::FsTree(_, Err(e)) => reject_msg(&resolving, &e, engine),
+                    AsyncEvent::BufferText(_, Ok(text)) => resolving
+                        .resolve
+                        .call(&undefined, &[JsValue::from(JsString::from(text))], engine)
+                        .map(|_| ()),
+                    AsyncEvent::BufferText(_, Err(e)) => reject_msg(&resolving, &e, engine),
+                };
+                result.map_err(|e| anyhow!("async fs {id} settle failed: {e}"))
+            })
+        },
+    )
 }
 
 /// reject 一个 Error 对象（错误字符串 → e.message），使 .catch 能读到消息

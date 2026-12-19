@@ -52,18 +52,15 @@ fn build_columns(names: &[String]) -> Vec<Column<PickerRow, ()>> {
 }
 
 // JS preview 返回的路径是运行时 owned String，而 with_preview 的 file_fn 只给 &'a Path
-// （返回数据必须活得比调用长）。方案：线程局部槽缓存最近一次路径，Box::leak 出 'static
-// 引用（同路径复用不重复泄漏，泄漏有界：本次 picker 会话浏览过的不同文件数）。
-// 安全性：get_preview 拿到 path 后同步拷进 preview_cache（Arc<Path>），单线程渲染内
-// 无覆盖窗口；leak 的引用永不释放，生命周期恒有效。
-thread_local! {
-    static PREVIEW_PATH: RefCell<Option<(String, &'static Path)>> = const { RefCell::new(None) };
-}
+// （返回数据必须活得比调用长）。方案：把缓存放进本次 picker 的 preview 闭包（闭包持有
+// RefCell），Box::leak 出 'static 引用（同路径复用不重复泄漏，泄漏有界：本次 picker
+// 会话浏览过的不同文件数）。不再使用进程/线程级全局槽。
 
 /// 从 rows + 源名构建原生 Picker 并推入 compositor（overlaid 覆盖层）。
 /// action/preview 回调经 source 名查 JS 侧 define 的配置；未定义/抛错 → 回退无操作。
 pub(crate) fn open_picker(
     compositor: &mut Compositor,
+    host_state: Option<std::rc::Rc<helix_js::host::HostState>>,
     source: &str,
     rows: Vec<RowSpec>,
     columns: Vec<String>,
@@ -92,28 +89,30 @@ pub(crate) fn open_picker(
         0,
         options,
         (),
-        move |_cx: &mut crate::compositor::Context, row, _action| {
+        move |cx: &mut crate::compositor::Context, row, _action| {
             // Enter：action 回调（payload 数组）；未定义/抛错 → 忽略
-            helix_js::picker::invoke_action(&action_src, &row.payload);
+            if let Some(st) = cx.session_state() {
+                helix_js::picker::invoke_action_in(&st, &action_src, &row.payload);
+            }
         },
     );
     // D-2:preview 钩子执行 JS ⇒ 契约里给了宿主(`js`),有宿主走泵入口(独占借用),
     // 没有宿主(测试/无 JS)退回 legacy 隐式解析。
+    let preview_path_cache: RefCell<Option<(String, &'static Path)>> = RefCell::new(None);
     let picker = picker.with_preview(
-        move |_editor: &helix_view::Editor,
+        move |editor: &helix_view::Editor,
               js: Option<&mut helix_js::host::JsHost>,
               row: &PickerRow| {
             // 选中行：preview 回调 → {path, line}；未定义/返回 null → None（核心不显示预览）
             let invoked = match js {
                 Some(host) => host.picker_invoke_preview(&preview_src, &row.payload),
-                None => {
-                    let st = helix_js::host::state_handle_or_init();
+                None => crate::session_host::get(editor).and_then(|st| {
                     helix_js::picker::invoke_preview(&st, &preview_src, &row.payload)
-                }
+                }),
             };
             let (path, line) = invoked?;
-            let path: &'static Path = PREVIEW_PATH.with(|slot| {
-                let mut slot = slot.borrow_mut();
+            let path: &'static Path = {
+                let mut slot = preview_path_cache.borrow_mut();
                 if slot.as_ref().is_none_or(|(last, _)| last != &path) {
                     *slot = Some((
                         path.clone(),
@@ -121,7 +120,7 @@ pub(crate) fn open_picker(
                     ));
                 }
                 slot.as_ref().unwrap().1
-            });
+            };
             Some((PathOrId::Path(path), Some((line, 0))))
         },
     );
@@ -129,7 +128,9 @@ pub(crate) fn open_picker(
     //   理由(实测):核心 picker 会**接管键盘** ✗,所以"先开 picker 再敲命令去注册"走不通 ✓
     //   ⇒ 先推 id ⇒ 插件可在**同一命令内**完成 set_component_render ✓(无需任何后续敲键 ✓)
     //   此时窗口行尚不存在 ⇒ 只推摘要 + id ✓(渲染开始后由 render_picker 推完整状态 ✓)
-    helix_js::set_picker_state(&format!("{} js_id={render_id}", picker.state_summary()));
+    if let Some(st) = host_state.as_deref() {
+        helix_js::set_picker_state_in(st, &format!("{} js_id={render_id}", picker.state_summary()));
+    }
     compositor.push(Box::new(overlaid(
         picker
             .with_title(source.to_string())

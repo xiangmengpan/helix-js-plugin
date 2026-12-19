@@ -554,7 +554,7 @@ mod concealed_tests {
     #[test]
     fn concealed_end_bounds_are_half_open() {
         let mut annot = TextAnnotations::default();
-        annot.set_concealed([10..20]);
+        annot.set_concealed(std::iter::once(10..20));
         assert!(annot.has_concealed());
         assert_eq!(annot.concealed_end(9), None, "区间前");
         assert_eq!(annot.concealed_end(10), Some(20), "区间首字符命中");
@@ -583,8 +583,8 @@ mod concealed_tests {
     #[test]
     fn set_concealed_replaces_previous() {
         let mut annot = TextAnnotations::default();
-        annot.set_concealed([0..10]);
-        annot.set_concealed([100..110]);
+        annot.set_concealed(std::iter::once(0..10));
+        annot.set_concealed(std::iter::once(100..110));
         assert_eq!(annot.concealed().to_vec(), vec![100..110]);
         assert_eq!(annot.concealed_end(5), None);
         annot.set_concealed([]);

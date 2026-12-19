@@ -28,7 +28,11 @@ use std::cmp::Reverse;
 impl menu::Item for CompletionItem {
     type Data = Style;
 
-    fn format(&mut self, dir_style: &Self::Data) -> menu::Row<'static> {
+    fn format(
+        &mut self,
+        dir_style: &Self::Data,
+        host_state: Option<&helix_js::host::HostState>,
+    ) -> menu::Row<'static> {
         let deprecated = match self {
             CompletionItem::Lsp(LspCompletionItem { item, .. }) => {
                 item.deprecated.unwrap_or_default()
@@ -136,20 +140,23 @@ impl menu::Item for CompletionItem {
             CompletionItem::Lsp(LspCompletionItem { item, .. }) => item.detail.clone(),
             _ => None,
         };
-        if let Ok(content) = helix_js::render_completion_row(
-            &label_text,
-            &kind_text,
-            kind_num,
-            provider_str,
-            detail.as_deref(),
-            deprecated,
-            self.match_indices().unwrap_or(&[]),
-        ) {
-            if let Some(row) = content_to_row(content) {
-                // 钩子已完全自定义该行:清空匹配位置 → menu 渲染层跳过 highlight patch
-                // (JS 内容与 label 的 match_indices 无对应关系,按索引 patch 会错位)
-                self.set_match_indices(Vec::new());
-                return row;
+        if let Some(st) = host_state {
+            if let Ok(content) = helix_js::render_completion_row_in(
+                st,
+                &label_text,
+                &kind_text,
+                kind_num,
+                provider_str,
+                detail.as_deref(),
+                deprecated,
+                self.match_indices().unwrap_or(&[]),
+            ) {
+                if let Some(row) = content_to_row(content) {
+                    // 钩子已完全自定义该行:清空匹配位置 → menu 渲染层跳过 highlight patch
+                    // (JS 内容与 label 的 match_indices 无对应关系,按索引 patch 会错位)
+                    self.set_match_indices(Vec::new());
+                    return row;
+                }
             }
         }
 
@@ -169,17 +176,20 @@ impl menu::Item for CompletionItem {
         // 已按实际改。后果:word/path 补全(无 kind ⇒ 0)永远拿不到 JS 图标。
         // (为什么这里仍走隐式宿主解析:见本函数开头那段 —— 与 `menu::Item::format` 的
         //  尺寸路径同源。没有 JS 钩子时回退核心 `helix.icons.completion`)
-        let kind_cell = match helix_js::completion_kind_icon(kind_num) {
-            Some(icon) => menu::Cell::from(Span::raw(icon)),
-            None => {
-                let icon = helix_js::icon_completion(&kind_num.to_string());
-                if icon.is_empty() {
-                    menu::Cell::from(kind_spans)
-                } else {
-                    menu::Cell::from(Span::raw(icon))
+        let kind_cell =
+            match host_state.and_then(|st| helix_js::completion_kind_icon_in(st, kind_num)) {
+                Some(icon) => menu::Cell::from(Span::raw(icon)),
+                None => {
+                    let icon = host_state
+                        .map(|st| helix_js::icon_completion_in(st, &kind_num.to_string()))
+                        .unwrap_or_default();
+                    if icon.is_empty() {
+                        menu::Cell::from(kind_spans)
+                    } else {
+                        menu::Cell::from(Span::raw(icon))
+                    }
                 }
-            }
-        };
+            };
 
         menu::Row::new([menu::Cell::from(label), kind_cell])
     }
@@ -241,6 +251,7 @@ impl Completion {
         let dir_style = editor.theme.get("ui.text.directory");
 
         // Then create the menu
+        let host_state = crate::session_host::get(editor);
         let menu = Menu::new(items, dir_style, move |editor: &mut Editor, item, event| {
             let (view, doc) = current!(editor);
 
@@ -407,6 +418,9 @@ impl Completion {
                     .trigger_signature_help(SignatureHelpInvoked::Automatic, editor);
             }
         });
+        let menu = menu
+            .with_host_state(host_state)
+            .with_measure_cache(crate::ui::menu::measure_cache(editor));
 
         let popup = Popup::new(Self::ID, menu)
             .with_scrollbar(false)
@@ -588,8 +602,28 @@ impl Completion {
 }
 
 impl Component for Completion {
+    fn key_scope(&self) -> Option<String> {
+        self.popup.key_scope()
+    }
+
+    fn keep_pane_mode(&self) -> bool {
+        <Popup<Menu<CompletionItem>> as Component>::keep_pane_mode(&self.popup)
+    }
+
+    fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+        self.popup.esc_behavior()
+    }
+
+    fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
+        self.popup.tab_behavior()
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         self.popup.handle_event(event, cx)
+    }
+
+    fn handle_event_in(&mut self, event: &Event, area: Rect, cx: &mut Context) -> EventResult {
+        self.popup.handle_event_in(event, area, cx)
     }
 
     fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {
@@ -598,7 +632,32 @@ impl Component for Completion {
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
         self.popup.render(area, surface, cx);
+        self.render_documentation(area, surface, cx);
+    }
 
+    fn render_overlay(
+        &mut self,
+        area: Rect,
+        surface: &mut Surface,
+        cx: &mut Context,
+    ) -> Option<helix_view::scene::OverlayFrame> {
+        let frame = self.popup.render_overlay(area, surface, cx);
+        self.render_documentation(area, surface, cx);
+        frame
+    }
+
+    fn handle_event_overlay(
+        &mut self,
+        event: &Event,
+        area: Rect,
+        frame: Option<helix_view::scene::OverlayFrame>,
+        cx: &mut Context,
+    ) -> EventResult {
+        self.popup.handle_event_overlay(event, area, frame, cx)
+    }
+}
+impl Completion {
+    fn render_documentation(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
         // if we have a selection, render a markdown popup on top/below with info
         let option = match self.popup.contents_mut().selection_mut() {
             Some(option) => option,
@@ -715,6 +774,7 @@ impl Component for Completion {
         markdown_doc.render(doc_area, surface, cx);
     }
 }
+
 fn lsp_item_to_transaction(
     doc: &Document,
     view_id: ViewId,
@@ -872,6 +932,14 @@ mod tests {
         row.cell_text().collect()
     }
 
+    fn test_host() -> helix_js::host::JsHost {
+        helix_js::host::JsHost::new()
+    }
+
+    fn load_on(host: &helix_js::host::JsHost, src: &str) {
+        helix_js::load_script_named(host.state(), "<completion-test>", src).unwrap();
+    }
+
     #[test]
     fn snippet_item_kind_and_priority() {
         use crate::handlers::completion::{CompletionItem, SnippetCompletionItem};
@@ -886,10 +954,14 @@ mod tests {
         assert_eq!(item.provider(), CompletionProvider::Snippet);
         assert_eq!(item.provider_priority(), 0);
         // format:kind 列用核心图标(kind_num 15),不再回退纯文本
-        let row = CompletionItem::format(&mut item, &Style::default());
+        let host = test_host();
+        let row = CompletionItem::format(&mut item, &Style::default(), Some(host.state()));
         assert_eq!(
             cells(&row),
-            vec!["fn".to_string(), helix_js::icon_completion("15")]
+            vec![
+                "fn".to_string(),
+                helix_js::icon_completion_in(host.state(), "15")
+            ]
         );
     }
 
@@ -906,7 +978,7 @@ mod tests {
         });
         item.set_match_indices(vec![0, 1, 2]);
         assert_eq!(item.match_indices(), Some(&[0, 1, 2][..]));
-        let row = CompletionItem::format(&mut item, &Style::default());
+        let row = CompletionItem::format(&mut item, &Style::default(), None);
         let joined: String = row.cells[0].content.lines[0]
             .0
             .iter()
@@ -919,11 +991,11 @@ mod tests {
     fn hook_rendered_row_clears_match_indices() {
         // 行渲染钩子生效时,JS 已完全自定义该行:按 label 的 match_indices 去 patch 会错位——
         // format 命中钩子后应清空 match_indices,menu 渲染层据此跳过高亮 patch
-        helix_js::init();
-        helix_js::load_script(
+        let host = test_host();
+        load_on(
+            &host,
             r#"helix.set_completion_render((ctx) => [{ type: "text", text: ctx.label + "|" + ctx.provider, style: "ui.completion" }]);"#,
-        )
-        .unwrap();
+        );
         let mut item = CompletionItem::Other(core::CompletionItem {
             transaction: Transaction::new(&core::Rope::from("x")),
             label: "formatName".into(),
@@ -932,31 +1004,34 @@ mod tests {
             provider: core::completion::CompletionProvider::Word,
             match_indices: vec![0, 1, 2],
         });
-        let row = CompletionItem::format(&mut item, &Style::default());
+        let row = CompletionItem::format(&mut item, &Style::default(), Some(host.state()));
         assert_eq!(row.cells.len(), 1); // 钩子行单列(原生两列)
         assert!(item.match_indices().is_none_or(|i| i.is_empty())); // 清空 → 渲染层跳过 patch
-                                                                    // 收尾:重注册无害钩子,防线程复用残留影响后续断言
-        helix_js::load_script(r#"helix.set_completion_render(() => []);"#).unwrap();
+        load_on(&host, r#"helix.set_completion_render(() => []);"#);
     }
 
     #[test]
     fn format_kind_text_without_hook() {
         // 未注册 JS 钩子 → 回退核心图标表（不再回退纯文本）
+        let host = test_host();
         let mut item = lsp_item(Some(lsp::CompletionItemKind::METHOD));
-        let row = CompletionItem::format(&mut item, &Style::default());
+        let row = CompletionItem::format(&mut item, &Style::default(), Some(host.state()));
         assert_eq!(
             cells(&row),
-            vec!["foo".to_string(), helix_js::icon_completion("2")]
+            vec![
+                "foo".to_string(),
+                helix_js::icon_completion_in(host.state(), "2")
+            ]
         );
     }
 
     #[test]
     fn format_kind_icon_with_hook() {
         // 注册钩子 → kind cell 是图标字符
-        helix_js::init();
-        helix_js::load_script(r#"helix.set_completion_icon((k) => "i" + k);"#).unwrap();
+        let host = test_host();
+        load_on(&host, r#"helix.set_completion_icon((k) => "i" + k);"#);
         let mut item = lsp_item(Some(lsp::CompletionItemKind::METHOD));
-        let row = CompletionItem::format(&mut item, &Style::default());
+        let row = CompletionItem::format(&mut item, &Style::default(), Some(host.state()));
         assert_eq!(cells(&row), vec!["foo".to_string(), "i2".to_string()]);
     }
 
@@ -1003,11 +1078,11 @@ mod tests {
     #[test]
     fn format_other_item_ignores_hook() {
         // 非 LSP 候选:无数字 kind,kind_num=0;钩子只在 1-25 返回 → 0 回退到 kind 字符串
-        helix_js::init();
-        helix_js::load_script(
+        let host = test_host();
+        load_on(
+            &host,
             r#"helix.set_completion_icon((k) => k >= 1 && k <= 25 ? "i" + k : "");"#,
-        )
-        .unwrap();
+        );
         let mut item = CompletionItem::Other(core::CompletionItem {
             transaction: Transaction::new(&core::Rope::from("foo")),
             label: "foo".into(),
@@ -1016,30 +1091,34 @@ mod tests {
             provider: core::completion::CompletionProvider::Word,
             match_indices: Vec::new(),
         });
-        let row = CompletionItem::format(&mut item, &Style::default());
+        let row = CompletionItem::format(&mut item, &Style::default(), Some(host.state()));
         assert_eq!(cells(&row), vec!["foo".to_string(), "word".to_string()]);
     }
 
     #[test]
     fn format_render_hook_merges_into_single_cell() {
         // 注册行渲染钩子 → 返回内容拼进第一个 Cell(单列,不破坏 Table 对齐)
-        helix_js::init();
-        helix_js::load_script(
+        let host = test_host();
+        load_on(
+            &host,
             r#"helix.set_completion_render((ctx) => [{ type: "text", text: ctx.label + "[" + ctx.kind + "]", style: "ui.completion" }]);"#,
-        )
-        .unwrap();
+        );
         let mut item = lsp_item(Some(lsp::CompletionItemKind::METHOD));
-        let row = CompletionItem::format(&mut item, &Style::default());
+        let row = CompletionItem::format(&mut item, &Style::default(), Some(host.state()));
         assert_eq!(cells(&row), vec!["foo[method]".to_string()]);
         // 抛错 → 回退原生两列（第二列用核心图标）
-        helix_js::load_script(r#"helix.set_completion_render(() => { throw new Error("x"); });"#)
-            .unwrap();
-        let row = CompletionItem::format(&mut item, &Style::default());
+        load_on(
+            &host,
+            r#"helix.set_completion_render(() => { throw new Error("x"); });"#,
+        );
+        let row = CompletionItem::format(&mut item, &Style::default(), Some(host.state()));
         assert_eq!(
             cells(&row),
-            vec!["foo".to_string(), helix_js::icon_completion("2")]
+            vec![
+                "foo".to_string(),
+                helix_js::icon_completion_in(host.state(), "2")
+            ]
         );
-        // 收尾重注册无害钩子(避免 thread_local 残留抛错钩子影响后续断言)
-        helix_js::load_script(r#"helix.set_completion_render(() => []);"#).unwrap();
+        load_on(&host, r#"helix.set_completion_render(() => []);"#);
     }
 }

@@ -28,6 +28,7 @@ mod spinner;
 pub mod statusline;
 mod text;
 mod text_decorations;
+pub mod ui_proxy;
 
 use crate::compositor::Compositor;
 use crate::filter_picker_entry;
@@ -49,6 +50,7 @@ pub use prompt::{Prompt, PromptEvent};
 pub use select::Select;
 pub use spinner::{ProgressSpinners, Spinner};
 pub use text::Text;
+pub use ui_proxy::PatchSurface;
 
 use helix_view::Editor;
 use tui::text::{Span, Spans};
@@ -239,6 +241,8 @@ pub struct FilePickerData {
 type FilePicker = Picker<PathBuf, FilePickerData>;
 
 /// 显示是“文件名优先”，过滤仍按完整相对路径。
+// `Picker<PathBuf, _>` 的列格式回调签名为 `fn(&PathBuf, &D) -> Cell`；这里沿用 trait 的签名。
+#[allow(clippy::ptr_arg)]
 fn file_picker_filter_text<'a>(
     item: &'a PathBuf,
     data: &'a FilePickerData,
@@ -565,16 +569,22 @@ pub mod completers {
             .collect()
     }
 
-    pub fn plugin_setting(_editor: &Editor, input: &str) -> Vec<Completion> {
-        plugin_setting_keys(input, None)
+    pub fn plugin_setting(editor: &Editor, input: &str) -> Vec<Completion> {
+        plugin_setting_keys(editor, input, None)
     }
 
-    pub fn plugin_toggle_setting(_editor: &Editor, input: &str) -> Vec<Completion> {
-        plugin_setting_keys(input, Some("boolean"))
+    pub fn plugin_toggle_setting(editor: &Editor, input: &str) -> Vec<Completion> {
+        plugin_setting_keys(editor, input, Some("boolean"))
     }
 
-    fn plugin_setting_keys(input: &str, only_type: Option<&str>) -> Vec<Completion> {
-        let st = helix_js::host::state_handle_or_init();
+    fn plugin_setting_keys(
+        editor: &Editor,
+        input: &str,
+        only_type: Option<&str>,
+    ) -> Vec<Completion> {
+        let Some(st) = crate::session_host::get(editor) else {
+            return Vec::new();
+        };
         let mut keys = Vec::new();
         for (name, schema) in helix_js::config_schemas(&st) {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&schema) else {

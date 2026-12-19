@@ -10,6 +10,7 @@ use helix_dap_types::*;
 use serde_json::Value;
 
 use anyhow::anyhow;
+use std::sync::OnceLock;
 use std::{
     collections::HashMap,
     future::Future,
@@ -19,7 +20,6 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     sync::Arc,
 };
-use std::sync::OnceLock;
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, BufReader, BufWriter},
     net::TcpStream,
@@ -153,7 +153,7 @@ fn map_path(path: &std::path::Path, mappings: &[PathMapping], to_local: bool) ->
             (&mapping.local, &mapping.remote)
         };
         if path_suffix(&raw, from).is_some()
-            && best.map_or(true, |(best_from, _)| from.len() > best_from.len())
+            && best.is_none_or(|(best_from, _)| from.len() > best_from.len())
         {
             best = Some((from, to));
         }
@@ -895,9 +895,7 @@ impl Client {
             end_line,
             end_column,
         };
-        let response = self
-            .request::<requests::BreakpointLocations>(args)
-            .await?;
+        let response = self.request::<requests::BreakpointLocations>(args).await?;
         Ok(response.breakpoints)
     }
 
@@ -918,10 +916,7 @@ impl Client {
     }
 
     /// 反向继续（`reverseContinue`，与 `stepBack` 共用 `supportsStepBack`）。
-    pub fn reverse_continue(
-        &self,
-        thread_id: ThreadId,
-    ) -> impl Future<Output = Result<Value>> {
+    pub fn reverse_continue(&self, thread_id: ThreadId) -> impl Future<Output = Result<Value>> {
         self.call::<requests::ReverseContinue>(requests::ReverseContinueArguments { thread_id })
     }
 
@@ -930,9 +925,7 @@ impl Client {
         &self,
         thread_ids: Vec<ThreadId>,
     ) -> impl Future<Output = Result<Value>> {
-        self.call::<requests::TerminateThreads>(
-            requests::TerminateThreadsArguments { thread_ids },
-        )
+        self.call::<requests::TerminateThreads>(requests::TerminateThreadsArguments { thread_ids })
     }
 
     /// 合并 adapter 中途发来的 `capabilities` 事件（增量字段，不能整包替换）。
@@ -1178,18 +1171,12 @@ impl DapHandle {
             end_line,
             end_column,
         };
-        let response = self
-            .request::<requests::BreakpointLocations>(args)
-            .await?;
+        let response = self.request::<requests::BreakpointLocations>(args).await?;
         Ok(response.breakpoints)
     }
 
     /// 模块列表（后台任务用句柄版）；路径按 `pathMappings` 映射回本地。
-    pub async fn modules(
-        &self,
-        start: Option<usize>,
-        count: Option<usize>,
-    ) -> Result<Vec<Module>> {
+    pub async fn modules(&self, start: Option<usize>, count: Option<usize>) -> Result<Vec<Module>> {
         let response = self
             .request::<requests::Modules>(requests::ModulesArguments {
                 start_module: start,
@@ -1332,13 +1319,11 @@ impl DapHandle {
         name: String,
         frame_id: Option<usize>,
     ) -> Result<requests::DataBreakpointInfoResponse> {
-        self.request::<requests::DataBreakpointInfo>(
-            requests::DataBreakpointInfoArguments {
-                variables_reference,
-                name,
-                frame_id,
-            },
-        )
+        self.request::<requests::DataBreakpointInfo>(requests::DataBreakpointInfoArguments {
+            variables_reference,
+            name,
+            frame_id,
+        })
         .await
     }
 
@@ -1407,9 +1392,7 @@ impl DapHandle {
         &self,
         thread_ids: Vec<ThreadId>,
     ) -> impl Future<Output = Result<Value>> {
-        self.call::<requests::TerminateThreads>(
-            requests::TerminateThreadsArguments { thread_ids },
-        )
+        self.call::<requests::TerminateThreads>(requests::TerminateThreadsArguments { thread_ids })
     }
 
     /// 取线程栈帧（后台任务用句柄版）。
@@ -1475,11 +1458,7 @@ impl DapHandle {
 }
 
 /// 超时后发一条 DAP `cancel`（无回包通道；响应由 transport 丢弃）。
-fn send_cancel(
-    server_tx: &UnboundedSender<Payload>,
-    counter: &Arc<AtomicU64>,
-    request_id: u64,
-) {
+fn send_cancel(server_tx: &UnboundedSender<Payload>, counter: &Arc<AtomicU64>, request_id: u64) {
     let seq = counter.fetch_add(1, Ordering::Relaxed) + 1;
     let arguments = Some(serde_json::json!({ "requestId": request_id }));
     let req = Request {

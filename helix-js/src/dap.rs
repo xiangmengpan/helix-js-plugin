@@ -62,13 +62,13 @@ impl DapOutcome {
 /// 挂起 Promise + 入队一条请求。返回 Promise 的 JS 值。
 fn enqueue(ctx: &mut Context, kind: &str, params: Value) -> JsValue {
     let (promise, resolving) = JsPromise::new_pending(ctx);
-    let id = crate::state::next_async_id();
     let st = crate::host::host_state(ctx);
+    let id = crate::state::next_async_id_in(st);
     crate::state::with_dap_promises(st, |m| {
         m.insert(id, resolving);
     });
     // 注册期绑定属主：兑现时跑的是**发起者**注册的 .then/.catch（插件卸载要能摘掉）
-    crate::permissions::bind_callback(CbKey::dap_promise(id));
+    crate::permissions::bind_callback(crate::host::host_state(ctx), CbKey::dap_promise(id));
     st.dap_requests.borrow_mut().push(DapRequest {
         id,
         kind: kind.to_string(),
@@ -852,9 +852,9 @@ pub(crate) fn js_dap_breakpoint_locations(
         for field in ["column", "end_row", "end_column"] {
             let v = obj.get(JsString::from(field), ctx)?;
             if !v.is_null_or_undefined() {
-                let n: f64 = v.try_js_into(ctx).map_err(|_| {
-                    crate::js_err(format!("{API}: opts.{field} must be a number"))
-                })?;
+                let n: f64 = v
+                    .try_js_into(ctx)
+                    .map_err(|_| crate::js_err(format!("{API}: opts.{field} must be a number")))?;
                 opts.insert(field.into(), Value::from(n as u64));
             }
         }
@@ -992,17 +992,17 @@ pub(crate) fn js_dap_set_breakpoint(
         // 早先漏了 enabled：dapui 的 Space 禁用只改了本地显示，从没真正发给 adapter。
         let enabled = obj.get(JsString::from("enabled"), ctx)?;
         if !enabled.is_null_or_undefined() {
-            let b: bool = enabled.try_js_into(ctx).map_err(|_| {
-                crate::js_err(format!("{API}: opts.enabled must be a boolean"))
-            })?;
+            let b: bool = enabled
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{API}: opts.enabled must be a boolean")))?;
             opts.insert("enabled".into(), Value::Bool(b));
         }
         // DAP 列号 1 起始（与 Breakpoint.column / source_breakpoints 一致）。
         let column = obj.get(JsString::from("column"), ctx)?;
         if !column.is_null_or_undefined() {
-            let n: f64 = column.try_js_into(ctx).map_err(|_| {
-                crate::js_err(format!("{API}: opts.column must be a number"))
-            })?;
+            let n: f64 = column
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{API}: opts.column must be a number")))?;
             opts.insert("column".into(), Value::from(n as u64));
         }
         params.insert("opts".into(), Value::Object(opts));
@@ -1144,9 +1144,8 @@ pub(crate) fn js_dap_attach(
 
 /// 兑现（或拒绝）一个 DAP Promise。未知/已兑现 id → no-op（幂等）。
 pub fn resolve(st: &crate::host::HostState, id: u64, outcome: DapOutcome) -> Result<(), String> {
-    crate::init();
-    crate::permissions::with_callback_owner(&CbKey::dap_promise(id), || {
-        crate::state::with_engine(|engine| {
+    crate::permissions::with_callback_owner(st, &CbKey::dap_promise(id), || {
+        crate::state::with_engine_in(st, |engine| {
             let Some(resolving) = crate::state::with_dap_promises(st, |m| m.remove(&id)) else {
                 return Ok(());
             };
@@ -1207,14 +1206,20 @@ pub const EVENTS: [&str; 15] = [
 
 /// 发一个 DAP 事件：payload 是**一个 JSON 对象**（扁平字段，见 d.ts）。
 /// 没注册 handler 时零开销返回（不碰 engine）。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn emit_event(name: &str, payload_json: &str) {
-    crate::init();
-    let handlers = crate::state::with_event_handlers_current(|h| h.get(name).cloned());
+    crate::host::with_host_ref_or_init(|h| emit_event_in(h.state(), name, payload_json));
+}
+
+/// 显式会话版本：发一个 DAP 事件。
+pub fn emit_event_in(st: &crate::host::HostState, name: &str, payload_json: &str) {
+    let handlers = crate::state::with_event_handlers(st, |h| h.get(name).cloned());
     let Some(handlers) = handlers else { return };
     if handlers.is_empty() {
         return;
     }
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let Ok(payload) = crate::layout_api::js_json_parse(payload_json.to_string(), engine, name)
         else {
             return;
@@ -1229,10 +1234,11 @@ pub fn emit_event(name: &str, payload_json: &str) {
             // （如 `helix.run_async` / fs）会被当成"没有插件上下文"拒掉
             // （真实现象：`dap-stopped` 里设只读报 "没有插件上下文,拒绝 'process'"）。
             let prev = crate::permissions::set_current_owner(
-                crate::permissions::handler_owner(name, idx).as_deref(),
+                st,
+                crate::permissions::handler_owner(st, name, idx).as_deref(),
             );
             let _ = func.call(&undefined, std::slice::from_ref(&payload), engine);
-            crate::permissions::restore_owner(prev);
+            crate::permissions::restore_owner(st, prev);
         }
     })
 }
@@ -1259,6 +1265,53 @@ pub fn take_requests(st: &crate::host::HostState) -> Vec<DapRequest> {
 /// 请求数（早退判定用：有请求就不能早退）。
 pub fn has_pending_requests(st: &crate::host::HostState) -> bool {
     !st.dap_requests.borrow().is_empty()
+}
+
+/// `reply_run_in_terminal(id, seq, { process_id?, shell_process_id?, error? })`
+///
+/// dapui 收到 `dap-run-in-terminal` 后，用内嵌终端 spawn 完再回 adapter。
+pub(crate) fn js_dap_reply_run_in_terminal(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    const API: &str = "helix.dap.reply_run_in_terminal";
+    let public: u64 = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err(format!("{API}: 'id' must be a number")))?;
+    let seq: u64 = args
+        .get(1)
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err(format!("{API}: 'seq' must be a number")))?;
+    let Some(result) = args.get(2).and_then(JsValue::as_object) else {
+        return Err(crate::js_err(format!("{API}: result object required")));
+    };
+    let mut params = serde_json::Map::new();
+    params.insert("id".into(), Value::from(public));
+    params.insert("seq".into(), Value::from(seq));
+    for key in ["process_id", "shell_process_id"] {
+        let v = result.get(JsString::from(key), ctx)?;
+        if !v.is_null_or_undefined() {
+            let n: f64 = v
+                .try_js_into(ctx)
+                .map_err(|_| crate::js_err(format!("{API}: '{key}' must be a number")))?;
+            if !n.is_finite() || n < 0.0 || n > u32::MAX as f64 || n.fract() != 0.0 {
+                return Err(crate::js_err(format!("{API}: '{key}' must be a u32")));
+            }
+            params.insert(key.into(), Value::from(n as u32));
+        }
+    }
+    let error = result.get(JsString::from("error"), ctx)?;
+    if !error.is_null_or_undefined() {
+        let msg: String = error
+            .try_js_into(ctx)
+            .map_err(|_| crate::js_err(format!("{API}: 'error' must be a string")))?;
+        params.insert("error".into(), Value::from(msg));
+    }
+    Ok(enqueue(ctx, "reply_run_in_terminal", Value::Object(params)))
 }
 
 #[cfg(test)]
@@ -1447,7 +1500,11 @@ mod tests {
         let reqs = take_requests(&st);
         assert_eq!(reqs.len(), 1);
         let opts = &reqs[0].params["opts"];
-        assert_eq!(opts["enabled"], serde_json::json!(false), "禁用必须真的发给 adapter");
+        assert_eq!(
+            opts["enabled"],
+            serde_json::json!(false),
+            "禁用必须真的发给 adapter"
+        );
         assert_eq!(opts["column"], serde_json::json!(7));
         assert_eq!(opts["condition"], serde_json::json!("x > 1"));
     }
@@ -1456,10 +1513,8 @@ mod tests {
     fn breakpoint_locations_queues_typed_request() {
         let st = crate::host::state_handle_or_init();
         let _ = take_requests(&st);
-        eval(
-            r#"helix.dap.breakpoint_locations("/tmp/a.rs", 3, {column: 7, end_row: 4});"#,
-        )
-        .expect("调用不抛");
+        eval(r#"helix.dap.breakpoint_locations("/tmp/a.rs", 3, {column: 7, end_row: 4});"#)
+            .expect("调用不抛");
         let reqs = take_requests(&st);
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].kind, "breakpoint_locations");
@@ -1560,55 +1615,4 @@ mod tests {
         assert_eq!(reqs[2].kind, "terminate_threads");
         assert_eq!(reqs[2].params["threads"], serde_json::json!([1, 2]));
     }
-}
-
-/// `reply_run_in_terminal(id, seq, { process_id?, shell_process_id?, error? })`
-///
-/// dapui 收到 `dap-run-in-terminal` 后，用内嵌终端 spawn 完再回 adapter。
-pub(crate) fn js_dap_reply_run_in_terminal(
-    _: &JsValue,
-    args: &[JsValue],
-    ctx: &mut Context,
-) -> boa_engine::JsResult<JsValue> {
-    const API: &str = "helix.dap.reply_run_in_terminal";
-    let public: u64 = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .try_js_into(ctx)
-        .map_err(|_| crate::js_err(format!("{API}: 'id' must be a number")))?;
-    let seq: u64 = args
-        .get(1)
-        .unwrap_or(&JsValue::undefined())
-        .try_js_into(ctx)
-        .map_err(|_| crate::js_err(format!("{API}: 'seq' must be a number")))?;
-    let Some(result) = args.get(2).and_then(JsValue::as_object) else {
-        return Err(crate::js_err(format!("{API}: result object required")));
-    };
-    let mut params = serde_json::Map::new();
-    params.insert("id".into(), Value::from(public));
-    params.insert("seq".into(), Value::from(seq));
-    for key in ["process_id", "shell_process_id"] {
-        let v = result.get(JsString::from(key), ctx)?;
-        if !v.is_null_or_undefined() {
-            let n: f64 = v
-                .try_js_into(ctx)
-                .map_err(|_| crate::js_err(format!("{API}: '{key}' must be a number")))?;
-            if !n.is_finite() || n < 0.0 || n > u32::MAX as f64 || n.fract() != 0.0 {
-                return Err(crate::js_err(format!("{API}: '{key}' must be a u32")));
-            }
-            params.insert(key.into(), Value::from(n as u32));
-        }
-    }
-    let error = result.get(JsString::from("error"), ctx)?;
-    if !error.is_null_or_undefined() {
-        let msg: String = error
-            .try_js_into(ctx)
-            .map_err(|_| crate::js_err(format!("{API}: 'error' must be a string")))?;
-        params.insert("error".into(), Value::from(msg));
-    }
-    Ok(enqueue(
-        ctx,
-        "reply_run_in_terminal",
-        Value::Object(params),
-    ))
 }

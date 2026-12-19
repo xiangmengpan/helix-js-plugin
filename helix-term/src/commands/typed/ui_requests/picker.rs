@@ -12,8 +12,12 @@ pub(crate) fn handle_open_picker(
         rows,
     }: OpenPickerReq,
 ) -> anyhow::Result<()> {
-    job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        ui::js_picker::open_picker(compositor, &source, rows, columns);
+    job::dispatch_blocking(move |editor, compositor, js| {
+        let host_state = js
+            .as_deref()
+            .map(|h| h.state_rc().clone())
+            .or_else(|| crate::session_host::get(editor));
+        ui::js_picker::open_picker(compositor, host_state, &source, rows, columns);
     });
     Ok(())
 }

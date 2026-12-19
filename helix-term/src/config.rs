@@ -359,6 +359,22 @@ fn has_table(value: Option<&serde_json::Value>) -> bool {
         .is_some_and(|table| !table.is_empty())
 }
 
+/// Normalize human-readable `:config-explain` labels to the stable JS source
+/// vocabulary documented for `get_option` / `helix.settings()`.
+fn canonical_js_source(source: &'static str) -> &'static str {
+    match source {
+        "init.js" => "init.js setup",
+        "全局 config.toml" | "受信任 workspace .helix/config.toml" => "config.toml",
+        "内置默认" => "defaults",
+        other => other,
+    }
+}
+
+/// Settings that must be resolved before first-frame/workspace-config work.
+fn editor_option_is_startup(path: &str) -> bool {
+    path == "editor.workspace-trust" || path.starts_with("editor.workspace-trust.")
+}
+
 /// 为 `init.js` 生成不冲突的备份名：`init.js.bak.<unix秒>[.<n>]`。
 fn backup_path(path: &Path) -> PathBuf {
     let file_name = path
@@ -658,6 +674,114 @@ impl Config {
         Value::Object(out)
     }
 
+    /// Human-readable label for the primary configuration source of this load.
+    pub fn origin_label(&self) -> &'static str {
+        if self.init_setup.is_some() {
+            "init.js setup"
+        } else if self.source_workspace.is_some() || self.source_global.is_some() {
+            "config.toml"
+        } else {
+            "defaults"
+        }
+    }
+
+    /// Source label for one config path (`defaults`/`config.toml`/`init.js setup`).
+    pub fn source_at(&self, path: &str) -> &'static str {
+        canonical_js_source(self.explain_source(path))
+    }
+
+    /// JSON map of `editor.*` leaf paths → source labels for `helix.get_option`.
+    pub fn option_sources_json(&self) -> String {
+        fn walk(
+            config: &Config,
+            value: &serde_json::Value,
+            prefix: &str,
+            out: &mut serde_json::Map<String, serde_json::Value>,
+        ) {
+            match value {
+                serde_json::Value::Object(map) if !map.is_empty() => {
+                    for (key, child) in map {
+                        let path = if prefix.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{prefix}.{key}")
+                        };
+                        walk(config, child, &path, out);
+                    }
+                }
+                _ if !prefix.is_empty() => {
+                    out.insert(
+                        prefix.to_string(),
+                        serde_json::Value::String(config.source_at(prefix).to_string()),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let mut out = serde_json::Map::new();
+        if let Some(editor) = self.as_json().get("editor") {
+            walk(self, editor, "editor", &mut out);
+        }
+        serde_json::Value::Object(out).to_string()
+    }
+
+    /// Schema/default/startup map for `editor.*` leaves, consumed by the unified
+    /// JS settings registry (`helix.settings()`).
+    pub fn option_schemas_json(&self) -> String {
+        fn json_type(value: &serde_json::Value) -> &'static str {
+            match value {
+                serde_json::Value::Null => "null",
+                serde_json::Value::Bool(_) => "boolean",
+                serde_json::Value::Number(_) => "number",
+                serde_json::Value::String(_) => "string",
+                serde_json::Value::Array(_) => "array",
+                serde_json::Value::Object(_) => "object",
+            }
+        }
+        fn walk(
+            default: &serde_json::Value,
+            current: Option<&serde_json::Value>,
+            prefix: &str,
+            out: &mut serde_json::Map<String, serde_json::Value>,
+        ) {
+            match default {
+                serde_json::Value::Object(map) if !map.is_empty() => {
+                    for (key, child) in map {
+                        let path = if prefix.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{prefix}.{key}")
+                        };
+                        let current_child = current.and_then(|value| value.get(key));
+                        walk(child, current_child, &path, out);
+                    }
+                }
+                _ if !prefix.is_empty() => {
+                    let schema_value = if default.is_null() {
+                        current.unwrap_or(default)
+                    } else {
+                        default
+                    };
+                    out.insert(
+                        prefix.to_string(),
+                        serde_json::json!({
+                            "type": json_type(schema_value),
+                            "default": default,
+                            "startup": editor_option_is_startup(prefix),
+                        }),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let defaults = serde_json::to_value(helix_view::editor::Config::default())
+            .unwrap_or(serde_json::Value::Null);
+        let current = self.as_json();
+        let mut out = serde_json::Map::new();
+        walk(&defaults, current.get("editor"), "editor", &mut out);
+        serde_json::Value::Object(out).to_string()
+    }
+
     /// 判断一个路径的来源，按实际加载优先级：
     /// `init.js` > 受信任 workspace > 全局 config.toml > 内置默认。
     ///
@@ -841,7 +965,17 @@ impl Config {
         };
 
         // 走到这里说明 init.js 不存在：这是 legacy `config.toml` 兼容路径。
+        let mut config = config;
+        config.mark_legacy_toml();
         Ok(config)
+    }
+
+    /// Record that this config came from the legacy `config.toml` path.
+    pub fn mark_legacy_toml(&mut self) {
+        let warning = "正在使用 legacy config.toml（init.js 存在时会忽略它）；建议 `:config-migrate write` 导入为 init.js";
+        if !self.warnings.iter().any(|w| w == warning) {
+            self.warnings.push(warning.to_string());
+        }
     }
 }
 
@@ -1200,10 +1334,10 @@ mod tests {
             "q" = "wclose"
             "#,
         );
-        helix_js::init();
-        let st = helix_js::host::state_handle_or_init();
+        let host = helix_js::host::JsHost::new();
+        let st = host.state();
         helix_js::keymap_scope::register(
-            &st,
+            st,
             "demo",
             helix_js::keymap_scope::Scope {
                 owner: Some("demo".into()),
@@ -1211,7 +1345,7 @@ mod tests {
             },
         )
         .unwrap();
-        let warnings = crate::commands::typed::apply_key_scope_overrides(None, &cfg);
+        let warnings = crate::commands::typed::apply_key_scope_overrides(Some(&host), &cfg);
         assert!(
             !warnings.iter().any(|w| w.contains("plugins.demo.keys")),
             "已认领不该提示: {warnings:?}"
@@ -1223,12 +1357,12 @@ mod tests {
             alt: false,
         };
         let hit =
-            helix_js::keymap_scope::resolve(&st, "demo", &helix_js::keymap_scope::KeyId::from(key))
+            helix_js::keymap_scope::resolve(st, "demo", &helix_js::keymap_scope::KeyId::from(key))
                 .expect("覆盖应命中");
         assert_eq!(hit.command.as_deref(), Some("wclose"), "{hit:?}");
 
-        helix_js::keymap_scope::drop_owned(&st, "demo");
-        helix_js::keymap_scope::set_overrides(&st, Default::default());
+        helix_js::keymap_scope::drop_owned(st, "demo");
+        helix_js::keymap_scope::set_overrides(st, Default::default());
     }
 
     #[test]
@@ -1551,5 +1685,65 @@ mod config_parse_tests {
             parsed.0.contains_key(&Mode::Normal),
             "默认 normal 键表应被导出: {parsed:?}"
         );
+    }
+
+    #[test]
+    fn option_sources_json_uses_canonical_js_labels() {
+        let mut cfg = Config::load(
+            Ok(&"[editor]\nmouse = false\n".to_owned()),
+            Err(ConfigLoadError::default()),
+        )
+        .unwrap();
+        cfg.apply_init_setup(&serde_json::json!({
+            "editor": { "scrolloff": 9 }
+        }))
+        .unwrap();
+        let sources: serde_json::Value = serde_json::from_str(&cfg.option_sources_json()).unwrap();
+        assert_eq!(sources["editor.mouse"], "config.toml");
+        assert_eq!(sources["editor.scrolloff"], "init.js setup");
+        assert_eq!(
+            sources["editor.text-width"], "defaults",
+            "untouched nested/default option must be defaults: {sources}"
+        );
+    }
+
+    #[test]
+    fn option_schemas_expose_type_default_and_startup() {
+        let cfg = Config::default();
+        let schemas: serde_json::Value = serde_json::from_str(&cfg.option_schemas_json()).unwrap();
+        assert_eq!(schemas["editor.scrolloff"]["type"], "number");
+        assert_eq!(schemas["editor.scrolloff"]["default"], cfg.editor.scrolloff);
+        assert_eq!(schemas["editor.scrolloff"]["startup"], false);
+        assert_eq!(
+            schemas["editor.workspace-trust.prompt"]["startup"], true,
+            "workspace trust must be resolvable before workspace config loads"
+        );
+        assert_eq!(
+            schemas["editor.soft-wrap.enable"]["type"], "boolean",
+            "nested editor options are flattened by dot path"
+        );
+    }
+
+    #[test]
+    fn origin_label_distinguishes_setup_legacy_and_defaults() {
+        assert_eq!(Config::default().origin_label(), "defaults");
+        let mut legacy = load("theme = \"onedark\"\n");
+        assert_eq!(legacy.origin_label(), "config.toml");
+        legacy.mark_legacy_toml();
+        assert!(
+            legacy
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("config-migrate write")),
+            "legacy load must warn about migration: {:?}",
+            legacy.warnings
+        );
+        let before = legacy.warnings.len();
+        legacy.mark_legacy_toml();
+        assert_eq!(legacy.warnings.len(), before, "warning is deduplicated");
+        legacy
+            .apply_init_setup(&serde_json::json!({"editor": {"scrolloff": 9}}))
+            .unwrap();
+        assert_eq!(legacy.origin_label(), "init.js setup");
     }
 }

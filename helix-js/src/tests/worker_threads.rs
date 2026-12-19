@@ -30,11 +30,12 @@ fn process_worker_uses_at_most_one_thread_per_spawn() {
     const N: usize = 5;
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     crate::init();
+    let st = crate::host::state_handle_or_init();
     let before = threads_now();
     for i in 0..N {
         let (ctl_tx, ctl_rx) = std::sync::mpsc::channel();
-        crate::state::with_term_workers(|m| m.insert(9000 + i as u64, ctl_tx));
-        let ev_tx = crate::state::with_term_events(|t| t.clone()).expect("TERM_EVENTS");
+        st.term_workers.borrow_mut().insert(9000 + i as u64, ctl_tx);
+        let ev_tx = st.term_events.borrow().clone().expect("TERM_EVENTS");
         crate::shell::spawn_worker_for_test(9000 + i as u64, "sleep 0.4", false, ev_tx, ctl_rx);
     }
     std::thread::sleep(Duration::from_millis(150));

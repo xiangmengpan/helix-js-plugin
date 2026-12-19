@@ -7,10 +7,9 @@ use boa_engine::Source;
 use boa_engine::{Context, JsString, JsValue};
 
 use crate::pty;
-use crate::shell::spawn_pty_worker;
 
 use crate::state::with_terms;
-use crate::state::{with_popups, with_statusline_hook, UI_REQUESTS};
+use crate::state::{with_popups, with_statusline_hook};
 
 use crate::commands::doc_to_js;
 use crate::input::InputState;
@@ -119,12 +118,10 @@ pub(crate) fn js_close_popup(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(context)
         .map_err(|_| crate::js_err("helix.close_popup: id must be a number"))?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ClosePopup(crate::types::ClosePopupReq { id }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(context),
+        UiRequest::ClosePopup(crate::types::ClosePopupReq { id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -138,7 +135,10 @@ pub(crate) fn js_popup_exists(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(context)
         .map_err(|_| crate::js_err("helix.popup_exists: id must be a number"))?;
-    Ok(JsValue::from(popup_exists(id)))
+    Ok(JsValue::from(popup_exists_in(
+        crate::host::host_state(context),
+        id,
+    )))
 }
 
 pub(crate) fn js_open_popup(
@@ -251,7 +251,10 @@ pub(crate) fn js_open_popup(
 
     let id = crate::state::next_popup_id(crate::host::host_state(ctx));
     // 注册期绑定属主:render/onKey/onClose 执行时由 `with_callback_owner` 切回来
-    crate::permissions::bind_callback(crate::permissions::CbKey::popup(id));
+    crate::permissions::bind_callback(
+        crate::host::host_state(ctx),
+        crate::permissions::CbKey::popup(id),
+    );
     with_popups(crate::host::host_state(ctx), |p| {
         p.insert(
             id,
@@ -267,12 +270,9 @@ pub(crate) fn js_open_popup(
             },
         )
     });
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::OpenPopup(OpenPopupReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::OpenPopup(OpenPopupReq {
             id,
             width,
             height,
@@ -292,7 +292,8 @@ pub(crate) fn js_open_popup(
                 })
                 .unwrap_or(false),
             native: false,
-        }));
+        }),
+    );
     Ok(JsValue::from(id))
 }
 
@@ -311,7 +312,10 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
     // 注册期绑定属主：`on_submit`/`on_ok`/`on_pick`/`on_key` 由**核心**在按键路径里调，
     // 那时执行期属主是 None ⇒ 受保护 API（fs/process）会 fail-closed。与
     // `js_open_popup` / `js_open_panel` 同一条约定（回调经 `with_popup_owner` 切回来）。
-    crate::permissions::bind_callback(crate::permissions::CbKey::popup(id));
+    crate::permissions::bind_callback(
+        crate::host::host_state(ctx),
+        crate::permissions::CbKey::popup(id),
+    );
     with_popups(crate::host::host_state(ctx), |p| {
         p.insert(
             id,
@@ -327,12 +331,9 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
             },
         )
     });
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::OpenPopup(OpenPopupReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::OpenPopup(OpenPopupReq {
             id,
             width: Some(width),
             height: Some(height),
@@ -346,15 +347,15 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
             scope: None,
             esc_blur: false,
             native: false,
-        }));
+        }),
+    );
 }
 
 /// 注销组件视图回调(组件 Drop 时;纯移除,不触发 onClose)。/// 注销组件视图回调(组件 Drop 时;纯移除,不触发 onClose)。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn unregister_component_render(id: u64) {
-    crate::init();
-    crate::state::with_popups_current(|p| {
-        p.remove(&id);
-    });
+    crate::host::with_host_ref(|h| unregister_component_render_with(h.state(), id));
 }
 
 /// **显式变体**(L4-③):调用方自带 `&HostState`。
@@ -405,7 +406,10 @@ pub(crate) fn js_set_component_render(
         }
     }
     // 注册期绑定属主:render/onKey/onClose 执行时由 `with_callback_owner` 切回来
-    crate::permissions::bind_callback(crate::permissions::CbKey::popup(id));
+    crate::permissions::bind_callback(
+        crate::host::host_state(ctx),
+        crate::permissions::CbKey::popup(id),
+    );
     with_popups(crate::host::host_state(ctx), |p| {
         p.insert(
             id,
@@ -496,9 +500,12 @@ pub(crate) fn js_open_panel(
 
     let id = crate::state::next_popup_id(crate::host::host_state(ctx));
     crate::state::set_last_panel_id(crate::host::host_state(ctx), Some(id));
-    crate::state::with_open_panels_current(|p| p.push(id));
+    crate::state::with_open_panels(crate::host::host_state(ctx), |p| p.push(id));
     // 注册期绑定属主:render/onKey/onClose 执行时由 `with_callback_owner` 切回来
-    crate::permissions::bind_callback(crate::permissions::CbKey::popup(id));
+    crate::permissions::bind_callback(
+        crate::host::host_state(ctx),
+        crate::permissions::CbKey::popup(id),
+    );
     with_popups(crate::host::host_state(ctx), |p| {
         p.insert(
             id,
@@ -514,13 +521,11 @@ pub(crate) fn js_open_panel(
             },
         )
     });
-    let owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::OpenPanel(OpenPanelReq {
+    let owner = crate::permissions::current_owner(crate::host::host_state(ctx))
+        .or_else(|| crate::permissions::current_declared(crate::host::host_state(ctx)));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::OpenPanel(OpenPanelReq {
             id,
             side,
             size,
@@ -529,7 +534,8 @@ pub(crate) fn js_open_panel(
             at,
             scope: key_scope.clone(),
             owner,
-        }));
+        }),
+    );
     Ok(JsValue::from(id))
 }
 
@@ -537,26 +543,22 @@ pub(crate) fn js_open_panel(
 pub(crate) fn js_close_panel(
     _this: &JsValue,
     args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let id: u64 = args
         .first()
         .unwrap_or(&JsValue::undefined())
-        .try_js_into(_ctx)
+        .try_js_into(ctx)
         .map_err(|_| crate::js_err("close_panel: id must be a number"))?;
-    // L3:本函数没有 `ctx`(`_ctx` 是 boa 回调的引擎借用,不是宿主入口)⇒ 过渡包装一次性取态
-    crate::host::with_state_or_init(|st| {
-        if crate::state::last_panel_id(st) == Some(id) {
-            crate::state::set_last_panel_id(st, None);
-        }
-    });
-    crate::state::with_open_panels_current(|p| p.retain(|x| *x != id));
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ClosePanel(ClosePanelReq { id }));
+    let st = crate::host::host_state(ctx);
+    if crate::state::last_panel_id(st) == Some(id) {
+        crate::state::set_last_panel_id(st, None);
+    }
+    crate::state::with_open_panels(st, |p| p.retain(|x| *x != id));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ClosePanel(ClosePanelReq { id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -740,7 +742,8 @@ pub(crate) fn js_open_terminal(
         ));
     }
     {
-        let view_id = crate::state::next_terminal_view_id(crate::host::host_state(ctx));
+        let st = crate::host::host_state_rc(ctx);
+        let view_id = crate::state::next_terminal_view_id(st.as_ref());
         // 桥接闭包经 eval 工厂构造（与 js_lazy 同款）：捕获 view_id，chunk → helix.term_feed
         let factory = ctx
             .eval(Source::from_bytes(
@@ -756,10 +759,10 @@ pub(crate) fn js_open_terminal(
             .call(&undefined, &[JsValue::from(view_id)], ctx)
             .map_err(|e| crate::js_err(format!("open_terminal: bridge: {e}")))?;
         // spawn pty（与 js_spawn 的 pty 路径同款）：注册回调/worker/master → 起 worker
-        let pty_id = crate::state::next_term_id(crate::host::host_state(ctx));
+        let pty_id = crate::state::next_term_id(st.as_ref());
         // 注册表键用 pty_id（term_kill 按 pty_id 清理）；view_id 是 UI 层/JS 侧句柄
-        crate::state::register_term(crate::host::host_state(ctx), pty_id, view_id, cmd.clone());
-        with_terms(crate::host::host_state(ctx), |m| {
+        crate::state::register_term(st.as_ref(), pty_id, view_id, cmd.clone());
+        with_terms(st.as_ref(), |m| {
             m.insert(
                 pty_id,
                 TermCallbacks {
@@ -770,34 +773,42 @@ pub(crate) fn js_open_terminal(
             )
         });
         let (tx, rx) = std::sync::mpsc::channel();
-        crate::state::with_term_workers(|m| m.insert(pty_id, tx));
-        let term_tx =
-            crate::state::with_term_events(|t| t.clone().expect("TERM_EVENTS initialized"));
+        st.term_workers.borrow_mut().insert(pty_id, tx);
         let (master, slave) = pty::open(pty::TermSize { rows: 24, cols: 80 })
             .map_err(|e| crate::js_err(format!("open_terminal: pty: {e}")))?;
-        crate::state::with_term_masters(|m| m.insert(pty_id, master.resize_handle()));
+        st.term_masters
+            .borrow_mut()
+            .insert(pty_id, master.resize_handle());
         let spawn_cmd = match &argv {
             Some(argv) => crate::platform::Cmd::Argv(argv.clone()),
             None => crate::platform::Cmd::Shell(cmd.clone()),
         };
-        spawn_pty_worker(
+        crate::session_runtime::store_pending_process(
+            st.as_ref(),
             pty_id,
-            spawn_cmd,
-            cwd.clone(),
-            env.clone(),
-            term_tx,
-            rx,
-            master,
-            slave,
+            crate::session_runtime::PendingProcess {
+                ctrl_rx: rx,
+                pty: Some(crate::session_runtime::PendingPty {
+                    cwd: cwd.clone(),
+                    env: env.clone(),
+                    master,
+                    slave,
+                }),
+            },
         );
-        let owner =
-            crate::permissions::current_owner().or_else(crate::permissions::current_declared);
-        UI_REQUESTS
-            .get()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .push(UiRequest::OpenTerminal(OpenTerminalReq {
+        crate::session_runtime::push_effect_in(
+            st.as_ref(),
+            crate::session_runtime::Effect::Process(crate::session_runtime::ProcessEffect::Spawn {
+                id: pty_id,
+                cmd: crate::session_runtime::ProcessCmd::from(&spawn_cmd),
+                pty: true,
+            }),
+        );
+        let owner = crate::permissions::current_owner(crate::host::host_state(ctx))
+            .or_else(|| crate::permissions::current_declared(crate::host::host_state(ctx)));
+        crate::state::push_ui_request_in(
+            crate::host::host_state(ctx),
+            UiRequest::OpenTerminal(OpenTerminalReq {
                 view_id,
                 pty_id,
                 cmd,
@@ -810,7 +821,8 @@ pub(crate) fn js_open_terminal(
                 owner,
                 embed,
                 top,
-            }));
+            }),
+        );
         Ok(JsValue::from(view_id))
     }
 }
@@ -832,12 +844,10 @@ pub(crate) fn js_term_feed(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("term_feed: chunk must be a string"))?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::TermFeed(TermFeedReq { view_id, chunk }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::TermFeed(TermFeedReq { view_id, chunk }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -858,12 +868,10 @@ pub(crate) fn js_term_show(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("term_show: visible must be a boolean"))?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::TermShow(TermShowReq { view_id, visible }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::TermShow(TermShowReq { view_id, visible }),
+    );
     Ok(JsValue::undefined())
 }
 pub(crate) fn js_set_terminal_mode(
@@ -884,12 +892,10 @@ pub(crate) fn js_set_terminal_mode(
             "helix.set_terminal_mode: unknown mode '{mode}'"
         )));
     }
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::TermMode(TermModeReq { view_id, mode }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(context),
+        UiRequest::TermMode(TermModeReq { view_id, mode }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -902,12 +908,10 @@ pub(crate) fn js_term_clear(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(context)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::TermClear(TermClearReq { view_id }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(context),
+        UiRequest::TermClear(TermClearReq { view_id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -927,12 +931,10 @@ pub(crate) fn js_term_save(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .unwrap_or_default();
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::TermSave(TermSaveReq { view_id, path }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::TermSave(TermSaveReq { view_id, path }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -949,12 +951,10 @@ pub(crate) fn js_resize_term(
         .get(1)
         .unwrap_or(&JsValue::undefined())
         .try_js_into(context)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::TermResize(TermResizeReq { view_id, size }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(context),
+        UiRequest::TermResize(TermResizeReq { view_id, size }),
+    );
     Ok(JsValue::undefined())
 }
 /// 布局树 API：split(dir, {terminal:{cmd}} | {panel:{render,onKey}}) -> leaf_id（预分配）
@@ -1091,11 +1091,14 @@ pub(crate) fn js_open_file(
         }
         _ => (None, None, false),
     };
-    UI_REQUESTS.get().unwrap().lock().unwrap().push(if scratch {
-        UiRequest::OpenScratchFile(OpenScratchFileReq { path })
-    } else {
-        UiRequest::OpenFile(OpenFileReq { path, row, col })
-    });
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        if scratch {
+            UiRequest::OpenScratchFile(OpenScratchFileReq { path })
+        } else {
+            UiRequest::OpenFile(OpenFileReq { path, row, col })
+        },
+    );
     Ok(JsValue::undefined())
 }
 
@@ -1120,46 +1123,48 @@ pub(crate) fn js_move_panel(
             "move_panel: unknown side '{side}' (expected right|left|bottom)"
         )));
     }
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::MovePanel(MovePanelReq { id, side }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::MovePanel(MovePanelReq { id, side }),
+    );
     Ok(JsValue::undefined())
 }
 
 pub(crate) fn js_set_buffer_icon(
     _this: &JsValue,
     args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let undefined = JsValue::undefined();
     let hook = args.first().unwrap_or(&undefined);
     if !hook.is_callable() {
         return Err(crate::js_err("set_buffer_icon: expected a function"));
     }
-    crate::permissions::bind_callback(crate::permissions::CbKey::hook(
-        crate::permissions::CB_HOOK_BUFFER_ICON,
-    ));
-    crate::state::with_buffer_icon_hook_current(|h| *h = Some(hook.clone()));
+    crate::permissions::bind_callback(
+        crate::host::host_state(ctx),
+        crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_BUFFER_ICON),
+    );
+    crate::state::with_buffer_icon_hook(crate::host::host_state(ctx), |h| *h = Some(hook.clone()));
     Ok(JsValue::undefined())
 }
 
 pub(crate) fn js_set_completion_icon(
     _this: &JsValue,
     args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let undefined = JsValue::undefined();
     let hook = args.first().unwrap_or(&undefined);
     if !hook.is_callable() {
         return Err(crate::js_err("set_completion_icon: expected a function"));
     }
-    crate::permissions::bind_callback(crate::permissions::CbKey::hook(
-        crate::permissions::CB_HOOK_COMPLETION_ICON,
-    ));
-    crate::state::with_completion_icon_hook_current(|h| *h = Some(hook.clone()));
+    crate::permissions::bind_callback(
+        crate::host::host_state(ctx),
+        crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_COMPLETION_ICON),
+    );
+    *crate::host::host_state(ctx)
+        .completion_icon_hook
+        .borrow_mut() = Some(hook.clone());
     Ok(JsValue::undefined())
 }
 
@@ -1474,6 +1479,7 @@ fn parse_line_item(
 /// 把 render 回调返回值转成 Content：数组 → Lines（旧行 API）；单对象（含 type）→ Tree。
 /// 数组也是对象，数组判断在前。what 用于错误消息（如 "popup 3" / "completion row"）。
 pub(crate) fn content_from_value(
+    st: &HostState,
     value: &JsValue,
     engine: &mut Context,
     id: u64,
@@ -1507,7 +1513,7 @@ pub(crate) fn content_from_value(
                 .ok()
                 .and_then(|v| v.as_string().map(|s| s.to_std_string_escaped()));
             if ty.as_deref() == Some("draw") {
-                return crate::draw::take_armed().map(Content::Ops).ok_or_else(|| {
+                return crate::draw::take_armed_in(st).map(Content::Ops).ok_or_else(|| {
                     anyhow!(
                         "{what}: got a draw sentinel but no ops ——                          忘了 `helix.draw.done()`?(绘制必须 `return helix.draw.done()`)"
                     )
@@ -1593,8 +1599,17 @@ pub fn render_component_cached(
 ///
 /// 语义差异(有意):渲染器**存在但抛错**时,本函数仍返回 true(旧探针返回 false)。
 /// 调用方随后本就会真的渲染一次并处理 Err,所以只影响"错误路径上少省一次载荷构造"。
+pub fn has_component_render_in(st: &HostState, id: u64) -> bool {
+    crate::state::with_popups(st, |p| {
+        p.get(&id)
+            .map(|cb| cb.render.as_callable().is_some())
+            .unwrap_or(false)
+    })
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn has_component_render(id: u64) -> bool {
-    // 查询:注册表在宿主里;无宿主 ⇒ false(**不得**建宿主)
     crate::state::try_with_popups(|p| {
         p.get(&id)
             .map(|cb| cb.render.as_callable().is_some())
@@ -1610,11 +1625,9 @@ pub fn render_popup(
     height: u16,
     focus: Option<&str>,
 ) -> Result<Content> {
-    // 通道/draw 队列的惰性初始化(与旧行为一致:`render_popup` 本来就会先 `init()`)
-    crate::init();
     // 上一次 render 忘调 `done()` / 画完又返回别的内容 ⇒ 脏 op 不能跨帧
-    crate::draw::reset();
-    crate::state::with_engine(|engine| {
+    crate::draw::reset_in(st);
+    crate::state::with_engine_in(st, |engine| {
         let render = crate::state::with_popups(st, |p| p.get(&id).map(|cb| cb.render.clone()))
             .ok_or_else(|| anyhow!("popup {id} not open"))?;
         let ctx_obj = ObjectInitializer::new(engine)
@@ -1631,11 +1644,12 @@ pub fn render_popup(
             Some(f) => JsValue::from(JsString::from(f.to_string())),
             None => JsValue::null(),
         };
-        let value: JsValue =
-            crate::permissions::with_callback_owner(&crate::permissions::CbKey::popup(id), || {
-                func.call(&undefined, &[focus_arg, JsValue::from(ctx_obj)], engine)
-            })
-            .map_err(|e| anyhow!("popup {id} render failed: {e}"))?;
+        let value: JsValue = crate::permissions::with_callback_owner(
+            st,
+            &crate::permissions::CbKey::popup(id),
+            || func.call(&undefined, &[focus_arg, JsValue::from(ctx_obj)], engine),
+        )
+        .map_err(|e| anyhow!("popup {id} render failed: {e}"))?;
 
         // 脏渲染协议(插件声明式):返回**显式 `null`** = "自上次以来无变化" ⇒ 复用上次解析好的
         // Content,跳过本次转换与分配。**由插件决定何时脏**,所以不存在"宿主按输入猜测导致 UI
@@ -1651,7 +1665,7 @@ pub fn render_popup(
                     )
                 });
         }
-        let content = content_from_value(&value, engine, id, &format!("popup {id}"))?;
+        let content = content_from_value(st, &value, engine, id, &format!("popup {id}"))?;
         crate::state::with_popups(st, |p| {
             if let Some(cb) = p.get_mut(&id) {
                 cb.last = Some(content.clone());
@@ -1935,10 +1949,12 @@ fn register_node_handlers(
     // 注册期绑定属主:节点属于**这个视图的注册者**。
     // 取 popup 的绑定而不是 `current_owner()`:节点树是在 render 回调**返回之后**才解析的
     // (`content_from_value`),那时 `with_callback_owner` 的作用域已经退出 ⇒ current 是 None。
-    if let Some(owner) =
-        crate::permissions::callback_owner(&crate::permissions::CbKey::popup(view_id))
-    {
+    if let Some(owner) = crate::permissions::callback_owner(
+        crate::host::host_state(ctx),
+        &crate::permissions::CbKey::popup(view_id),
+    ) {
         crate::permissions::bind_callback_to(
+            crate::host::host_state(ctx),
             crate::permissions::CbKey::node(view_id, node_id),
             &owner,
         );
@@ -1992,8 +2008,7 @@ pub fn popup_key(
     key: &PluginKey,
     ctx: &CommandContext,
 ) -> Result<PopupKeyResult> {
-    crate::init();
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let callbacks = crate::state::with_popups(st, |p| p.get(&id).cloned())
             .ok_or_else(|| anyhow!("popup {id} not open"))?;
         // ── B 阶段：**先问作用域，再调 JS** ──
@@ -2045,11 +2060,12 @@ pub fn popup_key(
             .build();
         let doc = doc_to_js(ctx, engine).map_err(|e| anyhow!("failed to build popup doc: {e}"))?;
         let undefined = JsValue::undefined();
-        let value: JsValue =
-            crate::permissions::with_callback_owner(&crate::permissions::CbKey::popup(id), || {
-                func.call(&undefined, &[JsValue::from(key_obj), doc], engine)
-            })
-            .map_err(|e| anyhow!("popup {id} onKey failed: {e}"))?;
+        let value: JsValue = crate::permissions::with_callback_owner(
+            st,
+            &crate::permissions::CbKey::popup(id),
+            || func.call(&undefined, &[JsValue::from(key_obj), doc], engine),
+        )
+        .map_err(|e| anyhow!("popup {id} onKey failed: {e}"))?;
         let s: Option<String> = value.try_js_into(engine).ok();
         Ok(match s.as_deref() {
             Some("close") => PopupKeyResult::Close,
@@ -2068,15 +2084,17 @@ pub fn popup_key_scope_in(st: &crate::host::HostState, id: u64) -> Option<String
     crate::state::with_popups(st, |p| p.get(&id).and_then(|cb| cb.key_scope.clone()))
 }
 
-/// 同上，走"当前宿主"解析（无宿主 ⇒ `None`，不为了回答问题而建宿主）。
+/// 同上，走"当前宿主"解析（测试用；无宿主 ⇒ `None`，不为了回答问题而建宿主）。
+#[cfg(test)]
 pub fn popup_key_scope(id: u64) -> Option<String> {
     crate::host::try_with_host_ref(|h| popup_key_scope_in(h.state(), id)).flatten()
 }
 
 /// 面板是否注册了 onKey 回调。helix-term 侧据此决定是否把按键交给 popup_key：
 /// 无 onKey 的面板缺省全 Ignore（事件穿透），不调 popup_key（其缺省 Esc→Close 语义不适用于面板）。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn panel_has_onkey(id: u64) -> bool {
-    crate::init();
     crate::state::with_popups_current(|p| p.get(&id).map(|cb| cb.on_key.is_some()).unwrap_or(false))
 }
 
@@ -2096,23 +2114,28 @@ pub fn popup_exists_in(st: &crate::host::HostState, id: u64) -> bool {
     crate::state::with_popups(st, |p| p.contains_key(&id))
 }
 
+/// Whether a panel with this id is still registered on this host.
+pub fn panel_exists_in(st: &crate::host::HostState, id: u64) -> bool {
+    crate::state::with_open_panels(st, |panels| panels.contains(&id))
+}
+
 /// 面板/弹窗是否在 JS 注册表（存在但无 onKey 与完全丢失区分：僵尸面板检测用）
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn popup_exists(id: u64) -> bool {
-    // 查询:同上,无宿主 ⇒ false
     crate::state::try_with_popups(|p| p.contains_key(&id)).unwrap_or(false)
 }
 
-/// 关闭弹窗：触发 onClose 并移除注册表项。幂等（已关闭返回 Ok）。
-pub fn close_popup(id: u64) -> Result<()> {
-    crate::init();
-    crate::input::clear_popup_inputs(id);
-    crate::state::with_engine(|engine| {
-        let callbacks = crate::state::with_popups_current(|p| p.remove(&id));
+/// 显式会话版本：关闭弹窗。
+pub fn close_popup_in(st: &crate::host::HostState, id: u64) -> Result<()> {
+    crate::input::clear_popup_inputs_in(st, id);
+    crate::state::with_engine_in(st, |engine| {
+        let callbacks = crate::state::with_popups(st, |p| p.remove(&id));
         let Some(callbacks) = callbacks else {
             return Ok(());
         };
         // 注册表项没了 ⇒ 属主绑定也该没(避免 id 复用带错属主)
-        crate::permissions::forget_callback(&crate::permissions::CbKey::popup(id));
+        crate::permissions::forget_callback(st, &crate::permissions::CbKey::popup(id));
         if let Some(on_close) = callbacks.on_close {
             let func = on_close
                 .as_callable()
@@ -2120,6 +2143,7 @@ pub fn close_popup(id: u64) -> Result<()> {
                 .ok_or_else(|| anyhow!("popup {id} onClose is not a function"))?;
             let undefined = JsValue::undefined();
             let _: JsValue = crate::permissions::with_callback_owner(
+                st,
                 &crate::permissions::CbKey::popup(id),
                 || func.call(&undefined, &[], engine),
             )
@@ -2129,32 +2153,39 @@ pub fn close_popup(id: u64) -> Result<()> {
     })
 }
 
-/// 面板状态清理（僵尸自愈等 Rust 侧路径）：清 JS 注册表 + OPEN_PANELS 列表
-pub fn close_panel_state(id: u64) {
-    let _ = close_popup(id);
-    crate::state::with_open_panels_current(|p| p.retain(|x| *x != id));
-    // L3 过渡:Rust 侧入口(无 ctx)⇒ 一次性取态
-    crate::host::with_state_or_init(|st| {
-        if crate::state::last_panel_id(st) == Some(id) {
-            crate::state::set_last_panel_id(st, None);
-        }
-    });
+/// 旧隐式入口（测试用）：关闭弹窗。
+#[cfg(test)]
+pub fn close_popup(id: u64) -> Result<()> {
+    crate::host::with_host_ref_or_init(|h| close_popup_in(h.state(), id))
 }
 
-/// 入队关闭最近一次 open_panel 的面板（:panel-close 用）；无面板时 Err
-pub fn close_last_panel() -> Result<()> {
-    crate::init();
-    crate::host::with_state_or_init(|st| {
-        let id = crate::state::last_panel_id(st).ok_or_else(|| anyhow!("no panel open"))?;
+/// 显式会话版本：面板状态清理。
+pub fn close_panel_state_in(st: &crate::host::HostState, id: u64) {
+    let _ = close_popup_in(st, id);
+    crate::state::with_open_panels(st, |p| p.retain(|x| *x != id));
+    if crate::state::last_panel_id(st) == Some(id) {
         crate::state::set_last_panel_id(st, None);
-        UI_REQUESTS
-            .get()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .push(UiRequest::ClosePanel(ClosePanelReq { id }));
-        Ok(())
-    })
+    }
+}
+
+/// 旧隐式入口（测试用）：面板状态清理。
+#[cfg(test)]
+pub fn close_panel_state(id: u64) {
+    crate::host::with_host_ref_or_init(|h| close_panel_state_in(h.state(), id));
+}
+
+/// 显式会话版本：入队关闭最近一次 open_panel 的面板。
+pub fn close_last_panel_in(st: &crate::host::HostState) -> Result<()> {
+    let id = crate::state::last_panel_id(st).ok_or_else(|| anyhow!("no panel open"))?;
+    crate::state::set_last_panel_id(st, None);
+    crate::state::push_ui_request_in(st, UiRequest::ClosePanel(ClosePanelReq { id }));
+    Ok(())
+}
+
+/// 旧隐式入口（测试用）：入队关闭最近一次 open_panel 的面板。
+#[cfg(test)]
+pub fn close_last_panel() -> Result<()> {
+    crate::host::with_host_ref_or_init(|h| close_last_panel_in(h.state()))
 }
 
 pub(crate) fn js_set_statusline(
@@ -2201,9 +2232,10 @@ pub(crate) fn js_set_statusline(
         crate::state::set_statusline_replace(crate::host::host_state(context), false);
     } else if arg.as_callable().is_some() {
         // 注册期绑定属主(状态栏钩子在每帧路径上跑,属主必须是注册它的插件)
-        crate::permissions::bind_callback(crate::permissions::CbKey::hook(
-            crate::permissions::CB_HOOK_STATUSLINE,
-        ));
+        crate::permissions::bind_callback(
+            crate::host::host_state(context),
+            crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_STATUSLINE),
+        );
         with_statusline_hook(crate::host::host_state(context), |h| *h = Some(arg));
         crate::state::set_statusline_replace(crate::host::host_state(context), replace);
     } else {
@@ -2255,10 +2287,10 @@ pub(crate) fn js_register_statusline_segment(
     let key = crate::permissions::CbKey::statusline_segment(&name);
     if f.is_null_or_undefined() {
         crate::state::with_statusline_segments(st, |m| m.remove(&name));
-        crate::permissions::forget_callback(&key);
+        crate::permissions::forget_callback(crate::host::host_state(context), &key);
     } else if f.as_callable().is_some() {
         // 注册期绑定属主:段函数在**每帧**路径上跑,卸载时按属主回收(同 `set_statusline`)
-        crate::permissions::bind_callback(key);
+        crate::permissions::bind_callback(crate::host::host_state(context), key);
         crate::state::with_statusline_segments(st, |m| {
             m.insert(name, f);
         });
@@ -2300,7 +2332,9 @@ pub(crate) fn js_statusline_segment(
     };
     let ctx_obj = args.get(1).cloned().unwrap_or(JsValue::undefined());
     // 段的属主作用域:段里再注册的回调(如 `helix.on`)绑到**注册方**,不是渲染方
+    let host_state = crate::host::host_state_rc(context);
     let value = crate::permissions::with_callback_owner(
+        host_state.as_ref(),
         &crate::permissions::CbKey::statusline_segment(&name),
         || func.call(&JsValue::undefined(), &[ctx_obj], context),
     );
@@ -2321,17 +2355,18 @@ pub(crate) fn js_statusline_segment(
 pub(crate) fn js_set_keymap_hint(
     _this: &JsValue,
     args: &[JsValue],
-    _context: &mut Context,
+    context: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let arg = args.first().cloned().unwrap_or(JsValue::null());
     if !arg.is_null() {
-        crate::permissions::bind_callback(crate::permissions::CbKey::hook(
-            crate::permissions::CB_HOOK_KEYMAP_HINT,
-        ));
+        crate::permissions::bind_callback(
+            crate::host::host_state(context),
+            crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_KEYMAP_HINT),
+        );
     }
-    crate::state::with_keymap_hint_hook_current(|h| {
-        *h = if arg.is_null() { None } else { Some(arg) }
-    });
+    *crate::host::host_state(context)
+        .keymap_hint_hook
+        .borrow_mut() = if arg.is_null() { None } else { Some(arg) };
     Ok(JsValue::undefined())
 }
 
@@ -2388,7 +2423,11 @@ fn hint_entry_object(entry: &KeymapHintEntry, engine: &mut boa_engine::Context) 
 }
 
 /// 兼容旧入口：只有 keys/doc。
-pub fn keymap_hint(title: &str, entries: &[(String, String)]) -> Option<KeymapHint> {
+pub fn keymap_hint_in(
+    st: &crate::host::HostState,
+    title: &str,
+    entries: &[(String, String)],
+) -> Option<KeymapHint> {
     let entries: Vec<KeymapHintEntry> = entries
         .iter()
         .map(|(keys, doc)| KeymapHintEntry {
@@ -2399,25 +2438,26 @@ pub fn keymap_hint(title: &str, entries: &[(String, String)]) -> Option<KeymapHi
             kind: "command",
         })
         .collect();
-    keymap_hint_ctx(title, None, None, &entries)
+    keymap_hint_ctx_in(st, title, None, None, &entries)
 }
 
-/// keymap 前缀提示:调用注册回调。
-/// 回调返回字符串 → 默认位置;对象 `{text, position}` → 指定位置;
-/// 对象 `{hide: true}` → [`KeymapHint::Hide`];null/无回调/抛错 → None(用内置 Info)。
-pub fn keymap_hint_ctx(
+/// 旧隐式入口（测试用）：只有 keys/doc。
+#[cfg(test)]
+pub fn keymap_hint(title: &str, entries: &[(String, String)]) -> Option<KeymapHint> {
+    crate::host::try_with_host_ref(|h| keymap_hint_in(h.state(), title, entries)).flatten()
+}
+
+/// 显式宿主：keymap 前缀提示。
+pub fn keymap_hint_ctx_in(
+    st: &crate::host::HostState,
     title: &str,
     mode: Option<&str>,
     prefix: Option<&str>,
     entries: &[KeymapHintEntry],
 ) -> Option<KeymapHint> {
-    // 查询:无宿主 ⇒ 没有 JS 提示 ⇒ None(**不得**为回答它而建宿主)
-    if !crate::host::engine_exists() {
-        return None;
-    }
-    let hook = crate::state::try_with_keymap_hint_hook(|h| h.clone())??;
+    let hook = crate::state::with_keymap_hint_hook(st, |h| h.clone())?;
     let func = hook.as_callable().and_then(JsFunction::from_object)?;
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let undefined = JsValue::undefined();
         let entries_arr = JsArray::new(engine).expect("JsArray::new");
         for entry in entries {
@@ -2450,6 +2490,7 @@ pub fn keymap_hint_ctx(
             )
             .build();
         let Ok(ret) = crate::permissions::with_callback_owner(
+            st,
             &crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_KEYMAP_HINT),
             || func.call(&undefined, &[JsValue::from(ctx_obj)], engine),
         ) else {
@@ -2490,14 +2531,32 @@ pub fn keymap_hint_ctx(
     })
 }
 
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn keymap_hint_ctx(
+    title: &str,
+    mode: Option<&str>,
+    prefix: Option<&str>,
+    entries: &[KeymapHintEntry],
+) -> Option<KeymapHint> {
+    crate::host::with_host_ref_or_init(|h| {
+        keymap_hint_ctx_in(h.state(), title, mode, prefix, entries)
+    })
+}
+
+/// Whether a statusline hook is currently registered on this host (no evaluation).
+pub fn statusline_hook_registered_in(st: &HostState) -> bool {
+    crate::state::with_statusline_hook(st, |hook| hook.is_some())
+}
+
 pub fn statusline_parts(st: &HostState, ctx: &StatuslineCtx) -> Option<Vec<StatuslinePart>> {
-    crate::init();
     let hook = crate::state::with_statusline_hook(st, |h| h.clone())?;
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let func = hook.as_callable().and_then(JsFunction::from_object)?;
         let ctx_obj = statusline_ctx_object(ctx, engine);
         let undefined = JsValue::undefined();
         let value: JsValue = crate::permissions::with_callback_owner(
+            st,
             &crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_STATUSLINE),
             || func.call(&undefined, &[JsValue::from(ctx_obj)], engine),
         )
@@ -2730,21 +2789,18 @@ pub(crate) fn js_term_close(
             "helix.term_close: view_id must be a non-negative integer",
         ));
     }
-    crate::state::UI_REQUESTS
-        .get()
-        .expect("UI_REQUESTS initialized")
-        .lock()
-        .expect("ui requests lock")
-        .push(crate::types::UiRequest::TermClose(TermCloseReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(_ctx),
+        crate::types::UiRequest::TermClose(TermCloseReq {
             view_id: view_id as u64,
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
 /// 调 bufferline 图标钩子；未注册 / 返回 null / 报错 → None。
 pub fn bufferline_icon(st: &HostState, path: Option<&str>) -> Option<String> {
-    crate::init();
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let hook = crate::state::with_buffer_icon_hook(st, |h| h.clone());
         let hook = hook?;
         let func = hook.as_callable().and_then(JsFunction::from_object)?;
@@ -2754,6 +2810,7 @@ pub fn bufferline_icon(st: &HostState, path: Option<&str>) -> Option<String> {
         };
         let undefined = JsValue::undefined();
         let value: JsValue = crate::permissions::with_callback_owner(
+            st,
             &crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_BUFFER_ICON),
             || func.call(&undefined, &[arg], engine),
         )
@@ -2762,19 +2819,18 @@ pub fn bufferline_icon(st: &HostState, path: Option<&str>) -> Option<String> {
     })
 }
 
-/// 调补全 kind 图标钩子；kind 0(非 LSP/未知)短路返回 None；未注册 / 返回空 / 非字符串 / 抛错 → None。
-pub fn completion_kind_icon(kind: u8) -> Option<String> {
+/// 显式宿主：调补全 kind 图标钩子；kind 0 短路返回 None；未注册/抛错 → None。
+pub fn completion_kind_icon_in(st: &crate::host::HostState, kind: u8) -> Option<String> {
     if kind == 0 {
         return None;
     }
-    crate::init();
-    crate::state::with_engine(|engine| {
-        let hook = crate::state::with_completion_icon_hook_current(|h| h.clone());
-        let hook = hook?;
+    let hook = crate::state::with_completion_icon_hook(st, |h| h.clone())?;
+    crate::state::with_engine_in(st, |engine| {
         let func = hook.as_callable().and_then(JsFunction::from_object)?;
         let arg = JsValue::from(kind);
         let undefined = JsValue::undefined();
         let value: JsValue = crate::permissions::with_callback_owner(
+            st,
             &crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_COMPLETION_ICON),
             || func.call(&undefined, &[arg], engine),
         )
@@ -2788,28 +2844,43 @@ pub fn completion_kind_icon(kind: u8) -> Option<String> {
     })
 }
 
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn completion_kind_icon(kind: u8) -> Option<String> {
+    if kind == 0 {
+        return None;
+    }
+    crate::init();
+    crate::host::with_host_ref(|h| completion_kind_icon_in(h.state(), kind))
+}
+
 /// 补全行渲染钩子注册：helix.set_completion_render(fn)。
 pub(crate) fn js_set_completion_render(
     _this: &JsValue,
     args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let undefined = JsValue::undefined();
     let hook = args.first().unwrap_or(&undefined);
     if !hook.is_callable() {
         return Err(crate::js_err("set_completion_render: expected a function"));
     }
-    crate::permissions::bind_callback(crate::permissions::CbKey::hook(
-        crate::permissions::CB_HOOK_COMPLETION_RENDER,
-    ));
-    crate::state::with_completion_render_hook_current(|h| *h = Some(hook.clone()));
+    crate::permissions::bind_callback(
+        crate::host::host_state(ctx),
+        crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_COMPLETION_RENDER),
+    );
+    *crate::host::host_state(ctx)
+        .completion_render_hook
+        .borrow_mut() = Some(hook.clone());
     Ok(JsValue::undefined())
 }
 
 /// 调用补全行渲染钩子；未注册 / 抛错 / 返回不可用内容 → Err（调用方回退原生两列）。
 /// ctx 对象：{ label, kind, kindNum, provider, detail, deprecated, matchIndices }。
 /// 返回 Content：数组 → Lines；对象含 type → Tree（与 render_popup 同语义）。
-pub fn render_completion_row(
+#[allow(clippy::too_many_arguments)]
+pub fn render_completion_row_in(
+    st: &crate::host::HostState,
     label: &str,
     kind: &str,
     kind_num: u8,
@@ -2818,10 +2889,9 @@ pub fn render_completion_row(
     deprecated: bool,
     match_indices: &[u32],
 ) -> Result<Content> {
-    crate::init();
-    let hook = crate::state::with_completion_render_hook_current(|h| h.clone());
-    let hook = hook.ok_or_else(|| anyhow!("completion render hook not registered"))?;
-    crate::state::with_engine(|engine| {
+    let hook = crate::state::with_completion_render_hook(st, |h| h.clone())
+        .ok_or_else(|| anyhow!("completion render hook not registered"))?;
+    crate::state::with_engine_in(st, |engine| {
         let func = hook
             .as_callable()
             .and_then(JsFunction::from_object)
@@ -2874,12 +2944,39 @@ pub fn render_completion_row(
             .build();
         let undefined = JsValue::undefined();
         let value: JsValue = crate::permissions::with_callback_owner(
+            st,
             &crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_COMPLETION_RENDER),
             || func.call(&undefined, &[JsValue::from(ctx_obj)], engine),
         )
         .map_err(|e| anyhow!("completion render hook failed: {e}"))?;
         // 补全行不做节点交互:解析组件树时节点处理器注册到 id 0 空间(无实际交互,content_to_row 也只消费 Lines)
-        content_from_value(&value, engine, 0, "completion row")
+        content_from_value(st, &value, engine, 0, "completion row")
+    })
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn render_completion_row(
+    label: &str,
+    kind: &str,
+    kind_num: u8,
+    provider: &str,
+    detail: Option<&str>,
+    deprecated: bool,
+    match_indices: &[u32],
+) -> Result<Content> {
+    crate::init();
+    crate::host::with_host_ref(|h| {
+        render_completion_row_in(
+            h.state(),
+            label,
+            kind,
+            kind_num,
+            provider,
+            detail,
+            deprecated,
+            match_indices,
+        )
     })
 }
 

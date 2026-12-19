@@ -22,7 +22,7 @@ fn build(jump: FoldJump) -> anyhow::Result<Application> {
 
 /// 当前文档的折叠数量与头行隐藏行数。
 fn folds(app: &Application) -> (usize, Vec<usize>) {
-    let doc = app.editor.documents().next().expect("有文档");
+    let doc = app.session.editor.documents().next().expect("有文档");
     let text = doc.text().slice(..);
     (
         doc.folds.len(),
@@ -35,7 +35,7 @@ fn folds(app: &Application) -> (usize, Vec<usize>) {
 }
 
 fn cursor_char(app: &Application) -> usize {
-    let (view, doc) = helix_view::current_ref!(app.editor);
+    let (view, doc) = helix_view::current_ref!(app.session.editor);
     doc.selection(view.id)
         .primary()
         .cursor(doc.text().slice(..))
@@ -104,7 +104,7 @@ async fn jump_skip_leaves_the_fold_closed() -> anyhow::Result<()> {
 
     pump(&mut app, "j").await?;
     assert_eq!(folds(&app), (1, vec![2]), "折叠保持关着");
-    let doc = app.editor.documents().next().unwrap();
+    let doc = app.session.editor.documents().next().unwrap();
     let text = doc.text().slice(..);
     let fold = doc.folds.all()[0];
     assert_eq!(cursor_char(&app), fold.end, "光标被送到块后那一行");
@@ -136,7 +136,7 @@ async fn tree_sitter_folds_whole_function() -> anyhow::Result<()> {
         "(function_item) 连同 `}}` 一起折（3 行正文）"
     );
 
-    let doc = app.editor.documents().next().unwrap();
+    let doc = app.session.editor.documents().next().unwrap();
     let text = doc.text().slice(..);
     let fold = doc.folds.all()[0];
     assert_eq!(text.char_to_line(fold.start), 0, "头行是函数第一行");
@@ -194,6 +194,7 @@ async fn lsp_folding_ranges_are_used() -> anyhow::Result<()> {
     let mut arrived = false;
     for _ in 0..100 {
         if app
+            .session
             .editor
             .documents()
             .any(|doc| !doc.lsp_fold_ranges.is_empty())

@@ -60,7 +60,7 @@ async fn focusable_panel_tab_focuses_first_node() -> anyhow::Result<()> {
             (
                 Some(":fp-report<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "focus:none count:1", "status: {status:?}");
                 }),
             ),
@@ -70,7 +70,7 @@ async fn focusable_panel_tab_focuses_first_node() -> anyhow::Result<()> {
             (
                 Some("x"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "focus:b1 count:1",
@@ -105,7 +105,7 @@ async fn focusable_panel_button_enter_triggers_onpress() -> anyhow::Result<()> {
             (
                 Some("<tab><ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "PRESSED",
@@ -140,7 +140,7 @@ async fn focusable_panel_input_insert() -> anyhow::Result<()> {
             (
                 Some("<tab><tab>a"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "chg:a",
@@ -177,7 +177,7 @@ async fn focusable_panel_esc_cancels_focus() -> anyhow::Result<()> {
             (
                 Some("<esc>:fp-report<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "focus:none count:1",
@@ -191,7 +191,7 @@ async fn focusable_panel_esc_cancels_focus() -> anyhow::Result<()> {
             (
                 Some("x:fp-report<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "focus:none count:3",
@@ -241,7 +241,7 @@ async fn non_focusable_panel_tab_still_onkey() -> anyhow::Result<()> {
             (
                 Some("<tab>:nf-report<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "tabs:1",
@@ -278,7 +278,7 @@ async fn focusable_panel_focus_reset_on_node_change() -> anyhow::Result<()> {
             (
                 Some("h"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "hidden", "status: {status:?}");
                 }),
             ),
@@ -287,7 +287,7 @@ async fn focusable_panel_focus_reset_on_node_change() -> anyhow::Result<()> {
             (
                 Some("<ret>:fp-report<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "focus:none count:2",
@@ -299,7 +299,7 @@ async fn focusable_panel_focus_reset_on_node_change() -> anyhow::Result<()> {
             (
                 Some("<tab>x"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "focus:b1 count:2",
@@ -338,7 +338,7 @@ async fn focusable_panel_shift_tab_moves_focus_backwards() -> anyhow::Result<()>
             (
                 Some("x"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     // count 仍是 0：焦点在节点时按键直达节点 onKey，不经过面板级 onKey
                     assert_eq!(
                         status.as_ref(),
@@ -387,7 +387,7 @@ helix.register_command("pt-report", () => helix.echo("tab:" + tab + " stab:" + s
             (
                 Some("<S-tab>:pt-report<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "tab:0 stab:1",

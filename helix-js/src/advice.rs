@@ -161,10 +161,10 @@ pub fn summary(st: &HostState) -> Vec<(String, String, Option<String>)> {
     out
 }
 
-fn report_error(name: &str, phase: &str, msg: &str) {
+fn report_error(st: &HostState, name: &str, phase: &str, msg: &str) {
     let text = format!("advice {phase} '{name}' failed: {msg}");
-    crate::log::error(name, &text);
-    crate::host::push_message(text);
+    crate::log::error_in(st, name, &text);
+    crate::host::push_message_in(st, text);
 }
 
 fn call_with_ctx(
@@ -201,11 +201,11 @@ pub fn run_before(st: &HostState, name: &str, ctx: &CommandContext) {
             .unwrap_or_default()
     };
     for (owner, func) in handlers {
-        let prev = crate::permissions::set_current_owner(owner.as_deref());
-        let res = crate::host::with_engine(|engine| call_with_ctx(&func, ctx, &[], engine));
-        crate::permissions::restore_owner(prev);
+        let prev = crate::permissions::set_current_owner(st, owner.as_deref());
+        let res = crate::host::with_engine_in(st, |engine| call_with_ctx(&func, ctx, &[], engine));
+        crate::permissions::restore_owner(st, prev);
         if let Err(e) = res {
-            report_error(name, "before", &e);
+            report_error(st, name, "before", &e);
         }
     }
 }
@@ -226,12 +226,13 @@ pub fn run_after(st: &HostState, name: &str, ctx: &CommandContext, ok: bool) {
     };
     let flag = JsValue::from(ok);
     for (owner, func) in handlers {
-        let prev = crate::permissions::set_current_owner(owner.as_deref());
-        let res =
-            crate::host::with_engine(|engine| call_with_ctx(&func, ctx, &[flag.clone()], engine));
-        crate::permissions::restore_owner(prev);
+        let prev = crate::permissions::set_current_owner(st, owner.as_deref());
+        let res = crate::host::with_engine_in(st, |engine| {
+            call_with_ctx(&func, ctx, std::slice::from_ref(&flag), engine)
+        });
+        crate::permissions::restore_owner(st, prev);
         if let Err(e) = res {
-            report_error(name, "after", &e);
+            report_error(st, name, "after", &e);
         }
     }
 }
@@ -247,8 +248,8 @@ pub fn run_override(st: &HostState, name: &str, ctx: &CommandContext, args: Opti
     };
     let Some((owner, func)) = entry else { return };
 
-    let prev = crate::permissions::set_current_owner(owner.as_deref());
-    let res = crate::host::with_engine(|engine| {
+    let prev = crate::permissions::set_current_owner(st, owner.as_deref());
+    let res = crate::host::with_engine_in(st, |engine| {
         let run_original = NativeFunction::from_copy_closure_with_captures(
             |_this: &JsValue,
              _args: &[JsValue],
@@ -275,9 +276,9 @@ pub fn run_override(st: &HostState, name: &str, ctx: &CommandContext, args: Opti
         let run_original = FunctionObjectBuilder::new(engine.realm(), run_original).build();
         call_with_ctx(&func, ctx, &[run_original.into()], engine)
     });
-    crate::permissions::restore_owner(prev);
+    crate::permissions::restore_owner(st, prev);
     if let Err(e) = res {
-        report_error(name, "override", &e);
+        report_error(st, name, "override", &e);
     }
 }
 
@@ -322,7 +323,7 @@ pub(crate) fn js_command_advise(
         }
     }
     let st = crate::host::host_state(ctx);
-    let owner = crate::permissions::current_owner();
+    let owner = crate::permissions::current_owner(crate::host::host_state(ctx));
     let id = add_handler(st, &name, owner, before, after);
     Ok(JsValue::from(id))
 }
@@ -364,7 +365,7 @@ pub(crate) fn js_command_override_native(
         ));
     }
     let st = crate::host::host_state(ctx);
-    let owner = crate::permissions::current_owner();
+    let owner = crate::permissions::current_owner(crate::host::host_state(ctx));
     let id = add_override(st, &name, owner, func)
         .map_err(|e| crate::js_err(format!("helix.command.override_native: {e}")))?;
     Ok(JsValue::from(id))

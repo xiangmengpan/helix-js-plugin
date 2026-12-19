@@ -42,6 +42,7 @@ helix.define_config("statusline", {
     type: "array",
     items: "number",
     default: [1, 3, 2],
+    startup: true,
     doc: "左/中/右 宽度比例;**注册时读取**,改后需 :plugin-reload(其余键即时生效)",
   },
 });

@@ -77,6 +77,15 @@ Contributors using MacOS might encounter `Too many open files (os error 24)`
 failures while running integration tests. This can be resolved by increasing
 the default value (e.g. to `10240` from `256`) by running `ulimit -n 10240`.
 
+## Global editor state
+
+`helix-view`, `helix-term`, and `helix-js` must not add new process-wide editor state (`OnceLock`,
+`LazyLock`, `thread_local!`, `static mut`, static mutex/once cells, or live-host pointers such as
+`ACTIVE`). New state belongs in an explicit session/context or a service handle that is passed through
+calls. `contrib/ci/check_global_state.sh` checks per-file counts against
+`contrib/ci/global_state_baseline.txt` and fails when a count grows or a new file introduces matches;
+refresh the baseline only when removing or moving existing state, with the reason in the PR.
+
 ## Minimum Stable Rust Version (MSRV) Policy
 
 Helix keeps an intentionally low MSRV for the sake of easy building and packaging

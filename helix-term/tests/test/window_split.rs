@@ -29,13 +29,13 @@ async fn vsplit_creates_controllable_same_doc_leaf() -> anyhow::Result<()> {
     );
 
     // 2) 同 doc:文档数不增(仍是同一份 a.txt)
-    let doc_count = app.editor.documents.len();
+    let doc_count = app.session.editor.documents.len();
     assert_eq!(doc_count, 1, "同 doc 双视图不新增文档: {doc_count}");
 
     // 3) 新叶可编辑(window mode 聚焦右叶 → 输入 → 命中同一 doc)
     pump(&mut app, "<C-p>l<esc>").await?; // 模式内聚焦右侧新叶,退出模式
     pump(&mut app, "iXXX<esc>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "XXXAAA\n",
@@ -48,7 +48,7 @@ async fn vsplit_creates_controllable_same_doc_leaf() -> anyhow::Result<()> {
     // 映射到插入文本之后,故 YYY 落在 XXX 后。
     pump(&mut app, "<C-p>h<esc>").await?;
     pump(&mut app, "iYYY<esc>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "XXXYYYAAA\n",
@@ -61,10 +61,10 @@ async fn vsplit_creates_controllable_same_doc_leaf() -> anyhow::Result<()> {
     pump(&mut app, "<C-p>lq<esc>").await?;
     let types = app.compositor.layout_tree().leaf_types();
     assert_eq!(types.len(), 1, "q 关闭 BufferLeaf 后回单叶: {types:?}");
-    assert_eq!(app.editor.documents.len(), 1, "关闭一叶不关文档");
+    assert_eq!(app.session.editor.documents.len(), 1, "关闭一叶不关文档");
     // 关闭后编辑仍命中该 doc(leaf0)
     pump(&mut app, "izzz<esc>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "XXXYYYzzzAAA\n",
@@ -88,7 +88,7 @@ async fn hsplit_creates_same_doc_leaf_below() -> anyhow::Result<()> {
         types.contains(&"BufferLeaf"),
         "新叶类型为 BufferLeaf: {types:?}"
     );
-    assert_eq!(app.editor.documents.len(), 1, "同 doc 不新增文档");
+    assert_eq!(app.session.editor.documents.len(), 1, "同 doc 不新增文档");
     Ok(())
 }
 
@@ -104,10 +104,10 @@ async fn vsplit_path_opens_file_in_new_leaf() -> anyhow::Result<()> {
     pump(&mut app, &format!(":vsplit {}<ret>", b.display())).await?;
     let types = app.compositor.layout_tree().leaf_types();
     assert_eq!(types.len(), 2, "vsplit path 应 2 叶: {types:?}");
-    assert_eq!(app.editor.documents.len(), 2, "a+b 两个 doc");
+    assert_eq!(app.session.editor.documents.len(), 2, "a+b 两个 doc");
     // 新叶活动且显示 b → 输入命中 b
     pump(&mut app, "iXXX<esc>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "XXXBBB\n",
@@ -127,10 +127,10 @@ async fn vsplit_new_creates_scratch_leaf() -> anyhow::Result<()> {
     pump(&mut app, ":vsplit-new<ret>").await?;
     let types = app.compositor.layout_tree().leaf_types();
     assert_eq!(types.len(), 2, "vsplit-new 应 2 叶: {types:?}");
-    assert_eq!(app.editor.documents.len(), 2, "scratch doc + a");
+    assert_eq!(app.session.editor.documents.len(), 2, "scratch doc + a");
     // scratch 叶活动,空文档可输入
     pump(&mut app, "ix<esc>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     // 行尾是 `LineEndingConfig::Native` ⇒ Windows 上是 CRLF（那是**设计**，不是 bug）
     let nl = if cfg!(windows) { "\r\n" } else { "\n" };
     assert_eq!(
@@ -153,7 +153,7 @@ async fn orphan_views_adopted_into_leaves() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().with_file(a, None).build()?;
     // 造一个"遗留"第二 view(直接 core tree.split,模拟旧模型/启动路径)
     {
-        let e = &mut app.editor;
+        let e = &mut app.session.editor;
         let doc_id = e.tree.get(e.tree.focus).doc;
         let view = helix_view::view::View::new(doc_id, e.config().gutters.clone());
         e.tree.split(view, helix_view::tree::Layout::Vertical);
@@ -162,7 +162,8 @@ async fn orphan_views_adopted_into_leaves() -> anyhow::Result<()> {
     let types = app.compositor.layout_tree().leaf_types();
     assert_eq!(types.len(), 1, "迁移前仍单叶(旧双 view 在叶内): {types:?}");
     // 收编
-    app.compositor.adopt_orphan_views(&mut app.editor, None);
+    app.compositor
+        .adopt_orphan_views(&mut app.session.editor, None);
     let types = app.compositor.layout_tree().leaf_types();
     assert_eq!(types.len(), 2, "迁移后 2 叶: {types:?}");
     assert!(
@@ -170,7 +171,7 @@ async fn orphan_views_adopted_into_leaves() -> anyhow::Result<()> {
         "第二 view 进 BufferLeaf: {types:?}"
     );
     // 双叶均可编辑且同 doc 不重复
-    assert_eq!(app.editor.documents.len(), 1, "同一 doc");
+    assert_eq!(app.session.editor.documents.len(), 1, "同一 doc");
     Ok(())
 }
 
@@ -191,7 +192,7 @@ async fn split_close_stress_no_panic() -> anyhow::Result<()> {
         let _ = i;
     }
     pump(&mut app, "gg<esc>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert!(!doc.text().to_string().is_empty());
     Ok(())
 }
@@ -206,21 +207,21 @@ async fn closing_scratch_leaf_drops_orphan_scratch_doc() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().with_file(a, None).build()?;
     // C-p n 新建空 scratch 分屏 → 2 docs
     pump(&mut app, "<C-p>n<esc>").await?;
-    assert_eq!(app.editor.documents.len(), 2, "scratch + a.txt");
+    assert_eq!(app.session.editor.documents.len(), 2, "scratch + a.txt");
     // 关闭承载空 scratch 的叶(BufferLeaf 活动)→ scratch 文档应随之销毁(无其他 view 引用)
     pump(&mut app, "<C-p>q<esc>").await?;
     assert_eq!(
-        app.editor.documents.len(),
+        app.session.editor.documents.len(),
         1,
         "空 scratch 失去最后 view 应销毁,不残留 ghost buffer"
     );
     // 有内容/有路径的文档不受影响:再开一个写内容的 scratch,关闭后保留
     pump(&mut app, "<C-p>n<esc>").await?;
     pump(&mut app, "idata<esc>").await?; // scratch 写内容 → modified
-    assert_eq!(app.editor.documents.len(), 2);
+    assert_eq!(app.session.editor.documents.len(), 2);
     pump(&mut app, "<C-p>q<esc>").await?;
     assert_eq!(
-        app.editor.documents.len(),
+        app.session.editor.documents.len(),
         2,
         "已修改的 scratch 关闭后文档保留(不丢数据)"
     );
@@ -233,7 +234,7 @@ fn render_rows_probe(app: &mut Application) -> Vec<String> {
     let mut buf = tui::buffer::Buffer::empty(area);
     let mut jobs = Jobs::new();
     let mut cx = helix_term::compositor::Context {
-        editor: &mut app.editor,
+        editor: &mut app.session.editor,
         scroll: None,
         jobs: &mut jobs,
         js: None,
@@ -277,7 +278,7 @@ async fn bufferline_clamped_to_editor_leaf() -> anyhow::Result<()> {
     let mut buf = tui::buffer::Buffer::empty(area);
     let mut jobs = Jobs::new();
     let mut cx = helix_term::compositor::Context {
-        editor: &mut app.editor,
+        editor: &mut app.session.editor,
         scroll: None,
         jobs: &mut jobs,
         js: None,

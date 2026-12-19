@@ -47,7 +47,7 @@ pub struct PickerRenderState {
 pub(crate) fn js_set_picker_render(
     _this: &JsValue,
     args: &[JsValue],
-    _context: &mut Context,
+    context: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let arg = args.first().cloned().unwrap_or(JsValue::null());
     let clear = arg.is_null_or_undefined();
@@ -57,29 +57,43 @@ pub(crate) fn js_set_picker_render(
         ));
     }
     if !clear {
-        crate::permissions::bind_callback(crate::permissions::CbKey::hook(
-            crate::permissions::CB_HOOK_PICKER_RENDER,
-        ));
+        crate::permissions::bind_callback(
+            crate::host::host_state(context),
+            crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_PICKER_RENDER),
+        );
     }
-    crate::state::with_picker_render_hook_current(|h| *h = if clear { None } else { Some(arg) });
+    *crate::host::host_state(context)
+        .picker_render_hook
+        .borrow_mut() = if clear { None } else { Some(arg) };
     Ok(JsValue::undefined())
 }
 
 /// 是否注册了整块 picker 渲染器（只查注册表，不执行 JS）。
+pub fn has_picker_render_in(st: &crate::host::HostState) -> bool {
+    st.picker_render_hook.borrow().is_some()
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn has_picker_render() -> bool {
     crate::state::try_with_picker_render_hook(|h| h.is_some()).unwrap_or(false)
 }
 
-/// 调插件渲染器；无 hook / 返回空 / 抛错 ⇒ `None`（调用方回退 Rust）。
-pub fn render_picker(state: &PickerRenderState, width: u16, height: u16) -> Option<Content> {
-    if !has_picker_render() {
+/// 显式宿主：调插件渲染器；无 hook / 返回空 / 抛错 ⇒ `None`（调用方回退 Rust）。
+pub fn render_picker_in(
+    st: &crate::host::HostState,
+    state: &PickerRenderState,
+    width: u16,
+    height: u16,
+) -> Option<Content> {
+    if !has_picker_render_in(st) {
         return None;
     }
-    let hook = crate::state::try_with_picker_render_hook(|h| h.clone())??;
+    let hook = crate::state::with_picker_render_hook(st, |h| h.clone())?;
     let func = hook
         .as_callable()
         .and_then(boa_engine::object::builtins::JsFunction::from_object)?;
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let undefined = JsValue::undefined();
         let rows = JsArray::new(engine).ok()?;
         for row in &state.rows {
@@ -160,25 +174,32 @@ pub fn render_picker(state: &PickerRenderState, width: u16, height: u16) -> Opti
             .build();
 
         let ret = crate::permissions::with_callback_owner(
+            st,
             &crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_PICKER_RENDER),
             || func.call(&undefined, &[JsValue::from(ctx)], engine),
         );
         let ret = match ret {
             Ok(v) => v,
             Err(err) => {
-                crate::log::error("picker", &format!("render: {err:?}"));
+                crate::log::error_in(st, "picker", format!("render: {err:?}"));
                 return None;
             }
         };
         if ret.is_null_or_undefined() {
             return None;
         }
-        match crate::popup::content_from_value(&ret, engine, 0, "picker") {
+        match crate::popup::content_from_value(st, &ret, engine, 0, "picker") {
             Ok(content) => Some(content),
             Err(err) => {
-                crate::log::error("picker", &format!("render: {err:#}"));
+                crate::log::error_in(st, "picker", format!("render: {err:#}"));
                 None
             }
         }
     })
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn render_picker(state: &PickerRenderState, width: u16, height: u16) -> Option<Content> {
+    crate::host::with_host_ref(|h| render_picker_in(h.state(), state, width, height))
 }

@@ -2,7 +2,6 @@ use std::fmt::Write;
 use std::io::BufReader;
 use std::ops::{self, Deref};
 use std::sync::Mutex;
-use std::sync::OnceLock;
 
 use crate::job::Job;
 
@@ -10,6 +9,20 @@ use super::*;
 
 use crate::ui::plugin_terminal::PluginTerminal;
 use helix_core::command_line::{Args, Flag, Signature, Token, TokenKind};
+
+/// 从指定宿主取走 UI 请求队列（无宿主 ⇒ 空队列）。
+pub(crate) fn take_ui_requests_for(
+    js: Option<&helix_js::host::JsHost>,
+) -> Vec<helix_js::UiRequest> {
+    js.map(|host| helix_js::take_ui_requests_in(host.state()))
+        .unwrap_or_default()
+}
+
+/// 从指定宿主取走 echo 消息队列（无宿主 ⇒ 空队列）。
+pub(crate) fn take_messages_for(js: Option<&helix_js::host::JsHost>) -> Vec<String> {
+    js.map(|host| helix_js::take_messages_in(host.state()))
+        .unwrap_or_default()
+}
 use helix_core::fuzzy::fuzzy_match;
 use helix_core::indent::MAX_INDENT;
 use helix_core::line_ending;
@@ -20,9 +33,9 @@ use helix_js::{
     MoveBufferReq, MovePanelReq, OpenBufferLeafReq, OpenFileReq, OpenPanelReq, OpenPickerReq,
     OpenPopupReq, OpenScratchFileReq, OpenTerminalReq, PaneEmbedReq, PaneFloatReq, PaneMoveIntoReq,
     PanePinReq, PaneRaiseReq, ResizeLeafDirReq, ResizeLeafReq, ServerListRowsReq, ServerOpReq,
-    ServerTaskReq, SetPanelDebugKeysReq, SetReadonlyReq, SetRegisterReq, SetThemeReq, SplitLeafReq, StackActivateReq,
-    StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq, TermCloseReq,
-    TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
+    ServerTaskReq, SetPanelDebugKeysReq, SetReadonlyReq, SetRegisterReq, SetThemeReq, SplitLeafReq,
+    StackActivateReq, StackCreateReq, StackRemoveReq, SwapLeafDirReq, SwapLeavesReq, TermClearReq,
+    TermCloseReq, TermFeedReq, TermModeReq, TermResizeReq, TermSaveReq, TermShowReq, ZoomLeafReq,
 };
 use helix_stdx::path::home_dir;
 use helix_view::document::{read_to_string, DEFAULT_LANGUAGE_NAME};
@@ -51,25 +64,31 @@ pub(crate) fn sync_theme_snapshot(editor: &Editor) {
     if AVAILABLE_THEMES.lock().expect("themes lock").is_empty() {
         *AVAILABLE_THEMES.lock().expect("themes lock") = editor.theme_loader.names();
     }
+    let Some(st) = crate::session_host::get(editor) else {
+        return;
+    };
     // 回调**捕获这个 app 的主题**（`Rc<Theme>`），不读进程级 `CURRENT_THEME`：
     // 集成测试并行跑多个 app 时，读全局等于读到别人的主题（`get_style` 时对时错）。
-    // 回调现在装在**当前宿主**里（`helix_js::set_theme_style_cb`），每 app 一份。
+    // 回调装在**本会话宿主**里，每 app 一份。
     let theme = std::rc::Rc::new(editor.theme.clone());
     {
         let theme = theme.clone();
-        helix_js::set_theme_style_cb(Box::new(move |scope| {
-            let st = theme.get(scope);
-            Some(helix_js::StyleInfo {
-                fg: st.fg.and_then(color_to_hex),
-                bg: st.bg.and_then(color_to_hex),
-                modifiers: style_modifiers(&st),
-            })
-        }));
+        helix_js::set_theme_style_cb_in(
+            &st,
+            Box::new(move |scope| {
+                let st = theme.get(scope);
+                Some(helix_js::StyleInfo {
+                    fg: st.fg.and_then(color_to_hex),
+                    bg: st.bg.and_then(color_to_hex),
+                    modifiers: style_modifiers(&st),
+                })
+            }),
+        );
     }
     {
         let name = theme.name().to_string();
         let themes = AVAILABLE_THEMES.lock().expect("themes lock").clone();
-        helix_js::set_theme_info_cb(Box::new(move || (name.clone(), themes.clone())));
+        helix_js::set_theme_info_cb_in(&st, Box::new(move || (name.clone(), themes.clone())));
     }
 }
 
@@ -3011,8 +3030,7 @@ fn debug_source(
     if source.source_reference.is_none() {
         if let Some(path) = source.path.clone() {
             if path.exists() {
-                cx.editor
-                    .open(&path, helix_view::editor::Action::Replace)?;
+                cx.editor.open(&path, helix_view::editor::Action::Replace)?;
                 return Ok(());
             }
         }
@@ -3752,7 +3770,10 @@ fn js_log(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyho
             }
         },
     };
-    let text = helix_js::log::format_filtered(min);
+    let text = cx
+        .session_state()
+        .map(|st| helix_js::log::format_filtered_in(&st, min))
+        .unwrap_or_else(|| "（无 JS 宿主）\n".to_string());
     show_scratch(cx, &text)
 }
 
@@ -3764,7 +3785,10 @@ fn js_log_clear(
     if event != PromptEvent::Validate {
         return Ok(());
     }
-    let n = helix_js::log::clear();
+    let n = cx
+        .session_state()
+        .map(|st| helix_js::log::clear_in(&st))
+        .unwrap_or(0);
     cx.editor.set_status(format!("插件日志已清空（{n} 条）"));
     Ok(())
 }
@@ -3781,10 +3805,13 @@ fn js_eval(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyh
     if expr.is_empty() {
         return Err(anyhow!("用法: :js <expression>（例 :js helix.cwd()）"));
     }
-    let out = helix_js::with_user_context(|| match cx.js.as_deref_mut() {
-        Some(host) => host.eval(expr),
-        None => helix_js::eval_active(expr),
-    });
+    let out = match cx.js.as_deref_mut() {
+        Some(host) => {
+            let st = host.state_rc().clone();
+            helix_js::with_user_context(&st, || host.eval(expr))
+        }
+        None => Err("没有 JS 宿主".to_string()),
+    };
     match out {
         Ok(text) => cx.editor.set_status(format!("= {text}")),
         Err(err) => return Err(anyhow!("{err}")),
@@ -4478,7 +4505,8 @@ fn markdown_preview_float(
                 editor.syn_loader.clone(),
                 &editor.theme,
                 "Esc 关闭 · j/k · PgUp/PgDn",
-            );
+            )
+            .with_session_cache(editor);
             content.scroll_to_source(byte);
             let popup = ui::Popup::new("markdown-preview-float", content)
                 .floating(Some(124), None, None)
@@ -6264,7 +6292,12 @@ pub(crate) fn run_plugin_command(
     // §12.0:把键入参数交给 JS 命令(独立通道,不动 CommandContext)。
     // **先取结果再清空** —— 这样即使下面各分支 early return,也不会漏清。
     // L4-③:参数通道也走**显式**宿主(`cx.js` 就在手边)。
-    if let Some(st) = cx.js.as_deref().map(|h| h.state()) {
+    let host_state = cx
+        .js
+        .as_deref()
+        .map(|h| h.state_rc().clone())
+        .or_else(|| crate::session_host::get(cx.editor));
+    if let Some(st) = host_state.as_deref() {
         helix_js::set_command_args(st, args.to_vec());
     }
     // D-2 **泵入口**:有宿主就走 `&mut JsHost`。
@@ -6275,62 +6308,129 @@ pub(crate) fn run_plugin_command(
         Some(res) => res,
         None => Ok(false),
     };
-    if let Some(st) = cx.js.as_deref().map(|h| h.state()) {
+    if let Some(st) = host_state.as_deref() {
         helix_js::clear_command_args(st);
     }
     match res {
         Ok(true) => {
-            let msgs = helix_js::take_messages();
+            let msgs = take_messages_for(cx.js.as_deref());
             if !msgs.is_empty() {
                 cx.editor.set_status(msgs.join(" "));
             }
             // 插件主题覆盖：set_theme/reset_theme 在命令里调用时同帧应用
-            if helix_js::take_theme_dirty() {
-                let overrides = helix_js::theme_overrides();
-                apply_theme_overrides(cx.editor, Some(&overrides));
+            if let Some(st) = host_state.as_deref() {
+                if helix_js::take_theme_dirty_in(st) {
+                    let overrides = helix_js::theme_overrides_in(st);
+                    apply_theme_overrides(cx.editor, Some(&overrides));
+                }
             }
-            apply_ui_requests(cx.js.as_deref_mut(), helix_js::take_ui_requests())?;
+            let reqs = take_ui_requests_for(cx.js.as_deref());
+            apply_ui_requests(cx.js.as_deref_mut(), reqs)?;
             // 应用插件光标/选区请求（在编辑事务之前——事务的 selection 重映射会把
             // 快照坐标的光标正确推进）。只在 Ok(true) 分支消费：Err 时队列残留由下次
             // 命令开始时清空，语义安全。
-            let cursor_reqs = helix_js::take_cursor_requests();
+            let cursor_reqs = host_state
+                .as_deref()
+                .map(helix_js::take_cursor_requests_in)
+                .unwrap_or_default();
             if !cursor_reqs.is_empty() {
                 if let Err(err) = apply_cursor_requests(cx.editor, &cursor_reqs) {
-                    helix_js::log::error("cursor", format!("plugin cursor failed: {err}"));
+                    if let Some(st) = host_state.as_deref() {
+                        helix_js::log::error_in(
+                            st,
+                            "cursor",
+                            format!("plugin cursor failed: {err}"),
+                        );
+                    }
                     cx.editor.set_error(format!("plugin cursor failed: {err}"));
                 }
             }
             // 应用插件文档编辑（一个命令 = 一个事务）。
-            let edits = helix_js::take_edits();
+            let edits = host_state
+                .as_deref()
+                .map(helix_js::take_edits_in)
+                .unwrap_or_default();
             if !edits.is_empty() {
                 if let Err(err) = apply_plugin_edits(cx.editor, &edits) {
-                    helix_js::log::error("edit", format!("plugin edit failed: {err}"));
+                    if let Some(st) = host_state.as_deref() {
+                        helix_js::log::error_in(st, "edit", format!("plugin edit failed: {err}"));
+                    }
                     cx.editor.set_error(format!("plugin edit failed: {err}"));
                 }
             }
             // 应用插件装饰（编辑之后：坐标按应用时文本换算）。
             // 编辑失败时装饰仍应用（坐标按当时文本换算，插件可 doc-change 重推）；
             // 与事件路径的"编辑失败丢弃装饰"策略不同——命令路径无跨帧滞留问题。
-            let decorations = helix_js::take_decorations();
+            let decorations = host_state
+                .as_deref()
+                .map(helix_js::take_decorations_in)
+                .unwrap_or_default();
             if !decorations.is_empty() {
                 if let Err(err) = apply_plugin_decorations(cx.editor, &decorations) {
-                    helix_js::log::error(
-                        "decorations",
-                        format!("plugin decorations failed: {err}"),
-                    );
+                    if let Some(st) = host_state.as_deref() {
+                        helix_js::log::error_in(
+                            st,
+                            "decorations",
+                            format!("plugin decorations failed: {err}"),
+                        );
+                    }
                     cx.editor
                         .set_error(format!("plugin decorations failed: {err}"));
                 }
             }
             Ok(true)
         }
-        Ok(false) => Ok(false),
+        Ok(false) => {
+            let context = protocol_command_context(&ctx);
+            let outcome: Result<Option<serde_json::Value>, helix_protocol::RpcError> =
+                crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+                    let Some(runtime) = plugins
+                        .runtimes
+                        .iter_mut()
+                        .find(|runtime| runtime.handles_command(name))
+                    else {
+                        return Ok(None);
+                    };
+                    runtime
+                        .command(
+                            name,
+                            args.to_vec(),
+                            context,
+                            std::time::Duration::from_secs(5),
+                        )
+                        .map(Some)
+                });
+            match outcome {
+                Ok(Some(result)) => {
+                    if result.get("handled").and_then(serde_json::Value::as_bool) != Some(true) {
+                        return Ok(false);
+                    }
+                    let messages = result
+                        .get("messages")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|messages| {
+                            messages
+                                .iter()
+                                .filter_map(serde_json::Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default();
+                    if !messages.is_empty() {
+                        cx.editor.set_status(messages);
+                    }
+                    Ok(true)
+                }
+                Ok(None) => Ok(false),
+                Err(error) => Err(anyhow!("'{name}': {:?}: {}", error.code, error.message)),
+            }
+        }
         Err(err) => {
             // 失败路径也要 drain 消息:能力询问会先入队一条"怎么授权"的提示,
             // 若把它留给下一次 drain,命令刚设的 **Error** 会被那条 Info 覆盖
             // (2026-10-15 集成实测:状态栏只剩 Info,"失败"看不见了)。
             // 并进错误文本 ⇒ 一条 Error 里同时有原因与修法。
-            let msgs = helix_js::take_messages();
+            let msgs = take_messages_for(cx.js.as_deref());
             let hint = if msgs.is_empty() {
                 String::new()
             } else {
@@ -6339,6 +6439,23 @@ pub(crate) fn run_plugin_command(
             Err(anyhow!("'{name}': {err}{hint}"))
         }
     }
+}
+
+fn protocol_command_context(ctx: &helix_js::CommandContext) -> serde_json::Value {
+    serde_json::json!({
+        "path": ctx.path,
+        "text": ctx.text,
+        "cursor": [ctx.cursor.0, ctx.cursor.1],
+        "selection": [
+            [ctx.selection.0.0, ctx.selection.0.1],
+            [ctx.selection.1.0, ctx.selection.1.1],
+        ],
+        "docs": ctx
+            .docs
+            .iter()
+            .map(|doc| serde_json::json!({"path": doc.path, "text": doc.text}))
+            .collect::<Vec<_>>(),
+    })
 }
 
 pub(super) fn execute_command(
@@ -6486,7 +6603,14 @@ fn emit_plugin_event_impl_ctx(
     doc_id: Option<u64>,
     doc_override: Option<(Option<String>, String)>,
 ) {
-    if !helix_js::has_handlers(name) {
+    let host_state = js
+        .as_deref()
+        .map(|h| h.state_rc().clone())
+        .or_else(|| crate::session_host::get(editor));
+    let Some(st) = host_state.as_deref() else {
+        return;
+    };
+    if !helix_js::has_handlers_in(st, name) {
         return;
     }
     let mut ctx = command_context(editor);
@@ -6498,59 +6622,54 @@ fn emit_plugin_event_impl_ctx(
     }
 
     let emitted = if let Some((cwd, prev)) = cwd {
-        match js {
-            Some(host) => host.emit_cwd_change(&ctx, prev, cwd),
-            None => helix_js::emit_cwd_change(&ctx, prev, cwd),
+        helix_js::emit_cwd_change_in(st, &ctx, prev, cwd)
+    } else if let Some(changes) = changes {
+        match doc_id {
+            Some(id) => helix_js::emit_doc_change_for_in(st, &ctx, id, changes),
+            None => helix_js::emit_doc_change_in(st, &ctx, changes),
         }
     } else {
-        match (js, changes) {
-            (Some(host), Some(changes)) => match doc_id {
-                Some(id) => host.emit_doc_change_for(&ctx, id, changes),
-                None => host.emit_doc_change(&ctx, changes),
-            },
-            (Some(host), None) => host.emit_event(name, &ctx, extra),
-            (None, Some(changes)) => match doc_id {
-                Some(id) => helix_js::emit_doc_change_for(&ctx, id, changes),
-                None => helix_js::emit_doc_change(&ctx, changes),
-            },
-            (None, None) => helix_js::emit_event(name, &ctx, extra),
-        }
+        helix_js::emit_event_in(st, name, &ctx, extra)
     };
     if let Err(err) = emitted {
-        helix_js::log::error(&format!("event:{name}"), format!("handler failed: {err}"));
+        helix_js::log::error_in(
+            st,
+            &format!("event:{name}"),
+            format!("handler failed: {err}"),
+        );
         editor.set_error(format!("plugin event '{name}' failed: {err}"));
         return;
     }
-    let cursor_reqs = helix_js::take_cursor_requests();
+    let cursor_reqs = helix_js::take_cursor_requests_in(st);
     if !cursor_reqs.is_empty() {
         if let Err(err) = apply_cursor_requests(editor, &cursor_reqs) {
             editor.set_error(format!("plugin event '{name}' cursor failed: {err}"));
         }
     }
-    let edits = helix_js::take_edits();
+    let edits = helix_js::take_edits_in(st);
     if !edits.is_empty() {
         if let Err(err) = apply_plugin_edits(editor, &edits) {
             editor.set_error(format!("plugin event '{name}' edits failed: {err}"));
             // 编辑失败:装饰坐标基于未生效的编辑,丢弃避免下一 drain 点按过期文本换算
-            let _ = helix_js::take_decorations();
+            let _ = helix_js::take_decorations_in(st);
             return;
         }
     }
     // 装饰也在编辑之后应用（坐标按应用时文本换算）；失败不阻断消息回显
-    let decorations = helix_js::take_decorations();
+    let decorations = helix_js::take_decorations_in(st);
     if !decorations.is_empty() {
         if let Err(err) = apply_plugin_decorations(editor, &decorations) {
             editor.set_error(format!("plugin event '{name}' decorations failed: {err}"));
         }
     }
     // 编辑成功应用后才显示 echo 消息，避免失败时状态栏信息误导
-    let msgs = helix_js::take_messages();
+    let msgs = helix_js::take_messages_in(st);
     if !msgs.is_empty() {
         editor.set_status(msgs.join(" "));
     }
     // 事件处理器里的 set_theme/reset_theme 同帧应用
-    if helix_js::take_theme_dirty() {
-        let overrides = helix_js::theme_overrides();
+    if helix_js::take_theme_dirty_in(st) {
+        let overrides = helix_js::theme_overrides_in(st);
         apply_theme_overrides(editor, Some(&overrides));
     }
 }
@@ -6686,13 +6805,13 @@ pub(crate) fn apply_plugin_decorations(
     editor: &mut Editor,
     reqs: &[helix_js::DecorationRequest],
 ) -> anyhow::Result<()> {
-    use helix_view::document::{PluginDecorations, PluginHighlight, PluginInlineAnnotation};
+    use helix_view::document::{PluginHighlight, PluginInlineAnnotation};
 
     // 全局清空(脚本重载):先独立处理,避免与 per-doc 借用交错
     let has_global_clear = reqs.iter().any(|r| r.doc.is_none());
     if has_global_clear {
         for doc in editor.documents.values_mut() {
-            doc.plugin_decorations = PluginDecorations::default();
+            doc.clear_plugin_decorations();
         }
     }
     let per_doc = reqs.iter().filter(|r| r.doc.is_some());
@@ -6760,29 +6879,26 @@ pub(crate) fn apply_plugin_decorations(
                 }
             }
         }
-        // 排序存储:渲染端按可见 char 范围二分取子集的前提(virtual_text 按 char_idx / highlights 按 start)
-        virtual_text.sort_unstable_by_key(|a| a.char_idx);
-        highlights.sort_unstable_by_key(|h| h.start);
-        doc.plugin_decorations = PluginDecorations {
-            virtual_text,
-            highlights,
-        };
+        // 写入统一注解存储；Document 负责排序并重建旧投影
+        doc.set_plugin_decorations(virtual_text, highlights);
     }
     Ok(())
 }
 
-/// 插件弹窗 layer 名 → &'static str 的 intern 表：compositor 层 id 需 &'static str，
-/// 每名字只 leak 一次；同名后续 open 复用同一 id（replace_or_push 同层替换的判据）。
-static LAYER_INTERNS: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
-fn layer_id(layer: &str) -> &'static str {
-    LAYER_INTERNS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .entry(layer.to_string())
-        .or_insert_with(|| Box::leak(layer.to_string().into_boxed_str()))
+/// 插件弹窗 layer 名 → &'static str 的 intern 表（挂在会话的 `HostState` 扩展槽里）：
+/// compositor 层 id 需 &'static str，每名字只 leak 一次；同名后续 open 复用同一 id
+/// （replace_or_push 同层替换的判据）。
+#[derive(Default)]
+struct LayerInterns(std::cell::RefCell<HashMap<String, &'static str>>);
+fn layer_id(st: &helix_js::host::HostState, layer: &str) -> &'static str {
+    helix_js::host::with_extension::<LayerInterns, _>(st, |interns| {
+        let mut m = interns.0.borrow_mut();
+        *m.entry(layer.to_string())
+            .or_insert_with(|| Box::leak(layer.to_string().into_boxed_str()))
+    })
 }
 
+mod session_runtime;
 /// 消费插件 UI 请求：MapKey 注入 keymap、OpenPopup 推层都经 job 通道
 /// （闭包只捕获 owned 数据，满足 'static + Send）。
 mod ui_requests;
@@ -6795,123 +6911,99 @@ pub(crate) fn apply_ui_requests(
     reqs: Vec<helix_js::UiRequest>,
 ) -> anyhow::Result<()> {
     for req in reqs {
-        match req {
-            helix_js::UiRequest::OpenPopup(req) => popup::handle_open_popup(req)?,
-            helix_js::UiRequest::OpenPanel(req) => dispatch(pane::handle_open_panel(req)?),
-            helix_js::UiRequest::Quit => doc::handle_quit()?,
-            // 热重载排到 job 队列 ⇒ 在**命令边界**跑，不与当前 JS 栈重入（`reload_plugins`
-            // 会在 boa 上重跑全部脚本，同步跑必 panic）。`None` 走的是同一条自由函数
-            // 路径（`JsHost::reload_all` 只是 `pump(reload_all)` 的排他性包装）。
-            helix_js::UiRequest::ReloadPlugins => {
-                job::dispatch_blocking(|editor, _compositor, mut _js| {
-                    if let Err(e) = reload_plugins(None, editor) {
-                        editor.set_error(format!("reload_plugins: {e}"));
-                    }
-                })
-            }
-            // `helix.plugin.unload(name)` 走到这里:与 `:plugin-unload` 同一实现,
-            // 但必须**在 job 里**跑 —— 回收前的 `onUnload` 要再进引擎。
-            helix_js::UiRequest::UnloadPlugin(req) => {
-                job::dispatch_blocking(move |editor, _compositor, mut js| {
-                    let report = match js.as_deref_mut() {
-                        Some(host) => helix_js::unload_plugin(host.state(), &req.name),
-                        None => {
-                            let st = helix_js::host::state_handle_or_init();
-                            helix_js::unload_plugin(&st, &req.name)
-                        }
-                    };
-                    helix_js::host::push_message(format!(
-                        "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} providers / {} advice / {} popups / {} panels",
-                        report.name,
-                        report.commands,
-                        report.handlers,
-                        report.hooks,
-                        report.keymaps,
-                        report.scopes,
-                        report.themes,
-                        report.vars,
-                        report.providers,
-                        report.advice,
-                        report.popups,
-                        report.panels
-                    ));
-                    for msg in helix_js::take_messages() {
-                        editor.set_status(msg);
-                    }
-                    // 解绑键位 / 关闭弹窗面板(与 :plugin-unload 同一条 drain)
-                    if let Err(e) = apply_ui_requests(js, helix_js::take_ui_requests()) {
-                        editor.set_error(format!("plugin.unload: {e}"));
-                    }
-                })
-            }
-            helix_js::UiRequest::ClosePanel(req) => dispatch(pane::handle_close_panel(req)?),
-            helix_js::UiRequest::ClosePopup(req) => popup::handle_close_popup(req)?,
-            helix_js::UiRequest::OpenScratchFile(req) => doc::handle_open_scratch_file(req)?,
-            helix_js::UiRequest::OpenFile(req) => doc::handle_open_file(req)?,
-            helix_js::UiRequest::MovePanel(req) => dispatch(pane::handle_move_panel(req)?),
-            helix_js::UiRequest::SetPanelDebugKeys(req) => {
-                dispatch(pane::handle_set_panel_debug_keys(req)?)
-            }
-            helix_js::UiRequest::FocusPanel(req) => dispatch(pane::handle_focus_panel(req)?),
-            helix_js::UiRequest::SetReadonly(req) => dispatch(pane::handle_set_readonly(req)?),
-            helix_js::UiRequest::ObjectOp(req) => ui_requests::object::handle_object_op(req)?,
-            helix_js::UiRequest::BufferText(req) => ui_requests::buffer::handle_buffer_text(req)?,
-            helix_js::UiRequest::ContentOp(req) => ui_requests::content::handle_content_op(req)?,
-            helix_js::UiRequest::SetPaneBuffer(req) => {
-                ui_requests::content::handle_set_pane_buffer(req)?
-            }
-            helix_js::UiRequest::SetRegister(req) => dispatch(pane::handle_set_register(req)?),
-            helix_js::UiRequest::OpenTerminal(req) => term::handle_open_terminal(&mut js, req)?,
-            helix_js::UiRequest::TermMode(req) => term::handle_term_mode(req)?,
-            helix_js::UiRequest::TermClose(req) => term::handle_term_close(req)?,
-            helix_js::UiRequest::Watch(req) => watch::apply_watch(helix_js::UiRequest::Watch(req))?,
-            helix_js::UiRequest::Unwatch(req) => {
-                watch::apply_watch(helix_js::UiRequest::Unwatch(req))?
-            }
-            helix_js::UiRequest::OpenPicker(req) => picker::handle_open_picker(req)?,
-            helix_js::UiRequest::FocusBuffer(req) => doc::handle_focus_buffer(req)?,
-            helix_js::UiRequest::MoveBuffer(req) => doc::handle_move_buffer(req)?,
-            helix_js::UiRequest::FoldOpen(req) => fold::handle_fold_open(req)?,
-            helix_js::UiRequest::FoldClose(req) => fold::handle_fold_close(req)?,
-            helix_js::UiRequest::FoldToggle(req) => fold::handle_fold_toggle(req)?,
-            helix_js::UiRequest::FoldOpenAll => fold::handle_fold_open_all()?,
-            helix_js::UiRequest::FoldCloseAll => fold::handle_fold_close_all()?,
-            helix_js::UiRequest::OpenBufferLeaf(req) => doc::handle_open_buffer_leaf(req)?,
-            helix_js::UiRequest::TermClear(req) => term::handle_term_clear(req)?,
-            helix_js::UiRequest::TermSave(req) => term::handle_term_save(req)?,
-            helix_js::UiRequest::TermResize(req) => term::handle_term_resize(req)?,
-            helix_js::UiRequest::SplitLeaf(req) => dispatch(pane::handle_split_leaf(req)?),
-            helix_js::UiRequest::CloseLeaf(req) => dispatch(pane::handle_close_leaf(req)?),
-            helix_js::UiRequest::PaneFloat(req) => dispatch(pane::handle_pane_float(req)?),
-            helix_js::UiRequest::StackCreate(req) => dispatch(pane::handle_stack_create(req)?),
-            helix_js::UiRequest::StackActivate(req) => dispatch(pane::handle_stack_activate(req)?),
-            helix_js::UiRequest::StackRemove(req) => dispatch(pane::handle_stack_remove(req)?),
-            helix_js::UiRequest::PaneRaise(req) => dispatch(pane::handle_pane_raise(req)?),
-            helix_js::UiRequest::PanePin(req) => dispatch(pane::handle_pane_pin(req)?),
-            helix_js::UiRequest::PaneEmbed(req) => dispatch(pane::handle_pane_embed(req)?),
-            helix_js::UiRequest::ZoomLeaf(req) => dispatch(pane::handle_zoom_leaf(req)?),
-            helix_js::UiRequest::Unzoom => dispatch(pane::handle_unzoom()?),
-            helix_js::UiRequest::ResizeLeaf(req) => dispatch(pane::handle_resize_leaf(req)?),
-            helix_js::UiRequest::ResizeLeafDir(req) => dispatch(pane::handle_resize_leaf_dir(req)?),
-            helix_js::UiRequest::SwapLeaves(req) => dispatch(pane::handle_swap_leaves(req)?),
-            helix_js::UiRequest::MinimizeLeaf(req) => dispatch(pane::handle_minimize_leaf(req)?),
-            helix_js::UiRequest::LayoutFix(req) => dispatch(pane::handle_layout_fix(req)?),
-            helix_js::UiRequest::FocusLeafDir(req) => dispatch(pane::handle_focus_leaf_dir(req)?),
-            helix_js::UiRequest::SwapLeafDir(req) => dispatch(pane::handle_swap_leaf_dir(req)?),
-            helix_js::UiRequest::EqualizeLeaf(req) => dispatch(pane::handle_equalize_leaf(req)?),
-            helix_js::UiRequest::PaneMoveInto(req) => dispatch(pane::handle_pane_move_into(req)?),
-            helix_js::UiRequest::FocusLeaf(req) => dispatch(pane::handle_focus_leaf(req)?),
-            helix_js::UiRequest::CacheLayout(req) => dispatch(pane::handle_cache_layout(req)?),
-            helix_js::UiRequest::SetTheme(req) => editor::handle_set_theme(req)?,
-            helix_js::UiRequest::TermFeed(req) => term::handle_term_feed(req)?,
-            helix_js::UiRequest::TermShow(req) => term::handle_term_show(req)?,
-            helix_js::UiRequest::MapKey(req) => editor::handle_map_key(req)?,
-            helix_js::UiRequest::ServerOp(req) => server::handle_server_op(req)?,
-            helix_js::UiRequest::ServerListRows(req) => {
-                server::handle_server_list_rows(&mut js, req)?
-            }
-            helix_js::UiRequest::ServerTask(req) => server::handle_server_task(req)?,
+        match session_runtime::route_request(req) {
+            Ok(cmd) => session_runtime::apply_command(js.as_deref_mut(), cmd)?,
+            Err(req) => handle_legacy_ui_request(js.as_deref_mut(), *req)?,
         }
+    }
+    Ok(())
+}
+
+fn handle_legacy_ui_request(
+    mut js: Option<&mut helix_js::host::JsHost>,
+    req: helix_js::UiRequest,
+) -> anyhow::Result<()> {
+    match req {
+        helix_js::UiRequest::OpenPopup(req) => popup::handle_open_popup(js.as_deref_mut(), req)?,
+        helix_js::UiRequest::Quit => doc::handle_quit()?,
+        // 热重载排到 job 队列 ⇒ 在**命令边界**跑，不与当前 JS 栈重入（`reload_plugins`
+        // 会在 boa 上重跑全部脚本，同步跑必 panic）。`None` 走的是同一条自由函数
+        // 路径（`JsHost::reload_all` 只是 `pump(reload_all)` 的排他性包装）。
+        helix_js::UiRequest::ReloadPlugins => job::dispatch_blocking(|editor, _compositor, js| {
+            if let Err(e) = reload_plugins(js, editor) {
+                editor.set_error(format!("reload_plugins: {e}"));
+            }
+        }),
+        // `helix.plugin.unload(name)` 走到这里:与 `:plugin-unload` 同一实现,
+        // 但必须**在 job 里**跑 —— 回收前的 `onUnload` 要再进引擎。
+        helix_js::UiRequest::UnloadPlugin(req) => {
+            job::dispatch_blocking(move |editor, _compositor, js| {
+                let host_state = js
+                    .as_deref()
+                    .map(|h| h.state_rc().clone())
+                    .or_else(|| crate::session_host::get(editor));
+                let Some(st) = host_state.as_deref() else {
+                    return;
+                };
+                let report = helix_js::unload_plugin(st, &req.name);
+                helix_js::host::push_message_in(
+                        st,
+                        format!(
+                            "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} providers / {} advice / {} popups / {} panels",
+                            report.name,
+                            report.commands,
+                            report.handlers,
+                            report.hooks,
+                            report.keymaps,
+                            report.scopes,
+                            report.themes,
+                            report.vars,
+                            report.providers,
+                            report.advice,
+                            report.popups,
+                            report.panels
+                        ),
+                    );
+                for msg in take_messages_for(js.as_deref()) {
+                    editor.set_status(msg);
+                }
+                // 解绑键位 / 关闭弹窗面板(与 :plugin-unload 同一条 drain)
+                let reqs = take_ui_requests_for(js.as_deref());
+                if let Err(e) = apply_ui_requests(js, reqs) {
+                    editor.set_error(format!("plugin.unload: {e}"));
+                }
+            })
+        }
+        helix_js::UiRequest::ClosePopup(req) => popup::handle_close_popup(js.as_deref_mut(), req)?,
+        helix_js::UiRequest::OpenScratchFile(req) => doc::handle_open_scratch_file(req)?,
+        helix_js::UiRequest::OpenFile(req) => doc::handle_open_file(req)?,
+        helix_js::UiRequest::ObjectOp(req) => ui_requests::object::handle_object_op(req)?,
+        helix_js::UiRequest::BufferText(req) => ui_requests::buffer::handle_buffer_text(req)?,
+        helix_js::UiRequest::ContentOp(req) => ui_requests::content::handle_content_op(req)?,
+        helix_js::UiRequest::SetPaneBuffer(req) => {
+            ui_requests::content::handle_set_pane_buffer(req)?
+        }
+        helix_js::UiRequest::Watch(req) => {
+            watch::apply_watch(js.as_deref_mut(), helix_js::UiRequest::Watch(req))?
+        }
+        helix_js::UiRequest::Unwatch(req) => {
+            watch::apply_watch(js.as_deref_mut(), helix_js::UiRequest::Unwatch(req))?
+        }
+        helix_js::UiRequest::OpenPicker(req) => picker::handle_open_picker(req)?,
+        helix_js::UiRequest::FocusBuffer(req) => doc::handle_focus_buffer(req)?,
+        helix_js::UiRequest::MoveBuffer(req) => doc::handle_move_buffer(req)?,
+        helix_js::UiRequest::FoldOpen(req) => fold::handle_fold_open(req)?,
+        helix_js::UiRequest::FoldClose(req) => fold::handle_fold_close(req)?,
+        helix_js::UiRequest::FoldToggle(req) => fold::handle_fold_toggle(req)?,
+        helix_js::UiRequest::FoldOpenAll => fold::handle_fold_open_all()?,
+        helix_js::UiRequest::FoldCloseAll => fold::handle_fold_close_all()?,
+        helix_js::UiRequest::OpenBufferLeaf(req) => doc::handle_open_buffer_leaf(req)?,
+        helix_js::UiRequest::SetTheme(req) => editor::handle_set_theme(req)?,
+        helix_js::UiRequest::MapKey(req) => editor::handle_map_key(js.as_deref(), req)?,
+        helix_js::UiRequest::ServerOp(req) => server::handle_server_op(req)?,
+        helix_js::UiRequest::ServerListRows(req) => server::handle_server_list_rows(&mut js, req)?,
+        helix_js::UiRequest::ServerTask(req) => server::handle_server_task(req)?,
+        _ => unreachable!("pane/terminal requests are routed through session_runtime"),
     }
     Ok(())
 }
@@ -6919,6 +7011,7 @@ pub(crate) fn apply_ui_requests(
 /// 解析 helix.map 的 mode / 键序列 / 命令名为 owned 数据（job 闭包要求 'static + Send）。
 /// 实际注入（链式 KeyTrieNode → merge_keys → store）在 Keymaps::insert_binding。
 pub(crate) fn parse_plugin_binding(
+    st: Option<&helix_js::host::HostState>,
     mode: &str,
     key: &str,
     command: &str,
@@ -6954,7 +7047,7 @@ pub(crate) fn parse_plugin_binding(
     // 描述优先用单条绑定覆盖，其次插件命令注册表，最后原生命令表。
     let doc = doc_override
         .map(str::to_string)
-        .or_else(|| helix_js::command_doc(command))
+        .or_else(|| st.and_then(|st| helix_js::command_doc_in(st, command)))
         .or_else(|| {
             TYPABLE_COMMAND_MAP
                 .get(command)
@@ -6980,7 +7073,9 @@ pub(crate) fn parse_plugin_binding(
 /// 状态栏是单槽、下一条消息就会盖掉；reload/load 失败以前只写状态栏，
 /// 事后 `:js-log` 查不到。插件命令异常已经这样记，这里补齐命令路径。
 fn report_plugin_error(editor: &mut Editor, target: &str, msg: &str) {
-    helix_js::log::error(target, msg);
+    if let Some(st) = crate::session_host::get(editor) {
+        helix_js::log::error_in(&st, target, msg);
+    }
     editor.set_error(msg.to_string());
 }
 
@@ -7000,45 +7095,42 @@ fn plugin_reload(
 
 /// `:plugin-reload <name>` —— 只重载一个插件。
 fn reload_plugin_one(
-    mut js: Option<&mut helix_js::host::JsHost>,
+    js: Option<&mut helix_js::host::JsHost>,
     editor: &mut Editor,
     name: &str,
 ) -> anyhow::Result<()> {
-    let reloaded = match js.as_mut() {
-        Some(host) => {
-            let st = host.state();
-            helix_js::reload_one(&st, name)
-        }
-        None => {
-            let st = helix_js::host::state_handle_or_init();
-            helix_js::reload_one(&st, name)
-        }
+    let host_state = js
+        .as_deref()
+        .map(|h| h.state_rc().clone())
+        .or_else(|| crate::session_host::get(editor));
+    let Some(st) = host_state.as_deref() else {
+        return Err(anyhow!("plugin-reload: 需要 JS 宿主"));
     };
+    let reloaded = helix_js::reload_one(st, name);
     match reloaded {
         Ok(()) => {
-            let msgs = helix_js::take_messages();
-            if !msgs.is_empty() {
-                editor.set_status(msgs.join(" "));
-            }
-            if helix_js::take_theme_dirty() {
-                let overrides = helix_js::theme_overrides();
+            let msgs = take_messages_for(js.as_deref());
+            if helix_js::take_theme_dirty_in(st) {
+                let overrides = helix_js::theme_overrides_in(st);
                 apply_theme_overrides(editor, Some(&overrides));
             }
-            let cfg_errors = match js.as_deref() {
-                Some(host) => host.refresh_plugin_configs(),
-                None => helix_js::refresh_plugin_configs_or_init(),
-            };
-            apply_ui_requests(js, helix_js::take_ui_requests())?;
-            for e in cfg_errors {
-                editor.set_error(e);
-            }
-            editor.set_status(format!("plugin '{name}' reloaded"));
+            let cfg_errors = helix_js::refresh_plugin_configs_in(st);
+            let reqs = take_ui_requests_for(js.as_deref());
+            apply_ui_requests(js, reqs)?;
+            crate::reload::ReloadReport::plugins(
+                format!("plugin '{name}' reloaded"),
+                msgs,
+                Vec::new(),
+                cfg_errors,
+            )
+            .apply_to_editor(editor, "plugin-reload");
             Ok(())
         }
         Err(err) => {
             let msg = format!("plugin-reload '{name}': {err}");
             report_plugin_error(editor, "plugin-reload", &msg);
-            apply_ui_requests(js, helix_js::take_ui_requests())?;
+            let reqs = take_ui_requests_for(js.as_deref());
+            apply_ui_requests(js, reqs)?;
             Ok(())
         }
     }
@@ -7046,48 +7138,44 @@ fn reload_plugin_one(
 
 /// 热重载共享逻辑：reload_all → drain 消息/主题/UI 请求（:plugin-reload 与 :plugin reload 共用）
 pub(crate) fn reload_plugins(
-    mut js: Option<&mut helix_js::host::JsHost>,
+    js: Option<&mut helix_js::host::JsHost>,
     editor: &mut Editor,
 ) -> anyhow::Result<()> {
-    // D-2 收尾:重跑脚本同样是执行 JS ⇒ 有宿主走泵入口
-    let reloaded = match js.as_mut() {
-        Some(host) => host.reload_all(),
-        None => {
-            let st = helix_js::host::state_handle_or_init();
-            helix_js::reload_all(&st)
-        }
+    // 重跑脚本是执行 JS：需要本会话的显式宿主态。
+    let host_state = js
+        .as_deref()
+        .map(|h| h.state_rc().clone())
+        .or_else(|| crate::session_host::get(editor));
+    let Some(st) = host_state.as_deref() else {
+        return Err(anyhow!("plugin-reload: 需要 JS 宿主"));
     };
+    let reloaded = helix_js::reload_all(st);
     match reloaded {
         Ok(()) => {
-            let msgs = helix_js::take_messages();
-            if !msgs.is_empty() {
-                editor.set_status(msgs.join(" "));
-            }
+            let msgs = take_messages_for(js.as_deref());
             // 脚本里的 helix.map 重跑会再入队 MapKey，必须像 plugin_load 一样 drain
             // ponytail: 键位绑定只重应用不撤销——旧脚本移除/改名的绑定残留需重启才能清掉（编辑器侧 Keymaps 无 API）
-            if helix_js::take_theme_dirty() {
+            if helix_js::take_theme_dirty_in(st) {
                 // reload 重置了插件状态（覆盖清空）；若重跑脚本重新 set_theme 则应用新覆盖，否则还原基准
-                let overrides = helix_js::theme_overrides();
+                let overrides = helix_js::theme_overrides_in(st);
                 apply_theme_overrides(editor, Some(&overrides));
             }
             // 脚本已重跑 ⇒ define_config 的 schema 是最新的,重建合并缓存(:plugin-reload /
             // `helix.reload_plugins()` / `:plugin reload` 都走这里)。
             // 必须在 apply_ui_requests 之前:它会把 `js` 移走。
-            let cfg_errors = match js.as_deref() {
-                Some(host) => host.refresh_plugin_configs(),
-                None => helix_js::refresh_plugin_configs_or_init(),
-            };
-            apply_ui_requests(js, helix_js::take_ui_requests())?;
-            for e in cfg_errors {
-                editor.set_error(e);
-            }
+            let cfg_errors = helix_js::refresh_plugin_configs_in(st);
+            let reqs = take_ui_requests_for(js.as_deref());
+            apply_ui_requests(js, reqs)?;
+            crate::reload::ReloadReport::plugins("plugins reloaded", msgs, Vec::new(), cfg_errors)
+                .apply_to_editor(editor, "plugin-reload");
             Ok(())
         }
         Err(err) => {
             let msg = format!("plugin-reload: {err}");
             report_plugin_error(editor, "plugin-reload", &msg);
             // reload_all 入队的 ClosePanel（面板清理）即使重跑失败也要处理，否则僵尸面板残留
-            apply_ui_requests(js, helix_js::take_ui_requests())?;
+            let reqs = take_ui_requests_for(js.as_deref());
+            apply_ui_requests(js, reqs)?;
             Ok(())
         }
     }
@@ -7116,8 +7204,11 @@ fn js_permission(
     };
     match sub {
         "list" => {
-            let pending = helix_js::pending_permissions();
-            let manifests = helix_js::plugin_manifests();
+            let Some(st) = cx.session_state() else {
+                return Err(anyhow!("js-permission: 需要 JS 宿主"));
+            };
+            let pending = helix_js::pending_permissions(&st);
+            let manifests = helix_js::plugin_manifests(&st);
             let mut lines: Vec<String> = Vec::new();
             for m in &manifests {
                 lines.push(match m.permissions {
@@ -7133,7 +7224,7 @@ fn js_permission(
             }
             // 已记住的决定(allow/deny):`list` 要能看到"我上次答了什么" ——
             // 否则用户无法确认自己的授权/拒绝是否生效(这是 `decisions` 唯一的对外出口)。
-            for (plugin, cap, allow) in helix_js::permission_decisions() {
+            for (plugin, cap, allow) in helix_js::permission_decisions(&st) {
                 lines.push(format!(
                     "已{}: {plugin} {cap}",
                     if allow { "允许" } else { "拒绝" }
@@ -7150,8 +7241,11 @@ fn js_permission(
             let (Some(plugin), Some(cap)) = (args.get(1), args.get(2)) else {
                 return Err(anyhow!("usage: js-permission {sub} <plugin> <cp>"));
             };
+            let Some(st) = cx.session_state() else {
+                return Err(anyhow!("js-permission: 需要 JS 宿主"));
+            };
             let allow = sub == "allow";
-            helix_js::decide_permission(plugin, cap, allow);
+            helix_js::decide_permission(&st, plugin, cap, allow);
             cx.editor.set_status(format!(
                 "js-permission: {plugin} {cap} ⇒ {}",
                 if allow { "allow" } else { "deny" }
@@ -7332,21 +7426,33 @@ fn layout(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyho
             .map(str::to_string)
             .ok_or_else(|| anyhow!("usage: layout {sub} <name>"))
     };
+    let host_state = cx.js.as_deref().map(|h| h.state_rc().clone());
     match sub {
         "save" => {
             let n = want_name()?;
-            helix_js::layout_save(&n).map_err(|e| anyhow!("layout save: {e}"))?;
+            let Some(st) = host_state.as_deref() else {
+                return Err(anyhow!("layout save: 需要 JS 宿主"));
+            };
+            let saved = helix_js::layout_save_with(st, &n);
+            saved.map_err(|e| anyhow!("layout save: {e}"))?;
             let dir = helix_loader::config_dir().join("layouts");
             cx.editor
                 .set_status(format!("已保存布局 {n}(目录 {})", dir.display()));
         }
         "load" => {
             let n = want_name()?;
-            helix_js::layout_load(&n).map_err(|e| anyhow!("layout load: {e}"))?;
+            let Some(st) = host_state.as_deref() else {
+                return Err(anyhow!("layout load: 需要 JS 宿主"));
+            };
+            let loaded = helix_js::layout_load_with(st, &n);
+            loaded.map_err(|e| anyhow!("layout load: {e}"))?;
             cx.editor.set_status(format!("已载入布局 {n}"));
         }
         "list" => {
-            let names = helix_js::layout_list();
+            let names = host_state
+                .as_deref()
+                .map(helix_js::layout_list_with)
+                .unwrap_or_default();
             cx.editor.set_status(if names.is_empty() {
                 "没有已保存的布局".to_string()
             } else {
@@ -7355,7 +7461,11 @@ fn layout(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyho
         }
         "delete" => {
             let n = want_name()?;
-            let hit = helix_js::layout_delete(&n).map_err(|e| anyhow!("layout delete: {e}"))?;
+            let Some(st) = host_state.as_deref() else {
+                return Err(anyhow!("layout delete: 需要 JS 宿主"));
+            };
+            let deleted = helix_js::layout_delete_with(st, &n);
+            let hit = deleted.map_err(|e| anyhow!("layout delete: {e}"))?;
             cx.editor.set_status(if hit {
                 format!("已删除布局 {n}")
             } else {
@@ -7365,7 +7475,8 @@ fn layout(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyho
         other => bail!("layout: unknown subcommand '{other}'(save|load|list|delete)"),
     }
     // load 经 UiRequest::CacheLayout 入队 → 这里统一泵一次
-    apply_ui_requests(cx.js.as_deref_mut(), helix_js::take_ui_requests())?;
+    let reqs = take_ui_requests_for(cx.js.as_deref());
+    apply_ui_requests(cx.js.as_deref_mut(), reqs)?;
     Ok(())
 }
 
@@ -7376,32 +7487,83 @@ fn plugin_load(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
     let Some(path) = args.first() else {
         return Err(anyhow!("usage: plugin-load <path>"));
     };
-    let src = std::fs::read_to_string(path).map_err(|e| {
-        let msg = format!("failed to read '{path}': {e}");
-        helix_js::log::error("plugin-load", &msg);
-        anyhow!(msg)
-    })?;
+    let manifest_load = crate::plugin_protocol::manifest_load_info(path)
+        .map_err(|e| anyhow!("plugin-load: {e}"))?;
+    if let Some(load) = manifest_load.as_ref() {
+        if load.runtime == helix_protocol::RuntimeKind::Process {
+            let name = load.descriptor.name.clone();
+            let mut runtime = crate::plugin_protocol::ProtocolPluginRuntime::start(
+                load.descriptor.clone(),
+                load.config.clone(),
+                std::time::Duration::from_secs(5),
+            )
+            .map_err(|e| anyhow!("plugin-load: isolated host failed: {}", e.message))?;
+            let mut keymap_reqs = crate::plugin_protocol::manifest_keymap_requests(
+                &name,
+                &load.keymaps,
+                runtime.commands(),
+            );
+            keymap_reqs.extend(runtime.take_pending_keymaps());
+            crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+                plugins.runtimes.push(runtime);
+            });
+            apply_ui_requests(cx.js.as_deref_mut(), keymap_reqs)?;
+            cx.editor.set_status(format!(
+                "plugin '{name}' loaded in isolated protocol runtime"
+            ));
+            return Ok(());
+        }
+    }
+    let host_state = cx
+        .js
+        .as_deref()
+        .map(|h| h.state_rc().clone())
+        .or_else(|| crate::session_host::get(cx.editor));
+    let (source_path, src) = if let Some(load) = manifest_load.as_ref() {
+        (
+            load.entry_path.clone(),
+            load.config
+                .get("script")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        )
+    } else {
+        let src = std::fs::read_to_string(path).map_err(|e| {
+            let msg = format!("failed to read '{path}': {e}");
+            if let Some(st) = host_state.as_deref() {
+                helix_js::log::error_in(st, "plugin-load", &msg);
+            }
+            anyhow!(msg)
+        })?;
+        (path.to_string(), src)
+    };
     // D-2 收尾:加载脚本**就是执行 JS** ⇒ 有宿主走泵入口(独占借用)。
     // 没有宿主 ⇒ 没有地方执行脚本 ⇒ 明确报错(不再退回隐式路径,那会顺手建一个空宿主)。
-    let loaded = match cx.with_js(|host| host.load_script_named(path, &src)) {
+    let loaded = match cx.with_js(|host| host.load_script_named(&source_path, &src)) {
         Some(loaded) => loaded,
         None => {
             let msg = "plugin-load: 需要 JS 宿主";
-            helix_js::log::error("plugin-load", msg);
+            if let Some(st) = host_state.as_deref() {
+                helix_js::log::error_in(st, "plugin-load", msg);
+            }
             return Err(anyhow!(msg));
         }
     };
     loaded.map_err(|e| {
         let msg = format!("plugin-load: {e}");
-        helix_js::log::error("plugin-load", &msg);
+        if let Some(st) = host_state.as_deref() {
+            helix_js::log::error_in(st, "plugin-load", &msg);
+        }
         anyhow!(msg)
     })?;
-    let msgs = helix_js::take_messages();
+    let msgs = take_messages_for(cx.js.as_deref());
     if !msgs.is_empty() {
         cx.editor.set_status(msgs.join(" "));
     }
     // 脚本里的 helix.map 入队 MapKey；OpenPopup 推层也经 job 通道
-    apply_ui_requests(cx.js.as_deref_mut(), helix_js::take_ui_requests())?;
+    let reqs = take_ui_requests_for(cx.js.as_deref());
+    apply_ui_requests(cx.js.as_deref_mut(), reqs)?;
     // 运行时加载的插件可能刚用 define_config 注册了 schema ⇒ 重建配置缓存
     // (放在最后:校验错误不能被前面的 echo 状态盖掉)
     refresh_plugin_configs(cx.js.as_deref(), cx.editor);
@@ -7425,14 +7587,18 @@ fn plugin_unload(
     let Some(name) = args.first() else {
         return Err(anyhow!("usage: plugin-unload <name>"));
     };
-    let report = match cx.js.as_deref() {
-        Some(host) => helix_js::unload_plugin(host.state(), name),
-        None => {
-            let st = helix_js::host::state_handle_or_init();
-            helix_js::unload_plugin(&st, name)
-        }
+    let host_state = cx
+        .js
+        .as_deref()
+        .map(|h| h.state_rc().clone())
+        .or_else(|| crate::session_host::get(cx.editor));
+    let Some(st) = host_state.as_deref() else {
+        return Err(anyhow!("plugin-unload: 需要 JS 宿主"));
     };
-    helix_js::host::push_message(format!(
+    let report = helix_js::unload_plugin(st, name);
+    helix_js::host::push_message_in(
+        st,
+        format!(
         "unloaded {}: {} commands / {} handlers / {} hooks / {} keys / {} key-scopes / {} themes / {} vars / {} providers / {} advice / {} popups / {} panels",
         report.name,
         report.commands,
@@ -7446,13 +7612,15 @@ fn plugin_unload(
         report.advice,
         report.popups,
         report.panels
-    ));
-    let msgs = helix_js::take_messages();
+    ),
+    );
+    let msgs = take_messages_for(cx.js.as_deref());
     if !msgs.is_empty() {
         cx.editor.set_status(msgs.join(" "));
     }
     // 解绑键位 / 关闭弹窗面板都走 UI 请求队列
-    apply_ui_requests(cx.js.as_deref_mut(), helix_js::take_ui_requests())?;
+    let reqs = take_ui_requests_for(cx.js.as_deref());
+    apply_ui_requests(cx.js.as_deref_mut(), reqs)?;
     Ok(())
 }
 
@@ -7466,8 +7634,12 @@ fn panel_close(
     if event != PromptEvent::Validate {
         return Ok(());
     }
-    helix_js::close_last_panel().map_err(|e| anyhow!("panel-close: {e}"))?;
-    apply_ui_requests(cx.js.as_deref_mut(), helix_js::take_ui_requests())?;
+    let Some(st) = cx.js.as_deref().map(|h| h.state_rc().clone()) else {
+        return Err(anyhow!("panel-close: 需要 JS 宿主"));
+    };
+    helix_js::close_last_panel_in(&st).map_err(|e| anyhow!("panel-close: {e}"))?;
+    let reqs = take_ui_requests_for(cx.js.as_deref());
+    apply_ui_requests(cx.js.as_deref_mut(), reqs)?;
     Ok(())
 }
 
@@ -7495,11 +7667,7 @@ pub fn build_plugin_configs(
             host.cache_plugin_overrides(&overrides);
             host.refresh_plugin_configs()
         }
-        None => {
-            let st = helix_js::host::state_handle_or_init();
-            helix_js::cache_plugin_overrides(&st, &overrides);
-            helix_js::refresh_plugin_configs_or_init()
-        }
+        None => Vec::new(),
     }
 }
 
@@ -7549,26 +7717,18 @@ pub fn apply_key_scope_overrides(
         overrides.insert(scope.clone(), out);
     }
 
-    match js {
-        Some(host) => helix_js::keymap_scope::set_overrides(host.state(), overrides),
-        None => {
-            let st = helix_js::host::state_handle_or_init();
-            helix_js::keymap_scope::set_overrides(&st, overrides)
-        }
-    };
+    if let Some(host) = js {
+        helix_js::keymap_scope::set_overrides(host.state(), overrides);
+    }
 
     // 有没有插件认领：插件在 config 之后加载 ⇒ 这一步必须在**插件加载完成之后**调
-    let claimed: std::collections::HashSet<String> = match js {
-        Some(host) => helix_js::keymap_scope::scope_names(host.state())
-            .into_iter()
-            .collect(),
-        None => {
-            let st = helix_js::host::state_handle_or_init();
-            helix_js::keymap_scope::scope_names(&st)
+    let claimed: std::collections::HashSet<String> = js
+        .map(|host| {
+            helix_js::keymap_scope::scope_names(host.state())
                 .into_iter()
                 .collect()
-        }
-    };
+        })
+        .unwrap_or_default();
     for scope in config.key_scopes.keys() {
         if !claimed.contains(scope) {
             warnings.push(format!(
@@ -7593,12 +7753,13 @@ fn helix_term_cmd_unknown(name: &str) -> bool {
 /// reload 后新增的 schema 键也没有默认值。
 /// 用户覆盖已由 `build_plugin_configs` 缓存在宿主里,这里不需要 Config。
 fn refresh_plugin_configs(js: Option<&helix_js::host::JsHost>, editor: &mut helix_view::Editor) {
-    let errors = match js {
-        Some(host) => host.refresh_plugin_configs(),
-        None => helix_js::refresh_plugin_configs_or_init(),
-    };
-    for e in errors {
-        editor.set_error(e);
+    let st = js
+        .map(|host| host.state_rc().clone())
+        .or_else(|| crate::session_host::get(editor));
+    if let Some(st) = st.as_deref() {
+        for e in helix_js::refresh_plugin_configs_in(st) {
+            editor.set_error(e);
+        }
     }
 }
 
@@ -7839,11 +8000,12 @@ fn term_native(
     cx.with_js(|host| host.run_command("__term_native", &ctx))
         .ok_or_else(|| anyhow!("term-native: 需要 JS 宿主"))?
         .map_err(|e| anyhow!("term-native: {e}"))?;
-    let msgs = helix_js::take_messages();
+    let msgs = take_messages_for(cx.js.as_deref());
     if !msgs.is_empty() {
         cx.editor.set_status(msgs.join(" "));
     }
-    apply_ui_requests(cx.js.as_deref_mut(), helix_js::take_ui_requests())?;
+    let reqs = take_ui_requests_for(cx.js.as_deref());
+    apply_ui_requests(cx.js.as_deref_mut(), reqs)?;
     Ok(())
 }
 
@@ -7860,20 +8022,26 @@ pub(super) fn command_mode(cx: &mut Context) {
         },
     )
     .with_plugin_render(true);
-    prompt.doc_fn = Box::new(command_line_doc);
+    let host_state = cx.session_state();
+    prompt.doc_fn = Box::new(move |input| command_line_doc(host_state.as_deref(), input));
 
     // Calculate initial completion
     prompt.recalculate_completion(cx.editor);
     cx.push_layer(Box::new(prompt));
 }
 
-fn command_line_doc(input: &str) -> Option<Cow<'_, str>> {
+fn command_line_doc<'a>(
+    st: Option<&helix_js::host::HostState>,
+    input: &'a str,
+) -> Option<Cow<'a, str>> {
     let (command, _, _) = command_line::split(input);
     let command = match TYPABLE_COMMAND_MAP.get(command) {
         Some(cmd) => cmd,
         None => {
             // 插件命令 doc 回退
-            return helix_js::command_doc(command).map(Cow::Owned);
+            return st
+                .and_then(|st| helix_js::command_doc_in(st, command))
+                .map(Cow::Owned);
         }
     };
 
@@ -7949,14 +8117,25 @@ fn complete_command_line(editor: &Editor, input: &str) -> Vec<ui::prompt::Comple
     let (command, rest, complete_command) = command_line::split(input);
 
     if complete_command {
-        let plugin_names = helix_js::command_names();
+        let plugin_names = crate::session_host::get(editor)
+            .map(|st| helix_js::command_names_in(&st))
+            .unwrap_or_default();
+        let protocol_names: Vec<String> =
+            crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+                plugins
+                    .command_entries()
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect()
+            });
         fuzzy_match(
             input,
             TYPABLE_COMMAND_LIST
                 .iter()
                 .map(|command| command.name)
                 .chain(TERM_NATIVE_COMMAND.iter().map(|c| c.name))
-                .chain(plugin_names.iter().map(String::as_str)),
+                .chain(plugin_names.iter().map(String::as_str))
+                .chain(protocol_names.iter().map(String::as_str)),
             false,
         )
         .into_iter()
@@ -8366,11 +8545,36 @@ mod plugin_config_tests {
     }
 
     #[test]
+    fn reload_outcome_prefers_config_errors_and_summarizes_messages() {
+        use crate::reload::ReloadReport;
+        use helix_core::diagnostic::Severity;
+        assert_eq!(
+            ReloadReport::plugins("plugin 'x' reloaded", vec![], vec![], vec![]).summary(),
+            "plugin 'x' reloaded"
+        );
+        assert_eq!(
+            ReloadReport::plugins("plugins reloaded", vec!["one".into()], vec![], vec![]).summary(),
+            "plugins reloaded · one"
+        );
+        let error = ReloadReport::plugins(
+            "plugin 'x' reloaded",
+            vec![],
+            vec![],
+            vec!["bad.key".into()],
+        );
+        assert_eq!(
+            error.summary(),
+            "plugin 'x' reloaded; 1 config error(s): bad.key"
+        );
+        assert_eq!(error.severity(), Severity::Error);
+    }
+
+    #[test]
     fn config_reload_accepts_only_all() {
         use super::parse_config_reload_arg;
-        assert_eq!(parse_config_reload_arg("").unwrap(), false);
-        assert_eq!(parse_config_reload_arg("all").unwrap(), true);
-        assert_eq!(parse_config_reload_arg(" all ").unwrap(), true);
+        assert!(!parse_config_reload_arg("").unwrap());
+        assert!(parse_config_reload_arg("all").unwrap());
+        assert!(parse_config_reload_arg(" all ").unwrap());
         assert!(parse_config_reload_arg("plugins").is_err());
     }
 

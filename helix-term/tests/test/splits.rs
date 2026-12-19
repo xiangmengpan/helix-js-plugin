@@ -29,7 +29,7 @@ async fn test_split_write_quit_all() -> anyhow::Result<()> {
                     file3.path().to_string_lossy()
                 )),
                 Some(&|app| {
-                    let docs: Vec<_> = app.editor.documents().collect();
+                    let docs: Vec<_> = app.session.editor.documents().collect();
                     assert_eq!(3, docs.len());
 
                     let doc1 = docs
@@ -53,15 +53,15 @@ async fn test_split_write_quit_all() -> anyhow::Result<()> {
 
                     assert_eq!("hello3", doc3.text().to_string());
 
-                    helpers::assert_status_not_error(&app.editor);
-                    assert_eq!(3, app.editor.tree.views().count());
+                    helpers::assert_status_not_error(&app.session.editor);
+                    assert_eq!(3, app.session.editor.tree.views().count());
                 }),
             ),
             (
                 Some(":wqa<ret>"),
                 Some(&|app| {
-                    helpers::assert_status_not_error(&app.editor);
-                    assert_eq!(0, app.editor.tree.views().count());
+                    helpers::assert_status_not_error(&app.session.editor);
+                    assert_eq!(0, app.session.editor.tree.views().count());
                 }),
             ),
         ],
@@ -89,10 +89,10 @@ async fn test_split_write_quit_same_file() -> anyhow::Result<()> {
             (
                 Some("O<esc>ihello<esc>:sp<ret>ogoodbye<esc>"),
                 Some(&|app| {
-                    assert_eq!(2, app.editor.tree.views().count());
-                    helpers::assert_status_not_error(&app.editor);
+                    assert_eq!(2, app.session.editor.tree.views().count());
+                    helpers::assert_status_not_error(&app.session.editor);
 
-                    let mut docs: Vec<_> = app.editor.documents().collect();
+                    let mut docs: Vec<_> = app.session.editor.documents().collect();
                     assert_eq!(1, docs.len());
 
                     let doc = docs.pop().unwrap();
@@ -108,10 +108,10 @@ async fn test_split_write_quit_same_file() -> anyhow::Result<()> {
             (
                 Some(":wq<ret>"),
                 Some(&|app| {
-                    helpers::assert_status_not_error(&app.editor);
-                    assert_eq!(1, app.editor.tree.views().count());
+                    helpers::assert_status_not_error(&app.session.editor);
+                    assert_eq!(1, app.session.editor.tree.views().count());
 
-                    let mut docs: Vec<_> = app.editor.documents().collect();
+                    let mut docs: Vec<_> = app.session.editor.documents().collect();
                     assert_eq!(1, docs.len());
 
                     let doc = docs.pop().unwrap();
@@ -167,14 +167,14 @@ async fn test_changes_in_splits_apply_to_all_views() -> anyhow::Result<()> {
     // pump 式驱动(同 window_split;不自动 :q!,app Drop 关闭)
     pump(&mut app, ":vsplit<ret>").await?;
     {
-        assert_eq!(app.editor.documents.len(), 1, "同 doc 双视图");
+        assert_eq!(app.session.editor.documents.len(), 1, "同 doc 双视图");
         let types = app.compositor.layout_tree().leaf_types();
         assert_eq!(types.len(), 2, "应 2 叶: {types:?}");
     }
     // V2(右,BufferLeaf,刚分裂后活动)光标到末行 → 切 V1 → 删光所有行 → 回 V2(光标越界需同步,核心不 panic)
     pump(&mut app, "G<C-p>h<esc>%d<C-p>l<esc>").await?;
-    helpers::assert_status_not_error(&app.editor);
-    let (_, doc) = current_ref!(app.editor);
+    helpers::assert_status_not_error(&app.session.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "",
@@ -235,8 +235,8 @@ async fn test_changes_in_splits_jumplist_sync() -> anyhow::Result<()> {
     pump(&mut app, ":vsplit<ret>").await?; // 2 叶同 doc
                                            // view1 行下插 NEW,切 view2 再插 YYY:落后 view 聚焦时须先同步;切换/同步不 panic
     pump(&mut app, "<C-p>h<esc>oNEW<esc><C-p>l<esc>oYYY<esc>").await?;
-    helpers::assert_status_not_error(&app.editor);
-    let (_, doc) = current_ref!(app.editor);
+    helpers::assert_status_not_error(&app.session.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     let text = doc.text().to_string();
     assert!(text.contains("NEW"), "view1 插入生效: {text:?}");
     assert!(text.contains("YYY"), "view2 插入生效: {text:?}");
@@ -277,11 +277,11 @@ async fn test_reload_all_with_split_jumplist() -> anyhow::Result<()> {
     // 叶模型:窗口切换/关闭走 window mode;末段 C-p q 关闭 BufferLeaf,
     // 等价原 wq——同样触发被关 view 的 doc_revisions 同步(核心不 panic)。
     pump(&mut app, ":hsplit<ret>]<space>%2Gms/:rla<ret>%J").await?;
-    helpers::assert_status_not_error(&app.editor);
+    helpers::assert_status_not_error(&app.session.editor);
     // 关闭 BufferLeaf(活动叶=下侧新叶):触发被关 view 的 doc_revisions 同步
     pump(&mut app, "<C-p>q<esc>").await?;
-    helpers::assert_status_not_error(&app.editor);
-    let (_, doc) = current_ref!(app.editor);
+    helpers::assert_status_not_error(&app.session.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "line1 line2 line3\n",

@@ -125,12 +125,12 @@ fn push_breakpoints(editor: &mut Editor, path: PathBuf) {
 pub fn dispatch_dap_intents(editor: &mut Editor, jobs: &mut Jobs) {
     // 先回放"编辑导致的断点行号漂移"（钩子里没有 `&mut Editor`，只能排到这一拍）。
     // 有漂移的文件要重推一次 setBreakpoints；没有会话时 SyncBreakpoints 自己会跳过。
-    for path in helix_view::breakpoint_remap::apply_pending(&mut editor.breakpoints) {
+    for path in helix_view::breakpoint_remap::apply_pending(editor) {
         editor.dap_intents.push(DapIntent::SyncBreakpoints(path));
     }
 
     // 构建完成 → 起会话（`dap_build_run` 只负责排队，这里才有 jobs）
-    for pending in take_pending_launches() {
+    for pending in take_pending_launches(editor) {
         let started = start_session_with(
             editor,
             jobs,
@@ -419,6 +419,7 @@ fn dap_callback<T, F>(
 ///
 /// 三个入口共用它（`:debug-start` 模板、`launch.toml`/`launch.json` 配置、`helix.dap.launch`）。
 /// 起会话（只依赖 `Editor + Jobs`，所以命令层/`commands::Context` 都能调）。
+#[allow(clippy::too_many_arguments)]
 fn start_session_with(
     editor: &mut Editor,
     jobs: &mut Jobs,
@@ -1205,7 +1206,7 @@ fn list_processes() -> Result<Vec<DapProcessEntry>, String> {
                 .cmp(&b.name.to_lowercase())
                 .then_with(|| a.pid.cmp(&b.pid))
         });
-        return Ok(list);
+        Ok(list)
     }
     #[cfg(windows)]
     {
@@ -1257,14 +1258,13 @@ pub struct PendingLaunch {
     pub language: Option<String>,
 }
 
-thread_local! {
-    static PENDING_LAUNCH: std::cell::RefCell<Vec<PendingLaunch>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
+/// 会话级待启动队列（挂在 `Editor` 扩展槽里）。
+#[derive(Default)]
+struct PendingLaunches(Vec<PendingLaunch>);
 
 /// 排空“构建完就该起的会话”。由 `dispatch_dap_intents`（事件循环，握有 jobs）调用。
-pub fn take_pending_launches() -> Vec<PendingLaunch> {
-    PENDING_LAUNCH.with(|q| std::mem::take(&mut *q.borrow_mut()))
+pub fn take_pending_launches(editor: &Editor) -> Vec<PendingLaunch> {
+    editor.with_extension::<PendingLaunches, _>(|q| std::mem::take(&mut q.0))
 }
 
 /// 构建命令**首个可执行名**（`meson setup build && …` → `meson`）。
@@ -1395,6 +1395,7 @@ pub fn dap_build_run(
     let (shell, argv) = shell_command(&build);
     let ws = workspace.clone();
     let reason = detected.reason.clone();
+    let out_queue = crate::dap_output::queue(editor);
     let job = Box::pin(async move {
         // **流式**：stdout/stderr 各起一个 reader 任务逐行 push 到全局队列，
         // 主线程在 `pump_term_events` 里 drain 成 `dap-output` 事件 ⇒ 构建期间
@@ -1411,10 +1412,18 @@ pub fn dap_build_run(
             Ok(mut child) => {
                 let mut readers = Vec::new();
                 if let Some(stdout) = child.stdout.take() {
-                    readers.push(tokio::spawn(stream_lines(stdout, "build")));
+                    readers.push(tokio::spawn(stream_lines(
+                        stdout,
+                        "build",
+                        out_queue.clone(),
+                    )));
                 }
                 if let Some(stderr) = child.stderr.take() {
-                    readers.push(tokio::spawn(stream_lines(stderr, "stderr")));
+                    readers.push(tokio::spawn(stream_lines(
+                        stderr,
+                        "stderr",
+                        out_queue.clone(),
+                    )));
                 }
                 let status = child.wait().await;
                 for r in readers {
@@ -1445,7 +1454,7 @@ pub fn dap_build_run(
                         }
                         editor.set_status("构建完成");
                         if let Some(pending) = then {
-                            PENDING_LAUNCH.with(|q| q.borrow_mut().push(pending));
+                            editor.with_extension::<PendingLaunches, _>(|q| q.0.push(pending));
                             editor.set_status("构建完成，正在启动…");
                         }
                     } else {
@@ -1574,7 +1583,9 @@ fn launch_or_build(
         );
         return Ok(());
     }
-    start_session_with(editor, jobs, adapter, request, args, socket, build, language)
+    start_session_with(
+        editor, jobs, adapter, request, args, socket, build, language,
+    )
 }
 
 /// 启动一条配置；缺 `program` 时用检测结果补齐，产物不存在且有构建命令时**先构建再启动**。
@@ -2086,9 +2097,7 @@ fn set_breakpoint_at_location(
         "断点 {}:{}{}",
         path.display(),
         row + 1,
-        loc.column
-            .map(|c| format!(":{}", c))
-            .unwrap_or_default()
+        loc.column.map(|c| format!(":{}", c)).unwrap_or_default()
     ));
 }
 
@@ -2136,7 +2145,11 @@ pub fn dap_breakpoint_locations(cx: &mut Context) {
         move |editor, compositor, response: dap::requests::BreakpointLocationsResponse| {
             let locations = response.breakpoints;
             if locations.is_empty() {
-                editor.set_status(format!("{}:{} 没有可用的断点位置", path.display(), line + 1));
+                editor.set_status(format!(
+                    "{}:{} 没有可用的断点位置",
+                    path.display(),
+                    line + 1
+                ));
                 return;
             }
             if locations.len() == 1 {
@@ -2158,7 +2171,11 @@ pub fn dap_breakpoint_locations(cx: &mut Context) {
             let picker = Picker::new(columns, 0, locations, (), move |cx, loc, _action| {
                 set_breakpoint_at_location(cx.editor, &path_for_pick, loc);
             })
-            .with_title(format!("breakpoint locations {}:{}", path.display(), line + 1));
+            .with_title(format!(
+                "breakpoint locations {}:{}",
+                path.display(),
+                line + 1
+            ));
             compositor.push(Box::new(overlaid(picker)));
         },
     );
@@ -3020,18 +3037,12 @@ struct ConfigsFingerprint {
     json: Option<std::time::SystemTime>,
 }
 
-thread_local! {
-    static CONFIGS_CACHE: std::cell::RefCell<Option<(ConfigsFingerprint, String)>> =
-        const { std::cell::RefCell::new(None) };
-}
+/// 会话级 DAP 配置快照缓存（挂在 `Editor` 扩展槽里）。
+#[derive(Default)]
+struct DapConfigsCache(Option<(ConfigsFingerprint, String)>);
 
 fn file_mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
-}
-
-/// 清空配置快照缓存（配置层相关的集成测试用；生产路径靠 mtime 自动失效，不需要它）。
-pub fn invalidate_dap_configs_cache() {
-    CONFIGS_CACHE.with(|c| *c.borrow_mut() = None);
 }
 
 /// 读三级启动配置（`launch.toml` → `launch.json` → `languages.toml` 模板）。
@@ -3203,9 +3214,8 @@ pub fn dap_configs_json(editor: &Editor) -> String {
         toml: file_mtime(&toml_path),
         json: file_mtime(&json_path),
     };
-    if let Some(cached) = CONFIGS_CACHE.with(|c| {
-        c.borrow()
-            .as_ref()
+    if let Some(cached) = editor.with_extension::<DapConfigsCache, _>(|c| {
+        c.0.as_ref()
             .filter(|(k, _)| *k == key)
             .map(|(_, v)| v.clone())
     }) {
@@ -3238,7 +3248,7 @@ pub fn dap_configs_json(editor: &Editor) -> String {
         })
         .collect();
     let out = Value::Array(items).to_string();
-    CONFIGS_CACHE.with(|c| *c.borrow_mut() = Some((key, out.clone())));
+    editor.with_extension::<DapConfigsCache, _>(|c| c.0 = Some((key, out.clone())));
     out
 }
 
@@ -3247,15 +3257,11 @@ pub fn refresh_dap_snapshots(editor: &Editor, host: Option<&mut helix_js::host::
     let sessions = dap_sessions_json(editor);
     let breakpoints = dap_breakpoints_json(editor);
     let configs = dap_configs_json(editor);
-    match host {
-        Some(host) => {
-            let st = host.state();
-            helix_js::dap::cache_snapshots(st, &sessions, &breakpoints, &configs);
-        }
-        None => {
-            let st = helix_js::host::state_handle_or_init();
-            helix_js::dap::cache_snapshots(&st, &sessions, &breakpoints, &configs);
-        }
+    let st = host
+        .map(|h| h.state_rc().clone())
+        .or_else(|| crate::session_host::get(editor));
+    if let Some(st) = st {
+        helix_js::dap::cache_snapshots(&st, &sessions, &breakpoints, &configs);
     }
 }
 
@@ -3274,7 +3280,10 @@ pub fn fallback_run_in_terminal(editor: &mut Editor, request: DapTerminalRequest
             Err(dap::Error::Other(anyhow!(
                 "No external terminal defined; set [editor] terminal, TERMINAL, or HELIX_TERMINAL"
             ))),
-            Some("No external terminal defined; set [editor] terminal, TERMINAL, or HELIX_TERMINAL".to_string()),
+            Some(
+                "No external terminal defined; set [editor] terminal, TERMINAL, or HELIX_TERMINAL"
+                    .to_string(),
+            ),
         ),
         Some(config) => match std::process::Command::new(&config.command)
             .args(&config.args)
@@ -3290,10 +3299,7 @@ pub fn fallback_run_in_terminal(editor: &mut Editor, request: DapTerminalRequest
             ),
             Err(err) => {
                 let msg = format!("Error starting external terminal: {err}");
-                (
-                    Err(dap::Error::Other(anyhow!(msg.clone()))),
-                    Some(msg),
-                )
+                (Err(dap::Error::Other(anyhow!(msg.clone()))), Some(msg))
             }
         },
     };
@@ -3320,6 +3326,13 @@ pub fn dispatch_dap_request(
 ) {
     use helix_js::dap::DapOutcome;
     let helix_js::dap::DapRequest { id, kind, params } = request;
+    let session_host = crate::session_host::get(editor);
+    let resolve_here =
+        |st: &Option<std::rc::Rc<helix_js::host::HostState>>, id: u64, outcome: DapOutcome| {
+            if let Some(st) = st.as_deref() {
+                let _ = helix_js::dap::resolve(st, id, outcome);
+            }
+        };
 
     // 回复 dapui 已经启动的 `runInTerminal`。参数来自插件的事件回调，不是用户输入；
     // 仍然只按 public id 找会话，不信任任意 slotmap id。
@@ -3330,8 +3343,7 @@ pub fn dispatch_dap_request(
         // `runInTerminal` 收到两份响应。
         if let (Some(public), Some(seq)) = (public, seq) {
             if editor.dap_terminal_pending.remove(&(public, seq)).is_none() {
-                let st = editor_state_handle();
-                let _ = helix_js::dap::resolve(&st, id, DapOutcome::unit());
+                resolve_here(&session_host, id, DapOutcome::unit());
                 return;
             }
         }
@@ -3344,14 +3356,12 @@ pub fn dispatch_dap_request(
                             Some(err) => Err(dap::Error::Other(anyhow!(err.to_string()))),
                             None => {
                                 let mut body = serde_json::Map::new();
-                                if let Some(pid) =
-                                    params.get("process_id").and_then(|v| v.as_u64())
+                                if let Some(pid) = params.get("process_id").and_then(|v| v.as_u64())
                                 {
                                     body.insert("processId".into(), Value::from(pid as u32));
                                 }
-                                if let Some(pid) = params
-                                    .get("shell_process_id")
-                                    .and_then(|v| v.as_u64())
+                                if let Some(pid) =
+                                    params.get("shell_process_id").and_then(|v| v.as_u64())
                                 {
                                     body.insert("shellProcessId".into(), Value::from(pid as u32));
                                 }
@@ -3359,9 +3369,7 @@ pub fn dispatch_dap_request(
                             }
                         };
                         tokio::spawn(async move {
-                            if let Err(err) =
-                                handle.reply(seq, "runInTerminal", result).await
-                            {
+                            if let Err(err) = handle.reply(seq, "runInTerminal", result).await {
                                 log::error!("dap: reply runInTerminal 失败: {err}");
                             }
                         });
@@ -3373,8 +3381,7 @@ pub fn dispatch_dap_request(
             },
             _ => DapOutcome::err("reply_run_in_terminal: id/seq 不合法".to_string()),
         };
-        let st = editor_state_handle();
-        let _ = helix_js::dap::resolve(&st, id, reply);
+        resolve_here(&session_host, id, reply);
         helix_event::request_redraw();
         return;
     }
@@ -3397,8 +3404,7 @@ pub fn dispatch_dap_request(
         };
         // 与异步路径同序：先改状态、刷新快照，再兑现 Promise（.then 里读快照必须已是新值）
         refresh_dap_snapshots(editor, None);
-        let st = editor_state_handle();
-        let _ = helix_js::dap::resolve(&st, id, outcome);
+        resolve_here(&session_host, id, outcome);
         helix_event::request_redraw();
         return;
     }
@@ -3412,25 +3418,23 @@ pub fn dispatch_dap_request(
                 None => DapOutcome::err("switch_frame: 没有活动调试会话".to_string()),
                 Some(client) => {
                     let idx = client.thread_id.and_then(|tid| {
-                        client.stack_frames.get(&tid).and_then(|frames| {
-                            frames.iter().position(|f| f.id as u64 == fid)
-                        })
+                        client
+                            .stack_frames
+                            .get(&tid)
+                            .and_then(|frames| frames.iter().position(|f| f.id as u64 == fid))
                     });
                     match idx {
                         Some(i) => {
                             client.active_frame = Some(i);
                             DapOutcome::unit()
                         }
-                        None => DapOutcome::err(
-                            "switch_frame: 这个栈帧不在当前线程里".to_string(),
-                        ),
+                        None => DapOutcome::err("switch_frame: 这个栈帧不在当前线程里".to_string()),
                     }
                 }
             },
         };
         refresh_dap_snapshots(editor, None);
-        let st = editor_state_handle();
-        let _ = helix_js::dap::resolve(&st, id, outcome);
+        resolve_here(&session_host, id, outcome);
         helix_event::request_redraw();
         return;
     }
@@ -3447,8 +3451,7 @@ pub fn dispatch_dap_request(
         Ok(handle) => Some(handle),
         Err(_) if local_only => None,
         Err(err) => {
-            let st = editor_state_handle();
-            let _ = helix_js::dap::resolve(&st, id, DapOutcome::err(err));
+            resolve_here(&session_host, id, DapOutcome::err(err));
             return;
         }
     };
@@ -3576,21 +3579,20 @@ pub fn dispatch_dap_request(
                 // 副作用在**兑现之前**做：Promise 的 .then 里读快照必须已是新状态
                 apply_dap_side_effects(editor, &kind_for_job, &outcome);
                 refresh_dap_snapshots(editor, js.as_deref_mut());
-                // `HostState` 是 Rc 内部的，clone 一次比借来借去省事（Promise 兑现要 &HostState）
-                let st = match js.as_deref() {
-                    Some(host) => std::rc::Rc::clone(host.state_rc()),
-                    None => editor_state_handle(),
-                };
-                let _ = helix_js::dap::resolve(&st, id, outcome);
+                let st = js
+                    .as_deref()
+                    .map(|host| std::rc::Rc::clone(host.state_rc()))
+                    .or_else(|| crate::session_host::get(editor));
+                if let Some(st) = st.as_deref() {
+                    let _ = helix_js::dap::resolve(st, id, outcome);
+                }
                 // 兑现后**立刻**把 `.then` 续体泵掉（否则插件里 `.then(...)` 的渲染要等
                 // 下一次按键）。注意 `pump_jobs` 自带重入保护：已经在泵里时只记标志，
                 // 由外层那次 `run_jobs` 排空 —— 重入会挂死事件循环。
-                let pumped = match js {
-                    Some(host) => host.pump_jobs(),
-                    None => helix_js::pump_jobs(),
-                };
-                if let Err(err) = pumped {
-                    log::error!("dap resolve pump: {err}");
+                if let Some(st) = st.as_deref() {
+                    if let Err(err) = helix_js::pump_jobs_in(st) {
+                        log::error!("dap resolve pump: {err}");
+                    }
                 }
                 helix_event::request_redraw();
             },
@@ -3598,10 +3600,6 @@ pub fn dispatch_dap_request(
         Ok(call)
     });
     jobs.callback(job);
-}
-
-fn editor_state_handle() -> std::rc::Rc<helix_js::host::HostState> {
-    helix_js::host::state_handle_or_init()
 }
 
 /// 请求成功后的本地状态更新（恢复运行 / 终止后清理）。
@@ -4034,9 +4032,9 @@ async fn run_dap_request(
                 Err(e) => return DapOutcome::err(format!("set_data_breakpoints: {e}")),
             };
             match handle.set_data_breakpoints(list).await {
-                Ok(bps) => DapOutcome::json(
-                    serde_json::to_value(bps).unwrap_or(serde_json::Value::Null),
-                ),
+                Ok(bps) => {
+                    DapOutcome::json(serde_json::to_value(bps).unwrap_or(serde_json::Value::Null))
+                }
                 Err(e) => DapOutcome::err(format!("set_data_breakpoints 失败: {e}")),
             }
         }
@@ -4048,9 +4046,9 @@ async fn run_dap_request(
                 Err(e) => return DapOutcome::err(format!("set_function_breakpoints: {e}")),
             };
             match handle.set_function_breakpoints(list).await {
-                Ok(bps) => DapOutcome::json(
-                    serde_json::to_value(bps).unwrap_or(serde_json::Value::Null),
-                ),
+                Ok(bps) => {
+                    DapOutcome::json(serde_json::to_value(bps).unwrap_or(serde_json::Value::Null))
+                }
                 Err(e) => DapOutcome::err(format!("set_function_breakpoints 失败: {e}")),
             }
         }
@@ -4062,9 +4060,9 @@ async fn run_dap_request(
                 Err(e) => return DapOutcome::err(format!("set_instruction_breakpoints: {e}")),
             };
             match handle.set_instruction_breakpoints(list).await {
-                Ok(bps) => DapOutcome::json(
-                    serde_json::to_value(bps).unwrap_or(serde_json::Value::Null),
-                ),
+                Ok(bps) => {
+                    DapOutcome::json(serde_json::to_value(bps).unwrap_or(serde_json::Value::Null))
+                }
                 Err(e) => DapOutcome::err(format!("set_instruction_breakpoints 失败: {e}")),
             }
         }
@@ -4138,10 +4136,7 @@ async fn run_dap_request(
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let column = params
-                .get("column")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1) as usize;
+            let column = params.get("column").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
             let frame = params
                 .get("frame")
                 .and_then(|v| v.as_u64())
@@ -4251,6 +4246,15 @@ async fn run_dap_request(
     }
 }
 
+/// 在主线程回调中兑现 DAP 请求（供后台任务提前失败的路径使用；不跨线程携带 Rc）。
+fn resolve_dap_outcome_callback(request_id: u64, outcome: helix_js::dap::DapOutcome) -> Callback {
+    Callback::EditorCompositor(Box::new(move |editor, _compositor, _js| {
+        if let Some(st) = crate::session_host::get(editor) {
+            let _ = helix_js::dap::resolve(&st, request_id, outcome);
+        }
+    }))
+}
+
 /// `helix.dap.launch` / `attach`：与 `:debug-start` 同一条路（reserve → 后台 spawn → 回调插入）。
 fn dispatch_dap_start(
     editor: &mut Editor,
@@ -4260,14 +4264,16 @@ fn dispatch_dap_start(
     params: Value,
 ) {
     use helix_js::dap::DapOutcome;
+    let session_host = crate::session_host::get(editor);
     let doc = doc!(editor);
     let Some(config) = doc.language_config().and_then(|c| c.debugger.as_ref()) else {
-        let st = editor_state_handle();
-        let _ = helix_js::dap::resolve(
-            &st,
-            request_id,
-            DapOutcome::err("这个语言没有配置调试适配器（[language.debugger]）"),
-        );
+        if let Some(st) = session_host.as_deref() {
+            let _ = helix_js::dap::resolve(
+                st,
+                request_id,
+                DapOutcome::err("这个语言没有配置调试适配器（[language.debugger]）"),
+            );
+        }
         return;
     };
     let config = config.clone();
@@ -4277,12 +4283,13 @@ fn dispatch_dap_start(
         None => config.templates.first().cloned(),
     };
     let Some(template) = template else {
-        let st = editor_state_handle();
-        let _ = helix_js::dap::resolve(
-            &st,
-            request_id,
-            DapOutcome::err(format!("没有名为 {:?} 的调试模板", params.get("name"))),
-        );
+        if let Some(st) = session_host.as_deref() {
+            let _ = helix_js::dap::resolve(
+                st,
+                request_id,
+                DapOutcome::err(format!("没有名为 {:?} 的调试模板", params.get("name"))),
+            );
+        }
         return;
     };
     // 模板参数 + 调用方覆盖
@@ -4312,13 +4319,10 @@ fn dispatch_dap_start(
         let (mut client, receiver) = match spawned {
             Ok(v) => v,
             Err(e) => {
-                let st = editor_state_handle();
-                let _ = helix_js::dap::resolve(
-                    &st,
+                return Ok(resolve_dap_outcome_callback(
                     request_id,
                     DapOutcome::err(format!("启动 adapter 失败: {e}")),
-                );
-                return Err(anyhow!("spawn_raw: {e}"));
+                ));
             }
         };
         client.set_path_mappings(path_mappings);
@@ -4329,13 +4333,10 @@ fn dispatch_dap_start(
         {
             Ok(caps) => caps,
             Err(e) => {
-                let st = editor_state_handle();
-                let _ = helix_js::dap::resolve(
-                    &st,
+                return Ok(resolve_dap_outcome_callback(
                     request_id,
                     DapOutcome::err(format!("initialize 失败: {e}")),
-                );
-                return Err(anyhow!("initialize: {e}"));
+                ));
             }
         };
         let started = if kind_for_job == "launch" {
@@ -4382,12 +4383,13 @@ fn dispatch_dap_start(
                     Err(e) => DapOutcome::err(format!("插入会话失败: {e}")),
                 };
                 refresh_dap_snapshots(editor, js.as_deref_mut());
-                // `HostState` 是 Rc 内部的，clone 一次比借来借去省事（Promise 兑现要 &HostState）
-                let st = match js.as_deref() {
-                    Some(host) => std::rc::Rc::clone(host.state_rc()),
-                    None => editor_state_handle(),
-                };
-                let _ = helix_js::dap::resolve(&st, request_id, outcome);
+                let st = js
+                    .as_deref()
+                    .map(|host| std::rc::Rc::clone(host.state_rc()))
+                    .or_else(|| crate::session_host::get(editor));
+                if let Some(st) = st.as_deref() {
+                    let _ = helix_js::dap::resolve(st, request_id, outcome);
+                }
             },
         ));
         Ok(call)
@@ -4505,8 +4507,11 @@ pub fn typed_sessions(cx: &mut crate::compositor::Context) {
 }
 
 /// 把一个 stdout/stderr 逐行灌进流式通道（构建输出）。
-async fn stream_lines<R>(reader: R, category: &'static str)
-where
+async fn stream_lines<R>(
+    reader: R,
+    category: &'static str,
+    queue: crate::dap_output::DapOutputQueue,
+) where
     R: tokio::io::AsyncRead + Unpin,
 {
     use tokio::io::AsyncBufReadExt;
@@ -4515,7 +4520,7 @@ where
         if line.trim().is_empty() {
             continue;
         }
-        crate::dap_output::push(category, format!("[build] {line}"));
+        crate::dap_output::push(&queue, category, format!("[build] {line}"));
     }
 }
 

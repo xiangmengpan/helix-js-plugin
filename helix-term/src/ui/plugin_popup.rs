@@ -10,6 +10,8 @@ use tui::buffer::Buffer as Surface;
 pub struct PluginPopup {
     /// 共享骨架:焦点/可聚焦节点/行缓存/脏格 diff(见 `ui::js_surface`)
     surface: crate::ui::js_surface::JsSurface,
+    /// 本会话宿主态句柄（布局期 `required_size` 无 Context 时显式取用）
+    host_state: Option<std::rc::Rc<helix_js::host::HostState>>,
     /// open_popup 的 width/height 尺寸上限(两者都提供时才生效)
     size_hint: Option<(u16, u16)>,
     /// 本弹窗所在图层名(open_popup layer;None = 直构/单测,Close 时回退 pop)
@@ -35,11 +37,18 @@ impl PluginPopup {
     pub fn new(id: u64, size_hint: Option<(u16, u16)>) -> Self {
         Self {
             surface: crate::ui::js_surface::JsSurface::new(id),
+            host_state: None,
             size_hint,
             scope: None,
             native: false,
             layer: None,
         }
+    }
+
+    /// 绑定本会话宿主态句柄（布局期无 Context 的渲染需要）。
+    pub fn with_host_state(mut self, st: Option<std::rc::Rc<helix_js::host::HostState>>) -> Self {
+        self.host_state = st;
+        self
     }
 
     /// 绑定键位作用域（`open_popup({scope})`）
@@ -66,6 +75,22 @@ impl PluginPopup {
         self.surface.id
     }
 
+    /// Apply a host-pushed keyed UI patch batch; proxy rendering skips JS.
+    pub(crate) fn apply_ui_patch_batch(
+        &mut self,
+        batch: helix_protocol::UiPatchBatch,
+    ) -> Result<(), String> {
+        self.surface.apply_patch_batch(batch, OPTS)
+    }
+
+    /// Route a key through the proxy surface when patch mode is active.
+    pub(crate) fn route_ui_key(
+        &mut self,
+        key: &helix_view::input::KeyEvent,
+    ) -> Option<crate::ui::ui_proxy::PatchInputRoute> {
+        self.surface.route_patch_key(key)
+    }
+
     /// 核心弹窗的 Esc/Enter：调回调 → 关层（与 `PopupKeyResult::Close` 同一路径）。
     fn native_dialog_key(
         &mut self,
@@ -74,7 +99,7 @@ impl PluginPopup {
     ) -> Option<EventResult> {
         let id = self.surface.id;
         let (action, submit, cancel) = cx
-            .with_js(|h| helix_js::native_dialog_key(h.state(), id, &key))
+            .with_js(|h| helix_js::native_dialog_key(h.state(), id, key))
             .flatten()?;
         // 列表里移动游标/勾选：只消费按键，下一帧重绘（不关层）
         if matches!(action, helix_js::DialogKey::Nav) {
@@ -89,17 +114,24 @@ impl PluginPopup {
             // **在该弹层的属主作用域里调**：`on_submit` 里常要碰受保护 API
             // （filetree 新建文件 = `helix.read_dir`/`write_file`），而按键路径上执行期属主
             // 本来就是 `None` ⇒ 不切回来就 fail-closed（症状："filetree: undefined"）。
-            let res = helix_js::with_popup_owner(id, || match &action {
-                helix_js::DialogKey::Submit(v) => helix_js::dialog::call_dialog_callback(&cb, v),
-                helix_js::DialogKey::SubmitMany(vs) | helix_js::DialogKey::Pick(vs) => {
-                    helix_js::dialog::call_dialog_callback_values(&cb, vs)
+            let host_state = cx.session_state();
+            if let Some(st) = host_state.as_deref() {
+                let res = helix_js::with_popup_owner(st, id, || match &action {
+                    helix_js::DialogKey::Submit(v) => {
+                        helix_js::dialog::call_dialog_callback_in(st, &cb, v)
+                    }
+                    helix_js::DialogKey::SubmitMany(vs) | helix_js::DialogKey::Pick(vs) => {
+                        helix_js::dialog::call_dialog_callback_values_in(st, &cb, vs)
+                    }
+                    // 取消：回调不带参数（插件侧签名是 `on_cancel: () => …`）
+                    helix_js::DialogKey::Cancel => {
+                        helix_js::dialog::call_dialog_callback_in(st, &cb, "")
+                    }
+                    helix_js::DialogKey::Nav => Ok(()),
+                });
+                if let Err(e) = res {
+                    cx.editor.set_error(e);
                 }
-                // 取消：回调不带参数（插件侧签名是 `on_cancel: () => …`）
-                helix_js::DialogKey::Cancel => helix_js::dialog::call_dialog_callback(&cb, ""),
-                helix_js::DialogKey::Nav => Ok(()),
-            });
-            if let Err(e) = res {
-                cx.editor.set_error(e);
             }
         }
         // `Pick`：执行动作但保留当前层（arsenal 主窗 / 安装进度），只触发重绘。
@@ -111,15 +143,18 @@ impl PluginPopup {
         let layer = self.layer;
         Some(EventResult::Consumed(Some(Box::new(
             move |compositor: &mut Compositor, cx: &mut Context| {
-                let _ = helix_js::close_popup(id);
+                if let Some(st) = cx.session_state() {
+                    let _ = helix_js::close_popup_in(&st, id);
+                }
                 if let Some(layer) = layer {
                     compositor.remove(layer);
                 } else {
                     compositor.pop();
                 }
                 let msgs = cx
-                    .with_js(|h| helix_js::take_messages_in(h.state()))
-                    .unwrap_or_else(helix_js::take_messages);
+                    .session_state()
+                    .map(|st| helix_js::take_messages_in(&st))
+                    .unwrap_or_default();
                 if !msgs.is_empty() {
                     cx.editor.set_status(msgs.join(" "));
                 }
@@ -139,27 +174,67 @@ impl PluginPopup {
 
     /// 无 `Context` 的预布局路径(`Component::required_size` 在布局期被调用)。
     fn refresh(&mut self, viewport: (u16, u16)) {
+        if self.surface.is_proxy() {
+            self.surface.refresh_global(None, viewport, OPTS);
+            return;
+        }
         // 布局期的预渲染（`required_size` 拿不到 Context）：核心弹窗的尺寸来自
         // `width`/`height`，由 `with_native` 标记后**跳过**预渲染 —— JS render 对它是
         // undefined，走那条路只会渲染出一行错误。
         if self.native {
             return;
         }
-        self.surface.refresh_global(viewport, OPTS);
+        let Some(st) = self.host_state.as_deref() else {
+            return;
+        };
+        if !helix_js::popup_exists_in(st, self.surface.id) {
+            return;
+        }
+        self.surface.refresh_global(Some(st), viewport, OPTS);
     }
 }
 
 impl Component for PluginPopup {
-    fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
-        // 鼠标：点击命中节点 → 焦点 + onPress；Moved/Drag → component-event
+    fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+        if self.native {
+            helix_view::scene::EscBehavior::Close
+        } else {
+            helix_view::scene::EscBehavior::Default
+        }
+    }
+
+    fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
+        helix_view::scene::TabBehavior::FocusNext
+    }
+
+    fn handle_event_in(&mut self, event: &Event, area: Rect, cx: &mut Context) -> EventResult {
         if let Event::Mouse(mouse) = event {
             return self
                 .surface
-                .mouse(mouse, cx, OPTS)
+                .mouse(mouse, area, cx, OPTS)
                 .unwrap_or(EventResult::Ignored(None));
+        }
+        self.handle_event(event, cx)
+    }
+
+    fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+        // 鼠标：点击命中节点 → 焦点 + onPress；Moved/Drag → component-event
+        if let Event::Mouse(_) = event {
+            return EventResult::Ignored(None);
         }
         // 粘贴:焦点在 input → 批量插入整段 + 一次 onChange;否则忽略(冒泡给编辑器正文粘贴)
         if let Event::Paste(contents) = event {
+            if self.surface.is_proxy() {
+                let Some(target) = self.surface.focus.clone() else {
+                    return EventResult::Ignored(None);
+                };
+                return crate::ui::ui_proxy::proxy_paste_event_result(
+                    self.surface.id,
+                    target,
+                    contents,
+                    cx,
+                );
+            }
             return self
                 .surface
                 .paste(contents, cx, OPTS)
@@ -168,6 +243,13 @@ impl Component for PluginPopup {
         let Event::Key(key_event) = event else {
             return EventResult::Ignored(None);
         };
+        if self.surface.is_proxy() {
+            let route = self
+                .surface
+                .route_patch_key(key_event)
+                .unwrap_or(crate::ui::ui_proxy::PatchInputRoute::Ignored);
+            return crate::ui::ui_proxy::proxy_key_event_result(route, cx);
+        }
         let Some(key) = key_to_plugin_key(key_event) else {
             return EventResult::Ignored(None);
         };
@@ -198,7 +280,9 @@ impl Component for PluginPopup {
                 // echo 消息刷成状态栏(与命令路径取消息的约定一致)。
                 EventResult::Consumed(Some(Box::new(
                     move |compositor: &mut Compositor, cx: &mut Context| {
-                        let _ = helix_js::close_popup(id);
+                        if let Some(st) = cx.session_state() {
+                            let _ = helix_js::close_popup_in(&st, id);
+                        }
                         // 按 layer 名移除自身:同层替换/异层并存下顶层不一定是本弹窗;
                         // 直构(单测)无层名时回退 pop。
                         if let Some(layer) = layer {
@@ -206,7 +290,10 @@ impl Component for PluginPopup {
                         } else {
                             compositor.pop();
                         }
-                        let msgs = helix_js::take_messages();
+                        let msgs = cx
+                            .session_state()
+                            .map(|st| helix_js::take_messages_in(&st))
+                            .unwrap_or_default();
                         if !msgs.is_empty() {
                             cx.editor.set_status(msgs.join(" "));
                         }
@@ -224,13 +311,18 @@ impl Component for PluginPopup {
     }
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
+        if self.surface.is_proxy() {
+            self.surface.refresh(cx, (area.width, area.height), OPTS);
+            self.surface.render_lines(area, surface, &cx.editor.theme);
+            return;
+        }
         let id = self.surface.id;
         // `helix.close_popup(id)` 会先摘 JS 注册表，再把 compositor 图层移除排到 job 队列。
         // 两者之间可能还有一帧：此时图层还在，但 render 已经找不到回调 —— 不能把
         // `<plugin popup error: popup N not open>` 画到屏幕上。重绘上一帧内容，等 job 摘层。
         let exists = cx
-            .with_js(|h| helix_js::popup_exists_in(h.state(), id))
-            .unwrap_or_else(|| helix_js::popup_exists(id));
+            .session_state()
+            .is_some_and(|st| helix_js::popup_exists_in(&st, id));
         if !exists {
             self.surface.reset_render_state();
             self.surface.render_lines(area, surface, &cx.editor.theme);
@@ -239,8 +331,8 @@ impl Component for PluginPopup {
         // 核心弹窗（`helix.dialog.*`）：内容由核心给，跳过 JS render
         let native_area = (area.width, area.height);
         let native = cx
-            .with_js(|h| helix_js::native_dialog_content(h.state(), id, native_area))
-            .unwrap_or_else(|| helix_js::native_dialog_content_env(id, native_area));
+            .session_state()
+            .and_then(|st| helix_js::native_dialog_content(&st, id, native_area));
         match native {
             Some(content) => self
                 .surface
@@ -256,8 +348,11 @@ impl Component for PluginPopup {
         // 否则 Popup 先按 required_size 得到 0×0,树布局永远被裁成空)。
         // 已被 close_popup 摘掉注册表的层不要刷新 —— 否则又会把 "popup not open" 当首帧内容。
         if self.surface.lines.is_empty() {
-            let st = helix_js::host::state_handle_or_init();
-            if helix_js::popup_exists_in(&st, self.surface.id) {
+            let exists = self
+                .host_state
+                .as_deref()
+                .is_some_and(|st| helix_js::popup_exists_in(st, self.surface.id));
+            if self.surface.is_proxy() || exists {
                 self.refresh(viewport);
             }
         }
@@ -352,5 +447,40 @@ mod tests {
             p.surface.lines().is_empty(),
             "已关闭弹层不应留下 'not open' 错误行"
         );
+    }
+
+    #[test]
+    fn proxy_popup_required_size_renders_without_js_host() {
+        use helix_protocol::{diff_frame, UiNode, UiNodeKind};
+        let tree = UiNode::new("root", UiNodeKind::Col { gap: 0 }).with_children(vec![
+            UiNode::new(
+                "txt",
+                UiNodeKind::Text {
+                    text: "patched-popup".into(),
+                    style: None,
+                },
+            ),
+            UiNode::new(
+                "inp",
+                UiNodeKind::Input {
+                    value: "v".into(),
+                    cursor: 1,
+                    focused: false,
+                },
+            ),
+        ]);
+        let mut p = PluginPopup::new(42, None);
+        p.apply_ui_patch_batch(diff_frame(42, 1, None, Some(&tree)))
+            .unwrap();
+        let size = p.required_size((80, 10)).expect("size from proxy lines");
+        assert!(size.0 >= "patched-popup".len() as u16, "{size:?}");
+        assert!(size.1 >= 2, "{size:?}");
+        assert_eq!(p.surface.focus.as_deref(), Some("inp"));
+        let text: String = p
+            .lines()
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
+            .collect();
+        assert!(text.contains("patched-popup"), "{text:?}");
     }
 }

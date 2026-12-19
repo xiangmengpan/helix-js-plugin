@@ -559,6 +559,7 @@ pub struct OpenBufferLeafReq {
 pub struct WatchReq {
     pub id: u64,
     pub path: String,
+    pub sender: std::sync::mpsc::Sender<WatchEvent>,
 }
 
 /// 停止 watcher：按 id 移除 notify watcher（JS 侧回调注册表同步移除）
@@ -595,6 +596,8 @@ pub struct ServerListRowsReq {
 pub struct ServerTaskReq {
     pub task_id: u64,
     pub items: Vec<ServerTaskItem>,
+    /// 提交方宿主的事件通道发送端：worker 直接回投，不再按 task_id 查全局路由表。
+    pub sender: crate::state::WakeSender<ServerTaskEvent>,
 }
 
 /// 插件向编辑器发起的 UI 请求(编辑器主线程取走后执行)
@@ -1569,6 +1572,9 @@ pub struct PluginStaticManifest {
     /// 入口文件（相对插件目录）；缺省 = `plugin.js`。
     #[serde(default)]
     pub main: Option<String>,
+    /// 运行形态：缺省/`inprocess` = 当前同进程 Boa；`process` = 独立插件宿主进程。
+    #[serde(default)]
+    pub runtime: Option<helix_protocol::RuntimeKind>,
     /// 加载期依赖（插件名，与 `helix.plugin` 的 `deps` 同语义）。
     #[serde(default)]
     pub deps: Vec<String>,
@@ -1581,6 +1587,24 @@ pub struct PluginStaticManifest {
     /// 贡献点（命令/事件/键位；本阶段只解析记录）。
     #[serde(default)]
     pub contributes: PluginStaticContributions,
+}
+
+impl PluginStaticManifest {
+    /// Effective runtime policy: built-in defaults in-process, third-party defaults process.
+    pub fn effective_runtime(&self, builtin: bool) -> helix_protocol::RuntimeKind {
+        helix_protocol::effective_runtime(self.runtime, builtin)
+    }
+}
+
+/// A manifest-declared process plugin deferred from the JS loader to the session runtime.
+#[derive(Debug, Clone)]
+pub struct ProtocolLoadRequest {
+    pub name: String,
+    pub entry_path: String,
+    pub script: String,
+    pub runtime: helix_protocol::RuntimeKind,
+    pub permissions: PluginPermissions,
+    pub keymaps: Vec<KeymapContribution>,
 }
 
 /// `plugin.json` 的 `contributes`（类型化贡献点；本阶段只解析记录）。

@@ -7,7 +7,7 @@ use boa_engine::object::builtins::{JsArray, JsFunction};
 use boa_engine::object::FunctionObjectBuilder;
 use boa_engine::{Context, JsObject, JsString, JsValue, NativeFunction};
 
-use crate::state::{with_engine, with_picker_sources};
+use crate::state::with_picker_sources;
 use crate::types::{OpenPickerReq, UiRequest};
 
 /// picker 候选行（纯数据，跨线程）：cells = 各列文本；payload = 原样数据（action/preview 用）
@@ -50,7 +50,10 @@ pub(crate) fn js_picker_define(
         }
     }
     // 注册期绑定属主:items/onKey/action/preview 都是**这个源**注册的
-    crate::permissions::bind_callback(crate::permissions::CbKey::picker(&name));
+    crate::permissions::bind_callback(
+        crate::host::host_state(context),
+        crate::permissions::CbKey::picker(&name),
+    );
     with_picker_sources(crate::host::host_state(context), |m| {
         m.insert(name, config.into());
     });
@@ -61,14 +64,10 @@ pub(crate) fn js_picker_define(
 /// S1(简化):**不新建注册表** —— 源 config 本身已存在 `PICKER_SOURCES` 中 ✓
 /// ⇒ `onKey` 随之存好,这里只做**查询** ✓
 /// (并列再存一份 = 踩 R3「留两套实现」红线 ✗ ⇒ 故不这么做 ✓)
-pub fn picker_has_on_key(source: &str) -> bool {
-    // 查询:无宿主 ⇒ 没有 JS onKey ⇒ false(**不得**为回答它而建宿主)
-    if !crate::host::engine_exists() {
-        return false;
-    }
-    crate::state::with_engine(|engine| {
-        let Some(config) = crate::state::with_picker_sources_current(|m| m.get(source).cloned())
-        else {
+/// 显式宿主：该 picker 源是否注册了 onKey。
+pub fn picker_has_on_key_in(st: &HostState, source: &str) -> bool {
+    crate::state::with_engine_in(st, |engine| {
+        let Some(config) = crate::state::with_picker_sources(st, |m| m.get(source).cloned()) else {
             return false;
         };
         let Some(obj) = config.as_object() else {
@@ -80,12 +79,24 @@ pub fn picker_has_on_key(source: &str) -> bool {
     })
 }
 
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn picker_has_on_key(source: &str) -> bool {
+    if !crate::host::engine_exists() {
+        return false;
+    }
+    crate::host::with_host_ref(|h| picker_has_on_key_in(h.state(), source))
+}
+
 /// S3:核心把**核心不认识的键**交给插件的钩子(派发点在 `handle_event` 的 `_ =>` 臂 ✓)。
 ///
 /// 契约:
 ///   - 仅当插件**返回字符串 `"handled"`** 才返回 true(消费该键)✓
 ///   - 无该源 / 无 onKey / 抛错 / 返回其它 ⇒ **false = 未处理** ✓(不静默改状态、不上抛 ✓)
 ///   - 只在**事件回调**里被调用 ⇒ **不在每帧路径** ✓(无 3.2 ms 那类代价 ✓)
+///
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn picker_key_hook(
     source: &str,
     key: &str,
@@ -95,10 +106,25 @@ pub fn picker_key_hook(
     query: &str,
     selected: i64,
 ) -> bool {
-    crate::init();
-    crate::state::with_engine(|engine| {
-        let Some(config) = crate::state::with_picker_sources_current(|m| m.get(source).cloned())
-        else {
+    crate::host::with_host_ref_or_init(|h| {
+        picker_key_hook_in(h.state(), source, key, ctrl, alt, shift, query, selected)
+    })
+}
+
+/// 显式会话版本：picker `onKey` 钩子。
+#[allow(clippy::too_many_arguments)]
+pub fn picker_key_hook_in(
+    st: &HostState,
+    source: &str,
+    key: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    query: &str,
+    selected: i64,
+) -> bool {
+    crate::state::with_engine_in(st, |engine| {
+        let Some(config) = crate::state::with_picker_sources(st, |m| m.get(source).cloned()) else {
             return false;
         };
         let Some(obj) = config.as_object() else {
@@ -129,7 +155,7 @@ pub fn picker_key_hook(
             .property(JsString::from("selected"), selected, Attribute::all())
             .build();
         let cb_key = crate::permissions::CbKey::picker(source);
-        match crate::permissions::with_callback_owner(&cb_key, || {
+        match crate::permissions::with_callback_owner(st, &cb_key, || {
             func.call(&JsValue::undefined(), &[JsValue::from(facts)], engine)
         }) {
             Ok(v) => v.strict_equals(&JsValue::from(JsString::from("handled"))),
@@ -166,20 +192,21 @@ pub(crate) fn js_picker_run(
         .and_then(JsFunction::from_object)
         .ok_or_else(|| crate::js_err("picker.run: source has no callable items"))?;
     // 属主 = 该源的注册者(items 里可能起进程/读文件)
-    let result =
-        crate::permissions::with_callback_owner(&crate::permissions::CbKey::picker(&name), || {
-            items_fn.call(&JsValue::undefined(), &[], context)
-        })?;
+    let host_state = crate::host::host_state_rc(context);
+    let result = crate::permissions::with_callback_owner(
+        host_state.as_ref(),
+        &crate::permissions::CbKey::picker(&name),
+        || items_fn.call(&JsValue::undefined(), &[], context),
+    )?;
     // 同步数组 → 立即 push；Promise → .then 续体里 push
     push_open_picker(&name, columns, result, context)?;
     Ok(JsValue::undefined())
 }
 
-/// 把一条消息推入**当前宿主**的消息队列（term 侧 drain 后 set_status）——异步错误反馈通道（任务 2 审查 I1）
-/// picker 侧的失败上报：状态栏**同时**进插件日志（picker 失败以前只闪一下就没了）
-fn push_message(msg: String) {
-    crate::log::error("picker", &msg);
-    crate::host::with_messages(|v| v.push(msg));
+/// 把一条消息推入指定宿主的消息队列（term 侧 drain 后 set_status）。
+fn push_message_in(st: &HostState, msg: String) {
+    crate::log::error_in(st, "picker", &msg);
+    crate::host::push_message_in(st, msg);
 }
 
 /// 字符串切片 → JS 数组（action/preview 的 payload 传参）
@@ -192,11 +219,10 @@ fn js_array_from_strings(items: &[String], ctx: &mut Context) -> JsValue {
 }
 
 /// Enter：调 JS action(payload 数组)；源未定义/action 未定义/抛错 → 忽略（不崩）
-pub fn invoke_action(source: &str, payload: &[String]) {
-    crate::init();
-    with_engine(|engine| {
-        let Some(config) = crate::state::with_picker_sources_current(|m| m.get(source).cloned())
-        else {
+/// 显式宿主：Enter 调 JS action(payload 数组)。
+pub fn invoke_action_in(st: &HostState, source: &str, payload: &[String]) {
+    crate::state::with_engine_in(st, |engine| {
+        let Some(config) = crate::state::with_picker_sources(st, |m| m.get(source).cloned()) else {
             return;
         };
         let Some(config) = config.as_object() else {
@@ -213,16 +239,22 @@ pub fn invoke_action(source: &str, payload: &[String]) {
         };
         let arr = js_array_from_strings(payload, engine);
         let _ = crate::permissions::with_callback_owner(
+            st,
             &crate::permissions::CbKey::picker(source),
             || func.call(&JsValue::undefined(), &[arr], engine),
         );
     });
 }
 
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn invoke_action(source: &str, payload: &[String]) {
+    crate::host::with_host_ref_or_init(|h| invoke_action_in(h.state(), source, payload));
+}
+
 /// 选中：调 JS preview(payload) → {path, line}；源未定义/preview 未定义/返回 null/缺 path/抛错 → None（无预览）
 pub fn invoke_preview(st: &HostState, source: &str, payload: &[String]) -> Option<(String, usize)> {
-    crate::init();
-    with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let config = crate::state::with_picker_sources(st, |m| m.get(source).cloned())?;
         let config = config.as_object()?;
         let preview = config.get(JsString::from("preview"), engine).ok()?;
@@ -232,6 +264,7 @@ pub fn invoke_preview(st: &HostState, source: &str, payload: &[String]) -> Optio
         let func = preview.as_callable().and_then(JsFunction::from_object)?;
         let arr = js_array_from_strings(payload, engine);
         let value = crate::permissions::with_callback_owner(
+            st,
             &crate::permissions::CbKey::picker(source),
             || func.call(&JsValue::undefined(), &[arr], engine),
         )
@@ -256,15 +289,18 @@ pub fn invoke_preview(st: &HostState, source: &str, payload: &[String]) -> Optio
 }
 
 /// 行宽校验：每行 cells.len() 必须等于列数；不匹配 → push_message 报错并返回 false（不打开 picker）
-fn validate_row_width(source: &str, columns: &[String], rows: &[RowSpec]) -> bool {
+fn validate_row_width(st: &HostState, source: &str, columns: &[String], rows: &[RowSpec]) -> bool {
     for row in rows {
         if row.cells.len() != columns.len() {
-            push_message(format!(
-                "picker.run('{source}'): 行宽 {} 与列数 {} 不匹配(cells={:?})",
-                row.cells.len(),
-                columns.len(),
-                row.cells
-            ));
+            push_message_in(
+                st,
+                format!(
+                    "picker.run('{source}'): 行宽 {} 与列数 {} 不匹配(cells={:?})",
+                    row.cells.len(),
+                    columns.len(),
+                    row.cells
+                ),
+            );
             return false;
         }
     }
@@ -284,20 +320,24 @@ fn push_open_picker(
         let name = JsString::from(name);
         let resolve = NativeFunction::from_copy_closure_with_captures(
             |_, args, (name, columns): &(JsString, Vec<String>), ctx| {
+                let st = crate::host::host_state_rc(ctx);
                 let name = name.to_std_string_escaped();
                 let value = args.first().cloned().unwrap_or_default();
                 match parse_rows(value, ctx) {
-                    Ok(rows) if validate_row_width(&name, columns, &rows) => {
-                        push_request(UiRequest::OpenPicker(OpenPickerReq {
-                            source: name,
-                            columns: columns.clone(),
-                            rows,
-                        }));
+                    Ok(rows) if validate_row_width(st.as_ref(), &name, columns, &rows) => {
+                        crate::state::push_ui_request_in(
+                            st.as_ref(),
+                            UiRequest::OpenPicker(OpenPickerReq {
+                                source: name,
+                                columns: columns.clone(),
+                                rows,
+                            }),
+                        );
                         Ok(JsValue::undefined())
                     }
                     Ok(_) => Ok(JsValue::undefined()),
                     Err(e) => {
-                        push_message(format!("picker.run('{name}'): {e}"));
+                        push_message_in(st.as_ref(), format!("picker.run('{name}'): {e}"));
                         Ok(JsValue::undefined())
                     }
                 }
@@ -306,6 +346,7 @@ fn push_open_picker(
         );
         let reject = NativeFunction::from_copy_closure_with_captures(
             |_, args, name: &JsString, ctx| {
+                let st = crate::host::host_state_rc(ctx);
                 let name = name.to_std_string_escaped();
                 let err = args
                     .first()
@@ -314,7 +355,7 @@ fn push_open_picker(
                     .ok()
                     .flatten()
                     .unwrap_or_else(|| "unknown error".to_string());
-                push_message(format!("picker.run('{name}') rejected: {err}"));
+                push_message_in(st.as_ref(), format!("picker.run('{name}') rejected: {err}"));
                 Ok(JsValue::undefined())
             },
             name,
@@ -325,27 +366,19 @@ fn push_open_picker(
         Ok(())
     } else {
         let rows = parse_rows(items_result, context)?;
-        if validate_row_width(name, &columns, &rows) {
-            push_request(UiRequest::OpenPicker(OpenPickerReq {
-                source: name.to_string(),
-                columns,
-                rows,
-            }));
+        let st = crate::host::host_state(context);
+        if validate_row_width(st, name, &columns, &rows) {
+            crate::state::push_ui_request_in(
+                st,
+                UiRequest::OpenPicker(OpenPickerReq {
+                    source: name.to_string(),
+                    columns,
+                    rows,
+                }),
+            );
         }
         Ok(())
     }
-}
-
-fn push_request(req: UiRequest) {
-    // 不能用 crate::init()——脚本 eval / pump_jobs 期间 CONTEXT 已被借用，会 RefCell 冲突；
-    // UI_REQUESTS 静态队列入口处（load_script 等）已初始化，这里 get_or_init 兜底即可
-    let _ = crate::state::UI_REQUESTS.get_or_init(Default::default);
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(req);
 }
 
 /// items 行 → `Vec<RowSpec>`；行 = 数组 `[c1,c2]` 或对象 {cells, payload}

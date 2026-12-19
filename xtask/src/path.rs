@@ -35,6 +35,32 @@ pub fn book_gen() -> PathBuf {
     project_root().join("book/src/generated/")
 }
 
+/// Generated `helix.*` JS API IDL artifact (from `helix_js::api::describe`).
+pub fn api_idl_file() -> PathBuf {
+    project_root()
+        .join("docs")
+        .join("protocol")
+        .join("helix-api.idl.json")
+}
+
+/// Generated plugin protocol JSON Schema artifact.
+pub fn protocol_schema_file() -> PathBuf {
+    project_root()
+        .join("docs")
+        .join("protocol")
+        .join("plugin-protocol.schema.json")
+}
+
+/// Generated plugin protocol TypeScript declaration artifact.
+pub fn protocol_types_file() -> PathBuf {
+    project_root().join("plugins").join("helix.protocol.d.ts")
+}
+
+/// Runtime mirror of the generated protocol TypeScript artifact.
+pub fn protocol_types_mirror_file() -> PathBuf {
+    runtime().join("plugins").join("helix.protocol.d.ts")
+}
+
 /// 内置插件**源**目录（仓库 `plugins/`，git 跟踪）。运行时副本不在这里 —— 见
 /// `cargo xtask install-plugins` / `sync-runtime`。
 pub fn plugins_source() -> PathBuf {

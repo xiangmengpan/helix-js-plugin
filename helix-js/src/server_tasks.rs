@@ -16,110 +16,67 @@ use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsString, JsValue};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
 
-use crate::state::{wake_sender, with_engine, WakeSender, UI_REQUESTS};
+use crate::host::HostState;
+use crate::state::{wake_sender, WakeSender};
 use crate::types::{ServerTaskEvent, ServerTaskItem, ServerTaskReq, UiRequest};
 
-/// 事件桶（**按宿主分桶**）：发送端 WakeSender = worker 推事件即唤醒主循环。
-///
-/// 为什么不能再是"进程级单通道"（原实现，注释写着"编辑器单线程运行，无并发互偷"）：
-/// 集成套件在**同一进程**里并行跑多个 `Application`（各一个宿主，各一个线程）。
-/// 全局通道 + 全局接收端的形态下，**任何**宿主的 `resolve_events()` 都会先把别人的
-/// 事件 drain 走，而它的 `CALLBACKS` 是 thread_local ⇒ 那些事件被"无对应回调，静默
-/// 跳过"丢掉（实测：全并行下 arsenal 批量安装卡在 `0% (0/2)` 且 `pending_jobs()==0`
-/// —— job 跑完了，事件却被别的宿主吃掉）。分桶后每个宿主只看得见自己那一桶。
-type TaskChannel = (
-    WakeSender<ServerTaskEvent>,
-    std::sync::mpsc::Receiver<ServerTaskEvent>,
-);
-static TASK_CHANNELS: OnceLock<Mutex<HashMap<u64, TaskChannel>>> = OnceLock::new();
+/// 后台任务事件发送端（随 `ServerTaskReq` 从提交宿主交给 term worker，再进 worker 队列）。
+pub type TaskEventSender = WakeSender<ServerTaskEvent>;
 
-/// task_id → **提交它的宿主** key。worker 线程没有宿主，不能按"当前宿主"投递；
-/// task_id 在主线程分配（`js_server_task`），分配时顺手记下当下宿主即可。
-/// 未登记的 task_id（纯单测直接 `push_event`）⇒ 回落本线程宿主/哨兵桶。
-static TASK_HOSTS: OnceLock<Mutex<HashMap<u64, u64>>> = OnceLock::new();
-
-/// "没有宿主"的哨兵桶（worker / 未 `init()` 的单测线程）。真实宿主 key 是堆地址，
-/// 不可能等于 `u64::MAX`。用它而不是 `current_host_key_or_init()`：取事件这种
-/// **读**操作不该在 worker 线程上现建一份引擎。
-const NO_HOST: u64 = u64::MAX;
-
-/// 本线程宿主的桶 key（无宿主 ⇒ 哨兵桶）
-fn local_host_key() -> u64 {
-    crate::host::try_current_host_key().unwrap_or(NO_HOST)
-}
-
-/// 事件归属的宿主：优先用提交时登记值；未登记（单测直接推、同线程 push+drain）
-/// 回落到**本线程**宿主
-fn task_host_key(task_id: u64) -> u64 {
-    TASK_HOSTS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&task_id)
-        .copied()
-        .unwrap_or_else(local_host_key)
-}
-
-/// 记下 task_id 归属的宿主（**必须在提交方线程调**：此刻的宿主就是收事件的那个）。
-///
-/// 两处调用点，各自守住一类路径：
-/// · `js_server_task`（JS 提交，task_id 在这里分配）—— 主路径；
-/// · helix-term 的 `server_tasks::submit`（集成/单测直接提交，不经 JS）—— 否则 worker
-///   线程按"当前宿主"回落会落到**它自己的**（空）桶，事件永远到不了提交方。
-pub fn register_task_host(task_id: u64) {
-    TASK_HOSTS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(task_id, local_host_key());
-}
-
-// 持有 JsValue：线程退出时内容泄漏（与 CONTEXT 同哲学，见 state.rs 顶部注释）
-thread_local! {}
-
-/// task_id **进程内全局唯一**（原来是 thread_local ⇒ 每个宿主都从 1 重新数）。
-/// 路由表是 `task_id → 宿主`，两个宿主同时用到同一个 id 就会**串台**（事件投给
-/// 另一个宿主的桶，对方拿自己的同 id 回调接收 ⇒ 静默错投）⇒ 必须全局唯一。
+/// task_id 分配器（仅一个原子计数器，不是状态表；保留进程内递增以兼容 JS 可见行为）。
 static NEXT_TASK_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn with_callbacks<T>(f: impl FnOnce(&mut HashMap<u64, JsValue>) -> T) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.server_task_callbacks.borrow_mut()))
+fn with_callbacks_in<T>(st: &HostState, f: impl FnOnce(&mut HashMap<u64, JsValue>) -> T) -> T {
+    f(&mut st.server_task_callbacks.borrow_mut())
 }
 
 fn next_task_id() -> u64 {
     NEXT_TASK_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }
 
-/// 供 helix-term 的 worker 线程投递任务事件（任意线程可调；worker 串行执行，
-/// seq 由 worker 每批次内自 0 递增）。按 `task_id` 投回**提交它的宿主**的桶；
-/// 无对应回调时事件仍入队，resolve 跳过。
-pub fn push_event(ev: ServerTaskEvent) {
-    let key = task_host_key(ev.task_id);
-    let mut chans = TASK_CHANNELS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (tx, _rx) = chans.entry(key).or_insert_with(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        (wake_sender(tx), rx)
-    });
-    let _ = tx.send(ev); // WakeSender::send 触发注册的 term wake(主循环重绘)
+/// 取（必要时创建）本宿主的事件通道。
+///
+/// 通道原先在进程级 `TASK_CHANNELS` 里按宿主 key 分桶；现在直接挂在 `HostState` 上。
+/// 跨线程回投由 `ServerTaskReq.sender` 携带发送端完成，worker 不再查全局 `task_id → 宿主`。
+pub(crate) fn ensure_task_channel(st: &HostState) -> TaskEventSender {
+    let existing = st.server_task_tx.borrow().clone();
+    if let Some(tx) = existing {
+        return tx;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = wake_sender(tx, st.term_wake.clone());
+    *st.server_task_tx.borrow_mut() = Some(tx.clone());
+    *st.server_task_rx.borrow_mut() = Some(rx);
+    tx
 }
 
-/// 取走并清空**本宿主**待处理的任务事件（主线程轮询用；幂等）。
-/// 别人的桶一行不碰 —— 这是跨宿主互偷的隔离点。
-pub fn drain_events() -> Vec<ServerTaskEvent> {
+/// 显式宿主：当前会话的后台任务事件发送端。
+pub fn task_event_sender_in(st: &HostState) -> TaskEventSender {
+    ensure_task_channel(st)
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn task_event_sender() -> TaskEventSender {
+    crate::host::with_host_ref_or_init(|h| ensure_task_channel(h.state()))
+}
+
+/// 显式宿主：投递一条任务事件到该宿主。
+pub fn push_event_in(st: &HostState, ev: ServerTaskEvent) {
+    let _ = ensure_task_channel(st).send(ev);
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn push_event(ev: ServerTaskEvent) {
+    crate::host::with_host_ref_or_init(|h| push_event_in(h.state(), ev));
+}
+
+/// 显式宿主：取走并清空待处理任务事件。
+pub fn drain_events_in(st: &HostState) -> Vec<ServerTaskEvent> {
     let mut events = Vec::new();
-    let Some(chans) = TASK_CHANNELS.get() else {
-        return events;
-    };
-    let key = local_host_key();
-    let mut chans = chans
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((_tx, rx)) = chans.get_mut(&key) {
+    if let Some(rx) = st.server_task_rx.borrow_mut().as_mut() {
         while let Ok(e) = rx.try_recv() {
             events.push(e);
         }
@@ -127,20 +84,21 @@ pub fn drain_events() -> Vec<ServerTaskEvent> {
     events
 }
 
-/// 把全部待处理任务事件投递到对应 task_id 的 JS 回调。
-/// 回调签名：(ev) → ev: {task_id, seq, name, kind, msg, bytes, total}。
-/// 无回调(未知 task_id) → 静默跳过；done/error 后不移除回调
-/// （JS 端按 task_id 自行管理；worker 不会再为该 id 发事件，二次注册由 JS 负责）。
-pub fn resolve_events() -> Result<()> {
-    crate::init();
-    let events = drain_events();
+/// 旧隐式入口（测试用）：取走任务事件。
+#[cfg(test)]
+pub fn drain_events() -> Vec<ServerTaskEvent> {
+    crate::host::with_host_ref_or_init(|h| drain_events_in(h.state()))
+}
+
+/// 显式会话版本：把待处理任务事件投递到对应 task_id 的 JS 回调。
+pub fn resolve_events_in(st: &HostState) -> Result<()> {
+    let events = drain_events_in(st);
     for ev in events {
         let task_id = ev.task_id;
-        with_engine(|engine| -> Result<()> {
-            let cb = with_callbacks(|m| m.get(&task_id).cloned());
+        crate::state::with_engine_in(st, |engine| -> Result<()> {
+            let cb = with_callbacks_in(st, |m| m.get(&task_id).cloned());
             let Some(cb) = cb else {
                 // 无回调(未知 task_id / 已由别的宿主处理)⇒ 静默跳过。
-                // 跨宿主互偷由桶隔离负责(见 TASK_CHANNELS):本宿主只 drain 自己的桶。
                 return Ok(());
             };
             let func = cb
@@ -188,6 +146,7 @@ pub fn resolve_events() -> Result<()> {
                 )
                 .build();
             let _: JsValue = crate::permissions::with_callback_owner(
+                st,
                 &crate::permissions::CbKey::server_task(task_id),
                 || func.call(&JsValue::undefined(), &[JsValue::from(obj)], engine),
             )
@@ -196,6 +155,16 @@ pub fn resolve_events() -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// 把全部待处理任务事件投递到对应 task_id 的 JS 回调。
+/// 回调签名：(ev) → ev: {task_id, seq, name, kind, msg, bytes, total}。
+/// 无回调(未知 task_id) → 静默跳过；done/error 后不移除回调
+/// （JS 端按 task_id 自行管理；worker 不会再为该 id 发事件，二次注册由 JS 负责）。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn resolve_events() -> Result<()> {
+    crate::host::with_host_ref_or_init(|h| resolve_events_in(h.state()))
 }
 
 /// 注册后台任务：`helix.server.task(items, cb)` → task_id。
@@ -274,18 +243,23 @@ pub(crate) fn js_server_task(
         items.push(ServerTaskItem { op, name, version });
     }
     let task_id = next_task_id();
-    crate::permissions::bind_callback(crate::permissions::CbKey::server_task(task_id));
-    // 登记归属宿主：worker 回推事件时据此找回正确的事件桶（此刻还在提交方线程）
-    register_task_host(task_id);
-    with_callbacks(|m| {
+    crate::permissions::bind_callback(
+        crate::host::host_state(ctx),
+        crate::permissions::CbKey::server_task(task_id),
+    );
+    let st = crate::host::host_state(ctx);
+    let sender = ensure_task_channel(st);
+    with_callbacks_in(st, |m| {
         m.insert(task_id, cb);
     });
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ServerTask(ServerTaskReq { task_id, items }));
+    crate::state::push_ui_request_in(
+        st,
+        UiRequest::ServerTask(ServerTaskReq {
+            task_id,
+            items,
+            sender,
+        }),
+    );
     Ok(JsValue::from(task_id))
 }
 
@@ -432,7 +406,7 @@ mod tests {
         let (tid, items) = reqs
             .into_iter()
             .find_map(|r| match r {
-                crate::types::UiRequest::ServerTask(ServerTaskReq { task_id, items }) => {
+                crate::types::UiRequest::ServerTask(ServerTaskReq { task_id, items, .. }) => {
                     Some((task_id, items))
                 }
                 _ => None,
@@ -488,13 +462,10 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         crate::init();
-        // A = 本线程默认宿主。两个 id 必须不同:路由表是 task_id → 宿主,
-        // 两个宿主同时用同一个 id 会把事件投错桶(静默错投)。
+        // A = 本线程默认宿主。两个 id 必须不同（JS 可见的 task_id 进程内递增）。
         let a1 = next_task_id();
-        register_task_host(a1);
         let a2 = next_task_id();
-        register_task_host(a2);
-        assert_ne!(a1, a2, "task_id 必须进程内唯一(task_id→宿主 路由表的前提)");
+        assert_ne!(a1, a2, "task_id 必须进程内唯一");
         push_event(ServerTaskEvent {
             task_id: a1,
             seq: 0,
@@ -505,32 +476,29 @@ mod tests {
             total: None,
         });
 
-        // B = 同线程另一个宿主(既有测试同款做法:host.rs 的 two_hosts_are_isolated)
-        let mut other = crate::host::JsHost::new();
-        crate::host::set_active(&mut other);
+        // B = 同线程另一个宿主(仅测试：临时换默认槽)
         let b1 = next_task_id();
-        register_task_host(b1);
-        push_event(ServerTaskEvent {
-            task_id: b1,
-            seq: 0,
-            name: "b".into(),
-            kind: "progress".into(),
-            msg: None,
-            bytes: None,
-            total: None,
+        let seen_b: Vec<u64> = crate::host::with_host_swapped(crate::host::JsHost::new(), || {
+            push_event(ServerTaskEvent {
+                task_id: b1,
+                seq: 0,
+                name: "b".into(),
+                kind: "progress".into(),
+                msg: None,
+                bytes: None,
+                total: None,
+            });
+            drain_events().iter().map(|e| e.task_id).collect()
         });
-        let seen_b: Vec<u64> = drain_events().iter().map(|e| e.task_id).collect();
         assert_eq!(
             seen_b,
             vec![b1],
             "B 只能取到自己的事件(旧实现会把 A 的 a1 一起取走;共用同一桶时同理)"
         );
 
-        crate::host::clear_active();
         // 回到 A:A 的事件**一直没被动过**(没被 B 吃掉,而是留给了真正的主人)
         let seen_a: Vec<u64> = drain_events().iter().map(|e| e.task_id).collect();
         assert_eq!(seen_a, vec![a1], "切回 A 后 A 的桶仍完好");
         let _ = a2; // 只为见证 id 唯一性,不参与投递
-        std::mem::forget(other); // 引擎不可 drop
     }
 }

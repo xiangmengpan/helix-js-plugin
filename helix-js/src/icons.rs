@@ -3,17 +3,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Mutex, OnceLock, RwLock};
 
 use boa_engine::{Context, JsString, JsValue};
 use serde::Deserialize;
 
-/// 诊断图标覆盖集（severity 名 → 图标字符；空 = 渲染侧默认 ●）
-static DIAGNOSTIC_ICONS: OnceLock<std::sync::Mutex<HashMap<String, String>>> = OnceLock::new();
-
-fn icons() -> &'static std::sync::Mutex<HashMap<String, String>> {
-    DIAGNOSTIC_ICONS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+fn with_icons<T>(f: impl FnOnce(&crate::host::HostState) -> T) -> T {
+    crate::host::with_host_ref_or_init(|h| f(h))
 }
 
 /// 设置诊断标记图标：{ error?, warning?, info?, hint? }（非字符串/空串忽略；整体替换）。
@@ -44,13 +41,19 @@ pub(crate) fn js_set_diagnostic_icons(
             }
         }
     }
-    *icons().lock().expect("diag icons lock") = map;
+    *crate::host::host_state(ctx).diagnostic_icons.borrow_mut() = map;
     Ok(JsValue::undefined())
 }
 
-/// helix-term 取走当前诊断图标集（render 泵时同步到 gutter；未 set 过返回空表）
+/// 显式会话版本：取走当前诊断图标集。
+pub fn take_diagnostic_icons_in(st: &crate::host::HostState) -> HashMap<String, String> {
+    std::mem::take(&mut *st.diagnostic_icons.borrow_mut())
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn take_diagnostic_icons() -> HashMap<String, String> {
-    std::mem::take(&mut *icons().lock().expect("diag icons lock"))
+    with_icons(take_diagnostic_icons_in)
 }
 
 #[cfg(test)]
@@ -281,10 +284,8 @@ enum GlyphSet {
     None,
 }
 
-static GLYPH_SET: AtomicU8 = AtomicU8::new(0); // 0=nerd, 1=ascii, 2=none
-
-fn glyph_set() -> GlyphSet {
-    match GLYPH_SET.load(Ordering::Relaxed) {
+fn glyph_set_in(st: &crate::host::HostState) -> GlyphSet {
+    match st.icons_glyph_set.get() {
         1 => GlyphSet::Ascii,
         2 => GlyphSet::None,
         _ => GlyphSet::Nerd,
@@ -292,28 +293,28 @@ fn glyph_set() -> GlyphSet {
 }
 
 /// 兼容旧 API：`helix.icons.enabled(bool)`。false = ASCII 降级（不是“完全无图标”）。
-pub fn set_icons_enabled(on: bool) {
-    let _ = set_glyph_set(if on { "nerd" } else { "ascii" });
+pub fn set_icons_enabled_in(st: &crate::host::HostState, on: bool) {
+    let _ = set_glyph_set_in(st, if on { "nerd" } else { "ascii" });
 }
 
-pub fn icons_enabled() -> bool {
-    glyph_set() == GlyphSet::Nerd
+pub fn icons_enabled_in(st: &crate::host::HostState) -> bool {
+    glyph_set_in(st) == GlyphSet::Nerd
 }
 
 /// `helix.icons.glyph_set("nerd" | "ascii" | "none")` / `setup.icons.glyph_set`。
-pub fn set_glyph_set(name: &str) -> Result<(), String> {
+pub fn set_glyph_set_in(st: &crate::host::HostState, name: &str) -> Result<(), String> {
     let v = match name {
         "nerd" => 0,
         "ascii" => 1,
         "none" => 2,
         other => return Err(format!("未知 glyph_set {other:?}（支持 nerd/ascii/none）")),
     };
-    GLYPH_SET.store(v, Ordering::Relaxed);
+    st.icons_glyph_set.set(v);
     Ok(())
 }
 
-pub fn glyph_set_name() -> &'static str {
-    match glyph_set() {
+pub fn glyph_set_name_in(st: &crate::host::HostState) -> &'static str {
+    match glyph_set_in(st) {
         GlyphSet::Nerd => "nerd",
         GlyphSet::Ascii => "ascii",
         GlyphSet::None => "none",
@@ -323,7 +324,7 @@ pub fn glyph_set_name() -> &'static str {
 // ── 图标主题（可数据化覆盖）──────────────────────────────────────
 
 #[derive(Default, Clone)]
-struct IconSet {
+pub(crate) struct IconSet {
     files: HashMap<String, String>,
     special: HashMap<String, String>,
     dirs: HashMap<String, String>,
@@ -355,29 +356,13 @@ struct ThemeFile {
     completion: HashMap<String, String>,
 }
 
-static DEFAULT_SET: OnceLock<IconSet> = OnceLock::new();
-static ACTIVE_SET: OnceLock<RwLock<Option<IconSet>>> = OnceLock::new();
-static ICON_DIRS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
-
-fn default_set() -> &'static IconSet {
-    DEFAULT_SET.get_or_init(build_default_set)
-}
-
-fn active_slot() -> &'static RwLock<Option<IconSet>> {
-    ACTIVE_SET.get_or_init(|| RwLock::new(None))
-}
-
-fn icon_dirs() -> &'static Mutex<Vec<PathBuf>> {
-    ICON_DIRS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
 fn fill(map: &mut HashMap<String, String>, table: &[(&str, char)]) {
     for (k, v) in table {
         map.insert((*k).to_string(), v.to_string());
     }
 }
 
-fn build_default_set() -> IconSet {
+pub(crate) fn build_default_set() -> IconSet {
     let mut s = IconSet::default();
     fill(&mut s.files, FILE_ICONS);
     fill(&mut s.special, SPECIAL_ICONS);
@@ -390,17 +375,19 @@ fn build_default_set() -> IconSet {
     s
 }
 
-fn with_active<T>(f: impl FnOnce(&IconSet) -> T) -> T {
-    let guard = active_slot().read().unwrap_or_else(|e| e.into_inner());
-    match guard.as_ref() {
-        Some(set) => f(set),
-        None => f(default_set()),
+fn with_active_in<T>(st: &crate::host::HostState, f: impl FnOnce(&IconSet) -> T) -> T {
+    let active = st.icons_active_set.borrow();
+    if let Some(set) = active.as_ref() {
+        return f(set);
     }
+    drop(active);
+    let default = st.icons_default_set.borrow();
+    f(default.as_ref().expect("default icon set initialized"))
 }
 
 /// 设置主题搜索目录。顺序 = **高 → 低优先级**（与 `runtime_dirs` / `themes` 一致，先命中先用）。
-pub fn set_icons_dirs(dirs: Vec<PathBuf>) {
-    *icon_dirs().lock().unwrap_or_else(|e| e.into_inner()) = dirs;
+pub fn set_icons_dirs_in(st: &crate::host::HostState, dirs: Vec<PathBuf>) {
+    *st.icons_dirs.borrow_mut() = dirs;
 }
 
 fn theme_name_ok(name: &str) -> bool {
@@ -410,9 +397,20 @@ fn theme_name_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 fn parse_theme(text: &str) -> Result<IconSet, String> {
+    with_icons(|h| parse_theme_in(h, text))
+}
+
+fn parse_theme_in(st: &crate::host::HostState, text: &str) -> Result<IconSet, String> {
     let t: ThemeFile = toml::from_str(text).map_err(|e| format!("解析图标主题失败: {e}"))?;
-    let mut s = default_set().clone();
+    let mut s = st
+        .icons_default_set
+        .borrow()
+        .as_ref()
+        .expect("default icon set initialized")
+        .clone();
     s.files.extend(t.files);
     s.special.extend(t.special);
     s.dirs.extend(t.dirs);
@@ -426,7 +424,7 @@ fn parse_theme(text: &str) -> Result<IconSet, String> {
 
 /// 载入 `runtime/icons/<name>.toml`（用户层覆盖内置层）。
 /// `name == "default"` 且文件不存在时回退编译默认，不算错误。
-pub fn load_theme(name: &str) -> Result<(), String> {
+pub fn load_theme_in(st: &crate::host::HostState, name: &str) -> Result<(), String> {
     let name = if name.trim().is_empty() {
         "default"
     } else {
@@ -439,7 +437,7 @@ pub fn load_theme(name: &str) -> Result<(), String> {
     // 目录顺序 = 高 → 低；先命中先用（与 themes 一致）。
     let mut chosen: Option<PathBuf> = None;
     {
-        let dirs = icon_dirs().lock().unwrap_or_else(|e| e.into_inner());
+        let dirs = st.icons_dirs.borrow();
         for dir in dirs.iter() {
             let p = dir.join(format!("{name}.toml"));
             if p.is_file() {
@@ -453,9 +451,14 @@ pub fn load_theme(name: &str) -> Result<(), String> {
         Some(path) => {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("读图标主题 {}: {e}", path.display()))?;
-            parse_theme(&text)?
+            parse_theme_in(st, &text)?
         }
-        None if name == "default" => default_set().clone(),
+        None if name == "default" => st
+            .icons_default_set
+            .borrow()
+            .as_ref()
+            .expect("default icon set initialized")
+            .clone(),
         None => {
             return Err(format!(
                 "图标主题 '{name}' 不存在（查找目录里没有 {name}.toml）"
@@ -463,12 +466,15 @@ pub fn load_theme(name: &str) -> Result<(), String> {
         }
     };
 
-    *active_slot().write().unwrap_or_else(|e| e.into_inner()) = Some(set);
+    *st.icons_active_set.borrow_mut() = Some(set);
     Ok(())
 }
 
 /// 应用 `helix.setup` 里的图标配置；兼容旧的 `plugins.icons.nerd_font`。
-pub fn apply_setup(setup: Option<&serde_json::Value>) -> Result<(), String> {
+pub fn apply_setup_in(
+    st: &crate::host::HostState,
+    setup: Option<&serde_json::Value>,
+) -> Result<(), String> {
     let icons = setup.and_then(|s| s.get("icons"));
     let theme = icons
         .and_then(|v| v.get("theme"))
@@ -490,22 +496,21 @@ pub fn apply_setup(setup: Option<&serde_json::Value>) -> Result<(), String> {
         }
     }
 
-    let loaded = load_theme(theme);
+    let loaded = load_theme_in(st, theme);
     if loaded.is_err() && theme != "default" {
-        let _ = load_theme("default");
+        let _ = load_theme_in(st, "default");
     }
-    set_glyph_set(glyph.as_deref().unwrap_or("nerd"))?;
+    set_glyph_set_in(st, glyph.as_deref().unwrap_or("nerd"))?;
     loaded
 }
 
 #[cfg(test)]
 pub(crate) fn reset_icons_for_test() {
-    *active_slot().write().unwrap_or_else(|e| e.into_inner()) = None;
-    icon_dirs()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    GLYPH_SET.store(0, Ordering::Relaxed);
+    with_icons(|h| {
+        *h.icons_active_set.borrow_mut() = None;
+        h.icons_dirs.borrow_mut().clear();
+        h.icons_glyph_set.set(0);
+    });
 }
 
 fn file_name_lower(path: &str) -> String {
@@ -517,11 +522,11 @@ fn file_name_lower(path: &str) -> String {
 
 /// 文件类型图标。优先级：
 /// **特殊文件名(special) → 扩展名 → 默认项(files[""])**。
-pub fn icon_file(path: &str) -> String {
-    if glyph_set() != GlyphSet::Nerd {
+pub fn icon_file_in(st: &crate::host::HostState, path: &str) -> String {
+    if glyph_set_in(st) != GlyphSet::Nerd {
         return String::new();
     }
-    with_active(|s| {
+    with_active_in(st, |s| {
         let name = file_name_lower(path);
         if let Some(v) = s.special.get(&name) {
             return v.clone();
@@ -540,10 +545,10 @@ pub fn icon_file(path: &str) -> String {
 }
 
 /// 目录图标。ASCII 模式用 `▸`/`▾`；none 模式返回空。
-pub fn icon_dir(expanded: bool) -> String {
+pub fn icon_dir_in(st: &crate::host::HostState, expanded: bool) -> String {
     let ascii = if expanded { "▾" } else { "▸" };
-    match glyph_set() {
-        GlyphSet::Nerd => with_active(|s| {
+    match glyph_set_in(st) {
+        GlyphSet::Nerd => with_active_in(st, |s| {
             s.dirs
                 .get(if expanded { "open" } else { "closed" })
                 .cloned()
@@ -557,30 +562,116 @@ pub fn icon_dir(expanded: bool) -> String {
 macro_rules! icon_lookup_fn {
     ($fname:ident, $field:ident, $doc:literal) => {
         #[doc = $doc]
-        pub fn $fname(key: &str) -> String {
-            if glyph_set() != GlyphSet::Nerd {
+        pub fn $fname(st: &crate::host::HostState, key: &str) -> String {
+            if glyph_set_in(st) != GlyphSet::Nerd {
                 return String::new();
             }
-            with_active(|s| s.$field.get(key).cloned().unwrap_or_default())
+            with_active_in(st, |s| s.$field.get(key).cloned().unwrap_or_default())
         }
     };
 }
 
-icon_lookup_fn!(icon_mode, modes, "模式图标(normal/insert/select)");
-icon_lookup_fn!(icon_git, git, "git 状态标记");
-icon_lookup_fn!(icon_completion, completion, "补全类型图标(LSP kind)");
+icon_lookup_fn!(icon_mode_in, modes, "模式图标(normal/insert/select)");
+icon_lookup_fn!(icon_git_in, git, "git 状态标记");
+icon_lookup_fn!(icon_completion_in, completion, "补全类型图标(LSP kind)");
 icon_lookup_fn!(
-    icon_sys,
+    icon_sys_in,
     sys,
     "系统/进程开销图标(cpu/mem);字体不支持时返回空串"
 );
 
 /// 诊断标记的**默认**字形(与上面的 JS 覆盖集是两条通道)
-pub fn icon_diagnostic(key: &str) -> String {
-    if glyph_set() != GlyphSet::Nerd {
+pub fn icon_diagnostic_in(st: &crate::host::HostState, key: &str) -> String {
+    if glyph_set_in(st) != GlyphSet::Nerd {
         return String::new();
     }
-    with_active(|s| s.diagnostic.get(key).cloned().unwrap_or_default())
+    with_active_in(st, |s| s.diagnostic.get(key).cloned().unwrap_or_default())
+}
+
+// ── 旧隐式入口（测试用）──────────────────────────────────────────
+
+/// 旧隐式入口（测试用）：文件类型图标。
+#[cfg(test)]
+pub fn icon_file(path: &str) -> String {
+    with_icons(|h| icon_file_in(h, path))
+}
+
+/// 旧隐式入口（测试用）：目录图标。
+#[cfg(test)]
+pub fn icon_dir(expanded: bool) -> String {
+    with_icons(|h| icon_dir_in(h, expanded))
+}
+
+/// 旧隐式入口（测试用）：模式图标。
+#[cfg(test)]
+pub fn icon_mode(key: &str) -> String {
+    with_icons(|h| icon_mode_in(h, key))
+}
+
+/// 旧隐式入口（测试用）：git 状态图标。
+#[cfg(test)]
+pub fn icon_git(key: &str) -> String {
+    with_icons(|h| icon_git_in(h, key))
+}
+
+/// 旧隐式入口（测试用）：补全类型图标。
+#[cfg(test)]
+pub fn icon_completion(key: &str) -> String {
+    with_icons(|h| icon_completion_in(h, key))
+}
+
+/// 旧隐式入口（测试用）：系统/进程开销图标。
+#[cfg(test)]
+pub fn icon_sys(key: &str) -> String {
+    with_icons(|h| icon_sys_in(h, key))
+}
+
+/// 旧隐式入口（测试用）：诊断标记默认字形。
+#[cfg(test)]
+pub fn icon_diagnostic(key: &str) -> String {
+    with_icons(|h| icon_diagnostic_in(h, key))
+}
+
+/// 旧隐式入口（测试用）：`helix.icons.enabled(bool)`。
+#[cfg(test)]
+pub fn set_icons_enabled(on: bool) {
+    with_icons(|h| set_icons_enabled_in(h, on));
+}
+
+/// 旧隐式入口（测试用）：图标是否启用。
+#[cfg(test)]
+pub fn icons_enabled() -> bool {
+    with_icons(icons_enabled_in)
+}
+
+/// 旧隐式入口（测试用）：设置字形集。
+#[cfg(test)]
+pub fn set_glyph_set(name: &str) -> Result<(), String> {
+    with_icons(|h| set_glyph_set_in(h, name))
+}
+
+/// 旧隐式入口（测试用）：当前字形集名。
+#[cfg(test)]
+pub fn glyph_set_name() -> &'static str {
+    with_icons(glyph_set_name_in)
+}
+
+/// 旧隐式入口（测试用）：设置主题搜索目录。
+#[cfg(test)]
+pub fn set_icons_dirs(dirs: Vec<PathBuf>) {
+    with_icons(|h| set_icons_dirs_in(h, dirs));
+}
+
+/// 旧隐式入口（测试用）：载入图标主题。
+#[cfg(test)]
+pub fn load_theme(name: &str) -> Result<(), String> {
+    with_icons(|h| load_theme_in(h, name))
+}
+
+/// 旧隐式入口（测试用）：应用 setup 图标配置。
+#[cfg(test)]
+pub fn apply_setup(setup: Option<&serde_json::Value>) -> Result<(), String> {
+    with_icons(|h| apply_setup_in(h, setup))
 }
 
 // ── JS 绑定(直接返回值,不走 UiRequest:图标是核心数据,无需往返)──
@@ -588,13 +679,14 @@ pub fn icon_diagnostic(key: &str) -> String {
 fn icon_str_fn(
     args: &[JsValue],
     ctx: &mut Context,
-    f: impl FnOnce(&str) -> String,
+    f: impl FnOnce(&crate::host::HostState, &str) -> String,
 ) -> boa_engine::JsResult<JsValue> {
     let k: String = args
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    Ok(JsValue::from(JsString::from(f(&k))))
+    let st = crate::host::host_state(ctx);
+    Ok(JsValue::from(JsString::from(f(st, &k))))
 }
 
 pub(crate) fn js_icons_file(
@@ -602,42 +694,42 @@ pub(crate) fn js_icons_file(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    icon_str_fn(args, ctx, icon_file)
+    icon_str_fn(args, ctx, icon_file_in)
 }
 pub(crate) fn js_icons_mode(
     _t: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    icon_str_fn(args, ctx, icon_mode)
+    icon_str_fn(args, ctx, icon_mode_in)
 }
 pub(crate) fn js_icons_diagnostic(
     _t: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    icon_str_fn(args, ctx, icon_diagnostic)
+    icon_str_fn(args, ctx, icon_diagnostic_in)
 }
 pub(crate) fn js_icons_git(
     _t: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    icon_str_fn(args, ctx, icon_git)
+    icon_str_fn(args, ctx, icon_git_in)
 }
 pub(crate) fn js_icons_sys(
     _t: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    icon_str_fn(args, ctx, icon_sys)
+    icon_str_fn(args, ctx, icon_sys_in)
 }
 pub(crate) fn js_icons_completion(
     _t: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    icon_str_fn(args, ctx, icon_completion)
+    icon_str_fn(args, ctx, icon_completion_in)
 }
 pub(crate) fn js_icons_dir(
     _t: &JsValue,
@@ -648,7 +740,8 @@ pub(crate) fn js_icons_dir(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    Ok(JsValue::from(JsString::from(icon_dir(expanded))))
+    let st = crate::host::host_state(ctx);
+    Ok(JsValue::from(JsString::from(icon_dir_in(st, expanded))))
 }
 /// `helix.icons.enabled(bool?)` —— 无参时**返回**当前状态(便于插件自检)
 pub(crate) fn js_icons_enabled(
@@ -657,12 +750,14 @@ pub(crate) fn js_icons_enabled(
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     if let Some(v) = args.first().filter(|v| !v.is_undefined()) {
-        set_icons_enabled(v.try_js_into(ctx)?);
+        let on: bool = v.try_js_into(ctx)?;
+        set_icons_enabled_in(crate::host::host_state(ctx), on);
     }
-    Ok(JsValue::from(icons_enabled()))
+    Ok(JsValue::from(icons_enabled_in(crate::host::host_state(
+        ctx,
+    ))))
 }
 
-/// `helix.icons` 命名空间的成员(名字, 函数, 元数)
 pub fn native_fns() -> Vec<(&'static str, boa_engine::NativeFunction, usize)> {
     vec![
         (

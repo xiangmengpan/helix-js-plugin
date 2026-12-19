@@ -2,7 +2,7 @@ use crate::compositor::{Component, Context, Event, EventResult};
 use crate::ui::displayable::{
     BufferLike, CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable,
 };
-use crate::ui::editor::EditorView;
+use crate::ui::editor::{apply_pending_startup_center, EditorView};
 use helix_view::graphics::Rect;
 use helix_view::ViewId;
 use std::borrow::Cow;
@@ -28,7 +28,19 @@ impl Component for BufferLeaf {
             return;
         }
         // 树内 canonical view:就地赋值叶子几何(render_view 依赖 view.area 裁剪)
+        let scrolloff = cx.editor.config().scrolloff;
+        let (doc_id, resized) = match cx.editor.tree.try_get(vid) {
+            Some(view) => (view.doc, view.area != area),
+            None => return,
+        };
         cx.editor.tree.get_mut(vid).area = area;
+        if resized {
+            apply_pending_startup_center(cx.editor, vid);
+            let view = cx.editor.tree.get(vid);
+            if let Some(doc) = cx.editor.documents.get_mut(&doc_id) {
+                view.ensure_cursor_in_view(doc, scrolloff);
+            }
+        }
         let editor = &*cx.editor;
         let view = editor.tree.get(vid);
         let Some(doc) = editor.document(view.doc) else {

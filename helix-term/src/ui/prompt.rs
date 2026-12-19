@@ -41,7 +41,6 @@ pub struct Prompt {
     line: String,
     cursor: usize,
     // Fields used for Component callbacks and rendering:
-    line_area: Rect,
     anchor: usize,
     truncate_start: bool,
     truncate_end: bool,
@@ -102,7 +101,6 @@ impl Prompt {
             prompt,
             line: String::new(),
             cursor: 0,
-            line_area: Rect::default(),
             anchor: 0,
             truncate_start: false,
             truncate_end: false,
@@ -535,7 +533,7 @@ impl Prompt {
         // render buffer text
         surface.set_string(area.x, area.y + line, &self.prompt, prompt_color);
 
-        self.line_area = area
+        let line_area = area
             .clip_left(self.prompt.len() as u16)
             .clip_top(line)
             .clip_right(2);
@@ -544,12 +542,7 @@ impl Prompt {
             self.anchor = 0;
             // Show the most recently entered value as a suggestion.
             if let Some(suggestion) = self.first_history_completion(cx.editor) {
-                surface.set_string(
-                    self.line_area.x,
-                    self.line_area.y,
-                    &suggestion,
-                    suggestion_color,
-                );
+                surface.set_string(line_area.x, line_area.y, &suggestion, suggestion_color);
             }
         } else if let Some((language, loader)) = self.language.as_ref() {
             let mut text: ui::text::Text = crate::ui::markdown::highlighted_code_block(
@@ -560,9 +553,9 @@ impl Prompt {
                 None,
             )
             .into();
-            text.render(self.line_area, surface, cx);
+            text.render(line_area, surface, cx);
         } else {
-            let line_width = self.line_area.width as usize;
+            let line_width = line_area.width as usize;
 
             if self.line.width() < line_width {
                 self.anchor = 0;
@@ -610,8 +603,8 @@ impl Prompt {
             }
 
             surface.set_string_anchored(
-                self.line_area.x,
-                self.line_area.y,
+                line_area.x,
+                line_area.y,
                 self.truncate_start,
                 self.truncate_end,
                 &self.line.as_str()[self.anchor..],
@@ -629,11 +622,15 @@ impl Prompt {
         if area.height < 5 || area.width < 24 {
             return false;
         }
-        if !helix_js::prompt_render::has_prompt_render() {
+        let Some(st) = cx.session_state() else {
+            return false;
+        };
+        if !helix_js::prompt_render::has_prompt_render_in(&st) {
             return false;
         }
         let state = self.plugin_state(area, cx);
-        let Some(content) = helix_js::prompt_render::render_prompt(&state, area.width, area.height)
+        let Some(content) =
+            helix_js::prompt_render::render_prompt_in(&st, &state, area.width, area.height)
         else {
             return false;
         };
@@ -698,6 +695,14 @@ impl Prompt {
 }
 
 impl Component for Prompt {
+    fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+        helix_view::scene::EscBehavior::Cancel
+    }
+
+    fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
+        helix_view::scene::TabBehavior::Complete
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         let event = match event {
             Event::Paste(data) => {
@@ -873,6 +878,7 @@ impl Component for Prompt {
         if self.js_render_ok {
             return (None, CursorKind::Hidden);
         }
+        let line_width = area.clip_left(self.prompt.len() as u16).clip_right(2).width as usize;
         let area = area
             .clip_left(self.prompt.len() as u16)
             .clip_right(if self.prompt.is_empty() { 2 } else { 0 });
@@ -880,9 +886,7 @@ impl Component for Prompt {
         let mut col = area.left() as usize + self.line[self.anchor..self.cursor].width();
 
         // ensure the cursor does not go beyond elipses
-        if self.truncate_end
-            && self.line[self.anchor..self.cursor].width() >= self.line_area.width as usize
-        {
+        if self.truncate_end && self.line[self.anchor..self.cursor].width() >= line_width {
             col -= 1;
         }
 

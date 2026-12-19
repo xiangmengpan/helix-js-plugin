@@ -65,8 +65,11 @@ async fn server_list_search_status() -> anyhow::Result<()> {
             (
                 Some(":server list<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
-                    assert!(!app.editor.is_err(), "server list 不应是错误: {status}");
+                    let (status, _) = app.session.editor.get_status().unwrap();
+                    assert!(
+                        !app.session.editor.is_err(),
+                        "server list 不应是错误: {status}"
+                    );
                     assert!(
                         status.as_ref().contains("servers[")
                             && status.as_ref().contains("rust-analyzer"),
@@ -77,7 +80,7 @@ async fn server_list_search_status() -> anyhow::Result<()> {
             (
                 Some(":server search rust<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("rust-analyzer"),
                         "search 命中 rust-analyzer, got: {status}"
@@ -87,7 +90,7 @@ async fn server_list_search_status() -> anyhow::Result<()> {
             (
                 Some(":server status<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("受管/")
                             && status.as_ref().contains("managed dir"),
@@ -117,9 +120,9 @@ async fn server_negative_paths() -> anyhow::Result<()> {
             (
                 Some(":server install jdtls<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
-                        app.editor.is_err(),
+                        app.session.editor.is_err(),
                         "惰性配方 install 应报错, got: {status}"
                     );
                     assert!(
@@ -131,9 +134,9 @@ async fn server_negative_paths() -> anyhow::Result<()> {
             (
                 Some(":server install rust-analyzer<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
-                        app.editor.is_err(),
+                        app.session.editor.is_err(),
                         "活配方缺 version 应报错, got: {status}"
                     );
                     assert!(
@@ -145,9 +148,9 @@ async fn server_negative_paths() -> anyhow::Result<()> {
             (
                 Some(":server remove rust-analyzer<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
-                        app.editor.is_err() && status.as_ref().contains("未安装"),
+                        app.session.editor.is_err() && status.as_ref().contains("未安装"),
                         "未装则 remove 报错, got: {status}"
                     );
                 }),
@@ -155,7 +158,7 @@ async fn server_negative_paths() -> anyhow::Result<()> {
             (
                 Some(":server install<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("usage: server"),
                         "缺参给 usage, got: {status}"
@@ -208,9 +211,9 @@ async fn server_local_short_circuit_and_unmanage() -> anyhow::Result<()> {
             (
                 Some(":server install rust-analyzer<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
-                        !app.editor.is_err() && status.as_ref().contains("本地已可用"),
+                        !app.session.editor.is_err() && status.as_ref().contains("本地已可用"),
                         "本地已装应短路安装, got: {status}"
                     );
                 }),
@@ -218,9 +221,9 @@ async fn server_local_short_circuit_and_unmanage() -> anyhow::Result<()> {
             (
                 Some(":server remove rust-analyzer<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
-                        app.editor.is_err() && status.as_ref().contains("不能卸载"),
+                        app.session.editor.is_err() && status.as_ref().contains("不能卸载"),
                         "本地工具 remove 应拒绝, got: {status}"
                     );
                 }),
@@ -228,9 +231,9 @@ async fn server_local_short_circuit_and_unmanage() -> anyhow::Result<()> {
             (
                 Some(":server unmanage rust-analyzer<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
-                        !app.editor.is_err() && status.as_ref().contains("已停用"),
+                        !app.session.editor.is_err() && status.as_ref().contains("已停用"),
                         "unmanage 停用挂接, got: {status}"
                     );
                 }),
@@ -238,9 +241,9 @@ async fn server_local_short_circuit_and_unmanage() -> anyhow::Result<()> {
             (
                 Some(":server unmanage rust-analyzer<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
-                        !app.editor.is_err() && status.as_ref().contains("已恢复"),
+                        !app.session.editor.is_err() && status.as_ref().contains("已恢复"),
                         "再 unmanage 恢复, got: {status}"
                     );
                 }),
@@ -374,18 +377,18 @@ async fn server_arsenal_task_install_background_file_source() -> anyhow::Result<
     // 与 `server_arsenal_batch_two_installs` 的 `wait_until_rows` 同一思路。
     pump(&mut app, ":arsenal-e2e<ret>").await?;
     assert!(
-        !app.editor.is_err(),
+        !app.session.editor.is_err(),
         "任务提交不应报错, got: {:?}",
-        app.editor.get_status()
+        app.session.editor.get_status()
     );
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let mut seq;
     loop {
         pump(&mut app, ":arsenal-e2e-dump<ret>").await?;
-        let (status, _) = app.editor.get_status().unwrap();
+        let (status, _) = app.session.editor.get_status().unwrap();
         seq = status.as_ref().to_string();
-        assert!(!app.editor.is_err(), "后台安装不应报错, got: {seq}");
+        assert!(!app.session.editor.is_err(), "后台安装不应报错, got: {seq}");
         if seq.contains("ev:done:demo-bin") || std::time::Instant::now() > deadline {
             break;
         }
@@ -507,12 +510,12 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     // 1. 加载插件 + 打开市场窗(浮层主窗)
     pump(&mut app, &format!(":plugin-load {plugin}<ret>")).await?;
     assert!(
-        !app.editor.is_err(),
+        !app.session.editor.is_err(),
         "arsenal 插件加载不应报错, got: {:?}",
-        app.editor.get_status()
+        app.session.editor.get_status()
     );
     pump(&mut app, ":arsenal<ret>").await?;
-    assert!(!app.editor.is_err(), ":arsenal 打开不应报错");
+    assert!(!app.session.editor.is_err(), ":arsenal 打开不应报错");
     assert!(
         app.compositor.has_component(popup_type),
         "市场窗应以 popup 浮层打开"
@@ -539,14 +542,14 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     // 2. Enter 开动作菜单 → 第一项 install → needs_version 弹版本输入；Esc 取消回主窗
     pump(&mut app, "<ret>").await?; // 主窗 Enter：动作菜单
     pump(&mut app, "<ret>").await?; // 菜单 install：needs_version → 版本输入
-    assert!(!app.editor.is_err(), "Enter 版本输入不应报错");
+    assert!(!app.session.editor.is_err(), "Enter 版本输入不应报错");
     let text = arsenal_text(&mut app);
     assert!(
         text.contains("explicit version"),
         "needs_version → 版本输入弹窗应开: {text:?}"
     );
     pump(&mut app, "<esc>").await?; // 取消
-    assert!(!app.editor.is_err(), "版本输入 Esc 不应报错");
+    assert!(!app.session.editor.is_err(), "版本输入 Esc 不应报错");
     let text = arsenal_text(&mut app);
     assert!(
         text.contains("arsenal") && !text.contains("explicit version"),
@@ -589,12 +592,12 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     // 5. Enter 开菜单 → 菜单 install 第一项 → 直发 task → 安装收敛 ✓
     pump(&mut app, "<ret>").await?; // 动作菜单
     pump(&mut app, "<ret>").await?; // install
-    assert!(!app.editor.is_err(), "install 提交不应报错");
+    assert!(!app.session.editor.is_err(), "install 提交不应报错");
     // 无害键步撑窗:SEARCH 态字母(j/f 等)是查询字符 → 用 <down> 撑窗
     // (v2 模态;worker(file:// 假源)事件 + done 后 fetch_rows 渲染收敛)
     // 有界收敛:帧数由调度决定(原写法固定 4 帧 + 立即断言 ⇒ 并行/慢机必脆)
     wait_until_rows(&mut app, "<down>", "✓ 1.0.0", 1, "安装").await?;
-    assert!(!app.editor.is_err(), "后台安装不应报错");
+    assert!(!app.session.editor.is_err(), "后台安装不应报错");
 
     // 6. 改 bin 检测版本 → 重开市场 → ▲ 可升级标记(upgradable 字段驱动)
     #[cfg(unix)]
@@ -666,9 +669,9 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     );
     pump(&mut app, ":server status<ret>").await?;
     {
-        let (status, _) = app.editor.get_status().unwrap();
+        let (status, _) = app.session.editor.get_status().unwrap();
         assert!(
-            !app.editor.is_err() && status.as_ref().contains("受管/"),
+            !app.session.editor.is_err() && status.as_ref().contains("受管/"),
             "关闭后 :server status 正常, got: {status}"
         );
     }
@@ -704,7 +707,7 @@ async fn server_arsenal_wide_desc_truncated_inside_frame() -> anyhow::Result<()>
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     pump(&mut app, &format!(":plugin-load {plugin}<ret>")).await?;
     pump(&mut app, ":arsenal<ret>").await?;
-    assert!(!app.editor.is_err(), "市场窗打开不应报错");
+    assert!(!app.session.editor.is_err(), "市场窗打开不应报错");
     // 注入配方追加在 49 条内置之后 ⇒ 先 `/`-搜索到它，再看这一行的截断行为
     pump(&mut app, "/wide-desc-tool").await?;
     let text = arsenal_text(&mut app);
@@ -769,7 +772,7 @@ async fn server_arsenal_batch_two_installs() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     pump(&mut app, &format!(":plugin-load {plugin}<ret>")).await?;
     pump(&mut app, ":arsenal<ret>").await?;
-    assert!(!app.editor.is_err(), "市场窗打开不应报错");
+    assert!(!app.session.editor.is_err(), "市场窗打开不应报错");
 
     // / 过滤 'demo' 命中 demo-bin + demob(SEARCH 态 t/j 是查询字符,过滤仅用来看)
     pump(&mut app, "/demo").await?;
@@ -804,7 +807,7 @@ async fn server_arsenal_batch_two_installs() -> anyhow::Result<()> {
         "有标记时菜单顶部应有批量项: {menu:?}"
     );
     pump(&mut app, "<ret>").await?; // 批量项：提交集合快照
-    assert!(!app.editor.is_err(), "批量提交不应报错");
+    assert!(!app.session.editor.is_err(), "批量提交不应报错");
     let after_batch = arsenal_text(&mut app);
     assert!(
         !after_batch.contains("▣"),
@@ -813,7 +816,7 @@ async fn server_arsenal_batch_two_installs() -> anyhow::Result<()> {
     // 有界收敛,**两行**都要 ✓(原写法固定 4 帧 + contains 任一 ⇒ 并行/慢机必脆,
     // 且"两行均 ✓"的意图只靠 contains 没钉住)
     let text = wait_until_rows(&mut app, "j", "✓ 1.0.0", 2, "批量安装").await?;
-    assert!(!app.editor.is_err(), "批量安装不应报错");
+    assert!(!app.session.editor.is_err(), "批量安装不应报错");
     assert!(
         text.contains("✓ 1.0.0"),
         "批量收敛后两行均 ✓ 1.0.0(版本剥 bin 名前缀): {text:?}"
@@ -827,9 +830,9 @@ async fn server_arsenal_batch_two_installs() -> anyhow::Result<()> {
     pump(&mut app, "<esc><esc>").await?; // 先清 /demo 查询，再关窗
     pump(&mut app, ":server status<ret>").await?;
     {
-        let (status, _) = app.editor.get_status().unwrap();
+        let (status, _) = app.session.editor.get_status().unwrap();
         assert!(
-            !app.editor.is_err() && status.as_ref().contains("受管/"),
+            !app.session.editor.is_err() && status.as_ref().contains("受管/"),
             "批量后 :server status 正常, got: {status}"
         );
     }
@@ -856,9 +859,9 @@ async fn server_recipes_file_visible_in_editor() -> anyhow::Result<()> {
             (
                 Some(":server search taplo<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
-                        !app.editor.is_err() && status.as_ref().contains("taplo"),
+                        !app.session.editor.is_err() && status.as_ref().contains("taplo"),
                         "配方文件条目可搜到, got: {status}"
                     );
                 }),
@@ -866,9 +869,9 @@ async fn server_recipes_file_visible_in_editor() -> anyhow::Result<()> {
             (
                 Some(":server search marksman<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
-                        !app.editor.is_err() && status.as_ref().contains("marksman"),
+                        !app.session.editor.is_err() && status.as_ref().contains("marksman"),
                         "占位条目可搜到, got: {status}"
                     );
                 }),
@@ -941,7 +944,7 @@ description = "attach test fixture"
     std::fs::write(&file, "project('attach-test')\n")?;
 
     let app = AppBuilder::new().with_file(file, None).build()?;
-    let loader = app.editor.syn_loader.load();
+    let loader = app.session.editor.syn_loader.load();
 
     let meson = loader
         .language_configs()
@@ -1001,7 +1004,7 @@ async fn server_registry_update_check_status_clear() -> anyhow::Result<()> {
                 Some(&format!(":server registry check {fixture_arg}<ret>")),
                 Some(&|app| {
                     assert!(!out.exists(), "check 不应写文件");
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(status.as_ref().contains("1 条"), "got: {status}");
                 }),
             ),
@@ -1016,7 +1019,7 @@ async fn server_registry_update_check_status_clear() -> anyhow::Result<()> {
             (
                 Some(":server registry status<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(status.as_ref().contains("1 条"), "got: {status}");
                     assert!(status.as_ref().contains("registry.json"), "got: {status}");
                 }),

@@ -9,6 +9,8 @@ members = [
   "helix-lsp",
   "helix-event",
   "helix-js",
+  "helix-protocol",
+  "helix-plugin-host",
   "helix-dap-types",
   "helix-dap",
   "helix-loader",
@@ -69,7 +71,7 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 quickcheck = { version = "1", default-features = false }
 
 [workspace.package]
-version = "25.7.1"
+version = "25.7.2"
 edition = "2021"
 authors = ["Blaž Hrastnik <blaz@mxxn.io>"]
 categories = ["editor"]

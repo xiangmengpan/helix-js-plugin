@@ -105,6 +105,22 @@ pub enum OnKeyCallbackKind {
     Fallback,
 }
 
+/// Callbacks queued by command execution inside components that cannot return
+/// an `EventResult` callback directly (e.g. the command palette picker).
+#[derive(Default)]
+pub(crate) struct PendingCallbacks(pub Vec<crate::compositor::Callback>);
+
+pub(crate) fn queue_callbacks(editor: &mut Editor, callbacks: Vec<crate::compositor::Callback>) {
+    if callbacks.is_empty() {
+        return;
+    }
+    editor.with_extension::<PendingCallbacks, _>(|slot| slot.0.extend(callbacks));
+}
+
+pub(crate) fn take_pending_callbacks(editor: &mut Editor) -> Vec<crate::compositor::Callback> {
+    editor.with_extension::<PendingCallbacks, _>(|slot| std::mem::take(&mut slot.0))
+}
+
 pub struct Context<'a> {
     pub register: Option<char>,
     pub count: Option<NonZeroUsize>,
@@ -123,6 +139,14 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// 本会话的宿主态句柄：优先 `self.js`，否则读 `Editor` 的会话扩展槽。
+    pub(crate) fn session_state(&self) -> Option<std::rc::Rc<helix_js::host::HostState>> {
+        self.js
+            .as_deref()
+            .map(|h| h.state_rc().clone())
+            .or_else(|| crate::session_host::get(self.editor))
+    }
+
     /// Push a new component onto the compositor.
     pub fn push_layer(&mut self, component: Box<dyn Component>) {
         self.callback
@@ -213,24 +237,6 @@ where
 
 use helix_view::{align_view, Align};
 
-thread_local! {
-    /// `>0` = 当前正在执行 `raw` 原生命令（override 的 `runOriginal`），跳过 advice。
-    static ADVICE_SUPPRESS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
-/// 当前是否处于"跳过 advice"的 raw 执行中。
-pub fn advice_suppressed() -> bool {
-    ADVICE_SUPPRESS.with(|c| c.get() > 0)
-}
-
-/// 在"跳过 advice"的作用域内执行（可嵌套）。
-pub fn with_advice_suppressed<T>(f: impl FnOnce() -> T) -> T {
-    ADVICE_SUPPRESS.with(|c| c.set(c.get() + 1));
-    let out = f();
-    ADVICE_SUPPRESS.with(|c| c.set(c.get().saturating_sub(1)));
-    out
-}
-
 /// MappableCommands are commands that can be bound to keys, executable in
 /// normal, insert or select mode.
 ///
@@ -281,7 +287,7 @@ impl MappableCommand {
         let name = self.name().to_string();
         // advice 开关：raw 执行（override 的 runOriginal）完全绕过，避免无限递归。
         let mut advice_ctx: Option<helix_js::CommandContext> = None;
-        if !advice_suppressed() {
+        if cx.editor.advice_suppress == 0 {
             if let Some(js) = cx.js.as_deref() {
                 if helix_js::advice::has_any(js, &name) {
                     // 只有真的有 advice 时才付"克隆所有 buffer 快照"的代价
@@ -1337,7 +1343,9 @@ fn debug_help(cx: &mut Context) {
         .max(2);
     let mut text = String::new();
     text.push_str("// 调试键位（**仅在 dapui 面板聚焦时生效**；本页由 `space G ?` 生成）\n");
-    text.push_str("// dapui 面板里的 `?` 打开 `:keys` picker；编辑器聚焦时用全局 F 键或 `space G` 菜单。\n");
+    text.push_str(
+        "// dapui 面板里的 `?` 打开 `:keys` picker；编辑器聚焦时用全局 F 键或 `space G` 菜单。\n",
+    );
     text.push_str("// 表来自运行时键位（[keys.debug] 的覆盖也在里面）\n");
     // 关掉用 `:buffer-close`（`:q` 关的是"视图"；这是主叶子唯一的视图，会被拒绝）
     text.push_str("// 关掉：`:buffer-close`（简写 `:bc`）。完整参考：docs/dap-usage.md\n\n");
@@ -4495,28 +4503,48 @@ pub fn command_palette(cx: &mut Context) {
                 [&cx.editor.mode]
                 .reverse_map();
 
-            let commands = MappableCommand::STATIC_COMMAND_LIST
-                .iter()
-                .cloned()
-                .chain(
-                    typed::TYPABLE_COMMAND_LIST
-                        .iter()
-                        .map(|cmd| MappableCommand::Typable {
-                            name: cmd.name.to_owned(),
+            let host_state = cx.session_state();
+            let plugin_names = host_state
+                .as_deref()
+                .map(helix_js::command_names_in)
+                .unwrap_or_default();
+            let protocol_commands =
+                crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+                    plugins.command_entries()
+                });
+            let commands =
+                MappableCommand::STATIC_COMMAND_LIST
+                    .iter()
+                    .cloned()
+                    .chain(
+                        typed::TYPABLE_COMMAND_LIST
+                            .iter()
+                            .map(|cmd| MappableCommand::Typable {
+                                name: cmd.name.to_owned(),
+                                args: String::new(),
+                                doc: cmd.doc.to_owned(),
+                            }),
+                    )
+                    .chain(plugin_names.into_iter().map(|name| {
+                        // 插件命令的说明来自 `helix.register_command(name, fn, doc)` 的第三参
+                        // （早先这里写死空串 ⇒ 面板里插件命令的 doc 列永远是空的）
+                        let doc = host_state
+                            .as_deref()
+                            .and_then(|st| helix_js::command_doc_in(st, &name))
+                            .unwrap_or_default();
+                        MappableCommand::Typable {
+                            name,
                             args: String::new(),
-                            doc: cmd.doc.to_owned(),
-                        }),
-                )
-                .chain(helix_js::command_names().into_iter().map(|name| {
-                    // 插件命令的说明来自 `helix.register_command(name, fn, doc)` 的第三参
-                    // （早先这里写死空串 ⇒ 面板里插件命令的 doc 列永远是空的）
-                    let doc = helix_js::command_doc(&name).unwrap_or_default();
-                    MappableCommand::Typable {
-                        name,
-                        args: String::new(),
-                        doc,
-                    }
-                }));
+                            doc,
+                        }
+                    }))
+                    .chain(protocol_commands.into_iter().map(|(name, doc)| {
+                        MappableCommand::Typable {
+                            name,
+                            args: String::new(),
+                            doc,
+                        }
+                    }));
 
             let columns = [
                 ui::PickerColumn::new("name", |item, _| match item {
@@ -4588,6 +4616,9 @@ pub fn command_palette(cx: &mut Context) {
                         doc.append_changes_to_history(view);
                     }
                 }
+                let callbacks = std::mem::take(&mut ctx.callback);
+                drop(ctx);
+                queue_callbacks(cx.editor, callbacks);
             })
             .with_title("commands");
             compositor.push(Box::new(overlaid(picker)));
@@ -6939,7 +6970,11 @@ fn swap_view_down(cx: &mut Context) {
 }
 
 fn transpose_view(cx: &mut Context) {
-    cx.editor.transpose_view()
+    cx.callback.push(Box::new(|compositor, cx| {
+        if compositor.layout_tree().transpose_active() {
+            compositor.sync_layout_cache(cx.js.as_deref_mut());
+        }
+    }));
 }
 
 fn hsplit(_cx: &mut Context) {
@@ -7165,7 +7200,7 @@ pub(crate) fn fold_toggle_impl(editor: &mut helix_view::Editor) {
     };
     {
         let (_view, doc) = current!(editor);
-        if doc.folds.remove_at(cursor) {
+        if doc.remove_fold_at(cursor) {
             editor.set_status("fold opened");
             return;
         }
@@ -7176,7 +7211,7 @@ pub(crate) fn fold_toggle_impl(editor: &mut helix_view::Editor) {
             let hidden = {
                 let (_view, doc) = current!(editor);
                 let hidden = fold.hidden_lines(doc.text().slice(..));
-                doc.folds.add(fold);
+                doc.add_fold(fold);
                 hidden
             };
             editor.set_status(format!("fold closed ({hidden} lines)"));
@@ -7201,7 +7236,7 @@ pub(crate) fn fold_close_impl(editor: &mut helix_view::Editor) {
             let hidden = {
                 let (_view, doc) = current!(editor);
                 let hidden = fold.hidden_lines(doc.text().slice(..));
-                doc.folds.add(fold);
+                doc.add_fold(fold);
                 hidden
             };
             editor.set_status(format!("fold closed ({hidden} lines)"));
@@ -7221,7 +7256,7 @@ pub(crate) fn fold_open_impl(editor: &mut helix_view::Editor) {
     };
     let opened = {
         let (_view, doc) = current!(editor);
-        doc.folds.remove_at(cursor)
+        doc.remove_fold_at(cursor)
     };
     editor.set_status(if opened {
         "fold opened"
@@ -7237,7 +7272,7 @@ pub(crate) fn fold_close_all_impl(editor: &mut helix_view::Editor) {
     let total = {
         let (_view, doc) = current!(editor);
         for fold in candidates {
-            doc.folds.add(fold);
+            doc.add_fold(fold);
         }
         doc.folds.len()
     };
@@ -7249,7 +7284,7 @@ pub(crate) fn fold_close_all_impl(editor: &mut helix_view::Editor) {
 pub(crate) fn fold_open_all_impl(editor: &mut helix_view::Editor) {
     let (_view, doc) = current!(editor);
     let count = doc.folds.len();
-    doc.folds.clear();
+    doc.clear_folds();
     editor.set_status(format!("opened {count} fold(s)"));
     crate::handlers::fold_state::persist_current(editor);
 }

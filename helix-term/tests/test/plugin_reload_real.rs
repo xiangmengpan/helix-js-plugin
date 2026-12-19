@@ -9,36 +9,38 @@ async fn reload_user_env_filetree_render() -> anyhow::Result<()> {
     if !init_path.is_file() {
         return Ok(());
     }
-    // 手动设置插件目录 + 加载用户 init.js(直接调 helix-js,不经 AppBuilder)
-    helix_js::set_plugins_dir(config_dir.join("plugins"));
-    let init_src = std::fs::read_to_string(&init_path)?;
-    helix_js::load_script_named(
-        &helix_js::host::state_handle_or_init(),
-        &init_path.display().to_string(),
-        &init_src,
-    )
-    .map_err(|e| anyhow::anyhow!("init load: {e}"))?;
-    let _ = helix_js::take_messages();
-    let _ = helix_js::take_ui_requests();
-
-    // 先 reload(用户场景:reload 后才坏)
-    let reload_err = helix_js::reload_all(&helix_js::host::state_handle_or_init())
-        .err()
-        .map(|e| e.to_string());
-    let _ = helix_js::take_messages();
-    let _ = helix_js::take_ui_requests();
-    eprintln!("reload_err: {reload_err:?}");
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.rs");
     std::fs::write(&file, "fn main() {}\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    // 在本会话自己的宿主上设置插件目录 + 加载用户 init.js
+    let st = app
+        .session
+        .js_host
+        .as_deref()
+        .expect("Application 始终持有 JS 宿主")
+        .state_rc()
+        .clone();
+    helix_js::set_plugin_roots(&st, vec![config_dir.join("plugins")]);
+    let init_src = std::fs::read_to_string(&init_path)?;
+    helix_js::load_script_named(&st, &init_path.display().to_string(), &init_src)
+        .map_err(|e| anyhow::anyhow!("init load: {e}"))?;
+    let _ = helix_js::take_messages_in(&st);
+    let _ = helix_js::take_ui_requests_in(&st);
+
+    // 先 reload(用户场景:reload 后才坏)
+    let reload_err = helix_js::reload_all(&st).err().map(|e| e.to_string());
+    let _ = helix_js::take_messages_in(&st);
+    let _ = helix_js::take_ui_requests_in(&st);
+    eprintln!("reload_err: {reload_err:?}");
     // 通过事件循环执行 :filetree(渲染面板)
     test_key_sequences(
-        &mut AppBuilder::new().with_file(file, None).build()?,
+        &mut app,
         vec![(
             Some(":filetree<ret>"),
             Some(&|app| {
                 // 渲染后检查:面板不应显示 render failed
-                let status = app.editor.get_status();
+                let status = app.session.editor.get_status();
                 if let Some((s, _)) = &status {
                     eprintln!("status: {s}");
                     assert!(

@@ -32,7 +32,7 @@ async fn tree_panel_diff_reset() -> anyhow::Result<()> {
     let mut jobs = Jobs::new();
     {
         let mut cx = helix_term::compositor::Context {
-            editor: &mut app.editor,
+            editor: &mut app.session.editor,
             scroll: None,
             jobs: &mut jobs,
             js: None,
@@ -101,7 +101,7 @@ async fn pane_area_app() -> anyhow::Result<(tempfile::TempDir, helix_term::appli
 #[tokio::test(flavor = "multi_thread")]
 async fn pane_list_tiled_has_absolute_area() -> anyhow::Result<()> {
     let (_dir, app) = pane_area_app().await?;
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     let s = status.as_ref();
     assert!(
         s.starts_with("area:") && s != "area:nofield" && s != "area:nopane",
@@ -118,7 +118,7 @@ async fn pane_list_tiled_has_absolute_area() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn pane_area_shares_mouse_coordinate_space() -> anyhow::Result<()> {
     let (_dir, mut app) = pane_area_app().await?;
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     let s = status.as_ref().to_string();
     let (id, x, y, w, h) = parse_area(&s);
     let (cx, cy) = (x + w / 2, y + h / 2);

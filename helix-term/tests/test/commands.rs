@@ -125,7 +125,8 @@ async fn test_goto_file_impl() -> anyhow::Result<()> {
     let file = tempfile::NamedTempFile::new()?;
 
     fn match_paths(app: &Application, matches: Vec<&str>) -> usize {
-        app.editor
+        app.session
+            .editor
             .documents()
             .filter_map(|d| d.path()?.file_name())
             .filter(|n| matches.iter().any(|m| *m == n.to_string_lossy()))
@@ -368,7 +369,7 @@ async fn test_character_info() -> anyhow::Result<()> {
         Some(&|app| {
             assert_eq!(
                 r#""h" (U+0068) Dec 104 Hex 68"#,
-                app.editor.get_status().unwrap().0
+                app.session.editor.get_status().unwrap().0
             );
         }),
         false,
@@ -382,7 +383,7 @@ async fn test_character_info() -> anyhow::Result<()> {
         Some(&|app| {
             assert_eq!(
                 r#""ë" (U+0065 U+0308) Hex 65 + cc 88"#,
-                app.editor.get_status().unwrap().0
+                app.session.editor.get_status().unwrap().0
             );
         }),
         false,
@@ -396,7 +397,7 @@ async fn test_character_info() -> anyhow::Result<()> {
         Some(&|app| {
             assert_eq!(
                 r#""\r\n" (U+000d U+000a) Hex 0d + 0a"#,
-                app.editor.get_status().unwrap().0
+                app.session.editor.get_status().unwrap().0
             );
         }),
         false,
@@ -408,7 +409,10 @@ async fn test_character_info() -> anyhow::Result<()> {
         &mut helpers::AppBuilder::new().build()?,
         Some(":encoding ascii<ret>ih<esc>h:char<ret>"),
         Some(&|app| {
-            assert_eq!(r#""h" Dec 104 Hex 68"#, app.editor.get_status().unwrap().0);
+            assert_eq!(
+                r#""h" Dec 104 Hex 68"#,
+                app.session.editor.get_status().unwrap().0
+            );
         }),
         false,
     )
@@ -793,7 +797,11 @@ async fn test_read_file() -> anyhow::Result<()> {
             .build()?,
         Some(&format!(":r {:?}<ret><esc>:w<ret>", output_file.path())),
         Some(&|app| {
-            assert!(!app.editor.is_err(), "error: {:?}", app.editor.get_status());
+            assert!(
+                !app.session.editor.is_err(),
+                "error: {:?}",
+                app.session.editor.get_status()
+            );
         }),
         false,
     )

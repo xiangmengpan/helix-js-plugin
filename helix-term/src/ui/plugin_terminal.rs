@@ -672,18 +672,25 @@ pub struct PluginTerminal {
     input_mode: TermInputMode,
     /// 上次渲染尺寸（None = 尚未渲染；首次渲染触发 resize + TIOCSWINSZ）
     last_size: Option<(u16, u16)>,
-    /// 上次渲染的**网格**区域(有 JS 标题条时它比组件区域下移 1 行)。
-    /// 鼠标上报坐标与本地选择都以此为准
-    last_grid_area: Option<Rect>,
     /// 本地鼠标选区（Shift 拖选 / 应用未开鼠标上报时的拖选）
     sel: Option<TermSelection>,
     /// 标题条脏格 diff 渲染器(JS 视图层内容只重绘变化格)
     diff: crate::ui::comp_layout::DiffRenderer,
     /// 创建该终端的插件属主（用于隐藏内容描述符关联 provider）。
     owner: Option<String>,
+    /// 本会话宿主态句柄（构造时捕获；Drop/渲染/键入都用显式宿主态）
+    host_state: Option<std::rc::Rc<helix_js::host::HostState>>,
 }
 
 impl PluginTerminal {
+    fn grid_area(area: Rect, has_view: bool) -> Rect {
+        if has_view {
+            area.clip_top(1)
+        } else {
+            area
+        }
+    }
+
     pub fn new(view_id: u64, pty_id: u64, size: u16) -> Self {
         let id: &'static str = Box::leak(format!("plugin-terminal-{view_id}").into_boxed_str());
         let cols = size.max(1);
@@ -696,11 +703,17 @@ impl PluginTerminal {
             mode: TermMode::Dock,
             input_mode: TermInputMode::Insert,
             last_size: None,
-            last_grid_area: None,
             sel: None,
             diff: Default::default(),
             owner: None,
+            host_state: None,
         }
+    }
+
+    /// 绑定本会话宿主态句柄（构造期捕获，供无 Context 的 Drop 与 feed 使用）。
+    pub fn with_host_state(mut self, st: Option<std::rc::Rc<helix_js::host::HostState>>) -> Self {
+        self.host_state = st;
+        self
     }
 
     /// 标记插件属主：只影响内容持久化匹配，不改变终端行为。
@@ -750,14 +763,20 @@ impl PluginTerminal {
     /// (TermFeed 臂)⇒ 拿不到 `&mut JsHost`(宿主 !Send)⇒ 该事件永久走 legacy 隐式解析。
     pub fn feed(&mut self, chunk: &str) {
         self.grid.feed(chunk.as_bytes());
+        let st = self.host_state.clone();
         if let Some(title) = self.grid.take_title() {
-            helix_js::emit_term_title(self.pty_id, &title);
+            if let Some(st) = st.as_deref() {
+                helix_js::emit_term_title_in(st, self.pty_id, &title);
+            }
         }
         // 引擎对 DA/DSR/OSC 查询的答复必须写回 pty(引擎不自己写):
         // 不接的话,那些“先问终端再决定”的 TUI 会一直等回包
         let replies = self.grid.take_replies();
         if !replies.is_empty() {
-            let _ = helix_js::term_write(self.pty_id, &String::from_utf8_lossy(&replies));
+            if let Some(st) = st.as_deref() {
+                let _ =
+                    helix_js::term_write_with(st, self.pty_id, &String::from_utf8_lossy(&replies));
+            }
         }
     }
 
@@ -778,14 +797,13 @@ impl PluginTerminal {
     ///
     /// 应用未开鼠标上报、该模式不报告此类事件、或坐标超出编码范围时返回 `None`
     /// (调用方回退到本地滚动回看)。坐标从屏幕坐标换算成 pane 内 1-based。
-    fn mouse_report(&self, mouse: &helix_view::input::MouseEvent) -> Option<String> {
+    fn mouse_report(&self, mouse: &helix_view::input::MouseEvent, area: Rect) -> Option<String> {
         use helix_view::input::{KeyModifiers, MouseEventKind};
 
         let mode = self.grid.engine_mode();
         if !mode.intersects(EngineMode::MOUSE_MODE) {
             return None;
         }
-        let area = self.last_grid_area?;
         if mouse.column < area.x
             || mouse.row < area.y
             || mouse.column >= area.x + area.width
@@ -853,9 +871,14 @@ impl PluginTerminal {
     ///
     /// 为什么要 Shift 优先：vim/htop 这类应用一开 `?1000h` 就把鼠标全吃走了，
     /// 不给一个“抢回本地选择”的键就只能右键系统菜单。这也是 tmux/zellij/xterm 的约定。
-    fn on_mouse(&mut self, mouse: &helix_view::input::MouseEvent) -> EventResult {
+    fn on_mouse(
+        &mut self,
+        mouse: &helix_view::input::MouseEvent,
+        grid_area: Rect,
+        host_state: Option<&helix_js::host::HostState>,
+    ) -> EventResult {
         use helix_view::input::{KeyModifiers, MouseEventKind};
-        let report = self.mouse_report(mouse);
+        let report = self.mouse_report(mouse, grid_area);
         let force_local = mouse.modifiers.contains(KeyModifiers::SHIFT);
         if force_local || report.is_none() {
             match mouse.kind {
@@ -868,7 +891,7 @@ impl PluginTerminal {
                     return EventResult::Consumed(None);
                 }
                 MouseEventKind::Down(_) | MouseEventKind::Drag(_) | MouseEventKind::Up(_) => {
-                    if let Some(r) = self.local_select(mouse) {
+                    if let Some(r) = self.local_select(mouse, grid_area) {
                         return r;
                     }
                 }
@@ -877,7 +900,9 @@ impl PluginTerminal {
         }
         match report {
             Some(report) => {
-                let _ = helix_js::term_write(self.pty_id, &report);
+                if let Some(st) = host_state {
+                    let _ = helix_js::term_write_with(st, self.pty_id, &report);
+                }
                 EventResult::Consumed(None)
             }
             None => EventResult::Ignored(None),
@@ -887,9 +912,15 @@ impl PluginTerminal {
     /// 终端内的本地选择：Down 起锚、Drag 伸到、Up 复制。
     /// 高亮在 Up 后**保留**（能看到到底复制了什么），下次点击/按键时清除。
     /// 返回 `None` = 这次事件不归本地选择（没选区或单击），让调用方继续往下走。
-    fn local_select(&mut self, mouse: &helix_view::input::MouseEvent) -> Option<EventResult> {
+    fn local_select(
+        &mut self,
+        mouse: &helix_view::input::MouseEvent,
+        area: Rect,
+    ) -> Option<EventResult> {
         use helix_view::input::{MouseButton, MouseEventKind};
-        let area = self.last_grid_area?;
+        if area.width == 0 || area.height == 0 {
+            return None;
+        }
         // 拖到 pane 外也继续选：夹进内容区（不靠事件坐标合法性）
         let row = mouse
             .row
@@ -983,22 +1014,30 @@ impl PluginTerminal {
     }
 
     /// 粘贴：直通模式下写给 pty;应用开了括号粘贴(2004)就包上标记。
-    fn on_paste(&mut self, contents: &str) -> EventResult {
+    fn on_paste(
+        &mut self,
+        contents: &str,
+        host_state: Option<&helix_js::host::HostState>,
+    ) -> EventResult {
         if self.input_mode == TermInputMode::Normal {
             return EventResult::Ignored(None); // 滚动查看态:交给编辑器
         }
         let payload = self.paste_payload(contents);
-        let _ = helix_js::term_write(self.pty_id, &payload);
+        if let Some(st) = host_state {
+            let _ = helix_js::term_write_with(st, self.pty_id, &payload);
+        }
         EventResult::Consumed(None)
     }
 
     /// 按键总入口：term-key 钩子（插件决策优先）→ `C-\\` 模式切换 → 按输入模式分流。
     fn on_key(&mut self, key: &helix_view::input::KeyEvent, cx: &mut Context) -> EventResult {
         use helix_view::input::{KeyCode, KeyModifiers};
+        let host_state = self.host_state.clone().or_else(|| cx.session_state());
+        let st = host_state.as_deref();
         // 任何按键都结束本地选区（与“下次点击清除”对齐）
         self.sel = None;
         // 钩子说了算时直接返回；`None` = 无钩子/未拦截，继续本地语义
-        if let Some(result) = self.term_key_decision(key, cx) {
+        if let Some(result) = self.term_key_decision(key, cx, st) {
             return result;
         }
         // C-\：Insert → Normal（终端内滚动查看）；Normal → 回 Insert 并聚焦编辑器
@@ -1008,12 +1047,16 @@ impl PluginTerminal {
             match self.input_mode {
                 TermInputMode::Insert => {
                     self.input_mode = TermInputMode::Normal;
-                    cx.js_emit_term_mode(self.pty_id, "normal");
+                    if let Some(st) = st {
+                        helix_js::emit_term_mode_in(st, self.pty_id, "normal");
+                    }
                     EventResult::Consumed(None)
                 }
                 TermInputMode::Normal => {
                     self.input_mode = TermInputMode::Insert;
-                    cx.js_emit_term_mode(self.pty_id, "insert");
+                    if let Some(st) = st {
+                        helix_js::emit_term_mode_in(st, self.pty_id, "insert");
+                    }
                     // 回 helix：收起浮窗（若浮动）+ 焦点切回编辑器叶子（终端保留）
                     EventResult::Consumed(Some(Box::new(
                         |compositor: &mut Compositor, _cx: &mut Context| {
@@ -1025,9 +1068,9 @@ impl PluginTerminal {
                 }
             }
         } else if self.input_mode == TermInputMode::Normal {
-            self.normal_mode_key(key)
+            self.normal_mode_key(key, st)
         } else {
-            self.insert_mode_key(key, cx)
+            self.insert_mode_key(key, cx, st)
         }
     }
 
@@ -1038,13 +1081,25 @@ impl PluginTerminal {
     fn term_key_decision(
         &mut self,
         key: &helix_view::input::KeyEvent,
-        cx: &mut Context,
+        _cx: &mut Context,
+        host_state: Option<&helix_js::host::HostState>,
     ) -> Option<EventResult> {
         let key_desc = terminal_key_desc(key);
-        match cx.js_emit_term_key(self.pty_id, &key_desc.0, key_desc.1, key_desc.2, key_desc.3) {
+        match host_state.and_then(|st| {
+            helix_js::emit_term_key(
+                st,
+                self.pty_id,
+                &key_desc.0,
+                key_desc.1,
+                key_desc.2,
+                key_desc.3,
+            )
+        }) {
             Some(helix_js::TermKeyDecision::Pass) => {
                 if let Some(bytes) = key_to_term_bytes(key, self.grid.engine_mode()) {
-                    let _ = helix_js::term_write(self.pty_id, &bytes);
+                    if let Some(st) = host_state {
+                        let _ = helix_js::term_write_with(st, self.pty_id, &bytes);
+                    }
                 }
                 Some(EventResult::Consumed(None))
             }
@@ -1082,7 +1137,11 @@ impl PluginTerminal {
     }
 
     /// 终端 Normal（滚动查看）模式：滚动缓冲/复制；i/a 回 Insert；q 仅消费（关闭归 window 模式 x）。
-    fn normal_mode_key(&mut self, key: &helix_view::input::KeyEvent) -> EventResult {
+    fn normal_mode_key(
+        &mut self,
+        key: &helix_view::input::KeyEvent,
+        host_state: Option<&helix_js::host::HostState>,
+    ) -> EventResult {
         use helix_view::input::KeyCode;
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
@@ -1125,7 +1184,9 @@ impl PluginTerminal {
             // 其余键直通 pty（C-c 中断等）
             _ => {
                 if let Some(bytes) = key_to_term_bytes(key, self.grid.engine_mode()) {
-                    let _ = helix_js::term_write(self.pty_id, &bytes);
+                    if let Some(st) = host_state {
+                        let _ = helix_js::term_write_with(st, self.pty_id, &bytes);
+                    }
                 }
                 EventResult::Consumed(None)
             }
@@ -1136,17 +1197,22 @@ impl PluginTerminal {
     fn insert_mode_key(
         &mut self,
         key: &helix_view::input::KeyEvent,
-        cx: &mut Context,
+        _cx: &mut Context,
+        host_state: Option<&helix_js::host::HostState>,
     ) -> EventResult {
         use helix_view::input::KeyCode;
         if key.code == KeyCode::Esc {
             self.input_mode = TermInputMode::Normal;
-            cx.js_emit_term_mode(self.pty_id, "normal");
+            if let Some(st) = host_state {
+                helix_js::emit_term_mode_in(st, self.pty_id, "normal");
+            }
             return EventResult::Consumed(None);
         }
         if let Some(bytes) = key_to_term_bytes(key, self.grid.engine_mode()) {
             // 按键直通 pty（非阻塞；worker 已退出时静默）
-            let _ = helix_js::term_write(self.pty_id, &bytes);
+            if let Some(st) = host_state {
+                let _ = helix_js::term_write_with(st, self.pty_id, &bytes);
+            }
         }
         EventResult::Consumed(None)
     }
@@ -1156,18 +1222,14 @@ impl Drop for PluginTerminal {
     fn drop(&mut self) {
         // 关闭面板（Esc/层移除）→ 杀 pty；未知 id（已退出）静默
         //
-        // L4-③ 的**例外**,而且原因很硬:`PluginTerminal` 在 `job::dispatch_blocking` 的
-        // **`Send` 闭包**里构造 ⇒ 它必须 `Send`;而"构造期捕获 `Rc<HostState>`"会让它
-        // 变成 `!Send`(实测编译错误:`Rc<HostState> cannot be sent between threads safely`)。
-        // ⇒ `Drop` 里改用 **L4-③ 的唯一捕获入口** `state_handle()` 取一份状态,
-        // 再走**显式**访问器。这样这一处不再是"随手摸 `ACTIVE`",而是"在一个命名入口
-        // 捕获一次,然后用显式 API"—— 与 UI 上下文的做法同源,只是捕获时机推迟到 drop。
-        let Some(st) = helix_js::host::state_handle() else {
+        // `host_state` 在创建组件的 job 闭包内捕获并随组件保存，`Send` 闭包本身
+        // 不携带 `Rc<HostState>`；清理时直接使用这份显式状态，不查全局宿主。
+        let Some(st) = self.host_state.as_deref() else {
             return; // 没有宿主 ⇒ 也没有 JS 侧登记需要撤销
         };
-        let _ = helix_js::term_kill_with(&st, self.pty_id);
-        helix_js::unregister_component_state(&st, self.view_id);
-        helix_js::unregister_component_render_with(&st, self.view_id);
+        let _ = helix_js::term_kill_with(st, self.pty_id);
+        helix_js::unregister_component_state(st, self.view_id);
+        helix_js::unregister_component_render_with(st, self.view_id);
     }
 }
 
@@ -1202,14 +1264,32 @@ impl Component for PluginTerminal {
         Some(self)
     }
 
+    fn handle_event_in(&mut self, event: &Event, area: Rect, cx: &mut Context) -> EventResult {
+        if self.mode == TermMode::Minimized {
+            return EventResult::Ignored(None);
+        }
+        if let Event::Mouse(mouse) = event {
+            let st = self.host_state.clone().or_else(|| cx.session_state());
+            let has_view = st
+                .as_deref()
+                .is_some_and(|st| helix_js::has_component_render_in(st, self.view_id));
+            let grid_area = Self::grid_area(area, has_view);
+            return self.on_mouse(mouse, grid_area, st.as_deref());
+        }
+        self.handle_event(event, cx)
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         // minimized：不消费按键，编辑器照常工作
         if self.mode == TermMode::Minimized {
             return EventResult::Ignored(None);
         }
         match event {
-            Event::Mouse(mouse) => self.on_mouse(mouse),
-            Event::Paste(contents) => self.on_paste(contents),
+            Event::Mouse(_) => EventResult::Ignored(None),
+            Event::Paste(contents) => {
+                let st = self.host_state.clone().or_else(|| cx.session_state());
+                self.on_paste(contents, st.as_deref())
+            }
             Event::Key(key) => self.on_key(key, cx),
             _ => EventResult::Ignored(None),
         }
@@ -1232,12 +1312,15 @@ impl Component for PluginTerminal {
             "scroll_offset": self.grid.scroll_offset(),
         })
         .to_string();
-        // L4-③:render 有 `cx` ⇒ 显式取态(没有宿主就没人读这个快照)
-        if let Some(st) = cx.js.as_deref().map(|h| h.state()) {
+        let host_state = self.host_state.clone().or_else(|| cx.session_state());
+        // 显式取态(没有宿主就没人读这个快照)
+        if let Some(st) = host_state.as_deref() {
             helix_js::register_component_state(st, self.view_id, move |_| snap.clone());
         }
         // 标题条：JS 视图回调优先(顶部 1 行,网格下移);无回调 → 无标题条(现状)
-        let has_view = helix_js::has_component_render(self.view_id);
+        let has_view = host_state
+            .as_deref()
+            .is_some_and(|st| helix_js::has_component_render_in(st, self.view_id));
         if has_view {
             if let Ok(content) = cx.js_render_component(self.view_id, area.width, 1, None) {
                 let lines = crate::ui::comp_layout::render(content, (area.width, 1));
@@ -1259,15 +1342,16 @@ impl Component for PluginTerminal {
             }
             return;
         }
-        let grid_area = if has_view { area.clip_top(1) } else { area };
-        self.last_grid_area = Some(grid_area);
+        let grid_area = Self::grid_area(area, has_view);
         let rows = grid_area.height.max(1);
         let cols = grid_area.width.max(1);
         // 尺寸变化 → TIOCSWINSZ + 网格 resize（首次渲染 last_size=None 也会触发）
         if self.last_size != Some((rows, cols)) {
-            #[cfg(unix)]
-            let _ = helix_js::term_resize(self.pty_id, rows, cols);
-            cx.js_emit_term_resize(self.pty_id, rows, cols);
+            if let Some(st) = host_state.as_deref() {
+                #[cfg(unix)]
+                let _ = helix_js::term_resize_with(st, self.pty_id, rows, cols);
+                helix_js::emit_term_resize_in(st, self.pty_id, rows, cols);
+            }
             self.grid.resize(rows, cols);
             self.last_size = Some((rows, cols));
         }
@@ -1745,10 +1829,35 @@ mod tests {
 
     use helix_view::input::{KeyModifiers, MouseEventKind};
 
+    fn test_area() -> Rect {
+        Rect::new(10, 2, 70, 20)
+    }
+
+    trait MouseReportTestExt {
+        fn mouse_report_t(&self, mouse: &helix_view::input::MouseEvent) -> Option<String>;
+        fn on_mouse_t(
+            &mut self,
+            mouse: &helix_view::input::MouseEvent,
+            host_state: Option<&helix_js::host::HostState>,
+        ) -> EventResult;
+    }
+
+    impl MouseReportTestExt for PluginTerminal {
+        fn mouse_report_t(&self, mouse: &helix_view::input::MouseEvent) -> Option<String> {
+            self.mouse_report(mouse, test_area())
+        }
+
+        fn on_mouse_t(
+            &mut self,
+            mouse: &helix_view::input::MouseEvent,
+            host_state: Option<&helix_js::host::HostState>,
+        ) -> EventResult {
+            self.on_mouse(mouse, test_area(), host_state)
+        }
+    }
+
     fn mouse_term(seq: &str) -> PluginTerminal {
         let mut t = PluginTerminal::new(0, 0, 80);
-        // 故意偏移的 pane:验证屏幕坐标→pane 内 1-based 坐标的换算
-        t.last_grid_area = Some(Rect::new(10, 2, 70, 20));
         t.feed(seq);
         t
     }
@@ -1761,19 +1870,19 @@ mod tests {
         let mut t = mouse_term("");
         t.feed("\u{1b}[?1000h"); // vim/htop 的做法：打开鼠标上报
         assert!(
-            t.mouse_report(&mouse_ev(MouseEventKind::Down(MouseButton::Left)))
+            t.mouse_report_t(&mouse_ev(MouseEventKind::Down(MouseButton::Left)))
                 .is_some(),
             "前提：应用已要求鼠标上报"
         );
 
         // 普通点击：归 pty，不起本地选区
-        t.on_mouse(&mouse_ev(MouseEventKind::Down(MouseButton::Left)));
+        t.on_mouse_t(&mouse_ev(MouseEventKind::Down(MouseButton::Left)), None);
         assert!(t.sel.is_none(), "应用要鼠标时，普通点击不该抢成本地选区");
 
         // Shift 点击：抢回本地选区
         let mut ev = mouse_ev(MouseEventKind::Down(MouseButton::Left));
         ev.modifiers = KeyModifiers::SHIFT;
-        t.on_mouse(&ev);
+        t.on_mouse_t(&ev, None);
         assert!(
             t.sel.is_some(),
             "Shift 必须抢回本地选择（tmux/zellij 约定）"
@@ -1794,22 +1903,22 @@ mod tests {
         use helix_view::input::MouseButton;
         let t = mouse_term("\x1b[?1002h\x1b[?1006h"); // 按住拖动 + SGR 编码
         assert_eq!(
-            t.mouse_report(&mouse_ev(MouseEventKind::Down(MouseButton::Left)))
+            t.mouse_report_t(&mouse_ev(MouseEventKind::Down(MouseButton::Left)))
                 .as_deref(),
             Some("\x1b[<0;3;4M")
         );
         assert_eq!(
-            t.mouse_report(&mouse_ev(MouseEventKind::Up(MouseButton::Left)))
+            t.mouse_report_t(&mouse_ev(MouseEventKind::Up(MouseButton::Left)))
                 .as_deref(),
             Some("\x1b[<3;3;4m"), // 释放用 'm'
         );
         assert_eq!(
-            t.mouse_report(&mouse_ev(MouseEventKind::ScrollUp))
+            t.mouse_report_t(&mouse_ev(MouseEventKind::ScrollUp))
                 .as_deref(),
             Some("\x1b[<64;3;4M")
         );
         assert_eq!(
-            t.mouse_report(&mouse_ev(MouseEventKind::Drag(MouseButton::Right)))
+            t.mouse_report_t(&mouse_ev(MouseEventKind::Drag(MouseButton::Right)))
                 .as_deref(),
             Some("\x1b[<34;3;4M"), // 右鍵拖动 = 2+32
         );
@@ -1820,26 +1929,28 @@ mod tests {
         use helix_view::input::MouseButton;
         // 未开上报 → 不接管(调用方回退到本地滚回)
         assert!(mouse_term("")
-            .mouse_report(&mouse_ev(MouseEventKind::Down(MouseButton::Left)))
+            .mouse_report_t(&mouse_ev(MouseEventKind::Down(MouseButton::Left)))
             .is_none());
         // 1000(仅点击)不报移动
         let click_only = mouse_term("\x1b[?1000h");
         assert!(click_only
-            .mouse_report(&mouse_ev(MouseEventKind::Moved))
+            .mouse_report_t(&mouse_ev(MouseEventKind::Moved))
             .is_none());
         assert!(click_only
-            .mouse_report(&mouse_ev(MouseEventKind::Down(MouseButton::Left)))
+            .mouse_report_t(&mouse_ev(MouseEventKind::Down(MouseButton::Left)))
             .is_some());
         // 1002 报拖动、不报单纯移动;1003 报全部
         let drag = mouse_term("\x1b[?1002h");
         assert!(drag
-            .mouse_report(&mouse_ev(MouseEventKind::Moved))
+            .mouse_report_t(&mouse_ev(MouseEventKind::Moved))
             .is_none());
         assert!(drag
-            .mouse_report(&mouse_ev(MouseEventKind::Drag(MouseButton::Left)))
+            .mouse_report_t(&mouse_ev(MouseEventKind::Drag(MouseButton::Left)))
             .is_some());
         let any = mouse_term("\x1b[?1003h");
-        assert!(any.mouse_report(&mouse_ev(MouseEventKind::Moved)).is_some());
+        assert!(any
+            .mouse_report_t(&mouse_ev(MouseEventKind::Moved))
+            .is_some());
     }
 
     #[test]
@@ -1848,7 +1959,7 @@ mod tests {
         // 无 1006:ESC [ M + 单字节码位(32+code / 32+col / 32+row)
         let t = mouse_term("\x1b[?1000h");
         assert_eq!(
-            t.mouse_report(&mouse_ev(MouseEventKind::Down(MouseButton::Left)))
+            t.mouse_report_t(&mouse_ev(MouseEventKind::Down(MouseButton::Left)))
                 .as_deref(),
             Some("\x1b[M #$")
         );
@@ -1864,7 +1975,7 @@ mod tests {
             row: 5,
             modifiers: KeyModifiers::empty(),
         };
-        assert!(t.mouse_report(&outside).is_none());
+        assert!(t.mouse_report_t(&outside).is_none());
     }
 
     #[test]

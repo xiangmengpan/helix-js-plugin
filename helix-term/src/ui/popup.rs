@@ -58,15 +58,12 @@ enum PopupLayout {
 pub struct Popup<T: Component> {
     contents: T,
     position: Option<Position>,
-    area: Rect,
     position_bias: Open,
     /// 绝对滚动行（内容坐标）。resize/内容变化时只在 render 里 clamp，
     /// 不再用“半页计数 × 页高”重算（那会被布局预渲染的巨大视口重置）。
     scroll: usize,
     /// 是否已经应用过内容的 `initial_scroll`（只应用第一帧）。
     scroll_initialized: bool,
-    /// 上一帧内区高度的一半，作为 PageUp/PageDown 的步长。
-    half_page: usize,
     auto_close: bool,
     ignore_escape_key: bool,
     id: &'static str,
@@ -88,10 +85,8 @@ impl<T: Component> Popup<T> {
             contents,
             position: None,
             position_bias: Open::Below,
-            area: Rect::new(0, 0, 0, 0),
             scroll: 0,
             scroll_initialized: false,
-            half_page: 1,
             auto_close: false,
             ignore_escape_key: false,
             id,
@@ -190,14 +185,6 @@ impl<T: Component> Popup<T> {
         self
     }
 
-    pub fn scroll_half_page_down(&mut self) {
-        self.scroll = self.scroll.saturating_add(self.half_page.max(1));
-    }
-
-    pub fn scroll_half_page_up(&mut self) {
-        self.scroll = self.scroll.saturating_sub(self.half_page.max(1));
-    }
-
     /// Toggles the Popup's scrollbar.
     /// Consider disabling the scrollbar in case the child
     /// already has its own.
@@ -226,8 +213,23 @@ impl<T: Component> Popup<T> {
     }
 
     fn render_info(&mut self, viewport: Rect, editor: &Editor) -> RenderInfo {
+        self.render_info_with(viewport, editor, false)
+    }
+
+    /// Mouse hit-testing must use the last rendered anchor position; layout
+    /// focus changes triggered by the same mouse event can move the live cursor.
+    fn render_info_frozen(&mut self, viewport: Rect, editor: &Editor) -> RenderInfo {
+        self.render_info_with(viewport, editor, true)
+    }
+
+    fn render_info_with(
+        &mut self,
+        viewport: Rect,
+        editor: &Editor,
+        frozen_anchor: bool,
+    ) -> RenderInfo {
         match self.layout {
-            PopupLayout::Anchor => self.render_info_anchor(viewport, editor),
+            PopupLayout::Anchor => self.render_info_anchor(viewport, editor, frozen_anchor),
             PopupLayout::Float {
                 width_pct,
                 height_pct,
@@ -335,16 +337,27 @@ impl<T: Component> Popup<T> {
         }
     }
 
-    fn render_info_anchor(&mut self, viewport: Rect, editor: &Editor) -> RenderInfo {
-        let mut position = editor.cursor().0.unwrap_or_default();
-        if let Some(old_position) = self
-            .position
-            .filter(|old_position| old_position.row == position.row)
-        {
-            position = old_position;
+    fn render_info_anchor(
+        &mut self,
+        viewport: Rect,
+        editor: &Editor,
+        frozen_anchor: bool,
+    ) -> RenderInfo {
+        let position = if frozen_anchor {
+            self.position
+                .unwrap_or_else(|| editor.cursor().0.unwrap_or_default())
         } else {
-            self.position = Some(position);
-        }
+            let current = editor.cursor().0.unwrap_or_default();
+            if let Some(old_position) = self
+                .position
+                .filter(|old_position| old_position.row == current.row)
+            {
+                old_position
+            } else {
+                self.position = Some(current);
+                current
+            }
+        };
 
         let is_menu = self
             .contents
@@ -431,54 +444,178 @@ impl<T: Component> Popup<T> {
 
     fn handle_mouse_event(
         &mut self,
-        &MouseEvent {
+        event: &Event,
+        viewport: Rect,
+        frame: Option<helix_view::scene::OverlayFrame>,
+        cx: &mut Context,
+    ) -> EventResult {
+        let Event::Mouse(MouseEvent {
             kind,
             column: x,
             row: y,
             ..
-        }: &MouseEvent,
-    ) -> EventResult {
+        }) = event
+        else {
+            return EventResult::Ignored(None);
+        };
+        let (kind, x, y) = (*kind, *x, *y);
         if self.auto_close && matches!(kind, MouseEventKind::Down(_)) {
             let close_fn: Callback = Box::new(|compositor, _| {
                 // remove the layer
                 compositor.remove(self.id.as_ref());
             });
 
-            return EventResult::Ignored(Some(close_fn));
+            return EventResult::Consumed(Some(close_fn));
         }
 
-        let mouse_is_within_popup = x >= self.area.left()
-            && x < self.area.right()
-            && y >= self.area.top()
-            && y < self.area.bottom();
-
+        let explicit_frame = frame.is_some();
+        let frame = frame.unwrap_or_else(|| self.frozen_frame(viewport, cx.editor));
+        let area = frame.outer;
+        let mouse_is_within_popup =
+            x >= area.left() && x < area.right() && y >= area.top() && y < area.bottom();
         if !mouse_is_within_popup {
             return EventResult::Ignored(None);
         }
 
-        match kind {
-            MouseEventKind::ScrollDown if self.has_scrollbar || self.scrollable => {
-                self.scroll_half_page_down();
-                EventResult::Consumed(None)
+        let scrollable = (self.has_scrollbar || self.scrollable)
+            && matches!(kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp);
+        if scrollable {
+            let page = if explicit_frame || self.scroll_initialized {
+                (frame.inner.height as usize / 2).max(1)
+            } else {
+                1
+            };
+            match kind {
+                MouseEventKind::ScrollDown => {
+                    self.scroll = self.scroll.saturating_add(page);
+                    return EventResult::Consumed(None);
+                }
+                MouseEventKind::ScrollUp => {
+                    self.scroll = self.scroll.saturating_sub(page);
+                    return EventResult::Consumed(None);
+                }
+                _ => {}
             }
-            MouseEventKind::ScrollUp if self.has_scrollbar || self.scrollable => {
-                self.scroll_half_page_up();
-                EventResult::Consumed(None)
+        }
+
+        self.contents.handle_event_in(event, frame.inner, cx)
+    }
+
+    fn render_with_info(
+        &mut self,
+        RenderInfo {
+            area,
+            child_height,
+            render_borders,
+            is_menu,
+        }: RenderInfo,
+        surface: &mut Surface,
+        cx: &mut Context,
+    ) {
+        // clear area
+        let background = if is_menu {
+            // TODO: consistently style menu
+            cx.editor
+                .theme
+                .try_get("ui.menu")
+                .unwrap_or_else(|| cx.editor.theme.get("ui.text"))
+        } else {
+            cx.editor.theme.get("ui.popup")
+        };
+        surface.clear_with(area, background);
+
+        let mut inner = area;
+        if render_borders {
+            inner = area.inner(Margin::all(1));
+            Widget::render(Block::bordered(), area, surface);
+        }
+        let border = usize::from(render_borders);
+
+        if !self.scroll_initialized {
+            if let Some(initial) = self.contents.initial_scroll(inner) {
+                self.scroll = initial;
             }
-            _ => EventResult::Ignored(None),
+            self.scroll_initialized = true;
+        }
+
+        let max_offset = child_height.saturating_sub(inner.height) as usize;
+        let scroll = self.scroll.min(max_offset);
+        self.scroll = scroll;
+        cx.scroll = Some(scroll);
+        self.contents.render(inner, surface, cx);
+
+        // render scrollbar if contents do not fit
+        if self.has_scrollbar {
+            let win_height = inner.height as usize;
+            let len = child_height as usize;
+            let fits = len <= win_height;
+            let scroll_style = cx.editor.theme.get("ui.menu.scroll");
+
+            if !fits {
+                let scroll_height = win_height.pow(2).div_ceil(len).min(win_height);
+                let scroll_line = (win_height - scroll_height) * scroll
+                    / std::cmp::max(1, len.saturating_sub(win_height));
+
+                let mut cell;
+                for i in 0..win_height {
+                    cell =
+                        &mut surface[(inner.right() - 1 + border as u16, inner.top() + i as u16)];
+
+                    let half_block = if render_borders { "▌" } else { "▐" };
+
+                    if scroll_line <= i && i < scroll_line + scroll_height {
+                        // Draw scroll thumb
+                        cell.set_symbol(half_block);
+                        cell.set_fg(scroll_style.fg.unwrap_or(helix_view::theme::Color::Reset));
+                    } else if !render_borders {
+                        // Draw scroll track
+                        cell.set_symbol(half_block);
+                        cell.set_fg(scroll_style.bg.unwrap_or(helix_view::theme::Color::Reset));
+                    }
+                }
+            }
         }
     }
 }
 
-impl<T: Component> Component for Popup<T> {
-    fn keep_pane_mode(&self) -> bool {
-        self.keep_pane_mode
+impl<T: Component> Popup<T> {
+    /// 缺渲染帧时按当前视口冻结锚点重算一次内区几何（事件兜底，与鼠标路径一致）。
+    fn frozen_frame(&mut self, viewport: Rect, editor: &Editor) -> helix_view::scene::OverlayFrame {
+        let info = self.render_info_frozen(viewport, editor);
+        let inner = if info.render_borders {
+            info.area.inner(Margin::all(1))
+        } else {
+            info.area
+        };
+        helix_view::scene::OverlayFrame {
+            outer: info.area,
+            inner,
+        }
     }
 
-    fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+    /// 把键事件按已渲染内区转发给内容组件（由外层 overlay 帧提供几何）。
+    fn forward_to_contents(
+        &mut self,
+        event: &Event,
+        contents_area: Option<Rect>,
+        cx: &mut Context,
+    ) -> EventResult {
+        match contents_area {
+            Some(area) => self.contents.handle_event_in(event, area, cx),
+            None => self.contents.handle_event(event, cx),
+        }
+    }
+
+    fn handle_event_geometry(
+        &mut self,
+        event: &Event,
+        contents_area: Option<Rect>,
+        page_step: Option<usize>,
+        cx: &mut Context,
+    ) -> EventResult {
         let key = match event {
             Event::Key(event) => *event,
-            Event::Mouse(event) => return self.handle_mouse_event(event),
+            Event::Mouse(_) => return EventResult::Ignored(None),
             Event::Resize(_, _) => {
                 // TODO: calculate inner area, call component's handle_event with that area
                 return EventResult::Ignored(None);
@@ -498,7 +635,7 @@ impl<T: Component> Component for Popup<T> {
         // Code completion handles arrows and page up/down itself,
         // but code lens does not. First check whether content knows
         // about the key event. When not, check the default keys.
-        match self.contents.handle_event(event, cx) {
+        match self.forward_to_contents(event, contents_area, cx) {
             EventResult::Ignored(fn_once) => {
                 // 底部浮层分页（which-key）：内容已按自己的语义处理/关闭，
                 // 未消费的键必须原样交给编辑器 —— 尤其 Esc，外层若吞掉它，
@@ -509,15 +646,17 @@ impl<T: Component> Component for Popup<T> {
                 match key {
                     // esc or ctrl-c aborts the completion and closes the menu
                     key!(Esc) | ctrl!('c') => {
-                        let _ = self.contents.handle_event(event, cx);
+                        let _ = self.forward_to_contents(event, contents_area, cx);
                         EventResult::Consumed(Some(close_fn))
                     }
                     key!(PageDown) | ctrl!('d') => {
-                        self.scroll_half_page_down();
+                        let page = page_step.unwrap_or(1).max(1);
+                        self.scroll = self.scroll.saturating_add(page);
                         EventResult::Consumed(None)
                     }
                     key!(PageUp) | ctrl!('u') => {
-                        self.scroll_half_page_up();
+                        let page = page_step.unwrap_or(1).max(1);
+                        self.scroll = self.scroll.saturating_sub(page);
                         EventResult::Consumed(None)
                     }
                     key!(Down) if self.scrollable => {
@@ -581,80 +720,85 @@ impl<T: Component> Component for Popup<T> {
             ev => ev,
         }
     }
+}
+
+impl<T: Component> Component for Popup<T> {
+    fn keep_pane_mode(&self) -> bool {
+        self.keep_pane_mode
+    }
+
+    fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+        if self.ignore_escape_key {
+            return helix_view::scene::EscBehavior::Pass;
+        }
+        if self.delegate_unhandled {
+            // 未消费键交给内容：内容忽略时透传，内容声明其他语义则沿用；
+            // JS 弹窗 onKey 运行期动态决定（close/handled/ignore），静态元数据
+            // 只能近似，统一焦点分发接入时需补运行期动作。
+            return match self.contents.esc_behavior() {
+                helix_view::scene::EscBehavior::Default | helix_view::scene::EscBehavior::Pass => {
+                    helix_view::scene::EscBehavior::Pass
+                }
+                behavior => behavior,
+            };
+        }
+        helix_view::scene::EscBehavior::Close
+    }
+
+    fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
+        self.contents.tab_behavior()
+    }
+
+    fn handle_event_overlay(
+        &mut self,
+        event: &Event,
+        area: Rect,
+        frame: Option<helix_view::scene::OverlayFrame>,
+        cx: &mut Context,
+    ) -> EventResult {
+        if matches!(event, Event::Mouse(_)) {
+            return self.handle_mouse_event(event, area, frame, cx);
+        }
+        let frame = match event {
+            Event::Key(_) => Some(frame.unwrap_or_else(|| self.frozen_frame(area, cx.editor))),
+            _ => frame,
+        };
+        let contents_area = frame.map(|frame| frame.inner);
+        let page_step = contents_area.map(|inner| (inner.height as usize / 2).max(1));
+        self.handle_event_geometry(event, contents_area, page_step, cx)
+    }
+
+    fn handle_event_in(&mut self, event: &Event, area: Rect, cx: &mut Context) -> EventResult {
+        self.handle_event_overlay(event, area, None, cx)
+    }
+
+    fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+        self.handle_event_geometry(event, None, None, cx)
+    }
 
     fn render(&mut self, viewport: Rect, surface: &mut Surface, cx: &mut Context) {
-        let RenderInfo {
-            area,
-            child_height,
-            render_borders,
-            is_menu,
-        } = self.render_info(viewport, cx.editor);
-        self.area = area;
+        let info = self.render_info(viewport, cx.editor);
+        self.render_with_info(info, surface, cx);
+    }
 
-        // clear area
-        let background = if is_menu {
-            // TODO: consistently style menu
-            cx.editor
-                .theme
-                .try_get("ui.menu")
-                .unwrap_or_else(|| cx.editor.theme.get("ui.text"))
+    fn render_overlay(
+        &mut self,
+        viewport: Rect,
+        surface: &mut Surface,
+        cx: &mut Context,
+    ) -> Option<helix_view::scene::OverlayFrame> {
+        let info = self.render_info(viewport, cx.editor);
+        let inner = if info.render_borders {
+            info.area.inner(Margin::all(1))
         } else {
-            cx.editor.theme.get("ui.popup")
+            info.area
         };
-        surface.clear_with(area, background);
-
-        let mut inner = area;
-        if render_borders {
-            inner = area.inner(Margin::all(1));
-            Widget::render(Block::bordered(), area, surface);
-        }
-        let border = usize::from(render_borders);
-
-        if !self.scroll_initialized {
-            if let Some(initial) = self.contents.initial_scroll(inner) {
-                self.scroll = initial;
-            }
-            self.scroll_initialized = true;
-        }
-
-        let max_offset = child_height.saturating_sub(inner.height) as usize;
-        self.half_page = (inner.height as usize / 2).max(1);
-        let scroll = self.scroll.min(max_offset);
-        self.scroll = scroll;
-        cx.scroll = Some(scroll);
-        self.contents.render(inner, surface, cx);
-
-        // render scrollbar if contents do not fit
-        if self.has_scrollbar {
-            let win_height = inner.height as usize;
-            let len = child_height as usize;
-            let fits = len <= win_height;
-            let scroll_style = cx.editor.theme.get("ui.menu.scroll");
-
-            if !fits {
-                let scroll_height = win_height.pow(2).div_ceil(len).min(win_height);
-                let scroll_line = (win_height - scroll_height) * scroll
-                    / std::cmp::max(1, len.saturating_sub(win_height));
-
-                let mut cell;
-                for i in 0..win_height {
-                    cell =
-                        &mut surface[(inner.right() - 1 + border as u16, inner.top() + i as u16)];
-
-                    let half_block = if render_borders { "▌" } else { "▐" };
-
-                    if scroll_line <= i && i < scroll_line + scroll_height {
-                        // Draw scroll thumb
-                        cell.set_symbol(half_block);
-                        cell.set_fg(scroll_style.fg.unwrap_or(helix_view::theme::Color::Reset));
-                    } else if !render_borders {
-                        // Draw scroll track
-                        cell.set_symbol(half_block);
-                        cell.set_fg(scroll_style.bg.unwrap_or(helix_view::theme::Color::Reset));
-                    }
-                }
-            }
-        }
+        let frame = helix_view::scene::OverlayFrame {
+            outer: info.area,
+            inner,
+        };
+        self.render_with_info(info, surface, cx);
+        Some(frame)
     }
 
     fn id(&self) -> Option<&'static str> {
@@ -684,6 +828,25 @@ mod tests {
     struct Noop;
     impl Component for Noop {
         fn render(&mut self, _area: Rect, _surface: &mut Surface, _cx: &mut Context) {}
+    }
+
+    #[derive(Default)]
+    struct MouseProbe {
+        area: Option<Rect>,
+    }
+    impl Component for MouseProbe {
+        fn render(&mut self, _area: Rect, _surface: &mut Surface, _cx: &mut Context) {}
+        fn required_size(&mut self, _viewport: (u16, u16)) -> Option<(u16, u16)> {
+            Some((3, 1))
+        }
+        fn handle_event_in(&mut self, event: &Event, area: Rect, _cx: &mut Context) -> EventResult {
+            if matches!(event, Event::Mouse(_)) {
+                self.area = Some(area);
+                EventResult::Consumed(None)
+            } else {
+                EventResult::Ignored(None)
+            }
+        }
     }
 
     /// 测试 Editor:仿 helix-view editor.rs tests::test_editor——channel 直建 Handlers
@@ -716,7 +879,6 @@ mod tests {
             code_action_hint,
         };
         Editor::new(
-            Rect::new(0, 0, 120, 40),
             theme_loader,
             syn_loader,
             Arc::new(Map::new(config, |c: &helix_view::editor::Config| c)),
@@ -783,5 +945,267 @@ mod tests {
         let mut p = float_popup(None, None, Some((78, 75)));
         let viewport = Rect::new(0, 0, 120, 40);
         assert_eq!(p.area(viewport, &editor), Rect::new(13, 5, 93, 30));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mouse_scroll_uses_passed_viewport_geometry() {
+        let mut editor = test_editor(helix_view::editor::PopupBorderConfig::None);
+        let viewport = Rect::new(0, 0, 120, 40);
+        let mut p = float_popup(None, None, None);
+        let area = p.area(viewport, &editor);
+        let mouse = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::empty(),
+        };
+        let mut jobs = crate::job::Jobs::new();
+        let mut cx = Context {
+            editor: &mut editor,
+            scroll: None,
+            jobs: &mut jobs,
+            js: None,
+        };
+
+        let inside = p.handle_event_in(
+            &Event::Mouse(mouse(MouseEventKind::ScrollDown, area.x + 1, area.y + 1)),
+            viewport,
+            &mut cx,
+        );
+        assert!(matches!(inside, EventResult::Consumed(None)));
+        assert_eq!(p.scroll, 1);
+
+        let outside = p.handle_event_in(
+            &Event::Mouse(mouse(MouseEventKind::ScrollDown, 0, 0)),
+            viewport,
+            &mut cx,
+        );
+        assert!(matches!(outside, EventResult::Ignored(None)));
+        assert_eq!(p.scroll, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mouse_geometry_keeps_last_rendered_anchor_position() {
+        let editor = test_editor(helix_view::editor::PopupBorderConfig::None);
+        let viewport = Rect::new(0, 0, 120, 40);
+        let mut p = Popup::new("anchor", crate::ui::Text::new("abc".into()))
+            .position(Some(Position::new(5, 10)));
+        let frozen = p.render_info_frozen(viewport, &editor);
+        assert_eq!(frozen.area, Rect::new(10, 6, 3, 1));
+        assert_eq!(p.get_position(), Some(Position::new(5, 10)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mouse_event_in_forwards_frozen_inner_area() {
+        let mut editor = test_editor(helix_view::editor::PopupBorderConfig::None);
+        let viewport = Rect::new(0, 0, 120, 40);
+        let mut p = Popup::new("probe", MouseProbe::default()).position(Some(Position::new(5, 10)));
+        let event = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(helix_view::input::MouseButton::Left),
+            column: 11,
+            row: 6,
+            modifiers: KeyModifiers::empty(),
+        });
+        let mut jobs = crate::job::Jobs::new();
+        let mut cx = Context {
+            editor: &mut editor,
+            scroll: None,
+            jobs: &mut jobs,
+            js: None,
+        };
+        let result = p.handle_event_in(&event, viewport, &mut cx);
+        assert!(matches!(result, EventResult::Consumed(None)));
+        assert_eq!(p.contents().area, Some(Rect::new(10, 6, 3, 1)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn overlay_mouse_uses_stored_frame_instead_of_live_layout() {
+        let mut editor = test_editor(helix_view::editor::PopupBorderConfig::All);
+        let viewport = Rect::new(0, 0, 120, 40);
+        let mut p = Popup::new("probe", MouseProbe::default()).floating(Some(30), Some(10), None);
+        let frame = helix_view::scene::OverlayFrame {
+            outer: Rect::new(20, 10, 30, 10),
+            inner: Rect::new(21, 11, 28, 8),
+        };
+        let event = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(helix_view::input::MouseButton::Left),
+            column: 22,
+            row: 12,
+            modifiers: KeyModifiers::empty(),
+        });
+        let mut jobs = crate::job::Jobs::new();
+        let mut cx = Context {
+            editor: &mut editor,
+            scroll: None,
+            jobs: &mut jobs,
+            js: None,
+        };
+        let result = p.handle_event_overlay(&event, viewport, Some(frame), &mut cx);
+        assert!(matches!(result, EventResult::Consumed(None)));
+        assert_eq!(p.contents().area, Some(frame.inner));
+    }
+
+    #[derive(Default)]
+    struct KeyProbe {
+        area: Option<Rect>,
+    }
+    impl Component for KeyProbe {
+        fn render(&mut self, _area: Rect, _surface: &mut Surface, _cx: &mut Context) {}
+        fn handle_event(&mut self, _event: &Event, _cx: &mut Context) -> EventResult {
+            EventResult::Ignored(None)
+        }
+        fn handle_event_in(
+            &mut self,
+            _event: &Event,
+            area: Rect,
+            _cx: &mut Context,
+        ) -> EventResult {
+            self.area = Some(area);
+            EventResult::Consumed(None)
+        }
+    }
+
+    struct MetadataProbe;
+
+    impl Component for MetadataProbe {
+        fn render(&mut self, _area: Rect, _surface: &mut Surface, _cx: &mut Context) {}
+        fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+            helix_view::scene::EscBehavior::Close
+        }
+        fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
+            helix_view::scene::TabBehavior::FocusNext
+        }
+    }
+
+    #[test]
+    fn popup_metadata_delegates_tab_and_respects_esc_flags() {
+        let popup = Popup::new("meta", MetadataProbe);
+        assert_eq!(
+            popup.tab_behavior(),
+            helix_view::scene::TabBehavior::FocusNext
+        );
+        assert_eq!(popup.esc_behavior(), helix_view::scene::EscBehavior::Close);
+
+        let delegated = popup.delegate_unhandled(true);
+        assert_eq!(
+            delegated.esc_behavior(),
+            helix_view::scene::EscBehavior::Close
+        );
+
+        let ignored = Popup::new("meta", MetadataProbe).ignore_escape_key(true);
+        assert_eq!(ignored.esc_behavior(), helix_view::scene::EscBehavior::Pass);
+
+        let pass_content = Popup::new("meta", KeyProbe::default()).delegate_unhandled(true);
+        assert_eq!(
+            pass_content.esc_behavior(),
+            helix_view::scene::EscBehavior::Pass
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn overlay_key_event_forwards_stored_frame_inner_area() {
+        let mut editor = test_editor(helix_view::editor::PopupBorderConfig::All);
+        let viewport = Rect::new(0, 0, 120, 40);
+        let mut p = Popup::new("keys", KeyProbe::default()).floating(Some(30), Some(10), None);
+        let frame = helix_view::scene::OverlayFrame {
+            outer: Rect::new(20, 10, 30, 10),
+            inner: Rect::new(21, 11, 28, 8),
+        };
+        let event = Event::Key(KeyEvent {
+            code: KeyCode::PageDown,
+            modifiers: KeyModifiers::NONE,
+        });
+        let mut jobs = crate::job::Jobs::new();
+        let mut cx = Context {
+            editor: &mut editor,
+            scroll: None,
+            jobs: &mut jobs,
+            js: None,
+        };
+        let result = p.handle_event_overlay(&event, viewport, Some(frame), &mut cx);
+        assert!(matches!(result, EventResult::Consumed(None)));
+        assert_eq!(p.contents().area, Some(frame.inner));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn key_event_without_frame_uses_frozen_inner_area() {
+        let mut editor = test_editor(helix_view::editor::PopupBorderConfig::All);
+        let viewport = Rect::new(0, 0, 120, 40);
+        let mut p = Popup::new("keys", KeyProbe::default()).floating(Some(30), Some(10), None);
+        let event = Event::Key(KeyEvent {
+            code: KeyCode::PageDown,
+            modifiers: KeyModifiers::NONE,
+        });
+        let mut jobs = crate::job::Jobs::new();
+        let mut cx = Context {
+            editor: &mut editor,
+            scroll: None,
+            jobs: &mut jobs,
+            js: None,
+        };
+        let expected = Rect::new(46, 16, 28, 8);
+        let result = p.handle_event_overlay(&event, viewport, None, &mut cx);
+        assert!(matches!(result, EventResult::Consumed(None)));
+        assert_eq!(p.contents().area, Some(expected));
+
+        p.contents_mut().area = None;
+        let result = p.handle_event_in(&event, viewport, &mut cx);
+        assert!(matches!(result, EventResult::Consumed(None)));
+        assert_eq!(p.contents().area, Some(expected));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn page_keys_scroll_by_frame_half_height_with_fallback() {
+        let mut editor = test_editor(helix_view::editor::PopupBorderConfig::None);
+        let viewport = Rect::new(0, 0, 120, 40);
+        let mut p = Popup::new("scroll", Noop).floating(Some(30), Some(10), None);
+        let frame = helix_view::scene::OverlayFrame {
+            outer: Rect::new(20, 10, 30, 10),
+            inner: Rect::new(21, 11, 28, 8),
+        };
+        let event = Event::Key(KeyEvent {
+            code: KeyCode::PageDown,
+            modifiers: KeyModifiers::NONE,
+        });
+        let mut jobs = crate::job::Jobs::new();
+        let mut cx = Context {
+            editor: &mut editor,
+            scroll: None,
+            jobs: &mut jobs,
+            js: None,
+        };
+        let result = p.handle_event_overlay(&event, viewport, Some(frame), &mut cx);
+        assert!(matches!(result, EventResult::Consumed(None)));
+        assert_eq!(p.scroll, 4);
+
+        p.scroll = 0;
+        let result = p.handle_event_in(&event, viewport, &mut cx);
+        assert!(matches!(result, EventResult::Consumed(None)));
+        assert_eq!(p.scroll, 5);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_close_mouse_down_consumes_click() {
+        let mut editor = test_editor(helix_view::editor::PopupBorderConfig::None);
+        let viewport = Rect::new(0, 0, 120, 40);
+        let mut p = Popup::new("auto", MouseProbe::default())
+            .auto_close(true)
+            .floating(Some(10), Some(5), None);
+        let event = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(helix_view::input::MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::empty(),
+        });
+        let mut jobs = crate::job::Jobs::new();
+        let mut cx = Context {
+            editor: &mut editor,
+            scroll: None,
+            jobs: &mut jobs,
+            js: None,
+        };
+        let result = p.handle_event_overlay(&event, viewport, None, &mut cx);
+        assert!(matches!(result, EventResult::Consumed(Some(_))));
+        assert!(p.contents().area.is_none());
     }
 }

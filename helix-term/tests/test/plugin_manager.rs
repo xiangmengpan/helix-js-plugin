@@ -8,7 +8,7 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
     // `helix.plugins_dir()` 返回 null;**Rust 的 :plugin 应答时无妨,迁到 JS 后必需** ✗
     // (`set_plugin_roots` 是 OnceLock:首设生效,重复调用是 no-op ✓)
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
     // 静态 manifest 夹具：`plugin.json` 的 main 应出现在 `:plugin list` 的 manifests 行
     std::fs::create_dir_all(proot.path().join("demo/src"))?;
     std::fs::write(
@@ -61,7 +61,7 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
             (
                 Some(":plugin list<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains(plugin_path.to_str().unwrap()),
                         ":plugin list should show loaded plugin path, got: {status}"
@@ -83,7 +83,7 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
             (
                 Some(":plugin doctor<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("plugin doctor")
                             && status.as_ref().contains("dup-cmd"),
@@ -98,7 +98,7 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
             (
                 Some(":plugin status<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("loaded"),
                         ":plugin status should report loaded count, got: {status}"
@@ -120,7 +120,7 @@ async fn plugin_list_and_status() -> anyhow::Result<()> {
     // `helix.plugins_dir()` 返回 null;**Rust 的 :plugin 应答时无妨,迁到 JS 后必需** ✗
     // (`set_plugin_roots` 是 OnceLock:首设生效,重复调用是 no-op ✓)
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
 
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
@@ -136,7 +136,7 @@ async fn plugin_list_and_status() -> anyhow::Result<()> {
             (
                 Some(":plugin status<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     // status 含 manifest 计数后缀("installed in manifest")
                     assert!(
                         status.as_ref().contains("installed"),
@@ -159,7 +159,7 @@ async fn plugin_install_invalid_arg_reports() -> anyhow::Result<()> {
     // `helix.plugins_dir()` 返回 null;**Rust 的 :plugin 应答时无妨,迁到 JS 后必需** ✗
     // (`set_plugin_roots` 是 OnceLock:首设生效,重复调用是 no-op ✓)
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
 
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
@@ -174,7 +174,7 @@ async fn plugin_install_invalid_arg_reports() -> anyhow::Result<()> {
             (
                 Some(":plugin install plain-name<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("invalid"),
                         "expected invalid arg error, got: {status}"
@@ -195,7 +195,7 @@ async fn plugin_pin_uninstalled_reports() -> anyhow::Result<()> {
     // `helix.plugins_dir()` 返回 null;**Rust 的 :plugin 应答时无妨,迁到 JS 后必需** ✗
     // (`set_plugin_roots` 是 OnceLock:首设生效,重复调用是 no-op ✓)
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
 
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
@@ -210,7 +210,7 @@ async fn plugin_pin_uninstalled_reports() -> anyhow::Result<()> {
             (
                 Some(":plugin pin nope<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("not installed"),
                         "expected not installed, got: {status}"
@@ -220,7 +220,7 @@ async fn plugin_pin_uninstalled_reports() -> anyhow::Result<()> {
             (
                 Some(":plugin unpin nope<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("not installed"),
                         "expected not installed, got: {status}"
@@ -241,7 +241,7 @@ async fn plugin_js_api_remove_uninstalled() -> anyhow::Result<()> {
     // `helix.plugins_dir()` 返回 null;**Rust 的 :plugin 应答时无妨,迁到 JS 后必需** ✗
     // (`set_plugin_roots` 是 OnceLock:首设生效,重复调用是 no-op ✓)
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
 
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
@@ -259,7 +259,7 @@ helix.plugin.remove("nope-js-api");"#,
     // ⇒ 单独设插件根:集成进程不执行 application.rs 的启动推入,`plugins_dir()` 会是 null,
     //    JS 侧便早退报"插件目录不可用",断言就看不到预期的 `failed to remove` ✗
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
     // 迁移期间:`plugin-js`(JS 侧管理器)需**显式加载** —— 它用临时命令名,
     // 不遮挡 Rust 的 `:plugin`(后者仍在本文件的断言下应答)。
     let mgr = repo_plugin("plugin-manager/plugin.js");
@@ -271,7 +271,7 @@ helix.plugin.remove("nope-js-api");"#,
                 Some(&format!(":plugin-load {}<ret>", plugin.display())),
                 Some(&|app| {
                     // PluginOp 请求在 load 的 drain 里 dispatch,事件循环 idle 前执行 → set_error
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("failed to remove"),
                         "expected remove error, got: {status}"
@@ -317,7 +317,7 @@ async fn run_plugin_op(
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_install_single_file_local() -> anyhow::Result<()> {
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
     std::fs::write(&file, "hello\n")?;
@@ -326,7 +326,7 @@ async fn plugin_install_single_file_local() -> anyhow::Result<()> {
 
     let proot_path = proot.path().to_path_buf();
     run_plugin_op(file, &format!("plugin install {}", src.display()), &|app| {
-        let (status, _) = app.editor.get_status().unwrap();
+        let (status, _) = app.session.editor.get_status().unwrap();
         assert!(
             status.as_ref().contains("installed"),
             "单文件安装应报 installed，got: {status:?}"
@@ -342,7 +342,7 @@ async fn plugin_install_single_file_local() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_install_dir_recursive() -> anyhow::Result<()> {
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
     std::fs::write(&file, "hello\n")?;
@@ -355,7 +355,7 @@ async fn plugin_install_dir_recursive() -> anyhow::Result<()> {
 
     let proot_path = proot.path().to_path_buf();
     run_plugin_op(file, &format!("plugin install {}", src.display()), &|app| {
-        let (status, _) = app.editor.get_status().unwrap();
+        let (status, _) = app.session.editor.get_status().unwrap();
         assert!(status.as_ref().contains("installed"), "got: {status:?}");
         assert!(
             proot_path.join("tree/plugin.js").exists(),
@@ -383,7 +383,7 @@ async fn plugin_install_dir_recursive() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_install_failure_leaves_no_orphan() -> anyhow::Result<()> {
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
     std::fs::write(&file, "hello\n")?;
@@ -396,7 +396,7 @@ async fn plugin_install_failure_leaves_no_orphan() -> anyhow::Result<()> {
 
     let proot_path = proot.path().to_path_buf();
     run_plugin_op(file, &format!("plugin install {}", src.display()), &|app| {
-        let (status, _) = app.editor.get_status().unwrap();
+        let (status, _) = app.session.editor.get_status().unwrap();
         assert!(
             status.as_ref().contains("install"),
             "失败应有 install 相关报错，got: {status:?}"
@@ -465,7 +465,7 @@ async fn plugin_update_git_fast_forward() -> anyhow::Result<()> {
     git(&["push", remote.to_str().unwrap(), &format!("HEAD:{branch}")])?;
 
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
     std::fs::write(&file, "hello\n")?;
@@ -507,14 +507,14 @@ async fn plugin_update_git_fast_forward() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_install_dot_is_rejected() -> anyhow::Result<()> {
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
     std::fs::write(&file, "hello\n")?;
 
     let proot_path = proot.path().to_path_buf();
     run_plugin_op(file, "plugin install .", &|app| {
-        let (status, _) = app.editor.get_status().unwrap();
+        let (status, _) = app.session.editor.get_status().unwrap();
         assert!(
             status.as_ref().contains("不合法") || status.as_ref().contains("invalid"),
             "`.` 安装应被拒，got: {status:?}"
@@ -534,7 +534,7 @@ async fn plugin_install_dot_is_rejected() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_remove_rejects_files_outside_plugin_dir() -> anyhow::Result<()> {
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
     std::fs::create_dir_all(proot.path().join("victim"))?;
     std::fs::write(proot.path().join("victim/plugin.js"), "helix.echo('v');\n")?;
     std::fs::create_dir_all(proot.path().join("evil"))?;
@@ -549,7 +549,7 @@ async fn plugin_remove_rejects_files_outside_plugin_dir() -> anyhow::Result<()> 
     std::fs::write(&file, "hello\n")?;
     let proot_path = proot.path().to_path_buf();
     run_plugin_op(file, "plugin remove evil", &|app| {
-        let (status, _) = app.editor.get_status().unwrap();
+        let (status, _) = app.session.editor.get_status().unwrap();
         assert!(
             status.as_ref().contains("越界") || status.as_ref().contains("已移除"),
             "remove 应有越界提示/完成，got: {status:?}"
@@ -597,14 +597,14 @@ async fn plugin_install_git_writes_manifest() -> anyhow::Result<()> {
     run_git(&["commit", "--quiet", "-m", "init"])?;
 
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
     std::fs::write(&file, "hello\n")?;
     let url = format!("file://{}", repo.path().display());
     let proot_path = proot.path().to_path_buf();
     run_plugin_op(file, &format!("plugin install {url}"), &|app| {
-        let (status, _) = app.editor.get_status().unwrap();
+        let (status, _) = app.session.editor.get_status().unwrap();
         assert!(
             status.as_ref().contains("installed"),
             "git 安装应成功: {status:?}"

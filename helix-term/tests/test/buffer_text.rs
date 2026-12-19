@@ -41,7 +41,7 @@ async fn buffer_text_reads_whole_and_range() -> anyhow::Result<()> {
             (
                 Some(":text-demo<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "all:one|two|three| part:two|thr err:true");
                 }),
             ),

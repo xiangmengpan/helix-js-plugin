@@ -28,11 +28,11 @@ async fn commandline_plugin_renders_rounded_prompt_and_restores_native() -> anyh
         text.contains("hello from the buffer"),
         "编辑器背景应保留: {text}"
     );
-    assert!(compact.contains(":命令"), "圆角标题: {text}");
+    assert!(compact.contains(":command"), "圆角标题: {text}");
     assert!(text.contains("╭"), "应出现圆角浮层: {text}");
     assert!(text.contains("split"), "应显示补全候选: {text}");
     assert!(
-        compact.contains("Tab补全·Enter执行·Esc取消"),
+        compact.contains("Tabcomplete·Enterrun·Esccancel"),
         "底部提示: {text}"
     );
     assert!(text.contains("▏"), "插件应自己画光标: {text}");
@@ -44,9 +44,12 @@ async fn commandline_plugin_renders_rounded_prompt_and_restores_native() -> anyh
     pump(&mut app, ":spli").await?;
     let text = screen(&mut app);
     let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    assert!(!compact.contains(":命令"), "卸载后不应再有插件标题: {text}");
     assert!(
-        !compact.contains("Tab补全·Enter执行·Esc取消"),
+        !compact.contains(":command"),
+        "卸载后不应再有插件标题: {text}"
+    );
+    assert!(
+        !compact.contains("Tabcomplete·Enterrun·Esccancel"),
         "卸载后不应再有插件提示: {text}"
     );
     assert!(text.contains("split"), "原生补全仍应显示: {text}");

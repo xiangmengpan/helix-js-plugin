@@ -8,53 +8,10 @@
 
 use std::borrow::Cow;
 
-use bitflags::bitflags;
-
 use crate::compositor::{Component, Context};
 use helix_view::ViewId;
 
-/// 稳定内容类别。与 `Component::type_name()` 解耦，供 `pane.list()` /
-/// `space B` ibuffer 与 JS API 使用。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ContentKind {
-    /// 主编辑器叶子（leaf 0）
-    Editor,
-    /// 绑定一个 `View` 的文本缓冲区显示
-    Buffer,
-    /// 原生终端（PTY + alacritty 状态）
-    Terminal,
-    /// 插件侧边/底部面板
-    Panel,
-    /// picker / 菜单等瞬态内容
-    Picker,
-    /// 未知或第三方内容
-    Custom,
-}
-
-impl ContentKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ContentKind::Editor => "editor",
-            ContentKind::Buffer => "buffer",
-            ContentKind::Terminal => "terminal",
-            ContentKind::Panel => "panel",
-            ContentKind::Picker => "picker",
-            ContentKind::Custom => "custom",
-        }
-    }
-}
-
-bitflags! {
-    /// 内容能力位。Phase A 只做声明；行为切换在 Phase B/C 使用。
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub struct ContentCaps: u16 {
-        const EDITABLE   = 1 << 0;
-        const SCROLLABLE = 1 << 1;
-        const SEARCHABLE = 1 << 2;
-        const CLOSABLE   = 1 << 3;
-        const SPLITTABLE = 1 << 5;
-    }
-}
+pub use helix_view::content::{ContentCaps, ContentKind, ContentMeta};
 
 /// 销毁内容的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,40 +60,27 @@ pub trait Displayable: Component {
     }
 }
 
-/// 插入内容表时抓取的元数据快照。
-#[derive(Debug, Clone)]
-pub struct ContentMeta {
-    pub kind: ContentKind,
-    pub title: String,
-    pub caps: ContentCaps,
-    pub owner: Option<String>,
-    /// `BufferLike` 内容指向的 `View`；terminal/panel 为 `None`。
-    pub view_id: Option<ViewId>,
-}
-
-impl ContentMeta {
-    /// 从组件抓取元数据。未实现 `Displayable` 的第三方组件退回 `Custom`，
-    /// 用旧 type_name 作为标题，保证 Phase A 不改变现有行为。
-    pub fn of(component: &dyn Component) -> Self {
-        match component.as_displayable() {
-            Some(display) => Self {
-                kind: display.kind(),
-                title: display.title().into_owned(),
-                caps: display.capabilities(),
-                owner: display.owner(),
-                view_id: component
-                    .as_buffer_like()
-                    .and_then(|buffer| buffer.view_id()),
-            },
-            None => {
-                let name = component.type_name();
-                Self {
-                    kind: ContentKind::Custom,
-                    title: name.rsplit("::").next().unwrap_or(name).to_string(),
-                    caps: ContentCaps::empty(),
-                    owner: None,
-                    view_id: None,
-                }
+/// 从组件抓取元数据。未实现 `Displayable` 的第三方组件退回 `Custom`，
+/// 用旧 type_name 作为标题，保证 Phase A 不改变现有行为。
+pub fn content_meta_of(component: &dyn Component) -> ContentMeta {
+    match component.as_displayable() {
+        Some(display) => ContentMeta {
+            kind: display.kind(),
+            title: display.title().into_owned(),
+            caps: display.capabilities(),
+            owner: display.owner(),
+            view_id: component
+                .as_buffer_like()
+                .and_then(|buffer| buffer.view_id()),
+        },
+        None => {
+            let name = component.type_name();
+            ContentMeta {
+                kind: ContentKind::Custom,
+                title: name.rsplit("::").next().unwrap_or(name).to_string(),
+                caps: ContentCaps::empty(),
+                owner: None,
+                view_id: None,
             }
         }
     }
@@ -161,20 +105,20 @@ mod tests {
         let terminal = PluginTerminal::new(1, 1, 80);
         let panel = PluginPanel::new(1, PanelSide::Left, false);
 
-        assert_eq!(ContentMeta::of(&editor).kind, ContentKind::Editor);
-        assert_eq!(ContentMeta::of(&buffer).kind, ContentKind::Buffer);
+        assert_eq!(content_meta_of(&editor).kind, ContentKind::Editor);
+        assert_eq!(content_meta_of(&buffer).kind, ContentKind::Buffer);
         assert_eq!(
-            ContentMeta::of(&buffer).view_id,
+            content_meta_of(&buffer).view_id,
             Some(ViewId::from_u64(1)),
             "BufferLeaf must expose its view id"
         );
-        assert_eq!(ContentMeta::of(&terminal).view_id, None);
-        assert_eq!(ContentMeta::of(&terminal).kind, ContentKind::Terminal);
-        assert_eq!(ContentMeta::of(&panel).kind, ContentKind::Panel);
-        assert!(ContentMeta::of(&editor)
+        assert_eq!(content_meta_of(&terminal).view_id, None);
+        assert_eq!(content_meta_of(&terminal).kind, ContentKind::Terminal);
+        assert_eq!(content_meta_of(&panel).kind, ContentKind::Panel);
+        assert!(content_meta_of(&editor)
             .caps
             .contains(ContentCaps::EDITABLE));
-        assert!(ContentMeta::of(&terminal)
+        assert!(content_meta_of(&terminal)
             .caps
             .contains(ContentCaps::CLOSABLE));
     }

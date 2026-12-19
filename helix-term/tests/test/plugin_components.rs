@@ -1,4 +1,5 @@
 use super::*;
+use helix_term::application::Application;
 use helix_view::current_ref;
 
 // Windows 上这些用例的 `Event`/`KeyEvent` 用法已随 pty/流式路径 gate 掉 ⇒
@@ -6,6 +7,33 @@ use helix_view::current_ref;
 #[cfg(windows)]
 #[allow(unused_imports)]
 use crossterm::event::{Event, KeyEvent};
+
+#[cfg(not(windows))]
+#[allow(unused_imports)]
+use termina::event::Event;
+
+async fn pump_mouse_down(app: &mut Application, col: u16, row: u16) -> anyhow::Result<()> {
+    #[cfg(not(windows))]
+    let mouse = termina::event::MouseEvent {
+        kind: termina::event::MouseEventKind::Down(termina::event::MouseButton::Left),
+        column: col,
+        row,
+        modifiers: termina::event::Modifiers::NONE,
+    };
+    #[cfg(windows)]
+    let mouse = crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: col,
+        row,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    };
+    use tokio_stream::wrappers::UnboundedReceiverStream;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(Ok(Event::Mouse(mouse)))?;
+    app.event_loop_until_idle(&mut UnboundedReceiverStream::new(rx))
+        .await;
+    Ok(())
+}
 
 /// 弹窗 render 返回组件树 → 布局进 Buffer：
 /// - 某行 title（error 样式）
@@ -53,7 +81,7 @@ async fn popup_component_tree_renders_layout() -> anyhow::Result<()> {
     let lines: Vec<helix_js::StyledLine> = popup.contents().lines().to_vec();
     let mut buf = tui::buffer::Buffer::empty(area);
     let mut diff = helix_term::ui::comp_layout::DiffRenderer;
-    diff.render(&lines, area, &mut buf, &app.editor.theme);
+    diff.render(&lines, area, &mut buf, &app.session.editor.theme);
     let rows: Vec<String> = (0..area.height)
         .map(|y| {
             buf.content
@@ -130,7 +158,7 @@ async fn popup_scroll_offset_shows_window() -> anyhow::Result<()> {
     );
     let mut buf = tui::buffer::Buffer::empty(area);
     let mut diff = helix_term::ui::comp_layout::DiffRenderer;
-    diff.render(&lines, area, &mut buf, &app.editor.theme);
+    diff.render(&lines, area, &mut buf, &app.session.editor.theme);
     let rows: Vec<String> = (0..area.height)
         .map(|y| {
             buf.content
@@ -200,7 +228,7 @@ async fn plugin_node_focus_events() -> anyhow::Result<()> {
             (
                 Some("<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "PRESSED",
@@ -213,7 +241,7 @@ async fn plugin_node_focus_events() -> anyhow::Result<()> {
             (
                 Some("<tab><ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "CANCELED");
                 }),
             ),
@@ -222,6 +250,117 @@ async fn plugin_node_focus_events() -> anyhow::Result<()> {
     )
     .await?;
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn popup_button_click_dispatches_on_press() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("click.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin_path = dir.path().join("click.js");
+    std::fs::write(
+        &plugin_path,
+        r#"
+        helix.register_command("click-popup", () => {
+            helix.open_popup({
+                width: 30, height: 6, position: "center",
+                render: () => helix.el("col", [
+                    helix.el("button", "run", { id: "run", onPress: () => helix.echo("PRESSED") }),
+                ]),
+            });
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", plugin_path.display()),
+    )
+    .await?;
+    pump(&mut app, ":click-popup<ret>").await?;
+
+    let area = app.compositor.size();
+    let rows = render_rows(&mut app, area);
+    let (row, col) = rows
+        .iter()
+        .enumerate()
+        .find_map(|(y, line)| line.find("[ run ]").map(|x| (y, x)))
+        .expect("popup button rendered");
+    let focus_before = app.session.editor.tree.focus;
+    let selection_before = {
+        let (view, doc) = current_ref!(app.session.editor);
+        doc.selection(view.id).clone()
+    };
+    pump_mouse_down(&mut app, (col + 1) as u16, row as u16).await?;
+    let status = app
+        .session
+        .editor
+        .get_status()
+        .map(|(s, _)| s.to_string())
+        .unwrap_or_default();
+    assert!(status.contains("PRESSED"), "popup button click: {status:?}");
+    assert_eq!(
+        app.session.editor.tree.focus, focus_before,
+        "overlay-consumed click must not change layout focus"
+    );
+    let selection_after = {
+        let (view, doc) = current_ref!(app.session.editor);
+        doc.selection(view.id).clone()
+    };
+    assert_eq!(
+        selection_after, selection_before,
+        "overlay-consumed click must not move editor selection"
+    );
+
+    pump(&mut app, "<esc>:q!<ret>").await?;
+    let errs = app.close().await;
+    assert!(errs.is_empty(), "close errors: {errs:?}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_close_popup_click_consumes_and_closes() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("auto.txt");
+    std::fs::write(&file, "hello\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    let focus_before = app.session.editor.tree.focus;
+    let selection_before = {
+        let (view, doc) = current_ref!(app.session.editor);
+        doc.selection(view.id).clone()
+    };
+    app.compositor.push(Box::new(
+        helix_term::ui::Popup::new("auto-close-test", helix_term::ui::Text::new("auto".into()))
+            .auto_close(true)
+            .floating(Some(20), Some(5), None),
+    ));
+    let area = app.compositor.size();
+    let rows = render_rows(&mut app, area);
+    assert!(rows.iter().any(|r| r.contains("auto")), "popup rendered");
+
+    pump_mouse_down(&mut app, 1, 1).await?;
+    let popup_type = std::any::type_name::<helix_term::ui::Popup<helix_term::ui::Text>>();
+    assert!(
+        !app.compositor.has_component(popup_type),
+        "auto_close popup should close"
+    );
+    assert_eq!(
+        app.session.editor.tree.focus, focus_before,
+        "auto_close click must not change focus"
+    );
+    let selection_after = {
+        let (view, doc) = current_ref!(app.session.editor);
+        doc.selection(view.id).clone()
+    };
+    assert_eq!(
+        selection_after, selection_before,
+        "auto_close click must not click through to editor"
+    );
+
+    let errs = app.close().await;
+    assert!(errs.is_empty(), "close errors: {errs:?}");
     Ok(())
 }
 
@@ -269,7 +408,7 @@ async fn plugin_open_file_from_panel_key() -> anyhow::Result<()> {
                 Some("<esc>"),
                 Some(&|app| {
                     // 目标文件应已打开为当前文档
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(
                         doc.text().to_string(),
                         "TARGET-CONTENT\n",
@@ -322,7 +461,7 @@ async fn plugin_split_terminal_leaf() -> anyhow::Result<()> {
                         helix_term::ui::plugin_terminal::PluginTerminal,
                     >());
                     assert!(has_term, "split should create a terminal leaf");
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(status.as_ref().starts_with("id:"), "split returns leaf id");
                 }),
             ),

@@ -1268,7 +1268,7 @@ mod tests {
 // ═══════════════════════ JS 侧 API(helix.draw.* / helix.text.*)═══════════════════════
 //
 // `helix.draw.*` 是**立即模式**:一次 render 里按顺序调几条,最后
-// `return helix.draw.done()` 把这一批交给宿主。状态只有一份(线程局部),清空点只有两处、
+// `return helix.draw.done()` 把这一批交给宿主。状态只有一份(`HostState.draw_state`),清空点只有两处、
 // 各有职责:
 //   · 进 render 前 `reset()` —— 上一次忘了 done() / 画完又返回别的内容,脏 op 不跨帧;
 //   · `done()` 置 `armed` —— 没调 done 的 op **永远进不了 Content**,于是既有契约里
@@ -1277,8 +1277,8 @@ mod tests {
 use boa_engine::object::builtins::JsArray;
 use boa_engine::{Context, JsObject, JsString, JsValue};
 
-thread_local! {
-    static DRAW: std::cell::RefCell<DrawState> = std::cell::RefCell::new(DrawState::default());
+fn with_draw_in<T>(st: &crate::host::HostState, f: impl FnOnce(&mut DrawState) -> T) -> T {
+    f(&mut st.draw_state.borrow_mut())
 }
 
 /// 未闭合的"区域"(`push_clip` / `push_scroll` 开的),`start` = 开区时的 ops 长度。
@@ -1305,16 +1305,15 @@ enum Region {
 }
 
 #[derive(Default)]
-struct DrawState {
+pub(crate) struct DrawState {
     ops: Vec<DrawOp>,
     armed: bool,
     regions: Vec<Region>,
 }
 
 /// 进入一次 render 前重置(渲染入口调用,见 `popup::render_popup`)
-pub fn reset() {
-    DRAW.with(|d| {
-        let mut d = d.borrow_mut();
+pub fn reset_in(st: &crate::host::HostState) {
+    with_draw_in(st, |d| {
         d.ops.clear();
         d.armed = false;
         d.regions.clear();
@@ -1322,9 +1321,8 @@ pub fn reset() {
 }
 
 /// 取出本帧的显示列表;`None` = 插件没调 `helix.draw.done()`(调用方报错)
-pub(crate) fn take_armed() -> Option<Vec<DrawOp>> {
-    DRAW.with(|d| {
-        let mut d = d.borrow_mut();
+pub(crate) fn take_armed_in(st: &crate::host::HostState) -> Option<Vec<DrawOp>> {
+    with_draw_in(st, |d| {
         if !d.armed {
             return None;
         }
@@ -1333,15 +1331,14 @@ pub(crate) fn take_armed() -> Option<Vec<DrawOp>> {
     })
 }
 
-fn push_op(op: DrawOp) {
-    DRAW.with(|d| d.borrow_mut().ops.push(op));
+fn push_op(st: &crate::host::HostState, op: DrawOp) {
+    with_draw_in(st, |d| d.ops.push(op));
 }
 
 /// 闭合最内层区域:把 `start..` 期间产生的 op 收进对应的 `Clip`/`Scroll`。
 /// 返回是否真的闭了一个(栈空 = no-op,便于 `done()` 兜底)。
-fn close_region() -> bool {
-    DRAW.with(|d| {
-        let mut d = d.borrow_mut();
+fn close_region(st: &crate::host::HostState) -> bool {
+    with_draw_in(st, |d| {
         let Some(region) = d.regions.pop() else {
             return false;
         };
@@ -1461,6 +1458,7 @@ pub(crate) fn js_draw_rect(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
+    let __st = crate::host::host_state_rc(ctx);
     let opts = opt_obj(args, 4);
     let style = opt_str_prop(&opts, "style", ctx);
     let border = match opt_str_prop(&opts, "border", ctx) {
@@ -1481,16 +1479,19 @@ pub(crate) fn js_draw_rect(
         .and_then(|o| prop(o, "title", ctx))
         .map(|v| spans_from_value(&v, style.clone(), ctx))
         .filter(|v| !v.is_empty());
-    push_op(DrawOp::Rect {
-        x: num(args, 0),
-        y: num(args, 1),
-        w: num(args, 2),
-        h: num(args, 3),
-        style,
-        border,
-        fill,
-        title,
-    });
+    push_op(
+        __st.as_ref(),
+        DrawOp::Rect {
+            x: num(args, 0),
+            y: num(args, 1),
+            w: num(args, 2),
+            h: num(args, 3),
+            style,
+            border,
+            fill,
+            title,
+        },
+    );
     Ok(JsValue::undefined())
 }
 
@@ -1502,31 +1503,38 @@ pub(crate) fn js_draw_fill(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
+    let __st = crate::host::host_state_rc(ctx);
     let opts = opt_obj(args, 4);
     let style = opt_str_prop(&opts, "style", ctx);
     let (x, y, w, h) = (num(args, 0), num(args, 1), num(args, 2), num(args, 3));
     match opt_str_prop(&opts, "ch", ctx).and_then(|s| s.chars().next()) {
         Some(ch) => {
             for row in 0..h {
-                push_op(DrawOp::HLine {
-                    x,
-                    y: y.saturating_add(row),
-                    len: w,
-                    ch,
-                    style: style.clone(),
-                });
+                push_op(
+                    __st.as_ref(),
+                    DrawOp::HLine {
+                        x,
+                        y: y.saturating_add(row),
+                        len: w,
+                        ch,
+                        style: style.clone(),
+                    },
+                );
             }
         }
-        None => push_op(DrawOp::Rect {
-            x,
-            y,
-            w,
-            h,
-            style: None,
-            border: BorderKind::None,
-            fill: Some(style.unwrap_or_default()),
-            title: None,
-        }),
+        None => push_op(
+            __st.as_ref(),
+            DrawOp::Rect {
+                x,
+                y,
+                w,
+                h,
+                style: None,
+                border: BorderKind::None,
+                fill: Some(style.unwrap_or_default()),
+                title: None,
+            },
+        ),
     }
     Ok(JsValue::undefined())
 }
@@ -1537,16 +1545,20 @@ pub(crate) fn js_draw_hline(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
+    let __st = crate::host::host_state_rc(ctx);
     let opts = opt_obj(args, 3);
-    push_op(DrawOp::HLine {
-        x: num(args, 0),
-        y: num(args, 1),
-        len: num(args, 2),
-        ch: opt_str_prop(&opts, "ch", ctx)
-            .and_then(|s| s.chars().next())
-            .unwrap_or('─'),
-        style: opt_str_prop(&opts, "style", ctx),
-    });
+    push_op(
+        __st.as_ref(),
+        DrawOp::HLine {
+            x: num(args, 0),
+            y: num(args, 1),
+            len: num(args, 2),
+            ch: opt_str_prop(&opts, "ch", ctx)
+                .and_then(|s| s.chars().next())
+                .unwrap_or('─'),
+            style: opt_str_prop(&opts, "style", ctx),
+        },
+    );
     Ok(JsValue::undefined())
 }
 
@@ -1556,16 +1568,20 @@ pub(crate) fn js_draw_vline(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
+    let __st = crate::host::host_state_rc(ctx);
     let opts = opt_obj(args, 3);
-    push_op(DrawOp::VLine {
-        x: num(args, 0),
-        y: num(args, 1),
-        len: num(args, 2),
-        ch: opt_str_prop(&opts, "ch", ctx)
-            .and_then(|s| s.chars().next())
-            .unwrap_or('│'),
-        style: opt_str_prop(&opts, "style", ctx),
-    });
+    push_op(
+        __st.as_ref(),
+        DrawOp::VLine {
+            x: num(args, 0),
+            y: num(args, 1),
+            len: num(args, 2),
+            ch: opt_str_prop(&opts, "ch", ctx)
+                .and_then(|s| s.chars().next())
+                .unwrap_or('│'),
+            style: opt_str_prop(&opts, "style", ctx),
+        },
+    );
     Ok(JsValue::undefined())
 }
 
@@ -1575,18 +1591,22 @@ pub(crate) fn js_draw_text(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
+    let __st = crate::host::host_state_rc(ctx);
     let opts = opt_obj(args, 3);
     let style = opt_str_prop(&opts, "style", ctx);
     let spans = match args.get(2) {
         Some(v) => spans_from_value(v, style, ctx),
         None => Vec::new(),
     };
-    push_op(DrawOp::Text {
-        x: num(args, 0),
-        y: num(args, 1),
-        spans,
-        max_width: num_prop(&opts, "maxWidth", ctx),
-    });
+    push_op(
+        __st.as_ref(),
+        DrawOp::Text {
+            x: num(args, 0),
+            y: num(args, 1),
+            spans,
+            max_width: num_prop(&opts, "maxWidth", ctx),
+        },
+    );
     Ok(JsValue::undefined())
 }
 
@@ -1599,6 +1619,7 @@ pub(crate) fn js_draw_braille(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
+    let __st = crate::host::host_state_rc(ctx);
     let opts = opt_obj(args, 1);
     let style = opt_str_prop(&opts, "style", ctx);
     let mut pts: Vec<(u16, u16)> = Vec::new();
@@ -1637,7 +1658,7 @@ pub(crate) fn js_draw_braille(
             }
         }
     }
-    push_op(DrawOp::Braille { pts, style });
+    push_op(__st.as_ref(), DrawOp::Braille { pts, style });
     Ok(JsValue::undefined())
 }
 
@@ -1645,10 +1666,10 @@ pub(crate) fn js_draw_braille(
 pub(crate) fn js_draw_push_clip(
     _this: &JsValue,
     args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    DRAW.with(|d| {
-        let mut d = d.borrow_mut();
+    let __st = crate::host::host_state_rc(ctx);
+    with_draw_in(__st.as_ref(), |d| {
         let start = d.ops.len();
         d.regions.push(Region::Clip {
             x: num(args, 0),
@@ -1668,11 +1689,11 @@ pub(crate) fn js_draw_push_scroll(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
+    let __st = crate::host::host_state_rc(ctx);
     let opts = opt_obj(args, 4);
     let dx = num_prop(&opts, "dx", ctx).unwrap_or(0);
     let dy = num_prop(&opts, "dy", ctx).unwrap_or(0);
-    DRAW.with(|d| {
-        let mut d = d.borrow_mut();
+    with_draw_in(__st.as_ref(), |d| {
         let start = d.ops.len();
         d.regions.push(Region::Scroll {
             x: num(args, 0),
@@ -1691,9 +1712,10 @@ pub(crate) fn js_draw_push_scroll(
 pub(crate) fn js_draw_pop(
     _this: &JsValue,
     _args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    close_region();
+    let __st = crate::host::host_state_rc(ctx);
+    close_region(__st.as_ref());
     Ok(JsValue::undefined())
 }
 
@@ -1703,9 +1725,10 @@ pub(crate) fn js_draw_done(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
+    let __st = crate::host::host_state_rc(ctx);
     // 忘了 pop 也不该让内容整个丢掉(未闭合的区按"到 done 为止"闭)
-    while close_region() {}
-    DRAW.with(|d| d.borrow_mut().armed = true);
+    while close_region(__st.as_ref()) {}
+    with_draw_in(__st.as_ref(), |d| d.armed = true);
     let obj = boa_engine::object::ObjectInitializer::new(ctx)
         .property(
             JsString::from("type"),

@@ -10,22 +10,26 @@
 //! - 上限 512 条，超出按计数保留最高的那些（防止长跑之后文件膨胀）。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
+use helix_view::editor::Editor;
 use helix_view::input::{KeyCode, KeyEvent, KeyModifiers};
 
 const MAX_ENTRIES: usize = 512;
 const FLUSH_EVERY: u64 = 25;
 
-fn stats() -> &'static Mutex<HashMap<String, u64>> {
-    static STATS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
-    STATS.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct FrecencyStats {
+    stats: HashMap<String, u64>,
+    dirty: u64,
 }
 
-fn dirty() -> &'static AtomicU64 {
-    static DIRTY: AtomicU64 = AtomicU64::new(0);
-    &DIRTY
+/// 会话级 frecency 状态：挂在 `Editor` 扩展槽里，JS 回调捕获同一个 `Arc`。
+#[derive(Clone, Default)]
+pub(crate) struct FrecencyHandle(Arc<Mutex<FrecencyStats>>);
+
+pub(crate) fn handle(editor: &Editor) -> FrecencyHandle {
+    editor.with_extension::<FrecencyHandle, _>(|h| h.clone())
 }
 
 fn cache_path() -> Option<std::path::PathBuf> {
@@ -34,7 +38,7 @@ fn cache_path() -> Option<std::path::PathBuf> {
 }
 
 /// 启动时读一次（文件不存在/坏掉都当空表，不报错）。
-pub fn load() {
+pub fn load(editor: &Editor) {
     let Some(path) = cache_path() else { return };
     let Ok(text) = std::fs::read_to_string(&path) else {
         return;
@@ -43,17 +47,18 @@ pub fn load() {
         log::warn!("keys-frecency.json 解析失败，忽略（按空表处理）");
         return;
     };
-    let mut guard = stats().lock().unwrap_or_else(|e| e.into_inner());
-    *guard = map;
-    log::debug!("frecency: 载入 {} 条", guard.len());
+    let h = handle(editor);
+    let mut guard = h.0.lock().unwrap_or_else(|e| e.into_inner());
+    guard.stats = map;
+    log::debug!("frecency: 载入 {} 条", guard.stats.len());
 }
 
-fn flush() {
+fn flush(handle: &FrecencyHandle) {
     let Some(path) = cache_path() else { return };
     let snapshot = {
-        let guard = stats().lock().unwrap_or_else(|e| e.into_inner());
+        let guard = handle.0.lock().unwrap_or_else(|e| e.into_inner());
         // 超上限就只留计数最高的那些
-        let mut items: Vec<(&String, &u64)> = guard.iter().collect();
+        let mut items: Vec<(&String, &u64)> = guard.stats.iter().collect();
         if items.len() > MAX_ENTRIES {
             items.sort_by(|a, b| b.1.cmp(a.1));
             items.truncate(MAX_ENTRIES);
@@ -115,25 +120,35 @@ fn key_name(key: KeyEvent) -> String {
 }
 
 /// 记录一次成功命中：`pending` 是这次按键前残留的前缀，`key` 是最后一次按键。
-pub fn record_sequence(pending: &[KeyEvent], key: KeyEvent) {
+pub fn record_sequence(editor: &Editor, pending: &[KeyEvent], key: KeyEvent) {
+    let h = handle(editor);
+    record_sequence_in(&h, pending, key);
+}
+
+/// 已取到会话句柄的版本（调用方在不方便再借 `Editor` 时用）。
+pub(crate) fn record_sequence_in(h: &FrecencyHandle, pending: &[KeyEvent], key: KeyEvent) {
     let mut seq: Vec<String> = pending.iter().map(|k| key_name(*k)).collect();
     seq.push(key_name(key));
     let seq = seq.join(" ");
     if seq.is_empty() {
         return;
     }
-    {
-        let mut guard = stats().lock().unwrap_or_else(|e| e.into_inner());
-        *guard.entry(seq).or_insert(0) += 1;
-    }
-    let n = dirty().fetch_add(1, Ordering::Relaxed) + 1;
-    if n.is_multiple_of(FLUSH_EVERY) {
-        flush();
+    let should_flush = {
+        let mut guard = h.0.lock().unwrap_or_else(|e| e.into_inner());
+        *guard.stats.entry(seq).or_insert(0) += 1;
+        guard.dirty += 1;
+        guard.dirty.is_multiple_of(FLUSH_EVERY)
+    };
+    if should_flush {
+        flush(h);
     }
 }
 
-/// 给 JS 的快照（`helix.key_frecency()`）：`{"space g b": 12, …}`。
-pub fn snapshot_json() -> String {
-    let guard = stats().lock().unwrap_or_else(|e| e.into_inner());
-    serde_json::to_string(&*guard).unwrap_or_else(|_| "{}".to_string())
+/// 给 JS 的快照回调（`helix.key_frecency()`）：`{"space g b": 12, …}`。
+pub fn snapshot_source(editor: &Editor) -> Box<dyn Fn() -> String + Send + Sync + 'static> {
+    let h = handle(editor);
+    Box::new(move || {
+        let guard = h.0.lock().unwrap_or_else(|e| e.into_inner());
+        serde_json::to_string(&guard.stats).unwrap_or_else(|_| "{}".to_string())
+    })
 }

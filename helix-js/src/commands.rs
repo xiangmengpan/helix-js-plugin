@@ -62,10 +62,7 @@ pub(crate) fn event_whitelist() -> Vec<&'static str> {
     EVENT_WHITELIST.to_vec()
 }
 
-use crate::state::{
-    with_engine, with_event_handlers, with_last_export, with_registry, with_script_exports,
-    UI_REQUESTS,
-};
+use crate::state::{with_event_handlers, with_last_export, with_registry};
 
 use crate::types::*;
 
@@ -93,19 +90,26 @@ pub(crate) fn js_register_command(
     }
     // C-2 归属:命令→属主插件(注册期绑定,这是唯一可靠的时刻)。
     // 优先**运行期属主**(回调里注册的命令),再退回"本次 eval 声明的名字"(加载期)。
-    if let Some(owner) = crate::permissions::current_owner() {
-        crate::permissions::bind_command_owner(&name, &owner);
-    } else if let Some(owner) = crate::permissions::current_declared() {
-        crate::permissions::bind_command_owner(&name, &owner);
+    if let Some(owner) = crate::permissions::current_owner(crate::host::host_state(context)) {
+        crate::permissions::bind_command_owner(crate::host::host_state(context), &name, &owner);
+    } else if let Some(owner) =
+        crate::permissions::current_declared(crate::host::host_state(context))
+    {
+        crate::permissions::bind_command_owner(crate::host::host_state(context), &name, &owner);
     }
     with_registry(crate::host::host_state(context), |r| r.insert(name, func));
     Ok(JsValue::undefined())
 }
 
-/// 设置插件目录（js_load 相对名解析用）。OnceLock 只生效一次：helix-term 启动时调用。
+/// 显式宿主：设置插件目录为单一根。
+pub fn set_plugins_dir_in(st: &HostState, dir: PathBuf) {
+    crate::state::set_plugin_roots(st, vec![dir]);
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn set_plugins_dir(dir: PathBuf) {
-    // 单一目录 = 只有一个根(保留这个入口:测试与旧调用点都用它)
-    crate::host::with_state_or_init(|st| crate::state::set_plugin_roots(st, vec![dir]));
+    crate::host::with_state_or_init(|st| set_plugins_dir_in(st, dir));
 }
 
 /// helix.load(name)：从插件目录加载脚本（相对名或绝对路径），返回其 helix.export 的值；
@@ -128,7 +132,7 @@ pub(crate) fn js_remove_plugin_file(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("helix.remove_plugin_file: path must be a string"))?;
-    match crate::state::remove_plugin_file(&rel) {
+    match crate::state::remove_plugin_file_in_st(crate::host::host_state(ctx), &rel) {
         Ok(b) => Ok(JsValue::from(b)),
         Err(e) => Err(crate::js_err(e)),
     }
@@ -152,7 +156,7 @@ pub(crate) fn js_write_plugin_file(
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("helix.write_plugin_file: text must be a string"))?;
     // C-2 检查点:写插件自身文件属于 `fs_write`
-    match crate::state::write_plugin_file(&rel, &text) {
+    match crate::state::write_plugin_file_in_st(crate::host::host_state(ctx), &rel, &text) {
         Ok(p) => Ok(JsValue::from(JsString::from(
             p.to_string_lossy().to_string(),
         ))),
@@ -178,7 +182,7 @@ pub(crate) fn js_copy_plugin_file(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("helix.copy_plugin_file: rel must be a string"))?;
-    match crate::state::copy_plugin_file(&src, &rel) {
+    match crate::state::copy_plugin_file_in_st(crate::host::host_state(ctx), &src, &rel) {
         Ok(p) => Ok(JsValue::from(JsString::from(
             p.to_string_lossy().to_string(),
         ))),
@@ -194,9 +198,12 @@ pub(crate) fn js_copy_plugin_file(
 pub(crate) fn js_picker_state(
     _this: &JsValue,
     _args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    Ok(JsValue::from(JsString::from(crate::state::picker_state())))
+    let st = crate::host::host_state(ctx);
+    Ok(JsValue::from(JsString::from(
+        crate::state::picker_state_in(st),
+    )))
 }
 
 /// `helix.viewport() -> [width, height]` —— 视口列数/行数 ✓
@@ -209,7 +216,8 @@ pub(crate) fn js_viewport(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    let (w, h) = crate::state::viewport();
+    let st = crate::host::host_state(ctx);
+    let (w, h) = crate::state::viewport_in(st);
     let arr = JsArray::new(ctx)?;
     arr.set(0, JsValue::from(w as i32), true, ctx)?;
     arr.set(1, JsValue::from(h as i32), true, ctx)?;
@@ -226,12 +234,7 @@ pub(crate) fn js_quit(
     _args: &[JsValue],
     _ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::Quit);
+    crate::state::push_ui_request_in(crate::host::host_state(_ctx), UiRequest::Quit);
     Ok(JsValue::undefined())
 }
 
@@ -253,12 +256,10 @@ pub(crate) fn js_plugin_unload(
     if name.is_empty() {
         return Err(crate::js_err("plugin.unload: name must not be empty"));
     }
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::UnloadPlugin(UnloadPluginReq { name }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::UnloadPlugin(UnloadPluginReq { name }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -269,12 +270,7 @@ pub(crate) fn js_reload_plugins(
     _args: &[JsValue],
     _ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ReloadPlugins);
+    crate::state::push_ui_request_in(crate::host::host_state(_ctx), UiRequest::ReloadPlugins);
     Ok(JsValue::undefined())
 }
 
@@ -370,12 +366,14 @@ pub(crate) fn js_path_name(
 pub(crate) fn js_plugins_dir(
     _this: &JsValue,
     _args: &[JsValue],
-    _ctx: &mut boa_engine::Context,
+    ctx: &mut boa_engine::Context,
 ) -> boa_engine::JsResult<JsValue> {
-    Ok(match crate::state::plugins_dir() {
-        Some(p) => JsValue::from(JsString::from(p.to_string_lossy().to_string())),
-        None => JsValue::null(),
-    })
+    Ok(
+        match crate::state::plugins_dir_in(crate::host::host_state(ctx)) {
+            Some(p) => JsValue::from(JsString::from(p.to_string_lossy().to_string())),
+            None => JsValue::null(),
+        },
+    )
 }
 
 /// `helix.command_args()` → 当前键入命令的参数数组(如 `:layout save dev` → `["save","dev"]`)。
@@ -406,7 +404,7 @@ pub(crate) fn js_loaded_plugins(
     let arr = boa_engine::object::builtins::JsArray::new(ctx)?;
     // 私有模块（`<plugin>/lib/*.js`）仍是 loaded script（reload 需要），但
     // 不是用户眼里的“插件”，别把 state.js/persist.js 混进 `:plugin list`。
-    let names: Vec<String> = loaded_scripts()
+    let names: Vec<String> = loaded_scripts_in(crate::host::host_state(ctx))
         .into_iter()
         .filter(|n| !is_private_lib_key(n))
         .collect();
@@ -435,10 +433,12 @@ pub(crate) fn js_runtime_path(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("helix.runtime_path: name must be a string"))?;
-    Ok(match crate::state::runtime_path(&name) {
-        Some(p) => JsValue::from(JsString::from(p.to_string_lossy().to_string())),
-        None => JsValue::null(),
-    })
+    Ok(
+        match crate::state::runtime_path_in(crate::host::host_state(ctx), &name) {
+            Some(p) => JsValue::from(JsString::from(p.to_string_lossy().to_string())),
+            None => JsValue::null(),
+        },
+    )
 }
 
 /// `helix.config_dir()` —— 用户配置目录（`~/.config/helix` 或平台等价）。
@@ -523,10 +523,48 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
                 .unwrap_or_else(|| (candidates[0].clone(), std::path::PathBuf::new()))
         }
     };
-    if let Some(cached) = with_script_exports(|m| m.get(&key).cloned()) {
+    if let Some(cached) =
+        crate::host::with_script_exports_in(crate::host::host_state(ctx), |m| m.get(&key).cloned())
+    {
         return Ok(cached);
     }
-    // Phase 1：只声明 `onCommand:` 的插件不在启动时 eval，先注册命令桩。
+    // Manifests whose effective runtime is `process` (explicit, or third-party default)
+    // are not evaluated in the main JS realm: queue them for the session protocol runtime
+    // (Application pump drains this queue). Builtin manifests default to inprocess.
+    if let Some(entry) = static_entry.as_ref() {
+        let effective = entry
+            .manifest
+            .effective_runtime(crate::state::is_builtin_root_in(
+                crate::host::host_state(ctx),
+                &entry.root,
+            ));
+        if effective == helix_protocol::RuntimeKind::Process {
+            let path = entry.root.join(&entry.key);
+            let src = std::fs::read_to_string(&path).map_err(|e| {
+                crate::js_err(format!(
+                    "helix.load('{key}'): failed to read {}: {e}",
+                    path.display()
+                ))
+            })?;
+            let request = crate::types::ProtocolLoadRequest {
+                name: entry.manifest.name.clone(),
+                entry_path: path.to_string_lossy().into_owned(),
+                script: src,
+                runtime: helix_protocol::RuntimeKind::Process,
+                permissions: entry.manifest.permissions.unwrap_or_default(),
+                keymaps: entry.manifest.contributes.keymaps.clone(),
+            };
+            crate::host::host_state(ctx)
+                .pending_protocol_loads
+                .borrow_mut()
+                .push(request);
+            crate::host::with_script_exports_in(crate::host::host_state(ctx), |m| {
+                m.insert(key.clone(), JsValue::undefined());
+            });
+            return Ok(JsValue::undefined());
+        }
+    }
+    // Phase 1：只声明 `onCommand:` 的插件不在启动时 eval，先注册命令桩。    // Phase 1：只声明 `onCommand:` 的插件不在启动时 eval，先注册命令桩。
     // 已注册（或已失败）⇒ 继续往下走，这次调用就是**激活**。
     // 被 `deps` 加载时例外：依赖是“这个插件的一部分”，必须真的求值（不能只给桩）。
     let in_dependency_load =
@@ -587,7 +625,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             d.clear()
         });
         // C-1/C-2:同一时刻清空"本次 eval 声明过 manifest 吗"的标记
-        crate::permissions::begin_manifest();
+        crate::permissions::begin_manifest(crate::host::host_state(ctx));
         // C-3 加载期属主:<name>/plugin.js ⇒ name;其它脚本(init.js / deps 的 lib)
         // 继承父属主 —— 库是引用它的那个插件的一部分,不该自成一个插件。
         // 脚本内 `helix.plugin("x")` 会再把属主升级成 x(见 js_plugin)。
@@ -596,7 +634,9 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         let entry_owner = manifest_root.as_ref().map(|_| name.to_string());
         let mut prev_owner = entry_owner
             .or_else(|| crate::permissions::plugin_name_from_key(&key))
-            .map(|name| crate::permissions::set_current_owner(Some(&name)));
+            .map(|name| {
+                crate::permissions::set_current_owner(crate::host::host_state(ctx), Some(&name))
+            });
         // ⚠ 属主要一直保持到**依赖也加载完**:`deps: ["lib/x.js"]` 的库是"这个插件的一部分",
         // 它的顶层代码必须按本插件判定(否则库一碰 fs 就被拒)。restore 在闭包末尾(见下)。
         // 当前脚本目录只在 eval 期间入栈：脚本内的相对 `helix.load("./lib/…")`
@@ -619,17 +659,21 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
                 crate::state::mark_lazy_failed(crate::host::host_state(ctx), name);
             }
             if let Some(prev) = prev_owner.take() {
-                crate::permissions::restore_owner(prev);
+                crate::permissions::restore_owner(crate::host::host_state(ctx), prev);
             }
         }
         eval_result?;
         // Phase 0：静态 manifest 与运行时 `helix.plugin` 的一致性**只警告**，不拒载。
         // 静态声明是索引的输入，运行时声明仍是权威；两者漂移时让人看见，而不是猜。
         if let Some(static_manifest) = static_manifest.as_ref() {
-            if let Some(declared) =
-                crate::permissions::last_declared().and_then(|n| crate::permissions::manifest(&n))
+            if let Some(declared) = crate::permissions::last_declared(crate::host::host_state(ctx))
+                .and_then(|n| crate::permissions::manifest(crate::host::host_state(ctx), &n))
             {
-                warn_static_manifest_mismatch(static_manifest, &declared);
+                warn_static_manifest_mismatch(
+                    crate::host::host_state(ctx),
+                    static_manifest,
+                    &declared,
+                );
             }
             // 静态键位贡献（非 lazy 插件也支持；代码已绑过的键会被跳过）
             bind_manifest_keymaps(ctx, name, static_manifest);
@@ -637,8 +681,12 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         // C-2 的"内置"判据 = **提供根**是不是用户插件目录(用户层 = 最后一个根)。
         // 内置插件随软件分发(runtime/plugins,13 个)⇒ 永不询问;用户同名覆盖
         // (config/plugins 里那份)则按第三方对待。
-        if let Some(name) = crate::permissions::last_declared() {
-            crate::permissions::mark_builtin(&name, crate::state::is_builtin_root(&providing_root));
+        if let Some(name) = crate::permissions::last_declared(crate::host::host_state(ctx)) {
+            crate::permissions::mark_builtin(
+                crate::host::host_state(ctx),
+                &name,
+                crate::state::is_builtin_root_in(crate::host::host_state(ctx), &providing_root),
+            );
         }
         let deps =
             crate::state::with_last_plugin_deps(crate::host::host_state(ctx), std::mem::take);
@@ -656,15 +704,17 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
                 }
             }
         }
-        crate::state::with_loaded_scripts(|s| {
+        crate::state::with_loaded_scripts_in(crate::host::host_state(ctx), |s| {
             if !s.iter().any(|(n, _)| n == &key) {
                 s.push((key.clone(), src));
             }
         });
-        with_script_exports(|m| m.insert(key.clone(), export.clone()));
+        crate::host::with_script_exports_in(crate::host::host_state(ctx), |m| {
+            m.insert(key.clone(), export.clone())
+        });
         // 依赖都加载完了 ⇒ 恢复外层属主
         if let Some(prev) = prev_owner.take() {
-            crate::permissions::restore_owner(prev);
+            crate::permissions::restore_owner(crate::host::host_state(ctx), prev);
         }
         Ok(export)
     })();
@@ -677,7 +727,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     if result.is_ok()
         && crate::state::with_load_stack(crate::host::host_state(ctx), |s| s.is_empty())
     {
-        refresh_configs_after_load();
+        refresh_configs_after_load(crate::host::host_state(ctx));
     }
     // lazy 插件激活成功 ⇒ 从 lazy 索引移除：后续事件不再重复解析入口。
     // （命令桩已被真实命令覆盖；export 缓存接管后续 `helix.load`。）
@@ -700,19 +750,21 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
 ///
 /// 插件代码已经绑过同一个键时**以代码为准**（manifest 只是静态声明）。
 fn bind_manifest_keymaps(ctx: &mut Context, name: &str, manifest: &PluginStaticManifest) {
+    let st = crate::host::host_state(ctx);
     for km in &manifest.contributes.keymaps {
         // 命令必须是**本插件**实际注册的：桩可能因冲突被跳过，eager 插件也可能忘了注册。
         // 否则键会绑到别的插件的命令上（或一个不存在的命令）。
-        if crate::permissions::command_owner(&km.command).as_deref() != Some(name) {
+        if crate::permissions::command_owner(crate::host::host_state(ctx), &km.command).as_deref()
+            != Some(name)
+        {
             let text = format!(
                 "插件 `{name}` 的 manifest 键位 `{}` 指向的命令 `{}` 不是本插件注册的，跳过",
                 km.key, km.command
             );
-            crate::log::record(crate::log::Level::Warn, name, &text);
-            crate::host::push_message(text);
+            crate::log::record_in(st, crate::log::Level::Warn, name, &text);
+            crate::host::push_message_in(st, text);
             continue;
         }
-        let st = crate::host::host_state(ctx);
         let slot = (String::new(), km.mode.clone(), km.key.clone());
         let already_bound = st
             .keymap_bindings
@@ -722,7 +774,7 @@ fn bind_manifest_keymaps(ctx: &mut Context, name: &str, manifest: &PluginStaticM
         if already_bound {
             continue;
         }
-        let doc = command_doc(&km.command);
+        let doc = command_doc_in(st, &km.command);
         st.keymap_bindings.borrow_mut().insert(
             slot.clone(),
             (km.command.clone(), name.to_string(), doc.clone()),
@@ -730,12 +782,9 @@ fn bind_manifest_keymaps(ctx: &mut Context, name: &str, manifest: &PluginStaticM
         crate::state::with_keymap_owners(st, |m| {
             m.insert(slot, name.to_string());
         });
-        UI_REQUESTS
-            .get()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .push(UiRequest::MapKey(MapKeyReq {
+        crate::state::push_ui_request_in(
+            crate::host::host_state(ctx),
+            UiRequest::MapKey(MapKeyReq {
                 mode: km.mode.clone(),
                 key: km.key.clone(),
                 command: km.command.clone(),
@@ -743,7 +792,8 @@ fn bind_manifest_keymaps(ctx: &mut Context, name: &str, manifest: &PluginStaticM
                 owner: Some(name.to_string()),
                 doc,
                 scope: None,
-            }));
+            }),
+        );
     }
 }
 
@@ -784,7 +834,8 @@ fn register_lazy_plugin(
             }
             // 冲突：同名命令已有别的属主，或已由无属主的脚本注册 ⇒ 不覆盖。
             // 跨插件的同名冲突留给 Phase 4 的诊断；这里只保证不静默抢走。
-            let existing_owner = crate::permissions::command_owner(cmd_name);
+            let existing_owner =
+                crate::permissions::command_owner(crate::host::host_state(ctx), cmd_name);
             let already_registered =
                 crate::state::with_registry(crate::host::host_state(ctx), |r| {
                     r.contains_key(cmd_name)
@@ -797,8 +848,13 @@ fn register_lazy_plugin(
                     .unwrap_or_else(|| "其他脚本".to_string());
                 let text =
                     format!("插件 `{name}` 的 lazy 命令 `{cmd_name}` 已被{holder}占用，跳过");
-                crate::log::record(crate::log::Level::Warn, name, &text);
-                crate::host::push_message(text);
+                crate::log::record_in(
+                    crate::host::host_state(ctx),
+                    crate::log::Level::Warn,
+                    name,
+                    &text,
+                );
+                crate::host::push_message_in(crate::host::host_state(ctx), text);
                 continue;
             }
             let closure = factory
@@ -816,7 +872,7 @@ fn register_lazy_plugin(
             crate::state::with_registry(crate::host::host_state(ctx), |r| {
                 r.insert(cmd_name.to_string(), closure);
             });
-            crate::permissions::bind_command_owner(cmd_name, name);
+            crate::permissions::bind_command_owner(crate::host::host_state(ctx), cmd_name, name);
             if let Some(doc) = cmd.doc() {
                 crate::state::with_command_docs(crate::host::host_state(ctx), |d| {
                     d.insert(cmd_name.to_string(), doc.to_string());
@@ -841,6 +897,7 @@ fn register_lazy_plugin(
 /// Phase 0 只**警告**：运行时声明仍是权威（命令/依赖/权限以代码为准），
 /// 但静态声明是未来激活索引的输入，漂移必须可见，不能靠猜。
 fn warn_static_manifest_mismatch(
+    st: &HostState,
     stat: &PluginStaticManifest,
     declared: &crate::types::PluginManifest,
 ) {
@@ -872,10 +929,19 @@ fn warn_static_manifest_mismatch(
             ));
         }
     }
+    if let (Some(stat_permissions), Some(declared_permissions)) =
+        (stat.permissions.as_ref(), declared.permissions.as_ref())
+    {
+        if stat_permissions != declared_permissions {
+            warnings.push(format!(
+                "permissions 不一致（plugin.json={stat_permissions:?}，helix.plugin={declared_permissions:?}）"
+            ));
+        }
+    }
     for text in warnings {
         let text = format!("helix.plugin('{}'): {text}", declared.name);
-        crate::log::record(crate::log::Level::Warn, &declared.name, &text);
-        crate::host::push_message(text);
+        crate::log::record_in(st, crate::log::Level::Warn, &declared.name, &text);
+        crate::host::push_message_in(st, text);
     }
 }
 
@@ -889,7 +955,7 @@ pub(crate) fn js_plugin_manifests(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    let infos = crate::host::with_state_or_init(crate::state::scan_static_manifests);
+    let infos = crate::state::scan_static_manifests(crate::host::host_state(ctx));
     let payload = serde_json::Value::Array(infos.iter().map(|i| i.to_json()).collect());
     JsValue::from_json(&payload, ctx)
         .map_err(|e| crate::js_err(format!("helix.plugin.manifests: {e}")))
@@ -914,7 +980,7 @@ pub(crate) fn js_plugin(
         .map_err(|_| crate::js_err("helix.plugin: name must be a string"))?;
     // C-3:manifest 里声明名字 = 宣称"本脚本就是它" ⇒ 属主就地升级成它。
     // 这是加载期归属的权威来源(脚本名只是兜底:裸脚本 / `:plugin-load /abs/x.js`)。
-    crate::permissions::set_current_owner(Some(&name));
+    crate::permissions::set_current_owner(crate::host::host_state(ctx), Some(&name));
     let mut manifest = crate::types::PluginManifest {
         name: name.clone(),
         ..Default::default()
@@ -948,12 +1014,17 @@ pub(crate) fn js_plugin(
             // 版本不匹配只说明"插件可能用到本编辑器没有的 API",代码本身仍可能正常工作;
             // 而 `schema_version` 高于当前 = 声明的**字段语义**都可能不同 ⇒ 必须拒)。
             // 编辑器版本未知(库用法/单测未 set_editor_version)⇒ 跳过,不误伤。
-            if let Some(actual) = crate::host::editor_version() {
+            if let Some(actual) = crate::host::editor_version_in(crate::host::host_state(ctx)) {
                 if let Err(msg) = crate::permissions::min_editor_ok(&v, &actual) {
                     // 让失败可见:状态栏(与能力询问同一队列;helix-js 不依赖 `log`)
                     let text = format!("helix.plugin('{name}'): {msg}(已继续加载)");
-                    crate::log::record(crate::log::Level::Warn, &name, &text);
-                    crate::host::push_message(text);
+                    crate::log::record_in(
+                        crate::host::host_state(ctx),
+                        crate::log::Level::Warn,
+                        &name,
+                        &text,
+                    );
+                    crate::host::push_message_in(crate::host::host_state(ctx), text);
                 }
             }
             manifest.min_editor = Some(v);
@@ -1007,7 +1078,7 @@ pub(crate) fn js_plugin(
     crate::state::with_last_plugin_deps(crate::host::host_state(ctx), |d| {
         d.extend(manifest.deps.clone())
     });
-    crate::permissions::record_manifest(manifest);
+    crate::permissions::record_manifest(crate::host::host_state(ctx), manifest);
     Ok(JsValue::undefined())
 }
 
@@ -1089,7 +1160,7 @@ pub(crate) fn js_server_list(
         .first()
         .and_then(|v| v.as_string())
         .map(|s| s.to_std_string_escaped());
-    push_server_op("list", arg);
+    push_server_op(crate::host::host_state(_context), "list", arg);
     Ok(JsValue::undefined())
 }
 
@@ -1105,7 +1176,7 @@ pub(crate) fn js_server_search(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(context)
         .map_err(|_| crate::js_err("helix.server.search: keyword required"))?;
-    push_server_op("search", Some(kw));
+    push_server_op(crate::host::host_state(context), "search", Some(kw));
     Ok(JsValue::undefined())
 }
 
@@ -1121,7 +1192,7 @@ pub(crate) fn js_server_install(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(context)
         .map_err(|_| crate::js_err("helix.server.install: name required"))?;
-    push_server_op("install", Some(name));
+    push_server_op(crate::host::host_state(context), "install", Some(name));
     Ok(JsValue::undefined())
 }
 
@@ -1141,7 +1212,7 @@ pub(crate) fn js_server_update(
         ),
         _ => None,
     };
-    push_server_op("update", name);
+    push_server_op(crate::host::host_state(context), "update", name);
     Ok(JsValue::undefined())
 }
 
@@ -1157,7 +1228,7 @@ pub(crate) fn js_server_remove(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(context)
         .map_err(|_| crate::js_err("helix.server.remove: name required"))?;
-    push_server_op("remove", Some(name));
+    push_server_op(crate::host::host_state(context), "remove", Some(name));
     Ok(JsValue::undefined())
 }
 
@@ -1171,7 +1242,7 @@ pub(crate) fn js_server_doctor(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("helix.server.doctor: name must be a string"))?;
-    push_server_op("doctor", Some(name));
+    push_server_op(crate::host::host_state(ctx), "doctor", Some(name));
     Ok(JsValue::undefined())
 }
 
@@ -1186,7 +1257,7 @@ pub(crate) fn js_server_log(
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("helix.server.log: name must be a string"))?;
     // 行数走默认 300；需要自定义时再加第三参（server_op 的 arg2）。
-    push_server_op("log", Some(name));
+    push_server_op(crate::host::host_state(ctx), "log", Some(name));
     Ok(JsValue::undefined())
 }
 
@@ -1201,30 +1272,28 @@ pub(crate) fn js_server_status(
         .first()
         .and_then(|v| v.as_string())
         .map(|s| s.to_std_string_escaped());
-    push_server_op("status", arg);
+    push_server_op(crate::host::host_state(_context), "status", arg);
     Ok(JsValue::undefined())
 }
 
-fn push_server_op(op: &str, arg: Option<String>) {
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ServerOp(ServerOpReq {
+fn push_server_op(st: &HostState, op: &str, arg: Option<String>) {
+    crate::state::push_ui_request_in(
+        st,
+        UiRequest::ServerOp(ServerOpReq {
             op: op.to_string(),
             arg,
-        }));
+        }),
+    );
 }
 
 /// helix.export(obj)：声明当前脚本的导出（被 helix.load 的返回值拿到）。undefined/null 清空。
 pub(crate) fn js_export(
     _this: &JsValue,
     args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let arg = args.first().cloned().unwrap_or(JsValue::undefined());
-    crate::state::with_last_export_current(|l| {
+    crate::state::with_last_export(crate::host::host_state(ctx), |l| {
         *l = if arg.is_null_or_undefined() {
             None
         } else {
@@ -1482,8 +1551,8 @@ pub(crate) fn js_map(
         });
         // C-2 归属:映射函数是**命令**形态执行的(`run_command`),所以按命令绑定属主。
         // 不绑 ⇒ 这个隐藏命令没有属主 ⇒ 权限判定退到"加载期最后声明的插件"。
-        if let Some(owner) = crate::permissions::current_owner() {
-            crate::permissions::bind_command_owner(&name, &owner);
+        if let Some(owner) = crate::permissions::current_owner(crate::host::host_state(context)) {
+            crate::permissions::bind_command_owner(crate::host::host_state(context), &name, &owner);
         }
         if let Some(doc) = doc.as_deref() {
             crate::state::with_command_docs(crate::host::host_state(context), |m| {
@@ -1496,7 +1565,8 @@ pub(crate) fn js_map(
     };
 
     // 字符串命令默认带注册表 doc；inline 函数在上面的 options.doc 里已写进 command_docs。
-    let doc = doc.or_else(|| crate::commands::command_doc(&command));
+    let doc =
+        doc.or_else(|| crate::commands::command_doc_in(crate::host::host_state(context), &command));
 
     // 第 4 个可选参数:{ unbind: true } / { filetype: "rust" } / { buffer: "path" } ✓
     let unbind = options
@@ -1553,7 +1623,8 @@ pub(crate) fn js_map(
     let scope = buffer.or_else(|| filetype.map(|ft| format!("filetype:{ft}")));
 
     // 键位属主:按 (scope, mode, key) 记,`:plugin-unload` 靠它对每条绑定入队解绑
-    let owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
+    let owner = crate::permissions::current_owner(crate::host::host_state(context))
+        .or_else(|| crate::permissions::current_declared(crate::host::host_state(context)));
     let st = crate::host::host_state(context);
     let slot = (scope.clone().unwrap_or_default(), mode.clone(), key.clone());
     // 重放用：记下命令名（`keymap_owners` 只有属主，重建键位表时不够用）
@@ -1574,12 +1645,9 @@ pub(crate) fn js_map(
         }
         _ => {}
     });
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::MapKey(MapKeyReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(context),
+        UiRequest::MapKey(MapKeyReq {
             mode,
             key,
             command,
@@ -1587,7 +1655,8 @@ pub(crate) fn js_map(
             owner: owner.clone(),
             doc: doc.clone(),
             scope,
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -1750,8 +1819,10 @@ pub(crate) fn ctx_to_js(
 /// 只有 `with_engine` 仍走隐式 —— 那是"引擎已借出"的那一类(原生回调),不在本档范围。
 pub fn run_command(st: &HostState, name: &str, ctx: &CommandContext) -> Result<bool> {
     // C-2 归属:命令的属主(注册期绑定);执行完恢复上一个(嵌套 run_command 也正确)
-    let prev_owner =
-        crate::permissions::set_current_owner(crate::permissions::command_owner(name).as_deref());
+    let prev_owner = crate::permissions::set_current_owner(
+        st,
+        crate::permissions::command_owner(st, name).as_deref(),
+    );
     // 命令开始时清空编辑队列，避免跨命令残留
     crate::state::with_edits(st, |c| c.clear());
     crate::state::with_decoration_requests(st, |c| c.clear());
@@ -1768,7 +1839,7 @@ pub fn run_command(st: &HostState, name: &str, ctx: &CommandContext) -> Result<b
         .and_then(JsFunction::from_object)
         .ok_or_else(|| anyhow!("registered value for '{name}' is not a function"))?;
 
-    let res = crate::state::with_engine(|engine| {
+    let res = crate::state::with_engine_in(st, |engine| {
         let arg =
             ctx_to_js(ctx, engine).map_err(|e| anyhow!("failed to build command context: {e}"))?;
         let undefined = JsValue::undefined();
@@ -1777,23 +1848,34 @@ pub fn run_command(st: &HostState, name: &str, ctx: &CommandContext) -> Result<b
             .map_err(|e| {
                 let msg = format!("plugin command '{name}' failed: {e}");
                 // 状态栏是单槽、下一条就盖掉 ⇒ 失败**必须**同时落进插件日志（:js-log 可查）
-                crate::log::error(name, &msg);
+                crate::log::error_in(st, name, &msg);
                 anyhow!(msg)
             })
     });
-    crate::permissions::restore_owner(prev_owner);
+    crate::permissions::restore_owner(st, prev_owner);
     res
 }
 
 /// 已注册的插件命令名（供命令行补全）
+/// 显式宿主：已注册的插件命令名（供命令行补全）
+pub fn command_names_in(st: &HostState) -> Vec<String> {
+    crate::state::with_registry(st, |r| r.keys().cloned().collect())
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn command_names() -> Vec<String> {
-    // 查询:状态在宿主里;无宿主 ⇒ 空列表(**不得**建宿主)
     crate::state::try_with_registry(|r| r.keys().cloned().collect()).unwrap_or_default()
 }
 
-/// 插件命令说明（未注册返回 None）
+/// 显式宿主：插件命令说明（未注册返回 None）
+pub fn command_doc_in(st: &HostState, name: &str) -> Option<String> {
+    crate::state::with_command_docs(st, |d| d.get(name).cloned())
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn command_doc(name: &str) -> Option<String> {
-    // 查询:不需要宿主(表在 thread_local 里)⇒ **不得** init()(那会建整个引擎)
     crate::state::with_command_docs_current(|d| d.get(name).cloned())
 }
 
@@ -1814,10 +1896,12 @@ pub(crate) fn js_on(
         return Err(crate::js_err("helix.on: handler must be a function"));
     }
     // 同 register_command:运行期属主优先(回调里注册的事件处理器属于那个回调的插件)
-    if let Some(owner) = crate::permissions::current_owner() {
-        crate::permissions::bind_handler_owner(&name, &owner);
-    } else if let Some(owner) = crate::permissions::current_declared() {
-        crate::permissions::bind_handler_owner(&name, &owner);
+    if let Some(owner) = crate::permissions::current_owner(crate::host::host_state(context)) {
+        crate::permissions::bind_handler_owner(crate::host::host_state(context), &name, &owner);
+    } else if let Some(owner) =
+        crate::permissions::current_declared(crate::host::host_state(context))
+    {
+        crate::permissions::bind_handler_owner(crate::host::host_state(context), &name, &owner);
     }
     with_event_handlers(crate::host::host_state(context), |h| {
         h.entry(name).or_default().push(handler)
@@ -1826,25 +1910,72 @@ pub(crate) fn js_on(
 }
 
 /// 是否有注册的事件处理器（挂点快速跳过）
+/// 显式宿主：是否有注册的事件处理器。
+pub fn has_handlers_in(st: &HostState, name: &str) -> bool {
+    crate::state::with_event_handlers(st, |h| h.get(name).is_some_and(|v| !v.is_empty()))
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn has_handlers(name: &str) -> bool {
-    // 查询:同上,无宿主 ⇒ false
     crate::state::try_with_event_handlers(|h| h.get(name).is_some_and(|v| !v.is_empty()))
         .unwrap_or(false)
 }
 
 /// 触发事件：按注册顺序调用处理器；开始时清空编辑队列（防残留）。
 /// extra 用于 mode-change 的 mode 字符串参数。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn emit_event(name: &str, ctx: &CommandContext, extra: Option<&str>) -> Result<()> {
-    emit_event_impl(name, ctx, extra, None, 0, None, None, None)
+    crate::host::with_host_ref_or_init(|h| emit_event_in(h.state(), name, ctx, extra))
+}
+
+/// 显式宿主版本：`emit_event`。
+pub fn emit_event_in(
+    st: &HostState,
+    name: &str,
+    ctx: &CommandContext,
+    extra: Option<&str>,
+) -> Result<()> {
+    emit_event_impl(st, name, ctx, extra, None, 0, None, None, None).map(|_| ())
+}
+
+/// Emit an event and return the last handler's string return value, if any.
+/// Isolated protocol workers use it to carry declarative input outcomes back
+/// to the host without changing existing event wrappers.
+pub fn emit_event_outcome_in(
+    st: &HostState,
+    name: &str,
+    ctx: &CommandContext,
+    extra: Option<&str>,
+) -> Result<Option<String>> {
+    emit_event_impl(st, name, ctx, extra, None, 0, None, None, None)
+}
+
+/// Number of handlers registered for an event (0 = plugin did not subscribe).
+pub fn event_handler_count_in(st: &HostState, name: &str) -> usize {
+    crate::state::with_event_handlers(st, |handlers| handlers.get(name).map(Vec::len).unwrap_or(0))
 }
 
 /// 内容协议事件入口（Phase C）。`data` 由 term 侧在内容表变更时填入。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn emit_content_event(
     name: &str,
     ctx: &CommandContext,
     data: crate::types::ContentEventData,
 ) -> Result<()> {
-    emit_event_impl(name, ctx, None, None, 0, None, None, Some(&data))
+    crate::host::with_host_ref_or_init(|h| emit_content_event_in(h.state(), name, ctx, data))
+}
+
+/// 显式宿主版本：内容协议事件入口。
+pub fn emit_content_event_in(
+    st: &HostState,
+    name: &str,
+    ctx: &CommandContext,
+    data: crate::types::ContentEventData,
+) -> Result<()> {
+    emit_event_impl(st, name, ctx, None, None, 0, None, None, Some(&data)).map(|_| ())
 }
 
 /// `cwd-change` 事件入口：**只有真正 chdir 成功的地方**可以调（`helix-term` 的
@@ -1853,8 +1984,21 @@ pub fn emit_content_event(
 /// 为什么不用现成的 `extra`：本事件要同时给**新/旧**两个路径，而 `extra` 只能带一个
 /// 字符串；"再多一个隐式参数" 的替代方案（宿主字段暂存）本项目已明确废弃
 /// （见 `emit_layout_change_kind` 上方的注释）⇒ 和 `emit_startup` 同款：走显式参数。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn emit_cwd_change(ctx: &CommandContext, prev: Option<&Path>, cwd: &Path) -> Result<()> {
+    crate::host::with_host_ref_or_init(|h| emit_cwd_change_in(h.state(), ctx, prev, cwd))
+}
+
+/// 显式宿主版本：`cwd-change` 事件入口。
+pub fn emit_cwd_change_in(
+    st: &HostState,
+    ctx: &CommandContext,
+    prev: Option<&Path>,
+    cwd: &Path,
+) -> Result<()> {
     match emit_event_impl(
+        st,
         "cwd-change",
         ctx,
         None,
@@ -1864,10 +2008,10 @@ pub fn emit_cwd_change(ctx: &CommandContext, prev: Option<&Path>, cwd: &Path) ->
         None,
         None,
     ) {
-        Ok(()) => Ok(()),
+        Ok(_) => Ok(()),
         Err(e) => {
             // 与 layout-change/startup 同款：**让失败可见**（静默 log 曾让人误判多轮 ✗）
-            crate::host::with_messages(|v| v.push(format!("cwd-change emit failed: {e}")));
+            crate::host::push_message_in(st, format!("cwd-change emit failed: {e}"));
             Err(e)
         }
     }
@@ -1888,13 +2032,20 @@ pub fn emit_cwd_change(ctx: &CommandContext, prev: Option<&Path>, cwd: &Path) ->
 /// "path=None / text=""" ⇒ 处理器**无法**判断"启动时到底有没有打开文件",
 /// 而内建 dashboard 正是靠这个判断"要不要显示启动屏"的(实测 bug:带路径打开文件时
 /// dashboard 照样弹出,和文件选择器叠在一起)。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn emit_startup(ctx: &CommandContext, open_paths: usize) -> Result<()> {
-    match emit_event_impl("startup", ctx, None, None, open_paths, None, None, None) {
-        Ok(()) => Ok(()),
+    crate::host::with_host_ref_or_init(|h| emit_startup_in(h.state(), ctx, open_paths))
+}
+
+/// 显式宿主版本：`startup` 事件入口。
+pub fn emit_startup_in(st: &HostState, ctx: &CommandContext, open_paths: usize) -> Result<()> {
+    match emit_event_impl(st, "startup", ctx, None, None, open_paths, None, None, None) {
+        Ok(_) => Ok(()),
         Err(e) => {
             // 与 layout-change 同款：让失败**可见**（静默的 log::warn 曾让我误判多轮 ✗）
-            crate::log::error("event:startup", format!("emit failed: {e}"));
-            crate::host::with_messages(|v| v.push(format!("startup emit failed: {e}")));
+            crate::log::error_in(st, "event:startup", format!("emit failed: {e}"));
+            crate::host::push_message_in(st, format!("startup emit failed: {e}"));
             Err(e)
         }
     }
@@ -1909,20 +2060,31 @@ pub fn emit_startup(ctx: &CommandContext, open_paths: usize) -> Result<()> {
 // 宿主不再承担这个暂存任务 ⇒ 少一个字段、少一处隐式耦合。
 
 /// 发 `layout-change`;`kind` 为 `Some` 时作为事件的第一个参数(与 `mode-change` 传模式串同一机制)。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn emit_layout_change_kind(kind: Option<&'static str>) -> Result<()> {
-    let ctx = CommandContext {
+    crate::host::with_host_ref_or_init(|h| emit_layout_change_kind_in(h.state(), kind))
+}
+
+fn empty_command_context() -> CommandContext {
+    CommandContext {
         path: None,
         text: String::new(),
         cursor: (0, 0),
         selection: ((0, 0), (0, 0)),
         docs: Vec::new(),
-    };
-    match emit_event_impl("layout-change", &ctx, kind, None, 0, None, None, None) {
-        Ok(()) => Ok(()),
+    }
+}
+
+/// 显式宿主版本：`layout-change` 事件入口。
+pub fn emit_layout_change_kind_in(st: &HostState, kind: Option<&'static str>) -> Result<()> {
+    let ctx = empty_command_context();
+    match emit_event_impl(st, "layout-change", &ctx, kind, None, 0, None, None, None) {
+        Ok(_) => Ok(()),
         Err(e) => {
             // **让失败可见**：只 log::warn 会静默（我曾因此误判多轮 ✗）
-            crate::log::error("event:layout-change", format!("emit failed: {e}"));
-            crate::host::with_messages(|v| v.push(format!("layout-change emit failed: {e}")));
+            crate::log::error_in(st, "event:layout-change", format!("emit failed: {e}"));
+            crate::host::push_message_in(st, format!("layout-change emit failed: {e}"));
             Err(e)
         }
     }
@@ -1931,13 +2093,36 @@ pub fn emit_layout_change_kind(kind: Option<&'static str>) -> Result<()> {
 /// doc-change 事件入口：参数附带防抖窗口内合并的变更范围（doc.changes）。
 ///
 /// `doc_id` 记 0 = "不知道/当前文档"（老调用点保持原形状）。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn emit_doc_change(ctx: &CommandContext, changes: &[DocChange]) -> Result<()> {
-    emit_doc_change_for(ctx, 0, changes)
+    crate::host::with_host_ref_or_init(|h| emit_doc_change_in(h.state(), ctx, changes))
+}
+
+pub fn emit_doc_change_in(
+    st: &HostState,
+    ctx: &CommandContext,
+    changes: &[DocChange],
+) -> Result<()> {
+    emit_doc_change_for_in(st, ctx, 0, changes)
 }
 
 /// 同 [`emit_doc_change`]，但**显式带文档 id**（后台 buffer 的变更靠它分辨）。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn emit_doc_change_for(ctx: &CommandContext, doc_id: u64, changes: &[DocChange]) -> Result<()> {
+    crate::host::with_host_ref_or_init(|h| emit_doc_change_for_in(h.state(), ctx, doc_id, changes))
+}
+
+/// 显式宿主版本：带文档 id 的 `doc-change`。
+pub fn emit_doc_change_for_in(
+    st: &HostState,
+    ctx: &CommandContext,
+    doc_id: u64,
+    changes: &[DocChange],
+) -> Result<()> {
     emit_event_impl(
+        st,
         "doc-change",
         ctx,
         None,
@@ -1947,20 +2132,20 @@ pub fn emit_doc_change_for(ctx: &CommandContext, doc_id: u64, changes: &[DocChan
         Some(doc_id),
         None,
     )
+    .map(|_| ())
 }
 
 /// Phase 2：事件分发前，按 `onEvent:<name>` 激活 lazy 插件。
 ///
 /// 单个插件加载失败只记录 + 状态栏，不影响本事件的其他监听者；
 /// 已经在加载中的插件（`load_stack` 命中）直接跳过，避免重入。
-fn ensure_event_plugins_loaded(event: &str) {
-    let plugins = crate::host::with_state_or_init(|st| crate::state::lazy_event_plugins(st, event));
+fn ensure_event_plugins_loaded(st: &HostState, event: &str) {
+    let plugins = crate::state::lazy_event_plugins(st, event);
     if plugins.is_empty() {
         return;
     }
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         for name in plugins {
-            let st = crate::host::host_state(engine);
             if crate::state::lazy_failed(st, &name) {
                 continue;
             }
@@ -1969,7 +2154,8 @@ fn ensure_event_plugins_loaded(event: &str) {
                 Ok(None) => continue,
                 Err(_) => continue,
             };
-            if crate::host::with_loaded_scripts(|s| s.iter().any(|(k, _)| k == &entry.key)) {
+            if crate::state::with_loaded_scripts_in(st, |s| s.iter().any(|(k, _)| k == &entry.key))
+            {
                 continue; // 已激活
             }
             if crate::state::with_load_stack(st, |s| s.iter().any(|k| k == &entry.key)) {
@@ -1977,8 +2163,8 @@ fn ensure_event_plugins_loaded(event: &str) {
             }
             if let Err(e) = load_script_checked(engine, &name) {
                 let text = format!("插件 `{name}` 事件激活失败（onEvent:{event}）: {e}");
-                crate::log::record(crate::log::Level::Warn, &name, &text);
-                crate::host::push_message(text);
+                crate::log::record_in(st, crate::log::Level::Warn, &name, &text);
+                crate::host::push_message_in(st, text);
             }
         }
     });
@@ -1987,6 +2173,7 @@ fn ensure_event_plugins_loaded(event: &str) {
 /// 事件触发公共实现；changes 为 Some 时序列化合并范围到 doc.changes。
 #[allow(clippy::too_many_arguments)]
 fn emit_event_impl(
+    st: &HostState,
     name: &str,
     ctx: &CommandContext,
     extra: Option<&str>,
@@ -1999,25 +2186,24 @@ fn emit_event_impl(
     doc_id: Option<u64>,
     // 只有 content-* / pane-content-change 用
     content: Option<&crate::types::ContentEventData>,
-) -> Result<()> {
-    crate::init();
-    crate::state::with_edits_current(|c| c.clear());
-    crate::state::with_decoration_requests_current(|c| c.clear());
-    crate::state::with_cursor_requests_current(|c| c.clear());
+) -> Result<Option<String>> {
+    crate::state::with_edits(st, |c| c.clear());
+    crate::state::with_decoration_requests(st, |c| c.clear());
+    crate::state::with_cursor_requests(st, |c| c.clear());
     // 复位事务深度：上一命令/事件未配对的 begin 在此丢弃（积压编辑随队列清空）
-    crate::state::with_txn_depth_current(|d| *d = 0);
+    crate::state::with_txn_depth(st, |d| *d = 0);
     // 携带其它已打开 buffer 快照（by_path 读取；本次事件生命周期）
-    crate::host::with_state_or_init(|st| crate::state::set_doc_snapshots(st, ctx.docs.clone()));
+    crate::state::set_doc_snapshots(st, ctx.docs.clone());
     // Phase 2：先按 `onEvent:` 激活 lazy 插件，再取处理器 —— 否则第一批事件会丢。
-    ensure_event_plugins_loaded(name);
-    let handlers = crate::state::with_event_handlers_current(|h| h.get(name).cloned());
+    ensure_event_plugins_loaded(st, name);
+    let handlers = crate::state::with_event_handlers(st, |h| h.get(name).cloned());
     let Some(handlers) = handlers else {
-        return Ok(());
+        return Ok(None);
     };
     if handlers.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let doc = doc_to_js(ctx, engine).map_err(|e| anyhow!("failed to build event doc: {e}"))?;
         // B-1:doc 对象也带 `api_version`/`type` —— 单参形状的订阅者(`(doc) => …`)
         // 不必改签名就能判断协议版本。两个字段都是**追加**,不动既有字段。
@@ -2067,10 +2253,12 @@ fn emit_event_impl(
         )
         .map_err(|e| anyhow!("failed to build event payload: {e}"))?;
         let undefined = JsValue::undefined();
+        let mut last_result = None;
         for (idx, handler) in handlers.iter().enumerate() {
             // C-2 归属:事件处理器的属主(注册期按下标绑定)
             let prev_owner = crate::permissions::set_current_owner(
-                crate::permissions::handler_owner(name, idx).as_deref(),
+                st,
+                crate::permissions::handler_owner(st, name, idx).as_deref(),
             );
             let func = handler
                 .as_callable()
@@ -2096,16 +2284,19 @@ fn emit_event_impl(
                 }
             };
             args.push(payload.clone());
-            let _: JsValue = func.call(&undefined, &args, engine).map_err(|e| {
-                crate::state::with_edits_current(|c: &mut Vec<crate::types::Edit>| c.clear());
-                crate::state::with_decoration_requests_current(|c| c.clear());
-                crate::state::with_cursor_requests_current(|c| c.clear());
-                crate::host::with_state_or_init(|st| crate::state::with_txn_depth(st, |d| *d = 0)); // 与正常入口复位一致:错误路径也恢复事务深度
+            let returned: JsValue = func.call(&undefined, &args, engine).map_err(|e| {
+                crate::state::with_edits(st, |c: &mut Vec<crate::types::Edit>| c.clear());
+                crate::state::with_decoration_requests(st, |c| c.clear());
+                crate::state::with_cursor_requests(st, |c| c.clear());
+                crate::state::with_txn_depth(st, |d| *d = 0); // 与正常入口复位一致:错误路径也恢复事务深度
                 anyhow!("event '{name}' handler failed: {e}")
             })?;
-            crate::permissions::restore_owner(prev_owner);
+            if let Some(result) = returned.as_string().map(|s| s.to_std_string_escaped()) {
+                last_result = Some(result);
+            }
+            crate::permissions::restore_owner(st, prev_owner);
         }
-        Ok(())
+        Ok(last_result)
     })
 }
 
@@ -2324,18 +2515,24 @@ fn pos_to_row_col(text: &str, pos: usize) -> (usize, usize) {
 /// 钩子调用：按注册顺序调用 name 的 handler，返回第一个非 undefined 返回值。
 /// 通知型钩子（term-open/mode-change/exit/resize/title）忽略返回值；
 /// term-close 返回 false 表示阻止关闭。参数由调用方构造（原生 JsValue 无需 engine）。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn emit_hook(name: &str, args: &[JsValue]) -> Option<JsValue> {
-    emit_hook_args(name, args, None)
+    crate::host::with_host_ref_or_init(|h| emit_hook_args_in(h.state(), name, args, None))
 }
 
-/// 钩子调用的公共实现(B-1 后):`payload` 为 Some 时,它就是**追加在位置参数后的最后一个参数**。
-fn emit_hook_args(name: &str, args: &[JsValue], payload: Option<&EventPayload>) -> Option<JsValue> {
-    crate::init();
-    let handlers = crate::state::with_event_handlers_current(|h| h.get(name).cloned())?;
+/// 显式会话版本：钩子调用的公共实现(B-1 后)。
+fn emit_hook_args_in(
+    st: &HostState,
+    name: &str,
+    args: &[JsValue],
+    payload: Option<&EventPayload>,
+) -> Option<JsValue> {
+    let handlers = crate::state::with_event_handlers(st, |h| h.get(name).cloned())?;
     if handlers.is_empty() {
         return None;
     }
-    with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let mut args: Vec<JsValue> = args.to_vec();
         if let Some(payload) = payload {
             match payload_js(engine, payload) {
@@ -2383,12 +2580,11 @@ pub fn emit_term_key(
     ctrl: bool,
     alt: bool,
 ) -> Option<TermKeyDecision> {
-    crate::init();
     let handlers = crate::state::with_event_handlers(st, |h| h.get("term-key").cloned())?;
     if handlers.is_empty() {
         return None;
     }
-    with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let key = ObjectInitializer::new(engine)
             .property(
                 JsString::from("code"),
@@ -2446,9 +2642,10 @@ pub fn emit_term_key(
     })
 }
 
-/// 平级模式切换通知(阶段①/②):插件据此显示模式指示/键位表
-pub fn emit_pane_mode_change(mode: &str) {
-    emit_hook_args(
+/// 显式会话版本：平级模式切换通知。
+pub fn emit_pane_mode_change_in(st: &HostState, mode: &str) {
+    emit_hook_args_in(
+        st,
         "pane-mode-change",
         &[JsValue::from(JsString::from(mode))],
         Some(&EventPayload::PaneModeChange(PaneModeChangePayload {
@@ -2458,13 +2655,21 @@ pub fn emit_pane_mode_change(mode: &str) {
     );
 }
 
+/// 平级模式切换通知(阶段①/②):插件据此显示模式指示/键位表
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn emit_pane_mode_change(mode: &str) {
+    crate::host::with_host_ref_or_init(|h| emit_pane_mode_change_in(h.state(), mode));
+}
+
 /// 通知型终端钩子封装（helix-term 侧不依赖 boa，统一走这里）：
 /// term-open / term-mode-change / term-exit / term-resize / term-title 通知；
 /// term-close 返回 true=放行关闭 / false=阻止。
 ///
 /// B-1 起：位置参数不变，**末尾**追加一个具名 payload（`{api_version, type, …}`）。
-pub fn emit_term_open(pty_id: u64, cmd: &str) {
-    emit_hook_args(
+pub fn emit_term_open_in(st: &HostState, pty_id: u64, cmd: &str) {
+    emit_hook_args_in(
+        st,
         "term-open",
         &[JsValue::from(pty_id), JsValue::from(JsString::from(cmd))],
         Some(&EventPayload::TermOpen(TermOpenPayload {
@@ -2474,18 +2679,28 @@ pub fn emit_term_open(pty_id: u64, cmd: &str) {
         })),
     );
 }
-/// 嵌入面板的终端在**隐藏**时收到输出：插件据此把 Terminal 页切回来
-/// （程序稍后读 stdin/打印提示时没有 DAP 事件，只能靠 pty 活动）。
-pub fn emit_term_activity(view_id: u64) {
-    emit_hook_args(
-        "term-activity",
-        &[JsValue::from(view_id)],
-        None,
-    );
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn emit_term_open(pty_id: u64, cmd: &str) {
+    crate::host::with_host_ref_or_init(|h| emit_term_open_in(h.state(), pty_id, cmd));
 }
 
-pub fn emit_term_mode(pty_id: u64, mode: &str) {
-    emit_hook_args(
+/// 嵌入面板的终端在**隐藏**时收到输出：插件据此把 Terminal 页切回来
+/// （程序稍后读 stdin/打印提示时没有 DAP 事件，只能靠 pty 活动）。
+pub fn emit_term_activity_in(st: &HostState, view_id: u64) {
+    emit_hook_args_in(st, "term-activity", &[JsValue::from(view_id)], None);
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn emit_term_activity(view_id: u64) {
+    crate::host::with_host_ref_or_init(|h| emit_term_activity_in(h.state(), view_id));
+}
+
+pub fn emit_term_mode_in(st: &HostState, pty_id: u64, mode: &str) {
+    emit_hook_args_in(
+        st,
         "term-mode-change",
         &[JsValue::from(pty_id), JsValue::from(JsString::from(mode))],
         Some(&EventPayload::TermModeChange(TermModeChangePayload {
@@ -2495,8 +2710,16 @@ pub fn emit_term_mode(pty_id: u64, mode: &str) {
         })),
     );
 }
-pub(crate) fn emit_term_exit(pty_id: u64, code: i32) {
-    emit_hook_args(
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn emit_term_mode(pty_id: u64, mode: &str) {
+    crate::host::with_host_ref_or_init(|h| emit_term_mode_in(h.state(), pty_id, mode));
+}
+
+pub(crate) fn emit_term_exit_in(st: &HostState, pty_id: u64, code: i32) {
+    emit_hook_args_in(
+        st,
         "term-exit",
         &[JsValue::from(pty_id), JsValue::from(code)],
         Some(&EventPayload::TermExit(TermExitPayload {
@@ -2506,8 +2729,10 @@ pub(crate) fn emit_term_exit(pty_id: u64, code: i32) {
         })),
     );
 }
-pub fn emit_term_resize(pty_id: u64, rows: u16, cols: u16) {
-    emit_hook_args(
+
+pub fn emit_term_resize_in(st: &HostState, pty_id: u64, rows: u16, cols: u16) {
+    emit_hook_args_in(
+        st,
         "term-resize",
         &[
             JsValue::from(pty_id),
@@ -2522,8 +2747,16 @@ pub fn emit_term_resize(pty_id: u64, rows: u16, cols: u16) {
         })),
     );
 }
-pub fn emit_term_title(pty_id: u64, title: &str) {
-    emit_hook_args(
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn emit_term_resize(pty_id: u64, rows: u16, cols: u16) {
+    crate::host::with_host_ref_or_init(|h| emit_term_resize_in(h.state(), pty_id, rows, cols));
+}
+
+pub fn emit_term_title_in(st: &HostState, pty_id: u64, title: &str) {
+    emit_hook_args_in(
+        st,
         "term-title",
         &[JsValue::from(pty_id), JsValue::from(JsString::from(title))],
         Some(&EventPayload::TermTitle(TermTitlePayload {
@@ -2533,9 +2766,14 @@ pub fn emit_term_title(pty_id: u64, title: &str) {
         })),
     );
 }
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn emit_term_title(pty_id: u64, title: &str) {
+    crate::host::with_host_ref_or_init(|h| emit_term_title_in(h.state(), pty_id, title));
+}
 /// 组件事件(鼠标点击/滚动等):构造 {kind, x, y} 对象;插件返回 true → 消费该事件。
 pub fn emit_component_event(st: &HostState, id: u64, kind: &str, x: u16, y: u16) -> bool {
-    crate::init();
     let handlers = crate::state::with_event_handlers(st, |h| h.get("component-event").cloned());
     let Some(handlers) = handlers else {
         return false;
@@ -2543,7 +2781,7 @@ pub fn emit_component_event(st: &HostState, id: u64, kind: &str, x: u16, y: u16)
     if handlers.is_empty() {
         return false;
     }
-    with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let ev = ObjectInitializer::new(engine)
             .property(
                 JsString::from("kind"),
@@ -2582,9 +2820,10 @@ pub fn emit_component_event(st: &HostState, id: u64, kind: &str, x: u16, y: u16)
     })
 }
 
-/// term-close 钩子：插件返回 false → 阻止关闭（返回 true=阻止）
-pub fn emit_term_close(pty_id: u64, reason: &str) -> bool {
-    emit_hook_args(
+/// 显式会话版本：`term-close` 钩子。
+pub fn emit_term_close_in(st: &HostState, pty_id: u64, reason: &str) -> bool {
+    emit_hook_args_in(
+        st,
         "term-close",
         &[JsValue::from(pty_id), JsValue::from(JsString::from(reason))],
         Some(&EventPayload::TermClose(TermClosePayload {
@@ -2594,6 +2833,13 @@ pub fn emit_term_close(pty_id: u64, reason: &str) -> bool {
         })),
     )
     .is_some_and(|v| v.as_boolean() == Some(false))
+}
+
+/// term-close 钩子：插件返回 false → 阻止关闭（返回 true=阻止）
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn emit_term_close(pty_id: u64, reason: &str) -> bool {
+    crate::host::with_host_ref_or_init(|h| emit_term_close_in(h.state(), pty_id, reason))
 }
 
 /// term_state(ptyId, key[, value])：终端任意状态持久化（跨会话存盘）。
@@ -2877,7 +3123,7 @@ pub(crate) fn js_echo(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(context)?;
-    crate::host::with_messages(|v| v.push(text));
+    crate::host::push_message_in(crate::host::host_state(context), text);
     Ok(JsValue::undefined())
 }
 
@@ -3103,34 +3349,46 @@ pub(crate) fn js_set_highlight(
     Ok(JsValue::undefined())
 }
 
-/// 取走并清空编辑队列（helix-term 在命令返回后消费）；事务开启时积压不消费
-pub fn take_edits() -> Vec<Edit> {
-    crate::init();
-    if crate::state::with_txn_depth_current(|d| *d > 0) {
+/// 显式会话版本：取走并清空编辑队列。
+pub fn take_edits_in(st: &HostState) -> Vec<Edit> {
+    if crate::state::with_txn_depth(st, |d| *d > 0) {
         // 事务打开:积压不消费。未配对的 begin(不 end)在下一命令/事件入口
         // 随深度一起清队列,积压编辑丢弃(不崩),见规格 §4
         return Vec::new();
     }
-    crate::state::with_edits_current(std::mem::take)
+    crate::state::with_edits(st, std::mem::take)
+}
+
+/// 取走并清空编辑队列（helix-term 在命令返回后消费）；事务开启时积压不消费
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn take_edits() -> Vec<Edit> {
+    crate::host::with_host_ref_or_init(|h| take_edits_in(h.state()))
+}
+
+/// 显式会话版本：取走并清空装饰请求队列。
+pub fn take_decorations_in(st: &HostState) -> Vec<DecorationRequest> {
+    if crate::state::with_txn_depth(st, |d| *d > 0) {
+        return Vec::new();
+    }
+    crate::state::with_decoration_requests(st, std::mem::take)
 }
 
 /// 取走并清空装饰请求队列（helix-term 在命令返回后消费）；事务开启时积压不消费。
 /// 与 take_edits 同构：未配对的 begin 在下一命令/事件入口随队列清空丢弃。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn take_decorations() -> Vec<DecorationRequest> {
-    crate::init();
-    if crate::state::with_txn_depth_current(|d| *d > 0) {
-        return Vec::new();
-    }
-    crate::state::with_decoration_requests_current(std::mem::take)
+    crate::host::with_host_ref_or_init(|h| take_decorations_in(h.state()))
 }
 
 /// 声明批量编辑事务开始:期间编辑积压,end 后合并取走(一次撤销)
 pub(crate) fn js_begin_edit(
     _this: &JsValue,
     _args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    crate::state::with_txn_depth_current(|d| *d += 1);
+    crate::state::with_txn_depth(crate::host::host_state(ctx), |d| *d += 1);
     Ok(JsValue::undefined())
 }
 
@@ -3138,9 +3396,9 @@ pub(crate) fn js_begin_edit(
 pub(crate) fn js_end_edit(
     _this: &JsValue,
     _args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    crate::state::with_txn_depth_current(|d| *d = d.saturating_sub(1));
+    crate::state::with_txn_depth(crate::host::host_state(ctx), |d| *d = d.saturating_sub(1));
     Ok(JsValue::undefined())
 }
 
@@ -3151,8 +3409,7 @@ pub fn dispatch_node_event(
     node_id: &str,
     key: Option<&str>,
 ) -> Result<()> {
-    crate::init();
-    let result = crate::state::with_engine(|engine| {
+    let result = crate::state::with_engine_in(st, |engine| {
         let handlers = crate::state::with_node_handlers(st, |h| {
             h.get(&(view_id, node_id.to_string()))
                 .cloned()
@@ -3178,7 +3435,7 @@ pub fn dispatch_node_event(
                         .as_callable()
                         .and_then(JsFunction::from_object)
                         .ok_or_else(|| anyhow!("node {node_id} onPress not callable"))?;
-                    let _: JsValue = crate::permissions::with_callback_owner(&cb_key, || {
+                    let _: JsValue = crate::permissions::with_callback_owner(st, &cb_key, || {
                         func.call(&undefined, &[], engine)
                     })
                     .map_err(|e| anyhow!("node {node_id} onPress failed: {e}"))?;
@@ -3191,7 +3448,7 @@ pub fn dispatch_node_event(
                         .as_callable()
                         .and_then(JsFunction::from_object)
                         .ok_or_else(|| anyhow!("node {node_id} onKey not callable"))?;
-                    let _: JsValue = crate::permissions::with_callback_owner(&cb_key, || {
+                    let _: JsValue = crate::permissions::with_callback_owner(st, &cb_key, || {
                         func.call(
                             &undefined,
                             &[JsValue::from(JsString::from(k.to_string()))],
@@ -3208,7 +3465,7 @@ pub fn dispatch_node_event(
     // 往上传就会被**静默吞掉** —— 权限拒绝、插件抛错都会表现成"按键没反应"。
     // 这里统一投到消息队列(下一帧/命令边界上状态栏可见),返回值保持原样。
     if let Err(err) = &result {
-        crate::host::with_messages(|m| m.push(format!("node '{node_id}' 事件失败: {err}")));
+        crate::host::push_message_in(st, format!("node '{node_id}' 事件失败: {err}"));
     }
     result
 }
@@ -3230,14 +3487,22 @@ pub fn focusable_node_ids(node: &CompNode, out: &mut Vec<String>) {
     }
 }
 
+/// 显式会话版本：取走并清空光标/选区请求队列。
+pub fn take_cursor_requests_in(st: &HostState) -> Vec<CursorRequest> {
+    crate::state::with_cursor_requests(st, std::mem::take)
+}
+
 /// 取走并清空光标/选区请求队列（helix-term 消费）
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn take_cursor_requests() -> Vec<CursorRequest> {
-    crate::init();
-    crate::state::with_cursor_requests_current(std::mem::take)
+    crate::host::with_host_ref_or_init(|h| take_cursor_requests_in(h.state()))
 }
 
 /// 求值一段插件脚本（无名字）。**测试/内联专用** —— 没有宿主句柄 ⇒ 经**捕获入口**取态。
 /// 生产路径请用 [`load_script_named`](fn.load_script_named.html)。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn load_script(src: &str) -> Result<()> {
     let st = crate::host::state_handle_or_init();
     load_script_named(&st, "<anon>", src)
@@ -3253,7 +3518,6 @@ fn eval_wrapped(engine: &mut boa_engine::Context, src: &str) -> boa_engine::JsRe
 
 /// 求值并记录脚本（名字用于报错定位与热重载）
 pub fn load_script_named(st: &HostState, name: &str, src: &str) -> Result<()> {
-    crate::init();
     // 脚本(重)加载不继承旧装饰:全局 Clear(term 侧 doc: None = 清空所有 doc)
     crate::state::with_decoration_requests(st, |c| {
         c.push(DecorationRequest {
@@ -3270,7 +3534,7 @@ pub fn load_script_named(st: &HostState, name: &str, src: &str) -> Result<()> {
     });
     let prev_owner = owner
         .as_deref()
-        .map(|o| crate::permissions::set_current_owner(Some(o)));
+        .map(|o| crate::permissions::set_current_owner(st, Some(o)));
     // `:plugin-load /abs/plugin.js` 也可能在脚本里 `helix.load("./lib/x.js")`；
     // 相对路径的基准必须是这个脚本所在目录，而不是 plugin roots。
     let script_dir = std::path::Path::new(name)
@@ -3278,16 +3542,16 @@ pub fn load_script_named(st: &HostState, name: &str, src: &str) -> Result<()> {
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     crate::state::push_load_path(st, script_dir);
-    let result = crate::state::with_engine(|engine| {
+    let result = crate::state::with_engine_in(st, |engine| {
         eval_wrapped(engine, src)
             .map(|_| ())
             .map_err(|e| anyhow!("plugin script '{name}' error: {e}"))?;
-        crate::state::with_loaded_scripts(|s| s.push((name.to_string(), src.to_string())));
+        crate::state::with_loaded_scripts_in(st, |s| s.push((name.to_string(), src.to_string())));
         Ok(())
     });
     crate::state::pop_load_path(st);
     if let Some(prev) = prev_owner {
-        crate::permissions::restore_owner(prev);
+        crate::permissions::restore_owner(st, prev);
     }
     result
 }
@@ -3297,17 +3561,21 @@ pub fn load_script_named(st: &HostState, name: &str, src: &str) -> Result<()> {
 ///
 /// 为什么在 helix-js 侧:懒加载走 `load_script_checked`,不经过 helix-term 的 `:plugin-load`,
 /// 那边没有可挂的边界。校验错误进 echo 队列(下个命令/事件边界上状态栏可见,不静默丢)。
-pub(crate) fn refresh_configs_after_load() {
-    let st = crate::host::state_handle_or_init();
-    let (json, errors) = crate::config::rebuild_configs(&st);
-    crate::state::cache_configs(&st, &json);
+pub(crate) fn refresh_configs_after_load(st: &HostState) {
+    let errors = crate::config::rebuild_and_cache(st);
     for e in errors {
-        crate::log::error("config", format!("plugin config: {e}"));
-        crate::host::push_message(format!("plugin config: {e}"));
+        crate::log::error_in(st, "config", format!("plugin config: {e}"));
+        crate::host::push_message_in(st, format!("plugin config: {e}"));
     }
 }
 
 /// 已加载脚本名（按加载顺序；供 :plugin list / status）
+pub fn loaded_scripts_in(st: &HostState) -> Vec<String> {
+    crate::host::with_loaded_scripts_in(st, |s| s.iter().map(|(name, _)| name.clone()).collect())
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn loaded_scripts() -> Vec<String> {
     // ⚠️ **不要在这里调 `crate::init()`** ——(2026-10-06 定位到的真因)
     // 读"已加载脚本"只是读一个**线程局部**;而 `init()` 每次都会走
@@ -3341,7 +3609,7 @@ fn orphan_commands(st: &HostState) -> usize {
     let orphans: Vec<String> =
         crate::state::with_registry(st, |r| r.keys().cloned().collect::<Vec<_>>())
             .into_iter()
-            .filter(|c| crate::permissions::command_owner(c).is_none())
+            .filter(|c| crate::permissions::command_owner(st, c).is_none())
             .collect();
     if orphans.is_empty() {
         return 0;
@@ -3371,7 +3639,7 @@ fn orphan_handlers(st: &HostState) -> usize {
             continue;
         }
         let keep: Vec<usize> = (0..len)
-            .filter(|i| crate::permissions::handler_owner(event, *i).is_some())
+            .filter(|i| crate::permissions::handler_owner(st, event, *i).is_some())
             .collect();
         if keep.len() == len {
             continue;
@@ -3389,9 +3657,9 @@ fn orphan_handlers(st: &HostState) -> usize {
         });
         let owners: Vec<String> = keep
             .iter()
-            .filter_map(|i| crate::permissions::handler_owner(event, *i))
+            .filter_map(|i| crate::permissions::handler_owner(st, event, *i))
             .collect();
-        crate::permissions::set_handler_owners(event, owners);
+        crate::permissions::set_handler_owners(st, event, owners);
     }
     removed
 }
@@ -3402,7 +3670,7 @@ fn orphan_popups(st: &HostState) -> usize {
     let popup_ids = crate::state::with_popups(st, |m| m.keys().cloned().collect::<Vec<_>>());
     let mut removed = 0usize;
     for id in popup_ids {
-        if crate::permissions::callback_owner(&crate::permissions::CbKey::popup(id)).is_some() {
+        if crate::permissions::callback_owner(st, &crate::permissions::CbKey::popup(id)).is_some() {
             continue;
         }
         if open_panels.contains(&id) {
@@ -3410,19 +3678,9 @@ fn orphan_popups(st: &HostState) -> usize {
             if crate::state::last_panel_id(st) == Some(id) {
                 crate::state::set_last_panel_id(st, None);
             }
-            UI_REQUESTS
-                .get()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .push(UiRequest::ClosePanel(ClosePanelReq { id }));
+            crate::state::push_ui_request_in(st, UiRequest::ClosePanel(ClosePanelReq { id }));
         } else {
-            UI_REQUESTS
-                .get()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .push(UiRequest::ClosePopup(ClosePopupReq { id }));
+            crate::state::push_ui_request_in(st, UiRequest::ClosePopup(ClosePopupReq { id }));
         }
         crate::state::with_popups(st, |m| m.remove(&id));
         removed += 1;
@@ -3435,7 +3693,7 @@ fn orphan_hooks(st: &HostState) -> usize {
     use crate::permissions::CbKey as K;
     let mut removed = 0usize;
     if crate::state::with_statusline_hook(st, |h| h.is_some())
-        && crate::permissions::callback_owner(&K::hook(crate::permissions::CB_HOOK_STATUSLINE))
+        && crate::permissions::callback_owner(st, &K::hook(crate::permissions::CB_HOOK_STATUSLINE))
             .is_none()
     {
         crate::state::with_statusline_hook(st, |h| *h = None);
@@ -3443,40 +3701,47 @@ fn orphan_hooks(st: &HostState) -> usize {
         removed += 1;
     }
     if crate::state::with_buffer_icon_hook(st, |h| h.is_some())
-        && crate::permissions::callback_owner(&K::hook(crate::permissions::CB_HOOK_BUFFER_ICON))
+        && crate::permissions::callback_owner(st, &K::hook(crate::permissions::CB_HOOK_BUFFER_ICON))
             .is_none()
     {
         crate::state::with_buffer_icon_hook(st, |h| *h = None);
         removed += 1;
     }
-    if crate::state::with_completion_icon_hook_current(|h| h.is_some())
-        && crate::permissions::callback_owner(&K::hook(crate::permissions::CB_HOOK_COMPLETION_ICON))
-            .is_none()
-    {
-        crate::state::with_completion_icon_hook_current(|h| *h = None);
-        removed += 1;
-    }
-    if crate::state::with_completion_render_hook_current(|h| h.is_some())
-        && crate::permissions::callback_owner(&K::hook(
-            crate::permissions::CB_HOOK_COMPLETION_RENDER,
-        ))
+    if crate::state::with_completion_icon_hook(st, |h| h.is_some())
+        && crate::permissions::callback_owner(
+            st,
+            &K::hook(crate::permissions::CB_HOOK_COMPLETION_ICON),
+        )
         .is_none()
     {
-        crate::state::with_completion_render_hook_current(|h| *h = None);
+        crate::state::with_completion_icon_hook(st, |h| *h = None);
         removed += 1;
     }
-    if crate::state::with_keymap_hint_hook_current(|h| h.is_some())
-        && crate::permissions::callback_owner(&K::hook(crate::permissions::CB_HOOK_KEYMAP_HINT))
-            .is_none()
+    if crate::state::with_completion_render_hook(st, |h| h.is_some())
+        && crate::permissions::callback_owner(
+            st,
+            &K::hook(crate::permissions::CB_HOOK_COMPLETION_RENDER),
+        )
+        .is_none()
     {
-        crate::state::with_keymap_hint_hook_current(|h| *h = None);
+        crate::state::with_completion_render_hook(st, |h| *h = None);
         removed += 1;
     }
-    if crate::state::with_picker_render_hook_current(|h| h.is_some())
-        && crate::permissions::callback_owner(&K::hook(crate::permissions::CB_HOOK_PICKER_RENDER))
+    if crate::state::with_keymap_hint_hook(st, |h| h.is_some())
+        && crate::permissions::callback_owner(st, &K::hook(crate::permissions::CB_HOOK_KEYMAP_HINT))
             .is_none()
     {
-        crate::state::with_picker_render_hook_current(|h| *h = None);
+        crate::state::with_keymap_hint_hook(st, |h| *h = None);
+        removed += 1;
+    }
+    if crate::state::with_picker_render_hook(st, |h| h.is_some())
+        && crate::permissions::callback_owner(
+            st,
+            &K::hook(crate::permissions::CB_HOOK_PICKER_RENDER),
+        )
+        .is_none()
+    {
+        crate::state::with_picker_render_hook(st, |h| *h = None);
         removed += 1;
     }
     // 外部状态栏段是**按名字**的回调(同 picker 源),属主走了就删 —— 否则卸载后的插件
@@ -3484,7 +3749,7 @@ fn orphan_hooks(st: &HostState) -> usize {
     let segments: Vec<String> =
         crate::state::with_statusline_segments(st, |m| m.keys().cloned().collect());
     for name in segments {
-        if crate::permissions::callback_owner(&K::statusline_segment(&name)).is_none() {
+        if crate::permissions::callback_owner(st, &K::statusline_segment(&name)).is_none() {
             crate::state::with_statusline_segments(st, |m| {
                 m.remove(&name);
             });
@@ -3501,7 +3766,7 @@ fn orphan_sources_and_nodes(st: &HostState) -> usize {
     let sources: Vec<String> =
         crate::state::with_picker_sources(st, |m| m.keys().cloned().collect::<Vec<_>>());
     for src in sources {
-        if crate::permissions::callback_owner(&K::picker(&src)).is_none() {
+        if crate::permissions::callback_owner(st, &K::picker(&src)).is_none() {
             crate::state::with_picker_sources(st, |m| {
                 m.remove(&src);
             });
@@ -3511,7 +3776,7 @@ fn orphan_sources_and_nodes(st: &HostState) -> usize {
     let nodes: Vec<(u64, String)> =
         crate::state::with_node_handlers(st, |m| m.keys().cloned().collect::<Vec<_>>());
     for (view, node) in nodes {
-        if crate::permissions::callback_owner(&K::node(view, &node)).is_none() {
+        if crate::permissions::callback_owner(st, &K::node(view, &node)).is_none() {
             crate::state::with_node_handlers(st, |m| {
                 m.remove(&(view, node.clone()));
             });
@@ -3550,7 +3815,7 @@ fn reset_transient_state(st: &HostState) {
     crate::state::with_txn_depth(st, |d| *d = 0);
     crate::state::set_last_panel_id(st, None);
     // 导出缓存与 pending 导出随加载重置（reload 后按名重读磁盘重跑）
-    with_script_exports(|m| m.clear());
+    crate::state::with_script_exports_in(st, |m| m.clear());
     // 加载栈防御性清空（正常路径已 pop；防止异常残留影响后续 reload）
     crate::state::with_load_stack(st, |s: &mut Vec<String>| s.clear());
     crate::state::clear_load_roots(st);
@@ -3584,10 +3849,10 @@ pub struct UnloadReport {
 }
 
 /// 由脚本 key 推出属主名(与 `reload_all` 同一规则:`a/plugin.js` → `a`,`x/y.js` → `y`)
-fn owner_of_script_key(key: &str) -> Option<String> {
+fn owner_of_script_key(st: &HostState, key: &str) -> Option<String> {
     crate::permissions::plugin_name_from_key(key)
         // 静态 manifest 的 `main` 入口：`a/src/main.js` 仍归 `a`
-        .or_else(|| crate::state::plugin_name_for_entry_key(key))
+        .or_else(|| crate::state::plugin_name_for_entry_key_in_st(st, key))
         // 插件私有模块：`<plugin>/lib/x.js` 归 `<plugin>`。否则 reload/unload
         // 会把它当成叫 "x" 的独立脚本，`:plugin-reload <plugin>` 永远清不掉模块缓存。
         .or_else(|| {
@@ -3618,7 +3883,6 @@ fn owner_of_script_key(key: &str) -> Option<String> {
 /// 允许在**该插件自己的命令里**调用:命令是从注册表**克隆**出来执行的
 /// (`run_command` 先 `get().cloned()`),回收注册表不影响正在跑的那个函数。
 pub fn unload_plugin(st: &HostState, name: &str) -> UnloadReport {
-    crate::init();
     let mut report = UnloadReport {
         name: name.to_string(),
         ..Default::default()
@@ -3640,7 +3904,7 @@ pub fn unload_plugin(st: &HostState, name: &str) -> UnloadReport {
     report.keymaps = unbind_owned_keymaps(st, name);
     report.scopes = crate::keymap_scope::drop_owned(st, name);
     report.themes = drop_owned_theme_scopes(st, name);
-    report.scripts = forget_owned_scripts(name);
+    report.scripts = forget_owned_scripts(st, name);
     report.vars = st.vars.borrow_mut().remove_owner(name);
     report.providers = crate::content_api::remove_owner(st, name);
     report.advice = crate::advice::drop_owner(st, name);
@@ -3658,13 +3922,13 @@ fn run_unload_hook(st: &HostState, name: &str) {
         return;
     };
     if let Some(func) = hook.as_callable().and_then(JsFunction::from_object) {
-        let res = crate::state::with_engine(|engine| {
+        let res = crate::state::with_engine_in(st, |engine| {
             func.call(&JsValue::undefined(), &[], engine).map(|_| ())
         });
         if let Err(e) = res {
             let text = format!("{name}: onUnload failed: {e}");
-            crate::log::error(name, &text);
-            crate::host::push_message(text);
+            crate::log::error_in(st, name, &text);
+            crate::host::push_message_in(st, text);
         }
     }
 }
@@ -3704,20 +3968,16 @@ fn reclaim_owned_callbacks(
                     if crate::state::last_panel_id(st) == Some(id) {
                         crate::state::set_last_panel_id(st, None);
                     }
-                    UI_REQUESTS
-                        .get()
-                        .unwrap()
-                        .lock()
-                        .unwrap()
-                        .push(UiRequest::ClosePanel(ClosePanelReq { id }));
+                    crate::state::push_ui_request_in(
+                        st,
+                        UiRequest::ClosePanel(ClosePanelReq { id }),
+                    );
                     report.panels += 1;
                 } else {
-                    UI_REQUESTS
-                        .get()
-                        .unwrap()
-                        .lock()
-                        .unwrap()
-                        .push(UiRequest::ClosePopup(ClosePopupReq { id }));
+                    crate::state::push_ui_request_in(
+                        st,
+                        UiRequest::ClosePopup(ClosePopupReq { id }),
+                    );
                     report.popups += 1;
                 }
                 crate::state::with_popups(st, |m| m.remove(&id));
@@ -3732,19 +3992,19 @@ fn reclaim_owned_callbacks(
                 report.hooks += 1;
             }
             crate::permissions::CB_HOOK_COMPLETION_ICON => {
-                crate::state::with_completion_icon_hook_current(|h| *h = None);
+                crate::state::with_completion_icon_hook(st, |h| *h = None);
                 report.hooks += 1;
             }
             crate::permissions::CB_HOOK_COMPLETION_RENDER => {
-                crate::state::with_completion_render_hook_current(|h| *h = None);
+                crate::state::with_completion_render_hook(st, |h| *h = None);
                 report.hooks += 1;
             }
             crate::permissions::CB_HOOK_KEYMAP_HINT => {
-                crate::state::with_keymap_hint_hook_current(|h| *h = None);
+                crate::state::with_keymap_hint_hook(st, |h| *h = None);
                 report.hooks += 1;
             }
             crate::permissions::CB_HOOK_PICKER_RENDER => {
-                crate::state::with_picker_render_hook_current(|h| *h = None);
+                crate::state::with_picker_render_hook(st, |h| *h = None);
                 report.hooks += 1;
             }
             crate::permissions::CB_NODE => {
@@ -3758,12 +4018,10 @@ fn reclaim_owned_callbacks(
                 });
             }
             crate::permissions::CB_WATCH => {
-                UI_REQUESTS
-                    .get()
-                    .unwrap()
-                    .lock()
-                    .unwrap()
-                    .push(UiRequest::Unwatch(UnwatchReq { id: key.id() }));
+                crate::state::push_ui_request_in(
+                    st,
+                    UiRequest::Unwatch(UnwatchReq { id: key.id() }),
+                );
             }
             // 异步/LSP/终端/一次性行回调:只摘属主。资源(pty、promise)由插件在
             // `onUnload` 里自己收;这里不猜。
@@ -3819,12 +4077,9 @@ fn unbind_owned_keymaps(st: &HostState, name: &str) -> usize {
         mine
     });
     for (scope, mode, key) in &keys {
-        UI_REQUESTS
-            .get()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .push(UiRequest::MapKey(MapKeyReq {
+        crate::state::push_ui_request_in(
+            st,
+            UiRequest::MapKey(MapKeyReq {
                 mode: mode.clone(),
                 key: key.clone(),
                 command: String::new(),
@@ -3832,7 +4087,8 @@ fn unbind_owned_keymaps(st: &HostState, name: &str) -> usize {
                 owner: Some(name.to_string()),
                 doc: None,
                 scope: (!scope.is_empty()).then(|| scope.clone()),
-            }));
+            }),
+        );
     }
     keys.len()
 }
@@ -3863,20 +4119,20 @@ fn drop_owned_theme_scopes(st: &HostState, name: &str) -> usize {
 }
 
 /// 6) 从导出缓存与加载清单里摘掉该插件的脚本,返回脚本数
-fn forget_owned_scripts(name: &str) -> usize {
+fn forget_owned_scripts(st: &HostState, name: &str) -> usize {
     // 6) 导出与加载清单:按脚本 key 的派生名回收(manifest 名可能不同,两边都试)
-    let stale: Vec<String> = crate::host::with_loaded_scripts(|s| {
+    let stale: Vec<String> = crate::host::with_loaded_scripts_in(st, |s| {
         s.iter()
             .filter(|(k, _)| {
-                let derived = owner_of_script_key(k);
+                let derived = owner_of_script_key(st, k);
                 derived.as_deref() == Some(name)
             })
             .map(|(k, _)| k.clone())
             .collect()
     });
     for k in &stale {
-        crate::host::with_loaded_scripts(|s| s.retain(|(n, _)| n != k));
-        crate::host::with_script_exports(|m| {
+        crate::host::with_loaded_scripts_in(st, |s| s.retain(|(n, _)| n != k));
+        crate::host::with_script_exports_in(st, |m| {
             m.remove(k);
         });
     }
@@ -3889,10 +4145,9 @@ fn forget_owned_scripts(name: &str) -> usize {
 /// 再把该插件名下的脚本从磁盘重读、重新 eval。**不自动重载依赖**（与 Emacs
 /// `load-file` 一致）；需要依赖也更新时用全量 `:plugin-reload`。
 pub fn reload_one(st: &HostState, name: &str) -> Result<()> {
-    crate::init();
-    let scripts: Vec<(String, String)> = crate::host::with_loaded_scripts(|s| {
+    let scripts: Vec<(String, String)> = crate::host::with_loaded_scripts_in(st, |s| {
         s.iter()
-            .filter(|(k, _)| owner_of_script_key(k).as_deref() == Some(name))
+            .filter(|(k, _)| owner_of_script_key(st, k).as_deref() == Some(name))
             .cloned()
             .collect()
     });
@@ -3903,7 +4158,7 @@ pub fn reload_one(st: &HostState, name: &str) -> Result<()> {
     unload_plugin(st, name);
 
     // unload 会把清单里的条目摘掉；重新登记，保证下一次 reload / unload 仍认得它。
-    crate::host::with_loaded_scripts(|s| {
+    crate::host::with_loaded_scripts_in(st, |s| {
         for (key, src) in &scripts {
             if !s.iter().any(|(k, _)| k == key) {
                 s.push((key.clone(), src.clone()));
@@ -3915,13 +4170,13 @@ pub fn reload_one(st: &HostState, name: &str) -> Result<()> {
     for (key, recorded) in &scripts {
         // plugin.js 里的 `helix.load("./lib/…")` 已经求值过的模块：跳过，
         // 避免同一个模块 eval 两次（`reload_all` 也有同样的跳过）。
-        if with_script_exports(|m| m.contains_key(key)) {
+        if crate::host::with_script_exports_in(st, |m| m.contains_key(key)) {
             continue;
         }
         let resolved = if Path::new(key).is_absolute() {
             Some(std::path::PathBuf::from(key))
         } else {
-            crate::state::resolve_plugin_path(key).filter(|p| p.is_file())
+            crate::state::resolve_plugin_path_in(st, key).filter(|p| p.is_file())
         };
         let disk_src = resolved
             .as_deref()
@@ -3934,7 +4189,7 @@ pub fn reload_one(st: &HostState, name: &str) -> Result<()> {
         });
         let prev_owner = owner
             .as_deref()
-            .map(|o| crate::permissions::set_current_owner(Some(o)));
+            .map(|o| crate::permissions::set_current_owner(st, Some(o)));
         // 与首次加载一致：脚本内的相对 `helix.load("./lib/…")` 以所在目录为基准。
         let script_dir = resolved
             .as_deref()
@@ -3943,7 +4198,7 @@ pub fn reload_one(st: &HostState, name: &str) -> Result<()> {
             .or_else(|| Path::new(key).parent().map(Path::to_path_buf))
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         crate::state::push_load_path(st, script_dir);
-        let result = crate::state::with_engine(|engine| -> Result<()> {
+        let result = crate::state::with_engine_in(st, |engine| -> Result<()> {
             eval_wrapped(engine, src)
                 .map(|_| ())
                 .map_err(|e| anyhow!("plugin reload '{key}' failed: {e}"))?;
@@ -3951,7 +4206,7 @@ pub fn reload_one(st: &HostState, name: &str) -> Result<()> {
         });
         crate::state::pop_load_path(st);
         if let Some(prev) = prev_owner {
-            crate::permissions::restore_owner(prev);
+            crate::permissions::restore_owner(st, prev);
         }
         if let Err(e) = result {
             errors.push(format!("{e}"));
@@ -3967,14 +4222,14 @@ pub fn reload_one(st: &HostState, name: &str) -> Result<()> {
 /// 对**当前已知的所有属主**逐个 `unload_plugin`(`reload_all` 复用同一份清理逻辑)。
 pub fn unload_all(st: &HostState) -> Vec<UnloadReport> {
     let mut owners: Vec<String> = Vec::new();
-    for (key, _) in crate::host::with_loaded_scripts(|s| s.clone()) {
-        if let Some(o) = owner_of_script_key(&key) {
+    for (key, _) in crate::host::with_loaded_scripts_in(st, |s| s.clone()) {
+        if let Some(o) = owner_of_script_key(st, &key) {
             if !owners.contains(&o) {
                 owners.push(o);
             }
         }
     }
-    for o in crate::permissions::manifest_names() {
+    for o in crate::permissions::manifest_names(st) {
         if !owners.contains(&o) {
             owners.push(o);
         }
@@ -4002,21 +4257,15 @@ fn is_init_script(name: &str) -> bool {
 /// 因此 Err 分支仅作防御（如脚本依赖被清空的全局状态），单测只覆盖成功路径。
 /// **L4-④**:状态由调用方给出(`JsHost::reload_all` 经 `pump` 传入)。
 pub fn reload_all(st: &HostState) -> Result<()> {
-    crate::init();
     // 面板层还挂在 compositor 上——入队 ClosePanel 让 plugin_reload 的 apply_ui_requests 移除它们，
     // 否则 unload_all/unload_orphans 清掉 JS 注册表后这些层变成无法关闭的僵尸层（渲染报错 + 按键穿透）。
     // 只关 last_panel_id 会漏掉多面板场景，遍历全部。
     let open_panels = crate::state::with_open_panels(st, std::mem::take);
     for panel_id in open_panels {
-        UI_REQUESTS
-            .get()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .push(UiRequest::ClosePanel(ClosePanelReq { id: panel_id }));
+        crate::state::push_ui_request_in(st, UiRequest::ClosePanel(ClosePanelReq { id: panel_id }));
     }
-    crate::host::with_state_or_init(|st| crate::state::set_last_panel_id(st, None));
-    let mut scripts = crate::state::with_loaded_scripts(|s| s.clone());
+    crate::state::set_last_panel_id(st, None);
+    let mut scripts = crate::state::with_loaded_scripts_in(st, |s| s.clone());
     // `init.js` 必须**最先**重跑：它内部的 `helix.load(...)` 会重新加载并写入
     // SCRIPT_EXPORTS 缓存。若按原记录顺序（插件先、init.js 后）跑，插件已经单独
     // eval 过一次，init.js 再 load 时缓存是空的 ⇒ 二次 eval（provider/命令/事件重复注册）。
@@ -4028,10 +4277,10 @@ pub fn reload_all(st: &HostState) -> Result<()> {
     // ③ 加载期瞬态(编辑/装饰队列、加载栈…)
     reset_transient_state(st);
     // reload 语义 = 全部重新加载 ⇒ 把加载清单恢复(unload 会按属主摘掉条目,下面要按它重跑)
-    crate::state::with_loaded_scripts(|s| *s = scripts.clone());
+    crate::state::with_loaded_scripts_in(st, |s| *s = scripts.clone());
     // 装饰不随 reload 继承:全局 Clear(term 侧 doc: None = 清空所有 doc;泵循环下一帧应用)。
     // 必须放在 reset 之后(reset 清空队列);脚本重跑 eval 不 push 装饰,队列里只有这一个 Clear。
-    crate::state::with_decoration_requests_current(|c| {
+    crate::state::with_decoration_requests(st, |c| {
         c.push(DecorationRequest {
             doc: None,
             kind: DecorationKind::Clear,
@@ -4043,7 +4292,9 @@ pub fn reload_all(st: &HostState) -> Result<()> {
     for (name, src) in &scripts {
         // `init.js` 已经通过 `helix.load` 重新加载过的插件：缓存命中 ⇒ 跳过。
         // 否则会二次 eval，content provider / 事件处理器等“不可重复注册”的 API 会报错。
-        if !is_init_script(name) && with_script_exports(|m| m.contains_key(name)) {
+        if !is_init_script(name)
+            && crate::state::with_script_exports_in(st, |m| m.contains_key(name))
+        {
             continue;
         }
         // 按名重读磁盘：js_load 记录的模块文件更新生效（相对名走多根解析，
@@ -4052,7 +4303,7 @@ pub fn reload_all(st: &HostState) -> Result<()> {
             Some(std::path::PathBuf::from(name))
         } else {
             // 多根解析:后加的根覆盖先加的(用户覆盖内置)
-            crate::state::resolve_plugin_path(name).filter(|p| p.is_file())
+            crate::state::resolve_plugin_path_in(st, name).filter(|p| p.is_file())
         };
         let disk_src = resolved
             .as_deref()
@@ -4066,7 +4317,7 @@ pub fn reload_all(st: &HostState) -> Result<()> {
         });
         let prev_owner = owner
             .as_deref()
-            .map(|o| crate::permissions::set_current_owner(Some(o)));
+            .map(|o| crate::permissions::set_current_owner(st, Some(o)));
         // 重跑时同样让相对模块按脚本所在目录解析。
         let script_dir = resolved
             .as_deref()
@@ -4075,7 +4326,7 @@ pub fn reload_all(st: &HostState) -> Result<()> {
             .or_else(|| Path::new(name).parent().map(Path::to_path_buf))
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         crate::state::push_load_path(st, script_dir);
-        let result = crate::state::with_engine(|engine| -> Result<()> {
+        let result = crate::state::with_engine_in(st, |engine| -> Result<()> {
             eval_wrapped(engine, src)
                 .map(|_| ())
                 .map_err(|e| anyhow!("plugin reload '{name}' failed: {e}"))?;
@@ -4083,7 +4334,7 @@ pub fn reload_all(st: &HostState) -> Result<()> {
         });
         crate::state::pop_load_path(st);
         if let Some(prev) = prev_owner {
-            crate::permissions::restore_owner(prev);
+            crate::permissions::restore_owner(st, prev);
         }
         if let Err(e) = result {
             errors.push(format!("{e}"));

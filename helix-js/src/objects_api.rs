@@ -16,6 +16,9 @@ pub(crate) fn sync_registry(st: &crate::host::HostState) {
         let epoch = st.snapshot_epoch.get();
         let mut registry = st.objects.borrow_mut();
         if registry.needs_reconcile(epoch) {
+            crate::state::note_snapshot_read(st, crate::state::SnapshotKind::Buffers);
+            crate::state::note_snapshot_read(st, crate::state::SnapshotKind::Windows);
+            crate::state::note_snapshot_read(st, crate::state::SnapshotKind::Panes);
             let buffers = st.buffers.borrow().clone();
             let windows = st.windows.borrow().clone();
             let panes = st.panes.borrow().clone();
@@ -432,14 +435,12 @@ pub(crate) fn js_buffer_set_selection(
         ctx,
         "helix.buffer.set_selection",
     )?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ObjectOp(ObjectOpReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ObjectOp(ObjectOpReq {
             op: ObjectOp::BufferSetSelection { id, selections },
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -456,14 +457,12 @@ pub(crate) fn js_buffer_save(
     let id = buffer_ref_id(&object, "helix.buffer.save")?;
     let st = host_state(ctx);
     ensure_buffer_ref(st, &object, "helix.buffer.save")?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ObjectOp(ObjectOpReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ObjectOp(ObjectOpReq {
             op: ObjectOp::BufferSave { id },
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -485,14 +484,12 @@ pub(crate) fn js_buffer_set_readonly(
         .map_err(|_| crate::js_err("helix.buffer.set_readonly: 'on' must be a boolean"))?;
     let st = host_state(ctx);
     ensure_buffer_ref(st, &object, "helix.buffer.set_readonly")?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ObjectOp(ObjectOpReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ObjectOp(ObjectOpReq {
             op: ObjectOp::BufferSetReadonly { id, on },
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -561,22 +558,23 @@ pub(crate) fn js_buffer_text(
     let (start, end) = parse_text_range(&range_value, ctx, api)?;
 
     let (promise, resolving) = JsPromise::new_pending(ctx);
-    let promise_id = crate::state::next_async_id();
-    crate::permissions::bind_callback(crate::permissions::CbKey::async_promise(promise_id));
+    let promise_id = crate::state::next_async_id_in(crate::host::host_state(ctx));
+    crate::permissions::bind_callback(
+        crate::host::host_state(ctx),
+        crate::permissions::CbKey::async_promise(promise_id),
+    );
     crate::state::with_async_promises(host_state(ctx), |m| {
         m.insert(promise_id, resolving);
     });
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::BufferText(BufferTextReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::BufferText(BufferTextReq {
             id,
             start,
             end,
             promise: promise_id,
-        }));
+        }),
+    );
     Ok(promise.into())
 }
 
@@ -790,14 +788,12 @@ pub(crate) fn js_window_focus(
     let id = window_ref_id(&object, "helix.window.focus")?;
     let st = host_state(ctx);
     ensure_window_ref(st, &object, "helix.window.focus")?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ObjectOp(ObjectOpReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ObjectOp(ObjectOpReq {
             op: ObjectOp::WindowFocus { id },
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -819,14 +815,12 @@ pub(crate) fn js_window_set_buffer(
         ctx,
         "helix.window.set_buffer",
     )?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ObjectOp(ObjectOpReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ObjectOp(ObjectOpReq {
             op: ObjectOp::WindowSetBuffer { id, buffer_id },
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -875,13 +869,11 @@ pub(crate) fn js_window_set_selection(
         ctx,
         "helix.window.set_selection",
     )?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ObjectOp(ObjectOpReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ObjectOp(ObjectOpReq {
             op: ObjectOp::WindowSetSelection { id, selections },
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }

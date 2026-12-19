@@ -36,10 +36,16 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const rel = (p) => join(ROOT, p);
 const read = (p) => readFileSync(isAbsolute(p) ? p : rel(p), "utf8");
 
-/// API 版本从 Rust 的 `types.rs` 读，避免脚本里再写一份会腐烂的常量。
+/// API 版本从生成的 API IDL 读（cargo xtask api-idl），不再扫描 Rust 源码。
 const API_VERSION = (() => {
-  const m = /pub const API_VERSION:\s*u\d+\s*=\s*(\d+);/.exec(read("helix-js/src/types.rs"));
-  return m ? Number(m[1]) : null;
+  const path = rel("docs/protocol/helix-api.idl.json");
+  if (!existsSync(path)) return null;
+  try {
+    const idl = JSON.parse(read("docs/protocol/helix-api.idl.json"));
+    return Number.isInteger(idl.api_version) ? idl.api_version : null;
+  } catch {
+    return null;
+  }
 })();
 
 /// 被检查的 d.ts(`HELIX_DTS_OVERRIDE` 仅供自检用:拿一份合成的“应该全绿”的文件跑一遍)
@@ -373,7 +379,7 @@ function main() {
 
   console.log("helix.d.ts ↔ JS API 注册表 对账");
   console.log(
-    "权威来源:helix-js/src/lib.rs + register/*.rs · icons.rs · commands.rs(从源码解析,不编译)",
+    "权威来源:编译期注册表导出的 API IDL / target/api-surface.json",
   );
 
   const dts = parseDts();

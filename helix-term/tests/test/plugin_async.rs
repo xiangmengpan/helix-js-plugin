@@ -61,7 +61,7 @@ async fn plugin_async_run() -> anyhow::Result<()> {
         |a| status_text(a).starts_with("async:"),
     )
     .await?;
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     // 不整串相等：Windows 上 `cmd /C` 在 **UNC 工作目录**（WSL 里跑 Windows 二进制时 cwd 是
     // `\\wsl.localhost\…`）会先打一段"不支持 UNC 路径"的提示，正文在后面。断言关键结构即可。
     assert!(
@@ -79,7 +79,7 @@ async fn plugin_async_run() -> anyhow::Result<()> {
     )
     .await?;
     // 非零退出 → reject → .catch → e.message 形如 "exit 3: <输出>"
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     assert!(status.as_ref().contains("err:exit 3"), "status: {status:?}");
 
     Ok(())

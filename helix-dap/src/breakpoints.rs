@@ -391,12 +391,7 @@ impl BreakpointStore {
     ///
     /// 按**顺序** zip（DAP 规定响应里的 breakpoints 与请求顺序对应），长度不一致时按短的来
     /// —— 不能 panic：adapter 乱回是它的 bug，不是我们的崩溃点。
-    pub fn apply_response(
-        &mut self,
-        session: u64,
-        path: &Path,
-        breakpoints: &[DapBreakpoint],
-    ) {
+    pub fn apply_response(&mut self, session: u64, path: &Path, breakpoints: &[DapBreakpoint]) {
         let Some(map) = self.inner.get_mut(path) else {
             return;
         };
@@ -715,7 +710,10 @@ mod tests {
         assert!(first.verified, "会话 1 仍然是已验证");
         assert_eq!(first.adapters.get(&1).unwrap().id, Some(1));
         assert_eq!(first.adapters.get(&2).unwrap().id, Some(1));
-        assert_eq!(first.adapters.get(&2).unwrap().message.as_deref(), Some("moved"));
+        assert_eq!(
+            first.adapters.get(&2).unwrap().message.as_deref(),
+            Some("moved")
+        );
         // 会话 1 结束只清会话 1；会话 2 的 ● 还在。
         st.invalidate_session(1);
         let first = st.get(&p("/a.rs"), 1).unwrap();

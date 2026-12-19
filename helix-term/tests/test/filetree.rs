@@ -75,7 +75,7 @@ async fn filetree_reveal_expand_open() -> anyhow::Result<()> {
     pump(&mut app, "<ret>").await?;
     pump(&mut app, "<down>").await?;
     pump(&mut app, "<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.path()
             .map(|p| p.to_string_lossy().into_owned())
@@ -179,6 +179,7 @@ helix.map("normal", "C-e", "probe-ctrl");
     // 面板聚焦时按 C-e：必须穿透到编辑器侧的绑定（改前被面板吞掉 ⇒ 状态栏为空）
     pump(&mut app, "<C-e>").await?;
     let st = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.to_string())
@@ -275,7 +276,7 @@ async fn filetree_search_filter_open_and_escape() -> anyhow::Result<()> {
     pump(&mut app, "/").await?;
     pump(&mut app, "main").await?;
     pump(&mut app, "<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.path()
             .map(|p| p.to_string_lossy().into_owned())
@@ -319,7 +320,7 @@ async fn filetree_search_all_scope_uses_rg_files() -> anyhow::Result<()> {
     );
 
     pump(&mut app, "<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.path()
             .map(|p| p.to_string_lossy().into_owned())
@@ -368,7 +369,7 @@ async fn filetree_find_command_opens_from_picker() -> anyhow::Result<()> {
     )
     .await?;
     pump(&mut app, "<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.path()
             .map(|p| p.to_string_lossy().into_owned())
@@ -421,7 +422,7 @@ async fn filetree_grep_search_tree_and_jump() -> anyhow::Result<()> {
 
     // 光标已在首个命中行 ⇒ Enter 直接跳到那一行（第 1 行 = 0 起始 0）
     pump(&mut app, "<ret>").await?;
-    let (view, doc) = current_ref!(app.editor);
+    let (view, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.path()
             .map(|p| p.to_string_lossy().into_owned())

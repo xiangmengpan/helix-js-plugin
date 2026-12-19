@@ -21,7 +21,7 @@ fn defer_runs_after_delay_and_keeps_plugin_owner() {
     ))
     .unwrap();
     // 裸 `load_script` 的插件名是 `<anon>`；给它读权限，失败时就会落到 catch。
-    decide_permission("<anon>", "fs_read", true);
+    decide_permission(&crate::tests::test_state(), "<anon>", "fs_read", true);
 
     let _ = take_messages();
     // 到期任务由 pump_jobs 执行；owner 必须在回调里恢复，否则 read_file 会被拒。

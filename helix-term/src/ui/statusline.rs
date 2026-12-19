@@ -13,6 +13,37 @@ use helix_view::editor::StatusLineElement as StatusLineElementID;
 use tui::buffer::Buffer as Surface;
 use tui::text::{Span, Spans};
 
+fn statusline_ctx_json(ctx: &helix_js::StatuslineCtx) -> serde_json::Value {
+    serde_json::json!({
+        "path": ctx.path,
+        "mode": ctx.mode,
+        "cursor": [ctx.cursor.0, ctx.cursor.1],
+        "total_lines": ctx.total_lines,
+        "diagnostics_error": ctx.diagnostics_error,
+        "diagnostics_warning": ctx.diagnostics_warning,
+        "window_mode": ctx.window_mode,
+        "active_leaf_type": ctx.active_leaf_type,
+        "active_leaf_path": ctx.active_leaf_path,
+        "modified": ctx.modified,
+        "selections": ctx.selections,
+        "selections_primary": ctx.selections_primary,
+        "read_only": ctx.read_only,
+        "encoding": ctx.encoding,
+        "line_ending": ctx.line_ending,
+        "register": ctx.register,
+        "primary_selection_length": ctx.primary_selection_length,
+        "indent_style": ctx.indent_style,
+        "file_type": ctx.file_type,
+        "cwd": ctx.cwd,
+        "code_action_hint": ctx.code_action_hint,
+        "workspace_diagnostics_error": ctx.workspace_diagnostics_error,
+        "workspace_diagnostics_warning": ctx.workspace_diagnostics_warning,
+        "workspace_diagnostics_info": ctx.workspace_diagnostics_info,
+        "workspace_diagnostics_hint": ctx.workspace_diagnostics_hint,
+        "spinner": ctx.spinner,
+    })
+}
+
 pub struct RenderContext<'a> {
     pub editor: &'a Editor,
     pub doc: &'a Document,
@@ -196,16 +227,39 @@ pub fn render(context: &mut RenderContext, viewport: Rect, surface: &mut Surface
     // D-2:状态栏钩子是最热的 JS 入口(每帧)⇒ 走 `&mut JsHost` 泵入口
     let js_parts = match context.js.as_deref_mut() {
         Some(host) => host.statusline_parts(&js_ctx),
-        None => {
-            let st = helix_js::host::state_handle_or_init();
-            helix_js::statusline_parts(&st, &js_ctx)
-        }
+        None => context
+            .state
+            .as_deref()
+            .and_then(|st| helix_js::statusline_parts(st, &js_ctx)),
     };
     // L4-③:用**构造时捕获**的状态(不再摸隐式宿主)。无状态 ⇒ 没有 JS 替换模式。
-    let js_replace = match context.state.as_deref() {
+    let js_replace_inprocess = match context.state.as_deref() {
         Some(st) => helix_js::statusline_replaces(st),
         None => false,
     };
+    // Isolated protocol plugins: only query when in-process hook did not answer.
+    let protocol_statusline = if js_parts.is_none() {
+        let ctx_value = statusline_ctx_json(&js_ctx);
+        crate::plugin_protocol::with_protocol_plugins(context.editor, |plugins| {
+            if plugins.has_statusline() {
+                plugins.query_statusline(&ctx_value, std::time::Duration::from_millis(250))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let protocol_zones = protocol_statusline.as_ref().map(|parts| parts.zones);
+    let js_parts = js_parts.or_else(|| {
+        protocol_statusline
+            .as_ref()
+            .map(|parts| parts.parts.clone())
+    });
+    let js_replace = js_replace_inprocess
+        || protocol_statusline
+            .as_ref()
+            .is_some_and(|parts| parts.replace);
 
     if js_replace {
         // 全替换模式：左/中/右三区。
@@ -216,10 +270,10 @@ pub fn render(context: &mut RenderContext, viewport: Rect, surface: &mut Surface
         //   1. 三段都放得下 ⇒ 左左对齐 / 右右对齐 / 中居中于两者之间（内容自适应，0 截断）
         //   2. 左右放得下、中挤不下 ⇒ 左右完整，中只拿剩余（不够就整段不画）
         //   3. 真超载 ⇒ 按 zones 权重压缩左右（中让位），与旧行为一致
-        let [zl, zc, zr] = match context.state.as_deref() {
+        let [zl, zc, zr] = protocol_zones.unwrap_or_else(|| match context.state.as_deref() {
             Some(st) => helix_js::statusline_zones(st),
             None => [1, 1, 1],
-        };
+        });
 
         let mut spans: [Spans<'_>; 3] = Default::default();
         if let Some(parts) = js_parts {

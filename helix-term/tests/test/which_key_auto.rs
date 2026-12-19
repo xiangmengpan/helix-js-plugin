@@ -33,6 +33,7 @@ async fn plugin_map_doc_and_fallback_reach_keymap_hint() -> anyhow::Result<()> {
     .await?;
     pump(&mut app, "g").await?;
     let status = app
+        .session
         .editor
         .status_msg
         .as_ref()

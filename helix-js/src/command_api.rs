@@ -67,7 +67,7 @@ fn native_names(st: &crate::host::HostState) -> std::collections::HashSet<String
 
 fn plugin_info(st: &crate::host::HostState, name: &str) -> Value {
     let doc = with_command_docs(st, |docs| docs.get(name).cloned());
-    let owner = crate::permissions::command_owner(name);
+    let owner = crate::permissions::command_owner(st, name);
     json!({
         "name": name,
         "kind": "plugin",
@@ -377,7 +377,7 @@ pub(crate) fn js_command_run(
         // native：入队，由 Application 在命令边界用真实 Context 执行。
         // 能力检查放在这里（而不是 api.rs 的静态 caps）：同一个 `run` 还要服务
         // 无副作用的 JS 命令，不能整体加 `editor`。
-        crate::permissions::check(crate::permissions::CAP_EDITOR)
+        crate::permissions::check(crate::host::host_state(ctx), crate::permissions::CAP_EDITOR)
             .map_err(|e| crate::js_err(format!("helix.command.run: {e}")))?;
         let (argstr, kind, raw) = parse_native_options(args.get(1), ctx)?;
         return queue_native_command(name, argstr, kind, raw, ctx, "helix.command.run");
@@ -403,7 +403,7 @@ pub(crate) fn js_cmd(
         "helix.cmd",
     )?;
     validate_name(&name, "helix.cmd")?;
-    crate::permissions::check(crate::permissions::CAP_EDITOR)
+    crate::permissions::check(crate::host::host_state(ctx), crate::permissions::CAP_EDITOR)
         .map_err(|e| crate::js_err(format!("helix.cmd: {e}")))?;
     let (argstr, kind, raw) = parse_native_options(args.get(1), ctx)?;
     queue_native_command(name, argstr, kind, raw, ctx, "helix.cmd")
@@ -421,7 +421,7 @@ pub(crate) fn js_key(
         "helix.key",
     )?;
     validate_name(&name, "helix.key")?;
-    crate::permissions::check(crate::permissions::CAP_EDITOR)
+    crate::permissions::check(crate::host::host_state(ctx), crate::permissions::CAP_EDITOR)
         .map_err(|e| crate::js_err(format!("helix.key: {e}")))?;
     queue_native_command(
         name,

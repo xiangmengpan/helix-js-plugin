@@ -9,13 +9,11 @@ use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsString, JsValue};
 
-use crate::state::with_engine;
 use crate::types::{BusHeader, CursorMovePayload, EventPayload, SelectionChangePayload};
 
 /// 构造 {row, col, mode} 对象调用 "cursor-move" handler(参数 [docId, ev])。
 /// 返回 true=有 handler 被调用;false=无 handler/空(零开销,无副作用)。
 pub fn emit_cursor_move(st: &HostState, doc_id: u64, row: usize, col: usize, mode: &str) -> bool {
-    crate::init();
     let handlers = crate::state::with_event_handlers(st, |h| h.get("cursor-move").cloned());
     let Some(handlers) = handlers else {
         return false;
@@ -23,7 +21,7 @@ pub fn emit_cursor_move(st: &HostState, doc_id: u64, row: usize, col: usize, mod
     if handlers.is_empty() {
         return false;
     }
-    with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let ev = ObjectInitializer::new(engine)
             .property(JsString::from("row"), JsValue::from(row), Attribute::all())
             .property(JsString::from("col"), JsValue::from(col), Attribute::all())
@@ -53,22 +51,35 @@ pub fn emit_cursor_move(st: &HostState, doc_id: u64, row: usize, col: usize, mod
 
 /// 构造 {count, primary: {row, col}} 对象调用 "selection-change" handler。
 /// 返回 true=有 handler 被调用;false=无 handler/空。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn emit_selection_change(
     doc_id: u64,
     count: usize,
     primary_row: usize,
     primary_col: usize,
 ) -> bool {
-    crate::init();
-    let handlers =
-        crate::state::with_event_handlers_current(|h| h.get("selection-change").cloned());
+    crate::host::with_host_ref_or_init(|h| {
+        emit_selection_change_in(h.state(), doc_id, count, primary_row, primary_col)
+    })
+}
+
+/// 显式会话版本：`selection-change` 事件。
+pub fn emit_selection_change_in(
+    st: &HostState,
+    doc_id: u64,
+    count: usize,
+    primary_row: usize,
+    primary_col: usize,
+) -> bool {
+    let handlers = crate::state::with_event_handlers(st, |h| h.get("selection-change").cloned());
     let Some(handlers) = handlers else {
         return false;
     };
     if handlers.is_empty() {
         return false;
     }
-    with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let primary = ObjectInitializer::new(engine)
             .property(
                 JsString::from("row"),

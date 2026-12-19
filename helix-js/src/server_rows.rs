@@ -12,28 +12,26 @@ use boa_engine::property::Attribute;
 use boa_engine::{Context, JsString, JsValue};
 use std::collections::HashMap;
 
-use crate::state::{with_engine, UI_REQUESTS};
+use crate::host::HostState;
 use crate::types::{ServerListRowsReq, ServerRow, UiRequest};
 
 /// server rows 一次性回调 id 计数器(T0:原 thread_local `NEXT_ID` ⇒ 宿主字段)
-fn next_id() -> u64 {
-    crate::host::with_host_ref_or_init(|h| {
-        let c = &h.next_server_row_id;
-        let v = c.get();
-        c.set(v + 1);
-        v
-    })
+fn next_id_in(st: &HostState) -> u64 {
+    let c = &st.next_server_row_id;
+    let v = c.get();
+    c.set(v + 1);
+    v
 }
 
-fn with_callbacks<T>(f: impl FnOnce(&mut HashMap<u64, JsValue>) -> T) -> T {
-    crate::host::with_host_ref_or_init(|h| f(&mut h.server_rows_callbacks.borrow_mut()))
+fn with_callbacks_in<T>(st: &HostState, f: impl FnOnce(&mut HashMap<u64, JsValue>) -> T) -> T {
+    f(&mut st.server_rows_callbacks.borrow_mut())
 }
 
 /// `helix.server.rows(cb)`：注册一次性回调并请求当前行数据；返回 request id。
 pub(crate) fn js_server_rows(
     _this: &JsValue,
     args: &[JsValue],
-    _context: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     // B1:行数据会探测已装工具的版本(`<bin> --version` 起子进程)⇒ 同一能力。
     let cb = args.first().cloned().unwrap_or(JsValue::undefined());
@@ -42,17 +40,16 @@ pub(crate) fn js_server_rows(
             "helix.server.rows: callback function required",
         ));
     }
-    let id = next_id();
-    crate::permissions::bind_callback(crate::permissions::CbKey::server_rows(id));
-    with_callbacks(|m| {
+    let st = crate::host::host_state(ctx);
+    let id = next_id_in(st);
+    crate::permissions::bind_callback(
+        crate::host::host_state(ctx),
+        crate::permissions::CbKey::server_rows(id),
+    );
+    with_callbacks_in(st, |m| {
         m.insert(id, cb);
     });
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ServerListRows(ServerListRowsReq { id }));
+    crate::state::push_ui_request_in(st, UiRequest::ServerListRows(ServerListRowsReq { id }));
     Ok(JsValue::from(id))
 }
 
@@ -160,11 +157,10 @@ fn row_to_js(row: &ServerRow, engine: &mut Context) -> Result<JsValue> {
     Ok(JsValue::from(item))
 }
 
-/// term 侧回投行数据(主线程 apply 阶段调用):查回调 → 构造行数组 → 调 cb → 移除回调。
-pub fn deliver(id: u64, rows: Vec<ServerRow>) -> Result<()> {
-    crate::init();
-    with_engine(|engine| -> Result<()> {
-        let cb = with_callbacks(|m| m.get(&id).cloned());
+/// 显式会话版本：term 侧回投行数据。
+pub fn deliver_in(st: &HostState, id: u64, rows: Vec<ServerRow>) -> Result<()> {
+    crate::state::with_engine_in(st, |engine| -> Result<()> {
+        let cb = with_callbacks_in(st, |m| m.get(&id).cloned());
         let Some(cb) = cb else {
             return Ok(());
         };
@@ -179,15 +175,23 @@ pub fn deliver(id: u64, rows: Vec<ServerRow>) -> Result<()> {
                 .map_err(|e| anyhow!("row build: {e}"))?;
         }
         let _: JsValue = crate::permissions::with_callback_owner(
+            st,
             &crate::permissions::CbKey::server_rows(id),
             || func.call(&JsValue::undefined(), &[JsValue::from(arr)], engine),
         )
         .map_err(|e| anyhow!("server rows {id} callback failed: {e}"))?;
-        with_callbacks(|m| {
+        with_callbacks_in(st, |m| {
             m.remove(&id);
         });
         Ok(())
     })
+}
+
+/// term 侧回投行数据(主线程 apply 阶段调用):查回调 → 构造行数组 → 调 cb → 移除回调。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn deliver(id: u64, rows: Vec<ServerRow>) -> Result<()> {
+    crate::host::with_host_ref_or_init(|h| deliver_in(h.state(), id, rows))
 }
 
 #[cfg(test)]

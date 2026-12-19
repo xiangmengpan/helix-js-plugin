@@ -12,7 +12,7 @@ use tokio::sync::mpsc::{channel, Receiver, Sender};
 /// `EditorCompositor` 回调在**主线程**执行（`handle_callback` 由事件循环调用）。
 ///
 /// 第三个参数是 JS 宿主（P4-1 3a）：回调需要发插件事件/写快照时**显式拿**，
-/// 而不是绕 `host::ACTIVE` 的隐式解析。`None` = 本次调用没有宿主（同步泵/测试）。
+/// 而不是依赖隐式全局宿主解析。`None` = 本次调用没有宿主（同步泵/测试）。
 pub type EditorCompositorCallback =
     Box<dyn FnOnce(&mut Editor, &mut Compositor, Option<&mut helix_js::host::JsHost>) + Send>;
 pub type EditorCallback = Box<dyn FnOnce(&mut Editor) + Send>;

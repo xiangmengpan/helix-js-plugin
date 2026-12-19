@@ -20,7 +20,12 @@ async fn plugin_load_failure_yankable() -> anyhow::Result<()> {
             (
                 Some(":yank-error<ret>"),
                 Some(&|app| {
-                    let mut reg = app.editor.registers.read('+', &app.editor).unwrap();
+                    let mut reg = app
+                        .session
+                        .editor
+                        .registers
+                        .read('+', &app.session.editor)
+                        .unwrap();
                     assert!(reg.any(|r| r.contains("plugin-load") && r.contains("bad.js")));
                 }),
             ),

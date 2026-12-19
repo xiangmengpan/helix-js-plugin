@@ -99,11 +99,11 @@ fn fs_read_covers_stat_glob_tree_and_watch() {
         );
     }
     assert!(
-        pending_permissions()
+        pending_permissions(&crate::tests::test_state(),)
             .iter()
             .any(|(p, c)| p == "fs-sib" && c == "fs_read"),
         "应记入待授权:{:?}",
-        pending_permissions()
+        pending_permissions(&crate::tests::test_state(),)
     );
     // ② 声明了 fs_read ⇒ 四个入口都能走到"返回值"这一步(promise / id)
     load_script(&plugin_src("fs_read: true")).unwrap();
@@ -403,7 +403,11 @@ fn async_run_and_spawn() {
     };
     assert!(*code != 0, "killed process should have non-zero exit");
     assert!(
-        crate::permissions::callback_owner(&crate::permissions::CbKey::term(*id)).is_some(),
+        crate::permissions::callback_owner(
+            &crate::tests::test_state(),
+            &crate::permissions::CbKey::term(*id)
+        )
+        .is_some(),
         "spawn 注册时应绑定回调 owner"
     );
     crate::host::with_state_or_init(|st| {
@@ -412,7 +416,11 @@ fn async_run_and_spawn() {
     .unwrap();
     assert!(take_messages()[0].starts_with("killed:"));
     assert!(
-        crate::permissions::callback_owner(&crate::permissions::CbKey::term(*id)).is_none(),
+        crate::permissions::callback_owner(
+            &crate::tests::test_state(),
+            &crate::permissions::CbKey::term(*id)
+        )
+        .is_none(),
         "Exit 后应清理 callback owner，避免长期运行累积"
     );
 

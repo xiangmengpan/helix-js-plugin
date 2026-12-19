@@ -3,67 +3,11 @@
 //! 瞬态覆盖层（弹窗/菜单）不参与布局，仍由 Compositor 的 layers 管理。
 
 use crate::compositor::{Component, Context, Event, EventResult};
-use crate::ui::content::{ContentEntry, ContentId, ContentRegistry};
+use crate::ui::content::{ContentEntry, ContentId, ContentRegistry, ContentRegistryExt};
 use crate::ui::displayable::ContentKind;
 use helix_view::graphics::Rect;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SplitDir {
-    /// 水平切分：左右两列
-    H,
-    /// 垂直切分：上下两行
-    V,
-}
-
-/// 隐藏 pane 在布局树里的原始槽位。
-///
-/// `C-w x` 会把 pane 从树里摘掉（`prune`），如果只保留内容 id，恢复时只能
-/// "在主 pane 旁边新开一个"，原来的左右/上下位置与比例就丢了。这里在 detach
-/// 前记住兄弟节点、方向、side 与父 split 的比例，恢复时按原槽位重建。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HiddenSlot {
-    /// 原父 split 的兄弟节点（叶子或组）。恢复时以它为锚切分。
-    pub sibling: u64,
-    pub dir: SplitDir,
-    /// 隐藏的 pane 原来是 first（左/上）还是 second（右/下）。
-    pub new_first: bool,
-    /// 原父 split 的 ratio（first 占比）。
-    pub ratio: f32,
-    /// 原来是底部 dock 叶（恢复后要重新标记 `dock`）。
-    pub dock: bool,
-}
-
-#[derive(Debug)]
-pub enum LayoutNode {
-    Split {
-        /// 容器（组）id。与叶子共用同一个 id 空间 ⇒ 任何 u64 只可能是二者之一
-        /// （`LayoutTree::node_kind` 判）。有了它，组才能被当成**切分/操作目标**：
-        /// 在组上切一刀，新 pane 就跨满该组的整宽/整高（"地板的 term 横跨左右两个编辑区"）。
-        id: u64,
-        dir: SplitDir,
-        ratio: f32,
-        first: Box<LayoutNode>,
-        second: Box<LayoutNode>,
-    },
-    Leaf {
-        id: u64,
-    },
-}
-
-/// 组 id 的起点：叶子 id 由 `next_id` 从 1 递增分配，调用方还可能显式传 id
-/// （`split_side_ratio(..., new_id)`），所以组**必须**用一段叶子碰不到的号段，
-/// 否则"叶子 1 / 组 1"撞车会让 `find_node` 二义。1<<40 远在叶子增长之外，
-/// 同时仍能精确放进 JS 的 double（< 2^53）。
-pub const GROUP_ID_BASE: u64 = 1 << 40;
-
-/// 一个 id 在树里是什么（不存在的 id → None）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NodeKind {
-    /// 叶子：持有组件（编辑器/终端/面板）
-    Leaf,
-    /// 组（容器节点）：只占区域，不持有组件；可作为切分/equalize/minimize 的目标
-    Group,
-}
+pub use helix_view::layout::{HiddenSlot, LayoutNode, NodeKind, SplitDir, GROUP_ID_BASE};
 
 /// 建一个组节点（省掉每处都写 Box::new）
 fn group(id: u64, dir: SplitDir, ratio: f32, first: LayoutNode, second: LayoutNode) -> LayoutNode {
@@ -76,138 +20,61 @@ fn group(id: u64, dir: SplitDir, ratio: f32, first: LayoutNode, second: LayoutNo
     }
 }
 
-/// 布局树：二分树 + 叶子组件表 + 活动叶子 + 缩放状态。
+/// 布局树：布局几何、pane→content 映射、隐藏槽位与泛型内容表都在 session 层的
+/// `helix_view::layout::LayoutState<Box<dyn Component>>`；term 仅作为组件句柄类型参数。
+#[derive(Default)]
 pub struct LayoutTree {
-    root: LayoutNode,
-    /// pane(leaf) id -> 内容 id。组件本体与元数据都在 `contents`。
-    pane_content: std::collections::HashMap<u64, ContentId>,
-    contents: ContentRegistry,
-    active: u64,
-    next_id: u64,
-    /// 下一个组 id（从 [`GROUP_ID_BASE`] 起；与叶子 id 不共享号段）
-    next_group: u64,
-    /// 缩放中的叶子 id（占满全区，其他叶子隐藏）
-    zoomed: Option<u64>,
-    /// 浮动叶子 id（终端 Floating 模式：不占 split 布局，渲染在视口中央浮窗，最上层）
-    /// 浮动 pane 槽位(阶段②):多窗 + z 序 + 比例几何。
-    /// 旧行为(终端 Floating 模式)= 只有一项、比例居中。
-    floats: Vec<FloatSlot>,
-    /// 堆叠组(阶段②)。key = 锚成员 id(= `members[0]` = 当前显示的那个)。
-    /// 不变量:锚持有槽位且**就是 shown**;循环 = 轮转 `members`;成员必须是**兄弟**
-    /// (否则被排除的成员不会把空间让给锚,轮转会跳位置 —— 见规格 A.7)。
-    stacks: std::collections::HashMap<u64, StackGroup>,
-    /// 最小化的**节点** id（叶子或组）：被最小化的子树不占布局，渲染为底部一条
-    /// 标题横条；可同时有多个（按提交顺序从下往上叠）。
-    minimized: Vec<u64>,
-    /// 最近一次渲染的叶子区域（鼠标命中查询；每帧渲染更新）
-    leaf_rects: std::collections::HashMap<u64, Rect>,
-    /// 最近一次渲染的**组**区域（容器节点的包围盒；`pane.list()` / JS 读）。
-    /// 组不占组件表，所以几何只能这样带出来。
-    group_rects: std::collections::HashMap<u64, Rect>,
-    /// 同上，但只在几何**变化**时置位（Compositor 用它决定要不要刷新 `pane.list()` 快照）
-    rects_dirty: bool,
-    /// 固定叶子 id 集合（fixed：不被模式操作 swap/resize/close/minimize/equalize，可被焦点穿过）
-    fixed: std::collections::HashSet<u64>,
-    /// 底部停靠叶(`register_dock_bottom`)：恒为 root 的直接子叶（V 分屏的下半，占全宽）。
-    dock: Option<u64>,
-    /// rail(侧栏轨道)叶子:恒为 root 的直接子叶(H 分屏边缘侧,占全高)。
-    /// 不参与分裂/换位/最小化/放大等窗口操作;窗口操作只发生在 main 子树。
-    rail: Option<u64>,
-    /// 被 `C-w x` 隐藏的 pane 原槽位（按内容 id）。
-    hidden_slots: std::collections::HashMap<ContentId, HiddenSlot>,
-    /// 另一个 workspace（当前不在本树里）的 BufferLeaf view。
-    ///
-    /// 双布局树时两棵树共享 `editor.tree`：非 active 树的 BufferLeaf view 仍存在，
-    /// 必须算进 `claimed_view_ids`，否则主 EditorView 会把它们一起画出来。
-    external_claimed: Vec<helix_view::ViewId>,
+    state: helix_view::layout::LayoutState<Box<dyn Component>>,
 }
 
-/// 堆叠组(阶段②)。
-///
-/// 不变量:`members[0]` 是**锚** —— 它持有树里的槽位,且它就是当前显示的那个;
-/// `members[1..]` 被排除出布局(它们的位置空间由锚吸收),但它们**仍各自持有树位置**,
-/// 所以解散/关闭时不需要重定键、也不会产生孤儿组件。
-///
-/// **成员必须是兄弟**(同一父 Split 的两个子):只有这样,排除一个才会让另一个占满
-/// 同一块区域,循环时 rect 不变 —— 零映射的前提(规格 A.7)。
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct StackGroup {
-    pub members: Vec<u64>,
-}
-
-impl StackGroup {
-    pub fn anchor(&self) -> Option<u64> {
-        self.members.first().copied()
+impl std::ops::Deref for LayoutTree {
+    type Target = helix_view::layout::LayoutState<Box<dyn Component>>;
+    fn deref(&self) -> &Self::Target {
+        &self.state
     }
 }
 
-/// 浮动 pane 槽位(阶段②)。
-///
-/// 几何用**视口比例**(0..1)而不是绝对格:窗口改尺寸时浮窗跟着缩放,
-/// 不会跑到视口外。旧行为(单个居中浮窗)= `x:0.2, y:0.15, w:0.6, h:0.7`
-/// (与 `float_rect` 的 60%×70% 居中一致)。
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct FloatSlot {
-    pub id: u64,
-    /// 左上角比例(相对视口)
-    pub x: f32,
-    pub y: f32,
-    /// 宽高比例(相对视口)
-    pub w: f32,
-    pub h: f32,
-    /// z 序:大者在上(渲染与事件路由都按降序)
-    pub z: i32,
-    /// pinned:置顶(上层语义,渲染只看 z)
-    pub pinned: bool,
-}
-
-impl FloatSlot {
-    /// 默认居中槽位(60%×70%,带旧实现的 40×10 最小尺寸)
-    pub fn centered(id: u64) -> Self {
-        Self {
-            id,
-            x: 0.2,
-            y: 0.15,
-            w: 0.6,
-            h: 0.7,
-            z: 0,
-            pinned: false,
-        }
-    }
-
-    /// 比例 → 实际矩形(与旧 `float_rect` 的尺寸约束一致:宽 ≥40、高 ≥10,不越视口)
-    pub fn rect_of(&self, area: Rect) -> Rect {
-        let max_w = area.width.max(1);
-        let max_h = area.height.max(1);
-        let w = ((area.width as f32 * self.w).round() as u16).clamp(40.min(max_w), max_w);
-        let h = ((area.height as f32 * self.h).round() as u16).clamp(10.min(max_h), max_h);
-        let x = (area.x as f32 + area.width as f32 * self.x).round() as i32;
-        let y = (area.y as f32 + area.height as f32 * self.y).round() as i32;
-        // 夹进视口(改尺寸/移动后不会跑出去)
-        let x = x.clamp(area.x as i32, (area.x + max_w).saturating_sub(w) as i32) as u16;
-        let y = y.clamp(area.y as i32, (area.y + max_h).saturating_sub(h) as i32) as u16;
-        Rect::new(x, y, w, h)
+impl std::ops::DerefMut for LayoutTree {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.state
     }
 }
+
+pub use helix_view::scene::{FloatSlot, StackGroup};
 
 /// 叶子布局结果：每个叶子的 id + Rect
 /// skip/minimized = 排除布局空间的叶子 id（float 浮窗 / minimized 横条）：
 /// 其所在子树整体让位，其余叶子占满区域
+#[cfg(test)]
 type LeafRect = (u64, Rect);
 
-/// 节点是否整体让位（不占布局空间）：自身 id 在排除集合里，或子树里所有叶子都排除。
-fn node_excluded(node: &LayoutNode, excluded: &[u64]) -> bool {
+/// LayoutNode → SceneNode（scene 几何算法的适配）。
+fn layout_to_scene_node(node: &LayoutNode) -> helix_view::scene::SceneNode {
+    use helix_view::scene::{SceneNode, SceneSplitDir};
     match node {
-        LayoutNode::Leaf { id } => excluded.contains(id),
+        LayoutNode::Leaf { id } => SceneNode::Leaf { id: *id },
         LayoutNode::Split {
-            id, first, second, ..
-        } => {
-            excluded.contains(id)
-                || (node_excluded(first, excluded) && node_excluded(second, excluded))
-        }
+            id,
+            dir,
+            ratio,
+            first,
+            second,
+        } => SceneNode::Split {
+            id: *id,
+            dir: match dir {
+                SplitDir::H => SceneSplitDir::H,
+                SplitDir::V => SceneSplitDir::V,
+            },
+            ratio: *ratio,
+            first: Box::new(layout_to_scene_node(first)),
+            second: Box::new(layout_to_scene_node(second)),
+        },
     }
 }
 
+/// 兼容旧调用点的几何入口：实际算法在 `helix_view::scene::SceneNode::geometry`
+/// （单一几何实现），这里只做节点适配与结果拷贝。
+#[cfg(test)]
 fn layout_node(
     node: &LayoutNode,
     area: Rect,
@@ -215,107 +82,9 @@ fn layout_node(
     groups: &mut Vec<LeafRect>,
     excluded: &[u64],
 ) {
-    if node_excluded(node, excluded) {
-        return; // 整棵子树让位（浮窗 / 堆叠非锚成员 / 被最小化的叶子或组）
-    }
-    match node {
-        LayoutNode::Leaf { id } => {
-            out.push((*id, area));
-        }
-        LayoutNode::Split {
-            id,
-            dir,
-            ratio,
-            first,
-            second,
-        } => {
-            // 组的矩形 = 它管的那块区域（切分之前），JS/`pane.list()` 读这个
-            groups.push((*id, area));
-            // 一侧整棵让位 → 另一侧占满本区域（否则会留一块空白）
-            let (first_gone, second_gone) = (
-                node_excluded(first, excluded),
-                node_excluded(second, excluded),
-            );
-            match (first_gone, second_gone) {
-                (true, true) => return,
-                (true, false) => return layout_node(second, area, out, groups, excluded),
-                (false, true) => return layout_node(first, area, out, groups, excluded),
-                _ => {}
-            }
-            let ratio = ratio.clamp(0.05, 0.95);
-            match dir {
-                SplitDir::H => {
-                    let w = (area.width as f32 * ratio) as u16;
-                    layout_node(
-                        first,
-                        Rect::new(area.x, area.y, w, area.height),
-                        out,
-                        groups,
-                        excluded,
-                    );
-                    layout_node(
-                        second,
-                        Rect::new(
-                            area.x + w,
-                            area.y,
-                            area.width.saturating_sub(w),
-                            area.height,
-                        ),
-                        out,
-                        groups,
-                        excluded,
-                    );
-                }
-                SplitDir::V => {
-                    let h = (area.height as f32 * ratio) as u16;
-                    layout_node(
-                        first,
-                        Rect::new(area.x, area.y, area.width, h),
-                        out,
-                        groups,
-                        excluded,
-                    );
-                    layout_node(
-                        second,
-                        Rect::new(
-                            area.x,
-                            area.y + h,
-                            area.width,
-                            area.height.saturating_sub(h),
-                        ),
-                        out,
-                        groups,
-                        excluded,
-                    );
-                }
-            }
-        }
-    }
-}
-
-impl Default for LayoutTree {
-    fn default() -> Self {
-        Self {
-            root: LayoutNode::Leaf { id: 0 },
-            pane_content: Default::default(),
-            contents: Default::default(),
-            active: 0,
-            next_id: 1,
-            next_group: GROUP_ID_BASE,
-            zoomed: None,
-            floats: Vec::new(),
-            stacks: std::collections::HashMap::new(),
-            minimized: Vec::new(),
-            fixed: Default::default(),
-            dock: None,
-            rail: None,
-            hidden_slots: Default::default(),
-            external_claimed: Vec::new(),
-            leaf_rects: Default::default(),
-            group_rects: Default::default(),
-            rects_dirty: false,
-        }
-    }
+    let geometry = layout_to_scene_node(node).geometry(area, excluded);
+    out.extend(geometry.leaves);
+    groups.extend(geometry.groups);
 }
 
 impl LayoutTree {
@@ -838,7 +607,7 @@ impl LayoutTree {
     fn attach_content(&mut self, pane: u64, component: Box<dyn Component>) -> ContentId {
         // 同一 pane 重复挂载（set_editor 替换）时先销毁旧内容。
         self.remove_content_of(pane);
-        let id = self.contents.insert(component);
+        let id = self.contents.insert_component(component);
         self.pane_content.insert(pane, id);
         id
     }
@@ -852,7 +621,7 @@ impl LayoutTree {
 
     /// 插入一个尚未挂载的隐藏内容（供 provider/恢复使用）。
     pub fn insert_content(&mut self, component: Box<dyn Component>) -> ContentId {
-        self.contents.insert(component)
+        self.contents.insert_component(component)
     }
 
     /// 只摘掉 pane -> content 映射，保留内容（隐藏）。
@@ -903,7 +672,7 @@ impl LayoutTree {
     /// pane 当前组件。
     pub fn component(&self, pane: u64) -> Option<&dyn Component> {
         let id = *self.pane_content.get(&pane)?;
-        self.contents.component(id)
+        self.contents.component(id).map(|component| &**component)
     }
 
     /// pane 当前组件（可变）。
@@ -1138,8 +907,9 @@ impl LayoutTree {
         // 堆叠：摘掉成员；锚被摘则换 key，剩 1 个则解散（该成员恢复为普通 pane）
         self.stack_remove_member(id);
         // 最小化条目：被关掉的叶子、以及已经空了的组条目都清掉
-        self.minimized
-            .retain(|m| *m != id && find_node(&self.root, *m).is_some());
+        self.state
+            .minimized
+            .retain(|m| *m != id && find_node(&self.state.root, *m).is_some());
         // 几何缓存跟着失效
         self.leaf_rects.remove(&id);
         Some(content)
@@ -1384,7 +1154,6 @@ impl LayoutTree {
         }
     }
 
-    /// 这个 id 在树里是什么（叶子 / 组 / 不存在）。
     /// 交换活动叶所属最近组的切分方向（上游 `transpose_view`）。
     pub fn transpose_active(&mut self) -> bool {
         fn path(node: &LayoutNode, target: u64, out: &mut Vec<u64>) -> bool {
@@ -1420,6 +1189,7 @@ impl LayoutTree {
         true
     }
 
+    /// 这个 id 在树里是什么（叶子 / 组 / 不存在）。
     pub fn node_kind(&self, id: u64) -> Option<NodeKind> {
         match find_node(&self.root, id)? {
             LayoutNode::Leaf { .. } => Some(NodeKind::Leaf),
@@ -1771,27 +1541,37 @@ impl LayoutTree {
         if minimized && (self.fixed.contains(&id) || self.rail == Some(id)) {
             return; // fixed/rail 不可被最小化
         }
-        let root = &self.root;
         if minimized {
             // 祖先已在最小化列表里 → 再最小化它内部没有意义（整棵子树早就让位了）
-            if self.minimized.iter().any(|m| node_contains(root, *m, id)) {
+            if self
+                .state
+                .minimized
+                .iter()
+                .any(|m| node_contains(&self.state.root, *m, id))
+            {
                 return;
             }
             // 已经最小化了它内部的节点 → 换成更外层的这个（避免嵌套条目）
-            self.minimized
+            let root = &self.state.root;
+            self.state
+                .minimized
                 .retain(|m| *m == id || !node_contains(root, id, *m));
-            if !self.minimized.contains(&id) {
-                self.minimized.push(id);
+            if !self.state.minimized.contains(&id) {
+                self.state.minimized.push(id);
             }
             // 焦点/缩放不能停在一个已经被折起来的节点上
-            if node_contains(root, id, self.active) {
-                self.active = 0;
+            if node_contains(&self.state.root, id, self.state.active) {
+                self.state.active = 0;
             }
-            if self.zoomed.is_some_and(|z| node_contains(root, id, z)) {
-                self.zoomed = None;
+            if self
+                .state
+                .zoomed
+                .is_some_and(|z| node_contains(&self.state.root, id, z))
+            {
+                self.state.zoomed = None;
             }
         } else {
-            self.minimized.retain(|m| *m != id);
+            self.state.minimized.retain(|m| *m != id);
         }
     }
 
@@ -1906,37 +1686,109 @@ impl LayoutTree {
         (pos, kind)
     }
 
-    /// 鼠标命中:屏幕坐标 → 叶子 id(基于最近一次渲染的区域;无命中 → None)
+    /// 从当前树的数据构造只读场景快照（几何读取既有 `leaf_rects`/`group_rects`/floats，
+    /// 不另算一套布局）。
+    pub(crate) fn scene_leaves(&self, area: Rect) -> Vec<helix_view::scene::SceneLeaf> {
+        use helix_view::scene::{SceneLeaf, SceneLeafPlace};
+        let floats = self.floats();
+        self.leaf_ids()
+            .into_iter()
+            .map(|id| {
+                let float_slot = floats.iter().find(|f| f.id == id);
+                let place = if float_slot.is_some() {
+                    SceneLeafPlace::Float
+                } else if self.is_rail(id) {
+                    SceneLeafPlace::Rail
+                } else {
+                    SceneLeafPlace::Tiled
+                };
+                let rect = if let Some(slot) = float_slot {
+                    Some(slot.rect_of(area))
+                } else {
+                    self.leaf_rect(id)
+                };
+                let entry = self.content_entry_of(id);
+                let mut scope = None;
+                let mut esc = helix_view::scene::EscBehavior::Default;
+                let mut tab = helix_view::scene::TabBehavior::Default;
+                let view_id = self.view_id_of(id).map(|v| v.as_u64());
+                if let Some(comp) = self.component(id) {
+                    scope = comp.key_scope();
+                    esc = comp.esc_behavior();
+                    tab = comp.tab_behavior();
+                }
+                SceneLeaf {
+                    id,
+                    rect,
+                    kind: self.component_kind_of(id).unwrap_or("").to_string(),
+                    place,
+                    focused: id == self.active(),
+                    fixed: self.is_fixed(id),
+                    pinned: float_slot.is_some_and(|f| f.pinned),
+                    z: float_slot.map(|f| f.z),
+                    view_id,
+                    content_id: self.content_id_of(id).map(|c| c.as_u64()),
+                    content_kind: self.content_kind_of(id).map(|k| k.as_str().to_string()),
+                    title: entry.map(|e| e.title.clone()).unwrap_or_default(),
+                    scope,
+                    stack: self.stack_members(id),
+                    float_frame: float_slot.map(|f| [f.x, f.y, f.w, f.h]),
+                    esc,
+                    tab,
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn scene_groups(&self) -> Vec<helix_view::scene::SceneGroup> {
+        let active = self.active();
+        self.group_ids()
+            .into_iter()
+            .map(|gid| helix_view::scene::SceneGroup {
+                id: gid,
+                rect: self.group_rect(gid),
+                children: self.group_children(gid).unwrap_or_default(),
+                leaves: self.group_leaves(gid),
+                focused: self.node_contains(gid, active),
+            })
+            .collect()
+    }
+
+    pub(crate) fn scene_root(&self) -> helix_view::scene::SceneNode {
+        layout_to_scene_node(&self.root)
+    }
+
+    fn scene_for_hit(&self, area: Rect) -> helix_view::scene::Scene {
+        let leaves = self.scene_leaves(area);
+        let active_leaf = Some(self.active());
+        helix_view::scene::Scene {
+            area,
+            tree: None,
+            leaves,
+            groups: self.scene_groups(),
+            overlays: Vec::new(),
+            minimized: self.minimized_ids().to_vec(),
+            active_leaf,
+            zoomed: self.zoomed,
+            focus: helix_view::scene::FocusPath {
+                leaf: active_leaf,
+                ..Default::default()
+            },
+            modes: helix_view::scene::ModeStack::default(),
+            revision: 0,
+        }
+    }
+
+    /// 鼠标命中:屏幕坐标 → 叶子 id(基于最近一次渲染的区域;无命中 → None)。
+    /// 命中规则统一由 [`helix_view::scene::Scene::leaf_id_at`] 实现。
     pub fn leaf_id_at(&self, x: u16, y: u16) -> Option<u64> {
-        self.leaf_rects
-            .iter()
-            .find(|(_, r)| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
-            .map(|(id, _)| *id)
+        self.scene_for_hit(Rect::new(0, 0, 0, 0)).leaf_id_at(x, y)
     }
 
     /// 鼠标命中 → "这次点击该不该换焦点",是则给出目标叶子 id。
-    ///
-    /// 与 [`Self::leaf_id_at`] 的区别在于它排除两种情况:
-    /// - **浮窗盖住的地方**:点击归浮窗(事件按 z 路由),把焦点送给被盖住的平铺叶子是反直觉的;
-    /// - **zoom 期间**:`leaf_rects` 还是上一帧(未 zoom)的几何,拿它换焦点会把用户
-    ///   甩到一个此刻根本看不见的叶子上。
+    /// 规则统一由 [`helix_view::scene::Scene::focus_target_at`] 实现。
     pub fn focus_target_at(&self, area: Rect, x: u16, y: u16) -> Option<u64> {
-        if let Some(z) = self.zoomed {
-            // 叶子 zoom：屏幕上只有它，点了也不该换焦点（几何是另一套）
-            // 组 zoom：屏幕上就是这棵子树，`leaf_rects` 已经是 zoom 后的几何 ⇒ 可以点
-            return match self.node_kind(z) {
-                Some(NodeKind::Group) => self.leaf_id_at(x, y),
-                _ => None,
-            };
-        }
-        let in_float = self.floats().iter().any(|f| {
-            let r = f.rect_of(area);
-            x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
-        });
-        if in_float {
-            return None;
-        }
-        self.leaf_id_at(x, y)
+        self.scene_for_hit(area).focus_target_at(x, y)
     }
 
     /// 某叶子的**绝对**屏幕矩形(最近一次渲染的几何;未渲染过 → None)。
@@ -2234,143 +2086,256 @@ impl LayoutTree {
         }
     }
 
-    /// 把一批 (叶子, rect) 画出来：堆叠组顶部留 1 行 header；焦点叶子画边框（内容 inset 1）。
-    fn draw_leaves(
+    /// 画面场景：叶子几何来自同一 `Scene`（唯一布局几何算法），不另走一套绘制分支。
+    fn prepare_render_scene(&mut self, area: Rect) -> helix_view::scene::Scene {
+        let zoomed = self.zoomed;
+        let mut focus = if !self.floats.is_empty() || zoomed.is_some() {
+            None
+        } else {
+            Some(self.active)
+        };
+        let mut rail_rect = None;
+        let mut zoom_area = area;
+        if zoomed.is_some() {
+            if let Some((rid, left)) = self.rail_edge() {
+                let share = self.rail_share().clamp(0.05, 0.9);
+                let rail_w = ((area.width as f32) * share) as u16;
+                let rail_w = rail_w.clamp(1, area.width.saturating_sub(1).max(1));
+                let (rr, za) = if left {
+                    (
+                        Rect::new(area.x, area.y, rail_w, area.height),
+                        Rect::new(area.x + rail_w, area.y, area.width - rail_w, area.height),
+                    )
+                } else {
+                    (
+                        Rect::new(area.x + area.width - rail_w, area.y, rail_w, area.height),
+                        Rect::new(area.x, area.y, area.width - rail_w, area.height),
+                    )
+                };
+                rail_rect = Some((rid, rr));
+                zoom_area = za;
+            }
+        }
+        let skip = self.layout_skip_ids();
+        let mut next_groups: std::collections::HashMap<u64, Rect> = Default::default();
+        let mut next_leaves: std::collections::HashMap<u64, Rect> = Default::default();
+        match zoomed.and_then(|id| self.node_kind(id).map(|kind| (id, kind))) {
+            Some((zoomed_id, NodeKind::Leaf)) => {
+                if let Some((rid, rr)) = rail_rect {
+                    next_leaves.insert(rid, rr);
+                }
+                next_leaves.insert(zoomed_id, zoom_area);
+                focus = if self.floats.is_empty() {
+                    Some(zoomed_id)
+                } else {
+                    None
+                };
+            }
+            Some((zoomed_id, NodeKind::Group)) => {
+                if let Some((rid, rr)) = rail_rect {
+                    next_leaves.insert(rid, rr);
+                }
+                if let Some(node) = find_node(&self.root, zoomed_id) {
+                    let geometry = layout_to_scene_node(node).geometry(zoom_area, &skip);
+                    next_leaves.extend(geometry.leaves);
+                    next_groups.extend(geometry.groups);
+                }
+                focus = if self.floats.is_empty() && next_leaves.contains_key(&self.active) {
+                    Some(self.active)
+                } else {
+                    None
+                };
+            }
+            _ => {
+                let geometry = self.scene_root().geometry(area, &skip);
+                next_leaves.extend(geometry.leaves);
+                next_groups.extend(geometry.groups);
+            }
+        }
+        let zoomed_leaf = matches!(
+            zoomed.and_then(|id| self.node_kind(id).map(|kind| (id, kind))),
+            Some((_, NodeKind::Leaf))
+        );
+        let leaves_changed = next_leaves.len() != self.leaf_rects.len()
+            || next_leaves
+                .iter()
+                .any(|(id, rect)| self.leaf_rects.get(id) != Some(rect));
+        let groups_changed = next_groups != self.group_rects;
+        self.leaf_rects = next_leaves;
+        self.group_rects = next_groups;
+        if !zoomed_leaf && (leaves_changed || groups_changed) {
+            self.rects_dirty = true;
+        }
+        let mut scene = self.scene_for_hit(area);
+        scene.tree = Some(self.scene_root());
+        scene.zoomed = zoomed;
+        scene.focus.leaf = focus;
+        scene.active_leaf = focus.or(Some(self.active));
+        for leaf in &mut scene.leaves {
+            leaf.focused = focus == Some(leaf.id);
+        }
+        if zoomed.is_some() {
+            scene.leaves.retain(|l| {
+                l.place != helix_view::scene::SceneLeafPlace::Float && l.rect.is_some()
+            });
+        }
+        scene
+    }
+
+    /// 按 Scene 叶子几何绘制：堆叠组 header、焦点边框、最小化横条、浮窗。
+    fn draw_scene(
         &mut self,
-        rects: Vec<LeafRect>,
+        scene: &helix_view::scene::Scene,
+        surface: &mut tui::buffer::Buffer,
+        cx: &mut Context,
+    ) {
+        let focus = scene.focus.leaf;
+        for leaf in scene
+            .leaves
+            .iter()
+            .filter(|l| l.place != helix_view::scene::SceneLeafPlace::Float)
+        {
+            let Some(rect) = leaf.rect else { continue };
+            self.draw_leaf(leaf.id, rect, focus, surface, cx);
+        }
+        let bar_style = cx.editor.theme.get("ui.popup");
+        for (i, mid) in scene
+            .minimized
+            .iter()
+            .enumerate()
+            .take(if scene.zoomed.is_some() {
+                0
+            } else {
+                usize::MAX
+            })
+        {
+            if find_node(&self.root, *mid).is_none() {
+                continue;
+            }
+            let label = self.node_label(*mid);
+            let y = scene.area.y + scene.area.height.saturating_sub(1 + i as u16);
+            if y < scene.area.y {
+                break;
+            }
+            let text = format!("─ {label} ─");
+            let chars: Vec<char> = text.chars().collect();
+            for x in 0..scene.area.width {
+                let ch = if (x as usize) < chars.len() {
+                    chars[x as usize]
+                } else {
+                    '─'
+                };
+                if let Some(cell) = surface.get_mut(scene.area.x + x, y) {
+                    cell.set_symbol(&ch.to_string());
+                    cell.set_style(bar_style);
+                }
+            }
+        }
+        let mut floats: Vec<_> = scene
+            .leaves
+            .iter()
+            .filter(|l| l.place == helix_view::scene::SceneLeafPlace::Float)
+            .collect();
+        floats.sort_by_key(|l| l.z.unwrap_or(0));
+        for leaf in floats {
+            let Some(outer) = leaf.rect else { continue };
+            if self.component(leaf.id).is_none() {
+                continue;
+            }
+            let inner = Rect::new(
+                outer.x + 1,
+                outer.y + 1,
+                outer.width.saturating_sub(2),
+                outer.height.saturating_sub(2),
+            );
+            let border_style = cx.editor.theme.get("ui.popup");
+            let bg_style = cx.editor.theme.get("ui.background");
+            for y in 0..outer.height {
+                for x in 0..outer.width {
+                    let (ch, style) = if x == 0 && y == 0 {
+                        ('┌', border_style)
+                    } else if x == outer.width - 1 && y == 0 {
+                        ('┐', border_style)
+                    } else if x == 0 && y == outer.height - 1 {
+                        ('└', border_style)
+                    } else if x == outer.width - 1 && y == outer.height - 1 {
+                        ('┘', border_style)
+                    } else if y == 0 || y == outer.height - 1 {
+                        ('─', border_style)
+                    } else if x == 0 || x == outer.width - 1 {
+                        ('│', border_style)
+                    } else {
+                        (' ', bg_style)
+                    };
+                    if let Some(cell) = surface.get_mut(outer.x + x, outer.y + y) {
+                        cell.set_symbol(&ch.to_string());
+                        cell.set_style(style);
+                    }
+                }
+            }
+            self.leaf_content_rects.insert(leaf.id, inner);
+            if let Some(comp) = self.component_mut(leaf.id) {
+                comp.render(inner, surface, cx);
+            }
+        }
+    }
+
+    fn draw_leaf(
+        &mut self,
+        id: u64,
+        rect: Rect,
         focus: Option<u64>,
         surface: &mut tui::buffer::Buffer,
         cx: &mut Context,
     ) {
-        for (id, rect) in rects {
-            // 堆叠:占顶部 1 行作 header(成员列表,▶ 标记当前显示的那个),
-            // 内容画在剩下的区域。锚 = members[0] = 当前显示的那个(A.6 不变量)。
-            let group = self.stacks.get(&id).cloned();
-            let rect = match &group {
-                Some(g) if rect.height >= 3 => {
-                    let names: Vec<String> = g
-                        .members
-                        .iter()
-                        .enumerate()
-                        .map(|(i, m)| {
-                            let kind = self.node_label(*m);
-                            if i == 0 {
-                                format!("▶{kind}")
-                            } else {
-                                kind
-                            }
-                        })
-                        .collect();
-                    let text = format!("▸ {}", names.join("  "));
-                    let style = cx.editor.theme.get("ui.statusline");
-                    let chars: Vec<char> = text.chars().collect();
-                    for x in 0..rect.width {
-                        let ch = chars.get(x as usize).copied().unwrap_or(' ');
-                        if let Some(cell) = surface.get_mut(rect.x + x, rect.y) {
-                            cell.set_symbol(&ch.to_string());
-                            cell.set_style(style);
+        let group = self.stacks.get(&id).cloned();
+        let rect = match &group {
+            Some(g) if rect.height >= 3 => {
+                let names: Vec<String> = g
+                    .members
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        let kind = self.node_label(*m);
+                        if i == 0 {
+                            format!("▶{kind}")
+                        } else {
+                            kind
                         }
+                    })
+                    .collect();
+                let text = format!("▸ {}", names.join("  "));
+                let style = cx.editor.theme.get("ui.statusline");
+                let chars: Vec<char> = text.chars().collect();
+                for x in 0..rect.width {
+                    let ch = chars.get(x as usize).copied().unwrap_or(' ');
+                    if let Some(cell) = surface.get_mut(rect.x + x, rect.y) {
+                        cell.set_symbol(&ch.to_string());
+                        cell.set_style(style);
                     }
-                    Rect::new(rect.x, rect.y + 1, rect.width, rect.height - 1)
                 }
-                _ => rect,
-            };
-            if let Some(comp) = self.component_mut(id) {
-                if focus == Some(id) && rect.width >= 4 && rect.height >= 4 {
-                    let inner = Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2);
-                    comp.render(inner, surface, cx);
-                    draw_focus_border(rect, surface, &cx.editor.theme);
-                } else {
-                    comp.render(rect, surface, cx);
-                }
+                Rect::new(rect.x, rect.y + 1, rect.width, rect.height - 1)
+            }
+            _ => rect,
+        };
+        let focused = focus == Some(id) && rect.width >= 4 && rect.height >= 4;
+        let content_rect = if focused {
+            Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2)
+        } else {
+            rect
+        };
+        if self.component(id).is_some() {
+            self.leaf_content_rects.insert(id, content_rect);
+        }
+        if let Some(comp) = self.component_mut(id) {
+            comp.render(content_rect, surface, cx);
+            if focused {
+                draw_focus_border(rect, surface, &cx.editor.theme);
             }
         }
     }
 
     pub fn render(&mut self, area: Rect, surface: &mut tui::buffer::Buffer, cx: &mut Context) {
-        if let Some(zoomed) = self.zoomed {
-            // zoom 保留 rail:rail 占边缘窄条,zoomed 占其余 main 区
-            let (rail_rect, zoom_area) = match self.rail_edge() {
-                Some((rid, left)) => {
-                    let share = self.rail_share().clamp(0.05, 0.9);
-                    let rail_w = ((area.width as f32) * share) as u16;
-                    let rail_w = rail_w.clamp(1, area.width.saturating_sub(1).max(1));
-                    let (rr, za) = if left {
-                        (
-                            Some(Rect::new(area.x, area.y, rail_w, area.height)),
-                            Rect::new(area.x + rail_w, area.y, area.width - rail_w, area.height),
-                        )
-                    } else {
-                        (
-                            Some(Rect::new(
-                                area.x + area.width - rail_w,
-                                area.y,
-                                rail_w,
-                                area.height,
-                            )),
-                            Rect::new(area.x, area.y, area.width - rail_w, area.height),
-                        )
-                    };
-                    let _ = rid;
-                    (rr, za)
-                }
-                None => (None, area),
-            };
-            if let Some(rr) = rail_rect {
-                if let Some((rid, _)) = self.rail_edge() {
-                    if let Some(comp) = self.component_mut(rid) {
-                        comp.render(rr, surface, cx);
-                    }
-                }
-            }
-            match self.node_kind(zoomed) {
-                // 叶子 zoom：整块区域给它
-                Some(NodeKind::Leaf) => {
-                    self.group_rects.clear();
-                    self.leaf_rects.clear();
-                    self.leaf_rects.insert(zoomed, zoom_area);
-                    let focus = if self.floats.is_empty() {
-                        Some(zoomed)
-                    } else {
-                        None
-                    };
-                    self.draw_leaves(vec![(zoomed, zoom_area)], focus, surface, cx);
-                }
-                // 组 zoom：组内各叶子按原分割铺开占满 zoom 区（其它叶子不出现）
-                Some(NodeKind::Group) => {
-                    let skip = self.layout_skip_ids();
-                    let mut rects = Vec::new();
-                    let mut groups = Vec::new();
-                    if let Some(node) = find_node(&self.root, zoomed) {
-                        layout_node(node, zoom_area, &mut rects, &mut groups, &skip);
-                    }
-                    self.group_rects.clear();
-                    for (id, r) in &groups {
-                        self.group_rects.insert(*id, *r);
-                    }
-                    let changed = rects.len() != self.leaf_rects.len()
-                        || rects
-                            .iter()
-                            .any(|(id, r)| self.leaf_rects.get(id) != Some(r));
-                    self.leaf_rects.clear();
-                    for (id, r) in &rects {
-                        self.leaf_rects.insert(*id, *r);
-                    }
-                    if changed {
-                        self.rects_dirty = true;
-                    }
-                    let focus = if self.floats.is_empty() {
-                        let a = self.active;
-                        rects.iter().any(|(id, _)| *id == a).then_some(a)
-                    } else {
-                        None
-                    };
-                    self.draw_leaves(rects, focus, surface, cx);
-                }
-                None => {}
-            }
-            return;
-        }
         // 叶=窗口:leaf0(EditorView)渲染前告知被 BufferLeaf 认领的 view(渲染整树时排除,防双画)
         {
             let claimed = self.claimed_view_ids();
@@ -2383,99 +2348,9 @@ impl LayoutTree {
                 }
             }
         }
-        let mut rects = Vec::new();
-        let mut groups = Vec::new();
-        // 浮动/最小化节点不占布局空间（其余叶子占满，无 dock 位置留白）
-        let skip = self.layout_skip_ids();
-        layout_node(&self.root, area, &mut rects, &mut groups, &skip);
-        self.group_rects.clear();
-        for (id, r) in &groups {
-            self.group_rects.insert(*id, *r);
-        }
-        // 活动叶子（事件路由目标）：画高亮边框（内容 inset 1 格；浮窗已有自身边框不重复）
-        let focus = if !self.floats.is_empty() || self.zoomed.is_some() {
-            None
-        } else {
-            Some(self.active)
-        };
-        // 几何变化 → 置脏（`pane.list()` 快照由此刷新一次，不靠每帧同步）
-        let changed = rects.len() != self.leaf_rects.len()
-            || rects
-                .iter()
-                .any(|(id, r)| self.leaf_rects.get(id) != Some(r));
-        self.leaf_rects.clear();
-        for (id, rect) in &rects {
-            self.leaf_rects.insert(*id, *rect);
-        }
-        if changed {
-            self.rects_dirty = true;
-        }
-        self.draw_leaves(rects, focus, surface, cx);
-        // 最小化的节点：底部一条标题横条（多条从下往上叠；最上层）
-        let bar_style = cx.editor.theme.get("ui.popup");
-        for (i, mid) in self.minimized.iter().enumerate() {
-            if find_node(&self.root, *mid).is_none() {
-                continue; // 节点已不在树里（关掉了）
-            }
-            let label = self.node_label(*mid);
-            let y = area.y + area.height.saturating_sub(1 + i as u16);
-            if y < area.y {
-                break;
-            }
-            let text = format!("─ {label} ─");
-            let chars: Vec<char> = text.chars().collect();
-            for x in 0..area.width {
-                let ch = if (x as usize) < chars.len() {
-                    chars[x as usize]
-                } else {
-                    '─'
-                };
-                if let Some(cell) = surface.get_mut(area.x + x, y) {
-                    cell.set_symbol(&ch.to_string());
-                    cell.set_style(bar_style);
-                }
-            }
-        }
-        // 浮动 pane(阶段②:多窗,按 z 升序叠画)
-        for slot in self.floats() {
-            let fid = slot.id;
-            if let Some(comp) = self.component_mut(fid) {
-                let outer = slot.rect_of(area);
-                let inner = Rect::new(
-                    outer.x + 1,
-                    outer.y + 1,
-                    outer.width.saturating_sub(2),
-                    outer.height.saturating_sub(2),
-                );
-                // 边框 + 背景（ui.popup 配色）
-                let border_style = cx.editor.theme.get("ui.popup");
-                let bg_style = cx.editor.theme.get("ui.background");
-                for y in 0..outer.height {
-                    for x in 0..outer.width {
-                        let (ch, style) = if x == 0 && y == 0 {
-                            ('┌', border_style)
-                        } else if x == outer.width - 1 && y == 0 {
-                            ('┐', border_style)
-                        } else if x == 0 && y == outer.height - 1 {
-                            ('└', border_style)
-                        } else if x == outer.width - 1 && y == outer.height - 1 {
-                            ('┘', border_style)
-                        } else if y == 0 || y == outer.height - 1 {
-                            ('─', border_style)
-                        } else if x == 0 || x == outer.width - 1 {
-                            ('│', border_style)
-                        } else {
-                            (' ', bg_style)
-                        };
-                        if let Some(cell) = surface.get_mut(outer.x + x, outer.y + y) {
-                            cell.set_symbol(&ch.to_string());
-                            cell.set_style(style);
-                        }
-                    }
-                }
-                comp.render(inner, surface, cx);
-            }
-        }
+        let scene = self.prepare_render_scene(area);
+        self.leaf_content_rects.clear();
+        self.draw_scene(&scene, surface, cx);
     }
 
     /// 事件路由：浮动叶子优先，其次活动叶子；Ignored → 编辑器叶子（id=0）兜底
@@ -2486,6 +2361,12 @@ impl LayoutTree {
             .max_by_key(|f| f.z)
             .map(|f| f.id)
             .unwrap_or_else(|| self.active());
+        let target_area = self
+            .leaf_content_rects
+            .get(&target)
+            .copied()
+            .unwrap_or_default();
+        let editor_area = self.leaf_content_rects.get(&0).copied().unwrap_or_default();
         // rail 焦点态:组件优先消费(浏览键);组件未消费时仅 Esc/plain-l 退出回 main,
         // 其余键(如 : 开命令)照旧穿透编辑器——filetree 等面板按"非模态"设计(未映射键穿透)。
         if target != 0 && self.rail == Some(target) {
@@ -2496,7 +2377,7 @@ impl LayoutTree {
                     && !k.modifiers.contains(helix_view::input::KeyModifiers::CONTROL)
                     && !k.modifiers.contains(helix_view::input::KeyModifiers::ALT));
             if let Some(comp) = self.component_mut(target) {
-                let r = comp.handle_event(event, cx);
+                let r = comp.handle_event_in(event, target_area, cx);
                 if !r.is_ignored() {
                     return r; // 面板已消费:绝不二次分发
                 }
@@ -2506,7 +2387,7 @@ impl LayoutTree {
                 }
                 // 未消费:穿透给编辑器(非模态:冒号命令等),不再次触碰面板
                 if let Some(editor) = self.component_mut(0) {
-                    let re = editor.handle_event(event, cx);
+                    let re = editor.handle_event_in(event, editor_area, cx);
                     return if re.is_ignored() {
                         EventResult::Consumed(None) // rail 上吞掉,不落编辑器编辑键
                     } else {
@@ -2534,14 +2415,14 @@ impl LayoutTree {
             && matches!(event, Event::Key(k) if k.code == helix_view::input::KeyCode::Esc)
             && cx.editor.mode() != helix_view::document::Mode::Insert;
         if let Some(comp) = self.component_mut(target) {
-            match comp.handle_event(event, cx) {
+            match comp.handle_event_in(event, target_area, cx) {
                 EventResult::Ignored(cb) if target != 0 && esc_ignored_by_panel => {
                     EventResult::Ignored(cb)
                 }
                 EventResult::Ignored(cb) if target != 0 => {
                     // 非编辑器叶子忽略 → 交给编辑器
                     if let Some(editor) = self.component_mut(0) {
-                        let r = editor.handle_event(event, cx);
+                        let r = editor.handle_event_in(event, editor_area, cx);
                         return if r.is_ignored() {
                             EventResult::Ignored(cb)
                         } else {
@@ -4098,6 +3979,40 @@ mod group_tests {
         assert!(!tree.resize_share(999, 0.5), "不存在的 id → false");
     }
 
+    #[test]
+    fn transpose_active_toggles_innermost_group_and_rejects_single_leaf() {
+        fn group_dir(tree: &LayoutTree, group_id: u64) -> SplitDir {
+            match find_node(&tree.root, group_id).unwrap() {
+                LayoutNode::Split { dir, .. } => *dir,
+                _ => panic!("expected split group"),
+            }
+        }
+
+        let mut tree = LayoutTree::default();
+        tree.set_editor(term(0));
+        assert!(!tree.transpose_active(), "单个叶子没有组可交换");
+
+        let one = tree.split_side(0, SplitDir::H, false, term(1)).unwrap();
+        let two = tree.split_side(one, SplitDir::V, false, term(2)).unwrap();
+        let groups = tree.group_ids();
+        assert_eq!(groups.len(), 2);
+        let (root_group, nested_group) = (groups[0], groups[1]);
+
+        tree.focus(two);
+        assert!(tree.transpose_active());
+        assert_eq!(group_dir(&tree, nested_group), SplitDir::H);
+        assert_eq!(group_dir(&tree, root_group), SplitDir::H);
+
+        tree.focus(0);
+        assert!(tree.transpose_active());
+        assert_eq!(group_dir(&tree, root_group), SplitDir::V);
+        assert_eq!(group_dir(&tree, nested_group), SplitDir::H);
+
+        tree.focus(two);
+        assert!(tree.transpose_active());
+        assert_eq!(group_dir(&tree, nested_group), SplitDir::V);
+    }
+
     /// 节点查询：kind / children / contains，以及"组 id 不与叶子 id 撞"
     #[test]
     fn node_kind_and_children() {
@@ -4130,6 +4045,162 @@ mod rail_tests {
         let mut tree = LayoutTree::default();
         tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
         tree
+    }
+
+    #[test]
+    fn scene_snapshot_uses_same_geometry_and_scene_hit_rules() {
+        let mut tree = base();
+        let leaf = tree
+            .split_side(
+                0,
+                SplitDir::H,
+                false,
+                Box::new(PluginTerminal::new(1, 1, 80)),
+            )
+            .unwrap();
+        let area = Rect::new(0, 0, 80, 20);
+        tree.leaf_rects.insert(0, Rect::new(0, 0, 40, 20));
+        tree.leaf_rects.insert(leaf, Rect::new(40, 0, 40, 20));
+        let gid = tree.group_ids()[0];
+        tree.group_rects.insert(gid, area);
+        tree.add_float(FloatSlot {
+            id: leaf,
+            x: 0.25,
+            y: 0.25,
+            w: 0.5,
+            h: 0.5,
+            z: 7,
+            pinned: true,
+        });
+        let scene = tree.scene_for_hit(area);
+        assert!(scene.tree.is_none());
+        assert_eq!(
+            scene.leaf(0).and_then(|l| l.rect),
+            Some(Rect::new(0, 0, 40, 20))
+        );
+        let floating = scene.leaf(leaf).expect("float leaf");
+        assert_eq!(floating.place, helix_view::scene::SceneLeafPlace::Float);
+        assert_eq!(
+            floating.rect,
+            Some(
+                FloatSlot {
+                    id: leaf,
+                    x: 0.25,
+                    y: 0.25,
+                    w: 0.5,
+                    h: 0.5,
+                    z: 7,
+                    pinned: true,
+                }
+                .rect_of(area)
+            )
+        );
+        assert!(floating.pinned && floating.z == Some(7));
+        assert_eq!(scene.leaf_id_at(5, 5), Some(0));
+        let float_rect = floating.rect.unwrap();
+        assert_eq!(
+            scene.focus_target_at(float_rect.x + 1, float_rect.y + 1),
+            None,
+            "浮窗覆盖区不改焦点"
+        );
+        assert_eq!(scene.focus_target_at(5, 5), Some(0));
+        assert_eq!(scene.groups.len(), 1);
+        assert_eq!(scene.groups[0].id, gid);
+        assert_eq!(scene.groups[0].leaves, vec![0, leaf]);
+        assert!(
+            matches!(tree.scene_root(), helix_view::scene::SceneNode::Split { id, .. } if id == gid)
+        );
+    }
+
+    #[test]
+    fn render_scene_is_built_from_unique_geometry_for_tiled_and_float_leaves() {
+        let mut tree = base();
+        let leaf = tree
+            .split_side(
+                0,
+                SplitDir::H,
+                false,
+                Box::new(PluginTerminal::new(1, 1, 80)),
+            )
+            .unwrap();
+        let area = Rect::new(0, 0, 80, 20);
+        let scene = tree.prepare_render_scene(area);
+        assert!(scene.tree.is_some());
+        assert_eq!(scene.area, area);
+        assert_eq!(
+            scene.focus.leaf,
+            Some(tree.active()),
+            "普通布局焦点在活动叶子"
+        );
+        assert_eq!(scene.leaf(0).and_then(|l| l.rect), tree.leaf_rect(0));
+        assert_eq!(scene.leaf(leaf).and_then(|l| l.rect), tree.leaf_rect(leaf));
+        assert_eq!(
+            scene.leaf(0).and_then(|l| l.rect).map(|r| r.width),
+            Some(40)
+        );
+
+        tree.add_float(FloatSlot {
+            id: leaf,
+            x: 0.25,
+            y: 0.25,
+            w: 0.5,
+            h: 0.5,
+            z: 3,
+            pinned: false,
+        });
+        let scene = tree.prepare_render_scene(area);
+        assert_eq!(scene.focus.leaf, None, "有浮窗时平铺叶子不画焦点边框");
+        let floating = scene.leaf(leaf).expect("浮动叶子");
+        assert_eq!(floating.place, helix_view::scene::SceneLeafPlace::Float);
+        assert_eq!(floating.z, Some(3));
+        assert_eq!(
+            floating.rect,
+            Some(
+                FloatSlot {
+                    id: leaf,
+                    x: 0.25,
+                    y: 0.25,
+                    w: 0.5,
+                    h: 0.5,
+                    z: 3,
+                    pinned: false,
+                }
+                .rect_of(area)
+            )
+        );
+    }
+
+    #[test]
+    fn zoom_render_scene_excludes_floats_and_focus_follows_zoomed_leaf() {
+        let mut tree = base();
+        let leaf = tree
+            .split_side(
+                0,
+                SplitDir::H,
+                false,
+                Box::new(PluginTerminal::new(2, 2, 80)),
+            )
+            .unwrap();
+        tree.add_float(FloatSlot {
+            id: 0,
+            x: 0.25,
+            y: 0.25,
+            w: 0.5,
+            h: 0.5,
+            z: 1,
+            pinned: false,
+        });
+        tree.zoom(leaf);
+        let area = Rect::new(0, 0, 80, 20);
+        let scene = tree.prepare_render_scene(area);
+        assert_eq!(scene.zoomed, Some(leaf));
+        assert_eq!(scene.focus.leaf, None, "有浮窗时 zoom 叶子也不画焦点边框");
+        assert!(scene
+            .leaves
+            .iter()
+            .all(|l| l.place != helix_view::scene::SceneLeafPlace::Float));
+        assert_eq!(scene.leaf(leaf).and_then(|l| l.rect), Some(area));
+        assert_eq!(scene.leaf(0).and_then(|l| l.rect), None);
     }
 
     #[test]

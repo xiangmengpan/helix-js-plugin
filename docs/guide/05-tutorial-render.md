@@ -63,9 +63,9 @@ pub fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
 计算编辑器区域：
   ├─ 底部留 1 行给命令行/状态消息
   ├─ 若启用 bufferline（多文档时）顶部再留 1 行
-  └─ cx.editor.resize(editor_area)   // 分屏树按新尺寸重排
+  └─ 未认领 view 直接按 LayoutTree 叶子区域赋值 view.area（仅尺寸变化时 ensure_cursor_in_view）
 渲染 bufferline（可选）
-for (view, is_focused) in editor.tree.views() {
+for vid in 未认领 views {
     render_view(editor, doc, view, area, surface, is_focused)   // ← 每个分屏
 }
 渲染 autoinfo（按键候选提示框）

@@ -33,7 +33,7 @@
 
 - **JS 永远只在主线程跑**(boa 的 `Context` 是 `!Send`),所以 JS 侧无并发问题。
 - **耗时操作必须用异步 API**(`run_async` / `spawn` / `*_async`),它们在 worker 线程执行,promise 恢复(`.then`/`.catch`)回到主线程事件循环。
-- **`helix.run`(同步)会阻塞编辑器主线程**——只用于短命令。
+- **`helix.run`(同步)会阻塞编辑器主线程**——仅作为显式同步调试后门保留；新代码/耗时命令优先用 `helix.run_async` / `helix.spawn`（异步效果经 runtime 执行并回灌事件；阶段 5 进程化后进一步收紧或移除）。
 - 弹窗/面板/终端现在是**布局树叶子**(面板和终端会真实收缩编辑器布局,不再只是覆盖层)。
 - 渲染模型:JS `render` 回调每次重绘全量返回内容 → 布局引擎拍平成 `StyledLine`(多 span)→ 脏格 diff 只写变化的格。
 
@@ -85,7 +85,7 @@
 
 ### 插件配置
 
-`helix.define_config(name, {key: {type, default, doc}})`(脚本加载时声明)、`helix.get_config(name)`(默认值 + 用户 `setup.plugins.<name>` 覆盖,只读)、`helix.get_config_docs(name)`(键/类型/默认值/说明,自建设置面板用)。类型只有 `boolean`/`number`/`string`/`enum`/`array`(`array` 可带 `items: "boolean"|"number"|"string"` 逐元素校验,第几项/实际类型会进错误串);写错回退默认值并报错,**拼错的键也报错**(不静默)。
+`helix.define_config(name, {key: {type, default, doc, startup?}})`(脚本加载时声明)、`helix.get_config(name, { withSource? })`(默认值 + 用户 `setup.plugins.<name>` 覆盖,只读;`withSource: true` 时每键返回 `{ value, source }`,source 为 `"default"|"setup"|"runtime"`)、`helix.get_config_docs(name)`(键/类型/默认值/说明/startup,自建设置面板用)、`helix.settings()`(统一设置注册表:编辑器选项 + 插件配置的 schema/默认值/来源/startup,只读)。类型只有 `boolean`/`number`/`string`/`enum`/`array`(`array` 可带 `items: "boolean"|"number"|"string"` 逐元素校验,第几项/实际类型会进错误串);写错回退默认值并报错,**拼错的键也报错**(不静默)。
 
 - 优点:声明式 + 类型校验;插件 load / reload / 懒加载后自动重建(装完插件不会读到 null);用户覆盖走 `init.js` 的 `setup.plugins`（legacy 为 `config.toml`），不用改插件。
 - 局限:只支持标量(无嵌套对象/数组);只读、无写入 API(改了走 `:config-reload`);`setup.plugins`（legacy `[plugins]`）顶层键暂无读取入口。
@@ -103,11 +103,11 @@
 
 ### 进程执行与异步文件系统
 
-`helix.run(cmd)`(同步,**阻塞**)、`helix.run_async(cmd)`(Promise)、`helix.spawn({cmd, pty?, onChunk, onExit})`(流式);`helix.read_dir`(同步)、`read_file_async/write_file_async/mkdir_async/stat_async/glob_async/read_tree`(异步 Promise);
+`helix.run(cmd)`(同步调试后门,**阻塞**；优先异步)、`helix.run_async(cmd)`(Promise)、`helix.spawn({cmd, pty?, onChunk, onExit})`(流式);`helix.read_dir`(同步)、`read_file_async/write_file_async/mkdir_async/stat_async/glob_async/read_tree`(异步 Promise);
 路径数学用 `helix.path_join/path_parent/path_name`(**别自己拼 `/`**:Windows 上是 `\`)
 
 - 优点:异步不阻塞;read_tree 递归+排序+depth;glob `**` 跨目录。
-- 局限:run 阻塞;spawn 无超时;read_dir 同步不递归;read_tree 一次性返回。
+- 局限:run 阻塞(仅显式同步调试后门);spawn 无超时;read_dir 同步不递归;read_tree 一次性返回。
 
 → 详细见 §4.12
 
@@ -1340,7 +1340,10 @@ helix.setup({
 const cfg = helix.get_config("filetree") || {};  // 默认值 + 用户覆盖;未声明 → null
 cfg.show_hidden;                                  // false
 
-const docs = helix.get_config_docs("filetree");   // [{key,type,default,doc}] | null
+const sourced = helix.get_config("filetree", { withSource: true });
+// { show_hidden: { value: false, source: "default" | "setup" | "runtime" } }
+// setup = setup.plugins / legacy config.toml；runtime = :plugin-set / :plugin-toggle
+const docs = helix.get_config_docs("filetree");   // [{key,type,default,doc,startup}] | null
 ```
 
 - 每次调用返回**新对象**:改它不影响缓存,也不影响别的插件。
@@ -1349,7 +1352,8 @@ const docs = helix.get_config_docs("filetree");   // [{key,type,default,doc}] | 
   ⇒ 拿到的是默认值 + 覆盖,不是 `null`。
 - 没有声明过 `define_config` 的名字 → `null`(所以插件里习惯 `|| {}` 兜底)。
 - **只读**:没有写入 API;改配置走编辑 `init.js`（legacy 为 `config.toml`）+ `:config-reload`。
-- `get_config_docs` 是给**自建设置面板/帮助**用的原料(键名 + 类型 + 默认值 + 说明),不是现成的设置 UI。
+- `get_config_docs` 是给**自建设置面板/帮助**用的原料(键名 + 类型 + 默认值 + 说明 + `startup` 标记),不是现成的设置 UI。
+- `helix.settings()` 返回 `editor.*` 与 `plugins.<scope>.<key>` 的统一注册表数组；每项含 `path`、`kind`、`scope`、`key`、`value`、`source`、`startup` 与 `schema`（`type`/`default`/`options`/`items`/`doc`/`startup`）。`source` 与 `get_option`/`get_config` 的 `withSource` 一致。
 
 #### 4. 什么时候重建(装了/换了插件不会读到 null)
 
@@ -1525,11 +1529,14 @@ show_hidden = false            # 普通配置键，照旧
 
 ```js
 helix.get_option("line-number");            // "absolute"
+helix.get_option("line-number", { withSource: true }); // { value: "absolute", source: "defaults" | "config.toml" | "init.js setup" | "runtime" }
 helix.set_option("line-number", "relative"); // 全局；下一帧生效
 helix.set_option("soft-wrap.enable", true);  // 嵌套字段用 .
 ```
 
 - 只支持 `editor.*`（`theme` / `keys` 有各自入口）；`get_option` 读宿主里的 `EditorConfig` JSON 快照。
+- `get_option(path, { withSource: true })` 返回 `{ value, source }`，source 为 `defaults` / `config.toml` / `init.js setup` / `runtime`（`helix.set_option` 写入后标记 runtime）。`:config-explain` 保留更细的 `全局 config.toml` / `受信任 workspace .helix/config.toml` 说明；JS 视图把两者统一为 `config.toml`。
+- `helix.settings()` 的 `editor.*` 条目与 `get_option` 共享值/来源/schema 缓存；`plugins.*` 条目与 `get_config` 共享合并缓存。`startup: true` 表示 schema 声明该设置需在启动期（首帧前/插件注册时）求值，例如 `editor.workspace-trust.*` 与 `statusline.zones`。
 - `set_option` 是**入队**：Application 在命令边界反序列化进 `EditorConfig`（`deny_unknown_fields` 会拒绝拼错/类型不符），然后刷新 editor/terminal。
 - 仅全局，没有 buffer-local 选项；需要按文件类型切换时用局部键位或显式 API（如 `set_readonly`）。
 - `setup.editor` 是启动初值；运行期 `set_option` 覆盖它，重启后回到 setup。
@@ -4076,6 +4083,7 @@ helix.layout.get()                              // {tree, active, zoomed, worksp
 helix.layout.restore(layoutObj)                 // 仅写缓存
 // ── 文档/构建期常见但此前漏记的(本次对账补上)──
 helix.viewport()                                // [宽, 高] 列数/行数(居中/铺满用)
+helix.revision()                                // {session, buffers, windows, folds, layout_folds, diagnostics, panes} 只读修订号
 helix.picker_state()                            // picker 状态摘要(query/命中/总数)
 helix.command_args()                            // 当前键入命令的参数数组(`:layout save dev` → ["save","dev"])
 helix.loaded_plugins()                          // **已加载**插件名数组(与 `:plugin list` 同源)
@@ -4099,7 +4107,8 @@ helix.runtime_path(name)                        // 自带 runtime 内的绝对�
 helix.remove_plugin_file(rel)                   // 删**插件根内**的文件/目录(限域;true=删了,false=本来没有)
 helix.define_config(name, schema)               // 声明配置 schema({key: {type, default, doc}})
 helix.get_config(name)                          // 合并后的配置值(含默认值;未声明 → null)
-helix.get_config_docs(name)                     // [{key, type, default, doc}]
+helix.get_config_docs(name)                     // [{key, type, default, doc, startup}]
+helix.settings()                                // 统一设置注册表：editor.* + plugins.* ({path, kind, scope, key, value, source, startup, schema})
 helix.watch(path, cb) -> id                     // 文件监听(回调收 [{kind, path}])
 helix.unwatch(id)                               // 停止监听
 helix.diagnostics()                             // [{line, message, severity, code, source}] | null(只读快照)

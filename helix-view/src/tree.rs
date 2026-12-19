@@ -1,23 +1,15 @@
-use crate::{graphics::Rect, View, ViewId};
+use crate::{View, ViewId};
 use slotmap::SlotMap;
 
-// the dimensions are recomputed on window resize/tree change.
-//
+/// Pure view ownership tree (focus/traversal/structure). View geometry is owned
+/// by the session `LayoutTree` leaves and assigned to `View.area` at render time.
 #[derive(Debug)]
 pub struct Tree {
     root: ViewId,
     // (container, index inside the container)
     pub focus: ViewId,
     // fullscreen: bool,
-    area: Rect,
-
     nodes: SlotMap<ViewId, Node>,
-    /// register_flat 注册的 view：可遍历/可见性检查可达,但**不参与几何布局**
-    /// (承载它的叶子渲染时各自赋值 view.area)。recalculate 时按此过滤。
-    flat: std::collections::HashSet<ViewId>,
-
-    // used for traversals
-    stack: Vec<(ViewId, Rect)>,
 }
 
 #[derive(Debug)]
@@ -55,19 +47,10 @@ pub enum Layout {
     // could explore stacked/tabbed
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum Direction {
-    Up,
-    Down,
-    Left,
-    Right,
-}
-
 #[derive(Debug)]
 pub struct Container {
     layout: Layout,
     children: Vec<ViewId>,
-    area: Rect,
 }
 
 impl Container {
@@ -75,7 +58,6 @@ impl Container {
         Self {
             layout,
             children: Vec::new(),
-            area: Rect::default(),
         }
     }
 }
@@ -86,8 +68,14 @@ impl Default for Container {
     }
 }
 
+impl Default for Tree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Tree {
-    pub fn new(area: Rect) -> Self {
+    pub fn new() -> Self {
         let root = Node::container(Layout::Vertical);
 
         let mut nodes = SlotMap::with_key();
@@ -100,10 +88,7 @@ impl Tree {
             root,
             focus: root,
             // fullscreen: false,
-            area,
             nodes,
-            stack: Vec::new(),
-            flat: std::collections::HashSet::new(),
         }
     }
 
@@ -139,15 +124,11 @@ impl Tree {
         // focus the new node
         self.focus = node;
 
-        // recalculate all the sizes
-        self.recalculate();
-
         node
     }
 
-    /// 注册一个不参与几何布局的 view：入 arena 并挂到根容器（traverse/可见性
-    /// 检查可达），但**不改变焦点、不 recalculate**——几何由承载它的 LayoutTree
-    /// 叶子在渲染时各自赋值 `view.area`。
+    /// 注册一个不抢焦点的 view：入 arena 并挂到根容器（traverse/可见性检查
+    /// 可达），**不改变焦点**；几何仍由承载它的 LayoutTree 叶子在渲染时赋值。
     pub fn register_flat(&mut self, view: View) -> ViewId {
         let mut node = Node::view(view);
         node.parent = self.root;
@@ -158,7 +139,6 @@ impl Tree {
             _ => unreachable!(),
         };
         root_container.children.push(id);
-        self.flat.insert(id);
         id
     }
 
@@ -229,9 +209,6 @@ impl Tree {
         // focus the new node
         self.focus = node;
 
-        // recalculate all the sizes
-        self.recalculate();
-
         node
     }
 
@@ -269,7 +246,6 @@ impl Tree {
     }
 
     pub fn remove(&mut self, index: ViewId) {
-        self.flat.remove(&index);
         if self.focus == index {
             // focus on something else
             self.focus = self.prev();
@@ -288,7 +264,10 @@ impl Tree {
             self.remove_or_replace(parent, Some(sibling));
         }
 
-        self.recalculate()
+        if self.is_empty() {
+            // There are no more views, so the tree should focus itself again.
+            self.focus = self.root;
+        }
     }
 
     pub fn views(&self) -> impl Iterator<Item = (&View, bool)> {
@@ -365,226 +344,8 @@ impl Tree {
         }
     }
 
-    pub fn resize(&mut self, area: Rect) -> bool {
-        if self.area != area {
-            self.area = area;
-            self.recalculate();
-            return true;
-        }
-        false
-    }
-
-    pub fn recalculate(&mut self) {
-        if self.is_empty() {
-            // There are no more views, so the tree should focus itself again.
-            self.focus = self.root;
-
-            return;
-        }
-
-        // flat(register_flat) view 不参与几何:先快照集合,布局时过滤。
-        let flat = self.flat.clone();
-        self.stack.push((self.root, self.area));
-
-        // take the area
-        // fetch the node
-        // a) node is view, give it whole area
-        // b) node is container, calculate areas for each child and push them on the stack
-
-        while let Some((key, area)) = self.stack.pop() {
-            let node = &mut self.nodes[key];
-
-            match &mut node.content {
-                Content::View(view) => {
-                    // debug!!("setting view area {:?}", area);
-                    view.area = area;
-                } // TODO: call f()
-                Content::Container(container) => {
-                    // debug!!("setting container area {:?}", area);
-                    container.area = area;
-
-                    match container.layout {
-                        Layout::Horizontal => {
-                            let children: Vec<ViewId> = container
-                                .children
-                                .iter()
-                                .copied()
-                                .filter(|c| !flat.contains(c))
-                                .collect();
-                            let len = children.len();
-                            if len == 0 {
-                                continue; // 全是 flat,无几何子项
-                            }
-
-                            let height = area.height / len as u16;
-
-                            let mut child_y = area.y;
-
-                            for (i, child) in children.iter().enumerate() {
-                                let mut area = Rect::new(
-                                    container.area.x,
-                                    child_y,
-                                    container.area.width,
-                                    height,
-                                );
-                                child_y += height;
-
-                                // last child takes the remaining width because we can get uneven
-                                // space from rounding
-                                if i == len - 1 {
-                                    area.height = container.area.y + container.area.height - area.y;
-                                }
-
-                                self.stack.push((*child, area));
-                            }
-                        }
-                        Layout::Vertical => {
-                            let children: Vec<ViewId> = container
-                                .children
-                                .iter()
-                                .copied()
-                                .filter(|c| !flat.contains(c))
-                                .collect();
-                            let len = children.len();
-                            let len_u16 = len as u16;
-                            if len == 0 {
-                                continue; // 全是 flat,无几何子项
-                            }
-
-                            let inner_gap = 1u16;
-                            let total_gap = inner_gap * len_u16.saturating_sub(2);
-
-                            let used_area = area.width.saturating_sub(total_gap);
-                            let width = used_area / len_u16;
-
-                            let mut child_x = area.x;
-
-                            for (i, child) in children.iter().enumerate() {
-                                let mut area = Rect::new(
-                                    child_x,
-                                    container.area.y,
-                                    width,
-                                    container.area.height,
-                                );
-                                child_x += width + inner_gap;
-
-                                // last child takes the remaining width because we can get uneven
-                                // space from rounding
-                                if i == len - 1 {
-                                    area.width = container.area.x + container.area.width - area.x;
-                                }
-
-                                self.stack.push((*child, area));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     pub fn traverse(&self) -> Traverse<'_> {
         Traverse::new(self)
-    }
-
-    // Finds the split in the given direction if it exists
-    pub fn find_split_in_direction(&self, id: ViewId, direction: Direction) -> Option<ViewId> {
-        let parent = self.nodes[id].parent;
-        // Base case, we found the root of the tree
-        if parent == id {
-            return None;
-        }
-        // Parent must always be a container
-        let parent_container = match &self.nodes[parent].content {
-            Content::Container(container) => container,
-            Content::View(_) => unreachable!(),
-        };
-
-        match (direction, parent_container.layout) {
-            (Direction::Up, Layout::Vertical)
-            | (Direction::Left, Layout::Horizontal)
-            | (Direction::Right, Layout::Horizontal)
-            | (Direction::Down, Layout::Vertical) => {
-                // The desired direction of movement is not possible within
-                // the parent container so the search must continue closer to
-                // the root of the split tree.
-                self.find_split_in_direction(parent, direction)
-            }
-            (Direction::Up, Layout::Horizontal)
-            | (Direction::Down, Layout::Horizontal)
-            | (Direction::Left, Layout::Vertical)
-            | (Direction::Right, Layout::Vertical) => {
-                // It's possible to move in the desired direction within
-                // the parent container so an attempt is made to find the
-                // correct child.
-                match self.find_child(id, &parent_container.children, direction) {
-                    // Child is found, search is ended
-                    Some(id) => Some(id),
-                    // A child is not found. This could be because of either two scenarios
-                    // 1. Its not possible to move in the desired direction, and search should end
-                    // 2. A layout like the following with focus at X and desired direction Right
-                    // | _ | x |   |
-                    // | _ _ _ |   |
-                    // | _ _ _ |   |
-                    // The container containing X ends at X so no rightward movement is possible
-                    // however there still exists another view/container to the right that hasn't
-                    // been explored. Thus another search is done here in the parent container
-                    // before concluding it's not possible to move in the desired direction.
-                    None => self.find_split_in_direction(parent, direction),
-                }
-            }
-        }
-    }
-
-    fn find_child(&self, id: ViewId, children: &[ViewId], direction: Direction) -> Option<ViewId> {
-        let mut child_id = match direction {
-            // index wise in the child list the Up and Left represents a -1
-            // thus reversed iterator.
-            Direction::Up | Direction::Left => children
-                .iter()
-                .rev()
-                .skip_while(|i| **i != id)
-                .copied()
-                .nth(1)?,
-            // Down and Right => +1 index wise in the child list
-            Direction::Down | Direction::Right => {
-                children.iter().skip_while(|i| **i != id).copied().nth(1)?
-            }
-        };
-        let (current_x, current_y) = match &self.nodes[self.focus].content {
-            Content::View(current_view) => (current_view.area.left(), current_view.area.top()),
-            Content::Container(_) => unreachable!(),
-        };
-
-        // If the child is a container the search finds the closest container child
-        // visually based on screen location.
-        while let Content::Container(container) = &self.nodes[child_id].content {
-            match (direction, container.layout) {
-                (_, Layout::Vertical) => {
-                    // find closest split based on x because y is irrelevant
-                    // in a vertical container (and already correct based on previous search)
-                    child_id = *container.children.iter().min_by_key(|id| {
-                        let x = match &self.nodes[**id].content {
-                            Content::View(view) => view.area.left(),
-                            Content::Container(container) => container.area.left(),
-                        };
-                        (current_x as i16 - x as i16).abs()
-                    })?;
-                }
-                (_, Layout::Horizontal) => {
-                    // find closest split based on y because x is irrelevant
-                    // in a horizontal container (and already correct based on previous search)
-                    child_id = *container.children.iter().min_by_key(|id| {
-                        let y = match &self.nodes[**id].content {
-                            Content::View(view) => view.area.top(),
-                            Content::Container(container) => container.area.top(),
-                        };
-                        (current_y as i16 - y as i16).abs()
-                    })?;
-                }
-            }
-        }
-        Some(child_id)
     }
 
     pub fn prev(&self) -> ViewId {
@@ -624,92 +385,6 @@ impl Tree {
             let (key, _) = self.traverse().next().unwrap();
             key
         }
-    }
-
-    pub fn transpose(&mut self) {
-        let focus = self.focus;
-        let parent = self.nodes[focus].parent;
-        if let Content::Container(container) = &mut self.nodes[parent].content {
-            container.layout = match container.layout {
-                Layout::Vertical => Layout::Horizontal,
-                Layout::Horizontal => Layout::Vertical,
-            };
-            self.recalculate();
-        }
-    }
-
-    pub fn swap_split_in_direction(&mut self, direction: Direction) -> Option<()> {
-        let focus = self.focus;
-        let target = self.find_split_in_direction(focus, direction)?;
-        let focus_parent = self.nodes[focus].parent;
-        let target_parent = self.nodes[target].parent;
-
-        if focus_parent == target_parent {
-            let parent = focus_parent;
-            let [parent, focus, target] = self.nodes.get_disjoint_mut([parent, focus, target])?;
-            match (&mut parent.content, &mut focus.content, &mut target.content) {
-                (
-                    Content::Container(parent),
-                    Content::View(focus_view),
-                    Content::View(target_view),
-                ) => {
-                    let focus_pos = parent.children.iter().position(|id| focus_view.id == *id)?;
-                    let target_pos = parent
-                        .children
-                        .iter()
-                        .position(|id| target_view.id == *id)?;
-                    // swap node positions so that traversal order is kept
-                    parent.children[focus_pos] = target_view.id;
-                    parent.children[target_pos] = focus_view.id;
-                    // swap area so that views rendered at the correct location
-                    std::mem::swap(&mut focus_view.area, &mut target_view.area);
-
-                    Some(())
-                }
-                _ => unreachable!(),
-            }
-        } else {
-            let [focus_parent, target_parent, focus, target] =
-                self.nodes
-                    .get_disjoint_mut([focus_parent, target_parent, focus, target])?;
-            match (
-                &mut focus_parent.content,
-                &mut target_parent.content,
-                &mut focus.content,
-                &mut target.content,
-            ) {
-                (
-                    Content::Container(focus_parent),
-                    Content::Container(target_parent),
-                    Content::View(focus_view),
-                    Content::View(target_view),
-                ) => {
-                    let focus_pos = focus_parent
-                        .children
-                        .iter()
-                        .position(|id| focus_view.id == *id)?;
-                    let target_pos = target_parent
-                        .children
-                        .iter()
-                        .position(|id| target_view.id == *id)?;
-                    // re-parent target and focus nodes
-                    std::mem::swap(
-                        &mut focus_parent.children[focus_pos],
-                        &mut target_parent.children[target_pos],
-                    );
-                    std::mem::swap(&mut focus.parent, &mut target.parent);
-                    // swap area so that views rendered at the correct location
-                    std::mem::swap(&mut focus_view.area, &mut target_view.area);
-
-                    Some(())
-                }
-                _ => unreachable!(),
-            }
-        }
-    }
-
-    pub fn area(&self) -> Rect {
-        self.area
     }
 }
 
@@ -768,11 +443,12 @@ impl DoubleEndedIterator for Traverse<'_> {
 mod test {
     use super::*;
     use crate::editor::GutterConfig;
+    use crate::graphics::Rect;
     use crate::DocumentId;
 
     #[test]
     fn register_flat_view_is_gettable_traversable_and_keeps_focus() {
-        let mut tree = Tree::new(Rect::new(0, 0, 180, 80));
+        let mut tree = Tree::new();
         let v1 = tree.insert(View::new(DocumentId::default(), GutterConfig::default()));
         let focus_before = tree.focus;
         let v2 = tree.register_flat(View::new(DocumentId::default(), GutterConfig::default()));
@@ -789,266 +465,62 @@ mod test {
     }
 
     #[test]
-    fn register_flat_excluded_from_geometry_layout() {
-        let mut tree = Tree::new(Rect::new(0, 0, 180, 80));
-        let v1 = tree.insert(View::new(DocumentId::default(), GutterConfig::default()));
-        let v2 = tree.register_flat(View::new(DocumentId::default(), GutterConfig::default()));
-        // recalculate 不应把 flat 当成分割:非 flat 的 v1 拿满整个区域
-        tree.resize(Rect::new(0, 0, 180, 80));
-        let area = tree.get(v1).area;
+    fn view_tree_operations_preserve_view_areas_and_structure() {
+        let mut tree = Tree::new();
+        let mut first = View::new(DocumentId::default(), GutterConfig::default());
+        first.area = Rect::new(0, 0, 10, 5);
+        let v1 = tree.insert(first);
+        assert_eq!(tree.focus, v1);
+
+        let mut second = View::new(DocumentId::default(), GutterConfig::default());
+        second.area = Rect::new(10, 0, 10, 5);
+        let v2 = tree.split(second, Layout::Vertical);
+        assert_eq!(tree.focus, v2);
         assert_eq!(
-            area,
-            Rect::new(0, 0, 180, 80),
-            "非 flat view 拿满区域: {area:?}"
+            tree.traverse().map(|(id, _)| id).collect::<Vec<_>>(),
+            vec![v1, v2]
         );
-        // flat 的 v2 区域不被几何赋值(保持默认/由叶子渲染赋值)
-        let area2 = tree.get(v2).area;
-        assert_eq!(
-            area2,
-            Rect::default(),
-            "flat view 不参与几何布局: {area2:?}"
-        );
-        // remove 后不再 flat 成员(遍历不可见)
+        assert_eq!(tree.get(v1).area, Rect::new(0, 0, 10, 5));
+        assert_eq!(tree.get(v2).area, Rect::new(10, 0, 10, 5));
+
         tree.remove(v2);
-        assert!(!tree.traverse().any(|(id, _)| id == v2), "移除后不可见");
+        assert!(!tree.contains(v2));
+        assert_eq!(tree.focus, v1);
+        assert_eq!(
+            tree.traverse().map(|(id, _)| id).collect::<Vec<_>>(),
+            vec![v1]
+        );
+
         tree.remove(v1);
+        assert!(tree.is_empty());
+        assert_eq!(tree.focus, tree.root, "空树焦点回到根");
     }
 
     #[test]
-    fn find_split_in_direction() {
-        let mut tree = Tree::new(Rect {
-            x: 0,
-            y: 0,
-            width: 180,
-            height: 80,
-        });
-        let mut view = View::new(DocumentId::default(), GutterConfig::default());
-        view.area = Rect::new(0, 0, 180, 80);
-        tree.insert(view);
-
-        let l0 = tree.focus;
-        let view = View::new(DocumentId::default(), GutterConfig::default());
-        tree.split(view, Layout::Vertical);
-        let r0 = tree.focus;
-
-        tree.focus = l0;
-        let view = View::new(DocumentId::default(), GutterConfig::default());
-        tree.split(view, Layout::Horizontal);
-        let l1 = tree.focus;
-
-        tree.focus = l0;
-        let view = View::new(DocumentId::default(), GutterConfig::default());
-        tree.split(view, Layout::Vertical);
-
-        // Tree in test
-        // | L0  | L2 |    |
-        // |    L1    | R0 |
-        let l2 = tree.focus;
-        assert_eq!(Some(l0), tree.find_split_in_direction(l2, Direction::Left));
-        assert_eq!(Some(l1), tree.find_split_in_direction(l2, Direction::Down));
-        assert_eq!(Some(r0), tree.find_split_in_direction(l2, Direction::Right));
-        assert_eq!(None, tree.find_split_in_direction(l2, Direction::Up));
-
-        tree.focus = l1;
-        assert_eq!(None, tree.find_split_in_direction(l1, Direction::Left));
-        assert_eq!(None, tree.find_split_in_direction(l1, Direction::Down));
-        assert_eq!(Some(r0), tree.find_split_in_direction(l1, Direction::Right));
-        assert_eq!(Some(l0), tree.find_split_in_direction(l1, Direction::Up));
-
-        tree.focus = l0;
-        assert_eq!(None, tree.find_split_in_direction(l0, Direction::Left));
-        assert_eq!(Some(l1), tree.find_split_in_direction(l0, Direction::Down));
-        assert_eq!(Some(l2), tree.find_split_in_direction(l0, Direction::Right));
-        assert_eq!(None, tree.find_split_in_direction(l0, Direction::Up));
-
-        tree.focus = r0;
-        assert_eq!(Some(l2), tree.find_split_in_direction(r0, Direction::Left));
-        assert_eq!(None, tree.find_split_in_direction(r0, Direction::Down));
-        assert_eq!(None, tree.find_split_in_direction(r0, Direction::Right));
-        assert_eq!(None, tree.find_split_in_direction(r0, Direction::Up));
-    }
-
-    #[test]
-    fn swap_split_in_direction() {
-        let mut tree = Tree::new(Rect {
-            x: 0,
-            y: 0,
-            width: 180,
-            height: 80,
-        });
-
-        let doc_l0 = DocumentId::default();
-        let mut view = View::new(doc_l0, GutterConfig::default());
-        view.area = Rect::new(0, 0, 180, 80);
-        tree.insert(view);
-
-        let l0 = tree.focus;
-
-        let doc_r0 = DocumentId::default();
-        let view = View::new(doc_r0, GutterConfig::default());
-        tree.split(view, Layout::Vertical);
-        let r0 = tree.focus;
-
-        tree.focus = l0;
-
-        let doc_l1 = DocumentId::default();
-        let view = View::new(doc_l1, GutterConfig::default());
-        tree.split(view, Layout::Horizontal);
-        let l1 = tree.focus;
-
-        tree.focus = l0;
-
-        let doc_l2 = DocumentId::default();
-        let view = View::new(doc_l2, GutterConfig::default());
-        tree.split(view, Layout::Vertical);
-        let l2 = tree.focus;
-
-        // Views in test
-        // | L0  | L2 |    |
-        // |    L1    | R0 |
-
-        // Document IDs in test
-        // | l0  | l2 |    |
-        // |    l1    | r0 |
-
-        fn doc_id(tree: &Tree, view_id: ViewId) -> Option<DocumentId> {
-            if let Content::View(view) = &tree.nodes[view_id].content {
-                Some(view.doc)
-            } else {
-                None
-            }
-        }
-
-        tree.focus = l0;
-        // `*` marks the view in focus from view table (here L0)
-        // | l0*  | l2 |    |
-        // |    l1     | r0 |
-        tree.swap_split_in_direction(Direction::Down);
-        // | l1   | l2 |    |
-        // |    l0*    | r0 |
-        assert_eq!(tree.focus, l0);
-        assert_eq!(doc_id(&tree, l0), Some(doc_l1));
-        assert_eq!(doc_id(&tree, l1), Some(doc_l0));
-        assert_eq!(doc_id(&tree, l2), Some(doc_l2));
-        assert_eq!(doc_id(&tree, r0), Some(doc_r0));
-
-        tree.swap_split_in_direction(Direction::Right);
-
-        // | l1  | l2 |     |
-        // |    r0    | l0* |
-        assert_eq!(tree.focus, l0);
-        assert_eq!(doc_id(&tree, l0), Some(doc_l1));
-        assert_eq!(doc_id(&tree, l1), Some(doc_r0));
-        assert_eq!(doc_id(&tree, l2), Some(doc_l2));
-        assert_eq!(doc_id(&tree, r0), Some(doc_l0));
-
-        // cannot swap, nothing changes
-        tree.swap_split_in_direction(Direction::Up);
-        // | l1  | l2 |     |
-        // |    r0    | l0* |
-        assert_eq!(tree.focus, l0);
-        assert_eq!(doc_id(&tree, l0), Some(doc_l1));
-        assert_eq!(doc_id(&tree, l1), Some(doc_r0));
-        assert_eq!(doc_id(&tree, l2), Some(doc_l2));
-        assert_eq!(doc_id(&tree, r0), Some(doc_l0));
-
-        // cannot swap, nothing changes
-        tree.swap_split_in_direction(Direction::Down);
-        // | l1  | l2 |     |
-        // |    r0    | l0* |
-        assert_eq!(tree.focus, l0);
-        assert_eq!(doc_id(&tree, l0), Some(doc_l1));
-        assert_eq!(doc_id(&tree, l1), Some(doc_r0));
-        assert_eq!(doc_id(&tree, l2), Some(doc_l2));
-        assert_eq!(doc_id(&tree, r0), Some(doc_l0));
-
-        tree.focus = l2;
-        // | l1  | l2* |    |
-        // |    r0     | l0 |
-
-        tree.swap_split_in_direction(Direction::Down);
-        // | l1  | r0  |    |
-        // |    l2*    | l0 |
-        assert_eq!(tree.focus, l2);
-        assert_eq!(doc_id(&tree, l0), Some(doc_l1));
-        assert_eq!(doc_id(&tree, l1), Some(doc_l2));
-        assert_eq!(doc_id(&tree, l2), Some(doc_r0));
-        assert_eq!(doc_id(&tree, r0), Some(doc_l0));
-
-        tree.swap_split_in_direction(Direction::Up);
-        // | l2* | r0 |    |
-        // |    l1    | l0 |
-        assert_eq!(tree.focus, l2);
-        assert_eq!(doc_id(&tree, l0), Some(doc_l2));
-        assert_eq!(doc_id(&tree, l1), Some(doc_l1));
-        assert_eq!(doc_id(&tree, l2), Some(doc_r0));
-        assert_eq!(doc_id(&tree, r0), Some(doc_l0));
-    }
-
-    #[test]
-    fn all_vertical_views_have_same_width() {
-        let tree_area_width = 180;
-        let mut tree = Tree::new(Rect {
-            x: 0,
-            y: 0,
-            width: tree_area_width,
-            height: 80,
-        });
-        let mut view = View::new(DocumentId::default(), GutterConfig::default());
-        view.area = Rect::new(0, 0, 180, 80);
-        tree.insert(view);
-
-        let view = View::new(DocumentId::default(), GutterConfig::default());
-        tree.split(view, Layout::Vertical);
-
-        let view = View::new(DocumentId::default(), GutterConfig::default());
-        tree.split(view, Layout::Horizontal);
-
-        tree.remove(tree.focus);
-
-        let view = View::new(DocumentId::default(), GutterConfig::default());
-        tree.split(view, Layout::Vertical);
-
-        // Make sure that we only have one level in the tree.
-        assert_eq!(3, tree.views().count());
-        assert_eq!(
-            vec![
-                tree_area_width / 3 - 1, // gap here
-                tree_area_width / 3 - 1, // gap here
-                tree_area_width / 3
-            ],
-            tree.views()
-                .map(|(view, _)| view.area.width)
-                .collect::<Vec<_>>()
+    fn cross_layout_split_collapses_container_on_remove() {
+        let mut tree = Tree::new();
+        let v1 = tree.insert(View::new(DocumentId::default(), GutterConfig::default()));
+        let v2 = tree.split(
+            View::new(DocumentId::default(), GutterConfig::default()),
+            Layout::Vertical,
         );
-    }
-
-    #[test]
-    fn vsplit_gap_rounding() {
-        let (tree_area_width, tree_area_height) = (80, 24);
-        let mut tree = Tree::new(Rect {
-            x: 0,
-            y: 0,
-            width: tree_area_width,
-            height: tree_area_height,
-        });
-        let mut view = View::new(DocumentId::default(), GutterConfig::default());
-        view.area = Rect::new(0, 0, tree_area_width, tree_area_height);
-        tree.insert(view);
-
-        for _ in 0..9 {
-            let view = View::new(DocumentId::default(), GutterConfig::default());
-            tree.split(view, Layout::Vertical);
-        }
-
-        assert_eq!(10, tree.views().count());
-        assert_eq!(
-            std::iter::repeat_n(7, 9)
-                .chain(Some(8)) // Rounding in `recalculate`.
-                .collect::<Vec<_>>(),
-            tree.views()
-                .map(|(view, _)| view.area.width)
-                .collect::<Vec<_>>()
+        let v3 = tree.split(
+            View::new(DocumentId::default(), GutterConfig::default()),
+            Layout::Horizontal,
         );
+        assert_eq!(tree.focus, v3);
+        assert_eq!(
+            tree.traverse().map(|(id, _)| id).collect::<Vec<_>>(),
+            vec![v1, v2, v3]
+        );
+
+        // 跨 layout 分裂出的容器在只剩单子时合并回上层。
+        tree.remove(v3);
+        assert_eq!(tree.focus, v2);
+        assert_eq!(
+            tree.traverse().map(|(id, _)| id).collect::<Vec<_>>(),
+            vec![v1, v2]
+        );
+        assert_eq!(tree.focus, v2);
     }
 }

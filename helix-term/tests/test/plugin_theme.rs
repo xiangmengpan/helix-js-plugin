@@ -107,7 +107,7 @@ async fn plugin_theme_set_and_reset_over_inheriting_theme() -> anyhow::Result<()
 
     // 切到含 inherits 的主题：Validate 分支应用并重捕获基准（v10-② #4）
     pump(&mut app, ":theme ashokai_brahn<ret>").await?;
-    assert_eq!(app.editor.theme.name(), "ashokai_brahn");
+    assert_eq!(app.session.editor.theme.name(), "ashokai_brahn");
 
     pump(
         &mut app,
@@ -118,12 +118,12 @@ async fn plugin_theme_set_and_reset_over_inheriting_theme() -> anyhow::Result<()
     // 断言 1：set_theme 覆盖生效 + 父主题样式保留（v10-② #1/#2）
     pump(&mut app, ":theme_set<ret>").await?;
     assert_eq!(
-        app.editor.theme.get("ui.popup").fg,
+        app.session.editor.theme.get("ui.popup").fg,
         Some(Color::Rgb(255, 0, 170)),
         "override must win after set_theme"
     );
     assert_eq!(
-        app.editor.theme.get("ui.background").bg,
+        app.session.editor.theme.get("ui.background").bg,
         expected_bg_bg,
         "parent (inherited) style must survive the override merge"
     );
@@ -131,7 +131,7 @@ async fn plugin_theme_set_and_reset_over_inheriting_theme() -> anyhow::Result<()
     // 断言 2：reset_theme 还原到继承解析后的基准
     pump(&mut app, ":theme_reset<ret>").await?;
     assert_eq!(
-        app.editor.theme.get("ui.popup").fg,
+        app.session.editor.theme.get("ui.popup").fg,
         expected_popup_fg,
         "reset must restore the inherits-resolved base style"
     );
@@ -180,7 +180,7 @@ async fn plugin_theme_js_apis() -> anyhow::Result<()> {
 
     // 对象覆盖：fg + bg + modifiers 全部生效
     pump(&mut app, ":t_style<ret>").await?;
-    let sel = app.editor.theme.get("ui.selection");
+    let sel = app.session.editor.theme.get("ui.selection");
     assert_eq!(sel.fg, Some(Color::Rgb(0x11, 0x11, 0x11)), "fg override");
     assert_eq!(sel.bg, Some(Color::Rgb(0xff, 0, 0)), "bg override");
     assert!(
@@ -192,7 +192,7 @@ async fn plugin_theme_js_apis() -> anyhow::Result<()> {
     // get_style 查询（走 helix-term 快照回调）。快照是进程级静态，并行测试的 app 启动
     // 会覆盖它——这里只断言"能返回结构"（样式值的精确性由上方 editor.theme 断言保证）
     pump(&mut app, ":t_query<ret>").await?;
-    let (status, _) = app.editor.get_status().expect("status");
+    let (status, _) = app.session.editor.get_status().expect("status");
     assert!(
         status.contains("style=") && status.contains("|"),
         "get_style 应返回 fg|bg|modifiers 结构: {status}"
@@ -200,7 +200,7 @@ async fn plugin_theme_js_apis() -> anyhow::Result<()> {
 
     // theme_info：主题列表非空（当前主题名可能被并行 app 覆盖，不断言具体名）
     pump(&mut app, ":t_info<ret>").await?;
-    let (status, _) = app.editor.get_status().expect("status");
+    let (status, _) = app.session.editor.get_status().expect("status");
     let n = status.trim_start_matches("info=").split('|').nth(1);
     assert!(
         n.map(|s| !s.is_empty() && s != "0").unwrap_or(false),
@@ -210,26 +210,26 @@ async fn plugin_theme_js_apis() -> anyhow::Result<()> {
     // set_theme_name：切基准主题 + 清覆盖（t_style 的 ui.selection 覆盖应消失）
     pump(&mut app, ":t_switch<ret>").await?;
     assert_eq!(
-        app.editor.theme.name(),
+        app.session.editor.theme.name(),
         "base16_default",
         "set_theme_name 切换"
     );
     assert_ne!(
-        app.editor.theme.get("ui.selection").fg,
+        app.session.editor.theme.get("ui.selection").fg,
         Some(Color::Rgb(0x11, 0x11, 0x11)),
         "切换后旧覆盖已清"
     );
 
     // theme-change 事件：再次 set_theme 触发
     pump(&mut app, ":t_again<ret>").await?;
-    let (status, _) = app.editor.get_status().expect("status");
+    let (status, _) = app.session.editor.get_status().expect("status");
     assert!(
         status.contains("theme-changed"),
         "theme-change event: {status}"
     );
     // 事件后覆盖已应用
     assert_eq!(
-        app.editor.theme.get("ui.selection").fg,
+        app.session.editor.theme.get("ui.selection").fg,
         Some(Color::Rgb(0x22, 0x22, 0x22)),
         "事件后的 set_theme 生效"
     );

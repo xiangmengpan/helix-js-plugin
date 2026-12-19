@@ -80,57 +80,102 @@ pub fn layers_with_terminal_and_plugin(
     terminal_insert: bool,
     plugin_scope: Option<&str>,
 ) -> Vec<Layer> {
-    let mut out = Vec::new();
-    push_layers(&mut out, pane, debug_paused, terminal_insert, plugin_scope);
-    out
+    mode_stack(pane, debug_paused, terminal_insert, plugin_scope)
+        .layers
+        .into_iter()
+        .map(|m| {
+            use helix_view::scene::{ModeLayerKind as K, ModeSwallow as S};
+            let kind = match m.kind {
+                K::Transient => LayerKind::Transient,
+                K::DebugPaused => LayerKind::DebugPaused,
+                K::Pane => LayerKind::Pane(pane),
+                K::TerminalInput => LayerKind::TerminalInput,
+                K::Plugin => LayerKind::Plugin,
+                K::Editing => LayerKind::Editing,
+            };
+            let badge: &'static str = match m.kind {
+                K::Editing => "",
+                K::TerminalInput => "TERM",
+                K::DebugPaused => "DEBUG",
+                K::Pane => {
+                    if m.badge == "LOCKED" {
+                        "LOCKED"
+                    } else {
+                        "PANE"
+                    }
+                }
+                K::Plugin => plugin_badge(m.scope.as_deref().unwrap_or("")),
+                K::Transient => "",
+            };
+            Layer {
+                kind,
+                badge,
+                swallow: match m.swallow {
+                    S::Consume => Swallow::Consume,
+                    S::Pass => Swallow::Pass,
+                },
+            }
+        })
+        .collect()
 }
 
-fn push_layers(
-    out: &mut Vec<Layer>,
+/// 从当前会话状态派生统一模式栈（`Scene::modes` 与 `layers()` 的单一来源）。
+pub fn mode_stack(
     pane: PaneMode,
     debug_paused: bool,
     terminal_insert: bool,
     plugin_scope: Option<&str>,
-) {
+) -> helix_view::scene::ModeStack {
+    use helix_view::scene::{ModeLayer, ModeLayerKind as K, ModeStack, ModeSwallow as S};
+    let mut layers = Vec::new();
     if terminal_insert {
-        out.push(Layer {
-            kind: LayerKind::TerminalInput,
-            badge: "TERM",
-            swallow: Swallow::Pass,
+        layers.push(ModeLayer {
+            kind: K::TerminalInput,
+            label: "TERM".into(),
+            badge: "TERM".into(),
+            swallow: S::Pass,
+            scope: None,
         });
     }
     if let Some(scope) = plugin_scope {
-        // 徽标 = 作用域名大写（`filetree` → `FILETREE`）；静态字符串没法带，用 leak 池
-        out.push(Layer {
-            kind: LayerKind::Plugin,
-            badge: plugin_badge(scope),
-            swallow: Swallow::Consume,
+        layers.push(ModeLayer {
+            kind: K::Plugin,
+            label: scope.to_string(),
+            badge: scope.to_uppercase(),
+            swallow: S::Consume,
+            scope: Some(scope.to_string()),
         });
     }
     if debug_paused {
-        out.push(Layer {
-            kind: LayerKind::DebugPaused,
-            badge: "DEBUG",
-            swallow: Swallow::Pass,
+        layers.push(ModeLayer {
+            kind: K::DebugPaused,
+            label: "DEBUG".into(),
+            badge: "DEBUG".into(),
+            swallow: S::Pass,
+            scope: None,
         });
     }
     if pane != PaneMode::Normal {
-        out.push(Layer {
-            kind: LayerKind::Pane(pane),
-            badge: pane_badge(pane),
-            // Locked 的语义就是"除 C-g 外全部放行"
+        layers.push(ModeLayer {
+            kind: K::Pane,
+            label: pane_badge(pane).into(),
+            badge: pane_badge(pane).into(),
             swallow: if pane == PaneMode::Locked {
-                Swallow::Pass
+                S::Pass
             } else {
-                Swallow::Consume
+                S::Consume
             },
+            scope: None,
         });
     }
-    out.push(Layer {
-        kind: LayerKind::Editing,
-        badge: "",
-        swallow: Swallow::Pass,
+    layers.push(ModeLayer {
+        kind: K::Editing,
+        label: String::new(),
+        badge: String::new(),
+        swallow: S::Pass,
+        scope: None,
     });
+    ModeStack { layers }
 }
 
 /// 作用域名 → `'static` 的大写徽标。
@@ -641,6 +686,51 @@ mod tests {
     use super::*;
 
     /// 徽标顺序 = 栈序（调试在平级之上）。
+    #[test]
+    fn mode_stack_matches_legacy_layers() {
+        for (pane, debug, term, plugin) in [
+            (PaneMode::Normal, false, false, None),
+            (PaneMode::Pane, false, false, None),
+            (PaneMode::Locked, false, true, None),
+            (PaneMode::Pane, true, false, Some("filetree")),
+        ] {
+            let legacy = layers_with_terminal_and_plugin(pane, debug, term, plugin);
+            let stack = mode_stack(pane, debug, term, plugin);
+            assert_eq!(stack.layers.len(), legacy.len());
+            for (m, l) in stack.layers.iter().zip(legacy.iter()) {
+                assert_eq!(
+                    match m.kind {
+                        helix_view::scene::ModeLayerKind::TerminalInput => LayerKind::TerminalInput,
+                        helix_view::scene::ModeLayerKind::Plugin => LayerKind::Plugin,
+                        helix_view::scene::ModeLayerKind::DebugPaused => LayerKind::DebugPaused,
+                        helix_view::scene::ModeLayerKind::Pane => LayerKind::Pane(pane),
+                        helix_view::scene::ModeLayerKind::Editing => LayerKind::Editing,
+                        helix_view::scene::ModeLayerKind::Transient => LayerKind::Transient,
+                    },
+                    l.kind
+                );
+                assert_eq!(
+                    m.badge.is_empty(),
+                    l.badge.is_empty(),
+                    "badge presence matches"
+                );
+                assert_eq!(
+                    matches!(m.swallow, helix_view::scene::ModeSwallow::Pass),
+                    matches!(l.swallow, Swallow::Pass)
+                );
+            }
+            assert_eq!(
+                stack.badges(),
+                legacy
+                    .iter()
+                    .map(|l| l.badge)
+                    .filter(|b| !b.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("│")
+            );
+        }
+    }
+
     #[test]
     fn badges_follow_stack_order() {
         assert_eq!(badges(PaneMode::Normal, false), "");

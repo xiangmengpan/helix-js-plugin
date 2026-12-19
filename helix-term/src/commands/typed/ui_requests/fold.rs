@@ -22,7 +22,7 @@ pub(crate) fn handle_fold_open(FoldLineReq { line }: FoldLineReq) -> anyhow::Res
     job::dispatch_blocking(move |editor, _compositor, mut _js| {
         let (_view, doc) = current!(editor);
         let char_idx = line_to_char(doc, line);
-        let opened = doc.folds.remove_at(char_idx);
+        let opened = doc.remove_fold_at(char_idx);
         status(
             editor,
             if opened {
@@ -53,7 +53,7 @@ pub(crate) fn handle_fold_close(FoldLineReq { line }: FoldLineReq) -> anyhow::Re
             match candidate {
                 Some(fold) => {
                     let hidden = fold.hidden_lines(doc.text().slice(..));
-                    doc.folds.add(fold);
+                    doc.add_fold(fold);
                     (Some(fold), hidden)
                 }
                 None => (None, 0),
@@ -74,7 +74,7 @@ pub(crate) fn handle_fold_toggle(FoldLineReq { line }: FoldLineReq) -> anyhow::R
     job::dispatch_blocking(move |editor, _compositor, mut _js| {
         let opened = {
             let (_view, doc) = current!(editor);
-            doc.folds.remove_at(line_to_char(doc, line))
+            doc.remove_fold_at(line_to_char(doc, line))
         };
         if opened {
             status(editor, "fold opened");
@@ -95,7 +95,7 @@ pub(crate) fn handle_fold_toggle(FoldLineReq { line }: FoldLineReq) -> anyhow::R
                 .find(|fold| fold.contains(char_idx))
                 .map(|fold| {
                     let hidden = fold.hidden_lines(doc.text().slice(..));
-                    doc.folds.add(fold);
+                    doc.add_fold(fold);
                     hidden
                 })
         };
@@ -154,9 +154,9 @@ pub(crate) fn apply_layout_folds(editor: &mut helix_view::Editor, dump: &serde_j
         if restored.is_empty() {
             continue;
         }
-        doc.folds.clear();
+        doc.clear_folds();
         for fold in restored {
-            doc.folds.add(fold);
+            doc.add_fold(fold);
         }
         applied += 1;
     }

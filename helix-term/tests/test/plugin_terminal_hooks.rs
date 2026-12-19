@@ -160,13 +160,16 @@ async fn term_hooks_notify_events() -> anyhow::Result<()> {
         "#,
     )?;
     // 消息队列被并行测试与应用泵共享,找到即确认、找不到仅提示(单跑时强验证)
-    fn wait_for(pat: &str, timeout_ms: u64) -> Option<String> {
+    fn wait_for(app: &Application, pat: &str, timeout_ms: u64) -> Option<String> {
         let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
         while std::time::Instant::now() < deadline {
-            if let Some(m) = helix_js::take_messages()
-                .into_iter()
-                .find(|m| m.contains(pat))
-            {
+            let msgs: Vec<String> = app
+                .session
+                .js_host
+                .as_deref()
+                .map(|h| helix_js::take_messages_in(h.state()))
+                .unwrap_or_default();
+            if let Some(m) = msgs.into_iter().find(|m| m.contains(pat)) {
                 return Some(m);
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -182,7 +185,7 @@ async fn term_hooks_notify_events() -> anyhow::Result<()> {
     .await?;
     // term-open(OpenTerminal 走 job 通道,首帧后到达)
     pump(&mut app, ":th-open<ret>").await?;
-    if let Some(m) = wait_for("open:cat", 2000) {
+    if let Some(m) = wait_for(&app, "open:cat", 2000) {
         assert!(m.starts_with("open:cat"), "term-open 参数: {m:?}");
     } else {
         eprintln!("[skip] term-open 消息被并行测试抢走(单跑验证)");
@@ -196,14 +199,14 @@ async fn term_hooks_notify_events() -> anyhow::Result<()> {
     tx.send(Ok(ctrl_bs))?;
     app.event_loop_until_idle(&mut UnboundedReceiverStream::new(rx))
         .await;
-    if let Some(m) = wait_for("mode:normal", 2000) {
+    if let Some(m) = wait_for(&app, "mode:normal", 2000) {
         assert_eq!(m, "mode:normal", "term-mode-change 参数");
     } else {
         eprintln!("[skip] term-mode-change 消息被并行测试抢走(单跑验证)");
     }
     // term-title:OSC 0
     pump(&mut app, ":th-feed-title<ret>").await?;
-    if let Some(m) = wait_for("title:hello", 2000) {
+    if let Some(m) = wait_for(&app, "title:hello", 2000) {
         assert_eq!(m, "title:hello", "term-title 参数");
     } else {
         eprintln!("[skip] term-title 消息被并行测试抢走(单跑验证)");
@@ -241,6 +244,7 @@ async fn terminal_state_via_get_component_state() -> anyhow::Result<()> {
     // echo 消息经 application 泵 set_status;直接读 editor 状态
     pump(&mut app, "<esc><C-p>h<esc>:st-dump<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.to_string())
@@ -256,6 +260,7 @@ async fn terminal_state_via_get_component_state() -> anyhow::Result<()> {
     pump(&mut app, "<esc><C-p>h<esc>").await?;
     pump(&mut app, ":st-dump<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.to_string())
@@ -362,6 +367,7 @@ async fn mouse_click_hits_js_view_component() -> anyhow::Result<()> {
     pump_mouse(&mut app, 80, 15).await?;
     pump(&mut app, "<esc>:mh-count<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.to_string())
@@ -438,7 +444,10 @@ async fn which_key_plugin_zh_hints() -> anyhow::Result<()> {
     }
     let mut app = AppBuilder::new().build()?;
     // which-key 无 deps(图标已收进核心、不依赖 lib/layout.js —— 那条笔记已过时)
-    helix_js::set_plugins_dir(repo_plugins_dir());
+    helix_js::set_plugin_roots(
+        app.session.js_host.as_deref().expect("app host").state(),
+        vec![repo_plugins_dir()],
+    );
     pump(&mut app, &format!(":plugin-load {wk}<ret>")).await?;
     pump(&mut app, ":which-key-language zh-CN<ret>").await?;
     // 普通前缀 g → 中文说明
@@ -517,13 +526,13 @@ async fn tutor_plugin_opens_unbound_doc() -> anyhow::Result<()> {
     // 集成测试进程里 `application.rs` 的启动推入**不执行** → 得手动设 runtime 目录。
     // 否则 `helix.runtime_path("tutor")` 返回 null,插件只 echo 一句错误 →
     // 下面的断言会**假通过**(doc 是初始空文档,path 本来也是 None)。
-    helix_js::set_runtime_dirs_current(vec![root.join("runtime")]);
+    set_runtime_dirs_current(vec![root.join("runtime")]);
 
     let mut app = AppBuilder::new().build()?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
     pump(&mut app, ":tutor<ret>").await?;
 
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert!(
         doc.path().is_none(),
         "scratch 语义要求不绑定路径(否则 :w 会覆盖 runtime/tutor),实得 {:?}",
@@ -547,7 +556,7 @@ async fn layout_command_routes_args_and_persists() -> anyhow::Result<()> {
     // layouts 目录:集成测试进程里 application.rs 的启动推入**不执行** →
     // 必须手动指向临时目录,**否则会动到用户真实的 ~/.config/helix/layouts**
     let tmp = tempfile::tempdir()?;
-    helix_js::set_layouts_dir_current(tmp.path().to_path_buf());
+    set_layouts_dir_current(tmp.path().to_path_buf());
     std::fs::write(
         tmp.path().join("dev.json"),
         r#"{"tree":{"type":"leaf","id":0}}"#,
@@ -595,13 +604,13 @@ async fn plugin_js_manager_list_and_status() -> anyhow::Result<()> {
         dir.path().join("manifest.json"),
         r#"{"demo":{"source":"local","kind":"local","installed_at":"t","pinned":false,"files":["demo/plugin.js"]}}"#,
     )?;
-    helix_js::set_plugin_roots_current(vec![dir.path().to_path_buf()]);
+    set_plugin_roots_current(vec![dir.path().to_path_buf()]);
 
     let mut app = AppBuilder::new().build()?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
 
     pump(&mut app, ":plugin list<ret>").await?;
-    let (list_status, _) = app.editor.get_status().unwrap();
+    let (list_status, _) = app.session.editor.get_status().unwrap();
     assert!(
         list_status.as_ref().contains("plugin"),
         "list 应输出 plugins:/no plugins loaded,实得 {list_status}"
@@ -613,7 +622,7 @@ async fn plugin_js_manager_list_and_status() -> anyhow::Result<()> {
     );
 
     pump(&mut app, ":plugin status<ret>").await?;
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     assert!(
         status.as_ref().contains("loaded"),
         "status 应含 loaded,实得 {status}"
@@ -658,6 +667,7 @@ helix.register_command("lc-go", () => {{ helix.split("right", {{ terminal: {{ cm
     // 先确认**插件真的加载了**(加载失败时状态栏含 error)——
     // 否则测的是"没加载",不是"事件没发":这个坑我踩了五轮 ✗
     let after_load = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.clone())
@@ -708,6 +718,7 @@ async fn dashboard_popup_opens_and_closes() -> anyhow::Result<()> {
     // ③ 现在可以敲命令了:应看到 opens=1 且已关闭
     pump(&mut app, ":dashboard-diag<ret>").await?;
     let d1 = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.clone())
@@ -724,6 +735,7 @@ async fn dashboard_popup_opens_and_closes() -> anyhow::Result<()> {
     pump(&mut app, "<esc>").await?;
     pump(&mut app, ":dashboard-diag<ret>").await?;
     let d2 = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.clone())
@@ -761,6 +773,7 @@ async fn quit_request_survives_last_view_close() -> anyhow::Result<()> {
     .await?;
     pump(&mut app, ":probe-quit<ret>").await?;
     let st = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.clone())
@@ -790,6 +803,7 @@ async fn picker_ui_opens() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
     let loaded = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.clone())
@@ -808,6 +822,7 @@ async fn picker_ui_opens() -> anyhow::Result<()> {
     pump(&mut app, "<esc>").await?;
     pump(&mut app, ":pick-diag<ret>").await?;
     let d = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.clone())
@@ -878,7 +893,7 @@ async fn filetree_enter_opens_and_focuses_editor() -> anyhow::Result<()> {
         0,
         "filetree Enter 后聚焦编辑器叶子"
     );
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     let path = doc.path().map(|p| p.to_string_lossy().into_owned());
     assert_eq!(
         path.as_deref(),
@@ -959,6 +974,7 @@ async fn buffer_traversal_and_focus() -> anyhow::Result<()> {
     // buffers 应含 a.txt + b.txt
     pump(&mut app, ":bt-dump<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.to_string())
@@ -969,7 +985,7 @@ async fn buffer_traversal_and_focus() -> anyhow::Result<()> {
     );
     // focus_buffer(b.txt) → 当前 view 切到 b.txt
     pump(&mut app, ":bt-focus-b<ret>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     let path = doc.path().map(|p| p.to_string_lossy().into_owned());
     assert_eq!(
         path.as_deref(),
@@ -1004,6 +1020,7 @@ async fn cursor_move_event_fires() -> anyhow::Result<()> {
     pump(&mut app, "j").await?;
     pump(&mut app, ":cm-dump<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(s, _)| s.to_string())
@@ -1053,6 +1070,7 @@ async fn fs_watch_event_fires_on_change() -> anyhow::Result<()> {
         pump(&mut app, "j").await?;
         pump(&mut app, ":fw-dump<ret>").await?;
         let status = app
+            .session
             .editor
             .get_status()
             .map(|(s, _)| s.to_string())
@@ -1072,7 +1090,7 @@ async fn layout_tree_cursor_forwarding() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().build()?;
     let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
     let _ = render_rows(&mut app, area);
-    let (pos, _kind) = app.compositor.cursor(area, &app.editor);
+    let (pos, _kind) = app.compositor.cursor(area, &app.session.editor);
     assert!(pos.is_some(), "编辑器叶子光标应转发(非 Hidden)");
     Ok(())
 }
@@ -1088,7 +1106,7 @@ async fn cursor_position_not_swapped() -> anyhow::Result<()> {
     let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
     let _ = render_rows(&mut app, area);
     pump(&mut app, "i").await?; // insert,光标 (0,0)
-    let (pos, _kind) = app.compositor.cursor(area, &app.editor);
+    let (pos, _kind) = app.compositor.cursor(area, &app.session.editor);
     let pos = pos.expect("insert 模式光标");
     assert!(
         pos.row <= 2,

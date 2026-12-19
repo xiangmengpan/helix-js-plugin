@@ -11,7 +11,7 @@ use super::*;
 fn insert_fake_session(
     app: &mut Application,
 ) -> anyhow::Result<helix_dap::registry::DebugAdapterId> {
-    let registry = &mut app.editor.debug_adapters;
+    let registry = &mut app.session.editor.debug_adapters;
     let id = registry.reserve();
 
     let (client_io, _adapter_io) = tokio::io::duplex(4096);
@@ -49,7 +49,12 @@ async fn debug_session_enters_workspace_and_restores_view() -> anyhow::Result<()
     let mut app = AppBuilder::new().with_file(a.as_path(), None).build()?;
     helpers::run_event_loop_until_idle(&mut app).await;
 
-    let original_doc = app.editor.tree.get(app.editor.tree.focus).doc;
+    let original_doc = app
+        .session
+        .editor
+        .tree
+        .get(app.session.editor.tree.focus)
+        .doc;
 
     // 先造一个分屏：进入调试后它应被暂时隐藏，结束时原样回来。
     helpers::pump(&mut app, ":vsplit<ret>").await?;
@@ -65,9 +70,16 @@ async fn debug_session_enters_workspace_and_restores_view() -> anyhow::Result<()
     );
 
     // 模拟调试器把主编辑器切到另一个文件。
-    let debug_doc = app.editor.open(&b, helix_view::editor::Action::Replace)?;
+    let debug_doc = app
+        .session
+        .editor
+        .open(&b, helix_view::editor::Action::Replace)?;
     assert_eq!(
-        app.editor.tree.get(app.editor.tree.focus).doc,
+        app.session
+            .editor
+            .tree
+            .get(app.session.editor.tree.focus)
+            .doc,
         debug_doc,
         "调试期间主编辑器显示调试源码"
     );
@@ -98,7 +110,7 @@ async fn debug_session_enters_workspace_and_restores_view() -> anyhow::Result<()
         "切回 debug ⇒ 停止文件回来"
     );
 
-    app.editor.debug_adapters.remove_client(id);
+    app.session.editor.debug_adapters.remove_client(id);
     helpers::pump(&mut app, "<esc>").await?;
 
     assert_eq!(
@@ -118,7 +130,8 @@ async fn debug_session_enters_workspace_and_restores_view() -> anyhow::Result<()
 /// 当前 active 树里未被 BufferLeaf 认领的规范 view 的 doc。
 fn canonical_doc(app: &mut Application) -> helix_view::DocumentId {
     let claimed = app.compositor.layout_tree().claimed_view_ids();
-    app.editor
+    app.session
+        .editor
         .tree
         .views()
         .find(|(view, _)| !claimed.contains(&view.id))
@@ -141,19 +154,21 @@ async fn switching_workspaces_clears_insert_mode() -> anyhow::Result<()> {
 
     helpers::pump(&mut app, "i").await?;
     assert_eq!(
-        app.editor.mode(),
+        app.session.editor.mode(),
         helix_view::document::Mode::Insert,
         "先在 user 工作区进入 Insert"
     );
 
-    assert!(app.compositor.switch_to_debug(&mut app.editor, None));
+    assert!(app
+        .compositor
+        .switch_to_debug(&mut app.session.editor, None));
     assert_eq!(
-        app.editor.mode(),
+        app.session.editor.mode(),
         helix_view::document::Mode::Normal,
         "切换工作区必须退出 Insert"
     );
 
-    app.editor.debug_adapters.remove_client(id);
+    app.session.editor.debug_adapters.remove_client(id);
     helpers::pump(&mut app, "<esc>").await?;
     Ok(())
 }
@@ -173,7 +188,9 @@ async fn switching_back_prunes_stale_debug_buffer_leaf() -> anyhow::Result<()> {
     helpers::pump(&mut app, "<esc>").await?;
 
     // 在 debug 工作区打开 b，并切出一个分屏（BufferLeaf）。
-    app.editor.open(&b, helix_view::editor::Action::Replace)?;
+    app.session
+        .editor
+        .open(&b, helix_view::editor::Action::Replace)?;
     helpers::pump(&mut app, ":vsplit<ret>").await?;
     let split_vid = {
         let tree = app.compositor.layout_tree();
@@ -186,16 +203,21 @@ async fn switching_back_prunes_stale_debug_buffer_leaf() -> anyhow::Result<()> {
 
     // 切回 user，再把 debug 分屏的 view 关掉：debug tree 里留下 stale BufferLeaf。
     helpers::pump(&mut app, ":debug-workspace user<ret>").await?;
-    app.editor.close(split_vid);
+    app.session.editor.close(split_vid);
 
     // 切回 debug：必须先 prune，否则 focus 会指向已删除的 view。
-    assert!(app.compositor.switch_to_debug(&mut app.editor, None));
+    assert!(app
+        .compositor
+        .switch_to_debug(&mut app.session.editor, None));
     assert!(
-        app.editor.tree.contains(app.editor.tree.focus),
+        app.session
+            .editor
+            .tree
+            .contains(app.session.editor.tree.focus),
         "focus 不能指向已删除的 view"
     );
 
-    app.editor.debug_adapters.remove_client(id);
+    app.session.editor.debug_adapters.remove_client(id);
     helpers::pump(&mut app, "<esc>").await?;
     Ok(())
 }

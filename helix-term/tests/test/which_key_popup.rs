@@ -51,7 +51,7 @@ async fn bottom_popup_hint_passes_non_page_keys() -> anyhow::Result<()> {
     // 非翻页键先 close_popup 再 ignore ⇒ g l 应继续被编辑器执行
     pump(&mut app, "l").await?;
     assert!(
-        app.editor.cursor().0.unwrap().col > 0,
+        app.session.editor.cursor().0.unwrap().col > 0,
         "g l 应把光标移到行尾"
     );
     Ok(())
@@ -101,13 +101,13 @@ async fn bottom_popup_escape_closes_and_cancels_prefix() -> anyhow::Result<()> {
 
     // pending `g` 已被 Esc 取消 ⇒ 这里是普通 `l`（右移一格），不是 `gl`（行尾）。
     let before = {
-        let (view, doc) = helix_view::current_ref!(&app.editor);
+        let (view, doc) = helix_view::current_ref!(&app.session.editor);
         doc.selection(view.id)
             .primary()
             .cursor(doc.text().slice(..))
     };
     pump(&mut app, "l").await?;
-    let (view, doc) = helix_view::current_ref!(&app.editor);
+    let (view, doc) = helix_view::current_ref!(&app.session.editor);
     let after = doc
         .selection(view.id)
         .primary()
@@ -127,7 +127,10 @@ async fn which_key_popup_keeps_pane_mode() -> anyhow::Result<()> {
         return Ok(());
     }
     let mut app = AppBuilder::new().build()?;
-    helix_js::set_plugins_dir(repo_plugins_dir());
+    helix_js::set_plugin_roots(
+        app.session.js_host.as_deref().expect("app host").state(),
+        vec![repo_plugins_dir()],
+    );
     let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
 
     pump(&mut app, &format!(":plugin-load {wk}<ret>")).await?;
@@ -179,7 +182,10 @@ async fn which_key_popup_pages_inside_pane_mode() -> anyhow::Result<()> {
         ..Default::default()
     };
     let mut app = AppBuilder::new().with_config(config).build()?;
-    helix_js::set_plugins_dir(repo_plugins_dir());
+    helix_js::set_plugin_roots(
+        app.session.js_host.as_deref().expect("app host").state(),
+        vec![repo_plugins_dir()],
+    );
     let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
 
     pump(&mut app, &format!(":plugin-load {wk}<ret>")).await?;

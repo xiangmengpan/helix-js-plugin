@@ -14,6 +14,7 @@
 
 mod api;
 mod api_describe;
+mod api_idl;
 mod docgen;
 mod gen_editor_types;
 mod highlight;
@@ -21,6 +22,7 @@ mod indent;
 mod install_plugins;
 // 共享小工具（非任务）：两个 plugins 任务对目录/`--dry-run`/比对必须得出同一答案。
 mod plugins_fs;
+mod protocol_schema;
 mod query;
 mod sync_runtime;
 mod theme;
@@ -46,6 +48,12 @@ pub const TASKS: &[Task] = &[
         name: "api-describe",
         run: api_describe::run,
         help: "Write the helix.* declaration surface (helix-js/src/api.rs) to target/api-surface.json.",
+    },
+    Task {
+        name: "api-idl",
+        run: api_idl::run,
+        help: "Generate docs/protocol/helix-api.idl.json from the compiled helix.*\n\
+               registration table. Usage: api-idl [--check]",
     },
     Task {
         name: "query-check",
@@ -92,6 +100,13 @@ pub const TASKS: &[Task] = &[
                helix-view/src/editor.rs Config via serde_json. Run after changing\n\
                editor config fields; the file is checked into the repo.\n\
                Usage: gen-editor-types [--check]",
+    },
+    Task {
+        name: "protocol-schema",
+        run: protocol_schema::run,
+        help: "Generate docs/protocol/plugin-protocol.schema.json and\n\
+               plugins/helix.protocol.d.ts from helix-protocol via schemars.\n\
+               Usage: protocol-schema [--check]",
     },
     Task {
         name: "install-plugins",

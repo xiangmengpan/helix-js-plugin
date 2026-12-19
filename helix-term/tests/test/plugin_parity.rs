@@ -31,7 +31,7 @@ async fn plugin_runs_native_static_command() -> anyhow::Result<()> {
             (
                 Some(":native-right<ret>"),
                 Some(&|app| {
-                    let (view, doc) = current_ref!(app.editor);
+                    let (view, doc) = current_ref!(app.session.editor);
                     let pos = doc
                         .selection(view.id)
                         .primary()
@@ -82,7 +82,7 @@ async fn plugin_native_advice_before_after() -> anyhow::Result<()> {
             (
                 Some(":advice-state<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "state=before,after");
                 }),
             ),
@@ -117,7 +117,8 @@ async fn plugin_buffer_local_keymap() -> anyhow::Result<()> {
     )?;
 
     let mut app = AppBuilder::new().with_file(file.clone(), None).build()?;
-    app.editor
+    app.session
+        .editor
         .open(&other, helix_view::editor::Action::Replace)?;
     test_key_sequences(
         &mut app,
@@ -133,7 +134,7 @@ async fn plugin_buffer_local_keymap() -> anyhow::Result<()> {
             (
                 Some("Y"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "local-hit");
                 }),
             ),
@@ -178,7 +179,7 @@ async fn plugin_registers_runtime_lsp_server() -> anyhow::Result<()> {
             (
                 Some(":js helix.cwd()<ret>"),
                 Some(&|app| {
-                    let loader = app.editor.syn_loader.load();
+                    let loader = app.session.editor.syn_loader.load();
                     let cfg = loader
                         .language_server_configs()
                         .get("fake-ls")
@@ -234,7 +235,7 @@ async fn plugin_unload_removes_runtime_lsp_server() -> anyhow::Result<()> {
             (
                 Some(":plugin-unload server-unload<ret>"),
                 Some(&|app| {
-                    let loader = app.editor.syn_loader.load();
+                    let loader = app.session.editor.syn_loader.load();
                     assert!(
                         !loader
                             .language_server_configs()
@@ -261,7 +262,7 @@ async fn js_eval_echoes_result() -> anyhow::Result<()> {
         vec![(
             Some(":js 1+2<ret>"),
             Some(&|app| {
-                let (status, _) = app.editor.get_status().unwrap();
+                let (status, _) = app.session.editor.get_status().unwrap();
                 assert_eq!(status.as_ref(), "= 3");
             }),
         )],
@@ -299,7 +300,7 @@ async fn plugin_set_option_applies() -> anyhow::Result<()> {
             (
                 Some(":js helix.get_option(\"line-number\")<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "= relative");
                 }),
             ),

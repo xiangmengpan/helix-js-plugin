@@ -58,6 +58,8 @@ plugins/
 
 每个插件的细节(键位、设计取舍、已知天花板)写在**该插件 `plugin.js` 的文件头注释**里 —— 就近维护,不在本文件重复。
 
+全部内置插件都带 `plugin.json` 静态 manifest：显式 `runtime: "inprocess"`（保持同进程零开销路径），并声明与 `helix.plugin(...)` 一致的 `schema_version`/`deps`/`permissions`，与第三方插件共享同一 manifest/协议描述和 `helix.d.ts` 类型面。`plugin.json` 与运行时声明的 `name`/`schema_version`/`deps`/`permissions` 漂移会告警但不拒载。
+
 ## 3. 启动时加载什么
 
 `init.js` 的查找顺序(**用户优先**):

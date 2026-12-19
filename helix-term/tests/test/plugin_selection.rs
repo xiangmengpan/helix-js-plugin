@@ -38,7 +38,7 @@ async fn plugin_selection_upper() -> anyhow::Result<()> {
             (
                 Some(":upper<ret>"),
                 Some(&|app| {
-                    let (view, doc) = current_ref!(app.editor);
+                    let (view, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "HELLO world\n");
                     let sel = doc.selection(view.id).primary();
                     assert_eq!(sel.anchor, 0, "anchor after upper");
@@ -48,7 +48,7 @@ async fn plugin_selection_upper() -> anyhow::Result<()> {
             (
                 Some(":jumpend<ret>"),
                 Some(&|app| {
-                    let (view, doc) = current_ref!(app.editor);
+                    let (view, doc) = current_ref!(app.session.editor);
                     let pos = doc
                         .selection(view.id)
                         .primary()
@@ -93,7 +93,7 @@ async fn plugin_selection_multicursor() -> anyhow::Result<()> {
             (
                 Some(":multi<ret>"),
                 Some(&|app| {
-                    let (view, doc) = current_ref!(app.editor);
+                    let (view, doc) = current_ref!(app.session.editor);
                     let sel = doc.selection(view.id);
                     assert_eq!(sel.len(), 2, "two selections");
                     let ranges: Vec<(usize, usize)> =

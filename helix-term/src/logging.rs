@@ -338,3 +338,16 @@ mod cap_tests {
         set_max_size(crate::config::DEFAULT_LOG_MAX_SIZE);
     }
 }
+
+/// 把本会话的插件日志转发给 `log` crate（按宿主安装；原先由 main 在全局启动期安装）。
+pub fn install_js_log_sink(st: &helix_js::host::HostState) {
+    helix_js::log::install_sink_in(st, |level, target, msg| {
+        let tag = format!("js/{target}");
+        match level {
+            helix_js::log::Level::Error => log::error!(target: "helix_js", "[{tag}] {msg}"),
+            helix_js::log::Level::Warn => log::warn!(target: "helix_js", "[{tag}] {msg}"),
+            helix_js::log::Level::Info => log::info!(target: "helix_js", "[{tag}] {msg}"),
+            helix_js::log::Level::Debug => log::debug!(target: "helix_js", "[{tag}] {msg}"),
+        }
+    });
+}

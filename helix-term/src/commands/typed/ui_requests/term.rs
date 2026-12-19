@@ -48,14 +48,19 @@ pub(crate) fn handle_open_terminal(
             }
         },
     };
-    let terminal = PluginTerminal::new(view_id, pty_id, size).with_owner(owner);
     // D-2:term-open 是唯一**从 UI 请求臂**发出的事件 ⇒ 有宿主时走泵入口
-    match js.as_mut() {
-        Some(host) => host.emit_term_open(pty_id, &cmd),
-        None => helix_js::emit_term_open(pty_id, &cmd),
+    if let Some(host) = js.as_mut() {
+        host.emit_term_open(pty_id, &cmd);
     }
     if let Some(panel_id) = embed {
-        job::dispatch_blocking(move |editor, compositor, _js| {
+        job::dispatch_blocking(move |editor, compositor, js| {
+            let host_state = js
+                .as_deref()
+                .map(|h| h.state_rc().clone())
+                .or_else(|| crate::session_host::get(editor));
+            let terminal = PluginTerminal::new(view_id, pty_id, size)
+                .with_owner(owner)
+                .with_host_state(host_state);
             let Some(panel) = compositor.find_panel_mut(panel_id) else {
                 // panel 已关/被替换：terminal 在这里 drop，Drop 会 kill pty，不留孤儿。
                 editor.set_error(format!(
@@ -67,9 +72,16 @@ pub(crate) fn handle_open_terminal(
         });
         return Ok(());
     }
-    job::dispatch_blocking(move |_editor, compositor, mut _js| {
+    job::dispatch_blocking(move |editor, compositor, js| {
         // 布局树：终端成为叶子
         use crate::ui::layout::SplitDir;
+        let host_state = js
+            .as_deref()
+            .map(|h| h.state_rc().clone())
+            .or_else(|| crate::session_host::get(editor));
+        let terminal = PluginTerminal::new(view_id, pty_id, size)
+            .with_owner(owner)
+            .with_host_state(host_state);
         let (dir, first) = match side_enum {
             crate::ui::plugin_panel::PanelSide::Right => (SplitDir::H, false),
             crate::ui::plugin_panel::PanelSide::Left => (SplitDir::H, true),
@@ -78,12 +90,11 @@ pub(crate) fn handle_open_terminal(
         match at_target {
             // 缺省：切当前窗口（旧行为）
             None => {
-                let _ = compositor.split_leaf_with_ratio(dir, first, size, Box::new(terminal), _js);
+                let _ = compositor.split_leaf_with_ratio(dir, first, size, Box::new(terminal), js);
             }
             // `at`：整窗 / 指定组 ⇒ 新终端跨满那个区域的宽或高
             Some(target) => {
-                let _ =
-                    compositor.split_at_group(target, dir, first, size, Box::new(terminal), _js);
+                let _ = compositor.split_at_group(target, dir, first, size, Box::new(terminal), js);
             }
         }
     });
@@ -206,7 +217,7 @@ pub(crate) fn handle_term_feed(TermFeedReq { view_id, chunk }: TermFeedReq) -> a
     // **Send 闭包**(喂网格发生在 job 里,可能不在主线程)⇒ `&mut JsHost`(!Send)
     // **不能**跨进来。所以 `term-title`(在 `feed` 里发)永久走 legacy 隐式解析:
     // 这不是"还没做",是这条边界的存在理由。
-    job::dispatch_blocking(move |_editor, compositor, mut _js| {
+    job::dispatch_blocking(move |_editor, compositor, js| {
         let hidden = compositor
             .find_panel_with_terminal_mut(view_id)
             .is_some_and(|panel| !panel.terminal_visible_for(view_id));
@@ -216,7 +227,9 @@ pub(crate) fn handle_term_feed(TermFeedReq { view_id, chunk }: TermFeedReq) -> a
         // 隐藏的嵌入终端有输出 ⇒ 可能有 prompt/报错在等用户；通知 dapui 切回。
         // 普通终端叶子/已可见终端不发，避免事件噪声。
         if hidden {
-            helix_js::emit_term_activity(view_id);
+            if let Some(st) = js.as_deref().map(|h| h.state_rc().clone()) {
+                helix_js::emit_term_activity_in(&st, view_id);
+            }
         }
     });
     Ok(())

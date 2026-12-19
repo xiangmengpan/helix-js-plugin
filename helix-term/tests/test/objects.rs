@@ -35,7 +35,7 @@ async fn object_buffer_selection_and_readonly() -> anyhow::Result<()> {
             (
                 Some(":bufsel<ret>"),
                 Some(&|app| {
-                    let (view, doc) = current_ref!(app.editor);
+                    let (view, doc) = current_ref!(app.session.editor);
                     let sel = doc.selection(view.id).primary();
                     assert_eq!((sel.anchor, sel.head), (1, 4), "buffer selection applied");
                 }),
@@ -43,7 +43,7 @@ async fn object_buffer_selection_and_readonly() -> anyhow::Result<()> {
             (
                 Some(":bufro<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert!(doc.readonly_forced, "buffer read-only gate set");
                 }),
             ),
@@ -89,7 +89,7 @@ async fn object_window_selection_and_identity() -> anyhow::Result<()> {
             (
                 Some(":winsel<ret>"),
                 Some(&|app| {
-                    let (view, doc) = current_ref!(app.editor);
+                    let (view, doc) = current_ref!(app.session.editor);
                     let sel = doc.selection(view.id).primary();
                     assert_eq!((sel.anchor, sel.head), (2, 5), "window selection applied");
                 }),
@@ -138,14 +138,14 @@ async fn object_window_set_buffer_switches_view() -> anyhow::Result<()> {
             (
                 Some(":winopen<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.path(), Some(second.as_path()), "open_file switched");
                 }),
             ),
             (
                 Some(":winswitch<ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(
                         doc.path(),
                         Some(first.as_path()),
@@ -210,7 +210,7 @@ async fn object_command_registry_has_native_and_js_commands() -> anyhow::Result<
             (
                 Some(":cmdcheck<ret>"),
                 Some(&|app| {
-                    let (view, doc) = current_ref!(app.editor);
+                    let (view, doc) = current_ref!(app.session.editor);
                     let sel = doc.selection(view.id).primary();
                     assert_eq!((sel.anchor, sel.head), (1, 4), "js command defined and run");
                 }),

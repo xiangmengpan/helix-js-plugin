@@ -143,7 +143,7 @@ async fn plugin_panel_open_edit_close() -> anyhow::Result<()> {
             (
                 Some("ix<esc>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(doc.text().to_string(), "xhello\n", "typed while panel open");
                 }),
             ),
@@ -254,10 +254,10 @@ async fn panel_yields_to_insert_mode() -> anyhow::Result<()> {
 
     // ① `i` 进 insert；`Esc` 必须回 normal（不能被面板的 blur 兜底吃掉）
     pump(&mut app, "i").await?;
-    assert_eq!(app.editor.mode(), Mode::Insert, "`i` 进 insert");
+    assert_eq!(app.session.editor.mode(), Mode::Insert, "`i` 进 insert");
     pump(&mut app, "<esc>").await?;
     assert_eq!(
-        app.editor.mode(),
+        app.session.editor.mode(),
         Mode::Normal,
         "Esc 必须离开 insert（早先被面板吃掉 ⇒ 卡在 insert）"
     );
@@ -265,7 +265,7 @@ async fn panel_yields_to_insert_mode() -> anyhow::Result<()> {
     // ② insert 里打 `jk` 是正文，不是树上/下移
     pump(&mut app, "ijk").await?;
     let text = {
-        let (_v, doc) = current_ref!(app.editor);
+        let (_v, doc) = current_ref!(app.session.editor);
         doc.text().to_string()
     };
     assert_eq!(text, "jkabc\ndef\n", "insert 模式下面板不该消费 j/k");
@@ -304,7 +304,9 @@ async fn bar_cursor_stays_in_editor_when_panel_is_focused() -> anyhow::Result<()
     );
 
     pump(&mut app, "i").await?;
-    let (pos, kind) = app.compositor.cursor(Rect::new(0, 0, 120, 30), &app.editor);
+    let (pos, kind) = app
+        .compositor
+        .cursor(Rect::new(0, 0, 120, 30), &app.session.editor);
     assert!(
         pos.is_some(),
         "insert 模式下光标必须落在编辑器里（面板聚焦也不例外）"

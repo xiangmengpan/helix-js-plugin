@@ -15,12 +15,15 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use super::server_manager;
+use helix_js::server_tasks::TaskEventSender;
 use helix_js::ServerTaskEvent;
 
 /// worker 单任务 = 一批 items（task_id 由 JS 分配，回传事件沿用）
 struct Job {
     task_id: u64,
     items: Vec<(String, String, Option<String>)>, // (op, name, version?)
+    /// 提交宿主的任务事件发送端（回投 + 唤醒都走它，隔离由所有权保证）
+    sender: TaskEventSender,
 }
 
 /// 单 worker 槽：None = 未建起 / spawn 失败（不缓存无接收端的 tx——每次 submit
@@ -61,15 +64,15 @@ fn in_flight_enter() {
 /// 提交一批后台任务（typed.rs 分发臂调用；非阻塞——worker 线程串行执行，
 /// 事件异步回投，编辑器主线程不等待）。spawn 失败的极端场景回退为当前线程
 /// 内联跑完本批（同步，语义同 :server 同步路径），事件仍照常回投。
-pub(crate) fn submit(task_id: u64, items: Vec<(String, String, Option<String>)>) {
+pub(crate) fn submit(
+    task_id: u64,
+    items: Vec<(String, String, Option<String>)>,
+    sender: TaskEventSender,
+) {
     if items.is_empty() {
         return;
     }
     in_flight_enter();
-    // 事件回投的落点:登记在**提交方线程**(主线程/调用线程)的宿主桶上 ——
-    // worker 线程没有宿主,不登记的话它只能回落到自己的空桶(事件永远到不了这里)。
-    // 经 JS 提交时 `js_server_task` 已登记过同一个值;不经 JS 的单元测试路径靠这一行。
-    helix_js::server_tasks::register_task_host(task_id);
     // 锁内只做 spawn/发送决策,内联执行在锁外(不持锁跑同步下载)
     let inline = {
         let mut slot = WORKER
@@ -87,28 +90,40 @@ pub(crate) fn submit(task_id: u64, items: Vec<(String, String, Option<String>)>)
         }
         match slot.as_mut() {
             // 接收端仅 worker 持有(双层 catch 保证其不死);send 失败仅当线程异常消亡
-            Some(tx) => match tx.send(Job { task_id, items }) {
+            Some(tx) => match tx.send(Job {
+                task_id,
+                items,
+                sender: sender.clone(),
+            }) {
                 Ok(()) => None,
                 Err(e) => {
                     // 槽位置回 None:死 tx 不缓存,下次 submit 重试建 worker
                     // (否则每次 send 都 Err→内联,永不重试 spawn)
                     *slot = None;
                     log::warn!("server task worker 已失效;task {task_id} 内联执行");
-                    let Job { task_id, items } = e.0;
-                    Some((task_id, items))
+                    Some(e.0)
                 }
             },
-            None => Some((task_id, items)), // spawn 失败:内联,下次 submit 重试
+            None => Some(Job {
+                task_id,
+                items,
+                sender: sender.clone(),
+            }), // spawn 失败:内联,下次 submit 重试
         }
     };
-    if let Some((task_id, items)) = inline {
-        run_batch(task_id, items);
+    if let Some(job) = inline {
+        let Job {
+            task_id,
+            items,
+            sender,
+        } = job;
+        run_batch(task_id, items, &sender);
     }
 }
 
 fn worker_loop(rx: Receiver<Job>) {
     while let Ok(job) = rx.recv() {
-        run_batch(job.task_id, job.items);
+        run_batch(job.task_id, job.items, &job.sender);
     }
 }
 
@@ -118,7 +133,7 @@ fn worker_loop(rx: Receiver<Job>) {
 /// 批次结束(含 catch 分支)无条件清 DL_PROGRESS 钩子：未达下载点的批次(remove/
 /// unmanage/下载前报错)不会把残留钩子留在本线程——内联回退发生在主线程时,
 /// 残留钩子会让后续同步 :server install 消费到死 task_id/seq 的幽灵 progress 事件。
-fn run_batch(task_id: u64, items: Vec<(String, String, Option<String>)>) {
+fn run_batch(task_id: u64, items: Vec<(String, String, Option<String>)>, sender: &TaskEventSender) {
     // 在途计数收尾(声明在最前 ⇒ 最后 drop:op_lock 先释放,计数后归零,
     // 等"队列已空"的一方不会在写锁还没放开时就开跑)
     let _in_flight = InFlightExit;
@@ -128,13 +143,17 @@ fn run_batch(task_id: u64, items: Vec<(String, String, Option<String>)>) {
     // seq 每批次自 0：DL 钩子(Box<'static>)与阶段 progress 闭包共享
     let seq = Arc::new(AtomicU32::new(0));
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_job(&Job { task_id, items }, &seq);
+        run_job(
+            &Job {
+                task_id,
+                items,
+                sender: sender.clone(),
+            },
+            &seq,
+        );
     }));
     if let Err(payload) = res {
-        push_event(
-            task_id,
-            &seq,
-            "",
+        EventSink::new(sender, task_id, Arc::clone(&seq), "").push(
             "error",
             Some(format!(
                 "server task batch worker panic: {}",
@@ -148,25 +167,37 @@ fn run_batch(task_id: u64, items: Vec<(String, String, Option<String>)>) {
     server_manager::clear_download_progress();
 }
 
-fn push_event(
+/// 一个任务批次的事件发送上下文（sender + task_id + seq + name）。
+#[derive(Clone)]
+struct EventSink {
+    sender: TaskEventSender,
     task_id: u64,
-    seq: &AtomicU32,
-    name: &str,
-    kind: &str,
-    msg: Option<String>,
-    bytes: Option<u64>,
-    total: Option<u64>,
-) {
-    let s = seq.fetch_add(1, Ordering::Relaxed);
-    helix_js::server_tasks::push_event(ServerTaskEvent {
-        task_id,
-        seq: s,
-        name: name.to_string(),
-        kind: kind.to_string(),
-        msg,
-        bytes,
-        total,
-    });
+    seq: Arc<AtomicU32>,
+    name: String,
+}
+
+impl EventSink {
+    fn new(sender: &TaskEventSender, task_id: u64, seq: Arc<AtomicU32>, name: &str) -> Self {
+        Self {
+            sender: sender.clone(),
+            task_id,
+            seq,
+            name: name.to_string(),
+        }
+    }
+
+    fn push(&self, kind: &str, msg: Option<String>, bytes: Option<u64>, total: Option<u64>) {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let _ = self.sender.send(ServerTaskEvent {
+            task_id: self.task_id,
+            seq,
+            name: self.name.clone(),
+            kind: kind.to_string(),
+            msg,
+            bytes,
+            total,
+        });
+    }
 }
 
 /// panic payload → 人读文案(&str / String / 兜底)
@@ -184,33 +215,18 @@ fn run_job(job: &Job, seq: &Arc<AtomicU32>) {
     for (op, name, version) in &job.items {
         // 每 item 包 catch_unwind：run_task(或其内部)panic → 推该 item 的 error
         // 事件(含 panic 内容)并继续处理队列下一 item；seq 推进不受影响。
+        let sink = EventSink::new(&job.sender, job.task_id, Arc::clone(seq), name);
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // install/update 的字节进度：install_adhoc 下载时 take 一次消费。
             // 下载前报错/非 install 类 op 未消费 → 静默留在本线程，下一 item 覆盖。
-            let (seq_dl, task_id, dl_name) = (Arc::clone(seq), job.task_id, name.clone());
+            let dl_sink = sink.clone();
             server_manager::with_download_progress(Box::new(move |bytes, total| {
-                push_event(
-                    task_id,
-                    &seq_dl,
-                    &dl_name,
-                    "progress",
-                    None,
-                    Some(bytes),
-                    total,
-                );
+                dl_sink.push("progress", None, Some(bytes), total);
             }));
-            let seq_ph = Arc::clone(seq);
+            let ph_sink = sink.clone();
             server_manager::run_task(op, name, version.as_deref(), move |phase, _b, _t| {
                 // run_task 的 progress 参数是阶段事件(下载中/写入配置…);字节进度走 DL 钩子
-                push_event(
-                    job.task_id,
-                    &seq_ph,
-                    name,
-                    "phase",
-                    Some(phase.to_string()),
-                    None,
-                    None,
-                );
+                ph_sink.push("phase", Some(phase.to_string()), None, None);
             })
         }));
         match res {
@@ -220,13 +236,10 @@ fn run_job(job: &Job, seq: &Arc<AtomicU32>) {
                 } else {
                     ("error", Some(outcome.msg))
                 };
-                push_event(job.task_id, seq, name, kind, msg, None, None);
+                sink.push(kind, msg, None, None);
             }
             Err(payload) => {
-                push_event(
-                    job.task_id,
-                    seq,
-                    name,
+                sink.push(
                     "error",
                     Some(format!("worker panic: {}", panic_msg(&*payload))),
                     None,
@@ -249,13 +262,20 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn task_sender(st: &helix_js::host::HostState) -> TaskEventSender {
+        helix_js::server_tasks::task_event_sender_in(st)
+    }
+
     /// R2:未达下载点的批次(remove/bogus,均 error 分支不触网)跑完后当前线程
     /// DL 钩子必清——内联回退在主线程时,残留钩子会让后续同步 :server install
     /// 消费到死 task_id/seq 的幽灵 progress 事件。run_batch = submit/worker 共用入口。
     #[test]
     fn run_batch_leaves_no_dl_hook_after_nondownload_batch() {
         let _g = lock();
-        let _ = helix_js::server_tasks::drain_events();
+        let host = helix_js::host::JsHost::new();
+        let st = host.state();
+        let _ = helix_js::server_tasks::drain_events_in(st);
+        let sender = task_sender(st);
         // 预设幽灵钩子(模拟历史残留),批次跑完必须为 None
         server_manager::with_download_progress(Box::new(|_, _| {}));
         assert!(
@@ -268,12 +288,13 @@ mod tests {
                 ("remove".to_string(), "ghost-ls".to_string(), None), // 未装→error
                 ("bogus".to_string(), "x".to_string(), None),         // unknown op→error
             ],
+            &sender,
         );
         assert!(
             !server_manager::download_progress_hook_set(),
             "批次结束当前线程钩子已清(含未达下载点的 item)"
         );
-        let evs: Vec<_> = helix_js::server_tasks::drain_events()
+        let evs: Vec<_> = helix_js::server_tasks::drain_events_in(st)
             .into_iter()
             .filter(|e| e.task_id == 8001)
             .collect();
@@ -287,12 +308,19 @@ mod tests {
     #[test]
     fn worker_submits_and_pushes_error_event() {
         let _g = lock();
+        let host = helix_js::host::JsHost::new();
+        let st = host.state();
         // 清掉本进程内可能残留的旧事件（避免误判到别家 task_id 不匹配，留着无害）
-        let _ = helix_js::server_tasks::drain_events();
-        submit(7001, vec![("bogus".to_string(), "x".to_string(), None)]);
+        let _ = helix_js::server_tasks::drain_events_in(st);
+        let sender = task_sender(st);
+        submit(
+            7001,
+            vec![("bogus".to_string(), "x".to_string(), None)],
+            sender,
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            for ev in helix_js::server_tasks::drain_events() {
+            for ev in helix_js::server_tasks::drain_events_in(st) {
                 if ev.task_id == 7001 {
                     assert_eq!(ev.kind, "error", "{ev:?}");
                     assert_eq!(ev.name, "x");
@@ -321,21 +349,36 @@ mod tests {
     #[test]
     fn pending_jobs_counts_unfinished_batches_without_underflow() {
         let _g = lock();
-        let _ = helix_js::server_tasks::drain_events();
+        let host = helix_js::host::JsHost::new();
+        let st = host.state();
+        let _ = helix_js::server_tasks::drain_events_in(st);
+        let sender = task_sender(st);
         assert_eq!(pending_jobs(), 0, "初态无在途批次");
 
         // ② 无配对自增的直接调用：饱和减，计数仍为 0
-        run_batch(8201, vec![("bogus".to_string(), "z".to_string(), None)]);
+        run_batch(
+            8201,
+            vec![("bogus".to_string(), "z".to_string(), None)],
+            &sender,
+        );
         assert_eq!(pending_jobs(), 0, "直接 run_batch 不得把计数减成负数");
 
         // ① 入队前自增：+1 立即可见，配对的收尾后归零
         in_flight_enter();
         assert_eq!(pending_jobs(), 1, "入队前自增,提交即刻可见");
-        run_batch(8202, vec![("bogus".to_string(), "z".to_string(), None)]);
+        run_batch(
+            8202,
+            vec![("bogus".to_string(), "z".to_string(), None)],
+            &sender,
+        );
         assert_eq!(pending_jobs(), 0, "批次收尾后归零");
 
         // 真实路径：submit 的批次（bogus 不触网）跑完也归零
-        submit(8203, vec![("bogus".to_string(), "z".to_string(), None)]);
+        submit(
+            8203,
+            vec![("bogus".to_string(), "z".to_string(), None)],
+            sender,
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while pending_jobs() != 0 {
             assert!(
@@ -344,6 +387,6 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        let _ = helix_js::server_tasks::drain_events();
+        let _ = helix_js::server_tasks::drain_events_in(st);
     }
 }

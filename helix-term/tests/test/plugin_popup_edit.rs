@@ -47,7 +47,7 @@ async fn plugin_popup_edits_document() -> anyhow::Result<()> {
             (
                 Some("<down><down><ret>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     assert_eq!(
                         doc.text().to_string(),
                         "CCChello\n",

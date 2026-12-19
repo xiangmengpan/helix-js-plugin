@@ -1,0 +1,7 @@
+{
+  "name": "commandline",
+  "version": "0.1",
+  "schema_version": 1,
+  "runtime": "inprocess",
+  "deps": []
+}

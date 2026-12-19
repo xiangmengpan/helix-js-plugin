@@ -15,7 +15,9 @@ homepage.workspace = true
 helix-term = { path = "../helix-term" }
 helix-core = { path = "../helix-core" }
 helix-view = { path = "../helix-view" }
+helix-js = { path = "../helix-js" }
 helix-loader = { path = "../helix-loader" }
+helix-protocol = { path = "../helix-protocol" }
 helix-stdx = { path = "../helix-stdx" }
 ropey.workspace = true
 serde_json = "1.0"

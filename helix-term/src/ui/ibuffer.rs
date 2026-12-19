@@ -65,18 +65,13 @@ impl IbufferGroup {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum IbufferSort {
+    #[default]
     Recent,
     Name,
     Kind,
     Size,
-}
-
-impl Default for IbufferSort {
-    fn default() -> Self {
-        Self::Recent
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -534,6 +529,18 @@ impl Ibuffer {
 }
 
 impl Component for Ibuffer {
+    fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+        if self.input != InputMode::None || self.prefix.is_some() {
+            helix_view::scene::EscBehavior::Cancel
+        } else {
+            helix_view::scene::EscBehavior::Close
+        }
+    }
+
+    fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
+        helix_view::scene::TabBehavior::Consume
+    }
+
     fn handle_event(&mut self, event: &Event, ctx: &mut Context) -> EventResult {
         let key = match event {
             Event::Key(key) => *key,

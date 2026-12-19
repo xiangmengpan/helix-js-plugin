@@ -43,6 +43,12 @@ use std::{
 #[cfg_attr(windows, allow(unused_imports))]
 use anyhow::{Context, Error};
 
+/// 每个文档上次看到的 revision（挂在 `Editor` 扩展槽里；idle 的 doc-change 防抖）。
+#[derive(Clone, Default)]
+struct LastRevisions(
+    Arc<std::sync::Mutex<std::collections::HashMap<helix_view::DocumentId, usize>>>,
+);
+
 #[cfg(not(windows))]
 use {signal_hook::consts::signal, signal_hook_tokio::Signals};
 #[cfg(windows)]
@@ -74,7 +80,8 @@ type Terminal = tui::terminal::Terminal<TerminalBackend>;
 pub struct Application {
     pub compositor: Compositor,
     terminal: Terminal,
-    pub editor: Editor,
+    /// Explicit owner for this editor session (editor + JS host).
+    pub session: helix_view::session::Session<Option<Box<helix_js::host::JsHost>>>,
 
     config: Arc<ArcSwap<Config>>,
 
@@ -99,24 +106,6 @@ pub struct Application {
     applied_managed: Vec<crate::server_manager::attach::Attachment>,
     /// 选区数上次值(selection-change 变化检测)
     last_selection_count: usize,
-
-    /// JS 宿主(Step 2):引擎由 `Application` 持有,并在本实例存活期内被注册为**活动宿主**。
-    ///
-    /// ⚠️ **永不 drop**:`Option` 只是为了能在 `Drop` 里把它**停放**回宿主槽(见 `js_host` 的 drop),
-    /// 绝不是为了丢弃它 —— drop 已用过的引擎会**破坏堆**(见 `helix-js/src/host.rs` 模块头)。
-    js_host: Option<Box<helix_js::host::JsHost>>,
-}
-
-impl Drop for Application {
-    fn drop(&mut self) {
-        // 顺序要紧:先注销句柄(下一行之后宿主就不该再被访问),
-        // 再把宿主**停放**回槽 —— 不 drop。停放的意义:下一个 `Application`(集成测试里
-        // 每个用例一个)可以**接管同一份引擎**,而不是再建一个。
-        helix_js::host::clear_active();
-        if let Some(host) = self.js_host.take() {
-            helix_js::host::park_or_forget(host);
-        }
-    }
 }
 
 #[cfg(feature = "integration")]
@@ -126,6 +115,41 @@ fn setup_integration_logging() {
         .unwrap_or(log::LevelFilter::Info);
 
     crate::logging::init_stdout(level);
+}
+
+#[cfg(test)]
+mod snapshot_gate_tests {
+    use super::should_sync_snapshot;
+    use helix_js::SnapshotKind;
+
+    #[test]
+    fn snapshot_gate_respects_revision_and_read_interest() {
+        let host = helix_js::host::JsHost::new();
+        let st = host.state();
+        assert!(
+            should_sync_snapshot(st, SnapshotKind::Buffers, 42),
+            "首帧/尚未发布必须同步"
+        );
+        helix_js::set_snapshot_published_in(st, SnapshotKind::Buffers, 42);
+        assert!(
+            !should_sync_snapshot(st, SnapshotKind::Buffers, 42),
+            "修订号未变不重建"
+        );
+        assert!(
+            should_sync_snapshot(st, SnapshotKind::Buffers, 43),
+            "修订号变化即重建（首次读取不能读到旧快照）"
+        );
+        helix_js::set_snapshot_published_in(st, SnapshotKind::Diagnostics, 1);
+        assert!(
+            !should_sync_snapshot(st, SnapshotKind::Diagnostics, 2),
+            "诊断快照仍由读取兴趣门控"
+        );
+        helix_js::mark_snapshot_read_in(st, SnapshotKind::Diagnostics);
+        assert!(
+            should_sync_snapshot(st, SnapshotKind::Diagnostics, 2),
+            "读过诊断快照后修订变化才重建"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -190,9 +214,138 @@ fn loader_to_configuration(
     }
 }
 
+/// 快照是否需要在当前帧重建：修订号变化 +（尚未发布/首帧 或 有读取兴趣）。
+/// 快照是否需要在当前帧重建：修订号变化即重建（状态未变的帧不做 JSON 序列化）；
+/// 诊断快照较贵，保留既有读取兴趣门控。
+fn should_sync_snapshot(
+    st: &helix_js::host::HostState,
+    kind: helix_js::SnapshotKind,
+    revision: u64,
+) -> bool {
+    let published = helix_js::snapshot_published_revision_in(st, kind);
+    published != Some(revision)
+        && (kind != helix_js::SnapshotKind::Diagnostics || helix_js::snapshot_wanted_in(st, kind))
+}
+
+fn snapshot_revision_buffers(editor: &helix_view::Editor) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let current = editor.tree.try_get(editor.tree.focus).map(|v| v.doc);
+    current.map(|d| d.as_u64()).hash(&mut h);
+    for (id, doc) in &editor.documents {
+        id.as_u64().hash(&mut h);
+        doc.path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .hash(&mut h);
+        doc.is_modified().hash(&mut h);
+        (doc.readonly || doc.readonly_forced).hash(&mut h);
+        doc.language_name().hash(&mut h);
+    }
+    h.finish()
+}
+
+fn snapshot_revision_windows(
+    editor: &helix_view::Editor,
+    layout: &crate::ui::layout::LayoutTree,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for leaf in layout.leaf_ids() {
+        leaf.hash(&mut h);
+        layout.view_id_of(leaf).map(|v| v.as_u64()).hash(&mut h);
+    }
+    for float in layout.floats() {
+        float.id.hash(&mut h);
+        layout.view_id_of(float.id).map(|v| v.as_u64()).hash(&mut h);
+    }
+    editor
+        .tree
+        .try_get(editor.tree.focus)
+        .map(|v| v.id.as_u64())
+        .hash(&mut h);
+    for (view, focused) in editor.tree.views() {
+        view.id.as_u64().hash(&mut h);
+        view.doc.as_u64().hash(&mut h);
+        focused.hash(&mut h);
+        view.area.x.hash(&mut h);
+        view.area.y.hash(&mut h);
+        view.area.width.hash(&mut h);
+        view.area.height.hash(&mut h);
+        if let Some(doc) = editor.documents.get(&view.doc) {
+            if let Some(sel) = doc.selections().get(&view.id) {
+                sel.primary_index().hash(&mut h);
+                sel.ranges().len().hash(&mut h);
+                for range in sel.ranges() {
+                    range.anchor.hash(&mut h);
+                    range.head.hash(&mut h);
+                }
+            }
+            let offset = doc.view_offset(view.id);
+            offset.anchor.hash(&mut h);
+            offset.horizontal_offset.hash(&mut h);
+            offset.vertical_offset.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn snapshot_revision_folds(editor: &helix_view::Editor) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let doc_id = editor.tree.try_get(editor.tree.focus).map(|v| v.doc);
+    doc_id.map(|d| d.as_u64()).hash(&mut h);
+    if let Some(doc) = doc_id.and_then(|id| editor.document(id)) {
+        doc.version().hash(&mut h);
+        let text = doc.text();
+        text.len_chars().hash(&mut h);
+        text.len_lines().hash(&mut h);
+        for fold in doc.folds.all() {
+            text.char_to_line(fold.start).hash(&mut h);
+            text.char_to_line(fold.end).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn snapshot_revision_layout_folds(editor: &helix_view::Editor) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for doc in editor.documents() {
+        let Some(path) = doc.path() else {
+            continue;
+        };
+        path.to_string_lossy().hash(&mut h);
+        doc.version().hash(&mut h);
+        let text = doc.text();
+        text.len_chars().hash(&mut h);
+        for fold in doc.folds.all() {
+            text.char_to_line(fold.start).hash(&mut h);
+            text.char_to_line(fold.end).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn snapshot_revision_diagnostics(editor: &helix_view::Editor) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let doc_id = editor.tree.try_get(editor.tree.focus).map(|v| v.doc);
+    doc_id.map(|d| d.as_u64()).hash(&mut h);
+    if let Some(doc) = doc_id.and_then(|id| editor.document(id)) {
+        for d in doc.diagnostics() {
+            d.line.hash(&mut h);
+            d.message.hash(&mut h);
+            format!("{:?}", d.severity()).hash(&mut h);
+            format!("{:?}", d.code).hash(&mut h);
+            d.source.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 /// 判断 dapui 插件是否已加载（事件处理器是按插件注册的）。
-fn dapui_loaded() -> bool {
-    helix_js::loaded_scripts()
+fn dapui_loaded(st: &helix_js::host::HostState) -> bool {
+    helix_js::loaded_scripts_in(st)
         .iter()
         .any(|name| name == "dapui/plugin.js" || name.ends_with("/dapui/plugin.js"))
 }
@@ -239,7 +392,6 @@ impl Application {
         let config = Arc::new(ArcSwap::from_pointee(config));
         let handlers = handlers::setup(config.clone());
         let mut editor = Editor::new(
-            area,
             Arc::new(theme_loader),
             Arc::new(ArcSwap::from_pointee(lang_loader)),
             Arc::new(Map::new(Arc::clone(&config), |config: &Config| {
@@ -292,10 +444,7 @@ impl Application {
         compositor.set_main_editor(editor_view);
 
         // which-key 的候选排序数据（按键频率）：启动读一次，之后按需增量落盘
-        crate::frecency::load();
-        // which-key 通过 `helix.key_frecency()` 读它（回调式：只在渲染提示时取一次）
-        helix_js::set_key_frecency_source(Box::new(crate::frecency::snapshot_json));
-
+        crate::frecency::load(&editor);
         let jobs = Jobs::new();
 
         // 统一入口：启动只加载 plugins/init.js（其余脚本经 init.js 的 helix.load 导入）。
@@ -303,20 +452,24 @@ impl Application {
         // EditorView 已入 compositor，事件循环启动后生效）。
         // 集成测试跳过：不能加载开发机的 ~/.config/helix/plugins（会污染测试的
         // 全局 JS 运行时——注册的命令/事件处理器/键位绑定跨测试残留）。
-        // JS 宿主(Step 2):引擎由 Application 持有。**必须早于**任何 `helix_js::` 调用。
-        // 优先**接管**本线程已有的宿主(集成测试每用例一个 Application;
-        // 接管 = 一线程一份引擎,而不是每用例新建一个)。
-        let mut js_host = match helix_js::host::take_existing() {
-            Some(h) => h,
-            None => Box::new(helix_js::host::JsHost::new()),
-        };
-        helix_js::host::set_active(&mut js_host);
+        // JS 宿主(显式 Session 所有权):引擎由本 Application 独占持有。
+        let mut js_host = Box::new(helix_js::host::JsHost::new());
+        // which-key 通过 `helix.key_frecency()` 读它（回调式：只在渲染提示时取一次）
+        helix_js::set_key_frecency_source_in(
+            js_host.state(),
+            crate::frecency::snapshot_source(&editor),
+        );
+        crate::session_host::set(&mut editor, Some(js_host.state_rc().clone()));
+        helix_js::set_viewport_in(js_host.state(), area.width, area.height);
+        crate::logging::install_js_log_sink(js_host.state());
         // 原生命令元数据是静态的：启动时注入一次，`helix.command.*` 直接读缓存。
         js_host.cache_native_commands(&crate::commands::serialize_native_commands());
         // 核心 keymap 快照：启动时一次；config reload / 插件 MapKey 后刷新。
         js_host.cache_keymaps(&crate::keymap::serialize_keymaps());
         // `helix.get_option` 的快照要在 init.js 之前就有（加载期查询/写入都不该拿到空表）。
         js_host.cache_config(&serde_json::to_string(&config.load().editor)?);
+        js_host.cache_option_sources(&config.load().option_sources_json());
+        js_host.cache_option_schemas(&config.load().option_schemas_json());
 
         #[cfg(not(feature = "integration"))]
         {
@@ -341,18 +494,21 @@ impl Application {
             // 随软件分发的内容,如 tutor)
             js_host.set_runtime_dirs(helix_loader::runtime_dirs().to_vec());
             // 图标主题目录（与 themes 同一套 runtime 层；顺序 = 高 → 低优先级）
-            helix_js::set_icons_dirs(
+            helix_js::set_icons_dirs_in(
+                js_host.state(),
                 helix_loader::runtime_dirs()
                     .iter()
                     .map(|d| d.join("icons"))
                     .collect(),
             );
-            if let Err(err) = helix_js::apply_setup(config.load().init_setup.as_ref()) {
+            if let Err(err) =
+                helix_js::apply_setup_in(js_host.state(), config.load().init_setup.as_ref())
+            {
                 log::warn!("icons: {err}");
             }
             // 跨线程唤醒：worker 发事件 → request_redraw → 事件循环 33ms 内重绘。
             // 这是终端/异步输出即时上屏的关键（chunk 到达不等 idle）。
-            helix_js::set_term_wake(Box::new(helix_event::request_redraw));
+            helix_js::set_term_wake_in(js_host.state(), Box::new(helix_event::request_redraw));
             // 入口 init.js 位于配置根（~/.config/helix/init.js）；
             // 回退兼容旧位置 plugins/init.js
             // 入口 init.js 的查找顺序:**用户优先** ——
@@ -378,13 +534,13 @@ impl Application {
                         .map_err(|e| std::io::Error::other(e.to_string()))
                 }) {
                     Ok(()) => {
-                        for msg in helix_js::take_messages() {
+                        for msg in helix_js::take_messages_in(js_host.state()) {
                             editor.set_status(msg);
                         }
-                        if let Err(err) = crate::commands::typed::apply_ui_requests(
-                            Some(&mut js_host),
-                            helix_js::take_ui_requests(),
-                        ) {
+                        let reqs = helix_js::take_ui_requests_in(js_host.state());
+                        if let Err(err) =
+                            crate::commands::typed::apply_ui_requests(Some(&mut js_host), reqs)
+                        {
                             editor.set_error(format!("plugin '{}': {err}", init_path.display()));
                         }
                     }
@@ -406,8 +562,10 @@ impl Application {
             editor.set_error(e);
         }
 
-        // `helix.get_option` 的同步数据源：`editor` 段 JSON 快照。
+        // `helix.get_option` 的同步数据源：`editor` 段 JSON 快照与来源表。
         js_host.cache_config(&serde_json::to_string(&config.load().editor)?);
+        js_host.cache_option_sources(&config.load().option_sources_json());
+        js_host.cache_option_schemas(&config.load().option_schemas_json());
 
         // 跨重启隐藏恢复已删除：旧描述符文件只做一次改名，后续启动不再读取。
         // integration 构建跳过：不能碰开发机的真实 data dir。
@@ -501,10 +659,10 @@ impl Application {
                         nr_of_files,
                         if nr_of_files == 1 { "" } else { "s" } // avoid "Loaded 1 files." grammo
                     ));
-                    // align the view to center after all files are loaded,
-                    // does not affect views without pos since it is at the top
-                    let (view, doc) = current!(editor);
-                    align_view(doc, view, Align::Center);
+                    // 启动期 view.area 在首帧由 LayoutTree 叶子赋值；先登记居中，
+                    // 首帧拿到真实视口后再执行（否则零高度视口会把光标顶到顶部）。
+                    let view_id = editor.tree.focus;
+                    ui::editor::defer_startup_center(&editor, view_id);
                 }
             } else {
                 editor.new_file(Action::VerticalSplit);
@@ -525,7 +683,7 @@ impl Application {
         // D-2:startup 是事件发射 ⇒ 走 `&mut JsHost` 泵入口(独占借用);
         // 弹窗/面板/命令的快照都在宿主里,与 legacy 路径同一份状态。
         // 没有订阅者就不构造(ctx 会克隆所有 buffer 全文,别给没人听的事件付这个钱)。
-        if helix_js::has_handlers("startup") {
+        if helix_js::has_handlers_in(js_host.state(), "startup") {
             let ctx = crate::commands::typed::command_context(&mut editor);
             let open_paths = startup_open_paths(&cli_facts);
             if let Err(e) = js_host.emit_startup(&ctx, open_paths) {
@@ -557,7 +715,7 @@ impl Application {
         let mut app = Self {
             compositor,
             terminal,
-            editor,
+            session: helix_view::session::Session::new(editor, Some(js_host)),
             config,
             signals,
             jobs,
@@ -569,7 +727,6 @@ impl Application {
             applied_lsp_servers: std::collections::HashSet::new(),
             base_lang_config,
             applied_managed,
-            js_host: Some(js_host),
         };
 
         // 首帧前重放 init.js 注册的运行时 server（受管挂接已在上面应用过）。
@@ -581,13 +738,13 @@ impl Application {
     /// 执行 JS 通过 `helix.command.run` / `helix.cmd` / `helix.key` 入队的原生命令。
     ///
     /// **为什么在 Application 而不在 `apply_ui_requests`**：native 命令需要完整的
-    /// `commands::Context`（含 `Jobs`），`apply_ui_requests` 拿不到；在这里 `self.editor`
-    /// / `self.jobs` / `self.compositor` / `self.js_host` 同时可用。
+    /// `commands::Context`（含 `Jobs`），`apply_ui_requests` 拿不到；在这里 `self.session.editor`
+    /// / `self.jobs` / `self.compositor` / `self.session.js_host` 同时可用。
     ///
     /// 深度上限 8：防止插件在命令里再触发自身（A→B→A）导致无限循环。
     fn drain_native_commands(&mut self) {
         for _ in 0..8 {
-            let reqs = match self.js_host.as_deref_mut() {
+            let reqs = match self.session.js_host.as_deref_mut() {
                 Some(host) => host.take_native_commands(),
                 None => break,
             };
@@ -600,7 +757,8 @@ impl Application {
                     req.args.as_deref(),
                     req.kind,
                 ) else {
-                    self.editor
+                    self.session
+                        .editor
                         .set_error(format!("helix.command.run: no such command '{}'", req.name));
                     continue;
                 };
@@ -608,35 +766,39 @@ impl Application {
                 let mut cx = crate::commands::Context {
                     register: None,
                     count: None,
-                    editor: &mut self.editor,
+                    editor: &mut self.session.editor,
                     callback: Vec::new(),
                     on_next_key_callback: None,
                     jobs: &mut self.jobs,
-                    js: self.js_host.as_deref_mut(),
+                    js: self.session.js_host.as_deref_mut(),
                 };
                 if req.raw {
-                    crate::commands::with_advice_suppressed(|| cmd.execute(&mut cx));
-                } else {
-                    cmd.execute(&mut cx);
+                    cx.editor.advice_suppress += 1;
+                }
+                cmd.execute(&mut cx);
+                if req.raw {
+                    cx.editor.advice_suppress = cx.editor.advice_suppress.saturating_sub(1);
                 }
                 let callbacks = std::mem::take(&mut cx.callback);
                 drop(cx);
                 if !callbacks.is_empty() {
                     let mut comp_cx = crate::compositor::Context {
-                        editor: &mut self.editor,
+                        editor: &mut self.session.editor,
                         jobs: &mut self.jobs,
                         scroll: None,
-                        js: self.js_host.as_deref_mut(),
+                        js: self.session.js_host.as_deref_mut(),
                     };
                     for cb in callbacks {
                         cb(&mut self.compositor, &mut comp_cx);
                     }
                 }
+                let reqs =
+                    crate::commands::typed::take_ui_requests_for(self.session.js_host.as_deref());
                 if let Err(err) = crate::commands::typed::apply_ui_requests(
-                    self.js_host.as_deref_mut(),
-                    helix_js::take_ui_requests(),
+                    self.session.js_host.as_deref_mut(),
+                    reqs,
                 ) {
-                    self.editor.set_error(err.to_string());
+                    self.session.editor.set_error(err.to_string());
                 }
             }
         }
@@ -644,13 +806,14 @@ impl Application {
 
     /// 应用 `helix.set_option` 入队的运行时配置写入（只改 `editor.*`）。
     fn apply_option_writes(&mut self) {
-        let writes = match self.js_host.as_deref_mut() {
+        let writes = match self.session.js_host.as_deref_mut() {
             Some(host) => host.take_option_writes(),
             None => return,
         };
         for write in writes {
             if let Err(err) = self.apply_option_write(&write) {
-                self.editor
+                self.session
+                    .editor
                     .set_error(format!("set_option '{}': {err}", write.path));
             }
         }
@@ -661,7 +824,7 @@ impl Application {
     ///
     /// 低频操作：只在受管写操作、插件注册/注销、`:config-reload`（`force`）时跑。
     fn reconcile_language_overlays(&mut self, force: bool) {
-        let js_dirty = match self.js_host.as_deref_mut() {
+        let js_dirty = match self.session.js_host.as_deref_mut() {
             Some(host) => host.take_lsp_servers_dirty(),
             None => false,
         };
@@ -670,8 +833,8 @@ impl Application {
             return;
         }
 
-        let old_loader = self.editor.syn_loader.load_full();
-        let servers = match self.js_host.as_deref() {
+        let old_loader = self.session.editor.syn_loader.load_full();
+        let servers = match self.session.js_host.as_deref() {
             Some(host) => host.runtime_servers(),
             None => Vec::new(),
         };
@@ -689,12 +852,13 @@ impl Application {
         let mut loader = match syntax::Loader::new(conf) {
             Ok(loader) => loader,
             Err(err) => {
-                self.editor
+                self.session
+                    .editor
                     .set_error(format!("language config: {err} (保留旧配置)"));
                 return;
             }
         };
-        loader.set_scopes(self.editor.theme.scopes().to_vec());
+        loader.set_scopes(self.session.editor.theme.scopes().to_vec());
 
         let mut touched_languages: HashSet<String> = HashSet::new();
         let mut removed_servers: Vec<String> = Vec::new();
@@ -719,7 +883,7 @@ impl Application {
         for req in &servers {
             if loader.language_server_configs().contains_key(&req.name) {
                 // 与 languages.toml / 受管配方同名：不能当成"插件的"，否则注销会误删
-                self.editor.set_error(format!(
+                self.session.editor.set_error(format!(
                     "lsp.register_server '{}': a language server with this name already exists (languages.toml or server-manager?)",
                     req.name
                 ));
@@ -733,7 +897,7 @@ impl Application {
                 })
             });
             let Some(language) = language else {
-                self.editor.set_error(format!(
+                self.session.editor.set_error(format!(
                     "lsp.register_server '{}': no known language for filetypes {:?}",
                     req.name, req.filetypes
                 ));
@@ -742,7 +906,7 @@ impl Application {
             let environment = match serde_json::from_value(req.environment.clone()) {
                 Ok(environment) => environment,
                 Err(err) => {
-                    self.editor.set_error(format!(
+                    self.session.editor.set_error(format!(
                         "lsp.register_server '{}': environment must be a string map: {err}",
                         req.name
                     ));
@@ -760,7 +924,7 @@ impl Application {
                 )) {
                     Ok(patterns) => Some(patterns),
                     Err(err) => {
-                        self.editor.set_error(format!(
+                        self.session.editor.set_error(format!(
                             "lsp.register_server '{}': bad root_markers: {err}",
                             req.name
                         ));
@@ -783,7 +947,7 @@ impl Application {
                     next_applied.insert(req.name.clone());
                 }
                 Err(err) => {
-                    self.editor.set_error(format!(
+                    self.session.editor.set_error(format!(
                         "lsp.register_server '{}' ({language}): {err}",
                         req.name
                     ));
@@ -806,12 +970,18 @@ impl Application {
         removed_servers.dedup();
 
         let loader = Arc::new(loader);
-        self.editor.syn_loader.store(loader.clone());
+        self.session.editor.syn_loader.store(loader.clone());
 
         // 只更新受影响语言的文档；用手动语言配置（不重新按路径检测，避免覆盖 :set-language）
-        let ids: Vec<_> = self.editor.documents.values().map(|d| d.id()).collect();
+        let ids: Vec<_> = self
+            .session
+            .editor
+            .documents
+            .values()
+            .map(|d| d.id())
+            .collect();
         for id in &ids {
-            let language_id = match self.editor.documents.get(id) {
+            let language_id = match self.session.editor.documents.get(id) {
                 Some(doc) => doc.language_name().map(str::to_string),
                 None => continue,
             };
@@ -826,19 +996,20 @@ impl Application {
                 .find(|c| c.language_id == language_id)
                 .cloned()
                 .map(Arc::new);
-            if let Some(doc) = self.editor.documents.get_mut(id) {
+            if let Some(doc) = self.session.editor.documents.get_mut(id) {
                 doc.set_language(config, &loader);
             }
         }
         for id in &ids {
             let touched = self
+                .session
                 .editor
                 .documents
                 .get(id)
                 .and_then(|doc| doc.language_name())
                 .is_some_and(|name| touched_languages.contains(name));
             if touched {
-                self.editor.launch_language_servers(*id);
+                self.session.editor.launch_language_servers(*id);
             }
         }
         for name in removed_servers {
@@ -851,6 +1022,7 @@ impl Application {
     /// 注销后真正停掉 client（只移配置不够；否则进程会挂到编辑器退出）。
     fn shutdown_language_server(&mut self, name: &str) {
         let ids: Vec<_> = self
+            .session
             .editor
             .language_servers
             .iter_clients()
@@ -858,10 +1030,10 @@ impl Application {
             .map(|client| client.id())
             .collect();
         for id in ids {
-            if let Some(client) = self.editor.language_servers.get_by_id(id) {
+            if let Some(client) = self.session.editor.language_servers.get_by_id(id) {
                 client.force_shutdown();
             }
-            self.editor.language_servers.remove_by_id(id);
+            self.session.editor.language_servers.remove_by_id(id);
         }
     }
 
@@ -877,15 +1049,16 @@ impl Application {
         let mut app_config = (*self.config.load().clone()).clone();
         app_config.editor = new_editor;
         self.config.store(Arc::new(app_config));
-        self.editor.refresh_config(&old);
+        self.session.editor.refresh_config(&old);
         if let Err(err) = self
             .terminal
             .reconfigure((&self.config.load().editor).into())
         {
-            self.editor.set_error(err.to_string());
+            self.session.editor.set_error(err.to_string());
         }
-        if let Some(host) = self.js_host.as_deref_mut() {
+        if let Some(host) = self.session.js_host.as_deref_mut() {
             host.cache_config(&serde_json::to_string(&self.config.load().editor)?);
+            host.mark_runtime_option(&write.path);
         }
         Ok(())
     }
@@ -915,10 +1088,17 @@ impl Application {
     /// 返回 true 表示消费了事件（调用方据此决定是否强制重绘）。
     /// 幂等：drain 到空队列，重复调用为 no-op。
     fn pump_term_events(&mut self) -> bool {
+        let st = self
+            .session
+            .js_host
+            .as_deref()
+            .map(|h| h.state_rc().clone());
         // 调试工作区：有会话就进入（先把布局收拢，dapui 本轮才可能开面板）。
         // 用**会话级**判断而不是事件：spawn 失败/多会话/重启都不会漏掉恢复。
-        self.compositor
-            .ensure_debug_perspective(&mut self.editor, self.js_host.as_deref_mut());
+        self.compositor.ensure_debug_perspective(
+            &mut self.session.editor,
+            self.session.js_host.as_deref_mut(),
+        );
         // 局部键位回收：buffer 关闭后它那层 `buffer:` scope 不能留给下一个同 id 文档。
         // 只在确实有局部 buffer 键位时才做（绝大多数会话没有，省掉每帧遍历）。
         if self
@@ -927,12 +1107,14 @@ impl Application {
             .is_some_and(|view| view.keymaps.has_local_scopes())
         {
             let open_ids: std::collections::HashSet<u64> = self
+                .session
                 .editor
                 .documents
                 .values()
                 .map(|d| d.id().as_u64())
                 .collect();
             let open_paths: std::collections::HashSet<String> = self
+                .session
                 .editor
                 .documents
                 .values()
@@ -944,41 +1126,57 @@ impl Application {
         }
 
         // 插件主题覆盖（独立于 term 事件：set_theme/reset_theme 置位即应用，即使无进程事件）
-        let theme_changed = if helix_js::take_theme_dirty() {
-            let overrides = helix_js::theme_overrides();
-            crate::commands::typed::apply_theme_overrides(&mut self.editor, Some(&overrides));
-            true
-        } else {
-            false
+        let (theme_changed, theme_overrides) = match st.as_deref() {
+            Some(st) => {
+                let dirty = helix_js::take_theme_dirty_in(st);
+                let overrides = dirty.then(|| helix_js::theme_overrides_in(st));
+                (dirty, overrides)
+            }
+            None => (false, None),
         };
-        // 诊断标记图标（JS set_diagnostic_icons 后同步到 gutter 渲染）
-        let diag_icons = helix_js::take_diagnostic_icons();
-        if !diag_icons.is_empty() {
-            helix_view::gutter::set_diagnostic_icons(diag_icons);
+        if let Some(overrides) = theme_overrides {
+            crate::commands::typed::apply_theme_overrides(
+                &mut self.session.editor,
+                Some(&overrides),
+            );
         }
-        let term_events = helix_js::drain_term_events();
-        let async_events = helix_js::drain_async_events();
-        // LSP 结果/请求与 term/async 事件并列泵：单独到达（无其他事件）也须处理，
-        // 否则早退路径会吞掉 → promise 永不兑现
-        let lsp_results = helix_js::drain_lsp_results();
-        let lsp_requests = match self.js_host.as_deref_mut() {
-            Some(host) => host.take_lsp_requests(),
-            None => Vec::new(), // 没有宿主 ⇒ 没有 JS 侧请求可泵
+        // 诊断标记图标（JS set_diagnostic_icons 后同步到 gutter 渲染）
+        let diag_icons = st
+            .as_deref()
+            .map(helix_js::take_diagnostic_icons_in)
+            .unwrap_or_default();
+        if !diag_icons.is_empty() {
+            self.session.editor.diagnostic_icons = diag_icons;
+        }
+        let (term_events, async_events, lsp_results) = match st.as_deref() {
+            Some(st) => (
+                helix_js::drain_term_events_in(st),
+                helix_js::drain_async_events_in(st),
+                helix_js::drain_lsp_results_in(st),
+            ),
+            None => (Vec::new(), Vec::new(), Vec::new()),
+        };
+        let lsp_requests = match st.as_deref() {
+            Some(st) => helix_js::take_lsp_requests(st),
+            None => Vec::new(),
         };
         // DAP：快照每轮刷一次（几十条数据），再取走待派发的 `helix.dap.*` 请求。
         // 快照必须先刷：插件在 `dap-stopped` 事件里读 `sessions()` 要看到新状态。
-        crate::commands::dap::refresh_dap_snapshots(&self.editor, self.js_host.as_deref_mut());
-        let mut dap_requests = match self.js_host.as_deref_mut() {
-            Some(host) => helix_js::dap::take_requests(host.state()),
-            None => helix_js::dap::take_requests(&helix_js::host::state_handle_or_init()),
-        };
+        crate::commands::dap::refresh_dap_snapshots(
+            &self.session.editor,
+            self.session.js_host.as_deref_mut(),
+        );
+        let mut dap_requests = st
+            .as_deref()
+            .map(helix_js::dap::take_requests)
+            .unwrap_or_default();
         // 会话事件（`dap-*`）在这里统一发给插件：`Editor` 不依赖 helix-js，只排队。
         // 构建/调试输出的**流式**通道：worker 线程 push、这里 drain 成事件
         // （空则 no-op；每帧一次，成本是一个空 Vec 的分配）
-        let streamed = crate::dap_output::drain();
+        let streamed = crate::dap_output::drain(&crate::dap_output::queue(&self.session.editor));
         if !streamed.is_empty() {
             for line in streamed {
-                self.editor.emit_dap_event(
+                self.session.editor.emit_dap_event(
                     "dap-output",
                     serde_json::json!({
                         "id": 0,
@@ -991,18 +1189,22 @@ impl Application {
 
         // `runInTerminal`：dapui 已加载 ⇒ 发事件让插件按需打开 Terminal 页并回复；
         // 否则沿用外部终端兜底（不能自己起 pty：`helix-view` 不依赖 helix-js）。
-        let terminal_requests = std::mem::take(&mut self.editor.dap_terminal_requests);
+        let terminal_requests = std::mem::take(&mut self.session.editor.dap_terminal_requests);
         if !terminal_requests.is_empty() {
-            if dapui_loaded() {
+            let dapui = st.as_deref().is_some_and(dapui_loaded);
+            if dapui {
                 for request in terminal_requests {
                     // VS Code `console = externalTerminal`：不交给 dapui 内嵌 pty，
                     // 直接走外部终端 provider（仍需要回复 adapter）。
                     if request.console.as_deref() == Some("externalTerminal") {
-                        crate::commands::dap::fallback_run_in_terminal(&mut self.editor, request);
+                        crate::commands::dap::fallback_run_in_terminal(
+                            &mut self.session.editor,
+                            request,
+                        );
                         continue;
                     }
                     let key = (request.id, request.request_seq);
-                    self.editor.dap_terminal_pending.insert(
+                    self.session.editor.dap_terminal_pending.insert(
                         key,
                         (
                             std::time::Instant::now() + std::time::Duration::from_secs(2),
@@ -1017,7 +1219,7 @@ impl Application {
                             helix_event::request_redraw();
                         });
                     }
-                    self.editor.emit_dap_event(
+                    self.session.editor.emit_dap_event(
                         "dap-run-in-terminal",
                         serde_json::json!({
                             "id": request.id,
@@ -1033,28 +1235,33 @@ impl Application {
                 }
             } else {
                 for request in terminal_requests {
-                    crate::commands::dap::fallback_run_in_terminal(&mut self.editor, request);
+                    crate::commands::dap::fallback_run_in_terminal(
+                        &mut self.session.editor,
+                        request,
+                    );
                 }
             }
         }
-        Self::expire_dap_terminal_pending(&mut self.editor);
+        Self::expire_dap_terminal_pending(&mut self.session.editor);
 
-        let dap_events = std::mem::take(&mut self.editor.pending_dap_events);
+        let dap_events = std::mem::take(&mut self.session.editor.pending_dap_events);
         if !dap_events.is_empty() {
             // **先刷快照再发事件**：`helix.dap.sessions()/list_breakpoints()` 读的是缓存快照，
             // 而快照平时只在"有 DAP 请求完成"时刷新。会话结束时没有任何请求 ⇒ 插件拿到的
             // 还是"会话还在"的旧快照（现象：按 `T` 之后面板收了，状态栏还挂着 `#1 ⏸ t…`）。
-            crate::commands::dap::refresh_dap_snapshots(&self.editor, None);
+            crate::commands::dap::refresh_dap_snapshots(&self.session.editor, None);
         }
-        for (name, payload) in &dap_events {
-            helix_js::dap::emit_event(name, payload);
+        if let Some(st) = st.as_deref() {
+            for (name, payload) in &dap_events {
+                helix_js::dap::emit_event_in(st, name, payload);
+            }
         }
         // 事件回调可能马上调用 `helix.dap.reply_run_in_terminal`（以及别的 DAP API）：
         // 这里再取一次，保证同一帧就能派发，不用等下一次红/事件唤醒。
-        let mut event_dap_requests = match self.js_host.as_deref_mut() {
-            Some(host) => helix_js::dap::take_requests(host.state()),
-            None => helix_js::dap::take_requests(&helix_js::host::state_handle_or_init()),
-        };
+        let mut event_dap_requests = st
+            .as_deref()
+            .map(helix_js::dap::take_requests)
+            .unwrap_or_default();
         dap_requests.append(&mut event_dap_requests);
         // DAP 动作队列：命令与 Picker 回调只"排队"，这里（唯一同时握有 `&mut Editor` 与
         // `&mut Jobs` 的地方）把它们变成异步任务。
@@ -1064,7 +1271,7 @@ impl Application {
         //    ⇒ 放在早退之后的话，改一行文本永远等不到回放（实测：插行后断点不跟走）；
         // ② 命令里入队的 continue/next 之类也不再依赖"恰好有别的 I/O 事件"才被派发。
         // 也因为它在 `pump_jobs` 之前，同一帧新入队的 job 会被立刻泵到（与注释意图一致）。
-        crate::commands::dap::dispatch_dap_intents(&mut self.editor, &mut self.jobs);
+        crate::commands::dap::dispatch_dap_intents(&mut self.session.editor, &mut self.jobs);
 
         if term_events.is_empty()
             && async_events.is_empty()
@@ -1073,58 +1280,51 @@ impl Application {
             && dap_requests.is_empty()
         {
             // 仅 fs-watcher 事件:resolve 内部 drain(空则 no-op);回调可能编辑/echo
-            // D-2:resolve = 进 JS ⇒ 有宿主走泵入口
-            let _ = match self.js_host.as_deref_mut() {
-                Some(host) => host.resolve_watch_events(),
-                None => helix_js::watch::resolve_watch_events(),
-            };
-            // server 任务事件(worker 回投)与 fs-watcher 同例:单独到达也无其他事件泵,
-            // 早退路径 resolve,回调可能 echo/编辑(尾部统一 drain 消息/UI 请求)
-            let _ = match self.js_host.as_deref_mut() {
-                Some(host) => host.resolve_server_task_events(),
-                None => helix_js::server_tasks::resolve_events(),
-            };
-            // 早退路径也要泵纯 JS 微任务(Promise.resolve().then(...) 不经过 term/async 事件)
-            // D-2:泵入口走 `&mut JsHost`(独占借用);无宿主退回 legacy 隐式解析
-            let pumped = match self.js_host.as_deref_mut() {
-                Some(host) => host.pump_jobs(),
-                None => helix_js::pump_jobs(),
-            };
-            if let Err(err) = pumped {
-                log::error!("promise job pump: {err}");
+            if let Some(st) = st.as_deref() {
+                let _ = helix_js::watch::resolve_watch_events_in(st);
+                // server 任务事件(worker 回投)与 fs-watcher 同例:单独到达也无其他事件泵,
+                // 早退路径 resolve,回调可能 echo/编辑(尾部统一 drain 消息/UI 请求)
+                let _ = helix_js::server_tasks::resolve_events_in(st);
+                // 早退路径也要泵纯 JS 微任务(Promise.resolve().then(...) 不经过 term/async 事件)
+                if let Err(err) = helix_js::pump_jobs_in(st) {
+                    log::error!("promise job pump: {err}");
+                }
             }
             // 早退路径也须 drain 消息/UI 请求：picker action 等经 compositor 回调的 JS
             // echo/OpenPicker 不经过命令或事件边界，此前滞留到下次全量泵（无事件时永不
             // 发生 → 状态栏不回显、请求不生效）。pump_jobs 的续体可能 push 二者。
-            let msgs = helix_js::take_messages();
+            let msgs = crate::commands::typed::take_messages_for(self.session.js_host.as_deref());
             if !msgs.is_empty() {
-                self.editor.set_status(msgs.join(" "));
+                self.session.editor.set_status(msgs.join(" "));
             }
-            if let Err(err) = crate::commands::typed::apply_ui_requests(
-                self.js_host.as_deref_mut(),
-                helix_js::take_ui_requests(),
-            ) {
-                self.editor.set_error(err.to_string());
+            let reqs =
+                crate::commands::typed::take_ui_requests_for(self.session.js_host.as_deref());
+            if let Err(err) =
+                crate::commands::typed::apply_ui_requests(self.session.js_host.as_deref_mut(), reqs)
+            {
+                self.session.editor.set_error(err.to_string());
             }
             // 最后一个会话已结束 ⇒ 恢复进入调试前的布局/视图（dapui 的关闭请求已应用）。
-            self.compositor
-                .release_debug_perspective(&mut self.editor, self.js_host.as_deref_mut());
+            self.compositor.release_debug_perspective(
+                &mut self.session.editor,
+                self.session.js_host.as_deref_mut(),
+            );
             self.drain_native_commands();
             self.apply_option_writes();
             self.reconcile_language_overlays(false);
             return theme_changed;
         }
         let mut error = None;
-        let watched = match self.js_host.as_deref_mut() {
-            Some(host) => host.resolve_watch_events(),
-            None => helix_js::watch::resolve_watch_events(),
+        let watched = match st.as_deref() {
+            Some(st) => helix_js::watch::resolve_watch_events_in(st),
+            None => Ok(()),
         };
         if let Err(e) = watched {
             error = Some(e);
         }
-        let tasks = match self.js_host.as_deref_mut() {
-            Some(host) => host.resolve_server_task_events(),
-            None => helix_js::server_tasks::resolve_events(),
+        let tasks = match st.as_deref() {
+            Some(st) => helix_js::server_tasks::resolve_events_in(st),
+            None => Ok(()),
         };
         if let Err(e) = tasks {
             error = Some(e);
@@ -1136,10 +1336,9 @@ impl Application {
                 | helix_js::TermEvent::Chunk(id, _)
                 | helix_js::TermEvent::Exit(id, _, _) => *id,
             };
-            // D-2:兑现 worker 回投的 Promise = 进 JS ⇒ 走泵入口
             // 没有宿主 ⇒ 没有 JS 侧 promise 要兑现(worker 事件本身已消费)
-            let resolved = match self.js_host.as_deref_mut() {
-                Some(host) => host.resolve_term_event(id, event),
+            let resolved = match st.as_deref() {
+                Some(st) => helix_js::resolve_term_event(st, id, event),
                 None => Ok(()),
             };
             if let Err(err) = resolved {
@@ -1156,12 +1355,9 @@ impl Application {
                 | helix_js::AsyncEvent::FsTree(id, _)
                 | helix_js::AsyncEvent::BufferText(id, _) => *id,
             };
-            let resolved = match self.js_host.as_deref_mut() {
-                Some(host) => host.resolve_async_event(id, event),
-                None => {
-                    let st = helix_js::host::state_handle_or_init();
-                    helix_js::resolve_async_event(&st, id, event)
-                }
+            let resolved = match st.as_deref() {
+                Some(st) => helix_js::resolve_async_event(st, id, event),
+                None => Ok(()),
             };
             if let Err(err) = resolved {
                 error = Some(err);
@@ -1172,7 +1368,7 @@ impl Application {
             let helix_js::LspResult { id, result, apply } = r;
             // 有编辑载荷 → 先应用；成功覆写为摘要 JSON，失败 resolve null（不 panic）
             let result = match apply {
-                Some(apply) => match apply_lsp_edits(&mut self.editor, apply) {
+                Some(apply) => match apply_lsp_edits(&mut self.session.editor, apply) {
                     Ok(summary) => Ok(Some(summary)),
                     Err(err) => {
                         log::error!("lsp apply {id}: {err}");
@@ -1181,103 +1377,382 @@ impl Application {
                 },
                 None => result,
             };
-            let resolved = match self.js_host.as_deref_mut() {
-                Some(host) => host.resolve_lsp(id, result),
-                None => {
-                    let st = helix_js::host::state_handle_or_init();
-                    helix_js::resolve_lsp(&st, id, result)
-                }
+            let resolved = match st.as_deref() {
+                Some(st) => helix_js::resolve_lsp(st, id, result),
+                None => Ok(()),
             };
             if let Err(err) = resolved {
                 log::error!("lsp result {id}: {err}");
             }
         }
         // 段 B：LSP 请求 → 发往 language server（无 server / 不支持 → 同步 resolve null）
-        for req in lsp_requests {
-            handle_lsp_request(&self.editor, req);
+        if let Some(st) = st.as_deref() {
+            for req in lsp_requests {
+                handle_lsp_request(st, &self.session.editor, req);
+            }
         }
         // 段 C：DAP 请求 → 变成"后台任务 + 回主线程兑现"（`dispatch_dap_request` 只入 `jobs`，
         // 不阻塞：真正的请求在 tokio 任务里跑，回主线程后先改状态再兑现 Promise）。
         for req in dap_requests {
-            crate::commands::dap::dispatch_dap_request(&mut self.editor, &mut self.jobs, req);
+            crate::commands::dap::dispatch_dap_request(
+                &mut self.session.editor,
+                &mut self.jobs,
+                req,
+            );
         }
         // 泵 promise job 队列（.then/.catch/await 恢复）；空队列即时返回。
         // 放 resolve 之后：promise settle 只是入队，须在 take_messages/take_edits 前泵出，
         // 否则 .then 里 echo/编辑的消息要等下一帧且早退路径不 drain，会滞留。
-        // D-2:同上,泵入口走 `&mut JsHost`
-        let pumped = match self.js_host.as_deref_mut() {
-            Some(host) => host.pump_jobs(),
-            None => helix_js::pump_jobs(),
-        };
-        if let Err(err) = pumped {
-            log::error!("promise job pump: {err}");
+        if let Some(st) = st.as_deref() {
+            if let Err(err) = helix_js::pump_jobs_in(st) {
+                log::error!("promise job pump: {err}");
+            }
         }
-        let cursor_reqs = helix_js::take_cursor_requests();
+        let cursor_reqs = st
+            .as_deref()
+            .map(helix_js::take_cursor_requests_in)
+            .unwrap_or_default();
         if !cursor_reqs.is_empty() {
-            if let Err(err) =
-                crate::commands::typed::apply_cursor_requests(&mut self.editor, &cursor_reqs)
-            {
+            if let Err(err) = crate::commands::typed::apply_cursor_requests(
+                &mut self.session.editor,
+                &cursor_reqs,
+            ) {
                 error = error.or(Some(err));
             }
         }
         // 输出立即上屏：处理过事件就请求重绘（约 33ms 内事件循环唤醒再 pump），
         // 替代“等下一次按键或 idle(250ms) 才泵”——终端回显/输出不再滞后。
         helix_event::request_redraw();
-        let edits = helix_js::take_edits();
+        let edits = st
+            .as_deref()
+            .map(helix_js::take_edits_in)
+            .unwrap_or_default();
         if !edits.is_empty() {
-            if let Err(err) = crate::commands::typed::apply_plugin_edits(&mut self.editor, &edits) {
-                error = error.or(Some(err));
-            }
-        }
-        let decorations = helix_js::take_decorations();
-        if !decorations.is_empty() {
             if let Err(err) =
-                crate::commands::typed::apply_plugin_decorations(&mut self.editor, &decorations)
+                crate::commands::typed::apply_plugin_edits(&mut self.session.editor, &edits)
             {
                 error = error.or(Some(err));
             }
         }
-        let msgs = helix_js::take_messages();
+        let decorations = st
+            .as_deref()
+            .map(helix_js::take_decorations_in)
+            .unwrap_or_default();
+        if !decorations.is_empty() {
+            if let Err(err) = crate::commands::typed::apply_plugin_decorations(
+                &mut self.session.editor,
+                &decorations,
+            ) {
+                error = error.or(Some(err));
+            }
+        }
+        let msgs = crate::commands::typed::take_messages_for(self.session.js_host.as_deref());
         match error {
-            Some(err) => self.editor.set_error(err.to_string()),
-            None if !msgs.is_empty() => self.editor.set_status(msgs.join(" ")),
+            Some(err) => self.session.editor.set_error(err.to_string()),
+            None if !msgs.is_empty() => self.session.editor.set_status(msgs.join(" ")),
             _ => {}
         }
-        if let Err(err) = crate::commands::typed::apply_ui_requests(
-            self.js_host.as_deref_mut(),
-            helix_js::take_ui_requests(),
-        ) {
-            self.editor.set_error(err.to_string());
+        let reqs = crate::commands::typed::take_ui_requests_for(self.session.js_host.as_deref());
+        if let Err(err) =
+            crate::commands::typed::apply_ui_requests(self.session.js_host.as_deref_mut(), reqs)
+        {
+            self.session.editor.set_error(err.to_string());
         }
         // 最后一个会话已结束 ⇒ 恢复进入调试前的布局/视图（dapui 的关闭请求已应用）。
-        self.compositor
-            .release_debug_perspective(&mut self.editor, self.js_host.as_deref_mut());
+        self.compositor.release_debug_perspective(
+            &mut self.session.editor,
+            self.session.js_host.as_deref_mut(),
+        );
         self.drain_native_commands();
         self.apply_option_writes();
         self.reconcile_language_overlays(false);
         true
     }
 
+    /// Start an isolated protocol plugin worker/broker owned by this session.
+    pub fn start_protocol_plugin(
+        &mut self,
+        descriptor: helix_protocol::PluginDescriptor,
+        config: serde_json::Value,
+        timeout: std::time::Duration,
+    ) -> Result<(), helix_protocol::RpcError> {
+        let runtime =
+            crate::plugin_protocol::ProtocolPluginRuntime::start(descriptor, config, timeout)?;
+        crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+            plugins.runtimes.push(runtime);
+        });
+        Ok(())
+    }
+
+    pub fn protocol_plugin_count(&self) -> usize {
+        crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+            plugins.runtimes.len()
+        })
+    }
+
+    /// Dispatch a command to an isolated protocol plugin worker and pump any
+    /// resulting UI patches into the compositor.
+    pub fn run_protocol_plugin_command(
+        &mut self,
+        plugin: &str,
+        command: &str,
+        args: Vec<String>,
+    ) -> Result<serde_json::Value, String> {
+        let result =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                let Some(runtime) = plugins
+                    .runtimes
+                    .iter_mut()
+                    .find(|runtime| runtime.name() == plugin)
+                else {
+                    return Err(format!("no protocol plugin runtime named '{plugin}'"));
+                };
+                runtime
+                    .command(
+                        command,
+                        args,
+                        serde_json::json!({}),
+                        std::time::Duration::from_secs(5),
+                    )
+                    .map_err(|error| format!("{:?}: {}", error.code, error.message))
+            })?;
+        self.pump_protocol_plugins();
+        Ok(result)
+    }
+
+    /// Route a declarative UI input event to a named protocol plugin worker.
+    pub fn route_protocol_ui_input(
+        &mut self,
+        plugin: &str,
+        event: helix_protocol::UiInputEvent,
+    ) -> Result<serde_json::Value, String> {
+        let result =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                let Some(runtime) = plugins
+                    .runtimes
+                    .iter_mut()
+                    .find(|runtime| runtime.name() == plugin)
+                else {
+                    return Err(format!("no protocol plugin runtime named '{plugin}'"));
+                };
+                runtime
+                    .input_event(event, std::time::Duration::from_secs(5))
+                    .map_err(|error| format!("{:?}: {}", error.code, error.message))
+            })?;
+        self.pump_protocol_plugins();
+        Ok(result)
+    }
+
+    /// Event-loop boundary: inject real editor snapshots and apply queued UI
+    /// patch batches from isolated protocol plugins.
+    pub fn pump_protocol_plugins(&mut self) {
+        let pending_loads = self
+            .session
+            .js_host
+            .as_deref()
+            .map(|host| helix_js::take_protocol_loads_in(host.state()))
+            .unwrap_or_default();
+        for load in pending_loads {
+            let descriptor = helix_protocol::PluginDescriptor {
+                name: load.name.clone(),
+                version: None,
+                main: None,
+                runtime: Some(load.runtime),
+                permissions: helix_protocol::PermissionSet {
+                    process: load.permissions.process,
+                    fs_read: load.permissions.fs_read,
+                    fs_write: load.permissions.fs_write,
+                    editor: load.permissions.editor,
+                },
+            };
+            let exists =
+                crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                    plugins.runtimes.iter().any(|r| r.name() == load.name)
+                });
+            if exists {
+                continue;
+            }
+            match crate::plugin_protocol::ProtocolPluginRuntime::start(
+                descriptor,
+                serde_json::json!({
+                    "script": load.script,
+                    "entry": load.entry_path,
+                }),
+                std::time::Duration::from_secs(5),
+            ) {
+                Ok(mut runtime) => {
+                    let mut keymap_reqs = crate::plugin_protocol::manifest_keymap_requests(
+                        &load.name,
+                        &load.keymaps,
+                        runtime.commands(),
+                    );
+                    keymap_reqs.extend(runtime.take_pending_keymaps());
+                    crate::plugin_protocol::with_protocol_plugins(
+                        &self.session.editor,
+                        |plugins| plugins.runtimes.push(runtime),
+                    );
+                    if !keymap_reqs.is_empty() {
+                        if let Err(error) = crate::commands::typed::apply_ui_requests(
+                            self.session.js_host.as_deref_mut(),
+                            keymap_reqs,
+                        ) {
+                            log::warn!(
+                                "protocol plugin '{}' keymap bind failed: {error}",
+                                load.name
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    log::warn!("protocol plugin '{}' failed to start: {error:?}", load.name);
+                }
+            }
+        }
+        let has_plugins =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                !plugins.runtimes.is_empty()
+            });
+        if !has_plugins {
+            return;
+        }
+        use helix_protocol::SnapshotKind as K;
+        let snapshots: Vec<(K, serde_json::Value)> = [
+            K::Buffers,
+            K::Windows,
+            K::Panes,
+            K::Layout,
+            K::Config,
+            K::Diagnostics,
+        ]
+        .into_iter()
+        .map(|kind| (kind, self.protocol_snapshot(kind)))
+        .collect();
+        let (mut batches, keymaps, surface_requests) =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                for runtime in &mut plugins.runtimes {
+                    runtime.set_snapshots(&snapshots);
+                }
+                let surface_requests = plugins
+                    .runtimes
+                    .iter_mut()
+                    .flat_map(|runtime| {
+                        runtime.take_pending_surface_opens(std::time::Duration::from_millis(500))
+                    })
+                    .collect::<Vec<_>>();
+                let mut batches = std::mem::take(&mut plugins.retry_patches);
+                batches.extend(plugins.runtimes.iter_mut().flat_map(|runtime| {
+                    let batches = runtime.take_pending_patches();
+                    for batch in &batches {
+                        runtime.claim_surface(batch.surface_id);
+                    }
+                    batches
+                }));
+                let keymaps = plugins
+                    .runtimes
+                    .iter_mut()
+                    .flat_map(|runtime| runtime.take_pending_keymaps())
+                    .collect::<Vec<_>>();
+                (batches, keymaps, surface_requests)
+            });
+        let mut ui_requests = keymaps;
+        ui_requests.extend(surface_requests);
+        if !ui_requests.is_empty() {
+            if let Err(error) = crate::commands::typed::apply_ui_requests(
+                self.session.js_host.as_deref_mut(),
+                ui_requests,
+            ) {
+                log::warn!("protocol plugin UI request failed: {error}");
+            }
+        }
+        let mut retry = Vec::new();
+        for batch in batches.drain(..) {
+            match self.compositor.apply_ui_patch_batch(batch.clone()) {
+                Ok(true) => {}
+                Ok(false) => retry.push(batch),
+                Err(error) => log::warn!("protocol ui patch failed: {error}"),
+            }
+        }
+        if !retry.is_empty() {
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                plugins.retry_patches.extend(retry);
+            });
+            helix_event::request_redraw();
+        }
+    }
+
+    /// Associate a host UI surface id with a protocol plugin runtime for input routing.
+    pub fn claim_protocol_surface(&mut self, plugin: &str, surface_id: u64) -> bool {
+        crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+            let Some(runtime) = plugins
+                .runtimes
+                .iter_mut()
+                .find(|runtime| runtime.name() == plugin)
+            else {
+                return false;
+            };
+            runtime.claim_surface(surface_id);
+            true
+        })
+    }
+
+    /// Apply a protocol UI patch batch to the active popup/panel proxy surface.
+    pub fn apply_protocol_ui_patch_batch(
+        &mut self,
+        batch: helix_protocol::UiPatchBatch,
+    ) -> Result<bool, String> {
+        let applied = self.compositor.apply_ui_patch_batch(batch)?;
+        if applied {
+            helix_event::request_redraw();
+        }
+        Ok(applied)
+    }
+
+    /// Route a key to a protocol proxy surface (declarative input route).
+    pub fn route_protocol_ui_key(
+        &mut self,
+        surface_id: u64,
+        key: &helix_view::input::KeyEvent,
+    ) -> Option<crate::ui::ui_proxy::PatchInputRoute> {
+        self.compositor.route_ui_key(surface_id, key)
+    }
+
+    /// Build a protocol snapshot from live editor/compositor state.
+    pub fn protocol_snapshot(&self, kind: helix_protocol::SnapshotKind) -> serde_json::Value {
+        self.compositor
+            .protocol_snapshot(&self.session.editor, kind)
+    }
+
     async fn render(&mut self) {
+        let st = self
+            .session
+            .js_host
+            .as_deref()
+            .map(|h| h.state_rc().clone());
         // 泵：worker 结果在每帧绘制前 resolve，回调的编辑/消息同帧上屏
         self.pump_term_events();
+        self.pump_protocol_plugins();
 
         // `helix.run_command` 的核心回退与 `helix.command.run` 共用原生队列；
         // 按键路径已在 handle_terminal_events 末尾 drain，这里兜住启动脚本/异步
         // job 在非按键路径排进来的命令。
         self.drain_native_commands();
         // 队列里可能是 `quit`：最后一个视图已关时立即退出渲染，避免查死视图。
-        if self.editor.should_close() {
+        if self.session.editor.should_close() {
             return;
         }
 
         // 折叠对账：光标落进折叠块**正文**时按 `[editor] fold-jump` 展开或跳过。
         // 放在渲染前（而不是每个命令里）：键、鼠标、`:goto`、搜索、插件编辑全部覆盖，
         // 且幂等（只在"光标看不见"时才动手，见 `Editor::apply_fold_jump`）。
-        let fold_views: Vec<helix_view::ViewId> =
-            self.editor.tree.views().map(|(view, _)| view.id).collect();
+        let fold_views: Vec<helix_view::ViewId> = self
+            .session
+            .editor
+            .tree
+            .views()
+            .map(|(view, _)| view.id)
+            .collect();
         for view_id in fold_views {
-            self.editor.apply_fold_jump(view_id);
+            self.session.editor.apply_fold_jump(view_id);
         }
 
         if self.compositor.full_redraw {
@@ -1288,111 +1763,140 @@ impl Application {
         // `:bc` / 任意 Document 关闭路径都只动 `editor.tree`；布局树里可能还挂着
         // 指向已删除 View 的 BufferLeaf。渲染前统一回收，避免下一帧 render panic。
         // 这是 O(打开 pane 数) 的 Rust 检查，不经过 JS。
-        self.compositor
-            .prune_stale_buffer_contents(&mut self.editor, self.js_host.as_deref_mut());
+        self.compositor.prune_stale_buffer_contents(
+            &mut self.session.editor,
+            self.session.js_host.as_deref_mut(),
+        );
 
-        // 打开文档快照:每帧写。
-        // 试过按"有人读才写",**退回**了:JS 侧读快照是同步的,而写入只能发生在
-        // 渲染里 ⇒ 首次读取(或久未读取后的那次)会拿到空/陈旧列表(实测
-        // `buffer_traversal_and_focus` 拿到 n:0、builtin picker 的 buffers 源打不开)。
-        // 代价也不对等:这一个是 O(打开文档数) 的小 JSON。
-        let buffers_json = crate::commands::typed::serialize_buffers(&self.editor);
-        if let Some(host) = self.js_host.as_deref_mut() {
-            host.cache_buffers(&buffers_json);
-            // 窗口快照：与 buffers 同一条理由（JS 同步读），每帧写；
-            // 只含元数据，不复制文本。`pane_id` 来自当前布局树。
-            let windows_json = crate::commands::typed::serialize_windows(
-                &self.editor,
-                self.compositor.layout_tree(),
+        // 按需同步会话快照：每类快照带修订号与读取兴趣位，只在变化且（首帧或有读者）
+        // 时才序列化；无读者/无变化的帧不付全量 JSON 序列化成本。
+        if let Some(st) = st.as_deref() {
+            use helix_js::SnapshotKind as K;
+            let sync_buffers = should_sync_snapshot(
+                st,
+                K::Buffers,
+                snapshot_revision_buffers(&self.session.editor),
             );
-            host.cache_windows(&windows_json);
-            // 折叠快照（当前文档；`helix.fold.list()` 读它）。
-            // 与 buffers 同一条理由：JS 侧读取是同步的，只能每帧写。
-            let folds_json = crate::commands::typed::serialize_folds(&self.editor);
-            host.cache_folds(&folds_json);
-            // 布局用的折叠快照（按路径；`:layout save/load` 靠它带折叠态）
-            let layout_folds = crate::commands::typed::serialize_layout_folds(&self.editor);
-            host.cache_layout_folds(&layout_folds);
+            if sync_buffers {
+                let json = crate::commands::typed::serialize_buffers(&self.session.editor);
+                if let Some(host) = self.session.js_host.as_deref_mut() {
+                    host.cache_buffers(&json);
+                }
+                helix_js::set_snapshot_published_in(
+                    st,
+                    K::Buffers,
+                    snapshot_revision_buffers(&self.session.editor),
+                );
+            }
+            let windows_rev =
+                snapshot_revision_windows(&self.session.editor, self.compositor.layout_tree());
+            if should_sync_snapshot(st, K::Windows, windows_rev) {
+                let json = crate::commands::typed::serialize_windows(
+                    &self.session.editor,
+                    self.compositor.layout_tree(),
+                );
+                if let Some(host) = self.session.js_host.as_deref_mut() {
+                    host.cache_windows(&json);
+                }
+                helix_js::set_snapshot_published_in(st, K::Windows, windows_rev);
+            }
+            let folds_rev = snapshot_revision_folds(&self.session.editor);
+            if should_sync_snapshot(st, K::Folds, folds_rev) {
+                let json = crate::commands::typed::serialize_folds(&self.session.editor);
+                if let Some(host) = self.session.js_host.as_deref_mut() {
+                    host.cache_folds(&json);
+                }
+                helix_js::set_snapshot_published_in(st, K::Folds, folds_rev);
+            }
+            let layout_folds_rev = snapshot_revision_layout_folds(&self.session.editor);
+            if should_sync_snapshot(st, K::LayoutFolds, layout_folds_rev) {
+                let json = crate::commands::typed::serialize_layout_folds(&self.session.editor);
+                if let Some(host) = self.session.js_host.as_deref_mut() {
+                    host.cache_layout_folds(&json);
+                }
+                helix_js::set_snapshot_published_in(st, K::LayoutFolds, layout_folds_rev);
+            }
             if !self.layout_cache_primed {
                 // 新会话第一次渲染就把布局灌进缓存：`:layout save` / `helix.layout.get()`
                 // 不必等到"改过一次布局"才有数据（只写缓存，不发事件）。
                 self.layout_cache_primed = true;
                 let dump = self.compositor.layout_tree().dump();
                 if let Ok(json) = serde_json::to_string(&dump) {
-                    helix_js::cache_layout(host.state(), &json);
+                    if let Some(host) = self.session.js_host.as_deref() {
+                        helix_js::cache_layout(host.state(), &json);
+                    }
                 }
             }
-        }
-        // 诊断快照:这才是贵的那份(每条 message 都要复制+序列化,大诊断集上千条),
-        // 且只有显式调用 `helix.diagnostics()` 的插件才读 ⇒ 按兴趣位门控。
-        // 已知取舍:插件在**启动后第一次**读它时可能拿到空(兴趣位当帧才置位)。
-        let want_diags = match self.js_host.as_deref() {
-            Some(host) => host.snapshot_wanted(helix_js::SnapshotKind::Diagnostics),
-            None => false, // 没有宿主 ⇒ 没有读者
-        };
-        if want_diags {
-            let diags_json = crate::commands::typed::serialize_diagnostics(&self.editor);
-            if let Some(host) = self.js_host.as_deref_mut() {
-                host.cache_diagnostics(&diags_json);
+            // 诊断快照:贵的那份(每条 message 都要复制+序列化),只有读过 `helix.diagnostics()`
+            // 且内容修订变化时才更新；首次读取允许空一帧（与既有按需模型一致）。
+            let diag_rev = snapshot_revision_diagnostics(&self.session.editor);
+            if should_sync_snapshot(st, K::Diagnostics, diag_rev)
+                && helix_js::snapshot_wanted_in(st, K::Diagnostics)
+            {
+                let json = crate::commands::typed::serialize_diagnostics(&self.session.editor);
+                if let Some(host) = self.session.js_host.as_deref_mut() {
+                    host.cache_diagnostics(&json);
+                }
+                helix_js::set_snapshot_published_in(st, K::Diagnostics, diag_rev);
             }
         }
         // `lsp-diagnostics` 事件：诊断变更在 helix-view 侧排队（那里拿不到 JS 宿主），
         // 这里排空成 JS 事件。位置选在 render —— 与 cursor 事件同一类边界
         // （确定不在 JS 调用树内，`with_engine` 才不会撞重入 panic）。
-        let pending_diags = helix_js::diagnostics::take_pending_diagnostics();
-        if !pending_diags.is_empty() && helix_js::diagnostics::has_diagnostics_listener() {
+        let pending_diags = self.session.editor.take_pending_diagnostics();
+        let has_diag_listener = st
+            .as_deref()
+            .is_some_and(helix_js::diagnostics::has_diagnostics_listener_in);
+        if !pending_diags.is_empty() && has_diag_listener {
             for doc_id in pending_diags {
-                let Some(id) = crate::handlers::diagnostics::doc_id_by_u64(&self.editor, doc_id)
+                let Some(id) =
+                    crate::handlers::diagnostics::doc_id_by_u64(&self.session.editor, doc_id)
                 else {
                     continue; // 文档已关闭
                 };
-                let json = crate::handlers::diagnostics::doc_diagnostics_json(&self.editor, id);
-                helix_js::diagnostics::emit_lsp_diagnostics(doc_id, &json);
+                let json =
+                    crate::handlers::diagnostics::doc_diagnostics_json(&self.session.editor, id);
+                if let Some(st) = st.as_deref() {
+                    helix_js::diagnostics::emit_lsp_diagnostics_in(st, doc_id, &json);
+                }
             }
         }
         // 光标/选区变化检测(帧级节流:变化才 emit)
         if let Some((row, col)) =
-            crate::plugins_cursor::cursor_change(&self.editor, &mut self.last_cursor)
+            crate::plugins_cursor::cursor_change(&self.session.editor, &mut self.last_cursor)
         {
-            let (_, doc) = current_ref!(self.editor);
-            let mode = match self.editor.mode() {
+            let (_, doc) = current_ref!(self.session.editor);
+            let mode = match self.session.editor.mode() {
                 helix_view::document::Mode::Insert => "insert",
                 helix_view::document::Mode::Normal => "normal",
                 helix_view::document::Mode::Select => "select",
             };
-            let count = crate::plugins_cursor::selection_count(&self.editor);
+            let count = crate::plugins_cursor::selection_count(&self.session.editor);
             let changed_sel = count != self.last_selection_count;
             self.last_selection_count = count;
-            // D-2:光标/选区事件也是 JS 入口 ⇒ 有宿主走泵入口
-            match self.js_host.as_deref_mut() {
-                Some(host) => {
-                    host.emit_cursor_move(doc.id().as_u64(), row, col, mode);
-                }
-                None => {
-                    let st = helix_js::host::state_handle_or_init();
-                    helix_js::cursor::emit_cursor_move(&st, doc.id().as_u64(), row, col, mode);
-                }
-            }
-            if changed_sel {
-                match self.js_host.as_deref_mut() {
-                    Some(host) => {
-                        host.emit_selection_change(doc.id().as_u64(), count, row, col);
-                    }
-                    None => {
-                        helix_js::cursor::emit_selection_change(doc.id().as_u64(), count, row, col);
-                    }
+            // 光标/选区事件走显式宿主态
+            if let Some(st) = st.as_deref() {
+                helix_js::cursor::emit_cursor_move(st, doc.id().as_u64(), row, col, mode);
+                if changed_sel {
+                    helix_js::cursor::emit_selection_change_in(
+                        st,
+                        doc.id().as_u64(),
+                        count,
+                        row,
+                        col,
+                    );
                 }
             }
         }
 
         let mut cx = crate::compositor::Context {
-            editor: &mut self.editor,
+            editor: &mut self.session.editor,
             jobs: &mut self.jobs,
             scroll: None,
             // D-2 收尾:把宿主交给**每帧/每次输入**的 compositor::Context。
             // 这是宿主显式路径能否生效的关键一环 —— 没有它,`Context::js_*` 包装
             // 与 `flush_layout_change` 都会退回 legacy 隐式解析(泵入口等于没接)。
-            js: self.js_host.as_deref_mut(),
+            js: self.session.js_host.as_deref_mut(),
         };
 
         helix_event::start_frame();
@@ -1403,15 +1907,18 @@ impl Application {
             .terminal
             .autoresize()
             .expect("Unable to determine terminal size");
+        if let Some(st) = st.as_deref() {
+            helix_js::set_viewport_in(st, area.width, area.height);
+        }
 
         // TODO: need to recalculate view tree if necessary
 
         let surface = self.terminal.current_buffer_mut();
 
         self.compositor.render(area, surface, &mut cx);
-        let (pos, kind) = self.compositor.cursor(area, &self.editor);
+        let (pos, kind) = self.compositor.cursor(area, &self.session.editor);
         // reset cursor cache
-        self.editor.cursor_cache.reset();
+        self.session.editor.cursor_cache.reset();
 
         let pos = pos.map(|pos| (pos.col as u16, pos.row as u16));
         self.terminal.draw(pos, kind).unwrap();
@@ -1435,7 +1942,7 @@ impl Application {
         S: Stream<Item = std::io::Result<TerminalEvent>> + Unpin,
     {
         loop {
-            if self.editor.should_close() {
+            if self.session.editor.should_close() {
                 return false;
             }
 
@@ -1454,16 +1961,16 @@ impl Application {
                 }
                 Some(callback) = self.jobs.callbacks.recv() => {
                     if let Some(job) = self.jobs.handle_callback(
-                        &mut self.editor,
+                        &mut self.session.editor,
                         &mut self.compositor,
-                        self.js_host.as_deref_mut(),
+                        self.session.js_host.as_deref_mut(),
                         Ok(Some(callback)),
                     ) {
                         self.jobs.add(job);
                     }
                     // 请求处理可能已关掉最后一个视图(如 UiRequest::Quit ✓)⇒ 渲染前先按既有条件早退 ✓
                     // (RUST_BACKTRACE 实得:Tree::get ← active_leaf_info ← render ✓ —— 否则会查死视图 ⇒ panic ✗)
-                    if self.editor.should_close() {
+                    if self.session.editor.should_close() {
                         return false;
                     }
                     self.render().await;
@@ -1476,26 +1983,26 @@ impl Application {
                         helix_event::status::Severity::Error => Severity::Error,
                     };
                     // TODO: show multiple status messages at once to avoid clobbering
-                    self.editor.status_msg = Some((msg.message, severity));
+                    self.session.editor.status_msg = Some((msg.message, severity));
                     helix_event::request_redraw();
                 }
                 Some(callback) = self.jobs.wait_futures.next() => {
                     if let Some(job) = self.jobs.handle_callback(
-                        &mut self.editor,
+                        &mut self.session.editor,
                         &mut self.compositor,
-                        self.js_host.as_deref_mut(),
+                        self.session.js_host.as_deref_mut(),
                         callback,
                     ) {
                         self.jobs.add(job);
                     }
                     // 请求处理可能已关掉最后一个视图(如 UiRequest::Quit ✓)⇒ 渲染前先按既有条件早退 ✓
                     // (RUST_BACKTRACE 实得:Tree::get ← active_leaf_info ← render ✓ —— 否则会查死视图 ⇒ panic ✗)
-                    if self.editor.should_close() {
+                    if self.session.editor.should_close() {
                         return false;
                     }
                     self.render().await;
                 }
-                event = self.editor.wait_event() => {
+                event = self.session.editor.wait_event() => {
                     let _idle_handled = self.handle_editor_event(event).await;
 
                     #[cfg(feature = "integration")]
@@ -1504,7 +2011,10 @@ impl Application {
                         // set in `handle_document_write`) can run before the `DocumentSavedEvent` is processed. Slow file I/O on Windows
                         // (atomic_save's rename/fsync dance over the still-open temp file) makes this race observable.
                         // Errors produce an event too, so it cannot hang.
-                        if _idle_handled && self.editor.write_count == 0 {
+                        if _idle_handled && self.session.editor.write_count == 0 {
+                            // 与循环末尾保持一致：early return 也必须重臂 idle timer，
+                            // 否则下一次 event_loop_until_idle 会等一个已被 clear 到远期的计时器。
+                            self.session.editor.reset_idle_timer();
                             return true;
                         }
                     }
@@ -1515,23 +2025,37 @@ impl Application {
             // event to signal when test events are done processing
             #[cfg(feature = "integration")]
             {
-                self.editor.reset_idle_timer();
+                self.session.editor.reset_idle_timer();
             }
         }
     }
 
     pub fn handle_config_events(&mut self, config_event: ConfigEvent) {
-        let old_editor_config = self.editor.config();
+        let old_editor_config = self.session.editor.config();
 
         match config_event {
-            ConfigEvent::Refresh => self.refresh_config(),
+            ConfigEvent::Refresh => {
+                let result = self.refresh_config();
+                self.apply_config_refresh_report(result);
+            }
             ConfigEvent::RefreshAndReloadPlugins => {
-                self.refresh_config();
+                let result = self.refresh_config();
+                let config_error = match &result {
+                    Err(err) => Some(err.to_string()),
+                    Ok(report) => report.errors.first().cloned(),
+                };
+                self.apply_config_refresh_report(result);
                 if let Err(err) = crate::commands::typed::reload_plugins(
-                    self.js_host.as_deref_mut(),
-                    &mut self.editor,
+                    self.session.js_host.as_deref_mut(),
+                    &mut self.session.editor,
                 ) {
-                    self.editor.set_error(format!("config-reload all: {err}"));
+                    self.session
+                        .editor
+                        .set_error(format!("config-reload all: {err}"));
+                } else if let Some(error) = config_error {
+                    self.session
+                        .editor
+                        .set_error(format!("config-reload all: config error: {error}"));
                 }
             }
 
@@ -1542,13 +2066,14 @@ impl Application {
                 let mut app_config = (*self.config.load().clone()).clone();
                 app_config.editor = *editor_config;
                 if let Err(err) = self.terminal.reconfigure((&app_config.editor).into()) {
-                    self.editor.set_error(err.to_string());
+                    self.session.editor.set_error(err.to_string());
                 };
                 self.config.store(Arc::new(app_config));
             }
             ConfigEvent::ThemeChanged => {
                 let _ = self.terminal.backend_mut().set_background_color(
-                    self.editor
+                    self.session
+                        .editor
                         .theme
                         .try_get_exact("ui.background")
                         .and_then(|style| style.bg),
@@ -1559,31 +2084,51 @@ impl Application {
 
         // Update all the relevant members in the editor after updating
         // the configuration.
-        self.editor.refresh_config(&old_editor_config);
+        self.session.editor.refresh_config(&old_editor_config);
 
         // reset view position in case softwrap was enabled/disabled
-        let scrolloff = self.editor.config().scrolloff;
-        for (view, _) in self.editor.tree.views() {
-            let doc = doc_mut!(self.editor, &view.doc);
+        let scrolloff = self.session.editor.config().scrolloff;
+        for (view, _) in self.session.editor.tree.views() {
+            let doc = doc_mut!(self.session.editor, &view.doc);
             view.ensure_cursor_in_view(doc, scrolloff);
         }
     }
 
-    fn refresh_config(&mut self) {
-        let mut refresh_config = || -> Result<(), Error> {
+    fn apply_config_refresh_report(&mut self, result: Result<crate::reload::ReloadReport, Error>) {
+        match result {
+            Ok(report) => report.apply_to_editor(&mut self.session.editor, "config"),
+            Err(err) => {
+                self.session.editor.set_error(err.to_string());
+            }
+        }
+    }
+
+    fn refresh_config(&mut self) -> Result<crate::reload::ReloadReport, Error> {
+        let mut refresh_config = || -> Result<crate::reload::ReloadReport, Error> {
             let default_config = Config::load_default()
                 .map_err(|err| anyhow::anyhow!("Failed to load config: {}", err))?;
+            let origin = default_config.origin_label();
+            let warnings = default_config.warnings.clone();
 
             // `[logging] max-size` 跟着 `:config-reload` 一起生效（下次写入就按新上限走）
             crate::logging::set_max_size(default_config.logging.max_size);
 
             // 图标主题：`setup.icons.theme` 改动后重建 active 主题
-            if let Err(err) = helix_js::apply_setup(default_config.init_setup.as_ref()) {
-                self.editor.set_warning(format!("icons: {err}"));
+            if let Some(st) = self
+                .session
+                .js_host
+                .as_deref()
+                .map(|h| h.state_rc().clone())
+            {
+                if let Err(err) = helix_js::apply_setup_in(&st, default_config.init_setup.as_ref())
+                {
+                    self.session.editor.set_warning(format!("icons: {err}"));
+                }
             }
 
             // Apply any change to editor.workspace_trust before reading local language config.
-            self.editor
+            self.session
+                .editor
                 .workspace_trust
                 .set_config((&default_config.editor.workspace_trust).into());
 
@@ -1593,13 +2138,13 @@ impl Application {
             // 方案 B：base 只含 languages.toml + init.js setup；受管/插件挂接由
             // `reconcile_language_overlays` 在主题设置之后重建。
             self.base_lang_config = helix_core::config::user_lang_config_with_setup(
-                &self.editor.workspace_trust,
+                &self.session.editor.workspace_trust,
                 default_config.init_language_setup.as_ref(),
             )?;
             let base_loader = syntax::Loader::new(self.base_lang_config.clone())?;
-            self.editor.syn_loader.store(Arc::new(base_loader));
+            self.session.editor.syn_loader.store(Arc::new(base_loader));
             Self::load_configured_theme(
-                &mut self.editor,
+                &mut self.session.editor,
                 &default_config,
                 &mut self.terminal,
                 self.theme_mode,
@@ -1607,14 +2152,14 @@ impl Application {
             self.reconcile_language_overlays(true);
 
             // Re-parse any open documents with the new language config.
-            let lang_loader = self.editor.syn_loader.load();
-            for document in self.editor.documents.values_mut() {
+            let lang_loader = self.session.editor.syn_loader.load();
+            for document in self.session.editor.documents.values_mut() {
                 // Re-detect .editorconfig
                 document.detect_editor_config();
                 document.detect_language(&lang_loader);
                 let diagnostics = Editor::doc_diagnostics(
-                    &self.editor.language_servers,
-                    &self.editor.diagnostics,
+                    &self.session.editor.language_servers,
+                    &self.session.editor.diagnostics,
                     document,
                 );
                 document.replace_diagnostics(diagnostics, &[], None);
@@ -1623,38 +2168,31 @@ impl Application {
             self.terminal.reconfigure((&default_config.editor).into())?;
             // 插件配置:合并 [plugins] 段覆盖 + 校验 → 缓存;错误显示
             let errors = crate::commands::typed::build_plugin_configs(
-                self.js_host.as_deref(),
+                self.session.js_host.as_deref(),
                 &default_config,
             );
             // `[keys.<作用域>]` 覆盖也要跟着刷新（否则 `:config-reload` 后插件键位改动不生效）
             let mut errors = errors;
             errors.extend(crate::commands::typed::apply_key_scope_overrides(
-                self.js_host.as_deref(),
+                self.session.js_host.as_deref(),
                 &default_config,
             ));
-            if let Some(first) = errors.first().cloned() {
-                self.editor.set_error(first);
-            } else if let Some(first) = default_config.warnings.first().cloned() {
-                // 配置里"可忽略但要说一声"的问题（如 `[keys.debug]` 这种未知段名）：
-                // 早先会让整份配置解析失败，现在降级成一条可见警告。
-                self.editor.set_warning(first);
-            }
             // 键位：`:config-reload` 以前**不重建**键位表（启动快照）⇒ 改了 `[keys.*]`
             // 也必须重启才生效。现在重建 + **重放插件绑定**（`helix.map` 记录在宿主里），
             // 两者一起换掉，避免"用户的改动生效了、插件的绑定没了"这种半吊子状态。
-            {
+            let replayed_bindings = {
                 let rebuilt = crate::keymap::Keymaps::new(default_config.keys.clone());
                 crate::keymap::set_runtime_keymaps(&default_config.keys);
-                let bindings = match self.js_host.as_deref() {
-                    Some(host) => helix_js::plugin_key_bindings(host.state()),
-                    None => {
-                        let st = helix_js::host::state_handle_or_init();
-                        helix_js::plugin_key_bindings(&st)
-                    }
-                };
+                let bindings = self
+                    .session
+                    .js_host
+                    .as_deref()
+                    .map(|host| helix_js::plugin_key_bindings(host.state()))
+                    .unwrap_or_default();
                 let mut replayed = 0usize;
                 for (scope, mode, key, command, owner, doc) in bindings {
                     match crate::commands::typed::parse_plugin_binding(
+                        self.session.js_host.as_deref().map(|h| h.state()),
                         &mode,
                         &key,
                         &command,
@@ -1679,32 +2217,29 @@ impl Application {
                 }
                 if let Some(view) = self.compositor.find::<ui::EditorView>() {
                     view.keymaps = rebuilt;
-                    if replayed > 0 {
-                        self.editor
-                            .set_status(format!("键位已重载（含 {replayed} 条插件绑定）"));
-                    }
                 }
-                if let Some(host) = self.js_host.as_deref_mut() {
+                if let Some(host) = self.session.js_host.as_deref_mut() {
                     host.cache_keymaps(&crate::keymap::serialize_keymaps());
                 }
-            }
+                replayed
+            };
 
             // Store new config
             self.config.store(Arc::new(default_config));
-            if let Some(host) = self.js_host.as_deref_mut() {
+            if let Some(host) = self.session.js_host.as_deref_mut() {
                 host.cache_config(&serde_json::to_string(&self.config.load().editor)?);
+                host.cache_option_sources(&self.config.load().option_sources_json());
+                host.cache_option_schemas(&self.config.load().option_schemas_json());
             }
-            Ok(())
+            Ok(crate::reload::ReloadReport::config(
+                origin,
+                warnings,
+                errors,
+                replayed_bindings,
+            ))
         };
 
-        match refresh_config() {
-            Ok(_) => {
-                self.editor.set_status("Config refreshed");
-            }
-            Err(err) => {
-                self.editor.set_error(err.to_string());
-            }
-        }
+        refresh_config()
     }
 
     /// Load the theme set in configuration
@@ -1805,7 +2340,8 @@ impl Application {
                 self.render().await;
             }
             signal::SIGUSR1 => {
-                self.refresh_config();
+                let result = self.refresh_config();
+                self.apply_config_refresh_report(result);
                 self.render().await;
             }
             signal::SIGTERM | signal::SIGINT => {
@@ -1820,31 +2356,32 @@ impl Application {
 
     pub async fn handle_idle_timeout(&mut self) {
         // JS 插件 doc-change 钩子：idle 间隔 = 防抖；revision 前进才触发
-        if helix_js::has_handlers("doc-change") {
-            use std::cell::RefCell;
-            use std::collections::HashMap;
-            thread_local! {
-                // 按 (doc 地址 → revision) 记录：revision 是**每文档**计数，单个槽位会让
-                // 不同文档互相吞事件（切文档后旧 revision 与新文档同值就漏发）。
-                // 用地址而不是 DocumentId 作会话内身份：DocumentId 每 Editor 从 1 起，
-                // 同进程内的多个 Application（集成测试）会撞号。
-                static LAST_REVISION: RefCell<HashMap<*const helix_view::document::Document, usize>> =
-                    RefCell::new(HashMap::new());
-            }
+        if self
+            .session
+            .js_host
+            .as_deref()
+            .is_some_and(|h| helix_js::has_handlers_in(h.state(), "doc-change"))
+        {
+            // 按 DocumentId 记录每个文档上次的 revision（挂在 Editor 扩展槽里；
+            // 每个 Application 有自己的 Editor，DocumentId 不会跨会话撞号）。
+            let revisions = self
+                .session
+                .editor
+                .with_extension::<LastRevisions, _>(|r| r.clone());
+            let mut revision_map = revisions.0.lock().unwrap_or_else(|e| e.into_inner());
             // 阶段①：逐文档比对 revision，把**前进的**文档的 pending changes 取走。
             // 首次见到某文档只登记、不发事件（否则启动后第一轮 idle 会给每个打开的文件发一条）。
             let mut changed: Vec<(u64, Option<String>, String, Vec<helix_js::DocChange>)> =
                 Vec::new();
-            let mut alive: Vec<*const helix_view::document::Document> = Vec::new();
-            for (id, doc) in self.editor.documents.iter_mut() {
-                let ptr = doc as *const helix_view::document::Document;
-                alive.push(ptr);
+            let mut alive: Vec<helix_view::DocumentId> = Vec::new();
+            for (id, doc) in self.session.editor.documents.iter_mut() {
+                alive.push(*id);
                 // History 非 Copy；沿用 document.rs 的 take/set 模式读 revision
                 let history = doc.history.take();
                 let rev = history.current_revision();
                 doc.history.set(history);
-                let advanced = LAST_REVISION
-                    .with(|m| m.borrow_mut().insert(ptr, rev))
+                let advanced = revision_map
+                    .insert(*id, rev)
                     .is_some_and(|prev| prev != rev);
                 // 两条判据缺一不可：
                 // - revision 前进（命令路径：undo/redo 等只动 history 的写）
@@ -1857,15 +2394,19 @@ impl Application {
                     changed.push((id.as_u64(), path, text, changes));
                 }
             }
-            // 关掉的文档不留条目（地址可能被复用）
-            LAST_REVISION.with(|m| m.borrow_mut().retain(|k, _| alive.contains(k)));
+            // 关掉的文档不留条目（DocumentId 可能被复用）
+            revision_map.retain(|k, _| alive.contains(k));
+            drop(revision_map);
             // 当前文档排最后：监听方若只处理最后一条，看到的仍是"用户正在看的那个"
-            let current_id = helix_view::current_ref!(self.editor).1.id().as_u64();
+            let current_id = helix_view::current_ref!(self.session.editor)
+                .1
+                .id()
+                .as_u64();
             changed.sort_by_key(|(id, ..)| *id == current_id);
             for (doc_id, path, text, changes) in changed {
                 crate::commands::typed::emit_plugin_doc_change_for(
-                    self.js_host.as_deref_mut(),
-                    &mut self.editor,
+                    self.session.js_host.as_deref_mut(),
+                    &mut self.session.editor,
                     doc_id,
                     path,
                     text,
@@ -1874,13 +2415,13 @@ impl Application {
             }
         }
         let mut cx = crate::compositor::Context {
-            editor: &mut self.editor,
+            editor: &mut self.session.editor,
             jobs: &mut self.jobs,
             scroll: None,
             // D-2 收尾:把宿主交给**每帧/每次输入**的 compositor::Context。
             // 这是宿主显式路径能否生效的关键一环 —— 没有它,`Context::js_*` 包装
             // 与 `flush_layout_change` 都会退回 legacy 隐式解析(泵入口等于没接)。
-            js: self.js_host.as_deref_mut(),
+            js: self.session.js_host.as_deref_mut(),
         };
         let should_render = self.compositor.handle_event(&Event::IdleTimeout, &mut cx);
         // idle 是 worker 完成后的主要唤醒点；泵过事件时必须重绘（仅 idle 本身不触发渲染）。
@@ -1890,7 +2431,7 @@ impl Application {
         // 现象：插件在 `.then(...)` 里更新 UI（监视值/变量树刷新）要等用户下一次按键才生效
         // （实测：加监视后 ⌚ 行停在 `…`，按一下 j 才变成 `5 :int`）。
         let pumped = self.pump_term_events();
-        if should_render || self.editor.needs_redraw || pumped {
+        if should_render || self.session.editor.needs_redraw || pumped {
             self.render().await;
         }
     }
@@ -1899,12 +2440,12 @@ impl Application {
         let doc_save_event = match doc_save_event {
             Ok(event) => event,
             Err(err) => {
-                self.editor.set_error(err.to_string());
+                self.session.editor.set_error(err.to_string());
                 return;
             }
         };
 
-        let doc = match self.editor.document_mut(doc_save_event.doc_id) {
+        let doc = match self.session.editor.document_mut(doc_save_event.doc_id) {
             None => {
                 warn!(
                     "received document saved event for non-existent doc id: {}",
@@ -1954,10 +2495,11 @@ impl Application {
             Size::HumanReadable(size, SUFFIX[i])
         };
 
-        self.editor
+        self.session
+            .editor
             .set_doc_path(doc_save_event.doc_id, &doc_save_event.path);
         // TODO: fix being overwritten by lsp
-        self.editor.set_status(format!(
+        self.session.editor.set_status(format!(
             "'{}' written, {lines}L {size}",
             get_relative_path(&doc_save_event.path).to_string_lossy(),
         ));
@@ -1986,16 +2528,22 @@ impl Application {
                 if let helix_dap::Payload::Event(event) = &payload {
                     if event.event == "stopped" {
                         self.compositor.ensure_debug_perspective(
-                            &mut self.editor,
-                            self.js_host.as_deref_mut(),
+                            &mut self.session.editor,
+                            self.session.js_host.as_deref_mut(),
                         );
-                        if self.editor.config().debug_switch_on_stop {
-                            self.compositor
-                                .switch_to_debug(&mut self.editor, self.js_host.as_deref_mut());
+                        if self.session.editor.config().debug_switch_on_stop {
+                            self.compositor.switch_to_debug(
+                                &mut self.session.editor,
+                                self.session.js_host.as_deref_mut(),
+                            );
                         }
                     }
                 }
-                let needs_render = self.editor.handle_debugger_message(id, payload).await;
+                let needs_render = self
+                    .session
+                    .editor
+                    .handle_debugger_message(id, payload)
+                    .await;
                 if needs_render {
                     self.render().await;
                 }
@@ -2004,7 +2552,7 @@ impl Application {
                 self.render().await;
             }
             EditorEvent::IdleTimer => {
-                self.editor.clear_idle_timer();
+                self.session.editor.clear_idle_timer();
                 self.handle_idle_timeout().await;
 
                 #[cfg(feature = "integration")]
@@ -2013,11 +2561,12 @@ impl Application {
                 }
             }
             EditorEvent::SignatureHelpTimeout => {
-                self.editor.clear_signature_help_timer();
+                self.session.editor.clear_signature_help_timer();
                 // 只移除弹层不够：handler 仍是 Open，下一次 DocumentDidChange 的
                 // ReTrigger 会立刻把它弹回来。Cancel 把状态置回 Closed，普通输入不再重弹；
                 // 新的 trigger 字符 / 手动 :signature-help 仍能重新触发。
                 let _ = self
+                    .session
                     .editor
                     .handlers
                     .signature_hints
@@ -2038,13 +2587,13 @@ impl Application {
         use termina::escape::csi;
 
         let mut cx = crate::compositor::Context {
-            editor: &mut self.editor,
+            editor: &mut self.session.editor,
             jobs: &mut self.jobs,
             scroll: None,
             // D-2 收尾:把宿主交给**每帧/每次输入**的 compositor::Context。
             // 这是宿主显式路径能否生效的关键一环 —— 没有它,`Context::js_*` 包装
             // 与 `flush_layout_change` 都会退回 legacy 隐式解析(泵入口等于没接)。
-            js: self.js_host.as_deref_mut(),
+            js: self.session.js_host.as_deref_mut(),
         };
         // Handle key events
         let should_redraw = match event.unwrap() {
@@ -2057,6 +2606,9 @@ impl Application {
                 let area = self.terminal.size();
 
                 self.compositor.resize(area);
+                if let Some(st) = cx.session_state() {
+                    helix_js::set_viewport_in(&st, area.width, area.height);
+                }
 
                 self.compositor
                     .handle_event(&Event::Resize(cols, rows), &mut cx)
@@ -2075,7 +2627,7 @@ impl Application {
                 if mode_changed && config.theme.as_ref().is_some_and(|t| t.is_adaptive()) {
                     self.theme_mode = Some(mode);
                     Self::load_configured_theme(
-                        &mut self.editor,
+                        &mut self.session.editor,
                         &config,
                         &mut self.terminal,
                         self.theme_mode,
@@ -2094,6 +2646,9 @@ impl Application {
                 let area = self.terminal.size();
 
                 self.compositor.resize(area);
+                if let Some(st) = cx.session_state() {
+                    helix_js::set_viewport_in(&st, area.width, area.height);
+                }
 
                 self.compositor
                     .handle_event(&Event::Resize(width, height), &mut cx)
@@ -2109,7 +2664,7 @@ impl Application {
             event => self.compositor.handle_event(&event.into(), &mut cx),
         };
 
-        if should_redraw && !self.editor.should_close() {
+        if should_redraw && !self.session.editor.should_close() {
             self.render().await;
         }
     }
@@ -2123,7 +2678,7 @@ impl Application {
 
         macro_rules! language_server {
             () => {
-                match self.editor.language_server_by_id(server_id) {
+                match self.session.editor.language_server_by_id(server_id) {
                     Some(language_server) => language_server,
                     None => {
                         warn!("can't find language server with id `{}`", server_id);
@@ -2162,7 +2717,7 @@ impl Application {
                         }
 
                         helix_event::dispatch(helix_view::events::LanguageServerInitialized {
-                            editor: &mut self.editor,
+                            editor: &mut self.session.editor,
                             server_id,
                         });
                     }
@@ -2183,7 +2738,7 @@ impl Application {
                             server_id,
                             identifier: None,
                         };
-                        self.editor.handle_lsp_diagnostics(
+                        self.session.editor.handle_lsp_diagnostics(
                             &provider,
                             uri,
                             params.version,
@@ -2229,11 +2784,11 @@ impl Application {
                                     if !self.lsp_progress.is_progressing(server_id) {
                                         editor_view.spinners_mut().get_or_create(server_id).stop();
                                         handlers::diagnostics::request_all_document_diagnostics_for_language_server(
-                                            &mut self.editor,
+                                            &mut self.session.editor,
                                             server_id,
                                         );
                                     }
-                                    self.editor.clear_status();
+                                    self.session.editor.clear_status();
 
                                     // we want to render to clear any leftover spinners or messages
                                     return;
@@ -2241,7 +2796,7 @@ impl Application {
                             }
                         };
 
-                        if self.editor.config().lsp.display_progress_messages {
+                        if self.session.editor.config().lsp.display_progress_messages {
                             let title =
                                 title.or_else(|| self.lsp_progress.title(server_id, &token));
                             if title.is_some() || percentage.is_some() || message.is_some() {
@@ -2259,7 +2814,7 @@ impl Application {
                                 if let Some(message) = message {
                                     status.push_str(message);
                                 }
-                                self.editor.set_status(status);
+                                self.session.editor.set_status(status);
                             }
                         }
 
@@ -2277,7 +2832,7 @@ impl Application {
                                 if !self.lsp_progress.is_progressing(server_id) {
                                     editor_view.spinners_mut().get_or_create(server_id).stop();
                                     handlers::diagnostics::request_all_document_diagnostics_for_language_server(
-                                        &mut self.editor,
+                                        &mut self.session.editor,
                                         server_id,
                                     );
                                 };
@@ -2290,31 +2845,34 @@ impl Application {
                     Notification::Exit => {
                         let status =
                             format!("Language server exited: {}", language_server!().name());
-                        self.editor.set_status(status);
+                        self.session.editor.set_status(status);
 
                         // LSPs may produce diagnostics for files that haven't been opened in helix,
                         // we need to clear those and remove the entries from the list if this leads to
                         // an empty diagnostic list for said files
-                        for diags in self.editor.diagnostics.values_mut() {
+                        for diags in self.session.editor.diagnostics.values_mut() {
                             diags.retain(|(_, provider)| {
                                 provider.language_server_id() != Some(server_id)
                             });
                         }
 
-                        self.editor.diagnostics.retain(|_, diags| !diags.is_empty());
+                        self.session
+                            .editor
+                            .diagnostics
+                            .retain(|_, diags| !diags.is_empty());
 
                         // Clear any diagnostics for documents with this server open.
-                        for doc in self.editor.documents_mut() {
+                        for doc in self.session.editor.documents_mut() {
                             doc.clear_diagnostics_for_language_server(server_id);
                         }
 
                         helix_event::dispatch(helix_view::events::LanguageServerExited {
-                            editor: &mut self.editor,
+                            editor: &mut self.session.editor,
                             server_id,
                         });
 
                         // Remove the language server from the registry.
-                        self.editor.language_servers.remove_by_id(server_id);
+                        self.session.editor.language_servers.remove_by_id(server_id);
                     }
                 }
             }
@@ -2365,6 +2923,7 @@ impl Application {
                         if language_server.is_initialized() {
                             let offset_encoding = language_server.offset_encoding();
                             let res = self
+                                .session
                                 .editor
                                 .apply_workspace_edit(offset_encoding, &params.edit);
 
@@ -2409,7 +2968,9 @@ impl Application {
                         Ok(json!(result))
                     }
                     Ok(MethodCall::RegisterCapability(params)) => {
-                        if let Some(client) = self.editor.language_servers.get_by_id(server_id) {
+                        if let Some(client) =
+                            self.session.editor.language_servers.get_by_id(server_id)
+                        {
                             for reg in params.registrations {
                                 match reg.method.as_str() {
                                     lsp::notification::DidChangeWatchedFiles::METHOD => {
@@ -2424,12 +2985,16 @@ impl Application {
                                                     continue;
                                                 }
                                             };
-                                        self.editor.language_servers.file_event_handler.register(
-                                            client.id(),
-                                            Arc::downgrade(client),
-                                            reg.id,
-                                            ops,
-                                        )
+                                        self.session
+                                            .editor
+                                            .language_servers
+                                            .file_event_handler
+                                            .register(
+                                                client.id(),
+                                                Arc::downgrade(client),
+                                                reg.id,
+                                                ops,
+                                            )
                                     }
                                     _ => {
                                         // Language Servers based on the `vscode-languageserver-node` library often send
@@ -2450,7 +3015,8 @@ impl Application {
                         for unreg in params.unregisterations {
                             match unreg.method.as_str() {
                                 lsp::notification::DidChangeWatchedFiles::METHOD => {
-                                    self.editor
+                                    self.session
+                                        .editor
                                         .language_servers
                                         .file_event_handler
                                         .unregister(server_id, unreg.id);
@@ -2472,7 +3038,7 @@ impl Application {
                     Ok(MethodCall::WorkspaceDiagnosticRefresh) => {
                         let server_id = language_server!().id();
                         handlers::diagnostics::request_all_document_diagnostics_for_language_server(
-                            &mut self.editor,
+                            &mut self.session.editor,
                             server_id,
                         );
 
@@ -2504,7 +3070,8 @@ impl Application {
                                         }
                                     }
                                 },
-                            );
+                            )
+                            .with_measure_cache(ui::menu::measure_cache(&self.session.editor));
                             self.compositor
                                 .replace_or_push("lsp-show-message-request", select);
                             // Avoid sending a reply. The `Select` callback above sends the reply.
@@ -2531,9 +3098,9 @@ impl Application {
     fn handle_show_message(&mut self, message_type: lsp::MessageType, message: String) {
         if self.config.load().editor.lsp.display_messages {
             match message_type {
-                lsp::MessageType::ERROR => self.editor.set_error(message),
-                lsp::MessageType::WARNING => self.editor.set_warning(message),
-                _ => self.editor.set_status(message),
+                lsp::MessageType::ERROR => self.session.editor.set_error(message),
+                lsp::MessageType::WARNING => self.session.editor.set_warning(message),
+                _ => self.session.editor.set_status(message),
             }
         }
     }
@@ -2583,7 +3150,7 @@ impl Application {
             }
         };
 
-        let doc_id = match self.editor.open(path, action) {
+        let doc_id = match self.session.editor.open(path, action) {
             Ok(id) => id,
             Err(err) => {
                 log::error!("failed to open path: {:?}: {:?}", uri, err);
@@ -2591,11 +3158,11 @@ impl Application {
             }
         };
 
-        let doc = doc_mut!(self.editor, &doc_id);
+        let doc = doc_mut!(self.session.editor, &doc_id);
         if let Some(range) = selection {
             // TODO: convert inside server
             if let Some(new_range) = lsp_range_to_range(doc.text(), range, offset_encoding) {
-                let view = view_mut!(self.editor);
+                let view = view_mut!(self.session.editor);
 
                 // we flip the range so that the cursor sits on the start of the symbol
                 // (for example start of the function).
@@ -2672,11 +3239,11 @@ impl Application {
         self.restore_term()?;
 
         for err in close_errs {
-            self.editor.exit_code = 1;
+            self.session.editor.exit_code = 1;
             eprintln!("Error: {}", err);
         }
 
-        Ok(self.editor.exit_code)
+        Ok(self.session.editor.exit_code)
     }
 
     pub async fn close(&mut self) -> Vec<anyhow::Error> {
@@ -2687,19 +3254,19 @@ impl Application {
 
         if let Err(err) = self
             .jobs
-            .finish(&mut self.editor, Some(&mut self.compositor))
+            .finish(&mut self.session.editor, Some(&mut self.compositor))
             .await
         {
             log::error!("Error executing job: {}", err);
             errs.push(err);
         };
 
-        if let Err(err) = self.editor.flush_writes().await {
+        if let Err(err) = self.session.editor.flush_writes().await {
             log::error!("Error writing: {}", err);
             errs.push(err);
         }
 
-        self.editor.close_language_servers(None).await;
+        self.session.editor.close_language_servers(None).await;
 
         errs
     }
@@ -2707,7 +3274,11 @@ impl Application {
 
 impl ui::menu::Item for lsp::MessageActionItem {
     type Data = ();
-    fn format(&mut self, _data: &Self::Data) -> tui::widgets::Row<'static> {
+    fn format(
+        &mut self,
+        _data: &Self::Data,
+        _host_state: Option<&helix_js::host::HostState>,
+    ) -> tui::widgets::Row<'static> {
         self.title.clone().into()
     }
 }
@@ -2726,15 +3297,14 @@ type LspFuture = Pin<Box<dyn Future<Output = Result<Option<serde_json::Value>, S
 /// JS LSP 请求泵发：当前文档的 language server 发请求，结果经 LSP_RESULTS 通道回泵
 /// （tokio 任务，主线程下一帧 drain_lsp_results 兑现 promise）。
 /// 无 server / capabilities 不支持 → 同步 resolve null（promise 不悬空）。
-fn handle_lsp_request(editor: &Editor, req: helix_js::LspRequest) {
+fn handle_lsp_request(st: &helix_js::host::HostState, editor: &Editor, req: helix_js::LspRequest) {
     use helix_core::syntax::config::LanguageServerFeature;
 
     // 任意 LSP 请求（`helix.lsp.request`）：不走 capabilities/feature 白名单。
     if let helix_js::LspMethod::Custom { method, params } = &req.method {
         let (_, doc) = current_ref!(editor);
         let Some(client) = doc.first_language_server() else {
-            let st = helix_js::host::state_handle_or_init();
-            let _ = helix_js::resolve_lsp(&st, req.id, Ok(None));
+            let _ = helix_js::resolve_lsp(st, req.id, Ok(None));
             return;
         };
         let method = method.clone();
@@ -2746,7 +3316,7 @@ fn handle_lsp_request(editor: &Editor, req: helix_js::LspRequest) {
             }
         });
         let id = req.id;
-        let tx = helix_js::lsp_result_tx();
+        let tx = helix_js::lsp_result_tx_in(st);
         tokio::spawn(async move {
             let result = match future.await {
                 Ok(Some(json)) => Ok(Some(json.to_string())),
@@ -2776,11 +3346,11 @@ fn handle_lsp_request(editor: &Editor, req: helix_js::LspRequest) {
             LspReqKind::DocumentSymbols,
         ),
         // 新 4 方法响应形状不同（编辑载荷/列表/无请求），各自独立处理
-        helix_js::LspMethod::Format => return handle_lsp_format(editor, req),
-        helix_js::LspMethod::Rename => return handle_lsp_rename(editor, req),
-        helix_js::LspMethod::CodeActions => return handle_lsp_code_actions(editor, req),
+        helix_js::LspMethod::Format => return handle_lsp_format(st, editor, req),
+        helix_js::LspMethod::Rename => return handle_lsp_rename(st, editor, req),
+        helix_js::LspMethod::CodeActions => return handle_lsp_code_actions(st, editor, req),
         helix_js::LspMethod::ExecuteCodeAction => {
-            return handle_lsp_execute_code_action(editor, req);
+            return handle_lsp_execute_code_action(st, editor, req);
         }
         // Custom 已在上面单独处理
         helix_js::LspMethod::Custom { .. } => return,
@@ -2788,8 +3358,7 @@ fn handle_lsp_request(editor: &Editor, req: helix_js::LspRequest) {
 
     let (view, doc) = current_ref!(editor);
     let Some(client) = doc.language_servers_with_feature(feature).next() else {
-        let st = helix_js::host::state_handle_or_init();
-        let _ = helix_js::resolve_lsp(&st, req.id, Ok(None));
+        let _ = helix_js::resolve_lsp(st, req.id, Ok(None));
         return;
     };
     let offset_encoding = client.offset_encoding();
@@ -2831,14 +3400,13 @@ fn handle_lsp_request(editor: &Editor, req: helix_js::LspRequest) {
             .map(|f| Box::pin(lsp_json(f)) as _),
     };
     let Some(future) = future else {
-        let st = helix_js::host::state_handle_or_init();
-        let _ = helix_js::resolve_lsp(&st, req.id, Ok(None));
+        let _ = helix_js::resolve_lsp(st, req.id, Ok(None));
         return;
     };
 
     let is_goto = matches!(kind, LspReqKind::GotoDefinition);
     let id = req.id;
-    let tx = helix_js::lsp_result_tx();
+    let tx = helix_js::lsp_result_tx_in(st);
     tokio::spawn(async move {
         let result = match future.await {
             Ok(Some(mut json)) => {
@@ -2884,14 +3452,14 @@ fn lsp_text_edits_to_transaction(
 }
 
 /// format：TextEdit 响应 → apply 载荷（doc_id + 序列化 edits）；主线程段 A 应用后 resolve 摘要。
-fn handle_lsp_format(editor: &Editor, req: helix_js::LspRequest) {
+fn handle_lsp_format(st: &helix_js::host::HostState, editor: &Editor, req: helix_js::LspRequest) {
     use helix_core::syntax::config::LanguageServerFeature;
     let (_, doc) = current_ref!(editor);
     let Some(client) = doc
         .language_servers_with_feature(LanguageServerFeature::Format)
         .next()
     else {
-        let _ = helix_js::resolve_lsp(&helix_js::host::state_handle_or_init(), req.id, Ok(None));
+        let _ = helix_js::resolve_lsp(st, req.id, Ok(None));
         return;
     };
     let Some(future) = client.text_document_formatting(
@@ -2903,14 +3471,14 @@ fn handle_lsp_format(editor: &Editor, req: helix_js::LspRequest) {
         },
         None,
     ) else {
-        let _ = helix_js::resolve_lsp(&helix_js::host::state_handle_or_init(), req.id, Ok(None));
+        let _ = helix_js::resolve_lsp(st, req.id, Ok(None));
         return;
     };
     let id = req.id;
     let doc_id = doc.id().as_u64();
     // 请求侧捕获 offset_encoding,随载荷带回——应用侧不再重查(避免 server 集变化导致错位换算)
     let offset_encoding = client.offset_encoding() as u8;
-    let tx = helix_js::lsp_result_tx();
+    let tx = helix_js::lsp_result_tx_in(st);
     tokio::spawn(async move {
         // result 传 Ok(None) 占位：应用成功时段 A 覆写为摘要 JSON；失败保留 null
         let payload = match future.await {
@@ -2930,7 +3498,7 @@ fn handle_lsp_format(editor: &Editor, req: helix_js::LspRequest) {
 }
 
 /// rename：WorkspaceEdit 响应 → apply 载荷；newName 从 req.params 取（缺失 → null）。
-fn handle_lsp_rename(editor: &Editor, req: helix_js::LspRequest) {
+fn handle_lsp_rename(st: &helix_js::host::HostState, editor: &Editor, req: helix_js::LspRequest) {
     use helix_core::syntax::config::LanguageServerFeature;
     let Some(new_name) = req
         .params
@@ -2938,7 +3506,7 @@ fn handle_lsp_rename(editor: &Editor, req: helix_js::LspRequest) {
         .and_then(|p| p.as_str())
         .map(str::to_string)
     else {
-        let _ = helix_js::resolve_lsp(&helix_js::host::state_handle_or_init(), req.id, Ok(None));
+        let _ = helix_js::resolve_lsp(st, req.id, Ok(None));
         return;
     };
     let (view, doc) = current_ref!(editor);
@@ -2946,7 +3514,7 @@ fn handle_lsp_rename(editor: &Editor, req: helix_js::LspRequest) {
         .language_servers_with_feature(LanguageServerFeature::RenameSymbol)
         .next()
     else {
-        let _ = helix_js::resolve_lsp(&helix_js::host::state_handle_or_init(), req.id, Ok(None));
+        let _ = helix_js::resolve_lsp(st, req.id, Ok(None));
         return;
     };
     let offset_encoding = client.offset_encoding();
@@ -2963,12 +3531,11 @@ fn handle_lsp_rename(editor: &Editor, req: helix_js::LspRequest) {
         None => doc.position(view.id, offset_encoding),
     };
     let Some(future) = client.rename_symbol(doc.identifier(), pos, new_name) else {
-        let st = helix_js::host::state_handle_or_init();
-        let _ = helix_js::resolve_lsp(&st, req.id, Ok(None));
+        let _ = helix_js::resolve_lsp(st, req.id, Ok(None));
         return;
     };
     let id = req.id;
-    let tx = helix_js::lsp_result_tx();
+    let tx = helix_js::lsp_result_tx_in(st);
     tokio::spawn(async move {
         let payload = match future.await {
             Ok(Some(edit)) => Some(helix_js::LspApply::WorkspaceEdit(
@@ -2985,7 +3552,11 @@ fn handle_lsp_rename(editor: &Editor, req: helix_js::LspRequest) {
 }
 
 /// code_actions：复用菜单同源查询（全部 CodeAction server），过滤 disabled 后 resolve 数组（无 apply）。
-fn handle_lsp_code_actions(editor: &Editor, req: helix_js::LspRequest) {
+fn handle_lsp_code_actions(
+    st: &helix_js::host::HostState,
+    editor: &Editor,
+    req: helix_js::LspRequest,
+) {
     let (view, doc) = current_ref!(editor);
     let range = match req.pos {
         Some((row, col)) => {
@@ -3004,11 +3575,11 @@ fn handle_lsp_code_actions(editor: &Editor, req: helix_js::LspRequest) {
         lsp::CodeActionTriggerKind::INVOKED,
     );
     if futures.is_empty() {
-        let _ = helix_js::resolve_lsp(&helix_js::host::state_handle_or_init(), req.id, Ok(None));
+        let _ = helix_js::resolve_lsp(st, req.id, Ok(None));
         return;
     }
     let id = req.id;
-    let tx = helix_js::lsp_result_tx();
+    let tx = helix_js::lsp_result_tx_in(st);
     tokio::spawn(async move {
         let mut actions: Vec<serde_json::Value> = Vec::new();
         for (future, ls_id) in futures {
@@ -3053,13 +3624,16 @@ fn handle_lsp_code_actions(editor: &Editor, req: helix_js::LspRequest) {
 
 /// execute_code_action：无 server 请求——action JSON（插件从列表回传）直接走 apply 载荷，
 /// 主线程段 A 解析 _serverId 路由对应 server 后应用。无 CodeAction server → 段 A 报错 resolve null。
-fn handle_lsp_execute_code_action(_editor: &Editor, req: helix_js::LspRequest) {
+fn handle_lsp_execute_code_action(
+    st: &helix_js::host::HostState,
+    _editor: &Editor,
+    req: helix_js::LspRequest,
+) {
     let Some(params) = req.params else {
-        let st = helix_js::host::state_handle_or_init();
-        let _ = helix_js::resolve_lsp(&st, req.id, Ok(None));
+        let _ = helix_js::resolve_lsp(st, req.id, Ok(None));
         return;
     };
-    let tx = helix_js::lsp_result_tx();
+    let tx = helix_js::lsp_result_tx_in(st);
     // result 占位：段 A 应用成功后覆写为摘要；失败 resolve null
     let _ = tx.send(helix_js::LspResult {
         id: req.id,

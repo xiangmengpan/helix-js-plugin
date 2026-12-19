@@ -1,0 +1,1008 @@
+//! Session bridge for isolated protocol plugin workers (Phase 5D).
+//!
+//! Owns an `IsolatedPluginHost` worker + `CapabilityBroker`, turns command results
+//! containing declarative `ui` frames into incremental `UiPatchBatch`es, and lets
+//! `Application` pump patches/snapshots into the compositor and broker.
+
+use std::time::Duration;
+
+use helix_plugin_host::{CapabilityBroker, IsolatedPluginHost};
+use helix_protocol::{
+    ErrorCode, PluginCall, PluginDescriptor, RpcError, SnapshotKind, UiNode, UiPatchBatch,
+};
+use serde_json::{json, Value};
+
+#[derive(Default)]
+pub struct ProtocolPlugins {
+    pub runtimes: Vec<ProtocolPluginRuntime>,
+    /// Patch batches waiting for their target proxy surface to be pushed.
+    pub(crate) retry_patches: Vec<UiPatchBatch>,
+}
+
+impl ProtocolPlugins {
+    /// Whether any isolated runtime registered a statusline hook.
+    pub fn has_statusline(&self) -> bool {
+        self.runtimes.iter().any(|runtime| runtime.has_statusline())
+    }
+
+    /// Evaluate statusline hooks in isolated runtimes and merge their parts.
+    pub fn query_statusline(
+        &mut self,
+        context: &Value,
+        timeout: Duration,
+    ) -> Option<ProtocolStatusline> {
+        let mut parts = Vec::new();
+        let mut replace = false;
+        let mut zones = [1u16, 1, 1];
+        let mut any = false;
+        for runtime in &mut self.runtimes {
+            if !runtime.has_statusline() {
+                continue;
+            }
+            let Ok(value) = runtime.statusline(context.clone(), timeout) else {
+                continue;
+            };
+            if value.get("parts").is_some_and(|parts| !parts.is_null()) {
+                any = true;
+                if let Some(entries) = value.get("parts").and_then(Value::as_array) {
+                    for entry in entries {
+                        let Some(text) = entry.get("text").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        parts.push(helix_js::StatuslinePart {
+                            text: text.to_string(),
+                            style: entry
+                                .get("style")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            zone: entry
+                                .get("zone")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        });
+                    }
+                }
+            }
+            if value.get("replace").and_then(Value::as_bool) == Some(true) {
+                replace = true;
+            }
+            if let Some(entries) = value.get("zones").and_then(Value::as_array) {
+                if entries.len() == 3 {
+                    if let (Some(l), Some(c), Some(r)) = (
+                        entries[0].as_u64(),
+                        entries[1].as_u64(),
+                        entries[2].as_u64(),
+                    ) {
+                        zones = [l as u16, c as u16, r as u16];
+                    }
+                }
+            }
+        }
+        any.then_some(ProtocolStatusline {
+            parts,
+            replace,
+            zones,
+        })
+    }
+
+    /// Command names/docs advertised by all isolated runtimes (for palette/completion).
+    pub fn command_entries(&self) -> Vec<(String, String)> {
+        self.runtimes
+            .iter()
+            .flat_map(|runtime| runtime.commands().iter().cloned())
+            .collect()
+    }
+
+    /// Route a declarative UI input event to the runtime owning its surface.
+    pub fn dispatch_surface_input(
+        &mut self,
+        event: helix_protocol::UiInputEvent,
+        timeout: Duration,
+    ) -> Option<Result<Value, RpcError>> {
+        let runtime = self
+            .runtimes
+            .iter_mut()
+            .find(|runtime| runtime.handles_surface(event.surface_id))?;
+        Some(runtime.input_event(event, timeout))
+    }
+
+    /// Route a paste into an input node to the runtime owning its surface.
+    pub fn dispatch_surface_paste(
+        &mut self,
+        surface_id: u64,
+        target: String,
+        text: String,
+        timeout: Duration,
+    ) -> Option<Result<Value, RpcError>> {
+        let runtime = self
+            .runtimes
+            .iter_mut()
+            .find(|runtime| runtime.handles_surface(surface_id))?;
+        Some(runtime.paste(surface_id, target, text, timeout))
+    }
+}
+
+pub fn with_protocol_plugins<R>(
+    editor: &helix_view::Editor,
+    f: impl FnOnce(&mut ProtocolPlugins) -> R,
+) -> R {
+    editor.with_extension::<ProtocolPlugins, _>(f)
+}
+
+pub(crate) struct ManifestLoad {
+    pub descriptor: PluginDescriptor,
+    pub config: Value,
+    pub runtime: helix_protocol::RuntimeKind,
+    pub entry_path: String,
+    pub keymaps: Vec<helix_js::KeymapContribution>,
+}
+
+/// Parse a `plugin.json` path and resolve effective runtime (third-party default:
+/// process; explicit `runtime: "inprocess"` overrides).
+pub(crate) fn manifest_load_info(path: &str) -> anyhow::Result<Option<ManifestLoad>> {
+    let file = std::path::Path::new(path);
+    if file.file_name().and_then(|n| n.to_str()) != Some("plugin.json") {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| anyhow::anyhow!("failed to read '{path}': {e}"))?;
+    let manifest: helix_js::PluginStaticManifest = serde_json::from_str(&text)
+        .map_err(|e| anyhow::anyhow!("invalid plugin.json '{path}': {e}"))?;
+    let runtime = manifest.effective_runtime(false);
+    let dir = file.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let main = manifest.main.as_deref().unwrap_or("plugin.js");
+    let entry = dir.join(main);
+    let script = std::fs::read_to_string(&entry)
+        .map_err(|e| anyhow::anyhow!("failed to read plugin entry '{}': {e}", entry.display()))?;
+    let keymaps = manifest.contributes.keymaps.clone();
+    let permissions = manifest.permissions.unwrap_or_default();
+    let descriptor = PluginDescriptor {
+        name: manifest.name.clone(),
+        version: manifest.version,
+        main: manifest.main,
+        runtime: Some(runtime),
+        permissions: helix_protocol::PermissionSet {
+            process: permissions.process,
+            fs_read: permissions.fs_read,
+            fs_write: permissions.fs_write,
+            editor: permissions.editor,
+        },
+    };
+    Ok(Some(ManifestLoad {
+        descriptor,
+        config: json!({ "script": script }),
+        runtime,
+        entry_path: entry.to_string_lossy().into_owned(),
+        keymaps,
+    }))
+}
+
+/// Manifest keymaps whose command is advertised by an isolated plugin become
+/// host-side `MapKey` requests (same path as in-process manifest keymaps).
+pub(crate) fn manifest_keymap_requests(
+    plugin_name: &str,
+    keymaps: &[helix_js::KeymapContribution],
+    commands: &[(String, String)],
+) -> Vec<helix_js::UiRequest> {
+    keymaps
+        .iter()
+        .filter_map(|km| {
+            let (_, doc) = commands.iter().find(|(name, _)| name == &km.command)?;
+            Some(helix_js::UiRequest::MapKey(helix_js::MapKeyReq {
+                mode: km.mode.clone(),
+                key: km.key.clone(),
+                command: km.command.clone(),
+                unbind: false,
+                owner: Some(plugin_name.to_string()),
+                doc: (!doc.is_empty()).then(|| doc.clone()),
+                scope: None,
+            }))
+        })
+        .collect()
+}
+
+pub struct ProtocolStatusline {
+    pub parts: Vec<helix_js::StatuslinePart>,
+    pub replace: bool,
+    pub zones: [u16; 3],
+}
+
+pub struct ProtocolPluginRuntime {
+    name: String,
+    worker: IsolatedPluginHost,
+    broker: CapabilityBroker,
+    pending_patches: Vec<UiPatchBatch>,
+    pending_keymaps: Vec<helix_js::UiRequest>,
+    pending_surfaces: Vec<Value>,
+    commands: Vec<(String, String)>,
+    surfaces: std::collections::HashSet<u64>,
+    surface_viewports: std::collections::HashMap<u64, (u16, u16)>,
+    surface_frames: std::collections::HashMap<u64, Option<UiNode>>,
+    surface_revisions: std::collections::HashMap<u64, u64>,
+    has_statusline: bool,
+}
+
+fn parse_surfaces(result: &Value) -> Vec<Value> {
+    result
+        .get("surfaces")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn parse_surface_open(value: &Value) -> Option<(helix_js::UiRequest, u64, (u16, u16))> {
+    let kind = value.get("kind")?.as_str()?;
+    let id = value.get("id")?.as_u64()?;
+    let text = |key: &str| value.get(key).and_then(Value::as_str);
+    let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let number = |key: &str| value.get(key).and_then(Value::as_u64).map(|n| n as u16);
+    let pair = |key: &str| {
+        let entries = value.get(key)?.as_array()?;
+        Some((
+            entries.first()?.as_u64()? as u16,
+            entries.get(1)?.as_u64()? as u16,
+        ))
+    };
+    match kind {
+        "popup" => {
+            let width = number("width");
+            let height = number("height");
+            let request = helix_js::OpenPopupReq {
+                id,
+                width,
+                height,
+                position: pair("position"),
+                layer: text("layer").unwrap_or("plugin-popup").to_string(),
+                center: flag("center"),
+                bottom: flag("bottom"),
+                keep_pane_mode: flag("keep_pane_mode"),
+                delegate_unhandled: value.get("delegate_unhandled").and_then(Value::as_bool),
+                size_pct: pair("size_pct"),
+                native: flag("native"),
+                scope: text("scope").map(str::to_string),
+                esc_blur: flag("esc_blur"),
+            };
+            Some((
+                helix_js::UiRequest::OpenPopup(request),
+                id,
+                (width.unwrap_or(80), height.unwrap_or(24)),
+            ))
+        }
+        "panel" => {
+            let request = helix_js::OpenPanelReq {
+                id,
+                side: text("side").unwrap_or("right").to_string(),
+                size: number("size").unwrap_or(30),
+                focusable: flag("focusable"),
+                rail: flag("rail"),
+                at: text("at").map(str::to_string),
+                scope: text("scope").map(str::to_string),
+                owner: text("owner").map(str::to_string),
+            };
+            Some((helix_js::UiRequest::OpenPanel(request), id, (80, 24)))
+        }
+        _ => None,
+    }
+}
+
+fn parse_commands(result: &Value) -> Vec<(String, String)> {
+    result
+        .get("commands")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let name = entry.get("name")?.as_str()?.to_string();
+                    let doc = entry
+                        .get("doc")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    Some((name, doc))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_keymaps(plugin_name: &str, result: &Value) -> Vec<helix_js::UiRequest> {
+    result
+        .get("keymaps")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let mode = entry.get("mode")?.as_str()?.to_string();
+                    let key = entry.get("key")?.as_str()?.to_string();
+                    let command = entry.get("command")?.as_str()?.to_string();
+                    Some(helix_js::UiRequest::MapKey(helix_js::MapKeyReq {
+                        mode,
+                        key,
+                        command,
+                        unbind: entry
+                            .get("unbind")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        owner: Some(plugin_name.to_string()),
+                        doc: entry.get("doc").and_then(Value::as_str).map(str::to_string),
+                        scope: entry
+                            .get("scope")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl ProtocolPluginRuntime {
+    pub fn start(
+        descriptor: PluginDescriptor,
+        config: Value,
+        timeout: Duration,
+    ) -> Result<Self, RpcError> {
+        let name = descriptor.name.clone();
+        let mut worker = IsolatedPluginHost::spawn(name.clone());
+        let response = worker.init(descriptor.clone(), config, timeout);
+        if let Some(error) = response.error {
+            let _ = worker.deactivate(timeout);
+            return Err(error);
+        }
+        let commands = response
+            .result
+            .as_ref()
+            .map(parse_commands)
+            .unwrap_or_default();
+        let pending_keymaps = response
+            .result
+            .as_ref()
+            .map(|result| parse_keymaps(&name, result))
+            .unwrap_or_default();
+        let pending_surfaces = response
+            .result
+            .as_ref()
+            .map(parse_surfaces)
+            .unwrap_or_default();
+        let has_statusline = response
+            .result
+            .as_ref()
+            .and_then(|result| result.get("statusline"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(Self {
+            name,
+            worker,
+            broker: CapabilityBroker::new(descriptor),
+            pending_patches: Vec::new(),
+            pending_keymaps,
+            pending_surfaces,
+            commands,
+            surfaces: std::collections::HashSet::new(),
+            surface_viewports: std::collections::HashMap::new(),
+            surface_frames: std::collections::HashMap::new(),
+            surface_revisions: std::collections::HashMap::new(),
+            has_statusline,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn commands(&self) -> &[(String, String)] {
+        &self.commands
+    }
+
+    pub fn handles_command(&self, name: &str) -> bool {
+        self.commands.iter().any(|(command, _)| command == name)
+    }
+
+    pub fn handles_surface(&self, surface_id: u64) -> bool {
+        self.surfaces.contains(&surface_id)
+    }
+
+    pub fn has_statusline(&self) -> bool {
+        self.has_statusline
+    }
+
+    /// Convert pending surface metadata into UI open requests and render their
+    /// first keyed frame (queued as incremental patches).
+    pub(crate) fn take_pending_surface_opens(
+        &mut self,
+        timeout: Duration,
+    ) -> Vec<helix_js::UiRequest> {
+        let pending = std::mem::take(&mut self.pending_surfaces);
+        let mut requests = Vec::new();
+        for value in pending {
+            let Some((request, id, viewport)) = parse_surface_open(&value) else {
+                continue;
+            };
+            self.surfaces.insert(id);
+            self.surface_viewports.insert(id, viewport);
+            self.refresh_surface(id, timeout);
+            requests.push(request);
+        }
+        requests
+    }
+
+    fn refresh_surface(&mut self, surface_id: u64, timeout: Duration) {
+        let Some((width, height)) = self.surface_viewports.get(&surface_id).copied() else {
+            return;
+        };
+        let Ok(node) = self.render_surface(surface_id, width, height, None, timeout) else {
+            return;
+        };
+        let revision = self.surface_revisions.entry(surface_id).or_insert(0);
+        *revision = revision.saturating_add(1);
+        let revision = *revision;
+        let previous = self
+            .surface_frames
+            .get(&surface_id)
+            .and_then(|node| node.as_ref());
+        let batch = helix_protocol::diff_frame(surface_id, revision, previous, node.as_ref());
+        self.surface_frames.insert(surface_id, node);
+        if !batch.is_empty() {
+            self.surfaces.insert(surface_id);
+            self.pending_patches.push(batch);
+        }
+    }
+
+    /// Evaluate a worker popup/panel render callback and return its keyed tree.
+    pub fn render_surface(
+        &mut self,
+        surface_id: u64,
+        width: u16,
+        height: u16,
+        focus: Option<String>,
+        timeout: Duration,
+    ) -> Result<Option<UiNode>, RpcError> {
+        let response = self.worker.request(
+            helix_protocol::HostCall::RenderSurface {
+                surface_id,
+                width,
+                height,
+                focus,
+            },
+            timeout,
+        );
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        let Some(node) = result.get("node").filter(|node| !node.is_null()) else {
+            return Ok(None);
+        };
+        serde_json::from_value(node.clone())
+            .map(Some)
+            .map_err(|error| {
+                RpcError::new(
+                    ErrorCode::Internal,
+                    format!("invalid surface node: {error}"),
+                )
+            })
+    }
+
+    /// Evaluate the worker's statusline hook against the host-provided context.
+    pub fn statusline(&mut self, context: Value, timeout: Duration) -> Result<Value, RpcError> {
+        let response = self
+            .worker
+            .request(helix_protocol::HostCall::Statusline { context }, timeout);
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        Ok(response.result.unwrap_or(Value::Null))
+    }
+
+    fn update_statusline_flag(&mut self, result: &Value) {
+        if let Some(registered) = result.get("statusline").and_then(Value::as_bool) {
+            self.has_statusline = registered;
+        }
+    }
+
+    /// Associate a UI surface id with this runtime for declarative input routing.
+    pub(crate) fn claim_surface(&mut self, surface_id: u64) {
+        self.surfaces.insert(surface_id);
+    }
+
+    pub fn broker(&self) -> &CapabilityBroker {
+        &self.broker
+    }
+
+    pub fn broker_mut(&mut self) -> &mut CapabilityBroker {
+        &mut self.broker
+    }
+
+    pub fn set_snapshots(&mut self, snapshots: &[(SnapshotKind, Value)]) {
+        for (kind, value) in snapshots {
+            self.broker.set_snapshot(*kind, value.clone());
+        }
+    }
+
+    /// Run a plugin command; if its result contains a declarative `ui` frame,
+    /// diff it through the broker and queue the resulting patch batch.
+    pub fn command(
+        &mut self,
+        name: impl Into<String>,
+        args: Vec<String>,
+        context: Value,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
+        let response = self.worker.command(name, args, context, timeout);
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        if result.get("commands").is_some() {
+            self.commands = parse_commands(&result);
+        }
+        self.update_statusline_flag(&result);
+        self.pending_keymaps
+            .extend(parse_keymaps(&self.name, &result));
+        self.pending_surfaces.extend(parse_surfaces(&result));
+        if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
+            self.surfaces.insert(batch.surface_id);
+            self.pending_patches.push(batch);
+        }
+        Ok(result)
+    }
+
+    /// Route a declarative UI input event to the worker; any resulting UI frame
+    /// patches are queued for the next pump.
+    pub fn input_event(
+        &mut self,
+        event: helix_protocol::UiInputEvent,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
+        let surface_id = event.surface_id;
+        let response = self
+            .worker
+            .request(helix_protocol::HostCall::UiInput { event }, timeout);
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        if result.get("commands").is_some() {
+            self.commands = parse_commands(&result);
+        }
+        self.update_statusline_flag(&result);
+        self.pending_keymaps
+            .extend(parse_keymaps(&self.name, &result));
+        self.pending_surfaces.extend(parse_surfaces(&result));
+        if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
+            self.surfaces.insert(batch.surface_id);
+            self.pending_patches.push(batch);
+        }
+        if self.surface_viewports.contains_key(&surface_id) {
+            self.refresh_surface(surface_id, timeout);
+        }
+        Ok(result)
+    }
+
+    /// Route a paste into an input node; refreshes the rendered tree afterward.
+    pub fn paste(
+        &mut self,
+        surface_id: u64,
+        target: String,
+        text: String,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
+        let response = self.worker.request(
+            helix_protocol::HostCall::UiPaste {
+                surface_id,
+                target,
+                text,
+            },
+            timeout,
+        );
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        if result.get("commands").is_some() {
+            self.commands = parse_commands(&result);
+        }
+        self.update_statusline_flag(&result);
+        self.pending_keymaps
+            .extend(parse_keymaps(&self.name, &result));
+        self.pending_surfaces.extend(parse_surfaces(&result));
+        if self.surface_viewports.contains_key(&surface_id) {
+            self.refresh_surface(surface_id, timeout);
+        }
+        Ok(result)
+    }
+
+    pub fn take_pending_surfaces(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.pending_surfaces)
+    }
+
+    pub fn take_pending_keymaps(&mut self) -> Vec<helix_js::UiRequest> {
+        std::mem::take(&mut self.pending_keymaps)
+    }
+
+    pub fn take_pending_patches(&mut self) -> Vec<UiPatchBatch> {
+        std::mem::take(&mut self.pending_patches)
+    }
+
+    pub fn deactivate(&mut self, timeout: Duration) {
+        let _ = self.worker.deactivate(timeout);
+    }
+}
+
+/// Extract an optional `ui: { surface_id, panel?, node? }` frame from a command
+/// result and dispatch it through the broker. Empty batches are dropped.
+fn ui_patch_from_command_result(
+    broker: &mut CapabilityBroker,
+    result: &Value,
+) -> Option<UiPatchBatch> {
+    let ui = result.get("ui")?;
+    let surface_id = ui.get("surface_id")?.as_u64()?;
+    let panel = ui.get("panel").and_then(Value::as_bool).unwrap_or(false);
+    let request = json!({
+        "surface_id": surface_id,
+        "node": ui.get("node").cloned().unwrap_or(Value::Null),
+    });
+    let call = if panel {
+        PluginCall::UiPanel { request }
+    } else {
+        PluginCall::UiPopup { request }
+    };
+    let value = broker.dispatch(call).ok()?;
+    let batch: UiPatchBatch = serde_json::from_value(value).ok()?;
+    (!batch.is_empty()).then_some(batch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helix_protocol::{PermissionSet, RuntimeKind, UiNode, UiNodeKind};
+
+    fn descriptor(name: &str) -> PluginDescriptor {
+        PluginDescriptor {
+            name: name.into(),
+            version: None,
+            main: None,
+            runtime: Some(RuntimeKind::Process),
+            permissions: PermissionSet::default(),
+        }
+    }
+
+    #[test]
+    fn runtime_starts_isolated_worker_and_runs_command() {
+        let mut runtime = ProtocolPluginRuntime::start(
+            descriptor("demo"),
+            json!({
+                "script": r#"helix.register_command("ping", () => { helix.echo("pong"); });"#
+            }),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let result = runtime
+            .command("ping", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(result["handled"], true);
+        assert_eq!(result["messages"], json!(["pong"]));
+        assert!(runtime.handles_command("ping"));
+        assert!(!runtime.handles_command("missing"));
+        assert_eq!(runtime.commands().len(), 1);
+        assert!(runtime.take_pending_patches().is_empty());
+        runtime.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn runtime_collects_worker_keymap_requests_under_plugin_owner() {
+        let mut runtime = ProtocolPluginRuntime::start(
+            descriptor("map-demo"),
+            json!({
+                "script": r#"
+                    helix.register_command("bind", () => {
+                        helix.map("insert", "C-x", "demo.other", { doc: "mapped" });
+                    });
+                "#
+            }),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let result = runtime
+            .command("bind", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(result["handled"], true);
+        let requests = runtime.take_pending_keymaps();
+        assert_eq!(requests.len(), 1);
+        match &requests[0] {
+            helix_js::UiRequest::MapKey(req) => {
+                assert_eq!(req.mode, "insert");
+                assert_eq!(req.key, "C-x");
+                assert_eq!(req.command, "demo.other");
+                assert_eq!(req.owner.as_deref(), Some("map-demo"));
+                assert_eq!(req.doc.as_deref(), Some("mapped"));
+            }
+            other => panic!("expected MapKey request, got {other:?}"),
+        }
+        assert!(runtime.take_pending_keymaps().is_empty());
+        runtime.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn runtime_queries_statusline_hook_and_advertises_flag() {
+        let mut runtime = ProtocolPluginRuntime::start(
+            descriptor("statusline-demo"),
+            json!({
+                "script": r#"
+                    helix.set_statusline((ctx) => "mode:" + ctx.mode, { replace: true });
+                "#
+            }),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(runtime.has_statusline());
+        let result = runtime
+            .statusline(json!({"mode": "select"}), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(result["parts"][0]["text"], "mode:select");
+        assert_eq!(result["replace"], true);
+        runtime.deactivate(Duration::from_secs(5));
+
+        let mut bare = ProtocolPluginRuntime::start(
+            descriptor("bare-demo"),
+            json!({"script": "1"}),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(!bare.has_statusline());
+        bare.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn runtime_captures_surface_metadata_and_renders_surface_tree() {
+        let mut runtime = ProtocolPluginRuntime::start(
+            descriptor("surface-demo"),
+            json!({
+                "script": r#"
+                    helix.register_command("open", () => {
+                        helix.open_popup({
+                            width: 20,
+                            height: 4,
+                            render: () => ["line-one", "line-two"],
+                        });
+                    });
+                "#
+            }),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let result = runtime
+            .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(result["handled"], true);
+        let surfaces = runtime.take_pending_surfaces();
+        assert_eq!(surfaces.len(), 1);
+        assert_eq!(surfaces[0]["kind"], "popup");
+        let id = surfaces[0]["id"].as_u64().expect("surface id");
+        assert!(runtime.take_pending_surfaces().is_empty());
+
+        let node = runtime
+            .render_surface(id, 20, 4, None, Duration::from_secs(5))
+            .unwrap()
+            .expect("rendered node");
+        assert_eq!(node.key, "root");
+        match &node.kind {
+            helix_protocol::UiNodeKind::Col { gap } => assert_eq!(*gap, 0),
+            other => panic!("expected col root, got {other:?}"),
+        }
+        let texts: Vec<String> = node
+            .children
+            .iter()
+            .filter_map(|child| match &child.kind {
+                helix_protocol::UiNodeKind::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["line-one", "line-two"]);
+        runtime.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn manifest_keymaps_bind_only_advertised_plugin_commands() {
+        let commands = vec![("demo.run".to_string(), "run it".to_string())];
+        let keymaps = vec![
+            helix_js::KeymapContribution {
+                mode: "normal".into(),
+                key: "space r".into(),
+                command: "demo.run".into(),
+            },
+            helix_js::KeymapContribution {
+                mode: "normal".into(),
+                key: "space x".into(),
+                command: "demo.missing".into(),
+            },
+        ];
+        let requests = manifest_keymap_requests("demo", &keymaps, &commands);
+        assert_eq!(requests.len(), 1);
+        match &requests[0] {
+            helix_js::UiRequest::MapKey(req) => {
+                assert_eq!(req.key, "space r");
+                assert_eq!(req.command, "demo.run");
+                assert_eq!(req.owner.as_deref(), Some("demo"));
+                assert_eq!(req.doc.as_deref(), Some("run it"));
+            }
+            other => panic!("expected MapKey request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_result_ui_frame_is_broked_to_incremental_patch() {
+        let mut broker = CapabilityBroker::new(descriptor("ui-demo"));
+        let frame =
+            UiNode::new("root", UiNodeKind::Col { gap: 0 }).with_children(vec![UiNode::new(
+                "t",
+                UiNodeKind::Text {
+                    text: "hi".into(),
+                    style: None,
+                },
+            )]);
+        let result = json!({ "ui": { "surface_id": 12, "node": frame } });
+        let batch = ui_patch_from_command_result(&mut broker, &result).expect("first frame patch");
+        assert_eq!(batch.surface_id, 12);
+        assert_eq!(batch.revision, 1);
+        assert_eq!(batch.patches.len(), 1);
+        assert!(matches!(
+            batch.patches[0],
+            helix_protocol::UiPatch::Insert { parent: None, .. }
+        ));
+
+        // Same frame again yields no patches (dropped).
+        assert!(ui_patch_from_command_result(&mut broker, &result).is_none());
+        // Panel namespace is separate from popup.
+        let panel = json!({ "ui": { "surface_id": 12, "panel": true, "node": frame } });
+        let batch = ui_patch_from_command_result(&mut broker, &panel).expect("panel first frame");
+        assert_eq!(batch.surface_id, 12);
+        assert_eq!(batch.patches.len(), 1);
+    }
+
+    #[test]
+    fn runtime_injects_snapshots_for_state_requests() {
+        let mut runtime = ProtocolPluginRuntime::start(
+            descriptor("snap"),
+            json!({ "script": "1" }),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        runtime.set_snapshots(&[(SnapshotKind::Buffers, json!([{ "id": 1, "path": "a.rs" }]))]);
+        let result = runtime
+            .broker_mut()
+            .dispatch(PluginCall::StateSnapshot {
+                kind: SnapshotKind::Buffers,
+            })
+            .unwrap();
+        assert_eq!(result["data"][0]["path"], "a.rs");
+        runtime.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn runtime_routes_ui_input_to_worker_component_event() {
+        let mut runtime = ProtocolPluginRuntime::start(
+            descriptor("input-demo"),
+            json!({
+                "script": r#"
+                    helix.on("component-event", (kind) => {
+                        const e = JSON.parse(kind);
+                        helix.echo("key:" + e.key + ":" + (e.target || "surface"));
+                    });
+                "#
+            }),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let event = helix_protocol::UiInputEvent {
+            surface_id: 4,
+            target: Some("btn".into()),
+            key: "Enter".into(),
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        let result = runtime.input_event(event, Duration::from_secs(5)).unwrap();
+        assert_eq!(result["messages"], json!(["key:Enter:btn"]));
+        assert_eq!(result["outcome"], "handled");
+        runtime.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn process_manifest_load_reads_process_manifest_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("main.js");
+        std::fs::write(
+            &entry,
+            r#"helix.register_command("ping", () => helix.echo("pong"));"#,
+        )
+        .unwrap();
+        let manifest_path = dir.path().join("plugin.json");
+        std::fs::write(
+            &manifest_path,
+            r#"{"name":"demo","main":"main.js","runtime":"process","permissions":{"fs_read":true}}"#,
+        )
+        .unwrap();
+        let load = manifest_load_info(manifest_path.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(load.descriptor.name, "demo");
+        assert_eq!(load.runtime, RuntimeKind::Process);
+        assert!(load.descriptor.permissions.fs_read);
+        assert!(load.entry_path.ends_with("main.js"));
+        let mut runtime =
+            ProtocolPluginRuntime::start(load.descriptor, load.config, Duration::from_secs(5))
+                .unwrap();
+        let result = runtime
+            .command("ping", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(result["messages"], json!(["pong"]));
+        runtime.deactivate(Duration::from_secs(5));
+
+        // Missing runtime defaults to isolated process for third-party manifests.
+        std::fs::write(&manifest_path, r#"{"name":"demo","main":"main.js"}"#).unwrap();
+        assert_eq!(
+            manifest_load_info(manifest_path.to_str().unwrap())
+                .unwrap()
+                .unwrap()
+                .runtime,
+            RuntimeKind::Process
+        );
+        // Explicit in-process override is honored.
+        std::fs::write(
+            &manifest_path,
+            r#"{"name":"demo","main":"main.js","runtime":"inprocess"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest_load_info(manifest_path.to_str().unwrap())
+                .unwrap()
+                .unwrap()
+                .runtime,
+            RuntimeKind::InProcess
+        );
+        assert!(manifest_load_info(entry.to_str().unwrap())
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn builtin_manifests_convert_to_inprocess_protocol_descriptors() {
+        let repo_plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("plugins");
+        for name in [
+            "arsenal",
+            "commandline",
+            "dapui",
+            "dashboard",
+            "filetree",
+            "picker",
+            "plugin-manager",
+            "statusline",
+            "terminal",
+            "tutor",
+            "which-key",
+            "widgets",
+        ] {
+            let manifest = repo_plugins.join(name).join("plugin.json");
+            let load = manifest_load_info(manifest.to_str().unwrap())
+                .unwrap()
+                .unwrap_or_else(|| panic!("{name}: no manifest load"));
+            assert_eq!(load.runtime, RuntimeKind::InProcess, "{name}");
+            assert_eq!(
+                load.descriptor.runtime,
+                Some(RuntimeKind::InProcess),
+                "{name}"
+            );
+            assert_eq!(load.descriptor.name, name);
+            assert_eq!(
+                std::path::Path::new(&load.entry_path),
+                repo_plugins.join(name).join("plugin.js"),
+                "{name}: default entry"
+            );
+        }
+    }
+}

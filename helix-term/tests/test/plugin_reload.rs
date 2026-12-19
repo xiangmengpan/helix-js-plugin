@@ -44,7 +44,7 @@ helix.register_command("show-panel", () => { helix.open_panel({ side: "right", s
                 Some(":panel-close<ret>"),
                 Some(&|app| {
                     // LAST_PANEL_ID 已清空 → 不误报有面板，也不产生残留层
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Error),
                         "panel-close reports no panel"
@@ -56,7 +56,7 @@ helix.register_command("show-panel", () => { helix.open_panel({ side: "right", s
             (
                 Some(":reload-demo<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "reloaded-ok");
                 }),
             ),
@@ -80,7 +80,7 @@ fn mgr_path() -> std::path::PathBuf {
 async fn plugin_op_reload_reloads_script() -> anyhow::Result<()> {
     // `:plugin` 的 JS 侧入口要先能拿到插件根（集成进程不跑启动推入 ⇒ 必须显式设）
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
     std::fs::write(&file, "x\n")?;
@@ -107,7 +107,7 @@ async fn plugin_op_reload_reloads_script() -> anyhow::Result<()> {
             (
                 Some(":ver<ret>"),
                 Some(&|app| {
-                    let (s, _) = app.editor.get_status().unwrap();
+                    let (s, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(s.as_ref(), "v1", "前置:应为 v1");
                     std::fs::write(
                         &script_for_edit,
@@ -119,7 +119,7 @@ async fn plugin_op_reload_reloads_script() -> anyhow::Result<()> {
             (
                 Some(":plugin reload<ret>"),
                 Some(&|app| {
-                    let st = app.editor.get_status().map(|(s, _)| s.to_string());
+                    let st = app.session.editor.get_status().map(|(s, _)| s.to_string());
                     assert!(
                         !st.as_deref().unwrap_or("").contains("请用 :plugin-reload"),
                         "reload 仍是桩: {st:?}"
@@ -129,7 +129,7 @@ async fn plugin_op_reload_reloads_script() -> anyhow::Result<()> {
             (
                 Some(":ver<ret>"),
                 Some(&|app| {
-                    let (s, _) = app.editor.get_status().unwrap();
+                    let (s, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(s.as_ref(), "v2", "reload 后应跑新脚本内容");
                 }),
             ),
@@ -145,7 +145,7 @@ async fn plugin_op_reload_reloads_script() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn reload_inside_command_does_not_panic() -> anyhow::Result<()> {
     let proot = tempfile::tempdir()?;
-    helix_js::set_plugin_roots_current(vec![proot.path().to_path_buf()]);
+    set_plugin_roots_current(vec![proot.path().to_path_buf()]);
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
     std::fs::write(&file, "x\n")?;
@@ -168,6 +168,7 @@ helix.register_command("self-reload", () => helix.reload_plugins());"#,
                 Some(&|app| {
                     // 重载本身**不产生状态栏消息**（没有错误就没消息）⇒ 不能 unwrap
                     let st = app
+                        .session
                         .editor
                         .get_status()
                         .map(|(s, _)| s.to_string())
@@ -181,8 +182,93 @@ helix.register_command("self-reload", () => helix.reload_plugins());"#,
             (
                 Some(":ver<ret>"),
                 Some(&|app| {
-                    let (s, _) = app.editor.get_status().unwrap();
+                    let (s, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(s.as_ref(), "v1", "重载后脚本重新 eval，命令仍可用");
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+    Ok(())
+}
+
+// ── 统一设置注册表：编辑器选项 + 插件配置的来源、schema 与 startup ──
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_registry_and_sources_end_to_end() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("registry.txt");
+    std::fs::write(&file, "x\n")?;
+    let script = dir.path().join("registry-demo.js");
+    std::fs::write(
+        &script,
+        r#"helix.define_config("registry-demo", {
+  flag: { type: "boolean", default: true },
+  zones: { type: "number", default: 1, startup: true },
+});
+helix.register_command("registry-probe", () => {
+  const settings = helix.settings();
+  const pick = (path) => settings.find((s) => s.path === path) || null;
+  helix.echo(JSON.stringify({
+    option: helix.get_option("scrolloff", { withSource: true }),
+    mouse: pick("editor.mouse"),
+    scrolloff: pick("editor.scrolloff"),
+    flag: pick("plugins.registry-demo.flag"),
+    zones: pick("plugins.registry-demo.zones"),
+    docs: helix.get_config_docs("registry-demo"),
+  }));
+});"#,
+    )?;
+
+    let mut config = Config::default();
+    config.editor.scrolloff = 9;
+    config.editor.mouse = false;
+    config.source_global = Some(serde_json::json!({
+        "editor": { "mouse": false }
+    }));
+    config.init_setup = Some(serde_json::json!({
+        "editor": { "scrolloff": 9 },
+        "plugins": { "registry-demo": { "flag": false } }
+    }));
+    let mut plugins = toml::Table::new();
+    let mut demo = toml::Table::new();
+    demo.insert("flag".into(), toml::Value::Boolean(false));
+    plugins.insert("registry-demo".into(), toml::Value::Table(demo));
+    config.plugins = Some(plugins);
+
+    let mut app = AppBuilder::new()
+        .with_file(file, None)
+        .with_config(config)
+        .build()?;
+    test_key_sequences(
+        &mut app,
+        vec![
+            (
+                Some(&format!(":plugin-load {}<ret>", script.display())),
+                None,
+            ),
+            (
+                Some(":registry-probe<ret>"),
+                Some(&|app| {
+                    let (status, _) = app.session.editor.get_status().unwrap();
+                    let probe: serde_json::Value = serde_json::from_str(status.as_ref())
+                        .unwrap_or_else(|e| panic!("probe not JSON ({e}): {status}"));
+                    assert_eq!(probe["option"]["value"], 9);
+                    assert_eq!(probe["option"]["source"], "init.js setup");
+                    assert_eq!(probe["mouse"]["source"], "config.toml");
+                    assert_eq!(probe["scrolloff"]["source"], "init.js setup");
+                    assert_eq!(probe["scrolloff"]["schema"]["type"], "number");
+                    assert_eq!(probe["flag"]["value"], false);
+                    assert_eq!(probe["flag"]["source"], "setup");
+                    assert_eq!(probe["flag"]["startup"], false);
+                    assert_eq!(probe["zones"]["source"], "default");
+                    assert_eq!(probe["zones"]["startup"], true);
+                    assert_eq!(probe["zones"]["schema"]["default"], 1);
+                    assert!(probe["docs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|doc| { doc["key"] == "zones" && doc["startup"] == true }));
                 }),
             ),
         ],
@@ -226,7 +312,7 @@ helix.register_command("cfg-demo-dump", () => { helix.echo(JSON.stringify(helix.
             (
                 Some(":cfg-demo-dump<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     let v: serde_json::Value = serde_json::from_str(status.as_ref())
                         .unwrap_or_else(|e| panic!("get_config 不是 JSON({e}): {status}"));
                     assert_eq!(
@@ -240,7 +326,7 @@ helix.register_command("cfg-demo-dump", () => { helix.echo(JSON.stringify(helix.
             (
                 Some(":cfg-demo-dump<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     let v: serde_json::Value = serde_json::from_str(status.as_ref())
                         .unwrap_or_else(|e| panic!("get_config 不是 JSON({e}): {status}"));
                     assert_eq!(v["flag"], false, "reload 后旧键仍在");
@@ -291,7 +377,7 @@ helix.register_command("lazy-cfg-dump", () => { helix.echo(JSON.stringify(helix.
             (
                 Some(":lazy-cfg-dump<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     let v: serde_json::Value = serde_json::from_str(status.as_ref())
                         .unwrap_or_else(|e| panic!("get_config 不是 JSON({e}): {status}"));
                     assert_eq!(v["flag"], true, "helix.load 懒加载后 get_config 应立即可用");

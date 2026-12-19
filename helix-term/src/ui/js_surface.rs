@@ -13,14 +13,16 @@
 //! `SurfaceOpts` 或调用方显式传入。这样加第四个 JS 组件时,复制的是"调用顺序",不是 200 行。
 
 use helix_view::graphics::Rect;
-use helix_view::input::{MouseEvent, MouseEventKind};
+use helix_view::input::{KeyEvent, MouseEvent, MouseEventKind};
 
 use crate::commands::typed::{
     apply_cursor_requests, apply_plugin_decorations, apply_plugin_edits, apply_ui_requests,
 };
 use crate::compositor::{Context, EventResult};
 use crate::ui::comp_layout::{self, DiffRenderer};
+use crate::ui::ui_proxy::{PatchInputRoute, PatchSurface};
 use helix_js::{CommandContext, PluginKey, StyledLine};
+use helix_protocol::{UiInputEvent, UiPatchBatch};
 use helix_view::theme::Theme;
 use tui::buffer::Buffer as Surface;
 
@@ -66,12 +68,13 @@ pub(crate) struct JsSurface {
     hit_map: Option<Vec<(String, Rect)>>,
     /// 最近一次布局的 viewport（命中坐标空间）
     viewport: (u16, u16),
-    /// 最近一次 `render_lines` 的屏幕区域（把鼠标坐标换算到 surface 本地）
-    area: Option<Rect>,
     /// 悬停节点去重（Moved 每帧都来，避免重复派发 component-event）
     last_hover: Option<String>,
     /// 脏格 diff 渲染器(只重绘变化格)
     diff: DiffRenderer,
+    /// Optional host-pushed keyed-tree patch surface (Phase 5D). When attached,
+    /// renders derive from patches without calling JS on the paint path.
+    proxy: Option<PatchSurface>,
 }
 
 impl JsSurface {
@@ -84,15 +87,91 @@ impl JsSurface {
             tree: None,
             hit_map: None,
             viewport: (0, 0),
-            area: None,
             last_hover: None,
             diff: Default::default(),
+            proxy: None,
         }
     }
 
     /// 清空脏格 diff 状态(测试向不同 surface 渲染时需要重置)
     pub fn reset_render_state(&mut self) {
         self.diff = Default::default();
+        if let Some(proxy) = self.proxy.as_mut() {
+            proxy.reset_render_state();
+        }
+    }
+
+    /// Host patch entry point; editor/plugin process wiring lands with Phase 5D completion.
+    pub fn apply_patch_batch(
+        &mut self,
+        batch: UiPatchBatch,
+        opts: SurfaceOpts,
+    ) -> Result<(), String> {
+        if self.proxy.is_none() {
+            self.proxy = Some(PatchSurface::new(batch.surface_id));
+        }
+        if let Some(proxy) = self.proxy.as_mut() {
+            proxy.apply_batch(batch)?;
+        }
+        let viewport = self.viewport;
+        self.apply_proxy_view(viewport, opts);
+        Ok(())
+    }
+
+    /// Whether host-pushed keyed patches drive this surface (no JS on render/input).
+    pub fn is_proxy(&self) -> bool {
+        self.proxy.is_some()
+    }
+
+    /// Clear node focus in proxy mode as well as the shared focus slot.
+    pub fn release_focus(&mut self) {
+        self.focus = None;
+        if let Some(proxy) = self.proxy.as_mut() {
+            proxy.set_focus(None);
+        }
+    }
+
+    /// Route a key through the proxy surface (declarative input routing, no JS on route).
+    pub fn route_patch_key(&mut self, key: &KeyEvent) -> Option<PatchInputRoute> {
+        let proxy = self.proxy.as_mut()?;
+        proxy.set_focus(self.focus.clone());
+        let route = proxy.route_key(key);
+        if let PatchInputRoute::FocusChanged { key } = &route {
+            self.focus = key.clone();
+        }
+        Some(route)
+    }
+
+    fn apply_proxy_view(&mut self, viewport: (u16, u16), opts: SurfaceOpts) {
+        let Some(proxy) = self.proxy.as_mut() else {
+            return;
+        };
+        let lines = if viewport.0 == 0 || viewport.1 == 0 {
+            // Before layout the surface viewport is unknown; keep lines empty so
+            // required_size refreshes with the real viewport instead of caching a
+            // zero-width layout.
+            Vec::new()
+        } else {
+            self.viewport = viewport;
+            proxy.refresh(viewport).to_vec()
+        };
+        self.tree = None;
+        self.hit_map = None;
+        self.last_hover = None;
+        if opts.collect_focusables {
+            self.focusables = proxy.focusable_keys();
+            if opts.auto_focus_first && self.focus.is_none() {
+                self.focus = self.focusables.first().cloned();
+            }
+            if opts.reset_missing_focus {
+                if let Some(focus) = &self.focus {
+                    if !self.focusables.contains(focus) {
+                        self.focus = None;
+                    }
+                }
+            }
+        }
+        self.lines = lines;
     }
 
     /// 测试/诊断访问器:当前布局行
@@ -102,6 +181,10 @@ impl JsSurface {
 
     /// 用**当前宿主**刷新(有 `Context` 的路径:渲染)。
     pub fn refresh(&mut self, cx: &mut Context, viewport: (u16, u16), opts: SurfaceOpts) {
+        if self.proxy.is_some() {
+            self.apply_proxy_view(viewport, opts);
+            return;
+        }
         let rendered = cx.js_render_popup(self.id, viewport.0, viewport.1, self.focus.as_deref());
         self.apply_content(rendered.map_err(|e| e.to_string()), viewport, opts);
     }
@@ -119,12 +202,22 @@ impl JsSurface {
         self.apply_content(Ok(content), viewport, opts);
     }
 
-    pub fn refresh_global(&mut self, viewport: (u16, u16), opts: SurfaceOpts) {
-        // L4-④:布局期没有 `&mut Context` ⇒ 用**过渡捕获入口**(无宿主时先 `init`,
-        // 与旧行为一致 —— 以前 `render_popup` 自己会 `init()` 装一个默认宿主)。
-        let st = helix_js::host::state_handle_or_init();
+    pub fn refresh_global(
+        &mut self,
+        st: Option<&helix_js::host::HostState>,
+        viewport: (u16, u16),
+        opts: SurfaceOpts,
+    ) {
+        if self.proxy.is_some() {
+            self.apply_proxy_view(viewport, opts);
+            return;
+        }
+        let Some(st) = st else {
+            self.apply_content(Err("no JS host in session".to_string()), viewport, opts);
+            return;
+        };
         let rendered =
-            helix_js::render_popup(&st, self.id, viewport.0, viewport.1, self.focus.as_deref());
+            helix_js::render_popup(st, self.id, viewport.0, viewport.1, self.focus.as_deref());
         self.apply_content(rendered.map_err(|e| e.to_string()), viewport, opts);
     }
 
@@ -176,13 +269,11 @@ impl JsSurface {
 
     /// 把 `lines` 画到 area(脏格 diff:只重绘变化格)
     pub fn render_lines(&mut self, area: Rect, surface: &mut Surface, theme: &Theme) {
-        self.area = Some(area);
         self.diff.render(&self.lines, area, surface, theme);
     }
 
     /// 屏幕坐标 → 本 surface 内的命中节点 id（无树/越界 ⇒ `None`）。
-    pub fn hit_test_screen(&mut self, column: u16, row: u16) -> Option<String> {
-        let area = self.area?;
+    pub fn hit_test_screen(&mut self, area: Rect, column: u16, row: u16) -> Option<String> {
         if column < area.x
             || row < area.y
             || column >= area.x.saturating_add(area.width)
@@ -191,11 +282,14 @@ impl JsSurface {
             return None;
         }
         if self.hit_map.is_none() {
-            let map = self
-                .tree
-                .as_ref()
-                .map(|node| comp_layout::hit_map(node, self.viewport))
-                .unwrap_or_default();
+            let map = if let Some(proxy) = &self.proxy {
+                proxy.hit_map(self.viewport)
+            } else {
+                self.tree
+                    .as_ref()
+                    .map(|node| comp_layout::hit_map(node, self.viewport))
+                    .unwrap_or_default()
+            };
             self.hit_map = Some(map);
         }
         comp_layout::hit_map_at(
@@ -213,10 +307,10 @@ impl JsSurface {
     pub fn mouse(
         &mut self,
         mouse: &MouseEvent,
+        area: Rect,
         cx: &mut Context,
         opts: SurfaceOpts,
     ) -> Option<EventResult> {
-        let area = self.area?;
         if mouse.column < area.x
             || mouse.row < area.y
             || mouse.column >= area.x.saturating_add(area.width)
@@ -226,13 +320,36 @@ impl JsSurface {
         }
         let x = mouse.column.saturating_sub(area.x);
         let y = mouse.row.saturating_sub(area.y);
+        if self.proxy.is_some() && !matches!(mouse.kind, MouseEventKind::Down(_)) {
+            return None;
+        }
 
         match mouse.kind {
             MouseEventKind::Down(_) => {
+                if self.proxy.is_some() {
+                    if let Some(id) = self.hit_test_screen(area, mouse.column, mouse.row) {
+                        if self.focusables.contains(&id) {
+                            self.focus = Some(id.clone());
+                            let event = UiInputEvent {
+                                surface_id: self.id,
+                                target: Some(id),
+                                key: "Click".into(),
+                                shift: false,
+                                ctrl: false,
+                                alt: false,
+                            };
+                            return Some(crate::ui::ui_proxy::proxy_key_event_result(
+                                PatchInputRoute::Input(event),
+                                cx,
+                            ));
+                        }
+                    }
+                    return Some(EventResult::Consumed(None));
+                }
                 if cx.js_emit_component_event(self.id, "click", x, y) {
                     return Some(EventResult::Consumed(None));
                 }
-                let id = self.hit_test_screen(mouse.column, mouse.row)?;
+                let id = self.hit_test_screen(area, mouse.column, mouse.row)?;
                 // 只有可聚焦节点（button/input）能 onPress；Text 的 id 不派发。
                 if !self.focusables.contains(&id) {
                     return Some(EventResult::Consumed(None));
@@ -251,7 +368,7 @@ impl JsSurface {
                 }
             }
             MouseEventKind::Moved => {
-                let id = self.hit_test_screen(mouse.column, mouse.row);
+                let id = self.hit_test_screen(area, mouse.column, mouse.row);
                 if id != self.last_hover {
                     self.last_hover = id;
                     let _ = cx.js_emit_component_event(self.id, "hover", x, y);
@@ -301,6 +418,9 @@ impl JsSurface {
         cx: &mut Context,
         opts: SurfaceOpts,
     ) -> Option<EventResult> {
+        if self.proxy.is_some() {
+            return None;
+        }
         let fid = self.focus.as_ref()?;
         if !cx.js_input_has_state(self.id, fid) {
             return None;
@@ -443,34 +563,51 @@ impl JsSurface {
     ///
     /// 顺序不能变:编辑在 `popup_key` 之后同步应用,否则会拖到下一次按键。
     pub fn drain_after_onkey(cx: &mut Context, opts: SurfaceOpts) {
-        let cursor_reqs = helix_js::take_cursor_requests();
+        let st = cx.session_state();
+        let cursor_reqs = st
+            .as_deref()
+            .map(helix_js::take_cursor_requests_in)
+            .unwrap_or_default();
         if !cursor_reqs.is_empty() {
             if let Err(err) = apply_cursor_requests(cx.editor, &cursor_reqs) {
                 cx.editor
                     .set_error(format!("plugin {} cursor failed: {err}", opts.label));
             }
         }
-        let edits = helix_js::take_edits();
+        let edits = st
+            .as_deref()
+            .map(helix_js::take_edits_in)
+            .unwrap_or_default();
         if !edits.is_empty() {
             if let Err(err) = apply_plugin_edits(cx.editor, &edits) {
                 cx.editor
                     .set_error(format!("plugin {} edit failed: {err}", opts.label));
             }
         }
-        let decorations = helix_js::take_decorations();
+        let decorations = st
+            .as_deref()
+            .map(helix_js::take_decorations_in)
+            .unwrap_or_default();
         if !decorations.is_empty() {
             if let Err(err) = apply_plugin_decorations(cx.editor, &decorations) {
                 cx.editor
                     .set_error(format!("plugin {} decorations failed: {err}", opts.label));
             }
         }
-        let msgs = helix_js::take_messages();
+        let msgs = st
+            .as_deref()
+            .map(helix_js::take_messages_in)
+            .unwrap_or_default();
         if !msgs.is_empty() {
             cx.editor.set_status(msgs.join(" "));
         }
         // onKey 里发起的 UI 请求(open_file / move_panel / set_terminal_mode 等)即时应用——
         // 否则请求搁置到下一个 :命令才被 drain
-        if let Err(err) = apply_ui_requests(cx.js.as_deref_mut(), helix_js::take_ui_requests()) {
+        let reqs = st
+            .as_deref()
+            .map(helix_js::take_ui_requests_in)
+            .unwrap_or_default();
+        if let Err(err) = apply_ui_requests(cx.js.as_deref_mut(), reqs) {
             cx.editor.set_error(err.to_string());
         }
     }
@@ -478,11 +615,69 @@ impl JsSurface {
 
 /// 节点事件/粘贴之后的轻量 drain:只刷消息 + 即时应用 UI 请求(不动游标/编辑/装饰)。
 fn drain_light(cx: &mut Context) {
-    let msgs = helix_js::take_messages();
+    let st = cx.session_state();
+    let msgs = st
+        .as_deref()
+        .map(helix_js::take_messages_in)
+        .unwrap_or_default();
     if !msgs.is_empty() {
         cx.editor.set_status(msgs.join(" "));
     }
-    if let Err(err) = apply_ui_requests(cx.js.as_deref_mut(), helix_js::take_ui_requests()) {
+    let reqs = st
+        .as_deref()
+        .map(helix_js::take_ui_requests_in)
+        .unwrap_or_default();
+    if let Err(err) = apply_ui_requests(cx.js.as_deref_mut(), reqs) {
         cx.editor.set_error(err.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helix_protocol::{diff_frame, UiNode, UiNodeKind};
+
+    fn opts() -> SurfaceOpts {
+        SurfaceOpts {
+            collect_focusables: true,
+            reset_missing_focus: true,
+            esc_releases_focus: false,
+            auto_focus_first: true,
+            label: "popup",
+        }
+    }
+
+    #[test]
+    fn patch_surface_refresh_skips_js_host_and_keeps_focus() {
+        let mut surface = JsSurface::new(11);
+        let tree = UiNode::new("root", UiNodeKind::Col { gap: 0 }).with_children(vec![
+            UiNode::new(
+                "title",
+                UiNodeKind::Text {
+                    text: "patched".into(),
+                    style: None,
+                },
+            ),
+            UiNode::new(
+                "btn",
+                UiNodeKind::Button {
+                    label: "Run".into(),
+                    disabled: false,
+                },
+            ),
+        ]);
+        surface
+            .apply_patch_batch(diff_frame(11, 1, None, Some(&tree)), opts())
+            .unwrap();
+        // No JS host exists; proxy refresh must succeed without calling JS.
+        surface.refresh_global(None, (30, 6), opts());
+        let text: String = surface
+            .lines()
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
+            .collect();
+        assert!(text.contains("patched"), "{text:?}");
+        assert_eq!(surface.focus.as_deref(), Some("btn"));
+        assert!(surface.proxy.is_some());
     }
 }

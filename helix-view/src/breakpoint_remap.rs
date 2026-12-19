@@ -14,53 +14,50 @@
 //! 再换回行号。被整行删掉的断点会被"顺移"到相邻行（而不是凭空消失）—— 不会因为一次误删
 //! 就丢掉用户配的条件/日志。
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use helix_core::{Assoc, ChangeSet, Rope};
 use helix_dap::breakpoints::BreakpointStore;
 
 /// 一批待回放的编辑。
-struct PendingEdit {
+pub(crate) struct PendingEdit {
     path: PathBuf,
     old_text: Rope,
     new_text: Rope,
     changes: ChangeSet,
 }
 
-thread_local! {
-    static PENDING: RefCell<Vec<PendingEdit>> = const { RefCell::new(Vec::new()) };
-}
-
 /// 单次最多排队多少批（防止连续编辑时队列无限长；丢最旧的那批，代价只是少挪一次断点）。
 const MAX_PENDING: usize = 256;
 
-/// 钩子入口：记一批编辑（**不碰 Editor**）。
-pub fn queue_edit(path: &Path, old_text: &Rope, new_text: &Rope, changes: &ChangeSet) {
+/// 钩子入口：把一批编辑记到文档自己的待处理队列（**不碰 Editor**）。
+pub fn queue_edit_on_doc(doc: &mut crate::Document, old_text: &Rope, changes: &ChangeSet) {
     if changes.is_empty() {
         return;
     }
-    PENDING.with(|q| {
-        let mut q = q.borrow_mut();
-        if q.len() >= MAX_PENDING {
-            q.remove(0);
-        }
-        q.push(PendingEdit {
-            path: path.to_path_buf(),
-            old_text: old_text.clone(),
-            new_text: new_text.clone(),
-            changes: changes.clone(),
-        });
+    let Some(path) = doc.path().map(Path::to_path_buf) else {
+        return;
+    };
+    let new_text = doc.text().clone();
+    let q = &mut doc.pending_breakpoint_edits;
+    if q.len() >= MAX_PENDING {
+        q.remove(0);
+    }
+    q.push(PendingEdit {
+        path,
+        old_text: old_text.clone(),
+        new_text,
+        changes: changes.clone(),
     });
 }
 
-/// 事件循环里排空队列：回放所有待处理编辑，返回**需要重新推给 adapter** 的文件。
-///
-/// 无会话时也照常回放（本地断点表是唯一真相；要不要推由调用方决定）。
-pub fn apply_pending(store: &mut BreakpointStore) -> Vec<PathBuf> {
-    let items = PENDING.with(|q| std::mem::take(&mut *q.borrow_mut()));
+/// 回放一批待处理编辑，返回**需要重新推给 adapter** 的文件。
+fn apply_edits(
+    store: &mut BreakpointStore,
+    edits: impl IntoIterator<Item = PendingEdit>,
+) -> Vec<PathBuf> {
     let mut touched: Vec<PathBuf> = Vec::new();
-    for edit in items {
+    for edit in edits {
         let breakpoints = store.for_path(&edit.path);
         if breakpoints.is_empty() {
             continue; // 这个文件没有断点：最常见的路径，直接跳过
@@ -94,6 +91,25 @@ pub fn apply_pending(store: &mut BreakpointStore) -> Vec<PathBuf> {
     touched
 }
 
+/// 事件循环里排空各文档队列：回放所有待处理编辑，返回**需要重新推给 adapter** 的文件。
+///
+/// 无会话时也照常回放（本地断点表是唯一真相；要不要推由调用方决定）。
+pub fn apply_pending(editor: &mut crate::Editor) -> Vec<PathBuf> {
+    let crate::Editor {
+        documents,
+        breakpoints,
+        ..
+    } = editor;
+    let mut touched = Vec::new();
+    for doc in documents.values_mut() {
+        let items = std::mem::take(&mut doc.pending_breakpoint_edits);
+        if !items.is_empty() {
+            touched.extend(apply_edits(breakpoints, items));
+        }
+    }
+    touched
+}
+
 /// 行号重映射（纯函数，便于单测）：行首偏移 → `map_pos` → 新行号，越界一律夹回合法范围。
 pub fn remap_line(old_text: &Rope, new_text: &Rope, changes: &ChangeSet, line: usize) -> usize {
     let old_line = line.min(old_text.len_lines().saturating_sub(1));
@@ -112,6 +128,15 @@ mod tests {
     use super::*;
     use helix_core::ChangeSet;
     use helix_dap::breakpoints::{Breakpoint, BreakpointStore};
+
+    fn pending(path: &Path, old: &Rope, new: &Rope, changes: &ChangeSet) -> PendingEdit {
+        PendingEdit {
+            path: path.to_path_buf(),
+            old_text: old.clone(),
+            new_text: new.clone(),
+            changes: changes.clone(),
+        }
+    }
 
     /// 按一组 `(from, to, insert)` 造出 `(old, new, changes)`（单次编辑场景足够）。
     fn edit(old: &str, from: usize, to: usize, insert: &str) -> (Rope, Rope, ChangeSet) {
@@ -166,8 +191,10 @@ mod tests {
         bp.id = Some(7);
         store.set("/tmp/a.rs", bp);
 
-        queue_edit(Path::new("/tmp/a.rs"), &old, &new, &changes);
-        let touched = apply_pending(&mut store);
+        let touched = apply_edits(
+            &mut store,
+            [pending(Path::new("/tmp/a.rs"), &old, &new, &changes)],
+        );
         assert_eq!(touched, vec![PathBuf::from("/tmp/a.rs")]);
 
         let moved = store.for_path(Path::new("/tmp/a.rs"));
@@ -185,9 +212,13 @@ mod tests {
         let mut store = BreakpointStore::new();
         store.set("/tmp/s.rs", Breakpoint::new(0)); // 原第 0 行 "a"
 
-        queue_edit(Path::new("/tmp/s.rs"), &old1, &new1, &ch1);
-        queue_edit(Path::new("/tmp/s.rs"), &old2, &new2, &ch2);
-        apply_pending(&mut store);
+        apply_edits(
+            &mut store,
+            [
+                pending(Path::new("/tmp/s.rs"), &old1, &new1, &ch1),
+                pending(Path::new("/tmp/s.rs"), &old2, &new2, &ch2),
+            ],
+        );
         assert_eq!(
             store.for_path(Path::new("/tmp/s.rs"))[0].line,
             2,
@@ -199,8 +230,11 @@ mod tests {
     fn no_breakpoint_means_no_touch() {
         let (old, new, changes) = edit("a\nb\n", 0, 0, "x\n");
         let mut store = BreakpointStore::new();
-        queue_edit(Path::new("/tmp/other.rs"), &old, &new, &changes);
-        assert!(apply_pending(&mut store).is_empty());
+        assert!(apply_edits(
+            &mut store,
+            [pending(Path::new("/tmp/other.rs"), &old, &new, &changes)]
+        )
+        .is_empty());
         assert!(store.is_empty());
     }
 }

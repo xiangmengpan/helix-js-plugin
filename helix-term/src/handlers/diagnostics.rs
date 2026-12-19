@@ -28,7 +28,7 @@ pub(super) fn register_hooks(handlers: &Handlers) {
     // 覆盖两条 LSP 路径（push 的 publishDiagnostics 与 pull 的报告）—— 它们都收敛到
     // `Editor::handle_lsp_diagnostics` 里的 `DiagnosticsDidChange`。
     register_hook!(move |event: &mut DiagnosticsDidChange<'_>| {
-        helix_js::diagnostics::queue_diagnostics(event.doc.as_u64());
+        event.editor.queue_diagnostics(event.doc.as_u64());
         Ok(())
     });
     register_hook!(move |event: &mut DiagnosticsDidChange<'_>| {

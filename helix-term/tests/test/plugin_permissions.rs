@@ -37,7 +37,7 @@ async fn plugin_permission_ask_then_allow() -> anyhow::Result<()> {
             (
                 Some(":perm-run<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Error),
                         "未声明能力应报错(失败可见),got {severity:?}"
@@ -51,7 +51,7 @@ async fn plugin_permission_ask_then_allow() -> anyhow::Result<()> {
             (
                 Some(":js-permission list<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("待授权") && status.as_ref().contains("process"),
                         "list 应列出待授权: {status}"
@@ -62,7 +62,7 @@ async fn plugin_permission_ask_then_allow() -> anyhow::Result<()> {
             (
                 Some(":js-permission allow perm-demo process<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert!(status.as_ref().contains("allow"), "status: {status}");
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Info),
@@ -74,7 +74,7 @@ async fn plugin_permission_ask_then_allow() -> anyhow::Result<()> {
             (
                 Some(":js-permission list<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     let s = status.as_ref();
                     assert!(
                         s.contains("已允许") && s.contains("perm-demo process"),
@@ -90,7 +90,7 @@ async fn plugin_permission_ask_then_allow() -> anyhow::Result<()> {
             (
                 Some(":perm-run<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "ran:perm-ok");
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Info),
@@ -133,14 +133,14 @@ async fn plugin_permission_deny_is_sticky() -> anyhow::Result<()> {
             (
                 Some(":js-permission deny perm-deny-demo process<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(status.as_ref().contains("deny"), "status: {status}");
                 }),
             ),
             (
                 Some(":perm-deny-run<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Error),
                         "deny 之后应一直拒, got {severity:?}"
@@ -152,7 +152,7 @@ async fn plugin_permission_deny_is_sticky() -> anyhow::Result<()> {
             (
                 Some(":js-permission list<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     let s = status.as_ref();
                     assert!(
                         s.contains("已拒绝") && s.contains("perm-deny-demo process"),
@@ -164,7 +164,7 @@ async fn plugin_permission_deny_is_sticky() -> anyhow::Result<()> {
             (
                 Some(":perm-deny-run<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Error),
                         "决定应被记住, got {severity:?}"
@@ -212,7 +212,7 @@ async fn plugin_without_permissions_is_denied() -> anyhow::Result<()> {
             (
                 Some(":perm-legacy-run<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     let status = status.as_ref().to_string();
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Error),
@@ -229,7 +229,7 @@ async fn plugin_without_permissions_is_denied() -> anyhow::Result<()> {
             (
                 Some(":perm-legacy-run<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "ran:legacy-ok");
                 }),
             ),
@@ -269,7 +269,7 @@ async fn load_time_code_owns_its_script_name() -> anyhow::Result<()> {
             (
                 Some(":js-permission list<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     let status = status.as_ref().to_string();
                     assert!(
                         status.contains("perm_top") && status.contains("fs_read"),
@@ -321,7 +321,7 @@ async fn plugin_degrades_without_process_capability() -> anyhow::Result<()> {
             (
                 Some(":deg-guarded<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "degraded");
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Info),
@@ -333,7 +333,7 @@ async fn plugin_degrades_without_process_capability() -> anyhow::Result<()> {
             (
                 Some(":deg-unguarded<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Error),
                         "未声明的能力应被拒,got {severity:?}"
@@ -392,7 +392,7 @@ async fn onpress_is_denied_for_declared_plugin() -> anyhow::Result<()> {
             (
                 Some(":js-permission list<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     let status = status.as_ref().to_string();
                     assert!(
                         status.contains("待授权") && status.contains("perm-onpress"),

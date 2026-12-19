@@ -138,7 +138,7 @@ async fn keys_buffer_shows_plugin_scope_section() -> anyhow::Result<()> {
     feed(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
     feed(&mut app, ":keys-buffer<ret>").await?;
 
-    let (_view, doc) = current_ref!(app.editor);
+    let (_view, doc) = current_ref!(app.session.editor);
     let text = doc.text().to_string();
     let _ = std::fs::write("/tmp/keys_help_screen.txt", &text);
     assert!(text.contains("插件作用域"), "要有分段标题:\n{text}");
@@ -208,17 +208,18 @@ async fn keys_picker_filters_and_copies_key() -> anyhow::Result<()> {
     );
 
     feed(&mut app, "<ret>").await?;
-    let reg = app.editor.config().default_yank_register;
+    let reg = app.session.editor.config().default_yank_register;
     let copied = app
+        .session
         .editor
         .registers
-        .read(reg, &app.editor)
+        .read(reg, &app.session.editor)
         .and_then(|mut values| values.next())
         .map(|v| v.to_string())
         .unwrap_or_default();
     assert_eq!(copied, "z", "Enter 应复制当前条目的完整键序列");
 
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "x\n",
@@ -324,6 +325,7 @@ async fn filetree_help_popup_is_rendered_from_scope() -> anyhow::Result<()> {
     // B 阶段：帮助弹窗绑了作用域（`scope: SCOPE`）⇒ `:` 这类全局前缀**不该**被弹层吃掉
     feed(&mut app, ":echo \"HELP-PT\"<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(m, _)| m.to_string())
@@ -374,7 +376,8 @@ async fn popup_passthrough_lets_colon_through() -> anyhow::Result<()> {
     // ① `:` 穿透 ⇒ 命令行可用（命令真的执行了）
     feed(&mut app, ":echo \"PT-OK\"<ret>").await?;
     let status = |app: &Application| {
-        app.editor
+        app.session
+            .editor
             .get_status()
             .map(|(m, _)| m.to_string())
             .unwrap_or_default()
@@ -475,7 +478,7 @@ async fn plugin_scope_shows_in_input_badges() -> anyhow::Result<()> {
     feed(&mut app, "<esc>").await?;
     feed(&mut app, "i").await?;
     assert_eq!(
-        app.editor.mode(),
+        app.session.editor.mode(),
         helix_view::document::Mode::Insert,
         "Esc 回焦点后 `i` 应落到编辑器（而不是被面板吞掉）"
     );
@@ -526,6 +529,7 @@ async fn real_filetree_panel_binds_scope() -> anyhow::Result<()> {
     feed(&mut app, &format!(":plugin-load {}<ret>", wk.display())).await?;
     feed(&mut app, ":which-key<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(m, _)| m.to_string())
@@ -576,7 +580,8 @@ async fn which_key_prefix_hint_includes_scope_inside_panel() -> anyhow::Result<(
     feed(&mut app, " ").await?;
     eprintln!(
         "DBG autoinfo?={:?}",
-        app.editor
+        app.session
+            .editor
             .autoinfo
             .as_ref()
             .map(|i| i.text.chars().take(40).collect::<String>())
@@ -663,6 +668,7 @@ async fn dialog_input_autofocus_accepts_typing() -> anyhow::Result<()> {
     feed(&mut app, "d<ret>").await?;
 
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(m, _)| m.to_string())
@@ -705,6 +711,7 @@ async fn core_dialog_prompt_submits_value() -> anyhow::Result<()> {
     feed(&mut app, "b.rs").await?;
     feed(&mut app, "<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(m, _)| m.to_string())
@@ -761,6 +768,7 @@ async fn core_dialog_select_multi() -> anyhow::Result<()> {
     feed(&mut app, " ").await?;
     feed(&mut app, "<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(m, _)| m.to_string())
@@ -804,6 +812,7 @@ async fn core_dialog_cancel() -> anyhow::Result<()> {
     feed(&mut app, ":cx-open<ret>").await?;
     feed(&mut app, "<esc>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(m, _)| m.to_string())
@@ -863,6 +872,7 @@ async fn core_dialog_select_render_and_extra_keys() -> anyhow::Result<()> {
     // 未消费的键回到插件（不关层），然后 Enter 选中
     feed(&mut app, "i").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(m, _)| m.to_string())
@@ -870,6 +880,7 @@ async fn core_dialog_select_render_and_extra_keys() -> anyhow::Result<()> {
     assert!(status.contains("extra:i"), "on_key 应收到 i: {status:?}");
     feed(&mut app, "<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(m, _)| m.to_string())
@@ -917,6 +928,7 @@ async fn core_dialog_select_wraps_when_asked() -> anyhow::Result<()> {
     feed(&mut app, "j").await?;
     feed(&mut app, "<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(m, _)| m.to_string())
@@ -932,6 +944,7 @@ async fn core_dialog_select_wraps_when_asked() -> anyhow::Result<()> {
     feed(&mut app, "j").await?;
     feed(&mut app, "<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(m, _)| m.to_string())
@@ -1016,6 +1029,7 @@ async fn core_dialog_panel_header_footer_search() -> anyhow::Result<()> {
     // panel 的 Enter 直接提交当前过滤项，且主窗保留（Pick 不关层）。
     feed(&mut app, "<ret>").await?;
     let status = app
+        .session
         .editor
         .get_status()
         .map(|(m, _)| m.to_string())

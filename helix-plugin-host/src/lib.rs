@@ -1,0 +1,2186 @@
+//! Isolated plugin host skeleton (Phase 5B).
+//!
+//! A worker thread owns its own `!Send` Boa `JsHost`. The main thread talks to
+//! it through `helix_protocol` messages and never touches the JS engine directly.
+//! Transport failures, panics, and timeouts become typed RPC errors instead of
+//! corrupting the caller.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use helix_js::host::JsHost;
+use helix_js::{take_messages_in, unload_plugin, CommandContext, DocSnapshot};
+use helix_protocol::{
+    diff_frame, Capability, ErrorCode, HostCall, HostRequest, PluginCall, PluginDescriptor,
+    RequestId, Response, RpcError, SnapshotKind, UiNode, UiNodeKind, UiPatchBatch,
+    PROTOCOL_VERSION,
+};
+use serde_json::{json, Value};
+
+/// One plugin worker: owns the Boa host and handles host RPC calls sequentially.
+pub struct PluginWorker {
+    host: JsHost,
+    plugin_name: Option<String>,
+    initialized: bool,
+}
+
+impl PluginWorker {
+    pub fn new() -> Self {
+        Self {
+            host: JsHost::new(),
+            plugin_name: None,
+            initialized: false,
+        }
+    }
+
+    /// Handle one request. Returns the response and whether the worker should stop.
+    pub fn handle(&mut self, request: HostRequest) -> (Response, bool) {
+        let id = request.id;
+        match request.call {
+            HostCall::Init {
+                protocol_version,
+                plugin,
+                config,
+            } => (
+                self.handle_init(id, protocol_version, plugin, config),
+                false,
+            ),
+            HostCall::Activate { reason } => (self.handle_activate(id, reason), false),
+            HostCall::Command {
+                name,
+                args,
+                context,
+            } => (self.handle_command(id, name, args, context), false),
+            HostCall::Event { name, payload } => (self.handle_event(id, name, payload), false),
+            HostCall::UiInput { event } => (self.handle_ui_input(id, event), false),
+            HostCall::UiPaste {
+                surface_id,
+                target,
+                text,
+            } => (self.handle_ui_paste(id, surface_id, target, text), false),
+            HostCall::Statusline { context } => (self.handle_statusline(id, context), false),
+            HostCall::RenderSurface {
+                surface_id,
+                width,
+                height,
+                focus,
+            } => (
+                self.handle_render_surface(id, surface_id, width, height, focus),
+                false,
+            ),
+            HostCall::Deactivate { timeout_ms: _ } => {
+                let response = self.handle_deactivate(id);
+                (response, true)
+            }
+        }
+    }
+
+    fn handle_init(
+        &mut self,
+        id: RequestId,
+        protocol_version: u16,
+        plugin: PluginDescriptor,
+        config: Value,
+    ) -> Response {
+        if protocol_version != PROTOCOL_VERSION {
+            return Response::err(
+                id,
+                RpcError::new(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "protocol version {protocol_version} unsupported (expected {PROTOCOL_VERSION})"
+                    ),
+                ),
+            );
+        }
+        let script = match script_from_config(&config) {
+            Ok(script) => script,
+            Err(message) => {
+                return Response::err(id, RpcError::new(ErrorCode::InvalidParams, message))
+            }
+        };
+        helix_js::seed_host_permissions_in(
+            self.host.state(),
+            &plugin.name,
+            helix_js::PluginPermissions {
+                process: plugin.permissions.process,
+                fs_read: plugin.permissions.fs_read,
+                fs_write: plugin.permissions.fs_write,
+                editor: plugin.permissions.editor,
+            },
+        );
+        if let Err(error) = self.host.load_script_named(&plugin.name, &script) {
+            return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
+        }
+        self.host.pump_jobs().ok();
+        self.plugin_name = Some(plugin.name.clone());
+        self.initialized = true;
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "plugin": plugin.name,
+                "protocol_version": PROTOCOL_VERSION,
+                "messages": messages,
+                "commands": self.commands_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "statusline": self.statusline_registered(),
+            }),
+        )
+    }
+
+    fn statusline_registered(&self) -> bool {
+        helix_js::statusline_hook_registered_in(self.host.state())
+    }
+
+    fn commands_json(&self) -> Vec<Value> {
+        helix_js::command_names_in(self.host.state())
+            .into_iter()
+            .map(|name| {
+                let doc = helix_js::command_doc_in(self.host.state(), &name).unwrap_or_default();
+                json!({"name": name, "doc": doc})
+            })
+            .collect()
+    }
+
+    /// Drain declarative UI requests queued by worker-side scripts into keymap
+    /// bindings and open-surface metadata for the host to apply.
+    fn take_ui_effects(&self) -> (Vec<Value>, Vec<Value>) {
+        let mut keymaps = Vec::new();
+        let mut surfaces = Vec::new();
+        for request in helix_js::take_ui_requests_in(self.host.state()) {
+            match request {
+                helix_js::UiRequest::MapKey(map) => keymaps.push(json!({
+                    "mode": map.mode,
+                    "key": map.key,
+                    "command": map.command,
+                    "unbind": map.unbind,
+                    "doc": map.doc,
+                    "scope": map.scope,
+                })),
+                helix_js::UiRequest::OpenPopup(req) => surfaces.push(json!({
+                    "kind": "popup",
+                    "id": req.id,
+                    "width": req.width,
+                    "height": req.height,
+                    "position": req.position.map(|(row, col)| json!([row, col])),
+                    "layer": req.layer,
+                    "center": req.center,
+                    "bottom": req.bottom,
+                    "keep_pane_mode": req.keep_pane_mode,
+                    "delegate_unhandled": req.delegate_unhandled,
+                    "size_pct": req.size_pct.map(|(w, h)| json!([w, h])),
+                    "native": req.native,
+                    "scope": req.scope,
+                    "esc_blur": req.esc_blur,
+                })),
+                helix_js::UiRequest::OpenPanel(req) => surfaces.push(json!({
+                    "kind": "panel",
+                    "id": req.id,
+                    "side": req.side,
+                    "size": req.size,
+                    "focusable": req.focusable,
+                    "rail": req.rail,
+                    "at": req.at,
+                    "scope": req.scope,
+                    "owner": req.owner,
+                })),
+                _ => {}
+            }
+        }
+        (keymaps, surfaces)
+    }
+
+    fn handle_render_surface(
+        &mut self,
+        id: RequestId,
+        surface_id: u64,
+        width: u16,
+        height: u16,
+        focus: Option<String>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        match helix_js::render_popup(
+            self.host.state(),
+            surface_id,
+            width,
+            height,
+            focus.as_deref(),
+        ) {
+            Ok(content) => match content_to_ui_node(content, "root") {
+                Some(node) => Response::ok(id, json!({ "node": node })),
+                None => Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::Unsupported,
+                        "surface content cannot be represented as a keyed tree",
+                    ),
+                ),
+            },
+            Err(error) => {
+                Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()))
+            }
+        }
+    }
+
+    fn handle_activate(
+        &mut self,
+        id: RequestId,
+        reason: helix_protocol::ActivationReason,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        Response::ok(id, json!({ "activated": true, "reason": reason }))
+    }
+
+    fn handle_command(
+        &mut self,
+        id: RequestId,
+        name: String,
+        args: Vec<String>,
+        context: Value,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let ctx = command_context_from_value(&context);
+        helix_js::set_command_args(self.host.state(), args);
+        let outcome = self.host.run_command(&name, &ctx);
+        helix_js::clear_command_args(self.host.state());
+        match outcome {
+            Ok(handled) => {
+                self.host.pump_jobs().ok();
+                let messages = take_messages_in(self.host.state());
+                let (keymaps, surfaces) = self.take_ui_effects();
+                Response::ok(
+                    id,
+                    json!({
+                        "handled": handled,
+                        "messages": messages,
+                        "commands": self.commands_json(),
+                        "keymaps": keymaps,
+                        "surfaces": surfaces,
+                        "statusline": self.statusline_registered(),
+                    }),
+                )
+            }
+            Err(error) => {
+                Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()))
+            }
+        }
+    }
+
+    fn handle_ui_input(&mut self, id: RequestId, event: helix_protocol::UiInputEvent) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let ctx = empty_command_context();
+        // Real popup/panel surfaces registered in the worker route keys through
+        // popup_key / node callbacks instead of the generic component-event hook.
+        if helix_js::popup_exists_in(self.host.state(), event.surface_id) {
+            let is_panel = helix_js::panel_exists_in(self.host.state(), event.surface_id);
+            let outcome = if let Some(target) = event.target.as_deref() {
+                match node_input_outcome(self.host.state(), event.surface_id, target, &event.key) {
+                    Ok(Some(outcome)) => outcome,
+                    Ok(None) => {
+                        let key = helix_js::PluginKey {
+                            name: event.key.clone(),
+                            shift: event.shift,
+                            ctrl: event.ctrl,
+                            alt: event.alt,
+                        };
+                        match popup_key_outcome(
+                            self.host.state(),
+                            event.surface_id,
+                            is_panel,
+                            &key,
+                            &ctx,
+                        ) {
+                            Ok(outcome) => outcome,
+                            Err(error) => {
+                                return Response::err(
+                                    id,
+                                    RpcError::new(ErrorCode::ScriptError, error),
+                                )
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        return Response::err(id, RpcError::new(ErrorCode::ScriptError, error))
+                    }
+                }
+            } else if is_panel && !helix_js::panel_has_onkey_in(self.host.state(), event.surface_id)
+            {
+                "ignored"
+            } else {
+                let key = helix_js::PluginKey {
+                    name: event.key.clone(),
+                    shift: event.shift,
+                    ctrl: event.ctrl,
+                    alt: event.alt,
+                };
+                match popup_key_outcome(self.host.state(), event.surface_id, is_panel, &key, &ctx) {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        return Response::err(id, RpcError::new(ErrorCode::ScriptError, error))
+                    }
+                }
+            };
+            let messages = take_messages_in(self.host.state());
+            let (keymaps, surfaces) = self.take_ui_effects();
+            return Response::ok(
+                id,
+                json!({
+                    "ok": true,
+                    "messages": messages,
+                    "commands": self.commands_json(),
+                    "keymaps": keymaps,
+                    "surfaces": surfaces,
+                    "statusline": self.statusline_registered(),
+                    "outcome": outcome,
+                }),
+            );
+        }
+        // Reuse the existing whitelisted `component-event` hook; the first JS
+        // argument carries the JSON-encoded UiInputEvent and its string return
+        // value maps to UiKeyOutcome (`close`/`ignored`/`pass` -> handled otherwise).
+        let payload = serde_json::to_string(&event).unwrap_or_else(|_| "{}".into());
+        let handlers = helix_js::event_handler_count_in(self.host.state(), "component-event");
+        match helix_js::emit_event_outcome_in(
+            self.host.state(),
+            "component-event",
+            &ctx,
+            Some(&payload),
+        ) {
+            Ok(outcome) => {
+                let outcome = if handlers == 0 {
+                    "ignored"
+                } else {
+                    match outcome.as_deref() {
+                        Some("close") => "close",
+                        Some("ignored") | Some("pass") => "ignored",
+                        _ => "handled",
+                    }
+                };
+                let messages = take_messages_in(self.host.state());
+                let (keymaps, surfaces) = self.take_ui_effects();
+                Response::ok(
+                    id,
+                    json!({
+                        "ok": true,
+                        "messages": messages,
+                        "commands": self.commands_json(),
+                        "keymaps": keymaps,
+                        "surfaces": surfaces,
+                        "statusline": self.statusline_registered(),
+                        "outcome": outcome,
+                    }),
+                )
+            }
+            Err(error) => {
+                Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()))
+            }
+        }
+    }
+
+    fn handle_ui_paste(
+        &mut self,
+        id: RequestId,
+        surface_id: u64,
+        target: String,
+        text: String,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let outcome = if helix_js::popup_exists_in(self.host.state(), surface_id)
+            && helix_js::input_has_state_in(self.host.state(), surface_id, &target)
+        {
+            match helix_js::dispatch_input_paste(self.host.state(), surface_id, &target, &text) {
+                Ok(()) => "handled",
+                Err(error) => {
+                    return Response::err(
+                        id,
+                        RpcError::new(ErrorCode::ScriptError, error.to_string()),
+                    )
+                }
+            }
+        } else {
+            "ignored"
+        };
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "ok": true,
+                "messages": messages,
+                "commands": self.commands_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "statusline": self.statusline_registered(),
+                "outcome": outcome,
+            }),
+        )
+    }
+
+    fn handle_event(&mut self, id: RequestId, name: String, payload: Value) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let ctx = empty_command_context();
+        let extra = payload.as_str();
+        match self.host.emit_event(&name, &ctx, extra) {
+            Ok(()) => {
+                let messages = take_messages_in(self.host.state());
+                let (keymaps, surfaces) = self.take_ui_effects();
+                Response::ok(
+                    id,
+                    json!({
+                        "ok": true,
+                        "messages": messages,
+                        "commands": self.commands_json(),
+                        "keymaps": keymaps,
+                        "surfaces": surfaces,
+                        "statusline": self.statusline_registered(),
+                    }),
+                )
+            }
+            Err(error) => {
+                Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()))
+            }
+        }
+    }
+
+    fn handle_statusline(&mut self, id: RequestId, context: Value) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let ctx = statusline_ctx_from_value(&context);
+        let parts = helix_js::statusline_parts(self.host.state(), &ctx).map(|parts| {
+            parts
+                .into_iter()
+                .map(|part| {
+                    json!({
+                        "text": part.text,
+                        "style": part.style,
+                        "zone": part.zone,
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let replace = helix_js::statusline_replaces(self.host.state());
+        let zones = helix_js::statusline_zones(self.host.state());
+        Response::ok(
+            id,
+            json!({
+                "parts": parts,
+                "replace": replace,
+                "zones": zones,
+            }),
+        )
+    }
+
+    fn handle_deactivate(&mut self, id: RequestId) -> Response {
+        if self.initialized {
+            if let Some(name) = self.plugin_name.clone() {
+                unload_plugin(self.host.state(), &name);
+            }
+        }
+        self.initialized = false;
+        let messages = take_messages_in(self.host.state());
+        Response::ok(id, json!({ "deactivated": true, "messages": messages }))
+    }
+}
+
+impl Default for PluginWorker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn node_input_outcome(
+    st: &helix_js::host::HostState,
+    surface_id: u64,
+    target: &str,
+    key: &str,
+) -> Result<Option<&'static str>, String> {
+    let has_input = helix_js::input_has_state_in(st, surface_id, target);
+    let multiline = helix_js::input_is_multiline_in(st, surface_id, target);
+    match key {
+        "Click" => {
+            helix_js::dispatch_node_event(st, surface_id, target, None)
+                .map_err(|error| error.to_string())?;
+            Ok(Some("handled"))
+        }
+        "Enter" => {
+            if has_input && multiline {
+                helix_js::dispatch_input_key(st, surface_id, target, key)
+                    .map_err(|error| error.to_string())?;
+            } else if has_input {
+                helix_js::dispatch_node_event(st, surface_id, target, Some(key))
+                    .map_err(|error| error.to_string())?;
+            } else {
+                helix_js::dispatch_node_event(st, surface_id, target, None)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(Some("handled"))
+        }
+        "Left" | "Right" | "Home" | "End" if has_input => {
+            helix_js::dispatch_input_key(st, surface_id, target, key)
+                .map_err(|error| error.to_string())?;
+            Ok(Some("handled"))
+        }
+        "Up" | "Down" if has_input => {
+            if multiline {
+                helix_js::dispatch_input_key(st, surface_id, target, key)
+                    .map_err(|error| error.to_string())?;
+            } else {
+                helix_js::dispatch_node_event(st, surface_id, target, Some(key))
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(Some("handled"))
+        }
+        key if key.chars().count() == 1 || key == "Backspace" || key == "Delete" => {
+            if has_input {
+                helix_js::dispatch_input_key(st, surface_id, target, key)
+                    .map_err(|error| error.to_string())?;
+            } else {
+                helix_js::dispatch_node_event(st, surface_id, target, Some(key))
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(Some("handled"))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn popup_key_outcome(
+    st: &helix_js::host::HostState,
+    surface_id: u64,
+    is_panel: bool,
+    key: &helix_js::PluginKey,
+    ctx: &CommandContext,
+) -> Result<&'static str, String> {
+    if is_panel && !helix_js::panel_has_onkey_in(st, surface_id) {
+        return Ok("ignored");
+    }
+    match helix_js::popup_key(st, surface_id, key, ctx) {
+        Ok(helix_js::PopupKeyResult::Close) => Ok("close"),
+        Ok(helix_js::PopupKeyResult::Handled) => Ok("handled"),
+        Ok(helix_js::PopupKeyResult::Ignored) => Ok("ignored"),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn empty_command_context() -> CommandContext {
+    CommandContext {
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+        docs: Vec::new(),
+    }
+}
+
+fn statusline_ctx_from_value(value: &Value) -> helix_js::StatuslineCtx {
+    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+    let count = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
+    let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let cursor = value
+        .get("cursor")
+        .and_then(Value::as_array)
+        .and_then(|cursor| {
+            Some((
+                cursor.first()?.as_u64()? as usize,
+                cursor.get(1)?.as_u64()? as usize,
+            ))
+        })
+        .unwrap_or((0, 0));
+    helix_js::StatuslineCtx {
+        path: text("path"),
+        mode: text("mode").unwrap_or_else(|| "normal".into()),
+        cursor,
+        total_lines: count("total_lines"),
+        diagnostics_error: count("diagnostics_error"),
+        diagnostics_warning: count("diagnostics_warning"),
+        window_mode: flag("window_mode"),
+        active_leaf_type: text("active_leaf_type").unwrap_or_else(|| "editor".into()),
+        active_leaf_path: text("active_leaf_path"),
+        modified: flag("modified"),
+        selections: count("selections"),
+        selections_primary: count("selections_primary"),
+        read_only: flag("read_only"),
+        encoding: text("encoding").unwrap_or_else(|| "utf-8".into()),
+        line_ending: text("line_ending").unwrap_or_else(|| "LF".into()),
+        register: text("register"),
+        primary_selection_length: count("primary_selection_length"),
+        indent_style: text("indent_style").unwrap_or_default(),
+        file_type: text("file_type"),
+        cwd: text("cwd").unwrap_or_default(),
+        code_action_hint: flag("code_action_hint"),
+        workspace_diagnostics_error: count("workspace_diagnostics_error"),
+        workspace_diagnostics_warning: count("workspace_diagnostics_warning"),
+        workspace_diagnostics_info: count("workspace_diagnostics_info"),
+        workspace_diagnostics_hint: count("workspace_diagnostics_hint"),
+        spinner: text("spinner"),
+    }
+}
+
+fn content_to_ui_node(content: helix_js::Content, key_prefix: &str) -> Option<UiNode> {
+    match content {
+        helix_js::Content::Tree(node) => Some(comp_node_to_ui(node, key_prefix.to_string())),
+        helix_js::Content::Lines(lines) => {
+            let children = lines
+                .into_iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    let text = line
+                        .spans
+                        .iter()
+                        .map(|span| span.text.as_str())
+                        .collect::<String>();
+                    let style = line.spans.first().and_then(|span| span.style.clone());
+                    UiNode::new(
+                        format!("{key_prefix}/line{index}"),
+                        UiNodeKind::Text { text, style },
+                    )
+                })
+                .collect();
+            Some(UiNode::new(key_prefix, UiNodeKind::Col { gap: 0 }).with_children(children))
+        }
+        helix_js::Content::Ops(_) => None,
+    }
+}
+
+fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
+    let child = |index: usize| format!("{key}/{index}");
+    match node {
+        helix_js::CompNode::Text { spans, id, .. } => {
+            let text = spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>();
+            let style = spans.first().and_then(|span| span.style.clone());
+            UiNode::new(id.unwrap_or(key), UiNodeKind::Text { text, style })
+        }
+        helix_js::CompNode::Row { children, gap, .. } => {
+            let children = children
+                .into_iter()
+                .enumerate()
+                .map(|(index, node)| comp_node_to_ui(node, child(index)))
+                .collect();
+            UiNode::new(key, UiNodeKind::Row { gap }).with_children(children)
+        }
+        helix_js::CompNode::Col { children, gap, .. } => {
+            let children = children
+                .into_iter()
+                .enumerate()
+                .map(|(index, node)| comp_node_to_ui(node, child(index)))
+                .collect();
+            UiNode::new(key, UiNodeKind::Col { gap }).with_children(children)
+        }
+        helix_js::CompNode::Scroll {
+            children,
+            height,
+            offset,
+            ..
+        } => {
+            let children = children
+                .into_iter()
+                .enumerate()
+                .map(|(index, node)| comp_node_to_ui(node, child(index)))
+                .collect();
+            UiNode::new(
+                key,
+                UiNodeKind::Scroll {
+                    height,
+                    offset: offset.unwrap_or(0),
+                },
+            )
+            .with_children(children)
+        }
+        helix_js::CompNode::Button { label, id, .. } => {
+            let label = label
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>();
+            UiNode::new(
+                id,
+                UiNodeKind::Button {
+                    label,
+                    disabled: false,
+                },
+            )
+        }
+        helix_js::CompNode::Input {
+            value, cursor, id, ..
+        } => UiNode::new(
+            id,
+            UiNodeKind::Input {
+                value,
+                cursor,
+                focused: false,
+            },
+        ),
+        helix_js::CompNode::Box {
+            children, title, ..
+        } => {
+            let mut nodes: Vec<UiNode> = Vec::new();
+            if !title.is_empty() {
+                let text = title
+                    .iter()
+                    .map(|span| span.text.as_str())
+                    .collect::<String>();
+                nodes.push(UiNode::new(
+                    format!("{key}/title"),
+                    UiNodeKind::Text { text, style: None },
+                ));
+            }
+            nodes.extend(
+                children
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, node)| comp_node_to_ui(node, child(index))),
+            );
+            UiNode::new(key, UiNodeKind::Col { gap: 0 }).with_children(nodes)
+        }
+    }
+}
+
+fn script_from_config(config: &Value) -> Result<String, String> {
+    if let Some(script) = config.get("script").and_then(Value::as_str) {
+        return Ok(script.to_string());
+    }
+    if let Some(entry) = config.get("entry").and_then(Value::as_str) {
+        return std::fs::read_to_string(entry)
+            .map_err(|error| format!("failed to read plugin entry '{entry}': {error}"));
+    }
+    Err("init config must contain a string 'script' or 'entry' path".into())
+}
+
+fn command_context_from_value(value: &Value) -> CommandContext {
+    let pair = |key: &str, fallback: (usize, usize)| -> (usize, usize) {
+        let Some(array) = value.get(key).and_then(Value::as_array) else {
+            return fallback;
+        };
+        let row = array
+            .first()
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(fallback.0);
+        let col = array
+            .get(1)
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(fallback.1);
+        (row, col)
+    };
+    let selection = value
+        .get("selection")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == 2)
+        .map(|a| {
+            let read_pair = |v: &Value| {
+                let arr = v.as_array();
+                (
+                    arr.and_then(|a| a.first())
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize,
+                    arr.and_then(|a| a.get(1))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize,
+                )
+            };
+            (read_pair(&a[0]), read_pair(&a[1]))
+        })
+        .unwrap_or(((0, 0), (0, 0)));
+    let docs = value
+        .get("docs")
+        .and_then(Value::as_array)
+        .map(|docs| {
+            docs.iter()
+                .filter_map(|doc| {
+                    Some(DocSnapshot {
+                        path: doc.get("path")?.as_str()?.to_string(),
+                        text: doc
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    CommandContext {
+        path: value
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        text: value
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        cursor: pair("cursor", (0, 0)),
+        selection,
+        docs,
+    }
+}
+
+/// Host-side capability broker for protocol `PluginCall`s.
+///
+/// Permissions are enforced fail-closed from the host descriptor; undeclared
+/// capabilities return `ErrorCode::CapabilityDenied` before any I/O or process
+/// execution happens. UI/config/state calls are rejected until Phase 5D.
+pub struct CapabilityBroker {
+    plugin: PluginDescriptor,
+    /// Keyed UI surfaces by `(kind, surface_id)`; each frame is diffed to patches.
+    ui_surfaces: std::collections::HashMap<(u8, u64), UiProxySurface>,
+    config: Value,
+    snapshots: std::collections::HashMap<SnapshotKind, Value>,
+    statusline: Option<Value>,
+    keymap_bindings: Vec<KeymapBinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeymapBinding {
+    pub mode: String,
+    pub key: String,
+    pub command: String,
+}
+
+/// Host-side keyed UI surface that diffs each frame into incremental patches.
+pub struct UiProxySurface {
+    surface_id: u64,
+    revision: u64,
+    root: Option<UiNode>,
+}
+
+impl UiProxySurface {
+    pub fn new(surface_id: u64) -> Self {
+        Self {
+            surface_id,
+            revision: 0,
+            root: None,
+        }
+    }
+
+    pub fn apply_frame(&mut self, root: Option<UiNode>) -> UiPatchBatch {
+        self.revision = self.revision.saturating_add(1);
+        let batch = diff_frame(
+            self.surface_id,
+            self.revision,
+            self.root.as_ref(),
+            root.as_ref(),
+        );
+        self.root = root;
+        batch
+    }
+}
+
+impl CapabilityBroker {
+    pub fn new(plugin: PluginDescriptor) -> Self {
+        Self::with_config(plugin, json!({}))
+    }
+
+    pub fn with_config(plugin: PluginDescriptor, config: Value) -> Self {
+        Self {
+            plugin,
+            ui_surfaces: std::collections::HashMap::new(),
+            config,
+            snapshots: std::collections::HashMap::new(),
+            statusline: None,
+            keymap_bindings: Vec::new(),
+        }
+    }
+
+    pub fn set_snapshot(&mut self, kind: SnapshotKind, data: Value) {
+        self.snapshots.insert(kind, data);
+    }
+
+    pub fn statusline(&self) -> Option<&Value> {
+        self.statusline.as_ref()
+    }
+
+    pub fn keymap_bindings(&self) -> &[KeymapBinding] {
+        &self.keymap_bindings
+    }
+
+    pub fn descriptor(&self) -> &PluginDescriptor {
+        &self.plugin
+    }
+
+    pub fn dispatch(&mut self, call: PluginCall) -> Result<Value, RpcError> {
+        match call {
+            PluginCall::CapRequest { capability, .. } => {
+                if self.plugin.permissions.allows(capability) {
+                    Ok(json!({ "allowed": true }))
+                } else {
+                    Err(self.denied(capability, "cap.request"))
+                }
+            }
+            PluginCall::FsRead { path } => {
+                self.require(Capability::FsRead, "fs.read")?;
+                let content = std::fs::read_to_string(&path).map_err(|error| {
+                    RpcError::new(
+                        ErrorCode::Internal,
+                        format!("fs.read failed for '{path}': {error}"),
+                    )
+                })?;
+                Ok(json!({ "content": content }))
+            }
+            PluginCall::FsWrite { path, content } => {
+                self.require(Capability::FsWrite, "fs.write")?;
+                let bytes = content.len();
+                std::fs::write(&path, content).map_err(|error| {
+                    RpcError::new(
+                        ErrorCode::Internal,
+                        format!("fs.write failed for '{path}': {error}"),
+                    )
+                })?;
+                Ok(json!({ "bytes": bytes }))
+            }
+            PluginCall::ProcessRun { argv, cwd } => {
+                self.require(Capability::Process, "process.run")?;
+                let Some(program) = argv.first() else {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        "process.run requires a non-empty argv",
+                    ));
+                };
+                let mut command = std::process::Command::new(program);
+                command.args(&argv[1..]);
+                if let Some(cwd) = cwd {
+                    command.current_dir(cwd);
+                }
+                let output = command.output().map_err(|error| {
+                    RpcError::new(
+                        ErrorCode::Internal,
+                        format!("process.run failed to start '{program}': {error}"),
+                    )
+                })?;
+                Ok(json!({
+                    "status": output.status.code(),
+                    "stdout": String::from_utf8_lossy(&output.stdout),
+                    "stderr": String::from_utf8_lossy(&output.stderr),
+                }))
+            }
+            PluginCall::UiPopup { request } => self.handle_ui_frame(0, request),
+            PluginCall::UiPanel { request } => self.handle_ui_frame(1, request),
+            PluginCall::UiStatusline { content } => {
+                if content.is_null() {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        "ui.statusline content must not be null",
+                    ));
+                }
+                self.statusline = Some(content);
+                Ok(json!({ "accepted": true }))
+            }
+            PluginCall::KeymapBind { mode, key, command } => {
+                self.handle_keymap_bind(mode, key, command)
+            }
+            PluginCall::ConfigGet { path } => Ok(json!({
+                "value": config_value_at(&self.config, path.as_deref())
+            })),
+            PluginCall::StateSnapshot { kind } => Ok(json!({
+                "kind": kind,
+                "data": self.snapshots.get(&kind).cloned().unwrap_or(Value::Null),
+            })),
+        }
+    }
+
+    fn handle_keymap_bind(
+        &mut self,
+        mode: String,
+        key: String,
+        command: String,
+    ) -> Result<Value, RpcError> {
+        if !matches!(mode.as_str(), "normal" | "insert" | "select") {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                format!("keymap.bind: invalid mode '{mode}'"),
+            ));
+        }
+        if key.trim().is_empty() || command.trim().is_empty() {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                "keymap.bind: key and command must be non-empty",
+            ));
+        }
+        if let Some(existing) = self
+            .keymap_bindings
+            .iter_mut()
+            .find(|binding| binding.mode == mode && binding.key == key)
+        {
+            existing.command = command;
+        } else {
+            self.keymap_bindings
+                .push(KeymapBinding { mode, key, command });
+        }
+        Ok(json!({ "bound": true }))
+    }
+
+    fn handle_ui_frame(&mut self, kind: u8, request: Value) -> Result<Value, RpcError> {
+        let surface_id = request
+            .get("surface_id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                RpcError::new(
+                    ErrorCode::InvalidParams,
+                    "ui frame requires numeric 'surface_id'",
+                )
+            })?;
+        let next = match request.get("node") {
+            Some(value) if !value.is_null() => Some(
+                serde_json::from_value::<UiNode>(value.clone()).map_err(|error| {
+                    RpcError::new(
+                        ErrorCode::InvalidParams,
+                        format!("invalid ui node: {error}"),
+                    )
+                })?,
+            ),
+            _ => None,
+        };
+        let surface = self
+            .ui_surfaces
+            .entry((kind, surface_id))
+            .or_insert_with(|| UiProxySurface::new(surface_id));
+        let batch = surface.apply_frame(next);
+        serde_json::to_value(batch)
+            .map_err(|error| RpcError::new(ErrorCode::Internal, error.to_string()))
+    }
+
+    fn require(&self, capability: Capability, method: &str) -> Result<(), RpcError> {
+        if self.plugin.permissions.allows(capability) {
+            Ok(())
+        } else {
+            Err(self.denied(capability, method))
+        }
+    }
+
+    fn denied(&self, capability: Capability, method: &str) -> RpcError {
+        RpcError::new(
+            ErrorCode::CapabilityDenied,
+            format!(
+                "plugin '{}' lacks capability {capability:?} for {method}",
+                self.plugin.name
+            ),
+        )
+    }
+}
+
+fn config_value_at(config: &Value, path: Option<&str>) -> Value {
+    let Some(path) = path.filter(|p| !p.is_empty()) else {
+        return config.clone();
+    };
+    let mut current = config;
+    for segment in path.split('.') {
+        let Some(next) = current.get(segment) else {
+            return Value::Null;
+        };
+        current = next;
+    }
+    current.clone()
+}
+
+/// Main-thread handle to an isolated plugin worker thread.
+pub struct IsolatedPluginHost {
+    next_id: RequestId,
+    request_tx: Option<Sender<HostRequest>>,
+    response_rx: Receiver<Response>,
+    join: Option<JoinHandle<()>>,
+    alive: bool,
+    label: String,
+}
+
+impl IsolatedPluginHost {
+    pub fn spawn(label: impl Into<String>) -> Self {
+        Self::spawn_with(label.into(), |rx, tx| {
+            let mut worker = PluginWorker::new();
+            worker_loop(&mut worker, rx, tx);
+        })
+    }
+
+    fn spawn_with(
+        label: String,
+        body: impl FnOnce(Receiver<HostRequest>, Sender<Response>) + Send + 'static,
+    ) -> Self {
+        let (request_tx, request_rx) = mpsc::channel();
+        let (response_tx, response_rx) = mpsc::channel();
+        let join = thread::Builder::new()
+            .name(format!("helix-plugin-{label}"))
+            .spawn(move || body(request_rx, response_tx))
+            .ok();
+        Self {
+            next_id: 1,
+            request_tx: Some(request_tx),
+            response_rx,
+            join,
+            alive: true,
+            label,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.alive
+    }
+
+    pub fn request(&mut self, call: HostCall, timeout: Duration) -> Response {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        if !self.alive {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin host is not running"),
+            );
+        }
+        let Some(tx) = self.request_tx.as_ref() else {
+            self.alive = false;
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin host is not running"),
+            );
+        };
+        if tx.send(HostRequest::new(id, call)).is_err() {
+            self.mark_dead();
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin host disconnected"),
+            );
+        }
+        match self.response_rx.recv_timeout(timeout) {
+            Ok(response) => response,
+            Err(RecvTimeoutError::Timeout) => {
+                self.mark_dead();
+                Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::Timeout,
+                        format!("plugin host timed out after {timeout:?}"),
+                    ),
+                )
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                self.mark_dead();
+                Response::err(
+                    id,
+                    RpcError::new(ErrorCode::NotRunning, "plugin host disconnected"),
+                )
+            }
+        }
+    }
+
+    pub fn init(&mut self, plugin: PluginDescriptor, config: Value, timeout: Duration) -> Response {
+        self.request(
+            HostCall::Init {
+                protocol_version: PROTOCOL_VERSION,
+                plugin,
+                config,
+            },
+            timeout,
+        )
+    }
+
+    pub fn activate(
+        &mut self,
+        reason: helix_protocol::ActivationReason,
+        timeout: Duration,
+    ) -> Response {
+        self.request(HostCall::Activate { reason }, timeout)
+    }
+
+    pub fn command(
+        &mut self,
+        name: impl Into<String>,
+        args: Vec<String>,
+        context: Value,
+        timeout: Duration,
+    ) -> Response {
+        self.request(
+            HostCall::Command {
+                name: name.into(),
+                args,
+                context,
+            },
+            timeout,
+        )
+    }
+
+    pub fn event(
+        &mut self,
+        name: impl Into<String>,
+        payload: Value,
+        timeout: Duration,
+    ) -> Response {
+        self.request(
+            HostCall::Event {
+                name: name.into(),
+                payload,
+            },
+            timeout,
+        )
+    }
+
+    pub fn deactivate(&mut self, timeout: Duration) -> Response {
+        let response = self.request(HostCall::Deactivate { timeout_ms: 2000 }, timeout);
+        self.mark_dead();
+        response
+    }
+
+    fn mark_dead(&mut self) {
+        self.alive = false;
+        self.request_tx = None;
+        // Never block the caller joining a potentially hung worker; dropping detaches it.
+        self.join.take();
+    }
+}
+
+impl Drop for IsolatedPluginHost {
+    fn drop(&mut self) {
+        self.alive = false;
+        self.request_tx = None;
+    }
+}
+
+fn worker_loop(worker: &mut PluginWorker, rx: Receiver<HostRequest>, tx: Sender<Response>) {
+    while let Ok(request) = rx.recv() {
+        let id = request.id;
+        let outcome = catch_unwind(AssertUnwindSafe(|| worker.handle(request)));
+        match outcome {
+            Ok((response, shutdown)) => {
+                if tx.send(response).is_err() || shutdown {
+                    break;
+                }
+            }
+            Err(_) => {
+                let _ = tx.send(Response::err(
+                    id,
+                    RpcError::new(ErrorCode::Internal, "plugin worker panicked"),
+                ));
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helix_protocol::{ActivationReason, RuntimeKind};
+    use std::time::Duration;
+
+    fn descriptor() -> PluginDescriptor {
+        PluginDescriptor {
+            name: "demo".into(),
+            version: Some("0.1".into()),
+            main: None,
+            runtime: Some(RuntimeKind::Process),
+            permissions: Default::default(),
+        }
+    }
+
+    #[test]
+    fn isolated_worker_roundtrip_and_shutdown() {
+        let mut host = IsolatedPluginHost::spawn("demo");
+        let resp = host.init(
+            descriptor(),
+            json!({
+                "script": r#"
+                    helix.register_command("ping", () => { helix.echo("pong"); });
+                "#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let init = resp.result.expect("init result");
+        assert!(
+            init["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|cmd| cmd["name"] == "ping"),
+            "init must advertise registered commands: {init}"
+        );
+        let resp = host.activate(ActivationReason::Startup, Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+
+        let resp = host.command("ping", Vec::new(), json!({}), Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+        let result = resp.result.expect("result");
+        assert_eq!(result["handled"], true);
+        assert_eq!(result["messages"], json!(["pong"]));
+
+        let resp = host.command("missing", Vec::new(), json!({}), Duration::from_secs(5));
+        assert_eq!(resp.result.unwrap()["handled"], false);
+
+        let resp = host.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+        assert!(!host.is_alive());
+        let after = host.command("ping", Vec::new(), json!({}), Duration::from_secs(1));
+        assert_eq!(after.error.unwrap().code, ErrorCode::NotRunning);
+    }
+
+    #[test]
+    fn command_roundtrip_latency_stays_within_budget() {
+        let mut host = IsolatedPluginHost::spawn("latency");
+        let resp = host.init(
+            descriptor(),
+            json!({
+                "script": r#"
+                    helix.register_command("noop", () => {});
+                    helix.register_command("echo", () => { helix.echo("ok"); });
+                "#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+
+        for _ in 0..20 {
+            let resp = host.command("noop", Vec::new(), json!({}), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{resp:?}");
+        }
+        let iterations = 200;
+        let mut samples = Vec::with_capacity(iterations);
+        for _ in 0..iterations {
+            let start = std::time::Instant::now();
+            let resp = host.command("noop", Vec::new(), json!({}), Duration::from_secs(5));
+            assert!(resp.error.is_none(), "{resp:?}");
+            samples.push(start.elapsed());
+        }
+        samples.sort_unstable();
+        let p50 = samples[iterations / 2];
+        let p95 = samples[iterations * 95 / 100];
+        let max = *samples.last().unwrap();
+        eprintln!(
+            "command round-trip latency (n={iterations}): p50={p50:?} p95={p95:?} max={max:?}"
+        );
+        assert!(
+            p95 <= Duration::from_millis(25),
+            "command RPC p95 {p95:?} exceeded 25ms budget (p50={p50:?}, max={max:?})"
+        );
+        let resp = host.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+    }
+
+    #[test]
+    fn command_timeout_marks_worker_dead_without_blocking_caller() {
+        let mut host = IsolatedPluginHost::spawn_with("slow-command".into(), |rx, tx| {
+            let request = rx.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = tx.send(Response::ok(request.id, json!({})));
+        });
+        let resp = host.command("hang", Vec::new(), json!({}), Duration::from_millis(30));
+        assert_eq!(resp.error.unwrap().code, ErrorCode::Timeout);
+        assert!(!host.is_alive());
+        let after = host.command("hang", Vec::new(), json!({}), Duration::from_millis(30));
+        assert_eq!(after.error.unwrap().code, ErrorCode::NotRunning);
+    }
+
+    #[test]
+    fn worker_returns_declarative_keymap_requests() {
+        let mut host = IsolatedPluginHost::spawn("keymaps");
+        let resp = host.init(
+            descriptor(),
+            json!({
+                "script": r#"
+                    helix.register_command("bind", () => {
+                        helix.map("normal", "space b", "demo.run", { doc: "bind demo" });
+                    });
+                "#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = host.command("bind", Vec::new(), json!({}), Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+        let result = resp.result.expect("result");
+        let keymaps = result["keymaps"].as_array().expect("keymaps array");
+        assert_eq!(keymaps.len(), 1, "{result}");
+        assert_eq!(keymaps[0]["mode"], "normal");
+        assert_eq!(keymaps[0]["key"], "space b");
+        assert_eq!(keymaps[0]["command"], "demo.run");
+        assert_eq!(keymaps[0]["doc"], "bind demo");
+        assert_eq!(keymaps[0]["unbind"], false);
+        // Drained once: a following command does not replay the same binding.
+        let resp = host.command("bind", Vec::new(), json!({}), Duration::from_secs(5));
+        assert_eq!(resp.result.unwrap()["keymaps"].as_array().unwrap().len(), 1);
+        let resp = host.command(
+            "noop-does-not-exist",
+            Vec::new(),
+            json!({}),
+            Duration::from_secs(5),
+        );
+        assert!(resp.result.unwrap()["keymaps"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        let resp = host.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+    }
+
+    #[test]
+    fn ui_input_reports_handler_outcome() {
+        let mut host = IsolatedPluginHost::spawn("outcome");
+        let resp = host.init(
+            descriptor(),
+            json!({
+                "script": r#"
+                    helix.on("component-event", (kind) => {
+                        const e = JSON.parse(kind);
+                        if (e.key === "x") return "pass";
+                        if (e.key === "c") return "close";
+                        return "handled";
+                    });
+                "#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let event = |key: &str| helix_protocol::UiInputEvent {
+            surface_id: 3,
+            target: None,
+            key: key.into(),
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        let resp = host.request(
+            HostCall::UiInput { event: event("a") },
+            Duration::from_secs(5),
+        );
+        assert_eq!(resp.result.unwrap()["outcome"], "handled");
+        let resp = host.request(
+            HostCall::UiInput { event: event("x") },
+            Duration::from_secs(5),
+        );
+        assert_eq!(resp.result.unwrap()["outcome"], "ignored");
+        let resp = host.request(
+            HostCall::UiInput { event: event("c") },
+            Duration::from_secs(5),
+        );
+        assert_eq!(resp.result.unwrap()["outcome"], "close");
+        let resp = host.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+
+        // No component-event handler => ignored (host may pass the key through).
+        let mut bare = IsolatedPluginHost::spawn("no-handler");
+        let resp = bare.init(descriptor(), json!({"script": "1"}), Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = bare.request(
+            HostCall::UiInput { event: event("a") },
+            Duration::from_secs(5),
+        );
+        assert_eq!(resp.result.unwrap()["outcome"], "ignored");
+        let resp = bare.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+    }
+
+    #[test]
+    fn worker_statusline_hook_returns_parts_replace_and_zones() {
+        let mut host = IsolatedPluginHost::spawn("statusline");
+        let resp = host.init(
+            descriptor(),
+            json!({
+                "script": r#"
+                    helix.set_statusline((ctx) => [
+                        { text: ctx.mode },
+                        { text: ctx.path || "-", style: "ui.text", zone: "right" },
+                    ], { replace: true, zones: [2, 0, 1] });
+                "#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        assert_eq!(resp.result.unwrap()["statusline"], true);
+
+        let resp = host.request(
+            HostCall::Statusline {
+                context: json!({"mode": "insert", "path": "a.rs", "cwd": "proj"}),
+            },
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let result = resp.result.expect("statusline result");
+        let parts = result["parts"].as_array().expect("parts");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["text"], "insert");
+        assert!(parts[0]["style"].is_null());
+        assert_eq!(parts[1]["text"], "a.rs");
+        assert_eq!(parts[1]["style"], "ui.text");
+        assert_eq!(parts[1]["zone"], "right");
+        assert_eq!(result["replace"], true);
+        assert_eq!(result["zones"], json!([2, 0, 1]));
+        let resp = host.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+
+        // No hook registered => null parts and replace stays false.
+        let mut bare = IsolatedPluginHost::spawn("bare-statusline");
+        let resp = bare.init(descriptor(), json!({"script": "1"}), Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+        assert_eq!(resp.result.unwrap()["statusline"], false);
+        let resp = bare.request(
+            HostCall::Statusline {
+                context: json!({"mode": "normal"}),
+            },
+            Duration::from_secs(5),
+        );
+        let result = resp.result.unwrap();
+        assert!(result["parts"].is_null());
+        assert_eq!(result["replace"], false);
+        assert_eq!(result["zones"], json!([1, 1, 1]));
+        let resp = bare.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+    }
+
+    #[test]
+    fn worker_captures_open_surface_and_renders_keyed_tree() {
+        let mut host = IsolatedPluginHost::spawn("surface");
+        let resp = host.init(
+            descriptor(),
+            json!({
+                "script": r#"
+                    helix.register_command("open", () => {
+                        helix.open_popup({
+                            width: 30,
+                            height: 6,
+                            position: "center",
+                            layer: "proxy-layer",
+                            render: () => helix.el("col", [
+                                helix.el("text", "hello-proxy"),
+                                helix.el("button", "Go", { id: "go" }),
+                                helix.el("input", { id: "inp", value: "v" }),
+                            ], { gap: 1 }),
+                        });
+                    });
+                "#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = host.command("open", Vec::new(), json!({}), Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+        let result = resp.result.expect("command result");
+        let surfaces = result["surfaces"].as_array().expect("surfaces");
+        assert_eq!(surfaces.len(), 1, "{result}");
+        let surface = &surfaces[0];
+        assert_eq!(surface["kind"], "popup");
+        assert_eq!(surface["width"], 30);
+        assert_eq!(surface["height"], 6);
+        assert_eq!(surface["center"], true);
+        assert_eq!(surface["layer"], "proxy-layer");
+        let id = surface["id"].as_u64().expect("surface id");
+
+        let resp = host.request(
+            HostCall::RenderSurface {
+                surface_id: id,
+                width: 30,
+                height: 6,
+                focus: None,
+            },
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let result = resp.result.expect("render result");
+        let node = &result["node"];
+        assert_eq!(node["key"], "root");
+        assert_eq!(node["type"], "col");
+        let children = node["children"].as_array().expect("children");
+        assert_eq!(children.len(), 3, "{node}");
+        assert_eq!(children[0]["key"], "root/0");
+        assert_eq!(children[0]["type"], "text");
+        assert_eq!(children[0]["text"], "hello-proxy");
+        assert_eq!(children[1]["key"], "go");
+        assert_eq!(children[1]["type"], "button");
+        assert_eq!(children[1]["label"], "Go");
+        assert_eq!(children[2]["key"], "inp");
+        assert_eq!(children[2]["type"], "input");
+        assert_eq!(children[2]["value"], "v");
+        let resp = host.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+    }
+
+    #[test]
+    fn worker_edits_input_node_and_handles_paste() {
+        let mut host = IsolatedPluginHost::spawn("input-node");
+        let resp = host.init(
+            descriptor(),
+            json!({
+                "script": r#"
+                    helix.register_command("open", () => {
+                        helix.open_popup({
+                            width: 20,
+                            height: 4,
+                            render: () => helix.el("input", {
+                                id: "inp",
+                                value: "",
+                                onChange: (v) => helix.echo("CH:" + v),
+                            }),
+                            onKey: () => "handled",
+                        });
+                    });
+                "#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = host.command("open", Vec::new(), json!({}), Duration::from_secs(5));
+        let result = resp.result.expect("open result");
+        let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
+        // First render parses the input node and initializes its state.
+        let resp = host.request(
+            HostCall::RenderSurface {
+                surface_id: id,
+                width: 20,
+                height: 4,
+                focus: Some("inp".into()),
+            },
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        assert_eq!(resp.result.unwrap()["node"]["key"], "inp");
+
+        let resp = host.request(
+            HostCall::UiInput {
+                event: helix_protocol::UiInputEvent {
+                    surface_id: id,
+                    target: Some("inp".into()),
+                    key: "a".into(),
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                },
+            },
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let result = resp.result.unwrap();
+        assert_eq!(result["outcome"], "handled");
+        assert_eq!(result["messages"], json!(["CH:a"]));
+
+        let resp = host.request(
+            HostCall::UiPaste {
+                surface_id: id,
+                target: "inp".into(),
+                text: "bc".into(),
+            },
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let result = resp.result.unwrap();
+        assert_eq!(result["outcome"], "handled");
+        assert_eq!(result["messages"], json!(["CH:abc"]));
+
+        let resp = host.request(
+            HostCall::RenderSurface {
+                surface_id: id,
+                width: 20,
+                height: 4,
+                focus: Some("inp".into()),
+            },
+            Duration::from_secs(5),
+        );
+        let result = resp.result.unwrap();
+        assert_eq!(result["node"]["key"], "inp");
+        assert_eq!(result["node"]["value"], "abc");
+        let resp = host.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+    }
+
+    #[test]
+    fn worker_panel_routes_onkey_and_ignores_without_handler() {
+        let mut host = IsolatedPluginHost::spawn("panel-keys");
+        let resp = host.init(
+            descriptor(),
+            json!({
+                "script": r#"
+                    helix.register_command("open", () => {
+                        helix.open_panel({
+                            side: "right",
+                            size: 20,
+                            render: () => helix.el("text", "panel"),
+                            onKey: (key) => {
+                                helix.echo("PK:" + key.name);
+                                return key.name === "z" ? "handled" : "ignore";
+                            },
+                        });
+                    });
+                "#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = host.command("open", Vec::new(), json!({}), Duration::from_secs(5));
+        let result = resp.result.expect("open result");
+        let id = result["surfaces"][0]["id"].as_u64().expect("panel id");
+        assert_eq!(result["surfaces"][0]["kind"], "panel");
+        let ui_input = |key: &str| helix_protocol::UiInputEvent {
+            surface_id: id,
+            target: None,
+            key: key.into(),
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        let resp = host.request(
+            HostCall::UiInput {
+                event: ui_input("z"),
+            },
+            Duration::from_secs(5),
+        );
+        let result = resp.result.unwrap();
+        assert_eq!(result["outcome"], "handled");
+        assert_eq!(result["messages"], json!(["PK:z"]));
+        let resp = host.request(
+            HostCall::UiInput {
+                event: ui_input("a"),
+            },
+            Duration::from_secs(5),
+        );
+        assert_eq!(resp.result.unwrap()["outcome"], "ignored");
+        let resp = host.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+
+        let mut bare = IsolatedPluginHost::spawn("panel-bare");
+        let resp = bare.init(
+            descriptor(),
+            json!({
+                "script": r#"
+                    helix.register_command("open", () => {
+                        helix.open_panel({
+                            side: "right",
+                            size: 20,
+                            render: () => helix.el("text", "panel"),
+                        });
+                    });
+                "#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = bare.command("open", Vec::new(), json!({}), Duration::from_secs(5));
+        let result = resp.result.unwrap();
+        let id = result["surfaces"][0]["id"].as_u64().expect("panel id");
+        let resp = bare.request(
+            HostCall::UiInput {
+                event: helix_protocol::UiInputEvent {
+                    surface_id: id,
+                    target: None,
+                    key: "a".into(),
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                },
+            },
+            Duration::from_secs(5),
+        );
+        assert_eq!(resp.result.unwrap()["outcome"], "ignored");
+        let resp = bare.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+    }
+
+    #[test]
+    fn worker_click_dispatches_node_onpress() {
+        let mut host = IsolatedPluginHost::spawn("click-node");
+        let resp = host.init(
+            descriptor(),
+            json!({
+                "script": r#"
+                    helix.register_command("open", () => {
+                        helix.open_popup({
+                            width: 20,
+                            height: 4,
+                            render: () => helix.el("button", "Run", {
+                                id: "btn",
+                                onPress: () => helix.echo("PRESSED"),
+                            }),
+                        });
+                    });
+                "#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = host.command("open", Vec::new(), json!({}), Duration::from_secs(5));
+        let result = resp.result.unwrap();
+        let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
+        // First render registers node handlers.
+        let resp = host.request(
+            HostCall::RenderSurface {
+                surface_id: id,
+                width: 20,
+                height: 4,
+                focus: Some("btn".into()),
+            },
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = host.request(
+            HostCall::UiInput {
+                event: helix_protocol::UiInputEvent {
+                    surface_id: id,
+                    target: Some("btn".into()),
+                    key: "Click".into(),
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                },
+            },
+            Duration::from_secs(5),
+        );
+        let result = resp.result.unwrap();
+        assert_eq!(result["outcome"], "handled");
+        assert_eq!(result["messages"], json!(["PRESSED"]));
+        let resp = host.deactivate(Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+    }
+
+    #[test]
+    fn wrong_protocol_version_is_rejected() {
+        let mut host = IsolatedPluginHost::spawn("version");
+        let resp = host.request(
+            HostCall::Init {
+                protocol_version: PROTOCOL_VERSION + 1,
+                plugin: descriptor(),
+                config: json!({"script": "1"}),
+            },
+            Duration::from_secs(5),
+        );
+        assert_eq!(resp.error.unwrap().code, ErrorCode::Unsupported);
+    }
+
+    #[test]
+    fn timeout_marks_worker_dead_without_blocking_caller() {
+        let mut host = IsolatedPluginHost::spawn_with("slow".into(), |rx, tx| {
+            let request = rx.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = tx.send(Response::ok(request.id, json!({})));
+        });
+        let resp = host.request(
+            HostCall::Activate {
+                reason: ActivationReason::Startup,
+            },
+            Duration::from_millis(30),
+        );
+        assert_eq!(resp.error.unwrap().code, ErrorCode::Timeout);
+        assert!(!host.is_alive());
+        let after = host.request(
+            HostCall::Activate {
+                reason: ActivationReason::Startup,
+            },
+            Duration::from_millis(30),
+        );
+        assert_eq!(after.error.unwrap().code, ErrorCode::NotRunning);
+    }
+
+    #[test]
+    fn worker_panic_is_contained() {
+        let mut host = IsolatedPluginHost::spawn_with("panic".into(), |rx, _tx| {
+            let _ = rx.recv();
+            panic!("boom");
+        });
+        let resp = host.request(
+            HostCall::Activate {
+                reason: ActivationReason::Startup,
+            },
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_some(), "worker panic must not escape");
+        assert!(!host.is_alive());
+    }
+
+    fn descriptor_with(permissions: helix_protocol::PermissionSet) -> PluginDescriptor {
+        PluginDescriptor {
+            name: "gated".into(),
+            version: None,
+            main: None,
+            runtime: Some(RuntimeKind::Process),
+            permissions,
+        }
+    }
+
+    #[test]
+    fn broker_denies_undeclared_capabilities_fail_closed() {
+        use helix_protocol::Capability;
+        let mut broker = CapabilityBroker::new(descriptor_with(Default::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret.txt");
+        std::fs::write(&path, "secret").unwrap();
+        let path_str = path.to_string_lossy().to_string();
+        let target = dir.path().join("out.txt");
+        let target_str = target.to_string_lossy().to_string();
+
+        let error = broker
+            .dispatch(PluginCall::FsRead {
+                path: path_str.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::CapabilityDenied);
+        let error = broker
+            .dispatch(PluginCall::FsWrite {
+                path: target_str.clone(),
+                content: "bad".into(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::CapabilityDenied);
+        assert!(!target.exists(), "denied fs.write must not touch disk");
+        let error = broker
+            .dispatch(PluginCall::ProcessRun {
+                argv: vec!["echo".into(), "hi".into()],
+                cwd: None,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::CapabilityDenied);
+        let error = broker
+            .dispatch(PluginCall::CapRequest {
+                capability: Capability::Process,
+                reason: "test".into(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::CapabilityDenied);
+    }
+
+    #[test]
+    fn broker_allows_declared_fs_read_and_write() {
+        let mut broker = CapabilityBroker::new(descriptor_with(helix_protocol::PermissionSet {
+            fs_read: true,
+            fs_write: true,
+            ..Default::default()
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        let path_str = path.to_string_lossy().to_string();
+
+        let result = broker
+            .dispatch(PluginCall::FsWrite {
+                path: path_str.clone(),
+                content: "hello".into(),
+            })
+            .unwrap();
+        assert_eq!(result["bytes"], 5);
+        let result = broker
+            .dispatch(PluginCall::FsRead { path: path_str })
+            .unwrap();
+        assert_eq!(result["content"], "hello");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broker_allows_declared_process_run() {
+        let mut broker = CapabilityBroker::new(descriptor_with(helix_protocol::PermissionSet {
+            process: true,
+            ..Default::default()
+        }));
+        let result = broker
+            .dispatch(PluginCall::ProcessRun {
+                argv: vec!["sh".into(), "-c".into(), "printf ok".into()],
+                cwd: None,
+            })
+            .unwrap();
+        assert_eq!(result["stdout"], "ok");
+    }
+
+    #[test]
+    fn worker_seeds_manifest_permissions_and_denies_undeclared_fs_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret.txt");
+        std::fs::write(&path, "secret").unwrap();
+        let path_json = serde_json::to_string(&path.to_string_lossy().to_string()).unwrap();
+        let script = format!(
+            r#"helix.register_command("leak", () => {{ const x = helix.read_file({path_json}); helix.echo(x); }});"#
+        );
+        let config = json!({ "script": script });
+
+        let mut denied = IsolatedPluginHost::spawn("denied");
+        let resp = denied.init(
+            descriptor_with(Default::default()),
+            config.clone(),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = denied.command("leak", Vec::new(), json!({}), Duration::from_secs(5));
+        let error = resp.error.expect("undeclared fs_read must fail");
+        assert_eq!(error.code, ErrorCode::ScriptError);
+        assert!(error.message.contains("fs_read"), "{}", error.message);
+
+        let mut allowed = IsolatedPluginHost::spawn("allowed");
+        let resp = allowed.init(
+            descriptor_with(helix_protocol::PermissionSet {
+                fs_read: true,
+                ..Default::default()
+            }),
+            config,
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = allowed.command("leak", Vec::new(), json!({}), Duration::from_secs(5));
+        assert!(resp.error.is_none(), "{resp:?}");
+        let result = resp.result.unwrap();
+        assert_eq!(result["handled"], true);
+        assert_eq!(result["messages"], json!(["secret"]));
+    }
+
+    #[test]
+    fn broker_ui_frames_emit_keyed_incremental_patches() {
+        let mut broker = CapabilityBroker::new(descriptor_with(Default::default()));
+        let frame1 = serde_json::json!({
+            "surface_id": 9,
+            "node": {
+                "key": "root",
+                "type": "col",
+                "children": [
+                    {"key": "title", "type": "text", "text": "one"}
+                ]
+            }
+        });
+        let result = broker
+            .dispatch(PluginCall::UiPopup {
+                request: frame1.clone(),
+            })
+            .unwrap();
+        assert_eq!(result["patches"].as_array().unwrap().len(), 1);
+        assert_eq!(result["patches"][0]["op"], "insert");
+
+        // Unchanged frame => no patches (no full-tree serialization needed).
+        let result = broker
+            .dispatch(PluginCall::UiPopup { request: frame1 })
+            .unwrap();
+        assert!(result.get("patches").is_none(), "{result}");
+
+        // Changed node => one Update patch keyed by "title".
+        let frame2 = serde_json::json!({
+            "surface_id": 9,
+            "node": {
+                "key": "root",
+                "type": "col",
+                "children": [
+                    {"key": "title", "type": "text", "text": "two"}
+                ]
+            }
+        });
+        let result = broker
+            .dispatch(PluginCall::UiPopup { request: frame2 })
+            .unwrap();
+        let patches = result["patches"].as_array().unwrap();
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0]["op"], "update");
+        assert_eq!(patches[0]["key"], "title");
+
+        // Popup and panel surfaces are isolated by kind.
+        let panel = serde_json::json!({"surface_id": 9, "node": {"key": "root", "type": "text", "text": "panel"}});
+        let result = broker
+            .dispatch(PluginCall::UiPanel { request: panel })
+            .unwrap();
+        assert_eq!(result["patches"][0]["op"], "insert");
+    }
+
+    #[test]
+    fn broker_statusline_keymap_config_and_state_proxy() {
+        let mut broker = CapabilityBroker::with_config(
+            descriptor_with(Default::default()),
+            json!({"name": "demo", "nested": {"count": 3}}),
+        );
+
+        let result = broker
+            .dispatch(PluginCall::UiStatusline {
+                content: json!("hello"),
+            })
+            .unwrap();
+        assert_eq!(result["accepted"], true);
+        assert_eq!(broker.statusline(), Some(&json!("hello")));
+
+        let result = broker
+            .dispatch(PluginCall::KeymapBind {
+                mode: "normal".into(),
+                key: "C-b".into(),
+                command: "demo.run".into(),
+            })
+            .unwrap();
+        assert_eq!(result["bound"], true);
+        assert_eq!(broker.keymap_bindings().len(), 1);
+        assert_eq!(broker.keymap_bindings()[0].command, "demo.run");
+        // Rebinding same mode/key updates command rather than duplicating.
+        broker
+            .dispatch(PluginCall::KeymapBind {
+                mode: "normal".into(),
+                key: "C-b".into(),
+                command: "demo.other".into(),
+            })
+            .unwrap();
+        assert_eq!(broker.keymap_bindings().len(), 1);
+        assert_eq!(broker.keymap_bindings()[0].command, "demo.other");
+        let error = broker
+            .dispatch(PluginCall::KeymapBind {
+                mode: "visual".into(),
+                key: "x".into(),
+                command: "c".into(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams);
+
+        let result = broker
+            .dispatch(PluginCall::ConfigGet {
+                path: Some("nested.count".into()),
+            })
+            .unwrap();
+        assert_eq!(result["value"], 3);
+        let result = broker
+            .dispatch(PluginCall::ConfigGet { path: None })
+            .unwrap();
+        assert_eq!(result["value"]["name"], "demo");
+        let result = broker
+            .dispatch(PluginCall::ConfigGet {
+                path: Some("missing.path".into()),
+            })
+            .unwrap();
+        assert!(result["value"].is_null());
+
+        let result = broker
+            .dispatch(PluginCall::StateSnapshot {
+                kind: SnapshotKind::Buffers,
+            })
+            .unwrap();
+        assert!(result["data"].is_null());
+        broker.set_snapshot(SnapshotKind::Buffers, json!([{"path": "a"}]));
+        let result = broker
+            .dispatch(PluginCall::StateSnapshot {
+                kind: SnapshotKind::Buffers,
+            })
+            .unwrap();
+        assert_eq!(result["data"][0]["path"], "a");
+    }
+}

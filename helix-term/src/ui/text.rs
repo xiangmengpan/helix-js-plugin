@@ -5,27 +5,19 @@ use helix_view::graphics::Rect;
 
 pub struct Text {
     pub(crate) contents: tui::text::Text<'static>,
-    size: (u16, u16),
-    viewport: (u16, u16),
 }
 
 impl Text {
     pub fn new(contents: String) -> Self {
         Self {
             contents: tui::text::Text::from(contents),
-            size: (0, 0),
-            viewport: (0, 0),
         }
     }
 }
 
 impl From<tui::text::Text<'static>> for Text {
     fn from(contents: tui::text::Text<'static>) -> Self {
-        Self {
-            contents,
-            size: (0, 0),
-            viewport: (0, 0),
-        }
+        Self { contents }
     }
 }
 
@@ -40,13 +32,9 @@ impl Component for Text {
     }
 
     fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {
-        if viewport != self.viewport {
-            let width = std::cmp::min(self.contents.width() as u16, viewport.0);
-            let height = std::cmp::min(self.contents.height() as u16, viewport.1);
-            self.size = (width, height);
-            self.viewport = viewport;
-        }
-        Some(self.size)
+        let width = std::cmp::min(self.contents.width() as u16, viewport.0);
+        let height = std::cmp::min(self.contents.height() as u16, viewport.1);
+        Some((width, height))
     }
 }
 
@@ -64,4 +52,16 @@ pub fn required_size(text: &tui::text::Text, max_text_width: u16) -> (u16, u16) 
         }
     }
     (text_width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn required_size_derives_from_contents_and_viewport() {
+        let mut text = Text::new("abcd\nx".to_string());
+        assert_eq!(text.required_size((3, 10)), Some((3, 2)));
+        assert_eq!(text.required_size((10, 1)), Some((4, 1)));
+    }
 }

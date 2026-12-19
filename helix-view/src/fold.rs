@@ -50,6 +50,11 @@ pub struct Folds {
 }
 
 impl Folds {
+    /// Build a projection from already sorted, non-overlapping folds.
+    pub(crate) fn from_sorted(folds: Vec<Fold>) -> Self {
+        Self { folds }
+    }
+
     pub fn all(&self) -> &[Fold] {
         &self.folds
     }

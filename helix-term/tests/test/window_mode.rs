@@ -241,7 +241,7 @@ async fn buffer_open_leaf_is_editable_targets_own_doc() -> anyhow::Result<()> {
     assert_eq!(types.len(), 2, "buffer_open 新增叶子: {types:?}");
     // 输入 "XXX" → 应命中 b.txt 的 doc(活动叶=B),a.txt 不被改动
     pump(&mut app, "iXXX<esc>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "XXXBBB\n",
@@ -250,6 +250,7 @@ async fn buffer_open_leaf_is_editable_targets_own_doc() -> anyhow::Result<()> {
     );
     // a.txt 的 doc 未被编辑(保持 AAA)\n)
     let a_doc = app
+        .session
         .editor
         .documents
         .values()
@@ -386,11 +387,11 @@ async fn window_mode_creates_splits_v_s_n() -> anyhow::Result<()> {
     pump(&mut app, "<C-p>v<esc>").await?;
     let types = app.compositor.layout_tree().leaf_types();
     assert_eq!(types.len(), 2, "C-p r 应 2 叶: {types:?}");
-    assert_eq!(app.editor.documents.len(), 1, "同 doc 不新增");
+    assert_eq!(app.session.editor.documents.len(), 1, "同 doc 不新增");
     assert!(types.contains(&"BufferLeaf"));
     // 右叶活动 → 编辑同 doc
     pump(&mut app, "iX<esc>").await?;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(doc.text().to_string(), "XAAA\n");
     // s:下分同 doc(3 叶)
     pump(&mut app, "<C-p>d<esc>").await?;
@@ -400,8 +401,8 @@ async fn window_mode_creates_splits_v_s_n() -> anyhow::Result<()> {
     pump(&mut app, "<C-p>n<esc>").await?;
     let types = app.compositor.layout_tree().leaf_types();
     assert_eq!(types.len(), 4, "C-p n 后应 4 叶: {types:?}");
-    assert_eq!(app.editor.documents.len(), 2, "scratch + a");
-    let (_, doc) = current_ref!(app.editor);
+    assert_eq!(app.session.editor.documents.len(), 2, "scratch + a");
+    let (_, doc) = current_ref!(app.session.editor);
     assert!(doc.path().is_none(), "n 创建空 scratch 且活动");
     Ok(())
 }

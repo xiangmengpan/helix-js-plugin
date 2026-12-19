@@ -137,8 +137,13 @@ pub enum DialogKey {
 }
 
 /// 弹窗几何：宽度跟标题/提示走，再夹到视口内（与插件里那套 `dialog_box` 同一规则）。
-fn geometry(title: &str, kind: DialogKind, want_w: Option<u16>) -> (u16, u16) {
-    let (vw, vh) = crate::state::viewport();
+fn geometry(
+    st: &crate::host::HostState,
+    title: &str,
+    kind: DialogKind,
+    want_w: Option<u16>,
+) -> (u16, u16) {
+    let (vw, vh) = crate::state::viewport_in(st);
     let (vw, vh) = if vw == 0 || vh == 0 {
         (80, 24)
     } else {
@@ -323,6 +328,7 @@ pub(crate) fn js_dialog_select(
         DialogKind::SelectOne
     };
     let (width, _) = geometry(
+        crate::host::host_state(ctx),
         &title,
         kind,
         width_want
@@ -332,7 +338,7 @@ pub(crate) fn js_dialog_select(
     // 高度 = 可见行 + 2 边框 + 1 提示（不再在 geometry 的 10 行上叠加条目数：
     // 那会让 7 项菜单变成 17 行，提示浮在中间、下面一大片空白）。
     let (_, vh) = {
-        let (vw, vh) = crate::state::viewport();
+        let (vw, vh) = crate::state::viewport_in(crate::host::host_state(ctx));
         if vw == 0 || vh == 0 {
             (80, 24)
         } else {
@@ -465,6 +471,7 @@ pub(crate) fn js_dialog_panel(
         .max()
         .unwrap_or(0);
     let (width, _) = geometry(
+        crate::host::host_state(ctx),
         &title,
         DialogKind::Panel,
         width_want
@@ -474,7 +481,7 @@ pub(crate) fn js_dialog_panel(
     // 面板高度：与 picker 非预览态一致（视口 70%），再夹回视口。
     // 之前是 10 + min(items,10)，在 40 行终端只有 20 行，列表区太矮。
     let (_, vh) = {
-        let (vw, vh) = crate::state::viewport();
+        let (vw, vh) = crate::state::viewport_in(crate::host::host_state(ctx));
         if vw == 0 || vh == 0 {
             (80, 24)
         } else {
@@ -566,7 +573,7 @@ fn open(args: &[JsValue], ctx: &mut Context, kind: DialogKind) -> JsResult<JsVal
     };
     let on_cancel = get("on_cancel", ctx)?;
 
-    let (width, height) = geometry(&title, kind, want_w);
+    let (width, height) = geometry(crate::host::host_state(ctx), &title, kind, want_w);
     let id = crate::state::next_popup_id(crate::host::host_state(ctx));
     let dlg = NativeDialog {
         title: title.clone(),
@@ -618,6 +625,7 @@ pub fn native_dialog_ids(st: &crate::host::HostState) -> Vec<u64> {
 }
 
 /// `native_dialog_content` 的**环境宿主**版本（布局期 `required_size` 拿不到 Context）。
+#[cfg(test)]
 pub fn native_dialog_content_env(popup_id: u64, area: (u16, u16)) -> Option<crate::types::Content> {
     let st = crate::host::state_handle_or_init();
     native_dialog_content(&st, popup_id, area)
@@ -878,7 +886,7 @@ fn extra_key(
             .and_then(|cb| cb.native.as_ref()?.on_key.clone())
     })?;
     let func = f.as_callable().and_then(JsFunction::from_object)?;
-    let ret = crate::state::with_engine(|engine| {
+    let ret = crate::state::with_engine_in(st, |engine| {
         let ctx = ObjectInitializer::new(engine)
             .property(
                 JsString::from("index"),
@@ -997,7 +1005,7 @@ fn select_content(
     let items = resolve_items(st, popup_id, dlg);
     let sel = clamped_select_state(st, popup_id, items.len(), &dlg.initial_picked);
     let body = (height as usize).saturating_sub(3).max(1);
-    let mut rows = list_rows(dlg, &items, &sel, body);
+    let mut rows = list_rows(st, dlg, &items, &sel, body);
     // Scroll 的实测高度 = min(请求高度, 内容高度)；补空行让它填满列表区，
     // 提示才会贴着底框，而不是跟在最后一条数据后面。
     while rows.len() < body {
@@ -1066,7 +1074,7 @@ fn panel_content(
     let sel = clamped_select_state(st, popup_id, items.len(), &dlg.initial_picked);
     // 内容区 = 外框高 - 边框(2) - 头部(1) - 脚注(1) - gap
     let body = (height as usize).saturating_sub(4).max(1);
-    let mut rows = list_rows(dlg, &items, &sel, body);
+    let mut rows = list_rows(st, dlg, &items, &sel, body);
     // 同 select：短列表补空行，否则 Scroll 收缩、footer 会浮在最后一行下面。
     while rows.len() < body {
         rows.push(CompNode::Text {
@@ -1085,13 +1093,13 @@ fn panel_content(
     let header_spans = dlg
         .header
         .as_ref()
-        .and_then(|f| call_spans_w(f, inner_w))
+        .and_then(|f| call_spans_w(st, f, inner_w))
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| {
             let right = dlg
                 .status
                 .as_ref()
-                .and_then(|f| call_string_w(f, inner_w))
+                .and_then(|f| call_string_w(st, f, inner_w))
                 .unwrap_or_default();
             vec![TextSpan {
                 text: right,
@@ -1105,7 +1113,7 @@ fn panel_content(
     } else {
         dlg.footer
             .as_ref()
-            .and_then(|f| call_string_w(f, inner_w))
+            .and_then(|f| call_string_w(st, f, inner_w))
             .unwrap_or_else(|| dlg.default_hint().to_string())
     };
     // 搜索中：查询串 + 光标块；有查询但不在输入：查询串（淡色）；否则插件的脚注
@@ -1164,12 +1172,16 @@ fn resolve_items(
         return dlg.items.clone();
     };
     let query = select_state(st, popup_id, dlg.items.len(), &dlg.initial_picked).query;
-    call_items(f, &query).unwrap_or_default()
+    call_items_in(st, f, &query).unwrap_or_default()
 }
 
 /// 调 `items(query)` → `[{label, value}]`（也接受字符串数组）；抛错 ⇒ `None`（空列表）。
-fn call_items(f: &JsValue, query: &str) -> Option<Vec<(String, String)>> {
-    crate::state::with_engine(|ctx| call_items_ctx(f, query, ctx))
+fn call_items_in(
+    st: &crate::host::HostState,
+    f: &JsValue,
+    query: &str,
+) -> Option<Vec<(String, String)>> {
+    crate::state::with_engine_in(st, |ctx| call_items_ctx(f, query, ctx))
 }
 
 /// 同 `call_items`，但用**已有**的 `ctx`（在 JS 调用树内必须走这条：
@@ -1214,12 +1226,12 @@ fn call_items_ctx(f: &JsValue, query: &str, ctx: &mut Context) -> Option<Vec<(St
 }
 
 /// 收起 `call_string` 的 width 变体（`footer({width})` / `status({width})`）
-fn call_string_w(f: &JsValue, width: u16) -> Option<String> {
+fn call_string_w(st: &crate::host::HostState, f: &JsValue, width: u16) -> Option<String> {
     use boa_engine::object::builtins::JsFunction;
     use boa_engine::object::ObjectInitializer;
     use boa_engine::property::Attribute;
     let func = f.as_callable().and_then(JsFunction::from_object)?;
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let arg = ObjectInitializer::new(engine)
             .property(JsString::from("width"), width, Attribute::all())
             .build();
@@ -1230,12 +1242,16 @@ fn call_string_w(f: &JsValue, width: u16) -> Option<String> {
 }
 
 /// 同上（`header({width})` → spans）
-fn call_spans_w(f: &JsValue, width: u16) -> Option<Vec<crate::types::TextSpan>> {
+fn call_spans_w(
+    st: &crate::host::HostState,
+    f: &JsValue,
+    width: u16,
+) -> Option<Vec<crate::types::TextSpan>> {
     use boa_engine::object::builtins::JsFunction;
     use boa_engine::object::ObjectInitializer;
     use boa_engine::property::Attribute;
     let func = f.as_callable().and_then(JsFunction::from_object)?;
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let arg = ObjectInitializer::new(engine)
             .property(JsString::from("width"), width, Attribute::all())
             .build();
@@ -1293,19 +1309,9 @@ fn spans_from_value(out: &JsValue, ctx: &mut Context) -> Option<Vec<crate::types
     }
 }
 
-#[allow(dead_code)]
-fn call_string(f: &JsValue) -> Option<String> {
-    use boa_engine::object::builtins::JsFunction;
-    let func = f.as_callable().and_then(JsFunction::from_object)?;
-    crate::state::with_engine(|engine| {
-        func.call(&JsValue::undefined(), &[], engine)
-            .ok()
-            .and_then(|v| v.as_string().map(|s| s.to_std_string_escaped()))
-    })
-}
-
 /// 窗口化地生成行（`select` 与 `panel` 共用）。
 fn list_rows(
+    st: &crate::host::HostState,
     dlg: &NativeDialog,
     items: &[(String, String)],
     sel: &SelectState,
@@ -1333,7 +1339,7 @@ fn list_rows(
         let mut spans = dlg
             .render
             .as_ref()
-            .and_then(|f| rich_row(f, label, value, is_cursor, is_picked, inner_w))
+            .and_then(|f| rich_row(st, f, label, value, is_cursor, is_picked, inner_w))
             .unwrap_or_default();
         if spans.is_empty() {
             let marker = if is_cursor { "▸ " } else { "  " };
@@ -1377,6 +1383,7 @@ fn list_rows(
 /// 接受：字符串 / `[{text, style}]` / 纯字符串数组。
 /// 回调抛错或返回空 ⇒ `None`（渲染退回默认行，不把整帧画成错误行）。
 fn rich_row(
+    st: &crate::host::HostState,
     f: &JsValue,
     label: &str,
     value: &str,
@@ -1390,7 +1397,7 @@ fn rich_row(
     use boa_engine::JsString as JsStr;
 
     let func = f.as_callable().and_then(JsFunction::from_object)?;
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let arg = ObjectInitializer::new(engine)
             .property(JsStr::from("label"), JsStr::from(label), Attribute::all())
             .property(JsStr::from("value"), JsStr::from(value), Attribute::all())
@@ -1449,22 +1456,33 @@ fn rich_row(
     })
 }
 
-/// 调回调：字符串参数（prompt/confirm）
-pub fn call_dialog_callback(cb: &JsValue, arg: &str) -> Result<(), String> {
-    call_with(cb, vec![JsValue::from(JsString::from(arg))])
+/// 显式会话版本：调回调：字符串参数（prompt/confirm）。
+pub fn call_dialog_callback_in(
+    st: &crate::host::HostState,
+    cb: &JsValue,
+    arg: &str,
+) -> Result<(), String> {
+    call_with_in(st, cb, vec![JsValue::from(JsString::from(arg))])
 }
 
-/// 调回调：数组参数（列表弹窗，单选取值也按数组交回，插件侧保持一致）。
-///
-/// ⚠ 造数组与调用必须在**同一次 `with_engine`** 里完成 —— 分成两层会撞上
-/// "engine used again while already borrowed"（实测踩过）。
-pub fn call_dialog_callback_values(cb: &JsValue, values: &[String]) -> Result<(), String> {
+/// 调回调：字符串参数（prompt/confirm）
+#[cfg(test)]
+pub fn call_dialog_callback(cb: &JsValue, arg: &str) -> Result<(), String> {
+    crate::host::with_host_ref_or_init(|h| call_dialog_callback_in(h.state(), cb, arg))
+}
+
+/// 显式会话版本：调回调：数组参数（列表弹窗）。
+pub fn call_dialog_callback_values_in(
+    st: &crate::host::HostState,
+    cb: &JsValue,
+    values: &[String],
+) -> Result<(), String> {
     use boa_engine::object::builtins::{JsArray, JsFunction};
     let Some(func) = cb.as_callable().and_then(JsFunction::from_object) else {
         return Ok(());
     };
     let vals: Vec<String> = values.to_vec();
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let arr = JsArray::new(engine).map_err(|e| format!("dialog: 造数组失败: {e}"))?;
         for v in vals {
             let _ = arr.push(JsValue::from(JsString::from(v)), engine);
@@ -1476,12 +1494,25 @@ pub fn call_dialog_callback_values(cb: &JsValue, values: &[String]) -> Result<()
     })
 }
 
-fn call_with(cb: &JsValue, args: Vec<JsValue>) -> Result<(), String> {
+/// 调回调：数组参数（列表弹窗，单选取值也按数组交回，插件侧保持一致）。
+///
+/// ⚠ 造数组与调用必须在**同一次 `with_engine`** 里完成 —— 分成两层会撞上
+/// "engine used again while already borrowed"（实测踩过）。
+#[cfg(test)]
+pub fn call_dialog_callback_values(cb: &JsValue, values: &[String]) -> Result<(), String> {
+    crate::host::with_host_ref_or_init(|h| call_dialog_callback_values_in(h.state(), cb, values))
+}
+
+fn call_with_in(
+    st: &crate::host::HostState,
+    cb: &JsValue,
+    args: Vec<JsValue>,
+) -> Result<(), String> {
     use boa_engine::object::builtins::JsFunction;
     let Some(func) = cb.as_callable().and_then(JsFunction::from_object) else {
         return Ok(());
     };
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let undefined = JsValue::undefined();
         func.call(&undefined, &args, engine)
             .map(|_| ())

@@ -48,7 +48,7 @@ async fn plugin_command_in_palette() -> anyhow::Result<()> {
             (
                 Some("pal-hello<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), "from-palette");
                 }),

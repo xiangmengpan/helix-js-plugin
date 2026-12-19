@@ -45,6 +45,7 @@ use helix_core::{
 };
 
 use crate::{
+    annotations::store::{AnnotationData, AnnotationStore, InlayHintKind},
     editor::Config,
     events::{DocumentDidChange, SelectionDidChange},
     expansion,
@@ -187,6 +188,8 @@ pub struct Document {
     /// Changes applied since the last doc-change event was triggered (old coords, new coords);
     /// taken and cleared when the event fires.
     pub(crate) pending_doc_changes: Vec<((usize, usize), (usize, usize))>,
+    /// 编辑导致的 DAP 断点行号重映射待处理队列（原 breakpoint_remap thread_local）。
+    pub(crate) pending_breakpoint_edits: Vec<crate::breakpoint_remap::PendingEdit>,
 
     /// Inlay hints annotations for the document, by view.
     ///
@@ -264,7 +267,9 @@ pub struct Document {
 
     /// Annotations for LSP document color swatches
     pub color_swatches: Option<DocumentColorSwatches>,
-    /// 插件装饰(所有 view 共享);坐标 = char 索引,不随事务重映射
+    /// 统一锚定注解存储（稳定 ID + revision + 事务自动重映射）。
+    annotations: AnnotationStore,
+    /// 插件装饰兼容投影（由 `annotations` 重建；所有 view 共享）。
     pub plugin_decorations: PluginDecorations,
     /// Cached LSP document links for navigation (e.g. goto_file).
     pub document_links: Vec<DocumentLink>,
@@ -785,6 +790,7 @@ impl Document {
             lsp_fold_ranges: Vec::new(),
             fold_candidate_cache: std::cell::RefCell::new(None),
             pending_doc_changes: Vec::new(),
+            pending_breakpoint_edits: Vec::new(),
             path: None,
             relative_path: OnceCell::new(),
             workspace_root: OnceCell::new(),
@@ -821,6 +827,7 @@ impl Document {
             document_highlights: HashMap::new(),
             code_action_hints: HashSet::new(),
             color_swatches: None,
+            annotations: AnnotationStore::default(),
             plugin_decorations: PluginDecorations::default(),
             document_links: Vec::new(),
             color_swatch_controller: TaskController::new(),
@@ -1494,7 +1501,7 @@ impl Document {
     pub fn remove_view(&mut self, view_id: ViewId) {
         self.selections.remove(&view_id);
         self.view_data.remove(&view_id);
-        self.inlay_hints.remove(&view_id);
+        self.clear_inlay_hints_for_view(view_id);
         self.jump_labels.remove(&view_id);
         self.document_highlights.remove(&view_id);
         self.document_highlight_controllers.remove(&view_id);
@@ -1595,72 +1602,7 @@ impl Document {
             diff_handle.update_document(self.text.clone(), false);
         }
 
-        // map diagnostics over changes too
-        changes.update_positions(self.diagnostics.iter_mut().map(|diagnostic| {
-            let assoc = if diagnostic.starts_at_word {
-                Assoc::BeforeWord
-            } else {
-                Assoc::After
-            };
-            (&mut diagnostic.range.start, assoc)
-        }));
-        changes.update_positions(self.diagnostics.iter_mut().filter_map(|diagnostic| {
-            if diagnostic.zero_width {
-                // for zero width diagnostics treat the diagnostic as a point
-                // rather than a range
-                return None;
-            }
-            let assoc = if diagnostic.ends_at_word {
-                Assoc::AfterWord
-            } else {
-                Assoc::Before
-            };
-            Some((&mut diagnostic.range.end, assoc))
-        }));
-        self.diagnostics.retain_mut(|diagnostic| {
-            if diagnostic.zero_width {
-                diagnostic.range.end = diagnostic.range.start
-            } else if diagnostic.range.start >= diagnostic.range.end {
-                return false;
-            }
-            diagnostic.line = self.text.char_to_line(diagnostic.range.start);
-            true
-        });
-
-        self.diagnostics.sort_by_key(|diagnostic| {
-            (
-                diagnostic.range,
-                diagnostic.severity,
-                diagnostic.provider.clone(),
-            )
-        });
-
-        // Update the inlay hint annotations' positions, helping ensure they are displayed in the proper place
-        let apply_inlay_hint_changes = |annotations: &mut Vec<InlineAnnotation>| {
-            changes.update_positions(
-                annotations
-                    .iter_mut()
-                    .map(|annotation| (&mut annotation.char_idx, Assoc::After)),
-            );
-        };
-
         self.inlay_hints_oudated = true;
-        for text_annotation in self.inlay_hints.values_mut() {
-            let DocumentInlayHints {
-                id: _,
-                type_inlay_hints,
-                parameter_inlay_hints,
-                other_inlay_hints,
-                padding_before_inlay_hints,
-                padding_after_inlay_hints,
-            } = text_annotation;
-
-            apply_inlay_hint_changes(padding_before_inlay_hints);
-            apply_inlay_hint_changes(type_inlay_hints);
-            apply_inlay_hint_changes(parameter_inlay_hints);
-            apply_inlay_hint_changes(other_inlay_hints);
-            apply_inlay_hint_changes(padding_after_inlay_hints);
-        }
 
         for highlights in self.document_highlights.values_mut() {
             let text_len = self.text.len_chars();
@@ -1683,6 +1625,8 @@ impl Document {
             }
             highlights.ranges = updated;
         }
+
+        self.remap_annotations(changes);
 
         helix_event::dispatch(DocumentDidChange {
             doc: self,
@@ -1728,12 +1672,6 @@ impl Document {
         }
 
         let success = self.apply_impl(transaction, view_id, emit_lsp_notification);
-
-        if success && !transaction.changes().is_empty() {
-            // 折叠跟着文本走：两端按 changeset 映射并对齐回行首，被删空的折叠丢弃。
-            self.folds
-                .adjust(transaction.changes(), self.text.slice(..));
-        }
 
         if !transaction.changes().is_empty() {
             // Compose this transaction with the previous one
@@ -2202,6 +2140,224 @@ impl Document {
         &self.text
     }
 
+    /// Unified annotation store (stable IDs + revision + remapping).
+    pub fn annotations(&self) -> &AnnotationStore {
+        &self.annotations
+    }
+
+    pub fn annotation_revision(&self) -> u64 {
+        self.annotations.revision()
+    }
+
+    fn rebuild_plugin_decorations(&mut self) {
+        let mut virtual_text = Vec::new();
+        let mut highlights = Vec::new();
+        for annotation in self.annotations.iter() {
+            match (&annotation.anchor, &annotation.data) {
+                (
+                    crate::annotations::store::AnnotationAnchor::Point(char_idx),
+                    AnnotationData::VirtualText { text, style },
+                ) => virtual_text.push(PluginInlineAnnotation {
+                    char_idx: *char_idx,
+                    text: text.clone().into(),
+                    style: style.clone(),
+                }),
+                (
+                    crate::annotations::store::AnnotationAnchor::Range { start, end },
+                    AnnotationData::Highlight { style },
+                ) => highlights.push(PluginHighlight {
+                    start: *start,
+                    end: *end,
+                    style: style.clone(),
+                }),
+                _ => {}
+            }
+        }
+        virtual_text.sort_unstable_by_key(|a| a.char_idx);
+        highlights.sort_unstable_by_key(|h| h.start);
+        self.plugin_decorations = PluginDecorations {
+            virtual_text,
+            highlights,
+        };
+    }
+
+    fn rebuild_diagnostics(&mut self) {
+        let mut diagnostics: Vec<Diagnostic> = self
+            .annotations
+            .iter()
+            .filter_map(|annotation| match (&annotation.anchor, &annotation.data) {
+                (
+                    crate::annotations::store::AnnotationAnchor::DiagnosticRange {
+                        start, end, ..
+                    },
+                    AnnotationData::Diagnostic { diagnostic },
+                ) => {
+                    let mut diagnostic = diagnostic.clone();
+                    diagnostic.range = helix_core::diagnostic::Range {
+                        start: *start,
+                        end: *end,
+                    };
+                    diagnostic.line = self.text.char_to_line(*start);
+                    Some(diagnostic)
+                }
+                _ => None,
+            })
+            .collect();
+        diagnostics.sort_by_key(|diagnostic| {
+            (
+                diagnostic.range,
+                diagnostic.severity,
+                diagnostic.provider.clone(),
+            )
+        });
+        self.diagnostics = diagnostics;
+    }
+
+    fn rebuild_inlay_hints(&mut self) {
+        let mut map: HashMap<ViewId, DocumentInlayHints> = HashMap::new();
+        for annotation in self.annotations.iter() {
+            if let AnnotationData::InlayHintsMarker {
+                view_id,
+                first_line,
+                last_line,
+            } = &annotation.data
+            {
+                let view = ViewId::from_u64(*view_id);
+                map.insert(
+                    view,
+                    DocumentInlayHints::empty_with_id(DocumentInlayHintsId {
+                        first_line: *first_line,
+                        last_line: *last_line,
+                    }),
+                );
+            }
+        }
+        for annotation in self.annotations.iter() {
+            let (
+                crate::annotations::store::AnnotationAnchor::Point(char_idx),
+                AnnotationData::InlayHint {
+                    view_id,
+                    kind,
+                    text,
+                },
+            ) = (&annotation.anchor, &annotation.data)
+            else {
+                continue;
+            };
+            let Some(hints) = map.get_mut(&ViewId::from_u64(*view_id)) else {
+                continue;
+            };
+            let annotation = InlineAnnotation::new(*char_idx, text.clone());
+            match kind {
+                InlayHintKind::Type => hints.type_inlay_hints.push(annotation),
+                InlayHintKind::Parameter => hints.parameter_inlay_hints.push(annotation),
+                InlayHintKind::Other => hints.other_inlay_hints.push(annotation),
+                InlayHintKind::PaddingBefore => hints.padding_before_inlay_hints.push(annotation),
+                InlayHintKind::PaddingAfter => hints.padding_after_inlay_hints.push(annotation),
+            }
+        }
+        self.inlay_hints = map;
+    }
+
+    fn clear_inlay_hints_for_view(&mut self, view_id: ViewId) {
+        let raw = view_id.as_u64();
+        self.annotations
+            .retain(|annotation| match &annotation.data {
+                AnnotationData::InlayHintsMarker { view_id, .. }
+                | AnnotationData::InlayHint { view_id, .. } => *view_id != raw,
+                _ => true,
+            });
+        self.inlay_hints.remove(&view_id);
+    }
+
+    fn rebuild_folds(&mut self) {
+        let folds: Vec<crate::fold::Fold> = self
+            .annotations
+            .iter()
+            .filter_map(|annotation| match (&annotation.anchor, &annotation.data) {
+                (
+                    crate::annotations::store::AnnotationAnchor::FoldRange { start, end },
+                    AnnotationData::Fold,
+                ) => crate::fold::Fold::new(*start, *end),
+                _ => None,
+            })
+            .collect();
+        self.folds = crate::fold::Folds::from_sorted(folds);
+    }
+
+    fn sync_fold_annotations(&mut self) {
+        self.annotations
+            .retain(|annotation| !matches!(annotation.data, AnnotationData::Fold));
+        for fold in self.folds.all() {
+            self.annotations.insert_fold(*fold);
+        }
+    }
+
+    /// Add a fold and mirror it into the unified annotation store.
+    pub fn add_fold(&mut self, fold: crate::fold::Fold) {
+        self.folds.add(fold);
+        self.sync_fold_annotations();
+    }
+
+    /// Remove the fold covering `char_idx`, returning whether one was removed.
+    pub fn remove_fold_at(&mut self, char_idx: usize) -> bool {
+        let removed = self.folds.remove_at(char_idx);
+        if removed {
+            self.sync_fold_annotations();
+        }
+        removed
+    }
+
+    /// Clear all folds from the projection and unified annotation store.
+    pub fn clear_folds(&mut self) {
+        self.folds.clear();
+        self.sync_fold_annotations();
+    }
+
+    fn remap_annotations(&mut self, changes: &ChangeSet) {
+        if self
+            .annotations
+            .remap_with_text(changes, self.text.slice(..))
+        {
+            self.rebuild_plugin_decorations();
+            self.rebuild_diagnostics();
+            self.rebuild_inlay_hints();
+            self.rebuild_folds();
+        }
+    }
+
+    /// Clear plugin virtual text/highlight annotations and update the legacy projection.
+    pub fn clear_plugin_decorations(&mut self) {
+        self.annotations.retain(|annotation| {
+            !matches!(
+                annotation.data,
+                AnnotationData::VirtualText { .. } | AnnotationData::Highlight { .. }
+            )
+        });
+        self.rebuild_plugin_decorations();
+    }
+
+    /// Replace all plugin virtual text/highlight annotations in the store.
+    pub fn set_plugin_decorations(
+        &mut self,
+        virtual_text: Vec<PluginInlineAnnotation>,
+        highlights: Vec<PluginHighlight>,
+    ) {
+        self.clear_plugin_decorations();
+        for annotation in virtual_text {
+            self.annotations.insert_virtual_text(
+                annotation.char_idx,
+                annotation.text.to_string(),
+                annotation.style,
+            );
+        }
+        for highlight in highlights {
+            self.annotations
+                .insert_highlight(highlight.start, highlight.end, highlight.style);
+        }
+        self.rebuild_plugin_decorations();
+    }
+
     #[inline]
     pub fn selection(&self, view_id: ViewId) -> &Selection {
         &self.selections[&view_id]
@@ -2389,40 +2545,37 @@ impl Document {
         unchanged_sources: &[String],
         provider: Option<&DiagnosticProvider>,
     ) {
-        if unchanged_sources.is_empty() {
-            if let Some(provider) = provider {
-                self.diagnostics
-                    .retain(|diagnostic| &diagnostic.provider != provider);
-            } else {
-                self.diagnostics.clear();
-            }
-        } else {
-            self.diagnostics.retain(|d| {
-                if provider.is_some_and(|provider| provider != &d.provider) {
-                    return true;
+        self.annotations
+            .retain(|annotation| match &annotation.data {
+                AnnotationData::Diagnostic { diagnostic: d } => {
+                    if unchanged_sources.is_empty() {
+                        provider.is_some_and(|provider| &d.provider != provider)
+                    } else if provider.is_some_and(|provider| provider != &d.provider) {
+                        true
+                    } else if let Some(source) = &d.source {
+                        unchanged_sources.contains(source)
+                    } else {
+                        false
+                    }
                 }
-
-                if let Some(source) = &d.source {
-                    unchanged_sources.contains(source)
-                } else {
-                    false
-                }
+                _ => true,
             });
+        for diagnostic in diagnostics {
+            self.annotations.insert_diagnostic(diagnostic);
         }
-        self.diagnostics.extend(diagnostics);
-        self.diagnostics.sort_by_key(|diagnostic| {
-            (
-                diagnostic.range,
-                diagnostic.severity,
-                diagnostic.provider.clone(),
-            )
-        });
+        self.rebuild_diagnostics();
     }
 
     /// clears diagnostics for a given language server id if set, otherwise all diagnostics are cleared
     pub fn clear_diagnostics_for_language_server(&mut self, id: LanguageServerId) {
-        self.diagnostics
-            .retain(|d| d.provider.language_server_id() != Some(id));
+        self.annotations
+            .retain(|annotation| match &annotation.data {
+                AnnotationData::Diagnostic { diagnostic } => {
+                    diagnostic.provider.language_server_id() != Some(id)
+                }
+                _ => true,
+            });
+        self.rebuild_diagnostics();
     }
 
     /// Get the document's auto pairs. If the document has a recognized
@@ -2539,7 +2692,36 @@ impl Document {
 
     /// Set the inlay hints for this document and `view_id`.
     pub fn set_inlay_hints(&mut self, view_id: ViewId, inlay_hints: DocumentInlayHints) {
-        self.inlay_hints.insert(view_id, inlay_hints);
+        self.clear_inlay_hints_for_view(view_id);
+        let raw = view_id.as_u64();
+        self.annotations.insert_inlay_hints_marker(
+            raw,
+            inlay_hints.id.first_line,
+            inlay_hints.id.last_line,
+        );
+        for (kind, annotations) in [
+            (InlayHintKind::Type, &inlay_hints.type_inlay_hints),
+            (InlayHintKind::Parameter, &inlay_hints.parameter_inlay_hints),
+            (InlayHintKind::Other, &inlay_hints.other_inlay_hints),
+            (
+                InlayHintKind::PaddingBefore,
+                &inlay_hints.padding_before_inlay_hints,
+            ),
+            (
+                InlayHintKind::PaddingAfter,
+                &inlay_hints.padding_after_inlay_hints,
+            ),
+        ] {
+            for annotation in annotations {
+                self.annotations.insert_inlay_hint_point(
+                    raw,
+                    kind,
+                    annotation.char_idx,
+                    annotation.text.to_string(),
+                );
+            }
+        }
+        self.rebuild_inlay_hints();
     }
 
     pub fn set_jump_labels(&mut self, view_id: ViewId, labels: Vec<Overlay>) {
@@ -2613,6 +2795,12 @@ impl Document {
     /// Completely removes all the inlay hints saved for the document, dropping them to free memory
     /// (since it often means inlay hints have been fully deactivated).
     pub fn reset_all_inlay_hints(&mut self) {
+        self.annotations.retain(|annotation| {
+            !matches!(
+                annotation.data,
+                AnnotationData::InlayHintsMarker { .. } | AnnotationData::InlayHint { .. }
+            )
+        });
         self.inlay_hints = Default::default();
     }
 
@@ -2693,6 +2881,181 @@ mod test {
         );
         doc.apply_temporary(&preview, view);
         assert!(doc.take_pending_changes().is_empty());
+    }
+
+    #[test]
+    fn diagnostics_are_anchored_in_store_and_remap_on_edit() {
+        use helix_core::diagnostic::{DiagnosticProvider, Range as DiagRange};
+        let text = Rope::from("fn foo()\n");
+        let mut doc = Document::from(
+            text,
+            None,
+            Arc::new(ArcSwap::new(Arc::new(Config::default()))),
+            Arc::new(ArcSwap::from_pointee(syntax::Loader::default())),
+        );
+        let view = ViewId::default();
+        doc.set_selection(view, Selection::single(0, 0));
+        let provider = DiagnosticProvider::Linter { name: "t".into() };
+        let make = |range: DiagRange, zero_width: bool| Diagnostic {
+            range,
+            ends_at_word: !zero_width,
+            starts_at_word: !zero_width,
+            zero_width,
+            line: 0,
+            message: "m".into(),
+            severity: None,
+            code: None,
+            provider: provider.clone(),
+            tags: Vec::new(),
+            source: None,
+            data: None,
+        };
+        doc.replace_diagnostics(
+            [
+                make(DiagRange { start: 3, end: 6 }, false),
+                make(DiagRange { start: 3, end: 3 }, true),
+            ],
+            &[],
+            None,
+        );
+        assert_eq!(doc.diagnostics().len(), 2);
+        assert_eq!(doc.annotations().iter().count(), 2);
+
+        let txn = Transaction::change(doc.text(), std::iter::once((3, 3, Some("x".into()))));
+        assert!(doc.apply(&txn, view));
+        let diagnostics = doc.diagnostics();
+        assert_eq!(diagnostics.len(), 2);
+        assert!(diagnostics
+            .iter()
+            .any(|d| { !d.zero_width && d.range.start == 3 && d.range.end == 7 }));
+        assert!(diagnostics
+            .iter()
+            .any(|d| d.zero_width && d.range.start == 4 && d.range.end == 4));
+    }
+
+    #[test]
+    fn inlay_hints_are_anchored_in_store_and_remap_on_edit() {
+        let mut doc = Document::from(
+            Rope::from("fn foo()\n"),
+            None,
+            Arc::new(ArcSwap::new(Arc::new(Config::default()))),
+            Arc::new(ArcSwap::from_pointee(syntax::Loader::default())),
+        );
+        let view = ViewId::default();
+        doc.set_selection(view, Selection::single(0, 0));
+        let hints = DocumentInlayHints {
+            id: DocumentInlayHintsId {
+                first_line: 0,
+                last_line: 2,
+            },
+            type_inlay_hints: vec![InlineAnnotation::new(3, "T")],
+            parameter_inlay_hints: vec![InlineAnnotation::new(3, "P")],
+            other_inlay_hints: vec![InlineAnnotation::new(3, "O")],
+            padding_before_inlay_hints: vec![InlineAnnotation::new(3, " ")],
+            padding_after_inlay_hints: vec![InlineAnnotation::new(3, " ")],
+        };
+        doc.set_inlay_hints(view, hints);
+        assert_eq!(
+            doc.inlay_hints(view).unwrap().type_inlay_hints[0].char_idx,
+            3
+        );
+        assert_eq!(doc.inlay_hints(view).unwrap().id.first_line, 0);
+        let rev = doc.annotation_revision();
+
+        let txn = Transaction::change(doc.text(), std::iter::once((0, 0, Some("x".into()))));
+        assert!(doc.apply(&txn, view));
+        assert!(doc.annotation_revision() > rev);
+        let hints = doc.inlay_hints(view).unwrap();
+        assert_eq!(hints.type_inlay_hints[0].char_idx, 4);
+        assert_eq!(hints.parameter_inlay_hints[0].char_idx, 4);
+        assert_eq!(hints.other_inlay_hints[0].char_idx, 4);
+        assert_eq!(hints.padding_before_inlay_hints[0].char_idx, 4);
+        assert_eq!(hints.padding_after_inlay_hints[0].char_idx, 4);
+        assert_eq!(hints.id.first_line, 0);
+        assert_eq!(hints.id.last_line, 2);
+
+        doc.reset_all_inlay_hints();
+        assert!(doc.inlay_hints(view).is_none());
+        assert!(
+            !doc.annotations()
+                .iter()
+                .any(|a| matches!(a.data, AnnotationData::InlayHint { .. })),
+            "reset removes inlay hints from the unified store"
+        );
+    }
+
+    #[test]
+    fn multi_view_annotations_and_folds_remap_together() {
+        use crate::fold::Fold;
+        let mut doc = Document::from(
+            Rope::from("aaa\nbbb\nccc\n"),
+            None,
+            Arc::new(ArcSwap::new(Arc::new(Config::default()))),
+            Arc::new(ArcSwap::from_pointee(syntax::Loader::default())),
+        );
+        let v1 = ViewId::from_u64(1);
+        let v2 = ViewId::from_u64(2);
+        doc.set_selection(v1, Selection::single(0, 0));
+        doc.set_selection(v2, Selection::single(2, 2));
+        doc.set_inlay_hints(
+            v1,
+            DocumentInlayHints {
+                id: DocumentInlayHintsId {
+                    first_line: 0,
+                    last_line: 2,
+                },
+                type_inlay_hints: vec![InlineAnnotation::new(1, "V1")],
+                ..DocumentInlayHints::empty_with_id(DocumentInlayHintsId {
+                    first_line: 0,
+                    last_line: 2,
+                })
+            },
+        );
+        doc.set_inlay_hints(
+            v2,
+            DocumentInlayHints {
+                id: DocumentInlayHintsId {
+                    first_line: 0,
+                    last_line: 2,
+                },
+                parameter_inlay_hints: vec![InlineAnnotation::new(2, "V2")],
+                ..DocumentInlayHints::empty_with_id(DocumentInlayHintsId {
+                    first_line: 0,
+                    last_line: 2,
+                })
+            },
+        );
+        doc.add_fold(Fold::new(0, 8).unwrap());
+        let fold_id = doc
+            .annotations()
+            .iter()
+            .find(|a| matches!(a.data, AnnotationData::Fold))
+            .unwrap()
+            .id;
+
+        let txn = Transaction::change(doc.text(), std::iter::once((0, 0, Some("x".into()))));
+        assert!(doc.apply(&txn, v1));
+
+        // Shared folds follow the edit once for all views, preserving their stable ID.
+        assert_eq!(doc.folds.all(), &[Fold::new(0, 9).unwrap()]);
+        assert_eq!(
+            doc.annotations()
+                .iter()
+                .find(|a| matches!(a.data, AnnotationData::Fold))
+                .unwrap()
+                .id,
+            fold_id
+        );
+        // Each view's inlay hints are stored under the same document store and remapped.
+        assert_eq!(doc.inlay_hints(v1).unwrap().type_inlay_hints[0].char_idx, 2);
+        assert_eq!(
+            doc.inlay_hints(v2).unwrap().parameter_inlay_hints[0].char_idx,
+            3
+        );
+        // View offsets/selections remain per-view data.
+        assert_ne!(doc.selection(v1).primary(), doc.selection(v2).primary());
+        assert_eq!(doc.inlay_hints(v1).unwrap().id.last_line, 2);
+        assert_eq!(doc.inlay_hints(v2).unwrap().id.last_line, 2);
     }
 
     #[test]

@@ -34,14 +34,14 @@ async fn plugin_lsp_no_server_resolves_null() -> anyhow::Result<()> {
                 Some(":lsp-hover<ret>"),
                 Some(&|app| {
                     // 无 server → resolve null → async 续体 echo
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "hover:null");
                 }),
             ),
             (
                 Some(":lsp-syms<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "syms:null");
                 }),
             ),
@@ -91,28 +91,28 @@ async fn plugin_lsp_enhance_no_server_resolves_null() -> anyhow::Result<()> {
             (
                 Some(":lsp-fmt<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "fmt:null");
                 }),
             ),
             (
                 Some(":lsp-ren<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "ren:null");
                 }),
             ),
             (
                 Some(":lsp-ca<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "ca:null");
                 }),
             ),
             (
                 Some(":lsp-exec<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "exec:null");
                 }),
             ),
@@ -153,7 +153,7 @@ async fn plugin_open_file_with_position() -> anyhow::Result<()> {
             (
                 Some(":jump10<ret>"),
                 Some(&|app| {
-                    let (view, doc) = current_ref!(app.editor);
+                    let (view, doc) = current_ref!(app.session.editor);
                     let pos = doc
                         .selection(view.id)
                         .primary()

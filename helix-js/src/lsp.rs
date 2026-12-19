@@ -50,11 +50,10 @@ pub fn take_lsp_requests(st: &HostState) -> Vec<LspRequest> {
     }
 }
 
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn take_lsp_requests_current() -> Vec<LspRequest> {
-    crate::host::with_host_ref_or_init(|h| {
-        let q = &h.lsp_requests;
-        std::mem::take(&mut *q.borrow_mut())
-    })
+    crate::host::with_host_ref_or_init(|h| take_lsp_requests(h.state()))
 }
 
 /// 通用入口：解析可选位置对象与各方法专属参数 → 入队 → 注册 Promise
@@ -103,22 +102,19 @@ fn enqueue_lsp_request(
         _ => None,
     };
     let (promise, resolving) = JsPromise::new_pending(context);
-    let id = crate::state::next_async_id();
-    crate::state::with_lsp_promises(crate::host::host_state(context), |m| {
-        m.insert(id, resolving)
-    });
+    let st = crate::host::host_state(context);
+    let id = crate::state::next_async_id_in(st);
+    crate::state::with_lsp_promises(st, |m| m.insert(id, resolving));
     // 注册期绑定属主:响应兑现时跑的是发起者注册的 .then/.catch
-    crate::permissions::bind_callback(crate::permissions::CbKey::lsp_promise(id));
-    crate::host::with_host_ref_or_init(|h| {
-        let q = &h.lsp_requests;
-        {
-            q.borrow_mut().push(LspRequest {
-                id,
-                method,
-                pos,
-                params,
-            })
-        }
+    crate::permissions::bind_callback(
+        crate::host::host_state(context),
+        crate::permissions::CbKey::lsp_promise(id),
+    );
+    st.lsp_requests.borrow_mut().push(LspRequest {
+        id,
+        method,
+        pos,
+        params,
     });
     Ok(promise.into())
 }
@@ -316,7 +312,8 @@ pub(crate) fn js_lsp_register_server(
     };
 
     let st = crate::host::host_state(ctx);
-    let owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
+    let owner = crate::permissions::current_owner(crate::host::host_state(ctx))
+        .or_else(|| crate::permissions::current_declared(crate::host::host_state(ctx)));
     {
         let mut servers = st.runtime_servers.borrow_mut();
         servers.retain(|s| s.name != name);
@@ -399,32 +396,44 @@ pub enum LspApply {
     ExecuteAction(serde_json::Value),
 }
 
+/// 显式会话版本：克隆 LSP 响应通道发送端。
+pub fn lsp_result_tx_in(st: &HostState) -> WakeSender<LspResult> {
+    st.lsp_results
+        .borrow()
+        .clone()
+        .expect("LSP_RESULTS initialized")
+}
+
 /// 克隆 LSP 响应通道发送端（helix-term tokio 任务发结果用）
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn lsp_result_tx() -> WakeSender<LspResult> {
-    crate::init();
-    crate::state::with_lsp_results(|t| t.clone().expect("LSP_RESULTS initialized"))
+    crate::host::with_host_ref_or_init(|h| lsp_result_tx_in(h.state()))
+}
+
+/// 显式会话版本：取走全部待处理 LSP 响应。
+pub fn drain_lsp_results_in(st: &HostState) -> Vec<LspResult> {
+    let mut out = Vec::new();
+    if let Some(rx) = st.lsp_results_rx.borrow_mut().as_mut() {
+        while let Ok(e) = rx.try_recv() {
+            out.push(e);
+        }
+    }
+    out
 }
 
 /// 取走全部待处理 LSP 响应（主线程泵循环每帧调用）
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn drain_lsp_results() -> Vec<LspResult> {
-    crate::init();
-    let mut out = Vec::new();
-    crate::state::with_lsp_results_rx(|r| {
-        if let Some(rx) = r.as_mut() {
-            while let Ok(e) = rx.try_recv() {
-                out.push(e);
-            }
-        }
-    });
-    out
+    crate::host::with_host_ref_or_init(|h| drain_lsp_results_in(h.state()))
 }
 
 /// 按 id 兑现 LSP promise：Ok(Some(json)) → JSON.parse 后 resolve；Ok(None) → resolve null；
 /// Err(e) → reject Error（e.message 可读）。幂等：未知/已兑现 id → no-op。
 pub fn resolve_lsp(st: &HostState, id: u64, result: Result<Option<String>, String>) -> Result<()> {
-    crate::init();
-    crate::permissions::with_callback_owner(&crate::permissions::CbKey::lsp_promise(id), || {
-        crate::state::with_engine(|engine| {
+    crate::permissions::with_callback_owner(st, &crate::permissions::CbKey::lsp_promise(id), || {
+        crate::state::with_engine_in(st, |engine| {
             let resolving = crate::state::with_lsp_promises(st, |m| m.remove(&id));
             let Some(resolving) = resolving else {
                 return Ok(());

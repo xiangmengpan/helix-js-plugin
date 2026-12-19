@@ -88,6 +88,14 @@ impl Context<'_> {
         self.js.as_deref_mut().map(f)
     }
 
+    /// 本会话的宿主态句柄：优先 `cx.js`，否则读 `Editor` 上的会话扩展槽。
+    pub(crate) fn session_state(&self) -> Option<std::rc::Rc<helix_js::host::HostState>> {
+        self.js
+            .as_deref()
+            .map(|h| h.state_rc().clone())
+            .or_else(|| crate::session_host::get(self.editor))
+    }
+
     // ── D-2 的泵包装:有宿主走宿主(`&mut JsHost`),无宿主退回 legacy 隐式解析 ──
     //
     // 为什么包一层而不是在每个调用点写 match:调用点有近百个(ui/plugin_panel.rs
@@ -102,12 +110,9 @@ impl Context<'_> {
         height: u16,
         focus: Option<&str>,
     ) -> anyhow::Result<helix_js::Content> {
-        match self.with_js(|h| h.render_component(id, width, height, focus)) {
-            Some(r) => r,
-            None => {
-                let st = helix_js::host::state_handle_or_init();
-                helix_js::render_component(&st, id, width, height, focus)
-            }
+        match self.session_state() {
+            Some(st) => helix_js::render_component(&st, id, width, height, focus),
+            None => Err(anyhow::anyhow!("no JS host in session")),
         }
     }
 
@@ -120,12 +125,9 @@ impl Context<'_> {
         focus: Option<&str>,
         sig: &str,
     ) -> anyhow::Result<helix_js::Content> {
-        match self.with_js(|h| h.render_component_cached(id, width, height, focus, sig)) {
-            Some(r) => r,
-            None => {
-                let st = helix_js::host::state_handle_or_init();
-                helix_js::render_component_cached(&st, id, width, height, focus, sig)
-            }
+        match self.session_state() {
+            Some(st) => helix_js::render_component_cached(&st, id, width, height, focus, sig),
+            None => Err(anyhow::anyhow!("no JS host in session")),
         }
     }
 
@@ -137,12 +139,9 @@ impl Context<'_> {
         height: u16,
         focus: Option<&str>,
     ) -> anyhow::Result<helix_js::Content> {
-        match self.with_js(|h| h.render_popup(id, width, height, focus)) {
-            Some(r) => r,
-            None => {
-                let st = helix_js::host::state_handle_or_init();
-                helix_js::render_popup(&st, id, width, height, focus)
-            }
+        match self.session_state() {
+            Some(st) => helix_js::render_popup(&st, id, width, height, focus),
+            None => Err(anyhow::anyhow!("no JS host in session")),
         }
     }
 
@@ -150,24 +149,14 @@ impl Context<'_> {
     /// `input` 节点是否有编辑状态；**必须**与 `js_dispatch_input_key` 用同一份宿主，
     /// 否则路由会判成"不是 input"（字符被当普通 onKey 丢掉，实测踩过）。
     pub fn js_input_has_state(&mut self, popup_id: u64, node_id: &str) -> bool {
-        match self.with_js(|h| helix_js::input_has_state_in(h.state(), popup_id, node_id)) {
-            Some(v) => v,
-            None => {
-                let st = helix_js::host::state_handle_or_init();
-                helix_js::input_has_state_in(&st, popup_id, node_id)
-            }
-        }
+        self.session_state()
+            .is_some_and(|st| helix_js::input_has_state_in(&st, popup_id, node_id))
     }
 
     /// 同上（多行判定：Enter/Up/Down 是编辑键还是 onKey）
     pub fn js_input_is_multiline(&mut self, popup_id: u64, node_id: &str) -> bool {
-        match self.with_js(|h| helix_js::input_is_multiline_in(h.state(), popup_id, node_id)) {
-            Some(v) => v,
-            None => {
-                let st = helix_js::host::state_handle_or_init();
-                helix_js::input_is_multiline_in(&st, popup_id, node_id)
-            }
-        }
+        self.session_state()
+            .is_some_and(|st| helix_js::input_is_multiline_in(&st, popup_id, node_id))
     }
 
     pub fn js_dispatch_input_key(
@@ -176,12 +165,9 @@ impl Context<'_> {
         node_id: &str,
         key: &str,
     ) -> anyhow::Result<()> {
-        match self.with_js(|h| h.dispatch_input_key(popup_id, node_id, key)) {
-            Some(r) => r,
-            None => {
-                let st = helix_js::host::state_handle_or_init();
-                helix_js::dispatch_input_key(&st, popup_id, node_id, key)
-            }
+        match self.session_state() {
+            Some(st) => helix_js::dispatch_input_key(&st, popup_id, node_id, key),
+            None => Ok(()),
         }
     }
 
@@ -192,12 +178,9 @@ impl Context<'_> {
         node_id: &str,
         text: &str,
     ) -> anyhow::Result<()> {
-        match self.with_js(|h| h.dispatch_input_paste(popup_id, node_id, text)) {
-            Some(r) => r,
-            None => {
-                let st = helix_js::host::state_handle_or_init();
-                helix_js::dispatch_input_paste(&st, popup_id, node_id, text)
-            }
+        match self.session_state() {
+            Some(st) => helix_js::dispatch_input_paste(&st, popup_id, node_id, text),
+            None => Ok(()),
         }
     }
 
@@ -208,12 +191,9 @@ impl Context<'_> {
         node_id: &str,
         key: Option<&str>,
     ) -> anyhow::Result<()> {
-        match self.with_js(|h| h.dispatch_node_event(view_id, node_id, key)) {
-            Some(r) => r,
-            None => {
-                let st = helix_js::host::state_handle_or_init();
-                helix_js::dispatch_node_event(&st, view_id, node_id, key)
-            }
+        match self.session_state() {
+            Some(st) => helix_js::dispatch_node_event(&st, view_id, node_id, key),
+            None => Ok(()),
         }
     }
 
@@ -224,24 +204,16 @@ impl Context<'_> {
         key: &helix_js::PluginKey,
         ctx: &helix_js::CommandContext,
     ) -> anyhow::Result<helix_js::PopupKeyResult> {
-        match self.with_js(|h| h.popup_key(id, key, ctx)) {
-            Some(r) => r,
-            None => {
-                let st = helix_js::host::state_handle_or_init();
-                helix_js::popup_key(&st, id, key, ctx)
-            }
+        match self.session_state() {
+            Some(st) => helix_js::popup_key(&st, id, key, ctx),
+            None => Ok(helix_js::PopupKeyResult::Ignored),
         }
     }
 
     /// 组件节点上的鼠标/输入事件;返回 true = 插件消费了它
     pub fn js_emit_component_event(&mut self, id: u64, kind: &str, x: u16, y: u16) -> bool {
-        match self.with_js(|h| h.emit_component_event(id, kind, x, y)) {
-            Some(r) => r,
-            None => {
-                let st = helix_js::host::state_handle_or_init();
-                helix_js::emit_component_event(&st, id, kind, x, y)
-            }
-        }
+        self.session_state()
+            .is_some_and(|st| helix_js::emit_component_event(&st, id, kind, x, y))
     }
 
     /// 终端按键钩子(`term-key`)
@@ -253,28 +225,21 @@ impl Context<'_> {
         ctrl: bool,
         alt: bool,
     ) -> Option<helix_js::TermKeyDecision> {
-        match self.with_js(|h| h.emit_term_key(pty_id, code, shift, ctrl, alt)) {
-            Some(r) => r,
-            None => {
-                let st = helix_js::host::state_handle_or_init();
-                helix_js::emit_term_key(&st, pty_id, code, shift, ctrl, alt)
-            }
-        }
+        self.session_state()
+            .and_then(|st| helix_js::emit_term_key(&st, pty_id, code, shift, ctrl, alt))
     }
 
     /// 终端显示模式通知(`term-mode-change`)
     pub fn js_emit_term_mode(&mut self, pty_id: u64, mode: &str) {
-        match self.with_js(|h| h.emit_term_mode(pty_id, mode)) {
-            Some(()) => {}
-            None => helix_js::emit_term_mode(pty_id, mode),
+        if let Some(st) = self.session_state() {
+            helix_js::emit_term_mode_in(&st, pty_id, mode);
         }
     }
 
     /// 终端尺寸通知(`term-resize`)
     pub fn js_emit_term_resize(&mut self, pty_id: u64, rows: u16, cols: u16) {
-        match self.with_js(|h| h.emit_term_resize(pty_id, rows, cols)) {
-            Some(()) => {}
-            None => helix_js::emit_term_resize(pty_id, rows, cols),
+        if let Some(st) = self.session_state() {
+            helix_js::emit_term_resize_in(&st, pty_id, rows, cols);
         }
     }
 
@@ -291,6 +256,36 @@ pub trait Component: Any + AnyComponent {
     /// Process input events, return true if handled.
     fn handle_event(&mut self, _event: &Event, _ctx: &mut Context) -> EventResult {
         EventResult::Ignored(None)
+    }
+
+    /// Process an event with the viewport this component was rendered in.
+    ///
+    /// Scene-aware dispatch passes the same geometry used for `render`, so
+    /// components can derive hit testing without caching layout state.
+    fn handle_event_in(&mut self, event: &Event, _area: Rect, cx: &mut Context) -> EventResult {
+        self.handle_event(event, cx)
+    }
+
+    /// Render an overlay layer and report the geometry it used, so event
+    /// dispatch can reuse the last painted frame without recomputing layout.
+    fn render_overlay(
+        &mut self,
+        area: Rect,
+        frame: &mut Surface,
+        cx: &mut Context,
+    ) -> Option<helix_view::scene::OverlayFrame> {
+        self.render(area, frame, cx);
+        None
+    }
+
+    fn handle_event_overlay(
+        &mut self,
+        event: &Event,
+        area: Rect,
+        _frame: Option<helix_view::scene::OverlayFrame>,
+        cx: &mut Context,
+    ) -> EventResult {
+        self.handle_event_in(event, area, cx)
     }
     // , args: ()
 
@@ -347,6 +342,16 @@ pub trait Component: Any + AnyComponent {
         false
     }
 
+    /// 组件对 Esc 键的显式语义声明（Scene/FocusPath 统一读取；实际处理仍由组件执行）。
+    fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+        helix_view::scene::EscBehavior::Default
+    }
+
+    /// 组件对 Tab 键的显式语义声明。
+    fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
+        helix_view::scene::TabBehavior::Default
+    }
+
     /// 内容协议视图（Phase A 影子层）。没实现 `Displayable` 的组件返回 `None`，
     /// 布局树会把它当作 `ContentKind::Custom`。
     fn as_displayable(&self) -> Option<&dyn crate::ui::displayable::Displayable> {
@@ -368,12 +373,27 @@ pub trait Component: Any + AnyComponent {
 /// compositor 渲染时在屏幕顶部画 1 行（未注册 → 树占满）。
 pub const TABBAR_ID: u64 = 0x7ABB_0001;
 
+fn overlay_meta(layer: &dyn Component) -> helix_view::scene::SceneOverlay {
+    helix_view::scene::SceneOverlay {
+        id: layer.id().map(str::to_string),
+        type_name: layer.type_name().to_string(),
+        scope: layer.key_scope(),
+        keep_pane_mode: layer.keep_pane_mode(),
+        esc: layer.esc_behavior(),
+        tab: layer.tab_behavior(),
+        frame: None,
+    }
+}
+
 pub struct Compositor {
-    /// 瞬态覆盖层（弹窗/菜单/提示）——不参与布局，渲染在主区域之上
-    layers: Vec<Box<dyn Component>>,
+    /// 瞬态覆盖层（弹窗/菜单/提示）——不参与布局，渲染在主区域之上。
+    /// 组件句柄与 `SceneOverlay` 元数据由 session 层的 `OverlayStack` 统一持有。
+    layers: helix_view::scene::OverlayStack<Box<dyn Component>>,
     /// 主区域布局树：编辑器/终端/面板都是叶子（tmux 式二分树）
     main_tree: crate::ui::layout::LayoutTree,
     area: Rect,
+    /// Last rendered viewport; event coordinates are expressed in this space.
+    render_area: Rect,
 
     pub(crate) last_picker: Option<Box<dyn Component>>,
     pub(crate) full_redraw: bool,
@@ -406,6 +426,17 @@ pub struct Compositor {
     active_workspace: WorkspaceKind,
     /// 另一个 workspace（只有调试期间存在）
     inactive_workspace: Option<StoredWorkspace>,
+    /// 缓存上一帧构建的统一场景（overlay/layout/focus/mode 的只读视图）。
+    scene_cache: std::cell::RefCell<Option<(SceneCacheKey, std::rc::Rc<helix_view::scene::Scene>)>>,
+    /// 布局/overlay/focus/模式变更后置脏，查询或下一帧重新构建。
+    scene_dirty: std::cell::Cell<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SceneCacheKey {
+    area: Rect,
+    debug_paused: bool,
+    terminal_insert: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -440,14 +471,11 @@ fn statusline_focused(active_leaf_type: &str) -> bool {
 
 impl Compositor {
     pub fn new(area: Rect) -> Self {
-        // ★ 初始尺寸也要推给 JS —— 此前只在 `resize()` 里推 ✗,
-        // 而 `resize()` 只在**终端尺寸变化**时被调 ⇒ 启动后 `vw/vh` 一直是 0 ✗
-        // (真机实测:`dashboard-diag: vw=0 vh=0` ✓ —— 这就是"不居中"的真因 ✓)
-        helix_js::set_viewport(area.width, area.height);
         Self {
             main_tree: Default::default(),
-            layers: Vec::new(),
+            layers: Default::default(),
             area,
+            render_area: area,
             last_picker: None,
             full_redraw: false,
             pane_mode: PaneMode::Normal,
@@ -463,6 +491,8 @@ impl Compositor {
             pending_layout_changes: Vec::new(),
             active_workspace: WorkspaceKind::User,
             inactive_workspace: None,
+            scene_cache: std::cell::RefCell::new(None),
+            scene_dirty: std::cell::Cell::new(true),
         }
     }
 
@@ -477,14 +507,90 @@ impl Compositor {
 
     pub fn resize(&mut self, area: Rect) {
         self.area = area;
+        self.render_area = area;
         self.pane_labels = None;
-        // 视口尺寸推给 JS 状态(插件要"真居中"就必须读得到 ✓;此前没有任何接口 ✗)
-        // 这里是**唯一入口** —— 全部尺寸变化都会经过它 ✓
-        helix_js::set_viewport(area.width, area.height);
+        for entry in self.layers.iter_mut() {
+            entry.meta.frame = None;
+        }
+        self.invalidate_scene();
+    }
+
+    fn invalidate_scene(&self) {
+        self.scene_dirty.set(true);
+    }
+
+    /// 组件的 Esc/Tab/scope/keep_pane 元数据可能随状态变化（如 Ibuffer 输入模式），
+    /// 事件/渲染入口按需刷新 overlay meta，同时保留最近渲染的 `frame` 几何。
+    fn refresh_layer_metadata(&mut self) {
+        let mut changed = false;
+        for entry in self.layers.iter_mut() {
+            let frame = entry.meta.frame;
+            let mut meta = overlay_meta(entry.component.as_ref());
+            meta.frame = frame;
+            if entry.meta != meta {
+                entry.meta = meta;
+                changed = true;
+            }
+        }
+        if changed {
+            self.invalidate_scene();
+        }
+    }
+
+    /// 返回缓存的统一场景；脏时按当前几何/overlay/焦点重建。
+    pub(crate) fn cached_scene(
+        &self,
+        area: Rect,
+        debug_paused: bool,
+        terminal_insert: bool,
+    ) -> std::rc::Rc<helix_view::scene::Scene> {
+        let key = SceneCacheKey {
+            area,
+            debug_paused,
+            terminal_insert,
+        };
+        if !self.scene_dirty.get() {
+            if let Some((cached_key, scene)) = self.scene_cache.borrow().as_ref() {
+                if *cached_key == key {
+                    return std::rc::Rc::clone(scene);
+                }
+            }
+        }
+        let scene = std::rc::Rc::new(self.scene_snapshot(area, debug_paused, terminal_insert));
+        *self.scene_cache.borrow_mut() = Some((key, std::rc::Rc::clone(&scene)));
+        self.scene_dirty.set(false);
+        scene
+    }
+
+    /// Scene for overlay/panes queries: reuse the clean scene when it covers the
+    /// last rendered viewport (query consumers read overlays/leaves/groups/focus,
+    /// independent of mode flags), or rebuild for that viewport.
+    fn cached_scene_query(&self) -> std::rc::Rc<helix_view::scene::Scene> {
+        if !self.scene_dirty.get() {
+            if let Some((key, scene)) = self.scene_cache.borrow().as_ref() {
+                if key.area == self.render_area {
+                    return std::rc::Rc::clone(scene);
+                }
+            }
+        }
+        self.cached_scene(self.render_area, false, false)
+    }
+
+    fn refresh_scene_cache(&mut self, area: Rect, debug_paused: bool) {
+        let terminal_insert = self.terminal_passthrough();
+        let key = SceneCacheKey {
+            area,
+            debug_paused,
+            terminal_insert,
+        };
+        let scene = self.scene_snapshot(area, debug_paused, terminal_insert);
+        *self.scene_cache.borrow_mut() = Some((key, std::rc::Rc::new(scene)));
+        self.scene_dirty.set(false);
     }
 
     /// Add a layer to be rendered in front of all existing layers.
     pub fn push(&mut self, mut layer: Box<dyn Component>) {
+        self.invalidate_scene();
         // 打开弹窗/菜单时自动退模式:不退出的话弹窗按键会被 pane_mode_key 吞掉。
         // `keep_pane_mode` 是显式例外（which-key 的底部提示层）：它只展示、不抢键。
         if self.pane_mode != PaneMode::Normal && layer.id().is_some() && !layer.keep_pane_mode() {
@@ -502,13 +608,18 @@ impl Compositor {
         let size = self.size();
         // trigger required_size on init
         layer.required_size((size.width, size.height));
-        self.layers.push(layer);
+        let meta = overlay_meta(layer.as_ref());
+        self.layers.push(meta, layer);
     }
 
     /// Replace a component that has the given `id` with the new layer and if
     /// no component is found, push the layer normally.
     pub fn replace_or_push<T: Component>(&mut self, id: &'static str, layer: T) {
-        if let Some(component) = self.find_id(id) {
+        self.invalidate_scene();
+        if let Some(index) = self.layers.position_id(id) {
+            let meta = overlay_meta(&layer);
+            self.layers.replace(index, meta, Box::new(layer));
+        } else if let Some(component) = self.find_id(id) {
             *component = layer;
         } else {
             self.push(Box::new(layer))
@@ -516,21 +627,21 @@ impl Compositor {
     }
 
     pub fn pop(&mut self) -> Option<Box<dyn Component>> {
-        self.layers.pop()
+        self.invalidate_scene();
+        self.layers.pop().map(|entry| entry.component)
     }
 
     pub fn remove(&mut self, id: &'static str) -> Option<Box<dyn Component>> {
-        let idx = self
-            .layers
-            .iter()
-            .position(|layer| layer.id() == Some(id))?;
-        Some(self.layers.remove(idx))
+        self.invalidate_scene();
+        let idx = self.layers.position_id(id)?;
+        Some(self.layers.remove(idx)?.component)
     }
 
     pub fn remove_type<T: 'static>(&mut self, js: Option<&mut helix_js::host::JsHost>) {
+        self.invalidate_scene();
         let type_name = std::any::type_name::<T>();
         self.layers
-            .retain(|component| component.type_name() != type_name);
+            .retain(|entry| entry.component.type_name() != type_name);
         // 布局树里的同类组件（如终端叶子）也移除
         self.main_tree.remove_component_type::<T>();
         self.sync_layout_cache(js);
@@ -545,9 +656,12 @@ impl Compositor {
     /// 为什么不能按 layer 名:`Compositor::remove` 收 `&'static str`,而 JS 传来的
     /// 层名是运行期字符串 —— 按组件内的实例 id 找更稳。
     pub fn close_popup_by_id(&mut self, id: u64) -> bool {
+        self.invalidate_scene();
         use crate::ui::plugin_popup::PluginPopup;
-        let Some(pos) = self.layers.iter().position(|l| {
-            l.as_any()
+        let Some(pos) = self.layers.iter().position(|entry| {
+            entry
+                .component
+                .as_any()
                 .downcast_ref::<crate::ui::popup::Popup<PluginPopup>>()
                 .is_some_and(|p| p.contents().id() == id)
         }) else {
@@ -635,6 +749,7 @@ impl Compositor {
         // 调试单键只在 dapui 面板聚焦时生效：每次按键前同步一次焦点，
         // 这样编辑器聚焦时 `n/c/p/r` 不会被调试层抢走。
         self.sync_debug_panel_focus(cx);
+        self.refresh_layer_metadata();
         // If it is a key event, a macro is being recorded, and a macro isn't being replayed,
         // push the key event to the recording.
         if let (Event::Key(key), Some((_, keys))) = (event, &mut cx.editor.macro_recording) {
@@ -679,7 +794,7 @@ impl Compositor {
             // 顶层提示层，提示层不消费时再回退给 pane_mode_key。
             use helix_view::input::{KeyCode, KeyModifiers};
             if self.pane_mode != PaneMode::Normal
-                && self.layers.iter().any(|l| l.keep_pane_mode())
+                && self.layers.iter().any(|entry| entry.meta.keep_pane_mode)
                 && (matches!(key.code, KeyCode::PageDown | KeyCode::PageUp)
                     || (key.modifiers.contains(KeyModifiers::CONTROL)
                         && matches!(key.code, KeyCode::Char('f' | 'b'))))
@@ -740,47 +855,21 @@ impl Compositor {
             }
         }
 
-        // 鼠标点击命中 → 换布局焦点（规格 §4.1：换焦点、保持当前模式）+ JS 视图层 component-event
-        if let Event::Mouse(mouse) = event {
-            use helix_view::input::MouseEventKind;
-            if let MouseEventKind::Down(_) = mouse.kind {
-                let (x, y) = (mouse.column, mouse.row);
-                // 点哪儿聚焦哪儿。此前这里只派发 JS 组件事件，布局焦点从不跟随 ⇒ 点击落在
-                // 非活动叶子时事件被编辑器叶子兜底消费：**光标跑到点击处、聚焦边框留在原叶子**。
-                // 浮窗/zoom 的排除规则在 `focus_target_at` 里。
-                if let Some(id) = self.main_tree.focus_target_at(self.area, x, y) {
-                    if self.main_tree.active() != id {
-                        self.main_tree.focus(id);
-                        self.sync_editor_focus(cx.editor);
-                        self.sync_layout_cache(cx.js.as_deref_mut());
-                    }
-                }
-                // 标签条：顶部 1 行（有视图回调时）
-                if helix_js::has_component_render(TABBAR_ID)
-                    && y == self.area.y
-                    && cx.js_emit_component_event(TABBAR_ID, "click", x, y)
-                {
-                    return true;
-                }
-                // 叶子命中：有视图回调的叶子把点击交给 JS 视图层
-                if let Some(id) = self.main_tree.leaf_id_at(x, y) {
-                    if helix_js::has_component_render(id)
-                        && cx.js_emit_component_event(id, "click", x, y)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
         let mut callbacks = Vec::new();
         let mut consumed = false;
 
         // propagate events through the layers until we either find a layer that consumes it or we
         // run out of layers (event bubbling), starting at the front layer and then moving to the
         // background.
-        for layer in self.layers.iter_mut().rev() {
-            match layer.handle_event(event, cx) {
+        let area = self.render_area;
+        let bottom_ui = self.bottom_ui_active();
+        for entry in self.layers.iter_mut().rev() {
+            let layer_area = Self::overlay_layer_area(area, bottom_ui, &entry.meta.type_name);
+            let frame = entry.meta.frame;
+            match entry
+                .component
+                .handle_event_overlay(event, layer_area, frame, cx)
+            {
                 EventResult::Consumed(Some(callback)) => {
                     callbacks.push(callback);
                     consumed = true;
@@ -795,6 +884,16 @@ impl Compositor {
                 }
                 EventResult::Ignored(None) => {}
             };
+        }
+
+        // 鼠标点击命中 → 换布局焦点（规格 §4.1：换焦点、保持当前模式）+ JS 视图层 component-event。
+        // 放在 overlay 之后：顶层弹层消费的点击不再先改底层叶子焦点。
+        if !consumed {
+            if let Event::Mouse(mouse) = event {
+                if self.handle_mouse_click(mouse, cx) {
+                    consumed = true;
+                }
+            }
         }
 
         // 翻页键被让给提示层后，如果提示层没消费，仍然回退到 pane_mode_key，
@@ -858,51 +957,115 @@ impl Compositor {
             }
         }
 
-        for callback in callbacks {
-            callback(self, cx)
+        loop {
+            callbacks.extend(crate::commands::take_pending_callbacks(cx.editor));
+            if callbacks.is_empty() {
+                break;
+            }
+            let batch = std::mem::take(&mut callbacks);
+            for callback in batch {
+                callback(self, cx);
+            }
         }
 
         consumed
     }
 
+    fn handle_mouse_click(
+        &mut self,
+        mouse: &helix_view::input::MouseEvent,
+        cx: &mut Context,
+    ) -> bool {
+        use helix_view::input::MouseEventKind;
+        if !matches!(mouse.kind, MouseEventKind::Down(_)) {
+            return false;
+        }
+        let (x, y) = (mouse.column, mouse.row);
+        let terminal_insert = self.terminal_passthrough();
+        let scene = self.cached_scene(
+            self.render_area,
+            cx.editor.is_debug_paused(),
+            terminal_insert,
+        );
+        // 点哪儿聚焦哪儿。此前这里只派发 JS 组件事件，布局焦点从不跟随 ⇒ 点击落在
+        // 非活动叶子时事件被编辑器叶子兜底消费：**光标跑到点击处、聚焦边框留在原叶子**。
+        // 浮窗/zoom 的排除规则统一由 `Scene::focus_target_at` 实现。
+        if let Some(id) = scene.focus_target_at(x, y) {
+            if self.main_tree.active() != id {
+                self.main_tree.focus(id);
+                self.sync_editor_focus(cx.editor);
+                self.sync_layout_cache(cx.js.as_deref_mut());
+            }
+        }
+        // 标签条：顶部 1 行（有视图回调时）
+        let has_tabbar = cx
+            .session_state()
+            .is_some_and(|st| helix_js::has_component_render_in(&st, TABBAR_ID));
+        if has_tabbar
+            && y == self.render_area.y
+            && cx.js_emit_component_event(TABBAR_ID, "click", x, y)
+        {
+            return true;
+        }
+        // 叶子命中：有视图回调的叶子把点击交给 JS 视图层
+        if let Some(id) = scene.leaf_id_at(x, y) {
+            let has_view = cx
+                .session_state()
+                .is_some_and(|st| helix_js::has_component_render_in(&st, id));
+            if has_view && cx.js_emit_component_event(id, "click", x, y) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 底部 UI 层（命令/搜索 prompt、picker）：commandline 画在状态栏上一行
-    fn is_bottom_layer(layer: &dyn Component) -> bool {
-        let t = layer.type_name();
-        t.contains("::prompt::Prompt") || t.contains("picker::Picker") || t.contains("Picker")
+    fn is_bottom_type(type_name: &str) -> bool {
+        type_name.contains("::prompt::Prompt")
+            || type_name.contains("picker::Picker")
+            || type_name.contains("Picker")
     }
 
     fn bottom_ui_active(&self) -> bool {
         self.layers
             .iter()
-            .any(|l| Self::is_bottom_layer(l.as_ref()))
+            .any(|entry| Self::is_bottom_type(&entry.meta.type_name))
+    }
+
+    fn overlay_layer_area(area: Rect, bottom_ui: bool, type_name: &str) -> Rect {
+        if bottom_ui && Self::is_bottom_type(type_name) {
+            area.clip_bottom(1)
+        } else {
+            area
+        }
     }
 
     pub fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
+        self.render_area = area;
+        self.invalidate_scene();
         // 投递模式从配置刷新(热重载即时生效);批量模式下这里就是**边界**:
         // 本帧之前攒下的 layout-change 全部发出(处理器看到的是最终布局)。
         self.refresh_layout_change_batch(cx);
         // 渲染期也要同步：焦点切换后下一帧的 Debug 提示才知道该显示完整表还是只显示 F 键。
         self.sync_debug_panel_focus(cx);
+        self.refresh_layer_metadata();
         self.flush_layout_change(cx.js.as_deref_mut());
         // commandline（prompt/picker）活跃时占状态栏上一行：树多让 1 行；
         // 状态栏永远在最底 1 行（commandline 关闭后自动恢复）
         let bottom_ui = self.bottom_ui_active();
         // 标签条（JS 视图,顶部 1 行；未注册回调 → 树占满）
-        let tabbar = helix_js::has_component_render(TABBAR_ID);
+        let tabbar = cx
+            .session_state()
+            .is_some_and(|st| helix_js::has_component_render_in(&st, TABBAR_ID));
         let tree_area = area
             .clip_top(if tabbar { 1 } else { 0 })
             .clip_bottom(if bottom_ui { 2 } else { 1 });
         self.tree_area = tree_area;
         if tabbar {
-            // D-2:渲染泵走 `cx.js`(有宿主时)；无宿主退回 legacy 隐式解析
-            let rendered =
-                match cx.with_js(|host| host.render_component(TABBAR_ID, area.width, 1, None)) {
-                    Some(r) => r,
-                    None => {
-                        let st = helix_js::host::state_handle_or_init();
-                        helix_js::render_component(&st, TABBAR_ID, area.width, 1, None)
-                    }
-                };
+            let rendered = match cx.session_state() {
+                Some(st) => helix_js::render_component(&st, TABBAR_ID, area.width, 1, None),
+                None => Err(anyhow::anyhow!("no JS host in session")),
+            };
             if let Ok(content) = rendered {
                 let lines = crate::ui::comp_layout::render(content, (area.width, 1));
                 self.tabbar_diff
@@ -918,27 +1081,29 @@ impl Compositor {
             .and_then(|component| component.as_buffer_like())
             .and_then(|buffer| buffer.view_id());
         self.main_tree.render(tree_area, surface, cx);
+        // main_tree.render 刚更新 leaf/group 几何 ⇒ 丢弃渲染前查询可能种下的旧 Scene。
+        self.invalidate_scene();
         let editor_view_after = self
             .main_tree
             .component(0)
             .and_then(|component| component.as_buffer_like())
             .and_then(|buffer| buffer.view_id());
+        // 瞬态覆盖层（弹窗/菜单/提示）栈序渲染在主区域之上；底部 UI 层缩一行。
+        for idx in 0..self.layers.len() {
+            let Some(entry) = self.layers.get_mut(idx) else {
+                continue;
+            };
+            let layer_area = Self::overlay_layer_area(area, bottom_ui, &entry.meta.type_name);
+            let frame = entry.component.render_overlay(layer_area, surface, cx);
+            entry.meta.frame = frame;
+        }
         // 首帧/窗口缩放后几何才可知 ⇒ 这里补一次 pane 快照(只在真的变过时写)
+        // 放在 overlay 渲染之后，使缓存 Scene 同时包含最新 overlay 帧。
         if self.main_tree.take_rects_dirty() || editor_view_before != editor_view_after {
             match cx.js.as_deref_mut() {
                 Some(host) => self.sync_panes_cache(Some(host)),
                 None => self.sync_panes_cache(None),
             }
-        }
-        // 瞬态覆盖层（弹窗/菜单/提示）渲染在主区域之上；
-        // 底部 UI 层用缩一行的区域（commandline 画在状态栏上一行，不重叠）
-        for layer in &mut self.layers {
-            let layer_area = if bottom_ui && Self::is_bottom_layer(layer.as_ref()) {
-                area.clip_bottom(1)
-            } else {
-                area
-            };
-            layer.render(layer_area, surface, cx);
         }
         // 调试层进入的**边沿**：暂停那一刻弹一次 Debug 键位提示（层有了、提示也要有）。
         // 退出时不弹（避免"继续之后屏幕闪一下"）。
@@ -1012,6 +1177,7 @@ impl Compositor {
         if let Some(labels) = &self.pane_labels {
             labels.render(surface, &cx.editor.theme);
         }
+        self.refresh_scene_cache(area, cx.editor.is_debug_paused());
     }
 
     /// 当前**占着键盘**的插件层作用域（B 阶段）。
@@ -1023,19 +1189,15 @@ impl Compositor {
     /// 用途：`esc: "blur"` 的语义是"回焦点但**保留**弹层" —— 这条要能观测，
     /// 而 `has_component("PluginPopup")` 比不上（层里装的是 `Popup<PluginPopup>`）。
     pub fn plugin_layer_count(&self) -> usize {
-        self.layers
+        self.cached_scene_query()
+            .overlays
             .iter()
-            .filter(|l| l.key_scope().is_some())
+            .filter(|o| o.scope.is_some())
             .count()
     }
 
     pub fn top_plugin_scope(&self) -> Option<String> {
-        for layer in self.layers.iter().rev() {
-            if let Some(scope) = layer.key_scope() {
-                return Some(scope);
-            }
-        }
-        self.main_tree.active_leaf_scope()
+        self.cached_scene_query().top_plugin_scope()
     }
 
     /// 把"当前焦点是否在 dapui 面板"同步给 `Editor`。
@@ -1081,18 +1243,19 @@ impl Compositor {
 
     pub fn cursor(&self, area: Rect, editor: &Editor) -> (Option<Position>, CursorKind) {
         let bottom_ui = self.bottom_ui_active();
-        let tabbar = helix_js::has_component_render(TABBAR_ID);
+        let tabbar = crate::session_host::get(editor)
+            .is_some_and(|st| helix_js::has_component_render_in(&st, TABBAR_ID));
         let tree_area = area
             .clip_top(if tabbar { 1 } else { 0 })
             .clip_bottom(if bottom_ui { 2 } else { 1 });
-        for layer in self.layers.iter().rev() {
+        for entry in self.layers.iter().rev() {
             // 底部 UI 层（commandline）光标与渲染同用缩一行的区域
-            let layer_area = if bottom_ui && Self::is_bottom_layer(layer.as_ref()) {
+            let layer_area = if bottom_ui && Self::is_bottom_type(&entry.meta.type_name) {
                 area.clip_bottom(1)
             } else {
                 area
             };
-            if let (Some(pos), kind) = layer.cursor(layer_area, editor) {
+            if let (Some(pos), kind) = entry.component.cursor(layer_area, editor) {
                 return (Some(pos), kind);
             }
         }
@@ -1103,7 +1266,7 @@ impl Compositor {
     pub fn has_component(&self, type_name: &str) -> bool {
         self.layers
             .iter()
-            .any(|component| component.type_name() == type_name)
+            .any(|entry| entry.component.type_name() == type_name)
             || self.main_tree.has_component(type_name)
     }
 
@@ -1112,8 +1275,8 @@ impl Compositor {
         if let Some(c) = self
             .layers
             .iter_mut()
-            .find(|component| component.type_name() == type_name)
-            .and_then(|component| component.as_any_mut().downcast_mut())
+            .find(|entry| entry.component.type_name() == type_name)
+            .and_then(|entry| entry.component.as_any_mut().downcast_mut())
         {
             return Some(c);
         }
@@ -1123,8 +1286,8 @@ impl Compositor {
     pub fn find_id<T: 'static>(&mut self, id: &'static str) -> Option<&mut T> {
         self.layers
             .iter_mut()
-            .find(|component| component.id() == Some(id))
-            .and_then(|component| component.as_any_mut().downcast_mut())
+            .find(|entry| entry.component.id() == Some(id))
+            .and_then(|entry| entry.component.as_any_mut().downcast_mut())
     }
 
     /// 按谓词找层（多实例同类型区分：终端层按 view_id 等自定义键查找，
@@ -1133,7 +1296,7 @@ impl Compositor {
         if let Some(c) = self
             .layers
             .iter_mut()
-            .filter_map(|component| component.as_any_mut().downcast_mut::<T>())
+            .filter_map(|entry| entry.component.as_any_mut().downcast_mut::<T>())
             .find(|t| f(t))
         {
             return Some(c);
@@ -1150,8 +1313,7 @@ impl Compositor {
             .find_where::<crate::ui::plugin_panel::PluginPanel>(|p| p.id() == panel_id)
             .is_some()
         {
-            return self
-                .find_where::<crate::ui::plugin_panel::PluginPanel>(|p| p.id() == panel_id);
+            return self.find_where::<crate::ui::plugin_panel::PluginPanel>(|p| p.id() == panel_id);
         }
         self.inactive_workspace
             .as_mut()
@@ -1162,6 +1324,71 @@ impl Compositor {
                         p.id() == panel_id
                     })
             })
+    }
+
+    /// Route a key to a proxy-mode popup/panel surface by id (declarative UI routing).
+    pub fn route_ui_key(
+        &mut self,
+        surface_id: u64,
+        key: &helix_view::input::KeyEvent,
+    ) -> Option<crate::ui::ui_proxy::PatchInputRoute> {
+        if let Some(panel) = self.find_panel_mut(surface_id) {
+            let route = panel.route_ui_key(key);
+            if matches!(
+                route,
+                Some(crate::ui::ui_proxy::PatchInputRoute::FocusChanged { .. })
+            ) {
+                helix_event::request_redraw();
+            }
+            return route;
+        }
+        for entry in self.layers.iter_mut().rev() {
+            if let Some(popup) = entry
+                .component
+                .as_any_mut()
+                .downcast_mut::<crate::ui::Popup<crate::ui::PluginPopup>>()
+            {
+                if popup.contents().id() == surface_id {
+                    let route = popup.contents_mut().route_ui_key(key);
+                    if matches!(
+                        route,
+                        Some(crate::ui::ui_proxy::PatchInputRoute::FocusChanged { .. })
+                    ) {
+                        helix_event::request_redraw();
+                    }
+                    return route;
+                }
+            }
+        }
+        None
+    }
+
+    /// Route a host-pushed keyed UI patch batch to the popup/panel surface id.
+    /// Returns whether a matching surface was found.
+    pub fn apply_ui_patch_batch(
+        &mut self,
+        batch: helix_protocol::UiPatchBatch,
+    ) -> Result<bool, String> {
+        let surface_id = batch.surface_id;
+        if let Some(panel) = self.find_panel_mut(surface_id) {
+            panel.apply_ui_patch_batch(batch)?;
+            helix_event::request_redraw();
+            return Ok(true);
+        }
+        for entry in self.layers.iter_mut().rev() {
+            if let Some(popup) = entry
+                .component
+                .as_any_mut()
+                .downcast_mut::<crate::ui::Popup<crate::ui::PluginPopup>>()
+            {
+                if popup.contents().id() == surface_id {
+                    popup.contents_mut().apply_ui_patch_batch(batch)?;
+                    helix_event::request_redraw();
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// 查找嵌在 `PluginPanel` 里的终端所在面板（main 或 inactive debug 工作区）。
@@ -1197,10 +1424,9 @@ impl Compositor {
             .find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| t.view_id() == view_id)
             .is_some()
         {
-            return self
-                .find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| {
-                    t.view_id() == view_id
-                });
+            return self.find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| {
+                t.view_id() == view_id
+            });
         }
         self.find_panel_with_terminal_mut(view_id)
             .and_then(|panel| panel.terminal_mut(view_id))
@@ -1343,7 +1569,7 @@ impl Compositor {
         self.pane_labels = None;
         self.pane_prefix = PanePrefix::None;
         self.sync_editor_focus(editor);
-        self.sync_layout_cache(js.as_deref_mut());
+        self.sync_layout_cache(js);
         self.emit_workspace_change(editor);
     }
 
@@ -1432,7 +1658,7 @@ impl Compositor {
         // 目标树也可能有 stale BufferLeaf（inactive 期间文档被关掉）。
         self.prune_stale_buffer_contents(editor, js.as_deref_mut());
         self.sync_editor_focus(editor);
-        self.sync_layout_cache(js.as_deref_mut());
+        self.sync_layout_cache(js);
         self.emit_workspace_change(editor);
         true
     }
@@ -1503,7 +1729,9 @@ impl Compositor {
                 .component(leaf)
                 .and_then(|c| c.as_any().downcast_ref::<PluginPanel>())
             {
-                helix_js::close_panel_state(panel.id());
+                if let Some(host) = js.as_deref() {
+                    helix_js::close_panel_state_in(host.state(), panel.id());
+                }
             }
             self.close_leaf_clean(editor, leaf, js.as_deref_mut());
         }
@@ -1523,7 +1751,9 @@ impl Compositor {
                 .component(leaf)
                 .and_then(|c| c.as_any().downcast_ref::<PluginPanel>())
             {
-                helix_js::close_panel_state(panel.id());
+                if let Some(host) = js.as_deref() {
+                    helix_js::close_panel_state_in(host.state(), panel.id());
+                }
             }
             if tree.is_rail(leaf) {
                 tree.take_rail();
@@ -2202,10 +2432,10 @@ impl Compositor {
     pub fn open_ibuffer_with(
         &mut self,
         editor: &mut Editor,
-        mut js: Option<&mut helix_js::host::JsHost>,
+        js: Option<&mut helix_js::host::JsHost>,
         state: crate::ui::ibuffer::IbufferState,
     ) {
-        self.prune_stale_buffer_contents(editor, js.as_deref_mut());
+        self.prune_stale_buffer_contents(editor, js);
         let items = self.ibuffer_items(editor);
         let ibuffer = crate::ui::ibuffer::Ibuffer::new(items, state);
         self.push(Box::new(crate::ui::overlay::overlaid(ibuffer)));
@@ -2403,7 +2633,7 @@ impl Compositor {
         let ctx = crate::commands::typed::command_context(editor);
         if let Some(host) = js {
             if let Err(err) = host.emit_content_event(name, &ctx, data) {
-                helix_js::log::error("event:content", format!("{name}: {err}"));
+                helix_js::log::error_in(host.state(), "event:content", format!("{name}: {err}"));
             }
         }
     }
@@ -2943,6 +3173,7 @@ impl Compositor {
     }
 
     fn set_pane_mode(&mut self, mode: PaneMode, cx: &mut Context) {
+        self.invalidate_scene();
         self.pane_mode = mode;
         self.pane_labels = None;
         if mode != PaneMode::Pane {
@@ -2950,7 +3181,7 @@ impl Compositor {
         }
         crate::input_router::set_current_pane_mode(mode);
         // 插件侧可见性:helix.pane_mode.* + pane-mode-change 事件(单一来源)
-        Self::publish_pane_mode(mode, self.pane_prefix, cx.js.as_deref_mut());
+        Self::publish_pane_mode(mode, self.pane_prefix, cx);
         if mode == PaneMode::Normal {
             cx.editor.autoinfo = None;
         } else {
@@ -2963,11 +3194,12 @@ impl Compositor {
     /// 必须同时更新 JS 快照（`helix.pane_mode.keymap()`）并刷新提示，
     /// 否则 which-key 的弹层标题会一直停在 `C-w`。
     fn set_pane_prefix(&mut self, prefix: PanePrefix, cx: &mut Context) {
+        self.invalidate_scene();
         if self.pane_prefix == prefix {
             return;
         }
         self.pane_prefix = prefix;
-        Self::publish_pane_mode(self.pane_mode, prefix, cx.js.as_deref_mut());
+        Self::publish_pane_mode(self.pane_mode, prefix, cx);
         self.pane_mode_hint(self.pane_mode, cx);
     }
 
@@ -2987,11 +3219,7 @@ impl Compositor {
 
     /// 把模式快照推给插件:helix.pane_mode.current()/keymap() 读它,
     /// 同时发 pane-mode-change 事件。单一来源 = pane_mode_entries。
-    fn publish_pane_mode(
-        mode: PaneMode,
-        prefix: PanePrefix,
-        js: Option<&mut helix_js::host::JsHost>,
-    ) {
+    fn publish_pane_mode(mode: PaneMode, prefix: PanePrefix, cx: &mut Context) {
         let (title, entries) = Self::pane_mode_entries(mode, prefix);
         let keys: Vec<serde_json::Value> = entries
             .iter()
@@ -3015,12 +3243,9 @@ impl Compositor {
             "keys": keys,
         })
         .to_string();
-        if let Some(host) = js.as_deref() {
-            helix_js::cache_pane_mode(host.state(), &json);
-        }
-        match js {
-            Some(host) => host.emit_pane_mode_change(title),
-            None => helix_js::emit_pane_mode_change(title),
+        if let Some(st) = cx.session_state() {
+            helix_js::cache_pane_mode(&st, &json);
+            helix_js::emit_pane_mode_change_in(&st, title);
         }
     }
 
@@ -3056,7 +3281,10 @@ impl Compositor {
                 "bottom-left".to_string(),
             )
         };
-        let (text, position) = match helix_js::keymap_hint(key, &owned) {
+        let hinted = cx
+            .session_state()
+            .and_then(|st| helix_js::keymap_hint_in(&st, key, &owned));
+        let (text, position) = match hinted {
             Some(helix_js::KeymapHint::Text { text, position }) => (text, position),
             Some(helix_js::KeymapHint::Hide) => return,
             None => builtin(),
@@ -3075,15 +3303,14 @@ impl Compositor {
     /// 是否有"输入态"层在前(命令行/提示/选择器/菜单/补全)。
     /// 终端与面板层不算:它们是叶子式内容,模式要在其焦点下可用。
     fn input_layer_active(&self) -> bool {
-        self.layers.iter().any(|l| {
+        let scene = self.cached_scene_query();
+        scene.overlays.iter().any(|o| {
             // which-key 这类 `keep_pane_mode` 提示层只是展示，不是输入层；
             // 否则 Pane 子前缀里的 Esc 会被当成“输入层在前的 Prefix 让路”，
             // 直接走 `Plan::Pop` 退出整个 Pane。
-            !l.keep_pane_mode() && {
-                let t = l.type_name();
-                !t.contains("::plugin_terminal::PluginTerminal")
-                    && !t.contains("::plugin_panel::PluginPanel")
-            }
+            !o.keep_pane_mode
+                && !o.type_name.contains("::plugin_terminal::PluginTerminal")
+                && !o.type_name.contains("::plugin_panel::PluginPanel")
         })
     }
 
@@ -3365,7 +3592,8 @@ impl Compositor {
             ),
             Some(Ok(true)) => {
                 // 插件的命令把请求入队了 ⇒ 在**命令边界**统一应用（与 typed 命令同一条路）
-                let reqs = helix_js::take_ui_requests();
+                let reqs =
+                    crate::commands::typed::take_ui_requests_for(cx.js.as_deref());
                 if let Err(e) = crate::commands::apply_ui_requests(cx.js.as_deref_mut(), reqs) {
                     cx.editor.set_status(format!("打开终端失败: {e}"));
                 }
@@ -3456,7 +3684,7 @@ impl Compositor {
             } else if self.main_tree.view_id_of(a).is_some() {
                 self.remove_buffer_leaf(editor, a, js.as_deref_mut());
             } else {
-                self.remove_leaf(a, js.as_deref_mut());
+                self.remove_leaf(a, js);
             }
             self.sync_editor_focus(editor);
         }
@@ -3547,79 +3775,83 @@ impl Compositor {
     /// 布局变更 ⇒ 若只在变更点同步,启动后第一次 `pane.list()` 会是空数组。
     /// 这里只写快照、**不发事件**,所以可以在渲染后按需调用而不惊动插件。
     fn sync_panes_cache(&self, js: Option<&mut helix_js::host::JsHost>) {
-        let active = self.main_tree.active();
-        let leafs = self.main_tree.dump().leafs;
-        // 把树叶子与浮窗统一成"pane"视角(place/focused/pinned)。
-        let mut panes: Vec<serde_json::Value> = leafs
-            .iter()
-            .map(|l| {
-                // 堆叠:列出该叶所在组的成员(不在组里 → 空数组)。
-                // 放进**同一份快照**的理由:stack.list() 因此无需新状态,也不会与 pane.list() 失配。
-                // 不变量:成员 >1 时 `members[0]` 就是锚(= 当前显示的那个,见规格 A.6)。
-                let members = self.main_tree.stack_members(l.id);
-                let stack = if members.len() > 1 {
-                    serde_json::json!(members)
-                } else {
-                    serde_json::json!([])
-                };
-                // 绝对单元格几何(与鼠标事件同一坐标系);未渲染过 → 全 0
-                let r = self.main_tree.leaf_rect(l.id).unwrap_or_default();
-                serde_json::json!({
-                    "id": l.id,
-                    "kind": self.main_tree.component_kind_of(l.id).unwrap_or(""),
-                    "place": if l.rail { "rail" } else { "tiled" },
-                    "focused": l.id == active,
-                    "fixed": l.fixed,
-                    "pinned": false,
-                    "stack": stack,
-                    "view_id": self.main_tree.view_id_of(l.id).map(|v| v.as_u64()),
-                    "content_id": self.main_tree.content_id_of(l.id).map(|c| c.as_u64()),
-                    "content_kind": self.main_tree.content_kind_of(l.id).map(|k| k.as_str()),
-                    "title": self.main_tree.content_entry_of(l.id).map(|e| e.title.clone()).unwrap_or_default(),
-                    "caps": self.main_tree.content_entry_of(l.id).map(|e| e.caps.bits()).unwrap_or(0),
-                    "provider": self.main_tree.content_entry_of(l.id).and_then(|e| e.owner.clone()),
+        if let Some(host) = js {
+            let value = self.panes_snapshot_value();
+            helix_js::cache_panes(host.state(), &value.to_string());
+        }
+    }
+
+    /// Build the protocol/JS panes snapshot (`panes` + `contents` + layout).
+    pub(crate) fn panes_snapshot_value(&self) -> serde_json::Value {
+        let scene = self.cached_scene_query();
+        let active = scene.active_leaf.unwrap_or_else(|| self.main_tree.active());
+        let mut panes: Vec<serde_json::Value> = Vec::new();
+        for leaf in &scene.leaves {
+            if leaf.place == helix_view::scene::SceneLeafPlace::Float {
+                let r = leaf.rect.unwrap_or_default();
+                let frame = leaf.float_frame.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                panes.push(serde_json::json!({
+                    "id": leaf.id,
+                    "kind": leaf.kind,
+                    "place": "float",
+                    "focused": leaf.id == active,
+                    "fixed": false,
+                    "pinned": leaf.pinned,
+                    "z": leaf.z.unwrap_or(0),
+                    "view_id": leaf.view_id,
+                    "content_id": leaf.content_id,
+                    "content_kind": leaf.content_kind,
+                    "title": leaf.title,
+                    "caps": self.main_tree.content_entry_of(leaf.id).map(|e| e.caps.bits()).unwrap_or(0),
+                    "provider": self.main_tree.content_entry_of(leaf.id).and_then(|e| e.owner.clone()),
+                    "rect": {
+                        "x": frame[0],
+                        "y": frame[1],
+                        "w": frame[2],
+                        "h": frame[3],
+                    },
                     "area": { "x": r.x, "y": r.y, "w": r.width, "h": r.height },
-                })
-            })
-            .collect();
-        for f in &self.main_tree.dump().floats {
-            // `rect` 保持原语义(0..1 比例,定位用);`area` = 换算后的绝对矩形
-            let r = f.rect_of(self.area);
+                }));
+                continue;
+            }
+            let r = leaf.rect.unwrap_or_default();
+            let stack = if leaf.stack.len() > 1 {
+                serde_json::json!(leaf.stack)
+            } else {
+                serde_json::json!([])
+            };
             panes.push(serde_json::json!({
-                "id": f.id,
-                "kind": self.main_tree.component_kind_of(f.id).unwrap_or(""),
-                "place": "float",
-                "focused": f.id == active,
-                "fixed": false,
-                "pinned": f.pinned,
-                "z": f.z,
-                "view_id": self.main_tree.view_id_of(f.id).map(|v| v.as_u64()),
-                "content_id": self.main_tree.content_id_of(f.id).map(|c| c.as_u64()),
-                "content_kind": self.main_tree.content_kind_of(f.id).map(|k| k.as_str()),
-                "title": self.main_tree.content_entry_of(f.id).map(|e| e.title.clone()).unwrap_or_default(),
-                "caps": self.main_tree.content_entry_of(f.id).map(|e| e.caps.bits()).unwrap_or(0),
-                "provider": self.main_tree.content_entry_of(f.id).and_then(|e| e.owner.clone()),
-                "rect": { "x": f.x, "y": f.y, "w": f.w, "h": f.h },
+                "id": leaf.id,
+                "kind": leaf.kind,
+                "place": match leaf.place {
+                    helix_view::scene::SceneLeafPlace::Rail => "rail",
+                    _ => "tiled",
+                },
+                "focused": leaf.id == active,
+                "fixed": leaf.fixed,
+                "pinned": false,
+                "stack": stack,
+                "view_id": leaf.view_id,
+                "content_id": leaf.content_id,
+                "content_kind": leaf.content_kind,
+                "title": leaf.title,
+                "caps": self.main_tree.content_entry_of(leaf.id).map(|e| e.caps.bits()).unwrap_or(0),
+                "provider": self.main_tree.content_entry_of(leaf.id).and_then(|e| e.owner.clone()),
                 "area": { "x": r.x, "y": r.y, "w": r.width, "h": r.height },
             }));
         }
-        // 组(容器节点)条目：`kind: "group"` + `children` + 包围盒。
-        // 叶子与组混在同一份清单里，插件才能"按组划分"（在组上切、整组 equalize/minimize）。
-        for gid in self.main_tree.group_ids() {
-            let r = self.main_tree.group_rect(gid).unwrap_or_default();
-            let children = self.main_tree.group_children(gid).unwrap_or_default();
-            let leaves = self.main_tree.group_leaves(gid);
+        for group in &scene.groups {
+            let r = group.rect.unwrap_or_default();
             panes.push(serde_json::json!({
-                "id": gid,
+                "id": group.id,
                 "kind": "group",
                 "place": "group",
-                // 组里含当前聚焦叶子 ⇒ 这个组是"有焦点的那一组"
-                "focused": self.main_tree.node_contains(gid, active),
+                "focused": group.focused,
                 "fixed": false,
                 "pinned": false,
                 "stack": [],
-                "children": children,
-                "leaves": leaves,
+                "children": group.children,
+                "leaves": group.leaves,
                 "area": { "x": r.x, "y": r.y, "w": r.width, "h": r.height },
             }));
         }
@@ -3655,16 +3887,40 @@ impl Compositor {
             })
             .collect();
         contents.sort_by_key(|v| v.get("id").and_then(|id| id.as_u64()).unwrap_or(0));
-        // 没有宿主 ⇒ 没有 JS 读者 ⇒ 跳过(不为不存在的读者做序列化)
-        if let Some(host) = js {
-            helix_js::cache_panes(
-                host.state(),
-                &serde_json::json!({ "panes": panes, "contents": contents }).to_string(),
-            );
+        serde_json::json!({ "panes": panes, "contents": contents })
+    }
+
+    /// Build a protocol snapshot for `kind` from live editor/compositor state.
+    pub fn protocol_snapshot(
+        &self,
+        editor: &helix_view::Editor,
+        kind: helix_protocol::SnapshotKind,
+    ) -> serde_json::Value {
+        use helix_protocol::SnapshotKind as K;
+        match kind {
+            K::Buffers => serde_json::from_str(&crate::commands::typed::serialize_buffers(editor))
+                .unwrap_or_else(|_| serde_json::json!([])),
+            K::Windows => serde_json::from_str(&crate::commands::typed::serialize_windows(
+                editor,
+                &self.main_tree,
+            ))
+            .unwrap_or_else(|_| serde_json::json!([])),
+            K::Panes => self.panes_snapshot_value(),
+            K::Layout => serde_json::to_value(self.main_tree.dump())
+                .unwrap_or_else(|_| serde_json::json!({})),
+            K::Config => {
+                let config = editor.config();
+                serde_json::to_value(&*config).unwrap_or_else(|_| serde_json::json!({}))
+            }
+            K::Diagnostics => {
+                serde_json::from_str(&crate::commands::typed::serialize_diagnostics(editor))
+                    .unwrap_or_else(|_| serde_json::json!([]))
+            }
         }
     }
 
     pub(crate) fn sync_layout_cache(&mut self, mut js: Option<&mut helix_js::host::JsHost>) {
+        self.invalidate_scene();
         self.sync_panes_cache(js.as_deref_mut());
         let dump = self.main_tree.dump();
         let mut value = serde_json::to_value(&dump).unwrap_or_else(|_| serde_json::json!({}));
@@ -3678,7 +3934,8 @@ impl Compositor {
             );
         }
         let json = value.to_string();
-        if let Some(st) = js.as_deref().map(|h| h.state()) {
+        let host_state = js.as_deref().map(|h| h.state_rc().clone());
+        if let Some(st) = host_state.as_deref() {
             helix_js::cache_layout(st, &json);
         }
         // `layout-change` 事件:两种投递模式(默认逐点,**可配置**切批量)。
@@ -3695,14 +3952,14 @@ impl Compositor {
             return;
         }
         // P4-1 3b 第 1 层：**调用点显式声明**它能不能给宿主。
-        // `Some(host)` ⇒ 走显式入口（不再依赖 host::ACTIVE）；
+        // `Some(host)` ⇒ 走显式入口（不再依赖隐式宿主解析）；
         // `None` ⇒ 该调用点所在函数还没有宿主可传（逐层迁移中，**行为不变**）。
-        match js {
-            Some(host) => {
-                if let Err(e) = host.emit_layout_change(kind) {
+        match host_state.as_deref() {
+            Some(st) => {
+                if let Err(e) = helix_js::emit_layout_change_kind_in(st, kind) {
                     // 让失败可见(只 log 会静默)
-                    helix_js::log::error("event:layout-change", format!("发送失败: {e}"));
-                    helix_js::host::push_message(format!("layout-change 事件发送失败: {e}"));
+                    helix_js::log::error_in(st, "event:layout-change", format!("发送失败: {e}"));
+                    helix_js::host::push_message_in(st, format!("layout-change 事件发送失败: {e}"));
                 }
             }
             // **没有宿主**（测试 / 无 JS 构建 / 少数拿不到 `cx` 的路径）：
@@ -3730,7 +3987,7 @@ impl Compositor {
     /// 窗口结束时的状态 = 处理器看到的状态(`get_layout()`/`pane.list()` 的快照已同步写好)。
     /// 循环 + 轮数上限:处理器的 JS 里可能**又**改布局(嵌套);上限是防"每次收到
     /// layout-change 就改布局"的死循环(旧实现是同步递归会炸栈,这里至少不卡死并**报告**)。
-    pub(crate) fn flush_layout_change(&mut self, mut js: Option<&mut helix_js::host::JsHost>) {
+    pub(crate) fn flush_layout_change(&mut self, js: Option<&mut helix_js::host::JsHost>) {
         const MAX_ROUNDS: usize = 8;
         for _ in 0..MAX_ROUNDS {
             if self.pending_layout_changes.is_empty() {
@@ -3739,25 +3996,26 @@ impl Compositor {
             let batch: Vec<Option<&'static str>> = self.pending_layout_changes.drain(..).collect();
             // 合并规则:取窗口内**最后一次**标注(全 None ⇒ None)。
             let kind = batch.iter().rev().find_map(|k| *k);
-            let emitted = match js.as_mut() {
-                Some(host) => host.emit_layout_change(kind),
+            let host_state = js.as_deref().map(|h| h.state_rc().clone());
+            let Some(st) = host_state.as_deref() else {
                 // 帧首也没有宿主（测试）：**留在队列里**，等有宿主的那一帧再发；
                 // 不用隐式指针（P4-1 3b 的目标），也不吞掉事件。
-                None => {
-                    self.pending_layout_changes.extend(batch);
-                    return;
-                }
+                self.pending_layout_changes.extend(batch);
+                return;
             };
-            if let Err(e) = emitted {
-                helix_js::log::error("event:layout-change", format!("发送失败: {e}"));
-                helix_js::host::push_message(format!("layout-change 事件发送失败: {e}"));
+            if let Err(e) = helix_js::emit_layout_change_kind_in(st, kind) {
+                helix_js::log::error_in(st, "event:layout-change", format!("发送失败: {e}"));
+                helix_js::host::push_message_in(st, format!("layout-change 事件发送失败: {e}"));
             }
         }
         let n = self.pending_layout_changes.len();
         self.pending_layout_changes.clear();
-        helix_js::host::push_message(format!(
-            "layout-change 事件被丢弃({n} 条):某个处理器在 layout-change 里反复改布局"
-        ));
+        if let Some(st) = js.as_deref().map(|h| h.state_rc().clone()) {
+            helix_js::host::push_message_in(
+                &st,
+                format!("layout-change 事件被丢弃({n} 条):某个处理器在 layout-change 里反复改布局"),
+            );
+        }
     }
 
     /// 标注"接下来的布局变更属于哪种"(在变更**前**调用;由 UI 请求臂/命令用)
@@ -3816,7 +4074,55 @@ impl Compositor {
         self.sync_layout_cache(js);
     }
 
+    /// 生成统一只读场景快照：布局几何 + overlay 元数据 + 焦点路径 + 模式栈。
+    /// 几何直接读取 `LayoutTree` 最近一次渲染结果，不重复计算布局。
+    pub fn scene_snapshot(
+        &self,
+        area: Rect,
+        debug_paused: bool,
+        terminal_insert: bool,
+    ) -> helix_view::scene::Scene {
+        use helix_view::scene::{FocusPath, Scene};
+        let leaves = self.main_tree.scene_leaves(area);
+        let groups = self.main_tree.scene_groups();
+        let active_leaf = Some(self.main_tree.active());
+        let overlays: Vec<helix_view::scene::SceneOverlay> =
+            self.layers.overlays().cloned().collect();
+        let overlay = overlays.iter().rposition(|o| o.scope.is_some());
+        let scope = overlay
+            .and_then(|idx| overlays[idx].scope.clone())
+            .or_else(|| {
+                active_leaf
+                    .and_then(|id| leaves.iter().find(|l| l.id == id))
+                    .and_then(|l| l.scope.clone())
+            });
+        let modes = crate::input_router::mode_stack(
+            self.pane_mode,
+            debug_paused,
+            terminal_insert,
+            scope.as_deref(),
+        );
+        Scene {
+            area,
+            tree: Some(self.main_tree.scene_root()),
+            leaves,
+            groups,
+            overlays,
+            minimized: self.main_tree.minimized_ids().to_vec(),
+            active_leaf,
+            zoomed: self.main_tree.zoomed(),
+            focus: FocusPath {
+                leaf: active_leaf,
+                overlay,
+                scope,
+            },
+            modes,
+            revision: 0,
+        }
+    }
+
     pub fn layout_tree(&mut self) -> &mut crate::ui::layout::LayoutTree {
+        self.invalidate_scene();
         &mut self.main_tree
     }
     /// 浮动叶子（终端 Floating 模式）：返回当前浮动叶子 id
@@ -3838,7 +4144,8 @@ impl Compositor {
 
     pub fn reset_plugin_diffs(&mut self) {
         self.tabbar_diff = Default::default();
-        for layer in &mut self.layers {
+        for entry in self.layers.iter_mut() {
+            let layer = entry.component.as_mut();
             if let Some(p) = layer.as_any_mut().downcast_mut::<crate::ui::PluginPanel>() {
                 p.reset_render_state();
             }
@@ -3863,7 +4170,7 @@ impl Compositor {
     pub fn count_type(&self, type_name: &str) -> usize {
         self.layers
             .iter()
-            .filter(|l| l.type_name() == type_name)
+            .filter(|entry| entry.component.type_name() == type_name)
             .count()
             + self.main_tree.count_type(type_name)
     }
@@ -3946,5 +4253,316 @@ impl dyn AnyComponent {
     /// Checks if this view is of type `T`.
     pub fn is<T: Any>(&mut self) -> bool {
         self.as_any().is::<T>()
+    }
+}
+
+#[cfg(test)]
+mod scene_snapshot_tests {
+    use super::*;
+
+    struct DummyLayer {
+        id: Option<&'static str>,
+        scope: Option<String>,
+        keep: bool,
+    }
+
+    impl Component for DummyLayer {
+        fn render(&mut self, _area: Rect, _surface: &mut Surface, _ctx: &mut Context) {}
+        fn id(&self) -> Option<&'static str> {
+            self.id
+        }
+        fn key_scope(&self) -> Option<String> {
+            self.scope.clone()
+        }
+        fn keep_pane_mode(&self) -> bool {
+            self.keep
+        }
+    }
+
+    #[test]
+    fn scene_cache_is_reused_until_compositor_state_changes() {
+        let area = Rect::new(0, 0, 80, 24);
+        let mut comp = Compositor::new(area);
+        comp.set_main_editor(Box::new(DummyLayer {
+            id: Some("editor"),
+            scope: None,
+            keep: false,
+        }));
+        let a = comp.cached_scene(area, false, false);
+        let b = comp.cached_scene(area, false, false);
+        assert!(std::rc::Rc::ptr_eq(&a, &b), "未变更时复用缓存 Scene");
+        comp.push(Box::new(DummyLayer {
+            id: Some("panel"),
+            scope: Some("filetree".into()),
+            keep: true,
+        }));
+        let c = comp.cached_scene(area, false, false);
+        assert!(
+            !std::rc::Rc::ptr_eq(&a, &c),
+            "push overlay 后缓存失效并重建"
+        );
+        assert_eq!(c.top_plugin_scope().as_deref(), Some("filetree"));
+        assert_eq!(comp.top_plugin_scope().as_deref(), Some("filetree"));
+    }
+
+    #[test]
+    fn scene_cache_key_tracks_area_and_mode_flags() {
+        let area = Rect::new(0, 0, 80, 24);
+        let mut comp = Compositor::new(area);
+        comp.set_main_editor(Box::new(DummyLayer {
+            id: Some("editor"),
+            scope: None,
+            keep: false,
+        }));
+        comp.push(Box::new(DummyLayer {
+            id: Some("panel"),
+            scope: Some("filetree".into()),
+            keep: true,
+        }));
+        let base = comp.cached_scene(area, false, false);
+        let debug = comp.cached_scene(area, true, false);
+        assert!(!std::rc::Rc::ptr_eq(&base, &debug));
+        assert!(debug
+            .modes
+            .layers
+            .iter()
+            .any(|l| matches!(l.kind, helix_view::scene::ModeLayerKind::DebugPaused)));
+        assert_eq!(comp.top_plugin_scope().as_deref(), Some("filetree"));
+        assert!(std::rc::Rc::ptr_eq(
+            &debug,
+            &comp.cached_scene(area, true, false)
+        ));
+
+        let term = comp.cached_scene(area, false, true);
+        assert!(!std::rc::Rc::ptr_eq(&base, &term));
+        assert!(term
+            .modes
+            .layers
+            .iter()
+            .any(|l| matches!(l.kind, helix_view::scene::ModeLayerKind::TerminalInput)));
+        assert!(std::rc::Rc::ptr_eq(
+            &term,
+            &comp.cached_scene(area, false, true)
+        ));
+        assert!(!std::rc::Rc::ptr_eq(
+            &term,
+            &comp.cached_scene(area, false, false)
+        ));
+
+        let smaller = Rect::new(0, 0, 40, 20);
+        let resized = comp.cached_scene(smaller, false, false);
+        assert!(!std::rc::Rc::ptr_eq(&base, &resized));
+        assert_eq!(resized.area, smaller);
+        assert_eq!(
+            comp.cached_scene_query().area,
+            area,
+            "query rebuilds when cache area differs from render_area"
+        );
+
+        comp.render_area = smaller;
+        comp.invalidate_scene();
+        assert_eq!(comp.cached_scene_query().area, smaller);
+    }
+
+    #[test]
+    fn post_render_geometry_invalidates_pre_render_scene_for_panes() {
+        let area = Rect::new(0, 0, 80, 24);
+        let mut comp = Compositor::new(area);
+        comp.set_main_editor(Box::new(DummyLayer {
+            id: Some("editor"),
+            scope: None,
+            keep: false,
+        }));
+
+        // Pre-render query (sync_debug_panel_focus) seeds a clean scene before
+        // LayoutTree::render fills leaf_rects.
+        let _ = comp.top_plugin_scope();
+        let pane_area = |comp: &Compositor| {
+            let panes = comp.panes_snapshot_value();
+            let pane = panes["panes"]
+                .as_array()
+                .and_then(|panes| panes.iter().find(|p| p["id"] == 0))
+                .expect("leaf 0 in panes snapshot");
+            (
+                pane["area"]["w"].as_u64().unwrap(),
+                pane["area"]["h"].as_u64().unwrap(),
+            )
+        };
+        assert_eq!(pane_area(&comp), (0, 0));
+
+        comp.layout_tree().leaf_rects.insert(0, area);
+        comp.invalidate_scene();
+        assert_eq!(pane_area(&comp), (80, 24));
+    }
+
+    #[test]
+    fn resize_clears_overlay_frames() {
+        let area = Rect::new(0, 0, 80, 24);
+        let mut comp = Compositor::new(area);
+        comp.push(Box::new(DummyLayer {
+            id: Some("panel"),
+            scope: None,
+            keep: false,
+        }));
+        comp.layers.get_mut(0).unwrap().meta.frame = Some(helix_view::scene::OverlayFrame {
+            outer: Rect::new(10, 5, 30, 10),
+            inner: Rect::new(11, 6, 28, 8),
+        });
+        comp.resize(Rect::new(0, 0, 40, 20));
+        assert!(comp.layers.get(0).unwrap().meta.frame.is_none());
+    }
+
+    #[test]
+    fn scene_snapshot_combines_layout_overlays_focus_and_modes() {
+        let area = Rect::new(0, 0, 80, 24);
+        let mut comp = Compositor::new(area);
+        comp.set_main_editor(Box::new(DummyLayer {
+            id: Some("editor"),
+            scope: None,
+            keep: false,
+        }));
+        comp.pane_mode = PaneMode::Pane;
+        comp.push(Box::new(DummyLayer {
+            id: Some("panel"),
+            scope: Some("filetree".into()),
+            keep: true,
+        }));
+        let scene = comp.scene_snapshot(area, false, false);
+        assert_eq!(scene.area, area);
+        assert_eq!(scene.overlays.len(), 1);
+        assert_eq!(scene.overlays[0].id.as_deref(), Some("panel"));
+        assert_eq!(scene.focus.overlay, Some(0));
+        assert_eq!(scene.focus.scope.as_deref(), Some("filetree"));
+        assert_eq!(scene.top_plugin_scope(), comp.top_plugin_scope());
+        assert_eq!(scene.modes.badges(), "FILETREE│PANE");
+        assert!(scene
+            .modes
+            .layers
+            .iter()
+            .any(|l| matches!(l.kind, helix_view::scene::ModeLayerKind::Pane)));
+        assert!(scene.tree.is_some());
+        assert_eq!(scene.active_leaf, Some(0));
+    }
+
+    struct DynamicEscLayer {
+        esc: helix_view::scene::EscBehavior,
+    }
+
+    impl Component for DynamicEscLayer {
+        fn render(&mut self, _area: Rect, _surface: &mut Surface, _ctx: &mut Context) {}
+        fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+            self.esc
+        }
+    }
+
+    #[test]
+    fn dynamic_layer_metadata_refreshes_scene_snapshot() {
+        use helix_view::scene::EscBehavior;
+        let area = Rect::new(0, 0, 80, 24);
+        let mut comp = Compositor::new(area);
+        comp.push(Box::new(DynamicEscLayer {
+            esc: EscBehavior::Close,
+        }));
+        let before = comp.cached_scene(area, false, false);
+        assert_eq!(before.overlays[0].esc, EscBehavior::Close);
+
+        comp.find::<DynamicEscLayer>().unwrap().esc = EscBehavior::Cancel;
+        // 未刷新时缓存保持旧 meta；入口刷新后 Scene 重建并反映动态声明。
+        assert_eq!(
+            comp.cached_scene(area, false, false).overlays[0].esc,
+            EscBehavior::Close
+        );
+        comp.refresh_layer_metadata();
+        let after = comp.cached_scene(area, false, false);
+        assert!(!std::rc::Rc::ptr_eq(&before, &after));
+        assert_eq!(after.overlays[0].esc, EscBehavior::Cancel);
+        assert_eq!(after.focus_esc_behavior(), EscBehavior::Cancel);
+    }
+
+    #[test]
+    fn compositor_applies_ui_patch_batch_to_popup_surface() {
+        use helix_protocol::{diff_frame, UiNode, UiNodeKind};
+        let area = Rect::new(0, 0, 80, 24);
+        let mut comp = Compositor::new(area);
+        comp.push(Box::new(crate::ui::Popup::new(
+            "patched-popup",
+            crate::ui::PluginPopup::new(42, None),
+        )));
+        let tree = UiNode::new("root", UiNodeKind::Col { gap: 0 }).with_children(vec![
+            UiNode::new(
+                "txt",
+                UiNodeKind::Text {
+                    text: "patched".into(),
+                    style: None,
+                },
+            ),
+            UiNode::new(
+                "btn",
+                UiNodeKind::Button {
+                    label: "Run".into(),
+                    disabled: false,
+                },
+            ),
+            UiNode::new(
+                "inp",
+                UiNodeKind::Input {
+                    value: "v".into(),
+                    cursor: 1,
+                    focused: false,
+                },
+            ),
+        ]);
+        assert!(comp
+            .apply_ui_patch_batch(diff_frame(42, 1, None, Some(&tree)))
+            .unwrap());
+        // Second frame needs no patches but still routes.
+        assert!(comp
+            .apply_ui_patch_batch(diff_frame(42, 2, Some(&tree), Some(&tree)))
+            .unwrap());
+        assert!(!comp
+            .apply_ui_patch_batch(diff_frame(99, 1, None, Some(&tree)))
+            .unwrap());
+        let popup = comp
+            .layers
+            .get_mut(0)
+            .expect("popup layer")
+            .component
+            .as_any_mut()
+            .downcast_mut::<crate::ui::Popup<crate::ui::PluginPopup>>()
+            .expect("popup layer");
+        let size = popup.contents_mut().required_size((30, 10));
+        assert!(size.is_some(), "patched proxy popup should report size");
+        let panes = comp.panes_snapshot_value();
+        assert!(panes.get("panes").and_then(|p| p.as_array()).is_some());
+        assert!(panes.get("contents").and_then(|c| c.as_array()).is_some());
+
+        use helix_protocol::UiInputEvent;
+        let tab = helix_view::input::KeyEvent {
+            code: helix_view::input::KeyCode::Tab,
+            modifiers: helix_view::input::KeyModifiers::NONE,
+        };
+        // Popup auto-focused the first focusable ("btn"); Tab advances to "inp".
+        assert_eq!(
+            comp.route_ui_key(42, &tab),
+            Some(crate::ui::ui_proxy::PatchInputRoute::FocusChanged {
+                key: Some("inp".into())
+            })
+        );
+        let enter = helix_view::input::KeyEvent {
+            code: helix_view::input::KeyCode::Enter,
+            modifiers: helix_view::input::KeyModifiers::NONE,
+        };
+        assert_eq!(
+            comp.route_ui_key(42, &enter),
+            Some(crate::ui::ui_proxy::PatchInputRoute::Input(UiInputEvent {
+                surface_id: 42,
+                target: Some("inp".into()),
+                key: "Enter".into(),
+                shift: false,
+                ctrl: false,
+                alt: false,
+            }))
+        );
+        assert!(comp.route_ui_key(12345, &tab).is_none());
     }
 }

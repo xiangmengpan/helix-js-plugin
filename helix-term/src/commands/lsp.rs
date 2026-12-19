@@ -620,7 +620,11 @@ pub fn workspace_diagnostics_picker(cx: &mut Context) {
 
 impl ui::menu::Item for CodeActionItem {
     type Data = ();
-    fn format(&mut self, _data: &Self::Data) -> Row<'static> {
+    fn format(
+        &mut self,
+        _data: &Self::Data,
+        _host_state: Option<&helix_js::host::HostState>,
+    ) -> Row<'static> {
         self.title().to_string().into()
     }
 }
@@ -681,13 +685,15 @@ pub fn code_action(cx: &mut Context) {
                 editor.set_error("No code actions available");
                 return;
             }
+            let cache = ui::menu::measure_cache(editor);
             let mut picker = ui::Menu::new(actions, (), move |editor, action, event| {
                 if event != PromptEvent::Validate {
                     return;
                 }
                 // Always present on validate.
                 action.unwrap().execute(editor);
-            });
+            })
+            .with_measure_cache(cache);
             picker.move_down(); // pre-select the first item
 
             let popup = Popup::new("code-action", picker)

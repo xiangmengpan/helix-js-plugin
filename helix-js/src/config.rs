@@ -21,10 +21,19 @@ use boa_engine::{Context, JsString, JsValue};
 /// 插件 load/reload 之后不重建 ⇒ 新注册的 schema 不在 CONFIGS 里，`get_config` 拿到 null
 /// （默认值全丢），reload 后新增的键也没有默认值。
 pub fn rebuild_configs(st: &HostState) -> (String, Vec<String>) {
+    let (json, errors, _) = rebuild_configs_with_sources(st);
+    (json, errors)
+}
+
+/// Rebuild merged plugin configs and per-key sources
+/// (`default` / `setup` / `runtime`), without writing host caches.
+pub fn rebuild_configs_with_sources(st: &HostState) -> (String, Vec<String>, String) {
     let user_all: serde_json::Value =
         serde_json::from_str(&plugin_overrides(st)).unwrap_or(serde_json::Value::Null);
     let user_all = user_all.as_object().cloned().unwrap_or_default();
+    let runtime_keys = crate::state::runtime_plugin_override_keys(st);
     let mut out = serde_json::Map::new();
+    let mut out_sources = serde_json::Map::new();
     let mut errors: Vec<String> = Vec::new();
     for (name, schema_json) in config_schemas(st) {
         let Ok(schema) = serde_json::from_str::<serde_json::Value>(&schema_json) else {
@@ -40,6 +49,7 @@ pub fn rebuild_configs(st: &HostState) -> (String, Vec<String>) {
             .cloned()
             .unwrap_or_default();
         let mut merged = serde_json::Map::new();
+        let mut sources = serde_json::Map::new();
         for (key, field) in schema_obj {
             let Some(fo) = field.as_object() else {
                 continue;
@@ -49,17 +59,25 @@ pub fn rebuild_configs(st: &HostState) -> (String, Vec<String>) {
                 .get("default")
                 .cloned()
                 .unwrap_or(serde_json::Value::Null);
-            let val = match user.get(key) {
+            let (val, source) = match user.get(key) {
                 Some(v) => match validate_field(ftype, fo, v) {
-                    Ok(()) => v.clone(),
+                    Ok(()) => {
+                        let source = if runtime_keys.contains(&(name.clone(), key.clone())) {
+                            "runtime"
+                        } else {
+                            "setup"
+                        };
+                        (v.clone(), source)
+                    }
                     Err(e) => {
                         errors.push(format!("{name}.{key}: {e}（用默认值）"));
-                        default
+                        (default, "default")
                     }
                 },
-                None => default,
+                None => (default, "default"),
             };
             merged.insert(key.clone(), val);
+            sources.insert(key.clone(), serde_json::Value::String(source.into()));
         }
         // 拼错的键必须可见:静默忽略 = 用户以为配置生效了(默认值静悄悄在用)
         for key in user.keys() {
@@ -67,9 +85,22 @@ pub fn rebuild_configs(st: &HostState) -> (String, Vec<String>) {
                 errors.push(format!("{name}.{key}: 未在 define_config 中声明（已忽略）"));
             }
         }
-        out.insert(name, serde_json::Value::Object(merged));
+        out.insert(name.clone(), serde_json::Value::Object(merged));
+        out_sources.insert(name, serde_json::Value::Object(sources));
     }
-    (serde_json::Value::Object(out).to_string(), errors)
+    (
+        serde_json::Value::Object(out).to_string(),
+        errors,
+        serde_json::Value::Object(out_sources).to_string(),
+    )
+}
+
+/// Rebuild merged plugin configs and write both value and source caches.
+pub fn rebuild_and_cache(st: &HostState) -> Vec<String> {
+    let (json, errors, sources) = rebuild_configs_with_sources(st);
+    crate::state::cache_configs(st, &json);
+    crate::state::cache_config_sources(st, &sources);
+    errors
 }
 
 /// 字段类型校验：boolean/number/string/enum
@@ -199,19 +230,48 @@ pub(crate) fn js_get_config(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("get_config: name must be a string"))?;
+    let mut with_source = false;
+    if let Some(opts) = args.get(1).and_then(|v| v.as_object()) {
+        if let Ok(flag) = opts
+            .get(JsString::from("withSource"), ctx)
+            .and_then(|v| v.try_js_into::<bool>(ctx))
+        {
+            with_source = flag;
+        }
+    }
     let st = host_state(ctx);
     let mut cfg = cached_config(st, &name);
     if cfg.is_none() && with_config_schemas(st, |m| m.contains_key(&name)) {
         // 校验错误这次先丢(宿主在脚本跑完后还会再重建一次并显示)
-        let (json, _) = rebuild_configs(st);
-        crate::state::cache_configs(st, &json);
+        let _ = rebuild_and_cache(st);
         cfg = cached_config(st, &name);
     }
     let Some(cfg) = cfg else {
         return Ok(JsValue::null());
     };
+    let value = if with_source {
+        let sources: serde_json::Value =
+            serde_json::from_str(&crate::state::config_sources(st)).unwrap_or_default();
+        let mut wrapped = serde_json::Map::new();
+        if let Some(cfg_obj) = cfg.as_object() {
+            for (key, val) in cfg_obj {
+                let source = sources
+                    .get(&name)
+                    .and_then(|s| s.get(key))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("default");
+                wrapped.insert(
+                    key.clone(),
+                    serde_json::json!({"value": val, "source": source}),
+                );
+            }
+        }
+        serde_json::Value::Object(wrapped)
+    } else {
+        cfg
+    };
     // serde_json Value → JsValue(经 JSON.parse)
-    let cfg_json = serde_json::to_string(&cfg).unwrap_or_else(|_| "null".to_string());
+    let cfg_json = serde_json::to_string(&value).unwrap_or_else(|_| "null".to_string());
     // JSON 对象字面量直接 eval 会被当语句块;用 JSON.parse 包裹(Rust {:?} 转义与 JS 字符串兼容)
     let code = format!("JSON.parse({cfg_json:?})");
     Ok(ctx
@@ -270,6 +330,15 @@ pub(crate) fn js_get_config_docs(
             .property(JsString::from("type"), get("type"), Attribute::all())
             .property(JsString::from("default"), get("default"), Attribute::all())
             .property(JsString::from("doc"), get("doc"), Attribute::all())
+            .property(
+                JsString::from("startup"),
+                JsValue::from(
+                    fo.get("startup")
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false),
+                ),
+                Attribute::all(),
+            )
             .build();
         let _ = arr.push(item, ctx);
     }
@@ -469,5 +538,200 @@ globalThis.__top = helix.get_config("top");"#,
 
         crate::state::cache_plugin_overrides(&st(), "{}");
         let _ = take_ui_requests();
+    }
+
+    fn global_json(name: &str) -> serde_json::Value {
+        with_engine(|engine| {
+            let value = engine
+                .global_object()
+                .get(JsString::from(name), engine)
+                .unwrap();
+            Ok::<serde_json::Value, anyhow::Error>(
+                value
+                    .to_json(engine)
+                    .unwrap()
+                    .unwrap_or(serde_json::Value::Null),
+            )
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn get_option_with_source_reports_static_and_runtime_sources() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::init();
+        let state = st();
+        *state.config_snapshot.borrow_mut() =
+            serde_json::json!({"line-number": "absolute", "scrolloff": 5, "tab-width": 2})
+                .to_string();
+        *state.option_sources.borrow_mut() = serde_json::json!({
+            "editor.line-number": "config.toml",
+            "editor.scrolloff": "init.js setup",
+            "editor.tab-width": "defaults",
+        })
+        .to_string();
+        state
+            .runtime_option_overrides
+            .borrow_mut()
+            .insert("editor.tab-width".into());
+        load_script(
+            r#"globalThis.__opt = helix.get_option("line-number", { withSource: true });
+globalThis.__opt_runtime = helix.get_option("tab-width", { withSource: true });
+globalThis.__opt_setup = helix.get_option("scrolloff", { withSource: true });
+globalThis.__opt_plain = helix.get_option("scrolloff");
+globalThis.__opt_missing = helix.get_option("missing-with-source", { withSource: true });"#,
+        );
+        assert_eq!(
+            global_json("__opt"),
+            serde_json::json!({"value": "absolute", "source": "config.toml"})
+        );
+        assert_eq!(
+            global_json("__opt_runtime"),
+            serde_json::json!({"value": 2, "source": "runtime"})
+        );
+        assert_eq!(
+            global_json("__opt_setup"),
+            serde_json::json!({"value": 5, "source": "init.js setup"})
+        );
+        assert_eq!(global_json("__opt_plain"), serde_json::json!(5));
+        assert!(global_json("__opt_missing").is_null());
+    }
+
+    #[test]
+    fn settings_registry_joins_editor_and_plugin_entries() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut host = crate::host::JsHost::new();
+        host.cache_config(
+            &serde_json::json!({"scrolloff": 5, "soft-wrap": {"enable": true}}).to_string(),
+        );
+        host.cache_option_sources(
+            &serde_json::json!({
+                "editor.scrolloff": "init.js setup",
+                "editor.soft-wrap.enable": "defaults",
+            })
+            .to_string(),
+        );
+        host.cache_option_schemas(
+            &serde_json::json!({
+                "editor.scrolloff": {"type": "number", "default": 5, "startup": false},
+                "editor.soft-wrap.enable": {"type": "boolean", "default": false, "startup": false},
+            })
+            .to_string(),
+        );
+        host.mark_runtime_option("scrolloff");
+        host.seed_config_schema(
+            "statusline",
+            r#"{
+              "zones": {
+                "type": "array",
+                "items": "number",
+                "default": [1, 3, 2],
+                "startup": true,
+                "doc": "left/center/right ratios"
+              }
+            }"#,
+        );
+        host.cache_plugin_overrides(r#"{"statusline":{"zones":[1,4,2]}}"#);
+        assert!(host.refresh_plugin_configs().is_empty());
+
+        let registry = crate::settings::registry_value(host.state());
+        let entries = registry["settings"].as_array().expect("settings array");
+        let editor = entries
+            .iter()
+            .find(|entry| entry["path"] == "editor.scrolloff")
+            .expect("editor entry");
+        assert_eq!(editor["source"], "runtime");
+        assert_eq!(editor["value"], 5);
+        assert_eq!(editor["startup"], false);
+        assert_eq!(editor["schema"]["type"], "number");
+        assert_eq!(editor["schema"]["default"], 5);
+        let nested = entries
+            .iter()
+            .find(|entry| entry["path"] == "editor.soft-wrap.enable")
+            .expect("nested editor entry");
+        assert_eq!(nested["source"], "defaults");
+        assert_eq!(nested["value"], true);
+        let plugin = entries
+            .iter()
+            .find(|entry| entry["path"] == "plugins.statusline.zones")
+            .expect("plugin entry");
+        assert_eq!(plugin["kind"], "plugin");
+        assert_eq!(plugin["scope"], "statusline");
+        assert_eq!(plugin["key"], "zones");
+        assert_eq!(plugin["source"], "setup");
+        assert_eq!(plugin["value"], serde_json::json!([1, 4, 2]));
+        assert_eq!(plugin["startup"], true);
+        assert_eq!(plugin["schema"]["type"], "array");
+        assert_eq!(plugin["schema"]["items"], "number");
+        assert_eq!(plugin["schema"]["default"], serde_json::json!([1, 3, 2]));
+
+        let via_js = host
+            .eval("JSON.stringify(helix.settings())")
+            .expect("helix.settings()");
+        let parsed: serde_json::Value = serde_json::from_str(&via_js).unwrap();
+        assert_eq!(parsed.as_array().unwrap().len(), entries.len());
+
+        let docs = host
+            .eval(r#"JSON.stringify(helix.get_config_docs("statusline"))"#)
+            .expect("get_config_docs");
+        let parsed: serde_json::Value = serde_json::from_str(&docs).unwrap();
+        assert_eq!(parsed[0]["key"], "zones");
+        assert_eq!(parsed[0]["startup"], true);
+    }
+
+    #[test]
+    fn get_config_with_source_reports_default_setup_and_runtime() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::init();
+        load_script(
+            r#"helix.define_config("src", {
+                 flag: {type: "boolean", default: false},
+                 count: {type: "number", default: 1},
+                 mode: {type: "string", default: "a"},
+               });"#,
+        );
+        crate::state::cache_plugin_overrides(&st(), r#"{"src":{"count":5}}"#);
+        crate::host::with_host_ref_or_init(|host| {
+            host.set_plugin_config("src", "mode", serde_json::json!("b"))
+                .unwrap();
+        });
+        let _ = rebuild_and_cache(&st());
+        load_script(
+            r#"globalThis.__plain = helix.get_config("src");
+globalThis.__sourced = JSON.stringify(helix.get_config("src", { withSource: true }));"#,
+        );
+        with_engine(|engine| {
+            let global = engine.global_object();
+            let plain = global
+                .get(JsString::from("__plain"), engine)
+                .unwrap()
+                .as_object()
+                .unwrap();
+            let mut obj = |key: &str| {
+                plain
+                    .get(JsString::from(key), engine)
+                    .unwrap()
+                    .to_json(engine)
+                    .unwrap()
+                    .unwrap()
+            };
+            assert_eq!(obj("flag"), serde_json::json!(false));
+            assert_eq!(obj("count"), serde_json::json!(5));
+            assert_eq!(obj("mode"), serde_json::json!("b"));
+            let sourced = global
+                .get(JsString::from("__sourced"), engine)
+                .unwrap()
+                .as_string()
+                .unwrap()
+                .to_std_string_escaped();
+            let parsed: serde_json::Value = serde_json::from_str(&sourced).unwrap();
+            assert_eq!(parsed["flag"]["value"], false);
+            assert_eq!(parsed["flag"]["source"], "default");
+            assert_eq!(parsed["count"]["value"], 5);
+            assert_eq!(parsed["count"]["source"], "setup");
+            assert_eq!(parsed["mode"]["value"], "b");
+            assert_eq!(parsed["mode"]["source"], "runtime");
+        });
+        crate::state::cache_plugin_overrides(&st(), "{}");
     }
 }

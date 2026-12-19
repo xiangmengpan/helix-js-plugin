@@ -653,7 +653,8 @@ pub(crate) fn js_scope(_t: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
     }
 
     // 属主 = 当前回调/加载期的插件名（与 `register_command` 同一套判定）⇒ `:plugin-unload` 能按它清
-    scope.owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
+    scope.owner = crate::permissions::current_owner(crate::host::host_state(ctx))
+        .or_else(|| crate::permissions::current_declared(crate::host::host_state(ctx)));
     register(crate::host::host_state(ctx), &name, scope)
         .map_err(|e| crate::js_err(format!("keymap.scope: {e}")))?;
     Ok(JsValue::undefined())

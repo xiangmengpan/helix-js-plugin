@@ -30,7 +30,7 @@ async fn plugin_shell_run() -> anyhow::Result<()> {
             (
                 Some(":runchain<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "plugin-shell-ok");
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Info),

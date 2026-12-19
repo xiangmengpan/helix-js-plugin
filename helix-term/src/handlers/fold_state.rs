@@ -108,7 +108,7 @@ pub fn restore(editor: &mut Editor, doc_id: DocumentId) {
         return;
     }
     for fold in restored {
-        doc.folds.add(fold);
+        doc.add_fold(fold);
     }
 }
 

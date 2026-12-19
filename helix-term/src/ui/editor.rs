@@ -54,6 +54,38 @@ pub struct EditorView {
     last_view_id: Option<helix_view::ViewId>,
 }
 
+/// 启动期 `file:line` 居中请求：视图几何在首帧渲染才由 LayoutTree 叶子赋值，
+/// 因此先记录目标 view，首帧拿到真实 `view.area` 后再对齐。
+#[derive(Default)]
+pub(crate) struct PendingStartupCenter(Option<helix_view::ViewId>);
+
+pub(crate) fn defer_startup_center(editor: &helix_view::Editor, view_id: helix_view::ViewId) {
+    editor.with_extension::<PendingStartupCenter, _>(|slot| slot.0 = Some(view_id));
+}
+
+pub(crate) fn apply_pending_startup_center(
+    editor: &mut helix_view::Editor,
+    view_id: helix_view::ViewId,
+) {
+    let pending = editor.with_extension::<PendingStartupCenter, _>(|slot| {
+        if slot.0 == Some(view_id) {
+            slot.0.take()
+        } else {
+            None
+        }
+    });
+    if pending.is_none() {
+        return;
+    }
+    let Some(doc_id) = editor.tree.try_get(view_id).map(|view| view.doc) else {
+        return;
+    };
+    let view = editor.tree.get(view_id);
+    if let Some(doc) = editor.documents.get_mut(&doc_id) {
+        helix_view::align_view(doc, view, helix_view::Align::Center);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum InsertEvent {
     Key(KeyEvent),
@@ -736,7 +768,7 @@ impl EditorView {
     /// Render bufferline at the top
     /// `js` 为宿主(D-2:缓冲区行图标是 JS 钩子 ⇒ 有宿主走泵入口);无宿主退回 legacy
     pub fn render_bufferline(
-        mut js: Option<&mut helix_js::host::JsHost>,
+        js: Option<&mut helix_js::host::JsHost>,
         editor: &Editor,
         viewport: Rect,
         surface: &mut Surface,
@@ -780,14 +812,23 @@ impl EditorView {
 
             // JS 插件图标钩子：返回非空图标则拼到文件名前；没有钩子时用核心默认表。
             let icon_path = doc.path().map(|p| p.to_str().unwrap_or_default());
-            let icon = match js.as_mut() {
-                Some(host) => host.bufferline_icon(icon_path),
-                None => {
-                    helix_js::bufferline_icon(&helix_js::host::state_handle_or_init(), icon_path)
-                }
-            }
-            .filter(|s| !s.is_empty())
-            .or_else(|| icon_path.map(helix_js::icon_file).filter(|s| !s.is_empty()));
+            let host_state = js
+                .as_deref()
+                .map(|h| h.state_rc().clone())
+                .or_else(|| crate::session_host::get(editor));
+            let icon = host_state
+                .as_deref()
+                .and_then(|st| helix_js::bufferline_icon(st, icon_path))
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    icon_path
+                        .and_then(|path| {
+                            host_state
+                                .as_deref()
+                                .map(|st| helix_js::icon_file_in(st, path))
+                        })
+                        .filter(|s| !s.is_empty())
+                });
             let fname = match icon {
                 Some(icon) if !icon.is_empty() => format!("{icon} {fname}"),
                 _ => fname.to_string(),
@@ -1069,7 +1110,16 @@ impl EditorView {
             doc_path.as_deref(),
             filetype.as_deref(),
         );
-        cxt.editor.autoinfo = self.keymaps.sticky().and_then(|node| node.hint_info());
+        let hint_host = cxt
+            .js
+            .as_deref()
+            .map(|h| h.state_rc().clone())
+            .or_else(|| crate::session_host::get(cxt.editor));
+        cxt.editor.autoinfo = self
+            .keymaps
+            .sticky()
+            .and_then(|node| node.hint_info(hint_host.as_deref()));
+        let frecency = crate::frecency::handle(cxt.editor);
 
         let mut execute_command = |command: &commands::MappableCommand| {
             command.execute(cxt);
@@ -1100,14 +1150,14 @@ impl EditorView {
             KeymapResult::Matched(command) => {
                 // frecency：记下这次**完整**的键序列（`space g b` / `n` …）。
                 // `pseudo_pending` 里是这次按键之前还挂着的部分前缀。
-                crate::frecency::record_sequence(&self.pseudo_pending, event);
+                crate::frecency::record_sequence_in(&frecency, &self.pseudo_pending, event);
                 execute_command(command);
             }
             KeymapResult::Pending(node) => {
-                cxt.editor.autoinfo = self.keymaps.hint_info_for(mode, node)
+                cxt.editor.autoinfo = self.keymaps.hint_info_for(hint_host.as_deref(), mode, node)
             }
             KeymapResult::MatchedSequence(commands) => {
-                crate::frecency::record_sequence(&self.pseudo_pending, event);
+                crate::frecency::record_sequence_in(&frecency, &self.pseudo_pending, event);
                 for command in commands {
                     execute_command(command);
                 }
@@ -1607,22 +1657,11 @@ impl Displayable for EditorView {
     }
 }
 
-impl Component for EditorView {
-    fn as_displayable(&self) -> Option<&dyn Displayable> {
-        Some(self)
-    }
-
-    fn as_displayable_mut(&mut self) -> Option<&mut dyn Displayable> {
-        Some(self)
-    }
-
-    fn as_buffer_like(&self) -> Option<&dyn BufferLike> {
-        Some(self)
-    }
-
-    fn handle_event(
+impl EditorView {
+    fn handle_event_with_area(
         &mut self,
         event: &Event,
+        area: Option<Rect>,
         context: &mut crate::compositor::Context,
     ) -> EventResult {
         let mut cx = commands::Context {
@@ -1684,13 +1723,28 @@ impl Component for EditorView {
                                         js: cx.js.as_deref_mut(),
                                     };
 
+                                    let handle_completion =
+                                        |completion: &mut Completion,
+                                         event: &Event,
+                                         cx: &mut Context| {
+                                            match area {
+                                                Some(area) => {
+                                                    completion.handle_event_in(event, area, cx)
+                                                }
+                                                None => completion.handle_event(event, cx),
+                                            }
+                                        };
                                     if let EventResult::Consumed(callback) =
-                                        completion.handle_event(event, &mut cx)
+                                        handle_completion(completion, event, &mut cx)
                                     {
                                         consumed = true;
                                         Some(callback)
                                     } else if let EventResult::Consumed(callback) =
-                                        completion.handle_event(&Event::Key(key!(Enter)), &mut cx)
+                                        handle_completion(
+                                            completion,
+                                            &Event::Key(key!(Enter)),
+                                            &mut cx,
+                                        )
                                     {
                                         Some(callback)
                                     } else {
@@ -1789,6 +1843,37 @@ impl Component for EditorView {
             }
         }
     }
+}
+
+impl Component for EditorView {
+    fn as_displayable(&self) -> Option<&dyn Displayable> {
+        Some(self)
+    }
+
+    fn as_displayable_mut(&mut self) -> Option<&mut dyn Displayable> {
+        Some(self)
+    }
+
+    fn as_buffer_like(&self) -> Option<&dyn BufferLike> {
+        Some(self)
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &Event,
+        context: &mut crate::compositor::Context,
+    ) -> EventResult {
+        self.handle_event_with_area(event, None, context)
+    }
+
+    fn handle_event_in(
+        &mut self,
+        event: &Event,
+        area: Rect,
+        context: &mut crate::compositor::Context,
+    ) -> EventResult {
+        self.handle_event_with_area(event, Some(area), context)
+    }
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
         // clear with background color
@@ -1809,8 +1894,30 @@ impl Component for EditorView {
             editor_area = editor_area.clip_top(1);
         }
 
-        // if the terminal size suddenly changed, we need to trigger a resize
-        cx.editor.resize(editor_area);
+        // Geometry comes from the LayoutTree leaf; update view areas directly.
+        let scrolloff = config.scrolloff;
+        let unclaimed: Vec<helix_view::ViewId> = cx
+            .editor
+            .tree
+            .views()
+            .filter(|(v, _)| !self.claimed_views.contains(&v.id))
+            .map(|(v, _)| v.id)
+            .collect();
+        for vid in &unclaimed {
+            let (doc_id, resized) = {
+                let view = cx.editor.tree.get_mut(*vid);
+                let resized = view.area != editor_area;
+                view.area = editor_area;
+                (view.doc, resized)
+            };
+            if resized {
+                apply_pending_startup_center(cx.editor, *vid);
+                let view = cx.editor.tree.get(*vid);
+                if let Some(doc) = cx.editor.documents.get_mut(&doc_id) {
+                    view.ensure_cursor_in_view(doc, scrolloff);
+                }
+            }
+        }
 
         if use_bufferline {
             Self::render_bufferline(
@@ -1825,12 +1932,8 @@ impl Component for EditorView {
         // 记下本帧实际代表的文本视图（优先聚焦 view，否则首个未认领 view）。
         let focused_view = cx.editor.tree.focus;
         let mut last_view_id = None;
-        for (view, is_focused) in cx
-            .editor
-            .tree
-            .views()
-            .filter(|(v, _)| !self.claimed_views.contains(&v.id))
-        {
+        for vid in unclaimed {
+            let view = cx.editor.tree.get(vid);
             if last_view_id.is_none() || view.id == focused_view {
                 last_view_id = Some(view.id);
             }
@@ -1841,7 +1944,7 @@ impl Component for EditorView {
                 view,
                 area,
                 surface,
-                is_focused,
+                view.id == focused_view,
                 self.terminal_focused,
             );
         }

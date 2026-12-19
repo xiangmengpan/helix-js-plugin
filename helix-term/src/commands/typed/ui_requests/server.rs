@@ -100,24 +100,26 @@ pub(crate) fn handle_server_list_rows(
             }
         })
         .collect();
-    let delivered = match js.as_mut() {
-        Some(host) => host.deliver_server_rows(id, rows),
-        None => helix_js::server_rows::deliver(id, rows),
-    };
-    if let Err(e) = delivered {
-        log::error!("server rows deliver: {e:#}");
+    if let Some(host) = js.as_mut() {
+        if let Err(e) = host.deliver_server_rows(id, rows) {
+            log::error!("server rows deliver: {e:#}");
+        }
     }
     Ok(())
 }
 
 pub(crate) fn handle_server_task(
-    ServerTaskReq { task_id, items }: ServerTaskReq,
+    ServerTaskReq {
+        task_id,
+        items,
+        sender,
+    }: ServerTaskReq,
 ) -> anyhow::Result<()> {
     // 后台任务批次:入队单 worker(串行)即返回,不阻塞主线程;事件异步回投
     let mapped: Vec<(String, String, Option<String>)> = items
         .into_iter()
         .map(|i| (i.op, i.name, i.version))
         .collect();
-    crate::commands::server_tasks::submit(task_id, mapped);
+    crate::commands::server_tasks::submit(task_id, mapped, sender);
     Ok(())
 }

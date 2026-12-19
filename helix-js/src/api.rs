@@ -1244,7 +1244,7 @@ pub static API: &[Entry] = &[
     e(
         Target::Root,
         "get_option",
-        1,
+        2,
         crate::options::js_get_option,
         "js_get_option",
         &[],
@@ -2087,6 +2087,14 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Root,
+        "revision",
+        0,
+        crate::state::js_revision,
+        "js_revision",
+        &[],
+    ),
+    e(
+        Target::Root,
         "picker_state",
         0,
         crate::commands::js_picker_state,
@@ -2193,7 +2201,7 @@ pub static API: &[Entry] = &[
     e(
         Target::Root,
         "get_config",
-        1,
+        2,
         crate::config::js_get_config,
         "js_get_config",
         &[],
@@ -2204,6 +2212,14 @@ pub static API: &[Entry] = &[
         1,
         crate::config::js_get_config_docs,
         "js_get_config_docs",
+        &[],
+    ),
+    e(
+        Target::Root,
+        "settings",
+        0,
+        crate::settings::js_settings,
+        "js_settings",
         &[],
     ),
     e(
@@ -2612,7 +2628,7 @@ fn native(idx: usize, entry: &'static Entry) -> NativeFunction {
         |this: &JsValue, args: &[JsValue], idx: &usize, ctx: &mut Context| {
             let entry = &API[*idx];
             for cap in entry.caps {
-                crate::permissions::check(cap).map_err(|err| {
+                crate::permissions::check(crate::host::host_state(ctx), cap).map_err(|err| {
                     crate::js_err(format!("{}: {err}", api_name(entry.target, entry.name)))
                 })?;
             }
@@ -2664,6 +2680,7 @@ pub fn describe() -> String {
         .map(|e| e.name)
         .collect();
     serde_json::json!({
+        "api_version": crate::types::API_VERSION,
         "members": members,
         // 根上的**属性**（不是函数）：d.ts 里以 `name: Type;` 形式声明，
         // 与函数成员分开对账（`api_version` 属此列）

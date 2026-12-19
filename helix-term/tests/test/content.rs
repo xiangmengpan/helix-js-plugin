@@ -32,6 +32,7 @@ async fn pane_close_keeps_buffer_document_and_x_refuses_buffer() -> anyhow::Resu
     // C-p X：buffer 内容拒绝单独销毁，并提示 :bc。
     pump(&mut app, "<C-p>X").await?;
     let status = app
+        .session
         .editor
         .status_msg
         .as_ref()
@@ -42,6 +43,7 @@ async fn pane_close_keeps_buffer_document_and_x_refuses_buffer() -> anyhow::Resu
         "buffer X 应指向 :bc，实际状态: {status:?}"
     );
     assert!(app
+        .session
         .editor
         .documents
         .values()
@@ -69,7 +71,8 @@ async fn pane_close_keeps_buffer_document_and_x_refuses_buffer() -> anyhow::Resu
         "活动叶回到主编辑器"
     );
     assert!(
-        app.editor
+        app.session
+            .editor
             .documents
             .values()
             .any(|d| d.path() == Some(path.as_path())),
@@ -92,7 +95,8 @@ async fn buffer_close_prunes_all_views_and_keeps_layout_valid() -> anyhow::Resul
     // `:bc` 关 Document，不是只关 pane；所有 BufferLeaf 都要回收。
     pump(&mut app, ":bc<ret>").await?;
     assert!(
-        !app.editor
+        !app.session
+            .editor
             .documents
             .values()
             .any(|d| d.path() == Some(path.as_path())),
@@ -197,7 +201,7 @@ async fn hidden_panel_restores_original_side_and_ratio() -> anyhow::Result<()> {
     let hidden = app.compositor.layout_tree().hidden_content_ids();
     assert_eq!(hidden.len(), 1, "面板应进入隐藏内容表");
     app.compositor
-        .restore_hidden_content(hidden[0], &mut app.editor, None);
+        .restore_hidden_content(hidden[0], &mut app.session.editor, None);
 
     let active = app.compositor.layout_tree().active();
     let after = app.compositor.layout_tree().dump().tree;
@@ -251,7 +255,7 @@ async fn hidden_bottom_panel_restores_as_dock() -> anyhow::Result<()> {
     let hidden = app.compositor.layout_tree().hidden_content_ids();
     assert_eq!(hidden.len(), 1);
     app.compositor
-        .restore_hidden_content(hidden[0], &mut app.editor, None);
+        .restore_hidden_content(hidden[0], &mut app.session.editor, None);
 
     let active = app.compositor.layout_tree().active();
     let after = app.compositor.layout_tree().dump().tree;
@@ -311,6 +315,7 @@ async fn provider_key_and_menu_are_dynamic() -> anyhow::Result<()> {
     .await?;
     pump(&mut app, ":providers<ret>").await?;
     let status = app
+        .session
         .editor
         .status_msg
         .as_ref()
@@ -322,6 +327,7 @@ async fn provider_key_and_menu_are_dynamic() -> anyhow::Result<()> {
     );
     pump(&mut app, ":demo-provider<ret>").await?;
     let status = app
+        .session
         .editor
         .status_msg
         .as_ref()
@@ -334,6 +340,7 @@ async fn provider_key_and_menu_are_dynamic() -> anyhow::Result<()> {
 
     pump(&mut app, "<C-p>g").await?;
     let status = app
+        .session
         .editor
         .status_msg
         .as_ref()
@@ -349,6 +356,7 @@ async fn provider_key_and_menu_are_dynamic() -> anyhow::Result<()> {
     pump(&mut app, "<space>p").await?;
     pump(&mut app, "<ret>").await?;
     let status = app
+        .session
         .editor
         .status_msg
         .as_ref()
@@ -414,6 +422,7 @@ async fn js_content_snapshot_and_guarded_writes() -> anyhow::Result<()> {
     .await?;
     pump(&mut app, ":content-read<ret>").await?;
     let status = app
+        .session
         .editor
         .status_msg
         .as_ref()
@@ -429,6 +438,7 @@ async fn js_content_snapshot_and_guarded_writes() -> anyhow::Result<()> {
 
     pump(&mut app, ":content-close-editor<ret>").await?;
     let status = app
+        .session
         .editor
         .status_msg
         .as_ref()
@@ -596,6 +606,7 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
     pump(&mut app, &format!(":open {}<ret>", file_b.display())).await?;
 
     let doc_a = app
+        .session
         .editor
         .documents
         .iter()
@@ -612,9 +623,9 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
         .layout_tree()
         .view_id_of(pane)
         .expect("pane2 应为 BufferLeaf");
-    assert_eq!(app.editor.tree.get(first_view).doc, doc_a);
+    assert_eq!(app.session.editor.tree.get(first_view).doc, doc_a);
     assert_ne!(
-        app.editor.tree.get(view_b).doc,
+        app.session.editor.tree.get(view_b).doc,
         doc_a,
         "目标 pane 应已切到 B"
     );
@@ -637,12 +648,12 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
     assert_eq!(first_view_after, first_view, "另一个 pane 的 View 不应变化");
     assert_ne!(first_view_after, view_a2, "两个 pane 必须是独立 View");
     assert_eq!(
-        app.editor.tree.get(first_view_after).doc,
-        app.editor.tree.get(view_a2).doc,
+        app.session.editor.tree.get(first_view_after).doc,
+        app.session.editor.tree.get(view_a2).doc,
         "两个 BufferLeaf 的 View 应指向同一个 Document"
     );
     assert_eq!(
-        app.editor.tree.get(view_a2).doc,
+        app.session.editor.tree.get(view_a2).doc,
         doc_a,
         "目标 pane 应显示 A 的同一 Document"
     );
@@ -666,7 +677,7 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
         "重复 set_buffer 不应重建 View"
     );
     assert_eq!(
-        app.editor.tree.views().count(),
+        app.session.editor.tree.views().count(),
         3,
         "主编辑器 + 两个 BufferLeaf，各一个 View（无悬空/重复 view）"
     );
@@ -675,19 +686,21 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
     pump(&mut app, "<esc><C-p>q").await?;
     assert_eq!(app.compositor.layout_tree().leaf_ids(), vec![0, first_leaf]);
     assert_eq!(
-        app.editor.tree.views().count(),
+        app.session.editor.tree.views().count(),
         2,
         "关闭 pane 后不能留下悬空 View"
     );
     assert!(
-        app.editor
+        app.session
+            .editor
             .documents
             .values()
             .any(|doc| doc.path() == Some(file_a.as_path())),
         "A 应仍在 bufferline"
     );
     assert!(
-        app.editor
+        app.session
+            .editor
             .documents
             .values()
             .any(|doc| doc.path() == Some(file_b.as_path())),

@@ -202,7 +202,7 @@ impl View {
         Self {
             id: ViewId::default(),
             doc,
-            area: Rect::default(), // will get calculated upon inserting into tree
+            area: Rect::default(), // assigned from the LayoutTree leaf at render time
             jumps: JumpList::new((doc, Selection::point(0))), // TODO: use actual sel
             docs_access_history: Vec::new(),
             last_modified_docs: [None, None],

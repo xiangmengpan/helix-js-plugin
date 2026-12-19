@@ -35,7 +35,7 @@ async fn plugin_entry_import_and_lazy() -> anyhow::Result<()> {
             (
                 Some(":mod-cmd<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "mod-ok");
                 }),
             ),
@@ -43,7 +43,7 @@ async fn plugin_entry_import_and_lazy() -> anyhow::Result<()> {
             (
                 Some(":heavy-cmd<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "heavy-ok");
                 }),
             ),
@@ -138,21 +138,24 @@ fn bare_plugin_name_loads_plugin_entry_file() {
            helix.register_command("myplug-cmd", () => helix.echo("from-plugin-entry"));
            helix.export({ ok: true });"#,
     );
-    helix_js::set_plugin_roots_current(vec![
-        bundled.path().to_path_buf(),
-        user.path().to_path_buf(),
-    ]);
-    helix_js::load_script(r#"helix.load("myplug");"#).expect("裸名应解析到 myplug/plugin.js");
+    let host = helix_js::host::JsHost::new();
+    let st = host.state();
+    helix_js::set_plugin_roots(
+        st,
+        vec![bundled.path().to_path_buf(), user.path().to_path_buf()],
+    );
+    let load = |src: &str| helix_js::load_script_named(st, "<plugin-entry-test>", src);
+    load(r#"helix.load("myplug");"#).expect("裸名应解析到 myplug/plugin.js");
 
     // 反证:不存在的名字必须报错(否则上面的成功可能只是"什么都没做")
     assert!(
-        helix_js::load_script(r#"helix.load("no-such-plugin");"#).is_err(),
+        load(r#"helix.load("no-such-plugin");"#).is_err(),
         "不存在的插件名应报错"
     );
 
     // ── 2. 旧式 `<name>.js` 仍可加载(向后兼容)─────────────────────────
     mk(user.path(), "legacy.js", r#"helix.echo("legacy-ok");"#);
-    helix_js::load_script(r#"helix.load("legacy");"#).expect("旧式 <name>.js 必须仍可加载");
+    load(r#"helix.load("legacy");"#).expect("旧式 <name>.js 必须仍可加载");
 
     // ── 3. §4-3:deps 可写**插件名**───────────────────────────────────
     // 注意:这里不断言「依赖先于主脚本执行」—— 现场核对代码是
@@ -169,7 +172,7 @@ fn bare_plugin_name_loads_plugin_entry_file() {
         "myplug2/plugin.js",
         r#"helix.plugin("myplug2", { deps: ["mydep"] }); helix.export({ main: true });"#,
     );
-    helix_js::load_script(
+    load(
         r#"
         helix.load("myplug2");
         // 依赖若真的被拉过,这里按名再加载会命中缓存并返回它的 export
@@ -211,14 +214,13 @@ fn bare_plugin_name_loads_plugin_entry_file() {
     // 修的关键不是"脚本体延迟执行"(那是误判:`eval_wrapped` 是立即执行的 IIFE),
     // 而是 **prefer 的对象取错了**:原先拿"正在加载的文件自己的根"去 prefer,
     // 只会查回同一个文件 —— 必须取**父插件的根**。
-    helix_js::load_script(r#"helix.load("plug");"#)
-        .expect("§4-2:插件自身的文件必须与入口同层(否则会抛'混合体')");
+    load(r#"helix.load("plug");"#).expect("§4-2:插件自身的文件必须与入口同层(否则会抛'混合体')");
 
     // ── 5. 静态 manifest 的 `main` 决定入口(默认 plugin.js 只是缺省值)─────
     mk(
         user.path(),
         "manifestplug/plugin.json",
-        r#"{"name":"manifestplug","main":"src/main.js"}"#,
+        r#"{"name":"manifestplug","main":"src/main.js","runtime":"inprocess"}"#,
     );
     mk(
         user.path(),
@@ -231,7 +233,7 @@ fn bare_plugin_name_loads_plugin_entry_file() {
         "manifestplug/plugin.js",
         r#"helix.export({ from: "default" });"#,
     );
-    helix_js::load_script(
+    load(
         r#"
         const m = helix.load("manifestplug");
         if (!m || m.from !== "main") {
@@ -245,7 +247,7 @@ fn bare_plugin_name_loads_plugin_entry_file() {
     mk(
         user.path(),
         "lazyplug/plugin.json",
-        r#"{"name":"lazyplug","activationEvents":["onCommand:lazy-cmd"],
+        r#"{"name":"lazyplug","runtime":"inprocess","activationEvents":["onCommand:lazy-cmd"],
             "contributes":{"commands":["lazy-cmd"]}}"#,
     );
     mk(
@@ -255,58 +257,448 @@ fn bare_plugin_name_loads_plugin_entry_file() {
            helix.echo("lazy-evaluated");
            helix.register_command("lazy-cmd", () => helix.echo("lazy-ran"));"#,
     );
-    helix_js::load_script(r#"helix.load("lazyplug");"#).expect("lazy 插件应只注册命令桩");
+    load(r#"helix.load("lazyplug");"#).expect("lazy 插件应只注册命令桩");
     assert!(
-        !helix_js::loaded_scripts()
+        !helix_js::loaded_scripts_in(st)
             .iter()
             .any(|n| n == "lazyplug/plugin.js"),
         "启动期不应 eval lazy 插件"
     );
     assert!(
-        !helix_js::take_messages()
+        !helix_js::take_messages_in(st)
             .iter()
             .any(|m| m == "lazy-evaluated"),
         "lazy 插件顶层代码不应在注册时执行"
     );
     // 首次执行命令 → 加载 → 真实命令
-    helix_js::load_script(r#"helix.run_command("lazy-cmd");"#).expect("命令桩应能激活插件并转执行");
-    let msgs = helix_js::take_messages();
+    load(r#"helix.run_command("lazy-cmd");"#).expect("命令桩应能激活插件并转执行");
+    let msgs = helix_js::take_messages_in(st);
     assert!(
         msgs.iter().any(|m| m == "lazy-evaluated") && msgs.iter().any(|m| m == "lazy-ran"),
         "首次执行应先加载再运行,实得 {msgs:?}"
     );
     assert!(
-        helix_js::loaded_scripts()
+        helix_js::loaded_scripts_in(st)
             .iter()
             .any(|n| n == "lazyplug/plugin.js"),
         "首次执行后应真正加载"
     );
 }
 
-/// 宿主生命周期(Step 2 计划 Task 2 步骤 1):`Application` drop 之后宿主**不会被丢弃** ——
-/// 先注销活动句柄(`host::clear_active`),再把宿主**停放**回槽,供同线程下一个实例接管。
-///
-/// 注:计划原文写的是"drop 后 `with_engine` 报 `host not registered`"。该措辞已被
-/// "停放/接管"语义取代(`Application::drop` 与 `host::take_existing` 的注释:drop 已用过的
-/// 引擎会**破坏堆**,故永不 drop)⇒ 这里按**实际契约**钉,而不是钉一个已被有意放弃的行为;
-/// 计划里那句"报 host not registered"若还想要,只能在**没有**宿主的线程上成立(另有单测覆盖)。
+/// 内置插件对齐同一 manifest/协议描述：全部带 plugin.json、显式 runtime=inprocess，
+/// 并能通过内置根加载（不触发第三方默认的隔离 process 路径）。
 #[tokio::test(flavor = "multi_thread")]
-async fn application_drop_parks_host_and_engine_stays_usable() -> anyhow::Result<()> {
-    // 反复 create/drop:若 drop 了引擎,这里会以 heap corruption(SIGABRT)收场,而不是断言失败
-    for round in 0..3 {
+async fn builtin_manifests_align_and_load_inprocess() -> anyhow::Result<()> {
+    let user = tempfile::tempdir()?;
+    set_plugin_roots_current(vec![repo_plugins_dir(), user.path().to_path_buf()]);
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("manifests.txt");
+    std::fs::write(&file, "x\n")?;
+    let probe = dir.path().join("probe-builtin-manifests.js");
+    std::fs::write(
+        &probe,
+        r#"helix.register_command("probe-builtin-manifests", () => {
+  const widgets = helix.load("widgets");
+  const expected = [
+    "arsenal", "commandline", "dapui", "dashboard", "filetree", "picker",
+    "plugin-manager", "statusline", "terminal", "tutor", "which-key", "widgets",
+  ];
+  const manifests = helix.plugin.manifests()
+    .filter((m) => expected.includes(m.name))
+    .map((m) => ({
+      name: m.name,
+      has_manifest: m.has_manifest,
+      entry: m.entry,
+      effective_runtime: m.effective_runtime,
+      error: m.error,
+      lazy: m.lazy,
+      version: m.version,
+    }));
+  helix.echo(JSON.stringify({
+    widgets_loaded: !!(widgets && typeof widgets.list === "function"),
+    manifests,
+  }));
+});"#,
+    )?;
+
+    test_key_sequences(
+        &mut AppBuilder::new().with_file(file, None).build()?,
+        vec![
+            (
+                Some(&format!(":plugin-load {}<ret>", probe.display())),
+                None,
+            ),
+            (
+                Some(":probe-builtin-manifests<ret>"),
+                Some(&|app| {
+                    let (status, _) = app.session.editor.get_status().unwrap();
+                    let probe: serde_json::Value = serde_json::from_str(status.as_ref())
+                        .unwrap_or_else(|e| panic!("probe not JSON ({e}): {status}"));
+                    assert_eq!(
+                        probe["widgets_loaded"], true,
+                        "widgets must load through its inprocess builtin manifest: {probe}"
+                    );
+                    let manifests = probe["manifests"].as_array().unwrap();
+                    assert_eq!(manifests.len(), 12, "all builtin manifests listed: {probe}");
+                    for entry in manifests {
+                        let name = entry["name"].as_str().unwrap();
+                        assert_eq!(entry["has_manifest"], true, "{name}: {entry}");
+                        assert_eq!(entry["effective_runtime"], "inprocess", "{name}: {entry}");
+                        assert!(entry["error"].is_null(), "{name}: {entry}");
+                        assert_eq!(entry["entry"], format!("{name}/plugin.js"), "{name}");
+                        assert_eq!(entry["lazy"], name == "tutor", "{name}: {entry}");
+                    }
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn process_manifest_command_is_dispatched_to_isolated_runtime() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manifest = dir.path().join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"isolated-demo","main":"main.js",
+            "contributes":{"keymaps":[{"mode":"normal","key":"space z","command":"iso-cmd"}]}}"#,
+    )?;
+    std::fs::write(
+        dir.path().join("main.js"),
+        r#"helix.register_command("iso-cmd", () => helix.echo("iso-ok"));"#,
+    )?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "x\n")?;
+
+    test_key_sequences(
+        &mut AppBuilder::new().with_file(file, None).build()?,
+        vec![
+            (
+                Some(&format!(":plugin-load {}<ret>", manifest.display())),
+                Some(&|app| {
+                    assert_eq!(
+                        app.protocol_plugin_count(),
+                        1,
+                        "omitted-runtime third-party manifest must start isolated runtime"
+                    );
+                }),
+            ),
+            (
+                Some(":iso-cmd<ret>"),
+                Some(&|app| {
+                    let (status, _) = app.session.editor.get_status().unwrap();
+                    assert_eq!(status.as_ref(), "iso-ok");
+                }),
+            ),
+        ],
+        false,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn proxy_popup_renders_and_routes_keys_to_isolated_runtime() -> anyhow::Result<()> {
+    use helix_protocol::{diff_frame, UiNode, UiNodeKind};
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "x\n")?;
+    let opener = dir.path().join("opener.js");
+    std::fs::write(
+        &opener,
+        r#"
+        helix.register_command("open-compat-popup", () => {
+            const id = helix.open_popup({
+                width: 30,
+                height: 5,
+                render: () => helix.el("text", "compat-render"),
+                onKey: () => "handled",
+            });
+            helix.echo("POPUP_ID:" + id);
+        });
+        "#,
+    )?;
+    let proc_dir = dir.path().join("proxy-demo");
+    std::fs::create_dir_all(&proc_dir)?;
+    let manifest = proc_dir.join("plugin.json");
+    std::fs::write(&manifest, r#"{"name":"proxy-input-demo","main":"main.js"}"#)?;
+    std::fs::write(
+        proc_dir.join("main.js"),
+        r#"
+        helix.register_command("noop", () => {});
+        helix.on("component-event", (kind) => {
+            const e = JSON.parse(kind);
+            helix.echo("proxy:" + e.key + ":" + (e.target || "surface"));
+            if (e.key === "x") return "close";
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, &format!(":plugin-load {}<ret>", opener.display())).await?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    assert_eq!(app.protocol_plugin_count(), 1);
+    pump(&mut app, ":open-compat-popup<ret>").await?;
+    let status = status_text(&app);
+    let popup_id: u64 = status
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("POPUP_ID:"))
+        .ok_or_else(|| anyhow::anyhow!("popup id missing from status: {status:?}"))?
+        .parse()?;
+    assert!(app.claim_protocol_surface("proxy-input-demo", popup_id));
+
+    let tree = UiNode::new("root", UiNodeKind::Col { gap: 0 }).with_children(vec![
+        UiNode::new(
+            "title",
+            UiNodeKind::Text {
+                text: "patched-proxy".into(),
+                style: None,
+            },
+        ),
+        UiNode::new(
+            "inp",
+            UiNodeKind::Input {
+                value: "v".into(),
+                cursor: 1,
+                focused: false,
+            },
+        ),
+    ]);
+    assert!(app
+        .apply_protocol_ui_patch_batch(diff_frame(popup_id, 1, None, Some(&tree)))
+        .map_err(anyhow::Error::msg)?);
+
+    pump(&mut app, "<ret>").await?;
+    let status = status_text(&app);
+    assert!(status.contains("proxy:Enter:inp"), "status: {status:?}");
+
+    let popup = app
+        .compositor
+        .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+        .expect("popup layer");
+    let rendered: String = popup
+        .contents()
+        .lines()
+        .iter()
+        .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
+        .collect();
+    assert!(
+        rendered.contains("patched-proxy") && !rendered.contains("compat-render"),
+        "proxy popup must render patched tree without JS: {rendered:?}"
+    );
+
+    pump(&mut app, "x").await?;
+    assert!(
+        app.compositor
+            .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+            .is_none(),
+        "worker outcome 'close' must close the proxy popup"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn isolated_popup_opens_renders_and_routes_keys() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("iso-ui.txt");
+    std::fs::write(&file, "x\n")?;
+    let proc_dir = dir.path().join("iso-ui");
+    std::fs::create_dir_all(&proc_dir)?;
+    let manifest = proc_dir.join("plugin.json");
+    std::fs::write(&manifest, r#"{"name":"iso-ui-demo","main":"main.js"}"#)?;
+    std::fs::write(
+        proc_dir.join("main.js"),
+        r#"
+        helix.register_command("iso-popup", () => {
+            helix.open_popup({
+                width: 30,
+                height: 5,
+                render: () => helix.el("col", [
+                    helix.el("text", "ISO-POPUP-TREE"),
+                ]),
+                onKey: (key) => {
+                    helix.echo("ISO-KEY:" + key.name);
+                    return key.name === "x" ? "close" : "handled";
+                },
+            });
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    assert_eq!(app.protocol_plugin_count(), 1);
+    pump(&mut app, ":iso-popup<ret>").await?;
+    // Give the deferred popup push + patch retry one idle frame.
+    pump(&mut app, "").await?;
+    let popup = app
+        .compositor
+        .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+        .ok_or_else(|| anyhow::anyhow!("isolated popup did not open"))?;
+    let rendered: String = popup
+        .contents()
+        .lines()
+        .iter()
+        .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
+        .collect();
+    assert!(
+        rendered.contains("ISO-POPUP-TREE"),
+        "isolated popup did not render worker tree: {rendered:?}"
+    );
+
+    pump(&mut app, "x").await?;
+    let status = status_text(&app);
+    assert!(status.contains("ISO-KEY:x"), "status: {status:?}");
+    assert!(
+        app.compositor
+            .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+            .is_none(),
+        "popup onKey 'close' must close the isolated popup"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn isolated_panel_opens_and_renders() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("iso-panel.txt");
+    std::fs::write(&file, "x\n")?;
+    let proc_dir = dir.path().join("iso-panel");
+    std::fs::create_dir_all(&proc_dir)?;
+    let manifest = proc_dir.join("plugin.json");
+    std::fs::write(&manifest, r#"{"name":"iso-panel-demo","main":"main.js"}"#)?;
+    std::fs::write(
+        proc_dir.join("main.js"),
+        r#"
+        helix.register_command("iso-panel", () => {
+            helix.open_panel({
+                side: "right",
+                size: 24,
+                render: () => helix.el("text", "ISO-PANEL-TREE"),
+                onKey: (key) => {
+                    helix.echo("ISO-PANEL-KEY:" + key.name);
+                    return key.name === "z" ? "handled" : "ignore";
+                },
+            });
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    pump(&mut app, ":iso-panel<ret>").await?;
+    pump(&mut app, "").await?;
+    let rendered = {
+        let panel = app
+            .compositor
+            .find::<helix_term::ui::PluginPanel>()
+            .ok_or_else(|| anyhow::anyhow!("isolated panel did not open"))?;
+        let rendered: String = panel
+            .lines()
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
+            .collect();
+        assert!(
+            rendered.contains("ISO-PANEL-TREE"),
+            "isolated panel did not render worker tree: {rendered:?}"
+        );
+        rendered
+    };
+    assert!(rendered.contains("ISO-PANEL-TREE"));
+
+    pump(&mut app, "z").await?;
+    let status = status_text(&app);
+    assert!(
+        status.contains("ISO-PANEL-KEY:z"),
+        "non-focused panel onKey should handle key: {status:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn isolated_popup_input_node_edits() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("iso-input.txt");
+    std::fs::write(&file, "x\n")?;
+    let proc_dir = dir.path().join("iso-input");
+    std::fs::create_dir_all(&proc_dir)?;
+    let manifest = proc_dir.join("plugin.json");
+    std::fs::write(&manifest, r#"{"name":"iso-input-demo","main":"main.js"}"#)?;
+    std::fs::write(
+        proc_dir.join("main.js"),
+        r#"
+        helix.register_command("iso-input-popup", () => {
+            helix.open_popup({
+                width: 24,
+                height: 4,
+                render: () => helix.el("input", {
+                    id: "inp",
+                    value: "",
+                    onChange: (v) => helix.echo("ISO-CHANGE:" + v),
+                }),
+                onKey: () => "handled",
+            });
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    pump(&mut app, ":iso-input-popup<ret>").await?;
+    pump(&mut app, "").await?;
+    pump(&mut app, "a").await?;
+    let status = status_text(&app);
+    assert!(
+        status.contains("ISO-CHANGE:a"),
+        "input node key should edit and fire onChange: {status:?}"
+    );
+    pump(&mut app, "").await?;
+    let popup = app
+        .compositor
+        .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+        .ok_or_else(|| anyhow::anyhow!("input popup closed unexpectedly"))?;
+    let rendered: String = popup
+        .contents()
+        .lines()
+        .iter()
+        .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
+        .collect();
+    assert!(
+        rendered.contains('a'),
+        "updated input state should be re-rendered in tree: {rendered:?} (status {status:?})"
+    );
+    Ok(())
+}
+
+/// 显式 Session 所有权：反复创建/丢弃 `Application` 不崩溃（宿主引擎按设计永不析构，
+/// 由 `HostState↔engine` 的 `Rc` 环泄漏保留），新会话仍能正常加载并执行插件。
+#[tokio::test(flavor = "multi_thread")]
+async fn application_drop_and_recreate_is_safe() -> anyhow::Result<()> {
+    for _ in 0..3 {
         let app = AppBuilder::new().build()?;
-        assert!(
-            helix_js::host::engine_exists(),
-            "第 {round} 轮:存活期应有活动宿主"
-        );
         drop(app);
-        assert!(
-            helix_js::host::engine_exists(),
-            "第 {round} 轮:drop 后宿主应被**停放**(引擎永不 drop),而不是消失"
-        );
     }
 
-    // 接管后的引擎仍然可用:端到端加载一个新插件并跑它的命令
+    // 新会话的引擎仍可用:端到端加载一个新插件并跑它的命令
     let dir = tempfile::tempdir()?;
     let plugin = dir.path().join("parked.js");
     std::fs::write(
@@ -323,7 +715,7 @@ async fn application_drop_parks_host_and_engine_stays_usable() -> anyhow::Result
             (
                 Some(":parked-cmd<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "parked-ok");
                 }),
             ),

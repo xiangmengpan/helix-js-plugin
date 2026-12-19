@@ -53,13 +53,38 @@ pub(crate) fn js_get_option(
         ctx,
         "helix.get_option",
     )?;
+    let mut with_source = false;
+    if let Some(opts) = args.get(1).and_then(|v| v.as_object()) {
+        if let Ok(flag) = opts
+            .get(boa_engine::JsString::from("withSource"), ctx)
+            .and_then(|v| v.try_js_into::<bool>(ctx))
+        {
+            with_source = flag;
+        }
+    }
     let st = host_state(ctx);
     let snap = snapshot(st);
-    match walk(&snap, &path) {
-        Some(value) => JsValue::from_json(value, ctx)
-            .map_err(|e| crate::js_err(format!("helix.get_option: {e}"))),
-        None => Ok(JsValue::null()),
-    }
+    let Some(found) = walk(&snap, &path) else {
+        return Ok(JsValue::null());
+    };
+    let value = if with_source {
+        let normalized = format!("editor.{}", path_segments(&path).join("."));
+        let source = if st.runtime_option_overrides.borrow().contains(&normalized) {
+            "runtime".to_string()
+        } else {
+            let sources: Value =
+                serde_json::from_str(&st.option_sources.borrow()).unwrap_or(Value::Null);
+            sources
+                .get(&normalized)
+                .and_then(Value::as_str)
+                .unwrap_or("defaults")
+                .to_string()
+        };
+        serde_json::json!({"value": found, "source": source})
+    } else {
+        found.clone()
+    };
+    JsValue::from_json(&value, ctx).map_err(|e| crate::js_err(format!("helix.get_option: {e}")))
 }
 
 /// `helix.set_option(path, value)` —— 入队（命令边界应用）。

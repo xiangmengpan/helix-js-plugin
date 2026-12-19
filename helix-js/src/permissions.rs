@@ -35,8 +35,7 @@
 //! 与 `helix.plugin` 的调用顺序一致)。
 
 use crate::host::HostState;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 把版本串拆成数字段(`"25.07.1 (c4831272)"` → `[25, 7, 1]`)。
 ///
@@ -107,6 +106,8 @@ pub(crate) struct PermissionState {
     pub(crate) current: Option<String>,
     /// 已声明过能力清单的插件(供 `:js-permission list` 与文档)
     pub(crate) manifests: HashMap<String, PluginManifest>,
+    /// Host-seeded manifests whose permissions cannot be overridden by script declarations.
+    pub(crate) host_locked: HashSet<String>,
     /// 注册期绑定:命令名 → 属主插件
     pub(crate) command_owners: HashMap<String, String>,
     /// 注册期绑定:事件名 → 各处理器的属主插件(下标与处理器列表对齐)
@@ -228,63 +229,75 @@ impl CbKey {
     }
 }
 
-thread_local! {
-    /// 宿主不可用时的兜底(纯单测路径):检查点在这些线程上直接放行,不建宿主。
-    static FALLBACK: RefCell<PermissionState> = RefCell::new(PermissionState::default());
-}
-
-fn with_state<T>(f: impl FnOnce(&mut PermissionState) -> T) -> T {
-    // 先试宿主里的那份(正常路径);没有宿主(纯单测/无 JS)才落到线程兜底表。
-    // 用 Option<FnOnce> 让闭包只在一条分支上被消费。
-    let mut f = Some(f);
-    let host = crate::host::try_with_permission_state(|s| (f.take().expect("只调一次"))(s));
-    match host {
-        Some(v) => v,
-        None => FALLBACK.with(|s| (f.take().expect("上面没消费过"))(&mut s.borrow_mut())),
-    }
+fn with_state<T>(st: &HostState, f: impl FnOnce(&mut PermissionState) -> T) -> T {
+    f(&mut st.permissions.borrow_mut())
 }
 
 /// C-1:`helix.plugin(name, {...})` 声明的 manifest 记下来(只记录,不拦截)
-pub(crate) fn record_manifest(manifest: PluginManifest) {
-    with_state(|s| {
+pub(crate) fn record_manifest(st: &HostState, mut manifest: PluginManifest) {
+    with_state(st, |s| {
+        if s.host_locked.contains(&manifest.name) {
+            manifest.permissions = s
+                .manifests
+                .get(&manifest.name)
+                .and_then(|existing| existing.permissions);
+        }
         s.last_declared = Some(manifest.name.clone());
         s.manifests.insert(manifest.name.clone(), manifest);
+    });
+}
+
+/// Host-authoritative permissions for an isolated plugin worker.
+///
+/// Seeds a manifest whose permission set cannot be escalated by a later
+/// `helix.plugin(...)` call from the script itself.
+pub(crate) fn seed_host_permissions(st: &HostState, name: &str, permissions: PluginPermissions) {
+    record_manifest(
+        st,
+        PluginManifest {
+            name: name.to_string(),
+            permissions: Some(permissions),
+            ..Default::default()
+        },
+    );
+    with_state(st, |s| {
+        s.host_locked.insert(name.to_string());
     });
 }
 
 /// 单个已声明的 manifest（`helix.plugin` 运行时声明）。
 ///
 /// 用于 Phase 0 的静态/运行时一致性校验：拿它和 `plugin.json` 比 name/deps/schema_version。
-pub(crate) fn manifest(name: &str) -> Option<PluginManifest> {
-    with_state(|s| s.manifests.get(name).cloned())
+pub(crate) fn manifest(st: &HostState, name: &str) -> Option<PluginManifest> {
+    with_state(st, |s| s.manifests.get(name).cloned())
 }
 
 /// 已声明过 manifest 的插件名(卸载时按它逐个回收)
-pub(crate) fn manifest_names() -> Vec<String> {
-    with_state(|s| s.manifests.keys().cloned().collect())
+pub(crate) fn manifest_names(st: &HostState) -> Vec<String> {
+    with_state(st, |s| s.manifests.keys().cloned().collect())
 }
 
 /// 加载完成后标注"这个插件是不是内置的"(由 `load_script_checked` 在知道
 /// **提供根**时调用 —— 归属判据是根,不是名字)
-pub(crate) fn mark_builtin(name: &str, builtin: bool) {
-    with_state(|s| {
+pub(crate) fn mark_builtin(st: &HostState, name: &str, builtin: bool) {
+    with_state(st, |s| {
         s.builtin.insert(name.to_string(), builtin);
     });
 }
 
 /// 加载期归属:最后一次 `helix.plugin(name, …)` 声明的名字
-pub(crate) fn current_declared() -> Option<String> {
-    with_state(|s| s.last_declared.clone())
+pub(crate) fn current_declared(st: &HostState) -> Option<String> {
+    with_state(st, |s| s.last_declared.clone())
 }
 
 /// 进入新脚本 eval 前清标记(用来回答"**本次** eval 有没有声明 manifest")
-pub(crate) fn begin_manifest() {
-    with_state(|s| s.last_declared = None);
+pub(crate) fn begin_manifest(st: &HostState) {
+    with_state(st, |s| s.last_declared = None);
 }
 
 /// 设当前属主,返回上一个(供恢复)
-pub(crate) fn set_current_owner(name: Option<&str>) -> Option<String> {
-    with_state(|s| {
+pub(crate) fn set_current_owner(st: &HostState, name: Option<&str>) -> Option<String> {
+    with_state(st, |s| {
         let prev = s.current.clone();
         s.current = name.map(str::to_string);
         prev
@@ -293,21 +306,21 @@ pub(crate) fn set_current_owner(name: Option<&str>) -> Option<String> {
 
 /// `:js <expr>` 的信任上下文：用户**手输**的表达式不受插件 manifest 约束。
 /// 执行期间把属主临时设为内置的 `user`（fs/process 全部放行）。
-pub fn with_user_context<T>(f: impl FnOnce() -> T) -> T {
-    let prev = with_state(|s| {
+pub fn with_user_context<T>(st: &HostState, f: impl FnOnce() -> T) -> T {
+    let prev = with_state(st, |s| {
         let prev = s.current.clone();
         s.current = Some("user".to_string());
         s.builtin.entry("user".to_string()).or_insert(true);
         prev
     });
     let out = f();
-    with_state(|s| s.current = prev);
+    with_state(st, |s| s.current = prev);
     out
 }
 
 /// 恢复属主
-pub(crate) fn restore_owner(prev: Option<String>) {
-    with_state(|s| s.current = prev);
+pub(crate) fn restore_owner(st: &HostState, prev: Option<String>) {
+    with_state(st, |s| s.current = prev);
 }
 
 /// 注册期绑定:这个回调是谁注册的(不传 owner = 取当前属主)。
@@ -316,9 +329,9 @@ pub(crate) fn restore_owner(prev: Option<String>) {
 /// render / onPress / preview / Promise 续体全都落空 ⇒ 判定会落到"加载期最后声明的
 /// 那个插件"身上(等于拿 A 的权限判 B)。这里把归属钉在**注册**时刻 —— 那是唯一
 /// 必然知道"谁在注册"的时刻。
-pub(crate) fn bind_callback(key: CbKey) {
-    let owner = current_owner();
-    with_state(|s| {
+pub(crate) fn bind_callback(st: &HostState, key: CbKey) {
+    let owner = current_owner(st);
+    with_state(st, |s| {
         if let Some(owner) = owner {
             s.callback_owners.insert(key, owner);
         } else {
@@ -328,45 +341,47 @@ pub(crate) fn bind_callback(key: CbKey) {
 }
 
 /// 显式绑定到某个属主(加载期按脚本名归属用)
-pub(crate) fn bind_callback_to(key: CbKey, owner: &str) {
+pub(crate) fn bind_callback_to(st: &HostState, key: CbKey, owner: &str) {
     let owner = owner.to_string();
-    with_state(|s| {
+    with_state(st, |s| {
         s.callback_owners.insert(key, owner);
     });
 }
 
 /// 该回调的属主(注册期记录的;没有 ⇒ None,权限检查会按"无上下文"拒绝)
-pub(crate) fn callback_owner(key: &CbKey) -> Option<String> {
-    with_state(|s| s.callback_owners.get(key).cloned())
+pub(crate) fn callback_owner(st: &HostState, key: &CbKey) -> Option<String> {
+    with_state(st, |s| s.callback_owners.get(key).cloned())
 }
 
 /// 注销一条绑定(回调随组件/进程一起消失时调;不清会让 id 复用带错属主)
-pub(crate) fn forget_callback(key: &CbKey) {
-    with_state(|s| {
+pub(crate) fn forget_callback(st: &HostState, key: &CbKey) {
+    with_state(st, |s| {
         s.callback_owners.remove(key);
     });
 }
 
 /// 事件处理器属主表长度(测试断言"两张表等长"用)
 #[cfg(test)]
-pub(crate) fn handler_owner_len(event: &str) -> usize {
-    with_state(|s| s.handler_owners.get(event).map(|v| v.len()).unwrap_or(0))
+pub(crate) fn handler_owner_len(st: &HostState, event: &str) -> usize {
+    with_state(st, |s| {
+        s.handler_owners.get(event).map(|v| v.len()).unwrap_or(0)
+    })
 }
 
 /// 在"该回调的属主"作用域里执行 `f`。
 ///
 /// 用 drop 守卫恢复:回调 panic 也不能把属主留在原地(否则后续检查全按它判)。
 /// 嵌套安全:`f` 里再进一层会把属主换掉、退出时恢复成外层。
-pub(crate) fn with_callback_owner<T>(key: &CbKey, f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<String>);
-    impl Drop for Restore {
+pub(crate) fn with_callback_owner<T>(st: &HostState, key: &CbKey, f: impl FnOnce() -> T) -> T {
+    struct Restore<'a>(&'a HostState, Option<String>);
+    impl Drop for Restore<'_> {
         fn drop(&mut self) {
-            restore_owner(self.0.take());
+            restore_owner(self.0, self.1.take());
         }
     }
-    let found = callback_owner(key);
-    let prev = set_current_owner(found.as_deref());
-    let _guard = Restore(prev);
+    let found = callback_owner(st, key);
+    let prev = set_current_owner(st, found.as_deref());
+    let _guard = Restore(st, prev);
     f()
 }
 
@@ -377,31 +392,31 @@ pub(crate) fn with_callback_owner<T>(key: &CbKey, f: impl FnOnce() -> T) -> T {
 /// （实测症状：filetree 新建文件 → `helix.read_dir: 没有插件上下文` → 被 `err.message` 吞成
 /// "filetree: undefined"，文件建不出来）。属主在注册期由
 /// `popup::register_native_dialog` 绑定到 `CbKey::popup(id)`。
-pub fn with_popup_owner<T>(id: u64, f: impl FnOnce() -> T) -> T {
-    with_callback_owner(&CbKey::popup(id), f)
+pub fn with_popup_owner<T>(st: &HostState, id: u64, f: impl FnOnce() -> T) -> T {
+    with_callback_owner(st, &CbKey::popup(id), f)
 }
 
 /// 加载期归属:该脚本声明了哪个插件名(供 `load_script_checked` 打内置标记)
-pub(crate) fn last_declared() -> Option<String> {
-    with_state(|s| s.last_declared.clone())
+pub(crate) fn last_declared(st: &HostState) -> Option<String> {
+    with_state(st, |s| s.last_declared.clone())
 }
 
 /// 当前属主(**只看** `current`,不看 `last_declared` —— 两者的语义在 C-3 分开)。
-pub(crate) fn current_owner() -> Option<String> {
-    with_state(|s| s.current.clone())
+pub(crate) fn current_owner(st: &HostState) -> Option<String> {
+    with_state(st, |s| s.current.clone())
 }
 
 /// 注册期绑定:命令名 → 属主插件
-pub(crate) fn bind_command_owner(command: &str, owner: &str) {
-    with_state(|s| {
+pub(crate) fn bind_command_owner(st: &HostState, command: &str, owner: &str) {
+    with_state(st, |s| {
         s.command_owners
             .insert(command.to_string(), owner.to_string());
     })
 }
 
 /// 注册期绑定:事件处理器(按注册序号)→ 属主插件
-pub(crate) fn bind_handler_owner(event: &str, owner: &str) {
-    with_state(|s| {
+pub(crate) fn bind_handler_owner(st: &HostState, event: &str, owner: &str) {
+    with_state(st, |s| {
         s.handler_owners
             .entry(event.to_string())
             .or_default()
@@ -412,27 +427,27 @@ pub(crate) fn bind_handler_owner(event: &str, owner: &str) {
 /// **仅测试**:把某条命令的属主条目抹掉,制造"注册表有它、属主表没它"的无主状态
 /// (真实来源:`lib/*.js` 里注册但没 `helix.plugin`、或属主表缺失)
 #[cfg(test)]
-pub(crate) fn forget_command_owner(command: &str) {
-    with_state(|s| {
+pub(crate) fn forget_command_owner(st: &HostState, command: &str) {
+    with_state(st, |s| {
         s.command_owners.remove(command);
     })
 }
 
 /// 重写某个事件的处理器的属主表(`unload_orphans` 重建两侧后用)
-pub(crate) fn set_handler_owners(event: &str, owners: Vec<String>) {
-    with_state(|s| {
+pub(crate) fn set_handler_owners(st: &HostState, event: &str, owners: Vec<String>) {
+    with_state(st, |s| {
         s.handler_owners.insert(event.to_string(), owners);
     })
 }
 
 /// 命令的属主(运行时归属用)
-pub(crate) fn command_owner(command: &str) -> Option<String> {
-    with_state(|s| s.command_owners.get(command).cloned())
+pub(crate) fn command_owner(st: &HostState, command: &str) -> Option<String> {
+    with_state(st, |s| s.command_owners.get(command).cloned())
 }
 
 /// 事件第 `idx` 个处理器的属主
-pub(crate) fn handler_owner(event: &str, idx: usize) -> Option<String> {
-    with_state(|s| {
+pub(crate) fn handler_owner(st: &HostState, event: &str, idx: usize) -> Option<String> {
+    with_state(st, |s| {
         s.handler_owners
             .get(event)
             .and_then(|v| v.get(idx).cloned())
@@ -444,12 +459,12 @@ impl PermissionState {
 }
 
 /// 当前归属插件(运行时优先,其次加载期)
-fn current_plugin() -> Option<String> {
+fn current_plugin(st: &HostState) -> Option<String> {
     // C-3:**只看执行期属主**。早先这里回退 `last_declared`（加载期最后一次
     // `helix.plugin()` 的名字）—— 于是所有"没设属主"的入口（render/onPress/preview/
     // promise 续体）都被按那个插件判定：最后加载的是内置插件时 = 直接放行。
     // 加载期归属现在由 `load_script_checked` 按**脚本名**显式设置（见 `plugin_name_from_key`）。
-    with_state(|s| s.current.clone())
+    with_state(st, |s| s.current.clone())
 }
 
 /// 脚本 key → 插件名（加载期属主）。
@@ -490,7 +505,7 @@ pub(crate) fn take_owner_registrations(st: &HostState, owner: &str) -> OwnerClea
     st.deferred
         .borrow_mut()
         .retain(|j| j.owner.as_deref() != Some(owner));
-    with_state(|p| {
+    with_state(st, |p| {
         let commands: Vec<String> = p
             .command_owners
             .iter()
@@ -606,22 +621,18 @@ enum Verdict {
 ///
 /// * `Ok(())` = 放行;
 /// * `Err(_)` = 拒绝,且消息足够让人知道下一步怎么做(谁、哪个能力、怎么授权)。
-pub(crate) fn check(cap: &str) -> anyhow::Result<()> {
-    // 没有宿主(纯单测 / 无 JS 场景)⇒ 不建宿主、不拦
-    if !crate::host::engine_exists() {
+pub(crate) fn check(st: &HostState, cap: &str) -> anyhow::Result<()> {
+    if cfg!(test) && with_state(st, |s| s.trust_all) {
         return Ok(());
     }
-    if cfg!(test) && with_state(|s| s.trust_all) {
-        return Ok(());
-    }
-    let Some(plugin) = current_plugin() else {
+    let Some(plugin) = current_plugin(st) else {
         // 归属未知 = 没有插件上下文(编辑器内部调用 / 未归到任何脚本的裸代码)。
         // fail-closed:拒绝并说清原因,而不是"猜一个插件"或"静默放行"。
         return Err(anyhow::anyhow!(
             "没有插件上下文,拒绝 '{cap}':受保护 API 只能在插件回调/命令/加载期脚本里调用"
         ));
     };
-    let (builtin, permissions, decision) = with_state(|s| {
+    let (builtin, permissions, decision) = with_state(st, |s| {
         (
             *s.builtin.get(&plugin).unwrap_or(&false),
             // 没有 manifest 或 manifest 里没写 `permissions` ⇒ legacy(grandfathered)
@@ -643,7 +654,7 @@ pub(crate) fn check(cap: &str) -> anyhow::Result<()> {
             ctx.plugin
         )),
         Verdict::Ask => {
-            let first = with_state(|s| {
+            let first = with_state(st, |s| {
                 let kv = (ctx.plugin.clone(), cap.to_string());
                 if s.pending.contains(&kv) {
                     false
@@ -654,13 +665,14 @@ pub(crate) fn check(cap: &str) -> anyhow::Result<()> {
             });
             if first {
                 // 让失败可见:状态栏也会看到这条(与 check 的 Err 一起)
-                crate::host::with_messages(|m| {
-                    m.push(format!(
+                crate::host::push_message_in(
+                    st,
+                    format!(
                         "插件 '{}' 请求能力 '{cap}'(未在 manifest 声明):\
                          用 :js-permission allow {} {cap} 授权,或 deny 拒绝",
                         ctx.plugin, ctx.plugin
-                    ))
-                });
+                    ),
+                );
             }
             Err(anyhow::anyhow!(
                 "插件 '{}' 未声明能力 '{cap}' —— 已记入待授权列表(首次询问)",
@@ -677,8 +689,8 @@ pub(crate) fn check(cap: &str) -> anyhow::Result<()> {
 // ── helix-term 侧接口(:js-permission 命令)─────────────────────────────
 
 /// 记住一个决定(允许/拒绝)。返回是否真的改变了什么。
-pub fn decide(plugin: &str, cap: &str, allow: bool) -> bool {
-    with_state(|s| {
+pub fn decide(st: &HostState, plugin: &str, cap: &str, allow: bool) -> bool {
+    with_state(st, |s| {
         s.pending.retain(|(p, c)| !(p == plugin && c == cap));
         s.decisions
             .insert((plugin.to_string(), cap.to_string()), allow)
@@ -688,8 +700,8 @@ pub fn decide(plugin: &str, cap: &str, allow: bool) -> bool {
 
 /// **已记住的决定**(插件, 能力, 是否允许),按插件名+能力名排序 ⇒ `:js-permission list`
 /// 的输出稳定可断言。
-pub fn decisions() -> Vec<(String, String, bool)> {
-    with_state(|s| {
+pub fn decisions(st: &HostState) -> Vec<(String, String, bool)> {
+    with_state(st, |s| {
         let mut v: Vec<(String, String, bool)> = s
             .decisions
             .iter()
@@ -701,13 +713,13 @@ pub fn decisions() -> Vec<(String, String, bool)> {
 }
 
 /// 待询问列表(供状态栏/`:js-permission list` 展示)
-pub fn pending() -> Vec<(String, String)> {
-    with_state(|s| s.pending.clone())
+pub fn pending(st: &HostState) -> Vec<(String, String)> {
+    with_state(st, |s| s.pending.clone())
 }
 
 /// 已知的 manifest(名 → manifest);供 `:js-permission list` 展示声明面
-pub fn manifests() -> Vec<PluginManifest> {
-    with_state(|s| {
+pub fn manifests(st: &HostState) -> Vec<PluginManifest> {
+    with_state(st, |s| {
         let mut v: Vec<_> = s.manifests.values().cloned().collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
         v
@@ -718,17 +730,14 @@ pub fn manifests() -> Vec<PluginManifest> {
 ///
 /// 语义 = "不问就放行吗":内置插件 ⇒ true;其余看声明或已记住的决定
 /// (未声明 / 未决定 ⇒ false —— 调用会被问一次)。无归属 ⇒ false(fail-closed)。
-pub(crate) fn allowed_now(cap: &str) -> bool {
-    if !crate::host::engine_exists() {
+pub(crate) fn allowed_now(st: &HostState, cap: &str) -> bool {
+    if cfg!(test) && with_state(st, |s| s.trust_all) {
         return true;
     }
-    if cfg!(test) && with_state(|s| s.trust_all) {
-        return true;
-    }
-    let Some(plugin) = current_plugin() else {
+    let Some(plugin) = current_plugin(st) else {
         return false;
     };
-    let (builtin, permissions, decision) = with_state(|s| {
+    let (builtin, permissions, decision) = with_state(st, |s| {
         (
             *s.builtin.get(&plugin).unwrap_or(&false),
             s.manifests.get(&plugin).and_then(|m| m.permissions),
@@ -761,27 +770,36 @@ pub(crate) fn js_permissions(
     use boa_engine::object::ObjectInitializer;
     use boa_engine::property::Attribute;
     use boa_engine::{JsString, JsValue};
-    let flag = |cap: &str| JsValue::from(allowed_now(cap));
+    let allowed = {
+        let st = crate::host::host_state(ctx);
+        [
+            allowed_now(st, CAP_PROCESS),
+            allowed_now(st, CAP_FS_READ),
+            allowed_now(st, CAP_FS_WRITE),
+            allowed_now(st, CAP_EDITOR),
+        ]
+    };
+    let flag = |on: bool| JsValue::from(on);
     Ok(JsValue::from(
         ObjectInitializer::new(ctx)
             .property(
                 JsString::from(CAP_PROCESS),
-                flag(CAP_PROCESS),
+                flag(allowed[0]),
                 Attribute::all(),
             )
             .property(
                 JsString::from(CAP_FS_READ),
-                flag(CAP_FS_READ),
+                flag(allowed[1]),
                 Attribute::all(),
             )
             .property(
                 JsString::from(CAP_FS_WRITE),
-                flag(CAP_FS_WRITE),
+                flag(allowed[2]),
                 Attribute::all(),
             )
             .property(
                 JsString::from(CAP_EDITOR),
-                flag(CAP_EDITOR),
+                flag(allowed[3]),
                 Attribute::all(),
             )
             .build(),
@@ -791,7 +809,13 @@ pub(crate) fn js_permissions(
 /// 清空(测试用;宿主随线程丢弃时等价)
 #[cfg(test)]
 pub(crate) fn reset_for_test() {
-    with_state(|s| {
+    crate::host::with_host_ref_or_init(|h| reset_for_test_in(h.state()));
+}
+
+/// 显式宿主：清空权限状态（测试用）。
+#[cfg(test)]
+pub(crate) fn reset_for_test_in(st: &HostState) {
+    with_state(st, |s| {
         s.decisions.clear();
         s.pending.clear();
         s.builtin.clear();
@@ -884,6 +908,28 @@ mod tests {
         assert!(e.contains("不是版本号"), "{e}");
     }
 
+    #[test]
+    fn host_seeded_permissions_cannot_be_escalated_by_script_manifest() {
+        let host = crate::host::JsHost::new();
+        let st = host.state();
+        seed_host_permissions(st, "demo", PluginPermissions::none());
+        record_manifest(
+            st,
+            PluginManifest {
+                name: "demo".into(),
+                permissions: Some(PluginPermissions {
+                    process: true,
+                    fs_read: true,
+                    fs_write: true,
+                    editor: true,
+                }),
+                ..Default::default()
+            },
+        );
+        let perms = manifest(st, "demo").unwrap().permissions.unwrap();
+        assert!(!perms.process && !perms.fs_read && !perms.fs_write && !perms.editor);
+    }
+
     /// `PluginPermissions::allows` 与能力名一一对应
     #[test]
     fn permissions_allows_named_caps() {
@@ -902,34 +948,40 @@ mod tests {
     /// 注册期绑定的属主在调用期生效，退出后恢复外层（嵌套安全）
     #[test]
     fn callback_owner_is_bound_at_registration_and_restored() {
-        reset_for_test();
-        set_current_owner(Some("filetree"));
-        bind_callback(CbKey::popup(7));
-        set_current_owner(Some("evil"));
+        let host = crate::host::JsHost::new();
+        let st = host.state();
+        reset_for_test_in(st);
+        set_current_owner(st, Some("filetree"));
+        bind_callback(st, CbKey::popup(7));
+        set_current_owner(st, Some("evil"));
 
-        let seen = with_callback_owner(&CbKey::popup(7), current_owner);
+        let seen = with_callback_owner(st, &CbKey::popup(7), || current_owner(st));
         assert_eq!(seen.as_deref(), Some("filetree"), "回调内应是注册期属主");
-        assert_eq!(current_owner().as_deref(), Some("evil"), "退出后恢复外层");
+        assert_eq!(current_owner(st).as_deref(), Some("evil"), "退出后恢复外层");
     }
 
     /// 没绑定过的回调 = 无属主（权限检查据此 fail-closed，而不是猜一个）
     #[test]
     fn unbound_callback_has_no_owner() {
-        reset_for_test();
-        assert!(callback_owner(&CbKey::node(1, "b")).is_none());
-        assert!(with_callback_owner(&CbKey::node(1, "b"), current_owner).is_none());
+        let host = crate::host::JsHost::new();
+        let st = host.state();
+        reset_for_test_in(st);
+        assert!(callback_owner(st, &CbKey::node(1, "b")).is_none());
+        assert!(with_callback_owner(st, &CbKey::node(1, "b"), || current_owner(st)).is_none());
     }
 
     /// panic 也不能把属主留在原地（drop 守卫）
     #[test]
     fn callback_owner_restored_after_panic() {
-        reset_for_test();
-        set_current_owner(Some("filetree"));
-        bind_callback(CbKey::popup(9));
-        set_current_owner(Some("evil"));
-        let _ = std::panic::catch_unwind(|| {
-            with_callback_owner(&CbKey::popup(9), || panic!("boom"));
-        });
-        assert_eq!(current_owner().as_deref(), Some("evil"));
+        let host = crate::host::JsHost::new();
+        let st = host.state();
+        reset_for_test_in(st);
+        set_current_owner(st, Some("filetree"));
+        bind_callback(st, CbKey::popup(9));
+        set_current_owner(st, Some("evil"));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_callback_owner(st, &CbKey::popup(9), || panic!("boom"));
+        }));
+        assert_eq!(current_owner(st).as_deref(), Some("evil"));
     }
 }

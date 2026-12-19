@@ -160,7 +160,7 @@ fn plugin_manifest_fields_are_parsed_and_recorded() {
     )
     .unwrap();
 
-    let manifests = plugin_manifests();
+    let manifests = plugin_manifests(&crate::tests::test_state());
     let rich = manifests
         .iter()
         .find(|m| m.name == "rich")
@@ -219,18 +219,21 @@ fn permission_check_ask_then_decide() {
         .to_string();
     assert!(err.contains("未声明能力"), "{err}");
     assert!(
-        pending_permissions()
+        pending_permissions(&crate::tests::test_state(),)
             .iter()
             .any(|(p, c)| p == "asker" && c == "process"),
         "待授权列表应含 (asker, process):{:?}",
-        pending_permissions()
+        pending_permissions(&crate::tests::test_state(),)
     );
     // 授权后直接放行
-    decide_permission("asker", "process", true);
+    decide_permission(&crate::tests::test_state(), "asker", "process", true);
     assert!(crate::host::with_state_or_init(|st| run_command(st, "ask-run", &ctx)).unwrap());
-    assert!(pending_permissions().is_empty(), "决定后应移出待授权");
+    assert!(
+        pending_permissions(&crate::tests::test_state(),).is_empty(),
+        "决定后应移出待授权"
+    );
     // 未声明的另一项仍要问;拒绝后一直拒
-    decide_permission("asker", "fs_write", false);
+    decide_permission(&crate::tests::test_state(), "asker", "fs_write", false);
     let err = crate::host::with_state_or_init(|st| run_command(st, "ask-write", &ctx))
         .unwrap_err()
         .to_string();
@@ -273,11 +276,11 @@ fn open_terminal_needs_process_capability() {
         "{err}"
     );
     assert!(
-        pending_permissions()
+        pending_permissions(&crate::tests::test_state(),)
             .iter()
             .any(|(p, c)| p == "term-cap" && c == "process"),
         "应记入待授权:{:?}",
-        pending_permissions()
+        pending_permissions(&crate::tests::test_state(),)
     );
 }
 
@@ -326,7 +329,7 @@ fn server_apis_require_process_capability() {
     );
 
     // 用户允许后放行(不再询问)
-    crate::permissions::decide("srv-cap", "process", true);
+    crate::permissions::decide(&crate::tests::test_state(), "srv-cap", "process", true);
     crate::host::with_state_or_init(|st| run_command(st, "srv-cap-go", &ctx)).unwrap();
     assert!(
         !crate::state::take_ui_requests().is_empty(),
@@ -368,9 +371,9 @@ fn builtin_plugin_is_grandfathered() {
         "内置插件不该被能力检查拦住"
     );
     assert!(
-        pending_permissions().is_empty(),
+        pending_permissions(&crate::tests::test_state(),).is_empty(),
         "内置插件不该产生待授权:{:?}",
-        pending_permissions()
+        pending_permissions(&crate::tests::test_state(),)
     );
 }
 
@@ -530,7 +533,7 @@ fn js_permissions_query() {
     assert_eq!(v["fs_read"], serde_json::json!(false), "未声明 ⇒ 会被问");
     assert_eq!(v["fs_write"], serde_json::json!(false));
     // 记住一个"允许"之后 ⇒ 查询跟着变(true)
-    crate::permissions::decide("caps", "fs_read", true);
+    crate::permissions::decide(&crate::tests::test_state(), "caps", "fs_read", true);
     crate::host::with_state_or_init(|st| run_command(st, "caps-report", &ctx)).unwrap();
     let msg = take_messages();
     let v: serde_json::Value = serde_json::from_str(&msg[0]).unwrap();
@@ -571,7 +574,7 @@ fn min_editor_warns_and_loads() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     // 与本 crate 其它用例共存:版本串用**真实形态**(>= 其它用例声明的 25.7)
-    set_editor_version("25.7.1 (c4831272)");
+    crate::host::set_editor_version("25.7.1 (c4831272)");
     // 满足要求:加载成功,且**不**产生消息
     load_script(r#"helix.plugin("fine", { min_editor: "25.7", deps: [] });"#).unwrap();
     load_script(r#"helix.plugin("exact", { min_editor: "25.7.1", deps: [] });"#).unwrap();
@@ -584,7 +587,7 @@ fn min_editor_warns_and_loads() {
     assert!(m.contains("25.7.1"), "{m}");
     assert!(m.contains("已继续加载"), "{m}");
     // manifest 仍然被记下来(`:js-permission list` 能看到)
-    let manifests = plugin_manifests();
+    let manifests = plugin_manifests(&crate::tests::test_state());
     assert!(
         manifests
             .iter()
@@ -625,7 +628,7 @@ fn capability_covers_sibling_apis() {
     // process 已声明 ⇒ spawn 放行(不再被拒)
     assert!(crate::host::with_state_or_init(|st| run_command(st, "cap-spawn", &ctx)).unwrap());
     assert!(
-        pending_permissions().is_empty(),
+        pending_permissions(&crate::tests::test_state(),).is_empty(),
         "process 已声明,不该产生待授权"
     );
     // fs_read 未声明 ⇒ read_dir 走询问(同族:read_file/read_file_async/read_dir 同一能力)
@@ -634,11 +637,11 @@ fn capability_covers_sibling_apis() {
         .to_string();
     assert!(err.contains("fs_read"), "{err}");
     assert!(
-        pending_permissions()
+        pending_permissions(&crate::tests::test_state(),)
             .iter()
             .any(|(p, c)| p == "cap" && c == "fs_read"),
         "read_dir 应记入 (cap, fs_read):{:?}",
-        pending_permissions()
+        pending_permissions(&crate::tests::test_state(),)
     );
 }
 
@@ -1672,13 +1675,13 @@ helix.set_theme({ "ui.text.alt": "#00ff00" });"##,
             crate::state::with_event_handlers(st, |m| {
                 m.get("mode-change").map(|v| v.len()).unwrap_or(0)
             }),
-            crate::permissions::handler_owner_len("mode-change"),
+            crate::permissions::handler_owner_len(&crate::tests::test_state(), "mode-change"),
         )
     });
     assert_eq!(handlers, 1, "只剩 B 的 mode-change 处理器");
     assert_eq!(owners, 1, "handler_owners 必须与处理器列表等长");
     assert_eq!(
-        crate::permissions::handler_owner("mode-change", 0).as_deref(),
+        crate::permissions::handler_owner(&crate::tests::test_state(), "mode-change", 0).as_deref(),
         Some("b"),
         "存活的处理器属主应是 B(删错人就会变成 a)"
     );
@@ -1698,9 +1701,10 @@ helix.set_theme({ "ui.text.alt": "#00ff00" });"##,
         "A 的状态栏钩子应被清空"
     );
     assert_eq!(
-        crate::permissions::callback_owner(&crate::permissions::CbKey::hook(
-            crate::permissions::CB_HOOK_STATUSLINE
-        )),
+        crate::permissions::callback_owner(
+            &crate::tests::test_state(),
+            &crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_STATUSLINE),
+        ),
         None,
         "钩子的属主条目也应摘掉"
     );
@@ -1752,7 +1756,7 @@ helix.set_statusline(() => "owned");"#,
         .unwrap()
     });
     // 把 orphan-cmd 的属主抹掉(事件处理器与钩子保持有主)
-    crate::permissions::forget_command_owner("orphan-cmd");
+    crate::permissions::forget_command_owner(&crate::tests::test_state(), "orphan-cmd");
 
     let removed = crate::host::with_state_or_init(crate::commands::unload_orphans);
     assert_eq!(removed, 1, "只有那一条无主命令该被回收");
@@ -2085,7 +2089,7 @@ fn static_manifest_main_entry_loads() {
     };
     mk(
         "demo/plugin.json",
-        r#"{"name":"demo","main":"src/main.js"}"#,
+        r#"{"name":"demo","main":"src/main.js","runtime":"inprocess"}"#,
     );
     mk(
         "demo/src/main.js",
@@ -2123,6 +2127,97 @@ fn static_manifest_main_entry_loads() {
     assert!(
         !crate::host::with_state_or_init(|st| run_command(st, "decoy", &ctx)).unwrap(),
         "default plugin.js 不应被执行"
+    );
+}
+
+#[test]
+fn explicit_process_manifest_via_helix_load_queues_protocol_request() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","main":"main.js","runtime":"process","permissions":{"fs_read":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(demo.join("main.js"), r#"helix.echo("in-process-decoy");"#).unwrap();
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap();
+        let loads = crate::take_protocol_loads_in(st);
+        assert_eq!(loads.len(), 1);
+        assert_eq!(loads[0].name, "demo");
+        assert_eq!(loads[0].runtime, helix_protocol::RuntimeKind::Process);
+        assert!(loads[0].permissions.fs_read);
+        assert!(loads[0].script.contains("in-process-decoy"));
+        assert!(loaded_scripts().iter().all(|n| n != "demo/main.js"));
+    });
+    assert!(
+        take_messages().is_empty(),
+        "explicit process manifest must not eval in main realm"
+    );
+}
+
+#[test]
+fn omitted_runtime_third_party_manifest_queues_process_load() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let dir = tempfile::tempdir().unwrap();
+    set_plugins_dir(dir.path().to_path_buf());
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","main":"main.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(demo.join("main.js"), r#"helix.echo("in-process-decoy");"#).unwrap();
+
+    crate::host::with_state_or_init(|st| {
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap();
+        let loads = crate::take_protocol_loads_in(st);
+        assert_eq!(loads.len(), 1);
+        assert_eq!(loads[0].name, "demo");
+        assert_eq!(loads[0].runtime, helix_protocol::RuntimeKind::Process);
+        assert!(loads[0].script.contains("in-process-decoy"));
+        assert!(loaded_scripts().iter().all(|n| n != "demo/main.js"));
+    });
+    assert!(
+        take_messages().is_empty(),
+        "third-party manifest without runtime must default to isolated process"
+    );
+}
+
+#[test]
+fn omitted_runtime_builtin_manifest_loads_inprocess() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let _ = take_messages();
+    let bundled = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    let demo = bundled.path().join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(
+        demo.join("plugin.json"),
+        r#"{"name":"demo","main":"main.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(demo.join("main.js"), r#"helix.echo("builtin-inprocess");"#).unwrap();
+    let roots = vec![bundled.path().to_path_buf(), user.path().to_path_buf()];
+
+    crate::host::with_state_or_init(|st| {
+        crate::state::set_plugin_roots(st, roots);
+        load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap();
+        assert!(crate::take_protocol_loads_in(st).is_empty());
+    });
+    assert!(
+        take_messages().iter().any(|m| m == "builtin-inprocess"),
+        "built-in manifest without runtime must stay inprocess"
     );
 }
 
@@ -2244,13 +2339,13 @@ fn static_manifest_runtime_mismatch_warns_but_loads() {
     std::fs::write(dep.join("plugin.js"), r#"helix.plugin("a", {});"#).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":0,"deps":["a"]}"#,
+        r#"{"name":"demo","runtime":"inprocess","schema_version":0,"deps":["a"],"permissions":{"process":false}}"#,
     )
     .unwrap();
     std::fs::write(
         demo.join("plugin.js"),
         r#"
-        helix.plugin("demo", { schema_version: 1, deps: [] });
+        helix.plugin("demo", { schema_version: 1, deps: [], permissions: { process: true } });
         helix.register_command("demo-cmd", () => {});
         "#,
     )
@@ -2267,6 +2362,10 @@ fn static_manifest_runtime_mismatch_warns_but_loads() {
     assert!(
         msgs.iter().any(|m| m.contains("deps 不一致")),
         "deps 漂移应警告，实得 {msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains("permissions 不一致")),
+        "permissions 漂移应警告，实得 {msgs:?}"
     );
     // 警告不拒载：命令仍然注册
     let ctx = CommandContext {
@@ -2293,6 +2392,7 @@ fn manifest_oncommand_is_lazy_until_command_runs() {
         demo.join("plugin.json"),
         r#"{
             "name":"demo",
+            "runtime":"inprocess",
             "activationEvents":["onCommand:demo-cmd"],
             "contributes":{"commands":[{"name":"demo-cmd","doc":"演示命令"}]}
         }"#,
@@ -2359,7 +2459,7 @@ fn lazy_activation_failure_stops_retrying_until_reload() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","activationEvents":["onCommand:bad-cmd"],
+        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onCommand:bad-cmd"],
             "contributes":{"commands":["bad-cmd"]}}"#,
     )
     .unwrap();
@@ -2393,7 +2493,7 @@ fn lazy_activation_failure_stops_retrying_until_reload() {
     // 模拟 :plugin-reload 的瞬态清理：状态清空后可以重新注册
     crate::host::with_state_or_init(crate::state::clear_lazy_state);
     assert!(crate::host::with_state_or_init(|st| {
-        crate::state::lazy_registered(st, "demo") == false
+        !crate::state::lazy_registered(st, "demo")
     }));
 }
 
@@ -2409,7 +2509,7 @@ fn lazy_plugin_loaded_as_dependency_is_evaluated() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","activationEvents":["onCommand:demo-cmd"],
+        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
             "contributes":{"commands":["demo-cmd"]}}"#,
     )
     .unwrap();
@@ -2452,7 +2552,7 @@ fn manifest_onevent_is_lazy_until_event_fires() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","activationEvents":["onEvent:save"],
+        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onEvent:save"],
             "contributes":{"events":["save"]}}"#,
     )
     .unwrap();
@@ -2513,7 +2613,7 @@ fn lazy_event_failure_is_swallowed_and_not_retried() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","activationEvents":["onEvent:save"]}"#,
+        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onEvent:save"]}"#,
     )
     .unwrap();
     std::fs::write(
@@ -2560,7 +2660,7 @@ fn manifest_keymaps_bind_before_load_and_activate() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","activationEvents":["onCommand:demo-cmd"],
+        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
             "contributes":{
               "commands":[{"name":"demo-cmd","doc":"演示命令"}],
               "keymaps":[{"mode":"normal","key":"space e","command":"demo-cmd"}]
@@ -2631,7 +2731,9 @@ fn runtime_contributes_accepts_object_and_legacy_array() {
     )
     .unwrap();
     assert_eq!(
-        crate::permissions::manifest("obj").unwrap().contributes,
+        crate::permissions::manifest(&crate::tests::test_state(), "obj")
+            .unwrap()
+            .contributes,
         vec![
             "command:a".to_string(),
             "command:b".to_string(),
@@ -2644,7 +2746,9 @@ fn runtime_contributes_accepts_object_and_legacy_array() {
     load_script(r#"helix.plugin("old", { deps: [], contributes: ["cmd:x", "event:y"] });"#)
         .unwrap();
     assert_eq!(
-        crate::permissions::manifest("old").unwrap().contributes,
+        crate::permissions::manifest(&crate::tests::test_state(), "old")
+            .unwrap()
+            .contributes,
         vec!["cmd:x".to_string(), "event:y".to_string()]
     );
 }
@@ -2661,7 +2765,7 @@ fn unload_all_removes_unactivated_lazy_stubs() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","activationEvents":["onCommand:demo-cmd"],
+        r#"{"name":"demo","runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
             "contributes":{"commands":["demo-cmd"]}}"#,
     )
     .unwrap();
@@ -2701,12 +2805,12 @@ fn manifest_keymap_skipped_when_command_owned_by_other_plugin() {
     for (name, manifest, body) in [
         (
             "first",
-            r#"{"name":"first"}"#,
+            r#"{"name":"first","runtime":"inprocess"}"#,
             r#"helix.plugin("first", {}); helix.register_command("dup-cmd", () => {});"#,
         ),
         (
             "second",
-            r#"{"name":"second","activationEvents":["onCommand:dup-cmd"],
+            r#"{"name":"second","runtime":"inprocess","activationEvents":["onCommand:dup-cmd"],
                 "contributes":{"commands":["dup-cmd"],
                 "keymaps":[{"mode":"normal","key":"space e","command":"dup-cmd"}]}}"#,
             r#"helix.plugin("second", {}); helix.register_command("dup-cmd", () => {});"#,
@@ -2754,7 +2858,7 @@ fn static_manifest_permissions_fallback_and_deps_are_applied() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","deps":["dep"],
+        r#"{"name":"demo","runtime":"inprocess","deps":["dep"],
             "permissions":{"process":false,"fs_read":false,"fs_write":false}}"#,
     )
     .unwrap();
@@ -2774,7 +2878,7 @@ fn static_manifest_permissions_fallback_and_deps_are_applied() {
     crate::host::with_state_or_init(|st| {
         load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap()
     });
-    let perms = crate::permissions::manifest("demo")
+    let perms = crate::permissions::manifest(&crate::tests::test_state(), "demo")
         .unwrap()
         .permissions
         .expect("静态 permissions 应作为兜底");

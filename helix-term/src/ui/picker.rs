@@ -31,7 +31,7 @@ use tui::widgets::Widget;
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::Read,
     path::Path,
     sync::{
@@ -284,15 +284,59 @@ impl<T, D> Column<T, D> {
 type DynQueryCallback<T, D> =
     fn(&str, &mut Editor, Arc<D>, &Injector<T, D>) -> BoxFuture<'static, anyhow::Result<()>>;
 
+/// 会话级 Picker 列宽派生缓存：挂在 `Editor` 扩展槽里；按 picker 实例 id 以
+/// 有界 LRU（16 项）保存单调增长的表格列宽约束，组件只持 id，不保存布局结果。
+#[derive(Default)]
+pub(crate) struct PickerWidthCache {
+    next_id: u64,
+    entries: HashMap<u64, Vec<Constraint>>,
+    order: VecDeque<u64>,
+}
+
+const MAX_CACHED_PICKERS: usize = 16;
+
+impl PickerWidthCache {
+    fn alloc_id(&mut self) -> u64 {
+        self.next_id = self.next_id.saturating_add(1).max(1);
+        self.next_id
+    }
+
+    /// 刷新 id 的最近使用位置；新 id 入队并按上限淘汰最旧项。
+    fn touch(&mut self, id: u64) {
+        if let Some(pos) = self.order.iter().position(|&old| old == id) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(id);
+        while self.order.len() > MAX_CACHED_PICKERS {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+    }
+
+    fn get_or_init(&mut self, id: u64, init: impl FnOnce() -> Vec<Constraint>) -> Vec<Constraint> {
+        if let Some(widths) = self.entries.get(&id).cloned() {
+            self.touch(id);
+            return widths;
+        }
+        let widths = init();
+        self.touch(id);
+        self.entries.insert(id, widths.clone());
+        widths
+    }
+
+    fn put(&mut self, id: u64, widths: Vec<Constraint>) {
+        self.touch(id);
+        self.entries.insert(id, widths);
+    }
+}
+
 pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     columns: Arc<[Column<T, D>]>,
     primary_column: usize,
     editor_data: Arc<D>,
     version: Arc<AtomicUsize>,
     matcher: Nucleo<T>,
-
-    /// Current height of the completions box
-    completion_height: u16,
 
     cursor: u32,
     prompt: Prompt,
@@ -302,14 +346,12 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     show_preview: bool,
     /// 预览滚动偏移（行）：相对“居中到匹配行”的位移，0 = 跟随匹配。
     preview_scroll: isize,
-    /// 上一帧预览内区高度（C-f/C-b 的翻页步长；0 = 1 行）。
-    preview_height: u16,
     /// picker 名称（`files` / `buffers` …）；JS 整块渲染器用它画标题
     title: Option<String>,
     /// 上一帧是否真的由整块 JS 渲染器画成功；失败回退 Rust 时不能隐藏终端光标。
     js_render_ok: std::cell::Cell<bool>,
-    /// Constraints for tabular formatting
-    widths: Vec<Constraint>,
+    /// 会话级列宽缓存 id（见 `PickerWidthCache`）；组件不保存宽度约束本身。
+    widths_cache_id: std::cell::Cell<u64>,
 
     callback_fn: PickerCallback<T>,
     default_action: Action,
@@ -426,11 +468,6 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             |_editor: &mut Context, _pattern: &str, _event: PromptEvent| {},
         );
 
-        let widths = columns
-            .iter()
-            .map(|column| Constraint::Length(column.name.chars().count() as u16))
-            .collect();
-
         let query = PickerQuery::new(columns.iter().map(|col| &col.name).cloned(), default_column);
 
         Self {
@@ -447,13 +484,11 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             truncate_start: true,
             show_preview: false,
             preview_scroll: 0,
-            preview_height: 0,
             title: None,
             js_render_ok: std::cell::Cell::new(false),
+            widths_cache_id: std::cell::Cell::new(0),
             callback_fn: Box::new(callback_fn),
             default_action: Action::Replace,
-            completion_height: 0,
-            widths,
             preview_cache: HashMap::new(),
             read_buffer: Vec::with_capacity(1024),
             file_fn: None,
@@ -492,16 +527,23 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     /// 是否有**按实例/默认**注册的旧式列表渲染器（`set_component_render`）。
     /// 这类渲染器只接管列表内容，核心仍画 chrome；优先级高于全局整块渲染器。
-    fn has_instance_js_renderer(&self) -> bool {
+    fn has_instance_js_renderer(&self, st: Option<&helix_js::host::HostState>) -> bool {
+        let Some(st) = st else {
+            return false;
+        };
         match self.js_render_id {
-            Some(id) => helix_js::has_component_render(id) || helix_js::has_component_render(0),
-            None => helix_js::has_component_render(0),
+            Some(id) => {
+                helix_js::has_component_render_in(st, id)
+                    || helix_js::has_component_render_in(st, 0)
+            }
+            None => helix_js::has_component_render_in(st, 0),
         }
     }
 
     /// 本帧是否走全局整块 JS picker 渲染器。
-    fn use_full_picker_renderer(&self) -> bool {
-        !self.has_instance_js_renderer() && helix_js::picker_render::has_picker_render()
+    fn use_full_picker_renderer(&self, st: Option<&helix_js::host::HostState>) -> bool {
+        !self.has_instance_js_renderer(st)
+            && st.is_some_and(helix_js::picker_render::has_picker_render_in)
     }
 
     pub fn truncate_start(mut self, truncate_start: bool) -> Self {
@@ -583,13 +625,13 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     }
 
     /// Move the cursor down by exactly one page. After the last page comes the first page.
-    pub fn page_up(&mut self) {
-        self.move_by(self.completion_height as u32, Direction::Backward);
+    pub fn page_up(&mut self, completion_height: u16) {
+        self.move_by(completion_height as u32, Direction::Backward);
     }
 
     /// Move the cursor up by exactly one page. After the first page comes the last page.
-    pub fn page_down(&mut self) {
-        self.move_by(self.completion_height as u32, Direction::Forward);
+    pub fn page_down(&mut self, completion_height: u16) {
+        self.move_by(completion_height as u32, Direction::Forward);
     }
 
     /// Move the cursor to the first entry
@@ -658,6 +700,14 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         }
     }
 
+    fn overlay_frame_for(&self, area: Rect) -> helix_view::scene::OverlayFrame {
+        let popup = Self::popup_area(area, self.wants_preview(area));
+        helix_view::scene::OverlayFrame {
+            outer: popup,
+            inner: popup,
+        }
+    }
+
     /// 左右分栏宽度：预览时 picker 占一半。
     fn picker_width(popup: Rect, preview: bool) -> u16 {
         if preview {
@@ -672,8 +722,28 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         self.show_preview && self.file_fn.is_some()
     }
 
-    fn preview_page(&self) -> isize {
-        self.preview_height.max(1) as isize
+    fn completion_height_for(&self, area: Rect, st: Option<&helix_js::host::HostState>) -> u16 {
+        let popup = Self::popup_area(area, self.wants_preview(area));
+        if self.use_full_picker_renderer(st) {
+            // border(2) + prompt(1) + separator(1) + footer(1)
+            popup.height.saturating_sub(5)
+        } else {
+            // Rust fallback（含旧式列表渲染器）: border(2) + prompt(1) + separator(1) + header
+            popup.height.saturating_sub(4 + self.header_height())
+        }
+    }
+
+    fn preview_height_for(&self, area: Rect) -> u16 {
+        let preview = self.wants_preview(area);
+        let popup = Self::popup_area(area, preview);
+        let picker_width = Self::picker_width(popup, preview);
+        popup.clip_left(picker_width).height.saturating_sub(2)
+    }
+
+    fn preview_page(&self, area: Option<Rect>) -> isize {
+        area.filter(|area| self.wants_preview(*area))
+            .map(|area| self.preview_height_for(area).max(1) as isize)
+            .unwrap_or(1)
     }
 
     fn scroll_preview(&mut self, lines: isize) {
@@ -862,7 +932,33 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         )
     }
 
+    fn picker_widths(&self, editor: &helix_view::Editor) -> Vec<Constraint> {
+        let columns = self.columns.clone();
+        let mut id = self.widths_cache_id.get();
+        let widths = editor.with_extension::<PickerWidthCache, _>(|cache| {
+            if id == 0 {
+                id = cache.alloc_id();
+            }
+            cache.get_or_init(id, || {
+                columns
+                    .iter()
+                    .map(|column| Constraint::Length(column.name.chars().count() as u16))
+                    .collect()
+            })
+        });
+        self.widths_cache_id.set(id);
+        widths
+    }
+
+    fn save_picker_widths(&self, editor: &helix_view::Editor, widths: &[Constraint]) {
+        let id = self.widths_cache_id.get();
+        if id != 0 {
+            editor.with_extension::<PickerWidthCache, _>(|cache| cache.put(id, widths.to_vec()));
+        }
+    }
+
     fn render_picker(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
+        let host_state = cx.session_state();
         let status = self.matcher.tick(10);
         let snapshot = self.matcher.snapshot();
         if status.changed {
@@ -873,7 +969,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
         // ★ 整块 JS 渲染器（`helix.set_picker_render`）：有则画完直接返回。
         // 没有/失败 ⇒ 继续走下面的 Rust 原生路径（fallback）。
-        let js_content = if self.use_full_picker_renderer() {
+        let js_content = if self.use_full_picker_renderer(host_state.as_deref()) {
             const JS_BLOCK: Block<'_> = Block::bordered();
             let js_inner = JS_BLOCK.inner(area);
             // border(2) + prompt(1) + separator(1) + footer(1)
@@ -904,7 +1000,9 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 preview: self.file_fn.is_some(),
                 rows,
             };
-            helix_js::picker_render::render_picker(&state, area.width, area.height)
+            host_state.as_deref().and_then(|st| {
+                helix_js::picker_render::render_picker_in(st, &state, area.width, area.height)
+            })
         } else {
             None
         };
@@ -994,10 +1092,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         // 有**实例**渲染器或**默认**渲染器(哨兵 0 ✓)其一存在 ⇒ 才构造载荷 ✓(否则零额外开销 ✓)
         // 状态摘要同时充当**输入签名**:`{pure:true}` 的渲染器按它命中缓存、跳过整次 JS 调用 ✓
         let mut js_state_sig: Option<String> = None;
-        let js_wants_state = match self.js_render_id {
-            Some(id) => helix_js::has_component_render(id) || helix_js::has_component_render(0),
-            None => helix_js::has_component_render(0),
-        };
+        let js_wants_state = self.has_instance_js_renderer(host_state.as_deref());
         if js_wants_state {
             //   格式(简单、免转义):首行为摘要;其后每个可见项一行,单元格以 \t 分隔 ✓
             // 首行末尾附上**委托 id** ✓(JS 据此调用 set_component_render(id, fn) ✓
@@ -1020,7 +1115,9 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                     s.push_str(&text);
                 }
             }
-            helix_js::set_picker_state(&s);
+            if let Some(st) = host_state.as_deref() {
+                helix_js::set_picker_state_in(st, &s);
+            }
             js_state_sig = Some(s);
         }
 
@@ -1048,8 +1145,9 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         }
         // 拿不到内容(未注册/失败)⇒ **落回原路径** ✓(正常回退,不是错误 ✓)
 
+        let mut widths = self.picker_widths(cx.editor);
         let options = snapshot.matched_items(offset..end).map(|item| {
-            let mut widths = self.widths.iter_mut();
+            let mut widths = widths.iter_mut();
             let mut matcher_index = 0;
 
             Row::new(self.columns.iter().map(|column| {
@@ -1130,7 +1228,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             .highlight_style(selected)
             .highlight_symbol(" > ")
             .column_spacing(1)
-            .widths(&self.widths);
+            .widths(&widths);
+        self.save_picker_widths(cx.editor, &widths);
 
         // -- Header
         if self.columns.len() > 1 {
@@ -1187,7 +1286,6 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         // 1 column gap on either side
         let margin = Margin::horizontal(1);
         let inner = inner.inner(margin);
-        self.preview_height = inner.height;
         block.render(area, surface);
 
         // `get_preview` 会可变借用 self（preview_cache），滚动量的回写要等借用结束。
@@ -1341,31 +1439,13 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     }
 }
 
-impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I, D> {
-    fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
-        // +---------+ +---------+
-        // |prompt   | |preview  |
-        // +---------+ |         |
-        // |picker   | |         |
-        // |         | |         |
-        // +---------+ +---------+
-
-        let preview = self.wants_preview(area);
-        let popup = Self::popup_area(area, preview);
-        let render_preview = preview;
-
-        let picker_width = Self::picker_width(popup, preview);
-
-        let picker_area = popup.with_width(picker_width);
-        self.render_picker(picker_area, surface, cx);
-
-        if render_preview {
-            let preview_area = popup.clip_left(picker_width);
-            self.render_preview(preview_area, surface, cx);
-        }
-    }
-
-    fn handle_event(&mut self, event: &Event, ctx: &mut Context) -> EventResult {
+impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
+    fn handle_event_with_area(
+        &mut self,
+        event: &Event,
+        area: Option<Rect>,
+        ctx: &mut Context,
+    ) -> EventResult {
         let key_event = match event {
             Event::Key(event) => *event,
             Event::Paste(..) => return self.prompt_handle_event(event, ctx),
@@ -1416,10 +1496,18 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
                 self.move_by(1, Direction::Forward);
             }
             key!(PageDown) | ctrl!('d') => {
-                self.page_down();
+                let height = area.map_or(0, |area| {
+                    let st = ctx.session_state();
+                    self.completion_height_for(area, st.as_deref())
+                });
+                self.page_down(height);
             }
             key!(PageUp) | ctrl!('u') => {
-                self.page_up();
+                let height = area.map_or(0, |area| {
+                    let st = ctx.session_state();
+                    self.completion_height_for(area, st.as_deref())
+                });
+                self.page_up(height);
             }
             key!(Home) => {
                 self.to_start();
@@ -1490,11 +1578,11 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
                 self.scroll_preview(-1);
             }
             ctrl!('f') if self.preview_active() => {
-                let page = self.preview_page();
+                let page = self.preview_page(area);
                 self.scroll_preview(page);
             }
             ctrl!('b') if self.preview_active() => {
-                let page = self.preview_page();
+                let page = self.preview_page(area);
                 self.scroll_preview(-page);
             }
             _ => {
@@ -1522,13 +1610,11 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
                             );
                             let (query, selected) = (self.prompt.line(), self.cursor as i64);
                             // D-2:onKey 钩子执行 JS ⇒ 有宿主走泵入口(handle_event 手里有 cx)
-                            let handled = match ctx.with_js(|host| {
-                                host.picker_key_hook(src, &key, ctrl, alt, shift, query, selected)
-                            }) {
-                                Some(h) => h,
-                                None => helix_js::picker::picker_key_hook(
-                                    src, &key, ctrl, alt, shift, query, selected,
+                            let handled = match ctx.session_state() {
+                                Some(st) => helix_js::picker::picker_key_hook_in(
+                                    &st, src, &key, ctrl, alt, shift, query, selected,
                                 ),
+                                None => false,
                             };
                             if handled {
                                 return EventResult::Consumed(None);
@@ -1541,6 +1627,58 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
         }
 
         EventResult::Consumed(None)
+    }
+}
+
+impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I, D> {
+    fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+        helix_view::scene::EscBehavior::Close
+    }
+
+    fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
+        helix_view::scene::TabBehavior::Consume
+    }
+
+    fn render_overlay(
+        &mut self,
+        area: Rect,
+        surface: &mut Surface,
+        cx: &mut Context,
+    ) -> Option<helix_view::scene::OverlayFrame> {
+        let frame = self.overlay_frame_for(area);
+        self.render(area, surface, cx);
+        Some(frame)
+    }
+
+    fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
+        // +---------+ +---------+
+        // |prompt   | |preview  |
+        // +---------+ |         |
+        // |picker   | |         |
+        // |         | |         |
+        // +---------+ +---------+
+
+        let preview = self.wants_preview(area);
+        let popup = Self::popup_area(area, preview);
+        let render_preview = preview;
+
+        let picker_width = Self::picker_width(popup, preview);
+
+        let picker_area = popup.with_width(picker_width);
+        self.render_picker(picker_area, surface, cx);
+
+        if render_preview {
+            let preview_area = popup.clip_left(picker_width);
+            self.render_preview(preview_area, surface, cx);
+        }
+    }
+
+    fn handle_event(&mut self, event: &Event, ctx: &mut Context) -> EventResult {
+        self.handle_event_with_area(event, None, ctx)
+    }
+
+    fn handle_event_in(&mut self, event: &Event, area: Rect, ctx: &mut Context) -> EventResult {
+        self.handle_event_with_area(event, Some(area), ctx)
     }
 
     fn cursor(&self, area: Rect, editor: &Editor) -> (Option<Position>, CursorKind) {
@@ -1565,15 +1703,6 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
     }
 
     fn required_size(&mut self, (width, height): (u16, u16)) -> Option<(u16, u16)> {
-        let area = Rect::new(0, 0, width, height);
-        let popup = Self::popup_area(area, self.wants_preview(area));
-        self.completion_height = if self.use_full_picker_renderer() {
-            // border(2) + prompt(1) + separator(1) + footer(1)
-            popup.height.saturating_sub(5)
-        } else {
-            // Rust fallback（含旧式列表渲染器）: border(2) + prompt(1) + separator(1) + header
-            popup.height.saturating_sub(4 + self.header_height())
-        };
         Some((width, height))
     }
 
@@ -1633,5 +1762,87 @@ mod tests {
 
         assert_eq!(Picker::<(), ()>::picker_width(popup, true), 45);
         assert_eq!(Picker::<(), ()>::picker_width(popup, false), 90);
+    }
+
+    #[test]
+    fn width_cache_refreshes_recency_on_hit_and_put() {
+        let mut cache = PickerWidthCache::default();
+        let first = cache.alloc_id();
+        let _ = cache.get_or_init(first, || vec![Constraint::Length(1)]);
+        let others: Vec<u64> = (0..MAX_CACHED_PICKERS - 1)
+            .map(|_| {
+                let id = cache.alloc_id();
+                let _ = cache.get_or_init(id, || vec![Constraint::Length(1)]);
+                id
+            })
+            .collect();
+        assert_eq!(cache.order.front(), Some(&first));
+
+        // put 刷新当前最旧（others[0]）→ 顺序最旧变 others[1]；命中 first 再刷新，
+        // 新增项淘汰 others[1]，证明 put 与命中都各自刷新了最近使用顺序。
+        cache.put(others[0], vec![Constraint::Length(9)]);
+        let _ = cache.get_or_init(first, || vec![Constraint::Length(9)]);
+        let newest = cache.alloc_id();
+        let _ = cache.get_or_init(newest, || vec![Constraint::Length(2)]);
+        assert_eq!(cache.entries.len(), MAX_CACHED_PICKERS);
+        assert!(cache.entries.contains_key(&first));
+        assert!(cache.entries.contains_key(&others[0]));
+        assert!(!cache.entries.contains_key(&others[1]));
+        assert!(cache.entries.contains_key(&newest));
+    }
+
+    #[test]
+    fn width_cache_reuses_grows_and_evicts_entries() {
+        let mut cache = PickerWidthCache::default();
+        let id = cache.alloc_id();
+        assert_eq!(
+            cache.get_or_init(id, || vec![Constraint::Length(3)]),
+            vec![Constraint::Length(3)]
+        );
+        assert_eq!(
+            cache.get_or_init(id, || vec![Constraint::Length(9)]),
+            vec![Constraint::Length(3)]
+        );
+        cache.put(id, vec![Constraint::Length(7)]);
+        assert_eq!(
+            cache.get_or_init(id, || vec![Constraint::Length(9)]),
+            vec![Constraint::Length(7)]
+        );
+
+        let others: Vec<u64> = (0..MAX_CACHED_PICKERS)
+            .map(|_| {
+                let other = cache.alloc_id();
+                let _ = cache.get_or_init(other, || vec![Constraint::Length(1)]);
+                other
+            })
+            .collect();
+        assert!(!cache.entries.contains_key(&id));
+        assert!(cache.entries.contains_key(others.last().unwrap()));
+    }
+
+    #[test]
+    fn page_heights_derive_from_render_area() {
+        let picker = Picker::<(), ()>::new(
+            [Column::new("name", |_: &(), _: &()| Cell::from("x"))],
+            0,
+            [],
+            (),
+            |_, _, _| {},
+        );
+        let mut picker = picker;
+        let area = Rect::new(0, 0, 100, 32);
+        assert_eq!(picker.completion_height_for(area, None), 18);
+        assert_eq!(picker.preview_height_for(area), 20);
+        picker.show_preview = true;
+        picker.file_fn = Some(Box::new(|_, _, _| None));
+        assert_eq!(picker.preview_page(Some(area)), 26);
+        let narrow = Rect::new(0, 0, 40, 24);
+        assert!(!picker.wants_preview(narrow));
+        assert_eq!(picker.preview_page(Some(narrow)), 1);
+        assert_eq!(picker.preview_page(None), 1);
+
+        let frame = picker.overlay_frame_for(area);
+        let popup = Picker::<(), ()>::popup_area(area, picker.wants_preview(area));
+        assert_eq!((frame.outer, frame.inner), (popup, popup));
     }
 }

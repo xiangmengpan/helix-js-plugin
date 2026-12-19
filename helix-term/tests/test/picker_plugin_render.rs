@@ -121,7 +121,7 @@ async fn picker_js_renderer_failure_keeps_rust_cursor_visible() -> anyhow::Resul
     let area = helix_view::graphics::Rect::new(0, 0, 110, 30);
     // 强制渲染一帧，让渲染器失败并触发 Rust fallback。
     let _ = render_rows(&mut app, area);
-    let (pos, kind) = app.compositor.cursor(area, &app.editor);
+    let (pos, kind) = app.compositor.cursor(area, &app.session.editor);
     assert!(
         pos.is_some() && kind != CursorKind::Hidden,
         "JS 渲染器失败后 Rust fallback 应显示 prompt 光标, got pos={pos:?} kind={kind:?}"
@@ -153,10 +153,13 @@ async fn picker_plugin_preview_defaults_off_and_ctrl_t_opens() -> anyhow::Result
     .await?;
 
     let text = screen(&mut app);
-    assert!(!text.contains("preview"), "默认应关闭预览: {text}");
+    assert!(
+        !text.contains("preview · C-e/C-y"),
+        "默认应关闭预览: {text}"
+    );
     pump(&mut app, "<C-t>").await?;
     let text = screen(&mut app);
-    assert!(text.contains("preview"), "C-t 应打开预览: {text}");
+    assert!(text.contains("preview · C-e/C-y"), "C-t 应打开预览: {text}");
     pump(&mut app, "<esc>").await?;
     pump(&mut app, ":plugin-unload picker<ret>").await?;
     Ok(())

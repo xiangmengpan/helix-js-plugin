@@ -132,17 +132,17 @@ async fn ibuffer_marks_and_closes_buffer() -> anyhow::Result<()> {
     std::fs::write(&b, "b\n")?;
     let mut app = AppBuilder::new().with_file(&a, None).build()?;
     pump(&mut app, &format!(":open {}<ret>", b.display())).await?;
-    let before = app.editor.documents.len();
+    let before = app.session.editor.documents.len();
 
     pump(&mut app, "<space>B").await?;
     pump(&mut app, "d").await?;
     pump(&mut app, "x").await?;
 
     assert!(
-        app.editor.documents.len() < before,
+        app.session.editor.documents.len() < before,
         "x 应关闭已标记的 buffer: {} -> {}",
         before,
-        app.editor.documents.len()
+        app.session.editor.documents.len()
     );
     pump(&mut app, "<esc>").await?;
     Ok(())

@@ -37,7 +37,7 @@ async fn panel_shrinks_editor() -> anyhow::Result<()> {
     let mut buf = tui::buffer::Buffer::empty(area);
     let mut jobs = Jobs::new();
     let mut cx = helix_term::compositor::Context {
-        editor: &mut app.editor,
+        editor: &mut app.session.editor,
         scroll: None,
         jobs: &mut jobs,
         js: None,
@@ -124,7 +124,7 @@ helix.register_command("lc-batch2", () => {{
         .build()?;
     // 前置:配置真的进到编辑器了(否则测的是"默认逐点"而不是批量)
     assert!(
-        app.editor.config().js_layout_change_batch,
+        app.session.editor.config().js_layout_change_batch,
         "前置不成立:js-layout-change-batch 未生效"
     );
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;

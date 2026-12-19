@@ -509,8 +509,7 @@ mod tests {
         let cmd = crate::platform::Cmd::Shell("echo conpty-hello".into())
             .to_command()
             .expect("command");
-        let mut child = spawn_child(cmd, stdio)
-        .expect("CreateProcessW");
+        let mut child = spawn_child(cmd, stdio).expect("CreateProcessW");
         let mut reader = master.reader().expect("reader");
 
         // 读线程只负责把字节攒起来：**不靠 EOF 才知道「收到了什么」**

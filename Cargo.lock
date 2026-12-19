@@ -837,6 +837,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "dyn-clone"
+version = "1.0.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
 name = "dynify"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2066,7 +2072,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "helix-core"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2103,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "helix-dap"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -2124,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "helix-dap-types"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2132,7 +2138,7 @@ dependencies = [
 
 [[package]]
 name = "helix-event"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "anyhow",
  "foldhash 0.2.0",
@@ -2151,6 +2157,7 @@ dependencies = [
  "anyhow",
  "boa_engine",
  "globset",
+ "helix-protocol",
  "helix-stdx",
  "libc",
  "nucleo",
@@ -2165,7 +2172,7 @@ dependencies = [
 
 [[package]]
 name = "helix-loader"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "anyhow",
  "cc",
@@ -2186,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "helix-lsp"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2220,11 +2227,30 @@ dependencies = [
 
 [[package]]
 name = "helix-parsec"
-version = "25.7.1"
+version = "25.7.2"
+
+[[package]]
+name = "helix-plugin-host"
+version = "25.7.2"
+dependencies = [
+ "helix-js",
+ "helix-protocol",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "helix-protocol"
+version = "25.7.2"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "helix-stdx"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "bitflags 2.13.1",
  "dunce",
@@ -2245,7 +2271,7 @@ dependencies = [
 
 [[package]]
 name = "helix-term"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2264,6 +2290,8 @@ dependencies = [
  "helix-js",
  "helix-loader",
  "helix-lsp",
+ "helix-plugin-host",
+ "helix-protocol",
  "helix-stdx",
  "helix-tui",
  "helix-vcs",
@@ -2305,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "helix-tui"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.1",
@@ -2322,7 +2350,7 @@ dependencies = [
 
 [[package]]
 name = "helix-vcs"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2338,7 +2366,7 @@ dependencies = [
 
 [[package]]
 name = "helix-view"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3705,6 +3733,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "schemars"
+version = "0.8.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3fbf2ae1b8bc8e02df939598064d22402220cd5bbcca1c76f7d6a310974d5615"
+dependencies = [
+ "dyn-clone",
+ "schemars_derive",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "schemars_derive"
+version = "0.8.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32e265784ad618884abaea0600a9adf15393368d840e0222d101a072f3f7534d"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_derive_internals",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3759,6 +3811,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.4",
+]
+
+[[package]]
+name = "serde_derive_internals"
+version = "0.29.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18d26a20a969b9e3fdf2fc2d9f21eda6c40e2de84c9408bb5d3b05d499aae711"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5055,10 +5118,12 @@ checksum = "0637d3a5566a82fa5214bae89087bc8c9fb94cd8e8a3c07feb691bb8d9c632db"
 
 [[package]]
 name = "xtask"
-version = "25.7.1"
+version = "25.7.2"
 dependencies = [
  "helix-core",
+ "helix-js",
  "helix-loader",
+ "helix-protocol",
  "helix-stdx",
  "helix-term",
  "helix-view",

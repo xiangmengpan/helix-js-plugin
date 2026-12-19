@@ -12,7 +12,7 @@ mod input;
 mod keymap_api;
 pub mod keymap_scope;
 mod layout_api;
-pub use layout_api::{layout_delete, layout_list, layout_load, layout_save};
+pub use layout_api::{layout_delete_with, layout_list_with, layout_load_with, layout_save_with};
 mod lsp;
 mod objects;
 mod objects_api;
@@ -30,16 +30,18 @@ mod permissions;
 // 平台门面:shell 形态(`sh -c` / `cmd /C`)与 argv 命令构造的唯一出口。
 mod platform;
 mod pty;
+pub mod session_runtime;
 mod shell;
 mod state;
 // 快照按需序列化的门控(helix-term 的帧路径用):`snapshot_wanted` 问"有人读吗",
 // `SnapshotKind` 是位标记的种类,`snapshot_stats` 是"做了几次"的可观测计数。
-pub use state::{set_key_frecency_source, snapshot_stats, snapshot_wanted, SnapshotKind};
+pub use state::SnapshotKind;
 mod theme;
 mod types;
 
 pub mod advice;
 pub mod options;
+pub mod settings;
 
 pub mod config;
 pub mod cursor;
@@ -54,14 +56,10 @@ pub mod setup;
 pub mod watch;
 
 pub use commands::*;
-pub use dialog::{
-    native_dialog_content, native_dialog_content_env, native_dialog_ids, native_dialog_key,
-    DialogKey,
-};
+pub use dialog::{native_dialog_content, native_dialog_ids, native_dialog_key, DialogKey};
 pub use icons::*;
 pub use input::{
-    dispatch_input_key, dispatch_input_paste, input_edit, input_has_state, input_is_multiline,
-    with_input_states, with_input_states_current, InputState,
+    dispatch_input_key, dispatch_input_paste, input_edit, with_input_states, InputState,
 };
 pub use input::{input_has_state_in, input_is_multiline_in};
 pub use lsp::*;
@@ -76,19 +74,12 @@ pub use shell::*;
 pub use state::{
     cache_active_scope, cache_buffers, cache_configs, cache_diagnostics, cache_input_badges,
     cache_layout, cache_pane_mode, cache_panes, cache_plugin_overrides, cache_windows,
-    clear_command_args, config_schemas, configs_json, plugin_overrides_json,
-    register_component_state, seed_config_schema, set_command_args, set_layouts_dir,
-    set_picker_state, set_plugin_roots, set_runtime_dirs, set_term_wake, set_viewport,
-    statusline_replaces, statusline_zones, take_messages, take_messages_in, take_ui_requests,
-    unregister_component_state,
-};
-// **L3 过渡入口**:helix-term 的"无宿主分支"与 `Drop` 实现拿不到 `&HostState` ⇒
-// 这些 `*_current` 是同一批访问器的隐式版本。它们**只**给 helix-term 的边界用,
-// L4 删 `ACTIVE` 前必须逐个消灭(`grep -rn "_current(" helix-js/src helix-term/src`)。
-pub use state::{
-    cache_buffers_current, cache_diagnostics_current, register_component_state_current,
-    set_layouts_dir_current, set_plugin_roots_current, set_runtime_dirs_current,
-    unregister_component_state_current,
+    clear_command_args, config_schemas, configs_json, mark_snapshot_read_in, plugin_overrides_json,
+    register_component_state, seed_config_schema, set_command_args, set_key_frecency_source_in,
+    set_layouts_dir, set_picker_state_in, set_plugin_roots, set_runtime_dirs,
+    set_snapshot_published_in, set_term_wake_in, set_viewport_in, snapshot_published_revision_in,
+    snapshot_stats_in, snapshot_wanted_in, statusline_replaces, statusline_zones, take_messages_in,
+    take_ui_requests_in, unregister_component_state,
 };
 // 插件配置合并(纯函数):schema 注册表 + 已缓存用户覆盖 → 合并 JSON。
 // 插件 load/reload 之后必须重建一次(见 helix-term `refresh_plugin_configs`)。
@@ -98,16 +89,23 @@ pub use config::rebuild_configs;
 // (`unload_plugin` 单个、`unload_all` 全部属主、`unload_orphans` 无主兜底)——
 // 都在 `commands` 里,经上面 `pub use commands::*` 导出,这里不重复列。
 
-/// 无宿主句柄的路径(测试 / 旧入口):对默认宿主重建配置并写回缓存,返回校验/告警。
-/// 有宿主时请用 `JsHost::refresh_plugin_configs()` —— 配置状态是**按宿主**的。
+/// Drain manifest-declared process plugins queued by `helix.load(name)`.
+pub fn take_protocol_loads_in(st: &host::HostState) -> Vec<types::ProtocolLoadRequest> {
+    st.pending_protocol_loads.borrow_mut().drain(..).collect()
+}
+
+/// 显式宿主：重建插件配置合并缓存并返回校验/告警。
+pub fn refresh_plugin_configs_in(st: &host::HostState) -> Vec<String> {
+    config::rebuild_and_cache(st)
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn refresh_plugin_configs_or_init() -> Vec<String> {
     let st = host::state_handle_or_init();
-    let (json, errors) = config::rebuild_configs(&st);
-    state::cache_configs(&st, &json);
-    errors
+    refresh_plugin_configs_in(&st)
 }
 // `:layout` 类型化命令用的 Rust 层入口(与 helix.layout.* 共用内核与目录)
-pub use host::{eval_active, set_editor_version};
 // `pub use state::*` 换成本文件里的显式清单后,原先被 glob 顺带带出的 `pub(crate)`
 // 项(如 `state::with_terms` / `host::with_engine`)不再出现在 crate 根,单元测试改成
 // 从各自模块导入(`src/tests/mod.rs`)。
@@ -119,6 +117,11 @@ pub use permissions::{
     decide as decide_permission, decisions as permission_decisions, manifests as plugin_manifests,
     pending as pending_permissions, with_user_context,
 };
+
+/// Host-authoritative permission seed for isolated plugin workers.
+pub fn seed_host_permissions_in(st: &host::HostState, name: &str, perms: PluginPermissions) {
+    permissions::seed_host_permissions(st, name, perms);
+}
 pub use theme::*;
 pub use types::DocChange;
 pub use types::*;
@@ -126,38 +129,6 @@ pub use types::*;
 use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsObject, JsString, JsValue};
-
-/// 初始化线程局部运行时（幂等）：消息/UI 队列、事件通道、boa 引擎与全局 `helix` 对象。
-pub fn init() {
-    state::UI_REQUESTS.get_or_init(Default::default);
-    state::with_term_events(|t| {
-        if t.is_none() {
-            state::js_dbg(format_args!("init channel term"));
-            let (tx, rx) = std::sync::mpsc::channel();
-            *t = Some(state::wake_sender(tx));
-            state::with_term_events_rx(|r| *r = Some(rx));
-        }
-    });
-    state::with_async_events(|t| {
-        if t.is_none() {
-            state::js_dbg(format_args!("init channel async"));
-            let (tx, rx) = std::sync::mpsc::channel();
-            *t = Some(state::wake_sender(tx));
-            state::with_async_events_rx(|r| *r = Some(rx));
-        }
-    });
-    state::with_lsp_results(|t| {
-        if t.is_none() {
-            state::js_dbg(format_args!("init channel lsp"));
-            let (tx, rx) = std::sync::mpsc::channel();
-            *t = Some(state::wake_sender(tx));
-            state::with_lsp_results_rx(|r| *r = Some(rx));
-        }
-    });
-    if !crate::host::engine_exists() {
-        crate::host::install_default(crate::host::JsHost::new());
-    }
-}
 
 /// 建引擎并在其中注册 `helix` 全局(逐字搬自 `init()`,仅去掉槽相关的 3 行)。
 /// 由 [`crate::host::JsHost::new`] 调用。
@@ -223,6 +194,29 @@ pub(crate) fn build_engine(engine: &mut Context) {
         .expect("register helix object");
     api::register_globals(engine);
 }
+
+// ── 单元测试兼容重导出（`#[cfg(test)]`；生产 API 不提供隐式宿主入口）────────────────
+// 注意：`api-check` 从 lib.rs 的**第一个** `#[cfg(test)]` 处截断；这个块必须留在所有
+// 正式 `pub use` 之后，且 `mod tests` 之前。
+#[cfg(test)]
+pub fn init() {
+    if !crate::host::engine_exists() {
+        crate::host::install_default(crate::host::JsHost::new());
+    }
+}
+#[cfg(test)]
+pub use commands::{load_script, loaded_scripts};
+#[cfg(test)]
+pub use host::{eval_active, set_editor_version};
+#[cfg(test)]
+pub use layout_api::{layout_delete, layout_list, layout_load, layout_save};
+#[cfg(test)]
+pub use state::{
+    cache_buffers_current, cache_diagnostics_current, register_component_state_current,
+    set_key_frecency_source, set_layouts_dir_current, set_picker_state, set_plugin_roots_current,
+    set_runtime_dirs_current, set_term_wake, set_viewport, snapshot_stats, snapshot_wanted,
+    take_messages, take_ui_requests, unregister_component_state_current,
+};
 
 #[cfg(test)]
 pub(crate) mod tests;

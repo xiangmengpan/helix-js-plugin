@@ -64,8 +64,8 @@ impl KeyTrieNode {
     ///
     /// `None` = **不画**（两种来源：JS 显式 `{hide: true}`；或当前模式没有键位条目）。
     /// 无回调/回调返回 null ⇒ 内置 Info（英文 doc 兜底）。
-    pub fn hint_info(&self) -> Option<Info> {
-        match helix_js::keymap_hint(&self.name, &self.entries()) {
+    pub fn hint_info(&self, st: Option<&helix_js::host::HostState>) -> Option<Info> {
+        match st.and_then(|st| helix_js::keymap_hint_in(st, &self.name, &self.entries())) {
             Some(helix_js::KeymapHint::Hide) => None,
             Some(helix_js::KeymapHint::Text { text, position }) => {
                 let width = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as u16;
@@ -384,8 +384,10 @@ pub struct Keymaps {
     local_buffer: std::sync::Mutex<HashMap<String, HashMap<Mode, KeyTrie>>>,
     /// `(doc_id, mode, filetype)` → 合并后的 trie（全局 + filetype + buffer）。
     /// 局部绑定变更时整体清空（键位变更是低频操作）。
-    merged_cache: std::sync::Mutex<HashMap<(u64, Mode, Option<String>), Arc<KeyTrie>>>,
+    merged_cache: MergedKeymapCache,
 }
+
+type MergedKeymapCache = std::sync::Mutex<HashMap<(u64, Mode, Option<String>), Arc<KeyTrie>>>;
 
 /// 一条可枚举的 keymap 绑定（`:keys` 与 JS `helix.keymap.*` 共用）。
 ///
@@ -704,7 +706,12 @@ impl Keymaps {
     /// 当前 pending 前缀的提示：带 mode/prefix/owner/command 的详细条目。
     ///
     /// 只遍历当前节点的直接子项；owner 用实时 `owners` 表查，不做全量扫描。
-    pub fn hint_info_for(&self, mode: Mode, node: &KeyTrieNode) -> Option<Info> {
+    pub fn hint_info_for(
+        &self,
+        st: Option<&helix_js::host::HostState>,
+        mode: Mode,
+        node: &KeyTrieNode,
+    ) -> Option<Info> {
         let prefix = self.pending().to_vec();
         let entries = self.detailed_entries(mode, node, &prefix);
         let title = if node.name.trim().is_empty() {
@@ -714,7 +721,15 @@ impl Keymaps {
         };
         let mode_label = mode.to_string();
         let prefix_label = hint_prefix_label(&prefix);
-        match helix_js::keymap_hint_ctx(&title, Some(&mode_label), Some(&prefix_label), &entries) {
+        match st.and_then(|st| {
+            helix_js::keymap_hint_ctx_in(
+                st,
+                &title,
+                Some(&mode_label),
+                Some(&prefix_label),
+                &entries,
+            )
+        }) {
             Some(helix_js::KeymapHint::Hide) => None,
             Some(helix_js::KeymapHint::Text { text, position }) => {
                 let width = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as u16;
@@ -1127,7 +1142,7 @@ fn resolve_key(
     if key!(Esc) == key {
         if !state.is_empty() {
             // Note that Esc is not included here
-            return KeymapResult::Cancelled(state.drain(..).collect());
+            return KeymapResult::Cancelled(std::mem::take(state));
         }
         *sticky = None;
     }
@@ -1166,7 +1181,7 @@ fn resolve_key(
             state.clear();
             KeymapResult::MatchedSequence(cmds.clone())
         }
-        None => KeymapResult::Cancelled(state.drain(..).collect()),
+        None => KeymapResult::Cancelled(std::mem::take(state)),
     }
 }
 
@@ -1272,7 +1287,9 @@ mod tests {
     fn remove_binding_is_inverse_of_insert() {
         // 注:`get` 取 `&mut self`(要记录 pending 状态)✗ ⇒ 必须 `mut` ✓
         let mut keymaps = Keymaps::new(default());
-        let k: KeyEvent = "Q".parse().unwrap();
+        // 别和并行用例 `override_owner_is_recorded_and_cleared` 共用 `Q`：
+        // `remove_binding` 会清进程级 owner 标注，共用键会互相干扰。
+        let k: KeyEvent = "F11".parse().unwrap();
 
         keymaps.insert_binding(Mode::Normal, &[k], MappableCommand::no_op);
         // 注:`MappableCommand::no_op` 是**函数指针** ✗ ⇒ 不能用 `matches!` 模式匹配;

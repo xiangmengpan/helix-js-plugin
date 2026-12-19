@@ -35,14 +35,14 @@ helix.register_command("ub-b-cmd", () => { helix.echo("B"); });
             (
                 Some(":ub-a-cmd<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "A", "前置:A 的命令可用");
                 }),
             ),
             (
                 Some(":plugin-unload ub-a<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("bye-a"),
                         "onUnload 应在回收前跑: {status}"
@@ -57,7 +57,7 @@ helix.register_command("ub-b-cmd", () => { helix.echo("B"); });
             (
                 Some(":ub-a-cmd<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Error),
                         "已卸载插件的命令应报未知命令: {status}"
@@ -69,7 +69,7 @@ helix.register_command("ub-b-cmd", () => { helix.echo("B"); });
             (
                 Some(":ub-b-cmd<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "B", "另一插件必须仍然可用");
                 }),
             ),
@@ -79,6 +79,7 @@ helix.register_command("ub-b-cmd", () => { helix.echo("B"); });
                 Some(&|app| {
                     // 按键没有产生任何 echo 才算解绑成功(否则状态栏会留下 "A")
                     let status = app
+                        .session
                         .editor
                         .get_status()
                         .map(|(s, _)| s.to_string())
@@ -125,7 +126,7 @@ helix.register_command("jsu-b-cmd", () => { helix.echo("B"); });
             (
                 Some(":jsu-a-cmd<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(status.as_ref(), "A", "前置:A 可用");
                 }),
             ),
@@ -135,7 +136,7 @@ helix.register_command("jsu-b-cmd", () => { helix.echo("B"); });
             (
                 Some(":jsu-b-cmd<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert_eq!(
                         status.as_ref(),
                         "B",
@@ -147,7 +148,7 @@ helix.register_command("jsu-b-cmd", () => { helix.echo("B"); });
             (
                 Some(":jsu-a-cmd<ret>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert!(
                         matches!(severity, helix_core::diagnostic::Severity::Error),
                         "JS 入口回收后 A 的命令应报未知命令: {status}"

@@ -103,7 +103,7 @@ pub(crate) fn handle_split_leaf(
         ..
     }: SplitLeafReq,
 ) -> anyhow::Result<Option<UiOp>> {
-    use crate::ui::layout::SplitDir;
+    use helix_js::session_runtime::PaneDir as SplitDir;
     use ui_op::SplitAt;
     let (dir, first) = match dir.as_str() {
         "right" => (SplitDir::H, false),
@@ -135,7 +135,7 @@ pub(crate) fn handle_split_leaf(
 pub(crate) fn handle_pane_move_into(
     PaneMoveIntoReq { id, at, dir, size }: PaneMoveIntoReq,
 ) -> anyhow::Result<Option<UiOp>> {
-    use crate::ui::layout::SplitDir;
+    use helix_js::session_runtime::PaneDir as SplitDir;
     use ui_op::SplitAt;
     let (dir, first) = match dir.as_str() {
         "right" => (SplitDir::H, false),
@@ -217,7 +217,7 @@ pub(crate) fn handle_resize_leaf(
 pub(crate) fn handle_resize_leaf_dir(
     ResizeLeafDirReq { id, dir, delta }: ResizeLeafDirReq,
 ) -> anyhow::Result<Option<UiOp>> {
-    use crate::ui::layout::SplitDir;
+    use helix_js::session_runtime::PaneDir as SplitDir;
     let dir = match dir.as_str() {
         "h" => SplitDir::H,
         "v" => SplitDir::V,
@@ -247,7 +247,7 @@ pub(crate) fn handle_layout_fix(
 pub(crate) fn handle_focus_leaf_dir(
     FocusLeafDirReq { id, dir }: FocusLeafDirReq,
 ) -> anyhow::Result<Option<UiOp>> {
-    use crate::ui::layout::SplitDir;
+    use helix_js::session_runtime::PaneDir as SplitDir;
     let (dir, first) = match dir.as_str() {
         "left" => (SplitDir::H, true),
         "right" => (SplitDir::H, false),
@@ -261,7 +261,7 @@ pub(crate) fn handle_focus_leaf_dir(
 pub(crate) fn handle_swap_leaf_dir(
     SwapLeafDirReq { id, dir }: SwapLeafDirReq,
 ) -> anyhow::Result<Option<UiOp>> {
-    use crate::ui::layout::SplitDir;
+    use helix_js::session_runtime::PaneDir as SplitDir;
     let (dir, first) = match dir.as_str() {
         "left" => (SplitDir::H, true),
         "right" => (SplitDir::H, false),

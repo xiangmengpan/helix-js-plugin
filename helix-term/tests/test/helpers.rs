@@ -23,6 +23,46 @@ use crossterm::event::{Event, KeyEvent};
 #[cfg(not(windows))]
 use termina::event::{Event, KeyEvent};
 
+/// 集成测试里"手动推入会话宿主配置"的**测试线程局部**暂存。
+/// 旧代码在 `AppBuilder` 之前调 `helix_js::set_*_current`（依赖进程级隐式宿主）；
+/// 显式 Session 所有权后，这些设置必须在 `Application::new` 之后落到**该 app 自己的**
+/// `HostState` 上，因此在 build 时统一应用（仅测试代码，非生产状态）。
+#[derive(Default)]
+struct PendingHostConfig {
+    plugin_roots: Option<Vec<PathBuf>>,
+    runtime_dirs: Option<Vec<PathBuf>>,
+    layouts_dir: Option<PathBuf>,
+}
+thread_local! {
+    static PENDING_HOST_CONFIG: std::cell::RefCell<PendingHostConfig> =
+        std::cell::RefCell::new(PendingHostConfig::default());
+}
+pub fn set_plugin_roots_current(roots: Vec<PathBuf>) {
+    PENDING_HOST_CONFIG.with(|c| c.borrow_mut().plugin_roots = Some(roots));
+}
+pub fn set_runtime_dirs_current(dirs: Vec<PathBuf>) {
+    PENDING_HOST_CONFIG.with(|c| c.borrow_mut().runtime_dirs = Some(dirs));
+}
+pub fn set_layouts_dir_current(dir: PathBuf) {
+    PENDING_HOST_CONFIG.with(|c| c.borrow_mut().layouts_dir = Some(dir));
+}
+fn apply_pending_host_config(app: &Application) {
+    let pending = PENDING_HOST_CONFIG.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    let Some(host) = app.session.js_host.as_deref() else {
+        return;
+    };
+    let st = host.state();
+    if let Some(roots) = pending.plugin_roots {
+        helix_js::set_plugin_roots(st, roots);
+    }
+    if let Some(dirs) = pending.runtime_dirs {
+        helix_js::set_runtime_dirs(st, dirs);
+    }
+    if let Some(dir) = pending.layouts_dir {
+        helix_js::set_layouts_dir(st, dir);
+    }
+}
+
 /// Specify how to set up the input text with line feeds
 #[derive(Clone, Debug, Default)]
 pub enum LineFeedHandling {
@@ -125,7 +165,7 @@ pub async fn test_key_sequences(
     let num_inputs = inputs.len();
 
     for (i, (in_keys, test_fn)) in inputs.into_iter().enumerate() {
-        let (view, doc) = current_ref!(app.editor);
+        let (view, doc) = current_ref!(app.session.editor);
         let state = test::plain(doc.text().slice(..), doc.selection(view.id));
 
         log::debug!("executing test with document state:\n\n-----\n\n{}", state);
@@ -141,7 +181,7 @@ pub async fn test_key_sequences(
         let app_exited = !app.event_loop_until_idle(&mut rx_stream).await;
 
         if !app_exited {
-            let (view, doc) = current_ref!(app.editor);
+            let (view, doc) = current_ref!(app.session.editor);
             let state = test::plain(doc.text().slice(..), doc.selection(view.id));
 
             log::debug!(
@@ -208,7 +248,7 @@ pub async fn test_key_sequence_with_input_text<T: Into<TestCase>>(
         )?,
     };
 
-    let (view, doc) = helix_view::current!(app.editor);
+    let (view, doc) = helix_view::current!(app.session.editor);
     let sel = doc.selection(view.id).clone();
 
     // replace the initial text with the input text
@@ -354,7 +394,7 @@ pub async fn test_with_config<T: Into<TestCase>>(
         Some(app),
         test_case.clone(),
         &|app| {
-            let doc = doc!(app.editor);
+            let doc = doc!(app.session.editor);
             assert_eq!(&test_case.out_text, doc.text());
 
             let mut selections: Vec<_> = doc.selections().values().cloned().collect();
@@ -521,9 +561,10 @@ impl AppBuilder {
             self.syn_loader,
             WorkspaceTrust::fully_trusted(),
         )?;
+        apply_pending_host_config(&app);
 
         if let Some((text, selection)) = self.input {
-            let (view, doc) = helix_view::current!(app.editor);
+            let (view, doc) = helix_view::current!(app.session.editor);
             let sel = doc.selection(view.id).clone();
             let trans = Transaction::change_by_selection(doc.text(), &sel, |_| {
                 (0, doc.text().len_chars(), Some((text.clone()).into()))
@@ -726,7 +767,8 @@ pub async fn pump(app: &mut Application, keys: &str) -> anyhow::Result<()> {
 /// 断言异步结果时**不要**再写 `get_status().unwrap()` —— 那个 `unwrap` 正是
 /// `plugin_async` / `plugin_lsp_mock` 在高并发下偶发 panic 的地方（结果还没回来）。
 pub fn status_text(app: &Application) -> String {
-    app.editor
+    app.session
+        .editor
         .get_status()
         .map(|(s, _)| s.to_string())
         .unwrap_or_default()
@@ -823,10 +865,10 @@ pub fn render_rows(app: &mut Application, area: helix_view::graphics::Rect) -> V
     app.compositor.reset_plugin_diffs();
     let mut jobs = helix_term::job::Jobs::new();
     let mut cx = helix_term::compositor::Context {
-        editor: &mut app.editor,
+        editor: &mut app.session.editor,
         scroll: None,
         jobs: &mut jobs,
-        js: None,
+        js: app.session.js_host.as_deref_mut(),
     };
     app.compositor.render(area, &mut buf, &mut cx);
     (0..area.height)

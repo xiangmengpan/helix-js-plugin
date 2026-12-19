@@ -2,42 +2,25 @@
 //! `helix.diagnostics()` 读 helix-term 每帧写入的 DIAGNOSTICS 缓存（JSON 数组）；
 //! `emit_lsp_diagnostics` 在诊断更新时触发 "lsp-diagnostics" 事件（docId, diags）。
 
-use std::cell::RefCell;
-
 use boa_engine::object::builtins::JsFunction;
 use boa_engine::{Context, JsValue};
 
-use crate::state::{diagnostics_json, with_engine};
-
-thread_local! {
-    /// 诊断变了的文档排队等发（`DiagnosticsDidChange` 在 `helix-view` 侧拿不到 JS 宿主）。
-    ///
-    /// 为什么排队而不是当场发：`with_engine` 在"已在 JS 调用树内"时会 **panic**
-    /// （见 host.rs 里那条断言）⇒ 只允许在确定的边界（`application.render`）里发。
-    static PENDING: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-}
-
-/// 记一个"该文档诊断变了"（去重；由 helix-term 的诊断 hook 调用）。无宿主时也只是排队。
-pub fn queue_diagnostics(doc_id: u64) {
-    PENDING.with(|q| {
-        let mut q = q.borrow_mut();
-        if !q.contains(&doc_id) {
-            q.push(doc_id);
-        }
-    });
-}
-
-/// 取走排队的文档（render 每帧调用一次；没人排队时是 O(1)）。
-pub fn take_pending_diagnostics() -> Vec<u64> {
-    PENDING.with(|q| std::mem::take(&mut *q.borrow_mut()))
-}
-
-/// 有插件在听 `lsp-diagnostics` 吗？（没有就不必序列化诊断 —— 那份 JSON 是贵的）
-pub fn has_diagnostics_listener() -> bool {
-    crate::state::with_event_handlers_current(|h| {
+/// 显式会话版本：有插件在听 `lsp-diagnostics` 吗？
+pub fn has_diagnostics_listener_in(st: &crate::host::HostState) -> bool {
+    crate::state::with_event_handlers(st, |h| {
         h.get("lsp-diagnostics")
             .is_some_and(|handlers| !handlers.is_empty())
     })
+}
+
+/// 旧隐式入口（测试用）：有插件在听 `lsp-diagnostics` 吗？
+#[cfg(test)]
+pub fn has_diagnostics_listener() -> bool {
+    crate::state::try_with_event_handlers(|h| {
+        h.get("lsp-diagnostics")
+            .is_some_and(|handlers| !handlers.is_empty())
+    })
+    .unwrap_or(false)
 }
 
 /// 当前文档诊断:helix.diagnostics() → [{line, message, severity, code, source}]
@@ -47,24 +30,21 @@ pub(crate) fn js_diagnostics(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    let json = diagnostics_json();
+    let json = crate::state::diagnostics_json_in(crate::host::host_state(ctx));
     if json.is_empty() {
         return Ok(JsValue::null());
     }
     crate::layout_api::js_json_parse(json, ctx, "diagnostics")
 }
 
-/// 触发 lsp-diagnostics 事件（诊断更新时由 helix-term 侧调用）：
-/// handler 收到 (docId, diags) — diags 为 JSON.parse 后的数组。
-/// 无 handler 时零开销返回（不碰 engine）。
-pub fn emit_lsp_diagnostics(doc_id: u64, diags_json: &str) {
-    crate::init();
-    let handlers = crate::state::with_event_handlers_current(|h| h.get("lsp-diagnostics").cloned());
+/// 显式会话版本：触发 `lsp-diagnostics` 事件。
+pub fn emit_lsp_diagnostics_in(st: &crate::host::HostState, doc_id: u64, diags_json: &str) {
+    let handlers = crate::state::with_event_handlers(st, |h| h.get("lsp-diagnostics").cloned());
     let Some(handlers) = handlers else { return };
     if handlers.is_empty() {
         return;
     }
-    with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let Ok(diags) =
             crate::layout_api::js_json_parse(diags_json.to_string(), engine, "lsp-diagnostics")
         else {
@@ -100,6 +80,15 @@ pub fn emit_lsp_diagnostics(doc_id: u64, diags_json: &str) {
     })
 }
 
+/// 触发 lsp-diagnostics 事件（诊断更新时由 helix-term 侧调用）：
+/// handler 收到 (docId, diags) — diags 为 JSON.parse 后的数组。
+/// 无 handler 时零开销返回（不碰 engine）。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn emit_lsp_diagnostics(doc_id: u64, diags_json: &str) {
+    crate::host::with_host_ref_or_init(|h| emit_lsp_diagnostics_in(h.state(), doc_id, diags_json));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,7 +102,10 @@ mod tests {
     #[test]
     fn diagnostics_cache_roundtrip() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::init();
         let mut ctx = Context::default();
+        // 裸 Context 接上当前宿主状态（与 JsHost 注入的那份相同）
+        ctx.insert_data(crate::host::current_state_rc());
         // 无缓存 → null
         let v = js_diagnostics(&JsValue::undefined(), &[], &mut ctx).unwrap();
         assert!(v.is_null(), "无缓存 → null");

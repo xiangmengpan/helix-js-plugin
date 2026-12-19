@@ -8,23 +8,23 @@ use helix_js::{UnwatchReq, WatchReq};
 use notify::Watcher;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// 防抖窗口：批量文件操作（git checkout / 脚本生成）合并为一次回调
 const DEBOUNCE_MS: u64 = 500;
 
 /// watcher id → (监听路径, notify watcher 实例)。Drop watcher 即停止其监听线程。
-/// notify 的 RecommendedWatcher 是 Send，可安全放全局。
-// ponytail: 全局单 Mutex——并发注册量级小（插件显式 watch），per-id 锁等真需要再说
-static WATCHERS: OnceLock<Mutex<HashMap<u64, (PathBuf, notify::RecommendedWatcher)>>> =
-    OnceLock::new();
+/// 挂在所属会话的 `HostState` 扩展槽里，不再是一个进程级静态表。
+#[derive(Default)]
+struct Watchers {
+    map: HashMap<u64, (PathBuf, notify::RecommendedWatcher)>,
+}
 
 /// 处理 UiRequest::Watch/Unwatch（由 typed.rs apply_ui_requests 的 match 臂调用；
 /// 无需 editor/compositor）。非 Watch/Unwatch 请求直接 Ok（no-op）。
-pub fn apply_watch(request: &helix_js::UiRequest) -> Result<()> {
+pub fn apply_watch(st: &helix_js::host::HostState, request: &helix_js::UiRequest) -> Result<()> {
     match request {
-        helix_js::UiRequest::Watch(WatchReq { id, path }) => {
+        helix_js::UiRequest::Watch(WatchReq { id, path, sender }) => {
             // notify 7 无内置防抖（DebouncedEvent 已移除）——用立即 watcher +
             // 防抖转发线程；事件经 mpsc 送达，转发线程按 500ms 静默窗口批量投递
             let (tx, rx) = std::sync::mpsc::channel::<notify::Result<notify::Event>>();
@@ -39,21 +39,18 @@ pub fn apply_watch(request: &helix_js::UiRequest) -> Result<()> {
                 .watch(std::path::Path::new(path), mode)
                 .map_err(|e| anyhow!("watch '{path}': {e}"))?;
             let wid = *id;
-            std::thread::spawn(move || debounce_forward(rx, wid));
-            WATCHERS
-                .get_or_init(Default::default)
-                .lock()
-                .unwrap()
-                .insert(wid, (PathBuf::from(path), watcher));
+            let sender = sender.clone();
+            std::thread::spawn(move || debounce_forward(rx, wid, sender));
+            helix_js::host::with_extension::<Watchers, _>(st, |w| {
+                w.map.insert(wid, (PathBuf::from(path), watcher));
+            });
             Ok(())
         }
         helix_js::UiRequest::Unwatch(UnwatchReq { id }) => {
             // drop watcher → notify 线程停 → 转发线程 rx 断开自动退出
-            WATCHERS
-                .get_or_init(Default::default)
-                .lock()
-                .unwrap()
-                .remove(id);
+            helix_js::host::with_extension::<Watchers, _>(st, |w| {
+                w.map.remove(id);
+            });
             Ok(())
         }
         _ => Ok(()),
@@ -64,7 +61,11 @@ pub fn apply_watch(request: &helix_js::UiRequest) -> Result<()> {
 /// watcher 断开（Unwatch/drop）→ 冲刷残留后退出。
 // ponytail: 每 watcher 一个转发线程；批量操作时会逐条回调 JS（每次单元素数组）。
 // 若事件量级需要合并为单次回调，改 push_watch_event 为批量变体即可。
-fn debounce_forward(rx: std::sync::mpsc::Receiver<notify::Result<notify::Event>>, id: u64) {
+fn debounce_forward(
+    rx: std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
+    id: u64,
+    sender: std::sync::mpsc::Sender<helix_js::WatchEvent>,
+) {
     let mut pending: Vec<(String, String)> = Vec::new();
     loop {
         match rx.recv_timeout(Duration::from_millis(DEBOUNCE_MS)) {
@@ -74,19 +75,22 @@ fn debounce_forward(rx: std::sync::mpsc::Receiver<notify::Result<notify::Event>>
                 }
             }
             Ok(Err(_)) => {} // notify 自身错误（如被监听文件被删）：丢弃，watcher 继续
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => flush(&pending, id),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => flush(&pending, id, &sender),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                flush(&pending, id);
+                flush(&pending, id, &sender);
                 return;
             }
         }
     }
 }
 
-fn flush(pending: &[(String, String)], id: u64) {
+fn flush(
+    pending: &[(String, String)],
+    id: u64,
+    sender: &std::sync::mpsc::Sender<helix_js::WatchEvent>,
+) {
     for (kind, path) in pending {
-        // lib.rs 未 `pub use watch::*`——经模块路径访问（主代理接线时可加 re-export）
-        helix_js::watch::push_watch_event(id, kind, path.clone());
+        helix_js::watch::send_watch_event(sender, id, kind, path.clone());
     }
 }
 

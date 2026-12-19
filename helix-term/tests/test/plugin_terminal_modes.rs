@@ -61,7 +61,7 @@ async fn plugin_terminal_modes() -> anyhow::Result<()> {
             (
                 Some("ihello<esc>"),
                 Some(&|app| {
-                    let (_, doc) = current_ref!(app.editor);
+                    let (_, doc) = current_ref!(app.session.editor);
                     // 若 minimized 生效：文本应变化（按键穿透）；若未生效（终端仍消费按键）：
                     // 文本不变（hello 进终端）。两种都可能——这里只记录，不严格断言，
                     // 由单测覆盖模式值；本测试验证终端链路不崩。
@@ -133,7 +133,7 @@ async fn plugin_terminal_floating_and_mode() -> anyhow::Result<()> {
         let mut buf = tui::buffer::Buffer::empty(area);
         let mut jobs = Jobs::new();
         let mut cx = helix_term::compositor::Context {
-            editor: &mut app.editor,
+            editor: &mut app.session.editor,
             scroll: None,
             jobs: &mut jobs,
             js: None,
@@ -241,7 +241,7 @@ async fn plugin_terminal_dock_focus_back_to_editor() -> anyhow::Result<()> {
         tx.send(Ok(Event::Key(KeyEvent::from(key_event))))?;
     }
     app.event_loop_until_idle(&mut rx_stream).await;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "helloabc\n",
@@ -310,7 +310,7 @@ async fn plugin_terminal_float_plus_dock_focus_editor() -> anyhow::Result<()> {
         tx.send(Ok(Event::Key(KeyEvent::from(key_event))))?;
     }
     app.event_loop_until_idle(&mut rx_stream).await;
-    let (_, doc) = current_ref!(app.editor);
+    let (_, doc) = current_ref!(app.session.editor);
     assert_eq!(
         doc.text().to_string(),
         "helloabc\n",
@@ -350,7 +350,7 @@ async fn plugin_terminal_reopen_after_close() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(app.compositor.floating().is_some(), "第一次 :term 应浮动");
-    assert_status_not_error(&app.editor);
+    assert_status_not_error(&app.session.editor);
 
     // Esc 切 terminal normal → C-p 进 Pane 模式 → X 销毁终端内容
     // (持久终端用小写 x 只会隐藏；销毁走 X)
@@ -401,7 +401,7 @@ async fn plugin_terminal_reopen_after_close() -> anyhow::Result<()> {
         app.compositor.floating().is_some(),
         "第二次 :term 应重新浮动"
     );
-    assert_status_not_error(&app.editor);
+    assert_status_not_error(&app.session.editor);
     Ok(())
 }
 
@@ -483,9 +483,10 @@ async fn plugin_terminal_save_and_yank() -> anyhow::Result<()> {
     }
     app.event_loop_until_idle(&mut rx_stream).await;
     let reg = app
+        .session
         .editor
         .registers
-        .first('"', &app.editor)
+        .first('"', &app.session.editor)
         .map(|c| c.to_string());
     assert!(
         reg.as_deref().is_some_and(|s| s.contains("hello-save")),
@@ -541,7 +542,7 @@ async fn plugin_layout_ops_api() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(app.compositor.has_component(term_type), "终端应就位");
-    assert_status_not_error(&app.editor);
+    assert_status_not_error(&app.session.editor);
 
     for _ in 0..20 {
         if app.compositor.minimized_leaf().is_some() {
@@ -553,7 +554,7 @@ async fn plugin_layout_ops_api() -> anyhow::Result<()> {
         app.compositor.minimized_leaf().is_some(),
         "layout_minimize 应设置最小化叶子"
     );
-    assert_status_not_error(&app.editor);
+    assert_status_not_error(&app.session.editor);
     Ok(())
 }
 
@@ -659,7 +660,7 @@ async fn plugin_focus_return_to_editor() -> anyhow::Result<()> {
     }
     app.event_loop_until_idle(&mut rx_stream).await;
     assert_eq!(
-        app.editor.mode(),
+        app.session.editor.mode(),
         helix_view::document::Mode::Insert,
         "回编辑器后可进入 insert"
     );
@@ -726,7 +727,7 @@ async fn plugin_focus_border() -> anyhow::Result<()> {
         let mut buf = tui::buffer::Buffer::empty(area);
         let mut jobs = helix_term::job::Jobs::new();
         let mut cx = helix_term::compositor::Context {
-            editor: &mut app.editor,
+            editor: &mut app.session.editor,
             scroll: None,
             jobs: &mut jobs,
             js: None,
@@ -896,7 +897,7 @@ async fn plugin_filetree_reload_no_zombie() -> anyhow::Result<()> {
         let mut buf = tui::buffer::Buffer::empty(area);
         let mut jobs = helix_term::job::Jobs::new();
         let mut cx = helix_term::compositor::Context {
-            editor: &mut app.editor,
+            editor: &mut app.session.editor,
             scroll: None,
             jobs: &mut jobs,
             js: None,
@@ -964,7 +965,9 @@ async fn plugin_panel_zombie_selfheal() -> anyhow::Result<()> {
     );
 
     // 模拟 JS 注册表丢失（面板 id=1 的 render/onKey 被清）
-    let _ = helix_term::helix_js::close_popup(1);
+    if let Some(host) = app.session.js_host.as_deref() {
+        let _ = helix_term::helix_js::close_popup_in(host.state(), 1);
+    }
 
     // 按任意键：onKey 报 not open → 面板自动移除（自愈）
     for key_event in parse_macro("j")? {
@@ -1091,7 +1094,7 @@ async fn plugin_statusline_global() -> anyhow::Result<()> {
     let mut buf = tui::buffer::Buffer::empty(area);
     let mut jobs = helix_term::job::Jobs::new();
     let mut cx = helix_term::compositor::Context {
-        editor: &mut app.editor,
+        editor: &mut app.session.editor,
         scroll: None,
         jobs: &mut jobs,
         js: None,

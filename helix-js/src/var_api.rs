@@ -165,7 +165,8 @@ pub(crate) fn js_var_set(
         .to_json(ctx)
         .map_err(|e| crate::js_err(format!("{api}: {e}")))?
         .unwrap_or(Value::Null);
-    let owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
+    let owner = crate::permissions::current_owner(crate::host::host_state(ctx))
+        .or_else(|| crate::permissions::current_declared(crate::host::host_state(ctx)));
     let object = {
         let st = host_state(ctx);
         st.vars.borrow_mut().set(key, json, owner)

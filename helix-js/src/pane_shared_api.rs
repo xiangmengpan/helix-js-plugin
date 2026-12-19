@@ -67,14 +67,12 @@ pub(crate) fn js_pane_set_buffer(
         ctx,
         api,
     )?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::SetPaneBuffer(SetPaneBufferReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::SetPaneBuffer(SetPaneBufferReq {
             pane: pane as u64,
             buffer,
-        }));
+        }),
+    );
     Ok(JsValue::from(true))
 }

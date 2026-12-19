@@ -42,7 +42,7 @@ async fn plugin_input_multiline_enter_newline_and_line_move() -> anyhow::Result<
             (
                 Some("X"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("chg:\"ab\\ncdX\""),
                         "char insert on multiline input: {status:?}"
@@ -53,7 +53,7 @@ async fn plugin_input_multiline_enter_newline_and_line_move() -> anyhow::Result<
             (
                 Some("<up>Y"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("chg:\"abY\\ncdX\""),
                         "Up must move cursor to line 0 with col clamp: {status:?}"
@@ -64,7 +64,7 @@ async fn plugin_input_multiline_enter_newline_and_line_move() -> anyhow::Result<
             (
                 Some("<down>Z"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("chg:\"abY\\ncdXZ\""),
                         "Down must move cursor into line 1 at same col: {status:?}"
@@ -75,7 +75,7 @@ async fn plugin_input_multiline_enter_newline_and_line_move() -> anyhow::Result<
             (
                 Some("<tab><ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("skey:Enter"),
                         "single-line input Enter must stay onKey: {status:?}"
@@ -86,7 +86,7 @@ async fn plugin_input_multiline_enter_newline_and_line_move() -> anyhow::Result<
             (
                 Some("<tab><ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(
                         status.as_ref().contains("chg:\"abY\\ncdXZ\\n\""),
                         "multiline Enter must insert newline, not commit: {status:?}"

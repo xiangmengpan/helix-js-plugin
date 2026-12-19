@@ -36,7 +36,8 @@ async fn focus(app: &mut Application, path: &PathBuf) -> anyhow::Result<()> {
 
 /// bufferline 的当前顺序(文件名)。
 fn order(app: &Application) -> Vec<String> {
-    app.editor
+    app.session
+        .editor
         .documents()
         .map(|doc| {
             doc.path()
@@ -49,8 +50,14 @@ fn order(app: &Application) -> Vec<String> {
 
 /// 当前 leaf 显示的文档。
 fn current(app: &Application) -> String {
-    let doc_id = app.editor.tree.get(app.editor.tree.focus).doc;
-    app.editor
+    let doc_id = app
+        .session
+        .editor
+        .tree
+        .get(app.session.editor.tree.focus)
+        .doc;
+    app.session
+        .editor
         .document(doc_id)
         .and_then(|d| d.path().and_then(|p| p.file_name()))
         .map(|n| n.to_string_lossy().into_owned())

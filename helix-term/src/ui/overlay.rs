@@ -31,6 +31,21 @@ impl<T: Component + 'static> Component for Overlay<T> {
         self.content.render(dimensions, frame, ctx)
     }
 
+    fn render_overlay(
+        &mut self,
+        area: Rect,
+        frame: &mut Buffer,
+        ctx: &mut Context,
+    ) -> Option<helix_view::scene::OverlayFrame> {
+        let dimensions = (self.calc_child_size)(area);
+        self.content.render_overlay(dimensions, frame, ctx).or(Some(
+            helix_view::scene::OverlayFrame {
+                outer: dimensions,
+                inner: dimensions,
+            },
+        ))
+    }
+
     fn required_size(&mut self, (width, height): (u16, u16)) -> Option<(u16, u16)> {
         let area = Rect {
             x: 0,
@@ -48,6 +63,23 @@ impl<T: Component + 'static> Component for Overlay<T> {
         self.content.handle_event(event, ctx)
     }
 
+    fn handle_event_in(&mut self, event: &Event, area: Rect, ctx: &mut Context) -> EventResult {
+        let dimensions = (self.calc_child_size)(area);
+        self.content.handle_event_in(event, dimensions, ctx)
+    }
+
+    fn handle_event_overlay(
+        &mut self,
+        event: &Event,
+        area: Rect,
+        frame: Option<helix_view::scene::OverlayFrame>,
+        ctx: &mut Context,
+    ) -> EventResult {
+        let dimensions = (self.calc_child_size)(area);
+        self.content
+            .handle_event_overlay(event, dimensions, frame, ctx)
+    }
+
     fn cursor(&self, area: Rect, ctx: &Editor) -> (Option<Position>, CursorKind) {
         let dimensions = (self.calc_child_size)(area);
         self.content.cursor(dimensions, ctx)
@@ -55,5 +87,56 @@ impl<T: Component + 'static> Component for Overlay<T> {
 
     fn id(&self) -> Option<&'static str> {
         self.content.id()
+    }
+
+    fn key_scope(&self) -> Option<String> {
+        self.content.key_scope()
+    }
+
+    fn keep_pane_mode(&self) -> bool {
+        self.content.keep_pane_mode()
+    }
+
+    fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+        self.content.esc_behavior()
+    }
+
+    fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
+        self.content.tab_behavior()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct PolicyProbe;
+
+    impl Component for PolicyProbe {
+        fn render(&mut self, _area: Rect, _frame: &mut Buffer, _ctx: &mut Context) {}
+        fn key_scope(&self) -> Option<String> {
+            Some("probe".into())
+        }
+        fn keep_pane_mode(&self) -> bool {
+            true
+        }
+        fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+            helix_view::scene::EscBehavior::Pass
+        }
+        fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
+            helix_view::scene::TabBehavior::FocusNext
+        }
+    }
+
+    #[test]
+    fn overlay_delegates_scene_metadata_to_content() {
+        let overlay = overlaid(PolicyProbe);
+        assert_eq!(overlay.key_scope().as_deref(), Some("probe"));
+        assert!(overlay.keep_pane_mode());
+        assert_eq!(overlay.esc_behavior(), helix_view::scene::EscBehavior::Pass);
+        assert_eq!(
+            overlay.tab_behavior(),
+            helix_view::scene::TabBehavior::FocusNext
+        );
     }
 }

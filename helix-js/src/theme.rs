@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use boa_engine::{Context, JsString, JsValue};
 
+use crate::host::HostState;
 use crate::state::{mark_theme_dirty, take_theme_dirty_flag, with_theme_overrides};
 use crate::types::SetThemeReq;
 
@@ -37,13 +38,25 @@ pub type ThemeInfoQuery = dyn Fn() -> (String, Vec<String>);
 /// 静态 + `OnceLock` 的语义="只注册一次"⇒ 在多 app 下等价于"注册到第一个 app 上"，
 /// 于是 A 的插件 `get_style` 会读到 B 的主题（实测：`plugin_statusline::powerline_caps_*`
 /// 同一份二进制时过时挂）。与 `config_schemas` / `theme_owners` 等字段同一条修法：搬进宿主。
+pub fn set_theme_style_cb_in(st: &HostState, f: Box<StyleQuery>) {
+    *st.style_source.borrow_mut() = Some(f);
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn set_theme_style_cb(f: Box<StyleQuery>) {
-    crate::host::with_state_or_init(|st| *st.style_source.borrow_mut() = Some(f));
+    crate::host::with_state_or_init(|st| set_theme_style_cb_in(st, f));
 }
 
 /// 注册「当前主题名 + 可用主题列表」回调 —— 同样**按宿主**（理由同上）。
+pub fn set_theme_info_cb_in(st: &HostState, f: Box<ThemeInfoQuery>) {
+    *st.theme_info_source.borrow_mut() = Some(f);
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn set_theme_info_cb(f: Box<ThemeInfoQuery>) {
-    crate::host::with_state_or_init(|st| *st.theme_info_source.borrow_mut() = Some(f));
+    crate::host::with_state_or_init(|st| set_theme_info_cb_in(st, f));
 }
 
 /// 解析覆盖值：字符串 = fg；对象 = { fg?, bg?, modifiers?: [...] }（未知字段忽略）
@@ -137,7 +150,8 @@ pub(crate) fn js_set_theme(
         }
     }
     // 主题覆盖属主:卸载时按 scope 摘掉该插件设的覆盖
-    let owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
+    let owner = crate::permissions::current_owner(crate::host::host_state(ctx))
+        .or_else(|| crate::permissions::current_declared(crate::host::host_state(ctx)));
     if let Some(owner) = owner {
         let scopes: Vec<String> = overrides.keys().cloned().collect();
         let st = crate::host::host_state(ctx);
@@ -167,30 +181,49 @@ pub(crate) fn js_set_theme(
 pub(crate) fn js_reset_theme(
     _this: &JsValue,
     _args: &[JsValue],
-    _ctx: &mut Context,
+    ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    crate::state::with_theme_overrides_current(|o| o.clear());
-    crate::host::with_state_or_init(mark_theme_dirty);
+    let st = crate::host::host_state(ctx);
+    crate::state::with_theme_overrides(st, |o| o.clear());
+    mark_theme_dirty(st);
     Ok(JsValue::undefined())
 }
 
+/// 显式会话版本：清除主题覆盖并置脏。
+pub fn reset_theme_in(st: &HostState) {
+    with_theme_overrides(st, |o| o.clear());
+    mark_theme_dirty(st);
+}
+
 /// Rust 侧清除主题覆盖并置脏（helix-term 切基准主题后调用）
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn reset_theme() {
-    crate::init();
-    crate::state::with_theme_overrides_current(|o| o.clear());
-    crate::host::with_state_or_init(mark_theme_dirty);
+    crate::host::with_host_ref_or_init(|h| reset_theme_in(h.state()));
+}
+
+/// 显式会话版本：覆盖集是否变化并清位。
+pub fn take_theme_dirty_in(st: &HostState) -> bool {
+    take_theme_dirty_flag(st)
 }
 
 /// 覆盖集是否自上次 drain 后变化（helix-term 读取并清位）
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn take_theme_dirty() -> bool {
-    crate::init();
-    crate::host::with_state_or_init(take_theme_dirty_flag)
+    crate::host::with_host_ref_or_init(|h| take_theme_dirty_in(h.state()))
+}
+
+/// 显式会话版本：当前主题覆盖集快照。
+pub fn theme_overrides_in(st: &HostState) -> HashMap<String, StyleOverride> {
+    with_theme_overrides(st, |o| o.clone())
 }
 
 /// 当前主题覆盖集快照（scope → 覆盖样式；helix-term 合并进基准主题）
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn theme_overrides() -> HashMap<String, StyleOverride> {
-    crate::init();
-    crate::state::with_theme_overrides_current(|o| o.clone())
+    crate::host::with_host_ref_or_init(|h| theme_overrides_in(h.state()))
 }
 
 /// 当前解析后的样式（fg/bg/modifiers，hex）；scope 未知返回 null。
@@ -304,11 +337,9 @@ pub(crate) fn js_set_theme_name(
     if name.is_empty() {
         return Err(crate::js_err("helix.set_theme_name: empty theme name"));
     }
-    crate::state::UI_REQUESTS
-        .get()
-        .expect("UI_REQUESTS initialized")
-        .lock()
-        .expect("ui requests lock")
-        .push(crate::types::UiRequest::SetTheme(SetThemeReq { name }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(_ctx),
+        crate::types::UiRequest::SetTheme(SetThemeReq { name }),
+    );
     Ok(JsValue::undefined())
 }

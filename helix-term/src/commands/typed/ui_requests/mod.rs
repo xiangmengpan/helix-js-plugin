@@ -23,4 +23,4 @@ pub(super) mod term;
 pub(super) mod watch;
 
 pub(crate) mod ui_op;
-pub(crate) use ui_op::{dispatch, UiOp};
+pub(crate) use ui_op::UiOp;

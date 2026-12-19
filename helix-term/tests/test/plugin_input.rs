@@ -35,7 +35,7 @@ async fn plugin_input_edit_and_nav() -> anyhow::Result<()> {
             (
                 Some("<tab>a"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(status.as_ref().contains("chg:a"), "status: {status:?}");
                 }),
             ),
@@ -43,7 +43,7 @@ async fn plugin_input_edit_and_nav() -> anyhow::Result<()> {
             (
                 Some("<up>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(status.as_ref().contains("key:Up"), "status: {status:?}");
                 }),
             ),
@@ -51,7 +51,7 @@ async fn plugin_input_edit_and_nav() -> anyhow::Result<()> {
             (
                 Some("<down>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(status.as_ref().contains("key:Down"), "status: {status:?}");
                 }),
             ),
@@ -59,7 +59,7 @@ async fn plugin_input_edit_and_nav() -> anyhow::Result<()> {
             (
                 Some("<ret>"),
                 Some(&|app| {
-                    let (status, _) = app.editor.get_status().unwrap();
+                    let (status, _) = app.session.editor.get_status().unwrap();
                     assert!(status.as_ref().contains("key:Enter"), "status: {status:?}");
                 }),
             ),

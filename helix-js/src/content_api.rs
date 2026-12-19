@@ -117,7 +117,8 @@ pub(crate) fn js_content_register_provider(
         None => None,
     };
 
-    let owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
+    let owner = crate::permissions::current_owner(crate::host::host_state(ctx))
+        .or_else(|| crate::permissions::current_declared(crate::host::host_state(ctx)));
     let st = host_state(ctx);
     let mut providers = st.content_providers.borrow_mut();
     if providers.iter().any(|p| p.id == id) {
@@ -157,7 +158,8 @@ pub(crate) fn js_content_unregister_provider(
         .ok_or_else(|| crate::js_err(format!("{api}: id is required")))?
         .try_js_into(ctx)
         .map_err(|_| crate::js_err(format!("{api}: id must be a string")))?;
-    let current = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
+    let current = crate::permissions::current_owner(crate::host::host_state(ctx))
+        .or_else(|| crate::permissions::current_declared(crate::host::host_state(ctx)));
     let st = host_state(ctx);
     let mut providers = st.content_providers.borrow_mut();
     let Some(pos) = providers.iter().position(|p| p.id == id) else {
@@ -211,8 +213,8 @@ pub(crate) fn remove_owner(st: &HostState, owner: &str) -> usize {
 
 // ── Phase C：内容查询/切换/关闭 ───────────────────────────────────────
 
-fn panes_snapshot() -> Value {
-    let raw = crate::state::panes_json();
+fn panes_snapshot(st: &HostState) -> Value {
+    let raw = crate::state::panes_json_in(st);
     serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "panes": [], "contents": [] }))
 }
 
@@ -288,7 +290,7 @@ pub(crate) fn js_pane_content(
         }
         _ => None,
     };
-    let snapshot = panes_snapshot();
+    let snapshot = panes_snapshot(host_state(ctx));
     let Some(pane) = find_pane(&snapshot, pane_id) else {
         return Ok(JsValue::null());
     };
@@ -310,7 +312,8 @@ pub(crate) fn js_pane_content(
 /// 内容绑定的 view → window 快照里的 buffer id → 统一 buffer 引用。
 fn buffer_ref_for_content(st: &HostState, entry: &Value) -> Option<Value> {
     let view_id = entry.get("view_id").and_then(Value::as_u64)?;
-    let windows = serde_json::from_str::<Value>(&st.windows.borrow()).ok()?;
+    let windows_json = crate::state::windows_json_in(st);
+    let windows = serde_json::from_str::<Value>(&windows_json).ok()?;
     let buffer_id = windows
         .get("windows")
         .and_then(Value::as_array)?
@@ -337,7 +340,7 @@ pub(crate) fn js_content_buffer(
         ctx,
         api,
     )?;
-    let snapshot = panes_snapshot();
+    let snapshot = panes_snapshot(host_state(ctx));
     let contents = contents_snapshot(&snapshot);
     let Some(entry) = find_content(&contents, id) else {
         return Ok(JsValue::null());
@@ -366,7 +369,7 @@ pub(crate) fn js_content_list(
             include_buffers = flag.try_js_into(ctx).unwrap_or(false);
         }
     }
-    let snapshot = panes_snapshot();
+    let snapshot = panes_snapshot(host_state(ctx));
     let list: Vec<Value> = contents_snapshot(&snapshot)
         .into_iter()
         .filter(|entry| {
@@ -391,7 +394,7 @@ pub(crate) fn js_content_get(
         ctx,
         api,
     )?;
-    let snapshot = panes_snapshot();
+    let snapshot = panes_snapshot(host_state(ctx));
     let contents = contents_snapshot(&snapshot);
     match find_content(&contents, id) {
         Some(entry) => json_result(content_public(entry), ctx, api),
@@ -412,7 +415,7 @@ pub(crate) fn js_content_describe(
         ctx,
         api,
     )?;
-    let snapshot = panes_snapshot();
+    let snapshot = panes_snapshot(host_state(ctx));
     let contents = contents_snapshot(&snapshot);
     let entry = find_content(&contents, id).ok_or_else(|| {
         crate::js_err(format!(
@@ -443,17 +446,15 @@ pub(crate) fn js_pane_set_content(
         ctx,
         api,
     )?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ContentOp(ContentOpReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ContentOp(ContentOpReq {
             op: ContentOp::SetPaneContent {
                 pane: pane as u64,
                 content,
             },
-        }));
+        }),
+    );
     Ok(JsValue::from(true))
 }
 
@@ -470,13 +471,11 @@ pub(crate) fn js_content_close(
         ctx,
         api,
     )?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ContentOp(ContentOpReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ContentOp(ContentOpReq {
             op: ContentOp::CloseContent { content },
-        }));
+        }),
+    );
     Ok(JsValue::from(true))
 }

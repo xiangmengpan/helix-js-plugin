@@ -22,7 +22,15 @@ pub trait Item: Sync + Send + 'static {
 
     /// 渲染行。返回 owned row(`'static`),允许实现者完全自定义渲染(如 JS 行渲染钩子)
     /// 时调整自身状态(如清空 match_indices),渲染层据此跳过匹配高亮 patch。
-    fn format(&mut self, data: &Self::Data) -> Row<'static>;
+    ///
+    /// 行宽按 `Menu` 内容版本缓存在会话级 `MenuMeasureCache`：格式化结果对同一
+    /// 内容版本须稳定；选项内容或外部格式化钩子/图标变化时，调用方必须经
+    /// `update_options`/`replace_option`（或重建菜单）推进版本以失效列宽缓存。
+    fn format(
+        &mut self,
+        data: &Self::Data,
+        host_state: Option<&helix_js::host::HostState>,
+    ) -> Row<'static>;
 
     /// 匹配高亮位置(grapheme index);None/空 = 不高亮
     fn match_indices(&self) -> Option<&[u32]> {
@@ -70,24 +78,90 @@ pub fn highlight_row(row: &mut Row, indices: &[u32], style: Style) {
 
 pub type MenuCallback<T> = Box<dyn Fn(&mut Editor, Option<&T>, MenuEvent)>;
 
+/// 会话级 Menu 列宽派生缓存：挂在 `Editor` 扩展槽里，组件只持句柄与内容版本；
+/// 宽度只在内容变化或首次布局时测量一次，不随每帧重算。
+///
+/// 缓存键是 `(menu cache_id, content_revision)`；`Item::format` 的宿主钩子/图标等
+/// 外部输入变化时须推进内容版本（见 `Item::format` 文档），否则列宽保持上次测量值。
+#[derive(Clone, Default)]
+pub(crate) struct MenuMeasureCache {
+    inner: std::rc::Rc<std::cell::RefCell<MenuMeasureCacheInner>>,
+}
+
+#[derive(Default)]
+struct MenuMeasureCacheInner {
+    next_id: u64,
+    entries: std::collections::HashMap<u64, CachedMenuWidths>,
+    order: std::collections::VecDeque<u64>,
+}
+
+struct CachedMenuWidths {
+    revision: u64,
+    widths: Vec<usize>,
+}
+
+const MAX_CACHED_MENUS: usize = 16;
+
+impl MenuMeasureCache {
+    fn alloc_id(&self) -> u64 {
+        let mut inner = self.inner.borrow_mut();
+        inner.next_id = inner.next_id.saturating_add(1).max(1);
+        let id = inner.next_id;
+        inner.order.push_back(id);
+        while inner.order.len() > MAX_CACHED_MENUS {
+            if let Some(old) = inner.order.pop_front() {
+                inner.entries.remove(&old);
+            }
+        }
+        id
+    }
+
+    fn get(&self, id: u64, revision: u64) -> Option<Vec<usize>> {
+        let inner = self.inner.borrow();
+        inner
+            .entries
+            .get(&id)
+            .filter(|entry| entry.revision == revision)
+            .map(|entry| entry.widths.clone())
+    }
+
+    fn put(&self, id: u64, revision: u64, widths: Vec<usize>) {
+        let mut inner = self.inner.borrow_mut();
+        if !inner.entries.contains_key(&id) {
+            inner.order.push_back(id);
+            while inner.order.len() > MAX_CACHED_MENUS {
+                if let Some(old) = inner.order.pop_front() {
+                    inner.entries.remove(&old);
+                }
+            }
+        }
+        inner
+            .entries
+            .insert(id, CachedMenuWidths { revision, widths });
+    }
+}
+
+pub(crate) fn measure_cache(editor: &Editor) -> MenuMeasureCache {
+    editor.with_extension::<MenuMeasureCache, _>(|cache| cache.clone())
+}
+
 pub struct Menu<T: Item> {
     options: Vec<T>,
     editor_data: T::Data,
+    host_state: Option<std::rc::Rc<helix_js::host::HostState>>,
 
     cursor: Option<usize>,
 
     /// (index, score)
     matches: Vec<(u32, u32)>,
 
-    widths: Vec<Constraint>,
-
     callback_fn: MenuCallback<T>,
 
     scroll: usize,
-    size: (u16, u16),
-    viewport: (u16, u16),
-    recalculate: bool,
     auto_close: bool,
+    measure_cache: MenuMeasureCache,
+    cache_id: u64,
+    content_revision: u64,
 }
 
 impl<T: Item> Menu<T> {
@@ -104,26 +178,42 @@ impl<T: Item> Menu<T> {
         Self {
             options,
             editor_data,
+            host_state: None,
             matches,
             cursor: None,
-            widths: Vec::new(),
             callback_fn: Box::new(callback_fn),
             scroll: 0,
-            size: (0, 0),
-            viewport: (0, 0),
-            recalculate: true,
             auto_close: false,
+            measure_cache: MenuMeasureCache::default(),
+            cache_id: 0,
+            content_revision: 0,
         }
+    }
+
+    /// 绑定本会话宿主态句柄（无 Context 的 `required_size` 也显式访问同一会话宿主）
+    pub fn with_host_state(mut self, st: Option<std::rc::Rc<helix_js::host::HostState>>) -> Self {
+        self.host_state = st;
+        self
+    }
+
+    /// 绑定会话级列宽派生缓存（由 `Editor` 扩展槽持有；组件不保存布局结果）
+    pub(crate) fn with_measure_cache(mut self, cache: MenuMeasureCache) -> Self {
+        self.set_measure_cache(cache);
+        self
+    }
+
+    pub(crate) fn set_measure_cache(&mut self, cache: MenuMeasureCache) {
+        self.measure_cache = cache;
+        self.cache_id = 0;
     }
 
     pub fn reset_cursor(&mut self) {
         self.cursor = None;
         self.scroll = 0;
-        self.recalculate = true;
     }
 
     pub fn update_options(&mut self) -> (&mut Vec<(u32, u32)>, &mut Vec<T>) {
-        self.recalculate = true;
+        self.content_revision = self.content_revision.wrapping_add(1);
         (&mut self.matches, &mut self.options)
     }
 
@@ -133,7 +223,6 @@ impl<T: Item> Menu<T> {
             self.scroll = 0;
         } else {
             self.scroll = 0;
-            self.recalculate = true;
             if let Some(cursor) = &mut self.cursor {
                 *cursor = (*cursor).min(self.matches.len() - 1)
             }
@@ -148,37 +237,58 @@ impl<T: Item> Menu<T> {
         self.scroll = 0;
     }
 
+    fn fallback_window_height(&self) -> usize {
+        self.matches.len().min(10)
+    }
+
     pub fn move_up(&mut self) {
+        let height = self.fallback_window_height();
+        self.move_up_for(height);
+    }
+
+    fn move_up_for(&mut self, win_height: usize) {
         let len = self.matches.len();
         let max_index = len.saturating_sub(1);
         let pos = self.cursor.map_or(max_index, |i| (i + max_index) % len) % len;
         self.cursor = Some(pos);
-        self.adjust_scroll();
+        self.adjust_scroll_for(win_height);
     }
 
     pub fn move_half_page_up(&mut self) {
+        let height = self.fallback_window_height();
+        self.move_half_page_up_for(height);
+    }
+
+    fn move_half_page_up_for(&mut self, win_height: usize) {
         let len = self.matches.len();
-        let max_index = len.saturating_sub((self.size.1 as usize / 2).max(1));
+        let max_index = len.saturating_sub((win_height / 2).max(1));
         let pos = self.cursor.map_or(max_index, |i| (i + max_index) % len) % len;
         self.cursor = Some(pos);
-        self.adjust_scroll();
+        self.adjust_scroll_for(win_height);
     }
 
     pub fn move_down(&mut self) {
+        let height = self.fallback_window_height();
+        self.move_down_for(height);
+    }
+
+    fn move_down_for(&mut self, win_height: usize) {
         let len = self.matches.len();
         let pos = self.cursor.map_or(0, |i| i + 1) % len;
         self.cursor = Some(pos);
-        self.adjust_scroll();
+        self.adjust_scroll_for(win_height);
     }
 
     pub fn move_half_page_down(&mut self) {
+        let height = self.fallback_window_height();
+        self.move_half_page_down_for(height);
+    }
+
+    fn move_half_page_down_for(&mut self, win_height: usize) {
         let len = self.matches.len();
-        let pos = self
-            .cursor
-            .map_or(0, |i| i + (self.size.1 as usize / 2).max(1))
-            % len;
+        let pos = self.cursor.map_or(0, |i| i + (win_height / 2).max(1)) % len;
         self.cursor = Some(pos);
-        self.adjust_scroll();
+        self.adjust_scroll_for(win_height);
     }
 
     pub fn auto_close(mut self, auto_close: bool) -> Self {
@@ -186,14 +296,34 @@ impl<T: Item> Menu<T> {
         self
     }
 
-    fn recalculate_size(&mut self, viewport: (u16, u16)) {
+    fn measure_widths(&mut self) -> Vec<usize> {
+        if self.cache_id == 0 {
+            self.cache_id = self.measure_cache.alloc_id();
+        }
+        if let Some(widths) = self.measure_cache.get(self.cache_id, self.content_revision) {
+            return widths;
+        }
+        let widths = self.compute_widths();
+        self.measure_cache
+            .put(self.cache_id, self.content_revision, widths.clone());
+        widths
+    }
+
+    fn compute_widths(&mut self) -> Vec<usize> {
         let n = self
             .options
             .first_mut()
-            .map(|option| option.format(&self.editor_data).cells.len())
+            .map(|option| {
+                let host = self.host_state.clone();
+                option
+                    .format(&self.editor_data, host.as_deref())
+                    .cells
+                    .len()
+            })
             .unwrap_or_default();
         let max_lens = self.options.iter_mut().fold(vec![0; n], |mut acc, option| {
-            let row = option.format(&self.editor_data);
+            let host = self.host_state.clone();
+            let row = option.format(&self.editor_data, host.as_deref());
             // maintain max for each column
             for (acc, cell) in acc.iter_mut().zip(row.cells.iter()) {
                 let width = cell.content.width();
@@ -204,34 +334,26 @@ impl<T: Item> Menu<T> {
 
             acc
         });
+        max_lens
+    }
 
+    fn size_for(&self, viewport: (u16, u16), widths: &[usize]) -> (u16, u16) {
+        let n = widths.len();
         let height = self.matches.len().min(10).min(viewport.1 as usize);
         // do all the matches fit on a single screen?
         let fits = self.matches.len() <= height;
 
-        let mut len = max_lens.iter().sum::<usize>() + n;
-
+        let mut len = widths.iter().sum::<usize>() + n;
         if !fits {
             len += 1; // +1: reserve some space for scrollbar
         }
-
         len += Self::LEFT_PADDING;
         let width = len.min(viewport.0 as usize);
 
-        self.widths = max_lens
-            .into_iter()
-            .map(|len| Constraint::Length(len as u16))
-            .collect();
-
-        self.size = (width as u16, height as u16);
-
-        // adjust scroll offsets if size changed
-        self.adjust_scroll();
-        self.recalculate = false;
+        (width as u16, height as u16)
     }
 
-    fn adjust_scroll(&mut self) {
-        let win_height = self.size.1 as usize;
+    fn adjust_scroll_for(&mut self, win_height: usize) {
         if let Some(cursor) = self.cursor {
             let mut scroll = self.scroll;
             if cursor > (win_height + scroll).saturating_sub(1) {
@@ -275,6 +397,7 @@ impl<T: Item + PartialEq> Menu<T> {
         for option in &mut self.options {
             if old_option == option {
                 *option = new_option;
+                self.content_revision = self.content_revision.wrapping_add(1);
                 break;
             }
         }
@@ -283,8 +406,13 @@ impl<T: Item + PartialEq> Menu<T> {
 
 use super::PromptEvent as MenuEvent;
 
-impl<T: Item + 'static> Component for Menu<T> {
-    fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+impl<T: Item + 'static> Menu<T> {
+    fn handle_event_with_height(
+        &mut self,
+        event: &Event,
+        win_height: usize,
+        cx: &mut Context,
+    ) -> EventResult {
         let event = match event {
             Event::Key(event) => *event,
             // Menu is a modal and should consume mouse events so clicks don't fall
@@ -321,25 +449,25 @@ impl<T: Item + 'static> Component for Menu<T> {
             }
             // arrow up/ctrl-p/shift-tab prev completion choice (including updating the doc)
             shift!(Tab) | key!(Up) | ctrl!('p') => {
-                self.move_up();
+                self.move_up_for(win_height);
                 (self.callback_fn)(cx.editor, self.selection(), MenuEvent::Update);
                 return EventResult::Consumed(None);
             }
             key!(Tab) | key!(Down) | ctrl!('n') => {
                 // arrow down/ctrl-n/tab advances completion choice (including updating the doc)
-                self.move_down();
+                self.move_down_for(win_height);
                 (self.callback_fn)(cx.editor, self.selection(), MenuEvent::Update);
                 return EventResult::Consumed(None);
             }
             key!(PageUp) | ctrl!('u') => {
                 // page up moves back in the completion choice (including updating the doc)
-                self.move_half_page_up();
+                self.move_half_page_up_for(win_height);
                 (self.callback_fn)(cx.editor, self.selection(), MenuEvent::Update);
                 return EventResult::Consumed(None);
             }
             key!(PageDown) | ctrl!('d') => {
                 // page down advances completion choice (including updating the doc)
-                self.move_half_page_down();
+                self.move_half_page_down_for(win_height);
                 (self.callback_fn)(cx.editor, self.selection(), MenuEvent::Update);
                 return EventResult::Consumed(None);
             }
@@ -375,13 +503,31 @@ impl<T: Item + 'static> Component for Menu<T> {
         // EventResult::Consumed(None)
         EventResult::Ignored(None)
     }
+}
+
+impl<T: Item + 'static> Component for Menu<T> {
+    fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+        helix_view::scene::EscBehavior::Close
+    }
+
+    fn tab_behavior(&self) -> helix_view::scene::TabBehavior {
+        helix_view::scene::TabBehavior::Consume
+    }
+
+    fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+        let height = self.fallback_window_height();
+        self.handle_event_with_height(event, height, cx)
+    }
+
+    fn handle_event_in(&mut self, event: &Event, area: Rect, cx: &mut Context) -> EventResult {
+        self.handle_event_with_height(event, area.height as usize, cx)
+    }
 
     fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {
-        if viewport != self.viewport || self.recalculate {
-            self.recalculate_size(viewport);
-        }
-
-        Some(self.size)
+        let widths = self.measure_widths();
+        let size = self.size_for(viewport, &widths);
+        self.adjust_scroll_for(size.1 as usize);
+        Some(size)
     }
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
@@ -396,13 +542,19 @@ impl<T: Item + 'static> Component for Menu<T> {
         let scroll = self.scroll;
         let len = self.matches.len();
         let win_height = area.height as usize;
+        let widths: Vec<Constraint> = self
+            .measure_widths()
+            .into_iter()
+            .map(|len| Constraint::Length(len as u16))
+            .collect();
 
         // 行借用 item(&mut format)→ 用循环而非闭包 collect(闭包无法返回对捕获的 &mut 借用)
         let rows = {
             let mut rows = Vec::with_capacity(len);
             for (index, _score) in &self.matches {
                 let option = &mut self.options[*index as usize]; // get_unchecked
-                let mut row = option.format(&self.editor_data);
+                let host = self.host_state.clone();
+                let mut row = option.format(&self.editor_data, host.as_deref());
                 if let Some(indices) = option.match_indices() {
                     if !indices.is_empty() {
                         // 主题缺 key(非 base16 主题)时回退 underline——高亮是功能,不依赖主题文件
@@ -420,7 +572,7 @@ impl<T: Item + 'static> Component for Menu<T> {
             .style(style)
             .highlight_style(selected)
             .column_spacing(1)
-            .widths(&self.widths);
+            .widths(&widths);
 
         use tui::widgets::TableState;
 
@@ -482,6 +634,124 @@ mod tests {
     use super::*;
     use helix_view::graphics::UnderlineStyle;
     use helix_view::theme::Style;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct CountingItem {
+        width: usize,
+        formats: Arc<AtomicUsize>,
+    }
+
+    impl PartialEq for CountingItem {
+        fn eq(&self, other: &Self) -> bool {
+            self.width == other.width
+        }
+    }
+
+    impl Item for CountingItem {
+        type Data = ();
+
+        fn format(
+            &mut self,
+            _data: &Self::Data,
+            _host_state: Option<&helix_js::host::HostState>,
+        ) -> Row<'static> {
+            self.formats.fetch_add(1, Ordering::SeqCst);
+            Row::new(vec![Cell::from("x".repeat(self.width))])
+        }
+    }
+
+    fn counting_menu(count: usize, width: usize, formats: Arc<AtomicUsize>) -> Menu<CountingItem> {
+        let items = (0..count)
+            .map(|_| CountingItem {
+                width,
+                formats: formats.clone(),
+            })
+            .collect();
+        Menu::new(items, (), |_, _, _| {})
+    }
+
+    #[test]
+    fn measure_cache_reuses_widths_until_content_revision_changes() {
+        let cache = MenuMeasureCache::default();
+        let formats = Arc::new(AtomicUsize::new(0));
+        let mut menu = counting_menu(3, 5, formats.clone()).with_measure_cache(cache.clone());
+
+        assert_eq!(menu.required_size((40, 10)), Some((7, 3)));
+        assert_eq!(formats.load(Ordering::SeqCst), 4);
+
+        assert_eq!(menu.required_size((40, 10)), Some((7, 3)));
+        assert_eq!(formats.load(Ordering::SeqCst), 4);
+
+        let (_, options) = menu.update_options();
+        options[0].width = 10;
+        assert_eq!(menu.required_size((40, 10)), Some((12, 3)));
+        assert_eq!(formats.load(Ordering::SeqCst), 8);
+    }
+
+    #[test]
+    fn replace_option_invalidates_cached_widths() {
+        let formats = Arc::new(AtomicUsize::new(0));
+        let mut menu = counting_menu(2, 5, formats.clone());
+        assert_eq!(menu.required_size((40, 10)), Some((7, 2)));
+        let before = formats.load(Ordering::SeqCst);
+        let old = CountingItem {
+            width: 5,
+            formats: formats.clone(),
+        };
+        menu.replace_option(
+            &old,
+            CountingItem {
+                width: 9,
+                formats: formats.clone(),
+            },
+        );
+        assert_eq!(menu.required_size((40, 10)), Some((11, 2)));
+        assert!(formats.load(Ordering::SeqCst) > before);
+    }
+
+    #[test]
+    fn measure_cache_evicts_oldest_menu_entries() {
+        let cache = MenuMeasureCache::default();
+        let formats = Arc::new(AtomicUsize::new(0));
+        let mut first = counting_menu(1, 5, formats.clone()).with_measure_cache(cache.clone());
+        assert_eq!(first.required_size((40, 10)), Some((7, 1)));
+        let before = formats.load(Ordering::SeqCst);
+        for _ in 0..MAX_CACHED_MENUS {
+            let mut menu = counting_menu(1, 3, Arc::new(AtomicUsize::new(0)))
+                .with_measure_cache(cache.clone());
+            let _ = menu.required_size((40, 10));
+        }
+        let _ = first.required_size((40, 10));
+        assert!(formats.load(Ordering::SeqCst) > before);
+    }
+
+    #[test]
+    fn required_size_clamps_to_viewport_and_reserves_scrollbar() {
+        let formats = Arc::new(AtomicUsize::new(0));
+        let mut menu = counting_menu(20, 5, formats);
+        assert_eq!(menu.required_size((40, 4)), Some((8, 4)));
+        assert_eq!(menu.required_size((6, 4)), Some((6, 4)));
+    }
+
+    #[test]
+    fn half_page_moves_and_scroll_use_event_height() {
+        let formats = Arc::new(AtomicUsize::new(0));
+        let mut menu = counting_menu(20, 5, formats);
+        menu.move_half_page_down_for(4);
+        assert_eq!(menu.cursor, Some(0));
+        menu.move_half_page_down_for(4);
+        assert_eq!(menu.cursor, Some(2));
+        menu.move_half_page_down_for(4);
+        assert_eq!(menu.cursor, Some(4));
+        menu.move_half_page_up_for(4);
+        assert_eq!(menu.cursor, Some(2));
+
+        menu.cursor = Some(5);
+        menu.scroll = 0;
+        menu.adjust_scroll_for(4);
+        assert_eq!(menu.scroll, 2);
+    }
 
     #[test]
     fn highlight_row_splits_matched_graphemes() {

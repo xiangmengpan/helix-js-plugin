@@ -123,7 +123,7 @@ async fn el_box_renders_frame_and_children() -> anyhow::Result<()> {
     // Tab 聚焦 button → Enter 触发 onPress(框不参与交互,但框**里的**节点照旧)
     pump(&mut app, "<tab>").await?;
     pump(&mut app, "<ret>").await?;
-    let (status, _) = app.editor.get_status().unwrap();
+    let (status, _) = app.session.editor.get_status().unwrap();
     assert_eq!(status.as_ref(), "pressed", "框内的 button 仍可聚焦并触发");
     pump(&mut app, "<esc>").await?;
     Ok(())

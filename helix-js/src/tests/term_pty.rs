@@ -13,7 +13,7 @@ fn term_wake_fires_on_event() {
     init();
     let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let fired2 = fired.clone();
-    set_term_wake(Box::new(move || {
+    crate::state::set_term_wake(Box::new(move || {
         fired2.store(true, std::sync::atomic::Ordering::SeqCst);
     }));
     load_script(
@@ -115,14 +115,17 @@ fn embedded_terminal_and_term_show_api() {
     ));
     assert!(matches!(
         &reqs[1],
-        UiRequest::TermShow(TermShowReq {
-            visible: false,
-            ..
-        })
+        UiRequest::TermShow(TermShowReq { visible: false, .. })
     ));
     // 类型校验
-    assert!(load_script(r#"helix.open_terminal({ cmd: "x", side: "bottom", size: 10, embed: "panel" });"#).is_err());
-    assert!(load_script(r#"helix.open_terminal({ cmd: "x", side: "bottom", size: 10, top: -1 });"#).is_err());
+    assert!(load_script(
+        r#"helix.open_terminal({ cmd: "x", side: "bottom", size: 10, embed: "panel" });"#
+    )
+    .is_err());
+    assert!(load_script(
+        r#"helix.open_terminal({ cmd: "x", side: "bottom", size: 10, top: -1 });"#
+    )
+    .is_err());
 }
 
 // Windows: pty 未实现 ⇒ 跳过。
@@ -168,8 +171,13 @@ fn open_terminal_argv_cwd_env_api() {
     ));
     // 数组空 / 非字符串元素 / env 值非字符串都要拒绝。
     assert!(load_script(r#"helix.open_terminal({ cmd: [], side: "bottom", size: 10 });"#).is_err());
-    assert!(load_script(r#"helix.open_terminal({ cmd: [1], side: "bottom", size: 10 });"#).is_err());
-    assert!(load_script(r#"helix.open_terminal({ cmd: "x", side: "bottom", size: 10, env: { A: 1 } });"#).is_err());
+    assert!(
+        load_script(r#"helix.open_terminal({ cmd: [1], side: "bottom", size: 10 });"#).is_err()
+    );
+    assert!(load_script(
+        r#"helix.open_terminal({ cmd: "x", side: "bottom", size: 10, env: { A: 1 } });"#
+    )
+    .is_err());
 }
 
 /// 交互 bash 启动不应报 "cannot set terminal process group"（缺 setsid/控制终端）。
@@ -210,9 +218,9 @@ fn pty_bash_interactive_no_error() {
     while std::time::Instant::now() < deadline {
         for ev in drain_term_events() {
             let eid = match &ev {
-                TermEvent::Spawn(id, _)
-                | TermEvent::Chunk(id, _)
-                | TermEvent::Exit(id, _, _) => *id,
+                TermEvent::Spawn(id, _) | TermEvent::Chunk(id, _) | TermEvent::Exit(id, _, _) => {
+                    *id
+                }
             };
             let _ = crate::host::with_state_or_init(|st| resolve_term_event(st, eid, ev));
         }
@@ -499,9 +507,9 @@ fn pty_spawn() {
         for e in drain_term_events() {
             let is_exit = matches!(e, TermEvent::Exit(_, _, _));
             let id = match &e {
-                TermEvent::Spawn(id, _)
-                | TermEvent::Chunk(id, _)
-                | TermEvent::Exit(id, _, _) => *id,
+                TermEvent::Spawn(id, _) | TermEvent::Chunk(id, _) | TermEvent::Exit(id, _, _) => {
+                    *id
+                }
             };
             let _ = crate::host::with_state_or_init(|st| resolve_term_event(st, id, e));
             if is_exit {

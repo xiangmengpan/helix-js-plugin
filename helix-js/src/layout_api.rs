@@ -10,10 +10,10 @@ use crate::js_err;
 
 use boa_engine::{Context, JsError, JsString, JsValue};
 
+use crate::host::{host_state, HostState};
 use crate::popup::{obj_opt_str, obj_opt_u16};
-use crate::state::{buffers_json, layout_json};
 
-use crate::state::{with_popups, UI_REQUESTS};
+use crate::state::with_popups;
 
 use crate::types::*;
 
@@ -129,13 +129,11 @@ pub(crate) fn js_split(
     } else {
         Some(at_js.try_js_into::<String>(ctx)?)
     };
-    let owner = crate::permissions::current_owner().or_else(crate::permissions::current_declared);
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::SplitLeaf(SplitLeafReq {
+    let owner = crate::permissions::current_owner(crate::host::host_state(ctx))
+        .or_else(|| crate::permissions::current_declared(crate::host::host_state(ctx)));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::SplitLeaf(SplitLeafReq {
             id,
             dir,
             kind,
@@ -143,7 +141,8 @@ pub(crate) fn js_split(
             size,
             at,
             owner,
-        }));
+        }),
+    );
     Ok(JsValue::from(id))
 }
 
@@ -175,12 +174,10 @@ pub(crate) fn js_buffer_open(
     } else {
         None
     };
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::OpenBufferLeaf(OpenBufferLeafReq { path, split }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::OpenBufferLeaf(OpenBufferLeafReq { path, split }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -193,12 +190,10 @@ pub(crate) fn js_close_leaf(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::CloseLeaf(CloseLeafReq { id }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::CloseLeaf(CloseLeafReq { id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -211,12 +206,10 @@ pub(crate) fn js_zoom_leaf(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ZoomLeaf(ZoomLeafReq { id }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ZoomLeaf(ZoomLeafReq { id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -225,12 +218,7 @@ pub(crate) fn js_unzoom(
     _args: &[JsValue],
     _ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::Unzoom);
+    crate::state::push_ui_request_in(crate::host::host_state(_ctx), UiRequest::Unzoom);
     Ok(JsValue::undefined())
 }
 
@@ -247,15 +235,13 @@ pub(crate) fn js_resize_leaf(
         .get(1)
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ResizeLeaf(ResizeLeafReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ResizeLeaf(ResizeLeafReq {
             id,
             ratio: ratio as f32,
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -268,12 +254,10 @@ pub(crate) fn js_focus_leaf(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::FocusLeaf(FocusLeafReq { id }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::FocusLeaf(FocusLeafReq { id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -295,12 +279,10 @@ pub(crate) fn js_set_register(
         .map(|v| v.try_js_into::<String>(ctx))
         .transpose()
         .map_err(|_| crate::js_err("set_register: 'register' must be a string"))?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::SetRegister(SetRegisterReq { text, register }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::SetRegister(SetRegisterReq { text, register }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -321,12 +303,10 @@ pub(crate) fn js_set_readonly(
         .transpose()
         .map_err(|_| crate::js_err("set_readonly: 'all' must be a boolean"))?
         .unwrap_or(false);
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::SetReadonly(SetReadonlyReq { on, all }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::SetReadonly(SetReadonlyReq { on, all }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -340,12 +320,10 @@ pub(crate) fn js_focus_panel(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::FocusPanel(FocusPanelReq { id }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::FocusPanel(FocusPanelReq { id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -359,19 +337,11 @@ pub(crate) fn js_set_panel_debug_keys(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    let enabled = args
-        .get(1)
-        .unwrap_or(&JsValue::undefined())
-        .to_boolean();
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::SetPanelDebugKeys(SetPanelDebugKeysReq {
-            id,
-            enabled,
-        }));
+    let enabled = args.get(1).unwrap_or(&JsValue::undefined()).to_boolean();
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::SetPanelDebugKeys(SetPanelDebugKeysReq { id, enabled }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -397,16 +367,14 @@ pub(crate) fn js_resize_leaf_dir(
         .get(2)
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::ResizeLeafDir(ResizeLeafDirReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::ResizeLeafDir(ResizeLeafDirReq {
             id,
             dir,
             delta: delta as f32,
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -424,12 +392,10 @@ pub(crate) fn js_swap_leaves(
         .get(1)
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::SwapLeaves(SwapLeavesReq { id1, id2 }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::SwapLeaves(SwapLeavesReq { id1, id2 }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -447,12 +413,10 @@ pub(crate) fn js_minimize_leaf(
         .get(1)
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::MinimizeLeaf(MinimizeLeafReq { id, minimized }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::MinimizeLeaf(MinimizeLeafReq { id, minimized }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -486,12 +450,10 @@ pub(crate) fn js_focus_leaf_dir(
             "layout_focus: dir must be left/right/up/down",
         ));
     }
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::FocusLeafDir(FocusLeafDirReq { id, dir }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::FocusLeafDir(FocusLeafDirReq { id, dir }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -514,12 +476,10 @@ pub(crate) fn js_swap_leaf_dir(
             "layout_swap_dir: dir must be left/right/up/down",
         ));
     };
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::SwapLeafDir(SwapLeafDirReq { id, dir }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::SwapLeafDir(SwapLeafDirReq { id, dir }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -533,12 +493,10 @@ pub(crate) fn js_equalize_leaf(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::EqualizeLeaf(EqualizeLeafReq { id }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::EqualizeLeaf(EqualizeLeafReq { id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -578,17 +536,15 @@ pub(crate) fn js_pane_move_into(
         }
         None => None,
     };
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::PaneMoveInto(PaneMoveIntoReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::PaneMoveInto(PaneMoveIntoReq {
             id,
             at,
             dir: dir.unwrap_or_else(|| "bottom".to_string()),
             size: size.unwrap_or(10),
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -615,15 +571,13 @@ pub(crate) fn js_layout_fix(
         .unwrap_or(JsValue::from(false))
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("layout_fix: fixed must be a boolean"))?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::LayoutFix(LayoutFixReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::LayoutFix(LayoutFixReq {
             id: id as u64,
             fixed,
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -652,12 +606,12 @@ pub(crate) fn js_json_parse(
 /// **为什么要并进去**：`:layout save/load` 存的是 `helix.layout.get()` 的整份 JSON
 /// ⇒ 折叠态只要出现在这里，就自动跟着命名布局一起存/取；否则它只能靠
 /// `fold-state.json`（按文件、与布局无关）另存一份。
-fn layout_json_with_folds() -> String {
-    let layout = layout_json();
+fn layout_json_with_folds_in(st: &HostState) -> String {
+    let layout = crate::state::layout_json_in(st);
     if layout.is_empty() {
         return layout;
     }
-    let folds = crate::state::layout_folds_json();
+    let folds = crate::state::layout_folds_json_in(st);
     if folds.is_empty() {
         return layout;
     }
@@ -678,7 +632,7 @@ pub(crate) fn js_get_layout(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    let json = layout_json_with_folds();
+    let json = layout_json_with_folds_in(host_state(ctx));
     if json.is_empty() {
         return Ok(JsValue::null());
     }
@@ -722,7 +676,7 @@ fn pane_place_req(
         UiRequest::PaneEmbed(PaneEmbedReq { id })
     };
     let _ = who;
-    UI_REQUESTS.get().unwrap().lock().unwrap().push(req);
+    crate::state::push_ui_request_in(crate::host::host_state(ctx), req);
     Ok(JsValue::undefined())
 }
 
@@ -733,7 +687,7 @@ pub(crate) fn js_pane_list(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    let json = crate::state::panes_json();
+    let json = crate::state::panes_json_in(host_state(ctx));
     if json.is_empty() {
         return js_json_parse("{\"panes\":[]}".to_string(), ctx, "pane.list")
             .and_then(|o| o.as_object().unwrap().get(JsString::from("panes"), ctx))
@@ -754,12 +708,10 @@ pub(crate) fn js_pane_raise(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::PaneRaise(PaneRaiseReq { id }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::PaneRaise(PaneRaiseReq { id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -778,12 +730,10 @@ pub(crate) fn js_pane_pin(
         .get(1)
         .ok_or_else(|| crate::js_err("helix.pane.pin: 需要显式 on(true/false);不隐式取反"))?
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::PanePin(PanePinReq { id, on }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::PanePin(PanePinReq { id, on }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -799,12 +749,10 @@ pub(crate) fn js_stack_create(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::StackCreate(StackCreateReq { id }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::StackCreate(StackCreateReq { id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -822,12 +770,10 @@ pub(crate) fn js_stack_activate(
         .get(1)
         .ok_or_else(|| crate::js_err("helix.stack.activate: 需要 member(要显示的那个成员)"))?
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::StackActivate(StackActivateReq { id, member }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::StackActivate(StackActivateReq { id, member }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -841,12 +787,10 @@ pub(crate) fn js_stack_remove(
         .first()
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::StackRemove(StackRemoveReq { id }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::StackRemove(StackRemoveReq { id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -858,7 +802,7 @@ pub(crate) fn js_stack_list(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    let json = crate::state::panes_json();
+    let json = crate::state::panes_json_in(host_state(ctx));
     let mut seen = std::collections::HashSet::new();
     let mut groups: Vec<serde_json::Value> = Vec::new();
     if !json.is_empty() {
@@ -930,7 +874,7 @@ pub(crate) fn js_pane_mode_current(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    let json = crate::state::pane_mode_json();
+    let json = crate::state::pane_mode_json_in(host_state(ctx));
     if json.is_empty() {
         return Ok(JsValue::from(JsString::from("Normal")));
     }
@@ -949,7 +893,7 @@ pub(crate) fn js_pane_mode_keymap(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    let json = crate::state::pane_mode_json();
+    let json = crate::state::pane_mode_json_in(host_state(ctx));
     if json.is_empty() {
         return js_json_parse(
             "{\"mode\":\"Normal\",\"keys\":[]}".to_string(),
@@ -969,7 +913,7 @@ pub(crate) fn js_buffers(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    let json = buffers_json();
+    let json = crate::state::buffers_json_in(host_state(ctx));
     if json.is_empty() {
         return Ok(JsValue::null());
     }
@@ -986,7 +930,7 @@ pub(crate) fn js_current_buffer(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    let json = buffers_json();
+    let json = crate::state::buffers_json_in(host_state(ctx));
     if json.is_empty() {
         return Ok(JsValue::undefined());
     }
@@ -1008,12 +952,10 @@ pub(crate) fn js_focus_buffer(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("focus_buffer: id must be a number"))?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::FocusBuffer(FocusBufferReq { id }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::FocusBuffer(FocusBufferReq { id }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -1025,7 +967,7 @@ pub(crate) fn js_fold_list(
     _args: &[JsValue],
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    let json = crate::state::folds_json();
+    let json = crate::state::folds_json_in(host_state(ctx));
     if json.is_empty() {
         return Ok(JsValue::null());
     }
@@ -1054,12 +996,7 @@ pub(crate) fn js_fold_open(
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let req = fold_line_req(args, ctx, "fold.open")?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::FoldOpen(req));
+    crate::state::push_ui_request_in(crate::host::host_state(ctx), UiRequest::FoldOpen(req));
     Ok(JsValue::undefined())
 }
 
@@ -1070,12 +1007,7 @@ pub(crate) fn js_fold_close(
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let req = fold_line_req(args, ctx, "fold.close")?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::FoldClose(req));
+    crate::state::push_ui_request_in(crate::host::host_state(ctx), UiRequest::FoldClose(req));
     Ok(JsValue::undefined())
 }
 
@@ -1086,12 +1018,7 @@ pub(crate) fn js_fold_toggle(
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let req = fold_line_req(args, ctx, "fold.toggle")?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::FoldToggle(req));
+    crate::state::push_ui_request_in(crate::host::host_state(ctx), UiRequest::FoldToggle(req));
     Ok(JsValue::undefined())
 }
 
@@ -1101,12 +1028,7 @@ pub(crate) fn js_fold_open_all(
     _args: &[JsValue],
     _ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::FoldOpenAll);
+    crate::state::push_ui_request_in(crate::host::host_state(_ctx), UiRequest::FoldOpenAll);
     Ok(JsValue::undefined())
 }
 
@@ -1116,12 +1038,7 @@ pub(crate) fn js_fold_close_all(
     _args: &[JsValue],
     _ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::FoldCloseAll);
+    crate::state::push_ui_request_in(crate::host::host_state(_ctx), UiRequest::FoldCloseAll);
     Ok(JsValue::undefined())
 }
 
@@ -1145,15 +1062,13 @@ pub(crate) fn js_move_buffer(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("buffer.move: to must be a number"))?;
-    crate::state::UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::MoveBuffer(MoveBufferReq {
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::MoveBuffer(MoveBufferReq {
             id,
             to: to as usize,
-        }));
+        }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -1196,12 +1111,10 @@ pub(crate) fn js_restore_layout(
         .map_err(|e| crate::js_err(format!("restore_layout: {e}")))?
         .map(|v| v.to_string())
         .unwrap_or_else(|| "null".to_string());
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::CacheLayout(CacheLayoutReq { text: json }));
+    crate::state::push_ui_request_in(
+        crate::host::host_state(ctx),
+        UiRequest::CacheLayout(CacheLayoutReq { text: json }),
+    );
     Ok(JsValue::undefined())
 }
 
@@ -1265,50 +1178,69 @@ fn layout_delete_in(dir: &std::path::Path, name: &str) -> Result<bool, String> {
     }
 }
 
-fn want_dir() -> Result<&'static std::path::Path, JsError> {
-    crate::host::with_state_or_init(crate::state::layouts_dir)
+fn want_dir_in(st: &crate::host::HostState) -> Result<&'static std::path::Path, JsError> {
+    crate::state::layouts_dir(st)
         .map(|p| p.as_path())
         .ok_or_else(|| js_err("布局目录未设置(helix-term 启动时应设置)"))
 }
 
-fn layout_dir() -> Result<&'static std::path::Path, String> {
-    crate::host::with_state_or_init(crate::state::layouts_dir)
+/// 显式会话版本：核心 `:layout save`。
+pub fn layout_save_with(st: &crate::host::HostState, name: &str) -> Result<(), String> {
+    let json = layout_json_with_folds_in(st);
+    if json.is_empty() {
+        return Err("还没有布局快照(需编辑器先渲染过至少一帧)".to_string());
+    }
+    layout_save_in(layout_dir_in(st)?, name, &json)
+}
+
+/// 核心 `:layout save <name>` 用；与 `helix.layout.save` 共用同一内核。
+#[cfg(test)]
+pub fn layout_save(name: &str) -> Result<(), String> {
+    crate::host::with_host_ref_or_init(|h| layout_save_with(h.state(), name))
+}
+
+/// 显式会话版本：核心 `:layout load`。
+pub fn layout_load_with(st: &crate::host::HostState, name: &str) -> Result<(), String> {
+    let json = layout_load_in(layout_dir_in(st)?, name)?;
+    crate::state::push_ui_request_in(st, UiRequest::CacheLayout(CacheLayoutReq { text: json }));
+    Ok(())
+}
+
+/// 核心 `:layout load <name>` 用；与 `helix.layout.load` 走同一条 `CacheLayout` 通道。
+#[cfg(test)]
+pub fn layout_load(name: &str) -> Result<(), String> {
+    crate::host::with_host_ref_or_init(|h| layout_load_with(h.state(), name))
+}
+
+fn layout_dir_in(st: &crate::host::HostState) -> Result<&'static std::path::Path, String> {
+    crate::state::layouts_dir(st)
         .map(|p| p.as_path())
         .ok_or_else(|| "布局目录未设置(helix-term 启动时应设置)".to_string())
 }
 
-/// 核心 `:layout save <name>` 用；与 `helix.layout.save` 共用同一内核。
-pub fn layout_save(name: &str) -> Result<(), String> {
-    let json = layout_json_with_folds();
-    if json.is_empty() {
-        return Err("还没有布局快照(需编辑器先渲染过至少一帧)".to_string());
-    }
-    layout_save_in(layout_dir()?, name, &json)
-}
-
-/// 核心 `:layout load <name>` 用；与 `helix.layout.load` 走同一条 `CacheLayout` 通道。
-pub fn layout_load(name: &str) -> Result<(), String> {
-    let json = layout_load_in(layout_dir()?, name)?;
-    UI_REQUESTS
-        .get()
-        .expect("UI_REQUESTS initialized")
-        .lock()
-        .expect("ui requests lock")
-        .push(UiRequest::CacheLayout(CacheLayoutReq { text: json }));
-    Ok(())
-}
-
-/// 核心 `:layout list` 用。
-pub fn layout_list() -> Vec<String> {
-    match crate::host::with_state_or_init(crate::state::layouts_dir) {
+/// 显式会话版本：核心 `:layout list`。
+pub fn layout_list_with(st: &crate::host::HostState) -> Vec<String> {
+    match crate::state::layouts_dir(st) {
         Some(dir) => layout_list_in(dir),
         None => Vec::new(),
     }
 }
 
+/// 核心 `:layout list` 用。
+#[cfg(test)]
+pub fn layout_list() -> Vec<String> {
+    crate::host::with_host_ref_or_init(|h| layout_list_with(h.state()))
+}
+
+/// 显式会话版本：核心 `:layout delete`。
+pub fn layout_delete_with(st: &crate::host::HostState, name: &str) -> Result<bool, String> {
+    layout_delete_in(layout_dir_in(st)?, name)
+}
+
 /// 核心 `:layout delete <name>` 用；不存在返回 false。
+#[cfg(test)]
 pub fn layout_delete(name: &str) -> Result<bool, String> {
-    layout_delete_in(layout_dir()?, name)
+    crate::host::with_host_ref_or_init(|h| layout_delete_with(h.state(), name))
 }
 
 fn arg_name(args: &[JsValue], ctx: &mut Context, who: &str) -> Result<String, JsError> {
@@ -1325,13 +1257,14 @@ pub(crate) fn js_layout_save(
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let name = arg_name(args, ctx, "helix.layout.save")?;
-    let json = layout_json_with_folds();
+    let st = crate::host::host_state_rc(ctx);
+    let json = layout_json_with_folds_in(st.as_ref());
     if json.is_empty() {
         return Err(js_err(
             "helix.layout.save: 还没有布局快照(需编辑器先渲染过至少一帧)",
         ));
     }
-    layout_save_in(want_dir()?, &name, &json).map_err(js_err)?;
+    layout_save_in(want_dir_in(st.as_ref())?, &name, &json).map_err(js_err)?;
     Ok(JsValue::from(true))
 }
 
@@ -1342,13 +1275,12 @@ pub(crate) fn js_layout_load(
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let name = arg_name(args, ctx, "helix.layout.load")?;
-    let json = layout_load_in(want_dir()?, &name).map_err(js_err)?;
-    UI_REQUESTS
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .push(UiRequest::CacheLayout(CacheLayoutReq { text: json }));
+    let st = crate::host::host_state_rc(ctx);
+    let json = layout_load_in(want_dir_in(st.as_ref())?, &name).map_err(js_err)?;
+    crate::state::push_ui_request_in(
+        st.as_ref(),
+        UiRequest::CacheLayout(CacheLayoutReq { text: json }),
+    );
     Ok(JsValue::from(true))
 }
 
@@ -1376,8 +1308,9 @@ pub(crate) fn js_layout_delete(
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let name = arg_name(args, ctx, "helix.layout.delete")?;
+    let st = crate::host::host_state_rc(ctx);
     Ok(JsValue::from(
-        layout_delete_in(want_dir()?, &name).map_err(js_err)?,
+        layout_delete_in(want_dir_in(st.as_ref())?, &name).map_err(js_err)?,
     ))
 }
 

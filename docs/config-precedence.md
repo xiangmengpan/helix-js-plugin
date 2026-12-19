@@ -2,7 +2,7 @@
 
 > **一句话总则**：**`helix.setup` 管启动期数据，运行期 JS 管策略。**
 > 同一件事若两处都能配，一律“**后发生者生效**”（运行期 JS > 启动期 setup）。
-> 没有 `init.js` 时才走 legacy `config.toml` 兼容路径（init.js 存在时不再读取它）。
+> 没有 `init.js` 时才走 legacy `config.toml` 兼容路径（init.js 存在时不再读取它），并在加载时带迁移警告；`config.toml` 的新功能应收敛为仅由 `:config-migrate write` 导入。
 
 ## 1. 为什么分两个阶段
 
@@ -44,6 +44,14 @@
 同一件事两处都能做                                → 只留一处；已存在的靠“后发生者生效”过渡
 ```
 
+### 配置来源读取
+
+- `helix.get_config(name, { withSource: true })` 返回每个插件配置键的 `{ value, source }`：
+  `"default"`（schema 默认值）、`"setup"`（`setup.plugins.<name>` 或 legacy `[plugins]`）、`"runtime"`（当前进程的 `:plugin-set` / `:plugin-toggle` 覆盖，`:config-reload` 后回落 setup）。不带选项时仍返回扁平的 `{ key: value }` 对象。`helix.get_config_docs(name)` 同时给出 `startup` 标记。
+- `helix.get_option(path, { withSource: true })` 返回 `editor.*` 选项的 `{ value, source }`：`"defaults"` / `"config.toml"` / `"init.js setup"` / `"runtime"`（`helix.set_option` 后标记为 runtime，`:config-reload` 后回落文件/setup 来源）。`:config-explain` 仍显示更细的全局/受信任 workspace 来源；JS 来源表把两者归一为 `"config.toml"`。
+- `helix.settings()` 是统一设置注册表：把 `editor.*` 与 `plugins.<scope>.<key>` 合并为同一数组，每项带 `value`、`source`、`startup` 与 `schema`（type/default/options/items/doc/startup）。`startup: true` 由 schema 标注（插件 `define_config` 可写 `startup: true`；编辑器侧 `editor.workspace-trust.*` 属于启动期门禁），表示该值在首帧前/插件注册时必须就绪。
+- 单一解析规则：`init.js` 存在时它是唯一入口（`init.js setup.editor`/`setup.plugins` → 运行期 `set_option`/`:plugin-set` 后发生者生效）；否则 legacy `config.toml` 只作为导入/兼容层进入同一 `Config`/插件配置模型（加载时带迁移警告），不新增解析路径。
+
 ## 5. reload 语义
 
 | 命令 | 重读 `helix.setup` | 重跑 `init.js` 顶层 | 重载插件脚本 |
@@ -56,6 +64,10 @@
 - 改 `init.js` 顶层的 `helix.load` / `helix.map` / `register_command` / `define_config` ⇒ `:plugin-reload`
   （只改一个插件用 `:plugin-reload <name>`；它的依赖不会自动重载）
 - 两类都改 ⇒ `:config-reload all`
+- `:config-reload` 与 `:plugin-reload` / `:plugin-reload <name>` / `helix.reload_plugins()` 共用 `ReloadReport` 诊断模型：收集 messages/warnings/errors，严重级固定为 error > warning > info；全部 warning/error 写入日志，状态栏显示一份摘要（error 不被后续低严重级摘要覆盖）。
+- `:config-reload` 摘要含配置来源（`defaults` / `config.toml` / `init.js setup`）、重放的插件绑定数量、warning/error 计数与首条详情。
+- `:plugin-reload` 摘要含脚本消息或 config error 计数/首条；插件配置校验失败时以 error 级别显示。
+- `:config-reload all` 先应用配置摘要再重载插件；若配置阶段产生 error，插件重载摘要不会覆盖它，最终以 error 级保留配置错误。
 
 ## 6. 相关
 

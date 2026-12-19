@@ -26,7 +26,7 @@ async fn plugin_doc_change_event() -> anyhow::Result<()> {
             (
                 Some("ix<esc>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), "changed");
                 }),
@@ -69,7 +69,7 @@ async fn plugin_doc_change_single_change_range() -> anyhow::Result<()> {
             (
                 Some("ix<esc>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), "0,0-0,0|0,0-0,1");
                 }),
@@ -102,7 +102,7 @@ async fn plugin_doc_change_merged_range() -> anyhow::Result<()> {
             (
                 Some("iab<esc>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), "0,0-0,1|0,0-0,2");
                 }),
@@ -135,7 +135,7 @@ async fn plugin_doc_change_delete_range() -> anyhow::Result<()> {
             (
                 Some("d"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), "0,0-0,1|0,0-0,0");
                 }),
@@ -168,7 +168,7 @@ async fn plugin_doc_change_replace_range() -> anyhow::Result<()> {
             (
                 Some("cZ<esc>"),
                 Some(&|app| {
-                    let (status, severity) = app.editor.get_status().unwrap();
+                    let (status, severity) = app.session.editor.get_status().unwrap();
                     assert_eq!(*severity, Severity::Info, "status: {status}");
                     assert_eq!(status.as_ref(), "0,0-0,1|0,0-0,1");
                 }),
@@ -224,6 +224,7 @@ helix.register_command("touch-bg", () => {{
                 Some(":touch-bg<ret>"),
                 Some(&|app| {
                     let st = app
+                        .session
                         .editor
                         .get_status()
                         .map(|(s, _)| s.to_string())

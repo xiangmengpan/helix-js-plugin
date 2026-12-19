@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use boa_engine::{Context, JsValue};
 
-use crate::host::{with_engine, with_state_or_init, HostState};
+use crate::host::HostState;
 use crate::permissions;
 
 pub(crate) struct DeferredJob {
@@ -43,8 +43,9 @@ pub(crate) fn js_defer(
             "helix.defer: delay must be a finite number >= 0",
         ));
     }
-    let owner = permissions::current_owner();
-    let id = with_state_or_init(|st| {
+    let owner = permissions::current_owner(crate::host::host_state(ctx));
+    let st = crate::host::host_state(ctx);
+    let id = {
         let id = st.next_defer_id.get();
         st.next_defer_id.set(id + 1);
         st.deferred.borrow_mut().push(DeferredJob {
@@ -54,7 +55,7 @@ pub(crate) fn js_defer(
             owner,
         });
         id
-    });
+    };
     Ok(JsValue::from(id as f64))
 }
 
@@ -73,12 +74,12 @@ pub(crate) fn js_cancel_defer(
         return Ok(JsValue::from(false));
     }
     let id = id as u64;
-    let removed = with_state_or_init(|st| {
-        let mut q = st.deferred.borrow_mut();
+    let removed = {
+        let mut q = crate::host::host_state(ctx).deferred.borrow_mut();
         let before = q.len();
         q.retain(|j| j.id != id);
         q.len() != before
-    });
+    };
     Ok(JsValue::from(removed))
 }
 
@@ -98,8 +99,8 @@ pub(crate) fn pump_due(st: &HostState) -> anyhow::Result<()> {
         }
     }
     for job in due {
-        let prev = permissions::set_current_owner(job.owner.as_deref());
-        let result = with_engine(|engine| {
+        let prev = permissions::set_current_owner(st, job.owner.as_deref());
+        let result = crate::host::with_engine_in(st, |engine| {
             let func = job
                 .func
                 .as_object()
@@ -108,7 +109,7 @@ pub(crate) fn pump_due(st: &HostState) -> anyhow::Result<()> {
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         });
-        permissions::set_current_owner(prev.as_deref());
+        permissions::set_current_owner(st, prev.as_deref());
         if let Err(e) = result {
             crate::state::js_dbg(format_args!("helix.defer callback failed: {e}"));
         }

@@ -1,0 +1,8 @@
+{
+  "name": "dashboard",
+  "version": "2.1",
+  "schema_version": 1,
+  "runtime": "inprocess",
+  "deps": [],
+  "permissions": {}
+}

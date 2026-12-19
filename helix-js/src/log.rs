@@ -15,8 +15,6 @@
 //! 查看：`:js-log`（核心命令，**不依赖任何插件** —— 插件坏了才更需要看日志）。
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 环缓冲容量。为什么不是无上限：日志是**排障用**，不是数据源；不封顶等于给面板/
@@ -81,46 +79,45 @@ pub struct Entry {
 }
 
 /// sink：把条目转给 `log` crate。`fn` 指针即可（没有闭包捕获 -> 无生命周期麻烦）。
-type Sink = fn(Level, &str, &str);
+pub(crate) type Sink = fn(Level, &str, &str);
 
-fn entries() -> &'static Mutex<VecDeque<Entry>> {
-    static ENTRIES: OnceLock<Mutex<VecDeque<Entry>>> = OnceLock::new();
-    ENTRIES.get_or_init(|| Mutex::new(VecDeque::new()))
+fn next_seq_in(st: &crate::host::HostState) -> u64 {
+    let seq = st.log_next_seq.get();
+    st.log_next_seq.set(seq + 1);
+    seq
 }
 
-fn sink() -> &'static Mutex<Option<Sink>> {
-    static SINK: OnceLock<Mutex<Option<Sink>>> = OnceLock::new();
-    SINK.get_or_init(|| Mutex::new(None))
+/// 显式宿主：装日志 sink（重复装 = 后者覆盖）。**不要**在持有 `log` 锁的地方调用 `record`。
+pub fn install_sink_in(st: &crate::host::HostState, f: Sink) {
+    *st.log_sink.borrow_mut() = Some(f);
 }
 
-fn next_seq() -> u64 {
-    static SEQ: AtomicU64 = AtomicU64::new(1);
-    SEQ.fetch_add(1, Ordering::Relaxed)
-}
-
-/// 宿主启动时装一次（重复装 = 后者覆盖）。**不要**在持有 `log` 锁的地方调用 `record`。
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn install_sink(f: Sink) {
-    if let Ok(mut s) = sink().lock() {
-        *s = Some(f);
-    }
+    crate::host::with_host_ref_or_init(|h| install_sink_in(h.state(), f));
 }
 
-/// 记一条。sink 调用在**锁外**（否则 sink 里再 `record` 会自己锁自己）。
-pub fn record(level: Level, target: &str, msg: impl AsRef<str>) {
+/// 显式宿主：记一条。sink 调用在**锁外**（否则 sink 里再 `record` 会自己锁自己）。
+pub fn record_in(st: &crate::host::HostState, level: Level, target: &str, msg: impl AsRef<str>) {
     let entry = Entry {
-        seq: next_seq(),
+        seq: next_seq_in(st),
         ts_ms: now_ms(),
         level,
         target: target.to_string(),
         msg: msg.as_ref().to_string(),
     };
-    if let Ok(mut q) = entries().lock() {
-        push_capped(&mut q, entry.clone());
-    }
-    let f = sink().lock().ok().and_then(|s| *s);
+    push_capped(&mut st.log_entries.borrow_mut(), entry.clone());
+    let f = *st.log_sink.borrow();
     if let Some(f) = f {
         f(entry.level, &entry.target, &entry.msg);
     }
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn record(level: Level, target: &str, msg: impl AsRef<str>) {
+    crate::host::with_host_ref_or_init(|h| record_in(h.state(), level, target, msg));
 }
 
 /// 环缓冲写入（纯逻辑，便于单测）：满了先挤掉最旧的。
@@ -134,38 +131,62 @@ fn push_capped(q: &mut VecDeque<Entry>, entry: Entry) {
     q.push_back(entry);
 }
 
-/// 便捷：`record(Level::Error, ..)`（失败路径用得最多）。
+/// 显式宿主：`record_in(Level::Error, ..)`（失败路径用得最多）。
+pub fn error_in(st: &crate::host::HostState, target: &str, msg: impl AsRef<str>) {
+    record_in(st, Level::Error, target, msg);
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn error(target: &str, msg: impl AsRef<str>) {
-    record(Level::Error, target, msg);
+    crate::host::with_host_ref_or_init(|h| error_in(h.state(), target, msg));
 }
 
-/// 当前缓冲（按写入顺序；最旧在前）。
+/// 显式宿主：当前缓冲（按写入顺序；最旧在前）。
+pub fn snapshot_in(st: &crate::host::HostState) -> Vec<Entry> {
+    st.log_entries.borrow().iter().cloned().collect()
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn snapshot() -> Vec<Entry> {
-    entries()
-        .lock()
-        .map(|q| q.iter().cloned().collect())
-        .unwrap_or_default()
+    crate::host::with_host_ref_or_init(|h| snapshot_in(h.state()))
 }
 
-/// 清空，返回清掉的条数。
+/// 显式宿主：清空，返回清掉的条数。
+pub fn clear_in(st: &crate::host::HostState) -> usize {
+    let mut q = st.log_entries.borrow_mut();
+    let n = q.len();
+    q.clear();
+    n
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn clear() -> usize {
-    entries()
-        .lock()
-        .map(|mut q| {
-            let n = q.len();
-            q.clear();
-            n
-        })
-        .unwrap_or(0)
+    crate::host::with_host_ref_or_init(|h| clear_in(h.state()))
 }
 
+/// 显式宿主：条目数。
+pub fn len_in(st: &crate::host::HostState) -> usize {
+    st.log_entries.borrow().len()
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn len() -> usize {
-    entries().lock().map(|q| q.len()).unwrap_or(0)
+    crate::host::with_host_ref_or_init(|h| len_in(h.state()))
 }
 
-/// 整份快照（不过滤）。
+/// 显式宿主：整份快照（不过滤）。
+pub fn format_all_in(st: &crate::host::HostState) -> String {
+    format_filtered_in(st, None)
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn format_all() -> String {
-    format_filtered(None)
+    crate::host::with_host_ref_or_init(|h| format_all_in(h.state()))
 }
 
 /// 按**最低级别**过滤后的纯文本形式（`:js-log` 用；`None` = 全部）。
@@ -175,8 +196,8 @@ pub fn format_all() -> String {
 /// - 完全空缓冲 → 怎么记 + 会记多少；
 /// - 有条目但被过滤空 → 说"没有 ≥ X 的条目"并给出总数（否则像是丢了）；
 /// - 过滤生效 → 头部写明过滤条件与"X / 共 Y"。
-pub fn format_filtered(min: Option<Level>) -> String {
-    let all = snapshot();
+pub fn format_filtered_in(st: &crate::host::HostState, min: Option<Level>) -> String {
+    let all = snapshot_in(st);
     if all.is_empty() {
         return "（插件日志为空）\n\n插件可以用 helix.log(\"error\", \"...\") 记录；\n\
                 插件失败会自动记在这里（最近 500 条）。\n"
@@ -216,6 +237,12 @@ pub fn format_filtered(min: Option<Level>) -> String {
         ));
     }
     out
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn format_filtered(min: Option<Level>) -> String {
+    crate::host::with_host_ref_or_init(|h| format_filtered_in(h.state(), min))
 }
 
 fn now_ms() -> u128 {
@@ -266,14 +293,16 @@ pub(crate) fn js_log(
             (Level::parse(&lvl_str).unwrap_or(Level::Info), msg)
         }
     };
-    let target = crate::permissions::current_owner().unwrap_or_else(|| "plugin".to_string());
-    record(level, &target, msg);
+    let target = crate::permissions::current_owner(crate::host::host_state(context))
+        .unwrap_or_else(|| "plugin".to_string());
+    record_in(crate::host::host_state(context), level, &target, msg);
     Ok(JsValue::undefined())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     /// 缓冲是**进程级**的 ⇒ 所有动它的用例必须共用同一把锁。
     /// 用 `crate::tests::TEST_LOCK`（而不是本模块私有的一把）：`tests/log_api.rs` 走 JS 面
@@ -448,9 +477,9 @@ mod tests {
         error("s", "x");
         assert_eq!(HITS.load(Ordering::Relaxed), 1);
         // 卸载 sink（别的用例不该被它串到）
-        if let Ok(mut s) = sink().lock() {
-            *s = None;
-        }
+        crate::host::with_host_ref_or_init(|h| {
+            *h.log_sink.borrow_mut() = None;
+        });
         clear();
     }
 }

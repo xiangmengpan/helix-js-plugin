@@ -19,9 +19,12 @@ pub mod keymap;
 /// `:lint`：跑已装的 linter 配方并把输出变成诊断
 pub mod lint;
 pub mod logging;
+pub mod plugin_protocol;
 pub mod plugins_cursor;
 pub mod plugins_watch;
+mod reload;
 mod server_manager;
+pub mod session_host;
 pub mod ui;
 
 // 供集成测试访问（set_plugins_dir / load_script_named 等）

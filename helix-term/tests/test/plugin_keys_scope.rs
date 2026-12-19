@@ -56,6 +56,7 @@ async fn plugin_keys_scope_resolve_both_key_shapes() -> anyhow::Result<()> {
                 Some(":ks-probe<ret>"),
                 Some(&|app| {
                     let status = app
+                        .session
                         .editor
                         .get_status()
                         .map(|(msg, _sev)| msg.to_string())

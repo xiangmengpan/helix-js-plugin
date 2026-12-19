@@ -49,7 +49,7 @@ pub struct PromptRenderState {
 pub(crate) fn js_set_prompt_render(
     _this: &JsValue,
     args: &[JsValue],
-    _context: &mut Context,
+    context: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let arg = args.first().cloned().unwrap_or(JsValue::null());
     let clear = arg.is_null_or_undefined();
@@ -59,29 +59,43 @@ pub(crate) fn js_set_prompt_render(
         ));
     }
     if !clear {
-        crate::permissions::bind_callback(crate::permissions::CbKey::hook(
-            crate::permissions::CB_HOOK_PROMPT_RENDER,
-        ));
+        crate::permissions::bind_callback(
+            crate::host::host_state(context),
+            crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_PROMPT_RENDER),
+        );
     }
-    crate::state::with_prompt_render_hook_current(|h| *h = if clear { None } else { Some(arg) });
+    *crate::host::host_state(context)
+        .prompt_render_hook
+        .borrow_mut() = if clear { None } else { Some(arg) };
     Ok(JsValue::undefined())
 }
 
 /// 是否注册了命令行渲染器（只查注册表，不执行 JS）。
+pub fn has_prompt_render_in(st: &crate::host::HostState) -> bool {
+    st.prompt_render_hook.borrow().is_some()
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
 pub fn has_prompt_render() -> bool {
     crate::state::try_with_prompt_render_hook(|h| h.is_some()).unwrap_or(false)
 }
 
-/// 调插件渲染器；无 hook / 返回空 / 抛错 ⇒ `None`（调用方回退原生）。
-pub fn render_prompt(state: &PromptRenderState, width: u16, height: u16) -> Option<Content> {
-    if !has_prompt_render() {
+/// 显式宿主：调插件渲染器；无 hook / 返回空 / 抛错 ⇒ `None`（调用方回退原生）。
+pub fn render_prompt_in(
+    st: &crate::host::HostState,
+    state: &PromptRenderState,
+    width: u16,
+    height: u16,
+) -> Option<Content> {
+    if !has_prompt_render_in(st) {
         return None;
     }
-    let hook = crate::state::try_with_prompt_render_hook(|h| h.clone())??;
+    let hook = crate::state::with_prompt_render_hook(st, |h| h.clone())?;
     let func = hook
         .as_callable()
         .and_then(boa_engine::object::builtins::JsFunction::from_object)?;
-    crate::state::with_engine(|engine| {
+    crate::state::with_engine_in(st, |engine| {
         let undefined = JsValue::undefined();
 
         let completions = JsArray::new(engine).ok()?;
@@ -169,25 +183,32 @@ pub fn render_prompt(state: &PromptRenderState, width: u16, height: u16) -> Opti
             .build();
 
         let ret = crate::permissions::with_callback_owner(
+            st,
             &crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_PROMPT_RENDER),
             || func.call(&undefined, &[JsValue::from(ctx)], engine),
         );
         let ret = match ret {
             Ok(v) => v,
             Err(err) => {
-                crate::log::error("prompt", &format!("render: {err:?}"));
+                crate::log::error_in(st, "prompt", format!("render: {err:?}"));
                 return None;
             }
         };
         if ret.is_null_or_undefined() {
             return None;
         }
-        match crate::popup::content_from_value(&ret, engine, 0, "prompt") {
+        match crate::popup::content_from_value(st, &ret, engine, 0, "prompt") {
             Ok(content) => Some(content),
             Err(err) => {
-                crate::log::error("prompt", &format!("render: {err:#}"));
+                crate::log::error_in(st, "prompt", format!("render: {err:#}"));
                 None
             }
         }
     })
+}
+
+/// 旧隐式入口（测试用）。
+#[cfg(test)]
+pub fn render_prompt(state: &PromptRenderState, width: u16, height: u16) -> Option<Content> {
+    crate::host::with_host_ref(|h| render_prompt_in(h.state(), state, width, height))
 }

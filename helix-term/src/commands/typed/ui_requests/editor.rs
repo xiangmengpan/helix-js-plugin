@@ -7,7 +7,7 @@ use super::*;
 
 pub(crate) fn handle_set_theme(SetThemeReq { name }: SetThemeReq) -> anyhow::Result<()> {
     // 复用 :theme Validate 逻辑：加载 + set_theme + 重捕获基准 + 清插件覆盖
-    job::dispatch_blocking(move |editor, _compositor, mut _js| {
+    job::dispatch_blocking(move |editor, _compositor, js| {
         let true_color = editor.config.load().true_color || crate::true_color();
         let theme = match editor.theme_loader.load(&name) {
             Ok(t) => t,
@@ -27,7 +27,9 @@ pub(crate) fn handle_set_theme(SetThemeReq { name }: SetThemeReq) -> anyhow::Res
             return;
         }
         // 清插件覆盖（切基准后旧覆盖不再适用）
-        helix_js::reset_theme();
+        if let Some(js) = js {
+            helix_js::reset_theme_in(js.state());
+        }
         sync_theme_snapshot(editor);
         emit_plugin_event(editor, "theme-change", None);
     });
@@ -35,6 +37,7 @@ pub(crate) fn handle_set_theme(SetThemeReq { name }: SetThemeReq) -> anyhow::Res
 }
 
 pub(crate) fn handle_map_key(
+    js: Option<&helix_js::host::JsHost>,
     MapKeyReq {
         mode,
         key,
@@ -46,7 +49,8 @@ pub(crate) fn handle_map_key(
     }: MapKeyReq,
 ) -> anyhow::Result<()> {
     // 键序列解析在 job 之前（可失败 → 调用方 set_error），闭包只捕获 owned 数据。
-    let (mode, keys, cmd) = parse_plugin_binding(&mode, &key, &command, doc.as_deref())?;
+    let (mode, keys, cmd) =
+        parse_plugin_binding(js.map(|h| h.state()), &mode, &key, &command, doc.as_deref())?;
     // 覆盖检测在 **job 之外**做不了（要读活的 Keymaps）⇒ 挪进闭包；提示只发一次。
     let key_label = keys
         .iter()

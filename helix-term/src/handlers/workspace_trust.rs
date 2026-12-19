@@ -6,7 +6,7 @@ use std::{
 
 use helix_event::register_hook;
 use helix_loader::workspace_trust::TrustStatus;
-use helix_view::{events::DocumentDidOpen, handlers::Handlers, DocumentId};
+use helix_view::{events::DocumentDidOpen, handlers::Handlers, DocumentId, Editor};
 
 use crate::{compositor::Compositor, job, ui};
 
@@ -60,14 +60,16 @@ pub(super) fn register_hooks(_handlers: &Handlers) {
         // Cache "denied for this session" so future trust queries treat the workspace as untrusted.
         event.editor.workspace_trust.deny_once(&workspace);
         let workspace = workspace.clone();
-        job::dispatch_blocking(move |_editor, compositor, mut _js| prompt(workspace, compositor));
+        job::dispatch_blocking(move |editor, compositor, mut _js| {
+            prompt(workspace, editor, compositor)
+        });
 
         Ok(())
     });
 }
 
-fn prompt(workspace: PathBuf, compositor: &mut Compositor) {
-    let select = select(workspace);
+fn prompt(workspace: PathBuf, editor: &Editor, compositor: &mut Compositor) {
+    let select = select(workspace, editor);
     compositor.replace_or_push(ID, select);
 }
 
@@ -83,7 +85,7 @@ pub enum TrustChoice {
     Never,
 }
 
-fn select(workspace: PathBuf) -> ui::Select<TrustChoice> {
+fn select(workspace: PathBuf, editor: &Editor) -> ui::Select<TrustChoice> {
     ui::Select::new(
         TRUST_MESSAGE,
         [TrustChoice::Trust, TrustChoice::Never],
@@ -116,12 +118,17 @@ fn select(workspace: PathBuf) -> ui::Select<TrustChoice> {
             }
         },
     )
+    .with_measure_cache(ui::menu::measure_cache(editor))
 }
 
 impl crate::ui::menu::Item for TrustChoice {
     type Data = ();
 
-    fn format(&mut self, _data: &Self::Data) -> tui::widgets::Row<'static> {
+    fn format(
+        &mut self,
+        _data: &Self::Data,
+        _host_state: Option<&helix_js::host::HostState>,
+    ) -> tui::widgets::Row<'static> {
         match self {
             TrustChoice::Trust => "Trust",
             TrustChoice::Never => "Never",

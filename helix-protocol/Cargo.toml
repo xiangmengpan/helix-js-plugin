@@ -1,0 +1,11 @@
+[package]
+name = "helix-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Plugin host RPC protocol types for Helix"
+
+[dependencies]
+schemars = { version = "0.8.22", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
