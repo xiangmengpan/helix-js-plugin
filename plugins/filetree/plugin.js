@@ -6,6 +6,7 @@
 // 根目录用 `PLUGIN.cwd()`（现取；旧写法 `PLUGIN.process.run("pwd")` 只能取一次且会陈旧）
 
 let PLUGIN = null;
+let G = null;
 let CFG = {};
 
 // ============================ 面板键位（作用域声明）============================
@@ -64,6 +65,18 @@ const KEYMAP_SCOPES = {
   if (typeof definePlugin === "function") {
     PLUGIN = definePlugin({
       name: "filetree",
+      state: {
+        panels: new Map(),
+        active: null,
+        current: null,
+        opened: null,
+        diag: null,
+        show_hidden: false,
+        follow: true,
+        last_cwd: null,
+        tree_version: 0,
+        diag_version: 0,
+      },
       surfaces: {
         help: {
           kind: "popup",
@@ -225,6 +238,9 @@ const KEYMAP_SCOPES = {
       },
     });
     CFG = PLUGIN.config ? PLUGIN.config() : {};
+    G = PLUGIN.state;
+    G.show_hidden = CFG.show_hidden === true;
+    G.last_cwd = PLUGIN.cwd ? PLUGIN.cwd() || null : null;
   }
 
 /// 查键 → 动作名（`null` = 没绑定 → 穿透）。唯一来源是声明式作用域表
@@ -682,20 +698,7 @@ function shq(s) {
 
 // 统一图标源已收进核心(helix-js/src/icons.rs):直接用 `helix.icons.*`,零依赖
 
-const G = {
-  panels: new Map(),   // id -> 面板实例（第 3 步起是注册表；第 4 步才允许放第二个）
-  active: null,        // 最近一次收到按键的实例 id（核心没有焦点事件，见设计文档 §2）
-  current: null,       // 当前编辑文件路径（buffer-open 更新）
-  opened: null,        // Set<path>：已打开的文件（buffer.list 播种 + open/close 事件维护）
-  diag: null,          // Map<绝对路径, {severity, count}>：最严重级别（见设计文档 §14）
-  show_hidden: CFG.show_hidden === true, // 初值取 [plugins.filetree] show_hidden;H 切换
-  follow: true,        // F 切换：buffer-open 时自动定位当前文件
-  last_cwd: null,      // cwd-change 时判断"哪些实例的 root 就是旧 cwd"
-  // 视图缓存版本：任何结构变化（展开/折叠/换根/重读目录/git/诊断）都要 bump，
-  // 否则 `rows_for_view` 会把上一种视图的行返回给下一次按键/渲染。
-  tree_version: 0,
-  diag_version: 0,
-};
+// 状态对象由宿主按插件实例持有（definePlugin spec.state）；这里在加载后绑定。
 
 function bump_tree_version() {
   G.tree_version++;
@@ -705,7 +708,6 @@ function bump_diag_version() {
   G.diag_version++;
 }
 // 首次 `cwd-change` 不能把显式 root 的面板全重置：用启动 cwd 作为基线。
-G.last_cwd = PLUGIN.cwd ? PLUGIN.cwd() || null : null;
 
 // 面板实例：每面板一份的**视图状态**
 function new_panel(root) {

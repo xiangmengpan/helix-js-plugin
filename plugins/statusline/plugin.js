@@ -8,12 +8,21 @@ const DEFAULT_LEFT = ["mode", "layers", "dap", "git", "file", "modified"];
 const DEFAULT_CENTER = [];
 const DEFAULT_RIGHT = ["diagnostics", "filetype", "position", "percent"];
 
+const STATE = {
+  gitBranch: "",
+  gitToken: 0,
+  iconCache: null,
+  procSample: { at: 0, cpuMs: null, cpuAt: 0, rssKb: null, cpuPct: null },
+  mergedWarned: {},
+};
+
 let PLUGIN = null;
 if (typeof definePlugin === "function") {
   PLUGIN = definePlugin({
     name: "statusline",
     deps: [],
     permissions: { process: true, fs_read: true },
+    state: STATE,
     events: {
       "buffer-open": (_state, doc) => {
         refreshGit(doc && doc.path);
@@ -46,16 +55,11 @@ function current_cfg() {
 
 // ============================ 状态 ============================
 
-let gitBranch = ""; // 当前 git 分支（异步查询缓存）
-let gitToken = 0; // 请求序号：迟到的旧结果不能覆盖新 buffer
-
-// 一次 render 内的图标缓存（同一模式/文件/诊断每帧只跨一次 JS 边界）。
-let ICON_CACHE = null;
 function icon_cached(kind, key, fn) {
   const k = kind + ":" + key;
-  if (ICON_CACHE && ICON_CACHE.has(k)) return ICON_CACHE.get(k);
+  if (STATE.iconCache && STATE.iconCache.has(k)) return STATE.iconCache.get(k);
   const v = fn();
-  if (ICON_CACHE) ICON_CACHE.set(k, v);
+  if (STATE.iconCache) STATE.iconCache.set(k, v);
   return v;
 }
 
@@ -67,7 +71,6 @@ function icon_cached(kind, key, fn) {
 //   2. 旧二进制没有这个 API ⇒ 回退读 `/proc/self/{schedstat,status}`（**仅 Linux**）。
 // 两样都拿不到 ⇒ 两段**静默隐藏**，不退回 `ps` 轮询（那要起进程，比状态栏本身贵）。
 const SAMPLE_MS = 1000; // 采样间隔：1s 内重复渲染复用同一次读数
-const procSample = { at: 0, cpuMs: null, cpuAt: 0, rssKb: null, cpuPct: null };
 
 // 与 hasProcess() 同一套降级语义:没声明/没批准 `fs_read` ⇒ 段直接不显示。
 function hasFsRead() {
@@ -126,20 +129,20 @@ function readProc() {
 // 首帧没有基线 ⇒ cpuPct 为 null(段隐藏,不编一个 0);多线程可 > 100%。
 function sampleProc() {
   const now = Date.now();
-  if (now - procSample.at < SAMPLE_MS) return procSample;
-  procSample.at = now;
+  if (now - STATE.procSample.at < SAMPLE_MS) return STATE.procSample;
+  STATE.procSample.at = now;
   const cur = readProc();
-  procSample.rssKb = cur.rssKb;
-  if (cur.cpuMs === null) return procSample;
-  if (procSample.cpuMs !== null) {
-    const dtMs = now - procSample.cpuAt;
+  STATE.procSample.rssKb = cur.rssKb;
+  if (cur.cpuMs === null) return STATE.procSample;
+  if (STATE.procSample.cpuMs !== null) {
+    const dtMs = now - STATE.procSample.cpuAt;
     if (dtMs > 0) {
-      procSample.cpuPct = Math.max(0, Math.round(((cur.cpuMs - procSample.cpuMs) / dtMs) * 100));
+      STATE.procSample.cpuPct = Math.max(0, Math.round(((cur.cpuMs - STATE.procSample.cpuMs) / dtMs) * 100));
     }
   }
-  procSample.cpuMs = cur.cpuMs;
-  procSample.cpuAt = now;
-  return procSample;
+  STATE.procSample.cpuMs = cur.cpuMs;
+  STATE.procSample.cpuAt = now;
+  return STATE.procSample;
 }
 
 // 图标走**核心图标表**(`helix.icons.sys`,单一来源 ⇒ 字体降级策略只有一份)。
@@ -182,22 +185,22 @@ function hasProcess() {
 }
 
 async function refreshGit(path) {
-  const token = ++gitToken;
+  const token = ++STATE.gitToken;
   if (!path) {
-    gitBranch = "";
+    STATE.gitBranch = "";
     return;
   }
   if (!hasProcess()) {
-    gitBranch = "";
+    STATE.gitBranch = "";
     return;
   }
   try {
     // argv 形态：不经 shell，Windows 与含空格/`&` 的目录都成立。
     const dir = PLUGIN.path.parent(path) || dirname(path);
     const out = await PLUGIN.process.runAsync(["git", "-C", dir, "branch", "--show-current"]);
-    if (token === gitToken) gitBranch = (out || "").trim();
+    if (token === STATE.gitToken) STATE.gitBranch = (out || "").trim();
   } catch (e) {
-    if (token === gitToken) gitBranch = "";
+    if (token === STATE.gitToken) STATE.gitBranch = "";
   }
 }
 
@@ -243,7 +246,7 @@ const SEGMENTS = {
     const icon = icon_cached("file", ctx.path || "", () => (PLUGIN.icons.file ? PLUGIN.icons.file(ctx.path || "") : ""));
     return { text: icon + " " + name, style: null };
   },
-  git: () => (gitBranch ? { text: "\uf1d3 " + gitBranch, style: "ui.virtual" } : null),
+  git: () => (STATE.gitBranch ? { text: "\uf1d3 " + STATE.gitBranch, style: "ui.virtual" } : null),
   // 诊断计数(error 红 / warning 黄;0 不显示):一个段可以吐多块
   diagnostics: (ctx) => {
     const out = [];
@@ -327,11 +330,10 @@ const SEGMENTS = {
 // `pane_mode != Normal`，而 pane 模式早有 `PANE`/`LOCKED`/… 徽标。
 // 老配置里还写着 `window` **不报错**（它不是拼错，是合并），但会打一次日志提醒删。
 const MERGED_SEGMENTS = { window: "layers" };
-const mergedWarned = {};
 
 function pushMergedNotice(name) {
-  if (mergedWarned[name]) return;
-  mergedWarned[name] = true;
+  if (STATE.mergedWarned[name]) return;
+  STATE.mergedWarned[name] = true;
   try {
     PLUGIN.log("statusline: 段 `" + name + "` 已并入 `" + MERGED_SEGMENTS[name] + "`,配置里那条可以删掉");
   } catch (e) {
@@ -380,11 +382,11 @@ function pushZone(out, names, fallback, ctx) {
 }
 
 function render(ctx) {
-  ICON_CACHE = new Map();
+  STATE.iconCache = new Map();
   try {
     return render_impl(ctx);
   } finally {
-    ICON_CACHE = null;
+    STATE.iconCache = null;
   }
 }
 
