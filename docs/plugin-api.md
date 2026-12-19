@@ -249,6 +249,19 @@ if (hit && hit.command) { helix.run_command(hit.command); return "handled"; }
 * 已知限制：作用域键位只支持**单键**（`"gg"` 这类序列暂不支持）；键名用核心写法（`esc`，不是 `<esc>`），
   写错会在启动时提示一条。
 
+内置插件的声明式作用域（2026-12-19 统一）：
+
+| 插件 | 作用域 | 说明 |
+|---|---|---|
+| `filetree` | `filetree` / `filetree.help` | 面板与帮助弹窗；`:`/`C-w`/`C-p` passthrough |
+| `dashboard` | `dashboard` | 启动屏菜单动作 |
+| `arsenal` | `arsenal` / `arsenal.help` / `arsenal.info` / `arsenal.confirm` | 主窗动作键与子弹窗；版本输入保持纯文本输入（无 scope） |
+| `which-key` | `which-key` / `which-key.help` | 提示翻页键与 `:which-key` 帮助弹窗 |
+
+这些 scope 与 `?` 帮助、`:keys`、which-key 提示、`scope_entries` 读取同一份声明；
+插件不占用全局 Normal 键，只在其面板/弹层作用域内解析动作，并通过 `:`/`C-w`/`C-p` passthrough
+保留 Helix 全局前缀。纯文本输入表面不声明 scope，可打印字符按内容交给输入节点。
+
 #### 状态栏的外部段(`register_statusline_segment`)
 
 `statusline` 插件的段是**闭集**(它自己的 `SEGMENTS` 表)，`set_statusline` 的**追加模式**又会被
