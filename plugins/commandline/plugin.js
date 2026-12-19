@@ -13,16 +13,11 @@ let renderer_on = false;
 let PLUGIN = null;
 
 
-const SETTINGS = {
-  max_rows: { type: "number", default: 8, doc: "Maximum number of completion rows." },
-  show_docs: { type: "boolean", default: true, doc: "Show the first-line doc for commands/completions." },
-};
 
 if (typeof definePlugin === "function") {
   PLUGIN = definePlugin({
     name: "commandline",
     deps: [],
-    settings: SETTINGS,
     onUnload: () => {
       if (renderer_on) guard(() => PLUGIN.setPromptRender(null));
       renderer_on = false;
@@ -39,10 +34,7 @@ function guard(fn, fallback) {
 }
 
 function cfg() {
-  return Object.assign(
-    { max_rows: 8, show_docs: true },
-    (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {},
-  );
+  return (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {};
 }
 
 function dw(s) {

@@ -6,6 +6,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
+const MANIFEST = require('../plugin.json');
+const DEFAULTS = Object.fromEntries(
+  Object.entries(MANIFEST.contributes.settings).map(([k, v]) => [k, v.default]),
+);
+
 const ops = [];
 let renderer = null;
 let config = {};
@@ -33,7 +38,7 @@ global.helix = {
   define_config(name, schema) {
     config = { name, schema };
   },
-  get_config: () => config.values || {},
+  get_config: () => Object.assign({}, DEFAULTS, config.values || {}),
   text: { width: (s) => dw(s), truncate: (s, w) => cut(s, w) },
   set_prompt_render(fn) {
     renderer = fn;
@@ -78,6 +83,8 @@ global.definePlugin = (spec) => {
     },
   };
 };
+
+global.helix.define_config("commandline", MANIFEST.contributes.settings);
 
 require('../plugin.js');
 

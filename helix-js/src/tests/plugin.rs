@@ -1847,8 +1847,19 @@ fn real_statusline_layout_is_config_driven() {
     };
     let ctx = statusline_ctx(); // mode=insert cursor=(3,7) total=100 err=2 warn=1 1 char
 
+    // 配置 schema 自 manifest（单源）；裸 `load_script_named` 需先预置。
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../plugins/statusline/plugin.json"
+        ))
+        .expect("statusline plugin.json 应可读"),
+    )
+    .expect("statusline plugin.json 应是合法 JSON");
+    let schema = manifest["contributes"]["settings"].to_string();
     // ① 默认布局：LazyVim 平直 + mode 文本
     let mut host = crate::host::JsHost::new();
+    host.seed_config_schema("statusline", &schema);
     host.load_script_named("statusline/plugin.js", &src)
         .expect("真插件应能加载");
     let parts = host.statusline_parts(&ctx).expect("默认应渲染出内容");
@@ -1891,6 +1902,7 @@ fn real_statusline_layout_is_config_driven() {
 
     // ②③ 配置覆盖：左区只要文件名、右区拼错一个段名
     let mut host = crate::host::JsHost::new();
+    host.seed_config_schema("statusline", &schema);
     host.cache_plugin_overrides(
         r#"{"statusline":{"left":["file"],"center":[],"right":["nope","position"]}}"#,
     );

@@ -9,6 +9,10 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const PLUGIN = path.join(__dirname, '..', 'plugin.js');
+const MANIFEST = require('../plugin.json');
+const DEFAULTS = Object.fromEntries(
+  Object.entries(MANIFEST.contributes.settings).map(([k, v]) => [k, v.default]),
+);
 
 // 一份"每个字段都非默认"的 ctx:断言里出现某个值,必定来自它(不是恰好等于默认值)
 function ctx() {
@@ -55,7 +59,7 @@ function load(cfg, styles, segments, opts) {
       captured.schema = { name, schema };
     },
     get_config() {
-      return cfg;
+      return Object.assign({}, DEFAULTS, cfg || {});
     },
     set_statusline(fn, opts) {
       captured.render = fn;
@@ -158,6 +162,7 @@ function load(cfg, styles, segments, opts) {
         global.helix.buffer && global.helix.buffer.current ? global.helix.buffer.current() : null,
     };
   };
+  global.helix.define_config("statusline", MANIFEST.contributes.settings);
   delete require.cache[require.resolve(PLUGIN)];
   require(PLUGIN);
   assert.ok(captured.render, '插件应注册状态栏 render');

@@ -7,5 +7,58 @@
   "permissions": {
     "process": true,
     "fs_read": true
+  },
+  "activationEvents": [
+    "onStartup"
+  ],
+  "contributes": {
+    "commands": [],
+    "events": [
+      "buffer-open",
+      "cwd-change"
+    ],
+    "settings": {
+      "left": {
+        "type": "array",
+        "items": "string",
+        "default": [
+          "mode",
+          "layers",
+          "dap",
+          "git",
+          "file",
+          "modified"
+        ],
+        "doc": "左区段名列表(顺序即显示顺序);可用段见 docs"
+      },
+      "center": {
+        "type": "array",
+        "items": "string",
+        "default": [],
+        "doc": "中区段名列表(居中)"
+      },
+      "right": {
+        "type": "array",
+        "items": "string",
+        "default": [
+          "diagnostics",
+          "filetype",
+          "position",
+          "percent"
+        ],
+        "doc": "右区段名列表(右对齐贴最右)"
+      },
+      "zones": {
+        "type": "array",
+        "items": "number",
+        "default": [
+          1,
+          3,
+          2
+        ],
+        "startup": true,
+        "doc": "左/中/右 宽度比例;**注册时读取**,改后需 :plugin-reload(其余键即时生效)"
+      }
+    }
   }
 }

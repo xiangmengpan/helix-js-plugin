@@ -1512,7 +1512,7 @@ impl PluginPermissions {
 /// 规划：`schema_version` / `min_editor` 是 snake_case，`activationEvents` 是 camelCase。
 ///
 /// 兼容性：没有 `plugin.json` ⇒ `None`，加载完全走旧的 `<name>/plugin.js` 约定。
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 pub struct PluginStaticManifest {
     /// 必须等于插件目录名（不一致 ⇒ manifest 非法）。
     pub name: String,
@@ -1565,10 +1565,12 @@ pub struct ProtocolLoadRequest {
     pub runtime: helix_protocol::RuntimeKind,
     pub permissions: PluginPermissions,
     pub keymaps: Vec<KeymapContribution>,
+    /// serialized manifest settings schema, seeded into the worker host.
+    pub settings_schema: Option<String>,
 }
 
 /// `plugin.json` 的 `contributes`（类型化贡献点；本阶段只解析记录）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 pub struct PluginStaticContributions {
     #[serde(default)]
     pub commands: Vec<CommandContribution>,
@@ -1576,6 +1578,9 @@ pub struct PluginStaticContributions {
     pub events: Vec<String>,
     #[serde(default)]
     pub keymaps: Vec<KeymapContribution>,
+    /// 静态设置 schema（与 `helix.define_config` 同形：key → `{type, default, doc}`）。
+    #[serde(default)]
+    pub settings: serde_json::Value,
 }
 
 /// 一个命令贡献：既接受简写字符串，也接受 `{ name, doc }` 对象。

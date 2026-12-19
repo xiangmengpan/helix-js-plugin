@@ -123,6 +123,10 @@ impl PluginWorker {
                 return Response::err(id, RpcError::new(ErrorCode::InvalidParams, message))
             }
         };
+        let settings_schema = config
+            .get("settings_schema")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         helix_js::seed_host_permissions_in(
             self.host.state(),
             &plugin.name,
@@ -170,6 +174,9 @@ impl PluginWorker {
         });
         if let Some(overrides) = plugin_overrides.as_deref() {
             helix_js::apply_plugin_overrides_in(self.host.state(), overrides);
+        }
+        if let Some(schema) = settings_schema.as_deref() {
+            self.host.seed_config_schema(&plugin.name, schema);
         }
         if let Err(error) = self.host.load_script_named(&plugin.name, &script) {
             return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));

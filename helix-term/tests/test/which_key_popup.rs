@@ -122,7 +122,7 @@ async fn bottom_popup_escape_closes_and_cancels_prefix() -> anyhow::Result<()> {
 /// 再按 `C-w r` 仍然显示 C-w 表，且 Pane 快捷键全部失效。
 #[tokio::test(flavor = "multi_thread")]
 async fn which_key_popup_keeps_pane_mode() -> anyhow::Result<()> {
-    let wk = repo_plugin("which-key/plugin.js").display().to_string();
+    let wk = repo_plugin("which-key/plugin.json").display().to_string();
     if !std::path::Path::new(&wk).exists() {
         return Ok(());
     }
@@ -168,7 +168,7 @@ async fn which_key_popup_keeps_pane_mode() -> anyhow::Result<()> {
 /// 现在仅对 C-f/C-b/PageUp/PageDown 放行到顶层提示层。
 #[tokio::test(flavor = "multi_thread")]
 async fn which_key_popup_pages_inside_pane_mode() -> anyhow::Result<()> {
-    let wk = repo_plugin("which-key/plugin.js").display().to_string();
+    let wk = repo_plugin("which-key/plugin.json").display().to_string();
     if !std::path::Path::new(&wk).exists() {
         return Ok(());
     }
@@ -225,10 +225,7 @@ async fn which_key_contract_pane_hint_popup() -> anyhow::Result<()> {
         std::fs::read_to_string(repo_plugin("which-key/plugin.js"))?,
     )?;
     let manifest = plugin_dir.join("plugin.json");
-    std::fs::write(
-        &manifest,
-        r#"{"name":"which-key","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{}}"#,
-    )?;
+    std::fs::copy(repo_plugin("which-key/plugin.json"), &manifest)?;
     let mut app = AppBuilder::new().build()?;
     pump(
         &mut app,

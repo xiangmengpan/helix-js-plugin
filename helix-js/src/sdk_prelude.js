@@ -532,14 +532,17 @@ function definePlugin(spec) {
       helix.keymap.scope(scopeName, scopeSpec);
     }
   }
-  if (spec.onUnload || spec.permissions || spec.deps) {
-    if (typeof helix.plugin === "function") {
-      const meta = {};
-      if (spec.onUnload) meta.onUnload = spec.onUnload;
-      if (spec.permissions) meta.permissions = spec.permissions;
-      if (spec.deps) meta.deps = spec.deps;
-      helix.plugin(spec.name, meta);
+  if (typeof helix.plugin === "function") {
+    const meta = {};
+    if (spec.onUnload) meta.onUnload = spec.onUnload;
+    if (spec.permissions) meta.permissions = spec.permissions;
+    if (spec.deps) meta.deps = spec.deps;
+    const commandNames = Object.keys(commands);
+    const eventNames = Object.keys(events);
+    if (commandNames.length || eventNames.length) {
+      meta.contributes = { commands: commandNames, events: eventNames };
     }
+    helix.plugin(spec.name, meta);
   }
   if (spec.exports && typeof helix.export === "function") {
     helix.export(spec.exports);

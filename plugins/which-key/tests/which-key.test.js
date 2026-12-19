@@ -9,6 +9,10 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const PLUGIN = path.join(__dirname, '..', 'plugin.js');
+const MANIFEST = require('../plugin.json');
+const DEFAULTS = Object.fromEntries(
+  Object.entries(MANIFEST.contributes.settings).map(([k, v]) => [k, v.default]),
+);
 
 function load(cfg, pane_mode, opts) {
   const o = opts || {};
@@ -19,7 +23,7 @@ function load(cfg, pane_mode, opts) {
       cap.schema = { name, schema };
     },
     // 旧性能/渲染测试显式按 box 行为跑；popup 用例自己传 mode。
-    get_config: () => Object.assign({ mode: "box" }, cfg || {}),
+    get_config: () => Object.assign({}, DEFAULTS, { mode: "box" }, cfg || {}),
     set_keymap_hint(fn) {
       cap.hint = fn;
     },
@@ -124,6 +128,7 @@ function load(cfg, pane_mode, opts) {
     if (spec.exports && global.helix.export) global.helix.export(spec.exports);
     return plugin;
   };
+  global.helix.define_config("which-key", MANIFEST.contributes.settings);
   delete require.cache[require.resolve(PLUGIN)];
   require(PLUGIN);
   assert.ok(cap.hint, '插件应注册 set_keymap_hint');

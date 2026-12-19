@@ -1507,6 +1507,7 @@ impl Application {
                 serde_json::json!({
                     "script": load.script,
                     "entry": load.entry_path,
+                    "settings_schema": load.settings_schema,
                 }),
                 self.session.js_host.as_deref().map(|host| host.state()),
             );

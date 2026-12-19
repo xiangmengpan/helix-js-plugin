@@ -547,6 +547,15 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
         .map_err(crate::js_err)?;
     let static_manifest = static_entry.as_ref().map(|e| e.manifest.clone());
     let manifest_root = static_entry.as_ref().map(|e| e.root.clone());
+    if let Some(manifest) = static_manifest.as_ref() {
+        if let Some(schema) = crate::state::manifest_settings_schema(manifest) {
+            crate::state::seed_config_schema(
+                crate::host::host_state(ctx),
+                &manifest.name,
+                &schema,
+            );
+        }
+    }
     let (key, providing_root) = match &static_entry {
         Some(entry) => (entry.key.clone(), entry.root.clone()),
         None => {
@@ -595,6 +604,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
                 runtime: effective,
                 permissions: entry.manifest.permissions.unwrap_or_default(),
                 keymaps: entry.manifest.contributes.keymaps.clone(),
+                settings_schema: crate::state::manifest_settings_schema(&entry.manifest),
             };
             crate::host::host_state(ctx)
                 .pending_protocol_loads
@@ -603,6 +613,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             crate::host::with_script_exports_in(crate::host::host_state(ctx), |m| {
                 m.insert(key.clone(), JsValue::undefined());
             });
+            refresh_configs_after_load(crate::host::host_state(ctx));
             return Ok(JsValue::undefined());
         }
     }
@@ -620,6 +631,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             }
             if !crate::state::lazy_registered(crate::host::host_state(ctx), name) {
                 register_lazy_plugin(ctx, name, &entry.manifest)?;
+                refresh_configs_after_load(crate::host::host_state(ctx));
                 return Ok(JsValue::undefined());
             }
         }
@@ -994,6 +1006,39 @@ fn warn_static_manifest_mismatch(
             ));
         }
     }
+    let mut exact = |label: &str, prefix: &str, stat_items: Vec<String>| {
+        if stat_items.is_empty()
+            || !declared
+                .contributes
+                .iter()
+                .any(|c| c.starts_with(prefix))
+        {
+            return;
+        }
+        let mut a = stat_items;
+        a.sort();
+        let mut b: Vec<String> = declared
+            .contributes
+            .iter()
+            .filter_map(|c| c.strip_prefix(prefix).map(str::to_string))
+            .collect();
+        b.sort();
+        if a != b {
+            warnings.push(format!(
+                "{label} 不一致（plugin.json={a:?}，helix.plugin={b:?}）"
+            ));
+        }
+    };
+    exact(
+        "commands",
+        "command:",
+        stat.contributes
+            .commands
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect(),
+    );
+    exact("events", "event:", stat.contributes.events.clone());
     for text in warnings {
         let text = format!("helix.plugin('{}'): {text}", declared.name);
         crate::log::record_in(st, crate::log::Level::Warn, &declared.name, &text);

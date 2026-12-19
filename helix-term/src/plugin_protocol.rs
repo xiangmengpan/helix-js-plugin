@@ -547,6 +547,12 @@ pub(crate) fn manifest_load_info(path: &str) -> anyhow::Result<Option<ManifestLo
     let script = std::fs::read_to_string(&entry)
         .map_err(|e| anyhow::anyhow!("failed to read plugin entry '{}': {e}", entry.display()))?;
     let keymaps = manifest.contributes.keymaps.clone();
+    let settings_schema = manifest
+        .contributes
+        .settings
+        .as_object()
+        .filter(|settings| !settings.is_empty())
+        .map(|_| manifest.contributes.settings.to_string());
     let permissions = manifest.permissions.unwrap_or_default();
     let descriptor = PluginDescriptor {
         name: manifest.name.clone(),
@@ -562,7 +568,7 @@ pub(crate) fn manifest_load_info(path: &str) -> anyhow::Result<Option<ManifestLo
     };
     Ok(Some(ManifestLoad {
         descriptor,
-        config: json!({ "script": script }),
+        config: json!({ "script": script, "settings_schema": settings_schema }),
         runtime,
         library: manifest.library,
         entry_path: entry.to_string_lossy().into_owned(),

@@ -6,90 +6,6 @@
 let PLUGIN = null;
 // (图标已收进核心:需要时直接用 helix.icons.*,零依赖)
 
-// 插件配置(方案 C):init.js `helix.setup({ plugins: { "which-key": { ... } } })`
-const SETTINGS = {
-  position: { type: "enum", default: "bottom-right", options: ["bottom-right", "bottom-left", "top-right", "top-left", "center"], doc: "提示框位置" },
-  language: { type: "enum", default: "en", options: ["zh-CN", "en"], doc: "说明文字的语言:en 用英文(引擎 doc + desc_en) / zh-CN 用本文件的中文表" },
-  show_docs: { type: "boolean", default: true, doc: "zh-CN 下未命中中文映射时是否显示英文说明(en 下不看这个开关)" },
-  avoid_panels: { type: "boolean", default: true, doc: "自动躲开插件面板(filetree 等):按 pane.list() 的 area 挑一个不重叠的角" },
-  mode: {
-    type: "enum",
-    default: "popup",
-    options: ["popup", "box", "line", "status", "hintline"],
-    doc: "popup=居中浮层+分页(默认,LazyVim 风格) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏 / hintline=状态栏上方临时覆盖一行（不预留布局）",
-  },
-  debug_workspace_mode: {
-    type: "enum",
-    default: "off",
-    options: ["popup", "box", "line", "status", "hintline", "off"],
-    doc: "在 debug 工作区里强制使用的提示形态（默认 off：完全不提示；status=只 echo 状态栏）",
-  },
-  max_lines: { type: "number", default: 18, doc: "box 模式最多几行(0=不限);popup 模式不截断（分页显示全部）" },
-  popup_width: { type: "number", default: 98, doc: "popup 模式浮层总宽度上限(含边框)；会 clamp 到视口" },
-  popup_height: { type: "number", default: 18, doc: "popup 模式浮层总高度上限(含边框)；会 clamp 到视口" },
-  popup_width_pct: { type: "number", default: 0, doc: ">0 时额外用屏宽百分比作为宽度上限（与 popup_width 取更小值）" },
-  popup_height_pct: { type: "number", default: 0, doc: ">0 时额外用屏高百分比作为高度上限（与 popup_height 取更小值）" },
-  popup_position: {
-    type: "enum",
-    default: "bottom",
-    options: ["bottom", "center"],
-    doc: "popup 模式位置：bottom=贴底居中(默认,少挡编辑区) / center=屏幕正中",
-  },
-  // v2：渐进披露三件套
-  min_entries: {
-    type: "number",
-    default: 1,
-    doc: "当前层子键少于这个数就不提示（0/1 = 永远提示）；默认 1 表示有键就显示",
-  },
-  sort_by_frecency: {
-    type: "boolean",
-    default: true,
-    doc: "按**最近/最常按**重排候选（截断时先丢不常用的）；数据来自引擎的按键统计",
-  },
-  keys_help_command: {
-    type: "string",
-    default: ":keys",
-    doc: "提示里「按 ? 看全部」的实际入口（默认 `:keys`；改成空串就去掉这句指路）",
-  },
-  show_scope_keys: {
-    type: "boolean",
-    default: true,
-    doc: "在提示里追加当前插件作用域（面板/弹层）的键位",
-  },
-  // 调试命中时引擎会推一次 `Debug` 键位表（每次停下都弹，容易烦）：
-  //   off    = 什么都不显示（想看按 `?`）
-  //   status = 只写一行状态栏（不占屏幕格子）
-  //   full   = 按上面 `mode` 的形态画（默认；和前缀菜单一致）
-  on_debug_hint: {
-    type: "enum",
-    default: "off",
-    options: ["off", "status", "full"],
-    doc: "调试命中时那行键位提示的形态：off 不显示（默认，键位在面板 footer） / status 只写状态栏 / full 按 mode 画",
-  },
-};
-// cfg 每次 render 读取(config-reload 后即时生效)。
-// 动态 `:plugin-load` 时 define_config 的默认值不一定已经合并到宿主配置里，
-// 所以插件侧必须自带同一份默认值，否则会出现"默认 popup 却跑成 box"。
-const DEFAULT_CFG = {
-  position: "bottom-right",
-  language: "en",
-  show_docs: true,
-  avoid_panels: true,
-  mode: "popup",
-  debug_workspace_mode: "off",
-  max_lines: 18,
-  popup_width: 98,
-  popup_height: 18,
-  popup_width_pct: 0,
-  popup_height_pct: 0,
-  popup_position: "bottom",
-  min_entries: 1,
-  sort_by_frecency: true,
-  keys_help_command: ":keys",
-  show_scope_keys: true,
-  on_debug_hint: "off",
-};
-
 // 一次 render 只取一次配置/频率/面板几何（这几个都是跨边界调用，热路径上很贵）。
 let CFG_CACHE = null;
 let FRECENCY_CACHE = null;
@@ -98,7 +14,7 @@ let SCOPE_CACHE;
 
 function current_cfg() {
   if (CFG_CACHE) return CFG_CACHE;
-  return Object.assign({}, DEFAULT_CFG, (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {});
+  return (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {};
 }
 
 /// 运行时覆盖（`:which-key-language`）：不写盘，`:plugin-reload` 后回到配置值。
@@ -888,7 +804,7 @@ function in_debug_workspace() {
   }
 
   function render(ctx) {
-    CFG_CACHE = Object.assign({}, DEFAULT_CFG, (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {});
+    CFG_CACHE = (PLUGIN && PLUGIN.config ? PLUGIN.config() : {}) || {};
     FRECENCY_CACHE = null;
     PANEL_AREAS_CACHE = null;
     SCOPE_CACHE = undefined;
@@ -1155,7 +1071,6 @@ function in_debug_workspace() {
       name: "which-key",
       deps: [],
       permissions: {},
-      settings: SETTINGS,
       commands: {
         "which-key": { doc: "显示当前插件层的键位（作用域表）", run: show_scope_keys },
         "which-key-language": {

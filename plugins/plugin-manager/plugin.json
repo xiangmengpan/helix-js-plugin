@@ -8,5 +8,17 @@
     "process": true,
     "fs_read": true,
     "fs_write": true
+  },
+  "activationEvents": [
+    "onStartup"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "name": "plugin",
+        "doc": "插件管理面板（加载/卸载/重载）"
+      }
+    ],
+    "events": []
   }
 }

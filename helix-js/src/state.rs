@@ -881,7 +881,7 @@ pub(crate) type StaticManifestLookup =
     Result<Option<(PathBuf, crate::types::PluginStaticManifest)>, String>;
 
 /// 静态 manifest 决定的一个插件入口。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StaticEntry {
     /// 加载 key（相对插件根，如 `demo/src/main.js`）
     pub key: String,
@@ -983,6 +983,18 @@ fn validate_static_main(main: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// manifest 中非空的 settings schema（序列化 JSON），供宿主预置配置 schema。
+pub(crate) fn manifest_settings_schema(
+    manifest: &crate::types::PluginStaticManifest,
+) -> Option<String> {
+    let settings = &manifest.contributes.settings;
+    let obj = settings.as_object()?;
+    if obj.is_empty() {
+        return None;
+    }
+    Some(settings.to_string())
+}
+
 fn validate_static_manifest(
     name: &str,
     manifest: &crate::types::PluginStaticManifest,
@@ -1077,6 +1089,26 @@ fn validate_static_manifest(
                 "keymaps 指向未贡献的命令 {:?}（先写进 contributes.commands）",
                 km.command
             ));
+        }
+    }
+    if !manifest.contributes.settings.is_null() {
+        let Some(settings) = manifest.contributes.settings.as_object() else {
+            return Err("contributes.settings 必须是对象（key → {type, default, doc}）".to_string());
+        };
+        for (key, field) in settings {
+            let Some(field_obj) = field.as_object() else {
+                return Err(format!("contributes.settings.{key} 必须是对象"));
+            };
+            let ftype = field_obj
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("string");
+            if let Some(default) = field_obj.get("default") {
+                if !default.is_null() {
+                    crate::config::validate_field(ftype, field_obj, default)
+                        .map_err(|e| format!("contributes.settings.{key}: 默认值 {e}"))?;
+                }
+            }
         }
     }
     Ok(())
@@ -2349,6 +2381,43 @@ mod static_manifest_tests {
             Some("demo".to_string())
         );
         assert_eq!(plugin_name_for_entry_key_in(&roots, "demo/other.js"), None);
+    }
+
+    #[test]
+    fn contributes_settings_schema_is_validated_and_seeded() {
+        let root = tempfile::tempdir().unwrap();
+        mk(root.path(), "demo/plugin.js", "x");
+        let roots = vec![root.path().to_path_buf()];
+        mk(
+            root.path(),
+            "demo/plugin.json",
+            &manifest(
+                "demo",
+                r#","contributes":{"settings":{"flag":{"type":"boolean","default":true}}}"#,
+            ),
+        );
+        let (_, parsed) = static_manifest_in(&roots, "demo").unwrap().unwrap();
+        let schema = manifest_settings_schema(&parsed).expect("settings schema");
+        assert!(schema.contains("\"flag\""));
+
+        mk(
+            root.path(),
+            "demo/plugin.json",
+            &manifest(
+                "demo",
+                r#","contributes":{"settings":{"flag":{"type":"number","default":"oops"}}}"#,
+            ),
+        );
+        let err = static_manifest_in(&roots, "demo").unwrap_err();
+        assert!(err.contains("contributes.settings.flag"), "{err}");
+
+        mk(
+            root.path(),
+            "demo/plugin.json",
+            &manifest("demo", r#","contributes":{"settings":[]}"#),
+        );
+        let err = static_manifest_in(&roots, "demo").unwrap_err();
+        assert!(err.contains("contributes.settings 必须是对象"), "{err}");
     }
 
     /// 激活事件白名单 + 命令必须有激活路径 + keymap 必须指向已贡献命令。

@@ -14,23 +14,6 @@ if (typeof definePlugin === "function") {
     name: "statusline",
     deps: [],
     permissions: { process: true, fs_read: true },
-    settings: {
-      left: {
-        type: "array",
-        items: "string",
-        default: DEFAULT_LEFT,
-        doc: "左区段名列表(顺序即显示顺序);可用段见 docs",
-      },
-      center: { type: "array", items: "string", default: DEFAULT_CENTER, doc: "中区段名列表(居中)" },
-      right: { type: "array", items: "string", default: DEFAULT_RIGHT, doc: "右区段名列表(右对齐贴最右)" },
-      zones: {
-        type: "array",
-        items: "number",
-        default: [1, 3, 2],
-        startup: true,
-        doc: "左/中/右 宽度比例;**注册时读取**,改后需 :plugin-reload(其余键即时生效)",
-      },
-    },
     events: {
       "buffer-open": (_state, doc) => {
         refreshGit(doc && doc.path);

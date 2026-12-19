@@ -4,5 +4,47 @@
   "schema_version": 2,
   "runtime": "inprocess",
   "deps": [],
-  "permissions": {}
+  "permissions": {},
+  "activationEvents": [
+    "onStartup"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "name": "dashboard",
+        "doc": "回到启动面板"
+      },
+      {
+        "name": "dashboard-close"
+      },
+      {
+        "name": "dashboard-diag"
+      }
+    ],
+    "events": [
+      "startup"
+    ],
+    "settings": {
+      "enabled": {
+        "type": "boolean",
+        "default": true,
+        "doc": "无文件启动时是否自动显示启动屏(`:dashboard` 始终可手动打开)"
+      },
+      "logo": {
+        "type": "string",
+        "default": "blocks",
+        "doc": "logo 风格:blocks | slim | none"
+      },
+      "width": {
+        "type": "string",
+        "default": "80%",
+        "doc": "弹窗宽度(数字或百分比)"
+      },
+      "height": {
+        "type": "string",
+        "default": "70%",
+        "doc": "弹窗高度"
+      }
+    }
+  }
 }

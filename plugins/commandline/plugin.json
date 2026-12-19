@@ -3,5 +3,24 @@
   "version": "0.1",
   "schema_version": 2,
   "runtime": "inprocess",
-  "deps": []
+  "deps": [],
+  "activationEvents": [
+    "onStartup"
+  ],
+  "contributes": {
+    "commands": [],
+    "events": [],
+    "settings": {
+      "max_rows": {
+        "type": "number",
+        "default": 8,
+        "doc": "Maximum number of completion rows."
+      },
+      "show_docs": {
+        "type": "boolean",
+        "default": true,
+        "doc": "Show the first-line doc for commands/completions."
+      }
+    }
+  }
 }

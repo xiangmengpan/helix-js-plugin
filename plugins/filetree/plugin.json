@@ -7,5 +7,70 @@
     "process": true,
     "fs_read": true,
     "fs_write": true
+  },
+  "activationEvents": [
+    "onStartup"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "name": "filetree",
+        "doc": "切换文件树面板"
+      },
+      {
+        "name": "filetree-open",
+        "doc": "再开一个文件树面板（root = 参数或当前文件所在目录）"
+      },
+      {
+        "name": "filetree-reveal",
+        "doc": "文件树定位当前文件"
+      },
+      {
+        "name": "filetree-find",
+        "doc": "全库找文件（rg --files + 原生 picker）"
+      },
+      {
+        "name": "filetree-search",
+        "doc": "内容搜索（rg）：:filetree-search <关键词>"
+      }
+    ],
+    "events": [
+      "buffer-open",
+      "buffer-close",
+      "lsp-diagnostics",
+      "cwd-change"
+    ],
+    "settings": {
+      "show_hidden": {
+        "type": "boolean",
+        "default": false,
+        "doc": "默认显示隐藏文件"
+      },
+      "filter": {
+        "type": "string",
+        "default": "",
+        "doc": "打开面板即生效的过滤表达式（与 `>` 里输入的同语法；空 = 不过滤）"
+      },
+      "git_status": {
+        "type": "boolean",
+        "default": false,
+        "doc": "显示 git 状态列（M/A/D/?），并启用 `#M`/`#A`/`#D`/`#?` 谓词；打开面板与 R 时各读一次 git status"
+      },
+      "close_on_esc": {
+        "type": "boolean",
+        "default": true,
+        "doc": "Esc 是否关闭面板：true（默认）关闭；false = 只把焦点还给编辑器、面板保留（关面板改用 q）"
+      },
+      "max_panels": {
+        "type": "number",
+        "default": 2,
+        "doc": "最多同时挂几个文件树面板（1 = 退回单面板；rail 全局只能有一条，屏幕也有限）"
+      },
+      "persist": {
+        "type": "boolean",
+        "default": false,
+        "doc": "记住上次的过滤表达式与展开的目录（写到 <用户插件根>/filetree-state.json）；默认关 = 不写盘"
+      }
+    }
   }
 }

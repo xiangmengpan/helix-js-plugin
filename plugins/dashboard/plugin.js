@@ -19,14 +19,6 @@
 // —— 真机上抛出的异常不可见,这一路被它坑过三次 ✓)
 let PLUGIN = null;
 
-// ── 可配置 ────────────────────────────────────────────────────────────────
-const SETTINGS = {
-  enabled: { type: "boolean", default: true, doc: "无文件启动时是否自动显示启动屏(`:dashboard` 始终可手动打开)" },
-  logo: { type: "string", default: "blocks", doc: "logo 风格:blocks | slim | none" },
-  width: { type: "string", default: "80%", doc: "弹窗宽度(数字或百分比)" },
-  height: { type: "string", default: "70%", doc: "弹窗高度" },
-};
-
 const LOGO_BLOCKS = [
   "  ██╗  ██╗███████╗██╗     ██╗██╗  ██╗",
   "  ██║  ██║██╔════╝██║     ██║╚██╗██╔╝",
@@ -260,7 +252,6 @@ if (typeof definePlugin === "function") {
     name: "dashboard",
     deps: [],
     permissions: {},
-    settings: SETTINGS,
     commands: {
       dashboard: { doc: "回到启动面板", run: () => open_dashboard() },
       "dashboard-close": { run: () => close_dashboard() },
