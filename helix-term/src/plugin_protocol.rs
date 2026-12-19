@@ -135,6 +135,55 @@ impl ProtocolPlugins {
         Some(surfaces)
     }
 
+    /// Reload one protocol runtime in place from its manifest entry: builds a
+    /// replacement runtime first (old stays alive on failure), then swaps it in.
+    pub fn reload_runtime(
+        &mut self,
+        name: &str,
+        timeout: Duration,
+    ) -> Result<Option<(Vec<(u64, bool)>, Vec<helix_js::UiRequest>)>, RpcError> {
+        let Some(index) = self
+            .runtimes
+            .iter()
+            .position(|runtime| runtime.name() == name)
+        else {
+            return Ok(None);
+        };
+        let old = &self.runtimes[index];
+        let mut config = old.config.clone();
+        if let Some(entry) = config.get("entry").and_then(Value::as_str) {
+            let script = std::fs::read_to_string(entry).map_err(|error| {
+                RpcError::new(
+                    ErrorCode::InvalidParams,
+                    format!("plugin-reload: failed to read '{entry}': {error}"),
+                )
+            })?;
+            if let Some(object) = config.as_object_mut() {
+                object.insert("script".into(), Value::String(script));
+            }
+        }
+        let descriptor = old.descriptor.clone();
+        let transport = old.transport;
+        let manifest_keymaps = old.manifest_keymaps.clone();
+        let mut replacement =
+            ProtocolPluginRuntime::start_with_runtime(descriptor, config, transport, timeout)?;
+        replacement.manifest_keymaps = manifest_keymaps;
+        let mut keymaps = manifest_keymap_requests(
+            &replacement.name,
+            &replacement.manifest_keymaps,
+            replacement.commands(),
+        );
+        keymaps.extend(replacement.take_pending_keymaps());
+        let old = &mut self.runtimes[index];
+        let surfaces = old.take_surface_ids();
+        old.deactivate(Duration::from_millis(2000));
+        let old_ids: Vec<u64> = surfaces.iter().map(|(id, _)| *id).collect();
+        self.retry_patches
+            .retain(|batch| !old_ids.contains(&batch.surface_id));
+        self.runtimes[index] = replacement;
+        Ok(Some((surfaces, keymaps)))
+    }
+
     /// Route a paste into an input node to the runtime owning its surface.
     pub fn dispatch_surface_paste(
         &mut self,
@@ -238,6 +287,10 @@ pub struct ProtocolStatusline {
 
 pub struct ProtocolPluginRuntime {
     name: String,
+    descriptor: PluginDescriptor,
+    config: Value,
+    transport: RuntimeKind,
+    manifest_keymaps: Vec<helix_js::KeymapContribution>,
     worker: PluginHost,
     broker: CapabilityBroker,
     pending_patches: Vec<UiPatchBatch>,
@@ -386,6 +439,8 @@ impl ProtocolPluginRuntime {
         timeout: Duration,
     ) -> Result<Self, RpcError> {
         let name = descriptor.name.clone();
+        let stored_descriptor = descriptor.clone();
+        let stored_config = config.clone();
         let mut worker = PluginHost::for_runtime(runtime, name.clone());
         let response = worker.init(descriptor.clone(), config, timeout);
         if let Some(error) = response.error {
@@ -415,6 +470,10 @@ impl ProtocolPluginRuntime {
             .unwrap_or(false);
         Ok(Self {
             name,
+            descriptor: stored_descriptor,
+            config: stored_config,
+            transport: runtime,
+            manifest_keymaps: Vec::new(),
             worker,
             broker: CapabilityBroker::new(descriptor),
             pending_patches: Vec::new(),
@@ -448,6 +507,11 @@ impl ProtocolPluginRuntime {
 
     pub fn has_statusline(&self) -> bool {
         self.has_statusline
+    }
+
+    /// Remember the manifest keymaps so `:plugin-reload <name>` can rebind them.
+    pub fn set_manifest_keymaps(&mut self, keymaps: Vec<helix_js::KeymapContribution>) {
+        self.manifest_keymaps = keymaps;
     }
 
     /// Convert pending surface metadata into UI open requests and render their
@@ -1041,6 +1105,62 @@ mod tests {
         assert!(surfaces.iter().any(|(_, panel)| *panel));
         assert!(plugins.runtimes.is_empty());
         assert!(plugins.command_entries().is_empty());
+    }
+
+    #[test]
+    fn protocol_runtime_reload_rereads_entry_and_rebinds_manifest_keymaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("main.js");
+        std::fs::write(
+            &entry,
+            r#"helix.register_command("ping", () => helix.echo("v1"));"#,
+        )
+        .unwrap();
+        let mut runtime = ProtocolPluginRuntime::start_with_runtime(
+            descriptor("reload-demo"),
+            json!({
+                "script": r#"helix.register_command("ping", () => helix.echo("v1"));"#,
+                "entry": entry.to_string_lossy(),
+            }),
+            RuntimeKind::InProcess,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        runtime.set_manifest_keymaps(vec![helix_js::KeymapContribution {
+            mode: "normal".into(),
+            key: "space r".into(),
+            command: "ping".into(),
+        }]);
+        let mut plugins = ProtocolPlugins::default();
+        plugins.runtimes.push(runtime);
+        let first = plugins.runtimes[0]
+            .command("ping", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(first["messages"], json!(["v1"]));
+
+        std::fs::write(
+            &entry,
+            r#"helix.register_command("ping", () => helix.echo("v2"));"#,
+        )
+        .unwrap();
+        let (surfaces, keymaps) = plugins
+            .reload_runtime("reload-demo", Duration::from_secs(5))
+            .unwrap()
+            .expect("runtime existed");
+        assert!(surfaces.is_empty());
+        assert!(keymaps.iter().any(|request| matches!(
+            request,
+            helix_js::UiRequest::MapKey(map)
+                if map.mode == "normal" && map.key == "space r" && map.command == "ping"
+        )));
+        let second = plugins.runtimes[0]
+            .command("ping", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(second["messages"], json!(["v2"]));
+        assert!(plugins
+            .reload_runtime("missing", Duration::from_secs(5))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

@@ -1582,6 +1582,7 @@ impl Application {
                 std::time::Duration::from_secs(5),
             ) {
                 Ok(mut runtime) => {
+                    runtime.set_manifest_keymaps(load.keymaps.clone());
                     let mut keymap_reqs = crate::plugin_protocol::manifest_keymap_requests(
                         &load.name,
                         &load.keymaps,

@@ -7106,6 +7106,54 @@ fn reload_plugin_one(
     let Some(st) = host_state.as_deref() else {
         return Err(anyhow!("plugin-reload: 需要 JS 宿主"));
     };
+    let has_protocol_runtime = crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+        plugins
+            .runtimes
+            .iter()
+            .any(|runtime| runtime.name() == name)
+    });
+    if has_protocol_runtime {
+        helix_js::unload_plugin(st, name);
+        let reloaded = crate::plugin_protocol::with_protocol_plugins(editor, |plugins| {
+            plugins.reload_runtime(name, std::time::Duration::from_secs(5))
+        })
+        .map_err(|error| {
+            anyhow!(
+                "plugin-reload '{name}': {:?}: {}",
+                error.code,
+                error.message
+            )
+        })?;
+        if let Some((surfaces, keymaps)) = reloaded {
+            for (id, panel) in surfaces {
+                let request = if panel {
+                    helix_js::UiRequest::ClosePanel(helix_js::ClosePanelReq { id })
+                } else {
+                    helix_js::UiRequest::ClosePopup(helix_js::ClosePopupReq { id })
+                };
+                helix_js::push_ui_request_in(st, request);
+            }
+            for request in keymaps {
+                helix_js::push_ui_request_in(st, request);
+            }
+            let msgs = take_messages_for(js.as_deref());
+            if helix_js::take_theme_dirty_in(st) {
+                let overrides = helix_js::theme_overrides_in(st);
+                apply_theme_overrides(editor, Some(&overrides));
+            }
+            let cfg_errors = helix_js::refresh_plugin_configs_in(st);
+            let reqs = take_ui_requests_for(js.as_deref());
+            apply_ui_requests(js, reqs)?;
+            crate::reload::ReloadReport::plugins(
+                format!("plugin '{name}' reloaded"),
+                msgs,
+                Vec::new(),
+                cfg_errors,
+            )
+            .apply_to_editor(editor, "plugin-reload");
+            return Ok(());
+        }
+    }
     let reloaded = helix_js::reload_one(st, name);
     match reloaded {
         Ok(()) => {
@@ -7509,6 +7557,7 @@ fn plugin_load(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
                 std::time::Duration::from_secs(5),
             )
             .map_err(|e| anyhow!("plugin-load: isolated host failed: {}", e.message))?;
+            runtime.set_manifest_keymaps(load.keymaps.clone());
             let mut keymap_reqs = crate::plugin_protocol::manifest_keymap_requests(
                 &name,
                 &load.keymaps,
