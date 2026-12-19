@@ -3008,7 +3008,7 @@ pub fn dap_breakpoints_json(editor: &Editor) -> String {
 /// 当前文档上下文：`(workspace, language)`。没有文档/焦点时 `None`（快照退化成空列表）。
 /// 当前缓冲的文件路径（检测项目类型用）。
 fn current_doc_file(editor: &Editor) -> Option<PathBuf> {
-    let view = editor.tree.try_get(editor.tree.focus)?;
+    let view = editor.views.try_get(editor.views.focus)?;
     editor
         .documents
         .get(&view.doc)
@@ -3016,7 +3016,7 @@ fn current_doc_file(editor: &Editor) -> Option<PathBuf> {
 }
 
 fn doc_ctx(editor: &Editor) -> Option<(PathBuf, Option<String>)> {
-    let view = editor.tree.try_get(editor.tree.focus)?;
+    let view = editor.views.try_get(editor.views.focus)?;
     let doc = editor.documents.get(&view.doc)?;
     Some((
         doc.workspace_root().to_path_buf(),
@@ -3062,7 +3062,7 @@ fn load_launch_configs_inner(
         return (Vec::new(), Vec::new());
     };
     let language = if all_languages { None } else { language };
-    let Some(view) = editor.tree.try_get(editor.tree.focus) else {
+    let Some(view) = editor.views.try_get(editor.views.focus) else {
         return (Vec::new(), Vec::new());
     };
     let Some(doc) = editor.documents.get(&view.doc) else {
@@ -3180,7 +3180,7 @@ fn debugger_for(
 ) -> Option<helix_core::syntax::config::DebugAdapterConfig> {
     let current = editor
         .documents
-        .get(&editor.tree.try_get(editor.tree.focus)?.doc)
+        .get(&editor.views.try_get(editor.views.focus)?.doc)
         .and_then(|d| d.language_config())
         .and_then(|c| c.debugger.clone());
     let Some(want) = adapter else {
@@ -3227,8 +3227,8 @@ pub fn dap_configs_json(editor: &Editor) -> String {
         .documents
         .get(
             &editor
-                .tree
-                .try_get(editor.tree.focus)
+                .views
+                .try_get(editor.views.focus)
                 .map(|v| v.doc)
                 .unwrap_or_default(),
         )

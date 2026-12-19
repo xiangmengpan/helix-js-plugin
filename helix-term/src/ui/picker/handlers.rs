@@ -54,28 +54,24 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> AsyncHook
         };
 
         job::dispatch_blocking(move |editor, compositor, mut _js| {
-            let Some(Overlay {
-                content: picker, ..
-            }) = compositor.find::<Overlay<Picker<T, D>>>()
-            else {
-                return;
-            };
-
-            let Some(doc) = picker.preview_cache_document_mut(&path) else {
-                return;
-            };
-
-            if doc.syntax().is_some() {
-                return;
-            }
-
-            let Some(language) = doc.language_config().map(|config| config.language()) else {
+            let Some((text, language)) = compositor.with_find_mut::<Overlay<Picker<T, D>>, _>(
+                |Overlay {
+                     content: picker, ..
+                 }| {
+                    let Some(doc) = picker.preview_cache_document_mut(&path) else {
+                        return None;
+                    };
+                    if doc.syntax().is_some() {
+                        return None;
+                    }
+                    let language = doc.language_config().map(|config| config.language())?;
+                    Some((doc.text().clone(), language))
+                },
+            ) else {
                 return;
             };
 
             let loader = editor.syn_loader.load();
-            let text = doc.text().clone();
-            drop(doc);
 
             tokio::task::spawn_blocking(move || {
                 let syntax = match helix_core::Syntax::new(text.slice(..), language, &loader) {
@@ -87,23 +83,25 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> AsyncHook
                 };
 
                 job::dispatch_blocking(move |editor, compositor, mut _js| {
-                    let Some(Overlay {
-                        content: picker, ..
-                    }) = compositor.find::<Overlay<Picker<T, D>>>()
-                    else {
-                        log::info!("picker closed before syntax highlighting finished");
-                        return;
-                    };
-                    let Some(mut doc) = picker.preview_cache_document_mut(&path) else {
-                        return;
-                    };
-                    let diagnostics = helix_view::Editor::doc_diagnostics(
-                        &editor.language_servers,
-                        &editor.diagnostics,
-                        doc,
+                    let found = compositor.with_find_mut::<Overlay<Picker<T, D>>, _>(
+                        |Overlay {
+                             content: picker, ..
+                         }| {
+                            let Some(mut doc) = picker.preview_cache_document_mut(&path) else {
+                                return;
+                            };
+                            let diagnostics = helix_view::Editor::doc_diagnostics(
+                                &editor.language_servers,
+                                &editor.diagnostics,
+                                doc,
+                            );
+                            doc.replace_diagnostics(diagnostics, &[], None);
+                            doc.syntax = Some(syntax);
+                        },
                     );
-                    doc.replace_diagnostics(diagnostics, &[], None);
-                    doc.syntax = Some(syntax);
+                    if found.is_none() {
+                        log::info!("picker closed before syntax highlighting finished");
+                    }
                 });
             });
         });
@@ -165,24 +163,25 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> AsyncHook for DynamicQu
         let callback = self.callback.clone();
 
         job::dispatch_blocking(move |editor, compositor, mut _js| {
-            let Some(Overlay {
-                content: picker, ..
-            }) = compositor.find::<Overlay<Picker<T, D>>>()
-            else {
-                return;
-            };
-            // Increment the version number to cancel any ongoing requests.
-            picker.version.fetch_add(1, atomic::Ordering::Relaxed);
-            picker.matcher.restart(false);
-            let injector = picker.injector();
-            let get_options = (callback)(&query, editor, picker.editor_data.clone(), &injector);
-            tokio::spawn(async move {
-                if let Err(err) = get_options.await {
-                    log::info!("Dynamic request failed: {err}");
-                }
-                // NOTE: the Drop implementation of Injector will request a redraw when the
-                // injector falls out of scope here, clearing the "running" indicator.
-            });
+            compositor.with_find_mut::<Overlay<Picker<T, D>>, _>(
+                |Overlay {
+                     content: picker, ..
+                 }| {
+                    // Increment the version number to cancel any ongoing requests.
+                    picker.version.fetch_add(1, atomic::Ordering::Relaxed);
+                    picker.matcher.restart(false);
+                    let injector = picker.injector();
+                    let get_options =
+                        (callback)(&query, editor, picker.editor_data.clone(), &injector);
+                    tokio::spawn(async move {
+                        if let Err(err) = get_options.await {
+                            log::info!("Dynamic request failed: {err}");
+                        }
+                        // NOTE: the Drop implementation of Injector will request a redraw when the
+                        // injector falls out of scope here, clearing the "running" indicator.
+                    });
+                },
+            );
         })
     }
 }

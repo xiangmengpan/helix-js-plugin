@@ -46,7 +46,11 @@ pub fn persist_current(editor: &Editor) {
     if !editor.config().fold_persist {
         return;
     }
-    let Some(doc_id) = editor.tree.try_get(editor.tree.focus).map(|view| view.doc) else {
+    let Some(doc_id) = editor
+        .views
+        .try_get(editor.views.focus)
+        .map(|view| view.doc)
+    else {
         return;
     };
     persist(editor, doc_id);

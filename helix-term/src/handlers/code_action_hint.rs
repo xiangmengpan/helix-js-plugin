@@ -146,8 +146,8 @@ pub(super) fn register_hooks(handlers: &Handlers) {
         if !event.editor.config().code_action_hint() {
             return Ok(());
         }
-        let view_id = event.editor.tree.focus;
-        if event.editor.tree.try_get(view_id).is_none() {
+        let view_id = event.editor.views.focus;
+        if event.editor.views.try_get(view_id).is_none() {
             return Ok(());
         }
         send_blocking(
@@ -166,7 +166,7 @@ pub(super) fn register_hooks(handlers: &Handlers) {
             let doc_id = event.doc;
             let views: Vec<_> = event
                 .editor
-                .tree
+                .views
                 .views()
                 .map(|(view, _)| (view.id, view.doc))
                 .collect();
@@ -209,8 +209,8 @@ pub(super) fn register_hooks(handlers: &Handlers) {
         if !event.editor.config().code_action_hint() {
             return Ok(());
         }
-        let view_id = event.editor.tree.focus;
-        let Some(view) = event.editor.tree.try_get(view_id) else {
+        let view_id = event.editor.views.focus;
+        let Some(view) = event.editor.views.try_get(view_id) else {
             return Ok(());
         };
         let doc_id = view.doc;
@@ -238,8 +238,8 @@ pub(super) fn register_hooks(handlers: &Handlers) {
         // When code action hints are turned on, request them immediately
         // for the focused view instead of waiting for the next selection change.
         if !event.old.code_action_hint() && event.new.code_action_hint() {
-            let view_id = event.editor.tree.focus;
-            let Some(view) = event.editor.tree.try_get(view_id) else {
+            let view_id = event.editor.views.focus;
+            let Some(view) = event.editor.views.try_get(view_id) else {
                 return Ok(());
             };
 

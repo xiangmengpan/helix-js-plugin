@@ -62,14 +62,16 @@ pub(crate) fn handle_open_terminal(
                 .with_owner(owner)
                 .with_host_state(host_state)
                 .with_session_cache(editor);
-            let Some(panel) = compositor.find_panel_mut(panel_id) else {
+            let attached = compositor.with_panel_mut(panel_id, |panel| {
+                panel.attach_terminal(terminal, top);
+            });
+            if attached.is_none() {
                 // panel 已关/被替换：terminal 在这里 drop，Drop 会 kill pty，不留孤儿。
                 editor.set_error(format!(
                     "open_terminal: panel {panel_id} not found; terminal closed"
                 ));
                 return;
-            };
-            panel.attach_terminal(terminal, top);
+            }
         });
         return Ok(());
     }
@@ -107,9 +109,9 @@ pub(crate) fn handle_term_show(
     TermShowReq { view_id, visible }: TermShowReq,
 ) -> anyhow::Result<()> {
     job::dispatch_blocking(move |_editor, compositor, _js| {
-        if let Some(panel) = compositor.find_panel_with_terminal_mut(view_id) {
+        compositor.with_panel_with_terminal_mut(view_id, |panel| {
             panel.show_terminal(view_id, visible);
-        }
+        });
     });
     Ok(())
 }
@@ -119,8 +121,10 @@ pub(crate) fn handle_term_mode(TermModeReq { view_id, mode }: TermModeReq) -> an
         bail!("set_terminal_mode: unknown mode '{mode}'");
     };
     job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        if let Some(term) = compositor.find_terminal_mut(view_id) {
-            term.set_mode(tm);
+        if compositor
+            .with_terminal_mut(view_id, |term| term.set_mode(tm))
+            .is_some()
+        {
             // Floating：叶子浮动到视口中央浮窗（最上层）；其他模式取消浮动
             let leaf_id = compositor
                 .layout_tree()
@@ -141,9 +145,11 @@ pub(crate) fn handle_term_mode(TermModeReq { view_id, mode }: TermModeReq) -> an
 pub(crate) fn handle_term_close(TermCloseReq { view_id }: TermCloseReq) -> anyhow::Result<()> {
     job::dispatch_blocking(move |_editor, compositor, mut _js| {
         // 嵌入终端没有独立 layout leaf：从 panel 摘掉，Drop 回收 pty。
-        if let Some(panel) = compositor.find_panel_with_terminal_mut(view_id) {
+        if let Some(detached) =
+            compositor.with_panel_with_terminal_mut(view_id, |panel| panel.detach_terminal(view_id))
+        {
             // 显式 drop：先回收 pty，再做布局缓存同步。
-            drop(panel.detach_terminal(view_id));
+            drop(detached);
             compositor.set_layout_change_kind("close");
             compositor.sync_layout_cache(_js);
             return;
@@ -165,16 +171,14 @@ pub(crate) fn handle_term_close(TermCloseReq { view_id }: TermCloseReq) -> anyho
 
 pub(crate) fn handle_term_clear(TermClearReq { view_id }: TermClearReq) -> anyhow::Result<()> {
     job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        if let Some(term) = compositor.find_terminal_mut(view_id) {
-            term.clear();
-        }
+        compositor.with_terminal_mut(view_id, |term| term.clear());
     });
     Ok(())
 }
 
 pub(crate) fn handle_term_save(TermSaveReq { view_id, path }: TermSaveReq) -> anyhow::Result<()> {
     job::dispatch_blocking(move |editor, compositor, mut _js| {
-        let Some(term) = compositor.find_terminal_mut(view_id) else {
+        let Some(text) = compositor.with_terminal_mut(view_id, |term| term.full_text()) else {
             editor.set_error(format!("term_save: no terminal with view_id {view_id}"));
             return;
         };
@@ -193,7 +197,7 @@ pub(crate) fn handle_term_save(TermSaveReq { view_id, path }: TermSaveReq) -> an
         if let Some(parent) = std::path::Path::new(&path).parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        match std::fs::write(&path, term.full_text()) {
+        match std::fs::write(&path, text) {
             Ok(()) => editor.set_status(format!("终端已保存到 {path}")),
             Err(e) => editor.set_error(format!("term_save: {e}")),
         }
@@ -205,9 +209,7 @@ pub(crate) fn handle_term_resize(
     TermResizeReq { view_id, size }: TermResizeReq,
 ) -> anyhow::Result<()> {
     job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        if let Some(term) = compositor.find_terminal_mut(view_id) {
-            term.set_size(size);
-        }
+        compositor.with_terminal_mut(view_id, |term| term.set_size(size));
     });
     Ok(())
 }
@@ -221,11 +223,9 @@ pub(crate) fn handle_term_feed(TermFeedReq { view_id, chunk }: TermFeedReq) -> a
     // 这不是"还没做",是这条边界的存在理由。
     job::dispatch_blocking(move |_editor, compositor, js| {
         let hidden = compositor
-            .find_panel_with_terminal_mut(view_id)
-            .is_some_and(|panel| !panel.terminal_visible_for(view_id));
-        if let Some(terminal) = compositor.find_terminal_mut(view_id) {
-            terminal.feed(&chunk);
-        }
+            .with_panel_with_terminal_mut(view_id, |panel| !panel.terminal_visible_for(view_id))
+            .unwrap_or(false);
+        compositor.with_terminal_mut(view_id, |terminal| terminal.feed(&chunk));
         // 隐藏的嵌入终端有输出 ⇒ 可能有 prompt/报错在等用户；通知 dapui 切回。
         // 普通终端叶子/已可见终端不发，避免事件噪声。
         if hidden {

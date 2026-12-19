@@ -10,8 +10,8 @@ use crate::{
     info::Info,
     input::KeyEvent,
     register::Registers,
+    session::SessionViews,
     theme::{self, Theme},
-    tree::Tree,
     Document, DocumentId, View, ViewId,
 };
 use helix_event::dispatch;
@@ -1487,7 +1487,7 @@ pub struct Editor {
     pub server_status_doc: Option<DocumentId>,
     /// `:server sync` 的对齐报告 buffer，同样复用。
     pub server_sync_doc: Option<DocumentId>,
-    pub tree: Tree,
+    pub views: SessionViews,
     pub next_document_id: DocumentId,
     /// 打开着的文档。**容器序 = bufferline 顺序**（新文档追加到末尾），
     /// 所以 `:buffer-move-left/right` 只需重排这个 map（`move_document_to`）——
@@ -1685,7 +1685,7 @@ impl Editor {
             server_log_doc: None,
             server_status_doc: None,
             server_sync_doc: None,
-            tree: Tree::new(),
+            views: SessionViews::new(),
             next_document_id: DocumentId::default(),
             documents: IndexMap::new(),
             saves: HashMap::new(),
@@ -2238,7 +2238,7 @@ impl Editor {
             }
         }
 
-        for (view, _) in self.tree.views_mut() {
+        for (view, _) in self.views.views_mut() {
             let doc = doc_mut!(self, &view.doc);
             view.sync_changes(doc);
             view.gutters = config.gutters.clone();
@@ -2253,7 +2253,7 @@ impl Editor {
 
     fn replace_document_in_view(&mut self, current_view: ViewId, doc_id: DocumentId) {
         let scrolloff = self.config().scrolloff;
-        let view = self.tree.get_mut(current_view);
+        let view = self.views.get_mut(current_view);
 
         view.doc = doc_id;
         let doc = doc_mut!(self, &doc_id);
@@ -2282,7 +2282,7 @@ impl Editor {
                 let (view, doc) = current_ref!(self);
                 // If the current view is an empty scratch buffer and is not displayed in any other views, delete it.
                 // Boolean value is determined before the call to `view_mut` because the operation requires a borrow
-                // of `self.tree`, which is mutably borrowed when `view_mut` is called.
+                // of `self.views`, which is mutably borrowed when `view_mut` is called.
                 let remove_empty_scratch = !doc.is_modified()
                     // If the buffer has no path and is not modified, it is an empty scratch buffer.
                     && doc.path().is_none()
@@ -2290,7 +2290,7 @@ impl Editor {
                     && id != doc.id
                     // Ensure the buffer is not displayed in any other splits.
                     && !self
-                        .tree
+                        .views
                         .traverse()
                         .any(|(_, v)| v.doc == doc.id && v.id != view.id);
 
@@ -2308,7 +2308,7 @@ impl Editor {
                     self.documents.shift_remove(&id);
 
                     // Remove the scratch buffer from any jumplists
-                    for (view, _) in self.tree.views_mut() {
+                    for (view, _) in self.views.views_mut() {
                         view.remove_document(&id);
                     }
                 } else {
@@ -2342,15 +2342,15 @@ impl Editor {
                 return;
             }
             Action::HorizontalSplit | Action::VerticalSplit => {
-                let focus_lost = self.tree.try_get(self.tree.focus).map(|view| view.doc);
+                let focus_lost = self.views.try_get(self.views.focus).map(|view| view.doc);
                 // copy the current view, unless there is no view yet
                 let view = self
-                    .tree
-                    .try_get(self.tree.focus)
+                    .views
+                    .try_get(self.views.focus)
                     .filter(|v| id == v.doc) // Different Document
                     .cloned()
                     .unwrap_or_else(|| View::new(id, self.config().gutters.clone()));
-                let view_id = self.tree.split(
+                let view_id = self.views.split(
                     view,
                     match action {
                         Action::HorizontalSplit => Layout::Horizontal,
@@ -2507,7 +2507,7 @@ impl Editor {
         for doc in self.documents_mut() {
             doc.remove_view(id);
         }
-        self.tree.remove(id);
+        self.views.remove(id);
         self._refresh();
     }
 
@@ -2558,7 +2558,7 @@ impl Editor {
         }
 
         let actions: Vec<Action> = self
-            .tree
+            .views
             .views_mut()
             .filter_map(|(view, _focus)| {
                 view.remove_document(&doc_id);
@@ -2593,7 +2593,7 @@ impl Editor {
         // If the document we removed was visible in all views, we will have no more views. We don't
         // want to close the editor just for a simple buffer close, so we need to create a new view
         // containing either an existing document, or a brand new document.
-        if self.tree.views().next().is_none() {
+        if self.views.views().next().is_none() {
             let doc_id = self
                 .documents
                 .iter()
@@ -2606,7 +2606,7 @@ impl Editor {
                     ))
                 });
             let view = View::new(doc_id, self.config().gutters.clone());
-            let view_id = self.tree.insert(view);
+            let view_id = self.views.insert(view);
             let doc = doc_mut!(self, &doc_id);
             doc.ensure_view_init(view_id);
             doc.mark_as_focused();
@@ -2657,7 +2657,7 @@ impl Editor {
     }
 
     pub fn focus(&mut self, view_id: ViewId) {
-        if self.tree.focus == view_id {
+        if self.views.focus == view_id {
             return;
         }
 
@@ -2667,15 +2667,15 @@ impl Editor {
         doc.append_changes_to_history(view);
         self.ensure_cursor_in_view(view_id);
         // Update jumplist selections with new document changes.
-        for (view, _focused) in self.tree.views_mut() {
+        for (view, _focused) in self.views.views_mut() {
             let doc = doc_mut!(self, &view.doc);
             view.sync_changes(doc);
         }
 
-        let prev_id = std::mem::replace(&mut self.tree.focus, view_id);
+        let prev_id = std::mem::replace(&mut self.views.focus, view_id);
         doc_mut!(self).mark_as_focused();
 
-        let focus_lost = self.tree.get(prev_id).doc;
+        let focus_lost = self.views.get(prev_id).doc;
         dispatch(DocumentFocusLost {
             editor: self,
             doc: focus_lost,
@@ -2683,20 +2683,20 @@ impl Editor {
     }
 
     pub fn focus_next(&mut self) {
-        self.focus(self.tree.next());
+        self.focus(self.views.next());
     }
 
     pub fn focus_prev(&mut self) {
-        self.focus(self.tree.prev());
+        self.focus(self.views.prev());
     }
 
     pub fn should_close(&self) -> bool {
-        self.tree.is_empty()
+        self.views.is_empty()
     }
 
     pub fn ensure_cursor_in_view(&mut self, id: ViewId) {
         let config = self.config();
-        let view = self.tree.get(id);
+        let view = self.views.get(id);
         let doc = doc_mut!(self, &view.doc);
         view.ensure_cursor_in_view(doc, config.scrolloff)
     }
@@ -2712,7 +2712,7 @@ impl Editor {
     /// 返回是否改动过（调用方多为渲染前的一次对账，幂等）。
     pub fn apply_fold_jump(&mut self, view_id: ViewId) -> bool {
         let jump = self.config().fold_jump;
-        let view = self.tree.get(view_id);
+        let view = self.views.get(view_id);
         let doc_id = view.doc;
         let Some(doc) = self.documents.get_mut(&doc_id) else {
             return false;
@@ -3036,7 +3036,7 @@ impl Editor {
             current_view.id
         } else if let Some(view_id) = doc.selections().keys().next() {
             let view_id = *view_id;
-            let view = self.tree.get_mut(view_id);
+            let view = self.views.get_mut(view_id);
             view.sync_changes(doc);
             view_id
         } else {

@@ -58,8 +58,10 @@ impl SignatureHelp {
         self.lsp_signature
     }
 
-    pub fn visible_popup(compositor: &mut Compositor) -> Option<&mut Popup<Self>> {
-        compositor.find_id::<Popup<Self>>(Self::ID)
+    pub fn has_visible_popup(compositor: &mut Compositor) -> bool {
+        compositor
+            .with_layer_id_mut::<Popup<Self>, _>(Self::ID, |_| ())
+            .is_some()
     }
 
     fn signature_index(&self) -> String {

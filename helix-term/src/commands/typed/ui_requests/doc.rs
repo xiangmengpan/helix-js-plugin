@@ -6,7 +6,7 @@
 use super::*;
 
 pub(crate) fn handle_quit() -> anyhow::Result<()> {
-    // ⚠️ 2026-10-10 事故:此处曾用 `editor.close(editor.tree.focus)` ✗
+    // ⚠️ 2026-10-10 事故:此处曾用 `editor.close(editor.views.focus)` ✗
     // 结果在**关闭最后一个视图**时崩溃:
     //   helix-view/src/tree.rs:323 `try_get(index).unwrap()` on None ✓
     // 根因:手动关视图**绕开了 helix 自己维护焦点的逻辑** ⇒ 视图 id 悬空 ✓
@@ -18,7 +18,7 @@ pub(crate) fn handle_quit() -> anyhow::Result<()> {
     // ⇒ 焦点悬空 ⇒ tree.rs:323 `try_get().unwrap()` panic ✓
     job::dispatch_blocking(move |editor, _compositor, mut _js| {
         // ① 最后一个视图且**有未保存** ⇒ 先提示,不硬关 ✓(与 :quit 同 ✓)
-        if editor.tree.views().count() == 1 {
+        if editor.views.views().count() == 1 {
             if let Err(e) = buffers_remaining_impl(editor) {
                 editor.set_error(format!("quit: {e}"));
                 return;

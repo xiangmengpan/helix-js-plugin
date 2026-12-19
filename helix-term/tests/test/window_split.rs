@@ -154,9 +154,9 @@ async fn orphan_views_adopted_into_leaves() -> anyhow::Result<()> {
     // 造一个"遗留"第二 view(直接 core tree.split,模拟旧模型/启动路径)
     {
         let e = &mut app.session.editor;
-        let doc_id = e.tree.get(e.tree.focus).doc;
+        let doc_id = e.views.get(e.views.focus).doc;
         let view = helix_view::view::View::new(doc_id, e.config().gutters.clone());
-        e.tree.split(view, helix_view::tree::Layout::Vertical);
+        e.views.split(view, helix_view::tree::Layout::Vertical);
     }
     // 此时 2 个未认领 view,但只有 1 叶(旧模型:双 view 渲染在编辑器叶内)
     let types = app.compositor.layout_tree().leaf_types();

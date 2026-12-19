@@ -52,8 +52,8 @@ async fn debug_session_enters_workspace_and_restores_view() -> anyhow::Result<()
     let original_doc = app
         .session
         .editor
-        .tree
-        .get(app.session.editor.tree.focus)
+        .views
+        .get(app.session.editor.views.focus)
         .doc;
 
     // 先造一个分屏：进入调试后它应被暂时隐藏，结束时原样回来。
@@ -77,8 +77,8 @@ async fn debug_session_enters_workspace_and_restores_view() -> anyhow::Result<()
     assert_eq!(
         app.session
             .editor
-            .tree
-            .get(app.session.editor.tree.focus)
+            .views
+            .get(app.session.editor.views.focus)
             .doc,
         debug_doc,
         "调试期间主编辑器显示调试源码"
@@ -132,7 +132,7 @@ fn canonical_doc(app: &mut Application) -> helix_view::DocumentId {
     let claimed = app.compositor.layout_tree().claimed_view_ids();
     app.session
         .editor
-        .tree
+        .views
         .views()
         .find(|(view, _)| !claimed.contains(&view.id))
         .map(|(view, _)| view.doc)
@@ -212,8 +212,8 @@ async fn switching_back_prunes_stale_debug_buffer_leaf() -> anyhow::Result<()> {
     assert!(
         app.session
             .editor
-            .tree
-            .contains(app.session.editor.tree.focus),
+            .views
+            .contains(app.session.editor.views.focus),
         "focus 不能指向已删除的 view"
     );
 

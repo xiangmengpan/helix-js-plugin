@@ -53,8 +53,8 @@ fn current(app: &Application) -> String {
     let doc_id = app
         .session
         .editor
-        .tree
-        .get(app.session.editor.tree.focus)
+        .views
+        .get(app.session.editor.views.focus)
         .doc;
     app.session
         .editor

@@ -527,8 +527,8 @@ impl MarkdownPreviewPanel {
 impl Component for MarkdownPreviewPanel {
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
         let (doc_id, version, byte, title, theme_name) = {
-            let view_id = cx.editor.tree.focus;
-            let Some(view) = cx.editor.tree.try_get(view_id) else {
+            let view_id = cx.editor.views.focus;
+            let Some(view) = cx.editor.views.try_get(view_id) else {
                 return self.render_placeholder(area, surface, cx.editor);
             };
             let doc_id = view.doc;

@@ -279,7 +279,7 @@ fn quit(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow
     }
 
     // last view and we have unsaved changes
-    if cx.editor.tree.views().count() == 1 {
+    if cx.editor.views.views().count() == 1 {
         buffers_remaining_impl(cx.editor)?
     }
 
@@ -481,7 +481,7 @@ fn force_buffer_close(
 fn buffer_gather_others_impl(editor: &mut Editor, skip_visible: bool) -> Vec<DocumentId> {
     if skip_visible {
         let visible_document_ids = editor
-            .tree
+            .views
             .views()
             .map(|view| &view.0.doc)
             .collect::<HashSet<_>>();
@@ -1546,7 +1546,7 @@ fn quit_all_impl(cx: &mut compositor::Context, force: bool) -> anyhow::Result<()
     }
 
     // close all views
-    let views: Vec<_> = cx.editor.tree.views().map(|(view, _)| view.id).collect();
+    let views: Vec<_> = cx.editor.views.views().map(|(view, _)| view.id).collect();
     for view_id in views {
         cx.editor.close(view_id);
     }
@@ -4535,8 +4535,8 @@ fn markdown_preview_pane(
                 compositor.remove_type::<ui::MarkdownPreviewPanel>(js);
                 return;
             }
-            let view_id = editor.tree.focus;
-            if editor.tree.try_get(view_id).is_none() {
+            let view_id = editor.views.focus;
+            if editor.views.try_get(view_id).is_none() {
                 return;
             }
             let panel = ui::MarkdownPreviewPanel::new();
@@ -7785,7 +7785,7 @@ fn toml_to_json(v: &toml::Value) -> serde_json::Value {
 /// 折叠快照（当前文档）：`[{start_line, end_line, hidden_lines}]`，供 `helix.fold.list()`。
 /// 行号 0-based，`end_line` **不含**（与 `Folds::from_lines` 同一套语义）。
 pub fn serialize_folds(editor: &helix_view::Editor) -> String {
-    let Some(doc_id) = editor.tree.try_get(editor.tree.focus).map(|v| v.doc) else {
+    let Some(doc_id) = editor.views.try_get(editor.views.focus).map(|v| v.doc) else {
         return "[]".to_string();
     };
     let Some(doc) = editor.document(doc_id) else {
@@ -7838,8 +7838,8 @@ pub fn serialize_layout_folds(editor: &helix_view::Editor) -> String {
 
 pub fn serialize_buffers(editor: &helix_view::Editor) -> String {
     let current = editor
-        .tree
-        .try_get(editor.tree.focus)
+        .views
+        .try_get(editor.views.focus)
         .map(|v| v.doc)
         .unwrap_or_default();
     let buffers: Vec<_> = editor
@@ -7902,8 +7902,7 @@ pub fn serialize_windows(
         }
     }
 
-    let windows: Vec<_> = editor
-        .tree
+    let windows: Vec<_> = editor.views
         .views()
         .map(|(view, focused)| {
             let doc = editor.documents.get(&view.doc);
@@ -7943,8 +7942,8 @@ pub fn serialize_windows(
         .collect();
 
     let current = editor
-        .tree
-        .try_get(editor.tree.focus)
+        .views
+        .try_get(editor.views.focus)
         .map(|view| view.id.as_u64());
     serde_json::json!({ "current": current, "windows": windows }).to_string()
 }
@@ -7953,7 +7952,7 @@ pub fn serialize_windows(
 /// severity 映射 "error"/"warning"/"info"/"hint"(无显式 severity 时按 Warning)。
 /// 每帧由 application.render 写入 helix-js 缓存(diagnostics 读取)。
 pub fn serialize_diagnostics(editor: &helix_view::Editor) -> String {
-    let Some(doc_id) = editor.tree.try_get(editor.tree.focus).map(|v| v.doc) else {
+    let Some(doc_id) = editor.views.try_get(editor.views.focus).map(|v| v.doc) else {
         return "[]".to_string();
     };
     // 单一来源：逐文档版本在 handlers/diagnostics.rs —— `lsp-diagnostics` 事件用同一份形状

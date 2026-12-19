@@ -173,7 +173,7 @@ pub fn show_signature_help(
     let config = &editor.config();
 
     if !(config.lsp.auto_signature_help
-        || SignatureHelp::visible_popup(compositor).is_some()
+        || SignatureHelp::has_visible_popup(compositor)
         || invoked == SignatureHelpInvoked::Manual)
     {
         return;
@@ -238,28 +238,30 @@ pub fn show_signature_help(
         })
         .collect();
 
-    let old_popup = compositor.find_id::<Popup<SignatureHelp>>(SignatureHelp::ID);
     let lsp_signature = response.active_signature.map(|s| s as usize);
-
-    // take the new suggested lsp signature if changed
-    // otherwise take the old signature if possible
-    // otherwise the last one (in case there is less signatures than before)
-    let active_signature = old_popup
-        .as_ref()
-        .map(|popup| {
+    let old_popup =
+        compositor.with_layer_id_mut::<Popup<SignatureHelp>, _>(SignatureHelp::ID, |popup| {
+            // take the new suggested lsp signature if changed
+            // otherwise take the old signature if possible
+            // otherwise the last one (in case there is less signatures than before)
             let old_lsp_sig = popup.contents().lsp_signature();
             let old_sig = popup
                 .contents()
                 .active_signature()
                 .min(signatures.len() - 1);
 
-            if old_lsp_sig != lsp_signature {
+            let active_signature = if old_lsp_sig != lsp_signature {
                 lsp_signature.unwrap_or(old_sig)
             } else {
                 old_sig
-            }
-        })
+            };
+            (active_signature, popup.get_position())
+        });
+    let active_signature = old_popup
+        .as_ref()
+        .map(|(active_signature, _)| *active_signature)
         .unwrap_or(lsp_signature.unwrap_or_default());
+    let old_position = old_popup.and_then(|(_, position)| position);
 
     let contents = SignatureHelp::new(
         language.to_string(),
@@ -270,7 +272,7 @@ pub fn show_signature_help(
     );
 
     let mut popup = Popup::new(SignatureHelp::ID, contents)
-        .position(old_popup.and_then(|p| p.get_position()))
+        .position(old_position)
         .position_bias(Open::Above)
         .ignore_escape_key(true);
 

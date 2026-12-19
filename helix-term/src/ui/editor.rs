@@ -77,10 +77,10 @@ pub(crate) fn apply_pending_startup_center(
     if pending.is_none() {
         return;
     }
-    let Some(doc_id) = editor.tree.try_get(view_id).map(|view| view.doc) else {
+    let Some(doc_id) = editor.views.try_get(view_id).map(|view| view.doc) else {
         return;
     };
-    let view = editor.tree.get(view_id);
+    let view = editor.views.get(view_id);
     if let Some(doc) = editor.documents.get_mut(&doc_id) {
         helix_view::align_view(doc, view, helix_view::Align::Center);
     }
@@ -1404,7 +1404,7 @@ impl EditorView {
         } = *event;
 
         let pos_and_view = |editor: &Editor, row, column, ignore_virtual_text| {
-            editor.tree.views().find_map(|(view, _focus)| {
+            editor.views.views().find_map(|(view, _focus)| {
                 view.pos_at_screen_coords(
                     &editor.documents[&view.doc],
                     row,
@@ -1416,7 +1416,7 @@ impl EditorView {
         };
 
         let gutter_coords_and_view = |editor: &Editor, row, column| {
-            editor.tree.views().find_map(|(view, _focus)| {
+            editor.views.views().find_map(|(view, _focus)| {
                 view.gutter_coords_at_screen_coords(row, column)
                     .map(|coords| (coords, view.id))
             })
@@ -1496,7 +1496,7 @@ impl EditorView {
             }
 
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let current_view = cxt.editor.tree.focus;
+                let current_view = cxt.editor.views.focus;
 
                 let direction = match event.kind {
                     MouseEventKind::ScrollUp => Direction::Backward,
@@ -1505,14 +1505,14 @@ impl EditorView {
                 };
 
                 match pos_and_view(cxt.editor, row, column, false) {
-                    Some((_, view_id)) => cxt.editor.tree.focus = view_id,
+                    Some((_, view_id)) => cxt.editor.views.focus = view_id,
                     None => return EventResult::Ignored(None),
                 }
 
                 let offset = config.scroll_lines.unsigned_abs();
                 commands::scroll(cxt, offset, direction, false);
 
-                cxt.editor.tree.focus = current_view;
+                cxt.editor.views.focus = current_view;
                 cxt.editor.ensure_cursor_in_view(current_view);
 
                 EventResult::Consumed(None)
@@ -1898,21 +1898,21 @@ impl Component for EditorView {
         let scrolloff = config.scrolloff;
         let unclaimed: Vec<helix_view::ViewId> = cx
             .editor
-            .tree
+            .views
             .views()
             .filter(|(v, _)| !self.claimed_views.contains(&v.id))
             .map(|(v, _)| v.id)
             .collect();
         for vid in &unclaimed {
             let (doc_id, resized) = {
-                let view = cx.editor.tree.get_mut(*vid);
+                let view = cx.editor.views.get_mut(*vid);
                 let resized = view.area != editor_area;
                 view.area = editor_area;
                 (view.doc, resized)
             };
             if resized {
                 apply_pending_startup_center(cx.editor, *vid);
-                let view = cx.editor.tree.get(*vid);
+                let view = cx.editor.views.get(*vid);
                 if let Some(doc) = cx.editor.documents.get_mut(&doc_id) {
                     view.ensure_cursor_in_view(doc, scrolloff);
                 }
@@ -1930,10 +1930,10 @@ impl Component for EditorView {
 
         // 主编辑器叶子渲染的是一组未认领 view，自身没有固定 buffer：
         // 记下本帧实际代表的文本视图（优先聚焦 view，否则首个未认领 view）。
-        let focused_view = cx.editor.tree.focus;
+        let focused_view = cx.editor.views.focus;
         let mut last_view_id = None;
         for vid in unclaimed {
-            let view = cx.editor.tree.get(vid);
+            let view = cx.editor.views.get(vid);
             if last_view_id.is_none() || view.id == focused_view {
                 last_view_id = Some(view.id);
             }

@@ -289,24 +289,24 @@ async fn open_terminal_embed_attaches_to_panel_and_show_hides() -> anyhow::Resul
         .expect("status should be term:<id>")
         .parse()?;
     assert!(
-        app.compositor.find_terminal_mut(view_id).is_some(),
+        app.compositor.with_terminal_mut(view_id, |_| ()).is_some(),
         "打开后终端应挂在 panel 里"
     );
     let area = app.compositor.area();
     render_rows(&mut app, area);
     assert!(
-        app.compositor.find_terminal_mut(view_id).is_some(),
+        app.compositor.with_terminal_mut(view_id, |_| ()).is_some(),
         "渲染后终端仍在"
     );
 
     pump(&mut app, ":t-hide<ret>").await?;
     assert!(
-        app.compositor.find_terminal_mut(view_id).is_some(),
+        app.compositor.with_terminal_mut(view_id, |_| ()).is_some(),
         "隐藏不杀 pty；终端对象仍在 panel 里"
     );
     pump(&mut app, ":t-show<ret>").await?;
     assert!(
-        app.compositor.find_terminal_mut(view_id).is_some(),
+        app.compositor.with_terminal_mut(view_id, |_| ()).is_some(),
         "显示复用同一个终端"
     );
 

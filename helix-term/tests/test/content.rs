@@ -623,9 +623,9 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
         .layout_tree()
         .view_id_of(pane)
         .expect("pane2 应为 BufferLeaf");
-    assert_eq!(app.session.editor.tree.get(first_view).doc, doc_a);
+    assert_eq!(app.session.editor.views.get(first_view).doc, doc_a);
     assert_ne!(
-        app.session.editor.tree.get(view_b).doc,
+        app.session.editor.views.get(view_b).doc,
         doc_a,
         "目标 pane 应已切到 B"
     );
@@ -648,12 +648,12 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
     assert_eq!(first_view_after, first_view, "另一个 pane 的 View 不应变化");
     assert_ne!(first_view_after, view_a2, "两个 pane 必须是独立 View");
     assert_eq!(
-        app.session.editor.tree.get(first_view_after).doc,
-        app.session.editor.tree.get(view_a2).doc,
+        app.session.editor.views.get(first_view_after).doc,
+        app.session.editor.views.get(view_a2).doc,
         "两个 BufferLeaf 的 View 应指向同一个 Document"
     );
     assert_eq!(
-        app.session.editor.tree.get(view_a2).doc,
+        app.session.editor.views.get(view_a2).doc,
         doc_a,
         "目标 pane 应显示 A 的同一 Document"
     );
@@ -677,7 +677,7 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
         "重复 set_buffer 不应重建 View"
     );
     assert_eq!(
-        app.session.editor.tree.views().count(),
+        app.session.editor.views.views().count(),
         3,
         "主编辑器 + 两个 BufferLeaf，各一个 View（无悬空/重复 view）"
     );
@@ -686,7 +686,7 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
     pump(&mut app, "<esc><C-p>q").await?;
     assert_eq!(app.compositor.layout_tree().leaf_ids(), vec![0, first_leaf]);
     assert_eq!(
-        app.session.editor.tree.views().count(),
+        app.session.editor.views.views().count(),
         2,
         "关闭 pane 后不能留下悬空 View"
     );

@@ -23,7 +23,7 @@ fn find_document(editor: &Editor, id: u64) -> Option<helix_view::DocumentId> {
 
 fn find_view(editor: &Editor, id: u64) -> Option<ViewId> {
     editor
-        .tree
+        .views
         .views()
         .find(|(view, _)| view.id.as_u64() == id)
         .map(|(view, _)| view.id)
@@ -49,7 +49,7 @@ fn build_selection(text: &helix_core::Rope, selections: &[BufferSelection]) -> S
 }
 
 fn apply_selection(editor: &mut Editor, view_id: ViewId, selections: &[BufferSelection]) -> bool {
-    let Some(view) = editor.tree.try_get(view_id) else {
+    let Some(view) = editor.views.try_get(view_id) else {
         return false;
     };
     let doc_id = view.doc;
@@ -67,7 +67,7 @@ pub(crate) fn handle_object_op(req: helix_js::ObjectOpReq) -> anyhow::Result<()>
                 return;
             };
             let Some(view_id) = editor
-                .tree
+                .views
                 .views()
                 .find(|(view, _)| view.doc == doc_id)
                 .map(|(view, _)| view.id)

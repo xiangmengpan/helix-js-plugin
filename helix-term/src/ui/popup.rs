@@ -1318,6 +1318,17 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn session_layers_handle_is_attached_to_editor_session() {
+        let mut editor = test_editor(helix_view::editor::PopupBorderConfig::None);
+        let compositor = crate::compositor::Compositor::new(Rect::new(0, 0, 80, 24));
+        compositor.bind_session_layers(&mut editor);
+        assert!(
+            crate::session_layers::attached(&editor).ptr_eq(&compositor.session_layers()),
+            "editor session extension must hold the same overlay stack handle"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn auto_close_mouse_down_consumes_click() {
         let mut editor = test_editor(helix_view::editor::PopupBorderConfig::None);
         let viewport = Rect::new(0, 0, 120, 40);

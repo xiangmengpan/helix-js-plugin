@@ -425,6 +425,7 @@ fn overlay_meta(layer: &dyn Component) -> helix_view::scene::SceneOverlay {
         scope: layer.key_scope(),
         keep_pane_mode: layer.keep_pane_mode(),
         is_input_layer: layer.is_input_layer(),
+        is_bottom_ui: layer.is_bottom_ui(),
         esc: layer.esc_behavior(),
         tab: layer.tab_behavior(),
         frame: None,
@@ -433,8 +434,9 @@ fn overlay_meta(layer: &dyn Component) -> helix_view::scene::SceneOverlay {
 
 pub struct Compositor {
     /// 瞬态覆盖层（弹窗/菜单/提示）——不参与布局，渲染在主区域之上。
-    /// 组件句柄与 `SceneOverlay` 元数据由 session 层的 `OverlayStack` 统一持有。
-    layers: helix_view::scene::OverlayStack<Box<dyn Component>>,
+    /// 组件句柄与 `SceneOverlay` 元数据由 session 扩展槽持有，compositor
+    /// 只保留共享 handle 的克隆。
+    session_layers: crate::session_layers::SessionLayers,
     /// 主区域布局树：编辑器/终端/面板都是叶子（tmux 式二分树）
     main_tree: crate::ui::layout::LayoutTree,
     area: Rect,
@@ -519,7 +521,7 @@ impl Compositor {
     pub fn new(area: Rect) -> Self {
         Self {
             main_tree: Default::default(),
-            layers: Default::default(),
+            session_layers: Default::default(),
             area,
             render_area: area,
             last_picker: None,
@@ -542,6 +544,17 @@ impl Compositor {
         }
     }
 
+    /// 把本 compositor 的 overlay handle 挂到编辑器会话扩展槽。
+    pub(crate) fn bind_session_layers(&self, editor: &mut Editor) {
+        crate::session_layers::bind(editor, &self.session_layers);
+    }
+
+    /// 共享的 session overlay 层 handle（测试/会话挂接用）。
+    #[cfg(test)]
+    pub(crate) fn session_layers(&self) -> crate::session_layers::SessionLayers {
+        self.session_layers.clone()
+    }
+
     /// 当前平级模式(状态栏指示与集成测试用)
     pub fn pane_mode(&self) -> PaneMode {
         self.pane_mode
@@ -555,9 +568,11 @@ impl Compositor {
         self.area = area;
         self.render_area = area;
         self.pane_labels = None;
-        for entry in self.layers.iter_mut() {
-            entry.meta.frame = None;
-        }
+        self.session_layers.with_mut(|stack| {
+            for entry in stack.iter_mut() {
+                entry.meta.frame = None;
+            }
+        });
         self.invalidate_scene();
     }
 
@@ -569,15 +584,17 @@ impl Compositor {
     /// 事件/渲染入口按需刷新 overlay meta，同时保留最近渲染的 `frame` 几何。
     fn refresh_layer_metadata(&mut self) {
         let mut changed = false;
-        for entry in self.layers.iter_mut() {
-            let frame = entry.meta.frame;
-            let mut meta = overlay_meta(entry.component.as_ref());
-            meta.frame = frame;
-            if entry.meta != meta {
-                entry.meta = meta;
-                changed = true;
+        self.session_layers.with_mut(|stack| {
+            for entry in stack.iter_mut() {
+                let frame = entry.meta.frame;
+                let mut meta = overlay_meta(entry.component.as_ref());
+                meta.frame = frame;
+                if entry.meta != meta {
+                    entry.meta = meta;
+                    changed = true;
+                }
             }
-        }
+        });
         if changed {
             self.invalidate_scene();
         }
@@ -655,39 +672,55 @@ impl Compositor {
         // trigger required_size on init
         layer.required_size((size.width, size.height));
         let meta = overlay_meta(layer.as_ref());
-        self.layers.push(meta, layer);
+        self.session_layers
+            .with_mut(|stack| stack.push(meta, layer));
     }
 
     /// Replace a component that has the given `id` with the new layer and if
     /// no component is found, push the layer normally.
     pub fn replace_or_push<T: Component>(&mut self, id: &'static str, layer: T) {
         self.invalidate_scene();
-        if let Some(index) = self.layers.position_id(id) {
+        let mut layer = Some(layer);
+        let replaced = self.session_layers.with_mut(|stack| {
+            let Some(index) = stack.position_id(id).or_else(|| {
+                stack
+                    .iter()
+                    .position(|entry| entry.component.id() == Some(id))
+            }) else {
+                return false;
+            };
+            let layer = layer.take().expect("replacement layer present");
             let meta = overlay_meta(&layer);
-            self.layers.replace(index, meta, Box::new(layer));
-        } else if let Some(component) = self.find_id(id) {
-            *component = layer;
-        } else {
-            self.push(Box::new(layer))
+            stack.replace(index, meta, Box::new(layer));
+            true
+        });
+        if replaced {
+            return;
         }
+        let layer = layer.expect("replacement layer kept when not in overlay stack");
+        self.push(Box::new(layer))
     }
 
     pub fn pop(&mut self) -> Option<Box<dyn Component>> {
         self.invalidate_scene();
-        self.layers.pop().map(|entry| entry.component)
+        self.session_layers
+            .with_mut(|stack| stack.pop().map(|entry| entry.component))
     }
 
     pub fn remove(&mut self, id: &'static str) -> Option<Box<dyn Component>> {
         self.invalidate_scene();
-        let idx = self.layers.position_id(id)?;
-        Some(self.layers.remove(idx)?.component)
+        self.session_layers.with_mut(|stack| {
+            let idx = stack.position_id(id)?;
+            Some(stack.remove(idx)?.component)
+        })
     }
 
     pub fn remove_type<T: 'static>(&mut self, js: Option<&mut helix_js::host::JsHost>) {
         self.invalidate_scene();
         let type_name = std::any::type_name::<T>();
-        self.layers
-            .retain(|entry| entry.component.type_name() != type_name);
+        self.session_layers.with_mut(|stack| {
+            stack.retain(|entry| entry.component.type_name() != type_name);
+        });
         // 布局树里的同类组件（如终端叶子）也移除
         self.main_tree.remove_component_type::<T>();
         self.sync_layout_cache(js);
@@ -704,17 +737,19 @@ impl Compositor {
     pub fn close_popup_by_id(&mut self, id: u64) -> bool {
         self.invalidate_scene();
         use crate::ui::plugin_popup::PluginPopup;
-        let Some(pos) = self.layers.iter().position(|entry| {
-            entry
-                .component
-                .as_any()
-                .downcast_ref::<crate::ui::popup::Popup<PluginPopup>>()
-                .is_some_and(|p| p.contents().id() == id)
-        }) else {
-            return false;
-        };
-        self.layers.remove(pos);
-        true
+        self.session_layers.with_mut(|stack| {
+            let Some(pos) = stack.iter().position(|entry| {
+                entry
+                    .component
+                    .as_any()
+                    .downcast_ref::<crate::ui::popup::Popup<PluginPopup>>()
+                    .is_some_and(|p| p.contents().id() == id)
+            }) else {
+                return false;
+            };
+            stack.remove(pos);
+            true
+        })
     }
 
     pub fn close_panel_by_id(
@@ -796,6 +831,8 @@ impl Compositor {
         // 这样编辑器聚焦时 `n/c/p/r` 不会被调试层抢走。
         self.sync_debug_panel_focus(cx);
         self.refresh_layer_metadata();
+        // Overlay dispatch classification comes from the unified Scene snapshot.
+        let scene = self.cached_scene_query();
         // If it is a key event, a macro is being recorded, and a macro isn't being replayed,
         // push the key event to the recording.
         if let (Event::Key(key), Some((_, keys))) = (event, &mut cx.editor.macro_recording) {
@@ -840,7 +877,7 @@ impl Compositor {
             // 顶层提示层，提示层不消费时再回退给 pane_mode_key。
             use helix_view::input::{KeyCode, KeyModifiers};
             if self.pane_mode != PaneMode::Normal
-                && self.layers.iter().any(|entry| entry.meta.keep_pane_mode)
+                && scene.keep_pane_mode_active()
                 && (matches!(key.code, KeyCode::PageDown | KeyCode::PageUp)
                     || (key.modifiers.contains(KeyModifiers::CONTROL)
                         && matches!(key.code, KeyCode::Char('f' | 'b'))))
@@ -908,30 +945,37 @@ impl Compositor {
         // run out of layers (event bubbling), starting at the front layer and then moving to the
         // background.
         let area = self.render_area;
-        let bottom_ui = self.bottom_ui_active();
-        for entry in self.layers.iter_mut().rev() {
-            let layer_is_bottom = entry.component.is_bottom_ui();
-            let layer_area = Self::overlay_layer_area(area, bottom_ui, layer_is_bottom);
-            let frame = entry.meta.frame;
-            match entry
-                .component
-                .handle_event_overlay(event, layer_area, frame, cx)
-            {
-                EventResult::Consumed(Some(callback)) => {
-                    callbacks.push(callback);
-                    consumed = true;
-                    break;
-                }
-                EventResult::Consumed(None) => {
-                    consumed = true;
-                    break;
-                }
-                EventResult::Ignored(Some(callback)) => {
-                    callbacks.push(callback);
-                }
-                EventResult::Ignored(None) => {}
-            };
-        }
+        let bottom_ui = scene.bottom_ui_active();
+        let overlay_count = scene.overlays.len();
+        self.session_layers.with_mut(|stack| {
+            for idx in (0..overlay_count).rev() {
+                let Some(entry) = stack.get_mut(idx) else {
+                    continue;
+                };
+                let Some(meta) = scene.overlays.get(idx) else {
+                    continue;
+                };
+                let layer_area = Self::overlay_layer_area(area, bottom_ui, meta.is_bottom_ui);
+                match entry
+                    .component
+                    .handle_event_overlay(event, layer_area, meta.frame, cx)
+                {
+                    EventResult::Consumed(Some(callback)) => {
+                        callbacks.push(callback);
+                        consumed = true;
+                        break;
+                    }
+                    EventResult::Consumed(None) => {
+                        consumed = true;
+                        break;
+                    }
+                    EventResult::Ignored(Some(callback)) => {
+                        callbacks.push(callback);
+                    }
+                    EventResult::Ignored(None) => {}
+                };
+            }
+        });
 
         // 鼠标点击命中 → 换布局焦点（规格 §4.1：换焦点、保持当前模式）+ JS 视图层 component-event。
         // 放在 overlay 之后：顶层弹层消费的点击不再先改底层叶子焦点。
@@ -1066,13 +1110,6 @@ impl Compositor {
         false
     }
 
-    /// 底部 UI 层（命令/搜索 prompt、picker）：commandline 画在状态栏上一行
-    fn bottom_ui_active(&self) -> bool {
-        self.layers
-            .iter()
-            .any(|entry| entry.component.is_bottom_ui())
-    }
-
     fn overlay_layer_area(area: Rect, bottom_ui: bool, layer_is_bottom: bool) -> Rect {
         if bottom_ui && layer_is_bottom {
             area.clip_bottom(1)
@@ -1091,9 +1128,10 @@ impl Compositor {
         self.sync_debug_panel_focus(cx);
         self.refresh_layer_metadata();
         self.flush_layout_change(cx.js.as_deref_mut());
+        let scene = self.cached_scene_query();
         // commandline（prompt/picker）活跃时占状态栏上一行：树多让 1 行；
         // 状态栏永远在最底 1 行（commandline 关闭后自动恢复）
-        let bottom_ui = self.bottom_ui_active();
+        let bottom_ui = scene.bottom_ui_active();
         // 标签条（JS 视图,顶部 1 行；未注册回调 → 树占满）
         let tabbar = cx
             .session_state()
@@ -1130,15 +1168,21 @@ impl Compositor {
             .and_then(|component| component.as_buffer_like())
             .and_then(|buffer| buffer.view_id());
         // 瞬态覆盖层（弹窗/菜单/提示）栈序渲染在主区域之上；底部 UI 层缩一行。
-        for idx in 0..self.layers.len() {
-            let Some(entry) = self.layers.get_mut(idx) else {
-                continue;
-            };
-            let layer_is_bottom = entry.component.is_bottom_ui();
-            let layer_area = Self::overlay_layer_area(area, bottom_ui, layer_is_bottom);
-            let frame = entry.component.render_overlay(layer_area, surface, cx);
-            entry.meta.frame = frame;
-        }
+        let overlay_count = scene.overlays.len();
+        self.session_layers.with_mut(|stack| {
+            for idx in 0..overlay_count {
+                let Some(entry) = stack.get_mut(idx) else {
+                    continue;
+                };
+                let layer_is_bottom = scene
+                    .overlays
+                    .get(idx)
+                    .is_some_and(|meta| meta.is_bottom_ui);
+                let layer_area = Self::overlay_layer_area(area, bottom_ui, layer_is_bottom);
+                let frame = entry.component.render_overlay(layer_area, surface, cx);
+                entry.meta.frame = frame;
+            }
+        });
         // 首帧/窗口缩放后几何才可知 ⇒ 这里补一次 pane 快照(只在真的变过时写)
         // 放在 overlay 渲染之后，使缓存 Scene 同时包含最新 overlay 帧。
         if self.main_tree.take_rects_dirty() || editor_view_before != editor_view_after {
@@ -1269,9 +1313,9 @@ impl Compositor {
                 let path = self
                     .main_tree
                     .active_view_id()
-                    .filter(|vid| cx.editor.tree.contains(*vid))
+                    .filter(|vid| cx.editor.views.contains(*vid))
                     .and_then(|vid| {
-                        let doc = cx.editor.tree.get(vid).doc;
+                        let doc = cx.editor.views.get(vid).doc;
                         cx.editor
                             .document(doc)
                             .and_then(|d| d.path().map(|p| p.to_string_lossy().into_owned()))
@@ -1284,88 +1328,171 @@ impl Compositor {
     }
 
     pub fn cursor(&self, area: Rect, editor: &Editor) -> (Option<Position>, CursorKind) {
-        let bottom_ui = self.bottom_ui_active();
+        let scene = self.cached_scene_query();
+        let bottom_ui = scene.bottom_ui_active();
         let tabbar = crate::session_host::get(editor)
             .is_some_and(|st| helix_js::has_component_render_in(&st, TABBAR_ID));
         let tree_area = area
             .clip_top(if tabbar { 1 } else { 0 })
             .clip_bottom(if bottom_ui { 2 } else { 1 });
-        for entry in self.layers.iter().rev() {
-            // 底部 UI 层（commandline）光标与渲染同用缩一行的区域
-            let layer_area = if bottom_ui && entry.component.is_bottom_ui() {
-                area.clip_bottom(1)
-            } else {
-                area
-            };
-            if let (Some(pos), kind) = entry.component.cursor(layer_area, editor) {
-                return (Some(pos), kind);
+        let overlay_cursor = self.session_layers.with_ref(|stack| {
+            let len = scene.overlays.len();
+            for idx in (0..len).rev() {
+                let Some(entry) = stack.get(idx) else {
+                    continue;
+                };
+                let layer_is_bottom = scene
+                    .overlays
+                    .get(idx)
+                    .is_some_and(|meta| meta.is_bottom_ui);
+                // 底部 UI 层（commandline）光标与渲染同用缩一行的区域
+                let layer_area = if bottom_ui && layer_is_bottom {
+                    area.clip_bottom(1)
+                } else {
+                    area
+                };
+                let (pos, kind) = entry.component.cursor(layer_area, editor);
+                if pos.is_some() {
+                    return Some((pos, kind));
+                }
             }
+            None
+        });
+        if let Some((pos, kind)) = overlay_cursor {
+            return (pos, kind);
         }
         // 布局树活动叶子(编辑器 bar/underline 光标;终端/面板默认 Hidden)
         self.main_tree.cursor(tree_area, editor)
     }
 
     pub fn has_component(&self, type_name: &str) -> bool {
-        self.layers
+        self.cached_scene_query()
+            .overlays
             .iter()
-            .any(|entry| entry.component.type_name() == type_name)
+            .any(|overlay| overlay.type_name == type_name)
             || self.main_tree.has_component(type_name)
     }
 
+    /// Layout-tree component lookup (EditorView / panels / terminals).
     pub fn find<T: 'static>(&mut self) -> Option<&mut T> {
-        let type_name = std::any::type_name::<T>();
-        if let Some(c) = self
-            .layers
-            .iter_mut()
-            .find(|entry| entry.component.type_name() == type_name)
-            .and_then(|entry| entry.component.as_any_mut().downcast_mut())
-        {
-            return Some(c);
-        }
         self.main_tree.find_component::<T>()
     }
 
-    pub fn find_id<T: 'static>(&mut self, id: &'static str) -> Option<&mut T> {
-        self.layers
-            .iter_mut()
-            .find(|entry| entry.component.id() == Some(id))
-            .and_then(|entry| entry.component.as_any_mut().downcast_mut())
+    /// Read a session-owned overlay component by concrete type.
+    pub fn with_layer<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        let mut f = Some(f);
+        self.session_layers.with_ref(|stack| {
+            stack.iter().find_map(|entry| {
+                let target = entry.component.as_any().downcast_ref::<T>()?;
+                let f = f.take().expect("once");
+                Some(f(target))
+            })
+        })
     }
 
-    /// 按谓词找层（多实例同类型区分：终端层按 view_id 等自定义键查找，
-    /// 避免每事件构造 &'static id 字符串）
-    pub fn find_where<T: 'static>(&mut self, mut f: impl FnMut(&T) -> bool) -> Option<&mut T> {
-        if let Some(c) = self
-            .layers
-            .iter_mut()
-            .filter_map(|entry| entry.component.as_any_mut().downcast_mut::<T>())
-            .find(|t| f(t))
-        {
-            return Some(c);
+    /// Mutate a session-owned overlay component by concrete type.
+    pub fn with_layer_mut<T: 'static, R>(&mut self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        let mut f = Some(f);
+        self.session_layers.with_mut(|stack| {
+            stack.iter_mut().find_map(|entry| {
+                let target = entry.component.as_any_mut().downcast_mut::<T>()?;
+                let f = f.take().expect("once");
+                Some(f(target))
+            })
+        })
+    }
+
+    /// Mutate a session-owned overlay component with a stable component id.
+    pub fn with_layer_id_mut<T: 'static, R>(
+        &mut self,
+        id: &'static str,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let mut f = Some(f);
+        self.session_layers.with_mut(|stack| {
+            stack.iter_mut().find_map(|entry| {
+                if entry.component.id() != Some(id) {
+                    return None;
+                }
+                let target = entry.component.as_any_mut().downcast_mut::<T>()?;
+                let f = f.take().expect("once");
+                Some(f(target))
+            })
+        })
+    }
+
+    /// Mutate the first matching component across overlays first, then the layout tree.
+    pub fn with_find_mut<T: 'static, R>(&mut self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        let mut f = Some(f);
+        let found = self.session_layers.with_mut(|stack| {
+            let target = stack
+                .iter_mut()
+                .find_map(|entry| entry.component.as_any_mut().downcast_mut::<T>())?;
+            let f = f.take().expect("once");
+            Some(f(target))
+        });
+        if found.is_some() {
+            return found;
         }
-        self.main_tree.find_component_where::<T>(f)
+        let target = self.main_tree.find_component::<T>()?;
+        let f = f.take().expect("once");
+        Some(f(target))
     }
 
-    /// 按 panel id 查找 `PluginPanel`（main 或 inactive debug 工作区）。
-    pub fn find_panel_mut(
+    fn with_find_where_mut<T: 'static, R>(
+        &mut self,
+        mut pred: impl FnMut(&T) -> bool,
+        apply: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let mut apply = Some(apply);
+        let found = self.session_layers.with_mut(|stack| {
+            let target = stack.iter_mut().find_map(|entry| {
+                let target = entry.component.as_any_mut().downcast_mut::<T>()?;
+                if pred(target) {
+                    Some(target)
+                } else {
+                    None
+                }
+            })?;
+            let apply = apply.take().expect("once");
+            Some(apply(target))
+        });
+        if found.is_some() {
+            return found;
+        }
+        let target = self.main_tree.find_component_where::<T>(pred)?;
+        let apply = apply.take().expect("once");
+        Some(apply(target))
+    }
+
+    /// Apply a mutation to a `PluginPanel` by panel id (layers/main/inactive debug).
+    pub fn with_panel_mut<R>(
         &mut self,
         panel_id: u64,
-    ) -> Option<&mut crate::ui::plugin_panel::PluginPanel> {
-        if self
-            .find_where::<crate::ui::plugin_panel::PluginPanel>(|p| p.id() == panel_id)
-            .is_some()
-        {
-            return self.find_where::<crate::ui::plugin_panel::PluginPanel>(|p| p.id() == panel_id);
+        apply: impl FnOnce(&mut crate::ui::plugin_panel::PluginPanel) -> R,
+    ) -> Option<R> {
+        let mut apply = Some(apply);
+        let found = self.with_find_where_mut::<crate::ui::plugin_panel::PluginPanel, R>(
+            |panel| panel.id() == panel_id,
+            |panel| {
+                let apply = apply.take().expect("once");
+                apply(panel)
+            },
+        );
+        if found.is_some() {
+            return found;
         }
-        self.inactive_workspace
+        let apply = apply.take()?;
+        let workspace = self
+            .inactive_workspace
             .as_mut()
-            .filter(|w| w.kind == WorkspaceKind::Debug)
-            .and_then(|w| {
-                w.tree
-                    .find_component_where::<crate::ui::plugin_panel::PluginPanel>(|p| {
-                        p.id() == panel_id
-                    })
-            })
+            .filter(|workspace| workspace.kind == WorkspaceKind::Debug)?;
+        let panel = workspace
+            .tree
+            .find_component_where::<crate::ui::plugin_panel::PluginPanel>(|panel| {
+                panel.id() == panel_id
+            })?;
+        Some(apply(panel))
     }
 
     /// Route a key to a proxy-mode popup/panel surface by id (declarative UI routing).
@@ -1374,8 +1501,7 @@ impl Compositor {
         surface_id: u64,
         key: &helix_view::input::KeyEvent,
     ) -> Option<crate::ui::ui_proxy::PatchInputRoute> {
-        if let Some(panel) = self.find_panel_mut(surface_id) {
-            let route = panel.route_ui_key(key);
+        if let Some(route) = self.with_panel_mut(surface_id, |panel| panel.route_ui_key(key)) {
             if matches!(
                 route,
                 Some(crate::ui::ui_proxy::PatchInputRoute::FocusChanged { .. })
@@ -1384,25 +1510,27 @@ impl Compositor {
             }
             return route;
         }
-        for entry in self.layers.iter_mut().rev() {
-            if let Some(popup) = entry
-                .component
-                .as_any_mut()
-                .downcast_mut::<crate::ui::Popup<crate::ui::PluginPopup>>()
-            {
-                if popup.contents().id() == surface_id {
-                    let route = popup.contents_mut().route_ui_key(key);
-                    if matches!(
-                        route,
-                        Some(crate::ui::ui_proxy::PatchInputRoute::FocusChanged { .. })
-                    ) {
-                        helix_event::request_redraw();
+        let route = self.session_layers.with_mut(|stack| {
+            for entry in stack.iter_mut().rev() {
+                if let Some(popup) = entry
+                    .component
+                    .as_any_mut()
+                    .downcast_mut::<crate::ui::Popup<crate::ui::PluginPopup>>()
+                {
+                    if popup.contents().id() == surface_id {
+                        return popup.contents_mut().route_ui_key(key);
                     }
-                    return route;
                 }
             }
+            None
+        });
+        if matches!(
+            route,
+            Some(crate::ui::ui_proxy::PatchInputRoute::FocusChanged { .. })
+        ) {
+            helix_event::request_redraw();
         }
-        None
+        route
     }
 
     /// Route a host-pushed keyed UI patch batch to the popup/panel surface id.
@@ -1412,94 +1540,91 @@ impl Compositor {
         batch: helix_protocol::UiPatchBatch,
     ) -> Result<bool, String> {
         let surface_id = batch.surface_id;
-        if let Some(panel) = self.find_panel_mut(surface_id) {
-            panel.apply_ui_patch_batch(batch)?;
+        let mut batch = Some(batch);
+        if let Some(result) = self.with_panel_mut(surface_id, |panel| {
+            panel.apply_ui_patch_batch(batch.take().expect("once"))
+        }) {
+            result?;
             helix_event::request_redraw();
             return Ok(true);
         }
-        for entry in self.layers.iter_mut().rev() {
-            if let Some(popup) = entry
-                .component
-                .as_any_mut()
-                .downcast_mut::<crate::ui::Popup<crate::ui::PluginPopup>>()
-            {
-                if popup.contents().id() == surface_id {
-                    popup.contents_mut().apply_ui_patch_batch(batch)?;
-                    helix_event::request_redraw();
-                    return Ok(true);
+        let batch = batch.take().expect("batch preserved when panel absent");
+        let result = self.session_layers.with_mut(|stack| {
+            for entry in stack.iter_mut().rev() {
+                if let Some(popup) = entry
+                    .component
+                    .as_any_mut()
+                    .downcast_mut::<crate::ui::Popup<crate::ui::PluginPopup>>()
+                {
+                    if popup.contents().id() == surface_id {
+                        return Some(popup.contents_mut().apply_ui_patch_batch(batch));
+                    }
                 }
             }
+            None
+        });
+        match result {
+            Some(result) => {
+                result?;
+                helix_event::request_redraw();
+                Ok(true)
+            }
+            None => Ok(false),
         }
-        Ok(false)
     }
 
-    /// 查找嵌在 `PluginPanel` 里的终端所在面板（main 或 inactive debug 工作区）。
-    pub fn find_panel_with_terminal_mut(
+    /// Apply a mutation to a `PluginPanel` embedding `view_id`'s terminal.
+    pub fn with_panel_with_terminal_mut<R>(
         &mut self,
         view_id: u64,
-    ) -> Option<&mut crate::ui::plugin_panel::PluginPanel> {
-        // 先只做存在性检查，避免把 `self` 的可变借带过 `inactive_workspace` 的访问。
-        if self
-            .find_where::<crate::ui::plugin_panel::PluginPanel>(|p| p.has_terminal(view_id))
-            .is_some()
-        {
-            return self
-                .find_where::<crate::ui::plugin_panel::PluginPanel>(|p| p.has_terminal(view_id));
-        }
-        self.inactive_workspace
-            .as_mut()
-            .filter(|w| w.kind == WorkspaceKind::Debug)
-            .and_then(|w| {
-                w.tree
-                    .find_component_where::<crate::ui::plugin_panel::PluginPanel>(|p| {
-                        p.has_terminal(view_id)
-                    })
-            })
+        apply: impl FnOnce(&mut crate::ui::plugin_panel::PluginPanel) -> R,
+    ) -> Option<R> {
+        self.with_find_where_mut::<crate::ui::plugin_panel::PluginPanel, R>(
+            |panel| panel.has_terminal(view_id),
+            apply,
+        )
     }
 
-    /// 按 view_id 找终端：普通终端叶子或 `PluginPanel` 内嵌终端。
-    pub fn find_terminal_mut(
+    /// Apply a mutation to the terminal for `view_id` (leaf terminal or panel-embedded).
+    pub fn with_terminal_mut<R>(
         &mut self,
         view_id: u64,
-    ) -> Option<&mut crate::ui::plugin_terminal::PluginTerminal> {
-        if self
-            .find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| t.view_id() == view_id)
-            .is_some()
-        {
-            return self.find_where::<crate::ui::plugin_terminal::PluginTerminal>(|t| {
-                t.view_id() == view_id
-            });
+        apply: impl FnOnce(&mut crate::ui::plugin_terminal::PluginTerminal) -> R,
+    ) -> Option<R> {
+        let mut apply = Some(apply);
+        let found = self.with_find_where_mut::<crate::ui::plugin_terminal::PluginTerminal, R>(
+            |terminal| terminal.view_id() == view_id,
+            |terminal| {
+                let apply = apply.take().expect("once");
+                apply(terminal)
+            },
+        );
+        if found.is_some() {
+            return found;
         }
-        self.find_panel_with_terminal_mut(view_id)
-            .and_then(|panel| panel.terminal_mut(view_id))
+        let apply = apply.take()?;
+        self.with_panel_with_terminal_mut(view_id, |panel| panel.terminal_mut(view_id).map(apply))
+            .flatten()
     }
 
-    /// 当前活动叶子的终端（普通终端叶子，或面板里可见的嵌入终端）。
-    pub fn active_terminal_mut(
+    /// Apply a mutation to the active leaf's terminal (leaf or visible embedded terminal).
+    pub fn with_active_terminal_mut<R>(
         &mut self,
-    ) -> Option<&mut crate::ui::plugin_terminal::PluginTerminal> {
+        apply: impl FnOnce(&mut crate::ui::plugin_terminal::PluginTerminal) -> R,
+    ) -> Option<R> {
         let active = self.main_tree.active();
         let component = self.main_tree.component_mut(active)?;
-        if component
+        if let Some(terminal) = component
             .as_any_mut()
             .downcast_mut::<crate::ui::plugin_terminal::PluginTerminal>()
-            .is_some()
         {
-            return component
-                .as_any_mut()
-                .downcast_mut::<crate::ui::plugin_terminal::PluginTerminal>();
+            return Some(apply(terminal));
         }
-        if component
+        let panel = component
             .as_any_mut()
-            .downcast_mut::<crate::ui::plugin_panel::PluginPanel>()
-            .is_some()
-        {
-            return component
-                .as_any_mut()
-                .downcast_mut::<crate::ui::plugin_panel::PluginPanel>()
-                .and_then(|panel| panel.visible_terminal_mut());
-        }
-        None
+            .downcast_mut::<crate::ui::plugin_panel::PluginPanel>()?;
+        let terminal = panel.visible_terminal_mut()?;
+        Some(apply(terminal))
     }
 
     /// 重置全部插件面板/弹窗的脏格 diff 状态（测试向不同 surface 渲染时用）
@@ -1535,11 +1660,11 @@ impl Compositor {
     fn capture_canonical_view(&self, editor: &Editor) -> Option<SavedEditorView> {
         let claimed = self.main_tree.claimed_view_ids();
         let id = editor
-            .tree
+            .views
             .views()
             .find(|(view, _)| !claimed.contains(&view.id))
             .map(|(view, _)| view.id)?;
-        let view = editor.tree.try_get(id)?.clone();
+        let view = editor.views.try_get(id)?.clone();
         let doc = editor.document(view.doc)?;
         Some(SavedEditorView {
             id,
@@ -1554,14 +1679,14 @@ impl Compositor {
         let Some(saved) = saved else {
             return;
         };
-        if !editor.tree.contains(saved.id) {
+        if !editor.views.contains(saved.id) {
             return;
         }
         let doc_id = saved.view.doc;
         if !editor.documents.contains_key(&doc_id) {
             return;
         }
-        *editor.tree.get_mut(saved.id) = saved.view;
+        *editor.views.get_mut(saved.id) = saved.view;
         if let Some(doc) = editor.document_mut(doc_id) {
             doc.set_selection(saved.id, saved.selection);
             doc.set_view_offset(saved.id, saved.offset);
@@ -1802,9 +1927,12 @@ impl Compositor {
                 continue;
             }
             if let Some(vid) = tree.view_id_of(leaf) {
-                let doc_id = editor.tree.contains(vid).then(|| editor.tree.get(vid).doc);
+                let doc_id = editor
+                    .views
+                    .contains(vid)
+                    .then(|| editor.views.get(vid).doc);
                 tree.remove(leaf);
-                if editor.tree.contains(vid) {
+                if editor.views.contains(vid) {
                     editor.close(vid);
                 }
                 if let Some(doc_id) = doc_id {
@@ -1812,7 +1940,7 @@ impl Compositor {
                         .document(doc_id)
                         .map(|d| !d.is_modified() && d.path().is_none())
                         .unwrap_or(false)
-                        && !editor.tree.views().any(|(v, _)| v.doc == doc_id);
+                        && !editor.views.views().any(|(v, _)| v.doc == doc_id);
                     if orphan_scratch {
                         let _ = editor.close_document(doc_id, false);
                     }
@@ -2055,7 +2183,7 @@ impl Compositor {
         self.sync_layout_cache(js);
     }
 
-    /// 同步 editor.tree.focus 到活动叶子承载的 view（叶=可编辑窗口的路由基础）：
+    /// 同步 editor.views.focus 到活动叶子承载的 view（叶=可编辑窗口的路由基础）：
     /// 活动叶为 BufferLeaf → focus 指向其 view；活动叶为编辑器(id=0) → focus 指向
     /// 未被任何 BufferLeaf 认领的 view（含旧 view-tree 遗留）；terminal/panel 无 view 不动。
     pub fn sync_editor_focus(&mut self, editor: &mut Editor) {
@@ -2063,14 +2191,14 @@ impl Compositor {
             0 => {
                 let claimed = self.main_tree.claimed_view_ids();
                 let focus_unclaimed = editor
-                    .tree
+                    .views
                     .views()
-                    .any(|(v, _)| v.id == editor.tree.focus && !claimed.contains(&v.id));
+                    .any(|(v, _)| v.id == editor.views.focus && !claimed.contains(&v.id));
                 if focus_unclaimed {
                     return; // 已指向合法 view,不动
                 }
                 editor
-                    .tree
+                    .views
                     .views()
                     .find(|(v, _)| !claimed.contains(&v.id))
                     .map(|(v, _)| v.id)
@@ -2078,12 +2206,12 @@ impl Compositor {
             id => self.main_tree.view_id_of(id),
         };
         if let Some(vid) = target {
-            editor.tree.focus = vid;
+            editor.views.focus = vid;
         }
     }
 
     /// `:bc` 等 Document 级关闭后，清理 `<doc>` 上所有已失效的 `BufferLeaf`。
-    /// `Editor::close_document` 只关 `editor.tree` 里的 View；如果布局树还挂着
+    /// `Editor::close_document` 只关 `editor.views` 里的 View；如果布局树还挂着
     /// 对应 `BufferLeaf`，下一帧会 render 一个已删除的 View。这里按 view 存活
     /// 情况回收叶子，Document 的关闭语义仍由 `:bc` / `:bc!` 决定。
     pub fn prune_stale_buffer_contents(
@@ -2098,7 +2226,7 @@ impl Compositor {
             .filter(|id| {
                 self.main_tree
                     .view_id_of(*id)
-                    .is_some_and(|vid| !editor.tree.contains(vid))
+                    .is_some_and(|vid| !editor.views.contains(vid))
             })
             .collect();
         if stale.is_empty() {
@@ -2111,7 +2239,7 @@ impl Compositor {
         self.sync_editor_focus(editor);
     }
 
-    /// 关闭一个 BufferLeaf 叶子：同步移除其在 editor.tree 中注册的 view
+    /// 关闭一个 BufferLeaf 叶子：同步移除其在 editor.views 中注册的 view
     /// （否则 tree.traverse 仍视为“文档被其他窗口显示”，remove_empty_scratch 等误判）。
     pub fn remove_buffer_leaf(
         &mut self,
@@ -2120,9 +2248,12 @@ impl Compositor {
         mut js: Option<&mut helix_js::host::JsHost>,
     ) {
         if let Some(vid) = self.main_tree.view_id_of(id) {
-            let doc_id = editor.tree.contains(vid).then(|| editor.tree.get(vid).doc);
+            let doc_id = editor
+                .views
+                .contains(vid)
+                .then(|| editor.views.get(vid).doc);
             self.main_tree.remove(id);
-            if editor.tree.contains(vid) {
+            if editor.views.contains(vid) {
                 // editor.close 清理所有 doc 上该 view 的 selection + 树节点
                 editor.close(vid);
             }
@@ -2133,7 +2264,7 @@ impl Compositor {
                     .document(doc_id)
                     .map(|d| !d.is_modified() && d.path().is_none())
                     .unwrap_or(false)
-                    && !editor.tree.views().any(|(v, _)| v.doc == doc_id);
+                    && !editor.views.views().any(|(v, _)| v.doc == doc_id);
                 if orphan_scratch {
                     let _ = editor.close_document(doc_id, false);
                 }
@@ -2145,7 +2276,7 @@ impl Compositor {
         }
     }
 
-    /// 关闭任意叶(JS close_leaf 等入口):BufferLeaf 须同步清理其在 editor.tree 的 view
+    /// 关闭任意叶(JS close_leaf 等入口):BufferLeaf 须同步清理其在 editor.views 的 view
     /// (否则 tree.focus 悬空 → 每帧 serialize 的 tree.get(focus) panic);rail 走 take_rail。
     pub fn close_leaf_clean(
         &mut self,
@@ -2178,7 +2309,7 @@ impl Compositor {
             editor.set_status("当前是主编辑器 pane；先聚焦到其他 pane 再 C-w b");
             return false;
         }
-        let Some(doc_id) = editor.tree.try_get(editor.tree.focus).map(|v| v.doc) else {
+        let Some(doc_id) = editor.views.try_get(editor.views.focus).map(|v| v.doc) else {
             editor.set_status("当前没有可放入 pane 的 buffer");
             return false;
         };
@@ -2196,12 +2327,12 @@ impl Compositor {
 
         let gutters = editor.config().gutters.clone();
         let cur = editor
-            .tree
-            .try_get(editor.tree.focus)
+            .views
+            .try_get(editor.views.focus)
             .filter(|v| v.doc == doc_id)
             .cloned();
         let view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
-        let vid = editor.tree.register_flat(view);
+        let vid = editor.views.register_flat(view);
         if let Some(doc) = editor.document_mut(doc_id) {
             doc.ensure_view_init(vid);
             doc.mark_as_focused();
@@ -2213,7 +2344,7 @@ impl Compositor {
             Some(crate::ui::displayable::ContentKind::Buffer)
         ) {
             if let Some(old_vid) = self.main_tree.view_id_of(pane) {
-                if editor.tree.contains(old_vid) {
+                if editor.views.contains(old_vid) {
                     editor.close(old_vid);
                 }
             }
@@ -2278,7 +2409,7 @@ impl Compositor {
         // 已显示同一 Document：只聚焦，不重复建 View / 内容。
         if let Some(vid) = self.main_tree.view_id_of(pane) {
             if editor
-                .tree
+                .views
                 .try_get(vid)
                 .is_some_and(|view| view.doc == doc_id)
             {
@@ -2292,12 +2423,12 @@ impl Compositor {
         // 新 View：优先克隆当前聚焦 view（复制光标/滚动），否则新建。
         let gutters = editor.config().gutters.clone();
         let cur = editor
-            .tree
-            .try_get(editor.tree.focus)
+            .views
+            .try_get(editor.views.focus)
             .filter(|view| view.doc == doc_id)
             .cloned();
         let view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
-        let vid = editor.tree.register_flat(view);
+        let vid = editor.views.register_flat(view);
         if let Some(doc) = editor.document_mut(doc_id) {
             doc.ensure_view_init(vid);
             doc.mark_as_focused();
@@ -2306,7 +2437,7 @@ impl Compositor {
         // 旧 buffer 的 View 必须先注销，否则 EditorView 会把它当成未认领 view 再画一遍。
         if matches!(old.map(|(kind, _)| kind), Some(ContentKind::Buffer)) {
             if let Some(old_vid) = self.main_tree.view_id_of(pane) {
-                if editor.tree.contains(old_vid) {
+                if editor.views.contains(old_vid) {
                     editor.close(old_vid);
                 }
             }
@@ -2451,7 +2582,7 @@ impl Compositor {
             == Some(crate::ui::displayable::ContentKind::Buffer);
         if old_is_buffer {
             if let Some(old_vid) = self.main_tree.view_id_of(pane) {
-                if editor.tree.contains(old_vid) {
+                if editor.views.contains(old_vid) {
                     editor.close(old_vid);
                 }
             }
@@ -2487,7 +2618,10 @@ impl Compositor {
         use crate::ui::displayable::ContentKind;
         use crate::ui::ibuffer::{IbufferGroup, IbufferItem, IbufferKey};
 
-        let current_doc = editor.tree.try_get(editor.tree.focus).map(|view| view.doc);
+        let current_doc = editor
+            .views
+            .try_get(editor.views.focus)
+            .map(|view| view.doc);
         let mut items = Vec::new();
 
         for doc in editor.documents.values() {
@@ -2507,7 +2641,7 @@ impl Compositor {
                 kind: ContentKind::Buffer,
                 info,
                 modified: doc.is_modified(),
-                visible: editor.tree.views().any(|(view, _)| view.doc == doc.id()),
+                visible: editor.views.views().any(|(view, _)| view.doc == doc.id()),
                 current: current_doc == Some(doc.id()),
                 recent: doc.focused_at.elapsed().as_millis() as u64,
                 size: doc.text().len_lines(),
@@ -2723,7 +2857,7 @@ impl Compositor {
             .map(|entry| (entry.kind, entry.caps));
         if matches!(old.map(|(kind, _)| kind), Some(ContentKind::Buffer)) {
             if let Some(old_vid) = self.main_tree.view_id_of(pane) {
-                if editor.tree.contains(old_vid) {
+                if editor.views.contains(old_vid) {
                     editor.close(old_vid);
                 }
             }
@@ -2798,7 +2932,7 @@ impl Compositor {
     ) {
         let claimed = self.main_tree.claimed_view_ids();
         let views: Vec<helix_view::ViewId> = editor
-            .tree
+            .views
             .views()
             .map(|(v, _)| v.id)
             .filter(|id| !claimed.contains(id))
@@ -2882,12 +3016,12 @@ impl Compositor {
     ) -> Option<u64> {
         let gutters = editor.config().gutters.clone();
         let cur = editor
-            .tree
-            .try_get(editor.tree.focus)
+            .views
+            .try_get(editor.views.focus)
             .filter(|v| v.doc == doc_id)
             .cloned();
         let view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
-        let vid = editor.tree.register_flat(view);
+        let vid = editor.views.register_flat(view);
         if let Some(doc) = editor.document_mut(doc_id) {
             doc.ensure_view_init(vid);
             doc.mark_as_focused();
@@ -2919,12 +3053,12 @@ impl Compositor {
     ) -> Option<u64> {
         let gutters = editor.config().gutters.clone();
         let cur = editor
-            .tree
-            .try_get(editor.tree.focus)
+            .views
+            .try_get(editor.views.focus)
             .filter(|v| v.doc == doc_id)
             .cloned();
         let view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
-        let vid = editor.tree.register_flat(view);
+        let vid = editor.views.register_flat(view);
         if let Some(doc) = editor.document_mut(doc_id) {
             doc.ensure_view_init(vid);
             doc.mark_as_focused();
@@ -2955,7 +3089,7 @@ impl Compositor {
         let doc_id = match kind {
             SplitKind::Scratch => editor.create_scratch_document(),
             SplitKind::CurrentDoc | SplitKind::Area { .. } => {
-                editor.tree.try_get(editor.tree.focus).map(|v| v.doc)?
+                editor.views.try_get(editor.views.focus).map(|v| v.doc)?
             }
         };
         match kind {
@@ -3078,12 +3212,13 @@ impl Compositor {
     /// 终端 Insert 直通模式:前缀键放行给 pty(终端内 vim/emacs 需要),
     /// 模式不在直通态下进入;Normal(滚动)态的终端/编辑器/面板焦点照常进模式。
     fn terminal_passthrough(&mut self) -> bool {
-        self.active_terminal_mut().is_some_and(|t| {
+        self.with_active_terminal_mut(|terminal| {
             matches!(
-                t.input_mode(),
+                terminal.input_mode(),
                 crate::ui::plugin_terminal::TermInputMode::Insert
             )
         })
+        .unwrap_or(false)
     }
 
     fn window_mode_focus(&mut self, c: char, cx: &mut Context) {
@@ -3345,13 +3480,10 @@ impl Compositor {
     /// 是否有"输入态"层在前(命令行/提示/选择器/菜单/补全)。
     /// 终端与面板层不算:它们是叶子式内容,模式要在其焦点下可用。
     fn input_layer_active(&self) -> bool {
-        let scene = self.cached_scene_query();
-        scene.overlays.iter().any(|o| {
-            // which-key 这类 `keep_pane_mode` 提示层只是展示，不是输入层；
-            // 否则 Pane 子前缀里的 Esc 会被当成“输入层在前的 Prefix 让路”，
-            // 直接走 `Plan::Pop` 退出整个 Pane。
-            !o.keep_pane_mode && o.is_input_layer
-        })
+        // which-key 这类 `keep_pane_mode` 提示层只是展示，不是输入层；
+        // 否则 Pane 子前缀里的 Esc 会被当成“输入层在前的 Prefix 让路”，
+        // 直接走 `Plan::Pop` 退出整个 Pane。
+        self.cached_scene_query().input_layer_active()
     }
 
     /// 平级模式内的按键。返回 `true` = 已消费;`false` = 放行给叶子(仅 `Locked`)。
@@ -3577,18 +3709,20 @@ impl Compositor {
     /// 看上去就是“模式没生效”。
     fn pane_scroll(&mut self, lines: i32, cx: &mut Context) {
         use helix_core::movement::Direction;
-        if let Some(t) = self.active_terminal_mut() {
-            t.scroll_by(lines);
+        if self
+            .with_active_terminal_mut(|terminal| terminal.scroll_by(lines))
+            .is_some()
+        {
             return;
         }
         let active = self.main_tree.active();
         // 编辑器叶子：view 可能被其它叶子（BufferLeaf）认领，得避开
         let view_id = if active == 0 {
             let claimed = self.main_tree.claimed_view_ids();
-            let focus = cx.editor.tree.focus;
-            if claimed.contains(&focus) || cx.editor.tree.try_get(focus).is_none() {
+            let focus = cx.editor.views.focus;
+            if claimed.contains(&focus) || cx.editor.views.try_get(focus).is_none() {
                 cx.editor
-                    .tree
+                    .views
                     .views()
                     .find(|(v, _)| !claimed.contains(&v.id))
                     .map(|(v, _)| v.id)
@@ -4126,8 +4260,9 @@ impl Compositor {
         let leaves = self.main_tree.scene_leaves(area);
         let groups = self.main_tree.scene_groups();
         let active_leaf = Some(self.main_tree.active());
-        let overlays: Vec<helix_view::scene::SceneOverlay> =
-            self.layers.overlays().cloned().collect();
+        let overlays: Vec<helix_view::scene::SceneOverlay> = self
+            .session_layers
+            .with_ref(|stack| stack.overlays().cloned().collect());
         let overlay = overlays.iter().rposition(|o| o.scope.is_some());
         let scope = overlay
             .and_then(|idx| overlays[idx].scope.clone())
@@ -4184,33 +4319,36 @@ impl Compositor {
 
     pub fn reset_plugin_diffs(&mut self) {
         self.tabbar_diff = Default::default();
-        for entry in self.layers.iter_mut() {
-            let layer = entry.component.as_mut();
-            if let Some(p) = layer.as_any_mut().downcast_mut::<crate::ui::PluginPanel>() {
-                p.reset_render_state();
+        self.session_layers.with_mut(|stack| {
+            for entry in stack.iter_mut() {
+                let layer = entry.component.as_mut();
+                if let Some(p) = layer.as_any_mut().downcast_mut::<crate::ui::PluginPanel>() {
+                    p.reset_render_state();
+                }
+                if let Some(p) = layer
+                    .as_any_mut()
+                    .downcast_mut::<crate::ui::plugin_popup::PluginPopup>()
+                {
+                    p.reset_render_state();
+                }
+                if let Some(p) = layer
+                    .as_any_mut()
+                    .downcast_mut::<crate::ui::plugin_terminal::PluginTerminal>()
+                {
+                    p.reset_render_state();
+                }
             }
-            if let Some(p) = layer
-                .as_any_mut()
-                .downcast_mut::<crate::ui::plugin_popup::PluginPopup>()
-            {
-                p.reset_render_state();
-            }
-            if let Some(p) = layer
-                .as_any_mut()
-                .downcast_mut::<crate::ui::plugin_terminal::PluginTerminal>()
-            {
-                p.reset_render_state();
-            }
-        }
+        });
         // 布局树里的面板叶子（split 出的面板 diff 同样需重置，否则测试向新 surface 渲染不重画）
         self.main_tree.reset_plugin_diffs();
     }
 
     /// 按类型统计层数量（测试/诊断）
     pub fn count_type(&self, type_name: &str) -> usize {
-        self.layers
+        self.cached_scene_query()
+            .overlays
             .iter()
-            .filter(|entry| entry.component.type_name() == type_name)
+            .filter(|overlay| overlay.type_name == type_name)
             .count()
             + self.main_tree.count_type(type_name)
     }
@@ -4220,7 +4358,7 @@ impl Compositor {
     }
 
     pub fn layer_count(&self) -> usize {
-        self.layers.len()
+        self.cached_scene_query().overlays.len()
     }
 }
 
@@ -4444,12 +4582,16 @@ mod scene_snapshot_tests {
             scope: None,
             keep: false,
         }));
-        comp.layers.get_mut(0).unwrap().meta.frame = Some(helix_view::scene::OverlayFrame {
-            outer: Rect::new(10, 5, 30, 10),
-            inner: Rect::new(11, 6, 28, 8),
+        comp.session_layers.with_mut(|stack| {
+            stack.get_mut(0).unwrap().meta.frame = Some(helix_view::scene::OverlayFrame {
+                outer: Rect::new(10, 5, 30, 10),
+                inner: Rect::new(11, 6, 28, 8),
+            });
         });
         comp.resize(Rect::new(0, 0, 40, 20));
-        assert!(comp.layers.get(0).unwrap().meta.frame.is_none());
+        assert!(comp
+            .session_layers
+            .with_ref(|stack| stack.get(0).unwrap().meta.frame.is_none()));
     }
 
     #[test]
@@ -4506,7 +4648,7 @@ mod scene_snapshot_tests {
         let before = comp.cached_scene(area, false, false);
         assert_eq!(before.overlays[0].esc, EscBehavior::Close);
 
-        comp.find::<DynamicEscLayer>().unwrap().esc = EscBehavior::Cancel;
+        comp.with_layer_mut::<DynamicEscLayer, _>(|layer| layer.esc = EscBehavior::Cancel);
         // 未刷新时缓存保持旧 meta；入口刷新后 Scene 重建并反映动态声明。
         assert_eq!(
             comp.cached_scene(area, false, false).overlays[0].esc,
@@ -4562,16 +4704,10 @@ mod scene_snapshot_tests {
         assert!(!comp
             .apply_ui_patch_batch(diff_frame(99, 1, None, Some(&tree)))
             .unwrap());
-        let popup = comp
-            .layers
-            .get_mut(0)
-            .expect("popup layer")
-            .component
-            .as_any_mut()
-            .downcast_mut::<crate::ui::Popup<crate::ui::PluginPopup>>()
-            .expect("popup layer");
-        let size = popup.contents_mut().required_size((30, 10));
-        assert!(size.is_some(), "patched proxy popup should report size");
+        let sized = comp.with_layer_mut::<crate::ui::Popup<crate::ui::PluginPopup>, _>(|popup| {
+            popup.contents_mut().required_size((30, 10)).is_some()
+        });
+        assert_eq!(sized, Some(true), "patched proxy popup should report size");
         let panes = comp.panes_snapshot_value();
         assert!(panes.get("panes").and_then(|p| p.as_array()).is_some());
         assert!(panes.get("contents").and_then(|c| c.as_array()).is_some());

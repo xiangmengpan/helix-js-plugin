@@ -165,6 +165,8 @@ pub struct SceneOverlay {
     pub keep_pane_mode: bool,
     /// 组件显式声明的输入态层分类（终端/面板等叶子式内容为 false）。
     pub is_input_layer: bool,
+    /// 是否为底部 UI 层（命令行提示/选择器）：渲染、事件与光标区域缩一行。
+    pub is_bottom_ui: bool,
     pub esc: EscBehavior,
     pub tab: TabBehavior,
     /// 最近一次渲染记录的几何；事件使用它，避免重新查询布局。
@@ -509,6 +511,23 @@ impl Scene {
             })
     }
 
+    /// 是否有底部 UI 覆盖层（命令行提示/选择器）在栈中。
+    pub fn bottom_ui_active(&self) -> bool {
+        self.overlays.iter().any(|o| o.is_bottom_ui)
+    }
+
+    /// 是否有非模态的 `keep_pane_mode` 提示层在栈中。
+    pub fn keep_pane_mode_active(&self) -> bool {
+        self.overlays.iter().any(|o| o.keep_pane_mode)
+    }
+
+    /// 是否有输入态覆盖层在栈顶（`keep_pane_mode` 展示层不算）。
+    pub fn input_layer_active(&self) -> bool {
+        self.overlays
+            .iter()
+            .any(|o| !o.keep_pane_mode && o.is_input_layer)
+    }
+
     /// 顶层 focus 的 Esc 语义声明（顶层 overlay 优先，其次活动叶子）。
     pub fn focus_esc_behavior(&self) -> EscBehavior {
         self.overlays
@@ -552,6 +571,7 @@ mod tests {
             scope: None,
             keep_pane_mode: false,
             is_input_layer: true,
+            is_bottom_ui: false,
             esc,
             tab: TabBehavior::Default,
             frame: None,
@@ -715,6 +735,7 @@ mod tests {
             scope: None,
             keep_pane_mode: false,
             is_input_layer: true,
+            is_bottom_ui: false,
             esc: EscBehavior::Cancel,
             tab: TabBehavior::Default,
             frame: None,
@@ -727,6 +748,7 @@ mod tests {
             scope: Some("filetree".into()),
             keep_pane_mode: false,
             is_input_layer: true,
+            is_bottom_ui: false,
             esc: EscBehavior::Pass,
             tab: TabBehavior::FocusNext,
             frame: None,
@@ -747,12 +769,36 @@ mod tests {
             scope: Some("popup".into()),
             keep_pane_mode: false,
             is_input_layer: true,
+            is_bottom_ui: false,
             esc: EscBehavior::Default,
             tab: TabBehavior::Default,
             frame: None,
         });
         assert_eq!(s.top_overlay_scope(), Some("popup"));
         assert_eq!(s.top_plugin_scope().as_deref(), Some("popup"));
+    }
+
+    #[test]
+    fn overlay_classification_flags_follow_scene_metadata() {
+        let mut s = scene(vec![], vec![], None);
+        let meta = |type_name: &str, keep: bool, input: bool, bottom: bool| SceneOverlay {
+            id: None,
+            type_name: type_name.into(),
+            scope: None,
+            keep_pane_mode: keep,
+            is_input_layer: input,
+            is_bottom_ui: bottom,
+            esc: EscBehavior::Default,
+            tab: TabBehavior::Default,
+            frame: None,
+        };
+        s.overlays.push(meta("Hint", true, true, false));
+        assert!(s.input_layer_active(), "keep_pane_mode 展示层不算输入层");
+        assert!(!s.bottom_ui_active());
+        s.overlays.push(meta("Prompt", false, true, true));
+        assert!(s.input_layer_active());
+        assert!(s.bottom_ui_active());
+        assert!(s.keep_pane_mode_active());
     }
 
     #[test]

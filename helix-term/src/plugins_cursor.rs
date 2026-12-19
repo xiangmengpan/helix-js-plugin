@@ -9,8 +9,8 @@ use helix_view::Editor;
 /// 变化 → 更新 `last` 并返回 Some((row, col));未变化 → None(零开销,调用方不 emit)。
 /// 终端/无文档焦点时返回 None 且不改动 `last`。
 pub fn cursor_change(editor: &Editor, last: &mut Option<(usize, usize)>) -> Option<(usize, usize)> {
-    let view_id = editor.tree.focus;
-    let doc_id = editor.tree.try_get(view_id).map(|view| view.doc)?;
+    let view_id = editor.views.focus;
+    let doc_id = editor.views.try_get(view_id).map(|view| view.doc)?;
     let doc = editor.documents.get(&doc_id)?;
     let pos = doc
         .selection(view_id)
@@ -29,8 +29,8 @@ pub fn cursor_change(editor: &Editor, last: &mut Option<(usize, usize)>) -> Opti
 
 /// 当前焦点视图所在文档的选区数量。
 pub fn selection_count(editor: &Editor) -> usize {
-    let view_id = editor.tree.focus;
-    let Some(doc_id) = editor.tree.try_get(view_id).map(|view| view.doc) else {
+    let view_id = editor.views.focus;
+    let Some(doc_id) = editor.views.try_get(view_id).map(|view| view.doc) else {
         return 0;
     };
     let Some(doc) = editor.documents.get(&doc_id) else {

@@ -25,6 +25,7 @@ pub mod plugins_watch;
 mod reload;
 mod server_manager;
 pub mod session_host;
+mod session_layers;
 pub mod ui;
 
 // 供集成测试访问（set_plugins_dir / load_script_named 等）

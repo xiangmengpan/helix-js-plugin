@@ -74,11 +74,12 @@ async fn popup_component_tree_renders_layout() -> anyhow::Result<()> {
 
     // DiffRenderer 有持久状态：app 真实 surface 已渲染过，不能复用其 diff——
     // 从弹窗层读 lines，用全新 DiffRenderer 渲染到测试 buffer。
-    let popup = app
+    let lines: Vec<helix_js::StyledLine> = app
         .compositor
-        .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+        .with_layer::<helix_term::ui::Popup<helix_term::ui::PluginPopup>, _>(|popup| {
+            popup.contents().lines().to_vec()
+        })
         .expect("popup layer");
-    let lines: Vec<helix_js::StyledLine> = popup.contents().lines().to_vec();
     let mut buf = tui::buffer::Buffer::empty(area);
     let mut diff = helix_term::ui::comp_layout::DiffRenderer;
     diff.render(&lines, area, &mut buf, &app.session.editor.theme);
@@ -145,11 +146,12 @@ async fn popup_scroll_offset_shows_window() -> anyhow::Result<()> {
 
     // DiffRenderer 有持久状态：app 真实 surface 已渲染过，不能复用其 diff——
     // 从弹窗层读 lines，用全新 DiffRenderer 渲染到测试 buffer。
-    let popup = app
+    let lines: Vec<helix_js::StyledLine> = app
         .compositor
-        .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+        .with_layer::<helix_term::ui::Popup<helix_term::ui::PluginPopup>, _>(|popup| {
+            popup.contents().lines().to_vec()
+        })
         .expect("popup layer");
-    let lines: Vec<helix_js::StyledLine> = popup.contents().lines().to_vec();
     assert_eq!(
         lines.len(),
         5,
@@ -288,7 +290,7 @@ async fn popup_button_click_dispatches_on_press() -> anyhow::Result<()> {
         .enumerate()
         .find_map(|(y, line)| line.find("[ run ]").map(|x| (y, x)))
         .expect("popup button rendered");
-    let focus_before = app.session.editor.tree.focus;
+    let focus_before = app.session.editor.views.focus;
     let selection_before = {
         let (view, doc) = current_ref!(app.session.editor);
         doc.selection(view.id).clone()
@@ -302,7 +304,7 @@ async fn popup_button_click_dispatches_on_press() -> anyhow::Result<()> {
         .unwrap_or_default();
     assert!(status.contains("PRESSED"), "popup button click: {status:?}");
     assert_eq!(
-        app.session.editor.tree.focus, focus_before,
+        app.session.editor.views.focus, focus_before,
         "overlay-consumed click must not change layout focus"
     );
     let selection_after = {
@@ -326,7 +328,7 @@ async fn auto_close_popup_click_consumes_and_closes() -> anyhow::Result<()> {
     let file = dir.path().join("auto.txt");
     std::fs::write(&file, "hello\n")?;
     let mut app = AppBuilder::new().with_file(file, None).build()?;
-    let focus_before = app.session.editor.tree.focus;
+    let focus_before = app.session.editor.views.focus;
     let selection_before = {
         let (view, doc) = current_ref!(app.session.editor);
         doc.selection(view.id).clone()
@@ -347,7 +349,7 @@ async fn auto_close_popup_click_consumes_and_closes() -> anyhow::Result<()> {
         "auto_close popup should close"
     );
     assert_eq!(
-        app.session.editor.tree.focus, focus_before,
+        app.session.editor.views.focus, focus_before,
         "auto_close click must not change focus"
     );
     let selection_after = {

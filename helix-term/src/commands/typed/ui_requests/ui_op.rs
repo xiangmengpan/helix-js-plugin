@@ -134,9 +134,8 @@ pub(crate) fn apply_ui_op(
             }
         }
         UiOp::SetPanelDebugKeys { id, enabled } => {
-            if let Some(panel) = compositor.find_panel_mut(id) {
-                panel.set_debug_keys(enabled);
-            } else {
+            let found = compositor.with_panel_mut(id, |panel| panel.set_debug_keys(enabled));
+            if found.is_none() {
                 editor.set_error(format!("set_debug_keys: no panel with id {id}"));
             }
         }

@@ -479,16 +479,17 @@ async fn proxy_popup_renders_and_routes_keys_to_isolated_runtime() -> anyhow::Re
     let status = status_text(&app);
     assert!(status.contains("proxy:Enter:inp"), "status: {status:?}");
 
-    let popup = app
+    let rendered: String = app
         .compositor
-        .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+        .with_layer::<helix_term::ui::Popup<helix_term::ui::PluginPopup>, _>(|popup| {
+            popup
+                .contents()
+                .lines()
+                .iter()
+                .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
+                .collect()
+        })
         .expect("popup layer");
-    let rendered: String = popup
-        .contents()
-        .lines()
-        .iter()
-        .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
-        .collect();
     assert!(
         rendered.contains("patched-proxy") && !rendered.contains("compat-render"),
         "proxy popup must render patched tree without JS: {rendered:?}"
@@ -497,7 +498,7 @@ async fn proxy_popup_renders_and_routes_keys_to_isolated_runtime() -> anyhow::Re
     pump(&mut app, "x").await?;
     assert!(
         app.compositor
-            .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+            .with_layer::<helix_term::ui::Popup<helix_term::ui::PluginPopup>, _>(|_| ())
             .is_none(),
         "worker outcome 'close' must close the proxy popup"
     );
@@ -542,16 +543,17 @@ async fn isolated_popup_opens_renders_and_routes_keys() -> anyhow::Result<()> {
     pump(&mut app, ":iso-popup<ret>").await?;
     // Give the deferred popup push + patch retry one idle frame.
     pump(&mut app, "").await?;
-    let popup = app
+    let rendered: String = app
         .compositor
-        .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+        .with_layer::<helix_term::ui::Popup<helix_term::ui::PluginPopup>, _>(|popup| {
+            popup
+                .contents()
+                .lines()
+                .iter()
+                .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
+                .collect()
+        })
         .ok_or_else(|| anyhow::anyhow!("isolated popup did not open"))?;
-    let rendered: String = popup
-        .contents()
-        .lines()
-        .iter()
-        .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
-        .collect();
     assert!(
         rendered.contains("ISO-POPUP-TREE"),
         "isolated popup did not render worker tree: {rendered:?}"
@@ -562,7 +564,7 @@ async fn isolated_popup_opens_renders_and_routes_keys() -> anyhow::Result<()> {
     assert!(status.contains("ISO-KEY:x"), "status: {status:?}");
     assert!(
         app.compositor
-            .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+            .with_layer::<helix_term::ui::Popup<helix_term::ui::PluginPopup>, _>(|_| ())
             .is_none(),
         "popup onKey 'close' must close the isolated popup"
     );
@@ -672,16 +674,17 @@ async fn isolated_popup_input_node_edits() -> anyhow::Result<()> {
         "input node key should edit and fire onChange: {status:?}"
     );
     pump(&mut app, "").await?;
-    let popup = app
+    let rendered: String = app
         .compositor
-        .find::<helix_term::ui::Popup<helix_term::ui::PluginPopup>>()
+        .with_layer::<helix_term::ui::Popup<helix_term::ui::PluginPopup>, _>(|popup| {
+            popup
+                .contents()
+                .lines()
+                .iter()
+                .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
+                .collect()
+        })
         .ok_or_else(|| anyhow::anyhow!("input popup closed unexpectedly"))?;
-    let rendered: String = popup
-        .contents()
-        .lines()
-        .iter()
-        .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
-        .collect();
     assert!(
         rendered.contains('a'),
         "updated input state should be re-rendered in tree: {rendered:?} (status {status:?})"

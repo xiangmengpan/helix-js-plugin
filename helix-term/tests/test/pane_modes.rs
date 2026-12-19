@@ -105,8 +105,8 @@ async fn scroll_mode_scrolls_editor_viewport() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().with_file(file.path(), None).build()?;
 
     let focused_doc = |app: &mut Application| {
-        let vid = app.session.editor.tree.focus;
-        let doc_id = app.session.editor.tree.get(vid).doc;
+        let vid = app.session.editor.views.focus;
+        let doc_id = app.session.editor.views.get(vid).doc;
         (vid, doc_id)
     };
     // 视口顶端在第几行（view_offset 的 anchor 就是“视口第一行”那个字符：
@@ -769,7 +769,7 @@ async fn assert_split_geometry(
         .layout_tree()
         .active_view_id()
         .expect("分屏后活动叶应为 BufferLeaf");
-    let doc = app.session.editor.tree.get(vid).doc;
+    let doc = app.session.editor.views.get(vid).doc;
     assert_eq!(
         app.session.editor.document(doc).unwrap().text().to_string(),
         "hello\n",

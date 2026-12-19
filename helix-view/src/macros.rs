@@ -22,7 +22,7 @@ macro_rules! current {
 #[macro_export]
 macro_rules! current_ref {
     ($editor:expr) => {{
-        let view = $editor.tree.get($editor.tree.focus);
+        let view = $editor.views.get($editor.views.focus);
         let doc = &$editor.documents[&view.doc];
         (view, doc)
     }};
@@ -45,10 +45,10 @@ macro_rules! doc_mut {
 #[macro_export]
 macro_rules! view_mut {
     ($editor:expr, $id:expr) => {{
-        $editor.tree.get_mut($id)
+        $editor.views.get_mut($id)
     }};
     ($editor:expr) => {{
-        $editor.tree.get_mut($editor.tree.focus)
+        $editor.views.get_mut($editor.views.focus)
     }};
 }
 
@@ -57,10 +57,10 @@ macro_rules! view_mut {
 #[macro_export]
 macro_rules! view {
     ($editor:expr, $id:expr) => {{
-        $editor.tree.get($id)
+        $editor.views.get($id)
     }};
     ($editor:expr) => {{
-        $editor.tree.get($editor.tree.focus)
+        $editor.views.get($editor.views.focus)
     }};
 }
 

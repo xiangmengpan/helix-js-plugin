@@ -2644,15 +2644,15 @@ fn switch_to_lowercase(cx: &mut Context) {
 
 /// 滚**指定 view** 的视口，**不动光标/选择**。
 ///
-/// `scroll(.., sync_cursor=false)` 的指定-view 版：它只吃 `editor.tree.focus`，
+/// `scroll(.., sync_cursor=false)` 的指定-view 版：它只吃 `editor.views.focus`，
 /// 而 zellij 式 Scroll 模式滚的是**布局树里活动叶子的 view**（可能是 `BufferLeaf`
 /// 自己持有的 view，也可能是编辑器叶子里当前那个 view）。
 /// 只搬 `view_offset`：不调 `ensure_cursor_in_view`、也不拖选择 —— 这就是规格里
 /// “编辑器叶子只滚视图、不动光标”的含义（光标可能离开视口，下次移动时自会拉回）。
 pub fn scroll_view(editor: &mut Editor, view_id: ViewId, offset: usize, direction: Direction) {
     use Direction::*;
-    let doc_id = editor.tree.get(view_id).doc;
-    let view = editor.tree.get(view_id);
+    let doc_id = editor.views.get(view_id).doc;
+    let view = editor.views.get(view_id);
     let doc = doc_mut!(editor, &doc_id);
 
     let mut view_offset = doc.view_offset(view.id);
@@ -4284,7 +4284,7 @@ fn jumplist_picker(cx: &mut Context) {
         Cell::from(format!("{path}:{}", item.line_start + 1))
     }
 
-    for (view, _) in cx.editor.tree.views_mut() {
+    for (view, _) in cx.editor.views.views_mut() {
         for doc_id in view.jumps.iter().map(|e| e.0).collect::<Vec<_>>().iter() {
             let doc = doc_mut!(cx.editor, doc_id);
             view.sync_changes(doc);
@@ -4321,7 +4321,7 @@ fn jumplist_picker(cx: &mut Context) {
     let picker = Picker::new(
         columns,
         0, // path
-        cx.editor.tree.views().flat_map(|(view, _)| {
+        cx.editor.views.views().flat_map(|(view, _)| {
             view.jumps
                 .iter()
                 .rev()
@@ -4604,7 +4604,7 @@ pub fn command_palette(cx: &mut Context) {
 
                 command.execute(&mut ctx);
 
-                if ctx.editor.tree.contains(focus) {
+                if ctx.editor.views.contains(focus) {
                     let config = ctx.editor.config();
                     let mode = ctx.editor.mode();
                     let view = view_mut!(ctx.editor, focus);
@@ -4737,7 +4737,7 @@ async fn make_format_callback(
     let format = format.await;
 
     let call: job::Callback = Callback::Editor(Box::new(move |editor| {
-        if !editor.documents.contains_key(&doc_id) || !editor.tree.contains(view_id) {
+        if !editor.documents.contains_key(&doc_id) || !editor.views.contains(view_id) {
             return;
         }
 
@@ -6893,11 +6893,11 @@ fn match_brackets(cx: &mut Context) {
 //
 
 fn jump_forward(cx: &mut Context) {
-    cx.editor.jump_forward(cx.editor.tree.focus, cx.count());
+    cx.editor.jump_forward(cx.editor.views.focus, cx.count());
 }
 
 fn jump_backward(cx: &mut Context) {
-    cx.editor.jump_backward(cx.editor.tree.focus, cx.count());
+    cx.editor.jump_backward(cx.editor.views.focus, cx.count());
 }
 
 fn save_selection(cx: &mut Context) {
@@ -7047,7 +7047,7 @@ fn wclose(cx: &mut Context) {
 fn wonly(cx: &mut Context) {
     let views = cx
         .editor
-        .tree
+        .views
         .views()
         .map(|(v, focus)| (v.id, focus))
         .collect::<Vec<_>>();

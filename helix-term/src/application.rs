@@ -230,7 +230,7 @@ fn should_sync_snapshot(
 fn snapshot_revision_buffers(editor: &helix_view::Editor) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    let current = editor.tree.try_get(editor.tree.focus).map(|v| v.doc);
+    let current = editor.views.try_get(editor.views.focus).map(|v| v.doc);
     current.map(|d| d.as_u64()).hash(&mut h);
     for (id, doc) in &editor.documents {
         id.as_u64().hash(&mut h);
@@ -259,11 +259,11 @@ fn snapshot_revision_windows(
         layout.view_id_of(float.id).map(|v| v.as_u64()).hash(&mut h);
     }
     editor
-        .tree
-        .try_get(editor.tree.focus)
+        .views
+        .try_get(editor.views.focus)
         .map(|v| v.id.as_u64())
         .hash(&mut h);
-    for (view, focused) in editor.tree.views() {
+    for (view, focused) in editor.views.views() {
         view.id.as_u64().hash(&mut h);
         view.doc.as_u64().hash(&mut h);
         focused.hash(&mut h);
@@ -292,7 +292,7 @@ fn snapshot_revision_windows(
 fn snapshot_revision_folds(editor: &helix_view::Editor) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    let doc_id = editor.tree.try_get(editor.tree.focus).map(|v| v.doc);
+    let doc_id = editor.views.try_get(editor.views.focus).map(|v| v.doc);
     doc_id.map(|d| d.as_u64()).hash(&mut h);
     if let Some(doc) = doc_id.and_then(|id| editor.document(id)) {
         doc.version().hash(&mut h);
@@ -329,7 +329,7 @@ fn snapshot_revision_layout_folds(editor: &helix_view::Editor) -> u64 {
 fn snapshot_revision_diagnostics(editor: &helix_view::Editor) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    let doc_id = editor.tree.try_get(editor.tree.focus).map(|v| v.doc);
+    let doc_id = editor.views.try_get(editor.views.focus).map(|v| v.doc);
     doc_id.map(|d| d.as_u64()).hash(&mut h);
     if let Some(doc) = doc_id.and_then(|id| editor.document(id)) {
         for d in doc.diagnostics() {
@@ -400,6 +400,8 @@ impl Application {
             handlers,
             workspace_trust,
         );
+        // overlay 层栈由 session 扩展槽持有；compositor 只保留同一 handle 的克隆。
+        compositor.bind_session_layers(&mut editor);
 
         // 方案 B：受管工具的运行时挂接。必须在 `load_configured_theme`（它会给
         // 当前 loader 设置主题 scopes）与打开 `args.files`（会立刻起 LSP）之前完成。
@@ -638,7 +640,7 @@ impl Application {
                         // NOTE: this isn't necessarily true anymore. If
                         // `--vsplit` or `--hsplit` are used, the file which is
                         // opened last is focused on.
-                        let view_id = editor.tree.focus;
+                        let view_id = editor.views.focus;
                         let doc = doc_mut!(editor, &doc_id);
                         let selection = pos
                             .into_iter()
@@ -661,7 +663,7 @@ impl Application {
                     ));
                     // 启动期 view.area 在首帧由 LayoutTree 叶子赋值；先登记居中，
                     // 首帧拿到真实视口后再执行（否则零高度视口会把光标顶到顶部）。
-                    let view_id = editor.tree.focus;
+                    let view_id = editor.views.focus;
                     ui::editor::defer_startup_center(&editor, view_id);
                 }
             } else {
@@ -1747,7 +1749,7 @@ impl Application {
         let fold_views: Vec<helix_view::ViewId> = self
             .session
             .editor
-            .tree
+            .views
             .views()
             .map(|(view, _)| view.id)
             .collect();
@@ -1760,7 +1762,7 @@ impl Application {
             self.compositor.full_redraw = false;
         }
 
-        // `:bc` / 任意 Document 关闭路径都只动 `editor.tree`；布局树里可能还挂着
+        // `:bc` / 任意 Document 关闭路径都只动 `editor.views`；布局树里可能还挂着
         // 指向已删除 View 的 BufferLeaf。渲染前统一回收，避免下一帧 render panic。
         // 这是 O(打开 pane 数) 的 Rust 检查，不经过 JS。
         self.compositor.prune_stale_buffer_contents(
@@ -2088,7 +2090,7 @@ impl Application {
 
         // reset view position in case softwrap was enabled/disabled
         let scrolloff = self.session.editor.config().scrolloff;
-        for (view, _) in self.session.editor.tree.views() {
+        for (view, _) in self.session.editor.views.views() {
             let doc = doc_mut!(self.session.editor, &view.doc);
             view.ensure_cursor_in_view(doc, scrolloff);
         }
@@ -3671,7 +3673,7 @@ fn apply_lsp_edits(editor: &mut Editor, apply: helix_js::LspApply) -> anyhow::Re
             };
             let txn = lsp_text_edits_to_transaction(doc.text(), &edits, offset_encoding)?;
             doc.apply(&txn, view_id);
-            let view = editor.tree.get_mut(view_id);
+            let view = editor.views.get_mut(view_id);
             doc.append_changes_to_history(view);
             Ok(r#"{"applied":true}"#.to_string())
         }

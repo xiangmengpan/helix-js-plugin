@@ -142,8 +142,8 @@ pub(super) fn register_hooks(_handlers: &Handlers) {
         if !event.editor.config().lsp.auto_document_highlight {
             return Ok(());
         }
-        let view_id = event.editor.tree.focus;
-        if event.editor.tree.try_get(view_id).is_none() {
+        let view_id = event.editor.views.focus;
+        if event.editor.views.try_get(view_id).is_none() {
             return Ok(());
         }
         request_document_highlights(event.editor, event.doc, view_id);
@@ -165,8 +165,8 @@ pub(super) fn register_hooks(_handlers: &Handlers) {
         if !event.editor.config().lsp.auto_document_highlight {
             return Ok(());
         }
-        let view_id = event.editor.tree.focus;
-        let Some(view) = event.editor.tree.try_get(view_id) else {
+        let view_id = event.editor.views.focus;
+        let Some(view) = event.editor.views.try_get(view_id) else {
             return Ok(());
         };
         let doc_id = view.doc;
@@ -187,8 +187,8 @@ pub(super) fn register_hooks(_handlers: &Handlers) {
         // When auto document highlight is turned on, request highlights immediately
         // for the focused view instead of waiting for the next selection change.
         if !event.old.lsp.auto_document_highlight && event.new.lsp.auto_document_highlight {
-            let view_id = event.editor.tree.focus;
-            let Some(view) = event.editor.tree.try_get(view_id) else {
+            let view_id = event.editor.views.focus;
+            let Some(view) = event.editor.views.try_get(view_id) else {
                 return Ok(());
             };
 

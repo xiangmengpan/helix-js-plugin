@@ -110,8 +110,9 @@ fn show_completion(
 
     let completion_area = ui.set_completion(editor, items, trigger.pos, size);
     let signature_help_area = compositor
-        .find_id::<Popup<SignatureHelp>>(SignatureHelp::ID)
-        .map(|signature_help| signature_help.area(size, editor));
+        .with_layer_id_mut::<Popup<SignatureHelp>, _>(SignatureHelp::ID, |signature_help| {
+            signature_help.area(size, editor)
+        });
     // Delete the signature help popup if they intersect.
     if matches!((completion_area, signature_help_area),(Some(a), Some(b)) if a.intersects(b)) {
         editor.clear_signature_help_timer();
