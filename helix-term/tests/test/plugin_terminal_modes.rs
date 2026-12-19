@@ -1232,7 +1232,7 @@ async fn terminal_plugin_contract_open_list_close() -> anyhow::Result<()> {
     let manifest = plugin_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"terminal","version":"1.0","schema_version":2,"runtime":"inprocess","contract":true,"deps":[],"permissions":{"process":true}}"#,
+        r#"{"name":"terminal","version":"1.0","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{"process":true}}"#,
     )?;
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();

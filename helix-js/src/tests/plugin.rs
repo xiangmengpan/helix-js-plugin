@@ -405,7 +405,7 @@ fn dashboard_skips_startup_when_a_file_was_opened() {
     init();
     crate::permissions::reset_for_test();
     // 把插件根指到仓库里的 plugins/,并直接 eval 真实插件脚本
-    // (manifest 带 `contract: true` 时 `helix.load` 会交给协议运行时;这里测
+    // (内置 manifest 经 `helix.load` 会交给协议运行时;这里测
     // 主宿主 startup 事件语义,所以直接加载脚本本体)。
     let plugins = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../plugins"));
     set_plugins_dir(plugins.clone());
@@ -2198,7 +2198,7 @@ fn omitted_runtime_third_party_manifest_queues_process_load() {
 }
 
 #[test]
-fn omitted_runtime_builtin_manifest_loads_inprocess() {
+fn omitted_runtime_builtin_manifest_queues_inprocess_protocol_load() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let _ = take_messages();
@@ -2217,11 +2217,18 @@ fn omitted_runtime_builtin_manifest_loads_inprocess() {
     crate::host::with_state_or_init(|st| {
         crate::state::set_plugin_roots(st, roots);
         load_script_named(st, "init.js", r#"helix.load("demo");"#).unwrap();
-        assert!(crate::take_protocol_loads_in(st).is_empty());
+        let loads = crate::take_protocol_loads_in(st);
+        assert_eq!(
+            loads.len(),
+            1,
+            "builtin manifest should queue protocol runtime"
+        );
+        assert_eq!(loads[0].runtime, helix_protocol::RuntimeKind::InProcess);
+        assert!(loads[0].script.contains("builtin-inprocess"));
     });
     assert!(
-        take_messages().iter().any(|m| m == "builtin-inprocess"),
-        "built-in manifest without runtime must stay inprocess"
+        take_messages().is_empty(),
+        "builtin manifest must not eval directly in main realm"
     );
 }
 

@@ -7590,7 +7590,7 @@ fn plugin_load(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> 
     let manifest_load = crate::plugin_protocol::manifest_load_info(path)
         .map_err(|e| anyhow!("plugin-load: {e}"))?;
     if let Some(load) = manifest_load.as_ref() {
-        if load.contract || load.runtime == helix_protocol::RuntimeKind::Process {
+        if !load.library {
             let name = load.descriptor.name.clone();
             let js_state = cx
                 .js

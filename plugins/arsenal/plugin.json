@@ -6,6 +6,5 @@
   "deps": [],
   "permissions": {
     "process": true
-  },
-  "contract": true
+  }
 }

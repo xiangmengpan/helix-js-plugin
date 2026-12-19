@@ -3,5 +3,6 @@
   "schema_version": 2,
   "runtime": "inprocess",
   "deps": [],
-  "permissions": {}
+  "permissions": {},
+  "library": true
 }

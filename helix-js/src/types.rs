@@ -1575,10 +1575,10 @@ pub struct PluginStaticManifest {
     /// 运行形态：缺省/`inprocess` = 当前同进程 Boa；`process` = 独立插件宿主进程。
     #[serde(default)]
     pub runtime: Option<helix_protocol::RuntimeKind>,
-    /// Transitional contract-v2 flag: route this built-in through the protocol
-    /// runtime (in-process transport) instead of the legacy direct JS host.
+    /// Library plugin: load its `exports` into the caller realm instead of a
+    /// protocol runtime (callable constructors cannot cross the RPC boundary).
     #[serde(default)]
-    pub contract: bool,
+    pub library: bool,
     /// 加载期依赖（插件名，与 `helix.plugin` 的 `deps` 同语义）。
     #[serde(default)]
     pub deps: Vec<String>,

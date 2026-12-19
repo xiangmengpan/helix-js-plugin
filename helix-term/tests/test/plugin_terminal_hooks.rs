@@ -1160,7 +1160,7 @@ async fn dashboard_popup_opens_and_closes_contract() -> anyhow::Result<()> {
     let manifest = plugin_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"dashboard","schema_version":2,"runtime":"inprocess","contract":true,"deps":[],"permissions":{}}"#,
+        r#"{"name":"dashboard","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{}}"#,
     )?;
     let mut app = AppBuilder::new().build()?;
     let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
@@ -1212,7 +1212,7 @@ async fn tutor_plugin_opens_unbound_doc_contract() -> anyhow::Result<()> {
     let manifest = plugin_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"tutor","version":"1.0","schema_version":2,"runtime":"inprocess","contract":true,"deps":[],"permissions":{},"activationEvents":["onCommand:tutor"],"contributes":{"commands":[{"name":"tutor","doc":"打开教程"}]}}"#,
+        r#"{"name":"tutor","version":"1.0","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{},"activationEvents":["onCommand:tutor"],"contributes":{"commands":[{"name":"tutor","doc":"打开教程"}]}}"#,
     )?;
     let mut app = AppBuilder::new().build()?;
     pump(

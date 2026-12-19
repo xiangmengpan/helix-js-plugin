@@ -227,7 +227,7 @@ async fn which_key_contract_pane_hint_popup() -> anyhow::Result<()> {
     let manifest = plugin_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"which-key","schema_version":2,"runtime":"inprocess","contract":true,"deps":[],"permissions":{}}"#,
+        r#"{"name":"which-key","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{}}"#,
     )?;
     let mut app = AppBuilder::new().build()?;
     pump(

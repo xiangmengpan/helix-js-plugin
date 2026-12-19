@@ -73,7 +73,7 @@ async fn commandline_plugin_render_contract() -> anyhow::Result<()> {
     let manifest = plugin_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"commandline","schema_version":2,"runtime":"inprocess","contract":true,"deps":[],"permissions":{}}"#,
+        r#"{"name":"commandline","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{}}"#,
     )?;
 
     let mut app = AppBuilder::new().with_file(&file, None).build()?;

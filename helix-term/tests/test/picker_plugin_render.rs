@@ -259,7 +259,7 @@ async fn picker_plugin_contract_file_picker_is_rounded() -> anyhow::Result<()> {
     let manifest = plugin_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"picker","version":"0.2","schema_version":2,"runtime":"inprocess","contract":true,"deps":[],"permissions":{"process":true,"fs_read":true}}"#,
+        r#"{"name":"picker","version":"0.2","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{"process":true,"fs_read":true}}"#,
     )?;
 
     let mut app = AppBuilder::new().with_file(&readme, None).build()?;

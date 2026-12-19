@@ -643,7 +643,7 @@ async fn plugin_manager_contract_list_install_remove() -> anyhow::Result<()> {
     let manifest = plugin_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"plugin-manager","schema_version":2,"runtime":"inprocess","contract":true,"deps":[],"permissions":{"process":true,"fs_read":true,"fs_write":true}}"#,
+        r#"{"name":"plugin-manager","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{"process":true,"fs_read":true,"fs_write":true}}"#,
     )?;
 
     let mut app = AppBuilder::new().with_file(file, None).build()?;

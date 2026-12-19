@@ -572,13 +572,19 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     // are not evaluated in the main JS realm: queue them for the session protocol runtime
     // (Application pump drains this queue). Builtin manifests default to inprocess.
     if let Some(entry) = static_entry.as_ref() {
-        let effective = entry
-            .manifest
-            .effective_runtime(crate::state::is_builtin_root_in(
-                crate::host::host_state(ctx),
-                &entry.root,
-            ));
-        if effective == helix_protocol::RuntimeKind::Process || entry.manifest.contract {
+        let builtin_root =
+            crate::state::is_builtin_root_in(crate::host::host_state(ctx), &entry.root);
+        let effective = entry.manifest.effective_runtime(builtin_root);
+        // dapui is explicitly excluded from this redesign (to be deleted) and
+        // library plugins must be evaluated in the caller realm for synchronous
+        // exports; every other manifest-backed builtin runs on the protocol
+        // runtime (inprocess builtins, process third-party).
+        let protocol_route = !entry.manifest.library
+            && entry.manifest.name != "dapui"
+            && (effective == helix_protocol::RuntimeKind::Process
+                || builtin_root
+                || entry.root.as_os_str().is_empty());
+        if protocol_route {
             let path = entry.root.join(&entry.key);
             let src = std::fs::read_to_string(&path).map_err(|e| {
                 crate::js_err(format!(

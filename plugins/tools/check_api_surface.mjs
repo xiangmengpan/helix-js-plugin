@@ -291,6 +291,12 @@ function parsePluginAugmentations() {
         for (const m of src.matchAll(/(?<![\w.$])helix\.([A-Za-z_$][\w$]*)\s*=(?!=)/g)) {
           out.set(`root/${m[1]}`, note(m.index));
         }
+        // SDK 插件经 `PLUGIN.setHostPluginOps({ ... })` 扩展 `helix.plugin.*`。
+        for (const m of src.matchAll(/PLUGIN\.setHostPluginOps\(\s*\{([\s\S]*?)\}\s*\)/g)) {
+          for (const key of m[1].matchAll(/([A-Za-z_$][\w$]*)\s*:/g)) {
+            out.set(`plugin/${key[1]}`, note(m.index));
+          }
+        }
       }
     }
   };
