@@ -1017,10 +1017,10 @@ if (typeof definePlugin === "function") {
     deps: [],
     permissions: { process: true },
     keymapScopes: {
-      [ARSENAL_SCOPE]: { keys: ARSENAL_KEYS, passthrough: [] },
-      [HELP_SCOPE]: { keys: HELP_KEYS, passthrough: [] },
-      [INFO_SCOPE]: { keys: INFO_KEYS, passthrough: [] },
-      [CONFIRM_SCOPE]: { keys: CONFIRM_KEYS, passthrough: [] },
+      [ARSENAL_SCOPE]: { keys: ARSENAL_KEYS, passthrough: [":", "C-w", "C-p"] },
+      [HELP_SCOPE]: { keys: HELP_KEYS, passthrough: [":", "C-w", "C-p"] },
+      [INFO_SCOPE]: { keys: INFO_KEYS, passthrough: [":", "C-w", "C-p"] },
+      [CONFIRM_SCOPE]: { keys: CONFIRM_KEYS, passthrough: [":", "C-w", "C-p"] },
     },
     // v3：状态分色 + 已装优先排序 + Enter 动作菜单 + i 安装 + ? 帮助 + 去 q
     commands: {

@@ -239,7 +239,7 @@ if (typeof definePlugin === "function") {
     deps: [],
     permissions: {},
     keymapScopes: {
-      [DASHBOARD_SCOPE]: { keys: DASHBOARD_KEYS, passthrough: [] },
+      [DASHBOARD_SCOPE]: { keys: DASHBOARD_KEYS, passthrough: [":", "C-w", "C-p"] },
     },
     commands: {
       dashboard: { doc: "回到启动面板", run: () => open_dashboard() },

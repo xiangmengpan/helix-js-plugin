@@ -1085,8 +1085,8 @@ function in_debug_workspace() {
       deps: [],
       permissions: {},
       keymapScopes: {
-        [HINT_SCOPE]: { keys: HINT_KEYS, passthrough: [] },
-        [HELP_SCOPE]: { keys: HELP_KEYS, passthrough: [] },
+        [HINT_SCOPE]: { keys: HINT_KEYS, passthrough: [":", "C-w", "C-p"] },
+        [HELP_SCOPE]: { keys: HELP_KEYS, passthrough: [":", "C-w", "C-p"] },
       },
       commands: {
         "which-key": { doc: "显示当前插件层的键位（作用域表）", run: show_scope_keys },
