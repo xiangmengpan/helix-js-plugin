@@ -146,15 +146,7 @@ pub fn mode_stack(
             scope: Some(scope.to_string()),
         });
     }
-    if debug_paused {
-        layers.push(ModeLayer {
-            kind: K::DebugPaused,
-            label: "DEBUG".into(),
-            badge: "DEBUG".into(),
-            swallow: S::Pass,
-            scope: None,
-        });
-    }
+    let _ = debug_paused;
     if pane != PaneMode::Normal {
         layers.push(ModeLayer {
             kind: K::Pane,
@@ -331,13 +323,7 @@ pub fn plan_layered(
         }
     }
 
-    // ③ 调试层
-    if debug_paused {
-        if let Some(cmd) = debug_key(key) {
-            return Plan::Debug(cmd);
-        }
-    }
-
+    let _ = debug_paused;
     Plan::Pass
 }
 
@@ -393,15 +379,7 @@ pub(crate) fn hints_with_prefix(
                 .collect(),
         ));
     }
-    if debug_paused {
-        let tree = crate::keymap::default::debug_keymap();
-        if let crate::keymap::KeyTrie::Node(node) = tree.as_ref().clone() {
-            let entries: Vec<(String, String)> = node.entries().into_iter().collect();
-            if !entries.is_empty() {
-                return Some(("Debug".to_string(), entries));
-            }
-        }
-    }
+    let _ = debug_paused;
     None
 }
 
@@ -423,45 +401,8 @@ pub(crate) fn hints_with_prefix_en(
                 .collect(),
         ));
     }
-    if debug_paused {
-        let tree = crate::keymap::default::debug_keymap();
-        if let crate::keymap::KeyTrie::Node(node) = tree.as_ref().clone() {
-            let entries: Vec<(String, String)> = node.entries().into_iter().collect();
-            if !entries.is_empty() {
-                return Some(("Debug".to_string(), entries));
-            }
-        }
-    }
+    let _ = debug_paused;
     None
-}
-
-/// 当前焦点是否在 dapui 面板（tree / bottom）。
-///
-/// 调试单键（`dap_keymap()`）只在**这个焦点**下生效：编辑器聚焦时完全不抢
-/// `n/c/p/r/...`。焦点由 `Compositor` 在每次按键分发前/每帧渲染时同步到
-/// [`Editor::debug_panel_focus`](helix_view::editor::Editor::debug_panel_focus)。
-pub fn is_dapui_scope(scope: Option<&str>) -> bool {
-    matches!(scope, Some("dapui") | Some("dapui.bottom"))
-}
-
-/// 编辑器聚焦、但调试会话处于暂停时，状态栏/提示行使用的**精简键表**。
-///
-/// 只列全局键（F 键 + `space G`），避免提示里出现"按了却没反应"的 `n/s/o`
-/// （那些键现在要聚焦 dapui 才生效）。
-pub fn debug_global_hints() -> Vec<(String, String)> {
-    [
-        ("F5", "start / continue"),
-        ("F9", "toggle breakpoint"),
-        ("F10", "step over"),
-        ("F11", "step in"),
-        ("S-F11", "step out"),
-        ("S-F10", "step back"),
-        ("F6", "focus dapui (n/s/o there)"),
-        ("space G", "debug menu"),
-    ]
-    .iter()
-    .map(|(k, d)| (k.to_string(), d.to_string()))
-    .collect()
 }
 
 /// 平级模式的键位表（**唯一来源**）：内置提示与 `helix.pane_mode.keymap()` 都从这里取。
@@ -659,28 +600,6 @@ pub(crate) fn pane_hints_with_prefix(
     }
 }
 
-/// 调试层：把一次按键解析成 `dap_keymap()` 里的命令。
-///
-/// **SHIFT 兜底**：终端送大写字母是 `Char('T') + SHIFT`，而键位表里 `"T"` 编码成
-/// `Char('T')`（无修饰）—— `KeyEvent` 的 `Hash/Eq` 比修饰位，直接查会"按了没反应"。
-pub fn debug_key(event: KeyEvent) -> Option<MappableCommand> {
-    // 用**运行时生效**的表（含用户 `[keys.debug]` 覆盖），不是内置表
-    let tree = crate::keymap::default::debug_keymap();
-    let lookup = |ev: &KeyEvent| match tree.search(std::slice::from_ref(ev)) {
-        Some(crate::keymap::KeyTrie::MappableCommand(cmd)) => Some(cmd.clone()),
-        _ => None,
-    };
-    if let Some(cmd) = lookup(&event) {
-        return Some(cmd);
-    }
-    if matches!(event.code, KeyCode::Char(_)) {
-        let mut alt = event;
-        alt.modifiers.toggle(KeyModifiers::SHIFT);
-        return lookup(&alt);
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,10 +653,10 @@ mod tests {
     #[test]
     fn badges_follow_stack_order() {
         assert_eq!(badges(PaneMode::Normal, false), "");
-        assert_eq!(badges(PaneMode::Normal, true), "DEBUG");
+        assert_eq!(badges(PaneMode::Normal, true), "");
         assert_eq!(badges(PaneMode::Pane, false), "PANE");
-        assert_eq!(badges(PaneMode::Pane, true), "DEBUG│PANE");
-        assert_eq!(badges(PaneMode::Locked, true), "DEBUG│LOCKED");
+        assert_eq!(badges(PaneMode::Pane, true), "PANE");
+        assert_eq!(badges(PaneMode::Locked, true), "LOCKED");
     }
 
     /// 未命中策略：调试层放行、平级模式吞掉、Locked 放行。
@@ -756,8 +675,8 @@ mod tests {
         );
         assert_eq!(
             badges_with_plugin(PaneMode::Pane, true, false, Some("dapui")),
-            "DAPUI│DEBUG│PANE",
-            "栈序：终端 → 插件 → 调试 → 平级模式"
+            "DAPUI│PANE",
+            "栈序：终端 → 插件 → 平级模式"
         );
         // 同一个名字多次查不会重复 leak（缓存命中）
         assert_eq!(
@@ -770,9 +689,8 @@ mod tests {
     #[test]
     fn swallow_policy_per_layer() {
         let l = layers(PaneMode::Pane, true);
-        assert_eq!(l[0].kind, LayerKind::DebugPaused);
-        assert_eq!(l[0].swallow, Swallow::Pass, "调试层必须放行未绑定的键");
-        assert_eq!(l[1].swallow, Swallow::Consume, "平级模式独占");
+        assert_eq!(l[0].kind, LayerKind::Pane(PaneMode::Pane));
+        assert_eq!(l[0].swallow, Swallow::Consume, "平级模式独占");
         assert_eq!(layers(PaneMode::Locked, false)[0].swallow, Swallow::Pass);
         assert_eq!(
             layers(PaneMode::Normal, false).last().unwrap().kind,
@@ -998,43 +916,5 @@ mod tests {
             badges_with_terminal(PaneMode::Pane, false, true),
             "TERM│PANE"
         );
-    }
-
-    /// dapui 焦点判定 + 编辑器聚焦时的精简调试提示。
-    #[test]
-    fn dapui_focus_and_global_debug_hints() {
-        assert!(is_dapui_scope(Some("dapui")));
-        assert!(is_dapui_scope(Some("dapui.bottom")));
-        assert!(!is_dapui_scope(Some("filetree")));
-        assert!(!is_dapui_scope(None));
-
-        let entries = debug_global_hints();
-        assert!(entries.iter().any(|(k, _)| k == "F10"), "应列出全局单步键");
-        assert!(entries.iter().any(|(k, _)| k == "space G"), "应指回菜单");
-        assert!(
-            !entries.iter().any(|(k, _)| k == "n"),
-            "n 只在 dapui 聚焦时生效，不能出现在全局提示里"
-        );
-    }
-
-    /// 调试层查表：含 SHIFT 翻转兜底。
-    #[test]
-    fn debug_key_handles_shift() {
-        use helix_view::input::KeyEvent;
-        let t = KeyEvent {
-            code: KeyCode::Char('T'),
-            modifiers: KeyModifiers::SHIFT,
-        };
-        assert!(debug_key(t).is_some(), "大写 T(带 SHIFT) 必须能查到");
-        let n = KeyEvent {
-            code: KeyCode::Char('n'),
-            modifiers: KeyModifiers::NONE,
-        };
-        assert!(debug_key(n).is_some(), "n 必须能查到");
-        let i = KeyEvent {
-            code: KeyCode::Char('i'),
-            modifiers: KeyModifiers::NONE,
-        };
-        assert!(debug_key(i).is_none(), "i 不在调试表里 ⇒ 落到编辑器(插入)");
     }
 }

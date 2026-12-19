@@ -1482,8 +1482,6 @@ pub struct Editor {
     pub debug_opened_docs: std::collections::HashSet<DocumentId>,
     /// 会话**开始时**已经开着的文档。这些永远不自动关（用户自己的文件）。
     pub debug_docs_before: std::collections::HashSet<DocumentId>,
-    /// 旧 dapui 焦点标记（row 4 删除）。
-    pub debug_panel_focus: bool,
     /// 调试输出日志（核心状态；`:debug-output` 渲染它）。
     pub debug_output: Vec<DebugOutputLine>,
     /// watch 表达式（核心状态；`:debug-variables` 的 Watches 区渲染它）。
@@ -1697,7 +1695,6 @@ impl Editor {
             debug_temp_breakpoint: None,
             debug_opened_docs: Default::default(),
             debug_docs_before: Default::default(),
-            debug_panel_focus: false,
             debug_output: Vec::new(),
             debug_watches: Vec::new(),
             debug_views: HashMap::new(),
@@ -2431,10 +2428,6 @@ impl Editor {
             .get_active_client()
             .map(|c| c.is_paused())
             .unwrap_or(false)
-    }
-
-    pub fn debug_keys_active(&self) -> bool {
-        self.debug_panel_focus && self.is_debug_paused()
     }
 
     /// 把一条输出追加进核心日志（超上限丢最旧）。

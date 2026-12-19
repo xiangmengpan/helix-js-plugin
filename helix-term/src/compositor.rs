@@ -416,10 +416,6 @@ pub struct Compositor {
     /// 批量模式下的待发意图(每项 = 一次 `sync_layout_cache`;`None` = 该次没标种类)。
     /// 逐点模式下**恒为空**。
     pending_layout_changes: Vec<Option<&'static str>>,
-    /// 上一帧的"调试是否暂停"（用于"暂停瞬间弹一次 Debug 键位提示"）
-    last_debug_paused: bool,
-    /// 上一次暂停期间的 dapui 焦点（焦点切换时刷新调试键提示）
-    last_debug_panel_focus: Option<bool>,
     /// 上一次已通知的内容；focus 变化时触发 on_blur/on_focus 与事件
     last_focused_content: Option<crate::ui::content::ContentId>,
     /// 当前 active 的 workspace（user / debug）
@@ -482,8 +478,6 @@ impl Compositor {
             pane_prefix: PanePrefix::None,
             pane_labels: None,
             tree_area: area,
-            last_debug_paused: false,
-            last_debug_panel_focus: None,
             last_focused_content: None,
             tabbar_diff: Default::default(),
             layout_change_stash: None,
@@ -746,9 +740,6 @@ impl Compositor {
     pub fn handle_event(&mut self, event: &Event, cx: &mut Context) -> bool {
         // 投递模式从配置刷新:键盘路径可能在下一帧之前就改布局(批量模式下要按最新开关排队)
         self.refresh_layout_change_batch(cx);
-        // 调试单键只在 dapui 面板聚焦时生效：每次按键前同步一次焦点，
-        // 这样编辑器聚焦时 `n/c/p/r` 不会被调试层抢走。
-        self.sync_debug_panel_focus(cx);
         self.refresh_layer_metadata();
         // If it is a key event, a macro is being recorded, and a macro isn't being replayed,
         // push the key event to the recording.
@@ -1046,8 +1037,6 @@ impl Compositor {
         // 投递模式从配置刷新(热重载即时生效);批量模式下这里就是**边界**:
         // 本帧之前攒下的 layout-change 全部发出(处理器看到的是最终布局)。
         self.refresh_layout_change_batch(cx);
-        // 渲染期也要同步：焦点切换后下一帧的 Debug 提示才知道该显示完整表还是只显示 F 键。
-        self.sync_debug_panel_focus(cx);
         self.refresh_layer_metadata();
         self.flush_layout_change(cx.js.as_deref_mut());
         // commandline（prompt/picker）活跃时占状态栏上一行：树多让 1 行；
@@ -1105,27 +1094,6 @@ impl Compositor {
                 None => self.sync_panes_cache(None),
             }
         }
-        // 调试层进入的**边沿**：暂停那一刻弹一次 Debug 键位提示（层有了、提示也要有）。
-        // 退出时不弹（避免"继续之后屏幕闪一下"）。
-        {
-            let paused = cx.editor.is_debug_paused();
-            let dapui_focused = cx.editor.debug_panel_focus;
-            if paused && !self.last_debug_paused {
-                self.pane_mode_hint(self.pane_mode, cx);
-            } else if !paused && self.last_debug_paused {
-                // 继续执行 ⇒ 收起提示（否则那行 Debug 表会一直挂在屏幕上）
-                if self.pane_mode == PaneMode::Normal {
-                    cx.editor.autoinfo = None;
-                }
-            } else if paused && self.last_debug_panel_focus != Some(dapui_focused) {
-                // 暂停期间切换焦点：编辑器 ↔ dapui 的键位提示不同（全局 F 键 vs 完整表），
-                // 焦点一变就刷新，避免提示和实际按键对不上。
-                self.pane_mode_hint(self.pane_mode, cx);
-            }
-            self.last_debug_paused = paused;
-            self.last_debug_panel_focus = if paused { Some(dapui_focused) } else { None };
-        }
-
         // 全局状态栏：永远屏幕最底 1 行
         let statusline_area = area.clip_top(area.height.saturating_sub(1)).clip_bottom(1);
         let spinners = crate::ui::ProgressSpinners::default();
@@ -1198,15 +1166,6 @@ impl Compositor {
 
     pub fn top_plugin_scope(&self) -> Option<String> {
         self.cached_scene_query().top_plugin_scope()
-    }
-
-    /// 把"当前焦点是否在 dapui 面板"同步给 `Editor`。
-    ///
-    /// 暂停时的调试单键（`n/s/o/c/...`）只在 dapui tree/bottom 聚焦时生效；
-    /// 编辑器聚焦时保持 100% Helix 键位。见 `Editor::debug_keys_active`。
-    fn sync_debug_panel_focus(&mut self, cx: &mut Context) {
-        let focused = crate::input_router::is_dapui_scope(self.top_plugin_scope().as_deref());
-        cx.editor.debug_panel_focus = focused;
     }
 
     /// 活动窗口类型与路径(状态栏窗口图标用):editor/buffer 带文件路径,terminal/panel 无。
@@ -3253,18 +3212,7 @@ impl Compositor {
     /// 经 `keymap_hint` 可由 JS `set_keymap_hint` 接管，缺省用内置文本。
     fn pane_mode_hint(&mut self, mode: PaneMode, cx: &mut Context) {
         use helix_view::info::Info;
-        let debug = cx.editor.is_debug_paused();
-        let dapui_focused = cx.editor.debug_panel_focus;
-        // 暂停但焦点在编辑器：只提示全局 F 键；`n/s/o` 要聚焦 dapui 才生效，
-        // 不能在这里列出来让人以为"按了没反应"。
-        let hint = if mode == PaneMode::Normal && debug && !dapui_focused {
-            Some((
-                "Debug".to_string(),
-                crate::input_router::debug_global_hints(),
-            ))
-        } else {
-            crate::input_router::hints_with_prefix_en(mode, debug, self.pane_prefix)
-        };
+        let hint = crate::input_router::hints_with_prefix_en(mode, false, self.pane_prefix);
         let Some((title, owned)) = hint else {
             return;
         };

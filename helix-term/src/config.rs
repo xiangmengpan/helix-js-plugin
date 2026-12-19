@@ -28,8 +28,6 @@ pub struct Config {
     /// 为什么作用域名单独一份而不是塞进 `keys`：它不是 `Mode`；且要一直留着给
     /// `:keys` / 无人认领提示用。
     pub key_scopes: KeyScopes,
-    /// 调试键表（`dap_keymap()` 之上合并了 `[keys.debug]`；暂停时 `input_router` 用它）
-    pub keys_debug: KeyTrie,
     /// 加载期产生的**用户可见**警告（如未知的 `[keys.X]`）：启动时显示一次
     pub warnings: Vec<String>,
     pub editor: helix_view::editor::Config,
@@ -92,12 +90,7 @@ impl Default for LoggingConfig {
 /// 为什么重要:早先 `keys` 直接是 `HashMap<Mode, KeyTrie>` ⇒ 一个不认识的段名让
 /// `Config::load` 整体报 "Configuration file malformed"，用户的主题/插件配置**全部**失效。
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct KeysConfig(
-    pub HashMap<Mode, KeyTrie>,
-    /// `[keys.debug]`：**调试键表的用户覆盖**（合并到 `dap_keymap()` 之上）
-    pub Option<KeyTrie>,
-    pub Vec<String>,
-);
+pub struct KeysConfig(pub HashMap<Mode, KeyTrie>, pub Vec<String>);
 
 impl<'de> Deserialize<'de> for KeysConfig {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -110,7 +103,6 @@ impl<'de> Deserialize<'de> for KeysConfig {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> {
                 let mut out = HashMap::new();
-                let mut debug: Option<KeyTrie> = None;
                 let mut warnings = Vec::new();
                 while let Some(name) = m.next_key::<String>()? {
                     match name.as_str() {
@@ -123,20 +115,13 @@ impl<'de> Deserialize<'de> for KeysConfig {
                         "select" => {
                             out.insert(Mode::Select, m.next_value::<KeyTrie>()?);
                         }
-                        // 调试键不是 `Mode`（暂停时的接管表）⇒ 单独收，合并到 `dap_keymap()`
-                        "debug" => {
-                            let tree = m.next_value::<KeyTrie>()?;
-                            match debug.as_mut() {
-                                Some(existing) => existing.merge_nodes(tree),
-                                None => debug = Some(tree),
-                            }
-                        }
                         other => {
                             // 未知段名 = **拼错**（插件键位已改到 `[plugins.<name>.keys]`，
                             // 不再占用 `[keys]` 的命名空间）⇒ 解析期就警告，吃掉这个值免得整份作废。
                             let _: toml::Value = m.next_value()?;
                             let msg = format!(
-                                "[keys.{other}] 不是已知的键位模式（只有 normal/insert/select/debug；\
+                                "[keys.{other}] 不是已知的键位模式（只有 normal/insert/select；\
+                                 `[keys.debug]` 已移除，调试动作请绑到普通模式；\
                                  插件面板/弹层的键位写在 [plugins.<插件名>.keys]）⇒ 已忽略这一段"
                             );
                             log::warn!("{msg}");
@@ -144,7 +129,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
                         }
                     }
                 }
-                Ok(KeysConfig(out, debug, warnings))
+                Ok(KeysConfig(out, warnings))
             }
         }
         d.deserialize_map(V)
@@ -168,7 +153,6 @@ impl Default for Config {
             theme: None,
             keys: keymap::default(),
             key_scopes: HashMap::new(),
-            keys_debug: keymap::default::dap_keymap(),
             warnings: Vec::new(),
             editor: helix_view::editor::Config::default(),
             plugins: None,
@@ -218,8 +202,6 @@ fn load_init_only(init_path: &Path) -> Result<Option<Config>, ConfigLoadError> {
     {
         config.apply_init_setup(&setup)?;
     }
-    // `Config::default` 不会更新全局调试键表；init-only 路径需要补上。
-    keymap::default::set_debug_keymap(Some(config.keys_debug.clone()));
     Ok(Some(config))
 }
 
@@ -415,20 +397,13 @@ impl Config {
             (Ok(global), Ok(local)) => {
                 let mut keys = keymap::default();
                 let mut warnings = Vec::new();
-                let mut keys_debug = keymap::default::dap_keymap();
                 if let Some(global_keys) = global.keys {
-                    warnings.extend(global_keys.2);
+                    warnings.extend(global_keys.1);
                     merge_keys(&mut keys, global_keys.0);
-                    if let Some(t) = global_keys.1 {
-                        keys_debug.merge_nodes(t);
-                    }
                 }
                 if let Some(local_keys) = local.keys {
-                    warnings.extend(local_keys.2);
+                    warnings.extend(local_keys.1);
                     merge_keys(&mut keys, local_keys.0);
-                    if let Some(t) = local_keys.1 {
-                        keys_debug.merge_nodes(t);
-                    }
                 }
 
                 let editor = match (global.editor, local.editor) {
@@ -451,7 +426,6 @@ impl Config {
                     theme: local.theme.or(global.theme),
                     keys,
                     key_scopes,
-                    keys_debug,
                     warnings,
                     editor,
                     plugins,
@@ -472,12 +446,8 @@ impl Config {
             (Ok(config), Err(_)) | (Err(_), Ok(config)) => {
                 let mut keys = keymap::default();
                 let mut warnings = Vec::new();
-                let mut keys_debug = keymap::default::dap_keymap();
                 if let Some(keymap) = config.keys {
-                    warnings.extend(keymap.2);
-                    if let Some(t) = keymap.1 {
-                        keys_debug.merge_nodes(t);
-                    }
+                    warnings.extend(keymap.1);
                     merge_keys(&mut keys, keymap.0);
                 }
                 let mut plugins = config.plugins;
@@ -487,7 +457,6 @@ impl Config {
                     theme: config.theme,
                     keys,
                     key_scopes,
-                    keys_debug,
                     warnings,
                     editor: config.editor.map_or_else(
                         || Ok(helix_view::editor::Config::default()),
@@ -506,8 +475,6 @@ impl Config {
             (Err(err), Err(_)) => return Err(err),
         };
 
-        // 让 `input_router` 立刻用上合并后的调试键表（含 `:config-reload`）
-        keymap::default::set_debug_keymap(Some(res.keys_debug.clone()));
         Ok(res)
     }
 
@@ -575,11 +542,8 @@ impl Config {
             let keys: KeysConfig = serde_json::from_value(keys.clone())
                 .map_err(|err| ConfigLoadError::InitSetup(format!("init.js setup.keys: {err}")))?;
             // `[keys.X]` 的容错警告（未知模式名等）继续走同一条通道
-            self.warnings.extend(keys.2);
+            self.warnings.extend(keys.1);
             merge_keys(&mut self.keys, keys.0);
-            if let Some(tree) = keys.1 {
-                self.keys_debug.merge_nodes(tree);
-            }
         }
 
         if let Some(theme) = obj.get("theme") {
@@ -1193,30 +1157,6 @@ mod tests {
             matches!(err, ConfigLoadError::InitSetup(ref msg) if msg.contains("editor")),
             "错误要指向 setup.editor: {err:?}"
         );
-    }
-
-    #[test]
-    fn keys_debug_merges_onto_dap_keymap() {
-        let cfg = Config::load_test(
-            r#"
-            [keys.debug]
-            "x" = "dap_next"
-            "#,
-        );
-        use helix_view::input::KeyEvent;
-        let x: KeyEvent = "x".parse().unwrap();
-        match cfg.keys_debug.search(&[x]) {
-            Some(crate::keymap::KeyTrie::MappableCommand(cmd)) => {
-                assert_eq!(*cmd, crate::commands::MappableCommand::dap_next);
-            }
-            other => panic!("[keys.debug] 的 x 应绑到 dap_next，实际 {other:?}"),
-        }
-        // 内置键仍在（合并而非替换）
-        let n: KeyEvent = "n".parse().unwrap();
-        assert!(matches!(
-            cfg.keys_debug.search(&[n]),
-            Some(crate::keymap::KeyTrie::MappableCommand(_))
-        ));
     }
 
     #[test]
