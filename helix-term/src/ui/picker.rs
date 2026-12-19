@@ -31,9 +31,11 @@ use tui::widgets::Widget;
 
 use std::{
     borrow::Cow,
+    cell::{Ref, RefCell, RefMut},
     collections::{HashMap, VecDeque},
     io::Read,
     path::Path,
+    rc::Rc,
     sync::{
         atomic::{self, AtomicUsize},
         Arc,
@@ -119,7 +121,7 @@ pub enum CachedPreview {
 // We don't store this enum in the cache so as to avoid lifetime constraints
 // from borrowing a document already opened in the editor.
 pub enum Preview<'picker, 'editor> {
-    Cached(&'picker CachedPreview),
+    Cached(Ref<'picker, CachedPreview>),
     EditorDocument(&'editor Document),
 }
 
@@ -127,23 +129,28 @@ impl Preview<'_, '_> {
     fn document(&self) -> Option<&Document> {
         match self {
             Preview::EditorDocument(doc) => Some(doc),
-            Preview::Cached(CachedPreview::Document(doc)) => Some(doc),
-            _ => None,
+            Preview::Cached(preview) => match &**preview {
+                CachedPreview::Document(doc) => Some(doc),
+                _ => None,
+            },
         }
     }
 
     fn dir_content(&self) -> Option<&Vec<(String, bool)>> {
         match self {
-            Preview::Cached(CachedPreview::Directory(dir_content)) => Some(dir_content),
+            Preview::Cached(preview) => match &**preview {
+                CachedPreview::Directory(dir_content) => Some(dir_content),
+                _ => None,
+            },
             _ => None,
         }
     }
 
     /// Alternate text to show for the preview.
     fn placeholder(&self) -> &str {
-        match *self {
+        match self {
             Self::EditorDocument(_) => "<Invalid file location>",
-            Self::Cached(preview) => match preview {
+            Self::Cached(preview) => match &**preview {
                 CachedPreview::Document(_) => "<Invalid file location>",
                 CachedPreview::Directory(_) => "<Invalid directory location>",
                 CachedPreview::Binary => "<Binary file>",
@@ -331,6 +338,144 @@ impl PickerWidthCache {
     }
 }
 
+/// 会话级 Picker 预览派生缓存：挂在 `Editor` 扩展槽里；按 picker 实例 id 以
+/// 有界 LRU（16 项）保存已解析的路径预览与二进制嗅探读缓冲，组件只持 id 与
+/// 共享句柄，不保存预览内容或读缓冲。
+#[derive(Clone, Default)]
+pub(crate) struct PickerPreviewCache {
+    inner: Rc<RefCell<PickerPreviewCacheInner>>,
+}
+
+#[derive(Default)]
+struct PickerPreviewCacheInner {
+    next_id: u64,
+    entries: HashMap<u64, PreviewCacheState>,
+    order: VecDeque<u64>,
+}
+
+struct PreviewCacheState {
+    previews: HashMap<Arc<Path>, CachedPreview>,
+    read_buffer: Vec<u8>,
+}
+
+impl Default for PreviewCacheState {
+    fn default() -> Self {
+        Self {
+            previews: HashMap::new(),
+            read_buffer: Vec::with_capacity(1024),
+        }
+    }
+}
+
+const MAX_CACHED_PREVIEW_PICKERS: usize = 16;
+
+impl PickerPreviewCache {
+    fn alloc_id(&self) -> u64 {
+        let mut inner = self.inner.borrow_mut();
+        inner.next_id = inner.next_id.saturating_add(1).max(1);
+        let id = inner.next_id;
+        Self::touch_inner(&mut inner, id);
+        id
+    }
+
+    fn touch(&self, id: u64) {
+        let mut inner = self.inner.borrow_mut();
+        Self::touch_inner(&mut inner, id);
+    }
+
+    /// 刷新 id 的最近使用位置；新 id 入队并按上限淘汰最旧项。
+    fn touch_inner(inner: &mut PickerPreviewCacheInner, id: u64) {
+        if let Some(pos) = inner.order.iter().position(|&old| old == id) {
+            inner.order.remove(pos);
+        }
+        inner.order.push_back(id);
+        while inner.order.len() > MAX_CACHED_PREVIEW_PICKERS {
+            if let Some(old) = inner.order.pop_front() {
+                inner.entries.remove(&old);
+            }
+        }
+        inner.entries.entry(id).or_default();
+    }
+
+    fn remove(&self, id: u64) {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.entries.remove(&id);
+            if let Some(pos) = inner.order.iter().position(|&old| old == id) {
+                inner.order.remove(pos);
+            }
+        }
+    }
+}
+
+/// Resolve and cache the preview for a path that is not open in the editor.
+fn load_cached_preview(
+    path: &Arc<Path>,
+    editor: &Editor,
+    preview_highlight_handler: &Sender<Arc<Path>>,
+    state: &mut PreviewCacheState,
+) -> CachedPreview {
+    std::fs::metadata(path)
+        .and_then(|metadata| {
+            if metadata.is_dir() {
+                let files = super::directory_content(path, editor)?;
+                let file_names: Vec<_> = files
+                    .iter()
+                    .filter_map(|(file_path, is_dir)| {
+                        let name = file_path
+                            .strip_prefix(path)
+                            .map(|p| Some(p.as_os_str()))
+                            .unwrap_or_else(|_| file_path.file_name())?
+                            .to_string_lossy();
+                        if *is_dir {
+                            Some((format!("{}/", name), true))
+                        } else {
+                            Some((name.into_owned(), false))
+                        }
+                    })
+                    .collect();
+                Ok(CachedPreview::Directory(file_names))
+            } else if metadata.is_file() {
+                if metadata.len() > MAX_FILE_SIZE_FOR_PREVIEW {
+                    return Ok(CachedPreview::LargeFile);
+                }
+                let is_binary = std::fs::File::open(path).and_then(|file| {
+                    // Read up to 1kb to detect the content type
+                    let n = file.take(1024).read_to_end(&mut state.read_buffer)?;
+                    let is_binary = crate::is_binary(&state.read_buffer[..n]);
+                    state.read_buffer.clear();
+                    Ok(is_binary)
+                })?;
+                if is_binary {
+                    return Ok(CachedPreview::Binary);
+                }
+                let mut doc = Document::open(
+                    path,
+                    None,
+                    false,
+                    editor.config.clone(),
+                    editor.syn_loader.clone(),
+                )
+                .or(Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "Cannot open document",
+                )))?;
+                let loader = editor.syn_loader.load();
+                if let Some(language_config) = doc.detect_language_config(&loader) {
+                    doc.language = Some(language_config);
+                    // Asynchronously highlight the new document
+                    helix_event::send_blocking(preview_highlight_handler, Arc::clone(path));
+                }
+                Ok(CachedPreview::Document(Box::new(doc)))
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "Neither a dir, nor a file",
+                ))
+            }
+        })
+        .unwrap_or(CachedPreview::NotFound)
+}
+
 pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     columns: Arc<[Column<T, D>]>,
     primary_column: usize,
@@ -362,9 +507,10 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     js_render_id: Option<u64>,
     /// S4:插件源名(有则核心不认识的键先问其 onKey);None 则完全不影响
     js_key_source: Option<String>,
-    /// Caches paths to documents
-    preview_cache: HashMap<Arc<Path>, CachedPreview>,
-    read_buffer: Vec<u8>,
+    /// 会话级预览缓存句柄（`Editor` 扩展槽持有同一份；见 `PickerPreviewCache`）
+    /// 与本 picker 条目 id（0 = 尚未绑定）；组件不保存缓存内容或读缓冲。
+    preview_cache: PickerPreviewCache,
+    preview_cache_id: std::cell::Cell<u64>,
     /// Given an item in the picker, return the file path and line number to display.
     file_fn: Option<FileCallback<T>>,
     /// An event handler for syntax highlighting the currently previewed file.
@@ -489,8 +635,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             widths_cache_id: std::cell::Cell::new(0),
             callback_fn: Box::new(callback_fn),
             default_action: Action::Replace,
-            preview_cache: HashMap::new(),
-            read_buffer: Vec::with_capacity(1024),
+            preview_cache: PickerPreviewCache::default(),
+            preview_cache_id: std::cell::Cell::new(0),
             file_fn: None,
             preview_highlight_handler: PreviewHighlightHandler::<T, D>::default().spawn(),
             dynamic_query_handler: None,
@@ -812,6 +958,28 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         }
     }
 
+    fn bind_preview_cache(&mut self, editor: &Editor) {
+        if self.preview_cache_id.get() == 0 {
+            self.preview_cache =
+                editor.with_extension::<PickerPreviewCache, _>(|cache| cache.clone());
+            self.preview_cache_id.set(self.preview_cache.alloc_id());
+        }
+    }
+
+    fn preview_cache_document_mut(&self, path: &Path) -> Option<RefMut<'_, Document>> {
+        let id = self.preview_cache_id.get();
+        if id == 0 {
+            return None;
+        }
+        let inner = self.preview_cache.inner.borrow_mut();
+        let inner = RefMut::filter_map(inner, |inner| inner.entries.get_mut(&id)).ok()?;
+        RefMut::filter_map(inner, |state| match state.previews.get_mut(path) {
+            Some(CachedPreview::Document(doc)) => Some(doc.as_mut()),
+            _ => None,
+        })
+        .ok()
+    }
+
     /// Get (cached) preview for the currently selected item. If a document corresponding
     /// to the path is already open in the editor, it is used instead.
     fn get_preview<'picker, 'editor>(
@@ -828,83 +996,73 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                     return Some((Preview::EditorDocument(doc), range));
                 }
 
-                if self.preview_cache.contains_key(path) {
-                    // NOTE: we use `HashMap::get_key_value` here instead of indexing so we can
-                    // retrieve the `Arc<Path>` key. The `path` in scope here is a `&Path` and
-                    // we can cheaply clone the key for the preview highlight handler.
-                    let (path, preview) = self.preview_cache.get_key_value(path).unwrap();
-                    if matches!(preview, CachedPreview::Document(doc) if doc.syntax().is_none()) {
-                        helix_event::send_blocking(&self.preview_highlight_handler, path.clone());
+                self.bind_preview_cache(editor);
+                let id = self.preview_cache_id.get();
+                self.preview_cache.touch(id);
+
+                let cached_highlight = {
+                    let inner = self.preview_cache.inner.borrow();
+                    inner
+                        .entries
+                        .get(&id)
+                        .expect("picker preview cache entry exists")
+                        .previews
+                        .get_key_value(path)
+                        .map(|(cached_path, preview)| {
+                            // NOTE: we use `HashMap::get_key_value` here instead of indexing so
+                            // we can retrieve the `Arc<Path>` key. The `path` in scope here is a
+                            // `&Path` and we can cheaply clone the key for the preview highlight
+                            // handler.
+                            let needs_highlight = matches!(
+                                preview,
+                                CachedPreview::Document(doc) if doc.syntax().is_none()
+                            );
+                            (needs_highlight, Arc::clone(cached_path))
+                        })
+                };
+                if let Some((needs_highlight, cached_path)) = cached_highlight {
+                    if needs_highlight {
+                        helix_event::send_blocking(&self.preview_highlight_handler, cached_path);
                     }
-                    return Some((Preview::Cached(preview), range));
+                    let inner = self.preview_cache.inner.borrow();
+                    return Some((
+                        Preview::Cached(Ref::map(inner, |inner| {
+                            inner
+                                .entries
+                                .get(&id)
+                                .expect("picker preview cache entry exists")
+                                .previews
+                                .get(path)
+                                .expect("cached picker preview exists")
+                        })),
+                        range,
+                    ));
                 }
 
                 let path: Arc<Path> = path.into();
-                let preview = std::fs::metadata(&path)
-                    .and_then(|metadata| {
-                        if metadata.is_dir() {
-                            let files = super::directory_content(&path, editor)?;
-                            let file_names: Vec<_> = files
-                                .iter()
-                                .filter_map(|(file_path, is_dir)| {
-                                    let name = file_path
-                                        .strip_prefix(&path)
-                                        .map(|p| Some(p.as_os_str()))
-                                        .unwrap_or_else(|_| file_path.file_name())?
-                                        .to_string_lossy();
-                                    if *is_dir {
-                                        Some((format!("{}/", name), true))
-                                    } else {
-                                        Some((name.into_owned(), false))
-                                    }
-                                })
-                                .collect();
-                            Ok(CachedPreview::Directory(file_names))
-                        } else if metadata.is_file() {
-                            if metadata.len() > MAX_FILE_SIZE_FOR_PREVIEW {
-                                return Ok(CachedPreview::LargeFile);
-                            }
-                            let is_binary = std::fs::File::open(&path).and_then(|file| {
-                                // Read up to 1kb to detect the content type
-                                let n = file.take(1024).read_to_end(&mut self.read_buffer)?;
-                                let is_binary = crate::is_binary(&self.read_buffer[..n]);
-                                self.read_buffer.clear();
-                                Ok(is_binary)
-                            })?;
-                            if is_binary {
-                                return Ok(CachedPreview::Binary);
-                            }
-                            let mut doc = Document::open(
-                                &path,
-                                None,
-                                false,
-                                editor.config.clone(),
-                                editor.syn_loader.clone(),
-                            )
-                            .or(Err(std::io::Error::new(
-                                std::io::ErrorKind::NotFound,
-                                "Cannot open document",
-                            )))?;
-                            let loader = editor.syn_loader.load();
-                            if let Some(language_config) = doc.detect_language_config(&loader) {
-                                doc.language = Some(language_config);
-                                // Asynchronously highlight the new document
-                                helix_event::send_blocking(
-                                    &self.preview_highlight_handler,
-                                    path.clone(),
-                                );
-                            }
-                            Ok(CachedPreview::Document(Box::new(doc)))
-                        } else {
-                            Err(std::io::Error::new(
-                                std::io::ErrorKind::NotFound,
-                                "Neither a dir, nor a file",
-                            ))
-                        }
-                    })
-                    .unwrap_or(CachedPreview::NotFound);
-                self.preview_cache.insert(path.clone(), preview);
-                Some((Preview::Cached(&self.preview_cache[&path]), range))
+                {
+                    let mut inner = self.preview_cache.inner.borrow_mut();
+                    let state = inner
+                        .entries
+                        .get_mut(&id)
+                        .expect("picker preview cache entry exists");
+                    let preview =
+                        load_cached_preview(&path, editor, &self.preview_highlight_handler, state);
+                    state.previews.insert(path.clone(), preview);
+                }
+                let inner = self.preview_cache.inner.borrow();
+                Some((
+                    Preview::Cached(Ref::map(inner, |inner| {
+                        inner
+                            .entries
+                            .get(&id)
+                            .expect("picker preview cache entry exists")
+                            .previews
+                            .get(&*path)
+                            .expect("cached picker preview exists")
+                    })),
+                    range,
+                ))
             }
             PathOrId::Id(id) => {
                 let doc = editor.documents.get(&id).unwrap();
@@ -1745,6 +1903,10 @@ impl<T: 'static + Send + Sync, D> Drop for Picker<T, D> {
     fn drop(&mut self) {
         // ensure we cancel any ongoing background threads streaming into the picker
         self.version.fetch_add(1, atomic::Ordering::Relaxed);
+        let id = self.preview_cache_id.get();
+        if id != 0 {
+            self.preview_cache.remove(id);
+        }
     }
 }
 
@@ -1849,6 +2011,64 @@ mod tests {
             .collect();
         assert!(!cache.entries.contains_key(&id));
         assert!(cache.entries.contains_key(others.last().unwrap()));
+    }
+
+    #[test]
+    fn preview_cache_evicts_lru_entries_and_clears_on_remove() {
+        let cache = PickerPreviewCache::default();
+        let first = cache.alloc_id();
+        cache.touch(first);
+        let first_path: Arc<Path> = Path::new("/first").into();
+        {
+            let mut inner = cache.inner.borrow_mut();
+            let state = inner.entries.get_mut(&first).unwrap();
+            state
+                .previews
+                .insert(Arc::clone(&first_path), CachedPreview::NotFound);
+            state.read_buffer.extend_from_slice(b"bin");
+        }
+
+        let others: Vec<u64> = (0..MAX_CACHED_PREVIEW_PICKERS - 1)
+            .map(|_| cache.alloc_id())
+            .collect();
+        // touch 刷新最近使用；新 id 淘汰最旧 others[0]，保留 first 及其预览缓存。
+        cache.touch(first);
+        let newest = cache.alloc_id();
+        let inner = cache.inner.borrow();
+        assert_eq!(inner.entries.len(), MAX_CACHED_PREVIEW_PICKERS);
+        assert!(inner.entries.contains_key(&first));
+        assert!(!inner.entries.contains_key(&others[0]));
+        assert!(inner.entries.contains_key(&newest));
+        assert!(inner.entries[&first].previews.contains_key(&*first_path));
+        drop(inner);
+
+        // remove 清空条目；新分配的 id 从空缓存与 1KB 读缓冲开始。
+        cache.remove(first);
+        assert!(!cache.inner.borrow().entries.contains_key(&first));
+        let fresh = cache.alloc_id();
+        let inner = cache.inner.borrow();
+        let state = &inner.entries[&fresh];
+        assert!(state.previews.is_empty());
+        assert_eq!(state.read_buffer.len(), 0);
+        assert!(state.read_buffer.capacity() >= 1024);
+    }
+
+    #[test]
+    fn picker_drop_releases_session_preview_cache_entry() {
+        let cache = PickerPreviewCache::default();
+        let mut picker = Picker::<(), ()>::new(
+            [Column::new("name", |_: &(), _: &()| Cell::from("x"))],
+            0,
+            [],
+            (),
+            |_, _, _| {},
+        );
+        picker.preview_cache = cache.clone();
+        let id = picker.preview_cache.alloc_id();
+        picker.preview_cache_id.set(id);
+        assert!(cache.inner.borrow().entries.contains_key(&id));
+        drop(picker);
+        assert!(!cache.inner.borrow().entries.contains_key(&id));
     }
 
     #[test]

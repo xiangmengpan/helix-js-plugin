@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use crate::{job, ui::overlay::Overlay};
 
-use super::{CachedPreview, DynQueryCallback, Picker};
+use super::{DynQueryCallback, Picker};
 
 pub(super) struct PreviewHighlightHandler<T: 'static + Send + Sync, D: 'static + Send + Sync> {
     trigger: Option<Arc<Path>>,
@@ -61,8 +61,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> AsyncHook
                 return;
             };
 
-            let Some(CachedPreview::Document(ref mut doc)) = picker.preview_cache.get_mut(&path)
-            else {
+            let Some(doc) = picker.preview_cache_document_mut(&path) else {
                 return;
             };
 
@@ -76,6 +75,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> AsyncHook
 
             let loader = editor.syn_loader.load();
             let text = doc.text().clone();
+            drop(doc);
 
             tokio::task::spawn_blocking(move || {
                 let syntax = match helix_core::Syntax::new(text.slice(..), language, &loader) {
@@ -94,9 +94,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> AsyncHook
                         log::info!("picker closed before syntax highlighting finished");
                         return;
                     };
-                    let Some(CachedPreview::Document(ref mut doc)) =
-                        picker.preview_cache.get_mut(&path)
-                    else {
+                    let Some(mut doc) = picker.preview_cache_document_mut(&path) else {
                         return;
                     };
                     let diagnostics = helix_view::Editor::doc_diagnostics(
