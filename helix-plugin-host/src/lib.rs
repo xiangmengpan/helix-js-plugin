@@ -216,16 +216,24 @@ impl PluginWorker {
             height,
             focus.as_deref(),
         ) {
-            Ok(content) => match content_to_ui_node(content, "root") {
-                Some(node) => Response::ok(id, json!({ "node": node })),
-                None => Response::err(
-                    id,
-                    RpcError::new(
-                        ErrorCode::Unsupported,
-                        "surface content cannot be represented as a keyed tree",
+            Ok(content) => {
+                let content = match content {
+                    helix_js::Content::Ops(ops) => {
+                        helix_js::Content::Lines(helix_js::draw::rasterize(&ops, width, height))
+                    }
+                    other => other,
+                };
+                match content_to_ui_node(content, "root") {
+                    Some(node) => Response::ok(id, json!({ "node": node })),
+                    None => Response::err(
+                        id,
+                        RpcError::new(
+                            ErrorCode::Unsupported,
+                            "surface content cannot be represented as a keyed tree",
+                        ),
                     ),
-                ),
-            },
+                }
+            }
             Err(error) => {
                 Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()))
             }
@@ -2952,6 +2960,57 @@ mod tests {
                 resp.result.expect("key result")["outcome"],
                 "close",
                 "{runtime:?}"
+            );
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn worker_draw_ops_render_to_keyed_node_on_both_transports() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "draw-demo");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        helix.register_command("draw", () => {
+                            helix.open_popup({
+                                width: 20,
+                                height: 3,
+                                render: () => {
+                                    helix.draw.text(0, 0, "drawn-line", {});
+                                    return helix.draw.done();
+                                },
+                            });
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = host
+                .command("draw", Vec::new(), json!({}), Duration::from_secs(5))
+                .result
+                .expect("draw result");
+            let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
+            let resp = host.request(
+                HostCall::RenderSurface {
+                    surface_id: id,
+                    width: 20,
+                    height: 3,
+                    focus: None,
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let node = resp.result.expect("render result")["node"].clone();
+            assert!(
+                node["children"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("drawn-line")))),
+                "{runtime:?}: {node}"
             );
             host.deactivate(Duration::from_secs(5));
         }
