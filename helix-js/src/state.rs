@@ -1093,7 +1093,9 @@ fn validate_static_manifest(
     }
     if !manifest.contributes.settings.is_null() {
         let Some(settings) = manifest.contributes.settings.as_object() else {
-            return Err("contributes.settings 必须是对象（key → {type, default, doc}）".to_string());
+            return Err(
+                "contributes.settings 必须是对象（key → {type, default, doc}）".to_string(),
+            );
         };
         for (key, field) in settings {
             let Some(field_obj) = field.as_object() else {

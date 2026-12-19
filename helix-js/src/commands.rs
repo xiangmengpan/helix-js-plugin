@@ -549,11 +549,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     let manifest_root = static_entry.as_ref().map(|e| e.root.clone());
     if let Some(manifest) = static_manifest.as_ref() {
         if let Some(schema) = crate::state::manifest_settings_schema(manifest) {
-            crate::state::seed_config_schema(
-                crate::host::host_state(ctx),
-                &manifest.name,
-                &schema,
-            );
+            crate::state::seed_config_schema(crate::host::host_state(ctx), &manifest.name, &schema);
         }
     }
     let (key, providing_root) = match &static_entry {
@@ -719,8 +715,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             if let Some(declared) = crate::permissions::last_declared(crate::host::host_state(ctx))
                 .and_then(|n| crate::permissions::manifest(crate::host::host_state(ctx), &n))
             {
-                let mismatches =
-                    static_runtime_contributes_mismatches(static_manifest, &declared);
+                let mismatches = static_runtime_contributes_mismatches(static_manifest, &declared);
                 if !mismatches.is_empty() {
                     rollback_failed_load(ctx, name, &attempted_owner, lazy_manifest);
                     if let Some(prev) = prev_owner.take() {
