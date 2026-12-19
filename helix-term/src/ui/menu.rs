@@ -407,29 +407,15 @@ impl<T: Item + PartialEq> Menu<T> {
 use super::PromptEvent as MenuEvent;
 
 impl<T: Item + 'static> Menu<T> {
-    fn handle_event_with_height(
+    fn handle_tab_with_height(
         &mut self,
-        event: &Event,
+        backward: bool,
         win_height: usize,
         cx: &mut Context,
     ) -> EventResult {
-        let event = match event {
-            Event::Key(event) => *event,
-            // Menu is a modal and should consume mouse events so clicks don't fall
-            // through to the editor underneath
-            Event::Mouse(_) => return EventResult::Consumed(None),
-            _ => return EventResult::Ignored(None),
-        };
-
-        let close_fn: Option<Callback> = Some(Box::new(|compositor: &mut Compositor, _| {
-            // remove the layer
-            compositor.pop();
-        }));
-
         // Ignore tab key when supertab is turned on in order not to interfere
         // with it. (Is there a better way to do this?)
-        if (event == key!(Tab) || event == shift!(Tab))
-            && cx.editor.config().auto_completion
+        if cx.editor.config().auto_completion
             && matches!(
                 cx.editor.config().smart_tab,
                 Some(SmartTabConfig {
@@ -440,21 +426,57 @@ impl<T: Item + 'static> Menu<T> {
         {
             return EventResult::Ignored(None);
         }
+        if backward {
+            self.move_up_for(win_height);
+        } else {
+            self.move_down_for(win_height);
+        }
+        (self.callback_fn)(cx.editor, self.selection(), MenuEvent::Update);
+        EventResult::Consumed(None)
+    }
+
+    fn handle_event_with_height(
+        &mut self,
+        event: &Event,
+        win_height: usize,
+        cx: &mut Context,
+    ) -> EventResult {
+        let raw_event = event;
+        let event = match event {
+            Event::Key(event) => *event,
+            // Menu is a modal and should consume mouse events so clicks don't fall
+            // through to the editor underneath
+            Event::Mouse(_) => return EventResult::Consumed(None),
+            _ => return EventResult::Ignored(None),
+        };
+
+        if event == key!(Tab) || event == shift!(Tab) {
+            let backward = event == shift!(Tab);
+            return self.handle_tab_with_height(backward, win_height, cx);
+        }
+        if let Some(result) = crate::compositor::dispatch_scene_focus_key(self, raw_event, cx) {
+            return result;
+        }
+
+        let close_fn: Option<Callback> = Some(Box::new(|compositor: &mut Compositor, _| {
+            // remove the layer
+            compositor.pop();
+        }));
 
         match event {
-            // esc or ctrl-c aborts the completion and closes the menu
-            key!(Esc) | ctrl!('c') => {
+            // ctrl-c aborts the completion and closes the menu
+            ctrl!('c') => {
                 (self.callback_fn)(cx.editor, self.selection(), MenuEvent::Abort);
                 return EventResult::Consumed(close_fn);
             }
-            // arrow up/ctrl-p/shift-tab prev completion choice (including updating the doc)
-            shift!(Tab) | key!(Up) | ctrl!('p') => {
+            // arrow up/ctrl-p prev completion choice (including updating the doc)
+            key!(Up) | ctrl!('p') => {
                 self.move_up_for(win_height);
                 (self.callback_fn)(cx.editor, self.selection(), MenuEvent::Update);
                 return EventResult::Consumed(None);
             }
-            key!(Tab) | key!(Down) | ctrl!('n') => {
-                // arrow down/ctrl-n/tab advances completion choice (including updating the doc)
+            // arrow down/ctrl-n advances completion choice (including updating the doc)
+            key!(Down) | ctrl!('n') => {
                 self.move_down_for(win_height);
                 (self.callback_fn)(cx.editor, self.selection(), MenuEvent::Update);
                 return EventResult::Consumed(None);
@@ -506,6 +528,20 @@ impl<T: Item + 'static> Menu<T> {
 }
 
 impl<T: Item + 'static> Component for Menu<T> {
+    fn handle_esc(&mut self, cx: &mut Context) -> Option<EventResult> {
+        (self.callback_fn)(cx.editor, self.selection(), MenuEvent::Abort);
+        Some(EventResult::Consumed(Some(Box::new(
+            |compositor: &mut Compositor, _| {
+                compositor.pop();
+            },
+        ))))
+    }
+
+    fn handle_tab(&mut self, backward: bool, cx: &mut Context) -> Option<EventResult> {
+        let height = self.fallback_window_height();
+        Some(self.handle_tab_with_height(backward, height, cx))
+    }
+
     fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
         helix_view::scene::EscBehavior::Close
     }

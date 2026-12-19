@@ -4,7 +4,7 @@ mod query;
 use crate::{
     alt,
     compositor::{self, Component, Compositor, Context, Event, EventResult},
-    ctrl, key, shift,
+    ctrl, key,
     ui::{
         self,
         document::{render_document, LinePos, TextRenderer},
@@ -1440,12 +1440,37 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 }
 
 impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
+    fn close_picker(&mut self) -> EventResult {
+        // if the picker is very large don't store it as last_picker to avoid
+        // excessive memory consumption
+        let callback: compositor::Callback = if self.matcher.snapshot().item_count() > 1_000_000 {
+            Box::new(|compositor: &mut Compositor, _ctx| {
+                // remove the layer
+                compositor.pop();
+            })
+        } else {
+            // stop streaming in new items in the background, really we should
+            // be restarting the stream somehow once the picker gets
+            // reopened instead (like for an FS crawl) that would also remove the
+            // need for the special case above but that is pretty tricky
+            self.version.fetch_add(1, atomic::Ordering::Relaxed);
+            Box::new(|compositor: &mut Compositor, _ctx| {
+                // remove the layer
+                compositor.last_picker = compositor.pop();
+            })
+        };
+        EventResult::Consumed(Some(callback))
+    }
+
     fn handle_event_with_area(
         &mut self,
         event: &Event,
         area: Option<Rect>,
         ctx: &mut Context,
     ) -> EventResult {
+        if let Some(result) = crate::compositor::dispatch_scene_focus_key(self, event, ctx) {
+            return result;
+        }
         let key_event = match event {
             Event::Key(event) => *event,
             Event::Paste(..) => return self.prompt_handle_event(event, ctx),
@@ -1465,34 +1490,11 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
             _ => return EventResult::Ignored(None),
         };
 
-        let close_fn = |picker: &mut Self| {
-            // if the picker is very large don't store it as last_picker to avoid
-            // excessive memory consumption
-            let callback: compositor::Callback =
-                if picker.matcher.snapshot().item_count() > 1_000_000 {
-                    Box::new(|compositor: &mut Compositor, _ctx| {
-                        // remove the layer
-                        compositor.pop();
-                    })
-                } else {
-                    // stop streaming in new items in the background, really we should
-                    // be restarting the stream somehow once the picker gets
-                    // reopened instead (like for an FS crawl) that would also remove the
-                    // need for the special case above but that is pretty tricky
-                    picker.version.fetch_add(1, atomic::Ordering::Relaxed);
-                    Box::new(|compositor: &mut Compositor, _ctx| {
-                        // remove the layer
-                        compositor.last_picker = compositor.pop();
-                    })
-                };
-            EventResult::Consumed(Some(callback))
-        };
-
         match key_event {
-            shift!(Tab) | key!(Up) | ctrl!('p') => {
+            key!(Up) | ctrl!('p') => {
                 self.move_by(1, Direction::Backward);
             }
-            key!(Tab) | key!(Down) | ctrl!('n') => {
+            key!(Down) | ctrl!('n') => {
                 self.move_by(1, Direction::Forward);
             }
             key!(PageDown) | ctrl!('d') => {
@@ -1515,7 +1517,7 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
             key!(End) => {
                 self.to_end();
             }
-            key!(Esc) | ctrl!('c') => return close_fn(self),
+            ctrl!('c') => return self.close_picker(),
             alt!(Enter) => {
                 if let Some(option) = self.selection() {
                     (self.callback_fn)(ctx, option, self.default_action);
@@ -1553,20 +1555,20 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
                             ctx.editor.set_error(err.to_string());
                         }
                     }
-                    return close_fn(self);
+                    return self.close_picker();
                 }
             }
             ctrl!('s') => {
                 if let Some(option) = self.selection() {
                     (self.callback_fn)(ctx, option, Action::HorizontalSplit);
                 }
-                return close_fn(self);
+                return self.close_picker();
             }
             ctrl!('v') => {
                 if let Some(option) = self.selection() {
                     (self.callback_fn)(ctx, option, Action::VerticalSplit);
                 }
-                return close_fn(self);
+                return self.close_picker();
             }
             ctrl!('t') => {
                 self.toggle_preview();
@@ -1631,6 +1633,22 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
 }
 
 impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I, D> {
+    fn handle_esc(&mut self, _cx: &mut Context) -> Option<EventResult> {
+        Some(self.close_picker())
+    }
+
+    fn handle_tab(&mut self, backward: bool, _cx: &mut Context) -> Option<EventResult> {
+        self.move_by(
+            1,
+            if backward {
+                Direction::Backward
+            } else {
+                Direction::Forward
+            },
+        );
+        Some(EventResult::Consumed(None))
+    }
+
     fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
         helix_view::scene::EscBehavior::Close
     }
