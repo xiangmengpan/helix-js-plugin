@@ -176,7 +176,20 @@ function open_dashboard() {
         height: cfg.height || "70%",
         position: "center",
         // render 收到的是**自己盒子的宽高** ✓ ⇒ 居中以此为准(不必依赖视口 ✓)
-        render: (_focus, ctx) => build_lines(ctx && ctx.width),
+        render: (_focus, ctx) => {
+          const width = ctx && ctx.width;
+          const inner = typeof width === "number" && width > 2 ? width - 2 : width;
+          return PLUGIN.el(
+            "box",
+            build_lines(inner).map((line) => PLUGIN.el("text", line, { style: "ui.text" })),
+            {
+              border: "round",
+              title: [{ text: " HELIX ", style: "ui.text" }],
+              style: "ui.virtual",
+              width,
+            },
+          );
+        },
         onKey: (key) => {
           n_key++;
           const hit = PLUGIN.keymapResolve ? PLUGIN.keymapResolve(DASHBOARD_SCOPE, key) : null;
