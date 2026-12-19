@@ -195,6 +195,21 @@ impl PluginPopup {
 }
 
 impl Component for PluginPopup {
+    fn handle_esc(
+        &mut self,
+        key_event: &helix_view::input::KeyEvent,
+        cx: &mut Context,
+    ) -> Option<EventResult> {
+        if self.surface.is_proxy() {
+            return None;
+        }
+        let key = key_to_plugin_key(key_event)?;
+        if key.name != "Esc" {
+            return None;
+        }
+        self.native_dialog_key(&key, cx)
+    }
+
     fn handle_tab(
         &mut self,
         key_event: &helix_view::input::KeyEvent,
@@ -273,10 +288,14 @@ impl Component for PluginPopup {
             return EventResult::Ignored(None);
         };
         // 节点焦点路由:焦点在 button/input 时按键直接路由,不经过弹窗级 onKey。
-        // 核心弹窗：Esc/Enter 在这里判（**必须在节点路由之前** —— 焦点在单行 input 时
-        // 核心会把 Enter 交给该节点的 onKey，弹窗的 onKey 根本收不到）。
-        if let Some(result) = self.native_dialog_key(&key, cx) {
-            return result;
+        // 核心弹窗：Enter 在这里判（**必须在节点路由之前** —— 焦点在单行 input 时
+        // 核心会把 Enter 交给该节点的 onKey，弹窗的 onKey 根本收不到）；
+        // Esc 已由入口 distributed handle_esc 处理（非原生对话框返回 None 后继续
+        // 走节点/JS onKey 路由，保持原行为）。
+        if key.name != "Esc" {
+            if let Some(result) = self.native_dialog_key(&key, cx) {
+                return result;
+            }
         }
         if !self.surface.focusables.is_empty() {
             if let Some(result) = self.surface.node_key(&key, cx, OPTS) {
