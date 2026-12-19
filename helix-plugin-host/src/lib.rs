@@ -3316,7 +3316,14 @@ mod tests {
                     .any(|command| command["name"].as_str() == Some("filetree")),
                 "{runtime:?}: {commands:?}"
             );
-            let resp = host.command("filetree", Vec::new(), json!({}), Duration::from_secs(5));
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join("hello.txt"), "hello").unwrap();
+            let resp = host.command(
+                "filetree-open",
+                vec![root.path().to_string_lossy().into_owned()],
+                json!({}),
+                Duration::from_secs(5),
+            );
             assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
             let result = resp.result.expect("command result");
             let surfaces = result["surfaces"].as_array().expect("surfaces");
