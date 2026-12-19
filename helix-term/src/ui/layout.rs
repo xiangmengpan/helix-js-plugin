@@ -2398,20 +2398,19 @@ impl LayoutTree {
             }
             return EventResult::Consumed(None);
         }
-        // 面板叶子（非模态、叶子式插件层）**忽略 Esc** ⇒ 不落给编辑器。
-        //
-        // 编辑器会把 Esc 当"取消选区/回 normal"**消费掉**，于是
+        // 声明为 Esc 穿透（`EscBehavior::Pass`，如非模态面板）的叶子在**忽略 Esc** 时
+        // 不落给编辑器：编辑器会把 Esc 当"取消选区/回 normal"消费掉，于是
         // `Compositor` 的插件层 Esc 兜底（`helix.keymap.scope` 的 `esc: "blur"`）
         // 永远轮不到 —— 实测症状：面板声明 `esc: "blur"` 后 Esc 既不关面板也不回焦点
         // （`plugin_keys_live::plugin_scope_shows_in_input_badges` 红）。
         // 让上层兜底处理：这里原样返回 Ignored。
-        let is_panel = self
+        let esc_passes_through = self
             .component(target)
-            .map(|c| c.type_name().contains("::plugin_panel::PluginPanel"))
+            .map(|c| c.esc_behavior() == helix_view::scene::EscBehavior::Pass)
             .unwrap_or(false);
         // **insert 模式下例外**：那时 Esc 是编辑器的"回 normal"，必须落给编辑器
         // （否则编辑器卡在 insert，用户再按 `i` 就成了正文）。
-        let esc_ignored_by_panel = is_panel
+        let esc_ignored_by_panel = esc_passes_through
             && matches!(event, Event::Key(k) if k.code == helix_view::input::KeyCode::Esc)
             && cx.editor.mode() != helix_view::document::Mode::Insert;
         if let Some(comp) = self.component_mut(target) {

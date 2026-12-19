@@ -634,6 +634,22 @@ impl Component for PluginPanel {
         }
     }
 
+    fn esc_behavior(&self) -> helix_view::scene::EscBehavior {
+        use helix_view::scene::EscBehavior;
+        if self.surface.is_proxy() {
+            return if self.surface.focus.is_some() {
+                EscBehavior::Consume
+            } else {
+                EscBehavior::Pass
+            };
+        }
+        if self.focusable && !self.surface.focusables.is_empty() && self.surface.focus.is_some() {
+            EscBehavior::Consume
+        } else {
+            EscBehavior::Pass
+        }
+    }
+
     fn key_scope(&self) -> Option<String> {
         // Terminal Insert：按键语义是 pty，不显示 dapui 面板键。
         // Terminal Normal：调试键交给全局层，仍保留 scope 供 which-key/帮助显示。
@@ -707,5 +723,22 @@ mod tests {
         assert!(panel.has_terminal(11));
         assert!(panel.detach_terminal(11).is_some());
         assert!(!panel.has_terminal(11));
+    }
+
+    #[test]
+    fn esc_behavior_declares_focus_consume_or_pass_through() {
+        use helix_view::scene::EscBehavior;
+        let mut panel = PluginPanel::new(9, PanelSide::Left, true);
+        // 无节点焦点/无可聚焦节点：Esc 不消费，由上层插件 scope 兜底。
+        assert_eq!(panel.esc_behavior(), EscBehavior::Pass);
+
+        panel.surface.focusables.push("btn".into());
+        panel.surface.focus = Some("btn".into());
+        assert_eq!(panel.esc_behavior(), EscBehavior::Consume);
+
+        let mut non_focusable = PluginPanel::new(10, PanelSide::Left, false);
+        non_focusable.surface.focusables.push("btn".into());
+        non_focusable.surface.focus = Some("btn".into());
+        assert_eq!(non_focusable.esc_behavior(), EscBehavior::Pass);
     }
 }
