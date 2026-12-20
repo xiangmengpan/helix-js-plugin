@@ -512,6 +512,19 @@ test('CN 表里没有重复键(重复 = 静默覆盖 = 描述错)', () => {
   assert.deepEqual(dups, [], `CN 里有重复键(后写覆盖前者): ${dups.join(', ')}`);
 });
 
+test('box 模式是核心 Info 文本回退（返回 text/position，不打开 plugin popup）', () => {
+  const cap = load({ mode: 'box', language: 'en', min_entries: 0 });
+  const out = cap.hint({
+    title: 'space',
+    prefix: 'space',
+    entries: [{ keys: 'f', doc: 'Files' }],
+  });
+  assert.equal(cap.popup, null, 'box 模式不应打开插件 popup');
+  assert.equal(typeof out.text, 'string');
+  assert.ok(out.text.includes('f') && out.text.includes('Files'), out.text);
+  assert.ok(out.position, '仍返回核心 Info 定位');
+});
+
 test('v2：截断文案要指路「（:keys 看全部）」', () => {
   const cap = load({ language: 'zh-CN', mode: 'box', max_lines: 3 });
   const entries = Array.from({ length: 12 }, (_, i) => ({ keys: 'k' + i, doc: 'cmd ' + i }));

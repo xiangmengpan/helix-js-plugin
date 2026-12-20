@@ -686,6 +686,8 @@ function in_debug_workspace() {
       return emit_hintline(ctx.title || "keys", all);
     }
     last_line = null; // 回到 box 形态时清掉状态栏去重记忆
+    // box 形态是核心 Info 文本回退（`set_keymap_hint` 的 {text, position} 路径）：
+    // 由核心 ui.popup.info 绘制，不复用 plugin.ui.box；默认 popup 与 :which-key 弹层才是统一外观。
     const text = all.join("\n");
     return { text, position: pick_position(cfg, text) };
   }

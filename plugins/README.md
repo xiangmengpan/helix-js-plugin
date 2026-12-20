@@ -51,7 +51,7 @@ plugins/
 | `statusline` | 状态栏三段分栏:`mode`/`layers`/`dap`/`git`/`file`/`modified` + 诊断 · 文件类型 · 位置 · 百分比;`cpu`/`mem` 等段按需启用；默认 `setStatusline({replace:true})`（核心默认状态栏保留为 `renderer = "core"` 回退） | ✅ |
 | `commandline` | `:` 命令行的内置插件渲染层（共享 `plugin.ui.box` 圆角浮层、补全与文档）；默认 `setPromptRender`（核心原生 `Prompt` 保留为 `renderer = "core"` 回退） | ✅ |
 | `filetree` | `:filetree` `:filetree-open` `:filetree-reveal` `:filetree-find` `:filetree-search`（侧边文件树面板（**普通分屏，非 rail**）；`/` 按名搜索（Tab 切全库）· `G` 内容搜索树 · `>` 过滤表达式（glob / git 谓词）· `?` 键位 · `:filetree-find` 原生 picker · `:filetree-search <词>` 直接内容搜；配置 `show_hidden`/`filter`/`git_status`/`persist`/`max_panels`/`close_on_esc`；键位可在 **`[plugins.filetree.keys]`** 改；支持**两个面板**（`:filetree-open`）） | ✅ |
-| `which-key` | 按键提示(`set_keymap_hint` 接管原生 Info,含中文说明)；统一弹层样式与 scope；`:which-key` 与任何前缀键提示都会带上**当前插件作用域**的键位；核心 Info 提示保留为 `renderer = "core"` 回退 | ✅ |
+| `which-key` | 按键提示(`set_keymap_hint` 接管原生 Info,含中文说明)；默认 `popup` 弹层与 `:which-key` 作用域弹层统一 `plugin.ui.box` 外观与 scope（`box`/`line` 文本形态保留为核心 Info 回退）；`:which-key` 与任何前缀键提示都会带上**当前插件作用域**的键位；核心 Info 提示保留为 `renderer = "core"` 回退 | ✅ |
 | `arsenal` | `:arsenal`(工具市场窗,server 管理前端) | ❌ 需自己加一行 |
 | `widgets` | 库插件：`helix.load("widgets")` 返回 `list` / `table` / `form` / `tabs` / `button` / `row` / `col` / `box`（基于 `helix.el` 的组件树构造器） | ❌ 按需 `helix.load` |
 

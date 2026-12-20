@@ -1308,7 +1308,7 @@ helix.setup({
       position: "center",
       language: "en", // 默认英文；改成 "zh-CN" 切中文（含平级模式/面板作用域）
       avoid_panels: true, // 自动躲开 filetree 等插件面板(见下)
-      mode: "popup", // popup=浮层+分页 / box=旧 autoinfo 浮层 / line / status
+      mode: "popup", // popup=统一 plugin.ui.box 弹层+分页 / box=核心 Info 文本回退 / line / status
       popup_position: "bottom", // bottom=贴底居中(默认) / center=屏幕正中
       popup_width: 98, // 最大总宽度(含边框；默认保持旧行为)
       popup_height: 18, // 最大总高度(含边框；默认保持旧行为)
@@ -1330,10 +1330,12 @@ helix.setup({
 
 | `mode` | 浮层 | 状态栏 | 适用 |
 |---|---|---|---|
-| `popup`（默认） | LazyVim 风格浮层；内容超出高度时分页，`C-f`/`C-b`（`PageDown`/`PageUp` 别名）翻页，`Esc` 关闭；`popup_position` 选 `bottom`（默认贴底）或 `center` | — | 想要完整键位表又不挡编辑区 |
-| `box` | 完整键位表（`max_lines` 收口 + 避让面板） | — | 旧行为；想要"看一眼全部键" |
-| `line`（推荐） | **1 行，只列键名**（`f F e . b j …`） | 一行带说明的摘要（`Space ▸ f 文件选择器 · …`） | 常用：不挡内容，且**不会被别的消息吞掉** |
+| `popup`（默认） | 统一 `plugin.ui.box` 圆角弹层（round + `ui.virtual`/`ui.text`/`ui.text.inactive`，与 `:which-key` 作用域弹层同基线）；内容超出高度时分页，`C-f`/`C-b`（`PageDown`/`PageUp` 别名）翻页，`Esc` 关闭；`popup_position` 选 `bottom`（默认贴底）或 `center` | — | 想要完整键位表又不挡编辑区（推荐） |
+| `box` | **核心 Info 文本回退**：`{text, position}` 交给核心 `ui.popup.info` 绘制（`max_lines` 收口 + 避让面板；不复用 `plugin.ui.box`） | — | 仅兼容旧 autoinfo 行为；需要统一弹层外观请用 `popup` |
+| `line`（推荐） | **1 行核心 Info 文本回退**，只列键名（`f F e . b j …`） | 一行带说明的摘要（`Space ▸ f 文件选择器 · …`） | 常用：不挡内容，且**不会被别的消息吞掉** |
 | `status` | 不画（核心 `{ hide: true }`） | 一行带说明的摘要 | 极致干净，但状态栏是共享消息位，可能被 dap/LSP 的消息盖掉 |
+
+> `box` / `line` 的浮层走 `set_keymap_hint` 的 `{text, position}` 文本回退，由核心 Info（`ui.popup.info`）绘制，因此不会复用 `plugin.ui.box` 的统一视觉基线；默认 `popup` 主弹层与 `:which-key` 作用域弹层才是插件统一外观。
 
 `line` 为什么还要留一行浮层：状态栏是**共享**的，调试时 dap 的 `set_status` 一多，
 纯状态栏提示会一闪就没（实测）；1 行浮层的宽度只有几十列、高度 1，配合 `avoid_panels`

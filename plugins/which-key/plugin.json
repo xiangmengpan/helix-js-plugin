@@ -73,7 +73,7 @@
           "status",
           "hintline"
         ],
-        "doc": "popup=居中浮层+分页(默认,LazyVim 风格) / box=完整浮层(可避让面板) / line=1 行浮层只列键名+状态栏摘要 / status=完全不画浮层,只 echo 状态栏 / hintline=状态栏上方临时覆盖一行（不预留布局）"
+        "doc": "popup=插件统一外观弹层+分页(默认,popup_position 贴底/居中) / box=核心 Info 文本回退(旧行为,避让面板;不走 plugin.ui.box) / line=核心 Info 一行浮层+状态栏摘要 / status=完全不画浮层,只 echo 状态栏 / hintline=状态栏上方临时覆盖一行（不预留布局）"
       },
       "debug_workspace_mode": {
         "type": "enum",
