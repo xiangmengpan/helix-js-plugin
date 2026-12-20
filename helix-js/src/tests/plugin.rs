@@ -304,7 +304,7 @@ fn server_apis_require_process_capability() {
     load_script(
         r#"
         helix.plugin("srv-cap", { permissions: { fs_read: true } });
-        helix.register_command("srv-cap-go", () => { helix.server.list(); });
+        helix.register_command("srv-cap-go", () => { helix.server.doctor("x"); });
         "#,
     )
     .unwrap();
@@ -321,7 +321,7 @@ fn server_apis_require_process_capability() {
         .to_string();
     assert!(
         err.contains("process"),
-        "server.list 未声明 process 时必须被拒,且报错要指名能力;err={err}"
+        "server.doctor 未声明 process 时必须被拒,且报错要指名能力;err={err}"
     );
     assert!(
         crate::state::take_ui_requests().is_empty(),

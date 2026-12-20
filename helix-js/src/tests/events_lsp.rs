@@ -147,41 +147,6 @@ fn event_payload_json_is_flat_and_named() {
 }
 
 #[test]
-fn server_api_pushes_server_ops() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init();
-    // install/remove 缺 arg → 报错
-    assert!(load_script(r#"helix.server.install();"#).is_err());
-    assert!(load_script(r#"helix.server.remove();"#).is_err());
-    crate::state::take_ui_requests(); // 清空
-    load_script(r#"helix.server.list();"#).unwrap();
-    load_script(r#"helix.server.install("rust-analyzer");"#).unwrap();
-    load_script(r#"helix.server.update();"#).unwrap(); // 无参 = 全量
-    load_script(r#"helix.server.remove("black");"#).unwrap();
-    load_script(r#"helix.server.status();"#).unwrap();
-    let reqs = crate::state::take_ui_requests();
-    let ops: Vec<(&str, Option<&str>)> = reqs
-        .iter()
-        .filter_map(|r| match r {
-            crate::types::UiRequest::ServerOp(ServerOpReq { op, arg }) => {
-                Some((op.as_str(), arg.as_deref()))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        ops,
-        vec![
-            ("list", None),
-            ("install", Some("rust-analyzer")),
-            ("update", None),
-            ("remove", Some("black")),
-            ("status", None),
-        ]
-    );
-}
-
-#[test]
 fn lsp_enhance_request_shapes() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();

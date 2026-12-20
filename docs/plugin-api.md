@@ -358,7 +358,7 @@ terminal/panel 返回 null。
 
 ### server 管理(非插件特性;JS 可镜像调用)
 
-`:server list/search/plan/install/update/remove/unmanage/status/doctor/log/sync/trust`(LSP/DAP/linter/formatter 管理器,核心在 `helix-servers`):单一用户配方文件 + mirror/sha256 下载门禁(缺 sha256 默认拒绝) + 归属记录原子安装,安装后按 `EffectiveTools` 投影进语言配置（不生成 `managed/languages.toml`）。JS API `helix.server.list/search/install/update/remove/status/doctor/log`(经 `UiRequest::ServerOp`,单向,结果看状态栏或打开对应 buffer)+ `helix.server.rows(cb)`(行回传)/`helix.server.task(items,cb)`(入队后台任务,phase/progress/done 事件泵回)——arsenal 浮层市场窗(见下)即基于 rows/task 的典型用法。
+`:server list/search/plan/install/update/remove/unmanage/status/doctor/log/sync/trust`(LSP/DAP/linter/formatter 管理器,核心在 `helix-servers`):单一用户配方文件 + mirror/sha256 下载门禁(缺 sha256 默认拒绝) + 归属记录原子安装,安装后按 `EffectiveTools` 投影进语言配置（不生成 `managed/languages.toml`）。JS API `helix.server.doctor/log`(经 `UiRequest::ServerOp`,单向,结果打开对应 buffer)+ `helix.server.rows(cb)`(行回传,类型 `HelixServersSnapshot`)/`helix.server.task(items,cb)`(入队后台任务,phase/progress/done 事件泵回)——arsenal 浮层市场窗(见下)即基于 rows/task/doctor/log 的典型用法;列表/安装/更新/卸载/状态走 `:server` 命令族。
 
 - 优点:注册表/受管目录单一;浮层市场窗(arsenal)提供即搜/分类/标记批量/版本输入/进度;命令行族可脚本化。
 - 局限:JS 单向调用结果看状态栏;版本需显式输入(下载源含 `{version}` 且未固定 version 时);运行中语言配置需重启加载。
@@ -3940,7 +3940,7 @@ helix.fuzzy.*   drop, run, session
 helix.picker.*   define, run
 helix.lsp.*   code_actions, completion, document_symbols, execute_code_action, format, goto_definition, hover, rename
 helix.dap.*   attach, breakpoint_locations, clear_breakpoints, completions, configs, continue, data_breakpoint_info, disassemble, eval, exception_info, launch, list_breakpoints, loaded_sources, modules, next, pause, read_memory, remove_breakpoint, reply_run_in_terminal, request, restart, reverse_continue, scopes, sessions, set_breakpoint, set_data_breakpoints, set_exception_breakpoints, set_expression, set_function_breakpoints, set_instruction_breakpoints, set_variable, stack_frames, step_in, step_out, switch_frame, switch_session, terminate, terminate_threads, threads, variables, write_memory
-helix.server.*   doctor, install, list, log, remove, rows, search, status, task, update
+helix.server.*   doctor, log, rows, task
 helix.draw.*   braille, done, fill, hline, pop, push_clip, push_scroll, rect, text, vline
 helix.text.*   pad, truncate, width
 
@@ -4010,7 +4010,7 @@ helix.plugin("my-plugin", {
 
 | 能力 | 覆盖的 API | 典型用途 |
 |---|---|---|
-| `process` | `helix.run` / `helix.run_async` / `helix.spawn` / **`helix.open_terminal`** / **`helix.server.*`**(list/search/install/update/remove/status/doctor/log/task/rows) | 调 git / rg / 起 shell 终端;**安装/升级/卸载工具**(下载 + 写盘 + 归属记录,rows 还会探测版本起子进程) |
+| `process` | `helix.run` / `helix.run_async` / `helix.spawn` / **`helix.open_terminal`** / **`helix.server.*`**(doctor/log/task/rows) | 调 git / rg / 起 shell 终端;**安装/升级/卸载工具**(下载 + 写盘 + 归属记录,rows 还会探测版本起子进程) |
 | `fs_read` | `helix.read_file` / `helix.read_file_async` / `helix.read_dir` / **`helix.stat_async` / `helix.glob_async` / `helix.read_tree` / `helix.watch`** | 读配置、列目录、读项目文件;监听文件变化 |
 | `fs_write` | `helix.write_file` / `helix.write_file_async` / `helix.write_plugin_file` / **`helix.copy_plugin_file`** / **`helix.remove_plugin_file`** | 写缓存/状态文件、插件自更新、安装带二进制资源的插件 |
 | `editor` | `helix.command.run`(native) / `helix.cmd` / `helix.key` / `helix.command.advise` / `unadvise` / `override_native` / `helix.set_option` / `helix.lsp.register_server` / `unregister_server` | 调核心命令、给命令加前后逻辑、在指定条件下拦截命令、运行时改 `editor.*`、注册运行时 LSP server |

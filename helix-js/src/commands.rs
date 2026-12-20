@@ -1315,91 +1315,6 @@ fn parse_runtime_contributes(v: &JsValue, ctx: &mut Context) -> Vec<String> {
 
 // helix.plugin.remove(name)：镜像 :plugin remove
 
-/// `helix.server.<op>`：镜像 :server(list/search/install/update/remove/status)。
-/// 单向请求(与 PluginOp 同构)：结果经 editor 状态栏/错误显示,不回传 JS。
-pub(crate) fn js_server_list(
-    _this: &JsValue,
-    args: &[JsValue],
-    _context: &mut Context,
-) -> boa_engine::JsResult<JsValue> {
-    // B1:server.* 会触发下载/安装/卸载并改写 languages.toml(并且探测版本要起子进程)
-    // ⇒ 与 `helix.run` 同一能力。内置插件 grandfathered;第三方 manifest 需声明 process。
-    let arg = args
-        .first()
-        .and_then(|v| v.as_string())
-        .map(|s| s.to_std_string_escaped());
-    push_server_op(crate::host::host_state(_context), "list", arg);
-    Ok(JsValue::undefined())
-}
-
-pub(crate) fn js_server_search(
-    _this: &JsValue,
-    args: &[JsValue],
-    context: &mut Context,
-) -> boa_engine::JsResult<JsValue> {
-    // B1:server.* 会触发下载/安装/卸载并改写 languages.toml(并且探测版本要起子进程)
-    // ⇒ 与 `helix.run` 同一能力。内置插件 grandfathered;第三方 manifest 需声明 process。
-    let kw: String = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .try_js_into(context)
-        .map_err(|_| crate::js_err("helix.server.search: keyword required"))?;
-    push_server_op(crate::host::host_state(context), "search", Some(kw));
-    Ok(JsValue::undefined())
-}
-
-pub(crate) fn js_server_install(
-    _this: &JsValue,
-    args: &[JsValue],
-    context: &mut Context,
-) -> boa_engine::JsResult<JsValue> {
-    // B1:server.* 会触发下载/安装/卸载并改写 languages.toml(并且探测版本要起子进程)
-    // ⇒ 与 `helix.run` 同一能力。内置插件 grandfathered;第三方 manifest 需声明 process。
-    let name: String = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .try_js_into(context)
-        .map_err(|_| crate::js_err("helix.server.install: name required"))?;
-    push_server_op(crate::host::host_state(context), "install", Some(name));
-    Ok(JsValue::undefined())
-}
-
-pub(crate) fn js_server_update(
-    _this: &JsValue,
-    args: &[JsValue],
-    context: &mut Context,
-) -> boa_engine::JsResult<JsValue> {
-    // B1:server.* 会触发下载/安装/卸载并改写 languages.toml(并且探测版本要起子进程)
-    // ⇒ 与 `helix.run` 同一能力。内置插件 grandfathered;第三方 manifest 需声明 process。
-    // 无参 = 更新全部(与 :server update 一致)
-    let name: Option<String> = match args.first() {
-        Some(v) if !v.is_undefined() && !v.is_null() => Some(
-            v.clone()
-                .try_js_into(context)
-                .map_err(|_| crate::js_err("helix.server.update: name must be a string"))?,
-        ),
-        _ => None,
-    };
-    push_server_op(crate::host::host_state(context), "update", name);
-    Ok(JsValue::undefined())
-}
-
-pub(crate) fn js_server_remove(
-    _this: &JsValue,
-    args: &[JsValue],
-    context: &mut Context,
-) -> boa_engine::JsResult<JsValue> {
-    // B1:server.* 会触发下载/安装/卸载并改写 languages.toml(并且探测版本要起子进程)
-    // ⇒ 与 `helix.run` 同一能力。内置插件 grandfathered;第三方 manifest 需声明 process。
-    let name: String = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .try_js_into(context)
-        .map_err(|_| crate::js_err("helix.server.remove: name required"))?;
-    push_server_op(crate::host::host_state(context), "remove", Some(name));
-    Ok(JsValue::undefined())
-}
-
 pub(crate) fn js_server_doctor(
     _this: &JsValue,
     args: &[JsValue],
@@ -1426,21 +1341,6 @@ pub(crate) fn js_server_log(
         .map_err(|_| crate::js_err("helix.server.log: name must be a string"))?;
     // 行数走默认 300；需要自定义时再加第三参（server_op 的 arg2）。
     push_server_op(crate::host::host_state(ctx), "log", Some(name));
-    Ok(JsValue::undefined())
-}
-
-pub(crate) fn js_server_status(
-    _this: &JsValue,
-    args: &[JsValue],
-    _context: &mut Context,
-) -> boa_engine::JsResult<JsValue> {
-    // B1:server.* 会触发下载/安装/卸载并改写 languages.toml(并且探测版本要起子进程)
-    // ⇒ 与 `helix.run` 同一能力。内置插件 grandfathered;第三方 manifest 需声明 process。
-    let arg = args
-        .first()
-        .and_then(|v| v.as_string())
-        .map(|s| s.to_std_string_escaped());
-    push_server_op(crate::host::host_state(_context), "status", arg);
     Ok(JsValue::undefined())
 }
 

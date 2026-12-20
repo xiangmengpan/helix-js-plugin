@@ -2253,12 +2253,6 @@ interface Helix {
   /** server 管理器(LSP/DAP/linter/formatter)—— 镜像 `:server` 命令族。
    *  **单向请求**:调用即入队,结果经**状态栏**显示,不回传 JS(要结构化数据请用 `rows`)。 */
   server: {
-    list(filter?: string): void;
-    search(keyword: string): void;
-    install(name: string): void;
-    update(name?: string): void; // 省略 = 全部(pinned 的会跳过)
-    remove(name: string): void;
-    status(filter?: string): void;
     /** 自检：能不能跑、被谁引用、为什么没生效（`:server doctor [name]`）。 */
     doctor(name: string): void;
     /** 打开该 server 相关日志尾部（`:server log [name]`，默认 300 行）。 */
