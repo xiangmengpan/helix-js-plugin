@@ -3343,48 +3343,47 @@ env = { RUST_BACKTRACE = "1" }
 >
 > | 入口 | 是什么 |
 > |---|---|
-> | **`:server`**（无参）/ `:server panel` / `:server ui` / **`:arsenal`** | **同一个市场窗**（arsenal 插件；插件没加载时回退到核心原生 picker）|
-> | `:server <op> [args]` | **命令行**（`install/update/remove/status/doctor/log/sync/lint/…`），适合脚本与精确操作 |
+> | **`:arsenal`**（及无参 `:server`） | 市场窗插件（arsenal）；`:server` 无参打开它，未加载时返回错误 |
+> | `:server <op> [args]` | 命令行（`list/search/plan/install/update/remove/unmanage/status/doctor/log/sync/trust`） |
 >
-> 数据完全共用：同一份 registry 配方、同一个 `managed/` 目录、同一份运行时挂接。
-> 换句话说：**menu = arsenal，命令 = `:server <op>`** —— 名字不同是因为一个是 UI、一个是命令面。
+> 数据完全共用：同一份配方清单、受管目录、`EffectiveTools` 解析与运行时投影。
+> 核心实现在 `helix-servers` crate；`helix-term` 持有会话级 `ServerService`（单一后台 actor 串行执行写操作）。
 
-> 装、卸、升级、**自检**、按项目对齐。用户入口只有
-> `~/.config/helix/server-manager-recipes.toml`：`[server-manager]`（`mirror` /
-> `attach-local`）+ `[server-manager.registry.*]`。内置配方在
-> `runtime/server-manager-builtin.toml`，recipes 同名条目覆盖。
-> 受管目录：data dir 下的 `helix/managed/`（`bin/<name>` 软链）。方案 B 起不再生成
-> `managed/languages.toml`：受管工具由 `attach::desired()` 在启动/安装/卸载后**运行时**
-> 叠加进语言配置；用户的 `languages.toml` 始终是手写配置，永远优先。
+> 用户入口只有 `~/.config/helix/server-manager-recipes.toml`：
+> `[server-manager]`（`mirror` / `attach-local` / `allow-unverified`）+ `[server-manager.registry.*]`；
+> 内置配方在 `runtime/server-manager-builtin.toml`，用户 recipes 同名覆盖。
+> 直接 `config.toml [server-manager]` 段不再生效（只记一次迁移警告）。
+> 受管目录：data dir 下的 `helix/managed/`：
+> `bin/<bin_name>` 链接、`.meta/<name>.json` 归属记录（版本/来源/sha256/文件列表）、`ignored.txt`。
+> 不生成 `managed/languages.toml`：解析结果经 `server_projection` 运行时投影进语言配置；
+> 用户的 `languages.toml` 始终手写且优先。
 
 #### 命令
 
 | 命令 | 说明 |
 |---|---|
-| `:server list` | 已装 / 本机已有 / 可装 |
+| `:server list` | 已装 / 本机已有 / 可装 / 无源（读 `EffectiveTools`） |
 | `:server search <kw>` | 按名字/语言过滤配方 |
-| `:server install <name> [version]` | 安装（zip/tar.* + sha256 校验），装完**立即运行时挂接** |
-| `:server update [name]` | 升级受管项（省略 = 全部） |
-| `:server remove <name>` | 卸载受管项（并停掉对应 client） |
-| `:server unmanage <name>` | 本机已有、不再自动挂接（不卸载） |
-| `:server status` | 计数 / 受管目录 / 运行时挂接数量；**有失败记录时开 buffer** 显示"上次失败" |
-| **`:server doctor [name]`** | 自检：可执行 / 可执行位 / **有没有被某个语言引用** |
-| **`:server log [name] [n]`** | 把 `helix.log` 里该 server 相关的尾部开成 buffer（默认 300 行） |
-| **`:server update check`** | 问**上游**有没有新版本（`latest` 源，缓存 24h）；之后 arsenal / `:server panel` 的 `▲` 才准 |
-| **`:server sync [check] [prune]`** | 按 `.helix/servers.toml` 对齐：装缺的、刷新挂接；`check` 只看差异，`prune` 额外卸掉多余的 |
-| **`:server registry update [src]`** | 把 Mason registry 的 LSP 转成本地生成配方（显式联网；`src` 可本地 json/zip） |
-| **`:server registry check/status/clear`** | 只报告 / 看生成元数据 / 删除生成文件 |
-| `:server` / `:server panel` / `:server ui` | 打开**市场窗**（= `:arsenal`；无插件时回退原生 picker） |
-| **`:lint [name]`** | 跑**已装的 linter 配方**（当前文件语言），把输出变成编辑器诊断 |
+| `:server plan <install\|update\|remove> <name>` | 只展示计划（URL、sha256、目标路径、门禁/阻断），不改磁盘 |
+| `:server install <name> [version]` | 经 `plan_install` + 原子执行器安装；缺 `sha256` 的配方默认被拒 |
+| `:server update [name]` | 升级受管项（省略 = 全部可升级项） |
+| `:server remove <name>` | 只删除归属记录内文件与链接 |
+| `:server unmanage <name>` | 停用/恢复自动挂接（写 `ignored.txt`，不卸载） |
+| `:server status` | 受管/本机统计、挂接数量、ignored 名单、未校验配方列表 |
+| **`:server doctor [name]`** | 自检：可执行 / 可执行位 / 工具链 / 是否被语言引用 |
+| **`:server log [name] [n]`** | 把 `helix.log` 里该 server 相关尾部开成 buffer（默认 300 行） |
+| **`:server sync [check] [prune]`** | 按 `.helix/servers.toml` 对齐；未信任清单只打印计划不执行；`check` 只看差异，`prune` 额外卸载多余项 |
+| **`:server trust` / `:server untrust`** | 信任/取消信任当前项目清单（信任记录按内容 sha256，内容变更失效） |
+| **`:lint [name]`** | 跑**已装 linter 配方**（当前文件语言），把输出变成编辑器诊断 |
 
 #### 装完会不会自动生效？
 
 | kind | 行为（全部**立即生效，无需重启**） |
 |---|---|
-| `lsp` | 运行时插入 `[language-server.<name>]`，并**追加**到目标语言的 `language-servers`（不替换） ✅ |
-| `dap` | 目标语言没有 `debugger` 时补上 ✅ |
-| `formatter` | 目标语言没有 `formatter` 时补上（args 来自配方的 `format-args`）✅ |
-| `linter` | 不挂接；用 **`:lint`** 手动跑（见下）。`:server doctor` 会说明接线方式 |
+| `lsp` | 投影插入 `[language-server.<name>]`，并**追加**到目标语言的 `language-servers` |
+| `dap` | 目标语言没有 `debugger` 时补上 |
+| `formatter` | 目标语言没有 `formatter` 时补上（args 来自配方 `format-args`） |
+| `linter` | 不挂接；用 **`:lint`** 手动跑 |
 
 > 用户已显式配置（同名 server 的绝对路径 command / 已有 debugger / 已有 formatter）⇒ **不覆盖**，
 > 只记 skipped；用户手写配置永远优先。
@@ -3392,28 +3391,24 @@ env = { RUST_BACKTRACE = "1" }
 #### 项目级"期望状态"：`.helix/servers.toml`
 
 ```toml
-# 这个项目要哪些 server（团队可以提交进仓库）
 server = ["rust-analyzer", "clangd"]
-
-# 钉版本（配方没固定版本时必填；`install` 也认它）
 [version]
 rust-analyzer = "2025-07-01"
 ```
 
-然后：
-
-```vim
-:server sync check   " 只报告差异，不动磁盘
-:server sync         " 装缺的 + 刷新运行时挂接
-:server sync prune   " 额外卸掉"装了但清单里没有"的受管 server
-```
+项目清单只允许 `server` 数组与 `[version]` 表，且只能引用已有配方名；首次生效前需要
+`:server trust`（记录写到 `<data>/helix/trusted-projects.toml`），清单内容变化会令信任失效。
 
 #### 失败与并发
 
-- **失败留存**：`install/update` 失败会写 `managed/last-error.json`，`:server status` / `doctor` 直接显示（不再只在状态栏闪一下）。
-- **跨进程锁**：`managed/install.lock`（flock）。两个 hx 同时装/卸 ⇒ 后一个明确报"另一个 hx 正在安装"。
-- **立即生效**：安装/卸载/`unmanage` 后由 application 的 reconcile 刷新语言配置并起停 client。
-- **本地工具默认不挂接**：`[server-manager] attach-local = true` 才会把 PATH 里已有的配方也接上。
+- **未校验门禁**：Archive 配方有下载源但缺 `sha256` 标为 `unverified`，`apply` 在 IO 前拒绝；
+  配置 `[server-manager] allow-unverified = true` 才允许，`:server status` 显示未校验配方列表。
+- **原子替换与回滚**：归档先下载到临时目录，校验失败/解压失败/写入失败回滚到旧版本；
+  `remove` 只删 `.meta/<name>.json` 记录内的文件与 `bin/` 链接。
+- **单一 actor**：所有写操作（`:server` 写命令与后台 `helix.server.task`）经 `ServerService`
+  后台 actor 串行执行并刷新快照/revision；不再有全局 `OP_LOCK`。
+- **立即生效**：安装/卸载/`unmanage` 后由 application 的 reconcile 读取新解析结果并起停 client。
+- **本地工具默认不挂接**：`[server-manager] attach-local = true` 才把 PATH 里已有的配方也接上。
 
 #### 配方字段（`[server-manager.registry.<name>]`）
 
@@ -3423,42 +3418,31 @@ languages = ["rust"]
 bin-name = "rust-analyzer"     # 可选，默认 = 名字
 version = "1.2.3"              # 固定版本（url 里可用 {version}）
 url = "https://…"              # 或逐平台 asset[]（Mason 形状）
-sha256 = "…"                   # 有 url 时应给
+sha256 = "…"                   # 有 url 时必需（否则算 unverified，默认拒装）
 strip = 1
-cmd = "…"                      # 或 Tool 安装（走包管理器）
-format-args = ["-q", "-"]      # 仅 formatter：写进运行时 formatter.args
-lint-cmd = "ruff check --output-format=concise %{file_path_absolute}"   # 仅 linter：`:lint` 跑它
-dap-cmd = ["python3", "-m", "debugpy.adapter"]  # 仅 dap：显式启动命令（首元素=command）
-latest = "github:owner/repo"   # 可选：上游最新版来源（GitHub releases/latest 的 tag，
-                               # 或一个返回**纯文本版本号**的 URL；没有就查不了新版本）
+cmd = "…"                      # 或 Tool 安装（走包管理器；args 必须是字符串数组）
+format-args = ["-q", "-"]      # 仅 formatter：写进 formatter.args
+lint-cmd = "ruff check --output-format=concise %{file_path_absolute}"   # 仅 linter
+dap-cmd = ["python3", "-m", "debugpy.adapter"]  # 仅 dap
 ```
 
-`format-args` 支持编辑器变量展开（如 `%{buffer_name}`）；**约定是 stdin → stdout**
-（helix 的 formatter 协议）。
+`format-args` 支持编辑器变量展开；formatter 约定 stdin → stdout。
 
-
-#### "有没有新版本"是怎么判断的
-
-| 情况 | 判据 |
-|---|---|
-| 配方**钉了** `version` | 已装（`installed.json` 记录 → `--version` 探测）≠ 钉子 ⇒ 可升级 |
-| 配方**没钉**（动态版本，如 rust-analyzer） | `:server update check` 查到的上游最新（`latest.json`，24h 有效）≠ 已装 ⇒ 可升级 |
-| 没查过上游 / 配方没 `latest` 源 | **不知道**（不谎报 ▲） |
-
-文件（都在受管目录下）：
+#### 文件（都在受管目录下）
 
 ```
-managed/.meta/<name>.json   {version, source, sha256, files: [...]}   # 归属记录（remove 只删这里列出的文件）
+managed/.meta/<name>.json   {version, source, sha256, files: [...]}   # 归属记录
 managed/bin/<bin_name>      指向受管产物的可执行链接
 managed/ignored.txt         停用自动挂接名单（:server unmanage）
 ```
 
 #### 和 arsenal（`:arsenal`）的关系
 
-`arsenal` 是同一套 `helix.server.*` 的**市场窗 UI**：分类页签（all/lsp/dap/linter/formatter/
-installed/local）、`/` 搜索、`Enter` 动作菜单、`t` 批量标记、`x` 卸/unmanage、`u` 升级、`i` 信息。
-它显示的状态列来自 `HelixServersSnapshot`（含 `availability` 状态、version、upgradable 等）。
-所以：**装工具用 arsenal 或 `:server install` 都行，是同一份数据。**
+`arsenal` 是同一套数据的**市场窗 UI**：分类页签、`/` 搜索、`Enter` 动作菜单、标记批量、
+版本输入、行/批量进度、info 弹窗。它通过 `helix.server.rows(cb)` 拿 `HelixServersSnapshot`
+行（含 `availability` 状态、version、upgradable 等），通过 `helix.server.task(items, cb)`
+提交后台任务；`doctor`/`log` 走 `UiRequest::ServerOp`。所以：**装工具用 arsenal 或
+`:server install` 都行，是同一份数据。**
 
 
 #### `:lint`（linter 通道）
