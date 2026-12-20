@@ -19,6 +19,7 @@ mod remove;
 mod search;
 mod status;
 mod sync;
+mod trust;
 mod unmanage;
 mod update;
 mod update_check;
@@ -62,6 +63,8 @@ pub(crate) fn server_op(
         "doctor" => doctor::run(editor, arg),
         "log" => log::run(editor, arg, arg2),
         "sync" => sync::run(editor, arg, arg2),
+        "trust" => trust::run(editor, false),
+        "untrust" => trust::run(editor, true),
         other => Err(anyhow!(
             "unknown server subcommand '{other}'(list|search|install|update|remove|unmanage|status|doctor|log|sync)"
         )),

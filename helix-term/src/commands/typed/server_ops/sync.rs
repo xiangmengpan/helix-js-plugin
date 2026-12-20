@@ -20,13 +20,23 @@ pub(super) fn run(
             }
         }
     }
+    let manifest_path = server_manager::project::config_path();
     let Some(desired) = server_manager::project::desired()? else {
         editor.set_status(format!(
             "没有 {} —— 在项目里写 `server = [\"rust-analyzer\", …]` 再 sync",
-            server_manager::project::config_path().display()
+            manifest_path.display()
         ));
         return Ok(());
     };
+    let manifest_text = std::fs::read_to_string(&manifest_path)?;
+    let project_root = manifest_path
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let trust_path = helix_servers::project::trust_store_path(&helix_loader::data_dir());
+    let trust_store = helix_servers::project::TrustStore::load(&trust_path)?;
+    let trust_decision = trust_store.decide(&project_root, &manifest_text);
     let service = service(editor)?;
     let snapshot = service.snapshot();
     let effective = service.effective();
@@ -118,6 +128,17 @@ pub(super) fn run(
                 report.push(format!("－ {}: 待卸载", plan.name))
             }
         }
+    }
+    if trust_decision != helix_servers::project::TrustDecision::Trusted {
+        let why = match trust_decision {
+            helix_servers::project::TrustDecision::Untrusted => "项目清单未信任",
+            helix_servers::project::TrustDecision::Changed => "项目清单内容已变化，信任失效",
+            helix_servers::project::TrustDecision::Trusted => unreachable!(),
+        };
+        report.push(format!("! {why}；确认后运行 :server trust，再执行 :server sync"));
+        editor.set_status(format!("{head}: {why}（未执行，未下载）"));
+        show(editor, head, &report, true)?;
+        return Ok(());
     }
     if check_only || plans.is_empty() {
         editor.set_status(format!(
