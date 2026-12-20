@@ -2875,7 +2875,8 @@ helix.term_show(term, true);         // 切回
 
 - 核心命令 `:term [cmd...]`：在底部分屏打开原生终端；无参数时使用 `$SHELL`（Unix，回退 `sh`）。
 - 终端选择器 `:terminals`（别名 `:term-list`、`:term-picker`，无默认键位）：列出当前布局树中的终端叶子与面板内嵌终端；
-  列包括终端（活动标记、`#view_id`、OSC 标题/命令）、状态（`running` / `exited N`）、owner（DAP 终端标为 `dap`）与位置（`pane` / `panel`）。
+  列包括终端（活动标记、`#view_id`、OSC 标题/命令）、状态（`running` / `exited N`）、owner（带 DAP 复用键的固定 terminal 槽位标为 `dap`；
+  `detach` 清除复用键后终端继续运行，但 owner 不再标为 `dap`）与位置（`pane` / `panel`）。
   Enter 聚焦所选终端（面板内嵌终端会切回显示并聚焦其面板），`Delete` / `C-x` 关闭终端并回收 pty。
 - terminal 是布局树里的普通叶子，没有独立的浮动/最小化/全屏显示模式；关闭/隐藏/缩放复用 pane 语义：
   `C-w x`/`:content-hide` 隐藏但保留 pty，`:content-close`/`C-w X` 销毁并回收 pty，
@@ -3242,7 +3243,7 @@ helix.on("dap-stopped", async (e) => {
 - 固定调试槽位与 `:debug-layout`：`inspect` 叶子每次只显示上述一个只读 buffer，切换预设时在同一叶子内
   替换 buffer（保留 leaf id/比例/焦点）；`terminal` 叶子承载 `runInTerminal` 的内嵌终端，重复请求与
   `terminate`/relaunch 按 `reuse_key="dap"` 原地复用，`detach` 保留终端运行并清除复用键。
-  `none`/`default` 只关闭调试管理的 `inspect` 与 DAP terminal 叶子（Drop 终止 pty；detach 后保留终端），
+  `none`/`default` 只关闭调试管理的 `inspect` 与 DAP terminal 叶子（Drop 终止 pty；detach 时已清除复用键的终端保留运行），
   绝不删除用户创建的分屏；状态只驻留内存，不写项目/用户配置或布局文件。
 - 每个调试会话首次 start/stop 自动应用一次最近使用的预设（默认 `full`）：默认打开 `inspect` 的
   `*debug-variables*` 与底部 terminal 槽位；后续 stop 只刷新/复用固定槽位、不新增分屏、不抢焦点。

@@ -165,7 +165,7 @@ fn replace_buffer_text(editor: &mut Editor, doc_id: DocumentId, text: &str, rese
 
 /// 打开或刷新一个核心调试只读 buffer。
 ///
-/// 旧的 `focus: bool` 仍通过 `impl Into<DebugViewOpenMode>` 可用：`true` = [`Focus`]，
+/// 兼容入口仍接受 `bool`（经 `impl Into<DebugViewOpenMode>`）：`true` = [`Focus`]，
 /// `false` = [`RefreshOnly`]。固定槽位路径请使用 [`open_debug_view_in_inspect_slot`]。
 pub fn open_debug_view(
     editor: &mut Editor,

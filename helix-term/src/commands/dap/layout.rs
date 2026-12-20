@@ -13,8 +13,6 @@ use helix_view::view::View;
 use helix_view::{DocumentId, Editor, ViewId};
 
 pub use helix_view::editor::DebugLayoutPreset;
-pub type Preset = DebugLayoutPreset;
-pub const ALL: &[DebugLayoutPreset] = DebugLayoutPreset::ALL;
 
 const DAP_TERMINAL_KEY: &str = "dap";
 
@@ -169,7 +167,7 @@ fn create_inspect_leaf(
         }
     }
     compositor.sync_editor_focus(editor);
-    compositor.sync_layout_cache(js.as_deref_mut());
+    compositor.sync_layout_cache(js);
     Some((leaf, view_id))
 }
 
@@ -200,8 +198,7 @@ pub fn open_in_inspect_slot(
         }
         None => create_inspect_leaf(editor, compositor, js.as_deref_mut(), doc_id, focus)?,
     };
-    let reset_cursor = existing_doc.is_none() || existing_doc != Some(doc_id);
-    debug_ui::apply_debug_view_text(editor, doc_id, view_id, text, reset_cursor);
+    debug_ui::apply_debug_view_text(editor, doc_id, view_id, text, existing_doc.is_none());
     editor.with_extension::<DebugPanelSlots, _>(|slots| {
         slots.inspect = Some(view_id);
     });
@@ -209,7 +206,7 @@ pub fn open_in_inspect_slot(
         compositor.layout_tree().focus(leaf);
     }
     compositor.sync_editor_focus(editor);
-    compositor.sync_layout_cache(js.as_deref_mut());
+    compositor.sync_layout_cache(js);
     Some(doc_id)
 }
 
@@ -222,12 +219,11 @@ fn show_preset_in_inspect(
     let Some((key, title, text, overwrite)) = inspect_buffer_for(editor, preset) else {
         return;
     };
-    let existing = editor
+    let existing_doc = editor
         .debug_views
         .get(key)
         .copied()
         .filter(|id| editor.documents.contains_key(id));
-    let existing_doc = existing;
     let doc_id = debug_ui::ensure_debug_document(editor, key, title);
     let prev_active = compositor.layout_tree().active();
     let (_leaf, view_id) = match current_inspect_slot(editor, compositor) {
@@ -256,7 +252,7 @@ fn show_preset_in_inspect(
         tree.focus(prev_active);
     }
     compositor.sync_editor_focus(editor);
-    compositor.sync_layout_cache(js.as_deref_mut());
+    compositor.sync_layout_cache(js);
 }
 
 fn close_inspect_slot(
@@ -279,7 +275,7 @@ fn close_inspect_slot(
     }
     editor.with_extension::<DebugPanelSlots, _>(|slots| slots.inspect = None);
     compositor.sync_editor_focus(editor);
-    compositor.sync_layout_cache(js.as_deref_mut());
+    compositor.sync_layout_cache(js);
 }
 
 fn ensure_terminal_slot(
@@ -309,7 +305,7 @@ fn ensure_terminal_slot(
             tree.focus(prev_active);
         }
         compositor.sync_editor_focus(editor);
-        compositor.sync_layout_cache(js.as_deref_mut());
+        compositor.sync_layout_cache(js);
     }
     sync_terminal_slot(editor, compositor);
 }
@@ -329,7 +325,7 @@ fn close_debug_terminal(
     }
     editor.with_extension::<DebugPanelSlots, _>(|slots| slots.terminal = None);
     compositor.sync_editor_focus(editor);
-    compositor.sync_layout_cache(js.as_deref_mut());
+    compositor.sync_layout_cache(js);
 }
 
 /// 刷新 `DebugPanelSlots.terminal` 记录（终端可能被 runInTerminal 替换到新 view_id）。
@@ -387,9 +383,6 @@ pub fn apply_debug_layout(
         DebugLayoutPreset::None => {
             close_inspect_slot(editor, compositor, js.as_deref_mut());
             close_debug_terminal(editor, compositor, js.as_deref_mut());
-            editor.with_extension::<DebugPanelSlots, _>(|slots| {
-                slots.suppressed = true;
-            });
         }
         DebugLayoutPreset::Full => {
             show_preset_in_inspect(editor, compositor, js.as_deref_mut(), preset);
@@ -405,7 +398,7 @@ pub fn apply_debug_layout(
         tree.focus(prev_active);
     }
     compositor.sync_editor_focus(editor);
-    compositor.sync_layout_cache(js.as_deref_mut());
+    compositor.sync_layout_cache(js);
     sync_terminal_slot(editor, compositor);
     if matches!(
         preset,
@@ -464,7 +457,7 @@ pub fn on_detach_debug_session(
     editor.with_extension::<DebugPanelSlots, _>(|slots| {
         slots.terminal = None;
     });
-    compositor.sync_layout_cache(js.as_deref_mut());
+    compositor.sync_layout_cache(js);
 }
 
 /// `:debug-layout` 无参数预设 Picker。

@@ -169,7 +169,7 @@ pub(super) fn dispatch_one(
                             let text = render_variables_ui(&mut ui);
                             debug_ui::set_variables_ui(editor, ui);
                             if focus {
-                                if let Some(id) = debug_ui::open_debug_view_in_inspect_slot(
+                                if debug_ui::open_debug_view_in_inspect_slot(
                                     editor,
                                     compositor,
                                     js,
@@ -177,9 +177,9 @@ pub(super) fn dispatch_one(
                                     debug_ui::VARIABLES_TITLE,
                                     &text,
                                     true,
-                                ) {
-                                    let _ = id;
-                                } else {
+                                )
+                                .is_none()
+                                {
                                     editor.set_error("无法打开变量 buffer");
                                 }
                             } else {
@@ -200,13 +200,7 @@ pub(super) fn dispatch_one(
             jobs.callback(job);
         }
         DapIntent::ApplyLayout { preset, session } => {
-            super::layout::handle_apply_layout_intent(
-                editor,
-                compositor,
-                js.as_deref_mut(),
-                preset,
-                session,
-            );
+            super::layout::handle_apply_layout_intent(editor, compositor, js, preset, session);
         }
     }
 }

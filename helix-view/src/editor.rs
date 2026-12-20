@@ -1434,10 +1434,6 @@ pub struct DapTerminalRequest {
     pub console: Option<String>,
 }
 
-/// 需要异步请求的 DAP 动作（见 [`Editor::dap_intents`]）。
-///
-/// 只放"命令/Picker 期间产生、必须等 adapter 回包"的动作；能用
-/// `jobs.callback(async { … })` 直接派发的不进这里。
 /// 内置调试面板布局预设（`:debug-layout`）。
 ///
 /// 状态只驻留内存；不写项目/用户配置文件。`None` 表示关闭调试管理的
@@ -1503,16 +1499,10 @@ impl DebugLayoutPreset {
     }
 }
 
-/// 待 UI 应用一次调试布局的延迟意图。
+/// 需要异步请求的 DAP 动作（见 [`Editor::dap_intents`]）。
 ///
-/// `preset = None` 表示自动应用最近一次的预设（默认 `full`）；`session` 是对外会话 id，
-/// 用来按调试会话重置 `auto_applied` / `:debug-layout none` 的抑制状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DapLayoutRequest {
-    pub preset: Option<DebugLayoutPreset>,
-    pub session: u64,
-}
-
+/// 只放"命令/Picker 期间产生、必须等 adapter 回包"的动作；能用
+/// `jobs.callback(async { … })` 直接派发的不进这里。
 #[derive(Debug, Clone)]
 pub enum DapIntent {
     /// 把某个文件的断点推给 adapter 并回填 `verified/id/message`
@@ -1537,6 +1527,9 @@ pub enum DapIntent {
         args: serde_json::Value,
     },
     /// 延迟应用调试布局（在 `helix-term` 握有 compositor/layout tree 时消费）。
+    ///
+    /// `preset = None` 表示自动应用最近一次的预设（默认 `full`）；`session` 是对外会话 id，
+    /// 用来按调试会话重置 `auto_applied` / `:debug-layout none` 的抑制状态。
     /// 每个调试会话首次 start/stop 排队一次；是否真正应用由 `auto_applied` 与抑制状态决定。
     ApplyLayout {
         preset: Option<DebugLayoutPreset>,

@@ -258,7 +258,7 @@ pub(crate) fn sync_to_active(
             results.push((change.path, response));
         }
         let call: Callback = Callback::EditorCompositor(Box::new(
-            move |editor: &mut Editor, _compositor: &mut Compositor, mut js| {
+            move |editor: &mut Editor, _compositor: &mut Compositor, js| {
                 let mut first_error: Option<String> = None;
                 for (path, response) in results {
                     match response {
@@ -284,10 +284,10 @@ pub(crate) fn sync_to_active(
                             }
                             None => helix_js::dap::DapOutcome::unit(),
                         };
-                        finish_js_request(editor, js.as_deref_mut(), id, outcome);
+                        finish_js_request(editor, js, id, outcome);
                     }
                     None => {
-                        refresh_dap_snapshots(editor, js.as_deref_mut());
+                        refresh_dap_snapshots(editor, js);
                         helix_event::request_redraw();
                     }
                 }

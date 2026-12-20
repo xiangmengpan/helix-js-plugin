@@ -21,7 +21,7 @@ hx main.c
 ## 1. 界面长什么样
 
 - 调试 UI 只使用两个固定可复用槽位：右侧 `inspect`（同一时刻显示一个只读调试 buffer）和底部
-  `terminal`（`runInTerminal` 内置终端）。普通 Helix 分屏与键位不变。
+  `terminal`（`runInTerminal` 内置终端）。预设只操作调试自有槽位，不改变用户创建的普通分屏与键位。
 - 每个调试会话首次 start / stop 时，自动应用一次最近使用的 `:debug-layout` 预设（默认 `full`）：
   主源码区 + `inspect` 显示 `*debug-variables*` + 底部 `terminal` 槽位；后续 stop 只刷新/复用固定槽位，
   不累积分屏、不抢焦点。
@@ -56,7 +56,7 @@ hx main.c
 | `assembly` | 显示反汇编 | 同上 |
 | `memory` | 显示内存 | 同上 |
 | `exceptions` | 显示异常 | 同上 |
-| `none` / `default` | 关闭调试管理的 `inspect` 槽位 | 关闭 DAP terminal 叶子（Drop 终止 pty）；若已 detach 则保留终端并清除复用键；不删除用户分屏 |
+| `none` / `default` | 关闭调试管理的 `inspect` 槽位 | 关闭 DAP terminal 叶子（Drop 终止 pty）；若已 detach 则保留终端（复用键已在 detach 时清除）；不删除用户分屏 |
 
 - 切换预设复用同一个 `inspect` 叶子与同一个 `terminal` 叶子，只替换 buffer 或进程，不新增分屏。
 - 每个调试会话首次 start/stop 自动应用一次最近预设；本会话执行 `:debug-layout none` 后不再自动弹出。
