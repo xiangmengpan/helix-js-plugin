@@ -20,20 +20,19 @@ pub(super) fn run(
             }
         }
     }
-    let manifest_path = server_manager::project::config_path();
-    let Some(desired) = server_manager::project::desired()? else {
-        editor.set_status(format!(
-            "没有 {} —— 在项目里写 `server = [\"rust-analyzer\", …]` 再 sync",
-            manifest_path.display()
-        ));
-        return Ok(());
+    let project_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let manifest_path = helix_servers::project::manifest_path(&project_root);
+    let manifest_text = match std::fs::read_to_string(&manifest_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            editor.set_status(format!(
+                "没有 {} —— 在项目里写 `server = [\"rust-analyzer\", …]` 再 sync",
+                manifest_path.display()
+            ));
+            return Ok(());
+        }
+        Err(e) => return Err(anyhow!("读取 {} 失败: {e}", manifest_path.display())),
     };
-    let manifest_text = std::fs::read_to_string(&manifest_path)?;
-    let project_root = manifest_path
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
     let trust_path = helix_servers::project::trust_store_path(&helix_loader::data_dir());
     let trust_store = helix_servers::project::TrustStore::load(&trust_path)?;
     let trust_decision = trust_store.decide(&project_root, &manifest_text);
@@ -41,31 +40,26 @@ pub(super) fn run(
     let snapshot = service.snapshot();
     let effective = service.effective();
     let env = service.env();
+    let desired = helix_servers::manifest::parse_project_manifest(
+        &manifest_text,
+        &snapshot.manifest,
+    )?;
     let opts = helix_servers::plan::ApplyOptions {
         allow_unverified: snapshot.manifest.settings.allow_unverified,
         allow_project_changes: false,
     };
 
-    let mut wanted: std::collections::BTreeMap<String, Option<String>> = desired
-        .servers
-        .iter()
-        .map(|name| (name.clone(), desired.versions.get(name).cloned()))
-        .collect();
+    let mut wanted = desired.servers.clone();
     let mut report: Vec<String> = Vec::new();
-    for name in &desired.servers {
-        match snapshot.spec(name) {
-            None => report.push(format!(
-                "✗ {name}: 配方里没有这个名字（:server search {name}）"
-            )),
-            Some(_) => match effective.tool(name).map(|t| &t.availability) {
-                Some(helix_servers::resolve::Availability::Managed { .. }) => {
-                    report.push(format!("✓ {name}: 已安装"));
-                }
-                Some(helix_servers::resolve::Availability::Local { path, .. }) => {
-                    report.push(format!("✓ {name}: 本机已有（{}），无需装", path.display()));
-                }
-                _ => report.push(format!("＋ {name}: 待对齐")),
-            },
+    for name in wanted.keys() {
+        match effective.tool(name).map(|t| &t.availability) {
+            Some(helix_servers::resolve::Availability::Managed { .. }) => {
+                report.push(format!("✓ {name}: 已安装"));
+            }
+            Some(helix_servers::resolve::Availability::Local { path, .. }) => {
+                report.push(format!("✓ {name}: 本机已有（{}），无需装", path.display()));
+            }
+            _ => report.push(format!("＋ {name}: 待对齐")),
         }
     }
     if !prune {
@@ -83,7 +77,7 @@ pub(super) fn run(
         }
     } else {
         for record in snapshot.records.values() {
-            if !desired.servers.contains(&record.name)
+            if !desired.servers.contains_key(&record.name)
                 && env.managed_bins.contains(&record.bin_name)
             {
                 report.push(format!("－ {}: 待卸载（清单里没有）", record.name));
@@ -92,11 +86,7 @@ pub(super) fn run(
     }
 
     // 未知名会让 plan_sync 报错；先过滤掉并在上面已记入报告。
-    let wanted: std::collections::BTreeMap<_, _> = wanted
-        .into_iter()
-        .filter(|(name, _)| snapshot.spec(name).is_some())
-        .collect();
-    let plans = helix_servers::plan::plan_sync(&snapshot, &env, &wanted, &opts)?;
+        let plans = helix_servers::plan::plan_sync(&snapshot, &env, &wanted, &opts)?;
     let head = if check_only {
         "server sync --check"
     } else {
@@ -179,9 +169,11 @@ fn show(editor: &mut Editor, head: &str, lines: &[String], check: bool) -> anyho
         }
     }
     let (view, doc) = helix_view::current!(editor);
+    let project_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let manifest_path = helix_servers::project::manifest_path(&project_root);
     let body = format!(
         "// {head} —— 清单：{}{}\n\n{}\n",
-        server_manager::project::config_path().display(),
+        manifest_path.display(),
         if check {
             "（check：没有改动磁盘）"
         } else {

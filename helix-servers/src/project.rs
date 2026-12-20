@@ -38,6 +38,11 @@ pub fn trust_store_path(data_dir: &Path) -> PathBuf {
     data_dir.join("trusted-projects.toml")
 }
 
+/// 项目清单路径：`<project_root>/.helix/servers.toml`。
+pub fn manifest_path(project_root: &Path) -> PathBuf {
+    project_root.join(".helix").join("servers.toml")
+}
+
 impl TrustStore {
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {

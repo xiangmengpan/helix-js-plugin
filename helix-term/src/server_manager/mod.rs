@@ -14,7 +14,6 @@ pub(crate) mod archive;
 pub(crate) mod attach;
 pub(crate) mod download;
 pub(crate) mod install;
-pub(crate) mod project;
 pub(crate) mod recipes;
 pub(crate) mod registry;
 pub(crate) mod version;

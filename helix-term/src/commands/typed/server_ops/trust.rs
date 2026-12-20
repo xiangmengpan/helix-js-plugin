@@ -3,12 +3,8 @@
 use super::*;
 
 pub(super) fn run(editor: &mut Editor, untrust: bool) -> anyhow::Result<()> {
-    let manifest = server_manager::project::config_path();
-    let project_root = manifest
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let project_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let manifest = helix_servers::project::manifest_path(&project_root);
     let store_path = helix_servers::project::trust_store_path(&helix_loader::data_dir());
     let mut store = helix_servers::project::TrustStore::load(&store_path)?;
     if untrust {
