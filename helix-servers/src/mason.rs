@@ -10,23 +10,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context as _, Result};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use super::registry;
+use crate::manifest::Manifest;
 
-pub(crate) const DEFAULT_SOURCE: &str =
+pub const DEFAULT_SOURCE: &str =
     "https://github.com/mason-org/mason-registry/releases/latest/download/registry.json.zip";
 
 /// 生成文件里的元数据表名。
-pub(crate) const META_TABLE: &str = "mason";
+pub const META_TABLE: &str = "mason";
 
 #[derive(Debug, Default)]
-pub(crate) struct Report {
+pub struct Report {
     pub converted: usize,
     pub skipped: usize,
     pub reasons: BTreeMap<&'static str, usize>,
@@ -39,7 +38,7 @@ impl Report {
         *self.reasons.entry(reason).or_default() += 1;
     }
 
-    pub(crate) fn summary(&self) -> String {
+    pub fn summary(&self) -> String {
         let reasons = self
             .reasons
             .iter()
@@ -58,7 +57,7 @@ impl Report {
 }
 
 #[derive(Debug)]
-pub(crate) struct Conversion {
+pub struct Conversion {
     pub toml: String,
     pub report: Report,
     pub sha256: String,
@@ -216,13 +215,12 @@ impl AssetKind {
 /// v1：裸二进制暂时不生成（安装器还不支持原样落盘）。
 const ALLOW_RAW: bool = true;
 
-pub(crate) fn convert(raw: &[u8], source: &str) -> Result<Conversion> {
+pub fn convert(raw: &[u8], source: &str) -> Result<Conversion> {
     convert_with(raw, source, true)
 }
 
 /// 生成编译期快照：省略生成时间，避免每次重建都产生无意义 diff。
-#[cfg(test)]
-pub(crate) fn convert_snapshot(raw: &[u8], source: &str) -> Result<Conversion> {
+pub fn convert_snapshot(raw: &[u8], source: &str) -> Result<Conversion> {
     convert_with(raw, source, false)
 }
 
@@ -232,10 +230,7 @@ fn convert_with(raw: &[u8], source: &str, include_timestamp: bool) -> Result<Con
     let packages: Vec<Package> =
         serde_json::from_slice(&json).context("解析 Mason registry.json")?;
     let ids = helix_language_ids();
-    let builtin: BTreeMap<String, bool> = registry::curated_specs()
-        .into_iter()
-        .map(|spec| (spec.name.clone(), spec.is_installable()))
-        .collect();
+    let builtin = builtin_specs_map();
 
     let mut report = Report::default();
     let mut registry = toml::Table::new();
@@ -613,15 +608,27 @@ fn map_language(name: &str, ids: &BTreeSet<String>) -> Option<String> {
     None
 }
 
-fn helix_language_ids() -> BTreeSet<String> {
-    let config = helix_loader::config::default_lang_config();
-    config
+const HELIX_LANGUAGES_TOML: &str = include_str!("../../languages.toml");
+
+pub(crate) fn helix_language_ids() -> BTreeSet<String> {
+    let value: toml::Value =
+        toml::from_str(HELIX_LANGUAGES_TOML).expect("languages.toml 解析失败");
+    value
         .get("language")
         .and_then(toml::Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|lang| lang.get("name").and_then(toml::Value::as_str))
         .map(str::to_string)
+        .collect()
+}
+
+pub(crate) fn builtin_specs_map() -> BTreeMap<String, bool> {
+    Manifest::load(crate::BUILTIN_RECIPES_TOML, None, None)
+        .expect("内置配方解析失败")
+        .specs
+        .into_iter()
+        .map(|spec| { let installable = spec.is_installable(); (spec.name, installable) })
         .collect()
 }
 
@@ -645,62 +652,6 @@ fn registry_json(raw: &[u8]) -> Result<Vec<u8>> {
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// 下载/读取 registry（zip 或 json），返回 JSON 字节。
-pub(crate) fn load_registry(source: Option<&str>) -> Result<(Vec<u8>, String)> {
-    let source = source.unwrap_or(DEFAULT_SOURCE);
-    let raw = if source.starts_with("http://") || source.starts_with("https://") {
-        super::download::fetch_bytes(source, std::time::Duration::from_secs(30))
-            .with_context(|| format!("下载 Mason registry: {source}"))?
-    } else if let Some(path) = source.strip_prefix("file://") {
-        std::fs::read(path).with_context(|| format!("读取 {path}"))?
-    } else {
-        std::fs::read(source).with_context(|| format!("读取 {source}"))?
-    };
-    Ok((registry_json(&raw)?, source.to_string()))
-}
-
-/// 生成文件路径（`SM_MASON_REGISTRY` 可覆写）。
-pub(crate) fn registry_path() -> PathBuf {
-    super::recipes::mason_registry_file()
-}
-
-/// 原子写；失败保留旧文件。
-pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(&tmp, text).with_context(|| format!("写 {}", tmp.display()))?;
-    if !path.exists() {
-        std::fs::rename(&tmp, path).with_context(|| format!("rename {}", path.display()))?;
-        return Ok(());
-    }
-    // 先备份旧文件；rename 失败时恢复，避免失败把旧缓存弄丢。
-    let backup = path.with_extension(format!("bak.{}", std::process::id()));
-    std::fs::rename(path, &backup).with_context(|| format!("备份 {}", path.display()))?;
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&backup);
-            Ok(())
-        }
-        Err(err) => {
-            let _ = std::fs::rename(&backup, path);
-            Err(err).with_context(|| format!("rename {}", path.display()))
-        }
-    }
-}
-
-/// 读生成文件的 `[server-manager.mason]` 元数据。
-pub(crate) fn read_meta(path: &Path) -> Option<toml::Table> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: toml::Value = toml::from_str(&text).ok()?;
-    value
-        .get("server-manager")?
-        .get(META_TABLE)?
-        .as_table()
-        .cloned()
 }
 
 #[cfg(test)]
@@ -857,31 +808,7 @@ mod tests {
         ));
     }
 
-    #[test]
-    #[ignore = "需要 MASON_REGISTRY 指向真实 registry.json"]
-    fn real_registry_smoke() {
-        let path = std::env::var("MASON_REGISTRY").expect("MASON_REGISTRY");
-        let raw = std::fs::read(path).expect("read registry");
-        let out = convert(&raw, "real").expect("convert");
-        eprintln!(
-            "converted {} skipped {} reasons {:?}",
-            out.report.converted, out.report.skipped, out.report.reasons
-        );
-        assert!(out.report.converted > 0);
-        assert!(out.report.names.iter().any(|n| n == "mesonlsp"));
-        assert!(out.report.names.iter().any(|n| n == "zls"));
-        toml::from_str::<toml::Value>(&out.toml).expect("valid toml");
-    }
 
-    #[test]
-    #[ignore = "维护者生成 runtime/server-manager-mason.toml 快照"]
-    fn write_snapshot() {
-        let source = std::env::var("MASON_REGISTRY").expect("MASON_REGISTRY");
-        let out = std::env::var("MASON_SNAPSHOT_OUT").expect("MASON_SNAPSHOT_OUT");
-        let raw = std::fs::read(source).expect("read registry");
-        let conversion = convert_snapshot(&raw, "mason-registry snapshot").expect("convert");
-        std::fs::write(out, conversion.toml).expect("write snapshot");
-    }
 
     #[test]
     fn picks_primary_bin_for_multi_bin() {

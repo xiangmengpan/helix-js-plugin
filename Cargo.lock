@@ -5144,6 +5144,7 @@ dependencies = [
  "helix-js",
  "helix-loader",
  "helix-protocol",
+ "helix-servers",
  "helix-stdx",
  "helix-term",
  "helix-view",

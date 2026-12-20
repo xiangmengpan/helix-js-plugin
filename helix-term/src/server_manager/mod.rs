@@ -14,8 +14,6 @@ pub(crate) mod archive;
 pub(crate) mod attach;
 pub(crate) mod download;
 pub(crate) mod install;
-#[allow(dead_code)]
-pub(crate) mod mason;
 pub(crate) mod project;
 pub(crate) mod recipes;
 pub(crate) mod registry;

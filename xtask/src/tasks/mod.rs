@@ -20,6 +20,7 @@ mod gen_editor_types;
 mod highlight;
 mod indent;
 mod install_plugins;
+mod mason_registry;
 // 共享小工具（非任务）：两个 plugins 任务对目录/`--dry-run`/比对必须得出同一答案。
 mod plugins_fs;
 mod protocol_schema;
@@ -39,6 +40,12 @@ pub struct Task {
 }
 
 pub const TASKS: &[Task] = &[
+    Task {
+        name: "mason-registry",
+        run: mason_registry::run,
+        help: "Convert a Mason registry.json/zip into server-manager recipes:\n\
+               mason-registry --input <registry.json|zip> --out <recipes.toml>",
+    },
     Task {
         name: "docgen",
         run: docgen::run,

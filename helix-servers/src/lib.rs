@@ -7,6 +7,7 @@ pub mod archive;
 pub mod download;
 pub mod executor;
 pub mod manifest;
+pub mod mason;
 pub mod paths;
 pub mod project;
 pub mod plan;
