@@ -117,6 +117,29 @@ pub fn load_state(manifest: Manifest, root: &Path) -> StateSnapshot {
 
 /// 边界采集：扫描 PATH 目录与受管 `bin/`，填充环境快照（版本探测另行注入）。
 pub fn collect_env(managed_root: &Path, path_env: Option<&OsStr>, platform: Platform) -> EnvSnapshot {
+    collect_env_filtered(managed_root, path_env, platform, None)
+}
+
+/// 只收集 `names` 中的二进制名（配方 `bin_name` 与 `requires`）。
+///
+/// PATH 目录里可能有成千上万个与 server-manager 无关的文件（如 WSL 的
+/// `/mnt/c/WINDOWS/system32`）；逐个 `stat` 会让启动卡住数秒。调用方若只关心
+/// 配方声明的名字，传 `wanted` 可跳过无关条目的磁盘探测。
+pub fn collect_env_for_names(
+    managed_root: &Path,
+    path_env: Option<&OsStr>,
+    platform: Platform,
+    wanted: &BTreeSet<String>,
+) -> EnvSnapshot {
+    collect_env_filtered(managed_root, path_env, platform, Some(wanted))
+}
+
+fn collect_env_filtered(
+    managed_root: &Path,
+    path_env: Option<&OsStr>,
+    platform: Platform,
+    wanted: Option<&BTreeSet<String>>,
+) -> EnvSnapshot {
     let managed_bin = bin_dir(managed_root);
     let mut managed_bins = BTreeSet::new();
     if let Ok(entries) = std::fs::read_dir(&managed_bin) {
@@ -138,15 +161,17 @@ pub fn collect_env(managed_root: &Path, path_env: Option<&OsStr>, platform: Plat
                 continue;
             };
             for e in entries.flatten() {
+                let Some(name) = e.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                if wanted.is_some_and(|wanted| !wanted.contains(&name)) {
+                    continue;
+                }
                 let path = e.path();
                 if !path.is_file() {
                     continue;
                 }
-                if let Some(name) = e.file_name().to_str() {
-                    path_bins
-                        .entry(name.to_string())
-                        .or_insert_with(|| path.clone());
-                }
+                path_bins.entry(name).or_insert(path);
             }
         }
     }
@@ -259,5 +284,25 @@ mod tests {
         assert_eq!(env.path_bins.get("b").unwrap(), &pdir.join("b"));
         // PATH 里的同名 a 仍记录为 local 候选（不与受管 bin 混淆）
         assert_eq!(env.path_bins.get("a").unwrap(), &pdir.join("a"));
+    }
+
+    #[test]
+    fn collect_env_for_names_skips_unrelated_path_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("managed");
+        let pdir = dir.path().join("p");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(pdir.join("wanted"), "x").unwrap();
+        std::fs::write(pdir.join("unrelated"), "x").unwrap();
+        let path = std::env::join_paths([&pdir]).unwrap();
+        let wanted = BTreeSet::from(["wanted".to_string()]);
+        let env = collect_env_for_names(
+            &root,
+            Some(&path),
+            Platform::new("linux", "x86_64"),
+            &wanted,
+        );
+        assert!(env.path_bins.contains_key("wanted"));
+        assert!(!env.path_bins.contains_key("unrelated"));
     }
 }

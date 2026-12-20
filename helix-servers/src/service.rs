@@ -287,10 +287,16 @@ fn load_manifest(config: &ServiceConfig) -> Result<Manifest> {
 }
 
 fn collect_env_with_probes(config: &ServiceConfig, manifest: &Manifest) -> EnvSnapshot {
-    let mut env = sm_paths::collect_env(
+    let mut wanted = std::collections::BTreeSet::new();
+    for spec in &manifest.specs {
+        wanted.insert(spec.bin_name.clone());
+        wanted.extend(spec.requires.iter().cloned());
+    }
+    let mut env = sm_paths::collect_env_for_names(
         &config.managed_root,
         config.path_env.as_deref(),
         Platform::current(),
+        &wanted,
     );
     if config.probe_versions {
         for spec in &manifest.specs {
