@@ -122,6 +122,34 @@ impl ServerService {
         }))
     }
 
+    /// 生产边界：从 helix-loader 的目录与当前进程环境构造配置。
+    pub(crate) fn from_loader() -> Result<Arc<Self>> {
+        let proxy = [
+            "https_proxy",
+            "HTTPS_PROXY",
+            "http_proxy",
+            "HTTP_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+        ]
+        .iter()
+        .find_map(|k| {
+            std::env::var(k)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+        Self::new(ServiceConfig {
+            managed_root: helix_loader::managed_dir(),
+            path_env: std::env::var_os("PATH"),
+            recipes_file: Some(
+                helix_loader::config_dir().join("server-manager-recipes.toml"),
+            ),
+            config_file: helix_loader::config_file_opt(),
+            probe_versions: false,
+            proxy,
+        })
+    }
+
     /// 测试入口：显式受管根与 PATH 目录，不探测版本、不读用户配方。
     pub(crate) fn for_test(managed_root: &Path, path_dirs: &[PathBuf]) -> Result<Arc<Self>> {
         let path_env = if path_dirs.is_empty() {

@@ -77,6 +77,30 @@ type TerminalEvent = crossterm::event::Event;
 
 type Terminal = tui::terminal::Terminal<TerminalBackend>;
 
+/// 把新解析结果里的挂接转成 `applied_managed` 沿用的旧附件类型（差集比较用）。
+#[cfg(not(feature = "integration"))]
+fn legacy_attachment(att: &helix_servers::resolve::Attachment) -> crate::server_manager::attach::Attachment {
+    use crate::server_manager::attach::{Attachment, Source};
+    use crate::server_manager::registry::Kind;
+    Attachment {
+        name: att.name.clone(),
+        kind: match att.kind {
+            helix_servers::manifest::Kind::Lsp => Kind::Lsp,
+            helix_servers::manifest::Kind::Dap => Kind::Dap,
+            helix_servers::manifest::Kind::Linter => Kind::Linter,
+            helix_servers::manifest::Kind::Formatter => Kind::Formatter,
+        },
+        language: att.language.clone(),
+        command: att.command.clone(),
+        source: match att.source {
+            helix_servers::resolve::Source::Managed => Source::Managed,
+            helix_servers::resolve::Source::Local => Source::Local,
+        },
+        dap_cmd: att.dap_cmd.clone(),
+        format_args: att.format_args.clone(),
+    }
+}
+
 pub struct Application {
     pub compositor: Compositor,
     terminal: Terminal,
@@ -102,8 +126,11 @@ pub struct Application {
     /// 方案 B：`languages.toml` + init.js setup 的**原始**语言配置（不含受管/插件挂接）。
     /// 每次 reconcile 都从它重建，卸载/禁用天然正确。
     base_lang_config: helix_core::syntax::config::Configuration,
-    /// 已生效的受管挂接（LSP/DAP/formatter），用于与 `attach::desired()` 做差集。
+    /// 已生效的受管挂接（LSP/DAP/formatter），用于与期望集合做差集。
     applied_managed: Vec<crate::server_manager::attach::Attachment>,
+    /// 会话级 server service（阶段 4）：持有快照与环境，写操作走后台 actor。
+    #[cfg_attr(feature = "integration", allow(dead_code))]
+    server_service: Option<std::sync::Arc<crate::server_service::ServerService>>,
     /// 选区数上次值(selection-change 变化检测)
     last_selection_count: usize,
 }
@@ -402,8 +429,10 @@ impl Application {
         if crate::server_manager::attach::enabled() {
             crate::server_manager::attach::migrate_legacy_generated_file();
         }
+        let server_service = crate::server_service::ServerService::from_loader().ok();
         let base_lang_config = loader_to_configuration(&editor.syn_loader.load());
         let mut applied_managed = Vec::new();
+        #[cfg(feature = "integration")]
         if crate::server_manager::attach::enabled() {
             let mut conf = base_lang_config.clone();
             let report = crate::server_manager::attach::apply(
@@ -416,6 +445,24 @@ impl Application {
                     applied_managed = report.attached;
                 }
                 Err(err) => log::warn!("server-manager attach: {err}"),
+            }
+        }
+        #[cfg(not(feature = "integration"))]
+        if let Some(service) = server_service.as_ref() {
+            let effective = service.effective();
+            let atts = crate::server_projection::attachments(&effective);
+            let mut conf = base_lang_config.clone();
+            let report = crate::server_projection::apply(&mut conf, &atts);
+            match syntax::Loader::new(conf) {
+                Ok(loader) => {
+                    editor.syn_loader.store(Arc::new(loader));
+                    applied_managed = report
+                        .attached
+                        .iter()
+                        .map(legacy_attachment)
+                        .collect();
+                }
+                Err(err) => log::warn!("server-manager projection: {err}"),
             }
         }
 
@@ -723,6 +770,7 @@ impl Application {
             applied_lsp_servers: std::collections::HashSet::new(),
             base_lang_config,
             applied_managed,
+            server_service,
         };
 
         // 首帧前重放 init.js 注册的运行时 server（受管挂接已在上面应用过）。
@@ -935,14 +983,39 @@ impl Application {
 
         use std::collections::HashSet;
 
-        // ① base + ② 受管挂接（纯内存）
+        // ① base + ② 受管挂接（纯内存投影）
         let mut conf = self.base_lang_config.clone();
-        let atts = if crate::server_manager::attach::enabled() {
-            crate::server_manager::attach::desired()
-        } else {
-            Vec::new()
+        #[cfg(feature = "integration")]
+        let applied_next: Vec<crate::server_manager::attach::Attachment> = {
+            let atts = if crate::server_manager::attach::enabled() {
+                crate::server_manager::attach::desired()
+            } else {
+                Vec::new()
+            };
+            crate::server_manager::attach::apply(&mut conf, &atts)
+                .attached
         };
-        let report = crate::server_manager::attach::apply(&mut conf, &atts);
+        #[cfg(not(feature = "integration"))]
+        let applied_next: Vec<crate::server_manager::attach::Attachment> = {
+            if managed_dirty {
+                if let Some(service) = self.server_service.as_ref() {
+                    if let Err(err) = service.reload() {
+                        log::warn!("server service reload: {err:#}");
+                    }
+                }
+            }
+            let effective = self
+                .server_service
+                .as_ref()
+                .map(|service| service.effective())
+                .unwrap_or_default();
+            let atts = crate::server_projection::attachments(&effective);
+            crate::server_projection::apply(&mut conf, &atts)
+                .attached
+                .iter()
+                .map(legacy_attachment)
+                .collect()
+        };
         let mut loader = match syntax::Loader::new(conf) {
             Ok(loader) => loader,
             Err(err) => {
@@ -959,14 +1032,14 @@ impl Application {
 
         // 受管挂接的差集：新增/变更 ⇒ 重挂语言；消失的 LSP ⇒ 停 client
         for old in &self.applied_managed {
-            if !report.attached.iter().any(|new| new == old) {
+            if !applied_next.iter().any(|new| new == old) {
                 touched_languages.insert(old.language.clone());
                 if old.kind == crate::server_manager::registry::Kind::Lsp {
                     removed_servers.push(old.name.clone());
                 }
             }
         }
-        for new in &report.attached {
+        for new in &applied_next {
             if !self.applied_managed.iter().any(|old| old == new) {
                 touched_languages.insert(new.language.clone());
             }
@@ -1109,7 +1182,7 @@ impl Application {
         for name in removed_servers {
             self.shutdown_language_server(&name);
         }
-        self.applied_managed = report.attached;
+        self.applied_managed = applied_next;
         self.applied_lsp_servers = next_applied;
     }
 
