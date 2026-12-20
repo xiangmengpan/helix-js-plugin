@@ -131,28 +131,24 @@ JS 泵回 → **行内进度**(受管下载行显示 `pct%`)+ **底栏进度条*
 提交后无需按键,进度/done 自动收敛上屏。主窗关闭不取消进行中的任务(进度不再渲染,
 完成/失败的 echo 仍会出现在状态栏)。
 
-**并发写互斥**:后台任务(worker 批次)与 `:server install/update/remove/unmanage`、
-`:server panel` Enter 共用一把写锁(`server_manager::OP_LOCK`),任意两个写流不会
-交错(整 op);后台下载中主线程写命令会阻塞到其结束——
-**后台任务进行中建议不用 `:server` 写命令**(锁只防坏不防等,见 server-manager.md)。
+**并发写互斥**:后台任务 worker 与 `:server install/update/remove/unmanage/sync` 都经
+`ServerService` 的单一后台 actor 串行执行并刷新快照/revision，不再有全局写锁。
 
-## 与 `:server` / `:server panel` / `:server-manager` 关系
+## 与 `:server` 关系
 
-- `:server` 命令族(install/update/remove/unmanage/status):命令行界面,同一套
-  注册表与受管目录。
-- `:server panel`:原生 picker 面板(输入即过滤,Enter=install/update),无分类/
-  标记/批量/版本输入/进度。
+- `:server` 命令族(list/search/install/update/remove/unmanage/status/doctor/sync):命令行界面,
+  同一套注册表、受管目录与 `ServerService`。
+- `:server` 无参打开 arsenal 市场窗；原生 `:server panel` 已删除。
 - arsenal(本插件):浮层市场窗——页签分类、`/` 搜索、Enter 动作菜单、`i` 快捷安装、
-  标记批量、版本输入、行/批量进度、info 弹窗;取代 `:server-manager` rail 面板
-  (已 deprecated;旧实现已删除,历史见 git)。
+  标记批量、版本输入、行/批量进度、info 弹窗。
 
-## 配方从哪来(50+ 语言)
+## 配方从哪来
 
-arsenal 行 = 内置 registry（编译进 hx，49 条）+ 用户 recipes 文件
+arsenal 行 = 内置配方（编译进 hx）+ 用户 recipes 文件
 `~/.config/helix/server-manager-recipes.toml`（复制自仓库
 `contrib/server-manager-recipes.toml`）：
-`[server-manager]` 写 `mirror` / `attach-local`，`[server-manager.registry.*]` 写配方。
-`config.toml [server-manager]` 仅作 legacy fallback(低优先，不推荐)，
-**不需要 `config.toml` 也能完整使用**；同名 recipes 覆盖 config.toml 与内置。
-仓库文件覆盖 50+ 语言:包管理器 Tool(npm/pip3/gem/dotnet)一键可装,
-`url=""` 占位条目显示 no source 并按 description 引导。改配方文件即生效(每次操作前重读),零重编译。
+`[server-manager]` 写 `mirror` / `attach-local` / `allow-unverified`，
+`[server-manager.registry.*]` 写配方。同名 recipes 覆盖内置；legacy
+`config.toml [server-manager]` 段不再读取（只给一次迁移警告），
+**不需要 `config.toml` 也能完整使用**。
+缺 `sha256` 的 Archive 配方标为未校验，默认需 `allow-unverified = true` 才可安装。
