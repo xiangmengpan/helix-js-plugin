@@ -8,6 +8,7 @@ pub mod download;
 pub mod executor;
 pub mod manifest;
 pub mod paths;
+pub mod project;
 pub mod plan;
 pub mod provider;
 pub mod resolve;

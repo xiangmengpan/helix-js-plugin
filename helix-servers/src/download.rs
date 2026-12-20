@@ -18,11 +18,14 @@ pub fn mirror_url(raw: &str, mirror: Option<&str>) -> String {
 }
 
 pub fn sha256_hex(path: &Path) -> Result<String> {
+    Ok(sha256_bytes(&std::fs::read(path)?))
+}
+
+pub fn sha256_bytes(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    let bytes = std::fs::read(path)?;
     let mut h = Sha256::new();
-    h.update(&bytes);
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// 下载边界。测试注入假实现，不触网。
