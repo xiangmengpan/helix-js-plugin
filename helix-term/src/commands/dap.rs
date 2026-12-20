@@ -25,7 +25,9 @@ use crate::dap_config;
 use crate::debug_ui::{self, DebugVariablesUi, VarKind, VarNode};
 use helix_dap::registry::DebugAdapterId;
 use helix_view::editor::{DapIntent, DapTerminalRequest};
-use helix_view::handlers::dap::{check_breakpoint_caps, jump_to_stack_frame};
+use helix_view::handlers::dap::jump_to_stack_frame;
+
+mod breakpoints;
 
 fn thread_picker(
     cx: &mut Context,
@@ -99,27 +101,6 @@ fn get_breakpoint_at_current_line(editor: &mut Editor) -> Option<(PathBuf, usize
     Some((path.to_path_buf(), line, bp))
 }
 
-/// 把某个文件的断点推给 adapter（**不阻塞 UI**）。
-///
-/// 没有活动会话时**什么都不做**：断点已经进表，launch 之后 adapter 的 `initialized` 事件会
-/// 全量重放（见 `helix-view/src/handlers/dap.rs` 的 `Event::Initialized`）。
-/// 断点表**本地**变了（切花/删除/条件/日志/编辑重映射）⇒ 通知插件刷新。
-///
-/// 为什么单独发一个事件:adapter 的 `dap-breakpoint` 只在 `setBreakpoints` **回包**时发，
-/// 而"还没启动会话就打断点"根本没有回包 ⇒ 断点标记会一直是旧的。
-fn emit_breakpoints_changed(editor: &mut Editor) {
-    // **先刷快照再发事件**：`helix.dap.list_breakpoints()` 读的是缓存快照，
-    // 而快照平时只在"有 DAP 请求完成"时才刷新 —— 没会话时打断点就没人刷，
-    // 插件拿到的还是旧的空表（现象：打了断点，行首标记/断点页都不动）。
-    refresh_dap_snapshots(editor, None);
-    editor.emit_dap_event("dap-breakpoints", serde_json::json!({}));
-}
-
-fn push_breakpoints(editor: &mut Editor, path: PathBuf) {
-    emit_breakpoints_changed(editor);
-    editor.dap_intents.push(DapIntent::SyncBreakpoints(path));
-}
-
 /// 冲刷 [`Editor::dap_intents`]：把每个意图变成"异步请求 + 主线程回填"的 job。
 ///
 /// **事件循环专用**（`application.rs::pump_term_events`）—— 那是唯一同时握着 `&mut Editor`
@@ -175,41 +156,7 @@ fn dispatch_one(editor: &mut Editor, jobs: &mut Jobs, intent: DapIntent) {
             });
         }
         DapIntent::SyncBreakpoints(path) => {
-            let Some(debugger) = editor.debug_adapters.get_active_client() else {
-                // 没有会话：断点已在表里，launch 后由 `initialized` 事件全量重放
-                return;
-            };
-            if let Err(err) =
-                check_breakpoint_caps(debugger.caps.as_ref(), &editor.breakpoints.for_path(&path))
-            {
-                editor.set_error(format!("Failed to set breakpoints: {}", err));
-                return;
-            }
-            let handle = debugger.handle();
-            let session = editor.debug_adapters.public_id(debugger.id()).unwrap_or(0);
-            let source_breakpoints = editor.breakpoints.source_breakpoints(&path);
-            let job = Box::pin(async move {
-                let response = handle
-                    .set_breakpoints(path.clone(), source_breakpoints)
-                    .await;
-                let call: Callback =
-                    Callback::EditorCompositor(Box::new(move |editor, _compositor, mut _js| {
-                        match response {
-                            Ok(Some(breakpoints)) => {
-                                // 回填 verified/id/message（异步结果 ⇒ 必须回主线程改状态）
-                                editor
-                                    .breakpoints
-                                    .apply_response(session, &path, &breakpoints);
-                            }
-                            Ok(None) => {}
-                            Err(err) => {
-                                editor.set_error(format!("Failed to set breakpoints: {}", err))
-                            }
-                        }
-                    }));
-                Ok(call)
-            });
-            jobs.callback(job);
+            breakpoints::sync_path_to_active(editor, jobs, path);
         }
         DapIntent::Request { kind, params } => {
             // 复用 `helix.dap.*` 的派发路径（同一个 kind → 同一份实现）。
@@ -2042,13 +1989,10 @@ pub fn dap_run_to_cursor(cx: &mut Context) {
             .set_error("跑到光标：没有活动调试会话（先 :debug-start）");
         return;
     }
-    let mut bp = Breakpoint::new(line);
-    bp.condition = None;
-    cx.editor.breakpoints.set(path.clone(), bp);
     cx.editor.debug_temp_breakpoint = Some((path.clone(), line));
     cx.editor
         .set_status(format!("跑到光标：{}:{}", path.display(), line + 1));
-    push_breakpoints(cx.editor, path);
+    breakpoints::set_default_and_sync(cx.editor, path, line);
     dap_continue(cx);
 }
 
@@ -2136,9 +2080,7 @@ pub fn dap_toggle_breakpoint(cx: &mut Context) {
 pub fn dap_toggle_breakpoint_impl(cx: &mut Context, path: PathBuf, line: usize) {
     // 编辑引起的行号漂移由 `helix_view::breakpoint_remap` 在事件循环里统一重映射，
     // 这里只负责当前行。
-    cx.editor.breakpoints.toggle(path.clone(), line);
-    push_breakpoints(cx.editor, path);
-    emit_breakpoints_changed(cx.editor);
+    breakpoints::toggle_and_sync(cx.editor, path, line);
 }
 
 /// 选中一个 `breakpointLocations` 结果并落成断点。
@@ -2148,16 +2090,7 @@ fn set_breakpoint_at_location(
     loc: &dap::requests::BreakpointLocation,
 ) {
     let row = loc.line.saturating_sub(1);
-    let mut bp = editor
-        .breakpoints
-        .get(path, row)
-        .cloned()
-        .unwrap_or_else(|| Breakpoint::new(row));
-    bp.line = row;
-    bp.column = loc.column;
-    editor.breakpoints.set(path.to_path_buf(), bp);
-    push_breakpoints(editor, path.to_path_buf());
-    emit_breakpoints_changed(editor);
+    breakpoints::set_at_location_and_sync(editor, path, loc);
     editor.set_status(format!(
         "断点 {}:{}{}",
         path.display(),
@@ -2726,7 +2659,7 @@ fn teardown_session(editor: &mut Editor, id: Option<DebugAdapterId>) {
             editor.breakpoints.invalidate_all();
         }
     }
-    emit_breakpoints_changed(editor);
+    breakpoints::emit_breakpoints_changed(editor);
 }
 
 pub fn dap_enable_exceptions(cx: &mut Context) {
@@ -2768,25 +2701,6 @@ pub fn dap_disable_exceptions(cx: &mut Context) {
     )
 }
 
-/// 写回"某个字段"的公共路径：**优先按 adapter id 定位**。
-///
-/// 为什么不能只用 `(path, line)`：Prompt 打开期间 adapter 可能回填 `breakpoint` 事件、
-/// 把这条断点挪到别的行（原 TODO 说的"offsets can change"）—— 按旧行号写回会改到**别人**身上，
-/// 或者悄无声息地什么都不改。id 是 adapter 分配且稳定的；没有 id（还没起会话）才回退到行号。
-fn edit_breakpoint_field(
-    editor: &mut Editor,
-    id: Option<usize>,
-    path: &std::path::Path,
-    line: usize,
-    f: impl FnOnce(&mut Breakpoint),
-) -> Option<PathBuf> {
-    // 先按 path+line（最精确），行被 adapter 挪走后再回退到 id
-    editor
-        .breakpoints
-        .update_at(path, line, id, f)
-        .map(|(p, _)| p)
-}
-
 pub fn dap_edit_condition(cx: &mut Context) {
     if let Some((path, line, breakpoint)) = get_breakpoint_at_current_line(cx.editor) {
         let bp_id = breakpoint.id;
@@ -2805,11 +2719,16 @@ pub fn dap_edit_condition(cx: &mut Context) {
                                 "" => None,
                                 input => Some(input.to_owned()),
                             };
-                            match edit_breakpoint_field(cx.editor, bp_id, &path, line, |bp| {
-                                bp.condition = value
-                            }) {
-                                Some(p) => push_breakpoints(cx.editor, p),
-                                None => cx.editor.set_error("断点已不存在（可能被 adapter 移除）"),
+                            if breakpoints::edit_field_and_sync(
+                                cx.editor,
+                                bp_id,
+                                &path,
+                                line,
+                                |bp| bp.condition = value,
+                            )
+                            .is_none()
+                            {
+                                cx.editor.set_error("断点已不存在（可能被 adapter 移除）");
                             }
                         },
                     );
@@ -2842,11 +2761,16 @@ pub fn dap_edit_log(cx: &mut Context) {
                                 "" => None,
                                 input => Some(input.to_owned()),
                             };
-                            match edit_breakpoint_field(cx.editor, bp_id, &path, line, |bp| {
-                                bp.log_message = value
-                            }) {
-                                Some(p) => push_breakpoints(cx.editor, p),
-                                None => cx.editor.set_error("断点已不存在（可能被 adapter 移除）"),
+                            if breakpoints::edit_field_and_sync(
+                                cx.editor,
+                                bp_id,
+                                &path,
+                                line,
+                                |bp| bp.log_message = value,
+                            )
+                            .is_none()
+                            {
+                                cx.editor.set_error("断点已不存在（可能被 adapter 移除）");
                             }
                         },
                     );
@@ -3578,15 +3502,16 @@ pub fn dispatch_dap_request(
 
     // 断点三件套只改**本地**断点表 ⇒ 没有会话也要能改：先打点、后启动是常态，
     // 而且断点管理与条件/日志编辑在启动前很常用。
-    // 有会话就顺带推给 adapter；没会话留给 `initialized` 事件全量重放
-    // （`DapIntent::SyncBreakpoints` 已经这么处理了）。
-    let local_only = matches!(
+    if matches!(
         kind.as_str(),
         "set_breakpoint" | "remove_breakpoint" | "clear_breakpoints"
-    );
+    ) {
+        breakpoints::dispatch_request(editor, jobs, &kind, &params, id);
+        return;
+    }
+
     let handle = match dap_client_handle(editor, &params) {
-        Ok(handle) => Some(handle),
-        Err(_) if local_only => None,
+        Ok(handle) => handle,
         Err(err) => {
             resolve_here(&session_host, id, DapOutcome::err(err));
             return;
@@ -3610,68 +3535,6 @@ pub fn dispatch_dap_request(
 
     let mut params = params;
 
-    // 需要**先**改本地状态的（断点）：同步改完，把要推的载荷快照交给后台任务
-    let mut breakpoint_push: Option<(PathBuf, Vec<dap::SourceBreakpoint>)> = None;
-    match kind.as_str() {
-        "set_breakpoint" => {
-            let path = PathBuf::from(params["path"].as_str().unwrap_or_default());
-            let row = params["row"].as_u64().unwrap_or(0) as usize;
-            let mut bp = editor
-                .breakpoints
-                .get(&path, row)
-                .cloned()
-                .unwrap_or_else(|| Breakpoint::new(row));
-            if let Some(opts) = params.get("opts") {
-                bp.condition = opts
-                    .get("condition")
-                    .and_then(|v| v.as_str())
-                    .map(String::from);
-                bp.hit_condition = opts.get("hit").and_then(|v| v.as_str()).map(String::from);
-                bp.log_message = opts.get("log").and_then(|v| v.as_str()).map(String::from);
-                // DAP 列号 1 起始；None/缺省 = 沿用原断点的列
-                if let Some(column) = opts.get("column").and_then(|v| v.as_u64()) {
-                    bp.column = Some(column as usize);
-                }
-                if let Some(enabled) = opts.get("enabled").and_then(|v| v.as_bool()) {
-                    bp.enabled = enabled;
-                    if !enabled {
-                        bp.adapters.clear();
-                        bp.refresh_view();
-                    }
-                }
-            }
-            editor.breakpoints.set(path.clone(), bp);
-            breakpoint_push = Some((path.clone(), editor.breakpoints.source_breakpoints(&path)));
-        }
-        "remove_breakpoint" => {
-            let path = PathBuf::from(params["path"].as_str().unwrap_or_default());
-            let row = params["row"].as_u64().unwrap_or(0) as usize;
-            editor.breakpoints.remove(&path, row);
-            emit_breakpoints_changed(editor);
-            breakpoint_push = Some((path.clone(), editor.breakpoints.source_breakpoints(&path)));
-        }
-        "clear_breakpoints" => {
-            match params.get("path").and_then(|v| v.as_str()) {
-                Some(path) => {
-                    let path = PathBuf::from(path);
-                    editor.breakpoints.clear(Some(&path));
-                    breakpoint_push =
-                        Some((path.clone(), editor.breakpoints.source_breakpoints(&path)));
-                }
-                None => {
-                    let paths = editor.breakpoints.paths();
-                    editor.breakpoints.clear(None);
-                    // 全部清空：每个曾有的文件都推一次空列表，否则 adapter 侧还留着旧断点
-                    for path in paths {
-                        editor.dap_intents.push(DapIntent::SyncBreakpoints(path));
-                    }
-                    breakpoint_push = None;
-                }
-            }
-        }
-        _ => {}
-    }
-
     // 线程缺省值：走"当前停止的线程"
     let need_thread = matches!(
         kind.as_str(),
@@ -3687,29 +3550,11 @@ pub fn dispatch_dap_request(
     let params_for_job = params.clone();
     let job = Box::pin(async move {
         let outcome = match kind_for_job.as_str() {
-            // 断点：本地表已经改好；有会话才推，没会话就只兑现本地状态
-            "set_breakpoint" | "remove_breakpoint" | "clear_breakpoints" => {
-                match (handle, breakpoint_push) {
-                    (Some(handle), Some((path, source_breakpoints))) => {
-                        match handle.set_breakpoints(path, source_breakpoints).await {
-                            Ok(_) => DapOutcome::unit(),
-                            Err(e) => DapOutcome::err(format!("设置断点失败: {e}")),
-                        }
-                    }
-                    _ => DapOutcome::unit(),
-                }
-            }
-            kind => match handle {
-                Some(handle) => match kind {
-                    "restart" => match handle.call::<dap::requests::Restart>(restart_args).await {
-                        Ok(_) => DapOutcome::unit(),
-                        Err(e) => DapOutcome::err(format!("restart 失败: {e}")),
-                    },
-                    _ => run_dap_request(&handle, &kind_for_job, &params_for_job).await,
-                },
-                // 非断点类请求在上面已挡过“没会话”，这里只是防御
-                None => DapOutcome::err("没有活动调试会话（先 :debug-start）".to_string()),
+            "restart" => match handle.call::<dap::requests::Restart>(restart_args).await {
+                Ok(_) => DapOutcome::unit(),
+                Err(e) => DapOutcome::err(format!("restart 失败: {e}")),
             },
+            _ => run_dap_request(&handle, &kind_for_job, &params_for_job).await,
         };
         let call: Callback = Callback::EditorCompositor(Box::new(
             move |editor: &mut Editor, _compositor: &mut Compositor, mut js| {
@@ -5326,8 +5171,7 @@ pub fn typed_toggle_breakpoint(cx: &mut crate::compositor::Context) {
             .set_error("Can't set breakpoint: document has no path");
         return;
     };
-    let set = cx.editor.breakpoints.toggle(path.clone(), line);
-    push_breakpoints(cx.editor, path);
+    let set = breakpoints::toggle_and_sync(cx.editor, path, line);
     cx.editor.set_status(if set {
         format!("Breakpoint set: {}", line + 1)
     } else {

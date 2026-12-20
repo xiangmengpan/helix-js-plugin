@@ -112,7 +112,7 @@ async fn send_event<W: AsyncWriteExt + Unpin>(
     write_message(writer, &payload).await
 }
 
-fn record_trace(trace: &Option<std::path::PathBuf>, command: &str) {
+fn record_trace(trace: &Option<std::path::PathBuf>, command: &str, request: &Value, json: bool) {
     use std::io::Write as _;
     let Some(path) = trace else { return };
     if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -120,7 +120,11 @@ fn record_trace(trace: &Option<std::path::PathBuf>, command: &str) {
         .append(true)
         .open(path)
     {
-        let _ = writeln!(file, "{command}");
+        if json {
+            let _ = writeln!(file, "{request}");
+        } else {
+            let _ = writeln!(file, "{command}");
+        }
     }
 }
 
@@ -237,6 +241,7 @@ async fn run_launch_reverse() {
 
 async fn run_lifecycle() {
     let trace = std::env::args().nth(2).map(std::path::PathBuf::from);
+    let trace_json = std::env::args().nth(3).as_deref() == Some("json");
     let stdin = tokio::io::stdin();
     let mut reader = BufReader::new(stdin);
     let mut stdout = tokio::io::stdout();
@@ -257,7 +262,7 @@ async fn run_lifecycle() {
 
     while let Some(request) = read_message(&mut reader).await {
         let command = request["command"].as_str().unwrap_or("").to_string();
-        record_trace(&trace, &command);
+        record_trace(&trace, &command, &request, trace_json);
         let mut emit_initial_stop = false;
 
         match command.as_str() {
@@ -323,6 +328,7 @@ async fn run_lifecycle() {
                         json!({
                             "id": id,
                             "verified": true,
+                            "message": "mock verified",
                             "line": requested_line,
                             "source": { "path": source_path_value }
                         })

@@ -459,6 +459,177 @@ helix.register_command("dap-continue-probe", async () => {
     Ok(())
 }
 
+/// JS `set_breakpoint` 与 `DapIntent::SyncBreakpoints` 必须走同一条 adapter 同步/回填路径：
+/// 两者发出的 `setBreakpoints` 参数一致，回包里的 `verified/id/message` 都落到本地断点表。
+#[tokio::test(flavor = "multi_thread")]
+async fn set_breakpoint_js_and_intent_sync_share_adapter_behavior() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.mockdap");
+    std::fs::write(&file, "line1\nline2\nline3\nline4\n")?;
+    let trace = dir.path().join("requests.trace");
+    let loader = lifecycle_loader(&[trace.to_string_lossy().into_owned(), "json".to_string()]);
+    let mut app = AppBuilder::new()
+        .with_file(file.clone(), None)
+        .with_lang_loader(loader)
+        .build()?;
+    pump(&mut app, "<esc>").await?;
+
+    let path = file.to_string_lossy().into_owned();
+    let path_js = serde_json::to_string(&path)?;
+    let script = r#"
+helix.plugin("<dap-breakpoint-parity-test>", { deps: [], permissions: { process: true } });
+globalThis.__launch_state = "pending";
+globalThis.__bp_state = "pending";
+
+helix.register_command("dap-launch-parity", () => {
+  helix.dap.launch("lifecycle", { program: __PATH__ }).then(
+    () => { globalThis.__launch_state = "ok"; },
+    (e) => { globalThis.__launch_state = "err:" + String(e); }
+  );
+});
+
+helix.register_command("dap-set-bp-parity", () => {
+  helix.dap.set_breakpoint(__PATH__, 1, {
+    condition: "x > 1",
+    hit: "2",
+    log: "log {x}",
+    column: 7
+  }).then(
+    () => { globalThis.__bp_state = "ok"; },
+    (e) => { globalThis.__bp_state = "err:" + String(e); }
+  );
+});
+"#;
+    let script = script.replace("__PATH__", &path_js);
+    load_plugin(&mut app, &script)?;
+
+    // 先起会话并等它停住（此时断点表为空，initialized 不会重放 setBreakpoints）。
+    pump_until(
+        &mut app,
+        ":dap-launch-parity<ret>",
+        BUDGET,
+        "launch settles and session pauses",
+        |a| {
+            eval_js(a, "globalThis.__launch_state") != "pending"
+                && a.session.editor.is_debug_paused()
+        },
+    )
+    .await?;
+    assert_eq!(
+        eval_js(&mut app, "globalThis.__launch_state"),
+        "ok",
+        "launch 应成功"
+    );
+
+    // 入口 1：JS API set_breakpoint。
+    pump_until(
+        &mut app,
+        ":dap-set-bp-parity<ret>",
+        BUDGET,
+        "JS set_breakpoint settles",
+        |a| eval_js(a, "globalThis.__bp_state") != "pending",
+    )
+    .await?;
+    assert_eq!(
+        eval_js(&mut app, "globalThis.__bp_state"),
+        "ok",
+        "JS set_breakpoint 应成功"
+    );
+    {
+        let bp = app
+            .session
+            .editor
+            .breakpoints
+            .get(&file, 1)
+            .expect("JS set_breakpoint 应写入本地表");
+        assert!(bp.verified, "JS 入口应回填 verified");
+        assert_eq!(bp.id, Some(1), "JS 入口应回填 adapter id");
+        assert_eq!(bp.message.as_deref(), Some("mock verified"));
+        assert_eq!(bp.condition.as_deref(), Some("x > 1"));
+        assert_eq!(bp.hit_condition.as_deref(), Some("2"));
+        assert_eq!(bp.log_message.as_deref(), Some("log {x}"));
+        assert_eq!(bp.column, Some(7));
+    }
+
+    // 入口 2：DapIntent::SyncBreakpoints（行号漂移/launch 重放共用这条）。
+    app.session
+        .editor
+        .dap_intents
+        .push(helix_view::editor::DapIntent::SyncBreakpoints(file.clone()));
+    pump_until(
+        &mut app,
+        "",
+        BUDGET,
+        "intent SyncBreakpoints sends and backfills",
+        |a| {
+            a.session
+                .editor
+                .breakpoints
+                .get(&file, 1)
+                .and_then(|bp| bp.id)
+                == Some(2)
+        },
+    )
+    .await?;
+    {
+        let bp = app
+            .session
+            .editor
+            .breakpoints
+            .get(&file, 1)
+            .expect("intent 同步后断点仍在本地表");
+        assert!(bp.verified, "intent 入口应回填 verified");
+        assert_eq!(bp.message.as_deref(), Some("mock verified"));
+        assert_eq!(bp.condition.as_deref(), Some("x > 1"));
+        assert_eq!(bp.hit_condition.as_deref(), Some("2"));
+        assert_eq!(bp.log_message.as_deref(), Some("log {x}"));
+        assert_eq!(bp.column, Some(7));
+    }
+
+    // 两个入口发给 adapter 的 setBreakpoints 参数必须完全一致。
+    let trace_text = std::fs::read_to_string(&trace)?;
+    let requests: Vec<Value> = trace_text
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let set_args: Vec<&Value> = requests
+        .iter()
+        .filter(|r| r["command"] == "setBreakpoints")
+        .map(|r| &r["arguments"])
+        .collect();
+    assert_eq!(
+        set_args.len(),
+        2,
+        "JS 与 intent 各应触发一次 setBreakpoints: {requests:?}"
+    );
+    assert_eq!(
+        set_args[0], set_args[1],
+        "两条入口的 setBreakpoints 载荷应一致"
+    );
+    assert_eq!(
+        set_args[0]["breakpoints"][0],
+        serde_json::json!({
+            "line": 2,
+            "column": 7,
+            "condition": "x > 1",
+            "hitCondition": "2",
+            "logMessage": "log {x}"
+        }),
+        "0 起始 row 1 应换算为 DAP 1 起始 line 2，并带上全部选项"
+    );
+
+    pump_until(
+        &mut app,
+        ":debug-terminate<ret>",
+        BUDGET,
+        "terminate cleans up parity session",
+        |a| a.session.editor.debug_adapters.active_id().is_none(),
+    )
+    .await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn dap_request_errors_are_clear_without_panic() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
