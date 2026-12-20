@@ -2846,6 +2846,12 @@ helix.plugin("my-plugin", {
 `embed` 把终端嵌进已有 `open_panel` 面板，不再 split 新叶子。嵌入后用
 `helix.term_show(view_id, false)` 隐藏但保留 pty，切回时 `true` 即可。
 
+非 `embed` 的普通终端共享同一个终端 pane（`TerminalHost`）：第一个终端仍是普通 terminal
+叶子，后续 `:term` / `helix.open_terminal` 直接把新终端挂进该 pane 并切为当前显示，不再新增
+分屏；非活动终端保留 pty 与屏幕状态在后台运行，`helix.term_feed` 仍按 view_id 路由。
+`helix.term_show(view_id, true)` 会把同 pane 中的该终端切为活动并聚焦该 pane。
+DAP `runInTerminal` 使用 `reuse_key = "dap"` 的固定终端槽位，继续独立于普通终端 pane 原地复用。
+
 ```js
 const id = helix.open_terminal({ cmd: "bash", side: "right", size: 40 });
 // argv 形态 + 工作目录/环境（runInTerminal 内部用）
@@ -2874,13 +2880,15 @@ helix.term_show(term, true);         // 切回
 ##### 核心命令与 Helix 模态
 
 - 核心命令 `:term [cmd...]`：在底部分屏打开原生终端；无参数时使用 `$SHELL`（Unix，回退 `sh`）。
-- 终端选择器 `:terminals`（别名 `:term-list`、`:term-picker`，无默认键位）：列出当前布局树中的终端叶子与面板内嵌终端；
+- 终端选择器 `:terminals`（别名 `:term-list`、`:term-picker`，无默认键位）：列出当前布局树中的终端叶子、同 pane 终端 host 的子终端与面板内嵌终端；
   列包括终端（活动标记、`#view_id`、OSC 标题/命令）、状态（`running` / `exited N`）、owner（带 DAP 复用键的固定 terminal 槽位标为 `dap`；
   `detach` 清除复用键后终端继续运行，但 owner 不再标为 `dap`）与位置（`pane` / `panel`）。
-  Enter 聚焦所选终端（面板内嵌终端会切回显示并聚焦其面板），`Delete` / `C-x` 关闭终端并回收 pty。
+  Enter 聚焦所选终端（同 pane 子终端会切换为活动终端并聚焦该 pane；面板内嵌终端会切回显示并聚焦其面板），
+  `Delete` / `C-x` 关闭所选终端并回收 pty；同 pane 还有其它终端时只移除该子终端并把活动项切到邻居，关闭最后一个子终端才移除终端 pane。
 - terminal 是布局树里的普通叶子，没有独立的浮动/最小化/全屏显示模式；关闭/隐藏/缩放复用 pane 语义：
   `C-w x`/`:content-hide` 隐藏但保留 pty，`:content-close`/`C-w X` 销毁并回收 pty，
-  `C-w z`/`:pane-zoom` 最大化。不再有 `[plugins.terminal]` 配置或 terminal 插件。
+  `C-w z`/`:pane-zoom` 最大化。普通终端共享一个 pane（`TerminalHost`），`:terminals` 在同 pane 内切换活动终端；
+  DAP `runInTerminal` 的固定 slot 独立保留。不再有 `[plugins.terminal]` 配置或 terminal 插件。
 - 打开时默认 Normal 模式；Insert 按键直通 pty，`Esc` 回 Normal（不关闭）。
 - Normal 下 `C-w` 进入 Pane 模式，`:` 打开 Helix 命令提示符，`i`/`a` 进入 Insert。
   Normal 键先经当前 Helix Normal keymap 解析（用户 `[keys.normal]` / `helix.map("normal", …)` 可把键覆盖为终端命令）；

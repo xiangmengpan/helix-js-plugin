@@ -97,6 +97,7 @@ pub(crate) fn handle_open_terminal(
     job::dispatch_blocking(move |editor, compositor, js| {
         // 布局树：终端成为叶子
         use crate::ui::layout::SplitDir;
+        use crate::ui::terminal_host::TerminalHost;
         let host_state = js
             .as_deref()
             .map(|h| h.state_rc().clone())
@@ -104,6 +105,7 @@ pub(crate) fn handle_open_terminal(
         // 命中 reuse_key 时先记住目标叶子：先完成新 terminal 构造，再在同一叶子内替换，
         // 保留 leaf id、split ratio/位置与焦点；旧 component Drop 负责 kill 旧 pty。
         let reuse_is_dap = reuse_key.as_deref() == Some("dap");
+        let normal_terminal = reuse_key.is_none();
         let reuse_leaf = reuse_key.as_deref().and_then(|key| {
             compositor
                 .layout_tree()
@@ -126,6 +128,61 @@ pub(crate) fn handle_open_terminal(
             }
             return;
         }
+        let mut terminal = Some(terminal);
+        if normal_terminal {
+            // 普通终端共享同一个 host pane：已存在 host 则挂进去并聚焦该叶子。
+            let host_leaf = compositor
+                .layout_tree()
+                .find_leaf_id::<TerminalHost>(|_| true);
+            if let Some(host_leaf) = host_leaf {
+                let attached = compositor
+                    .layout_tree()
+                    .component_mut(host_leaf)
+                    .and_then(|component| component.as_any_mut().downcast_mut::<TerminalHost>())
+                    .is_some_and(|host| {
+                        host.attach_terminal(terminal.take().expect("terminal available"));
+                        true
+                    });
+                if attached {
+                    compositor.focus_leaf(host_leaf, js);
+                    return;
+                }
+            }
+            // 仅有一个普通终端叶子时原地升级为 host（保留 leaf id/比例/位置/焦点），
+            // 不 Drop 旧终端，避免迁移过程中误杀其 pty。
+            let normal_leaf = {
+                let tree = compositor.layout_tree();
+                let mut normal = tree.leaf_ids().into_iter().filter(|leaf_id| {
+                    tree.component(*leaf_id)
+                        .and_then(|component| component.as_any().downcast_ref::<PluginTerminal>())
+                        .is_some_and(|terminal| terminal.reuse_key().is_none())
+                });
+                match (normal.next(), normal.next()) {
+                    (Some(leaf_id), None) => Some(leaf_id),
+                    _ => None,
+                }
+            };
+            if let Some(leaf_id) = normal_leaf {
+                let old_component = compositor
+                    .layout_tree()
+                    .replace_leaf_component_preserve(leaf_id, Box::new(TerminalHost::new()));
+                if let Some(old_component) = old_component {
+                    let old_terminal = old_component
+                        .as_boxed_any()
+                        .downcast::<PluginTerminal>()
+                        .expect("selected normal terminal leaf must be PluginTerminal");
+                    let mut host = TerminalHost::new();
+                    host.attach_terminal(*old_terminal);
+                    host.attach_terminal(terminal.take().expect("terminal available"));
+                    let _placeholder = compositor
+                        .layout_tree()
+                        .replace_leaf_component_preserve(leaf_id, Box::new(host));
+                    compositor.focus_leaf(leaf_id, js);
+                    return;
+                }
+            }
+        }
+        let terminal = terminal.expect("terminal still available");
         let (dir, first) = match side_enum {
             crate::ui::plugin_panel::PanelSide::Right => (SplitDir::H, false),
             crate::ui::plugin_panel::PanelSide::Left => (SplitDir::H, true),
@@ -149,10 +206,23 @@ pub(crate) fn handle_open_terminal(
 pub(crate) fn handle_term_show(
     TermShowReq { view_id, visible }: TermShowReq,
 ) -> anyhow::Result<()> {
-    job::dispatch_blocking(move |_editor, compositor, _js| {
-        compositor.with_panel_with_terminal_mut(view_id, |panel| {
-            panel.show_terminal(view_id, visible);
-        });
+    job::dispatch_blocking(move |editor, compositor, js| {
+        if compositor
+            .with_panel_with_terminal_mut(view_id, |panel| {
+                panel.show_terminal(view_id, visible);
+            })
+            .is_some()
+        {
+            return;
+        }
+        let Some(()) = compositor.with_host_with_terminal_mut(view_id, |host| {
+            host.show_terminal(view_id, visible);
+        }) else {
+            return;
+        };
+        if visible {
+            compositor.focus_terminal_by_view_id(editor, view_id, js);
+        }
     });
     Ok(())
 }
@@ -221,10 +291,15 @@ pub(crate) fn handle_term_feed(TermFeedReq { view_id, chunk }: TermFeedReq) -> a
     job::dispatch_blocking(move |_editor, compositor, js| {
         let hidden = compositor
             .with_panel_with_terminal_mut(view_id, |panel| !panel.terminal_visible_for(view_id))
+            .or_else(|| {
+                compositor.with_host_with_terminal_mut(view_id, |host| {
+                    !host.terminal_visible_for(view_id)
+                })
+            })
             .unwrap_or(false);
         compositor.with_terminal_mut(view_id, |terminal| terminal.feed(&chunk));
-        // 隐藏的嵌入终端有输出 ⇒ 可能有 prompt/报错在等用户；由插件按需切回。
-        // 普通终端叶子/已可见终端不发，避免事件噪声。
+        // 隐藏的嵌入终端 / host 中非活动终端有输出 ⇒ 可能有 prompt/报错在等用户；
+        // 普通终端叶子与当前可见终端不发，避免事件噪声。
         if hidden {
             if let Some(st) = js.as_deref().map(|h| h.state_rc().clone()) {
                 helix_js::emit_term_activity_in(&st, view_id);

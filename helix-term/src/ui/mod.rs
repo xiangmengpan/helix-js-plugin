@@ -26,6 +26,7 @@ pub mod prompt;
 mod select;
 mod spinner;
 pub mod statusline;
+pub mod terminal_host;
 mod text;
 mod text_decorations;
 pub mod ui_proxy;
@@ -49,6 +50,7 @@ pub use popup::Popup;
 pub use prompt::{Prompt, PromptEvent};
 pub use select::Select;
 pub use spinner::{ProgressSpinners, Spinner};
+pub use terminal_host::TerminalHost;
 pub use text::Text;
 pub use ui_proxy::PatchSurface;
 

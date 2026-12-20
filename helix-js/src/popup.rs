@@ -1097,7 +1097,8 @@ pub(crate) fn js_term_feed(
 }
 
 /// helix.term_show(view_id, visible)：切换终端可见性。
-/// 嵌入 `PluginPanel` 的终端隐藏时只是不渲染，pty 继续跑；普通终端叶子忽略。
+/// 嵌入 `PluginPanel` 的终端隐藏时只是不渲染，pty 继续跑；同 pane host 中 `true`
+/// 会把该子终端切为活动并聚焦该 pane；普通终端叶子忽略。
 pub(crate) fn js_term_show(
     _this: &JsValue,
     args: &[JsValue],

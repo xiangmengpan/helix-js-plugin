@@ -582,10 +582,45 @@ impl LayoutTree {
         true
     }
 
-    /// 标记 pty_id 对应的终端退出状态（布局叶子或面板嵌入终端）。
+    /// 取出并返回叶子组件，不 Drop 它；叶子 id/位置/焦点保留，pane 暂时无内容。
+    /// 用于把普通终端叶子迁入 `TerminalHost` 时保留原 `PluginTerminal` 与 pty。
+    pub fn take_leaf_component(&mut self, id: u64) -> Option<Box<dyn Component>> {
+        if self.node_kind(id) != Some(NodeKind::Leaf) {
+            return None;
+        }
+        let content = self.pane_content.remove(&id)?;
+        self.hidden_slots.remove(&content);
+        self.contents
+            .remove(content)
+            .map(ContentEntry::into_component)
+    }
+
+    /// 在同一叶子内替换组件，保留 leaf id、split ratio/位置与焦点，并把旧组件
+    /// 原样返回给调用方（不 Drop，避免迁移前误杀终端 pty）。
+    pub fn replace_leaf_component_preserve(
+        &mut self,
+        id: u64,
+        component: Box<dyn Component>,
+    ) -> Option<Box<dyn Component>> {
+        if self.node_kind(id) != Some(NodeKind::Leaf) {
+            return None;
+        }
+        let content = self.pane_content.remove(&id)?;
+        self.hidden_slots.remove(&content);
+        let old = self
+            .contents
+            .remove(content)
+            .map(ContentEntry::into_component);
+        let new_id = self.contents.insert_component(component);
+        self.pane_content.insert(id, new_id);
+        old
+    }
+
+    /// 标记 pty_id 对应的终端退出状态（布局叶子、同 pane host 子终端或面板嵌入终端）。
     pub fn mark_terminal_exited(&mut self, pty_id: u64, code: i32) {
         use crate::ui::plugin_panel::PluginPanel;
         use crate::ui::plugin_terminal::PluginTerminal;
+        use crate::ui::terminal_host::TerminalHost;
         let content_ids: Vec<ContentId> = self.pane_content.values().copied().collect();
         for content_id in content_ids {
             let Some(component) = self.contents.component_mut(content_id) else {
@@ -595,6 +630,10 @@ impl LayoutTree {
                 if terminal.pty_id() == pty_id {
                     terminal.set_exit_code(code);
                 }
+                continue;
+            }
+            if let Some(host) = component.as_any_mut().downcast_mut::<TerminalHost>() {
+                host.mark_terminal_exited(pty_id, code);
                 continue;
             }
             if let Some(panel) = component.as_any_mut().downcast_mut::<PluginPanel>() {
@@ -1864,6 +1903,12 @@ impl LayoutTree {
             if let Some(p) = comp
                 .as_any_mut()
                 .downcast_mut::<crate::ui::plugin_terminal::PluginTerminal>()
+            {
+                p.reset_render_state();
+            }
+            if let Some(p) = comp
+                .as_any_mut()
+                .downcast_mut::<crate::ui::terminal_host::TerminalHost>()
             {
                 p.reset_render_state();
             }

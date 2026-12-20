@@ -11,6 +11,7 @@ use crate::ui::overlay::overlaid;
 use crate::ui::picker::{Column, Picker};
 use crate::ui::plugin_panel::PluginPanel;
 use crate::ui::plugin_terminal::PluginTerminal;
+use crate::ui::terminal_host::TerminalHost;
 use crate::ui::PromptEvent;
 
 #[derive(Debug, Clone)]
@@ -64,6 +65,12 @@ fn collect_entries(compositor: &mut Compositor) -> Vec<TerminalEntry> {
         };
         if let Some(terminal) = component.as_any().downcast_ref::<PluginTerminal>() {
             entries.push(terminal_entry(terminal, leaf_id == active_leaf, "pane"));
+        } else if let Some(host) = component.as_any().downcast_ref::<TerminalHost>() {
+            for terminal in host.terminals() {
+                let active =
+                    leaf_id == active_leaf && host.terminal_visible_for(terminal.view_id());
+                entries.push(terminal_entry(terminal, active, "pane"));
+            }
         } else if let Some(panel) = component.as_any().downcast_ref::<PluginPanel>() {
             for terminal in panel.terminals() {
                 let active =

@@ -10,6 +10,45 @@ fn term_type() -> &'static str {
     std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>()
 }
 
+#[cfg(unix)]
+async fn pump_mouse_at(
+    app: &mut Application,
+    kind: termina::event::MouseEventKind,
+    column: u16,
+    row: u16,
+) -> anyhow::Result<()> {
+    let mouse = termina::event::MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: termina::event::Modifiers::NONE,
+    };
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(Ok(termina::event::Event::Mouse(mouse)))?;
+    app.event_loop_until_idle(&mut tokio_stream::wrappers::UnboundedReceiverStream::new(
+        rx,
+    ))
+    .await;
+    Ok(())
+}
+
+fn host_info(app: &mut Application) -> Option<(u64, Vec<u64>, Option<u64>)> {
+    let tree = app.compositor.layout_tree();
+    let leaf = tree.find_leaf_id::<helix_term::ui::TerminalHost>(|_| true)?;
+    let host = tree
+        .component(leaf)?
+        .as_any()
+        .downcast_ref::<helix_term::ui::TerminalHost>()?;
+    Some((
+        leaf,
+        host.terminals()
+            .iter()
+            .map(|terminal| terminal.view_id())
+            .collect(),
+        host.active_view_id(),
+    ))
+}
+
 async fn wait_for_terminal(app: &mut Application, present: bool) -> anyhow::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
@@ -455,7 +494,8 @@ async fn terminal_picker_lists_and_delete_ctrl_x_close() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 两个终端时，选择器选中项（Down + Enter）聚焦对应终端叶子。
+/// 两个普通终端共享同一个 host pane；选择器选中项（Down + Enter）切换 host 活动终端，
+/// 布局 leaf 数不变。
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn terminal_picker_focuses_selected_terminal() -> anyhow::Result<()> {
@@ -465,21 +505,320 @@ async fn terminal_picker_focuses_selected_terminal() -> anyhow::Result<()> {
     let mut app = AppBuilder::new().with_file(file, None).build()?;
 
     open_term(&mut app).await?;
-    let first_leaf = app.compositor.layout_tree().active();
+    let host_leaf = app.compositor.layout_tree().active();
+    let leaves_before = app.compositor.layout_tree().leaf_ids().len();
     pump(&mut app, ":term cat<ret>").await?;
-    wait_until(&mut app, "第二个终端创建", |app| {
-        app.compositor.count_type(term_type()) == 2
-            && app.compositor.layout_tree().active() != first_leaf
+    wait_until(&mut app, "第二个终端挂进 host", |app| {
+        host_info(app).is_some_and(|(leaf, ids, active)| {
+            leaf == host_leaf && ids.len() == 2 && active == Some(ids[1])
+        })
     })
     .await?;
-    let second_leaf = app.compositor.layout_tree().active();
-    assert_ne!(first_leaf, second_leaf);
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids().len(),
+        leaves_before,
+        "同 pane 第二个终端不再新增分屏"
+    );
+    let (_, ids, _) = host_info(&mut app).expect("host pane");
+    let first_id = ids[0];
 
     // 活动终端排第一，Down 选中 view_id 较小的第一个终端
     pump(&mut app, ":terminals<ret>").await?;
     pump(&mut app, "<down><ret>").await?;
-    wait_until(&mut app, "聚焦第一个终端", |app| {
-        app.compositor.layout_tree().active() == first_leaf
+    wait_until(&mut app, "切换 host 活动终端", |app| {
+        host_info(app).is_some_and(|(leaf, ids, active)| {
+            leaf == host_leaf && ids.len() == 2 && active == Some(first_id)
+        })
+    })
+    .await?;
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids().len(),
+        leaves_before,
+        "切换活动终端不改布局 leaf 数"
+    );
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// 同 pane host：两个终端共享一个叶子；渲染/输入路由到活动子终端，非活动终端继续
+/// 接收 feed；选择器 Enter 切换、Delete/C-x 依次关闭子终端，关闭最后一个才移除 pane。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_host_shares_pane_switches_and_closes_children() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("host-shared.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin = dir.path().join("term_host.js");
+    std::fs::write(
+        &plugin,
+        r#"
+        helix.plugin("term-host", { deps: [], permissions: { process: true } });
+        helix.register_command("host-open", () => {
+            const a = helix.open_terminal({ cmd: "cat", side: "bottom", size: 8 });
+            const b = helix.open_terminal({ cmd: "cat", side: "bottom", size: 8 });
+            globalThis.__host_a = a;
+            globalThis.__host_b = b;
+            helix.term_feed(a, "FIRST-HOST-ONE\r\n");
+            helix.term_feed(b, "SECOND-HOST-TWO\r\n");
+        });
+        helix.register_command("host-feed-a", () => {
+            helix.term_feed(globalThis.__host_a, "\x1b]0;LATE-TITLE\x1b\\FIRST-HOST-LATE\r\n");
+        });
+        "#,
+    )?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
+
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>:host-open<ret>", plugin.display()),
+    )
+    .await?;
+    wait_until(&mut app, "两个终端挂进同一 host", |app| {
+        host_info(app).is_some_and(|(_, ids, active)| ids.len() == 2 && active == Some(ids[1]))
+    })
+    .await?;
+    let (host_leaf, ids, active) = host_info(&mut app).expect("host pane");
+    let (first_id, second_id) = (ids[0], ids[1]);
+    assert_eq!(active, Some(second_id), "新开的第二个终端应为 active");
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids().len(),
+        2,
+        "编辑器 + 一个共享终端 pane，不新增分屏"
+    );
+    assert!(
+        app.compositor
+            .layout_tree()
+            .find_leaf_id::<helix_term::ui::PluginTerminal>(|_| true)
+            .is_none(),
+        "普通终端叶子已原地升级为 host"
+    );
+
+    wait_until(&mut app, "active 终端渲染第二段输出", |app| {
+        render_rows(app, area)
+            .join("\n")
+            .contains("SECOND-HOST-TWO")
+    })
+    .await?;
+    let screen = render_rows(&mut app, area).join("\n");
+    assert!(
+        !screen.contains("FIRST-HOST-ONE"),
+        "非活动终端不应渲染: {screen}"
+    );
+
+    // 非活动终端继续接收 feed，当前画面仍是 active 终端；切回后看到更新后的屏幕。
+    pump(&mut app, ":host-feed-a<ret>").await?;
+    wait_until(&mut app, "非活动终端 feed 落地", |app| {
+        app.compositor
+            .with_terminal_mut(first_id, |terminal| terminal.title_text())
+            == Some("LATE-TITLE".to_string())
+    })
+    .await?;
+    let screen = render_rows(&mut app, area).join("\n");
+    assert!(screen.contains("SECOND-HOST-TWO"));
+    assert!(!screen.contains("FIRST-HOST-LATE"));
+
+    pump(&mut app, ":terminals<ret>").await?;
+    let picker_screen = render_rows(&mut app, area).join("\n");
+    assert!(
+        picker_screen.contains(&format!("#{first_id}"))
+            && picker_screen.contains(&format!("#{second_id}")),
+        "选择器应列出 host 内两个终端: {picker_screen}"
+    );
+    assert!(picker_screen.contains("pane"), "host 子终端位置标为 pane");
+    // 活动终端排第一，Down 选中第一个终端。
+    pump(&mut app, "<down><ret>").await?;
+    wait_until(&mut app, "切换到第一个终端", |app| {
+        host_info(app).is_some_and(|(leaf, ids, active)| {
+            leaf == host_leaf && ids.len() == 2 && active == Some(first_id)
+        })
+    })
+    .await?;
+    assert_eq!(app.compositor.layout_tree().leaf_ids().len(), 2);
+    wait_until(
+        &mut app,
+        "切换后渲染第一个终端最新屏幕",
+        |app| {
+            let screen = render_rows(app, area).join("\n");
+            screen.contains("FIRST-HOST-ONE") && screen.contains("FIRST-HOST-LATE")
+        },
+    )
+    .await?;
+    assert!(
+        !render_rows(&mut app, area)
+            .join("\n")
+            .contains("SECOND-HOST-TWO"),
+        "切换后不再渲染第二个终端"
+    );
+
+    // Delete 关闭当前选中的第一个子终端：host 保留，active 切到邻居。
+    pump(&mut app, ":terminals<ret>").await?;
+    pump(&mut app, "<del>").await?;
+    wait_until(&mut app, "删除第一个子终端", |app| {
+        host_info(app).is_some_and(|(leaf, ids, active)| {
+            leaf == host_leaf && ids == vec![second_id] && active == Some(second_id)
+        })
+    })
+    .await?;
+    assert_eq!(app.compositor.layout_tree().leaf_ids().len(), 2);
+    wait_until(&mut app, "删除后显示邻居终端", |app| {
+        render_rows(app, area)
+            .join("\n")
+            .contains("SECOND-HOST-TWO")
+    })
+    .await?;
+
+    // C-x 关闭最后一个子终端：整个 host pane 移除，只剩主编辑器。
+    pump(&mut app, ":terminals<ret>").await?;
+    pump(&mut app, "<C-x>").await?;
+    wait_until(
+        &mut app,
+        "关闭最后一个子终端移除 host pane",
+        |app| host_info(app).is_none() && app.compositor.layout_tree().leaf_ids() == vec![0],
+    )
+    .await?;
+    assert!(app
+        .compositor
+        .with_terminal_mut(second_id, |_| ())
+        .is_none());
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// host 的键盘输入、鼠标拖选、滚动与 `term_show(view_id, true)` 都路由到 active 子终端，
+/// 非活动终端继续接收 feed，切回后可见。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_host_routes_input_mouse_and_scroll_to_active_child() -> anyhow::Result<()> {
+    use termina::event::{MouseButton, MouseEventKind};
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("host-route.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin = dir.path().join("term_host_route.js");
+    std::fs::write(
+        &plugin,
+        r#"
+        helix.plugin("term-host-route", { deps: [], permissions: { process: true } });
+        helix.register_command("h-open", () => {
+            const a = helix.open_terminal({ cmd: "cat", side: "bottom", size: 8 });
+            const b = helix.open_terminal({ cmd: "cat", side: "bottom", size: 8 });
+            globalThis.__ra = a;
+            globalThis.__rb = b;
+            helix.term_feed(a, "HOST-A-TEXT\r\n");
+            helix.term_feed(b, "HOST-B-TEXT\r\n");
+        });
+        helix.register_command("h-feed-scroll-a", () => {
+            let s = "\x1b]0;SCROLL-A\x1b\\";
+            for (let i = 0; i < 40; i++) {
+                s += "LINE-" + String(i).padStart(2, "0") + "\r\n";
+            }
+            helix.term_feed(globalThis.__ra, s);
+        });
+        helix.register_command("h-show-a", () => helix.term_show(globalThis.__ra, true));
+        "#,
+    )?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    let area = app.compositor.area();
+
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>:h-open<ret>", plugin.display()),
+    )
+    .await?;
+    wait_until(&mut app, "host 两个终端就绪", |app| {
+        host_info(app).is_some_and(|(_, ids, active)| ids.len() == 2 && active == Some(ids[1]))
+    })
+    .await?;
+    let (host_leaf, ids, _) = host_info(&mut app).expect("host pane");
+    let first_id = ids[0];
+    wait_until(&mut app, "active 终端渲染 HOST-B", |app| {
+        let screen = render_rows(app, area).join("\n");
+        screen.contains("HOST-B-TEXT") && !screen.contains("HOST-A-TEXT")
+    })
+    .await?;
+
+    // 键盘输入直通 active 终端（cat 回显）。
+    pump(&mut app, "i").await?;
+    assert_eq!(app.session.editor.mode(), Mode::Insert);
+    pump(&mut app, "typed-b").await?;
+    wait_until(&mut app, "active 终端回显输入", |app| {
+        render_rows(app, area).join("\n").contains("typed-b")
+    })
+    .await?;
+    pump(&mut app, "<esc>").await?;
+    assert_eq!(app.session.editor.mode(), Mode::Normal);
+
+    // 鼠标拖选选择 active 终端里的文本。
+    let mut buf = tui::buffer::Buffer::empty(area);
+    let mut jobs = helix_term::job::Jobs::new();
+    let mut cx = helix_term::compositor::Context {
+        editor: &mut app.session.editor,
+        scroll: None,
+        jobs: &mut jobs,
+        js: app.session.js_host.as_deref_mut(),
+    };
+    app.compositor.reset_plugin_diffs();
+    app.compositor.render(area, &mut buf, &mut cx);
+    let cells: Vec<&str> = buf.content.iter().map(|c| c.symbol.as_str()).collect();
+    let idx = cells
+        .windows(6)
+        .position(|w| w == ["H", "O", "S", "T", "-", "B"])
+        .expect("渲染里找不到 active 终端文本 HOST-B");
+    let width = area.width as usize;
+    let (x0, y0) = (area.x + (idx % width) as u16, area.y + (idx / width) as u16);
+    pump_mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x0, y0).await?;
+    pump_mouse_at(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        x0 + 5,
+        y0,
+    )
+    .await?;
+    pump_mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x0 + 5, y0).await?;
+    let copied: Vec<String> = {
+        let reg = app
+            .session
+            .editor
+            .registers
+            .read('"', &app.session.editor)
+            .expect("鼠标选区写入寄存器");
+        reg.map(|r| r.to_string()).collect()
+    };
+    assert_eq!(copied, vec!["HOST-B".to_string()]);
+
+    // 非活动终端接收 40 行输出后仍不抢显示；term_show(true) 切为 active 并聚焦 host 叶子。
+    pump(&mut app, ":h-feed-scroll-a<ret>").await?;
+    wait_until(&mut app, "非活动终端 feed 落地", |app| {
+        app.compositor
+            .with_terminal_mut(first_id, |terminal| terminal.title_text())
+            == Some("SCROLL-A".to_string())
+    })
+    .await?;
+    assert!(render_rows(&mut app, area)
+        .join("\n")
+        .contains("HOST-B-TEXT"));
+    assert!(!render_rows(&mut app, area).join("\n").contains("LINE-00"));
+    pump(&mut app, ":h-show-a<ret>").await?;
+    wait_until(&mut app, "term_show(true) 激活并聚焦 host", |app| {
+        host_info(app).is_some_and(|(leaf, _, active)| {
+            leaf == host_leaf
+                && active == Some(first_id)
+                && app.compositor.layout_tree().active() == leaf
+        })
+    })
+    .await?;
+    wait_until(
+        &mut app,
+        "切回后渲染非活动终端的更新内容",
+        |app| render_rows(app, area).join("\n").contains("LINE-39"),
+    )
+    .await?;
+
+    // 滚动命令路由到 active 子终端：滚到顶后显示最早一行。
+    pump(&mut app, ":term-scroll-top<ret>").await?;
+    wait_until(&mut app, "滚动 active 终端到顶部", |app| {
+        render_rows(app, area).join("\n").contains("LINE-00")
     })
     .await?;
     let _ = app.close().await;
