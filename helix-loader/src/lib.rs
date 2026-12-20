@@ -140,14 +140,10 @@ pub fn data_dir() -> PathBuf {
     path
 }
 
-/// server-manager 的受管安装目录（二进制、缓存、生成的语言挂接）。
+/// server-manager 的受管安装目录（二进制、归属记录）。
 ///
-/// `SM_MANAGED_DIR` 是测试与高级用户的覆写入口；生产默认放在 data dir，
-/// 与用户 `config_dir` 分离。
+/// 放在 data dir，与用户 `config_dir` 分离；测试经 `ServiceConfig` 显式注入路径。
 pub fn managed_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("SM_MANAGED_DIR") {
-        return PathBuf::from(dir);
-    }
     data_dir().join("managed")
 }
 
