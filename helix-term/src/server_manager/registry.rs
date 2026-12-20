@@ -128,7 +128,9 @@ pub struct Spec {
     pub kind: Kind,
     pub languages: Vec<String>,
     pub bin_name: String,
+    #[allow(dead_code)]
     pub description: String,
+    #[allow(dead_code)]
     pub homepage: Option<String>,
     /// 外部安装提示（`kind=dap/formatter/linter` 的 B 层配方）。
     pub install_hint: Option<String>,

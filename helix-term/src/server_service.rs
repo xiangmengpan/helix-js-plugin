@@ -6,7 +6,7 @@ use anyhow::Result;
 use helix_servers::service::ServiceConfig;
 pub(crate) use helix_servers::service::ServerService;
 
-pub(crate) fn from_loader() -> Result<Arc<ServerService>> {
+fn config(probe_versions: bool) -> ServiceConfig {
     let proxy = [
         "https_proxy",
         "HTTPS_PROXY",
@@ -39,13 +39,22 @@ pub(crate) fn from_loader() -> Result<Arc<ServerService>> {
         Some(helix_loader::config_dir().join("server-manager-recipes.toml")),
         helix_loader::config_file_opt(),
     );
-    ServerService::new(ServiceConfig {
+    ServiceConfig {
         managed_root: helix_loader::managed_dir(),
         path_env,
         recipes_file,
         config_file,
-        probe_versions: false,
+        probe_versions,
         proxy,
         force_allow_unverified: cfg!(feature = "integration"),
-    })
+    }
+}
+
+pub(crate) fn from_loader() -> Result<Arc<ServerService>> {
+    ServerService::new(config(false))
+}
+
+/// 供 `server_rows` 这类需要 `--version` 探测的旧接口使用（后台线程内执行）。
+pub(crate) fn from_loader_with_probes() -> Result<Arc<ServerService>> {
+    ServerService::new(config(true))
 }

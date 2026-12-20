@@ -31,88 +31,50 @@ pub(crate) use download::download_progress_hook_set;
 pub(crate) use install::{
     availability, fetch_latest, install, installed_version, run_task, update,
 };
-pub(crate) use recipes::{
-    apply_merged_server_config, is_upgradable, needs_version,
-};
+#[allow(unused_imports)]
+pub(crate) use recipes::{apply_merged_server_config, is_upgradable, needs_version};
 pub(crate) use version::detect_version;
 
 /// 收集 server 面板所需的全部配方行（同步计算，供主宿主与协议 worker 共用）。
 pub(crate) fn server_rows() -> Vec<helix_js::ServerRow> {
-    if let Err(e) = apply_merged_server_config() {
-        log::error!("server rows config: {e:#}");
-    }
-    registry::all()
+    let Ok(service) = crate::server_service::from_loader_with_probes() else {
+        return Vec::new();
+    };
+    let snapshot = service.snapshot();
+    let effective = service.effective();
+    crate::server_snapshot::rows(&snapshot, &effective)
         .into_iter()
-        .map(|spec| {
-            // 一次 availability 判定,分支内取齐 installed/local/version/upgradable/bin:
-            // Managed → 受管已装(version=--version 检测串;upgradable 比较;bin=软链路径);
-            // Local(p) → 本机已有(bin=PATH 绝对路径);Missing → 全空。
-            let avail = availability(&spec.name);
-            // 版本串剥 "<bin_name> " 前缀(--version 常输出整行如
-            // "rust-analyzer 1.82.0")只留版本号:状态列/信息弹窗不再重复拼 bin 名。
-            // 非该前缀(如裸版本号)原样保留。
-            let strip_bin_prefix = |v: Option<String>| -> Option<String> {
-                let core = v
-                    .as_deref()
-                    .and_then(|s| s.strip_prefix(&spec.bin_name)?.strip_prefix(' '));
-                core.map(str::to_string).or(v)
-            };
-            let (installed, local, version, upgradable, bin) = match avail {
-                Availability::Managed => (
-                    true,
-                    false,
-                    strip_bin_prefix(spec.version_detected()),
-                    is_upgradable(&spec),
-                    Some(spec.bin_path().to_string_lossy().into_owned()),
-                ),
-                // Local(本机已有):只做 PATH 存在性判定,不 spawn `--version` 探测——
-                // 本机工具可能很慢/挂起,rows 快照在主线程同步算,逐工具 spawn 会让
-                // arsenal 打开/刷新长时间冻结 UI(detect_version 现带 2s 超时+缓存兜底)。
-                // 状态列本机行显示 `local`,不带检测版本(与初版设计一致)。
-                Availability::Local(p) => (
-                    true,
-                    true,
-                    None,
-                    false,
-                    Some(p.to_string_lossy().into_owned()),
-                ),
-                Availability::Missing => (false, false, None, false, None),
-            };
-            // 下载源仅供显示:archive 有 url → 原文;Tool/惰性 → None
-            let source = match &spec.install {
-                registry::Install::Archive { url_template, .. } if !url_template.is_empty() => {
-                    Some(url_template.clone())
+        .map(|row| {
+            let version = row.version.and_then(|v| {
+                let bin = snapshot
+                    .spec(&row.name)
+                    .map(|s| s.bin_name.as_str())
+                    .unwrap_or("");
+                if !bin.is_empty() {
+                    v.strip_prefix(bin)
+                        .and_then(|rest| rest.strip_prefix(' '))
+                        .map(str::to_string)
+                        .or(Some(v))
+                } else {
+                    Some(v)
                 }
-                _ => None,
-            };
-            let kind = match spec.kind {
-                registry::Kind::Lsp => "lsp",
-                registry::Kind::Dap => "dap",
-                registry::Kind::Linter => "linter",
-                registry::Kind::Formatter => "formatter",
-            }
-            .to_string();
+            });
             helix_js::ServerRow {
-                name: spec.name.clone(),
-                kind,
-                languages: spec.languages.clone(),
-                installed,
-                local,
+                name: row.name,
+                kind: row.kind,
+                languages: row.languages,
+                installed: row.installed,
+                local: row.local,
                 version,
-                description: spec.description.clone(),
-                homepage: spec.homepage.clone(),
-                installable: spec.is_installable(),
-                upgradable,
-                needs_version: needs_version(&spec),
-                bin,
-                source,
-                requires: spec.requires.clone(),
-                missing_requires: spec
-                    .requires
-                    .iter()
-                    .filter(|t| helix_stdx::env::which(t).is_err())
-                    .cloned()
-                    .collect(),
+                description: row.description,
+                homepage: row.homepage,
+                installable: row.installable,
+                upgradable: row.upgradable,
+                needs_version: row.needs_version,
+                bin: row.bin,
+                source: row.source,
+                requires: row.requires,
+                missing_requires: row.missing_requires,
             }
         })
         .collect()

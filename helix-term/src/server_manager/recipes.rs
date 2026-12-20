@@ -289,6 +289,7 @@ pub fn lang_config_file() -> PathBuf {
 /// 2. 配方没钉版本（动态版本，如 rust-analyzer）⇒ 看 `:server update check` 拉到的
 ///    **上游最新版**缓存（24h 有效）；有缓存且 ≠ 已装 ⇒ 可升级；
 /// 3. 都没有 ⇒ 不知道（**不**谎报可升级）。
+#[allow(dead_code)]
 pub fn is_upgradable(spec: &registry::Spec) -> bool {
     let recorded = super::install::installed_version(&spec.name);
     let detected = spec.version_detected();
@@ -314,6 +315,7 @@ pub fn is_upgradable(spec: &registry::Spec) -> bool {
 /// 安装/更新是否需要用户显式提供版本:archive 下载源 url 含 {version} 占位
 /// 且配方未固定 version(config 扩展解析已强制 {version} 配 version,故 true 只可能
 /// 来自内置活配方,如 rust-analyzer;Tool 类与无占位 url 恒 false)。
+#[allow(dead_code)]
 pub fn needs_version(spec: &registry::Spec) -> bool {
     match &spec.install {
         registry::Install::Archive {

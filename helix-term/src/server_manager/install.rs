@@ -679,6 +679,7 @@ pub fn installed_version(name: &str) -> Option<String> {
 }
 
 /// 上游最新版缓存（`:server update check` 写入，24h 内复用）。
+#[allow(dead_code)]
 pub fn latest_version(name: &str) -> Option<String> {
     let v = read_json_map(&managed_root().join("latest.json"))
         .get(name)?
