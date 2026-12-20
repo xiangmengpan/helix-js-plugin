@@ -11,6 +11,7 @@ pub mod paths;
 pub mod plan;
 pub mod provider;
 pub mod resolve;
+pub mod service;
 pub mod state;
 pub mod version;
 

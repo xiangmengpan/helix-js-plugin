@@ -19,7 +19,7 @@ use std::sync::Arc;
 /// 跑一次 lint。`only` = 只跑指定配方名（`None` = 当前语言的全部已装 linter）。
 pub fn run(editor: &mut Editor, only: Option<&str>) -> anyhow::Result<String> {
     use helix_servers::resolve::Availability;
-    let service = crate::server_service::ServerService::from_loader()?;
+    let service = crate::server_service::from_loader()?;
     let snapshot = service.snapshot();
     let effective = service.effective();
     let managed_root = service.env().managed_root.clone();

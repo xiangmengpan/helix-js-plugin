@@ -429,7 +429,8 @@ impl Application {
         if crate::server_manager::attach::enabled() {
             crate::server_manager::attach::migrate_legacy_generated_file();
         }
-        let server_service = crate::server_service::ServerService::from_loader().ok();
+        let server_service = crate::server_service::from_loader().ok();
+        editor.server_service = server_service.clone();
         let base_lang_config = loader_to_configuration(&editor.syn_loader.load());
         let mut applied_managed = Vec::new();
         #[cfg(feature = "integration")]

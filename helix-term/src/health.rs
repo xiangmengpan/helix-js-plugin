@@ -13,7 +13,7 @@ use termina::{
 /// 把已装工具的运行时挂接投影到 health 读取的 `Configuration` 上。
 /// 这样 `hx --health` 与编辑器实际生效的语言配置一致（不能只看手写 languages.toml）。
 fn apply_managed_overlay(conf: &mut helix_core::syntax::config::Configuration) {
-    let Ok(service) = crate::server_service::ServerService::from_loader() else {
+    let Ok(service) = crate::server_service::from_loader() else {
         return;
     };
     let effective = service.effective();
@@ -284,7 +284,7 @@ fn languages(selection: Option<HashSet<String>>) -> std::io::Result<()> {
         }
 
         // 受管配方 hint:语言 server/debugger 缺失且注册表有可装配方 → 附 :server install 行
-        let effective_tools = crate::server_service::ServerService::from_loader()
+        let effective_tools = crate::server_service::from_loader()
             .ok()
             .map(|service| service.effective());
         let mut missing: Vec<&str> = Vec::new();
