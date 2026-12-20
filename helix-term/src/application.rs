@@ -400,7 +400,6 @@ impl Application {
 
         // 方案 B：受管工具的运行时挂接。必须在 `load_configured_theme`（它会给
         // 当前 loader 设置主题 scopes）与打开 `args.files`（会立刻起 LSP）之前完成。
-        // 集成测试默认关闭：`SM_MANAGED_DIR` 是进程级 env，不能让并行用例互相污染。
         let server_service = crate::server_service::from_loader().ok();
         editor.server_service = server_service.clone();
         let base_lang_config = loader_to_configuration(&editor.syn_loader.load());
