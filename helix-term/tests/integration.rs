@@ -24,6 +24,7 @@ mod test {
     mod commands;
     mod content;
     mod debug_launch;
+    mod debug_lifecycle;
     mod debug_ui;
     mod filetree;
     mod folding;
