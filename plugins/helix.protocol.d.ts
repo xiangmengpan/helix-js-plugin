@@ -32,6 +32,16 @@ export type ErrorCode = "invalid_params" | "capability_denied" | "timeout" | "sc
 
 export type Frame = Response | HostRequest | PluginRequest;
 
+export type HelixServerTaskEvent = {
+  bytes?: number | null;
+  kind: string;
+  msg?: string | null;
+  name: string;
+  seq: number;
+  task_id: number;
+  total?: number | null;
+};
+
 export type HelixServersSnapshot = {
   availability: ServerAvailability;
   bin?: string | null;
@@ -116,7 +126,7 @@ export type HostCall = {
   request_id: number;
   rows: HelixServersSnapshot[];
 } | {
-  event: any;
+  event: HelixServerTaskEvent;
   method: "server_task_event";
 } | {
   focus?: string | null;
@@ -196,7 +206,7 @@ export type HostRequest = {
   request_id: number;
   rows: HelixServersSnapshot[];
 } | {
-  event: any;
+  event: HelixServerTaskEvent;
   method: "server_task_event";
 } | {
   focus?: string | null;

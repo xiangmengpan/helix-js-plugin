@@ -1900,12 +1900,7 @@ impl ProtocolPluginRuntime {
         event: helix_js::ServerTaskEvent,
         timeout: Duration,
     ) -> Result<(), RpcError> {
-        let event = serde_json::to_value(event).map_err(|error| {
-            RpcError::new(
-                ErrorCode::Internal,
-                format!("encode server task event: {error}"),
-            )
-        })?;
+        let event: helix_protocol::ui::HelixServerTaskEvent = event;
         let response = self
             .worker
             .request(helix_protocol::HostCall::ServerTaskEvent { event }, timeout);

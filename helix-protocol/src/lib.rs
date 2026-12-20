@@ -352,7 +352,7 @@ pub enum HostCall {
     },
     /// Forward one background server-manager task event into the worker.
     ServerTaskEvent {
-        event: Value,
+        event: ui::HelixServerTaskEvent,
     },
     /// v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。
     RenderSurface {
@@ -676,7 +676,15 @@ mod tests {
                 }],
             },
             HostCall::ServerTaskEvent {
-                event: serde_json::json!({"task_id": 9, "seq": 0, "name": "demo", "kind": "progress"}),
+                event: ui::HelixServerTaskEvent {
+                    task_id: 9,
+                    seq: 0,
+                    name: "demo".into(),
+                    kind: "progress".into(),
+                    msg: None,
+                    bytes: None,
+                    total: None,
+                },
             },
             HostCall::RenderSurface {
                 surface_id: 12,

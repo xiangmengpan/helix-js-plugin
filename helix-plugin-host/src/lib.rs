@@ -489,25 +489,18 @@ impl PluginWorker {
         )
     }
 
-    fn handle_server_task_event(&mut self, id: RequestId, event: Value) -> Response {
+    fn handle_server_task_event(
+        &mut self,
+        id: RequestId,
+        event: helix_protocol::ui::HelixServerTaskEvent,
+    ) -> Response {
         if !self.initialized {
             return Response::err(
                 id,
                 RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
             );
         }
-        let event: helix_js::ServerTaskEvent = match serde_json::from_value(event) {
-            Ok(event) => event,
-            Err(error) => {
-                return Response::err(
-                    id,
-                    RpcError::new(
-                        ErrorCode::InvalidParams,
-                        format!("invalid server task event: {error}"),
-                    ),
-                )
-            }
-        };
+        let event: helix_js::ServerTaskEvent = event;
         if let Err(error) = helix_js::server_tasks::deliver_event_in(self.host.state(), event) {
             return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
         }

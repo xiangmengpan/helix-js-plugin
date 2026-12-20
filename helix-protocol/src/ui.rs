@@ -526,3 +526,17 @@ mod servers_snapshot_tests {
         assert_eq!(back, row);
     }
 }
+
+
+/// 后台 server-manager 任务事件（宿主 → 插件；与 `helix.js` 行协议同形）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HelixServerTaskEvent {
+    pub task_id: u64,
+    pub seq: u32,
+    pub name: String,
+    /// "phase" | "progress" | "done" | "error"
+    pub kind: String,
+    pub msg: Option<String>,
+    pub bytes: Option<u64>,
+    pub total: Option<u64>,
+}

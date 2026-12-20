@@ -732,20 +732,7 @@ pub struct ServerTaskItem {
 }
 
 /// 后台任务事件(term → JS;helix.server.task 回调收到单对象 {task_id, seq, name, kind, msg, bytes, total})
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ServerTaskEvent {
-    /// JS 分配的 taskId(见 JS API)
-    pub task_id: u64,
-    /// 同一批次内从 0 递增
-    pub seq: u32,
-    /// 任务名(配方名)
-    pub name: String,
-    /// "phase" | "progress" | "done" | "error"
-    pub kind: String,
-    pub msg: Option<String>,
-    pub bytes: Option<u64>,
-    pub total: Option<u64>,
-}
+pub use helix_protocol::ui::HelixServerTaskEvent as ServerTaskEvent;
 
 /// 文件系统 watcher 变更条目（JS 回调收到 [{kind, path}] 数组）
 #[derive(Debug, Clone)]

@@ -150,6 +150,57 @@
       ],
       "description": "Any frame decoded from the wire: request/response direction is determined by context."
     },
+    "HelixServerTaskEvent": {
+      "description": "后台 server-manager 任务事件（宿主 → 插件；与 `helix.js` 行协议同形）。",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "\"phase\" | \"progress\" | \"done\" | \"error\"",
+          "type": "string"
+        },
+        "msg": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "task_id": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "seq",
+        "task_id"
+      ],
+      "type": "object"
+    },
     "HelixServersSnapshot": {
       "description": "server-manager 工具行快照（宿主 → 插件契约类型；`arsenal` 等前端消费）。",
       "properties": {
@@ -627,7 +678,9 @@
         {
           "description": "Forward one background server-manager task event into the worker.",
           "properties": {
-            "event": true,
+            "event": {
+              "$ref": "#/definitions/HelixServerTaskEvent"
+            },
             "method": {
               "enum": [
                 "server_task_event"
@@ -1090,7 +1143,9 @@
         {
           "description": "Forward one background server-manager task event into the worker.",
           "properties": {
-            "event": true,
+            "event": {
+              "$ref": "#/definitions/HelixServerTaskEvent"
+            },
             "method": {
               "enum": [
                 "server_task_event"
