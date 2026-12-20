@@ -1,9 +1,12 @@
 //! 受管根布局、归属记录与边界采集（PATH 扫描、二进制探测、版本探测）。
 //! 所有路径由参数传入；不读环境变量。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 use anyhow::{anyhow, Context as _, Result};
 
@@ -134,6 +137,41 @@ pub fn collect_env_for_names(
     collect_env_filtered(managed_root, path_env, platform, Some(wanted))
 }
 
+thread_local! {
+    /// PATH 目录条目名缓存（与旧 DIR_CACHE 同语义；每线程独立，避免全局锁与慢挂载重复 read_dir）。
+    static PATH_DIR_CACHE: RefCell<HashMap<PathBuf, Arc<HashSet<String>>>> =
+        RefCell::new(HashMap::new());
+    /// 版本探测缓存：(path → (mtime, version))；mtime 变化自动失效。
+    static VERSION_CACHE: RefCell<HashMap<PathBuf, (Option<SystemTime>, Option<String>)>> =
+        RefCell::new(HashMap::new());
+}
+
+fn dir_names_cached(dir: &Path) -> Arc<HashSet<String>> {
+    if let Some(names) = PATH_DIR_CACHE.with(|cache| {
+        cache
+            .try_borrow()
+            .ok()
+            .and_then(|cache| cache.get(dir).cloned())
+    }) {
+        return names;
+    }
+    let mut names = HashSet::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if let Some(name) = e.file_name().to_str() {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    let names = Arc::new(names);
+    PATH_DIR_CACHE.with(|cache| {
+        if let Ok(mut cache) = cache.try_borrow_mut() {
+            cache.insert(dir.to_path_buf(), Arc::clone(&names));
+        }
+    });
+    names
+}
+
 fn collect_env_filtered(
     managed_root: &Path,
     path_env: Option<&OsStr>,
@@ -157,21 +195,26 @@ fn collect_env_filtered(
                 continue;
             }
             dirs.push(dir.clone());
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for e in entries.flatten() {
-                let Some(name) = e.file_name().to_str().map(str::to_string) else {
-                    continue;
-                };
-                if wanted.is_some_and(|wanted| !wanted.contains(&name)) {
-                    continue;
+            let names = dir_names_cached(&dir);
+            match wanted {
+                Some(wanted) => {
+                    for name in wanted {
+                        if names.contains(name) {
+                            let path = dir.join(name);
+                            if path.is_file() {
+                                path_bins.entry(name.clone()).or_insert(path);
+                            }
+                        }
+                    }
                 }
-                let path = e.path();
-                if !path.is_file() {
-                    continue;
+                None => {
+                    for name in names.iter() {
+                        let path = dir.join(name);
+                        if path.is_file() {
+                            path_bins.entry(name.clone()).or_insert(path);
+                        }
+                    }
                 }
-                path_bins.entry(name).or_insert(path);
             }
         }
     }
@@ -185,8 +228,32 @@ fn collect_env_filtered(
     }
 }
 
-/// 运行 `<bin> --version` 探测版本串（2 秒超时）；边界函数，测试可注入结果而不调用。
+/// 运行 `<bin> --version` 探测版本串（硬性 2 秒总时限，含输出读取；按 path+mtime 缓存）。
 pub fn probe_version(bin: &Path) -> Option<String> {
+    let mtime = std::fs::metadata(bin).ok().and_then(|m| m.modified().ok());
+    if let Some(version) = VERSION_CACHE.with(|cache| {
+        cache
+            .try_borrow()
+            .ok()
+            .and_then(|cache| {
+                cache.get(bin).and_then(|(cached_mtime, version)| {
+                    (*cached_mtime == mtime).then(|| version.clone())
+                })
+            })
+    }) {
+        return version;
+    }
+    let probe = probe_version_uncached(bin);
+    VERSION_CACHE.with(|cache| {
+        if let Ok(mut cache) = cache.try_borrow_mut() {
+            cache.insert(bin.to_path_buf(), (mtime, probe.clone()));
+        }
+    });
+    probe
+}
+
+fn probe_version_uncached(bin: &Path) -> Option<String> {
+    use std::io::Read as _;
     const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
     let mut child = std::process::Command::new(bin)
         .arg("--version")
@@ -194,11 +261,32 @@ pub fn probe_version(bin: &Path) -> Option<String> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .ok()?;
-    let started = std::time::Instant::now();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (tx, rx) = std::sync::mpsc::channel::<(u8, Vec<u8>)>();
+    if let Some(mut pipe) = stdout {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            let _ = tx.send((0, buf));
+        });
+    }
+    if let Some(mut pipe) = stderr {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            let _ = tx.send((1, buf));
+        });
+    }
+    drop(tx);
+
+    let deadline = std::time::Instant::now() + TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() <= TIMEOUT => {
+            Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Ok(None) => {
@@ -209,10 +297,24 @@ pub fn probe_version(bin: &Path) -> Option<String> {
             Err(_) => return None,
         }
     }
-    let out = child.wait_with_output().ok()?;
-    let s = String::from_utf8_lossy(&out.stdout);
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut want_readers = 2;
+    while want_readers > 0 {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        match rx.recv_timeout(remaining) {
+            Ok((0, buf)) => { out = buf; want_readers -= 1; }
+            Ok((_, buf)) => { err = buf; want_readers -= 1; }
+            Err(_) => return None,
+        }
+    }
+    let s = String::from_utf8_lossy(&out);
     let s = if s.trim().is_empty() {
-        String::from_utf8_lossy(&out.stderr).to_string()
+        String::from_utf8_lossy(&err).to_string()
     } else {
         s.to_string()
     };
@@ -305,4 +407,45 @@ mod tests {
         assert!(env.path_bins.contains_key("wanted"));
         assert!(!env.path_bins.contains_key("unrelated"));
     }
+    #[cfg(unix)]
+    #[test]
+    fn probe_version_is_cached_by_path_and_mtime() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let count = dir.path().join("count.txt");
+        let script = dir.path().join("tool");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho run >> {}\necho tool 1.0.0\n", count.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(probe_version(&script).as_deref(), Some("tool 1.0.0"));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(probe_version(&script).as_deref(), Some("tool 1.0.0"));
+        let runs = std::fs::read_to_string(&count).unwrap().lines().count();
+        assert_eq!(runs, 1, "同一 path+mtime 只应 spawn 一次 --version");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_version_deadline_holds_when_descendant_keeps_pipes_open() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("hang");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n(sleep 6) &\necho hang 1.0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        let _ = probe_version(&script);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "探测被后代进程持管道拖死后超时失效: {:?}",
+            started.elapsed()
+        );
+    }
+
 }

@@ -259,14 +259,9 @@ impl Drop for ServerService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .send(Command::Shutdown);
-        if let Some(join) = self
-            .join
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            let _ = join.join();
-        }
+        // 不 join actor：若 actor 正在下载/安装，UI 线程/退出流程不应被它阻塞。
+        // Shutdown 已入队，actor 处理完当前命令后会自行退出。
+        let _ = self.join.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 
