@@ -305,7 +305,7 @@ helix.statusline_segment("dap", ctx);   // → 段函数结果，原样当段用
 
 `helix.open_terminal`(原生 pty 面板,可 `embed` 进 PluginPanel)/`term_write/feed/show/kill/list/close/resize/clear/save`;布局:`buffer_open`(开新叶)/`pane.close`/`pane.zoom`/`pane.unzoom`/`pane.resize`/`layout.*`/`pane.focus`/`layout.get`/`layout.restore`;窗口管理走 compositor 层的**zellij 式平级模式**(`C-g` Locked / `C-w` Pane;Pane 内 `r` resize、`y` scroll、`v` 垂直切分;旧 `C-n`/`C-y` 已删，`C-h` 仅兼容进/出 Pane；`C-w` 与上游 Window 前缀一致，`C-p` 保留为兼容别名，`space w` 仍打开旧 keymap Window 菜单),模式与键位表对插件可见:`helix.pane_mode.current()/keymap()` + `pane-mode-change` 事件;`helix.pane.list()` 给出统一 pane 清单(含浮窗)。`open_panel({side:"left"/"right", rail:true})` 注册**侧栏 rail**(贴边全高、不被窗口分割;`layout.get` 叶子带 `rail` 标记)。**filetree 用的是普通分屏面板(不是 rail)** —— 它要靠 `:filetree-open` 同时挂两个(rail 全局只能有一条)。
 
-- 优点:原生 pty(引擎为 `alacritty_terminal`:真实 reflow、鼠标上报、括号粘贴、CJK/组合字符);四种显示模式;滚动缓冲;zellij 式平级模式 + 多浮窗;layout_fix;布局可还原。
+- 优点:原生 pty(引擎为 `alacritty_terminal`:真实 reflow、鼠标上报、括号粘贴、CJK/组合字符);普通布局叶子(无独立显示模式);滚动缓冲;zellij 式平级模式 + 多浮窗;layout_fix;布局可还原。
 - 局限:OSC 4/10/11 查颜色与 OSC52 **读**剪贴板未接;PTY 仅 Unix。堆叠组**已**进 `layout.get()`(重启可还原)。
 
 → 详细见 §4.13
@@ -1389,7 +1389,7 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 #### 5. 什么时候**读**到新值,取决于插件自己
 
 - **每次现取**(`helix.get_config` 写在 render / 命令回调里):`:config-reload` 后**立即生效**。
-  现状:which-key、statusline、dashboard、picker、terminal(每次开终端时取)。
+  现状:which-key、statusline、dashboard、picker。
 - **加载时缓存一份**(模块顶层 `const CFG = helix.get_config(...)`):改完配置要 `:plugin-reload`
   脚本才会重取。现状:filetree(以及示例 `examples/tabbar`)。
 - 特例:`icons` 走 `helix.setup({ icons: { theme, glyph_set } })`，核心直接应用，`:config-reload` 后生效；
@@ -1584,7 +1584,7 @@ helix.set_option("soft-wrap.enable", true);  // 嵌套字段用 .
 | `pane-content-change` | pane 的内容被替换 | `(doc, ev)`，字段同上 |
 | `pane-mode-change` | 平级 pane 模式切换（Pane / Locked，含 `C-w r` / `C-w y` 子前缀标题） | `(mode, payload)`，`payload.mode` 同第一个参数 |
 | `layout-change` | 布局变更后(分屏/关闭/浮窗/堆叠/raise/pin/embed;唯一汇聚点是 `Compositor::sync_layout_cache`) | `(kind, doc)`,`kind` 缺省时为 **`null`**(形状**恒定**,见文末) |
-| `workspace-change` | user/debug 工作区切换（创建/切换/销毁调试工作区） | `{ active: "user" \| "debug", debug_exists: boolean }` |
+| `workspace-change` | 旧事件名（保留但核心不再触发调试工作区切换；当前没有 debug 工作区） | `{ active: "user" \| "debug", debug_exists: boolean }` |
 | `startup` | 初始文件处理之后(启动完成) | `(doc, payload)`,见下方「startup 的 payload」 |
 
 ##### `cwd-change`：别在加载时缓存 cwd
@@ -2887,8 +2887,9 @@ helix.term_show(term, true);         // 切回
 
 - 核心命令 `:term [--side left|right|bottom] [--size N] [--at root|active|<group-id>] [cmd...]`：打开原生终端。
   `--side` 默认 `bottom`，`--size` 默认 `15`（字符格数，最终比例夹在 10%~90%），`--at` 默认在当前窗口切（`active`）。
-  `--at root` 在整窗边缘切一刀（跨满整宽/整高），等价于旧 terminal 插件的 `hterm-root`（底边整宽）与 `vterm-root`（右侧整高）；
+  `--at root` 在整窗边缘切一刀（跨满整宽/整高）；配合默认 `--side bottom` 等价于旧 terminal 插件的 `hterm-root`（底边整宽），配合 `--side right` 等价于旧 `vterm-root`（右侧整高；旧默认宽度为 40，需要时传 `--size 40`）；
   `--at <group-id>` 在指定布局组上切（数字组 id 来自 `layout.get`）。
+  若已有普通终端 pane（`TerminalHost`），后续 `:term` 会加入该 pane 并切换为当前显示，`--side`/`--size`/`--at` 仅在新建终端 pane 时生效；DAP 的固定终端槽位独立保留。
   选项只在第一个命令词之前解析；从命令首词开始的其余内容原样拼成 shell 命令行（不再解析 `--*`，引号也保留），例如
   `:term --side right --size 30 bash -lc 'echo --side right'`、`:term --side bottom --size 8 --at root htop`。
   无命令时使用 `$SHELL`（Unix，回退 `sh`）。
@@ -2999,8 +3000,8 @@ helix.pane.minimize(g.id, true); // 整组折成底部一条横条，兄弟占�
 - 键盘：Pane 模式里 `d`/`v` 切**当前窗口**（水平/垂直），`D`/`R` 在**整个区域**上切（新窗贴底边/右边）。
 - 内容：`b` 把当前 buffer 放进活动 pane，`c` 打开隐藏内容菜单，`x` 关闭 pane（buffer 只关
   View，持久终端/面板隐藏），`X` 销毁非 buffer 内容（buffer 拒绝并提示 `:bc`）。
-  核心不硬编码 `g`/`t`；filetree/terminal 插件通过 `helix.content.register_provider`
-  声明默认键和 `space p` 菜单项，未加载时对应键不存在。
+  核心不硬编码 `g`/`t`；filetree 等插件通过 `helix.content.register_provider`
+  声明默认键和 `space p` 菜单项，未加载时对应键不存在（核心终端由 `:term` 打开）。
 - 核心命令 `:term [--side left|right|bottom] [--size N] [--at root|active|<group-id>] [cmd...]` 打开终端（默认底部 15 格）；`C-w T` 在整窗底边开一个整宽终端（等价 `--side bottom --size 15 --at root`）。
 - 组 zoom：`helix.pane.zoom(组 id)` 把整组放大到全区（组内仍按原分割铺开），
   `pane.unzoom()` 还原；Pane 模式 `f` 在组 zoom 时同样是"再按一次取消"。
@@ -3033,7 +3034,7 @@ helix.pane.minimize(g.id, true); // 整组折成底部一条横条，兄弟占�
 ##### 布局序列化
 
 ```js
-const layout = helix.layout.get();  // { tree, active, zoomed, minimized, floats, leafs, dock?, workspace } | null
+const layout = helix.layout.get();  // { tree, active, zoomed, minimized, floats, stacks, leafs, dock? } | null
 helix.layout.restore(layout);       // 真重建:按 dump 重塑布局树 + 浮窗槽位
 ```
 
@@ -3827,8 +3828,8 @@ helix.pane.move_into(id, {at?, dir?, size?})     // 事后修形:把 pane/整组
                                                  // at: "root"(缺省)/"active"/组 id;dir: bottom(缺省)/top/left/right
                                                  // size: **绝对单元格数**(缺省 10);拒绝搬 rail/dock/根组
 helix.pane.focus_panel(id)                      // **面板实例 id**(open_panel 的返回值)
-                                                 // 面板在 inactive 的 debug 工作区时，自动切过去再聚焦
-helix.layout.get()                              // {tree, active, zoomed, workspace: "user"|"debug"} | null
+                                                 // 按面板 id 聚焦其布局叶子
+helix.layout.get()                              // {tree, active, zoomed, minimized, floats, stacks, leafs, dock?} | null
 helix.layout.restore(layoutObj)                 // 仅写缓存
 // ── 文档/构建期常见但此前漏记的(本次对账补上)──
 helix.viewport()                                // [宽, 高] 列数/行数(居中/铺满用)
@@ -4104,7 +4105,7 @@ onKey 返回值:"close" | "handled" | "ignore"
 render 返回值:数组(string|{text,style})或 el 组件树;签名 render(focus, {width, height})
 组件树节点:text|row|col|box|scroll|button|input（见 §4.8）
 picker 行:数组 [c1, c2, ...] 或 { cells: [...], payload: [...] };preview/action 收到 payload 数组（见 §4.10）
-终端模式:dock | fullscreen | floating | minimized
+终端:普通布局叶子（无 dock | fullscreen | floating | minimized 显示模式）
 面板方向:right | left | bottom
 split 方向:right | left | top | bottom
 事件:save | mode-change | cwd-change | buffer-open | buffer-close | doc-change | theme-change | lsp-diagnostics | cursor-move | selection-change | term-* | component-event
