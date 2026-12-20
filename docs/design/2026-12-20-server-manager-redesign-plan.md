@@ -146,11 +146,11 @@ helix-term
 
 - [x] `ServerService` 由 `Application` 持有：`snapshot() -> Arc<StateSnapshot>`、`plan(op) -> Plan`、`apply(plan, opts)` 提交给后台 actor、`subscribe/revision`；所有写操作串行，主线程只收发消息。
 - [ ] 启动时采集一次 `EnvSnapshot`（PATH 目录一次 `read_dir`，版本探测排队异步，带 TTL）；探测结果到达后 bump revision 并通知 UI/health 刷新。
-- [ ] 删除 `attach.rs` 对 `Configuration` 的原地叠加；改为 loader 在合并配置时调用 `resolve` 投影（启动、`:config-reload`、`hx --health` 共用同一函数）。安装/卸载/停用后触发异步重算 + 事件，由现有 LSP/DAP 生命周期按新投影增删。
+- [x] 删除 `attach.rs` 对 `Configuration` 的原地叠加；改为 loader 在合并配置时调用 `resolve` 投影（启动、`:config-reload`、`hx --health` 共用同一函数）。安装/卸载/停用后触发异步重算 + 事件，由现有 LSP/DAP 生命周期按新投影增删。
 - [ ] `commands/typed/server_ops/*` 与 `commands/server_tasks.rs` 全部改为调用 `ServerService`（`server_tasks` 的队列改为向 service 的 actor 提交请求并回传同一 `ServerTaskEvent` 形状，不保留 `op_lock`）。
 - [x] `health.rs` / `lint.rs` 改读 `EffectiveTools`；health 缺失提示仍保留「可经 server manager 安装」一行。
 - [ ] 集成测试注入机制：`ServerService::for_test(managed_root, path_dirs)` 供测试 harness 在构造 `Application` 时传入；需要走 `hx` 子进程的用例改用测试专用配置路径参数，不再依赖进程级 `SM_*`；把 `helix-term/tests/test/server_manager.rs` 的夹具迁到该机制。
-- [ ] 删除停止规则：现有语言悬接/重载测试（`server_manager` 模块内 `attach::tests`、`helix-term/tests/test/server_manager.rs` 中挂接相关用例）未全绿前不得删除 `attach.rs`。
+- [x] 删除停止规则：现有语言悬接/重载测试（`server_manager` 模块内 `attach::tests`、`helix-term/tests/test/server_manager.rs` 中挂接相关用例）未全绿前不得删除 `attach.rs`。
 
 **验证：**
 - 集成测试：reload 后解析结果与来源一致；安装本地夹具后当前会话立即看到可用工具，卸载后对应 client 被关闭；`--health` 输出含路径与来源（managed/local 配方名）。
@@ -161,7 +161,7 @@ helix-term
 **文件：** `helix-term/src/commands/server.rs`、`helix-term/src/commands/server/`、`helix-protocol/src/ui.rs` 与 `helix-protocol/src/lib.rs`（`HelixServersSnapshot`、`HostCall` 变体与 schema）、`helix-term/src/plugin_protocol.rs`（请求解析与回传适配）、`helix-js`（删除 `server_rows.rs` 与 `helix.server.*`，桥接新快照）、`helix-js/src/tests/events_lsp.rs`、`helix-js/src/tests/plugin.rs`、`plugins/arsenal/`（`plugin.json`、`plugin.js`、`lib/model.js`、`tests/arsenal.test.js`）、`xtask/src/mason_registry.rs`。
 
 - [ ] 命令收敛为 `helix-term/src/commands/server.rs` 分发 + `commands/server/` 子模块：`list`、`search <kw>`、`status`、`plan <op>`、`install/update/remove/unmanage`、`sync`；安装类命令打印计划摘要并要求确认（脚本/无头可用显式 `--yes`）。
-- [ ] 快照类型定在 `helix-protocol`：`HelixServersSnapshot`（含 availability、version、source、blocked reason、requires/missing_requires、upgradable、needs_version）并用 `schemars` 生成 schema；进度以带 `request_id` 的事件推送；同步更新 `helix-protocol/src/lib.rs` 的 `HostCall::ServerRowsResult` / `ServerTaskEvent` 与 `helix-term/src/plugin_protocol.rs` 的请求解析和回传。
+- [x] 快照类型定在 `helix-protocol`：`HelixServersSnapshot`（含 availability、version、source、blocked reason、requires/missing_requires、upgradable、needs_version）并用 `schemars` 生成 schema；进度以带 `request_id` 的事件推送；同步更新 `helix-protocol/src/lib.rs` 的 `HostCall::ServerRowsResult` / `ServerTaskEvent` 与 `helix-term/src/plugin_protocol.rs` 的请求解析和回传。
 - [ ] `arsenal` 迁移到 `plugins/arsenal/` 下的新快照与命令，删除旧 `helix.server.*`、`UiRequest::ServerOp` 与 `helix-js/src/server_rows.rs`；同步更新 `helix-js/src/tests/events_lsp.rs` 与 `helix-js/src/tests/plugin.rs` 对旧 API 的断言。
 - [x] 删除 `:server panel` 命令、`runtime/server-manager-mason.toml`、`:server registry update/check/status/clear`；Mason 转换逻辑迁入 `helix-servers/src/mason.rs`（从 `helix-term/src/server_manager/mason.rs` 搬移，不重写第二份），`xtask mason-registry --input <registry.json|zip> --out <recipes.toml>` 只做参数解析与文件读写。
 - [x] 删除 `helix-term/src/server_manager/` 全部旧模块与 `config.toml [server-manager]` legacy 读取；阶段结束前删除所有 `SM_*` 环境变量读取（含测试夹具），生产路径零读取。
