@@ -32,6 +32,9 @@ pub struct ServiceConfig {
     /// 是否探测受管 bin 的 `--version`（后台 actor 内执行）。
     pub probe_versions: bool,
     pub proxy: Option<String>,
+    /// 仅测试：apply 前模拟慢下载（毫秒），用于验证读方不被阻塞。
+    #[cfg(test)]
+    pub apply_delay_ms: u64,
 }
 
 struct Shared {
@@ -136,6 +139,8 @@ impl ServerService {
             config_file: None,
             probe_versions: false,
             proxy: None,
+            #[cfg(test)]
+            apply_delay_ms: 0,
         })
     }
 
@@ -347,6 +352,10 @@ fn actor_loop(config: ServiceConfig, shared: Arc<Mutex<Shared>>, rx: Receiver<Co
                 let _ = reply.send(result);
             }
             Command::Apply(plan, opts, mut progress, reply) => {
+                #[cfg(test)]
+                if config.apply_delay_ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(config.apply_delay_ms));
+                }
                 let http = UreqHttp::new(config.proxy.clone());
                 let result = executor::apply(
                     &plan,
@@ -464,6 +473,8 @@ mod tests {
             config_file: None,
             probe_versions: false,
             proxy: None,
+            #[cfg(test)]
+            apply_delay_ms: 0,
         })
         .unwrap();
         assert!(matches!(
@@ -532,6 +543,8 @@ mod tests {
             config_file: None,
             probe_versions: false,
             proxy: None,
+            #[cfg(test)]
+            apply_delay_ms: 0,
         })
         .unwrap();
         let plan = svc.plan_install("u", None, ApplyOptions::default()).unwrap();
@@ -540,4 +553,48 @@ mod tests {
         assert!(format!("{err:#}").contains("sha256") || format!("{err:#}").contains("未校验"));
         assert!(!root.exists());
     }
+    #[test]
+    fn reads_do_not_block_during_apply() {
+        let (_dir, root, recipes, _sha) = fixture();
+        let svc = ServerService::new(ServiceConfig {
+            managed_root: root.clone(),
+            path_env: None,
+            recipes_file: Some(recipes),
+            config_file: None,
+            probe_versions: false,
+            proxy: None,
+            apply_delay_ms: 300,
+        })
+        .unwrap();
+        let plan = svc.plan_install("demo", None, ApplyOptions::default()).unwrap();
+        let svc2 = Arc::clone(&svc);
+        let (tx, rx) = mpsc::channel::<bool>();
+        let worker = std::thread::spawn(move || {
+            let _ = tx.send(svc2.apply(&plan, ApplyOptions::default(), |_, _| {}).is_ok());
+        });
+        let start = std::time::Instant::now();
+        let mut max_latency = std::time::Duration::ZERO;
+        loop {
+            let t0 = std::time::Instant::now();
+            let _ = svc.effective();
+            let _ = svc.snapshot();
+            let latency = t0.elapsed();
+            if latency > max_latency {
+                max_latency = latency;
+            }
+            if rx.try_recv().is_ok() {
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        worker.join().unwrap();
+        assert!(start.elapsed() >= std::time::Duration::from_millis(250));
+        assert!(
+            max_latency < std::time::Duration::from_millis(100),
+            "reads blocked during apply: {max_latency:?}"
+        );
+        assert!(svc.revision() >= 2);
+    }
+
 }
