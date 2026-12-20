@@ -55,9 +55,11 @@ pub(crate) static MIRROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 /// 尾写后释放）。持锁含下载(分钟级)：后台任务进行中，主线程同步 :server 写命令会
 /// 阻塞到其结束——锁只防坏不防等(文档已注明)。
 /// 单一层级：锁内代码不会再触发 submit/run_batch/同步写(无重入路径)。
+#[allow(dead_code)]
 pub(crate) static OP_LOCK: Mutex<()> = Mutex::new(());
 
 /// 取写锁（跨模块：commands/typed.rs、commands/server_tasks.rs 共用）
+#[allow(dead_code)]
 pub(crate) fn op_lock() -> std::sync::MutexGuard<'static, ()> {
     OP_LOCK
         .lock()
@@ -204,6 +206,7 @@ fn download_agent() -> ureq::Agent {
 /// 读取 URL 到内存（小文件：Mason registry 约 75KB / JSON 553KB）。
 ///
 /// 与 `download_to` 共用代理；调用方给总超时（registry 用 30s，避免主线程卡几分钟）。
+#[allow(dead_code)]
 pub(crate) fn fetch_bytes(url: &str, timeout: std::time::Duration) -> Result<Vec<u8>> {
     if let Some(path) = url.strip_prefix("file://") {
         return std::fs::read(path).with_context(|| format!("read {path}"));

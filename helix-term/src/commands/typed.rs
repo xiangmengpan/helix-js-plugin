@@ -7000,7 +7000,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "server",
         aliases: &[],
-        doc: "Manage LSP/DAP/linter/formatter servers (list|search|install|update|remove|status|registry); sources from server-manager-recipes.toml.",
+        doc: "Manage LSP/DAP/linter/formatter servers (list|search|install|update|remove|status|sync|plan); sources from server-manager-recipes.toml.",
         fun: server,
         completer: CommandCompleter::none(),
         // 0 个位置参数 = 打开市场窗（`:server` / `:server panel` / `:server ui`）
@@ -8216,139 +8216,17 @@ fn server(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyho
     let Some(sub) = args.first() else {
         return server_ui(cx);
     };
-    if sub == "panel" || sub == "ui" {
-        return server_ui(cx);
-    }
-    if sub == "registry" {
-        return server_ops::registry_async(cx, args.get(1), args.get(2));
-    }
     server_op(cx.editor, sub, args.get(1), args.get(2))
 }
 
-/// `:server`（无参）/ `:server panel` / `:server ui`：打开市场窗。
-///
-/// 优先用 **arsenal 插件**（图形窗：分类页签、搜索、批量、信息、版本输入）；
-/// 插件没加载（`init.js` 没 load）时回退到核心的原生 picker，保证能力不丢。
+/// `:server`（无参）：打开 arsenal 市场窗；插件未加载时给出明确错误。
 fn server_ui(cx: &mut compositor::Context) -> anyhow::Result<()> {
-    match run_plugin_command(cx, "arsenal", &[]) {
-        Ok(true) => Ok(()),
-        Ok(false) => server_panel(cx), // 没装 arsenal：回退原生 picker
-        Err(e) => {
-            cx.editor
-                .set_error(format!("arsenal: {e:#}（回退原生面板）"));
-            server_panel(cx)
-        }
+    match run_plugin_command(cx, "arsenal", &[])? {
+        true => Ok(()),
+        false => Err(anyhow!(
+            "arsenal 插件未加载；先加载 arsenal 或使用 :server list"
+        )),
     }
-}
-
-/// `:server panel`:原生 picker 面板——列表/过滤(输入即搜)/状态列;
-/// Enter = 未装则 install,已装则 update。移除用 `:server remove <name>`。
-fn server_panel(cx: &mut compositor::Context) -> anyhow::Result<()> {
-    use server_manager::registry;
-
-    let specs: Vec<registry::Spec> = registry::all();
-    if specs.is_empty() {
-        cx.editor.set_status("server registry is empty");
-        return Ok(());
-    }
-    let fut = async move {
-        let call: job::Callback =
-            Callback::EditorCompositor(Box::new(move |_editor, compositor, mut _js| {
-                let columns = [
-                    ui::PickerColumn::new("server", |s: &registry::Spec, _| s.name.as_str().into()),
-                    ui::PickerColumn::new("kind", |s: &registry::Spec, _| {
-                        match s.kind {
-                            registry::Kind::Lsp => "lsp",
-                            registry::Kind::Dap => "dap",
-                            registry::Kind::Linter => "linter",
-                            registry::Kind::Formatter => "formatter",
-                        }
-                        .into()
-                    }),
-                    ui::PickerColumn::new("langs", |s: &registry::Spec, _| {
-                        s.languages.join(",").into()
-                    }),
-                    ui::PickerColumn::new("status", |s: &registry::Spec, _| {
-                        let t: String = match server_manager::availability(&s.name) {
-                            server_manager::Availability::Managed => s
-                                .version_detected()
-                                .map(|v| format!("installed {v}"))
-                                .unwrap_or_else(|| "installed".to_string()),
-                            server_manager::Availability::Local(p) => {
-                                server_manager::detect_version(&p)
-                                    .map(|v| format!("本机 {v}"))
-                                    .unwrap_or_else(|| "本机".to_string())
-                            }
-                            server_manager::Availability::Missing if s.is_installable() => {
-                                "ready".to_string()
-                            }
-                            server_manager::Availability::Missing => "no source".to_string(),
-                        };
-                        t.into()
-                    }),
-                ];
-                let picker = ui::Picker::new(columns, 0, specs, (), move |cx, spec, _action| {
-                    match server_manager::availability(&spec.name) {
-                        server_manager::Availability::Managed => {}
-                        server_manager::Availability::Local(p) => {
-                            cx.editor.set_status(format!(
-                                "server '{}' 本地已可用({}),无需安装;卸载不受 server manager 管",
-                                spec.name,
-                                p.display()
-                            ));
-                            return;
-                        }
-                        server_manager::Availability::Missing => {}
-                    }
-                    if !spec.is_installable() {
-                        cx.editor.set_error(format!(
-                            "server '{}': 下载源未配置;配 [server-manager.registry.{}] url/version",
-                            spec.name, spec.name
-                        ));
-                        return;
-                    }
-                    let version = spec.version.clone().unwrap_or_default();
-                    if version.is_empty() {
-                        cx.editor.set_error(format!(
-                            "server '{}': 配方未给固定 version;在 config 的 registry 段加 version",
-                            spec.name
-                        ));
-                        return;
-                    }
-                    let already = matches!(
-                        server_manager::availability(&spec.name),
-                        server_manager::Availability::Managed
-                    );
-                    // 写互斥:picker Enter 直调 install/update + rewrite,与后台 worker/
-                    // :server 同步写流不交错(整 op 持锁,见 server_manager::OP_LOCK)
-                    let _op = server_manager::op_lock();
-                    let result = if already {
-                        server_manager::update(&spec.name, &version)
-                    } else {
-                        server_manager::install(&spec.name, &version)
-                    };
-                    match result {
-                        Ok(()) => {
-                            let verb = if already { "updated" } else { "installed" };
-                            server_manager::attach::mark_dirty();
-                            cx.editor.set_status(format!(
-                                "{verb} '{}' {version} -> {}",
-                                spec.name,
-                                spec.bin_path().display()
-                            ));
-                        }
-                        Err(e) => cx
-                            .editor
-                            .set_error(format!("server '{}': {e:#}", spec.name)),
-                    }
-                })
-                .with_title("servers");
-                compositor.push(Box::new(overlaid(picker)));
-            }));
-        Ok::<_, anyhow::Error>(call)
-    };
-    cx.jobs.callback(fut);
-    Ok(())
 }
 
 mod server_ops;

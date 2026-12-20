@@ -216,41 +216,12 @@ pub(crate) fn curated_specs() -> Vec<Spec> {
     CURATED.clone()
 }
 
-/// 运行时注册表：curated + 编译期 Mason 快照（只补空缺/占位）。
-///
-/// 快照由 `:server registry update` 的同一转换器生成，见
-/// `runtime/server-manager-mason.toml`；用户数据目录的更新层仍在其后覆盖。
 pub(crate) fn builtin_specs() -> Vec<Spec> {
-    builtin_specs_ref().to_vec()
-}
-
-fn builtin_specs_ref() -> &'static [Spec] {
-    static BUILTIN: once_cell::sync::Lazy<Vec<Spec>> = once_cell::sync::Lazy::new(|| {
-        let mut specs =
-            parse_builtin_recipes(BUILTIN_RECIPES_TOML).expect("内置配方 TOML 解析失败");
-        let snapshot = match parse_builtin_recipes(MASON_SNAPSHOT_TOML) {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                log::warn!("Mason 快照解析失败，忽略: {err}");
-                return specs;
-            }
-        };
-        for spec in snapshot {
-            match specs.iter().position(|curated| curated.name == spec.name) {
-                Some(index) if !specs[index].is_installable() => specs[index] = spec,
-                Some(_) => {}
-                None => specs.push(spec),
-            }
-        }
-        specs
-    });
-    &BUILTIN
+    curated_specs()
 }
 
 /// 内置配方嵌入副本
 const BUILTIN_RECIPES_TOML: &str = include_str!("../../../runtime/server-manager-builtin.toml");
-/// 编译期 Mason 快照（维护者用 `write_snapshot` 生成）
-const MASON_SNAPSHOT_TOML: &str = include_str!("../../../runtime/server-manager-mason.toml");
 
 /// 解析内置配方文件:按 `order`(缺省向后)排序,保证 arsenal 行序稳定
 fn parse_builtin_recipes(text: &str) -> Result<Vec<Spec>> {
@@ -337,10 +308,7 @@ pub fn get(name: &str) -> Option<Spec> {
         }
     }
     // 内置列表只解析一次；这里只克隆命中的那一条，不克隆整张表。
-    builtin_specs_ref()
-        .iter()
-        .find(|spec| spec.name == name)
-        .cloned()
+    curated_specs().into_iter().find(|spec| spec.name == name)
 }
 
 /// 解析 `[server-manager.registry.<name>]` 配方表(v1:archive 类)。
