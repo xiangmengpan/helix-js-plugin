@@ -46,7 +46,6 @@ fn config(probe_versions: bool) -> ServiceConfig {
         config_file,
         probe_versions,
         proxy,
-        force_allow_unverified: cfg!(feature = "integration"),
     }
 }
 

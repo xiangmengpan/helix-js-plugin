@@ -335,7 +335,7 @@ async fn server_arsenal_task_install_background_file_source() -> anyhow::Result<
     std::fs::write(
         &cfg,
         format!(
-            "[server-manager]\n\n[server-manager.registry.demo-bin]\nurl = \"file://{}/rel/{{version}}/demo.tar.gz\"\nversion = \"1.0.0\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"demo\"]\n",
+            "[server-manager]\nallow-unverified = true\n\n[server-manager.registry.demo-bin]\nurl = \"file://{}/rel/{{version}}/demo.tar.gz\"\nversion = \"1.0.0\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"demo\"]\n",
             js_path(dir.path()),
             fixture_bin("demo-bin")
         ),
@@ -435,7 +435,7 @@ async fn server_arsenal_contract_runtime_smoke() -> anyhow::Result<()> {
     std::fs::write(
         &cfg,
         format!(
-            "[server-manager]\n\n[server-manager.registry.demo-bin]\nurl = \"file://{}/rel/{{version}}/demo.tar.gz\"\nversion = \"1.0.0\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"demo\"]\ndescription = \"Fake demo tool\"\nhomepage = \"https://example.invalid/demo\"\n",
+            "[server-manager]\nallow-unverified = true\n\n[server-manager.registry.demo-bin]\nurl = \"file://{}/rel/{{version}}/demo.tar.gz\"\nversion = \"1.0.0\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"demo\"]\ndescription = \"Fake demo tool\"\nhomepage = \"https://example.invalid/demo\"\n",
             js_path(dir.path()),
             fixture_bin("demo-bin")
         ),
@@ -588,7 +588,7 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     std::fs::write(
         &cfg,
         format!(
-            "[server-manager]\n\n[server-manager.registry.demo-bin]\nurl = \"file://{}/rel/{{version}}/demo.tar.gz\"\nversion = \"1.0.0\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"demo\"]\ndescription = \"Fake demo tool\"\nhomepage = \"https://example.invalid/demo\"\n",
+            "[server-manager]\nallow-unverified = true\n\n[server-manager.registry.demo-bin]\nurl = \"file://{}/rel/{{version}}/demo.tar.gz\"\nversion = \"1.0.0\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"demo\"]\ndescription = \"Fake demo tool\"\nhomepage = \"https://example.invalid/demo\"\n",
             js_path(dir.path()),
             fixture_bin("demo-bin")
         ),
@@ -789,7 +789,7 @@ async fn server_arsenal_wide_desc_truncated_inside_frame() -> anyhow::Result<()>
     std::fs::write(
         &cfg,
         format!(
-            "[server-manager]\n\n[server-manager.registry.wide-desc-tool]\nurl = \"file://{}/rel/{{version}}/wide.tar.gz\"\nversion = \"9.9\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"cjk\"]\ndescription = \"{desc}\"\n",
+            "[server-manager]\nallow-unverified = true\n\n[server-manager.registry.wide-desc-tool]\nurl = \"file://{}/rel/{{version}}/wide.tar.gz\"\nversion = \"9.9\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"cjk\"]\ndescription = \"{desc}\"\n",
             js_path(dir.path()),
             fixture_bin("wide-tool")
         ),
@@ -851,7 +851,7 @@ async fn server_arsenal_batch_two_installs() -> anyhow::Result<()> {
     std::fs::write(
         &cfg,
         format!(
-            "[server-manager]\n\n[server-manager.registry.demo-bin]\nurl = \"file://{}/rel/{{version}}/demo.tar.gz\"\nversion = \"1.0.0\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"demo\"]\n\n[server-manager.registry.demob]\nurl = \"file://{}/rel/{{version}}/demob.tar.gz\"\nversion = \"1.0.0\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"demo\"]\n",
+            "[server-manager]\nallow-unverified = true\n\n[server-manager.registry.demo-bin]\nurl = \"file://{}/rel/{{version}}/demo.tar.gz\"\nversion = \"1.0.0\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"demo\"]\n\n[server-manager.registry.demob]\nurl = \"file://{}/rel/{{version}}/demob.tar.gz\"\nversion = \"1.0.0\"\nstrip = 1\nbin = \"{}\"\nlanguages = [\"demo\"]\n",
             js_path(dir.path()),
             fixture_bin("demo-bin"),
             js_path(dir.path()),
