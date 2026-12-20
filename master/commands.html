@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "colibri";
             const default_dark_theme = "colibri";
-            window.path_to_searchindex_js = "searchindex-c11a29bc.js";
+            window.path_to_searchindex_js = "searchindex-06b521f0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-949aefb4.js"></script>
@@ -298,6 +298,7 @@
 <tr><td><code>:debug-breakpoint-locations</code></td><td>List breakpoint locations on the current line (adapter must support breakpointLocations).</td></tr>
 <tr><td><code>:debug-source</code></td><td>Open the adapter-provided source for the current frame (DAP <code>source</code>).</td></tr>
 <tr><td><code>:debug-output</code></td><td>Open the read-only debug output buffer.</td></tr>
+<tr><td><code>:debug-layout</code></td><td>Apply a debug layout preset (full/variables/output/assembly/memory/exceptions/none, alias default), or pick one when omitted.</td></tr>
 <tr><td><code>:debug-output-clear</code></td><td>Clear the debug output log.</td></tr>
 <tr><td><code>:debug-breakpoints</code></td><td>List breakpoints in a picker; Enter jumps to the location.</td></tr>
 <tr><td><code>:debug-exception-filters</code></td><td>Toggle exception filters in a picker.</td></tr>
@@ -355,6 +356,7 @@
 <tr><td><code>:pipe-to</code></td><td>Pipe each selection to the shell command, ignoring output.</td></tr>
 <tr><td><code>:run-shell-command</code>, <code>:sh</code>, <code>:!</code></td><td>Run a shell command</td></tr>
 <tr><td><code>:term</code></td><td>Open a native terminal in a bottom split (default shell: $SHELL).</td></tr>
+<tr><td><code>:terminals</code>, <code>:term-list</code>, <code>:term-picker</code></td><td>Pick an open terminal and focus it (Delete/C-x closes).</td></tr>
 <tr><td><code>:term-scroll-up</code></td><td>Scroll the active terminal scrollback up (default 1 line).</td></tr>
 <tr><td><code>:term-scroll-down</code></td><td>Scroll the active terminal scrollback down (default 1 line).</td></tr>
 <tr><td><code>:term-scroll-page-up</code></td><td>Scroll the active terminal scrollback up by one page.</td></tr>
@@ -687,18 +689,18 @@
 <tr><td><code>goto_next_paragraph</code></td><td>Goto next paragraph</td><td>normal: <code>]p</code>, select: <code>]p</code></td></tr>
 <tr><td><code>goto_prev_paragraph</code></td><td>Goto previous paragraph</td><td>normal: <code>[p</code>, select: <code>[p</code></td></tr>
 <tr><td><code>dap_launch</code></td><td>Launch debug target</td><td>normal: <code>&lt;space&gt;Gl</code>, select: <code>&lt;space&gt;Gl</code></td></tr>
-<tr><td><code>dap_start_or_continue</code></td><td>Start or continue debug session</td><td>normal: <code>&lt;F5&gt;</code>, select: <code>&lt;F5&gt;</code></td></tr>
+<tr><td><code>dap_start_or_continue</code></td><td>Start or continue debug session</td><td>normal: <code>&lt;space&gt;Gs</code>, select: <code>&lt;space&gt;Gs</code></td></tr>
 <tr><td><code>dap_restart</code></td><td>Restart debugging session</td><td>normal: <code>&lt;space&gt;Gr</code>, select: <code>&lt;space&gt;Gr</code></td></tr>
-<tr><td><code>dap_toggle_breakpoint</code></td><td>Toggle breakpoint</td><td>normal: <code>&lt;F9&gt;</code>, <code>&lt;space&gt;Gb</code>, select: <code>&lt;F9&gt;</code>, <code>&lt;space&gt;Gb</code></td></tr>
-<tr><td><code>dap_continue</code></td><td>Continue program execution</td><td></td></tr>
+<tr><td><code>dap_toggle_breakpoint</code></td><td>Toggle breakpoint</td><td>normal: <code>&lt;space&gt;Gb</code>, select: <code>&lt;space&gt;Gb</code></td></tr>
+<tr><td><code>dap_continue</code></td><td>Continue program execution</td><td>normal: <code>&lt;space&gt;Gc</code>, select: <code>&lt;space&gt;Gc</code></td></tr>
 <tr><td><code>dap_pause</code></td><td>Pause program execution</td><td>normal: <code>&lt;space&gt;Gp</code>, select: <code>&lt;space&gt;Gp</code></td></tr>
-<tr><td><code>dap_step_in</code></td><td>Step in</td><td>normal: <code>&lt;F11&gt;</code>, select: <code>&lt;F11&gt;</code></td></tr>
-<tr><td><code>dap_step_out</code></td><td>Step out</td><td>normal: <code>&lt;S-F11&gt;</code>, select: <code>&lt;S-F11&gt;</code></td></tr>
-<tr><td><code>dap_step_back</code></td><td>Step back</td><td>normal: <code>&lt;S-F10&gt;</code>, select: <code>&lt;S-F10&gt;</code></td></tr>
+<tr><td><code>dap_step_in</code></td><td>Step in</td><td>normal: <code>&lt;space&gt;Gi</code>, select: <code>&lt;space&gt;Gi</code></td></tr>
+<tr><td><code>dap_step_out</code></td><td>Step out</td><td>normal: <code>&lt;space&gt;Go</code>, select: <code>&lt;space&gt;Go</code></td></tr>
+<tr><td><code>dap_step_back</code></td><td>Step back</td><td>normal: <code>&lt;space&gt;Gu</code>, select: <code>&lt;space&gt;Gu</code></td></tr>
 <tr><td><code>dap_reverse_continue</code></td><td>Reverse continue</td><td></td></tr>
 <tr><td><code>dap_terminate_thread</code></td><td>Terminate a thread</td><td></td></tr>
 <tr><td><code>dap_restart_frame</code></td><td>Restart current stack frame</td><td></td></tr>
-<tr><td><code>dap_next</code></td><td>Step to next</td><td>normal: <code>&lt;F10&gt;</code>, select: <code>&lt;F10&gt;</code></td></tr>
+<tr><td><code>dap_next</code></td><td>Step to next</td><td>normal: <code>&lt;space&gt;Gn</code>, select: <code>&lt;space&gt;Gn</code></td></tr>
 <tr><td><code>dap_variables</code></td><td>List variables</td><td>normal: <code>&lt;space&gt;Gv</code>, select: <code>&lt;space&gt;Gv</code></td></tr>
 <tr><td><code>dap_terminate</code></td><td>End debug session</td><td>normal: <code>&lt;space&gt;GT</code>, select: <code>&lt;space&gt;GT</code></td></tr>
 <tr><td><code>dap_detach</code></td><td>Detach debug session (keep process running)</td><td>normal: <code>&lt;space&gt;GD</code>, select: <code>&lt;space&gt;GD</code></td></tr>
