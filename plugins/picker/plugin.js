@@ -1,11 +1,10 @@
-// picker/plugin.js —— 内置 picker 的默认插件渲染层。
+// picker/plugin.js —— 内置 picker 的统一渲染层（核心原生 picker 的显式 override）。
 //
-// 架构（与 which-key 同一模式）：
-//   核心算 picker 状态（匹配/分页/预览/键位）
-//   → helix.set_picker_render(fn)
-//   → 本插件画整个 picker（圆角浮层/标题/查询行/列表/滚动条/底栏）
-//
-// 核心没有注册渲染器、插件抛错、或卸载后 ⇒ 自动回退 Rust 原生 picker。
+// 架构（与 commandline / statusline / which-key 同一模式）：
+//   核心保留原生 picker 默认渲染作为回退，并算 picker 状态（匹配/分页/预览/键位）
+//   → `[plugins.picker] renderer = "plugin"`（默认）注册 `helix.set_picker_render(fn)`
+//   → 本插件用共享 `plugin.ui.box` 基线画整个 picker（圆角浮层/标题/查询行/列表/滚动条/底栏）
+//   → `renderer = "core"`、卸载、抛错或返回空 ⇒ 自动回退核心原生 picker。
 //
 // 同时合并旧 picker-ui / examples/picker.js 的源定义：
 //   files / buffers / grep / symbols / changes
@@ -295,6 +294,10 @@ function fit_spans(spans, width) {
   return out;
 }
 
+function spans_width(spans) {
+  return (spans || []).reduce((n, s) => n + PLUGIN.textWidth(s.text || ""), 0);
+}
+
 function join_cell_spans(per_cell) {
   const out = [];
   for (let i = 0; i < per_cell.length; i++) {
@@ -302,6 +305,58 @@ function join_cell_spans(per_cell) {
     out.push(...per_cell[i]);
   }
   return out;
+}
+
+function split_at_col(text, col) {
+  const chars = Array.from(String(text ?? ""));
+  let used = 0;
+  let idx = 0;
+  while (idx < chars.length) {
+    const w = PLUGIN.textWidth(chars[idx]);
+    if (used + w > Math.max(0, col)) break;
+    used += w;
+    idx += 1;
+  }
+  return [chars.slice(0, idx).join(""), chars.slice(idx).join("")];
+}
+
+function pad_spans(spans, width, style) {
+  const gap = Math.max(0, width - spans_width(spans));
+  if (gap <= 0) return spans;
+  return spans.concat([{ text: " ".repeat(gap), style }]);
+}
+
+function prompt_spans(prompt, prompt_cursor, list_w) {
+  const prompt_w = Math.max(0, list_w - 3);
+  const view = PLUGIN.textTailFit(prompt, prompt_w);
+  const visible = String(view.text || "");
+  const rel = Math.max(0, Number(prompt_cursor || 0) - (view.offset || 0));
+  const [before, after] = split_at_col(visible, rel);
+  const spans = [
+    { text: " ", style: "ui.virtual" },
+    { text: "> ", style: "ui.virtual" },
+  ];
+  if (before) spans.push({ text: before, style: "ui.text" });
+  spans.push({ text: "▏", style: "ui.selection" });
+  if (after) spans.push({ text: after, style: "ui.text" });
+  return spans;
+}
+
+function list_row_spans(title, cells, selected, content_w) {
+  const content = fit_spans(join_cell_spans(cell_spans(title, cells)), content_w);
+  const marker = selected ? "▸ " : "  ";
+  if (selected) {
+    return [
+      { text: " ", style: "ui.text.focus" },
+      { text: marker, style: "ui.text.focus" },
+      ...content.map((s) => ({ text: s.text, style: "ui.text.focus" })),
+    ];
+  }
+  return [
+    { text: " ", style: "ui.virtual" },
+    { text: marker, style: "ui.virtual" },
+    ...content,
+  ];
 }
 
 function render_picker(ctx) {
@@ -313,82 +368,90 @@ function render_picker(ctx) {
   const total = Number(ctx && ctx.total) || 0;
   const cursor = Number(ctx && ctx.cursor) || 0;
   const offset = Number(ctx && ctx.offset) || 0;
-  const list_top = 3;
   const list_h = Math.max(0, h - 5);
+  const inner_w = Math.max(1, w - 2);
   const list_w = Math.max(1, w - 4);
+  const content_w = Math.max(0, inner_w - 4);
   const selected = cursor - offset;
 
-  PLUGIN.draw.rect(0, 0, w, h, {
-    border: "round",
-    title: [{ text: " picker" + (title ? " · " + title : "") + " ", style: "ui.text" }],
-    style: "ui.virtual",
-    fill: "ui.background",
-  });
+  const scroll = matched > list_h && list_h > 0;
+  const max_scroll = Math.max(1, matched - list_h);
+  const thumb = Math.min(list_h - 1, Math.round((offset / max_scroll) * (list_h - 1)));
 
-  // 内容裁到边框内区：查询/列表/滚动条/底栏即使宽度算错也画不到边框上。
-  PLUGIN.draw.push_clip(1, 1, Math.max(1, w - 2), Math.max(1, h - 2));
+  const children = [];
+  children.push(PLUGIN.el("text", prompt_spans(ctx && ctx.query, ctx && ctx.prompt_cursor, list_w)));
+  children.push(PLUGIN.el("text", [{ text: "─".repeat(inner_w), style: "ui.virtual" }]));
 
-  const prompt = String((ctx && ctx.query) || "");
-  const prompt_cursor = Number(ctx && ctx.prompt_cursor) || 0;
-  // 留 2 列给 "> "、1 列给光标；剩下的才给查询文本。
-  const prompt_w = Math.max(0, list_w - 3);
-  const prompt_view = PLUGIN.textTailFit(prompt, prompt_w);
-  PLUGIN.draw.text(2, 1, [
-    { text: "> ", style: "ui.virtual" },
-    { text: prompt_view.text, style: "ui.text" },
-  ], { maxWidth: list_w });
-  const cursor_x = Math.max(
-    2,
-    Math.min(4 + Math.max(0, prompt_cursor - prompt_view.offset), Math.max(2, w - 3)),
-  );
-  PLUGIN.draw.text(cursor_x, 1, "▏", { style: "ui.text.focus", maxWidth: 1 });
-  PLUGIN.draw.hline(1, 2, Math.max(0, w - 2), { style: "ui.virtual" });
-
-  if (rows.length === 0) {
+  const visible_rows = Math.min(rows.length, list_h);
+  if (visible_rows === 0) {
     const msg = ctx && ctx.running ? "loading …" : "no matches";
-    PLUGIN.draw.text(2, list_top, "  " + msg, {
-      style: "ui.virtual",
-      maxWidth: list_w,
-    });
-  }
-
-  for (let i = 0; i < rows.length && i < list_h; i++) {
-    const y = list_top + i;
-    const is_sel = i === selected;
-    if (is_sel) {
-      // 选中行用 ui.text.focus（原生 picker 的 highlight_style）：fill 与所有
-      // span 必须是同一个 scope，否则字形格缺 bg 会回退到 ui.background，高亮被切碎。
-      PLUGIN.draw.fill(1, y, Math.max(1, w - 2), 1, { style: "ui.text.focus" });
+    children.push(
+      PLUGIN.el("text", [
+        { text: " ", style: "ui.virtual" },
+        { text: "  " + msg, style: "ui.virtual" },
+      ]),
+    );
+    for (let i = 1; i < list_h; i++) children.push(PLUGIN.ui.text("", null));
+  } else {
+    for (let i = 0; i < visible_rows; i++) {
+      const is_sel = i === selected;
+      let spans = list_row_spans(title, rows[i], is_sel, content_w);
+      const target = is_sel ? (scroll ? inner_w - 1 : inner_w) : scroll ? inner_w - 1 : 0;
+      if (is_sel) spans = pad_spans(spans, target, "ui.text.focus");
+      else if (target > 0) spans = pad_spans(spans, target, "ui.virtual");
+      if (scroll) {
+        const ch = i === thumb ? "█" : "│";
+        const style = i === thumb ? "ui.text" : "ui.virtual";
+        children.push(
+          PLUGIN.ui.row([PLUGIN.el("text", spans), PLUGIN.el("text", [{ text: ch, style }])], {
+            gap: 0,
+          }),
+        );
+      } else {
+        children.push(PLUGIN.el("text", spans));
+      }
     }
-    const per_cell = cell_spans(title, rows[i]);
-    const content = fit_spans(join_cell_spans(per_cell), list_w);
-    const spans = [
-      { text: is_sel ? "▸ " : "  ", style: is_sel ? "ui.text.focus" : "ui.virtual" },
-      ...(is_sel ? content.map((s) => ({ text: s.text, style: "ui.text.focus" })) : content),
-    ];
-    PLUGIN.draw.text(2, y, spans, { maxWidth: list_w });
-  }
-
-  if (matched > list_h && list_h > 0) {
-    const max = Math.max(1, matched - list_h);
-    const pos = Math.min(list_h - 1, Math.round((offset / max) * (list_h - 1)));
-    PLUGIN.draw.vline(w - 2, list_top, list_h, { ch: "│", style: "ui.virtual" });
-    PLUGIN.draw.text(w - 2, list_top + pos, "█", { style: "ui.text" });
+    for (let i = visible_rows; i < list_h; i++) {
+      if (scroll) {
+        children.push(
+          PLUGIN.ui.row(
+            [
+              PLUGIN.el("text", [
+                { text: " ".repeat(Math.max(1, inner_w - 1)), style: "ui.virtual" },
+              ]),
+              PLUGIN.el("text", [{ text: "│", style: "ui.virtual" }]),
+            ],
+            { gap: 0 },
+          ),
+        );
+      } else {
+        children.push(PLUGIN.ui.text("", null));
+      }
+    }
   }
 
   const count = (ctx && ctx.running ? "running " : "") + matched + "/" + total;
   const preview = !!(ctx && ctx.preview);
+  const room = Math.max(1, inner_w - 1);
   let footer = "[" + count + "]  ↑↓ move · Enter open · Esc close";
   if (preview) footer += " · C-e/C-y scroll · C-t preview";
-  if (PLUGIN.textWidth(footer) > list_w) {
+  if (PLUGIN.textWidth(footer) > room) {
     footer = "[" + count + "]  ↑↓ · Enter · Esc";
     if (preview) footer += " · C-e/C-y · C-t";
   }
-  if (PLUGIN.textWidth(footer) > list_w) footer = "[" + count + "]";
-  PLUGIN.draw.text(2, h - 2, footer, { style: "ui.text.inactive", maxWidth: list_w });
+  if (PLUGIN.textWidth(footer) > room) footer = "[" + count + "]";
+  children.push(
+    PLUGIN.el("text", [
+      { text: " ", style: "ui.text.inactive" },
+      { text: PLUGIN.textTruncate(footer, room), style: "ui.text.inactive" },
+    ]),
+  );
 
-  PLUGIN.draw.pop();
-  return PLUGIN.draw.done();
+  return PLUGIN.ui.box(children, {
+    title: [{ text: " picker" + (title ? " · " + title : "") + " ", style: "ui.text" }],
+    width: w,
+    height: h,
+  });
 }
 
 // ── 源 ────────────────────────────────────────────────────────────────────
@@ -514,7 +577,7 @@ function open_source(name) {
 // ── 注册 / 卸载 ───────────────────────────────────────────────────────────
 if (PLUGIN) {
   const cfg = PLUGIN.config ? PLUGIN.config() || {} : {};
-  if (cfg.renderer === "plugin") {
+  if ((cfg.renderer || "plugin") === "plugin") {
     STATE.renderer_on = guard(() => {
       PLUGIN.setPickerRender(render_picker);
       return true;

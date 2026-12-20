@@ -58,8 +58,8 @@
           "core",
           "plugin"
         ],
-        "default": "core",
-        "doc": "Picker 渲染层：core=核心原生渲染（默认）；plugin=启用内置 JS 渲染覆盖"
+        "default": "plugin",
+        "doc": "Picker 渲染层：plugin=内置插件统一外观（默认，核心原生渲染保留为回退）；core=不注册插件 override，使用核心原生渲染"
       }
     }
   }

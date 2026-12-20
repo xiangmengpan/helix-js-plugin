@@ -132,7 +132,11 @@ function load(cfg, pane_mode, opts) {
   global.helix.define_config("which-key", MANIFEST.contributes.settings);
   delete require.cache[require.resolve(PLUGIN)];
   require(PLUGIN);
-  assert.ok(cap.hint, '插件应注册 set_keymap_hint');
+  if ((cap.cfg.renderer || 'plugin') === 'plugin') {
+    assert.ok(cap.hint, '插件应注册 set_keymap_hint');
+  } else {
+    assert.equal(cap.hint, null, 'renderer=core 不应注册 set_keymap_hint');
+  }
   return cap;
 }
 
@@ -1065,6 +1069,34 @@ test('popup 模式：平级模式退出（Normal）会关闭浮层', () => {
   assert.ok(cap.popup, '进入 Pane 模式应打开 popup');
   cap.on.fn('Normal');
   assert.ok(cap.closes.length >= 1, '退出 Pane 模式应 close_popup');
+});
+
+test('默认 renderer=plugin；renderer=core 不注册 set_keymap_hint', () => {
+  assert.equal(DEFAULTS.renderer, 'plugin');
+  const core = load({ renderer: 'core' });
+  assert.equal(core.hint, null);
+  const plugin = load({ renderer: 'plugin' });
+  assert.ok(plugin.hint);
+});
+
+test(':which-key 作用域弹层与主弹层同色基线（不用 ui.popup/ui.help）', () => {
+  const rows = [{ keys: 'q', doc: '关闭面板', docEn: 'close panel', command: null }];
+  const cap = load({ language: 'en' }, null, {
+    scope: 'filetree',
+    scope_entries: () => rows,
+  });
+  cap.command.fn();
+  const tree = renderTree(cap);
+  const dump = JSON.stringify(tree);
+  assert.ok(!dump.includes('"ui.popup"'), dump);
+  assert.ok(!dump.includes('"ui.help"'), dump);
+  assert.equal(tree.kind, 'box');
+  assert.equal(tree.opts.style, 'ui.virtual');
+  const line = tree.children[0];
+  assert.ok(line.children.some((s) => s.style === 'ui.text.directory'), dump);
+  assert.ok(line.children.some((s) => s.style === 'ui.virtual'), dump);
+  const footer = tree.children[tree.children.length - 1];
+  assert.equal(footer.opts.style, 'ui.text.inactive');
 });
 
 test('作用域键位：language 选 doc / docEn（:which-key 与追加段一致）', () => {

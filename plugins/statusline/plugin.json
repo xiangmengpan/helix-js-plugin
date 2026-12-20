@@ -12,6 +12,15 @@
     "commands": [],
     "events": [],
     "settings": {
+      "renderer": {
+        "type": "enum",
+        "options": [
+          "core",
+          "plugin"
+        ],
+        "default": "plugin",
+        "doc": "状态栏渲染层：plugin=内置插件统一外观（默认，核心默认状态栏保留为回退）；core=不注册插件 override，使用核心默认状态栏"
+      },
       "left": {
         "type": "array",
         "items": "string",

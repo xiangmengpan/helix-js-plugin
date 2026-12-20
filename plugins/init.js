@@ -17,8 +17,10 @@ function safe_load(p) {
 safe_load("tutor");
 safe_load("plugin-manager");
 safe_load("dashboard"); // 启动屏(LazyVim 风格,buffer 式)—— 已验证"离开即解绑" ✓
-safe_load("picker"); // 内置 picker 的默认插件渲染层(策略外移,机制留核心)
-safe_load("statusline");
+safe_load("picker"); // 内置 picker 的统一渲染层(核心原生 picker 保留为 fallback)
+safe_load("commandline"); // 内置命令行统一渲染层(核心原生 Prompt 保留为 fallback)
+safe_load("statusline"); // 内置状态栏统一外观(核心默认状态栏保留为 fallback)
+safe_load("which-key"); // 内置键位提示(核心原生 Info 提示保留为 fallback)
 safe_load("filetree");
 
 // 方案 3 可选：状态栏 mode 图标（整行替换默认状态栏，默认不启用）

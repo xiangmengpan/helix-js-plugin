@@ -1,4 +1,4 @@
-// commandline 渲染层测试：圆角框/布局、选中行整条高亮、doc、尾部滚动。
+// commandline 渲染层测试：共享 plugin.ui 基线（圆角框/标题/选中行/输入/底栏）。
 //
 // 运行:node --test plugins/commandline/tests/*.test.js
 'use strict';
@@ -11,8 +11,8 @@ const DEFAULTS = Object.fromEntries(
   Object.entries(MANIFEST.contributes.settings).map(([k, v]) => [k, v.default]),
 );
 
-const ops = [];
 let renderer = null;
+let rendererCalls = 0;
 let config = {};
 
 function dw(s) {
@@ -41,18 +41,10 @@ global.helix = {
   get_config: () => Object.assign({}, DEFAULTS, config.values || {}),
   text: { width: (s) => dw(s), truncate: (s, w) => cut(s, w) },
   set_prompt_render(fn) {
+    rendererCalls++;
     renderer = fn;
   },
-  draw: {
-    rect: (x, y, w, h, opts) => ops.push({ kind: 'rect', x, y, w, h, opts }),
-    text: (x, y, t, opts) => ops.push({ kind: 'text', x, y, t, opts }),
-    fill: (x, y, w, h, opts) => ops.push({ kind: 'fill', x, y, w, h, opts }),
-    hline: (x, y, len, opts) => ops.push({ kind: 'hline', x, y, len, opts }),
-    done: () => {
-      ops.push({ kind: 'done' });
-      return 'done';
-    },
-  },
+  el: (type, children, props) => Object.assign({ type, children: children || [] }, props || {}),
 };
 
 const { createDefinePlugin } = require('../../tools/test_host.js');
@@ -61,23 +53,24 @@ global.definePlugin = createDefinePlugin({
   plugin: (spec, base, h) => ({
     ...base,
     setPromptRender: (fn) => h.set_prompt_render(fn),
-    draw: {
-      rect: (...args) => h.draw.rect(...args),
-      fill: (...args) => h.draw.fill(...args),
-      text: (...args) => h.draw.text(...args),
-      hline: (...args) => h.draw.hline(...args),
-      done: () => h.draw.done(),
-    },
+    el: (type, children, opts) => h.el(type, children, opts),
   }),
 });
 
-global.helix.define_config("commandline", MANIFEST.contributes.settings);
+global.helix.define_config('commandline', MANIFEST.contributes.settings);
 
-require('../plugin.js');
+function loadPlugin(cfg) {
+  config = { values: Object.assign({}, cfg || {}) };
+  renderer = null;
+  rendererCalls = 0;
+  delete require.cache[require.resolve('../plugin.js')];
+  require('../plugin.js');
+}
+
+loadPlugin();
 
 function render(overrides) {
-  ops.length = 0;
-  renderer(
+  return renderer(
     Object.assign(
       {
         width: 80,
@@ -95,12 +88,32 @@ function render(overrides) {
   );
 }
 
-function textOf(t) {
-  return Array.isArray(t) ? t.map((s) => s.text).join('') : String(t || '');
+function spansOf(node) {
+  if (!node) return [];
+  if (node.type === 'text') return Array.isArray(node.children) ? node.children : [];
+  return [];
 }
 
-test('圆角框 + 标题 + 候选 + doc + 底部提示', () => {
-  render({
+function lineText(node) {
+  return spansOf(node).map((s) => s.text || '').join('');
+}
+
+function spansWidth(spans) {
+  return spans.reduce((n, s) => n + dw(s.text || ''), 0);
+}
+
+function findBox(tree) {
+  if (!tree) return null;
+  if (tree.type === 'box') return tree;
+  for (const child of tree.children || []) {
+    const box = findBox(child);
+    if (box) return box;
+  }
+  return null;
+}
+
+test('共享 box 基线：圆角框 + 标题 + 候选 + doc + 输入 + 底栏', () => {
+  const tree = render({
     line: 'sp',
     cursor: 2,
     completions: [
@@ -110,25 +123,28 @@ test('圆角框 + 标题 + 候选 + doc + 底部提示', () => {
     selected: 0,
   });
 
-  const rect = ops.find((o) => o.kind === 'rect');
-  assert.equal(rect.opts.border, 'round');
-  assert.equal(rect.opts.style, 'ui.virtual');
-  assert.equal(rect.opts.fill, 'ui.background');
-  assert.ok(rect.opts.title[0].text.includes(': command'), rect.opts.title[0].text);
-  // 2 行候选 + 分隔线 + doc + 输入 + 上下边框 = 7
-  assert.equal(rect.h, 7);
-  assert.equal(rect.y, 23);
+  assert.equal(tree.type, 'col', '整块锚定到区域底部');
+  assert.equal(tree.children.length, 30 - 8 + 1);
+  const box = findBox(tree);
+  assert.equal(box.border, 'round');
+  assert.equal(box.style, 'ui.virtual');
+  assert.equal(box.title[0].style, 'ui.text');
+  assert.ok(box.title[0].text.includes(': command'), box.title[0].text);
+  // 2 行候选 + 分隔线 + doc + 输入 + 底栏 + 上下边框 = 8
+  assert.equal(box.height, 8);
 
-  const input = ops.find((o) => o.kind === 'text' && o.y === 28);
-  assert.ok(textOf(input.t).startsWith('> sp'), textOf(input.t));
+  const input = box.children.find((n) => lineText(n).includes('> sp'));
+  assert.ok(input, '输入行应存在');
+  const cursor = spansOf(input).find((s) => s.text === '▏');
+  assert.equal(cursor.style, 'ui.selection');
 
-  const hint = ops.find((o) => o.kind === 'text' && o.y === 29);
-  assert.equal(hint.opts.style, 'ui.text.inactive');
-  assert.ok(textOf(hint.t).includes('Tab complete · Enter run · Esc cancel'), textOf(hint.t));
+  const footer = box.children[box.children.length - 1];
+  for (const span of spansOf(footer)) assert.equal(span.style, 'ui.text.inactive');
+  assert.ok(lineText(footer).includes('Tab complete · Enter run · Esc cancel'));
 });
 
-test('选中行 fill 与所有 span 都用 ui.text.focus', () => {
-  render({
+test('选中行整条 ui.text.focus，铺满边框内区', () => {
+  const tree = render({
     line: 's',
     cursor: 1,
     completions: [
@@ -137,63 +153,75 @@ test('选中行 fill 与所有 span 都用 ui.text.focus', () => {
     ],
     selected: 0,
   });
-
-  const fill = ops.find((o) => o.kind === 'fill');
-  assert.ok(fill, '选中行应有填充');
-  assert.equal(fill.opts.style, 'ui.text.focus');
-
-  const row = ops.find((o) => o.kind === 'text' && o.y === fill.y);
-  assert.ok(Array.isArray(row.t));
-  for (const span of row.t) {
+  const box = findBox(tree);
+  const row = box.children.find((n) => lineText(n).includes('split'));
+  const spans = spansOf(row);
+  for (const span of spans) {
     assert.equal(span.style, 'ui.text.focus', JSON.stringify(span));
   }
-  assert.ok(textOf(row.t).includes('split'));
-  assert.ok(textOf(row.t).includes('水平分屏'));
+  assert.ok(lineText(row).includes('▸ split'));
+  assert.ok(lineText(row).includes('水平分屏'));
+  assert.equal(spansWidth(spans), 80 - 2, '选中行铺满内区');
 });
 
 test('选中的候选 doc 优先于输入行 doc', () => {
-  render({
+  const tree = render({
     line: 's',
     cursor: 1,
     doc: 'typed doc',
     completions: [{ text: 'split', style: null, doc: 'selected doc' }],
     selected: 0,
   });
-  const doc = ops.find((o) => o.kind === 'text' && textOf(o.t).includes('selected doc'));
-  assert.ok(doc, '应显示选中候选的 doc');
-  assert.ok(!ops.some((o) => o.kind === 'text' && textOf(o.t).includes('typed doc')));
+  const box = findBox(tree);
+  const lines = box.children.map(lineText).join('\n');
+  assert.ok(lines.includes('selected doc'));
+  assert.ok(!lines.includes('typed doc'));
 });
 
-test('空候选时压缩为 3 行', () => {
-  render({ line: 'foo', cursor: 3 });
-  const rect = ops.find((o) => o.kind === 'rect');
-  assert.equal(rect.h, 3);
-  assert.equal(rect.y, 27);
-  const hint = ops.find((o) => o.kind === 'text' && o.y === 29);
-  assert.ok(textOf(hint.t).includes('Tab complete'));
+test('空候选时压缩为 4 行', () => {
+  const tree = render({ line: 'foo', cursor: 3 });
+  assert.equal(tree.children.length, 30 - 4 + 1);
+  const box = findBox(tree);
+  assert.equal(box.height, 4);
+  const footer = box.children[box.children.length - 1];
+  assert.ok(lineText(footer).includes('Tab complete'));
 });
 
-test('长中文输入显示尾部，光标不压右边框', () => {
+test('长中文输入显示尾部，光标不越右边框', () => {
   const line = '中'.repeat(80);
-  render({ width: 60, line, cursor: dw(line) });
-  const prompt = ops.find((o) => o.kind === 'text' && o.y === 28 && Array.isArray(o.t));
-  const visible = prompt.t[1].text;
+  const w = 60;
+  const tree = render({ width: w, line, cursor: dw(line) });
+  const box = findBox(tree);
+  const input = box.children.find((n) => spansOf(n).some((s) => s.text === '▏'));
+  assert.ok(input);
+  const spans = spansOf(input);
+  const visible = spans
+    .filter((s) => s.style === 'ui.text' || s.style === 'ui.selection')
+    .map((s) => s.text)
+    .join('')
+    .replace('▏', '');
   assert.ok(visible.length > 0);
   assert.ok(line.endsWith(visible), `应显示尾部: ${visible}`);
-  assert.ok(dw(visible) <= 53, `可见文本不超预算: ${dw(visible)}`);
-
-  const cursor = ops.find((o) => o.kind === 'text' && o.t === '▏');
-  assert.ok(cursor.x <= 60 - 3, `光标越界: x=${cursor.x}`);
-  assert.equal(cursor.x, 4 + dw(visible));
+  assert.ok(spansWidth(spans) <= w - 2, `不越过边框: ${spansWidth(spans)}`);
 });
 
-test('文件候选 style 透传', () => {
-  render({
+test('文件候选 style 透传（非选中行）', () => {
+  const tree = render({
     line: 'src/',
     cursor: 4,
     completions: [{ text: 'src/main.rs', style: 'ui.text.directory', doc: null }],
     selected: null,
   });
-  const row = ops.find((o) => o.kind === 'text' && textOf(o.t).includes('src/main.rs'));
-  assert.ok(row.t.some((s) => s.style === 'ui.text.directory'));
+  const box = findBox(tree);
+  const row = box.children.find((n) => lineText(n).includes('src/main.rs'));
+  assert.ok(spansOf(row).some((s) => s.style === 'ui.text.directory'));
+});
+
+test('renderer=core 时不注册 set_prompt_render，默认 plugin 注册', () => {
+  loadPlugin({ renderer: 'core' });
+  assert.equal(renderer, null);
+  assert.equal(rendererCalls, 0);
+  loadPlugin();
+  assert.ok(renderer);
+  assert.equal(rendererCalls, 1);
 });

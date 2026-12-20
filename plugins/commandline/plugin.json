@@ -20,6 +20,15 @@
         "type": "boolean",
         "default": true,
         "doc": "Show the first-line doc for commands/completions."
+      },
+      "renderer": {
+        "type": "enum",
+        "options": [
+          "core",
+          "plugin"
+        ],
+        "default": "plugin",
+        "doc": "命令行渲染层：plugin=内置插件统一外观（默认，核心原生 Prompt 保留为回退）；core=不注册插件 override，使用核心原生渲染"
       }
     }
   }

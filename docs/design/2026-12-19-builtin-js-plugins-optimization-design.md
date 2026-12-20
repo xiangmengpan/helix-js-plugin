@@ -35,6 +35,7 @@ Orchestration: single lane
 ## 已定假设与决策门
 
 - **D1（默认选择）**：picker/prompt 的标准 Chrome 收回核心，插件保留 `setPickerRender` / `setPromptRender` 作为显式 override 扩展点；内置 `picker` 继续提供数据源，内置 `commandline` 保持可选 override。若用户否决，停在 implementation row 6 前回写方案。
+  > 2026-12-20 追加调整（用户反馈）：核心默认渲染器保持不变，但统一外观改由内置插件默认提供：`picker` / `commandline` / `statusline` / `which-key` 统一 `settings.renderer`（默认 `plugin`，`core` / 卸载 / 失败回退核心默认），内置 `init.js` 默认加载四者；协议 UI 树新增 `Box` / `RichText` 以在协议运行时保留边框/标题/多段样式。详见 `docs/plugin-vs-core.md` 第七节。
 - **D2（默认选择）**：内置插件继续由 `plugins/` 源生成 runtime 制品，并复用现有 `api-check` 的 `runtime/plugins` 逐文件校验并扩展到显式 runtime 路径；暂不改成二进制内嵌只读层。若用户选择内嵌，停在 implementation row 8 前另开分发变更。
 - **D3（默认选择）**：内置插件与宿主同版本，删除内置源码里仅用于旧宿主的 `typeof` / `try-catch` 兼容探测和不再需要的兼容 API；保留 `PLUGIN.permissions()` 能力检查与能力拒绝路径；开发期不承诺第三方旧插件兼容。
 - **D4（默认选择）**：保持当前默认加载集合；为所有内置插件补齐 manifest 激活声明，使被 `helix.load` 或命令/事件触发时能按声明懒加载。

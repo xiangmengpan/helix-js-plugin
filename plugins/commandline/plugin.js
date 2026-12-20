@@ -1,18 +1,14 @@
-// commandline/plugin.js —— `:` 命令行的默认插件渲染层。
+// commandline/plugin.js —— `:` 命令行的内置插件渲染层（核心默认 Prompt 的显式 override）。
 //
-// 架构（与 picker / which-key 同一模式）：
-//   核心算输入/补全/选中/doc/历史建议
-//   → helix.set_prompt_render(fn)
-//   → 本插件画底部圆角浮层（标题/候选/doc/输入/提示）
-//
-// 核心没有注册渲染器、插件抛错、或卸载后 ⇒ 自动回退原生 `Prompt`。
+// 架构（与 picker / which-key / statusline 同一模式）：
+//   核心保持原生 `Prompt` 默认渲染与输入/补全/历史/doc/按键；
+//   本插件只负责外观：`[plugins.commandline] renderer = "plugin"`（默认）注册
+//   `setPromptRender(fn)`，`renderer = "core"` 时不注册、回退核心原生；卸载/抛错同样回退。
 // 只对 `:` 命令模式启用；`/` 搜索等仍走原生。
 
 const STATE = { renderer_on: false };
 
 let PLUGIN = null;
-
-
 
 if (typeof definePlugin === "function") {
   PLUGIN = definePlugin({
@@ -24,7 +20,7 @@ if (typeof definePlugin === "function") {
       state.renderer_on = false;
     },
   });
-};
+}
 
 function guard(fn, fallback) {
   try {
@@ -58,6 +54,83 @@ function selected_doc(ctx, selected) {
   return ctx.doc ? String(ctx.doc) : "";
 }
 
+function spans_width(spans) {
+  return (spans || []).reduce((n, s) => n + PLUGIN.textWidth(s.text || ""), 0);
+}
+
+function fit_spans(spans, width) {
+  const out = [];
+  let left = Math.max(0, width);
+  for (const s of spans || []) {
+    if (left <= 0) break;
+    const text = PLUGIN.textTruncate(s.text, left);
+    if (!text) continue;
+    out.push({ text, style: s.style });
+    left -= PLUGIN.textWidth(text);
+  }
+  return out;
+}
+
+function pad_spans(spans, width, style) {
+  const gap = Math.max(0, width - spans_width(spans));
+  if (gap <= 0) return spans;
+  return spans.concat([{ text: " ".repeat(gap), style }]);
+}
+
+function split_at_col(text, col) {
+  const chars = Array.from(String(text ?? ""));
+  let used = 0;
+  let idx = 0;
+  while (idx < chars.length) {
+    const w = PLUGIN.textWidth(chars[idx]);
+    if (used + w > Math.max(0, col)) break;
+    used += w;
+    idx += 1;
+  }
+  return [chars.slice(0, idx).join(""), chars.slice(idx).join("")];
+}
+
+function completion_spans(item, selected, line_w) {
+  const name = String(item.text || "");
+  const name_style = selected ? "ui.text.focus" : item.style || "ui.text";
+  let spans = [
+    { text: " ", style: selected ? "ui.text.focus" : "ui.virtual" },
+    { text: selected ? "▸ " : "  ", style: selected ? "ui.text.focus" : "ui.virtual" },
+    { text: name, style: name_style },
+  ];
+  if (item.doc) {
+    const used = spans_width(spans);
+    const room = Math.max(0, line_w - used - 2);
+    const d = PLUGIN.textTruncate(String(item.doc), room);
+    if (d) {
+      spans.push({ text: "  " + d, style: selected ? "ui.text.focus" : "ui.text.inactive" });
+    }
+  }
+  return fit_spans(spans, line_w);
+}
+
+function input_spans(line, cursor, suggestion, inner_w) {
+  const prompt_w = Math.max(0, inner_w - 3);
+  const spans = [
+    { text: " ", style: "ui.virtual" },
+    { text: "> ", style: "ui.virtual" },
+  ];
+  if (line === "" && suggestion) {
+    spans.push({ text: "▏", style: "ui.selection" });
+    const sug = PLUGIN.textTruncate(String(suggestion), prompt_w);
+    if (sug) spans.push({ text: sug, style: "ui.text.inactive" });
+    return spans;
+  }
+  const view = PLUGIN.textTailFit(line, prompt_w);
+  const visible = String(view.text || "");
+  const rel = Math.max(0, Number(cursor || 0) - (view.offset || 0));
+  const [before, after] = split_at_col(visible, rel);
+  if (before) spans.push({ text: before, style: "ui.text" });
+  spans.push({ text: "▏", style: "ui.selection" });
+  if (after) spans.push({ text: after, style: "ui.text" });
+  return spans;
+}
+
 function render(ctx) {
   const c = cfg();
   const w = Math.max(1, Number(ctx && ctx.width) || 1);
@@ -76,122 +149,82 @@ function render(ctx) {
   const doc = c.show_docs ? selected_doc(ctx, selected) : "";
   const doc_row = doc ? 1 : 0;
 
-  // 输入行固定占 1 行；底部提示画在底边框上，不额外占行。
-  // box_h = 2 边框 + rows 候选 + sep + doc + 1 输入
+  const inner_w = Math.max(1, w - 4); // 左右各 1 格边距后的可用内容宽
+  const line_w = inner_w + 1; // 含左 1 格边距、不含右 1 格边距的行宽
   const sep = total > 0 ? 1 : 0;
-  const max_rows = Math.max(0, Math.min(Number(c.max_rows) || 8, total, h - 3 - doc_row - sep));
+  const max_rows = Math.max(
+    0,
+    Math.min(Number(c.max_rows) || 8, total, h - 4 - doc_row - sep),
+  );
   const rows = Math.max(0, max_rows);
-  const box_h = 2 + rows + (rows > 0 ? 1 : 0) + doc_row + 1;
-  const box_y = h - box_h;
+  const box_h = 4 + rows + (rows > 0 ? 1 : 0) + doc_row; // 边框2 + 候选 + 分隔 + doc + 输入 + 底栏
+  const box_y = Math.max(0, h - box_h);
 
-  PLUGIN.draw.rect(0, box_y, w, box_h, {
-    border: "round",
-    title: [
-      {
-        text: " " + prefix + " " + label_for(prefix) + (total ? " · " + total : "") + " ",
-        style: "ui.text",
-      },
-    ],
-    style: "ui.virtual",
-    fill: "ui.background",
-  });
-
-  const inner_w = Math.max(1, w - 4);
-  const top = box_y + 1;
-
-  // 候选窗口：围绕 selected，单列。
   let start = 0;
   if (selected != null && selected >= rows && rows > 0) {
     start = Math.min(selected - rows + 1, Math.max(0, total - rows));
   }
   const visible = rows > 0 ? completions.slice(start, start + rows) : [];
-  for (let i = 0; i < visible.length; i++) {
-    const item = visible[i] || {};
-    const y = top + i;
-    const is_sel = start + i === selected;
-    if (is_sel) {
-      PLUGIN.draw.fill(1, y, Math.max(1, w - 2), 1, { style: "ui.text.focus" });
-    }
-    const name = String(item.text || "");
-    const name_style = is_sel ? "ui.text.focus" : item.style || "ui.text";
-    const spans = [
-      { text: is_sel ? "▸ " : "  ", style: is_sel ? "ui.text.focus" : "ui.virtual" },
-      { text: name, style: name_style },
-    ];
-    if (item.doc) {
-      const used = 2 + PLUGIN.textWidth(name);
-      const room = Math.max(0, inner_w - used - 2);
-      const d = PLUGIN.textTruncate(String(item.doc), room);
-      if (d) {
-        spans.push({
-          text: "  " + d,
-          style: is_sel ? "ui.text.focus" : "ui.text.inactive",
-        });
-      }
-    }
-    PLUGIN.draw.text(2, y, spans, { maxWidth: inner_w + 1 });
-  }
 
-  let y = top + rows;
+  const children = [];
+  for (let i = 0; i < visible.length; i++) {
+    const is_sel = start + i === selected;
+    let spans = completion_spans(visible[i] || {}, is_sel, line_w);
+    // 选中行铺满边框内区（与 picker / 列表统一：整行 ui.text.focus）。
+    if (is_sel) spans = pad_spans(spans, Math.max(1, w - 2), "ui.text.focus");
+    children.push(PLUGIN.el("text", spans));
+  }
   if (rows > 0) {
-    PLUGIN.draw.hline(1, y, Math.max(0, w - 2), { style: "ui.virtual" });
-    y += 1;
+    children.push(PLUGIN.el("text", [{ text: "─".repeat(Math.max(1, w - 2)), style: "ui.virtual" }]));
   }
   if (doc_row) {
-    PLUGIN.draw.text(2, y, PLUGIN.textTruncate(doc, inner_w), {
-      style: "ui.text.inactive",
-      maxWidth: inner_w,
-    });
-    y += 1;
+    children.push(
+      PLUGIN.el("text", [
+        { text: " ", style: "ui.text.inactive" },
+        { text: PLUGIN.textTruncate(doc, inner_w), style: "ui.text.inactive" },
+      ]),
+    );
   }
+  children.push(
+    PLUGIN.el("text", input_spans(line, cursor, ctx && ctx.suggestion, inner_w)),
+  );
+  children.push(
+    PLUGIN.el("text", [
+      { text: " ", style: "ui.text.inactive" },
+      { text: PLUGIN.textTruncate(hint_for(prefix), inner_w), style: "ui.text.inactive" },
+    ]),
+  );
 
-  // 输入行 = 最后一个内区行。
-  const input_y = box_y + box_h - 2;
-  const prompt_w = Math.max(0, inner_w - 3); // "> " + 1 列光标
-  const view = PLUGIN.textTailFit(line, prompt_w);
-  PLUGIN.draw.text(
-    2,
-    input_y,
-    [
-      { text: "> ", style: "ui.virtual" },
-      { text: view.text, style: "ui.text" },
+  const box = PLUGIN.ui.box(children, {
+    title: [
+      {
+        text:
+          " " + prefix + " " + label_for(prefix) + (total ? " · " + total : "") + " ",
+        style: "ui.text",
+      },
     ],
-    { maxWidth: inner_w + 1 },
-  );
-
-  if (line === "" && ctx && ctx.suggestion) {
-    PLUGIN.draw.text(4, input_y, PLUGIN.textTruncate(String(ctx.suggestion), prompt_w), {
-      style: "ui.text.inactive",
-      maxWidth: Math.max(1, inner_w - 3),
-    });
-  }
-
-  const cursor_x = Math.max(
-    2,
-    Math.min(4 + Math.max(0, cursor - view.offset), Math.max(2, w - 3)),
-  );
-  PLUGIN.draw.text(cursor_x, input_y, "▏", {
-    style: "ui.text.focus",
-    maxWidth: 1,
+    width: w,
+    height: box_h,
   });
-
-  // 底部提示画在底边框上（覆盖中间的 ─），左右角保留。
-  PLUGIN.draw.text(2, box_y + box_h - 1, hint_for(prefix), {
-    style: "ui.text.inactive",
-    maxWidth: Math.max(0, w - 4),
-  });
-
-  return PLUGIN.draw.done();
+  if (box_y <= 0) return box;
+  const lines = [];
+  for (let i = 0; i < box_y; i++) lines.push(PLUGIN.ui.text("", null));
+  lines.push(box);
+  return PLUGIN.ui.col(lines, { gap: 0 });
 }
 
 if (PLUGIN) {
-  STATE.renderer_on = guard(() => {
-    PLUGIN.setPromptRender(render);
-    return true;
-  }, false);
+  const startCfg = cfg();
+  if ((startCfg.renderer || "plugin") === "plugin") {
+    STATE.renderer_on = guard(() => {
+      PLUGIN.setPromptRender(render);
+      return true;
+    }, false);
+  }
 }
 
 // ============================ node 自检导出 ============================
+// 只导出纯逻辑；engine 加载时 `module` 未定义。
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { label_for, hint_for };
 }

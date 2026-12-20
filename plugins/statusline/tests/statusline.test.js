@@ -189,7 +189,12 @@ function load(cfg, styles, segments, opts) {
   });
   delete require.cache[require.resolve(PLUGIN)];
   require(PLUGIN);
-  assert.ok(captured.render, '插件应注册状态栏 render');
+  if ((cfgData.renderer || 'plugin') === 'plugin') {
+    assert.ok(captured.render, '插件应注册状态栏 render');
+  } else {
+    assert.equal(captured.render, null, 'renderer=core 不应注册状态栏钩子');
+    assert.equal(captured.opts, null, 'renderer=core 不应设置 zones/replace');
+  }
   return captured;
 }
 
@@ -211,6 +216,14 @@ function fakeClock(start) {
     },
   };
 }
+
+test('默认 renderer=plugin；renderer=core 回退核心默认状态栏（不注册钩子）', () => {
+  assert.equal(DEFAULTS.renderer, 'plugin');
+  const core = load({ renderer: 'core' }, null);
+  assert.equal(core.render, null);
+  const plugin = load({}, null);
+  assert.equal(typeof plugin.render, 'function');
+});
 
 test('默认布局:LazyVim 平直三段（mode 文本 + 无圆角）', () => {
   const cap = load({}, null);

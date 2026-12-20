@@ -1304,6 +1304,7 @@ helix.setup({
   plugins: {
     filetree: { show_hidden: true, refresh_ms: 200 },
     "which-key": {
+      renderer: "plugin", // plugin(默认统一弹层) / core(回退核心原生 Info 提示)
       position: "center",
       language: "en", // 默认英文；改成 "zh-CN" 切中文（含平级模式/面板作用域）
       avoid_panels: true, // 自动躲开 filetree 等插件面板(见下)
@@ -1415,8 +1416,10 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 |---|---|
 | `[plugins.dashboard]` | `enabled` / `logo` / `width` / `height` |
 | `[plugins.filetree]` | `show_hidden` / `filter` / `git_status` / `persist` / `max_panels` / `close_on_esc` |
-| `[plugins.statusline]` | `left` / `center` / `right`(段名数组)· `zones`(比例数组) |
-| `[plugins.which-key]` | `position` / `language`（默认 `en`，可切 `zh-CN`；运行时 `:which-key-language`） / `show_docs` / `avoid_panels` / `mode` / `popup_position` / `max_lines` / `popup_width` / `popup_height` / `popup_width_pct` / `popup_height_pct` / `show_scope_keys` / `min_entries` / `sort_by_frecency` / `keys_help_command` / `on_debug_hint`（默认 `off`） / `debug_workspace_mode`（默认 `off`，可选 `status`/`hintline`/`popup`…） |
+| `[plugins.picker]` | `renderer`（`plugin` 默认 / `core` 回退核心原生 picker） |
+| `[plugins.commandline]` | `renderer`（`plugin` 默认 / `core` 回退核心原生 `Prompt`） / `max_rows` / `show_docs` |
+| `[plugins.statusline]` | `renderer`（`plugin` 默认 / `core` 回退核心默认状态栏） / `left` / `center` / `right`(段名数组)· `zones`(比例数组) |
+| `[plugins.which-key]` | `renderer`（`plugin` 默认 / `core` 回退核心原生 Info 提示） / `position` / `language`（默认 `en`，可切 `zh-CN`；运行时 `:which-key-language`） / `show_docs` / `avoid_panels` / `mode` / `popup_position` / `max_lines` / `popup_width` / `popup_height` / `popup_width_pct` / `popup_height_pct` / `show_scope_keys` / `min_entries` / `sort_by_frecency` / `keys_help_command` / `on_debug_hint`（默认 `off`） / `debug_workspace_mode`（默认 `off`，可选 `status`/`hintline`/`popup`…） |
 
 ##### 6.1 `setup.plugins.statusline`（legacy `[plugins.statusline]`）—— 内容、位置
 
@@ -1438,7 +1441,7 @@ helix.setup({
 
 legacy `config.toml` 同名字段写在 `[plugins.statusline]`。
 
-statusline 固定**平直**，没有 `╭ ╮` / powerline 端帽（`corners` 字段已删除）。内置 `statusline` manifest 不声明能力（`permissions: {}`），也不再监听 `buffer-open`/`cwd-change` 自己起 git 进程；git 分支/输入徽标/进程统计/诊断与版本号全部来自 `StatuslineCtx` 只读快照。
+statusline 固定**平直**，没有 `╭ ╮` / powerline 端帽（`corners` 字段已删除）。内置 `statusline` 默认通过 `set_statusline({replace:true})` 提供该外观（核心默认状态栏保留为 `renderer = "core"` / 卸载 / 失败回退）。内置 `statusline` manifest 不声明能力（`permissions: {}`），也不再监听 `buffer-open`/`cwd-change` 自己起 git 进程；git 分支/输入徽标/进程统计/诊断与版本号全部来自 `StatuslineCtx` 只读快照。
 
 可用段名:`layers` `mode` `file` `git` `diagnostics` `position` `percent` `modified`
 `selections` `readonly` `encoding` `line-ending` `register` `chars` `indent` `filetype`
@@ -1514,8 +1517,9 @@ show_hidden = false            # 普通配置键，照旧
 
 #### 7. 已知限制
 
-- **`zones` 是注册态**(且现在只当"放不下时的压缩权重"):`setup.plugins.statusline.zones`（legacy `[plugins.statusline]`）只在
-  `set_statusline` 注册时读一次 ⇒ 改比例要
+- 四个 UI override 插件的 `renderer`（`plugin` 默认 / `core` 回退核心默认）在加载时读取 ⇒ 修改后需 `:plugin-reload`。
+- **`zones` 与 `renderer` 是注册态**(且现在只当"放不下时的压缩权重"):`setup.plugins.statusline.zones`（legacy `[plugins.statusline]`）只在
+  `set_statusline` 注册时读一次 ⇒ 改比例/切 `renderer = "core"` 要
   `:plugin-reload`;同段的 `left/center/right` 是每帧读,`:config-reload` 即时生效。
 - **声明了却没人读的键已清零(2026-10-23)**:`filetree.show_hidden` 与 `examples/tabbar.max_labels` 已接线;
   另两个键**从 schema 删除**了,因为当前拿不到实现它们的数据 —— `filetree.refresh_ms`(boa 没有
@@ -2007,7 +2011,7 @@ helix.set_keymap_hint((ctx) => ({
 
 ##### `helix.set_picker_render(fn)`
 
-内置 picker 的**整块**外观由 JS 绘制；核心仍负责匹配、分页、预览、模态键和数据源。回调收到：
+内置 picker 的**整块**外观由 JS 绘制；核心仍负责匹配、分页、预览、模态键和数据源。内置 `plugins/picker` 默认注册该渲染器（共享 `plugin.ui.box` 基线；`[plugins.picker] renderer = "core"` 时不注册、回退核心原生 picker）。回调收到：
 
 ```ts
 {
@@ -2023,7 +2027,7 @@ helix.set_keymap_hint((ctx) => ({
 }
 ```
 
-返回 `helix.draw.done()` 或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退 Rust 原生 picker。
+返回组件树（`plugin.ui.box` 等 `helix.el` 节点）/ `helix.draw.done()` / `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退 Rust 原生 picker。
 `helix.set_picker_render(null)` 清空；插件卸载时按属主自动清空。优先级：旧的
 `set_component_render(id)` / 默认 `set_component_render(0)` 优先于整块 picker 渲染器。
 详见 §4.10。
@@ -2046,15 +2050,14 @@ helix.set_keymap_hint((ctx) => ({
 }
 ```
 
-返回 `helix.draw.done()` 或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退原生
+返回组件树（`plugin.ui.box` 等 `helix.el` 节点）/ `helix.draw.done()` / `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退原生
 `Prompt`。`helix.set_prompt_render(null)` 清空；插件卸载时按属主自动清空。
 渲染器采用透明合成：只写带 style 的格子，未绘制的区域保留编辑器内容。
-
-`plugins/commandline` 的配置写在 `init.js`：
+内置 `plugins/commandline` 默认加载并注册该渲染器（共享 `plugin.ui.box` 基线；`renderer = "core"` 时不注册、回退核心原生 `Prompt`）。配置写在 `init.js`：
 
 ```js
 helix.setup({
-  plugins: { commandline: { max_rows: 8, show_docs: true } },
+  plugins: { commandline: { renderer: "plugin", max_rows: 8, show_docs: true } },
 });
 ```
 
@@ -2387,11 +2390,12 @@ tsc --noEmit -p plugins/jsconfig.json
 
 ### 4.10 Picker 与主题
 
-#### 内置 picker 的 JS 渲染层（可选 override，`helix.set_picker_render`）
+#### 内置 picker 的 JS 渲染层（统一外观 override，`helix.set_picker_render`）
 
-核心原生 picker 是默认渲染路径；内置 `plugins/picker` 默认只提供数据源与命令。
-需要旧版 JS 外观时，在 `init.js` 配置 `setup.plugins.picker.renderer = "plugin"`
-（legacy `[plugins.picker] renderer = "plugin"`）或在插件中显式调用 `helix.set_picker_render`；
+核心原生 picker 的默认渲染保持不变并作为回退；内置 `plugins/picker` 默认加载并通过
+`setPickerRender` 提供统一插件外观（共享 `plugin.ui.box` 基线、圆角边框/标题/选中行/底栏）。
+需要回退核心原生渲染时，在 `init.js`/`config.toml` 配置 `setup.plugins.picker.renderer = "core"`
+（legacy `[plugins.picker] renderer = "core"`）或在插件中显式调用 `helix.set_picker_render`；
 核心仍负责 nucleo 匹配、分页、预览、模态键和数据源。
 
 ```js

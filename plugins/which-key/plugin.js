@@ -690,6 +690,20 @@ function in_debug_workspace() {
     return { text, position: pick_position(cfg, text) };
   }
 
+  /** 作用域键位行 → 与主弹层一致的双色 spans（键 `ui.text.directory` / 说明 `ui.virtual`）。 */
+  function scope_line_spans(line) {
+    const s = String(line || "");
+    const i = s.indexOf("  ");
+    if (i < 0) return [{ text: s, style: "ui.text.directory" }];
+    const key = s.slice(0, i);
+    const desc = s.slice(i + 2);
+    if (!desc) return [{ text: key, style: "ui.text.directory" }];
+    return [
+      { text: key, style: "ui.text.directory" },
+      { text: "  " + desc, style: "ui.virtual" },
+    ];
+  }
+
   /** 把**当前插件层**的键位表渲染成一个弹窗；不在插件层 ⇒ 状态栏一句话 */
   function show_scope_keys() {
     const scope = PLUGIN.keymapActiveScope();
@@ -759,7 +773,7 @@ function in_debug_workspace() {
       render: () =>
         PLUGIN.ui.box(
           [
-            ...lines.map((l) => PLUGIN.el("text", l, { style: "ui.popup" })),
+            ...lines.map((l) => PLUGIN.el("text", scope_line_spans(l))),
             PLUGIN.el(
               "text",
               tr(
@@ -767,7 +781,7 @@ function in_debug_workspace() {
                 geo.need_scroll ? "Esc/q 关闭 · 共 " + lines.length + " 条" : "Esc/q 关闭",
                 geo.need_scroll ? "Esc/q close · " + lines.length + " entries" : "Esc/q close",
               ),
-              { style: "ui.help" },
+              { style: "ui.text.inactive" },
             ),
           ],
           {
@@ -833,5 +847,8 @@ function in_debug_workspace() {
     });
   }
 
-  if (PLUGIN) PLUGIN.setKeymapHint(render);
+  if (PLUGIN) {
+    const startCfg = PLUGIN.config ? PLUGIN.config() || {} : {};
+    if ((startCfg.renderer || "plugin") === "plugin") PLUGIN.setKeymapHint(render);
+  }
 })();

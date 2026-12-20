@@ -773,8 +773,8 @@ async fn picker_ui_opens() -> anyhow::Result<()> {
         .map(|(s, _)| s.clone())
         .unwrap_or_default();
     assert!(
-        d.contains("renderer=off"),
-        "默认走核心渲染,不应注册插件渲染器,实得 {d}"
+        d.contains("renderer=on"),
+        "内置 picker 默认注册插件渲染器(核心原生渲染保留为 fallback),实得 {d}"
     );
     assert!(d.contains("opens=1"), "应开过一次,实得 {d}");
     assert!(

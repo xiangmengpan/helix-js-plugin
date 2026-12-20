@@ -247,9 +247,9 @@ async fn scroll_container_reaches_the_surface() -> anyhow::Result<()> {
 }
 
 /// **真实插件样板 ②**:`picker` 的 render 全部改用 `helix.draw.*`
-/// (外框 rect / 查询行 text / 分隔 hline / 选中行 fill / 列表 push_scroll / 滚动条 vline)
+/// picker 插件统一渲染层（共享 `plugin.ui.box` 基线）：圆角框/标题/查询行/选中行/底栏/滚动条。
 #[tokio::test(flavor = "multi_thread")]
-async fn picker_ui_draws_with_draw_api() -> anyhow::Result<()> {
+async fn picker_ui_uses_shared_box_baseline() -> anyhow::Result<()> {
     // 列表内容**自己造**:否则依赖跑测试时的 cwd,会被别处的 `:cd` 干扰(踩过)
     let dir = tempfile::tempdir()?;
     for i in 0..30 {
@@ -262,7 +262,7 @@ async fn picker_ui_draws_with_draw_api() -> anyhow::Result<()> {
     assert!(plugin.is_file(), "仓库里应有 {}", plugin.display());
 
     let mut app = AppBuilder::new().build()?;
-    // 默认核心渲染；这里显式启用插件渲染器，保留 helix.draw.* 真实表面回归。
+    // picker 默认启用插件渲染器（共享 plugin.ui.box 基线）；核心原生 picker 保留为回退。
     let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
         root.join("plugins/picker/plugin.json"),
     )?)?;

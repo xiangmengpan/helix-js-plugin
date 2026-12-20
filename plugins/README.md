@@ -47,11 +47,11 @@ plugins/
 | `tutor` | `:tutor`(教程;打开随软件分发的内容,不绑定路径) | ✅ |
 | `plugin-manager` | `:plugin`（插件管理器的 JS 侧实现：list/status/install/remove/update/pin/unpin/reload/doctor） | ✅ |
 | `dashboard` | `:dashboard` `:dashboard-close` `:dashboard-diag`(LazyVim 风格启动屏) | ✅ |
-| `picker` | 内置 picker 的数据源与命令(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`)；默认使用核心原生渲染，`[plugins.picker] renderer = "plugin"` 可显式启用内置 JS 渲染层 | ✅ |
-| `statusline` | 状态栏三段分栏:`mode`/`layers`/`dap`/`git`/`file`/`modified` + 诊断 · 文件类型 · 位置 · 百分比;`cpu`/`mem` 等段按需启用 | ✅ |
-| `commandline` | `:` 命令行的默认插件渲染层(圆角浮层、补全与文档);未在默认 `init.js` 加载 | ❌ 需自己加一行 |
+| `picker` | 内置 picker 的数据源与命令(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`)；默认通过 `setPickerRender` 提供统一插件外观（核心原生 picker 保留为 `[plugins.picker] renderer = "core"`/卸载/失败回退） | ✅ |
+| `statusline` | 状态栏三段分栏:`mode`/`layers`/`dap`/`git`/`file`/`modified` + 诊断 · 文件类型 · 位置 · 百分比;`cpu`/`mem` 等段按需启用；默认 `setStatusline({replace:true})`（核心默认状态栏保留为 `renderer = "core"` 回退） | ✅ |
+| `commandline` | `:` 命令行的内置插件渲染层（共享 `plugin.ui.box` 圆角浮层、补全与文档）；默认 `setPromptRender`（核心原生 `Prompt` 保留为 `renderer = "core"` 回退） | ✅ |
 | `filetree` | `:filetree` `:filetree-open` `:filetree-reveal` `:filetree-find` `:filetree-search`（侧边文件树面板（**普通分屏，非 rail**）；`/` 按名搜索（Tab 切全库）· `G` 内容搜索树 · `>` 过滤表达式（glob / git 谓词）· `?` 键位 · `:filetree-find` 原生 picker · `:filetree-search <词>` 直接内容搜；配置 `show_hidden`/`filter`/`git_status`/`persist`/`max_panels`/`close_on_esc`；键位可在 **`[plugins.filetree.keys]`** 改；支持**两个面板**（`:filetree-open`）） | ✅ |
-| `which-key` | 按键提示(`set_keymap_hint` 接管原生 Info,含中文说明);`:which-key` 与任何前缀键提示都会带上**当前插件作用域**的键位 | ❌ 需自己加一行 |
+| `which-key` | 按键提示(`set_keymap_hint` 接管原生 Info,含中文说明)；统一弹层样式与 scope；`:which-key` 与任何前缀键提示都会带上**当前插件作用域**的键位；核心 Info 提示保留为 `renderer = "core"` 回退 | ✅ |
 | `arsenal` | `:arsenal`(工具市场窗,server 管理前端) | ❌ 需自己加一行 |
 | `widgets` | 库插件：`helix.load("widgets")` 返回 `list` / `table` / `form` / `tabs` / `button` / `row` / `col` / `box`（基于 `helix.el` 的组件树构造器） | ❌ 按需 `helix.load` |
 
@@ -59,7 +59,7 @@ plugins/
 
 全部内置插件都带 `plugin.json` 静态 manifest：显式 `runtime: "inprocess"`（保持同进程零开销路径），并声明与 `definePlugin(...)` 一致的 `schema_version`/`deps`/`permissions`，与第三方插件共享同一 manifest/协议描述和 `helix.d.ts` 类型面。`plugin.json` 与运行时声明的 `name`/`schema_version`/`deps`/`permissions`/`contributes` 漂移会拒载。
 
-激活声明：`arsenal` / `plugin-manager` / `tutor` 只声明 `onCommand:*`（激活前只注册命令桩和文档，顶层不执行，首次使用才启动协议运行时）；`statusline` / `dashboard` / `picker` / `filetree` / `which-key` / `commandline` 因启动期钩子/全局注册保持 `onStartup`；`widgets` 是 `"library": true` 插件。`statusline` 不声明任何能力（`permissions: {}`），git 分支/输入徽标/进程统计/配置与主题版本均由 `StatuslineCtx` 只读快照提供。
+激活声明：`arsenal` / `plugin-manager` / `tutor` 只声明 `onCommand:*`（激活前只注册命令桩和文档，顶层不执行，首次使用才启动协议运行时）；`statusline` / `dashboard` / `picker` / `filetree` / `which-key` / `commandline` 因启动期钩子/全局注册保持 `onStartup`；`widgets` 是 `"library": true` 插件。 四个 UI override 插件（`picker` / `commandline` / `statusline` / `which-key`）统一 `settings.renderer`（默认 `plugin` / `core` 回退核心默认），在加载时读取 ⇒ 修改后需 `:plugin-reload`；核心默认渲染器始终保留为未加载、卸载或失败时的 fallback。`statusline` 不声明任何能力（`permissions: {}`），git 分支/输入徽标/进程统计/配置与主题版本均由 `StatuslineCtx` 只读快照提供。
 
 ## 3. 启动时加载什么
 
@@ -164,8 +164,8 @@ definePlugin({
    即使该目录尚未安装镜像也会严格比对并报缺失/漂移。
 2. **`deps` 的时序反直觉**:依赖在本脚本 `eval` **之后**才加载(见 §5)。
 3. **每帧路径别引 JS**:实测 **release** JS 自绘 picker ≈ **0.125 ms/帧/个可见 picker** = 60fps 预算的 **0.75%**
-   (旧的 debug 3.2ms 数字已作废)。核心原生 picker 是默认渲染；仅当用户把
-   `[plugins.picker] renderer` 设为 `"plugin"` 时才支付 JS 渲染成本，编辑路径始终不付。
+   (旧的 debug 3.2ms 数字已作废)。内置 `picker` 插件默认经 `setPickerRender` 提供统一外观并支付该成本；
+   核心原生 picker 仍保留，设置 `[plugins.picker] renderer = "core"` 可完全回退核心原生渲染；编辑路径始终不付。
    判定清单见 [`docs/plugin-vs-core.md`](../docs/plugin-vs-core.md)。
 4. **改了 API 忘了改 `helix.d.ts`**:d.ts 是**手工维护**的 ⇒ 加/改/删 API 后跑 §6 的对账脚本。
 5. **在加载时缓存 cwd**:cwd 是**可变**的(`:cd` / `:lcd` / `:pop-directory` 会真 chdir),
@@ -181,8 +181,8 @@ definePlugin({
 - (已收) `plugin-manager` 的目录名、manifest 名与属主现在一致；注册的命令仍是 `:plugin`。
   如果用户配置里还写着 `safe_load("plugin")`，需要改成 `safe_load("plugin-manager")`
   —— 这里**不保留**旧目录兼容 shim。
-- 内置 `init.js` 加载 6 个插件(`tutor` / `plugin-manager` / `dashboard` / `picker` /
-  `statusline` / `filetree`),**未加载 `commandline` / `which-key` / `arsenal` / `widgets`**;
+- 内置 `init.js` 加载 8 个插件(`tutor` / `plugin-manager` / `dashboard` / `picker` /
+  `commandline` / `statusline` / `which-key` / `filetree`),**未加载 `arsenal` / `widgets`**;
   需要时自己在 `init.js` 加 `safe_load("<name>")`(见 §4)。
 
 ## 10. 相关文档
