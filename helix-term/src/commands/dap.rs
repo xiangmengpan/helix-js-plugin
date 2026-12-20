@@ -27,7 +27,10 @@ use helix_dap::registry::DebugAdapterId;
 use helix_view::editor::{DapIntent, DapTerminalRequest};
 use helix_view::handlers::dap::jump_to_stack_frame;
 
+mod action;
 mod breakpoints;
+
+use action::DapAction;
 
 fn thread_picker(
     cx: &mut Context,
@@ -3261,10 +3264,6 @@ pub fn refresh_dap_snapshots(editor: &Editor, host: Option<&mut helix_js::host::
     }
 }
 
-fn thread_id_from(n: i64) -> Option<helix_dap::ThreadId> {
-    serde_json::from_value(json!(n)).ok()
-}
-
 fn reply_run_in_terminal(
     handle: helix_dap::DapHandle,
     seq: u64,
@@ -3453,9 +3452,16 @@ pub fn dispatch_dap_request(
         return;
     }
 
+    let mut action = match DapAction::parse(&kind, &params) {
+        Ok(action) => action,
+        Err(err) => {
+            resolve_here(&session_host, id, DapOutcome::err(err));
+            return;
+        }
+    };
+
     // 切换 active 会话：纯本地状态变更（同步做、立刻刷新快照再兑现），不需要 adapter 往返
-    if kind == "switch_session" {
-        let public = params.get("id").and_then(|v| v.as_u64());
+    if let DapAction::SwitchSession { id: public } = &action {
         let outcome = match public.and_then(|p| editor.debug_adapters.by_public_id(p)) {
             Some(sid) => {
                 editor.debug_adapters.set_active_client(sid);
@@ -3471,8 +3477,7 @@ pub fn dispatch_dap_request(
     }
 
     // 切换活动栈帧：同样是纯本地状态（栈帧 Picker 使用）。
-    if kind == "switch_frame" {
-        let frame = params.get("frame").and_then(|v| v.as_u64());
+    if let DapAction::SwitchFrame { frame } = &action {
         let outcome = match frame {
             None => DapOutcome::err("switch_frame: 需要 frame".to_string()),
             Some(fid) => match editor.debug_adapters.get_active_client_mut() {
@@ -3482,7 +3487,7 @@ pub fn dispatch_dap_request(
                         client
                             .stack_frames
                             .get(&tid)
-                            .and_then(|frames| frames.iter().position(|f| f.id as u64 == fid))
+                            .and_then(|frames| frames.iter().position(|f| f.id as u64 == *fid))
                     });
                     match idx {
                         Some(i) => {
@@ -3503,10 +3508,12 @@ pub fn dispatch_dap_request(
     // 断点三件套只改**本地**断点表 ⇒ 没有会话也要能改：先打点、后启动是常态，
     // 而且断点管理与条件/日志编辑在启动前很常用。
     if matches!(
-        kind.as_str(),
-        "set_breakpoint" | "remove_breakpoint" | "clear_breakpoints"
+        &action,
+        DapAction::SetBreakpoint { .. }
+            | DapAction::RemoveBreakpoint { .. }
+            | DapAction::ClearBreakpoints { .. }
     ) {
-        breakpoints::dispatch_request(editor, jobs, &kind, &params, id);
+        breakpoints::dispatch_request(editor, jobs, &action, id);
         return;
     }
 
@@ -3533,33 +3540,25 @@ pub fn dispatch_dap_request(
         })
         .unwrap_or((None, Value::Null));
 
-    let mut params = params;
-
-    // 线程缺省值：走"当前停止的线程"
-    let need_thread = matches!(
-        kind.as_str(),
-        "continue" | "reverse_continue" | "pause" | "step_in" | "step_out" | "next"
-    );
-    if need_thread && params.get("thread").is_none() {
-        if let Some(thread) = client_thread {
-            params["thread"] = json!(thread.to_string().parse::<i64>().unwrap_or(0));
-        }
+    // 线程缺省值：走"当前停止的线程"（显式 null/非法值不补默认，保留旧行为）
+    if params.get("thread").is_none() {
+        action.fill_default_thread(client_thread);
     }
 
-    let kind_for_job = kind.clone();
-    let params_for_job = params.clone();
+    let action_for_job = action.clone();
+    let action_for_callback = action;
     let job = Box::pin(async move {
-        let outcome = match kind_for_job.as_str() {
-            "restart" => match handle.call::<dap::requests::Restart>(restart_args).await {
+        let outcome = match &action_for_job {
+            DapAction::Restart => match handle.call::<dap::requests::Restart>(restart_args).await {
                 Ok(_) => DapOutcome::unit(),
                 Err(e) => DapOutcome::err(format!("restart 失败: {e}")),
             },
-            _ => run_dap_request(&handle, &kind_for_job, &params_for_job).await,
+            action => run_dap_request(&handle, action).await,
         };
         let call: Callback = Callback::EditorCompositor(Box::new(
             move |editor: &mut Editor, _compositor: &mut Compositor, mut js| {
                 // 副作用在**兑现之前**做：Promise 的 .then 里读快照必须已是新状态
-                apply_dap_side_effects(editor, &kind_for_job, &outcome);
+                apply_dap_side_effects(editor, &action_for_callback, &outcome);
                 refresh_dap_snapshots(editor, js.as_deref_mut());
                 let st = js
                     .as_deref()
@@ -3585,17 +3584,25 @@ pub fn dispatch_dap_request(
 }
 
 /// 请求成功后的本地状态更新（恢复运行 / 终止后清理）。
-fn apply_dap_side_effects(editor: &mut Editor, kind: &str, outcome: &helix_js::dap::DapOutcome) {
+fn apply_dap_side_effects(
+    editor: &mut Editor,
+    action: &DapAction,
+    outcome: &helix_js::dap::DapOutcome,
+) {
     if matches!(outcome, helix_js::dap::DapOutcome::Err(_)) {
         return;
     }
-    match kind {
-        "continue" | "reverse_continue" | "step_in" | "step_out" | "next" => {
+    match action {
+        DapAction::Continue { .. }
+        | DapAction::ReverseContinue { .. }
+        | DapAction::StepIn { .. }
+        | DapAction::StepOut { .. }
+        | DapAction::Next { .. } => {
             if let Some(debugger) = editor.debug_adapters.get_active_client_mut() {
                 debugger.resume_application();
             }
         }
-        "terminate" => {
+        DapAction::Terminate => {
             if let Some(id) = editor.debug_adapters.active_id() {
                 let public = editor.debug_adapters.public_id(id).unwrap_or(0);
                 editor.debug_adapters.remove_client(id);
@@ -3607,7 +3614,35 @@ fn apply_dap_side_effects(editor: &mut Editor, kind: &str, outcome: &helix_js::d
             }
             editor.set_status("调试会话已结束");
         }
-        _ => {}
+        DapAction::Pause { .. }
+        | DapAction::Restart
+        | DapAction::TerminateThreads { .. }
+        | DapAction::Threads
+        | DapAction::StackFrames { .. }
+        | DapAction::Scopes { .. }
+        | DapAction::Variables { .. }
+        | DapAction::Eval { .. }
+        | DapAction::SetExpression { .. }
+        | DapAction::Disassemble { .. }
+        | DapAction::ReadMemory { .. }
+        | DapAction::WriteMemory { .. }
+        | DapAction::DataBreakpointInfo { .. }
+        | DapAction::SetDataBreakpoints { .. }
+        | DapAction::SetFunctionBreakpoints { .. }
+        | DapAction::SetInstructionBreakpoints { .. }
+        | DapAction::Modules { .. }
+        | DapAction::LoadedSources
+        | DapAction::SetVariable { .. }
+        | DapAction::Completions { .. }
+        | DapAction::ExceptionInfo { .. }
+        | DapAction::BreakpointLocations { .. }
+        | DapAction::SetExceptionBreakpoints { .. }
+        | DapAction::Request { .. }
+        | DapAction::SwitchSession { .. }
+        | DapAction::SwitchFrame { .. }
+        | DapAction::SetBreakpoint { .. }
+        | DapAction::RemoveBreakpoint { .. }
+        | DapAction::ClearBreakpoints { .. } => {}
     }
 }
 
@@ -3653,130 +3688,102 @@ fn map_field_paths(
 /// 真正发 DAP 请求（后台任务里跑）。
 async fn run_dap_request(
     handle: &helix_dap::DapHandle,
-    kind: &str,
-    params: &Value,
+    action: &DapAction,
 ) -> helix_js::dap::DapOutcome {
     use helix_js::dap::DapOutcome;
-    let thread = || {
-        params
-            .get("thread")
-            .and_then(|v| v.as_i64())
-            .and_then(thread_id_from)
-    };
-    match kind {
-        "terminate" => match handle
-            .call::<dap::requests::Terminate>(Some(dap::requests::TerminateArguments {
-                restart: None,
-            }))
-            .await
-        {
-            Ok(_) => DapOutcome::unit(),
-            Err(e) => DapOutcome::err(format!("terminate 失败: {e}")),
+    match action {
+        DapAction::Terminate => unit_from(
+            handle
+                .call::<dap::requests::Terminate>(Some(dap::requests::TerminateArguments {
+                    restart: None,
+                }))
+                .await,
+            "terminate",
+        ),
+        DapAction::Continue { .. } => match thread_required(action) {
+            Ok(tid) => unit_from(
+                handle
+                    .call::<dap::requests::Continue>(dap::requests::ContinueArguments {
+                        thread_id: tid,
+                    })
+                    .await,
+                "continue",
+            ),
+            Err(err) => err,
         },
-        "continue" => match thread() {
-            Some(tid) => match handle
-                .call::<dap::requests::Continue>(dap::requests::ContinueArguments {
-                    thread_id: tid,
-                })
-                .await
-            {
-                Ok(_) => DapOutcome::unit(),
-                Err(e) => DapOutcome::err(format!("continue 失败: {e}")),
-            },
-            None => DapOutcome::err("continue: 当前没有停止的线程（先 :debug-sessions 切换会话）"),
+        DapAction::Pause { .. } => match thread_required(action) {
+            Ok(tid) => unit_from(
+                handle
+                    .call::<dap::requests::Pause>(dap::requests::PauseArguments { thread_id: tid })
+                    .await,
+                "pause",
+            ),
+            Err(err) => err,
         },
-        "pause" => match thread() {
-            Some(tid) => match handle
-                .call::<dap::requests::Pause>(dap::requests::PauseArguments { thread_id: tid })
-                .await
-            {
-                Ok(_) => DapOutcome::unit(),
-                Err(e) => DapOutcome::err(format!("pause 失败: {e}")),
-            },
-            None => DapOutcome::err("pause: 需要 thread"),
+        DapAction::StepIn { .. } => match thread_required(action) {
+            Ok(tid) => unit_from(
+                handle
+                    .call::<dap::requests::StepIn>(dap::requests::StepInArguments {
+                        thread_id: tid,
+                        target_id: None,
+                        granularity: None,
+                    })
+                    .await,
+                "step_in",
+            ),
+            Err(err) => err,
         },
-        "step_in" | "step_out" | "next" => {
-            let Some(tid) = thread() else {
-                return DapOutcome::err(format!("{kind}: 当前没有停止的线程"));
-            };
-            let sent = match kind {
-                "step_in" => {
-                    handle
-                        .call::<dap::requests::StepIn>(dap::requests::StepInArguments {
-                            thread_id: tid,
-                            target_id: None,
-                            granularity: None,
-                        })
-                        .await
-                }
-                "step_out" => {
-                    handle
-                        .call::<dap::requests::StepOut>(dap::requests::StepOutArguments {
-                            thread_id: tid,
-                            granularity: None,
-                        })
-                        .await
-                }
-                _ => {
-                    handle
-                        .call::<dap::requests::Next>(dap::requests::NextArguments {
-                            thread_id: tid,
-                            granularity: None,
-                        })
-                        .await
-                }
-            };
-            match sent {
-                Ok(_) => DapOutcome::unit(),
-                Err(e) => DapOutcome::err(format!("{kind} 失败: {e}")),
-            }
-        }
-        "reverse_continue" => match thread() {
-            Some(tid) => match handle.reverse_continue(tid).await {
-                Ok(_) => DapOutcome::unit(),
-                Err(e) => DapOutcome::err(format!("reverse_continue 失败: {e}")),
-            },
-            None => DapOutcome::err("reverse_continue: 当前没有停止的线程"),
+        DapAction::StepOut { .. } => match thread_required(action) {
+            Ok(tid) => unit_from(
+                handle
+                    .call::<dap::requests::StepOut>(dap::requests::StepOutArguments {
+                        thread_id: tid,
+                        granularity: None,
+                    })
+                    .await,
+                "step_out",
+            ),
+            Err(err) => err,
         },
-        "terminate_threads" => {
-            let ids: Vec<helix_dap::ThreadId> = params
-                .get("threads")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_i64())
-                        .filter_map(thread_id_from)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if ids.is_empty() {
-                return DapOutcome::err("terminate_threads: 需要至少一个 thread id");
-            }
-            match handle.terminate_threads(ids).await {
-                Ok(_) => DapOutcome::unit(),
-                Err(e) => DapOutcome::err(format!("terminate_threads 失败: {e}")),
-            }
-        }
-        "threads" => {
-            match handle
+        DapAction::Next { .. } => match thread_required(action) {
+            Ok(tid) => unit_from(
+                handle
+                    .call::<dap::requests::Next>(dap::requests::NextArguments {
+                        thread_id: tid,
+                        granularity: None,
+                    })
+                    .await,
+                "next",
+            ),
+            Err(err) => err,
+        },
+        DapAction::ReverseContinue { .. } => match thread_required(action) {
+            Ok(tid) => unit_from(handle.reverse_continue(tid).await, "reverse_continue"),
+            Err(err) => err,
+        },
+        DapAction::TerminateThreads { ids } => unit_from(
+            handle.terminate_threads(ids.clone()).await,
+            "terminate_threads",
+        ),
+        DapAction::Threads => json_from(
+            handle
                 .request::<dap::requests::Threads>(Some(dap::requests::ThreadsArguments {}))
-                .await
-            {
-                Ok(resp) => DapOutcome::json(
-                    resp.threads
-                        .into_iter()
-                        .map(|t| json!({"id": t.id.to_string().parse::<i64>().unwrap_or(0), "name": t.name}))
-                        .collect::<Vec<_>>(),
-                ),
-                Err(e) => DapOutcome::err(format!("threads 失败: {e}")),
-            }
-        }
-        "stack_frames" => {
-            let Some(tid) = thread() else {
-                return DapOutcome::err("stack_frames: 需要 thread");
-            };
-            match handle.stack_trace(tid).await {
-                Ok((frames, _)) => DapOutcome::json(
+                .await,
+            "threads",
+            |resp| {
+                resp.threads
+                    .into_iter()
+                    .map(|t| {
+                        json!({"id": t.id.to_string().parse::<i64>().unwrap_or(0), "name": t.name})
+                    })
+                    .collect::<Vec<_>>()
+            },
+        ),
+        DapAction::StackFrames { .. } => match thread_required(action) {
+            Ok(tid) => json_from(
+                handle.stack_trace(tid).await,
+                "stack_frames",
+                |(frames, _)| {
                     frames
                         .into_iter()
                         .map(|f| {
@@ -3792,294 +3799,205 @@ async fn run_dap_request(
                                 "instructionPointerReference": f.instruction_pointer_reference,
                             })
                         })
-                        .collect::<Vec<_>>(),
-                ),
-                Err(e) => DapOutcome::err(format!("stack_frames 失败: {e}")),
-            }
-        }
-        "scopes" => {
-            let Some(frame) = params.get("frame").and_then(|v| v.as_u64()) else {
-                return DapOutcome::err("scopes: 需要 frame");
-            };
-            match handle.scopes(frame as usize).await {
-                Ok(scopes) => DapOutcome::json(
-                    scopes
-                        .into_iter()
-                        .map(|s| {
-                            json!({
-                                "name": s.name,
-                                "variablesReference": s.variables_reference,
-                                "expensive": s.expensive,
-                            })
+                        .collect::<Vec<_>>()
+                },
+            ),
+            Err(err) => err,
+        },
+        DapAction::Scopes { frame } => json_from(handle.scopes(*frame).await, "scopes", |scopes| {
+            scopes
+                .into_iter()
+                .map(|s| {
+                    json!({
+                        "name": s.name,
+                        "variablesReference": s.variables_reference,
+                        "expensive": s.expensive,
+                    })
+                })
+                .collect::<Vec<_>>()
+        }),
+        DapAction::Variables {
+            reference,
+            start,
+            count,
+        } => json_from(
+            handle.variables_paged(*reference, *start, *count).await,
+            "variables",
+            |vars| {
+                vars.into_iter()
+                    .map(|v| {
+                        json!({
+                            "name": v.name,
+                            "value": v.value,
+                            "type": v.ty,
+                            "variablesReference": v.variables_reference,
+                            "namedVariables": v.named_variables,
+                            "indexedVariables": v.indexed_variables,
                         })
-                        .collect::<Vec<_>>(),
-                ),
-                Err(e) => DapOutcome::err(format!("scopes 失败: {e}")),
-            }
-        }
-        "variables" => {
-            let Some(reference) = params.get("reference").and_then(|v| v.as_u64()) else {
-                return DapOutcome::err("variables: 需要 reference");
-            };
-            let start = params
-                .get("start")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            let count = params
-                .get("count")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            match handle
-                .variables_paged(reference as usize, start, count)
-                .await
-            {
-                Ok(vars) => DapOutcome::json(
-                    vars.into_iter()
-                        .map(|v| {
-                            json!({
-                                "name": v.name,
-                                "value": v.value,
-                                "type": v.ty,
-                                "variablesReference": v.variables_reference,
-                                "namedVariables": v.named_variables,
-                                "indexedVariables": v.indexed_variables,
-                            })
-                        })
-                        .collect::<Vec<_>>(),
-                ),
-                Err(e) => DapOutcome::err(format!("variables 失败: {e}")),
-            }
-        }
-        "eval" => {
-            let expr = params
-                .get("expr")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let frame = params
-                .get("frame")
-                .and_then(|v| v.as_u64())
-                .map(|v| v as usize);
+                    })
+                    .collect::<Vec<_>>()
+            },
+        ),
+        DapAction::Eval { expr, frame } => {
             let args = dap::requests::EvaluateArguments {
-                expression: expr,
-                frame_id: frame,
+                expression: expr.clone(),
+                frame_id: *frame,
                 context: None,
                 format: None,
             };
-            match handle.request::<dap::requests::Evaluate>(args).await {
-                Ok(resp) => DapOutcome::json(json!({
-                    "result": resp.result,
-                    "type": resp.ty,
-                    "variablesReference": resp.variables_reference,
-                })),
-                Err(e) => DapOutcome::err(format!("eval 失败: {e}")),
-            }
+            json_from(
+                handle.request::<dap::requests::Evaluate>(args).await,
+                "eval",
+                |resp| {
+                    json!({
+                        "result": resp.result,
+                        "type": resp.ty,
+                        "variablesReference": resp.variables_reference,
+                    })
+                },
+            )
         }
-        "set_expression" => {
-            let expr = params
-                .get("expr")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let value = params
-                .get("value")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let frame = params
-                .get("frame")
-                .and_then(|v| v.as_u64())
-                .map(|v| v as usize);
-            match handle.set_expression(expr, value, frame).await {
-                Ok(resp) => DapOutcome::json(json!({
+        DapAction::SetExpression { expr, value, frame } => json_from(
+            handle
+                .set_expression(expr.clone(), value.clone(), *frame)
+                .await,
+            "set_expression",
+            |resp| {
+                json!({
                     "value": resp.value,
                     "type": resp.ty,
                     "variablesReference": resp.variables_reference,
-                })),
-                Err(e) => DapOutcome::err(format!("set_expression 失败: {e}")),
-            }
-        }
-        "disassemble" => {
-            let memory_reference = params
-                .get("memoryReference")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let count = params.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-            let offset = params
-                .get("offset")
-                .and_then(|v| v.as_u64())
-                .map(|v| v as usize);
-            let instruction_offset = params.get("instructionOffset").and_then(|v| v.as_i64());
-            match handle
-                .disassemble(memory_reference, count, offset, instruction_offset)
-                .await
-            {
-                Ok(instructions) => DapOutcome::json(
-                    instructions
-                        .into_iter()
-                        .map(|ins| {
-                            json!({
-                                "address": ins.address,
-                                "instruction": ins.instruction,
-                                "symbol": ins.symbol,
-                                "location": ins.location.and_then(|s| s.path).map(|p| json!({"path": p.to_string_lossy()})),
-                                "line": ins.line,
-                                "column": ins.column,
-                                "endLine": ins.end_line,
-                                "endColumn": ins.end_column,
-                            })
+                })
+            },
+        ),
+        DapAction::Disassemble {
+            memory_reference,
+            count,
+            offset,
+            instruction_offset,
+        } => json_from(
+            handle
+                .disassemble(
+                    memory_reference.clone(),
+                    *count,
+                    *offset,
+                    *instruction_offset,
+                )
+                .await,
+            "disassemble",
+            |instructions| {
+                instructions
+                    .into_iter()
+                    .map(|ins| {
+                        json!({
+                            "address": ins.address,
+                            "instruction": ins.instruction,
+                            "symbol": ins.symbol,
+                            "location": ins.location.and_then(|s| s.path).map(|p| json!({"path": p.to_string_lossy()})),
+                            "line": ins.line,
+                            "column": ins.column,
+                            "endLine": ins.end_line,
+                            "endColumn": ins.end_column,
                         })
-                        .collect::<Vec<_>>(),
-                ),
-                Err(e) => DapOutcome::err(format!("disassemble 失败: {e}")),
-            }
-        }
-        "read_memory" => {
-            let memory_reference = params
-                .get("memoryReference")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let count = params.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-            let offset = params
-                .get("offset")
-                .and_then(|v| v.as_u64())
-                .map(|v| v as usize);
-            match handle.read_memory(memory_reference, count, offset).await {
-                Ok(r) => DapOutcome::json(json!({
+                    })
+                    .collect::<Vec<_>>()
+            },
+        ),
+        DapAction::ReadMemory {
+            memory_reference,
+            count,
+            offset,
+        } => json_from(
+            handle
+                .read_memory(memory_reference.clone(), *count, *offset)
+                .await,
+            "read_memory",
+            |r| {
+                json!({
                     "address": r.address,
                     "data": r.data,
                     "unreadableBytes": r.unreadable_bytes,
-                })),
-                Err(e) => DapOutcome::err(format!("read_memory 失败: {e}")),
-            }
-        }
-        "write_memory" => {
-            let memory_reference = params
-                .get("memoryReference")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let data = params
-                .get("data")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let offset = params
-                .get("offset")
-                .and_then(|v| v.as_u64())
-                .map(|v| v as usize);
-            let allow_partial = params.get("allowPartial").and_then(|v| v.as_bool());
-            match handle
-                .write_memory(memory_reference, data, offset, allow_partial)
-                .await
-            {
-                Ok(r) => DapOutcome::json(json!({
+                })
+            },
+        ),
+        DapAction::WriteMemory {
+            memory_reference,
+            data,
+            offset,
+            allow_partial,
+        } => json_from(
+            handle
+                .write_memory(
+                    memory_reference.clone(),
+                    data.clone(),
+                    *offset,
+                    *allow_partial,
+                )
+                .await,
+            "write_memory",
+            |r| {
+                json!({
                     "bytesWritten": r.bytes_written,
                     "offset": r.offset,
-                })),
-                Err(e) => DapOutcome::err(format!("write_memory 失败: {e}")),
-            }
-        }
-        "data_breakpoint_info" => {
-            let reference = params
-                .get("reference")
-                .and_then(|v| v.as_u64())
-                .map(|v| v as usize);
-            let name = params
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let frame = params
-                .get("frame")
-                .and_then(|v| v.as_u64())
-                .map(|v| v as usize);
-            match handle.data_breakpoint_info(reference, name, frame).await {
-                Ok(r) => DapOutcome::json(json!({
+                })
+            },
+        ),
+        DapAction::DataBreakpointInfo {
+            reference,
+            name,
+            frame,
+        } => json_from(
+            handle
+                .data_breakpoint_info(*reference, name.clone(), *frame)
+                .await,
+            "data_breakpoint_info",
+            |r| {
+                json!({
                     "dataId": r.data_id,
                     "description": r.description,
                     "accessTypes": r.access_types,
                     "canPersist": r.can_persist,
-                })),
-                Err(e) => DapOutcome::err(format!("data_breakpoint_info 失败: {e}")),
-            }
-        }
-        "set_data_breakpoints" => {
-            let list = match serde_json::from_value::<Vec<dap::requests::DataBreakpoint>>(
-                params.get("breakpoints").cloned().unwrap_or_default(),
-            ) {
-                Ok(v) => v,
-                Err(e) => return DapOutcome::err(format!("set_data_breakpoints: {e}")),
-            };
-            match handle.set_data_breakpoints(list).await {
-                Ok(bps) => {
-                    DapOutcome::json(serde_json::to_value(bps).unwrap_or(serde_json::Value::Null))
-                }
-                Err(e) => DapOutcome::err(format!("set_data_breakpoints 失败: {e}")),
-            }
-        }
-        "set_function_breakpoints" => {
-            let list = match serde_json::from_value::<Vec<dap::requests::FunctionBreakpoint>>(
-                params.get("breakpoints").cloned().unwrap_or_default(),
-            ) {
-                Ok(v) => v,
-                Err(e) => return DapOutcome::err(format!("set_function_breakpoints: {e}")),
-            };
-            match handle.set_function_breakpoints(list).await {
-                Ok(bps) => {
-                    DapOutcome::json(serde_json::to_value(bps).unwrap_or(serde_json::Value::Null))
-                }
-                Err(e) => DapOutcome::err(format!("set_function_breakpoints 失败: {e}")),
-            }
-        }
-        "set_instruction_breakpoints" => {
-            let list = match serde_json::from_value::<Vec<dap::requests::InstructionBreakpoint>>(
-                params.get("breakpoints").cloned().unwrap_or_default(),
-            ) {
-                Ok(v) => v,
-                Err(e) => return DapOutcome::err(format!("set_instruction_breakpoints: {e}")),
-            };
-            match handle.set_instruction_breakpoints(list).await {
-                Ok(bps) => {
-                    DapOutcome::json(serde_json::to_value(bps).unwrap_or(serde_json::Value::Null))
-                }
-                Err(e) => DapOutcome::err(format!("set_instruction_breakpoints 失败: {e}")),
-            }
-        }
-        "modules" => {
-            let start = params
-                .get("start")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            let count = params
-                .get("count")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            match handle.modules(start, count).await {
-                Ok(modules) => DapOutcome::json(
-                    modules
-                        .into_iter()
-                        .map(|m| {
-                            json!({
-                                "id": m.id,
-                                "name": m.name,
-                                "path": m.path.map(|p| p.to_string_lossy().to_string()),
-                                "version": m.version,
-                                "symbolStatus": m.symbol_status,
-                                "symbolFilePath": m.symbol_file_path,
-                                "isOptimized": m.is_optimized,
-                                "isUserCode": m.is_user_code,
-                            })
+                })
+            },
+        ),
+        DapAction::SetDataBreakpoints { breakpoints } => json_from(
+            handle.set_data_breakpoints(breakpoints.clone()).await,
+            "set_data_breakpoints",
+            |bps| serde_json::to_value(bps).unwrap_or(Value::Null),
+        ),
+        DapAction::SetFunctionBreakpoints { breakpoints } => json_from(
+            handle.set_function_breakpoints(breakpoints.clone()).await,
+            "set_function_breakpoints",
+            |bps| serde_json::to_value(bps).unwrap_or(Value::Null),
+        ),
+        DapAction::SetInstructionBreakpoints { breakpoints } => json_from(
+            handle
+                .set_instruction_breakpoints(breakpoints.clone())
+                .await,
+            "set_instruction_breakpoints",
+            |bps| serde_json::to_value(bps).unwrap_or(Value::Null),
+        ),
+        DapAction::Modules { start, count } => {
+            json_from(handle.modules(*start, *count).await, "modules", |modules| {
+                modules
+                    .into_iter()
+                    .map(|m| {
+                        json!({
+                            "id": m.id,
+                            "name": m.name,
+                            "path": m.path.map(|p| p.to_string_lossy().to_string()),
+                            "version": m.version,
+                            "symbolStatus": m.symbol_status,
+                            "symbolFilePath": m.symbol_file_path,
+                            "isOptimized": m.is_optimized,
+                            "isUserCode": m.is_user_code,
                         })
-                        .collect::<Vec<_>>(),
-                ),
-                Err(e) => DapOutcome::err(format!("modules 失败: {e}")),
-            }
+                    })
+                    .collect::<Vec<_>>()
+            })
         }
-        "loaded_sources" => match handle.loaded_sources().await {
-            Ok(sources) => DapOutcome::json(
+        DapAction::LoadedSources => {
+            json_from(handle.loaded_sources().await, "loaded_sources", |sources| {
                 sources
                     .into_iter()
                     .map(|s| {
@@ -4089,145 +4007,162 @@ async fn run_dap_request(
                             "sourceReference": s.source_reference,
                         })
                     })
-                    .collect::<Vec<_>>(),
-            ),
-            Err(e) => DapOutcome::err(format!("loaded_sources 失败: {e}")),
-        },
-        "set_variable" => {
-            let reference = params.get("reference").and_then(|v| v.as_u64());
-            let name = params.get("name").and_then(|v| v.as_str());
-            let value = params.get("value").and_then(|v| v.as_str());
-            let (Some(reference), Some(name), Some(value)) = (reference, name, value) else {
-                return DapOutcome::err("set_variable: 需要 reference/name/value".to_string());
-            };
-            match handle
-                .set_variable(reference as usize, name.to_string(), value.to_string())
-                .await
-            {
-                Ok(resp) => DapOutcome::json(json!({
+                    .collect::<Vec<_>>()
+            })
+        }
+        DapAction::SetVariable {
+            reference,
+            name,
+            value,
+        } => json_from(
+            handle
+                .set_variable(*reference, name.clone(), value.clone())
+                .await,
+            "set_variable",
+            |resp| {
+                json!({
                     "value": resp.value,
                     "type": resp.ty,
                     "variablesReference": resp.variables_reference,
-                })),
-                Err(e) => DapOutcome::err(format!("set_variable 失败: {e}")),
-            }
-        }
-        "completions" => {
-            let text = params
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let column = params.get("column").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-            let frame = params
-                .get("frame")
-                .and_then(|v| v.as_u64())
-                .map(|v| v as usize);
-            match handle.completions(text, column, frame).await {
-                Ok(items) => DapOutcome::json(
-                    items
-                        .into_iter()
-                        .map(|it| {
-                            json!({
-                                "label": it.label,
-                                "text": it.text,
-                                "sortText": it.sort_text,
-                                "detail": it.detail,
-                            })
+                })
+            },
+        ),
+        DapAction::Completions {
+            text,
+            column,
+            frame,
+        } => json_from(
+            handle.completions(text.clone(), *column, *frame).await,
+            "completions",
+            |items| {
+                items
+                    .into_iter()
+                    .map(|it| {
+                        json!({
+                            "label": it.label,
+                            "text": it.text,
+                            "sortText": it.sort_text,
+                            "detail": it.detail,
                         })
-                        .collect::<Vec<_>>(),
-                ),
-                Err(e) => DapOutcome::err(format!("completions 失败: {e}")),
-            }
-        }
-        "exception_info" => {
-            let Some(tid) = thread() else {
-                return DapOutcome::err("exception_info: 需要 thread".to_string());
-            };
-            match handle.exception_info(tid).await {
-                Ok(info) => DapOutcome::json(json!({
+                    })
+                    .collect::<Vec<_>>()
+            },
+        ),
+        DapAction::ExceptionInfo { .. } => match thread_required(action) {
+            Ok(tid) => json_from(handle.exception_info(tid).await, "exception_info", |info| {
+                json!({
                     "exceptionId": info.exception_id,
                     "description": info.description,
                     "breakMode": info.break_mode,
                     "details": info.details,
-                })),
-                Err(e) => DapOutcome::err(format!("exception_info 失败: {e}")),
-            }
-        }
-        "breakpoint_locations" => {
-            let path = PathBuf::from(
-                params
-                    .get("path")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default(),
-            );
-            let row = params.get("row").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let opts = params.get("opts");
-            let opt = |key: &str| opts.and_then(|o| o.get(key)).and_then(|v| v.as_u64());
-            match handle
-                .breakpoint_locations(
-                    path,
-                    row.saturating_add(1),
-                    opt("column").map(|v| v as usize),
-                    opt("end_row").map(|v| v as usize + 1),
-                    opt("end_column").map(|v| v as usize),
-                )
-                .await
-            {
-                Ok(locations) => DapOutcome::json(
-                    locations
-                        .into_iter()
-                        .map(|loc| {
-                            json!({
-                                "line": loc.line.saturating_sub(1),
-                                "column": loc.column,
-                                "end_line": loc.end_line.map(|l| l.saturating_sub(1)),
-                                "end_column": loc.end_column,
-                            })
-                        })
-                        .collect::<Vec<_>>(),
-                ),
-                Err(e) => DapOutcome::err(format!("breakpoint_locations 失败: {e}")),
-            }
-        }
-        "set_exception_breakpoints" => {
-            let filters: Vec<String> = params
-                .get("filters")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
                 })
-                .unwrap_or_default();
-            match handle
-                .call::<dap::requests::SetExceptionBreakpoints>(
-                    dap::requests::SetExceptionBreakpointsArguments { filters },
+            }),
+            Err(err) => err,
+        },
+        DapAction::BreakpointLocations {
+            path,
+            row,
+            column,
+            end_row,
+            end_column,
+        } => json_from(
+            handle
+                .breakpoint_locations(
+                    path.clone(),
+                    row.saturating_add(1),
+                    *column,
+                    end_row.map(|v| v + 1),
+                    *end_column,
                 )
-                .await
-            {
-                Ok(_) => DapOutcome::unit(),
-                Err(e) => DapOutcome::err(format!("set_exception_breakpoints 失败: {e}")),
+                .await,
+            "breakpoint_locations",
+            |locations| {
+                locations
+                    .into_iter()
+                    .map(|loc| {
+                        json!({
+                            "line": loc.line.saturating_sub(1),
+                            "column": loc.column,
+                            "end_line": loc.end_line.map(|l| l.saturating_sub(1)),
+                            "end_column": loc.end_column,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            },
+        ),
+        DapAction::SetExceptionBreakpoints { filters } => unit_from(
+            handle
+                .call::<dap::requests::SetExceptionBreakpoints>(
+                    dap::requests::SetExceptionBreakpointsArguments {
+                        filters: filters.clone(),
+                    },
+                )
+                .await,
+            "set_exception_breakpoints",
+        ),
+        DapAction::Request { name, args } => match handle.call_raw(name, args.clone()).await {
+            Ok(mut v) => {
+                map_source_paths_in_response(handle, name, &mut v);
+                DapOutcome::json(v)
             }
+            Err(e) => DapOutcome::err(format!("request({name}) 失败: {e}")),
+        },
+        DapAction::Restart => DapOutcome::err("restart: 缺少会话上下文".to_string()),
+        DapAction::SwitchSession { .. }
+        | DapAction::SwitchFrame { .. }
+        | DapAction::SetBreakpoint { .. }
+        | DapAction::RemoveBreakpoint { .. }
+        | DapAction::ClearBreakpoints { .. } => {
+            DapOutcome::err("本地动作不应发往 adapter".to_string())
         }
-        "request" => {
-            let name = params
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let args = params.get("args").cloned();
-            match handle.call_raw(name, args).await {
-                Ok(mut v) => {
-                    map_source_paths_in_response(handle, name, &mut v);
-                    DapOutcome::json(v)
-                }
-                Err(e) => DapOutcome::err(format!("request({name}) 失败: {e}")),
-            }
-        }
-        other => DapOutcome::err(format!("helix.dap.{other} 还没实现")),
     }
 }
 
+fn unit_from<T, E: std::fmt::Display>(
+    result: Result<T, E>,
+    label: &str,
+) -> helix_js::dap::DapOutcome {
+    use helix_js::dap::DapOutcome;
+    match result {
+        Ok(_) => DapOutcome::unit(),
+        Err(e) => DapOutcome::err(format!("{label} 失败: {e}")),
+    }
+}
+
+fn json_from<T, E: std::fmt::Display, U: serde::Serialize>(
+    result: Result<T, E>,
+    label: &str,
+    map: impl FnOnce(T) -> U,
+) -> helix_js::dap::DapOutcome {
+    use helix_js::dap::DapOutcome;
+    match result {
+        Ok(value) => DapOutcome::json(map(value)),
+        Err(e) => DapOutcome::err(format!("{label} 失败: {e}")),
+    }
+}
+
+fn thread_required(action: &DapAction) -> Result<helix_dap::ThreadId, helix_js::dap::DapOutcome> {
+    use helix_js::dap::DapOutcome;
+    let (thread, missing) = match action {
+        DapAction::Continue { thread } => (
+            *thread,
+            "continue: 当前没有停止的线程（先 :debug-sessions 切换会话）",
+        ),
+        DapAction::ReverseContinue { thread } => (*thread, "reverse_continue: 当前没有停止的线程"),
+        DapAction::Pause { thread } => (*thread, "pause: 需要 thread"),
+        DapAction::StepIn { thread } => (*thread, "step_in: 当前没有停止的线程"),
+        DapAction::StepOut { thread } => (*thread, "step_out: 当前没有停止的线程"),
+        DapAction::Next { thread } => (*thread, "next: 当前没有停止的线程"),
+        DapAction::StackFrames { thread } => (*thread, "stack_frames: 需要 thread"),
+        DapAction::ExceptionInfo { thread } => (*thread, "exception_info: 需要 thread"),
+        _ => {
+            return Err(DapOutcome::err(
+                "thread_required: 动作不需要线程".to_string(),
+            ))
+        }
+    };
+    thread.ok_or_else(|| DapOutcome::err(missing))
+}
 /// 在主线程回调中兑现 DAP 请求（供后台任务提前失败的路径使用；不跨线程携带 Rc）。
 fn resolve_dap_outcome_callback(request_id: u64, outcome: helix_js::dap::DapOutcome) -> Callback {
     Callback::EditorCompositor(Box::new(move |editor, _compositor, _js| {

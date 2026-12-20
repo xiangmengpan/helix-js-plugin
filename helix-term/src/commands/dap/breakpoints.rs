@@ -4,6 +4,7 @@
 //! `DapIntent::SyncBreakpoints` 共享这里的本地变更与 [`sync_to_active`]，
 //! 避免两条路径在选项处理、能力检查或回填上漂移。
 
+use super::action::DapAction;
 use super::refresh_dap_snapshots;
 use crate::compositor::Compositor;
 use crate::job::{Callback, Jobs};
@@ -188,30 +189,18 @@ pub(crate) fn sync_path_to_active(editor: &mut Editor, jobs: &mut Jobs, path: Pa
 pub(crate) fn dispatch_request(
     editor: &mut Editor,
     jobs: &mut Jobs,
-    kind: &str,
-    params: &Value,
+    action: &DapAction,
     request_id: u64,
 ) {
     let request_id = (request_id != 0).then_some(request_id);
-    let changes = match kind {
-        "set_breakpoint" => {
-            let path = PathBuf::from(params["path"].as_str().unwrap_or_default());
-            let row = params["row"].as_u64().unwrap_or(0) as usize;
-            let opts = BreakpointOptions::from_params(params);
-            vec![apply_set(editor, path, row, opts.as_ref())]
+    let changes = match action {
+        DapAction::SetBreakpoint { path, row, opts } => {
+            vec![apply_set(editor, path.clone(), *row, opts.as_ref())]
         }
-        "remove_breakpoint" => {
-            let path = PathBuf::from(params["path"].as_str().unwrap_or_default());
-            let row = params["row"].as_u64().unwrap_or(0) as usize;
-            vec![apply_remove(editor, path, row)]
+        DapAction::RemoveBreakpoint { path, row } => {
+            vec![apply_remove(editor, path.clone(), *row)]
         }
-        "clear_breakpoints" => {
-            let path = params
-                .get("path")
-                .and_then(Value::as_str)
-                .map(PathBuf::from);
-            apply_clear(editor, path)
-        }
+        DapAction::ClearBreakpoints { path } => apply_clear(editor, path.clone()),
         _ => return,
     };
     sync_to_active(editor, jobs, changes, request_id);
