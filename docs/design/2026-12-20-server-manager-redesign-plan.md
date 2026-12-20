@@ -147,7 +147,7 @@ helix-term
 - [x] `ServerService` 由 `Application` 持有：`snapshot() -> Arc<StateSnapshot>`、`plan(op) -> Plan`、`apply(plan, opts)` 提交给后台 actor、`subscribe/revision`；所有写操作串行，主线程只收发消息。
 - [ ] 启动时采集一次 `EnvSnapshot`（PATH 目录一次 `read_dir`，版本探测排队异步，带 TTL）；探测结果到达后 bump revision 并通知 UI/health 刷新。
 - [x] 删除 `attach.rs` 对 `Configuration` 的原地叠加；改为 loader 在合并配置时调用 `resolve` 投影（启动、`:config-reload`、`hx --health` 共用同一函数）。安装/卸载/停用后触发异步重算 + 事件，由现有 LSP/DAP 生命周期按新投影增删。
-- [ ] `commands/typed/server_ops/*` 与 `commands/server_tasks.rs` 全部改为调用 `ServerService`（`server_tasks` 的队列改为向 service 的 actor 提交请求并回传同一 `ServerTaskEvent` 形状，不保留 `op_lock`）。
+- [x] `commands/typed/server_ops/*` 与 `commands/server_tasks.rs` 全部改为调用 `ServerService`（`server_tasks` 的队列改为向 service 的 actor 提交请求并回传同一 `ServerTaskEvent` 形状，不保留 `op_lock`）。
 - [x] `health.rs` / `lint.rs` 改读 `EffectiveTools`；health 缺失提示仍保留「可经 server manager 安装」一行。
 - [x] 集成测试注入机制：`ServerService::for_test(managed_root, path_dirs)` 供测试 harness 在构造 `Application` 时传入；需要走 `hx` 子进程的用例改用测试专用配置路径参数，不再依赖进程级 `SM_*`；把 `helix-term/tests/test/server_manager.rs` 的夹具迁到该机制。
 - [x] 删除停止规则：现有语言悬接/重载测试（`server_manager` 模块内 `attach::tests`、`helix-term/tests/test/server_manager.rs` 中挂接相关用例）未全绿前不得删除 `attach.rs`。
@@ -179,7 +179,7 @@ helix-term
 - [x] 项目清单首次生效前要求用户显式信任：信任记录写入 `<data>/helix/trusted-projects.toml`，每项 = 规范化项目路径 + `.helix/servers.toml` 的内容 sha256；文件内容变化即失效。未信任时 `:server sync` 只打印计划不执行，且不发起任何下载。
 - [x] 文档与迁移说明：旧 `config.toml` 段与 `SM_*` 已移除，`helix.server.*` 新 API 形状，Mason 改为 `xtask` 导入，无校验配方需 `allow-unverified`，项目清单信任流程。
 - [x] `contrib/server-manager-recipes.toml` 逐条检查并标注哪些缺 `sha256`；能补的补，不能补的在文档列出。
-- [ ] 清理旧模块遗留的仅测试导出与 `SM_*` 夹具（旧模块目录已在阶段 5 删除）；`rg -n 'SM_|server_manager' helix-term/src helix-term/tests helix-js/src` 只剩新路径与迁移后的测试注入。
+- [x] 清理旧模块遗留的仅测试导出与 `SM_*` 夹具（旧模块目录已在阶段 5 删除）；`rg -n 'SM_|server_manager' helix-term/src helix-term/tests helix-js/src` 只剩新路径与迁移后的测试注入。
 
 **验证：**
 - 集成测试：未信任项目清单零网络请求、零磁盘写入；信任后同清单生成计划并可应用；改写清单文件后信任失效并再次阻断；取消信任后阻断。

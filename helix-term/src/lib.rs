@@ -28,7 +28,7 @@ mod reload;
 #[allow(dead_code)]
 mod server_service;
 
-/// 集成测试注入会话 server 服务配置（显式构造，不读 SM_* 环境变量）。
+/// 集成测试注入会话 server 服务配置（显式构造，不读进程环境变量）。
 #[cfg(feature = "integration")]
 pub fn set_test_server_service_config(config: Option<helix_servers::service::ServiceConfig>) {
     crate::server_service::set_test_config(config);

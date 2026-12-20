@@ -2,7 +2,7 @@ use super::*;
 
 use helix_servers::service::ServiceConfig;
 
-/// 集成测试通过显式 ServiceConfig 注入服务（不依赖进程级 SM_* 环境变量）。
+/// 集成测试通过显式 ServiceConfig 注入服务（不依赖进程级环境变量）。
 pub struct SmGuard {
     config: ServiceConfig,
 }
@@ -48,16 +48,14 @@ fn sm_env(root: &std::path::Path) -> SmGuard {
 /// `PLUGIN_TEST_LOCK`，那让整个集成套件串行跑、实测 1881s→≈230s 的代价全为这一族付）。
 ///
 /// 这一族为什么仍要互斥（别的插件用例已可全并行）：
-/// · `SM_*`（MANAGED_DIR / LANGS_TOML / SERVER_CONFIG / SERVER_RECIPES / PATH）是
-///   **进程级** env —— `EnvGuard` 能保证 panic 也恢复，但保证不了两个用例**同时**
-///   用各自 tempdir 的值；
+/// · 旧夹具的进程级环境变量注入已迁移为显式 ServiceConfig；
 /// · 写流走**全局** `OP_LOCK`（单 worker 队列与主线程同步 `:server` 写共用一把）：
 ///   别的用例的安装 job 在跑时，本用例的安装只能排队，而收敛断言等不起。
 /// 收窄成模块级：只串行这一族（8 个用例），其余插件用例恢复并行。
 static SERVER_MANAGER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 // :server 命令族——冒烟验证(list/search/status + 惰性配方的负路径 install)。
-// 环境隔离:SM_MANAGED_DIR/SM_LANGS_TOML 指到临时目录,不碰真实 ~/.local/share。
+// 环境隔离:显式 ServiceConfig 指向临时目录,不碰真实 data dir。
 #[tokio::test(flavor = "multi_thread")]
 async fn server_list_search_status() -> anyhow::Result<()> {
     let _sm_guard = SERVER_MANAGER_TEST_LOCK.lock().await;
@@ -296,8 +294,7 @@ fn write_fake_tar_gz(path: &std::path::Path, bin_name: &str, version: &str) -> a
 }
 
 // Arsenal M2 集成:file:// 假源经 helix.server.task 后台任务全流程安装。
-// 注入:SM_SERVER_CONFIG 指到临时 config.toml([server-manager.registry.demo-bin] 配方),
-// SM_MANAGED_DIR/SM_LANGS_TOML 隔离产物,SM_PATH 禁用宿主 PATH。JS 回调把任务事件
+// 注入:ServiceConfig 指向临时配方文件与受管目录,不探测宿主 PATH。JS 回调把任务事件
 // echo 成 "ev:kind:name:bytes",经编辑器状态栏断言 done 到达 + managed/bin 落盘 +
 // languages.toml 收敛(受管 [language-server.demo-bin] 指向受管绝对路径)。
 // ⚠ 已暴露但**未修**的 4 条(2026-10-30):集成测试目标自 10-29 起根本编不过
@@ -318,7 +315,7 @@ async fn server_arsenal_task_install_background_file_source() -> anyhow::Result<
     let rel_dir = dir.path().join("rel").join("1.0.0");
     write_fake_tar_gz(&rel_dir.join("demo.tar.gz"), "demo-bin", "1.0.0")?;
 
-    // 配方经 SM_SERVER_CONFIG 注入(与 SM_MANAGED_DIR 同哲学:env 覆写磁盘 config 读取源)
+    // 配方经 ServiceConfig 注入（临时 recipes 文件）
     let cfg = dir.path().join("sm-config.toml");
     std::fs::write(
         &cfg,
@@ -571,7 +568,7 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
     // 假 release:file://{dir}/rel/{version}/demo.tar.gz(顶层 demo-bin-1.0.0/,strip=1)
     let rel_dir = dir.path().join("rel").join("1.0.0");
     write_fake_tar_gz(&rel_dir.join("demo.tar.gz"), "demo-bin", "1.0.0")?;
-    // 配方注入(SM_SERVER_CONFIG):demo-bin url 含 {version} 但 version 固定 → needs_version false
+    // 配方注入（ServiceConfig）:demo-bin url 含 {version} 但 version 固定 → needs_version false
     let cfg = dir.path().join("sm-config.toml");
     std::fs::write(
         &cfg,
@@ -919,15 +916,13 @@ async fn server_arsenal_batch_two_installs() -> anyhow::Result<()> {
     }
     Ok(())
 }
-// 独立配方文件在编辑器会话内生效:SM_SERVER_RECIPES 指向 contrib 文件 → :server search 可见
+// 独立配方文件在编辑器会话内生效:ServiceConfig 指向 contrib 文件 → :server search 可见
 #[tokio::test(flavor = "multi_thread")]
 async fn server_recipes_file_visible_in_editor() -> anyhow::Result<()> {
     let _sm_guard = SERVER_MANAGER_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("f.txt");
     std::fs::write(&file, "x\n")?;
-    // SM_* 是**进程级**变量:裸 set_var 既不恢复,又会把"指向已删 tempdir"的值
-    // 残留给后续测试 ⇒ 一律走 guard(Drop 时恢复)✓
     let _sm = sm_env(dir.path());
     let repo = repo_root().to_string_lossy().into_owned();
     let _sm = _sm.recipes(std::path::PathBuf::from(format!(
@@ -965,7 +960,7 @@ async fn server_recipes_file_visible_in_editor() -> anyhow::Result<()> {
 
 /// 方案 B：受管工具在启动时**运行时挂接**进 Loader（不再生成 languages.toml）。
 ///
-/// - `SM_TEST_ATTACH=1` 打开集成测试里的挂接（默认关闭，避免进程级 env 互相污染）；
+/// - 挂接经 ServiceConfig 注入的 `attach-local` 生效；
 /// - 伪造 `managed/bin/demo-bin` + 一条 `kind=lsp, languages=["meson"]` 的扩展配方；
 /// - 打开一个 `meson.build`，断言 Loader 里有 `[language-server.demo-bin]`
 ///   且 meson 的 `language_servers` 已追加它。
@@ -991,7 +986,7 @@ async fn managed_attach_applies_at_startup() -> anyhow::Result<()> {
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
     }
 
-    // 关键：**没有 config.toml**（SM_SERVER_CONFIG 指向一个空文件），
+    // 关键：**没有 config.toml**（ServiceConfig 指向一个空文件），
     // 设置与配方都只来自 server-manager-recipes.toml。
     let empty_cfg = dir.path().join("config.toml");
     std::fs::write(&empty_cfg, "")?;
