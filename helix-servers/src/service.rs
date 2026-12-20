@@ -1,6 +1,6 @@
 //! 会话级 server manager service（阶段 4 核心）：
 //! 持有 `StateSnapshot` + `EnvSnapshot`，单一后台 actor 串行执行写操作，
-//! 读方只取快照与 revision。路径、PATH、配方文件由构造参数注入（不读 `SM_*`）。
+//! 读方只取快照与 revision。路径、PATH、配方文件由构造参数注入（不读进程环境变量）。
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

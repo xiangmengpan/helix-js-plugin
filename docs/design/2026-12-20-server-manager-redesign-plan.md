@@ -213,8 +213,8 @@ helix-term
 
 ## 8. 验收（可证伪）
 
-- [ ] 核心路径无进程级可变全局（`helix-servers` 与 `server_service` 外无注册表缓存）；`rg 'SM_|OnceLock|static mut|OP_LOCK'` 在 `server_manager` 新路径为零（测试夹具除外）。
-- [ ] 任意下载在无 `sha256` 且未显式允许时在 IO 前被拒，有测试证明。
+- [x] 核心路径无进程级可变全局（`helix-servers` 与 `server_service` 外无注册表缓存）；`rg 'SM_|OnceLock|static mut|OP_LOCK'` 在 `server_manager` 新路径为零（测试夹具除外）。
+- [x] 任意下载在无 `sha256` 且未显式允许时在 IO 前被拒，有测试证明。
 - [ ] 未信任项目清单不触发网络或写盘，有测试证明。
 - [ ] 后台 `apply` 进行中主线程无阻塞，有并发测试证明。
 - [ ] 无头流程（未信任拒绝 → 信任 → `plan` → `apply` → `status` → `--health`）用本地夹具端到端通过，磁盘结果与计划一致。
