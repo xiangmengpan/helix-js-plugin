@@ -1854,27 +1854,61 @@ impl Application {
                 plugins.take_pending_server_rows()
             });
         if !rows_requests.is_empty() {
-            let rows = match crate::server_service::from_loader_with_probes() {
-                Ok(service) => {
-                    let snapshot = service.snapshot();
-                    let effective = service.effective();
-                    crate::server_snapshot::rows_for_js(&snapshot, &effective)
+            let handle = tokio::runtime::Handle::try_current().ok();
+            let timeout_copy = timeout;
+            match handle {
+                Some(handle) => {
+                    std::thread::spawn(move || {
+                        let rows = crate::server_snapshot::load_rows_with_probes();
+                        handle.spawn(async move {
+                            let _ = crate::job::dispatch(move |editor, _compositor, _js| {
+                                for (plugin_name, request_id) in rows_requests {
+                                    let outcome = crate::plugin_protocol::with_protocol_plugins(
+                                        editor,
+                                        |plugins| {
+                                            plugins.deliver_server_rows(
+                                                &plugin_name,
+                                                request_id,
+                                                rows.clone(),
+                                                timeout_copy,
+                                            )
+                                        },
+                                    );
+                                    if let Some(Err(error)) = outcome {
+                                        log::warn!(
+                                            "protocol server rows for '{plugin_name}' failed: {:?}: {}",
+                                            error.code,
+                                            error.message
+                                        );
+                                    }
+                                }
+                            })
+                            .await;
+                        });
+                    });
                 }
-                Err(_) => Vec::new(),
-            };
-            for (plugin_name, request_id) in rows_requests {
-                let outcome = crate::plugin_protocol::with_protocol_plugins(
-                    &self.session.editor,
-                    |plugins| {
-                        plugins.deliver_server_rows(&plugin_name, request_id, rows.clone(), timeout)
-                    },
-                );
-                if let Some(Err(error)) = outcome {
-                    log::warn!(
-                        "protocol server rows for '{plugin_name}' failed: {:?}: {}",
-                        error.code,
-                        error.message
-                    );
+                None => {
+                    let rows = crate::server_snapshot::load_rows_with_probes();
+                    for (plugin_name, request_id) in rows_requests {
+                        let outcome = crate::plugin_protocol::with_protocol_plugins(
+                            &self.session.editor,
+                            |plugins| {
+                                plugins.deliver_server_rows(
+                                    &plugin_name,
+                                    request_id,
+                                    rows.clone(),
+                                    timeout,
+                                )
+                            },
+                        );
+                        if let Some(Err(error)) = outcome {
+                            log::warn!(
+                                "protocol server rows for '{plugin_name}' failed: {:?}: {}",
+                                error.code,
+                                error.message
+                            );
+                        }
+                    }
                 }
             }
         }

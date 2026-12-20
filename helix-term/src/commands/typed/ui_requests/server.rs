@@ -15,24 +15,38 @@ pub(crate) fn handle_server_op(ServerOpReq { op, arg }: ServerOpReq) -> anyhow::
 }
 
 pub(crate) fn handle_server_list_rows(
-    js: &mut Option<&mut helix_js::host::JsHost>,
+    _js: &mut Option<&mut helix_js::host::JsHost>,
     ServerListRowsReq { id }: ServerListRowsReq,
 ) -> anyhow::Result<()> {
-    // 面板行数据:经 ServerService 快照/有效解析算好回投
-    let rows = match crate::server_service::from_loader_with_probes() {
-        Ok(service) => {
-            let snapshot = service.snapshot();
-            let effective = service.effective();
-            crate::server_snapshot::rows_for_js(&snapshot, &effective)
+    // 面板行数据在后台线程计算（PATH 扫描 / --version 探测 / 快照解析都可能有 IO），
+    // 算完再经 job 队列回主线程交付 JS 回调，避免阻塞 UI。
+    let handle = tokio::runtime::Handle::try_current().ok();
+    match handle {
+        Some(handle) => {
+            std::thread::spawn(move || {
+                let rows = crate::server_snapshot::load_rows_with_probes();
+                handle.spawn(async move {
+                    let _ = crate::job::dispatch(move |_editor, _compositor, js| {
+                        if let Some(host) = js {
+                            if let Err(e) = host.deliver_server_rows(id, rows) {
+                                log::error!("server rows deliver: {e:#}");
+                            }
+                        } else {
+                            log::warn!("server rows: 没有可用的 JS 宿主");
+                        }
+                    })
+                    .await;
+                });
+            });
         }
-        Err(err) => {
-            log::error!("server rows service: {err:#}");
-            Vec::new()
-        }
-    };
-    if let Some(host) = js.as_mut() {
-        if let Err(e) = host.deliver_server_rows(id, rows) {
-            log::error!("server rows deliver: {e:#}");
+        None => {
+            // 无 tokio 上下文（库内单元测试等）：退回同步计算。
+            let rows = crate::server_snapshot::load_rows_with_probes();
+            if let Some(host) = _js.as_deref_mut() {
+                if let Err(e) = host.deliver_server_rows(id, rows) {
+                    log::error!("server rows deliver: {e:#}");
+                }
+            }
         }
     }
     Ok(())

@@ -12,6 +12,21 @@ fn block_reason(reason: BlockReason) -> &'static str {
     }
 }
 
+/// 在后台构造探测版服务并生成 JS 行数据（不阻塞 UI 线程）。
+pub(crate) fn load_rows_with_probes() -> Vec<HelixServersSnapshot> {
+    match crate::server_service::from_loader_with_probes() {
+        Ok(service) => {
+            let snapshot = service.snapshot();
+            let effective = service.effective();
+            rows_for_js(&snapshot, &effective)
+        }
+        Err(err) => {
+            log::error!("server rows service: {err:#}");
+            Vec::new()
+        }
+    }
+}
+
 pub(crate) fn rows_for_js(
     state: &StateSnapshot,
     effective: &EffectiveTools,
