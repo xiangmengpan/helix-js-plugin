@@ -164,7 +164,7 @@ helix-term
 - [ ] 快照类型定在 `helix-protocol`：`HelixServersSnapshot`（含 availability、version、source、blocked reason、requires/missing_requires、upgradable、needs_version）并用 `schemars` 生成 schema；进度以带 `request_id` 的事件推送；同步更新 `helix-protocol/src/lib.rs` 的 `HostCall::ServerRowsResult` / `ServerTaskEvent` 与 `helix-term/src/plugin_protocol.rs` 的请求解析和回传。
 - [ ] `arsenal` 迁移到 `plugins/arsenal/` 下的新快照与命令，删除旧 `helix.server.*`、`UiRequest::ServerOp` 与 `helix-js/src/server_rows.rs`；同步更新 `helix-js/src/tests/events_lsp.rs` 与 `helix-js/src/tests/plugin.rs` 对旧 API 的断言。
 - [x] 删除 `:server panel` 命令、`runtime/server-manager-mason.toml`、`:server registry update/check/status/clear`；Mason 转换逻辑迁入 `helix-servers/src/mason.rs`（从 `helix-term/src/server_manager/mason.rs` 搬移，不重写第二份），`xtask mason-registry --input <registry.json|zip> --out <recipes.toml>` 只做参数解析与文件读写。
-- [ ] 删除 `helix-term/src/server_manager/` 全部旧模块与 `config.toml [server-manager]` legacy 读取；阶段结束前删除所有 `SM_*` 环境变量读取（含测试夹具），生产路径零读取。
+- [x] 删除 `helix-term/src/server_manager/` 全部旧模块与 `config.toml [server-manager]` legacy 读取；阶段结束前删除所有 `SM_*` 环境变量读取（含测试夹具），生产路径零读取。
 
 **验证：**
 - 集成测试：`arsenal` 与无头命令触发同一 `Plan` 并得到相同结果（同一夹具跑两遍状态一致）。

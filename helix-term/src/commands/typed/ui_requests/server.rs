@@ -18,8 +18,18 @@ pub(crate) fn handle_server_list_rows(
     js: &mut Option<&mut helix_js::host::JsHost>,
     ServerListRowsReq { id }: ServerListRowsReq,
 ) -> anyhow::Result<()> {
-    // 面板行数据:同步算好回投(无 editor 依赖);config.toml + recipes 配方先重读
-    let rows = server_manager::server_rows();
+    // 面板行数据:经 ServerService 快照/有效解析算好回投
+    let rows = match crate::server_service::from_loader_with_probes() {
+        Ok(service) => {
+            let snapshot = service.snapshot();
+            let effective = service.effective();
+            crate::server_snapshot::rows_for_js(&snapshot, &effective)
+        }
+        Err(err) => {
+            log::error!("server rows service: {err:#}");
+            Vec::new()
+        }
+    };
     if let Some(host) = js.as_mut() {
         if let Err(e) = host.deliver_server_rows(id, rows) {
             log::error!("server rows deliver: {e:#}");

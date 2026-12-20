@@ -77,30 +77,6 @@ type TerminalEvent = crossterm::event::Event;
 
 type Terminal = tui::terminal::Terminal<TerminalBackend>;
 
-/// 把新解析结果里的挂接转成 `applied_managed` 沿用的旧附件类型（差集比较用）。
-#[cfg(not(feature = "integration"))]
-fn legacy_attachment(att: &helix_servers::resolve::Attachment) -> crate::server_manager::attach::Attachment {
-    use crate::server_manager::attach::{Attachment, Source};
-    use crate::server_manager::registry::Kind;
-    Attachment {
-        name: att.name.clone(),
-        kind: match att.kind {
-            helix_servers::manifest::Kind::Lsp => Kind::Lsp,
-            helix_servers::manifest::Kind::Dap => Kind::Dap,
-            helix_servers::manifest::Kind::Linter => Kind::Linter,
-            helix_servers::manifest::Kind::Formatter => Kind::Formatter,
-        },
-        language: att.language.clone(),
-        command: att.command.clone(),
-        source: match att.source {
-            helix_servers::resolve::Source::Managed => Source::Managed,
-            helix_servers::resolve::Source::Local => Source::Local,
-        },
-        dap_cmd: att.dap_cmd.clone(),
-        format_args: att.format_args.clone(),
-    }
-}
-
 pub struct Application {
     pub compositor: Compositor,
     terminal: Terminal,
@@ -127,9 +103,8 @@ pub struct Application {
     /// 每次 reconcile 都从它重建，卸载/禁用天然正确。
     base_lang_config: helix_core::syntax::config::Configuration,
     /// 已生效的受管挂接（LSP/DAP/formatter），用于与期望集合做差集。
-    applied_managed: Vec<crate::server_manager::attach::Attachment>,
+    applied_managed: Vec<helix_servers::resolve::Attachment>,
     /// 会话级 server service（阶段 4）：持有快照与环境，写操作走后台 actor。
-    #[cfg_attr(feature = "integration", allow(dead_code))]
     server_service: Option<std::sync::Arc<crate::server_service::ServerService>>,
     /// 选区数上次值(selection-change 变化检测)
     last_selection_count: usize,
@@ -426,29 +401,10 @@ impl Application {
         // 方案 B：受管工具的运行时挂接。必须在 `load_configured_theme`（它会给
         // 当前 loader 设置主题 scopes）与打开 `args.files`（会立刻起 LSP）之前完成。
         // 集成测试默认关闭：`SM_MANAGED_DIR` 是进程级 env，不能让并行用例互相污染。
-        if crate::server_manager::attach::enabled() {
-            crate::server_manager::attach::migrate_legacy_generated_file();
-        }
         let server_service = crate::server_service::from_loader().ok();
         editor.server_service = server_service.clone();
         let base_lang_config = loader_to_configuration(&editor.syn_loader.load());
         let mut applied_managed = Vec::new();
-        #[cfg(feature = "integration")]
-        if crate::server_manager::attach::enabled() {
-            let mut conf = base_lang_config.clone();
-            let report = crate::server_manager::attach::apply(
-                &mut conf,
-                &crate::server_manager::attach::desired(),
-            );
-            match syntax::Loader::new(conf) {
-                Ok(loader) => {
-                    editor.syn_loader.store(Arc::new(loader));
-                    applied_managed = report.attached;
-                }
-                Err(err) => log::warn!("server-manager attach: {err}"),
-            }
-        }
-        #[cfg(not(feature = "integration"))]
         if let Some(service) = server_service.as_ref() {
             let effective = service.effective();
             let atts = crate::server_projection::attachments(&effective);
@@ -457,11 +413,7 @@ impl Application {
             match syntax::Loader::new(conf) {
                 Ok(loader) => {
                     editor.syn_loader.store(Arc::new(loader));
-                    applied_managed = report
-                        .attached
-                        .iter()
-                        .map(legacy_attachment)
-                        .collect();
+                    applied_managed = report.attached;
                 }
                 Err(err) => log::warn!("server-manager projection: {err}"),
             }
@@ -971,7 +923,7 @@ impl Application {
             Some(host) => host.take_lsp_servers_dirty(),
             None => false,
         };
-        let managed_dirty = crate::server_manager::attach::take_dirty();
+        let managed_dirty = false;
         if !force && !js_dirty && !managed_dirty {
             return;
         }
@@ -986,37 +938,19 @@ impl Application {
 
         // ① base + ② 受管挂接（纯内存投影）
         let mut conf = self.base_lang_config.clone();
-        #[cfg(feature = "integration")]
-        let applied_next: Vec<crate::server_manager::attach::Attachment> = {
-            let atts = if crate::server_manager::attach::enabled() {
-                crate::server_manager::attach::desired()
-            } else {
-                Vec::new()
-            };
-            crate::server_manager::attach::apply(&mut conf, &atts)
-                .attached
-        };
-        #[cfg(not(feature = "integration"))]
-        let applied_next: Vec<crate::server_manager::attach::Attachment> = {
-            if managed_dirty {
-                if let Some(service) = self.server_service.as_ref() {
-                    if let Err(err) = service.reload() {
-                        log::warn!("server service reload: {err:#}");
-                    }
-                }
-            }
-            let effective = self
-                .server_service
-                .as_ref()
-                .map(|service| service.effective())
-                .unwrap_or_default();
-            let atts = crate::server_projection::attachments(&effective);
-            crate::server_projection::apply(&mut conf, &atts)
-                .attached
-                .iter()
-                .map(legacy_attachment)
-                .collect()
-        };
+        if managed_dirty { /* legacy flag removed; reload below */ }
+        let _ = managed_dirty;
+        if let Some(service) = self.server_service.as_ref() {
+            let _ = service.reload();
+        }
+        let effective = self
+            .server_service
+            .as_ref()
+            .map(|service| service.effective())
+            .unwrap_or_default();
+        let atts = crate::server_projection::attachments(&effective);
+        let applied_next: Vec<helix_servers::resolve::Attachment> =
+            crate::server_projection::apply(&mut conf, &atts).attached;
         let mut loader = match syntax::Loader::new(conf) {
             Ok(loader) => loader,
             Err(err) => {
@@ -1035,7 +969,7 @@ impl Application {
         for old in &self.applied_managed {
             if !applied_next.iter().any(|new| new == old) {
                 touched_languages.insert(old.language.clone());
-                if old.kind == crate::server_manager::registry::Kind::Lsp {
+                if old.kind == helix_servers::manifest::Kind::Lsp {
                     removed_servers.push(old.name.clone());
                 }
             }
@@ -1921,7 +1855,14 @@ impl Application {
                 plugins.take_pending_server_rows()
             });
         if !rows_requests.is_empty() {
-            let rows = crate::server_manager::server_rows();
+            let rows = match crate::server_service::from_loader_with_probes() {
+                Ok(service) => {
+                    let snapshot = service.snapshot();
+                    let effective = service.effective();
+                    crate::server_snapshot::rows_for_js(&snapshot, &effective)
+                }
+                Err(_) => Vec::new(),
+            };
             for (plugin_name, request_id) in rows_requests {
                 let outcome = crate::plugin_protocol::with_protocol_plugins(
                     &self.session.editor,

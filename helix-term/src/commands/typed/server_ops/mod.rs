@@ -8,8 +8,6 @@
 
 use super::*;
 
-use server_manager::registry;
-use server_manager::Availability;
 
 mod doctor;
 mod install;
@@ -22,7 +20,6 @@ mod sync;
 mod trust;
 mod unmanage;
 mod update;
-mod update_check;
 
 /// 取会话持有的 ServerService（没有则按 loader 环境构造一次）。
 pub(super) fn service(
@@ -36,27 +33,17 @@ pub(super) fn service(
 }
 
 /// server 操作核心(`:server` 命令与 JS API `helix.server.<op>` 共用)。
-/// 每次操作前从 config 的 `[server-manager]` 段重读 mirror/registry 配方(改配置即生效)。
 pub(crate) fn server_op(
     editor: &mut Editor,
     sub: &str,
     arg: Option<&str>,
     arg2: Option<&str>,
 ) -> anyhow::Result<()> {
-    server_manager::apply_merged_server_config()
-        .map_err(|e| anyhow!("config [server-manager]: {e:#}"))?;
     match sub {
         "list" => list::run(editor),
         "search" => search::run(editor, arg),
         "install" => install::run(editor, arg, arg2),
-        "update" => {
-            // `:server update check` = 只查上游（不下载）；`update [name]` 才是执行升级
-            if arg == Some("check") {
-                update_check::run(editor)
-            } else {
-                update::run(editor, arg)
-            }
-        }
+        "update" => update::run(editor, arg),
         "remove" => remove::run(editor, arg),
         "unmanage" | "ignore" => unmanage::run(editor, arg),
         "status" => status::run(editor),

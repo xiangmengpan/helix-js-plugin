@@ -12,6 +12,32 @@ fn block_reason(reason: BlockReason) -> &'static str {
     }
 }
 
+pub(crate) fn rows_for_js(
+    state: &StateSnapshot,
+    effective: &EffectiveTools,
+) -> Vec<HelixServersSnapshot> {
+    rows(state, effective)
+        .into_iter()
+        .map(|mut row| {
+            row.version = row.version.and_then(|v| {
+                let bin = state
+                    .spec(&row.name)
+                    .map(|s| s.bin_name.as_str())
+                    .unwrap_or("");
+                if !bin.is_empty() {
+                    v.strip_prefix(bin)
+                        .and_then(|rest| rest.strip_prefix(' '))
+                        .map(str::to_string)
+                        .or(Some(v))
+                } else {
+                    Some(v)
+                }
+            });
+            row
+        })
+        .collect()
+}
+
 pub(crate) fn rows(
     state: &StateSnapshot,
     effective: &EffectiveTools,
