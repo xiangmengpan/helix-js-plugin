@@ -273,6 +273,7 @@ pub fn apply_server_config(cfg: Option<&toml::Table>) -> Result<()> {
 ///
 /// 方案 B 不再读取/写入；启动时由 `attach::migrate_legacy_generated_file`
 /// 改名备份。保留此函数供 `:server status`/`doctor` 展示迁移位置。
+#[allow(dead_code)]
 pub fn lang_config_file() -> PathBuf {
     helix_loader::managed_lang_config_file()
 }

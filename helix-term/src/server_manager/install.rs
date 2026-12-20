@@ -559,6 +559,7 @@ pub fn record_error(name: &str, msg: &str) {
 }
 
 /// 上次失败原因（`msg` + unix 时间戳）；没有就 None。成功后应 `clear_error`。
+#[allow(dead_code)]
 pub fn last_error(name: &str) -> Option<(String, u64)> {
     let path = managed_root().join("last-error.json");
     let text = std::fs::read_to_string(&path).ok()?;
