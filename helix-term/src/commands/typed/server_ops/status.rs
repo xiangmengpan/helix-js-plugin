@@ -43,7 +43,13 @@ pub(super) fn run(editor: &mut Editor) -> anyhow::Result<()> {
         }
     }
     let ignored: Vec<String> = snapshot.ignored.iter().cloned().collect();
-    let msg = format!(
+    let unverified: Vec<&str> = effective
+        .tools
+        .iter()
+        .filter(|t| t.unverified && !matches!(t.availability, helix_servers::resolve::Availability::Managed { .. }))
+        .map(|t| t.name.as_str())
+        .collect();
+    let mut msg = format!(
         "server-manager: {}/{} 受管/配方;本机已有 {};managed dir: {}\n已装(受管): {}\n本机: {}\n运行时挂接: {} 条（LSP {} / DAP {} / fmt {}）;ignored: {}",
         managed_rows.len(),
         effective.tools.len(),
@@ -69,6 +75,12 @@ pub(super) fn run(editor: &mut Editor) -> anyhow::Result<()> {
             ignored.join(", ")
         },
     );
+    if !unverified.is_empty() {
+        msg.push_str(&format!(
+            "\n未校验配方（缺 sha256，需 allow-unverified）: {}",
+            unverified.join(", ")
+        ));
+    }
     editor.set_status(msg);
     Ok(())
 }
