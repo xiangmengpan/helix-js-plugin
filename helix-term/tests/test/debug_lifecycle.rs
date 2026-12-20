@@ -433,9 +433,11 @@ helix.register_command("dap-continue-probe", async () => {
         1,
         "{commands:?}"
     );
+    // 自动应用 full 布局后，stop 会刷新已打开的变量视图：初始 stop、next、continue
+    // 各带来一次 scopes/variables 刷新；显式探测链自身含 2 个 variables 请求。
     assert_eq!(
         commands.iter().filter(|c| **c == "variables").count(),
-        2,
+        5,
         "{commands:?}"
     );
     assert!(

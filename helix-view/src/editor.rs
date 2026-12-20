@@ -1438,6 +1438,81 @@ pub struct DapTerminalRequest {
 ///
 /// 只放"命令/Picker 期间产生、必须等 adapter 回包"的动作；能用
 /// `jobs.callback(async { … })` 直接派发的不进这里。
+/// 内置调试面板布局预设（`:debug-layout`）。
+///
+/// 状态只驻留内存；不写项目/用户配置文件。`None` 表示关闭调试管理的
+/// `inspect` 与 DAP `terminal` 槽位（`default` 是它的别名）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DebugLayoutPreset {
+    #[default]
+    Full,
+    Variables,
+    Output,
+    Assembly,
+    Memory,
+    Exceptions,
+    None,
+}
+
+impl DebugLayoutPreset {
+    pub const ALL: &'static [Self] = &[
+        Self::Full,
+        Self::Variables,
+        Self::Output,
+        Self::Assembly,
+        Self::Memory,
+        Self::Exceptions,
+        Self::None,
+    ];
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "full" => Some(Self::Full),
+            "variables" => Some(Self::Variables),
+            "output" => Some(Self::Output),
+            "assembly" => Some(Self::Assembly),
+            "memory" => Some(Self::Memory),
+            "exceptions" => Some(Self::Exceptions),
+            "none" | "default" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Variables => "variables",
+            Self::Output => "output",
+            Self::Assembly => "assembly",
+            Self::Memory => "memory",
+            Self::Exceptions => "exceptions",
+            Self::None => "none",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Full => "source + variables inspect + bottom terminal slot",
+            Self::Variables => "source + variables inspect slot",
+            Self::Output => "source + output inspect slot",
+            Self::Assembly => "source + disassembly inspect slot",
+            Self::Memory => "source + memory inspect slot",
+            Self::Exceptions => "source + exceptions inspect slot",
+            Self::None => "close debug inspect/terminal slots (alias: default)",
+        }
+    }
+}
+
+/// 待 UI 应用一次调试布局的延迟意图。
+///
+/// `preset = None` 表示自动应用最近一次的预设（默认 `full`）；`session` 是对外会话 id，
+/// 用来按调试会话重置 `auto_applied` / `:debug-layout none` 的抑制状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DapLayoutRequest {
+    pub preset: Option<DebugLayoutPreset>,
+    pub session: u64,
+}
+
 #[derive(Debug, Clone)]
 pub enum DapIntent {
     /// 把某个文件的断点推给 adapter 并回填 `verified/id/message`
@@ -1460,6 +1535,12 @@ pub enum DapIntent {
     StartRequest {
         request: String,
         args: serde_json::Value,
+    },
+    /// 延迟应用调试布局（在 `helix-term` 握有 compositor/layout tree 时消费）。
+    /// 每个调试会话首次 start/stop 排队一次；是否真正应用由 `auto_applied` 与抑制状态决定。
+    ApplyLayout {
+        preset: Option<DebugLayoutPreset>,
+        session: u64,
     },
 }
 
@@ -2277,6 +2358,24 @@ impl Editor {
         doc.mark_as_focused();
 
         view.ensure_cursor_in_view(doc, scrolloff)
+    }
+
+    /// 把某个已存在 view 指向另一个文档（保持 view/叶子 id 不变；不抢焦点）。
+    ///
+    /// 用于固定调试 `inspect` 槽位替换 buffer。与 `switch(Replace)` 不同，它不依赖
+    /// 当前焦点 view，也不改变 `views.focus`。
+    pub fn set_view_document(&mut self, view_id: ViewId, doc_id: DocumentId) {
+        if !self.documents.contains_key(&doc_id) || self.views.try_get(view_id).is_none() {
+            return;
+        }
+        if self.views.get(view_id).doc == doc_id {
+            return;
+        }
+        let old = self.views.get(view_id).doc;
+        if let Some(doc) = self.documents.get_mut(&old) {
+            doc.remove_view(view_id);
+        }
+        self.replace_document_in_view(view_id, doc_id);
     }
 
     pub fn switch(&mut self, id: DocumentId, action: Action) {

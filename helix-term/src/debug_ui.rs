@@ -75,10 +75,61 @@ fn view_for_doc(editor: &mut Editor, doc_id: DocumentId) -> Option<helix_view::V
         .map(|(view, _)| view.id)
 }
 
-fn replace_buffer_text(editor: &mut Editor, doc_id: DocumentId, text: &str, reset_cursor: bool) {
-    let Some(view_id) = view_for_doc(editor, doc_id) else {
-        return;
-    };
+/// 调试只读 buffer 的打开方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugViewOpenMode {
+    /// 只刷新已经打开的 buffer；不创建、不聚焦、不改布局。
+    RefreshOnly,
+    /// 显式打开/聚焦（保留旧的把当前 view 切到调试 buffer 的行为）。
+    Focus,
+    /// 在固定 `inspect` 叶子内打开或替换 buffer，不新增叶子。需要 compositor 的调用方用
+    /// [`open_debug_view_in_inspect_slot`]；没有布局上下文时退回 [`Self::Focus`]。
+    OpenInInspectSlot,
+}
+
+impl From<bool> for DebugViewOpenMode {
+    fn from(focus: bool) -> Self {
+        if focus {
+            Self::Focus
+        } else {
+            Self::RefreshOnly
+        }
+    }
+}
+
+/// 取/创建调试只读 scratch 文档，**不切换任何 view**。
+///
+/// 固定 `inspect` 槽位先把 view 指向这个文档，再调用 [`apply_debug_view_text`] 写入文本。
+pub fn ensure_debug_document(editor: &mut Editor, key: &str, title: &str) -> DocumentId {
+    if let Some(id) = editor
+        .debug_views
+        .get(key)
+        .copied()
+        .filter(|id| editor.documents.contains_key(id))
+    {
+        return id;
+    }
+    // 旧 doc 被 :bc 关掉时清掉悬空 key，重新建一个。
+    editor.debug_views.remove(key);
+    let id = editor.create_scratch_document();
+    if let Some(doc) = editor.documents.get_mut(&id) {
+        doc.set_scratch_name(title);
+    }
+    editor.debug_views.insert(key.to_string(), id);
+    if key == VARIABLES_KEY {
+        editor.debug_variables_doc = Some(id);
+    }
+    id
+}
+
+/// 通过指定 view 覆盖调试只读文档文本（保持 `readonly_forced` 与光标策略）。
+pub fn apply_debug_view_text(
+    editor: &mut Editor,
+    doc_id: DocumentId,
+    view_id: helix_view::ViewId,
+    text: &str,
+    reset_cursor: bool,
+) {
     let Some(doc) = editor.documents.get_mut(&doc_id) else {
         return;
     };
@@ -105,44 +156,72 @@ fn replace_buffer_text(editor: &mut Editor, doc_id: DocumentId, text: &str, rese
     doc.readonly_forced = true;
 }
 
-/// 打开或刷新一个核心调试只读 buffer。`focus=false` 只在它已打开时刷新。
+fn replace_buffer_text(editor: &mut Editor, doc_id: DocumentId, text: &str, reset_cursor: bool) {
+    let Some(view_id) = view_for_doc(editor, doc_id) else {
+        return;
+    };
+    apply_debug_view_text(editor, doc_id, view_id, text, reset_cursor);
+}
+
+/// 打开或刷新一个核心调试只读 buffer。
+///
+/// 旧的 `focus: bool` 仍通过 `impl Into<DebugViewOpenMode>` 可用：`true` = [`Focus`]，
+/// `false` = [`RefreshOnly`]。固定槽位路径请使用 [`open_debug_view_in_inspect_slot`]。
 pub fn open_debug_view(
     editor: &mut Editor,
     key: &str,
     title: &str,
     text: &str,
-    focus: bool,
+    mode: impl Into<DebugViewOpenMode>,
 ) -> Option<DocumentId> {
+    let mode = mode.into();
     let existing = editor
         .debug_views
         .get(key)
         .copied()
         .filter(|id| editor.documents.contains_key(id));
-    let doc_id = match existing {
-        Some(id) => {
-            if focus {
+    let doc_id = match mode {
+        DebugViewOpenMode::RefreshOnly => {
+            let id = existing?;
+            replace_buffer_text(editor, id, text, false);
+            return Some(id);
+        }
+        DebugViewOpenMode::Focus | DebugViewOpenMode::OpenInInspectSlot => match existing {
+            Some(id) => {
                 editor.switch(id, Action::Replace);
+                id
             }
-            id
-        }
-        None => {
-            if !focus {
-                return None;
+            None => {
+                editor.new_file(Action::Replace);
+                let (_, doc) = helix_view::current!(editor);
+                doc.set_scratch_name(title);
+                let id = doc.id();
+                editor.debug_views.insert(key.to_string(), id);
+                if key == VARIABLES_KEY {
+                    editor.debug_variables_doc = Some(id);
+                }
+                id
             }
-            editor.new_file(Action::Replace);
-            let (_, doc) = helix_view::current!(editor);
-            doc.set_scratch_name(title);
-            let id = doc.id();
-            editor.debug_views.insert(key.to_string(), id);
-            if key == VARIABLES_KEY {
-                editor.debug_variables_doc = Some(id);
-            }
-            id
-        }
+        },
     };
     let new_but_same = existing.is_none();
     replace_buffer_text(editor, doc_id, text, new_but_same);
     Some(doc_id)
+}
+
+/// 在固定 `inspect` 叶子内打开/替换调试只读 buffer（不新增叶子）。
+pub fn open_debug_view_in_inspect_slot(
+    editor: &mut Editor,
+    compositor: &mut crate::compositor::Compositor,
+    js: Option<&mut helix_js::host::JsHost>,
+    key: &str,
+    title: &str,
+    text: &str,
+    focus: bool,
+) -> Option<DocumentId> {
+    crate::commands::dap::layout::open_in_inspect_slot(
+        editor, compositor, js, key, title, text, focus,
+    )
 }
 
 /// 当前焦点行的 0 基行号。
@@ -183,13 +262,17 @@ pub fn output_text(editor: &Editor) -> String {
     out
 }
 
-pub fn refresh_output(editor: &mut Editor, focus: bool) -> Option<DocumentId> {
+pub fn output_buffer_text(editor: &Editor) -> String {
     let text = output_text(editor);
-    let text = if text.is_empty() {
+    if text.is_empty() {
         "(no debug output)\n".to_string()
     } else {
         text
-    };
+    }
+}
+
+pub fn refresh_output(editor: &mut Editor, focus: bool) -> Option<DocumentId> {
+    let text = output_buffer_text(editor);
     open_debug_view(editor, OUTPUT_KEY, OUTPUT_TITLE, &text, focus)
 }
 

@@ -310,6 +310,12 @@ impl Editor {
                         // 事件放在栈帧抓取**之后**（上面那段已经 await 完）：插件收到事件立刻
                         // `stack_frames()` 才拿得到新帧。
                         let public = self.debug_adapters.public_id(id).unwrap_or(0);
+                        if public != 0 {
+                            self.dap_intents.push(DapIntent::ApplyLayout {
+                                preset: None,
+                                session: public,
+                            });
+                        }
                         self.emit_dap_event(
                             "dap-stopped",
                             json!({
@@ -677,6 +683,13 @@ impl Editor {
                             // 结束时只关"这次会话新打开的"（见 `close_debug_opened_docs`）
                             self.debug_docs_before = self.documents.keys().copied().collect();
                             self.debug_opened_docs.clear();
+                            let public = self.debug_adapters.public_id(id).unwrap_or(0);
+                            if public != 0 {
+                                self.dap_intents.push(DapIntent::ApplyLayout {
+                                    preset: None,
+                                    session: public,
+                                });
+                            }
                         }
 
                         self.debug_adapters.set_active_client(id);

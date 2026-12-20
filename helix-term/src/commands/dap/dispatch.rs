@@ -21,7 +21,12 @@ use std::future::Future;
 ///
 /// **事件循环专用**（`application.rs::pump_term_events`）—— 那是唯一同时握着 `&mut Editor`
 /// 与 `&mut Jobs` 的地方。命令与 Picker 回调只负责 `push`，一次都不等 adapter。
-pub fn dispatch_dap_intents(editor: &mut Editor, jobs: &mut Jobs) {
+pub fn dispatch_dap_intents(
+    editor: &mut Editor,
+    compositor: &mut Compositor,
+    jobs: &mut Jobs,
+    mut js: Option<&mut helix_js::host::JsHost>,
+) {
     // 先回放"编辑导致的断点行号漂移"（钩子里没有 `&mut Editor`，只能排到这一拍）。
     // 有漂移的文件要重推一次 setBreakpoints；没有会话时 SyncBreakpoints 自己会跳过。
     for path in helix_view::breakpoint_remap::apply_pending(editor) {
@@ -46,10 +51,16 @@ pub fn dispatch_dap_intents(editor: &mut Editor, jobs: &mut Jobs) {
     }
 
     for intent in std::mem::take(&mut editor.dap_intents) {
-        dispatch_one(editor, jobs, intent);
+        dispatch_one(editor, compositor, jobs, js.as_deref_mut(), intent);
     }
 }
-pub(super) fn dispatch_one(editor: &mut Editor, jobs: &mut Jobs, intent: DapIntent) {
+pub(super) fn dispatch_one(
+    editor: &mut Editor,
+    compositor: &mut Compositor,
+    jobs: &mut Jobs,
+    mut js: Option<&mut helix_js::host::JsHost>,
+    intent: DapIntent,
+) {
     match intent {
         DapIntent::StartRequest { request, args } => {
             let Some(debugger) = editor.debug_adapters.get_active_client() else {
@@ -127,23 +138,59 @@ pub(super) fn dispatch_one(editor: &mut Editor, jobs: &mut Jobs, intent: DapInte
                 editor.set_error("没有活动调试会话（先 :debug-start）");
                 return;
             };
+            // 显式 `:debug-variables`（focus=true）先同步把固定 inspect 槽位亮出来并聚焦，
+            // 异步取完数据再回填文本；否则后台刷新可能先更新文本但焦点仍留在源码区。
+            if focus {
+                let mut ui = debug_ui::variables_ui(editor);
+                let text = if ui.nodes.is_empty() {
+                    "Debug Variables (read-only)\n\n(no variables)\n".to_string()
+                } else {
+                    let text = render_variables_ui(&mut ui);
+                    debug_ui::set_variables_ui(editor, ui);
+                    text
+                };
+                let _ = debug_ui::open_debug_view_in_inspect_slot(
+                    editor,
+                    compositor,
+                    js.as_deref_mut(),
+                    debug_ui::VARIABLES_KEY,
+                    debug_ui::VARIABLES_TITLE,
+                    &text,
+                    true,
+                );
+            }
             let expanded = debug_ui::variables_ui(editor).expanded;
             let watches = editor.debug_watches.clone();
             let job = Box::pin(async move {
                 let fetched = fetch_variables_ui(&handle, frame_id, expanded, watches).await;
                 let call: Callback = Callback::EditorCompositor(Box::new(
-                    move |editor: &mut Editor, _compositor: &mut Compositor, mut _js| match fetched
-                    {
+                    move |editor: &mut Editor, compositor: &mut Compositor, js| match fetched {
                         Ok(mut ui) => {
                             let text = render_variables_ui(&mut ui);
                             debug_ui::set_variables_ui(editor, ui);
-                            debug_ui::open_debug_view(
-                                editor,
-                                debug_ui::VARIABLES_KEY,
-                                debug_ui::VARIABLES_TITLE,
-                                &text,
-                                focus,
-                            );
+                            if focus {
+                                if let Some(id) = debug_ui::open_debug_view_in_inspect_slot(
+                                    editor,
+                                    compositor,
+                                    js,
+                                    debug_ui::VARIABLES_KEY,
+                                    debug_ui::VARIABLES_TITLE,
+                                    &text,
+                                    true,
+                                ) {
+                                    let _ = id;
+                                } else {
+                                    editor.set_error("无法打开变量 buffer");
+                                }
+                            } else {
+                                debug_ui::open_debug_view(
+                                    editor,
+                                    debug_ui::VARIABLES_KEY,
+                                    debug_ui::VARIABLES_TITLE,
+                                    &text,
+                                    debug_ui::DebugViewOpenMode::RefreshOnly,
+                                );
+                            }
                         }
                         Err(err) => editor.set_error(format!("debug-variables: {err}")),
                     },
@@ -151,6 +198,15 @@ pub(super) fn dispatch_one(editor: &mut Editor, jobs: &mut Jobs, intent: DapInte
                 Ok(call)
             });
             jobs.callback(job);
+        }
+        DapIntent::ApplyLayout { preset, session } => {
+            super::layout::handle_apply_layout_intent(
+                editor,
+                compositor,
+                js.as_deref_mut(),
+                preset,
+                session,
+            );
         }
     }
 }

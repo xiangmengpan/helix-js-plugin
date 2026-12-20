@@ -1599,6 +1599,7 @@ impl Compositor {
     /// 清除布局叶子终端上匹配的 reuse_key，保留终端继续运行（DAP detach 用）。
     /// 只扫布局叶子；嵌入面板的终端不参与 DAP 槽位复用。
     pub fn clear_terminal_reuse_key(&mut self, reuse_key: &str) -> bool {
+        use crate::ui::placeholder::DebugTerminalSlot;
         use crate::ui::plugin_terminal::PluginTerminal;
         let leaf_ids = self.main_tree.leaf_ids();
         let mut cleared = false;
@@ -1609,6 +1610,11 @@ impl Compositor {
             if let Some(terminal) = component.as_any_mut().downcast_mut::<PluginTerminal>() {
                 if terminal.reuse_key() == Some(reuse_key) {
                     terminal.clear_reuse_key();
+                    cleared = true;
+                }
+            } else if let Some(slot) = component.as_any_mut().downcast_mut::<DebugTerminalSlot>() {
+                if slot.reuse_key() == Some(reuse_key) {
+                    slot.clear_reuse_key();
                     cleared = true;
                 }
             }

@@ -2656,14 +2656,24 @@ fn hsplit_new(
 // ── DAP：把"只有键位"的动作接成 `:` 命令（`:` 补全能看见 = 找得到） ──
 
 fn debug_output(
-    cx: &mut compositor::Context,
+    _cx: &mut compositor::Context,
     _args: Args,
     event: PromptEvent,
 ) -> anyhow::Result<()> {
     if event == PromptEvent::Validate {
-        crate::commands::dap::debug_output_open(cx.editor);
+        crate::job::dispatch_blocking(|editor, compositor, js| {
+            crate::commands::dap::debug_output_open_in_layout(editor, compositor, js);
+        });
     }
     Ok(())
+}
+
+fn debug_layout(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    crate::commands::dap::debug_layout_command(cx, args, event)
 }
 
 fn debug_output_clear(
@@ -6115,6 +6125,14 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         fun: debug_output,
         completer: CommandCompleter::none(),
         signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "debug-layout",
+        aliases: &[],
+        doc: "Apply a debug layout preset (full/variables/output/assembly/memory/exceptions/none, alias default), or pick one when omitted.",
+        fun: debug_layout,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(1)), ..Signature::DEFAULT },
     },
     TypableCommand {
         name: "debug-output-clear",

@@ -399,9 +399,30 @@ pub(super) fn refresh_variables_intent(editor: &mut Editor, focus: bool) -> bool
 
 // ============================ 核心调试视图命令 ============================
 
-/// `:debug-output`
+/// `:debug-output`（兼容入口：没有布局上下文时退回旧聚焦行为）。
 pub fn debug_output_open(editor: &mut Editor) {
     if debug_ui::refresh_output(editor, true).is_none() {
+        editor.set_error("无法打开调试输出 buffer");
+    }
+}
+/// `:debug-output`：在固定 `inspect` 槽位打开/复用只读输出 buffer。
+pub fn debug_output_open_in_layout(
+    editor: &mut Editor,
+    compositor: &mut Compositor,
+    js: Option<&mut helix_js::host::JsHost>,
+) {
+    let text = debug_ui::output_buffer_text(editor);
+    if debug_ui::open_debug_view_in_inspect_slot(
+        editor,
+        compositor,
+        js,
+        debug_ui::OUTPUT_KEY,
+        debug_ui::OUTPUT_TITLE,
+        &text,
+        true,
+    )
+    .is_none()
+    {
         editor.set_error("无法打开调试输出 buffer");
     }
 }
@@ -646,7 +667,7 @@ pub fn disassemble(cx: &mut crate::compositor::Context, args: &[String]) {
     let job = Box::pin(async move {
         let result = handle.disassemble(address.clone(), count, None, None).await;
         let call: Callback = Callback::EditorCompositor(Box::new(
-            move |editor: &mut Editor, _compositor: &mut Compositor, _js| match result {
+            move |editor: &mut Editor, compositor: &mut Compositor, js| match result {
                 Ok(instructions) => {
                     let mut text = format!("Disassembly @ {address}\n\n");
                     for ins in instructions {
@@ -661,8 +682,10 @@ pub fn disassemble(cx: &mut crate::compositor::Context, args: &[String]) {
                             ins.address, ins.instruction, location, symbol
                         ));
                     }
-                    debug_ui::open_debug_view(
+                    let _ = debug_ui::open_debug_view_in_inspect_slot(
                         editor,
+                        compositor,
+                        js,
                         debug_ui::DISASSEMBLY_KEY,
                         debug_ui::DISASSEMBLY_TITLE,
                         &text,
@@ -721,7 +744,7 @@ pub fn memory(cx: &mut crate::compositor::Context, args: &[String]) {
     let job = Box::pin(async move {
         let result = handle.read_memory(address.clone(), count, None).await;
         let call: Callback = Callback::EditorCompositor(Box::new(
-            move |editor: &mut Editor, _compositor: &mut Compositor, _js| match result {
+            move |editor: &mut Editor, compositor: &mut Compositor, js| match result {
                 Ok(resp) => {
                     let bytes = decode_base64(&resp.data);
                     let base = u64::from_str_radix(
@@ -766,8 +789,10 @@ pub fn memory(cx: &mut crate::compositor::Context, args: &[String]) {
                             text.push_str(&format!("\nunreadable bytes: {n}\n"));
                         }
                     }
-                    debug_ui::open_debug_view(
+                    let _ = debug_ui::open_debug_view_in_inspect_slot(
                         editor,
+                        compositor,
+                        js,
                         debug_ui::MEMORY_KEY,
                         debug_ui::MEMORY_TITLE,
                         &text,
@@ -803,7 +828,7 @@ pub fn exception_info(cx: &mut crate::compositor::Context) {
     let job = Box::pin(async move {
         let result = handle.exception_info(thread_id).await;
         let call: Callback = Callback::EditorCompositor(Box::new(
-            move |editor: &mut Editor, _compositor: &mut Compositor, _js| match result {
+            move |editor: &mut Editor, compositor: &mut Compositor, js| match result {
                 Ok(info) => {
                     let mut text = String::new();
                     text.push_str(&format!("Exception: {}\n", info.exception_id));
@@ -819,8 +844,10 @@ pub fn exception_info(cx: &mut crate::compositor::Context) {
                             serde_json::to_string_pretty(&details).unwrap_or_default()
                         ));
                     }
-                    debug_ui::open_debug_view(
+                    let _ = debug_ui::open_debug_view_in_inspect_slot(
                         editor,
+                        compositor,
+                        js,
                         debug_ui::EXCEPTIONS_KEY,
                         debug_ui::EXCEPTIONS_TITLE,
                         &text,

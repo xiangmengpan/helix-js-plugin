@@ -1294,7 +1294,12 @@ impl Application {
         //    ⇒ 放在早退之后的话，改一行文本永远等不到回放（实测：插行后断点不跟走）；
         // ② 命令里入队的 continue/next 之类也不再依赖"恰好有别的 I/O 事件"才被派发。
         // 也因为它在 `pump_jobs` 之前，同一帧新入队的 job 会被立刻泵到（与注释意图一致）。
-        crate::commands::dap::dispatch_dap_intents(&mut self.session.editor, &mut self.jobs);
+        crate::commands::dap::dispatch_dap_intents(
+            &mut self.session.editor,
+            &mut self.compositor,
+            &mut self.jobs,
+            self.session.js_host.as_deref_mut(),
+        );
 
         if term_events.is_empty()
             && async_events.is_empty()

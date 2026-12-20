@@ -103,6 +103,7 @@ pub(crate) fn handle_open_terminal(
             .or_else(|| crate::session_host::get(editor));
         // 命中 reuse_key 时先记住目标叶子：先完成新 terminal 构造，再在同一叶子内替换，
         // 保留 leaf id、split ratio/位置与焦点；旧 component Drop 负责 kill 旧 pty。
+        let reuse_is_dap = reuse_key.as_deref() == Some("dap");
         let reuse_leaf = reuse_key.as_deref().and_then(|key| {
             compositor
                 .layout_tree()
@@ -120,6 +121,8 @@ pub(crate) fn handle_open_terminal(
                 editor.set_error(format!(
                     "open_terminal: failed to reuse terminal leaf {leaf_id}; terminal closed"
                 ));
+            } else if reuse_is_dap {
+                crate::commands::dap::layout::sync_terminal_slot(editor, compositor);
             }
             return;
         }
@@ -128,15 +131,16 @@ pub(crate) fn handle_open_terminal(
             crate::ui::plugin_panel::PanelSide::Left => (SplitDir::H, true),
             crate::ui::plugin_panel::PanelSide::Bottom => (SplitDir::V, false),
         };
-        match at_target {
+        let placed = match at_target {
             // 缺省：切当前窗口（旧行为）
-            None => {
-                let _ = compositor.split_leaf_with_ratio(dir, first, size, Box::new(terminal), js);
-            }
+            None => compositor.split_leaf_with_ratio(dir, first, size, Box::new(terminal), js),
             // `at`：整窗 / 指定组 ⇒ 新终端跨满那个区域的宽或高
             Some(target) => {
-                let _ = compositor.split_at_group(target, dir, first, size, Box::new(terminal), js);
+                compositor.split_at_group(target, dir, first, size, Box::new(terminal), js)
             }
+        };
+        if placed.is_some() && reuse_is_dap {
+            crate::commands::dap::layout::sync_terminal_slot(editor, compositor);
         }
     });
     Ok(())

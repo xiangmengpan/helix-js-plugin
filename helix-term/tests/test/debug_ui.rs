@@ -272,28 +272,88 @@ async fn debug_variables_buffer_is_readonly_and_commands_use_cursor_node() -> an
 #[tokio::test(flavor = "multi_thread")]
 async fn debug_session_does_not_change_layout_or_steal_normal_keys() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let a = dir.path().join("a.txt");
-    std::fs::write(&a, "foo foo\n")?;
-    let mut app = AppBuilder::new().with_file(a.as_path(), None).build()?;
-    helpers::run_event_loop_until_idle(&mut app).await;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "foo foo\nint main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, "<esc>").await?;
 
     pump(&mut app, ":vsplit<ret>").await?;
     let leaves_before = app.compositor.layout_tree().leaf_ids();
     assert_eq!(leaves_before.len(), 2);
-    let id = insert_fake_session(&mut app)?;
-    // 伪造"暂停"状态：普通模式按键仍必须是 Helix 语义。
-    if let Some(client) = app.session.editor.debug_adapters.get_client_mut(id) {
-        let tid: helix_dap::ThreadId = serde_json::from_value(serde_json::json!(1))?;
-        client.thread_id = Some(tid);
-        client.active_frame = Some(0);
-    }
-    pump(&mut app, "<esc>").await?;
+    let active_before = app.compositor.layout_tree().active();
+    let focus_before = app.session.editor.views.focus;
+    let id = insert_mock_session(&mut app, &file)?;
+
+    let payload: helix_dap::Payload = serde_json::from_value(serde_json::json!({
+        "type": "event",
+        "event": "stopped",
+        "body": { "reason": "breakpoint", "threadId": 1 }
+    }))?;
+    assert!(
+        app.session
+            .editor
+            .handle_debugger_message(id, payload.clone())
+            .await,
+        "stopped 事件应被处理"
+    );
+    pump_until(
+        &mut app,
+        "<esc>",
+        std::time::Duration::from_secs(5),
+        "first stop auto-applies full layout once",
+        |a| {
+            let slots = helix_term::commands::debug_panel_slots(&a.session.editor);
+            slots.auto_applied
+                && a.compositor.layout_tree().leaf_ids().len() == leaves_before.len() + 2
+        },
+    )
+    .await?;
+
+    let slots = helix_term::commands::debug_panel_slots(&app.session.editor);
+    let inspect_view = slots.inspect.expect("full 预设应创建 inspect 槽位");
+    let inspect_leaf = app
+        .compositor
+        .layout_tree()
+        .find_buffer_leaf_by_view_id(inspect_view)
+        .expect("inspect view 应在布局叶子中");
+    assert!(
+        app.compositor
+            .layout_tree()
+            .find_terminal_leaf_by_reuse_key("dap")
+            .is_some(),
+        "full 预设应确保 DAP terminal 槽位"
+    );
     assert_eq!(
-        app.compositor.layout_tree().leaf_ids(),
-        leaves_before,
-        "有调试会话不能自动改分屏布局"
+        app.compositor.layout_tree().active(),
+        active_before,
+        "自动应用布局不抢焦点"
+    );
+    assert_eq!(
+        app.session.editor.views.focus, focus_before,
+        "自动应用布局不切换当前 view"
     );
     assert!(app.session.editor.is_debug_paused());
+
+    // 后续 stop 只刷新固定槽位，不新增分屏。
+    assert!(
+        app.session
+            .editor
+            .handle_debugger_message(id, payload)
+            .await
+    );
+    pump(&mut app, "<esc>").await?;
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids().len(),
+        leaves_before.len() + 2,
+        "第二次 stop 不应增加分屏"
+    );
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .find_buffer_leaf_by_view_id(inspect_view),
+        Some(inspect_leaf),
+        "复用同一 inspect 叶子"
+    );
 
     // `n` 是搜索下一个，不是 dap_next：先搜 foo，把光标移到别处再按 n。
     pump(&mut app, "/foo<ret>").await?;
@@ -325,6 +385,359 @@ async fn debug_session_does_not_change_layout_or_steal_normal_keys() -> anyhow::
         "n 不能触发 dap_next"
     );
     app.session.editor.debug_adapters.remove_client(id);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debug_layout_presets_reuse_single_inspect_leaf_and_stable_leaf_count() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "int main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+
+    pump(&mut app, ":debug-layout full<ret>").await?;
+    let full_leaves = app.compositor.layout_tree().leaf_ids();
+    let slots = helix_term::commands::debug_panel_slots(&app.session.editor);
+    let inspect_view = slots.inspect.expect("full 应创建 inspect 槽位");
+    let inspect_leaf = app
+        .compositor
+        .layout_tree()
+        .find_buffer_leaf_by_view_id(inspect_view)
+        .expect("inspect 叶子");
+    assert_eq!(full_leaves.len(), 3, "主编辑器 + inspect + terminal 占位");
+    assert!(
+        app.compositor
+            .layout_tree()
+            .find_terminal_leaf_by_reuse_key("dap")
+            .is_some(),
+        "full 应确保 terminal 槽位"
+    );
+
+    for (preset, title) in [
+        ("variables", "*debug-variables*"),
+        ("output", "*debug-output*"),
+        ("assembly", "*debug-disassembly*"),
+        ("memory", "*debug-memory*"),
+        ("exceptions", "*debug-exceptions*"),
+        ("full", "*debug-variables*"),
+        ("output", "*debug-output*"),
+    ] {
+        let cmd = format!(":debug-layout {preset}<ret>");
+        pump(&mut app, &cmd).await?;
+        let slots = helix_term::commands::debug_panel_slots(&app.session.editor);
+        let view = slots.inspect.expect("inspect 槽位应保持存在");
+        assert_eq!(
+            app.compositor
+                .layout_tree()
+                .find_buffer_leaf_by_view_id(view),
+            Some(inspect_leaf),
+            "切换 {preset} 应复用同一 inspect 叶子"
+        );
+        assert_eq!(
+            app.compositor.layout_tree().leaf_ids().len(),
+            full_leaves.len(),
+            "切换 {preset} 不应增加/减少分屏"
+        );
+        let doc_id = app
+            .session
+            .editor
+            .views
+            .try_get(view)
+            .expect("inspect view 存活")
+            .doc;
+        let name = app
+            .session
+            .editor
+            .documents
+            .get(&doc_id)
+            .expect("debug doc 存活")
+            .display_name()
+            .to_string();
+        assert_eq!(name, title, "切换 {preset} 应显示 {title}");
+    }
+    assert!(
+        !dir.path().join(".helix").exists(),
+        "布局预设不得写入项目配置"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debug_layout_none_closes_debug_slots_without_deleting_user_splits() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "int main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":vsplit<ret>").await?;
+    let user_leaves = app.compositor.layout_tree().leaf_ids();
+    assert_eq!(user_leaves.len(), 2);
+
+    pump(&mut app, ":debug-layout full<ret>").await?;
+    assert_eq!(app.compositor.layout_tree().leaf_ids().len(), 4);
+    for leaf in &user_leaves {
+        assert!(
+            app.compositor.layout_tree().leaf_ids().contains(leaf),
+            "用户分屏 {leaf} 应保留"
+        );
+    }
+
+    pump(&mut app, ":debug-layout default<ret>").await?;
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids(),
+        user_leaves,
+        "none/default 只关闭调试槽位，不删用户分屏"
+    );
+    let slots = helix_term::commands::debug_panel_slots(&app.session.editor);
+    assert!(slots.inspect.is_none());
+    assert!(slots.terminal.is_none());
+    assert!(
+        app.compositor
+            .layout_tree()
+            .find_terminal_leaf_by_reuse_key("dap")
+            .is_none(),
+        "DAP terminal 槽位应关闭"
+    );
+
+    pump(&mut app, ":debug-layout full<ret>").await?;
+    let slots = helix_term::commands::debug_panel_slots(&app.session.editor);
+    let inspect_view = slots
+        .inspect
+        .expect("none 后再选 full 仍创建固定 inspect 槽位");
+    let inspect_leaf = app
+        .compositor
+        .layout_tree()
+        .find_buffer_leaf_by_view_id(inspect_view)
+        .expect("inspect 叶子");
+    let leaves_after_full = app.compositor.layout_tree().leaf_ids();
+    assert_eq!(leaves_after_full.len(), 4);
+    pump(&mut app, ":debug-layout output<ret>").await?;
+    let slots = helix_term::commands::debug_panel_slots(&app.session.editor);
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .find_buffer_leaf_by_view_id(slots.inspect.unwrap()),
+        Some(inspect_leaf),
+        "none 后重建的 inspect 槽位仍需被复用"
+    );
+    assert_eq!(app.compositor.layout_tree().leaf_ids(), leaves_after_full);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debug_layout_auto_applies_once_per_session_and_none_suppresses() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "int main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+    let first = insert_fake_session(&mut app)?;
+    let first_public = app
+        .session
+        .editor
+        .debug_adapters
+        .public_id(first)
+        .expect("public id");
+    assert_eq!(app.compositor.layout_tree().leaf_ids().len(), 1);
+
+    app.session
+        .editor
+        .dap_intents
+        .push(helix_view::editor::DapIntent::ApplyLayout {
+            preset: None,
+            session: first_public,
+        });
+    pump(&mut app, "<esc>").await?;
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids().len(),
+        3,
+        "首次 start/stop 自动应用 full（inspect + terminal）"
+    );
+    let slots = helix_term::commands::debug_panel_slots(&app.session.editor);
+    assert!(slots.auto_applied);
+    assert_eq!(slots.session, Some(first_public));
+    assert_eq!(
+        slots.last_preset,
+        helix_view::editor::DebugLayoutPreset::Full
+    );
+
+    // 同一会话再次触发：不再应用、不新增叶子。
+    app.session
+        .editor
+        .dap_intents
+        .push(helix_view::editor::DapIntent::ApplyLayout {
+            preset: None,
+            session: first_public,
+        });
+    pump(&mut app, "<esc>").await?;
+    assert_eq!(app.compositor.layout_tree().leaf_ids().len(), 3);
+
+    // `:debug-layout none` 关闭并抑制本会话后续自动弹出。
+    pump(&mut app, ":debug-layout none<ret>").await?;
+    assert_eq!(app.compositor.layout_tree().leaf_ids().len(), 1);
+    let slots = helix_term::commands::debug_panel_slots(&app.session.editor);
+    assert!(slots.suppressed);
+    app.session
+        .editor
+        .dap_intents
+        .push(helix_view::editor::DapIntent::ApplyLayout {
+            preset: None,
+            session: first_public,
+        });
+    pump(&mut app, "<esc>").await?;
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids().len(),
+        1,
+        "none 后同一会话不宜再自动弹出"
+    );
+
+    // 手动选择 variables 更新最近预设；新会话重置 auto_applied/suppressed 后自动应用它。
+    pump(&mut app, ":debug-layout variables<ret>").await?;
+    assert_eq!(app.compositor.layout_tree().leaf_ids().len(), 2);
+    app.session.editor.debug_adapters.remove_client(first);
+    let second = insert_fake_session(&mut app)?;
+    let second_public = app
+        .session
+        .editor
+        .debug_adapters
+        .public_id(second)
+        .expect("second public id");
+    app.session
+        .editor
+        .dap_intents
+        .push(helix_view::editor::DapIntent::ApplyLayout {
+            preset: None,
+            session: second_public,
+        });
+    pump(&mut app, "<esc>").await?;
+    let slots = helix_term::commands::debug_panel_slots(&app.session.editor);
+    assert_eq!(slots.session, Some(second_public));
+    assert!(slots.auto_applied);
+    assert!(!slots.suppressed);
+    assert_eq!(
+        slots.last_preset,
+        helix_view::editor::DebugLayoutPreset::Variables
+    );
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids().len(),
+        2,
+        "新会话自动应用最近预设 variables（inspect，不额外建 terminal）"
+    );
+    app.session.editor.debug_adapters.remove_client(second);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debug_layout_command_picker_and_invalid_preset() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "int main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+
+    pump(&mut app, ":debug-layout bogus<ret>").await?;
+    let status = status_text(&app);
+    assert!(
+        status.contains("debug-layout") && status.contains("unknown preset"),
+        "{status}"
+    );
+    assert_eq!(app.compositor.layout_tree().leaf_ids().len(), 1);
+
+    // 无参数打开 preset Picker，输入过滤后 Enter 直接应用。
+    pump(&mut app, ":debug-layout<ret>").await?;
+    let text = screen(&mut app);
+    assert!(text.contains("preset"), "{text}");
+    assert!(text.contains("full"), "{text}");
+    assert!(text.contains("variables"), "{text}");
+    assert!(text.contains("none"), "{text}");
+    pump(&mut app, "output<ret>").await?;
+    let slots = helix_term::commands::debug_panel_slots(&app.session.editor);
+    let view = slots
+        .inspect
+        .expect("picker 选择 output 应创建 inspect 槽位");
+    let doc_id = app.session.editor.views.get(view).doc;
+    let name = app
+        .session
+        .editor
+        .documents
+        .get(&doc_id)
+        .expect("output doc")
+        .display_name()
+        .to_string();
+    assert_eq!(name, "*debug-output*");
+    assert!(!dir.path().join(".helix").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn debug_layout_full_opens_and_reuses_terminal_slot() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "int main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+
+    pump(&mut app, ":debug-layout full<ret>").await?;
+    let slot_leaf = app
+        .compositor
+        .layout_tree()
+        .find_terminal_leaf_by_reuse_key("dap")
+        .expect("full 应确保 terminal 占位槽位");
+    let leaves = app.compositor.layout_tree().leaf_ids();
+    assert_eq!(leaves.len(), 3);
+    assert_eq!(terminal_component_count(&mut app), 0);
+
+    let (id, mut msg_rx) = insert_stream_session(&mut app)?;
+    let st = host_state(&app);
+    dispatch_run_in_terminal(&mut app, id, 1, dir.path())?;
+    pump_until_run_in_terminal_reply(
+        &mut app,
+        &mut msg_rx,
+        1,
+        "runInTerminal uses full terminal slot",
+        |a| dap_terminal_info(a).is_some_and(|(leaf, _, _)| leaf == slot_leaf),
+    )
+    .await?;
+    let (leaf1, view1, pty1) = dap_terminal_info(&mut app).expect("terminal after full");
+    assert_eq!(
+        leaf1, slot_leaf,
+        "runInTerminal 复用 full 打开的 terminal 槽位"
+    );
+    assert_eq!(terminal_component_count(&mut app), 1);
+    assert_eq!(app.compositor.layout_tree().leaf_ids(), leaves);
+
+    pump(&mut app, ":debug-layout variables<ret>").await?;
+    assert_eq!(app.compositor.layout_tree().leaf_ids(), leaves);
+    assert_eq!(
+        dap_terminal_info(&mut app),
+        Some((leaf1, view1, pty1)),
+        "非 full 预设保持已有 terminal 叶子不变"
+    );
+
+    pump(&mut app, ":debug-layout full<ret>").await?;
+    assert_eq!(app.compositor.layout_tree().leaf_ids(), leaves);
+    assert_eq!(
+        dap_terminal_info(&mut app),
+        Some((leaf1, view1, pty1)),
+        "再次 full 复用同一 terminal 叶子与进程"
+    );
+
+    pump(&mut app, ":debug-layout none<ret>").await?;
+    assert!(
+        dap_terminal_info(&mut app).is_none(),
+        "none 关闭 DAP terminal 叶子"
+    );
+    assert_eq!(terminal_component_count(&mut app), 0);
+    assert_eq!(app.compositor.layout_tree().leaf_ids(), vec![0]);
+    assert!(
+        helix_js::term_write_with(st.as_ref(), pty1, "").is_err(),
+        "关闭 terminal 叶子应 Drop pty"
+    );
+
+    let _ = app.close().await;
     Ok(())
 }
 
@@ -416,19 +829,26 @@ async fn stop_jumps_to_source_and_variables_eval_reach_native_views() -> anyhow:
         "{}",
         status_text(&app)
     );
+    // 首次 stop 的自动布局意图在下一个事件循环泵里应用：固定 inspect + terminal 槽位，
+    // 不新增超过固定槽位的叶子，也不抢焦点。
+    pump(&mut app, "<esc>").await?;
     assert_eq!(
-        app.compositor.layout_tree().leaf_ids(),
-        leaves_before,
-        "命中停止不改变分屏布局"
+        app.compositor.layout_tree().leaf_ids().len(),
+        leaves_before.len() + 2,
+        "首次命中停止应自动应用一次 full 布局"
     );
 
-    // `:debug-variables` -> 原生只读 buffer（含 Locals 值）
+    // `:debug-variables` -> 原生只读 buffer（含 Locals 值）；显式命令聚焦固定 inspect 槽位。
+    pump(&mut app, ":debug-variables<ret>").await?;
     pump_until(
         &mut app,
-        ":debug-variables<ret>",
+        "<esc>",
         std::time::Duration::from_secs(5),
-        "variables buffer shows a = 42",
-        |a| screen(a).contains("a = 42 :int"),
+        "variables buffer focused and shows a = 42",
+        |a| {
+            let text = screen(a);
+            text.contains("*debug-variables*") && text.contains("a = 42 :int")
+        },
     )
     .await?;
     let text = screen(&mut app);
@@ -1310,6 +1730,20 @@ async fn detach_clears_reuse_key_and_keeps_terminal_running() -> anyhow::Result<
     assert!(
         helix_js::term_write_with(st.as_ref(), pty1, "").is_ok(),
         "detached 终端进程继续运行"
+    );
+
+    // detach 后执行 none：detached 终端叶子保留运行（reuse_key 已清，不被当作 DAP 槽位关闭）。
+    pump(&mut app, ":debug-layout none<ret>").await?;
+    assert!(
+        app.compositor.with_terminal_mut(view1, |_| ()).is_some(),
+        "detached 终端叶子不应被 none 关闭"
+    );
+    assert_eq!(terminal_component_count(&mut app), 1);
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .find_terminal_leaf_by_reuse_key("dap"),
+        None
     );
 
     let (id2, mut msg_rx2) = insert_stream_session(&mut app)?;

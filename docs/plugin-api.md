@@ -3222,6 +3222,7 @@ helix.on("dap-stopped", async (e) => {
 | `:debug-variables` / `:debug-add-watch [expr]` / `:debug-clear-watches` / `:debug-set-value <value>` / `:debug-copy-value` / `:debug-expand` / `:debug-collapse` | 只读 `*debug-variables*` buffer（Locals + Watches；命令按光标行解析节点） |
 | `:debug-eval [expr]` / `:debug-eval-under-cursor` / `:debug-run-to-cursor` | 求值（无参数打开提示符，结果写 Output）/ hover 求值 / 临时断点跑到光标 |
 | `:debug-output` / `:debug-output-clear` | 只读 `*debug-output*` buffer（核心 `debug_output` 日志）/ 清空 |
+| `:debug-layout [preset]` | 调试布局预设：`full`（默认）/`variables`/`output`/`assembly`/`memory`/`exceptions`/`none`（别名 `default`）；无参数打开 Picker；普通可重映射命令、无默认键位 |
 | `:debug-disassemble [address]` / `:debug-memory [address] [count]` | 只读 `*debug-disassembly*` / `*debug-memory*` buffer |
 | `:debug-modules` / `:debug-loaded-sources` | 原生 Picker（Enter 打开本地路径） |
 | `:debug-switch-thread` / `:debug-switch-stack-frame` / `:debug-sessions` | 线程 / 栈帧 / 会话 Picker |
@@ -3238,7 +3239,14 @@ helix.on("dap-stopped", async (e) => {
   不再由插件注册 `helix.register_statusline_segment("dap")`。
 - 只读 scratch buffer：`*debug-output*`、`*debug-variables*`、`*debug-disassembly*`、
   `*debug-memory*`、`*debug-exceptions*`；普通搜索/yank/滚动，`:buffer-close` 关闭。
-- 命中停止只跳到停止位置并更新状态栏，不自动改变分屏布局；同一个 `debug_views` 文档被复用刷新。
+- 固定调试槽位与 `:debug-layout`：`inspect` 叶子每次只显示上述一个只读 buffer，切换预设时在同一叶子内
+  替换 buffer（保留 leaf id/比例/焦点）；`terminal` 叶子承载 `runInTerminal` 的内嵌终端，重复请求与
+  `terminate`/relaunch 按 `reuse_key="dap"` 原地复用，`detach` 保留终端运行并清除复用键。
+  `none`/`default` 只关闭调试管理的 `inspect` 与 DAP terminal 叶子（Drop 终止 pty；detach 后保留终端），
+  绝不删除用户创建的分屏；状态只驻留内存，不写项目/用户配置或布局文件。
+- 每个调试会话首次 start/stop 自动应用一次最近使用的预设（默认 `full`）：默认打开 `inspect` 的
+  `*debug-variables*` 与底部 terminal 槽位；后续 stop 只刷新/复用固定槽位、不新增分屏、不抢焦点。
+  `:debug-layout none` 关闭调试槽位并让本会话后续不再自动弹出；新会话重置自动应用状态。
 - 强制只读仍可用 `:read-only` / `:read-only all`（与调试无自动联动）。
 
 #### 启动配置从哪来（三级合并）

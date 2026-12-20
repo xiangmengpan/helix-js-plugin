@@ -554,9 +554,20 @@ impl LayoutTree {
     }
 
     /// 按复用键查找布局叶子中的终端（嵌入面板的终端不参与槽位复用）。
+    /// 也识别 DAP `terminal` 固定槽位的占位叶子。
     pub fn find_terminal_leaf_by_reuse_key(&self, reuse_key: &str) -> Option<u64> {
+        use crate::ui::placeholder::DebugTerminalSlot;
         use crate::ui::plugin_terminal::PluginTerminal;
         self.find_leaf_id::<PluginTerminal>(|terminal| terminal.reuse_key() == Some(reuse_key))
+            .or_else(|| {
+                self.find_leaf_id::<DebugTerminalSlot>(|slot| slot.reuse_key() == Some(reuse_key))
+            })
+    }
+
+    /// 按 BufferLeaf 持有的 view id 查找叶子（固定 `inspect` 槽位替换 buffer 用）。
+    pub fn find_buffer_leaf_by_view_id(&self, view_id: helix_view::ViewId) -> Option<u64> {
+        use crate::ui::buffer_leaf::BufferLeaf;
+        self.find_leaf_id::<BufferLeaf>(|leaf| leaf.view_id == view_id)
     }
 
     /// 在同一叶子内替换组件：保留 leaf id、split ratio/位置与当前焦点。

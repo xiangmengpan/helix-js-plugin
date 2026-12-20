@@ -103,6 +103,7 @@
 | `:debug-breakpoint-locations` | List breakpoint locations on the current line (adapter must support breakpointLocations). |
 | `:debug-source` | Open the adapter-provided source for the current frame (DAP `source`). |
 | `:debug-output` | Open the read-only debug output buffer. |
+| `:debug-layout` | Apply a debug layout preset (full/variables/output/assembly/memory/exceptions/none, alias default), or pick one when omitted. |
 | `:debug-output-clear` | Clear the debug output log. |
 | `:debug-breakpoints` | List breakpoints in a picker; Enter jumps to the location. |
 | `:debug-exception-filters` | Toggle exception filters in a picker. |

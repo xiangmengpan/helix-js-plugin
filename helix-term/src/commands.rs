@@ -900,8 +900,10 @@ fn dap_breakpoints(cx: &mut Context) {
     crate::commands::dap::debug_breakpoints_picker(&mut c);
 }
 
-fn dap_output(cx: &mut Context) {
-    crate::commands::dap::debug_output_open(cx.editor);
+fn dap_output(_cx: &mut Context) {
+    crate::job::dispatch_blocking(|editor, compositor, js| {
+        crate::commands::dap::debug_output_open_in_layout(editor, compositor, js);
+    });
 }
 
 fn dap_exception_filters(cx: &mut Context) {
@@ -1364,6 +1366,9 @@ fn debug_help(cx: &mut Context) {
     text.push_str("  :debug-variables / :debug-add-watch / :debug-clear-watches\n");
     text.push_str("  :debug-set-value / :debug-copy-value / :debug-expand / :debug-collapse\n");
     text.push_str("  :debug-eval [expr] / :debug-output / :debug-output-clear\n");
+    text.push_str(
+        "  :debug-layout [full|variables|output|assembly|memory|exceptions|none]（每会话首次 start/stop 自动应用最近预设）\n",
+    );
     text.push_str(
         "  :debug-disassemble / :debug-memory / :debug-modules / :debug-loaded-sources\n",
     );

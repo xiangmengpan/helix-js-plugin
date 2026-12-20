@@ -6,6 +6,7 @@
 mod action;
 mod breakpoints;
 mod dispatch;
+pub mod layout;
 mod pickers;
 mod sessions;
 mod snapshots;
@@ -15,6 +16,7 @@ mod views;
 
 pub use breakpoints::*;
 pub use dispatch::*;
+pub use layout::*;
 pub use pickers::*;
 pub use sessions::*;
 pub use snapshots::*;

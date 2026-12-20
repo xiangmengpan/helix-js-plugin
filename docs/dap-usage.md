@@ -14,19 +14,25 @@ hx main.c
    自动探测构建方式 → 构建（输出进 `:debug-output`）→ 启动 → 命中。
 3. 用 `space G` 菜单控制：`space G n` 单步跳过、`space G i` 单步进入、`space G o` 单步跳出、
    `space G u` 反向单步、`space G c` 继续、`space G p` 暂停、`space G b` 断点。
-4. 想看变量：**`:debug-variables`** 打开只读 `*debug-variables*` buffer；
+4. 想看变量：**`:debug-variables`** 在固定 `inspect` 槽位打开只读 `*debug-variables*` buffer；
    光标放到某一行执行 `:debug-set-value 42` / `:debug-copy-value` / `:debug-expand`。
 5. 想改代码：直接回编辑器就是完整 Helix（`i` 插入、`c` 修改、`p` 粘贴、`r` 替换都照旧）。
 
 ## 1. 界面长什么样
 
-- 默认就是普通 Helix 分屏；命中后视口跳到停止行并居中，**不自动开面板、不改分屏**。
+- 调试 UI 只使用两个固定可复用槽位：右侧 `inspect`（同一时刻显示一个只读调试 buffer）和底部
+  `terminal`（`runInTerminal` 内置终端）。普通 Helix 分屏与键位不变。
+- 每个调试会话首次 start / stop 时，自动应用一次最近使用的 `:debug-layout` 预设（默认 `full`）：
+  主源码区 + `inspect` 显示 `*debug-variables*` + 底部 `terminal` 槽位；后续 stop 只刷新/复用固定槽位，
+  不累积分屏、不抢焦点。
 - 状态栏的 **`dap` 段** 显示当前调试状态：
   `DBG ⏸ add · main.c:4 · t1`（暂停）或 `DBG ▶ adapter`（运行）。
-- 调试视图都是原生 picker 或只读 scratch buffer，按需打开、用普通方式关闭（`:buffer-close`）：
+- 调试视图都是原生 picker 或只读 scratch buffer；变量/输出/反汇编/内存/异常 buffer 在固定 `inspect`
+  槽位内切换，普通搜索/yank/滚动照旧：
 
 | 命令 | 视图 |
 |---|---|
+| `:debug-layout [preset]` | 应用调试布局预设；无参数打开预设 Picker |
 | `:debug-variables` | 只读 `*debug-variables*`：Locals + Watches（行 -> 节点） |
 | `:debug-output` | 只读 `*debug-output*`：程序输出、构建输出、eval 结果 |
 | `:debug-disassemble [address]` | 只读 `*debug-disassembly*` |
@@ -37,6 +43,24 @@ hx main.c
 | `:debug-exception-filters` | 异常过滤器 picker（Enter 切换） |
 | `:debug-modules` / `:debug-loaded-sources` | 原生 picker（Enter 打开本地路径） |
 | `:debug-eval [expr]` | 无参数打开命令提示符（预填选区/光标词）；结果写 Output |
+
+### 1.1 `:debug-layout` 预设
+
+`:debug-layout [preset]` 是普通可重映射命令（无默认键位），无参数打开预设 Picker；带参数直接应用：
+
+| 预设 | `inspect` 槽位 | `terminal` 槽位 |
+|---|---|---|
+| `full`（默认） | 显示 `*debug-variables*` | 确保/复用底部唯一 DAP terminal 槽位 |
+| `variables` | 显示变量 | 已有 terminal 叶子保持原样，不重建；不存在则不新建 |
+| `output` | 显示输出 | 同上 |
+| `assembly` | 显示反汇编 | 同上 |
+| `memory` | 显示内存 | 同上 |
+| `exceptions` | 显示异常 | 同上 |
+| `none` / `default` | 关闭调试管理的 `inspect` 槽位 | 关闭 DAP terminal 叶子（Drop 终止 pty）；若已 detach 则保留终端并清除复用键；不删除用户分屏 |
+
+- 切换预设复用同一个 `inspect` 叶子与同一个 `terminal` 叶子，只替换 buffer 或进程，不新增分屏。
+- 每个调试会话首次 start/stop 自动应用一次最近预设；本会话执行 `:debug-layout none` 后不再自动弹出。
+- 最近预设与槽位状态只保存在内存，不写项目/用户配置文件或布局文件。
 
 ## 2. 键位
 
@@ -115,8 +139,10 @@ hx main.c
 
 ### 3.7 `runInTerminal`
 
-adapter 请求启动终端时，默认在核心内置终端（底部 pty 分屏）里按 `args`/`cwd`/`env` 启动 debuggee，
-拿到子进程 pid 后回复 adapter；不再要求配置外部终端。
+adapter 请求启动终端时，默认在核心内置终端（底部固定 `terminal` 槽位，按 `reuse_key="dap"` 复用同一叶子）
+里按 `args`/`cwd`/`env` 启动 debuggee，拿到子进程 pid 后回复 adapter；不再要求配置外部终端。
+重复 `runInTerminal` 与 `terminate` 后再次 launch 都原地复用该终端叶子（旧 pty 随旧组件 Drop 清理）；
+`detach` 让终端继续运行并清除复用键。
 
 启动配置里显式写 `console = "externalTerminal"` 且配置了 `[editor] terminal` 时优先用外部终端；
 内置终端不可用（无 JS 宿主、平台不支持 pty 或启动失败）时回退外部终端：
@@ -125,9 +151,12 @@ adapter 请求启动终端时，默认在核心内置终端（底部 pty 分屏�
 
 ## 4. 状态与文件
 
-- 核心持有全部调试状态：断点表、watch 表达式、Output 日志、异常过滤器、变量视图节点映射。
-- **不写**项目内 `.helix/dapui-layout.json` 或 `.helix/breakpoints.json`；旧文件可以手动删除或忽略。
-- 调试会话结束不会恢复/切换布局（因为从未改动布局）。
+- 核心持有全部调试状态：断点表、watch 表达式、Output 日志、异常过滤器、变量视图节点映射、内存中的
+  `DebugPanelSlots`（固定槽位与最近预设）。
+- **不写**项目内 `.helix/dapui-layout.json`、`.helix/breakpoints.json` 或任何布局/配置文件；旧文件可以手动删除或忽略。
+- 每会话首次 start/stop 自动应用一次最近 `:debug-layout` 预设（默认 `full`）；后续 stop 只刷新/复用固定槽位；
+  `:debug-layout none` 关闭调试管理的槽位并抑制本会话后续自动弹出，用户自己创建的分屏不受影响。
+- `terminate` 保留 terminal 叶子供下次复用；`detach` 保留终端继续运行并清除 DAP 复用键。
 - `:read-only` / `:read-only all` 仍可手动强制只读；调试不会自动切换只读。
 
 ## 5. 启动配置与自动构建
