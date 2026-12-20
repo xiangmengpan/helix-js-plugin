@@ -32,6 +32,25 @@ export type ErrorCode = "invalid_params" | "capability_denied" | "timeout" | "sc
 
 export type Frame = Response | HostRequest | PluginRequest;
 
+export type HelixServersSnapshot = {
+  availability: ServerAvailability;
+  bin?: string | null;
+  description: string;
+  homepage?: string | null;
+  installable: boolean;
+  installed: boolean;
+  kind: string;
+  languages: string[];
+  local: boolean;
+  missing_requires: string[];
+  name: string;
+  needs_version: boolean;
+  requires: string[];
+  source?: string | null;
+  upgradable: boolean;
+  version?: string | null;
+};
+
 export type HostCall = {
   config: any;
   method: "init";
@@ -95,7 +114,7 @@ export type HostCall = {
 } | {
   method: "server_rows_result";
   request_id: number;
-  rows: any[];
+  rows: HelixServersSnapshot[];
 } | {
   event: any;
   method: "server_task_event";
@@ -175,7 +194,7 @@ export type HostRequest = {
 } | {
   method: "server_rows_result";
   request_id: number;
-  rows: any[];
+  rows: HelixServersSnapshot[];
 } | {
   event: any;
   method: "server_task_event";
@@ -337,6 +356,17 @@ export type RpcError = {
 };
 
 export type RuntimeKind = "inprocess" | "process";
+
+export type ServerAvailability = {
+  state: "managed";
+} | {
+  state: "local";
+} | {
+  state: "missing";
+} | {
+  reason: string;
+  state: "blocked";
+};
 
 export type SnapshotDelta = {
   base_revision: number;

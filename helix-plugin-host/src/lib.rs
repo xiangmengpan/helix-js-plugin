@@ -458,7 +458,7 @@ impl PluginWorker {
         &mut self,
         id: RequestId,
         request_id: u64,
-        rows: Vec<Value>,
+        rows: Vec<helix_protocol::ui::HelixServersSnapshot>,
     ) -> Response {
         if !self.initialized {
             return Response::err(
@@ -466,10 +466,7 @@ impl PluginWorker {
                 RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
             );
         }
-        let rows: Vec<helix_js::ServerRow> = rows
-            .into_iter()
-            .filter_map(|value| serde_json::from_value(value).ok())
-            .collect();
+        let rows: Vec<helix_js::ServerRow> = rows;
         if let Err(error) = helix_js::server_rows::deliver_in(self.host.state(), request_id, rows) {
             return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
         }

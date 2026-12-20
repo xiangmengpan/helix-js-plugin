@@ -1881,10 +1881,6 @@ impl ProtocolPluginRuntime {
         rows: Vec<helix_js::ServerRow>,
         timeout: Duration,
     ) -> Result<(), RpcError> {
-        let rows: Vec<Value> = rows
-            .into_iter()
-            .filter_map(|row| serde_json::to_value(row).ok())
-            .collect();
         let response = self.worker.request(
             helix_protocol::HostCall::ServerRowsResult { request_id, rows },
             timeout,

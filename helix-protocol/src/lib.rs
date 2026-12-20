@@ -348,7 +348,7 @@ pub enum HostCall {
     /// Deliver host-computed rows for a worker `helix.server.rows` request.
     ServerRowsResult {
         request_id: u64,
-        rows: Vec<Value>,
+        rows: Vec<ui::HelixServersSnapshot>,
     },
     /// Forward one background server-manager task event into the worker.
     ServerTaskEvent {
@@ -656,7 +656,24 @@ mod tests {
             },
             HostCall::ServerRowsResult {
                 request_id: 4,
-                rows: vec![serde_json::json!({"name": "demo", "kind": "lsp"})],
+                rows: vec![ui::HelixServersSnapshot {
+                    name: "demo".into(),
+                    kind: "lsp".into(),
+                    languages: vec![],
+                    availability: ui::ServerAvailability::Missing,
+                    installed: false,
+                    local: false,
+                    version: None,
+                    description: String::new(),
+                    homepage: None,
+                    installable: true,
+                    upgradable: false,
+                    needs_version: false,
+                    bin: None,
+                    source: None,
+                    requires: vec![],
+                    missing_requires: vec![],
+                }],
             },
             HostCall::ServerTaskEvent {
                 event: serde_json::json!({"task_id": 9, "seq": 0, "name": "demo", "kind": "progress"}),

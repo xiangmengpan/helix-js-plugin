@@ -150,6 +150,96 @@
       ],
       "description": "Any frame decoded from the wire: request/response direction is determined by context."
     },
+    "HelixServersSnapshot": {
+      "description": "server-manager 工具行快照（宿主 → 插件契约类型；`arsenal` 等前端消费）。",
+      "properties": {
+        "availability": {
+          "$ref": "#/definitions/ServerAvailability"
+        },
+        "bin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "homepage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "installable": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "\"lsp\" | \"dap\" | \"linter\" | \"formatter\"",
+          "type": "string"
+        },
+        "languages": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "local": {
+          "type": "boolean"
+        },
+        "missing_requires": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "needs_version": {
+          "type": "boolean"
+        },
+        "requires": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "upgradable": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "availability",
+        "description",
+        "installable",
+        "installed",
+        "kind",
+        "languages",
+        "local",
+        "missing_requires",
+        "name",
+        "needs_version",
+        "requires",
+        "upgradable"
+      ],
+      "type": "object"
+    },
     "HostCall": {
       "description": "Host→plugin call. Serialized with an internal `method` tag.",
       "oneOf": [
@@ -521,7 +611,9 @@
               "type": "integer"
             },
             "rows": {
-              "items": true,
+              "items": {
+                "$ref": "#/definitions/HelixServersSnapshot"
+              },
               "type": "array"
             }
           },
@@ -982,7 +1074,9 @@
               "type": "integer"
             },
             "rows": {
-              "items": true,
+              "items": {
+                "$ref": "#/definitions/HelixServersSnapshot"
+              },
               "type": "array"
             }
           },
@@ -1897,6 +1991,70 @@
         "process"
       ],
       "type": "string"
+    },
+    "ServerAvailability": {
+      "oneOf": [
+        {
+          "properties": {
+            "state": {
+              "enum": [
+                "managed"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "state": {
+              "enum": [
+                "local"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "state": {
+              "enum": [
+                "missing"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "blocked"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "SnapshotDelta": {
       "properties": {
