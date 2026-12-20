@@ -99,12 +99,12 @@ helix-term
 
 **文件：** 新建 `helix-servers/`（`Cargo.toml`、`src/lib.rs`、`src/manifest.rs`、`src/state.rs`、`src/paths.rs`）、根 `Cargo.toml`。
 
-- [ ] 加入 workspace 成员 `helix-servers`，依赖集合固定为 `toml`、`serde`、`serde_json`、`anyhow`、`ureq`、`flate2`、`tar`、`zip`、`sha2`（后五项从 `helix-term/Cargo.toml:107-111` 迁入）；不依赖 `helix-term`/`helix-view`。
-- [ ] 记录警告基线：对改动前工作区运行 `cargo check --workspace 2>&1 | grep -c '^warning'`，把数值写进本计划阶段 1 记录，供阶段 6 对比。
-- [ ] 定义类型：`ToolKind`（Lsp/Dap/Linter/Formatter）、`InstallSource`（Archive/Tool/InstallHint）、`ToolSpec`、`ArchiveAsset`、`ManagedRecord`、`IgnoredSet`、`Settings { mirror, attach_local, allow_unverified, prefer }`、`StateSnapshot`。
-- [ ] 清单加载：用户清单 `server-manager-recipes.toml`（唯一用户入口）+ 可选项目清单 `.helix/servers.toml`（**只允许**服务器名与版本钉，解析到已有配方；未知名字与任何 URL/命令字段报错）。
-- [ ] 收紧校验：Archive 配方有 URL 但 `sha256` 为空时标 `unverified`；`Tool` 配方保留 `cmd` + **数组**形式参数，不再接受 shell 字符串；`lint_cmd` 等既有 shell 串字段暂留但集中在一个类型里并标注为 shell。
-- [ ] 归属记录读写（`.meta/<name>.json`），受管根由显式参数传入，不读环境变量。
+- [x] 加入 workspace 成员 `helix-servers`，依赖集合固定为 `toml`、`serde`、`serde_json`、`anyhow`、`ureq`、`flate2`、`tar`、`zip`、`sha2`（后五项从 `helix-term/Cargo.toml:107-111` 迁入）；不依赖 `helix-term`/`helix-view`。
+- [x] 记录警告基线：对改动前工作区运行 `cargo check --workspace 2>&1 | grep -c '^warning'`，把数值写进本计划阶段 1 记录，供阶段 6 对比（2026-12-20 基线：0）。
+- [x] 定义类型：`ToolKind`（Lsp/Dap/Linter/Formatter）、`InstallSource`（Archive/Tool/InstallHint）、`ToolSpec`、`ArchiveAsset`、`ManagedRecord`、`IgnoredSet`、`Settings { mirror, attach_local, allow_unverified, prefer }`、`StateSnapshot`。
+- [x] 清单加载：用户清单 `server-manager-recipes.toml`（唯一用户入口）+ 可选项目清单 `.helix/servers.toml`（**只允许**服务器名与版本钉，解析到已有配方；未知名字与任何 URL/命令字段报错）。
+- [x] 收紧校验：Archive 配方有 URL 但 `sha256` 为空时标 `unverified`；`Tool` 配方保留 `cmd` + **数组**形式参数，不再接受 shell 字符串；`lint_cmd` 等既有 shell 串字段暂留但集中在一个类型里并标注为 shell。
+- [x] 归属记录读写（`.meta/<name>.json`），受管根由显式参数传入，不读环境变量。
 
 **验证：**
 - 单测：清单优先级只剩 用户清单 > 内置数据文件，同名覆盖确定；项目清单含未知名/URL/命令时拒绝；legacy `config.toml` 段被忽略并有一次性警告；`unverified` 标记正确。
@@ -114,10 +114,10 @@ helix-term
 
 **文件：** `helix-servers/src/resolve.rs`、`src/state.rs`。
 
-- [ ] 定义 `EnvSnapshot { path_dirs, managed_root, platform(os, arch), probe: Map<Path, Option<String>> }`，由边界一次性采集。
-- [ ] `resolve(&StateSnapshot, &EnvSnapshot) -> EffectiveTools`：对每个工具输出 `Managed { path, version }` / `Local { path }` / `Missing { reason }` / `Blocked { reason: Unverified | MissingRequires | NoSource }`，以及每个语言选中的 lsp/dap/formatter/linter 与选择依据。
-- [ ] 保留现有选择规则：用户显式配置优先；`prefer.<lang>` 指定的工具未装时留空，不静默替换；linter 全量或白名单；`attach_local` 默认关闭。
-- [ ] `--version` 探测结果只来自 `EnvSnapshot.probe`，本模块不做任何 IO 或进程启动。
+- [x] 定义 `EnvSnapshot { path_dirs, managed_root, platform(os, arch), probe: Map<Path, Option<String>> }`，由边界一次性采集。
+- [x] `resolve(&StateSnapshot, &EnvSnapshot) -> EffectiveTools`：对每个工具输出 `Managed { path, version }` / `Local { path }` / `Missing { reason }` / `Blocked { reason: Unverified | MissingRequires | NoSource }`，以及每个语言选中的 lsp/dap/formatter/linter 与选择依据。
+- [x] 保留现有选择规则：用户显式配置优先；`prefer.<lang>` 指定的工具未装时留空，不静默替换；linter 全量或白名单；`attach_local` 默认关闭。
+- [x] `--version` 探测结果只来自 `EnvSnapshot.probe`，本模块不做任何 IO 或进程启动。
 
 **验证：**
 - 单测覆盖：managed/local/missing 三态、ignored 名单、prefer 缺失留空、attach_local 开关、unverified 阻止安装但已装工具仍可用。
@@ -127,12 +127,12 @@ helix-term
 
 **文件：** `helix-servers/src/plan.rs`、`src/executor.rs`、`src/provider.rs`、`src/archive.rs`（由现有 `archive.rs` 迁入）。
 
-- [ ] `plan_install/plan_update/plan_remove/plan_sync` 产出 `Plan`：每个步骤列出动作、目标路径、URL、期望/实际 `sha256`、替换的旧版本、将删除的归属文件。
-- [ ] 门禁：`ApplyOptions { allow_unverified, allow_project_changes }`；`unverified` 且未显式允许时 `apply` 在任何 IO 前返回 `Blocked`。
-- [ ] 执行器：下载到受管根内临时目录 → 校验 → 解压 → 写 `.meta` → 原子替换（同目录 rename，旧目录保留到成功后删除）→ 更新 `bin/` 链接；任一步失败回滚到应用前状态。
-- [ ] `remove` 只删除 `.meta` 记录的文件与链接；不存在记录时拒绝而非递归删除。
-- [ ] `ToolProvider` trait 与两个实现：`ManagedProvider`（Archive + Tool，执行器共享）、`LocalProvider`（只报告 PATH 命中，不提供 install）。
-- [ ] 保留 mirror URL 改写与 `{version}/{os}/{arch}/{triple}` 模板展开，逻辑从旧模块迁入并去掉环境变量读取。
+- [x] `plan_install/plan_update/plan_remove/plan_sync` 产出 `Plan`：每个步骤列出动作、目标路径、URL、期望/实际 `sha256`、替换的旧版本、将删除的归属文件。
+- [x] 门禁：`ApplyOptions { allow_unverified, allow_project_changes }`；`unverified` 且未显式允许时 `apply` 在任何 IO 前返回 `Blocked`。
+- [x] 执行器：下载到受管根内临时目录 → 校验 → 解压 → 写 `.meta` → 原子替换（同目录 rename，旧目录保留到成功后删除）→ 更新 `bin/` 链接；任一步失败回滚到应用前状态。
+- [x] `remove` 只删除 `.meta` 记录的文件与链接；不存在记录时拒绝而非递归删除。
+- [x] `ToolProvider` trait 与两个实现：`ManagedProvider`（Archive + Tool，执行器共享）、`LocalProvider`（只报告 PATH 命中，不提供 install）。
+- [x] 保留 mirror URL 改写与 `{version}/{os}/{arch}/{triple}` 模板展开，逻辑从旧模块迁入并去掉环境变量读取。
 
 **验证：**
 - 单测 + 本地夹具：`file://` 假 release 安装成功；sha256 不匹配拒绝且磁盘无变化；无校验值配方在默认选项下被拒；解压/替换中途注入失败后旧版本仍可解析；`remove` 不触碰未记录文件；重复 `apply` 幂等。

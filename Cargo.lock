@@ -2249,6 +2249,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "helix-servers"
+version = "25.7.2"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "lzma-rs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "toml",
+ "ureq",
+ "zip",
+ "zstd",
+]
+
+[[package]]
 name = "helix-stdx"
 version = "25.7.2"
 dependencies = [

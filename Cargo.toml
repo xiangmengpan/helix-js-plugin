@@ -17,6 +17,7 @@ members = [
   "helix-vcs",
   "helix-parsec",
   "helix-stdx",
+  "helix-servers",
   "xtask",
 ]
 
