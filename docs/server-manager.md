@@ -27,8 +27,8 @@ Mason registry 转换不再由核心命令提供；核心不再内嵌 Mason 快�
 JS API:`helix.server.list/search/install/update/remove/status`(经 `UiRequest::ServerOp`,
 结果显示在状态栏)与 `helix.server.rows(cb)` / `helix.server.task(items, cb)`。
 行对象类型是 `helix_protocol::ui::HelixServersSnapshot`（含 `availability` 状态、
-version、source、installed/local/upgradable/needs_version/requires/missing_requires 等；
-`ServerRow` 为其别名）。
+version、source、installed/local/upgradable/needs_version/requires/missing_requires 等）；
+JS 行对象新增 `availability`（`managed` / `local` / `missing` / `blocked:<reason>`）。
 
 ## 状态与安全门禁
 
