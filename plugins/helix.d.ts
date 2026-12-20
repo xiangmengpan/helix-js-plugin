@@ -487,8 +487,8 @@ interface HelixObjectRelations {
   pane_ids: (number | string)[];
 }
 
-/** `helix.server.rows(cb)` 回调收到的行(字段来自 Rust 侧 `ServerRow`) */
-interface ServerRow {
+/** `helix.server.rows(cb)` 回调收到的行(字段来自 Rust 侧 `HelixServersSnapshot`) */
+interface HelixServersSnapshot {
   name: string;
   kind: string;
   languages: string[];
@@ -506,6 +506,8 @@ interface ServerRow {
   missing_requires: string[];
   bin: string | null;
   source: string | null;
+  /** managed | local | missing | blocked:<reason> */
+  availability: string;
 }
 
 /** `helix.server.task(items, cb)` 的入参项 */
@@ -2258,7 +2260,7 @@ interface Helix {
     /** 打开该 server 相关日志尾部（`:server log [name]`，默认 300 行）。 */
     log(name: string): void;
     /** 请求当前行数据 → **回调一次**(随后接口失效);返回请求 id */
-    rows(cb: (rows: ServerRow[]) => void): number;
+    rows(cb: (rows: HelixServersSnapshot[]) => void): number;
     /** 批量安装/升级/卸载:`items` 必须非空,每项必须有 op/name;返回任务 id */
     task(items: ServerTaskItem[], cb: (event: ServerTaskEvent) => void): number;
   };

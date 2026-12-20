@@ -309,7 +309,7 @@ impl ProtocolPlugins {
         &mut self,
         plugin: &str,
         request_id: u64,
-        rows: Vec<helix_js::ServerRow>,
+        rows: Vec<helix_js::HelixServersSnapshot>,
         timeout: Duration,
     ) -> Option<Result<(), RpcError>> {
         let runtime = self.runtimes.iter_mut().find(|r| r.name() == plugin)?;
@@ -1878,7 +1878,7 @@ impl ProtocolPluginRuntime {
     pub fn deliver_server_rows(
         &mut self,
         request_id: u64,
-        rows: Vec<helix_js::ServerRow>,
+        rows: Vec<helix_js::HelixServersSnapshot>,
         timeout: Duration,
     ) -> Result<(), RpcError> {
         let response = self.worker.request(

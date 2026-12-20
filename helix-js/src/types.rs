@@ -721,7 +721,7 @@ impl UiRequest {
 }
 
 /// server manager 一行(term → JS 回传)：契约层类型别名，含 availability 状态。
-pub use helix_protocol::ui::HelixServersSnapshot as ServerRow;
+pub use helix_protocol::ui::HelixServersSnapshot;
 
 /// 后台任务的一项(JS → term):op 为 server_manager 任务名(install/update/remove/unmanage),name 为配方名
 #[derive(Debug, Clone, Serialize, Deserialize)]

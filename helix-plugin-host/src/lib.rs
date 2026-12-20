@@ -466,7 +466,7 @@ impl PluginWorker {
                 RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
             );
         }
-        let rows: Vec<helix_js::ServerRow> = rows;
+        let rows: Vec<helix_js::HelixServersSnapshot> = rows;
         if let Err(error) = helix_js::server_rows::deliver_in(self.host.state(), request_id, rows) {
             return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
         }

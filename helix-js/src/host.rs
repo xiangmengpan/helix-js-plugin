@@ -1355,7 +1355,7 @@ impl JsHost {
     pub fn deliver_server_rows(
         &mut self,
         id: u64,
-        rows: Vec<crate::types::ServerRow>,
+        rows: Vec<crate::types::HelixServersSnapshot>,
     ) -> anyhow::Result<()> {
         self.pump(|st| crate::server_rows::deliver_in(st, id, rows))
     }

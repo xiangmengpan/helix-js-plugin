@@ -13,7 +13,7 @@ use boa_engine::{Context, JsString, JsValue};
 use std::collections::HashMap;
 
 use crate::host::HostState;
-use crate::types::{ServerListRowsReq, ServerRow, UiRequest};
+use crate::types::{ServerListRowsReq, HelixServersSnapshot, UiRequest};
 
 /// server rows 一次性回调 id 计数器(T0:原 thread_local `NEXT_ID` ⇒ 宿主字段)
 fn next_id_in(st: &HostState) -> u64 {
@@ -62,7 +62,7 @@ fn opt_str(v: &Option<String>) -> JsValue {
 }
 
 /// 一行 server 数据 → JS 对象(languages 是字符串数组;可空字段走 `opt_str`)
-fn row_to_js(row: &ServerRow, engine: &mut Context) -> Result<JsValue> {
+fn row_to_js(row: &HelixServersSnapshot, engine: &mut Context) -> Result<JsValue> {
     let langs = JsArray::new(engine).map_err(|e| anyhow!("JsArray::new: {e}"))?;
     for l in &row.languages {
         langs
@@ -153,12 +153,24 @@ fn row_to_js(row: &ServerRow, engine: &mut Context) -> Result<JsValue> {
             opt_str(&row.source),
             Attribute::all(),
         )
+        .property(
+            JsString::from("availability"),
+            JsValue::from(JsString::from(match &row.availability {
+                helix_protocol::ui::ServerAvailability::Managed => "managed".to_string(),
+                helix_protocol::ui::ServerAvailability::Local => "local".to_string(),
+                helix_protocol::ui::ServerAvailability::Missing => "missing".to_string(),
+                helix_protocol::ui::ServerAvailability::Blocked { reason } => {
+                    format!("blocked:{reason}")
+                }
+            })),
+            Attribute::all(),
+        )
         .build();
     Ok(JsValue::from(item))
 }
 
 /// 显式会话版本：term 侧回投行数据。
-pub fn deliver_in(st: &HostState, id: u64, rows: Vec<ServerRow>) -> Result<()> {
+pub fn deliver_in(st: &HostState, id: u64, rows: Vec<HelixServersSnapshot>) -> Result<()> {
     crate::state::with_engine_in(st, |engine| -> Result<()> {
         let cb = with_callbacks_in(st, |m| m.get(&id).cloned());
         let Some(cb) = cb else {
@@ -190,7 +202,7 @@ pub fn deliver_in(st: &HostState, id: u64, rows: Vec<ServerRow>) -> Result<()> {
 /// term 侧回投行数据(主线程 apply 阶段调用):查回调 → 构造行数组 → 调 cb → 移除回调。
 /// 旧隐式入口（测试用）。
 #[cfg(test)]
-pub fn deliver(id: u64, rows: Vec<ServerRow>) -> Result<()> {
+pub fn deliver(id: u64, rows: Vec<HelixServersSnapshot>) -> Result<()> {
     crate::host::with_host_ref_or_init(|h| deliver_in(h.state(), id, rows))
 }
 
@@ -235,7 +247,7 @@ mod tests {
         };
         deliver(
             id,
-            vec![ServerRow {
+            vec![HelixServersSnapshot {
                 name: "rust-analyzer".into(),
                 kind: "lsp".into(),
                 languages: vec!["rust".into()],
