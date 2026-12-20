@@ -144,12 +144,14 @@ pub(crate) type DlProgressSlot =
 
 /// 挂载下载字节进度回调(每次 install_adhoc 下载消费一次;download_to 层已节流)。
 /// 每批结束后须调 [clear_download_progress](run_batch 已在两分支处理)。
+#[allow(dead_code)]
 pub fn with_download_progress(f: Box<dyn FnMut(u64, Option<u64>) + Send>) {
     DL_PROGRESS.with(|c| *c.borrow_mut() = Some(f));
 }
 
 /// 清除当前线程的下载进度钩子(worker/内联路径每批收尾调用;防止未达下载点的
 /// 批次把残留钩子留给同线程后续同步下载)。
+#[allow(dead_code)]
 pub fn clear_download_progress() {
     DL_PROGRESS.with(|c| *c.borrow_mut() = None);
 }

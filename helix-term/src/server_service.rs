@@ -24,11 +24,13 @@ pub(crate) fn from_loader() -> Result<Arc<ServerService>> {
         let recipes_file = std::env::var_os("SM_SERVER_RECIPES")
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("SM_SERVER_CONFIG")
+                    .filter(|v| !v.is_empty())
+                    .map(std::path::PathBuf::from)
+            })
             .or_else(|| Some(helix_loader::config_dir().join("server-manager-recipes.toml")));
-        let config_file = std::env::var_os("SM_SERVER_CONFIG")
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(helix_loader::config_file_opt);
+        let config_file = helix_loader::config_file_opt();
         (path_env, recipes_file, config_file)
     };
     #[cfg(not(feature = "integration"))]

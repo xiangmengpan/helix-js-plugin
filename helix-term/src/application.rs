@@ -1907,7 +1907,12 @@ impl Application {
                         .into_iter()
                         .map(|item| (item.op, item.name, item.version))
                         .collect();
-                    crate::commands::server_tasks::submit(task.task_id, mapped, sender);
+                    crate::commands::server_tasks::submit_with_service(
+                        task.task_id,
+                        mapped,
+                        sender,
+                        self.server_service.clone(),
+                    );
                 }
             }
         }

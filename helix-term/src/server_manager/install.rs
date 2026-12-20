@@ -379,6 +379,7 @@ pub fn remove_adhoc(name: &str, bin_name: &str) -> Result<()> {
 
 /// 单步任务的纯结果(命令层据此 set_status/set_error/刷新面板)
 #[derive(Debug)]
+#[allow(dead_code)]
 pub struct TaskOutcome {
     pub ok: bool,
     pub msg: String,
@@ -389,6 +390,7 @@ pub struct TaskOutcome {
 /// 阶段事件文案("downloading"/"writing config" 等;bytes/total 恒 None);install 的真实字节进度不走本参数——
 /// 由调用方(commands/server_tasks.rs worker)经 `with_download_progress` 挂线程局部
 /// 钩子、install_adhoc 下载时消费后单独推事件(kind=progress)。
+#[allow(dead_code)]
 pub fn run_task(
     op: &str,
     name: &str,

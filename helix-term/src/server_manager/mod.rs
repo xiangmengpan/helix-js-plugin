@@ -22,10 +22,12 @@ pub(crate) mod version;
 
 // 只再导出**模块外真的在用**的名字(commands/* 的 66 处引用);模块内部的辅助函数
 // 由各子模块 `use super::<mod>::…` 直接拿,不在这里绕一圈。
+#[allow(unused_imports)]
 pub(crate) use download::{clear_download_progress, op_lock, with_download_progress};
 // 只在测试目标里存在的门禁钩子(见 download.rs 的 #[cfg(test)])
 #[cfg(test)]
 pub(crate) use download::download_progress_hook_set;
+#[allow(unused_imports)]
 pub(crate) use install::{
     availability, fetch_latest, install, installed_version, run_task, update,
 };
