@@ -25,9 +25,11 @@ pub mod plugins_cursor;
 pub mod plugins_watch;
 mod reload;
 mod server_manager;
-// 阶段 4a：service 已就绪，阶段 4b 接线到 Application/命令后删除 allow。
+// 阶段 4a/4b：service 与投影已就绪，接线到 Application/命令后删除 allow。
 #[allow(dead_code)]
 mod server_service;
+#[allow(dead_code)]
+mod server_projection;
 pub mod session_host;
 mod session_layers;
 pub mod ui;
