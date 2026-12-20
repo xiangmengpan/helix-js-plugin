@@ -27,8 +27,7 @@ pub(crate) use download::{clear_download_progress, op_lock, with_download_progre
 #[cfg(test)]
 pub(crate) use download::download_progress_hook_set;
 pub(crate) use install::{
-    availability, clear_error, fetch_latest, file_lock, install, installed_version,
-    record_error, remove, run_task, update,
+    availability, fetch_latest, install, installed_version, run_task, update,
 };
 pub(crate) use recipes::{
     apply_merged_server_config, is_upgradable, needs_version,

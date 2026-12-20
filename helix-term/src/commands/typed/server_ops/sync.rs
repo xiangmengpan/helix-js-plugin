@@ -1,9 +1,4 @@
-//! `:server sync [--check] [--prune]` —— 按 `.helix/servers.toml` 对齐环境。
-//!
-//! 这是"命令式安装器"与"可复现环境"的分界线：
-//! - `--check`：只报告差异，不动磁盘；
-//! - 默认：装缺的（版本取 `[version]` → 配方固定版本），然后重写 `languages.toml`；
-//! - `--prune`：额外卸掉"装了但清单里没有"的受管 server（默认**不**卸，避免误删）。
+//! `:server sync [check] [prune]` —— 按 `.helix/servers.toml` 经 `ServerService` 对齐环境。
 
 use super::*;
 
@@ -14,8 +9,6 @@ pub(super) fn run(
 ) -> anyhow::Result<()> {
     let mut check_only = false;
     let mut prune = false;
-    // 用**子词**而不是 `--flag`：`:server` 的 signature 不允许任意 flag
-    // （`unknown flag '--check'`），而且和 `install/update` 的位置参数风格一致。
     for a in [arg, arg2].into_iter().flatten() {
         match a {
             "check" => check_only = true,
@@ -34,110 +27,124 @@ pub(super) fn run(
         ));
         return Ok(());
     };
-    // 已有的受管 server
-    let installed: Vec<String> = registry::all()
-        .into_iter()
-        .filter(|s| matches!(server_manager::availability(&s.name), Availability::Managed))
-        .map(|s| s.name)
-        .collect();
+    let service = service(editor)?;
+    let snapshot = service.snapshot();
+    let effective = service.effective();
+    let env = service.env();
+    let opts = helix_servers::plan::ApplyOptions {
+        allow_unverified: snapshot.manifest.settings.allow_unverified,
+        allow_project_changes: false,
+    };
 
+    let mut wanted: std::collections::BTreeMap<String, Option<String>> = desired
+        .servers
+        .iter()
+        .map(|name| (name.clone(), desired.versions.get(name).cloned()))
+        .collect();
     let mut report: Vec<String> = Vec::new();
-    let mut install_list: Vec<(String, String)> = Vec::new();
     for name in &desired.servers {
-        let Some(spec) = registry::get(name) else {
-            report.push(format!(
-                "✗ {name}: 配方里没有这个名字（:server search {name}）"
-            ));
-            continue;
-        };
-        if installed.contains(name) {
-            report.push(format!("✓ {name}: 已安装"));
-            continue;
-        }
-        if let server_manager::Availability::Local(p) = server_manager::availability(name) {
-            report.push(format!("✓ {name}: 本机已有（{}），无需装", p.display()));
-            continue;
-        }
-        let version = desired
-            .versions
-            .get(name)
-            .cloned()
-            .or_else(|| spec.version.clone());
-        match version {
-            Some(v) => {
-                install_list.push((name.clone(), v.clone()));
-                report.push(format!("＋ {name}: 待安装 v{v}"));
-            }
+        match snapshot.spec(name) {
             None => report.push(format!(
-                "✗ {name}: 配方未固定版本 ⇒ 在 .helix/servers.toml 的 [version] 里写 {name} = \"…\""
+                "✗ {name}: 配方里没有这个名字（:server search {name}）"
             )),
+            Some(_) => match effective.tool(name).map(|t| &t.availability) {
+                Some(helix_servers::resolve::Availability::Managed { .. }) => {
+                    report.push(format!("✓ {name}: 已安装"));
+                }
+                Some(helix_servers::resolve::Availability::Local { path, .. }) => {
+                    report.push(format!("✓ {name}: 本机已有（{}），无需装", path.display()));
+                }
+                _ => report.push(format!("＋ {name}: 待对齐")),
+            },
         }
     }
-    let mut remove_list: Vec<String> = Vec::new();
-    if prune {
-        remove_list = installed
-            .iter()
-            .filter(|n| !desired.servers.contains(n))
-            .cloned()
-            .collect();
-        for n in &remove_list {
-            report.push(format!("－ {n}: 待卸载（清单里没有）"));
+    if !prune {
+        // 默认不卸载清单外的受管项：把它们并入期望集合，避免 plan_sync 生成 remove。
+        for record in snapshot.records.values() {
+            if !wanted.contains_key(&record.name)
+                && env.managed_bins.contains(&record.bin_name)
+            {
+                report.push(format!(
+                    "· {}: 已装但清单没有（要卸加 prune）",
+                    record.name
+                ));
+                wanted.insert(record.name.clone(), Some(record.version.clone()));
+            }
         }
     } else {
-        for n in installed.iter().filter(|n| !desired.servers.contains(n)) {
-            report.push(format!("· {n}: 已装但清单没有（要卸加 --prune）"));
+        for record in snapshot.records.values() {
+            if !desired.servers.contains(&record.name)
+                && env.managed_bins.contains(&record.bin_name)
+            {
+                report.push(format!("－ {}: 待卸载（清单里没有）", record.name));
+            }
         }
     }
 
+    // 未知名会让 plan_sync 报错；先过滤掉并在上面已记入报告。
+    let wanted: std::collections::BTreeMap<_, _> = wanted
+        .into_iter()
+        .filter(|(name, _)| snapshot.spec(name).is_some())
+        .collect();
+    let plans = helix_servers::plan::plan_sync(&snapshot, &env, &wanted, &opts)?;
     let head = if check_only {
         "server sync --check"
     } else {
         "server sync"
     };
-    let changed = !install_list.is_empty() || !remove_list.is_empty();
-    if check_only || !changed {
+    for plan in &plans {
+        match plan.kind {
+            helix_servers::plan::PlanKind::Install => {
+                report.push(format!("＋ {}: 待安装", plan.name))
+            }
+            helix_servers::plan::PlanKind::Update => report.push(format!(
+                "↑ {}: 待更新 {} -> {}",
+                plan.name,
+                plan.replace_version.as_deref().unwrap_or("?"),
+                plan.actions
+                    .first()
+                    .and_then(|a| match a {
+                        helix_servers::plan::PlanAction::InstallArchive { version, .. } => {
+                            Some(version.clone())
+                        }
+                        helix_servers::plan::PlanAction::InstallTool { version, .. } => {
+                            Some(version.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            )),
+            helix_servers::plan::PlanKind::Remove => {
+                report.push(format!("－ {}: 待卸载", plan.name))
+            }
+        }
+    }
+    if check_only || plans.is_empty() {
         editor.set_status(format!(
             "{head}: {} 项；{}",
             report.len(),
-            if changed {
-                "有差异（去掉 check 执行）"
-            } else {
+            if plans.is_empty() {
                 "已对齐"
+            } else {
+                "有差异（去掉 check 执行）"
             }
         ));
         show(editor, head, &report, true)?;
         return Ok(());
     }
 
-    // 真正执行：先卸（避免同一目录被两边写），再装，最后重写 languages.toml
-    let _op = server_manager::op_lock();
-    let _flock = server_manager::file_lock()?;
-    for n in &remove_list {
-        match server_manager::remove(n) {
-            Ok(_) => report.push(format!("✓ {n}: 已卸载")),
-            Err(e) => report.push(format!("✗ {n}: 卸载失败 {e:#}")),
+    for plan in &plans {
+        match service.apply(plan, opts, |_, _| {}) {
+            Ok(applied) => report.push(format!("✓ {}", applied.message)),
+            Err(e) => report.push(format!("✗ {}: {e:#}", plan.name)),
         }
     }
-    for (n, v) in &install_list {
-        match server_manager::install(n, v) {
-            Ok(()) => {
-                server_manager::clear_error(n);
-                report.push(format!("✓ {n}: 已安装 v{v}"));
-            }
-            Err(e) => {
-                server_manager::record_error(n, &format!("{e:#}"));
-                report.push(format!("✗ {n}: 安装失败 {e:#}"));
-            }
-        }
-    }
-    server_manager::attach::mark_dirty();
     report.push("✓ 运行时挂接已刷新".to_string());
     editor.set_status(format!("{head}: 完成（{} 项，详见 buffer）", report.len()));
     show(editor, head, &report, false)?;
     Ok(())
 }
 
-/// 结果开成 buffer（复用同一个）—— 多行结果塞状态栏会被截断。
 fn show(editor: &mut Editor, head: &str, lines: &[String], check: bool) -> anyhow::Result<()> {
     let reuse = editor
         .server_sync_doc

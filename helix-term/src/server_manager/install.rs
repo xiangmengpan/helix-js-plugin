@@ -535,6 +535,7 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
 ///
 /// 为什么需要：安装/升级失败的信息以前只在状态栏闪一下（下一次按键就没了），
 /// 用户回头看只能翻日志。这里落一个小 JSON，`:server status`/`doctor` 直接显示。
+#[allow(dead_code)]
 pub fn record_error(name: &str, msg: &str) {
     let path = managed_root().join("last-error.json");
     let mut map: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&path)
@@ -572,6 +573,7 @@ pub fn last_error(name: &str) -> Option<(String, u64)> {
 }
 
 /// 成功后清掉该 server 的失败记录。
+#[allow(dead_code)]
 pub fn clear_error(name: &str) {
     let path = managed_root().join("last-error.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -595,6 +597,7 @@ pub fn clear_error(name: &str) {
 /// `op_lock()` 只是**进程内** Mutex：两个 hx 同时 `:server install` 会各自往同一个
 /// `managed/<name>/` 里写（临时文件 + rename 能挡住"半个文件"，但挡不住"两份半成品
 /// 互相覆盖"）。这里再加一把文件锁，拿不到就明确报"另一个 hx 正在装"。
+#[allow(dead_code)]
 pub struct FileLock {
     #[allow(dead_code)]
     file: std::fs::File,
@@ -614,6 +617,7 @@ impl Drop for FileLock {
 }
 
 /// 取安装锁（非阻塞）。拿不到 = 别的进程在写，返回 Err。
+#[allow(dead_code)]
 pub fn file_lock() -> anyhow::Result<FileLock> {
     let root = managed_root();
     std::fs::create_dir_all(&root)
