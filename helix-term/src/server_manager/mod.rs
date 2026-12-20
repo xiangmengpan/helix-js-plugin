@@ -44,8 +44,8 @@ pub(crate) fn server_rows() -> Vec<helix_js::ServerRow> {
     let effective = service.effective();
     crate::server_snapshot::rows(&snapshot, &effective)
         .into_iter()
-        .map(|row| {
-            let version = row.version.and_then(|v| {
+        .map(|mut row| {
+            row.version = row.version.and_then(|v| {
                 let bin = snapshot
                     .spec(&row.name)
                     .map(|s| s.bin_name.as_str())
@@ -59,23 +59,7 @@ pub(crate) fn server_rows() -> Vec<helix_js::ServerRow> {
                     Some(v)
                 }
             });
-            helix_js::ServerRow {
-                name: row.name,
-                kind: row.kind,
-                languages: row.languages,
-                installed: row.installed,
-                local: row.local,
-                version,
-                description: row.description,
-                homepage: row.homepage,
-                installable: row.installable,
-                upgradable: row.upgradable,
-                needs_version: row.needs_version,
-                bin: row.bin,
-                source: row.source,
-                requires: row.requires,
-                missing_requires: row.missing_requires,
-            }
+            row
         })
         .collect()
 }

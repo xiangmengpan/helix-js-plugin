@@ -720,33 +720,8 @@ impl UiRequest {
     }
 }
 
-/// server manager 一行(term → JS 回传)
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ServerRow {
-    pub name: String,
-    /// "lsp" | "dap" | "linter" | "formatter"
-    pub kind: String,
-    pub languages: Vec<String>,
-    pub installed: bool,
-    /// true = 本地 PATH 已有(非受管)
-    pub local: bool,
-    pub version: Option<String>,
-    pub description: String,
-    pub homepage: Option<String>,
-    pub installable: bool,
-    /// 受管已装且 detected 版本 != 配方 version → 可升级(行 ▲ 标记)
-    pub upgradable: bool,
-    /// 下载源含 {version} 占位且未固定 version → 安装/升级需用户显式版本
-    pub needs_version: bool,
-    /// 可执行路径:受管 = managed/bin 软链;本机 = PATH 绝对路径;缺失 = None
-    pub bin: Option<String>,
-    /// 下载源(archive url_template 原文;Tool/惰性 = None;仅显示用)
-    pub source: Option<String>,
-    /// 安装所需工具链（配方 `requires`；空 = 无要求）
-    pub requires: Vec<String>,
-    /// 其中**当前不在 PATH** 的（空 = 齐了 / 无需工具链）——UI 直接标 `需 go`
-    pub missing_requires: Vec<String>,
-}
+/// server manager 一行(term → JS 回传)：契约层类型别名，含 availability 状态。
+pub use helix_protocol::ui::HelixServersSnapshot as ServerRow;
 
 /// 后台任务的一项(JS → term):op 为 server_manager 任务名(install/update/remove/unmanage),name 为配方名
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -239,6 +239,7 @@ mod tests {
                 name: "rust-analyzer".into(),
                 kind: "lsp".into(),
                 languages: vec!["rust".into()],
+                availability: helix_protocol::ui::ServerAvailability::Managed,
                 installed: true,
                 local: false,
                 version: Some("rust-analyzer 1.2.3".into()),
