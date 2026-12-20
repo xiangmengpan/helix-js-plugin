@@ -1590,7 +1590,6 @@ pub struct Editor {
     /// `:server sync` 的对齐报告 buffer，同样复用。
     pub server_sync_doc: Option<DocumentId>,
     /// 会话级 server service（由 Application 注入；没有则命令回退到无状态路径）。
-    #[allow(dead_code)]
     pub server_service: Option<std::sync::Arc<helix_servers::service::ServerService>>,
     pub views: SessionViews,
     pub next_document_id: DocumentId,

@@ -1,29 +1,36 @@
-//! `:server list` 分支(从 `server_op` 拆出)。
+//! `:server list` 分支：读 `ServerService` 的有效解析结果。
 
 use super::*;
 
 pub(super) fn run(editor: &mut Editor) -> anyhow::Result<()> {
-    let all = registry::all();
+    let service = service(editor)?;
+    let eff = service.effective();
     let mut parts = Vec::new();
-    for spec in &all {
-        let mark = match server_manager::availability(&spec.name) {
-            Availability::Managed => {
-                let v = spec
-                    .version_detected()
+    for tool in &eff.tools {
+        let mark = match &tool.availability {
+            helix_servers::resolve::Availability::Managed { version, .. } => {
+                let v = version
+                    .as_deref()
                     .map(|s| format!("@{s}"))
                     .unwrap_or_default();
-                format!("\u{2713}{}{v}", spec.name)
+                format!("\u{2713}{}{v}", tool.name)
             }
-            Availability::Local(p) => {
-                format!("{}⊙(本机{})", spec.name, ver_path(&p))
+            helix_servers::resolve::Availability::Local { version, .. } => {
+                let v = version
+                    .as_deref()
+                    .map(|s| format!(" v{s}"))
+                    .unwrap_or_default();
+                format!("{}⊙(本机{})", tool.name, v)
             }
-            Availability::Missing if spec.is_installable() => {
-                format!("{}-（可装）", spec.name)
-            }
-            Availability::Missing => format!("{}-（无源）", spec.name),
+            _ if tool.installable => format!("{}-（可装）", tool.name),
+            _ => format!("{}-（无源）", tool.name),
         };
         parts.push(mark);
     }
-    editor.set_status(format!("servers[{}]: {}", all.len(), parts.join("  ")));
+    editor.set_status(format!(
+        "servers[{}]: {}",
+        eff.tools.len(),
+        parts.join("  ")
+    ));
     Ok(())
 }

@@ -24,6 +24,17 @@ mod unmanage;
 mod update;
 mod update_check;
 
+/// 取会话持有的 ServerService（没有则按 loader 环境构造一次）。
+pub(super) fn service(
+    editor: &Editor,
+) -> anyhow::Result<std::sync::Arc<crate::server_service::ServerService>> {
+    editor
+        .server_service
+        .clone()
+        .or_else(|| crate::server_service::from_loader().ok())
+        .ok_or_else(|| anyhow!("server service 不可用"))
+}
+
 /// server 操作核心(`:server` 命令与 JS API `helix.server.<op>` 共用)。
 /// 每次操作前从 config 的 `[server-manager]` 段重读 mirror/registry 配方(改配置即生效)。
 pub(crate) fn server_op(
