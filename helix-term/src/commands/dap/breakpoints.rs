@@ -5,9 +5,14 @@
 //! 避免两条路径在选项处理、能力检查或回填上漂移。
 
 use super::action::DapAction;
+use super::dispatch::dap_callback;
 use super::refresh_dap_snapshots;
+use super::views::active_debug_handle;
+use crate::commands::Context;
 use crate::compositor::Compositor;
+use crate::debug_ui;
 use crate::job::{Callback, Jobs};
+use crate::ui::{self, overlay::overlaid, Picker, Prompt, PromptEvent};
 use helix_dap as dap;
 use helix_view::editor::{Breakpoint, DapIntent};
 use helix_view::handlers::dap::check_breakpoint_caps;
@@ -323,4 +328,263 @@ fn finish_js_request(
         }
     }
     helix_event::request_redraw();
+}
+
+/// 当前行的断点：`(path, line, 断点)`。
+///
+/// 以前返回的是"该文件断点 Vec 里的下标" —— 那个下标在 `BreakpointStore` 里没有意义
+/// （表是 `path → line → bp`，行的顺序由 BTreeMap 保证）。用 `(path, line)` 定位更稳：
+/// adapter 回填时可能把行号挪走，下标立刻失效。
+pub(super) fn get_breakpoint_at_current_line(
+    editor: &mut Editor,
+) -> Option<(PathBuf, usize, Breakpoint)> {
+    let (view, doc) = current!(editor);
+    let text = doc.text().slice(..);
+
+    let line = doc.selection(view.id).primary().cursor_line(text);
+    let path = doc.path()?;
+    let bp = editor.breakpoints.get(path, line)?.clone();
+    Some((path.to_path_buf(), line, bp))
+}
+/// 当前 buffer 的 `(绝对路径, 光标行)`。断点相关命令（键位 + `:`）共用。
+pub(super) fn current_path_line(editor: &mut Editor) -> Option<(PathBuf, usize)> {
+    let (view, doc) = current!(editor);
+    let path = doc.path()?.to_owned();
+    let text = doc.text().slice(..);
+    let line = doc.selection(view.id).primary().cursor_line(text);
+    Some((path, line))
+}
+pub fn dap_toggle_breakpoint(cx: &mut Context) {
+    let Some((path, line)) = current_path_line(cx.editor) else {
+        cx.editor
+            .set_error("Can't set breakpoint: document has no path");
+        return;
+    };
+    dap_toggle_breakpoint_impl(cx, path, line);
+}
+pub fn dap_toggle_breakpoint_impl(cx: &mut Context, path: PathBuf, line: usize) {
+    // 编辑引起的行号漂移由 `helix_view::breakpoint_remap` 在事件循环里统一重映射，
+    // 这里只负责当前行。
+    toggle_and_sync(cx.editor, path, line);
+}
+/// 选中一个 `breakpointLocations` 结果并落成断点。
+pub(super) fn set_breakpoint_at_location(
+    editor: &mut Editor,
+    path: &std::path::Path,
+    loc: &dap::requests::BreakpointLocation,
+) {
+    let row = loc.line.saturating_sub(1);
+    set_at_location_and_sync(editor, path, loc);
+    editor.set_status(format!(
+        "断点 {}:{}{}",
+        path.display(),
+        row + 1,
+        loc.column.map(|c| format!(":{}", c)).unwrap_or_default()
+    ));
+}
+/// `:debug-breakpoint-locations`：查询当前行所有可打断点的位置。
+///
+/// 模板/内联代码可能在同一行展开成多处（不同列）；adapter 支持
+/// `supportsBreakpointLocationsRequest` 时用 Picker 让人选，选中的列写进断点。
+pub fn dap_breakpoint_locations(cx: &mut Context) {
+    let Some((path, line)) = current_path_line(cx.editor) else {
+        cx.editor.set_error("当前文档没有路径");
+        return;
+    };
+    let debugger = debugger!(cx.editor);
+    if !debugger
+        .caps
+        .as_ref()
+        .and_then(|c| c.supports_breakpoint_locations_request)
+        .unwrap_or(false)
+    {
+        cx.editor
+            .set_error("这个 adapter 不支持 breakpointLocations");
+        return;
+    }
+    let handle = debugger.handle();
+    let args = dap::requests::BreakpointLocationsArguments {
+        source: dap::Source {
+            path: Some(handle.to_remote_path(&path)),
+            name: None,
+            source_reference: None,
+            presentation_hint: None,
+            origin: None,
+            sources: None,
+            adapter_data: None,
+            checksums: None,
+        },
+        line: line + 1,
+        column: None,
+        end_line: None,
+        end_column: None,
+    };
+    let request = handle.call::<dap::requests::BreakpointLocations>(args);
+    dap_callback(
+        cx.jobs,
+        request,
+        move |editor, compositor, response: dap::requests::BreakpointLocationsResponse| {
+            let locations = response.breakpoints;
+            if locations.is_empty() {
+                editor.set_status(format!(
+                    "{}:{} 没有可用的断点位置",
+                    path.display(),
+                    line + 1
+                ));
+                return;
+            }
+            if locations.len() == 1 {
+                set_breakpoint_at_location(editor, &path, &locations[0]);
+                return;
+            }
+            let columns = [
+                ui::PickerColumn::new("line", |item: &dap::requests::BreakpointLocation, _| {
+                    item.line.to_string().into()
+                }),
+                ui::PickerColumn::new("column", |item: &dap::requests::BreakpointLocation, _| {
+                    item.column
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "-".to_string())
+                        .into()
+                }),
+            ];
+            let path_for_pick = path.clone();
+            let picker = Picker::new(columns, 0, locations, (), move |cx, loc, _action| {
+                set_breakpoint_at_location(cx.editor, &path_for_pick, loc);
+            })
+            .with_title(format!(
+                "breakpoint locations {}:{}",
+                path.display(),
+                line + 1
+            ));
+            compositor.push(Box::new(overlaid(picker)));
+        },
+    );
+}
+pub fn dap_edit_condition(cx: &mut Context) {
+    if let Some((path, line, breakpoint)) = get_breakpoint_at_current_line(cx.editor) {
+        let bp_id = breakpoint.id;
+        let callback = Box::pin(async move {
+            let call: Callback =
+                Callback::EditorCompositor(Box::new(move |editor, compositor, mut _js| {
+                    let mut prompt = Prompt::new(
+                        "condition:".into(),
+                        None,
+                        ui::completers::none,
+                        move |cx, input: &str, event: PromptEvent| {
+                            if event != PromptEvent::Validate {
+                                return;
+                            }
+                            let value = match input {
+                                "" => None,
+                                input => Some(input.to_owned()),
+                            };
+                            if edit_field_and_sync(cx.editor, bp_id, &path, line, |bp| {
+                                bp.condition = value
+                            })
+                            .is_none()
+                            {
+                                cx.editor.set_error("断点已不存在（可能被 adapter 移除）");
+                            }
+                        },
+                    );
+                    if let Some(condition) = breakpoint.condition {
+                        prompt.insert_str(&condition, editor)
+                    }
+                    compositor.push(Box::new(prompt));
+                }));
+            Ok(call)
+        });
+        cx.jobs.callback(callback);
+    }
+}
+pub fn dap_edit_log(cx: &mut Context) {
+    if let Some((path, line, breakpoint)) = get_breakpoint_at_current_line(cx.editor) {
+        let bp_id = breakpoint.id;
+        let callback = Box::pin(async move {
+            let call: Callback =
+                Callback::EditorCompositor(Box::new(move |editor, compositor, mut _js| {
+                    let mut prompt = Prompt::new(
+                        "log-message:".into(),
+                        None,
+                        ui::completers::none,
+                        move |cx, input: &str, event: PromptEvent| {
+                            if event != PromptEvent::Validate {
+                                return;
+                            }
+                            let value = match input {
+                                "" => None,
+                                input => Some(input.to_owned()),
+                            };
+                            if edit_field_and_sync(cx.editor, bp_id, &path, line, |bp| {
+                                bp.log_message = value
+                            })
+                            .is_none()
+                            {
+                                cx.editor.set_error("断点已不存在（可能被 adapter 移除）");
+                            }
+                        },
+                    );
+                    if let Some(log_message) = breakpoint.log_message {
+                        prompt.insert_str(&log_message, editor)
+                    }
+                    compositor.push(Box::new(prompt));
+                }));
+            Ok(call)
+        });
+        cx.jobs.callback(callback);
+    }
+}
+/// `:debug-function-breakpoint <name>`
+pub fn function_breakpoint(cx: &mut crate::compositor::Context, name: String) {
+    if name.trim().is_empty() {
+        cx.editor.set_error("debug-function-breakpoint: 需要函数名");
+        return;
+    }
+    let (handle, _, session) = match active_debug_handle(cx.editor) {
+        Ok(v) => v,
+        Err(err) => {
+            cx.editor.set_error(err);
+            return;
+        }
+    };
+    let job = Box::pin(async move {
+        let result = handle
+            .set_function_breakpoints(vec![dap::requests::FunctionBreakpoint {
+                name: name.clone(),
+                condition: None,
+                hit_condition: None,
+            }])
+            .await;
+        let call: Callback = Callback::EditorCompositor(Box::new(
+            move |editor: &mut Editor, _compositor: &mut Compositor, _js| match result {
+                Ok(bps) => {
+                    let line = format!(
+                        "function breakpoint {name}: {} verified",
+                        bps.iter().filter(|b| b.verified).count()
+                    );
+                    editor.push_debug_output(session, "breakpoint", &line);
+                    debug_ui::refresh_output(editor, false);
+                    editor.set_status(line);
+                }
+                Err(err) => editor.set_error(format!("debug-function-breakpoint 失败: {err}")),
+            },
+        ));
+        Ok(call)
+    });
+    cx.jobs.callback(job);
+}
+/// `:debug-toggle-breakpoint`
+pub fn typed_toggle_breakpoint(cx: &mut crate::compositor::Context) {
+    let Some((path, line)) = current_path_line(cx.editor) else {
+        cx.editor
+            .set_error("Can't set breakpoint: document has no path");
+        return;
+    };
+    let set = toggle_and_sync(cx.editor, path, line);
+    cx.editor.set_status(if set {
+        format!("Breakpoint set: {}", line + 1)
+    } else {
+        format!("Breakpoint cleared: {}", line + 1)
+    });
 }
