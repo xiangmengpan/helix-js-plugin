@@ -1063,6 +1063,7 @@ fn parse_render_content(content: &Value) -> Option<helix_js::Content> {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    base_style: None,
                 })
                 .collect();
             Some(helix_js::Content::Lines(lines))

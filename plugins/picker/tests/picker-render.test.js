@@ -102,11 +102,11 @@ function spansWidth(spans) {
   return spans.reduce((n, s) => n + sharedText.width(s.text || ''), 0);
 }
 
-test('使用共享 plugin.ui 基线：round 边框 + ui.virtual + ui.text 标题', () => {
+test('使用共享 plugin.ui 基线：round 边框 + ui.popup 表面 + ui.text 标题', () => {
   const tree = render({ width: 60, height: 14 });
   assert.equal(tree.type, 'box');
   assert.equal(tree.border, 'round');
-  assert.equal(tree.style, 'ui.virtual');
+  assert.equal(tree.style, 'ui.popup');
   assert.equal(tree.width, 60);
   assert.equal(tree.height, 14);
   assert.equal(tree.title[0].style, 'ui.text');

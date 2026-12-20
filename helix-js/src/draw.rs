@@ -711,7 +711,10 @@ fn row_to_line(row: &[Cell]) -> StyledLine {
             }),
         }
     }
-    StyledLine { spans }
+    StyledLine {
+        spans,
+        base_style: None,
+    }
 }
 
 /// 便捷构造:一段文字
@@ -957,6 +960,7 @@ mod tests {
                 text: "中文".into(),
                 style: Some("ui.text".into()),
             }],
+            base_style: None,
         }];
         let lines = rasterize_then_paste(&ops, &inner, (1, 1), 6, 3);
         let joined = |i: usize| {

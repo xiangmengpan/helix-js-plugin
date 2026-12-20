@@ -50,7 +50,7 @@ function uiMethods(helix) {
     return el('box', children, {
       border: o.border || 'round',
       title: o.title || '',
-      style: o.style ?? 'ui.virtual',
+      style: o.style ?? 'ui.popup',
       width: o.width,
       height: o.height,
     });

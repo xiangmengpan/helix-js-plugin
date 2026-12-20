@@ -127,7 +127,7 @@ test('共享 box 基线：圆角框 + 标题 + 候选 + doc + 输入 + 底栏', 
   assert.equal(tree.children.length, 30 - 8 + 1);
   const box = findBox(tree);
   assert.equal(box.border, 'round');
-  assert.equal(box.style, 'ui.virtual');
+  assert.equal(box.style, 'ui.popup');
   assert.equal(box.title[0].style, 'ui.text');
   assert.ok(box.title[0].text.includes(': command'), box.title[0].text);
   // 2 行候选 + 分隔线 + doc + 输入 + 底栏 + 上下边框 = 8

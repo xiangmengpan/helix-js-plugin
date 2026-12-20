@@ -915,7 +915,7 @@ test('LazyVim 外观：圆角边框 + 标题 + 键/说明双色', () => {
   const tree = renderTree(cap);
   assert.equal(tree.kind, 'box');
   assert.equal(tree.opts.border, 'round', 'LazyVim 圆角边框');
-  assert.equal(tree.opts.style, 'ui.virtual', '边框/盒子不做底色，避免浅色主题文字格白块');
+  assert.equal(tree.opts.style, 'ui.popup', '弹层用主题 ui.popup 表面（背景由行基样式兜底）');
   assert.equal(renderTitle(cap), ' space ');
   const body = tree.children[0];
   assert.ok(
@@ -1092,7 +1092,7 @@ test('默认 renderer=plugin；renderer=core 不注册 set_keymap_hint', () => {
   assert.ok(plugin.hint);
 });
 
-test(':which-key 作用域弹层与主弹层同色基线（不用 ui.popup/ui.help）', () => {
+test(':which-key 作用域弹层与主弹层同色基线（正文/底栏不用旧 ui.popup/ui.help）', () => {
   const rows = [{ keys: 'q', doc: '关闭面板', docEn: 'close panel', command: null }];
   const cap = load({ language: 'en' }, null, {
     scope: 'filetree',
@@ -1101,13 +1101,13 @@ test(':which-key 作用域弹层与主弹层同色基线（不用 ui.popup/ui.he
   cap.command.fn();
   const tree = renderTree(cap);
   const dump = JSON.stringify(tree);
-  assert.ok(!dump.includes('"ui.popup"'), dump);
   assert.ok(!dump.includes('"ui.help"'), dump);
   assert.equal(tree.kind, 'box');
-  assert.equal(tree.opts.style, 'ui.virtual');
+  assert.equal(tree.opts.style, 'ui.popup', '弹层表面使用主题 ui.popup');
   const line = tree.children[0];
   assert.ok(line.children.some((s) => s.style === 'ui.text.directory'), dump);
   assert.ok(line.children.some((s) => s.style === 'ui.virtual'), dump);
+  assert.ok(!line.children.some((s) => s.style === 'ui.popup'), dump);
   const footer = tree.children[tree.children.length - 1];
   assert.equal(footer.opts.style, 'ui.text.inactive');
 });

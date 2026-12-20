@@ -892,6 +892,9 @@ pub struct TextSpan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyledLine {
     pub spans: Vec<TextSpan>,
+    /// 行级基底样式 scope（例如 Box 的 surface `ui.popup`）：span 没有显式 bg 时，
+    /// 渲染器优先用它兜底，保证弹层内容底色完整而不是露出编辑器背景。
+    pub base_style: Option<String>,
 }
 
 impl StyledLine {
@@ -901,6 +904,7 @@ impl StyledLine {
                 text: text.into(),
                 style: None,
             }],
+            base_style: None,
         }
     }
 
@@ -910,6 +914,7 @@ impl StyledLine {
                 text: text.into(),
                 style: Some(style.into()),
             }],
+            base_style: None,
         }
     }
 

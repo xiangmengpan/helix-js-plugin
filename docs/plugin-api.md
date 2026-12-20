@@ -1330,7 +1330,7 @@ helix.setup({
 
 | `mode` | 浮层 | 状态栏 | 适用 |
 |---|---|---|---|
-| `popup`（默认） | 统一 `plugin.ui.box` 圆角弹层（round + `ui.virtual`/`ui.text`/`ui.text.inactive`，与 `:which-key` 作用域弹层同基线）；内容超出高度时分页，`C-f`/`C-b`（`PageDown`/`PageUp` 别名）翻页，`Esc` 关闭；`popup_position` 选 `bottom`（默认贴底）或 `center` | — | 想要完整键位表又不挡编辑区（推荐） |
+| `popup`（默认） | 统一 `plugin.ui.box` 圆角弹层（round + `ui.popup` 表面/背景 + `ui.text`/`ui.virtual`/`ui.text.inactive`，与 `:which-key` 作用域弹层同基线）；内容超出高度时分页，`C-f`/`C-b`（`PageDown`/`PageUp` 别名）翻页，`Esc` 关闭；`popup_position` 选 `bottom`（默认贴底）或 `center` | — | 想要完整键位表又不挡编辑区（推荐） |
 | `box` | **核心 Info 文本回退**：`{text, position}` 交给核心 `ui.popup.info` 绘制（`max_lines` 收口 + 避让面板；不复用 `plugin.ui.box`） | — | 仅兼容旧 autoinfo 行为；需要统一弹层外观请用 `popup` |
 | `line`（推荐） | **1 行核心 Info 文本回退**，只列键名（`f F e . b j …`） | 一行带说明的摘要（`Space ▸ f 文件选择器 · …`） | 常用：不挡内容，且**不会被别的消息吞掉** |
 | `status` | 不画（核心 `{ hide: true }`） | 一行带说明的摘要 | 极致干净，但状态栏是共享消息位，可能被 dap/LSP 的消息盖掉 |
@@ -1880,7 +1880,7 @@ helix.el("button", "run", { id: "btn1", onPress: () => helix.echo("pressed") })
 
 **可复用构造器**：SDK 在 `plugin.ui` 上提供 `list` / `table` / `form` / `tabs` / `button` / `row` / `col` / `box`，
 基于上面的 `el` 树，点击/Enter 自动走 `onPress`。`helix.load("widgets")` 保留为兼容壳，返回同一组构造器。
-默认 `box` 使用 `border: "round"`、`style: "ui.virtual"`，标题使用 `ui.text`；内置插件统一复用该基线，
+默认 `box` 使用 `border: "round"`、`style: "ui.popup"`（盒内文字继承其背景色），标题使用 `ui.text`；内置插件统一复用该基线，
 不再自绘边框或硬编码颜色。
 
 **优缺点**：优点：声明式树 + 引擎权威 input(onChange 自动)+ 焦点系统 + 鼠标命中 + 脏格 diff。局限：scroll 全量布局(大列表卡);`flex`/换行后的命中是近似值;面板节点焦点需显式开启;Shift-Tab 无。
@@ -2069,7 +2069,7 @@ helix.setup({
 
 `plugin.ui`（以及兼容入口 `const w = helix.load("widgets")`）返回一组基于 `helix.el` 的**纯构造器**
 （不自动开面板，也不注册命令）。它们只负责拼树；焦点、Enter/Space、鼠标点击全部由核心的
-`button`/`input` 路由到 `onPress`。默认 box 样式统一为 round 边框 + `ui.virtual` 表面，**不要**在插件内硬编码颜色。
+`button`/`input` 路由到 `onPress`。默认 box 样式统一为 round 边框 + `ui.popup` 表面/背景（盒内文字 span 缺 `bg` 时继承盒背景），**不要**在插件内硬编码颜色。
 
 | 构造器 | 参数 | 说明 |
 |---|---|---|

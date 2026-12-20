@@ -2,7 +2,7 @@
 //! 样式名不在此解析（helix-js 只透传字符串），由调用方经 theme.get 映射。
 
 use helix_js::{CompNode, Content, StyledLine, TextSpan};
-use helix_view::graphics::Rect;
+use helix_view::graphics::{Color, Rect};
 
 /// 统一入口：
 /// - `Lines` 原样返回（旧行 API）；
@@ -103,7 +103,19 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                     Some(title.clone())
                 },
             }];
-            helix_js::draw::rasterize_then_paste(&ops, &inner, (pad / 2, pad / 2), outer_w, outer_h)
+            let mut lines = helix_js::draw::rasterize_then_paste(
+                &ops,
+                &inner,
+                (pad / 2, pad / 2),
+                outer_w,
+                outer_h,
+            );
+            if let Some(scope) = style.as_ref() {
+                for line in &mut lines {
+                    line.base_style = Some(scope.clone());
+                }
+            }
+            lines
         }
         CompNode::Text {
             spans, width, wrap, ..
@@ -124,6 +136,7 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                     if cur.len() == limit {
                         lines.push(StyledLine {
                             spans: merge_spans(&cur),
+                            base_style: None,
                         });
                         cur.clear();
                     }
@@ -132,6 +145,7 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                 if !cur.is_empty() {
                     lines.push(StyledLine {
                         spans: merge_spans(&cur),
+                        base_style: None,
                     });
                 }
                 lines
@@ -156,7 +170,10 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                         style: None,
                     });
                 }
-                vec![StyledLine { spans: out_spans }]
+                vec![StyledLine {
+                    spans: out_spans,
+                    base_style: None,
+                }]
             }
         }
         CompNode::Col { children, gap, .. } => {
@@ -335,7 +352,10 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                         }
                     }
                 }
-                out.push(StyledLine { spans });
+                out.push(StyledLine {
+                    spans,
+                    base_style: None,
+                });
             }
             out
         }
@@ -362,7 +382,10 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                 text: " ]".into(),
                 style: None,
             });
-            vec![StyledLine { spans }]
+            vec![StyledLine {
+                spans,
+                base_style: None,
+            }]
         }
         CompNode::Input {
             value,
@@ -485,7 +508,7 @@ impl DiffRenderer {
     /// 全量渲染 lines 到 surface（area 左上角起）：先清空区域，再写全部行。
     ///
     /// 样式全量解析：scope 样式缺 fg → 回退 ui.text（bg-only 样式/无样式行文字可读），
-    /// 缺 bg → 回退 ui.background（面板/弹窗背景与编辑器一致）。写格前先 reset，
+    /// 缺 bg → 优先用行基样式（如 Box 的 `ui.popup`）的 bg，再回退 ui.background。写格前先 reset，
     /// 清掉残留颜色——否则 Cell::set_style 只覆盖 Some 字段，被取消选中的行会
     /// 永远留着旧高亮背景（残影），且 fg=Reset 的文字在暗背景下不可见。
     pub fn render(
@@ -497,18 +520,18 @@ impl DiffRenderer {
     ) {
         let default_fg = theme.get("ui.text").fg;
         let default_bg = theme.get("ui.background").bg;
-        let resolve = |mut style: Style| -> Style {
+        let resolve = |mut style: Style, fallback_bg: Option<Color>| -> Style {
             if style.fg.is_none() {
                 style.fg = default_fg;
             }
             if style.bg.is_none() {
-                style.bg = default_bg;
+                style.bg = fallback_bg.or(default_bg);
             }
             style
         };
         let width = area.width as usize;
         let max_rows = area.height as usize;
-        let blank = resolve(Style::default());
+        let blank = resolve(Style::default(), None);
         // 全量：先清区域（背景），再写内容——无跨帧状态，外部清空 surface 后必然完整重画
         for y in 0..max_rows {
             // 区域左边界若落在 buffer 里宽字符的第二格上，先清掉第一格：
@@ -522,6 +545,11 @@ impl DiffRenderer {
             }
         }
         for (y, line) in lines.iter().take(max_rows).enumerate() {
+            let line_bg = line
+                .base_style
+                .as_ref()
+                .and_then(|scope| theme.try_get(scope))
+                .and_then(|style| style.bg);
             let mut x = 0usize;
             for span in &line.spans {
                 let style = resolve(
@@ -529,6 +557,7 @@ impl DiffRenderer {
                         .as_ref()
                         .map(|s| theme.get(s))
                         .unwrap_or_default(),
+                    line_bg,
                 );
                 // 按 grapheme 的显示列宽写格:宽字符(CJK/全角/emoji)占 width 列并重置后续格——
                 // 旧实现逐字符 x+=1,宽字符只占 1 格,含宽字符的行右侧边框/后续列全部错位。
@@ -567,25 +596,36 @@ impl TransparentRenderer {
     ) {
         let default_fg = theme.get("ui.text").fg;
         let default_bg = theme.get("ui.background").bg;
-        let resolve = |mut style: Style| -> Style {
+        let resolve = |mut style: Style, fallback_bg: Option<Color>| -> Style {
             if style.fg.is_none() {
                 style.fg = default_fg;
             }
             if style.bg.is_none() {
-                style.bg = default_bg;
+                style.bg = fallback_bg.or(default_bg);
             }
             style
         };
         let width = area.width as usize;
         let max_rows = area.height as usize;
         for (y, line) in lines.iter().take(max_rows).enumerate() {
+            let line_base = line
+                .base_style
+                .as_ref()
+                .and_then(|scope| theme.try_get(scope));
+            let line_bg = line_base.and_then(|style| style.bg);
             let mut x = 0usize;
             for span in &line.spans {
-                let Some(scope) = span.style.as_ref() else {
-                    x += span.text.width();
-                    continue;
+                let raw = match span.style.as_ref() {
+                    Some(scope) => theme.get(scope),
+                    None if line_base.is_some() => {
+                        theme.get(line.base_style.as_deref().unwrap_or_default())
+                    }
+                    None => {
+                        x += span.text.width();
+                        continue;
+                    }
                 };
-                let style = resolve(theme.get(scope));
+                let style = resolve(raw, line_bg);
                 for g in span.text.graphemes(true) {
                     let gw = g.width();
                     if gw == 0 {
@@ -996,6 +1036,43 @@ mod tests {
         StyledLine::plain(t)
     }
     #[test]
+    fn base_style_background_inherits_for_child_spans() {
+        use helix_view::graphics::Rect;
+        use helix_view::theme::DEFAULT_THEME;
+        use tui::buffer::Buffer as Surface;
+
+        let theme = DEFAULT_THEME.clone();
+        let popup_bg = theme.get("ui.popup").bg;
+        let selection_bg = theme.get("ui.selection").bg;
+        let lines = vec![StyledLine {
+            spans: vec![
+                TextSpan {
+                    text: "ab".into(),
+                    style: Some("ui.text".into()),
+                },
+                TextSpan {
+                    text: "cd".into(),
+                    style: Some("ui.selection".into()),
+                },
+            ],
+            base_style: Some("ui.popup".into()),
+        }];
+        let area = Rect::new(0, 0, 4, 1);
+        let mut buf = Surface::empty(area);
+        DiffRenderer.render(&lines, area, &mut buf, &theme);
+        assert_eq!(Some(buf[(0, 0)].bg), popup_bg, "普通文字继承行基样式背景");
+        assert_eq!(
+            Some(buf[(2, 0)].bg),
+            selection_bg,
+            "显式带 bg 的 span 覆盖行基样式"
+        );
+
+        let mut trans = Surface::empty(area);
+        TransparentRenderer.render(&lines, area, &mut trans, &theme);
+        assert_eq!(Some(trans[(0, 0)].bg), popup_bg, "透明渲染器同样继承盒背景");
+    }
+
+    #[test]
     fn transparent_renderer_keeps_untouched_cells() {
         use helix_view::graphics::Rect;
         use tui::buffer::Buffer as Surface;
@@ -1015,6 +1092,7 @@ mod tests {
                     style: Some("ui.text".into()),
                 },
             ],
+            base_style: None,
         }];
         let theme = helix_view::Theme::default();
         TransparentRenderer.render(&lines, area, &mut surface, &theme);
@@ -1037,6 +1115,7 @@ mod tests {
                 text: "中│".into(),
                 style: None,
             }],
+            base_style: None,
         };
         super::DiffRenderer.render(&[line], Rect::new(0, 0, 10, 1), &mut buf, &theme);
         let sym = |i: usize| buf.content[i].symbol.as_str().to_string();
