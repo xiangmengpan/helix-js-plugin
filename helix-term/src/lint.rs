@@ -18,7 +18,11 @@ use std::sync::Arc;
 
 /// 跑一次 lint。`only` = 只跑指定配方名（`None` = 当前语言的全部已装 linter）。
 pub fn run(editor: &mut Editor, only: Option<&str>) -> anyhow::Result<String> {
-    use crate::server_manager::{availability, registry, Availability};
+    use helix_servers::resolve::Availability;
+    let service = crate::server_service::ServerService::from_loader()?;
+    let snapshot = service.snapshot();
+    let effective = service.effective();
+    let managed_root = service.env().managed_root.clone();
 
     let (path, lang) = {
         let doc_id = helix_view::doc!(editor).id();
@@ -35,13 +39,17 @@ pub fn run(editor: &mut Editor, only: Option<&str>) -> anyhow::Result<String> {
             .unwrap_or_default();
         (path, lang)
     };
-    let prefer = crate::server_manager::recipes::settings().prefer;
-    let allow = prefer.get(&lang).and_then(|p| p.linters.as_ref());
+    let allow = snapshot
+        .manifest
+        .settings
+        .prefer
+        .get(&lang)
+        .and_then(|p| p.linters.as_ref());
 
     let mut ran: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    for spec in registry::all() {
-        if spec.kind != registry::Kind::Linter {
+    for spec in &snapshot.manifest.specs {
+        if spec.kind != helix_servers::manifest::Kind::Linter {
             continue;
         }
         if let Some(want) = only {
@@ -55,10 +63,16 @@ pub fn run(editor: &mut Editor, only: Option<&str>) -> anyhow::Result<String> {
         if only.is_none() && !linter_allowed(allow, &spec.name) {
             continue;
         }
-        if !matches!(
-            availability(&spec.name),
-            Availability::Managed | Availability::Local(_)
-        ) {
+        let available = effective
+            .tool(&spec.name)
+            .map(|t| {
+                matches!(
+                    t.availability,
+                    Availability::Managed { .. } | Availability::Local { .. }
+                )
+            })
+            .unwrap_or(false);
+        if !available {
             skipped.push(format!("{}（未安装）", spec.name));
             continue;
         }
@@ -72,7 +86,7 @@ pub fn run(editor: &mut Editor, only: Option<&str>) -> anyhow::Result<String> {
         // **受管 bin 目录进 PATH**：`lint-cmd` 里写的是裸命令名（`ruff check …`），
         // 受管安装的 bin 只挂在 managed/bin 下、不在用户 PATH 里 ⇒ 不加就会
         // "sh: ruff: command not found" 然后被当成"0 条问题"（实测踩到）。
-        let managed_bin = crate::server_manager::managed_root().join("bin");
+        let managed_bin = managed_root.join("bin");
         let path_env = match std::env::var("PATH") {
             Ok(p) if !p.is_empty() => format!("{}:{}", managed_bin.display(), p),
             _ => managed_bin.to_string_lossy().into_owned(),

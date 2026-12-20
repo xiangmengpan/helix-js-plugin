@@ -10,13 +10,15 @@ use termina::{
     Terminal as _,
 };
 
-/// 方案 B：把已装工具的运行时挂接叠加到 health 读取的 `Configuration` 上。
+/// 把已装工具的运行时挂接投影到 health 读取的 `Configuration` 上。
 /// 这样 `hx --health` 与编辑器实际生效的语言配置一致（不能只看手写 languages.toml）。
 fn apply_managed_overlay(conf: &mut helix_core::syntax::config::Configuration) {
-    if crate::server_manager::attach::enabled() {
-        let _ =
-            crate::server_manager::attach::apply(conf, &crate::server_manager::attach::desired());
-    }
+    let Ok(service) = crate::server_service::ServerService::from_loader() else {
+        return;
+    };
+    let effective = service.effective();
+    let atts = crate::server_projection::attachments(&effective);
+    crate::server_projection::apply(conf, &atts);
 }
 
 #[derive(Copy, Clone)]
@@ -282,7 +284,9 @@ fn languages(selection: Option<HashSet<String>>) -> std::io::Result<()> {
         }
 
         // 受管配方 hint:语言 server/debugger 缺失且注册表有可装配方 → 附 :server install 行
-        use crate::commands::server_manager;
+        let effective_tools = crate::server_service::ServerService::from_loader()
+            .ok()
+            .map(|service| service.effective());
         let mut missing: Vec<&str> = Vec::new();
         for ls in &lang.language_servers {
             if let Some(cfg) = syn_loader_conf.language_server.get(&ls.name) {
@@ -299,8 +303,17 @@ fn languages(selection: Option<HashSet<String>>) -> std::io::Result<()> {
         missing.sort_unstable();
         missing.dedup();
         for name in missing {
-            let hint = server_manager::registry::get(name)
-                .filter(|s| s.is_installable() && !server_manager::is_installed(name))
+            use helix_servers::resolve::Availability;
+            let hint = effective_tools
+                .as_ref()
+                .and_then(|eff| eff.tool(name))
+                .filter(|t| {
+                    t.installable
+                        && !matches!(
+                            t.availability,
+                            Availability::Managed { .. } | Availability::Local { .. }
+                        )
+                })
                 .map(|_| format!("✘ 可经 server manager 安装:server install {name}"));
             if let Some(hint) = hint {
                 write!(stdout, "{}", fit(""))?;

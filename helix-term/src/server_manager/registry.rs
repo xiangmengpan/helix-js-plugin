@@ -147,6 +147,7 @@ pub struct Spec {
     pub requires: Vec<String>,
     /// `kind = "linter"` 时要执行的命令（**shell 串**，支持 `%{file_path_absolute}` 等
     /// 编辑器变量展开）；`:lint` 跑它、按 gcc 风格解析输出。
+    #[allow(dead_code)]
     pub lint_cmd: Option<String>,
     /// `kind = "formatter"` 时写进 `languages.toml` 的 `formatter.args`
     /// （如 `ruff format --stdin-filename {}` 这类；空 = 不写 args）
