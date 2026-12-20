@@ -13,6 +13,7 @@ mod doctor;
 mod install;
 mod list;
 mod log;
+mod plan;
 mod remove;
 mod search;
 mod status;
@@ -47,6 +48,7 @@ pub(crate) fn server_op(
         "remove" => remove::run(editor, arg),
         "unmanage" | "ignore" => unmanage::run(editor, arg),
         "status" => status::run(editor),
+        "plan" => plan::run(editor, arg, arg2),
         "doctor" => doctor::run(editor, arg),
         "log" => log::run(editor, arg, arg2),
         "sync" => sync::run(editor, arg, arg2),
