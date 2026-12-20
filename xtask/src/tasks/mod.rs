@@ -124,7 +124,8 @@ pub const TASKS: &[Task] = &[
         help: "Mirror the repo's plugins/ onto the runtime + user copies that\n\
                already exist: updates existing files only (a file inside an\n\
                already-installed plugin dir may be created — api-check compares\n\
-               those). Skips tools/ examples/.\n\
+               those), and prunes source-absent top-level plugin dirs from the\n\
+               runtime copy only (never the user config copy). Skips tools/ examples/.\n\
                Usage: sync-runtime [--runtime <dir>] [--config <dir>] [--dry-run]\n\
                Env: HELIX_RUNTIME / HELIX_CONFIG / DRY_RUN",
     },

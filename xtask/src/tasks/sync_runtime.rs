@@ -14,7 +14,10 @@
 //!    因为 `cargo xtask api-check` 会逐文件比对这些副本；
 //! 3. 覆盖范围 = 分发面：根级 `*.js|*.json|*.md|*.d.ts`、`<plugin>/*.js|*.json|*.md`、
 //!    `<plugin>/tests/*.js`；跳过 `tools/`、`examples/`（开发用，不分发）；
-//! 4. 逐文件比对（旧脚本 `cmp -s`）后才写，输出每条更新 + 计数。
+//! 4. 逐文件比对（旧脚本 `cmp -s`）后才写，输出每条更新 + 计数；
+//! 5. **只对内置层（runtime 根）清理源已不存在的顶层插件目录**（跳过点目录、`node_modules`
+//!    与源里仍存在的目录）；用户层（`<config>/plugins`）不删任何目录，避免误删用户自己装的插件。
+//!    `--dry-run` 只报告待删目录，不落盘。
 //!
 //! 首次安装请用 `install-plugins`（它建目录、建新文件）。
 
@@ -31,45 +34,101 @@ pub fn run(args: Vec<String>) -> Result<(), DynError> {
     }
 
     // 两个根：内置层（runtime）在前、用户层（config）殿后 —— 加载顺序即覆盖顺序。
-    let dests = [
-        plugins_fs::runtime_root(&opts).join("plugins"),
-        plugins_fs::config_root(&opts).join("plugins"),
+    // 只清理内置层的过期插件目录：用户层可能有用户自己装的插件，不能按源目录删除。
+    let roots = [
+        (plugins_fs::runtime_root(&opts), true),
+        (plugins_fs::config_root(&opts), false),
     ];
     let files = distribution_files(&src)?;
 
-    for dst in dests {
-        if !dst.is_dir() {
-            println!("  跳过(不存在): {}", dst.display());
-            continue;
-        }
-        let mut n = 0usize;
-        for rel in &files {
-            let to = dst.join(rel);
-            // 顶层（插件目录名或根级文件名）：用来判「这个插件在目标里已经装过了吗」
-            let Some(top) = rel.iter().next() else {
-                continue;
-            };
-            let exists = to.exists();
-            if !exists && !dst.join(top).exists() {
-                continue; // 目标里没有这个插件 ⇒ 不是同步的活（首次安装交给 install-plugins）
-            }
-            if exists && plugins_fs::same_contents(&src.join(rel), &to) {
-                continue;
-            }
-            plugins_fs::install_file(&src.join(rel), &to, opts.dry_run)?;
-            n += 1;
-            let verb = if exists { "更新" } else { "新增" };
-            let dry = if opts.dry_run {
-                "（dry-run，未写入）"
-            } else {
-                ""
-            };
-            println!("  {verb} {} → {}{dry}", rel.display(), dst.display());
-        }
-        let dry = if opts.dry_run { "（dry-run）" } else { "" };
-        println!("  {}: 更新 {n} 个文件{dry}", dst.display());
+    for (root, prune_stale) in roots {
+        let dst = root.join("plugins");
+        sync_root(&src, &dst, &files, prune_stale, opts.dry_run)?;
     }
     Ok(())
+}
+
+fn sync_root(
+    src: &Path,
+    dst: &Path,
+    files: &[PathBuf],
+    prune_stale: bool,
+    dry_run: bool,
+) -> Result<(), DynError> {
+    if !dst.is_dir() {
+        println!("  跳过(不存在): {}", dst.display());
+        return Ok(());
+    }
+    let mut n = 0usize;
+    for rel in files {
+        let to = dst.join(rel);
+        // 顶层（插件目录名或根级文件名）：用来判「这个插件在目标里已经装过了吗」
+        let Some(top) = rel.iter().next() else {
+            continue;
+        };
+        let exists = to.exists();
+        if !exists && !dst.join(top).exists() {
+            continue; // 目标里没有这个插件 ⇒ 不是同步的活（首次安装交给 install-plugins）
+        }
+        if exists && plugins_fs::same_contents(&src.join(rel), &to) {
+            continue;
+        }
+        plugins_fs::install_file(&src.join(rel), &to, dry_run)?;
+        n += 1;
+        let verb = if exists { "更新" } else { "新增" };
+        let dry = if dry_run {
+            "（dry-run，未写入）"
+        } else {
+            ""
+        };
+        println!("  {verb} {} → {}{dry}", rel.display(), dst.display());
+    }
+    let dry = if dry_run { "（dry-run）" } else { "" };
+    println!("  {}: 更新 {n} 个文件{dry}", dst.display());
+    if prune_stale {
+        let removed = prune_stale_plugin_dirs(src, dst, dry_run)?;
+        println!("  {}: 清理过期插件目录 {removed} 个{dry}", dst.display());
+    }
+    Ok(())
+}
+
+/// 列出 `<dst>` 下源目录已不存在的顶层插件目录（只认真实目录，跳过点目录与 `node_modules`）。
+fn stale_plugin_dirs(src: &Path, dst: &Path) -> Result<Vec<String>, DynError> {
+    let mut stale = Vec::new();
+    for entry in std::fs::read_dir(dst)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue; // 符号链接/根级文件不属于插件目录镜像
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name == "node_modules" {
+            continue;
+        }
+        if src.join(&name).exists() {
+            continue;
+        }
+        stale.push(name);
+    }
+    stale.sort();
+    Ok(stale)
+}
+
+fn prune_stale_plugin_dirs(src: &Path, dst: &Path, dry_run: bool) -> Result<usize, DynError> {
+    let stale = stale_plugin_dirs(src, dst)?;
+    for name in &stale {
+        let path = dst.join(name);
+        if dry_run {
+            println!(
+                "  删除(源已不存在) {}: {}（dry-run，未删除）",
+                name,
+                path.display()
+            );
+        } else {
+            std::fs::remove_dir_all(&path)?;
+            println!("  删除(源已不存在) {}: {}", name, path.display());
+        }
+    }
+    Ok(stale.len())
 }
 
 /// 枚举「分发面」的相对路径（与旧 `.sh` 的 glob 集合逐条对应）。
@@ -143,4 +202,73 @@ fn push_with_ext(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "helix-sync-runtime-{tag}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(path: &Path, contents: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn stale_plugin_dirs_only_lists_source_absent_top_level_dirs() {
+        let root = temp_dir("stale");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        write(&src.join("kept/plugin.js"), "same");
+        write(&src.join("tools/tool.js"), "tool");
+        write(&dst.join("kept/plugin.js"), "same");
+        write(&dst.join("stale/plugin.js"), "old");
+        write(&dst.join(".hidden/plugin.js"), "hidden");
+        write(&dst.join("node_modules/pkg/index.js"), "dep");
+        write(&dst.join("init.js"), "root file");
+
+        let stale = stale_plugin_dirs(&src, &dst).unwrap();
+        assert_eq!(stale, vec!["stale".to_string()]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn sync_root_prunes_only_when_enabled_and_honors_dry_run() {
+        let root = temp_dir("prune");
+        let src = root.join("src");
+        let dst = root.join("dest");
+        write(&src.join("kept/plugin.js"), "same");
+        write(&dst.join("kept/plugin.js"), "same");
+        write(&dst.join("stale/nested/plugin.js"), "old");
+        write(&dst.join("init.js"), "root file");
+        let files = distribution_files(&src).unwrap();
+
+        // 用户层（prune_stale=false）：源缺席的目录保持不动。
+        sync_root(&src, &dst, &files, false, false).unwrap();
+        assert!(dst.join("stale").is_dir());
+
+        // dry-run：报告但不删除。
+        sync_root(&src, &dst, &files, true, true).unwrap();
+        assert!(dst.join("stale").is_dir());
+
+        // 内置层正式同步：删源缺席目录，保留源存在目录与根文件。
+        sync_root(&src, &dst, &files, true, false).unwrap();
+        assert!(!dst.join("stale").exists());
+        assert!(dst.join("kept/plugin.js").is_file());
+        assert!(dst.join("init.js").is_file());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

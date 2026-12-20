@@ -91,7 +91,7 @@ plugins/
 | 目的 | 做法 |
 |---|---|
 | 把本目录装成**内置层** | **`cargo xtask install-plugins [<runtime>] [--dry-run]`**（跨平台）· 旧路径 `sh contrib/install-plugins.sh` 仍可用（薄封装） |
-| 同步到**用户层** | **`cargo xtask sync-runtime`**（跨平台）· 旧路径 `plugins/tools/sync_runtime.sh` 仍可用。只更新**已有**文件,不新建 —— 首次安装用上面那条 |
+| 同步到**用户层** | **`cargo xtask sync-runtime`**（跨平台）· 旧路径 `plugins/tools/sync_runtime.sh` 仍可用。只更新**已有**文件,不新建 —— 首次安装用上面那条；同时会清理**内置层** `<runtime>/plugins/` 里源已不存在的顶层插件目录（用户层不删；`--dry-run` 只报告） |
 | 让某个插件**开机加载** | 在自己的 `~/.config/helix/init.js` 里加一行 `safe_load("<name>")` |
 | 装**第三方**插件 | `:plugin install <path\|git-url>`(管理链/来源追踪见 [`docs/plugin-api.md`](../docs/plugin-api.md#418-插件生命周期)) |
 | 用户**覆盖**某个内置插件 | 在 `~/.config/helix/plugins/<name>/` 放自己的版本(整目录覆盖) |
@@ -127,7 +127,7 @@ definePlugin({
 | `check_signatures.mjs` | 插件 JS 语法（`node --check` 等价） | `node plugins/tools/check_signatures.mjs` |
 | `text.js` | 共享显示宽度/截断/pad/tailFit/ellipsis 纯函数（node 测试与 SDK 同口径） | `require("../../tools/text.js")` |
 | `test_host.js` | 共享 node 测试宿主：`definePlugin` 桩、text/keymap scope/UI 构造器 | `require("../../tools/test_host.js")` |
-| `sync-runtime`（Rust）/ `sync_runtime.sh`（薄封装） | 把源的**已有副本**更新到最新:根级脚本/`.d.ts`、`<plugin>/*.js|json|md`、`<plugin>/tests/*.js`、`<plugin>/lib/**`(**只更新,不新建**) | `cargo xtask sync-runtime [--runtime <dir>]` |
+| `sync-runtime`（Rust）/ `sync_runtime.sh`（薄封装） | 把源的**已有副本**更新到最新:根级脚本/`.d.ts`、`<plugin>/*.js|json|md`、`<plugin>/tests/*.js`、`<plugin>/lib/**`(**只更新,不新建**)；并从**内置层** `<runtime>/plugins/` 删除源已不存在的顶层插件目录（跳过点目录/`node_modules`；用户层不删；`--dry-run` 只报告） | `cargo xtask sync-runtime [--runtime <dir>]` |
 
 ### 插件报错看哪里
 
