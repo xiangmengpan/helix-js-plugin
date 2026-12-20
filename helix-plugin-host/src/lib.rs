@@ -1574,7 +1574,19 @@ fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
                 .map(|span| span.text.as_str())
                 .collect::<String>();
             let style = spans.first().and_then(|span| span.style.clone());
-            UiNode::new(id.unwrap_or(key), UiNodeKind::Text { text, style })
+            let key = id.unwrap_or(key);
+            if spans.len() <= 1 {
+                UiNode::new(key, UiNodeKind::Text { text, style })
+            } else {
+                let spans = spans
+                    .into_iter()
+                    .map(|span| helix_protocol::UiTextSpan {
+                        text: span.text,
+                        style: span.style,
+                    })
+                    .collect();
+                UiNode::new(key, UiNodeKind::RichText { spans })
+            }
         }
         helix_js::CompNode::Row { children, gap, .. } => {
             let children = children
@@ -1636,26 +1648,47 @@ fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
             },
         ),
         helix_js::CompNode::Box {
-            children, title, ..
+            children,
+            border,
+            title,
+            style,
+            width,
+            height,
+            ..
         } => {
-            let mut nodes: Vec<UiNode> = Vec::new();
-            if !title.is_empty() {
-                let text = title
-                    .iter()
-                    .map(|span| span.text.as_str())
-                    .collect::<String>();
-                nodes.push(UiNode::new(
-                    format!("{key}/title"),
-                    UiNodeKind::Text { text, style: None },
-                ));
-            }
-            nodes.extend(
-                children
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, node)| comp_node_to_ui(node, child(index))),
+            let border = Some(
+                match border {
+                    helix_js::draw::BorderKind::None => "none",
+                    helix_js::draw::BorderKind::Plain => "plain",
+                    helix_js::draw::BorderKind::Round => "round",
+                    helix_js::draw::BorderKind::Double => "double",
+                    helix_js::draw::BorderKind::Thick => "thick",
+                }
+                .to_string(),
             );
-            UiNode::new(key, UiNodeKind::Col { gap: 0 }).with_children(nodes)
+            let title = title
+                .into_iter()
+                .map(|span| helix_protocol::UiTextSpan {
+                    text: span.text,
+                    style: span.style,
+                })
+                .collect();
+            let children = children
+                .into_iter()
+                .enumerate()
+                .map(|(index, node)| comp_node_to_ui(node, child(index)))
+                .collect();
+            UiNode::new(
+                key,
+                UiNodeKind::Box {
+                    border,
+                    title,
+                    style,
+                    width,
+                    height,
+                },
+            )
+            .with_children(children)
         }
     }
 }

@@ -408,6 +408,16 @@ export type UiNode = {
   text: string;
   type: "text";
 } | {
+  spans: UiTextSpan[];
+  type: "rich_text";
+} | {
+  border?: string | null;
+  height?: number | null;
+  style?: string | null;
+  title?: UiTextSpan[];
+  type: "box";
+  width?: number | null;
+} | {
   gap?: number;
   type: "row";
 } | {
@@ -432,6 +442,16 @@ export type UiNodeKind = {
   style?: string | null;
   text: string;
   type: "text";
+} | {
+  spans: UiTextSpan[];
+  type: "rich_text";
+} | {
+  border?: string | null;
+  height?: number | null;
+  style?: string | null;
+  title?: UiTextSpan[];
+  type: "box";
+  width?: number | null;
 } | {
   gap?: number;
   type: "row";
@@ -478,5 +498,10 @@ export type UiPatchBatch = {
   patches?: UiPatch[];
   revision: number;
   surface_id: number;
+};
+
+export type UiTextSpan = {
+  style?: string | null;
+  text: string;
 };
 

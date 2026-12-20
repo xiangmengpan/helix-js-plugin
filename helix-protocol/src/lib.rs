@@ -17,6 +17,7 @@ pub mod ui;
 pub use schema::{schema_document, typescript_declarations};
 pub use ui::{
     diff_frame, diff_ui, UiInputEvent, UiKeyOutcome, UiNode, UiNodeKind, UiPatch, UiPatchBatch,
+    UiTextSpan,
 };
 
 /// Current wire protocol version. Bumped on breaking changes.

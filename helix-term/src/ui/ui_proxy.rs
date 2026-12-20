@@ -458,6 +458,43 @@ pub(crate) fn to_comp_node(node: &UiNode) -> CompNode {
             flex: None,
             wrap: false,
         },
+        UiNodeKind::RichText { spans } => CompNode::Text {
+            spans: spans
+                .iter()
+                .map(|span| TextSpan {
+                    text: span.text.clone(),
+                    style: span.style.clone(),
+                })
+                .collect(),
+            width: None,
+            id: Some(node.key.clone()),
+            flex: None,
+            wrap: false,
+        },
+        UiNodeKind::Box {
+            border,
+            title,
+            style,
+            width,
+            height,
+        } => CompNode::Box {
+            children: children(),
+            border: border
+                .as_deref()
+                .and_then(helix_js::draw::BorderKind::parse)
+                .unwrap_or(helix_js::draw::BorderKind::Plain),
+            title: title
+                .iter()
+                .map(|span| TextSpan {
+                    text: span.text.clone(),
+                    style: span.style.clone(),
+                })
+                .collect(),
+            style: style.clone(),
+            width: *width,
+            height: *height,
+            flex: None,
+        },
         UiNodeKind::Row { gap } => CompNode::Row {
             children: children(),
             gap: *gap,
@@ -751,6 +788,56 @@ mod tests {
                 alt: false,
             })
         );
+    }
+
+    #[test]
+    fn box_and_richtext_render_box_chrome_and_spans() {
+        let tree = UiNode::new(
+            "root",
+            UiNodeKind::Box {
+                border: Some("round".into()),
+                title: vec![helix_protocol::UiTextSpan {
+                    text: " title ".into(),
+                    style: Some("ui.text".into()),
+                }],
+                style: Some("ui.virtual".into()),
+                width: Some(20),
+                height: Some(4),
+            },
+        )
+        .with_children(vec![UiNode::new(
+            "line",
+            UiNodeKind::RichText {
+                spans: vec![
+                    helix_protocol::UiTextSpan {
+                        text: "ab".into(),
+                        style: Some("ui.virtual".into()),
+                    },
+                    helix_protocol::UiTextSpan {
+                        text: "cd".into(),
+                        style: Some("ui.selection".into()),
+                    },
+                ],
+            },
+        )]);
+        let mut surface = PatchSurface::new(11);
+        surface
+            .apply_batch(diff_frame(11, 1, None, Some(&tree)))
+            .unwrap();
+        let lines = surface.refresh((20, 4));
+        let flat: String = lines
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(flat.contains('╭'), "{flat}");
+        assert!(flat.contains("title"), "{flat}");
+        assert!(flat.contains("ab") && flat.contains("cd"), "{flat}");
+        let styled = lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .any(|span| span.text == "cd" && span.style.as_deref() == Some("ui.selection"));
+        assert!(styled, "rich text spans must keep their styles");
     }
 
     #[test]

@@ -18,6 +18,14 @@ pub struct UiNode {
     pub children: Vec<UiNode>,
 }
 
+/// 一段带主题 scope 的富文本（与 `helix_js::TextSpan` 同形；协议层镜像）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UiTextSpan {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiNodeKind {
@@ -25,6 +33,21 @@ pub enum UiNodeKind {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<String>,
+    },
+    /// 多段富文本：保留每段主题 scope（`Text` 只携带首段样式，兼容旧帧）。
+    RichText { spans: Vec<UiTextSpan> },
+    /// 带边框/标题/表面样式的容器（与 `plugin.ui.box` / `CompNode::Box` 同形）。
+    Box {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        border: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        title: Vec<UiTextSpan>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u16>,
     },
     Row {
         #[serde(default)]
@@ -366,6 +389,48 @@ mod tests {
         let decoded: UiPatch =
             serde_json::from_str(&serde_json::to_string(&patch).unwrap()).unwrap();
         assert_eq!(decoded, patch);
+    }
+
+    #[test]
+    fn box_and_richtext_roundtrip_json() {
+        let node = UiNode::new(
+            "box",
+            UiNodeKind::Box {
+                border: Some("round".into()),
+                title: vec![UiTextSpan {
+                    text: " picker · files ".into(),
+                    style: Some("ui.text".into()),
+                }],
+                style: Some("ui.virtual".into()),
+                width: Some(40),
+                height: Some(10),
+            },
+        )
+        .with_children(vec![UiNode::new(
+            "line",
+            UiNodeKind::RichText {
+                spans: vec![
+                    UiTextSpan {
+                        text: "> ".into(),
+                        style: Some("ui.virtual".into()),
+                    },
+                    UiTextSpan {
+                        text: "q".into(),
+                        style: Some("ui.text".into()),
+                    },
+                    UiTextSpan {
+                        text: "▏".into(),
+                        style: Some("ui.selection".into()),
+                    },
+                ],
+            },
+        )]);
+        let json = serde_json::to_string(&node).unwrap();
+        assert!(json.contains("\"type\":\"box\""), "{json}");
+        assert!(json.contains("\"border\":\"round\""), "{json}");
+        assert!(json.contains("\"type\":\"rich_text\""), "{json}");
+        let decoded: UiNode = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, node);
     }
 
     #[test]
