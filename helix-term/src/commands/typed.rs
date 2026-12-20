@@ -4564,11 +4564,64 @@ fn term_yank(_cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> 
     Ok(())
 }
 
-/// `:term [cmd...]` —— 在底部分屏打开核心原生终端（无需 terminal 插件）。
+const TERM_SIDE_FLAG: Flag = Flag {
+    name: "side",
+    doc: "split side: left, right, or bottom (default: bottom)",
+    completions: Some(&["left", "right", "bottom"]),
+    ..Flag::DEFAULT
+};
+
+const TERM_SIZE_FLAG: Flag = Flag {
+    name: "size",
+    doc: "split size in cells (default: 15)",
+    completions: Some(&[]),
+    ..Flag::DEFAULT
+};
+
+const TERM_AT_FLAG: Flag = Flag {
+    name: "at",
+    doc: "split target: root, active, or a numeric group id (default: active)",
+    completions: Some(&["root", "active"]),
+    ..Flag::DEFAULT
+};
+
+/// `:term [--side left|right|bottom] [--size N] [--at root|active|<group-id>] [cmd...]`
+/// —— 打开核心原生终端（无需 terminal 插件）；首个命令词之后的参数按原样作为 shell 命令行。
 fn terminal(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());
     }
+    let side = match args.get_flag(TERM_SIDE_FLAG.name) {
+        None => "bottom",
+        Some(side @ ("left" | "right" | "bottom")) => side,
+        Some(other) => bail!("term: --side must be left, right, or bottom (got '{other}')"),
+    };
+    let size = match args.get_flag(TERM_SIZE_FLAG.name) {
+        None => 15,
+        Some(raw) => {
+            let size = raw.parse::<u16>().map_err(|_| {
+                anyhow!(
+                    "term: --size must be an integer in 1..={} (got '{raw}')",
+                    u16::MAX
+                )
+            })?;
+            if size == 0 {
+                bail!("term: --size must be greater than 0 (got '0')");
+            }
+            size
+        }
+    };
+    let at = match args.get_flag(TERM_AT_FLAG.name) {
+        None => None,
+        Some("root") => Some("root"),
+        Some("active") => Some("active"),
+        Some(raw) => {
+            raw.parse::<u64>().map_err(|_| {
+                anyhow!("term: --at must be root, active, or a numeric group id (got '{raw}')")
+            })?;
+            Some(raw)
+        }
+    };
     let host_state = cx
         .js
         .as_deref()
@@ -4583,7 +4636,7 @@ fn terminal(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> any
     } else {
         explicit
     };
-    helix_js::open_terminal_in(&st, &cmd, "bottom", 15, None).map_err(|e| anyhow!("term: {e}"))?;
+    helix_js::open_terminal_in(&st, &cmd, side, size, at).map_err(|e| anyhow!("term: {e}"))?;
     let reqs = take_ui_requests_for(cx.js.as_deref());
     apply_ui_requests(cx.js.as_deref_mut(), reqs)?;
     Ok(())
@@ -6680,11 +6733,13 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "term",
         aliases: &[],
-        doc: "Open a native terminal in a bottom split (default shell: $SHELL).",
+        doc: "Open a native terminal. Flags: --side left/right/bottom (default: bottom), --size N (default: 15), --at root/active/<group-id>. Everything after the command word is passed to the shell. Default shell: $SHELL.",
         fun: terminal,
         completer: SHELL_COMPLETER,
         signature: Signature {
             positionals: (0, None),
+            raw_after: Some(1),
+            flags: &[TERM_SIDE_FLAG, TERM_SIZE_FLAG, TERM_AT_FLAG],
             ..Signature::DEFAULT
         },
     },

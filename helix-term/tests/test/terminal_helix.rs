@@ -64,8 +64,8 @@ async fn wait_for_terminal(app: &mut Application, present: bool) -> anyhow::Resu
     )
 }
 
-async fn open_term(app: &mut Application) -> anyhow::Result<()> {
-    pump(app, ":term cat<ret>").await?;
+async fn open_term_with(app: &mut Application, keys: &str) -> anyhow::Result<()> {
+    pump(app, keys).await?;
     wait_for_terminal(app, true).await?;
     // job 通道落地后焦点在终端，模式默认 Normal
     for _ in 0..100 {
@@ -84,6 +84,25 @@ async fn open_term(app: &mut Application) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn open_term(app: &mut Application) -> anyhow::Result<()> {
+    open_term_with(app, ":term cat<ret>").await
+}
+
+#[cfg(unix)]
+fn terminal_leaf_rect(app: &mut Application) -> helix_view::graphics::Rect {
+    let area = app.compositor.area();
+    render_rows(app, area);
+    let tid = app
+        .compositor
+        .layout_tree()
+        .find_leaf_id::<helix_term::ui::plugin_terminal::PluginTerminal>(|_| true)
+        .expect("终端叶子存在");
+    app.compositor
+        .layout_tree()
+        .leaf_rect(tid)
+        .expect("终端有几何")
+}
+
 /// `:term` 无需 terminal 插件即可打开核心终端叶子，默认 Normal 模式。
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -95,6 +114,180 @@ async fn terminal_helix_opens_in_normal_without_plugin() -> anyhow::Result<()> {
     open_term(&mut app).await?;
     assert_eq!(app.compositor.count_type(term_type()), 1);
     assert_eq!(app.compositor.pane_mode(), PaneMode::Normal);
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// `:term --side right --size 30` 在右侧打开，宽度接近指定字符格数。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_helix_term_side_right_size() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("term-right.txt");
+    std::fs::write(&file, "x\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    open_term_with(&mut app, ":term --side right --size 30 cat<ret>").await?;
+    let area = app.compositor.area();
+    let rect = terminal_leaf_rect(&mut app);
+    assert_eq!(
+        rect.x + rect.width,
+        area.x + area.width,
+        "right 终端应贴在右边缘（area={area:?}, rect={rect:?}）"
+    );
+    assert!(
+        (rect.width as i32 - 30).abs() <= 2,
+        "right 终端宽度应接近 --size 30（area={area:?}, rect={rect:?}）"
+    );
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// `:term --side left --size 25` 在左侧打开，贴左边缘且宽度接近指定字符格数。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_helix_term_side_left_size() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("term-left.txt");
+    std::fs::write(&file, "x\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    open_term_with(&mut app, ":term --side left --size 25 cat<ret>").await?;
+    let area = app.compositor.area();
+    let rect = terminal_leaf_rect(&mut app);
+    assert_eq!(
+        rect.x, area.x,
+        "left 终端应贴在左边缘（area={area:?}, rect={rect:?}）"
+    );
+    assert!(
+        (rect.width as i32 - 25).abs() <= 2,
+        "left 终端宽度应接近 --size 25（area={area:?}, rect={rect:?}）"
+    );
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// `:term --side bottom --size 8 --at root` 在整窗底边打开，横跨左右两个编辑叶子。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_helix_term_at_root_spans_full_width() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("term-root.txt");
+    std::fs::write(&file, "x\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, ":vsplit<ret>").await?;
+    wait_until(&mut app, "vsplit 产生两个编辑叶子", |app| {
+        app.compositor.layout_tree().leaf_ids().len() == 2
+    })
+    .await?;
+    open_term_with(&mut app, ":term --side bottom --size 8 --at root cat<ret>").await?;
+
+    let area = app.compositor.area();
+    render_rows(&mut app, area);
+    let (trect, min_x, max_x, max_bottom) = {
+        let tree = app.compositor.layout_tree();
+        let tid = tree
+            .find_leaf_id::<helix_term::ui::plugin_terminal::PluginTerminal>(|_| true)
+            .expect("终端叶子存在");
+        let trect = tree.leaf_rect(tid).expect("终端有几何");
+        let mut min_x = u16::MAX;
+        let mut max_x = 0;
+        let mut max_bottom = 0;
+        for id in tree.leaf_ids() {
+            let rect = tree.leaf_rect(id).expect("叶子有几何");
+            min_x = min_x.min(rect.x);
+            max_x = max_x.max(rect.x + rect.width);
+            max_bottom = max_bottom.max(rect.y + rect.height);
+        }
+        (trect, min_x, max_x, max_bottom)
+    };
+    assert_eq!(
+        (trect.x, trect.width),
+        (min_x, max_x - min_x),
+        "at:root 的终端必须横跨整个区域（area={area:?}, rect={trect:?}）"
+    );
+    assert_eq!(
+        trect.y + trect.height,
+        max_bottom,
+        "at:root bottom 终端应贴整窗底边（area={area:?}, rect={trect:?}）"
+    );
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// 非法 `--side`/`--size`/`--at` 给出清晰错误状态，不创建终端叶子也不 panic。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_helix_term_invalid_flags_error() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("term-invalid.txt");
+    std::fs::write(&file, "x\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+
+    let cases = [
+        (":term --side middle cat<ret>", "--side"),
+        (":term --size abc cat<ret>", "--size"),
+        (":term --size 0 cat<ret>", "--size"),
+        (":term --size 70000 cat<ret>", "--size"),
+        (":term --at nope cat<ret>", "--at"),
+    ];
+    for (keys, needle) in cases {
+        pump(&mut app, keys).await?;
+        let (status, severity) = app
+            .session
+            .editor
+            .get_status()
+            .expect("非法参数应设置错误状态");
+        assert_eq!(
+            *severity,
+            helix_core::diagnostic::Severity::Error,
+            "{keys} 应产生 Error 状态: {status:?}"
+        );
+        assert!(
+            status.contains(needle),
+            "{keys} 的错误应提及 {needle}: {status:?}"
+        );
+        assert_eq!(
+            app.compositor.count_type(term_type()),
+            0,
+            "{keys} 不应创建终端叶子"
+        );
+        assert_eq!(
+            app.compositor.layout_tree().leaf_ids(),
+            vec![0],
+            "{keys} 不应改变布局"
+        );
+    }
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// 第一个命令词之后的 `--side` 等按 shell 参数原样保留，不当作 `:term` 选项。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_helix_term_raw_args_after_command_not_parsed_as_flags() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("term-raw.txt");
+    std::fs::write(&file, "x\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    open_term_with(&mut app, ":term sh -c 'echo --side right'<ret>").await?;
+
+    let cmd = app
+        .compositor
+        .find::<helix_term::ui::plugin_terminal::PluginTerminal>()
+        .expect("terminal component")
+        .cmd()
+        .to_string();
+    assert_eq!(
+        cmd, "sh -c 'echo --side right'",
+        "命令首词之后的参数（含引号与 --side）应原样保留"
+    );
+    let area = app.compositor.area();
+    let rect = terminal_leaf_rect(&mut app);
+    assert_eq!(
+        (rect.x, rect.width),
+        (area.x, area.width),
+        "命令后的 --side right 不应影响 :term 的 side，默认 bottom 应横跨整宽"
+    );
+    assert!(rect.y > area.y, "默认 bottom 终端应在编辑器下方");
     let _ = app.close().await;
     Ok(())
 }

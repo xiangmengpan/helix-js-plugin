@@ -160,7 +160,7 @@
 | `:pipe`, `:\|` | Pipe each selection to the shell command. |
 | `:pipe-to` | Pipe each selection to the shell command, ignoring output. |
 | `:run-shell-command`, `:sh`, `:!` | Run a shell command |
-| `:term` | Open a native terminal in a bottom split (default shell: $SHELL). |
+| `:term` | Open a native terminal. Flags: --side left/right/bottom (default: bottom), --size N (default: 15), --at root/active/<group-id>. Everything after the command word is passed to the shell. Default shell: $SHELL. |
 | `:terminals`, `:term-list`, `:term-picker` | Pick an open terminal and focus it (Delete/C-x closes). |
 | `:term-scroll-up` | Scroll the active terminal scrollback up (default 1 line). |
 | `:term-scroll-down` | Scroll the active terminal scrollback down (default 1 line). |

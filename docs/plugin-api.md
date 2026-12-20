@@ -2883,7 +2883,13 @@ helix.term_show(term, true);         // 切回
 
 ##### 核心命令与 Helix 模态
 
-- 核心命令 `:term [cmd...]`：在底部分屏打开原生终端；无参数时使用 `$SHELL`（Unix，回退 `sh`）。
+- 核心命令 `:term [--side left|right|bottom] [--size N] [--at root|active|<group-id>] [cmd...]`：打开原生终端。
+  `--side` 默认 `bottom`，`--size` 默认 `15`（字符格数，最终比例夹在 10%~90%），`--at` 默认在当前窗口切（`active`）。
+  `--at root` 在整窗边缘切一刀（跨满整宽/整高），等价于旧 terminal 插件的 `hterm-root`（底边整宽）与 `vterm-root`（右侧整高）；
+  `--at <group-id>` 在指定布局组上切（数字组 id 来自 `layout.get`）。
+  选项只在第一个命令词之前解析；从命令首词开始的其余内容原样拼成 shell 命令行（不再解析 `--*`，引号也保留），例如
+  `:term --side right --size 30 bash -lc 'echo --side right'`、`:term --side bottom --size 8 --at root htop`。
+  无命令时使用 `$SHELL`（Unix，回退 `sh`）。
 - 终端选择器 `:terminals`（别名 `:term-list`、`:term-picker`，无默认键位）：列出当前布局树中的终端叶子、同 pane 终端 host 的子终端与面板内嵌终端；
   列包括终端（活动标记、`#view_id`、OSC 标题/命令）、状态（`running` / `exited N`）、owner（带 DAP 复用键的固定 terminal 槽位标为 `dap`；
   `detach` 清除复用键后终端继续运行，但 owner 不再标为 `dap`）与位置（`pane` / `panel`）。
@@ -2993,7 +2999,7 @@ helix.pane.minimize(g.id, true); // 整组折成底部一条横条，兄弟占�
   View，持久终端/面板隐藏），`X` 销毁非 buffer 内容（buffer 拒绝并提示 `:bc`）。
   核心不硬编码 `g`/`t`；filetree/terminal 插件通过 `helix.content.register_provider`
   声明默认键和 `space p` 菜单项，未加载时对应键不存在。
-- 核心命令 `:term [cmd...]` 打开终端；`C-w T` 在整窗底边开一个整宽终端。
+- 核心命令 `:term [--side left|right|bottom] [--size N] [--at root|active|<group-id>] [cmd...]` 打开终端（默认底部 15 格）；`C-w T` 在整窗底边开一个整宽终端（等价 `--side bottom --size 15 --at root`）。
 - 组 zoom：`helix.pane.zoom(组 id)` 把整组放大到全区（组内仍按原分割铺开），
   `pane.unzoom()` 还原；Pane 模式 `f` 在组 zoom 时同样是"再按一次取消"。
 - 面板也认 `at`：`helix.open_panel({ side:"bottom", rail:false, at:"root", render })`。
