@@ -1,8 +1,4 @@
 //! `:server doctor [name]` —— 自检：能不能跑、被谁引用、为什么没生效。
-//!
-//! 为什么需要它：`:server status` 只回答"装没装"。用户真正的疑问是
-//! **"我装了，为什么没生效？"** —— 绝大多数情况是"没有语言引用它"（配方装了、
-//! `language-servers` 里没写），而这个信息以前只能靠手翻 `languages.toml`。
 
 use super::*;
 
@@ -15,11 +11,8 @@ struct Check {
 
 /// 一个语言配置的"引用快照"：谁挂了哪些 server / formatter / debugger。
 struct Effective {
-    /// (语言名, language-servers 里的名字)
     lsp_refs: Vec<(String, String)>,
-    /// (语言名, formatter 命令的 basename)
     fmt_refs: Vec<(String, String)>,
-    /// (语言名, debugger 名)
     dap_refs: Vec<(String, String)>,
 }
 
@@ -50,12 +43,16 @@ fn effective(editor: &Editor) -> Effective {
 }
 
 pub(super) fn run(editor: &mut Editor, name: Option<&str>) -> anyhow::Result<()> {
-    let specs: Vec<registry::Spec> =
-        match name {
-            Some(n) => vec![registry::get(n)
-                .ok_or_else(|| anyhow!("unknown server '{n}'（见 :server list）"))?],
-            None => registry::all(),
-        };
+    let service = service(editor)?;
+    let snapshot = service.snapshot();
+    let effective_tools = service.effective();
+    let specs: Vec<helix_servers::manifest::ToolSpec> = match name {
+        Some(n) => vec![snapshot
+            .spec(n)
+            .cloned()
+            .ok_or_else(|| anyhow!("unknown server '{n}'（见 :server list）"))?],
+        None => snapshot.manifest.specs.clone(),
+    };
     if specs.is_empty() {
         editor.set_status("server registry is empty");
         return Ok(());
@@ -68,7 +65,8 @@ pub(super) fn run(editor: &mut Editor, name: Option<&str>) -> anyhow::Result<()>
     )];
     let mut problems = 0usize;
     for spec in &specs {
-        let checks = check_spec(spec, &eff);
+        let status = effective_tools.tool(&spec.name);
+        let checks = check_spec(spec, status, &eff);
         let bad = checks.iter().filter(|c| !c.ok).count();
         problems += bad;
         lines.push(String::new());
@@ -94,15 +92,14 @@ pub(super) fn run(editor: &mut Editor, name: Option<&str>) -> anyhow::Result<()>
         format!("// {problems} 项需要处理（✗ 标出的那几行）")
     });
 
-    // 复用同一个 buffer
     let text = lines.join("\n") + "\n";
     let reuse = editor
         .server_doctor_doc
         .filter(|id| editor.documents.contains_key(id));
     match reuse {
-        Some(id) => editor.switch(id, helm_view_action()),
+        Some(id) => editor.switch(id, helix_view::editor::Action::Replace),
         None => {
-            editor.new_file(helm_view_action());
+            editor.new_file(helix_view::editor::Action::Replace);
             let (_, doc) = helix_view::current!(editor);
             editor.server_doctor_doc = Some(doc.id());
         }
@@ -118,37 +115,34 @@ pub(super) fn run(editor: &mut Editor, name: Option<&str>) -> anyhow::Result<()>
     Ok(())
 }
 
-fn helm_view_action() -> helix_view::editor::Action {
-    helix_view::editor::Action::Replace
-}
-
-fn kind_name(k: registry::Kind) -> &'static str {
-    match k {
-        registry::Kind::Lsp => "lsp",
-        registry::Kind::Dap => "dap",
-        registry::Kind::Linter => "linter",
-        registry::Kind::Formatter => "formatter",
-    }
-}
-
-/// 报告头里显示的用户 `languages.toml` 路径（可能不存在）。
-///
-/// 注意：**判断"有没有被引用"用的是 `effective()`（已加载的语言配置）**，
-/// 它包含内置配置 + 用户配置 + server-manager 的运行时挂接；
-/// 只看用户文件会误报。
 fn read_langs_path() -> PathBuf {
     helix_loader::lang_config_file()
 }
 
-fn check_spec(spec: &registry::Spec, eff: &Effective) -> Vec<Check> {
+fn kind_name(k: helix_servers::manifest::Kind) -> &'static str {
+    helix_servers::manifest::Kind::as_str(k)
+}
+
+fn check_spec(
+    spec: &helix_servers::manifest::ToolSpec,
+    status: Option<&helix_servers::resolve::ToolStatus>,
+    eff: &Effective,
+) -> Vec<Check> {
+    use helix_servers::manifest::Kind;
+    use helix_servers::resolve::{Availability, BlockReason};
     let mut out = Vec::new();
-    // ① 可用性
-    let (bin, avail) = match server_manager::availability(&spec.name) {
-        server_manager::Availability::Managed => {
-            (Some(spec.bin_path()), "受管（server-manager 装的）")
+    let (bin, avail) = match status.map(|s| &s.availability) {
+        Some(Availability::Managed { path, .. }) => (Some(path.clone()), "受管（server-manager 装的）"),
+        Some(Availability::Local { path, .. }) => (Some(path.clone()), "本机已有（PATH 里）"),
+        Some(Availability::Blocked { reason }) => {
+            let why = match reason {
+                BlockReason::Unverified => "未校验（缺 sha256）",
+                BlockReason::MissingRequires => "缺工具链",
+                BlockReason::NoSource => "配方未配置下载源",
+            };
+            (None, why)
         }
-        server_manager::Availability::Local(p) => (Some(p), "本机已有（PATH 里）"),
-        server_manager::Availability::Missing => (None, "未安装"),
+        _ => (None, "未安装"),
     };
     out.push(Check {
         ok: bin.is_some(),
@@ -165,11 +159,10 @@ fn check_spec(spec: &registry::Spec, eff: &Effective) -> Vec<Check> {
             ),
         },
     });
-    // ② 能不能执行（**不**以 `--version` 为判据：lldb-dap 这类服务器会一直等 stdin）
     if let Some(p) = &bin {
         let exec = is_executable(p);
         let v = if exec {
-            server_manager::detect_version(p)
+            helix_servers::paths::probe_version(p)
         } else {
             None
         };
@@ -185,14 +178,10 @@ fn check_spec(spec: &registry::Spec, eff: &Effective) -> Vec<Check> {
             },
         });
     }
-    // ②b 安装所需工具链（mason 的 prerequisite）：缺了根本装不了
     if !spec.requires.is_empty() {
-        let missing: Vec<&str> = spec
-            .requires
-            .iter()
-            .map(String::as_str)
-            .filter(|t| helix_stdx::env::which(t).is_err())
-            .collect();
+        let missing: Vec<&str> = status
+            .map(|s| s.missing_requires.iter().map(String::as_str).collect())
+            .unwrap_or_default();
         out.push(Check {
             ok: missing.is_empty(),
             what: "工具链".into(),
@@ -211,9 +200,8 @@ fn check_spec(spec: &registry::Spec, eff: &Effective) -> Vec<Check> {
             },
         });
     }
-    // ③ 有没有被配置引用（这才是"装了不生效"的头号原因）
     match spec.kind {
-        registry::Kind::Lsp => {
+        Kind::Lsp => {
             let langs: Vec<&str> = eff
                 .lsp_refs
                 .iter()
@@ -227,12 +215,11 @@ fn check_spec(spec: &registry::Spec, eff: &Effective) -> Vec<Check> {
                 detail: if referenced {
                     format!("{} 的 language-servers 里挂了它", langs.join(", "))
                 } else {
-                    "没有任何语言的 language-servers 指向它 ⇒ 打开文件也不会启动它（:server unmanage 可停用自动挂接）"
-                        .to_string()
+                    "没有任何语言的 language-servers 指向它 ⇒ 打开文件也不会启动它（:server unmanage 可停用自动挂接）".to_string()
                 },
             });
         }
-        registry::Kind::Dap => {
+        Kind::Dap => {
             let langs: Vec<&str> = eff
                 .dap_refs
                 .iter()
@@ -250,7 +237,7 @@ fn check_spec(spec: &registry::Spec, eff: &Effective) -> Vec<Check> {
                 },
             });
         }
-        registry::Kind::Formatter => {
+        Kind::Formatter => {
             let langs: Vec<&str> = eff
                 .fmt_refs
                 .iter()
@@ -264,23 +251,19 @@ fn check_spec(spec: &registry::Spec, eff: &Effective) -> Vec<Check> {
                 detail: if referenced {
                     format!("{} 的 formatter 指向它", langs.join(", "))
                 } else {
-                    "没有语言的 formatter 指向它 ⇒ `:format` 不会用它（装完会自动写，若仍缺失看 :server status 的 conflicts）".into()
+                    "没有语言的 formatter 指向它 ⇒ `:format` 不会用它".into()
                 },
             });
         }
-        registry::Kind::Linter => {
-            // linter 不是"没接线"，而是核心没有 lint 通道 —— 说清楚，别让人等
-            out.push(Check {
-                ok: false,
-                what: "接线方式".into(),
-                detail: "核心没有\"跑外部 linter → 诊断\"的通道；请用它的 LSP 模式（多数 linter 都支持，如 ruff/biome/deno）接到 language-servers".into(),
-            });
-        }
+        Kind::Linter => out.push(Check {
+            ok: false,
+            what: "接线方式".into(),
+            detail: "请检查 :lint 的 linter 白名单与安装状态".into(),
+        }),
     }
     out
 }
 
-/// 文件存在且有执行位（Unix）；其它平台只看存在。
 fn is_executable(p: &std::path::Path) -> bool {
     match std::fs::metadata(p) {
         Ok(m) => {
