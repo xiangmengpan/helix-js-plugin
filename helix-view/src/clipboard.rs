@@ -143,7 +143,10 @@ mod external {
                     .is_some()
             }
 
-            if binary_exists("termux-clipboard-set") && binary_exists("termux-clipboard-get") {
+            if env_var_is_set("TERMUX_VERSION")
+                && binary_exists("termux-clipboard-set")
+                && binary_exists("termux-clipboard-get")
+            {
                 Self::Termux
             } else if env_var_is_set("TMUX") && binary_exists("tmux") {
                 Self::Tmux

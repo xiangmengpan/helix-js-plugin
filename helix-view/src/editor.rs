@@ -1314,6 +1314,17 @@ impl Default for WordCompletion {
 
 impl Default for Config {
     fn default() -> Self {
+        // Clipboard detection probes PATH; serde's `#[serde(default)]` on this struct
+        // calls Default again for every parse, so cache the constructed value instead
+        // of rescanning PATH each time.
+        static DEFAULT: std::sync::LazyLock<Config> =
+            std::sync::LazyLock::new(Config::default_uncached);
+        DEFAULT.clone()
+    }
+}
+
+impl Config {
+    fn default_uncached() -> Self {
         Self {
             scrolloff: 5,
             scroll_lines: 3,
@@ -1356,7 +1367,9 @@ impl Default for Config {
             undercurl: false,
             search: SearchConfig::default(),
             lsp: LspConfig::default(),
-            terminal: get_terminal_provider(),
+            // 外部终端探测要扫 PATH（WSL 下 /mnt/c 目录很慢），只在 DAP
+            // externalTerminal 真正需要时由使用方调用 `get_terminal_provider()`。
+            terminal: None,
             rulers: Vec::new(),
             whitespace: WhitespaceConfig::default(),
             bufferline: BufferLine::default(),

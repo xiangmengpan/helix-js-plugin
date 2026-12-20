@@ -16,9 +16,10 @@ use helix_core::syntax::config::{
     LanguageServerConfiguration, LanguageServerFeatures,
 };
 
+use super::install::availability_of;
 use super::recipes::{abs_bin, apply_merged_server_config, is_ignored, settings, PreferMap};
 use super::registry::{self, Kind};
-use super::{availability, Availability};
+use super::Availability;
 
 /// 挂接来源（用于展示与 debug，不参与 `apply()` 的决策）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,10 +112,20 @@ pub(crate) fn desired() -> Vec<Attachment> {
         if spec.kind == Kind::Linter || is_ignored(&spec.name) {
             continue;
         }
-        let (command, source) = match availability(&spec.name) {
-            Availability::Managed => (abs_bin(&spec.bin_path()), Source::Managed),
-            Availability::Local(path) if attach_local => (abs_bin(&path), Source::Local),
-            _ => continue,
+        let (command, source) = if attach_local {
+            match availability_of(&spec) {
+                Availability::Managed => (abs_bin(&spec.bin_path()), Source::Managed),
+                Availability::Local(path) => (abs_bin(&path), Source::Local),
+                Availability::Missing => continue,
+            }
+        } else {
+            // 默认不挂接 PATH 里的本地工具；此时只需看受管安装，别为每个配方
+            // 去 read_dir 整条 PATH（WSL 上含 /mnt/c 时会阻塞上百毫秒）。
+            let managed = spec.bin_path();
+            if !managed.exists() {
+                continue;
+            }
+            (abs_bin(&managed), Source::Managed)
         };
         for language in &spec.languages {
             candidates.push(Attachment {

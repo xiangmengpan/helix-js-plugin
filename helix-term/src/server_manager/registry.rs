@@ -203,8 +203,14 @@ impl Spec {
 ///
 /// 方案 C：不再读取 `config_dir/runtime/server-manager-builtin.toml` 整文件覆盖；
 /// 单条覆盖走用户 recipes 文件，避免出现第二个隐藏来源。
+///
+/// 内置配方来自编译期常量、进程生命周期内不会变：解析一次缓存，避免每次
+/// `registry::get` / `desired` 都重新解析数百 KB TOML（启动时会造成数百毫秒停顿）。
 pub(crate) fn curated_specs() -> Vec<Spec> {
-    parse_builtin_recipes(BUILTIN_RECIPES_TOML).expect("内置配方 TOML 解析失败")
+    static CURATED: once_cell::sync::Lazy<Vec<Spec>> = once_cell::sync::Lazy::new(|| {
+        parse_builtin_recipes(BUILTIN_RECIPES_TOML).expect("内置配方 TOML 解析失败")
+    });
+    CURATED.clone()
 }
 
 /// 运行时注册表：curated + 编译期 Mason 快照（只补空缺/占位）。
@@ -212,22 +218,30 @@ pub(crate) fn curated_specs() -> Vec<Spec> {
 /// 快照由 `:server registry update` 的同一转换器生成，见
 /// `runtime/server-manager-mason.toml`；用户数据目录的更新层仍在其后覆盖。
 pub(crate) fn builtin_specs() -> Vec<Spec> {
-    let mut specs = curated_specs();
-    let snapshot = match parse_builtin_recipes(MASON_SNAPSHOT_TOML) {
-        Ok(snapshot) => snapshot,
-        Err(err) => {
-            log::warn!("Mason 快照解析失败，忽略: {err}");
-            return specs;
+    builtin_specs_ref().to_vec()
+}
+
+fn builtin_specs_ref() -> &'static [Spec] {
+    static BUILTIN: once_cell::sync::Lazy<Vec<Spec>> = once_cell::sync::Lazy::new(|| {
+        let mut specs =
+            parse_builtin_recipes(BUILTIN_RECIPES_TOML).expect("内置配方 TOML 解析失败");
+        let snapshot = match parse_builtin_recipes(MASON_SNAPSHOT_TOML) {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
+                log::warn!("Mason 快照解析失败，忽略: {err}");
+                return specs;
+            }
+        };
+        for spec in snapshot {
+            match specs.iter().position(|curated| curated.name == spec.name) {
+                Some(index) if !specs[index].is_installable() => specs[index] = spec,
+                Some(_) => {}
+                None => specs.push(spec),
+            }
         }
-    };
-    for spec in snapshot {
-        match specs.iter().position(|curated| curated.name == spec.name) {
-            Some(index) if !specs[index].is_installable() => specs[index] = spec,
-            Some(_) => {}
-            None => specs.push(spec),
-        }
-    }
-    specs
+        specs
+    });
+    &BUILTIN
 }
 
 /// 内置配方嵌入副本
@@ -314,7 +328,16 @@ pub fn all() -> Vec<Spec> {
 }
 
 pub fn get(name: &str) -> Option<Spec> {
-    all().into_iter().find(|s| s.name == name)
+    if let Some(ext) = ext_specs() {
+        if let Some(spec) = ext.into_iter().find(|spec| spec.name == name) {
+            return Some(spec);
+        }
+    }
+    // 内置列表只解析一次；这里只克隆命中的那一条，不克隆整张表。
+    builtin_specs_ref()
+        .iter()
+        .find(|spec| spec.name == name)
+        .cloned()
 }
 
 /// 解析 `[server-manager.registry.<name>]` 配方表(v1:archive 类)。

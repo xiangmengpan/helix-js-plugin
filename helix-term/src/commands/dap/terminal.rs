@@ -39,7 +39,14 @@ pub fn fallback_run_in_terminal(
         .into_iter()
         .collect();
     let want_external = request.console.as_deref() == Some("externalTerminal");
-    let terminal = editor.config().terminal.clone();
+    let configured_terminal = editor.config().terminal.clone();
+    let terminal = if want_external {
+        configured_terminal
+            .clone()
+            .or_else(helix_view::editor::get_terminal_provider)
+    } else {
+        configured_terminal
+    };
 
     // 显式要求 externalTerminal 且配置了外部终端时直接走外部；其余优先内置终端。
     let prefer_external = want_external && terminal.is_some();
@@ -88,7 +95,7 @@ pub fn fallback_run_in_terminal(
         }
     }
 
-    if let Some(config) = terminal {
+    if let Some(config) = terminal.or_else(helix_view::editor::get_terminal_provider) {
         let (reply, error) = match std::process::Command::new(&config.command)
             .args(&config.args)
             .args(&args)

@@ -738,8 +738,12 @@ impl Config {
                 _ => {}
             }
         }
-        let defaults = serde_json::to_value(helix_view::editor::Config::default())
-            .unwrap_or(serde_json::Value::Null);
+        // 默认值表与设置无关、构造却很贵（会做终端/剪贴板探测）：进程内只算一次。
+        static DEFAULTS: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+            serde_json::to_value(helix_view::editor::Config::default())
+                .unwrap_or(serde_json::Value::Null)
+        });
+        let defaults = (*DEFAULTS).clone();
         let current = self.as_json();
         let mut out = serde_json::Map::new();
         walk(&defaults, current.get("editor"), "editor", &mut out);

@@ -11,36 +11,33 @@ use super::install::managed_root;
 use super::registry;
 use anyhow::{anyhow, Result};
 
-/// 从磁盘 config.toml 取 [server-manager] 段(与 plugin manifest 同哲学:磁盘为源)。
-/// SM_SERVER_CONFIG 可覆写读取路径(与 SM_MANAGED_DIR/SM_LANGS_TOML 同哲学:
-/// 集成测试用 env 指向临时 config,生产不设该 env 零影响)。
-pub fn disk_server_manager_table() -> Option<toml::Table> {
-    let text = std::fs::read_to_string(
-        std::env::var("SM_SERVER_CONFIG")
-            .ok()
-            .map(PathBuf::from)
-            .or_else(helix_loader::config_file_opt)?,
-    )
-    .ok()?;
-    let v: toml::Value = toml::from_str(&text).ok()?;
+fn server_manager_table_from_text(text: &str) -> Option<toml::Table> {
+    let v: toml::Value = toml::from_str(text).ok()?;
     v.get("server-manager")
         .and_then(toml::Value::as_table)
         .cloned()
+}
+
+fn server_config_path() -> Option<PathBuf> {
+    std::env::var("SM_SERVER_CONFIG")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(helix_loader::config_file_opt)
+}
+
+fn server_recipes_path() -> PathBuf {
+    std::env::var("SM_SERVER_RECIPES")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| helix_loader::config_dir().join("server-manager-recipes.toml"))
 }
 
 /// 独立配方文件(与代码解耦的数据;config_dir/server-manager-recipes.toml,
 /// 测试/演示可经 SM_SERVER_RECIPES 覆写)。结构同 config.toml 的
 /// `[server-manager.registry.<name>]`(文件顶层即 [server-manager])。
 pub fn recipes_file_table() -> Option<toml::Table> {
-    let path = std::env::var("SM_SERVER_RECIPES")
-        .ok()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| helix_loader::config_dir().join("server-manager-recipes.toml"));
-    let text = std::fs::read_to_string(path).ok()?;
-    let v: toml::Value = toml::from_str(&text).ok()?;
-    v.get("server-manager")
-        .and_then(toml::Value::as_table)
-        .cloned()
+    let text = std::fs::read_to_string(server_recipes_path()).ok()?;
+    server_manager_table_from_text(&text)
 }
 
 /// 解析一个 registry 表(表名 → 配方表)为 (name, Spec) 列表
@@ -120,16 +117,6 @@ pub(crate) fn mason_registry_file() -> PathBuf {
     helix_loader::data_dir().join("server-manager-mason.toml")
 }
 
-/// 读生成文件的 `[server-manager]` 表；没有/坏文件 ⇒ None。
-fn mason_registry_table() -> Option<toml::Table> {
-    let text = std::fs::read_to_string(mason_registry_file()).ok()?;
-    let value: toml::Value = toml::from_str(&text).ok()?;
-    value
-        .get("server-manager")
-        .and_then(toml::Value::as_table)
-        .cloned()
-}
-
 fn merge_server_manager_table(base: &mut Option<toml::Table>, over: Option<&toml::Table>) {
     let Some(over) = over else {
         return;
@@ -170,10 +157,61 @@ fn merge_server_manager_table(base: &mut Option<toml::Table>, over: Option<&toml
 /// - `mirror` / `attach-local`：recipes 优先；
 /// - `registry.*`：后源同名覆盖；
 /// - 全都没有 ⇒ `None`（内置配方仍然可用）。
+///
+/// 合并结果按“输入路径 + 文件内容”缓存：启动时 `desired()`/`settings()`/
+/// `apply_merged_server_config()` 会多次读取同一份配方，重复解析 TOML 是启动瓶颈。
+/// 文件内容变化（或 `SM_*` 路径变化）时缓存键变化并重新解析。
 pub(crate) fn merged_server_manager_table() -> Option<toml::Table> {
-    let mut out = mason_registry_table();
-    merge_server_manager_table(&mut out, disk_server_manager_table().as_ref());
-    merge_server_manager_table(&mut out, recipes_file_table().as_ref());
+    use std::hash::{Hash, Hasher};
+    use std::sync::{Mutex, OnceLock};
+
+    let mason_path = mason_registry_file();
+    let config_path = server_config_path();
+    let recipes_path = server_recipes_path();
+    let mason_text = std::fs::read_to_string(&mason_path).ok();
+    let config_text = config_path
+        .as_ref()
+        .and_then(|path| std::fs::read_to_string(path).ok());
+    let recipes_text = std::fs::read_to_string(&recipes_path).ok();
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    mason_path.hash(&mut hasher);
+    mason_text.hash(&mut hasher);
+    config_path.hash(&mut hasher);
+    config_text.hash(&mut hasher);
+    recipes_path.hash(&mut hasher);
+    recipes_text.hash(&mut hasher);
+    let key = hasher.finish();
+
+    static CACHE: OnceLock<Mutex<Option<(u64, Option<toml::Table>)>>> = OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_key, table)) = cache.as_ref() {
+        if *cached_key == key {
+            return table.clone();
+        }
+    }
+
+    let mut out = mason_text
+        .as_deref()
+        .and_then(server_manager_table_from_text);
+    merge_server_manager_table(
+        &mut out,
+        config_text
+            .as_deref()
+            .and_then(server_manager_table_from_text)
+            .as_ref(),
+    );
+    merge_server_manager_table(
+        &mut out,
+        recipes_text
+            .as_deref()
+            .and_then(server_manager_table_from_text)
+            .as_ref(),
+    );
+    *cache = Some((key, out.clone()));
     out
 }
 

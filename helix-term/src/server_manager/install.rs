@@ -48,6 +48,11 @@ pub fn availability(name: &str) -> Availability {
     let Some(spec) = registry::get(name) else {
         return Availability::Missing;
     };
+    availability_of(&spec)
+}
+
+/// 同 [`availability`]，但直接用已经拿到的配方，避免每个配方都重新查一次注册表。
+pub(crate) fn availability_of(spec: &registry::Spec) -> Availability {
     let managed = spec.bin_path();
     if managed.exists() {
         return Availability::Managed;
