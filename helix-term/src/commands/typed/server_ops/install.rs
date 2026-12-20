@@ -53,16 +53,19 @@ pub(super) fn run(
         allow_project_changes: false,
     };
     let plan = service.plan_install(name, arg2, opts)?;
-    let applied = service.apply(&plan, opts, |_, _| {})?;
     let path = service
         .env()
         .managed_root
         .join("bin")
         .join(&spec.bin_name);
-    editor.set_status(format!(
-        "{} -> {}",
-        applied.message,
-        path.display()
-    ));
+    editor.set_status(format!("installing '{name}' ..."));
+    let path_str = path.display().to_string();
+    apply_plans_async(editor, service, vec![plan], opts, move |results| {
+        match results.into_iter().next() {
+            Some((_, Ok(applied))) => (true, format!("{} -> {}", applied.message, path_str)),
+            Some((_, Err(e))) => (false, format!("server install: {e}")),
+            None => (false, "server install: 无计划".to_string()),
+        }
+    });
     Ok(())
 }

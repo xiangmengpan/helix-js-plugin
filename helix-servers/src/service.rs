@@ -43,52 +43,9 @@ struct Shared {
     revision: u64,
 }
 
-enum PlanRequest {
-    Install {
-        name: String,
-        version: Option<String>,
-        opts: ApplyOptions,
-    },
-    Update {
-        name: String,
-        version: Option<String>,
-        opts: ApplyOptions,
-    },
-    Remove {
-        name: String,
-    },
-}
-
-impl Clone for PlanRequest {
-    fn clone(&self) -> Self {
-        match self {
-            PlanRequest::Install {
-                name,
-                version,
-                opts,
-            } => PlanRequest::Install {
-                name: name.clone(),
-                version: version.clone(),
-                opts: *opts,
-            },
-            PlanRequest::Update {
-                name,
-                version,
-                opts,
-            } => PlanRequest::Update {
-                name: name.clone(),
-                version: version.clone(),
-                opts: *opts,
-            },
-            PlanRequest::Remove { name } => PlanRequest::Remove { name: name.clone() },
-        }
-    }
-}
-
 type ProgressFn = Box<dyn FnMut(u64, Option<u64>) + Send>;
 
 enum Command {
-    Plan(PlanRequest, Sender<Result<Plan>>),
     Apply(Plan, ApplyOptions, ProgressFn, Sender<Result<Applied>>),
     Reload(Sender<Result<u64>>),
     SetIgnored {
@@ -165,17 +122,19 @@ impl ServerService {
         resolve(&state, &env)
     }
 
+    fn state_and_env(&self) -> (Arc<StateSnapshot>, Arc<EnvSnapshot>) {
+        let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        (guard.state.clone(), guard.env.clone())
+    }
+
     pub fn plan_install(
         &self,
         name: &str,
         version: Option<&str>,
         opts: ApplyOptions,
     ) -> Result<Plan> {
-        self.request_plan(PlanRequest::Install {
-            name: name.to_string(),
-            version: version.map(str::to_string),
-            opts,
-        })
+        let (state, env) = self.state_and_env();
+        plan::plan_install(&state, &env, name, version, &opts)
     }
 
     pub fn plan_update(
@@ -184,17 +143,13 @@ impl ServerService {
         version: Option<&str>,
         opts: ApplyOptions,
     ) -> Result<Plan> {
-        self.request_plan(PlanRequest::Update {
-            name: name.to_string(),
-            version: version.map(str::to_string),
-            opts,
-        })
+        let (state, env) = self.state_and_env();
+        plan::plan_update(&state, &env, name, version, &opts)
     }
 
     pub fn plan_remove(&self, name: &str) -> Result<Plan> {
-        self.request_plan(PlanRequest::Remove {
-            name: name.to_string(),
-        })
+        let (state, env) = self.state_and_env();
+        plan::plan_remove(&state, &env, name)
     }
 
     pub fn apply(
@@ -230,14 +185,6 @@ impl ServerService {
             ignored,
             reply: reply_tx,
         })?;
-        reply_rx
-            .recv()
-            .map_err(|_| anyhow!("server service actor 已退出"))?
-    }
-
-    fn request_plan(&self, request: PlanRequest) -> Result<Plan> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.send(Command::Plan(request, reply_tx))?;
         reply_rx
             .recv()
             .map_err(|_| anyhow!("server service actor 已退出"))?
@@ -330,28 +277,6 @@ fn actor_loop(config: ServiceConfig, shared: Arc<Mutex<Shared>>, rx: Receiver<Co
     while let Ok(command) = rx.recv() {
         match command {
             Command::Shutdown => break,
-            Command::Plan(request, reply) => {
-                let result = (|| {
-                    let (state, env) = {
-                        let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-                        (guard.state.clone(), guard.env.clone())
-                    };
-                    match &request {
-                        PlanRequest::Install {
-                            name,
-                            version,
-                            opts,
-                        } => plan::plan_install(&state, &env, name, version.as_deref(), opts),
-                        PlanRequest::Update {
-                            name,
-                            version,
-                            opts,
-                        } => plan::plan_update(&state, &env, name, version.as_deref(), opts),
-                        PlanRequest::Remove { name } => plan::plan_remove(&state, &env, name),
-                    }
-                })();
-                let _ = reply.send(result);
-            }
             Command::Apply(plan, opts, mut progress, reply) => {
                 #[cfg(test)]
                 if config.apply_delay_ms > 0 {

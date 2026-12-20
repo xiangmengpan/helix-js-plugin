@@ -33,6 +33,61 @@ pub(super) fn service(
         .ok_or_else(|| anyhow!("server service 不可用"))
 }
 
+/// 在后台线程顺序执行计划，完成后经 job 队列回主线程更新状态/错误。
+pub(super) fn apply_plans_async(
+    editor: &mut Editor,
+    service: std::sync::Arc<crate::server_service::ServerService>,
+    plans: Vec<helix_servers::plan::Plan>,
+    opts: helix_servers::plan::ApplyOptions,
+    on_done: impl FnOnce(
+            Vec<(String, Result<helix_servers::executor::Applied, String>)>,
+        ) -> (bool, String)
+        + Send
+        + 'static,
+) {
+    match tokio::runtime::Handle::try_current().ok() {
+        Some(handle) => {
+            std::thread::spawn(move || {
+                let mut results = Vec::new();
+                for plan in plans {
+                    let name = plan.name.clone();
+                    let r = service
+                        .apply(&plan, opts, |_, _| {})
+                        .map_err(|e| format!("{e:#}"));
+                    results.push((name, r));
+                }
+                let (ok, msg) = on_done(results);
+                handle.spawn(async move {
+                    let _ = crate::job::dispatch(move |editor, _compositor, _js| {
+                        if ok {
+                            editor.set_status(msg);
+                        } else {
+                            editor.set_error(msg);
+                        }
+                    })
+                    .await;
+                });
+            });
+        }
+        None => {
+            let mut results = Vec::new();
+            for plan in plans {
+                let name = plan.name.clone();
+                let r = service
+                    .apply(&plan, opts, |_, _| {})
+                    .map_err(|e| format!("{e:#}"));
+                results.push((name, r));
+            }
+            let (ok, msg) = on_done(results);
+            if ok {
+                editor.set_status(msg);
+            } else {
+                editor.set_error(msg);
+            }
+        }
+    }
+}
+
 /// server 操作核心(`:server` 命令与 JS API `helix.server.<op>` 共用)。
 pub(crate) fn server_op(
     editor: &mut Editor,

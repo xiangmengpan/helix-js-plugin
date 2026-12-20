@@ -45,24 +45,44 @@ pub(super) fn run(editor: &mut Editor, arg: Option<&str>) -> anyhow::Result<()> 
         allow_unverified: snapshot.manifest.settings.allow_unverified,
         allow_project_changes: false,
     };
-    let (mut updated, mut failed) = (0u32, Vec::new());
+    let mut plans = Vec::new();
+    let mut pre_failed: Vec<String> = Vec::new();
     for name in targets {
-        let result = service
-            .plan_update(&name, None, opts)
-            .and_then(|plan| service.apply(&plan, opts, |_, _| {}));
-        match result {
-            Ok(_) => updated += 1,
-            Err(e) => failed.push(format!("{name}: {e:#}")),
+        match service.plan_update(&name, None, opts) {
+            Ok(plan) => plans.push(plan),
+            Err(e) => pre_failed.push(format!("{name}: {e:#}")),
         }
     }
-    if failed.is_empty() {
-        editor.set_status(format!("updated {updated} server(s)"));
-    } else {
+    if plans.is_empty() {
         editor.set_error(format!(
-            "server update: updated {updated}, failed {} ({})",
-            failed.len(),
-            failed.join(" | ")
+            "server update: updated 0, failed {} ({})",
+            pre_failed.len(),
+            pre_failed.join(" | ")
         ));
+        return Ok(());
     }
+    editor.set_status(format!("updating {} server(s) ...", plans.len()));
+    apply_plans_async(editor, service, plans, opts, move |results| {
+        let mut updated = 0u32;
+        let mut failed = pre_failed;
+        for (name, result) in results {
+            match result {
+                Ok(_) => updated += 1,
+                Err(e) => failed.push(format!("{name}: {e}")),
+            }
+        }
+        if failed.is_empty() {
+            (true, format!("updated {updated} server(s)"))
+        } else {
+            (
+                false,
+                format!(
+                    "server update: updated {updated}, failed {} ({})",
+                    failed.len(),
+                    failed.join(" | ")
+                ),
+            )
+        }
+    });
     Ok(())
 }

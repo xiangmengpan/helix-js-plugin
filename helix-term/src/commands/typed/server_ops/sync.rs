@@ -144,15 +144,46 @@ pub(super) fn run(
         return Ok(());
     }
 
-    for plan in &plans {
-        match service.apply(plan, opts, |_, _| {}) {
-            Ok(applied) => report.push(format!("✓ {}", applied.message)),
-            Err(e) => report.push(format!("✗ {}: {e:#}", plan.name)),
+    match tokio::runtime::Handle::try_current().ok() {
+        Some(handle) => {
+            editor.set_status(format!("{head}: 执行中…"));
+            let head_owned = head.to_string();
+            let service2 = std::sync::Arc::clone(&service);
+            let plans2 = plans.clone();
+            let mut report2 = report.clone();
+            std::thread::spawn(move || {
+                for plan in &plans2 {
+                    match service2.apply(plan, opts, |_, _| {}) {
+                        Ok(applied) => report2.push(format!("✓ {}", applied.message)),
+                        Err(e) => report2.push(format!("✗ {}: {e:#}", plan.name)),
+                    }
+                }
+                report2.push("✓ 运行时挂接已刷新".to_string());
+                let status = format!(
+                    "{head_owned}: 完成（{} 项，详见 buffer）",
+                    report2.len()
+                );
+                handle.spawn(async move {
+                    let _ = crate::job::dispatch(move |editor, _compositor, _js| {
+                        let _ = show(editor, &head_owned, &report2, false);
+                        editor.set_status(status);
+                    })
+                    .await;
+                });
+            });
+        }
+        None => {
+            for plan in &plans {
+                match service.apply(plan, opts, |_, _| {}) {
+                    Ok(applied) => report.push(format!("✓ {}", applied.message)),
+                    Err(e) => report.push(format!("✗ {}: {e:#}", plan.name)),
+                }
+            }
+            report.push("✓ 运行时挂接已刷新".to_string());
+            editor.set_status(format!("{head}: 完成（{} 项，详见 buffer）", report.len()));
+            show(editor, head, &report, false)?;
         }
     }
-    report.push("✓ 运行时挂接已刷新".to_string());
-    editor.set_status(format!("{head}: 完成（{} 项，详见 buffer）", report.len()));
-    show(editor, head, &report, false)?;
     Ok(())
 }
 
