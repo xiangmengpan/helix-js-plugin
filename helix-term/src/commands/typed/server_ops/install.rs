@@ -1,4 +1,4 @@
-//! `:server install` 分支(从 `server_op` 拆出)。
+//! `:server install` 分支：经 `ServerService` 计划并原子应用。
 
 use super::*;
 
@@ -10,49 +10,59 @@ pub(super) fn run(
     let Some(name) = arg else {
         return Err(anyhow!("usage: server install <name> [version]"));
     };
-    let spec =
-        registry::get(name).ok_or_else(|| anyhow!("unknown server '{name}'(见 server list)"))?;
-    match server_manager::availability(name) {
-        Availability::Managed => {
-            let v = spec
-                .version_detected()
-                .map(|s| format!(" v{s}"))
-                .unwrap_or_default();
-            return Err(anyhow!(
-                "server '{name}' 已安装({v});升级用 server update {name}"
-            ));
+    let service = service(editor)?;
+    let snapshot = service.snapshot();
+    let effective = service.effective();
+    let Some(spec) = snapshot.spec(name).cloned() else {
+        return Err(anyhow!("unknown server '{name}'(见 server list)"));
+    };
+    let tool = effective.tool(name);
+    if let Some(t) = tool {
+        match &t.availability {
+            helix_servers::resolve::Availability::Managed { version, .. } => {
+                let v = version
+                    .as_deref()
+                    .map(|s| format!(" v{s}"))
+                    .unwrap_or_default();
+                return Err(anyhow!(
+                    "server '{name}' 已安装({v});升级用 server update {name}"
+                ));
+            }
+            helix_servers::resolve::Availability::Local { path, version } => {
+                let v = version
+                    .as_deref()
+                    .map(|s| format!(" v{s}"))
+                    .unwrap_or_default();
+                editor.set_status(format!(
+                    "server '{name}' 本地已可用({}){},无需安装;卸载本地工具不受 server manager 管",
+                    path.display(),
+                    v
+                ));
+                return Ok(());
+            }
+            _ => {}
         }
-        Availability::Local(p) => {
-            // 本地已可用:直接使用,不下载安装
-            editor.set_status(format!(
-                "server '{name}' 本地已可用({}){},无需安装;卸载本地工具不受 server manager 管",
-                p.display(),
-                ver_path(&p)
-            ));
-            return Ok(());
-        }
-        Availability::Missing => {}
     }
     if !spec.is_installable() {
         return Err(anyhow!(
             "server '{name}': 下载源未配置;内置配方待录,或配 [server-manager.registry.{name}] url/version"
         ));
     }
-    let version = resolve_version(&spec, arg2)?;
-    // 写互斥(整 op 含 rewrite):与后台 worker / :server 其它写流不交错
-    let _op = server_manager::op_lock();
-    // 跨进程：另一个 hx 正在写同一棵 managed 目录 ⇒ 直接失败（不带病继续写）
-    let _flock = server_manager::file_lock()?;
-    // 失败信息以前只在状态栏闪一下（下一次按键就没了）⇒ 落一份，供 status/doctor 显示
-    if let Err(e) = server_manager::install(name, &version) {
-        server_manager::record_error(name, &format!("{e:#}"));
-        return Err(e);
-    }
-    server_manager::clear_error(name);
-    server_manager::attach::mark_dirty();
+    let opts = helix_servers::plan::ApplyOptions {
+        allow_unverified: snapshot.manifest.settings.allow_unverified,
+        allow_project_changes: false,
+    };
+    let plan = service.plan_install(name, arg2, opts)?;
+    let applied = service.apply(&plan, opts, |_, _| {})?;
+    let path = service
+        .env()
+        .managed_root
+        .join("bin")
+        .join(&spec.bin_name);
     editor.set_status(format!(
-        "installed '{name}' {version} -> {}",
-        spec.bin_path().display()
+        "{} -> {}",
+        applied.message,
+        path.display()
     ));
     Ok(())
 }

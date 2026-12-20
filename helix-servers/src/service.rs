@@ -32,6 +32,8 @@ pub struct ServiceConfig {
     /// 是否探测受管 bin 的 `--version`（后台 actor 内执行）。
     pub probe_versions: bool,
     pub proxy: Option<String>,
+    /// 清单未写 `allow-unverified` 时是否放宽（集成测试过渡用；生产应为 false）。
+        pub force_allow_unverified: bool,
 }
 
 struct Shared {
@@ -136,6 +138,7 @@ impl ServerService {
             config_file: None,
             probe_versions: false,
             proxy: None,
+            force_allow_unverified: false,
         })
     }
 
@@ -274,11 +277,15 @@ fn load_manifest(config: &ServiceConfig) -> Result<Manifest> {
         .config_file
         .as_ref()
         .and_then(|p| std::fs::read_to_string(p).ok());
-    Manifest::load(
+    let mut manifest = Manifest::load(
         crate::BUILTIN_RECIPES_TOML,
         user_text.as_deref(),
         legacy_text.as_deref(),
-    )
+    )?;
+    if config.force_allow_unverified {
+        manifest.settings.allow_unverified = true;
+    }
+    Ok(manifest)
 }
 
 fn collect_env_with_probes(config: &ServiceConfig, manifest: &Manifest) -> EnvSnapshot {
@@ -464,6 +471,7 @@ mod tests {
             config_file: None,
             probe_versions: false,
             proxy: None,
+            force_allow_unverified: false,
         })
         .unwrap();
         assert!(matches!(
@@ -532,6 +540,7 @@ mod tests {
             config_file: None,
             probe_versions: false,
             proxy: None,
+            force_allow_unverified: false,
         })
         .unwrap();
         let plan = svc.plan_install("u", None, ApplyOptions::default()).unwrap();

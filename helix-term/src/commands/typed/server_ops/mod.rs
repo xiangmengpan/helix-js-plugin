@@ -78,28 +78,3 @@ pub(crate) fn registry_async(
 ) -> anyhow::Result<()> {
     mason_registry::run_async(cx, op, source)
 }
-
-/// 版本解析:显式参数 > 配方固定 version > 报错(要求显式给版本)。
-fn resolve_version(spec: &registry::Spec, explicit: Option<&str>) -> anyhow::Result<String> {
-    if let Some(v) = explicit {
-        return Ok(v.to_string());
-    }
-    if let Some(v) = &spec.version {
-        return Ok(v.clone());
-    }
-    // 不需要版本的配方（pip/npm/cargo 装 latest、url 无 {version}）⇒ 空串就是"不给版本"
-    if !server_manager::needs_version(spec) {
-        return Ok(String::new());
-    }
-    Err(anyhow!(
-        "server '{}': 配方未给固定 version;用 server install <name> <version> 或 config 加 version",
-        spec.name
-    ))
-}
-
-/// 本机二进制的可读版本(取不到就不显示)
-fn ver_path(p: &std::path::Path) -> String {
-    server_manager::detect_version(p)
-        .map(|v| format!(" v{v}"))
-        .unwrap_or_default()
-}

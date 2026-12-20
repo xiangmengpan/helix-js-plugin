@@ -44,5 +44,6 @@ pub(crate) fn from_loader() -> Result<Arc<ServerService>> {
         config_file,
         probe_versions: false,
         proxy,
+        force_allow_unverified: cfg!(feature = "integration"),
     })
 }
