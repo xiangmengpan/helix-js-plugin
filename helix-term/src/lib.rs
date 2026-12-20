@@ -30,6 +30,8 @@ mod server_manager;
 mod server_service;
 #[allow(dead_code)]
 mod server_projection;
+#[allow(dead_code)]
+mod server_snapshot;
 pub mod session_host;
 mod session_layers;
 pub mod ui;

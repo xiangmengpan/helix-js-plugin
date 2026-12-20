@@ -462,3 +462,67 @@ mod tests {
         }
     }
 }
+
+/// server-manager 工具行快照（宿主 → 插件契约类型；`arsenal` 等前端消费）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HelixServersSnapshot {
+    pub name: String,
+    /// "lsp" | "dap" | "linter" | "formatter"
+    pub kind: String,
+    pub languages: Vec<String>,
+    pub availability: ServerAvailability,
+    pub installed: bool,
+    pub local: bool,
+    pub version: Option<String>,
+    pub description: String,
+    pub homepage: Option<String>,
+    pub installable: bool,
+    pub upgradable: bool,
+    pub needs_version: bool,
+    pub bin: Option<String>,
+    pub source: Option<String>,
+    pub requires: Vec<String>,
+    pub missing_requires: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ServerAvailability {
+    Managed,
+    Local,
+    Missing,
+    Blocked { reason: String },
+}
+
+#[cfg(test)]
+mod servers_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_roundtrips_with_availability_state() {
+        let row = HelixServersSnapshot {
+            name: "rust-analyzer".into(),
+            kind: "lsp".into(),
+            languages: vec!["rust".into()],
+            availability: ServerAvailability::Blocked {
+                reason: "unverified".into(),
+            },
+            installed: false,
+            local: false,
+            version: None,
+            description: "Rust language server".into(),
+            homepage: Some("https://example.invalid".into()),
+            installable: true,
+            upgradable: false,
+            needs_version: true,
+            bin: None,
+            source: Some("https://example/{version}/ra.gz".into()),
+            requires: vec![],
+            missing_requires: vec![],
+        };
+        let json = serde_json::to_string(&row).unwrap();
+        assert!(json.contains("\"state\":\"blocked\""), "{json}");
+        let back: HelixServersSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, row);
+    }
+}
