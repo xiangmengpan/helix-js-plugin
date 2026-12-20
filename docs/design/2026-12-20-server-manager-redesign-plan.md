@@ -177,7 +177,7 @@ helix-term
 **文件：** `helix-servers/src/project.rs`（由 `helix-term/src/server_manager/project.rs` 迁入）、`docs/server-manager.md`、`docs/arsenal.md`、`contrib/server-manager-recipes.toml`。
 
 - [x] 项目清单首次生效前要求用户显式信任：信任记录写入 `<data>/helix/trusted-projects.toml`，每项 = 规范化项目路径 + `.helix/servers.toml` 的内容 sha256；文件内容变化即失效。未信任时 `:server sync` 只打印计划不执行，且不发起任何下载。
-- [ ] 文档与迁移说明：旧 `config.toml` 段与 `SM_*` 已移除，`helix.server.*` 新 API 形状，Mason 改为 `xtask` 导入，无校验配方需 `allow-unverified`，项目清单信任流程。
+- [x] 文档与迁移说明：旧 `config.toml` 段与 `SM_*` 已移除，`helix.server.*` 新 API 形状，Mason 改为 `xtask` 导入，无校验配方需 `allow-unverified`，项目清单信任流程。
 - [x] `contrib/server-manager-recipes.toml` 逐条检查并标注哪些缺 `sha256`；能补的补，不能补的在文档列出。
 - [ ] 清理旧模块遗留的仅测试导出与 `SM_*` 夹具（旧模块目录已在阶段 5 删除）；`rg -n 'SM_|server_manager' helix-term/src helix-term/tests helix-js/src` 只剩新路径与迁移后的测试注入。
 
