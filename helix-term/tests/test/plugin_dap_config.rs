@@ -184,6 +184,82 @@ async fn configs_snapshot_cache_invalidates_on_file_change() -> anyhow::Result<(
     Ok(())
 }
 
+/// 快照字段回归：`configs()` 的外部 JSON 字段集合、顺序、null 与值形状固定。
+#[tokio::test(flavor = "multi_thread")]
+async fn configs_snapshot_field_shape_matches_plugin_contract() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = dir.path();
+    let file = workspace(ws);
+    std::fs::write(
+        ws.join(".helix/launch.toml"),
+        r#"
+        [[config]]
+        name = "run"
+        request = "attach"
+        language = "rust"
+        type = "lldb-dap"
+        program = "/from-toml"
+
+        [[config]]
+        name = "fallback-adapter"
+        program = "/other"
+        "#,
+    )?;
+
+    let app = AppBuilder::new().with_file(file, None).build()?;
+    let raw = helix_term::commands::dap_configs_json(&app.session.editor);
+    assert!(
+        raw.contains(
+            r#"{"adapter":"lldb-dap","language":"rust","name":"run","request":"attach","source":"toml"}"#
+        ),
+        "key 顺序与字段值必须保持旧输出: {raw}"
+    );
+    let snapshot: serde_json::Value = serde_json::from_str(&raw)?;
+    let items = snapshot.as_array().expect("configs 快照是数组");
+    let run = items
+        .iter()
+        .find(|c| c["name"] == "run")
+        .expect("run 配置必须出现");
+    assert_eq!(
+        run,
+        &serde_json::json!({
+            "adapter": "lldb-dap",
+            "language": "rust",
+            "name": "run",
+            "request": "attach",
+            "source": "toml",
+        })
+    );
+    let fallback = items
+        .iter()
+        .find(|c| c["name"] == "fallback-adapter")
+        .expect("fallback-adapter 配置必须出现");
+    assert_eq!(
+        fallback,
+        &serde_json::json!({
+            "adapter": "lldb-dap",
+            "language": null,
+            "name": "fallback-adapter",
+            "request": "launch",
+            "source": "toml",
+        })
+    );
+    for item in items {
+        let keys: Vec<&str> = item
+            .as_object()
+            .expect("每条配置是对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["adapter", "language", "name", "request", "source"],
+            "不能丢字段或改名: {item}"
+        );
+    }
+    Ok(())
+}
+
 /// `:debug-eval` 没有会话时给**明确错误**（而不是静默/阻塞）。
 ///
 /// 有会话的路径走的是 `jobs.callback`（与 `helix.dap.eval` 同一套异步派发，已被其它测试覆盖）；

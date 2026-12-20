@@ -458,6 +458,271 @@ async fn stop_jumps_to_source_and_variables_eval_reach_native_views() -> anyhow:
     Ok(())
 }
 
+/// 快照字段回归：`sessions()` / `list_breakpoints()` 的外部 JSON 字段名、类型、
+/// null 行为、值与顺序必须与迁移前手拼 JSON 完全一致。
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_and_breakpoints_snapshot_field_shape_matches_plugin_contract(
+) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "int main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+
+    assert_eq!(
+        helix_term::commands::dap_sessions_json(&app.session.editor),
+        "[]"
+    );
+    assert_eq!(
+        helix_term::commands::dap_breakpoints_json(&app.session.editor),
+        "[]"
+    );
+
+    let first = insert_fake_session(&mut app)?;
+    {
+        let client = app
+            .session
+            .editor
+            .debug_adapters
+            .get_client_mut(first)
+            .expect("first session");
+        client.config.as_mut().expect("config").name = "first".to_string();
+        client.language = Some("rust".to_string());
+        client.remember_start(
+            "launch",
+            &serde_json::json!({ "program": "/opt/bin/hello" }),
+        );
+        let caps: helix_dap::DebuggerCapabilities = serde_json::from_value(serde_json::json!({
+            "supportsConditionalBreakpoints": true,
+            "supportsHitConditionalBreakpoints": true,
+            "supportsLogPoints": true,
+            "supportsRestartRequest": true,
+            "supportsRestartFrame": true,
+            "supportsStepBack": true,
+            "supportsSetVariable": true,
+            "supportsDataBreakpoints": true,
+            "supportsTerminateRequest": true,
+            "supportsModulesRequest": true,
+            "supportsReadMemoryRequest": true,
+            "supportsWriteMemoryRequest": true,
+            "supportsDisassembleRequest": true,
+            "supportsInstructionBreakpoints": true,
+            "supportsLoadedSourcesRequest": true,
+            "supportsBreakpointLocationsRequest": true,
+            "supportsSetExpression": true,
+            "supportsTerminateThreadsRequest": true,
+            "supportsCompletionsRequest": true,
+            "supportsExceptionInfoRequest": true,
+            "exceptionBreakpointFilters": [
+                {
+                    "filter": "all",
+                    "label": "All Exceptions",
+                    "default": true,
+                    "supportsCondition": true,
+                    "conditionDescription": "hit count"
+                },
+                { "filter": "uncaught", "label": "Uncaught" }
+            ]
+        }))?;
+        client.caps = Some(caps);
+    }
+
+    let second = insert_fake_session(&mut app)?;
+    {
+        let client = app
+            .session
+            .editor
+            .debug_adapters
+            .get_client_mut(second)
+            .expect("second session");
+        client.config.as_mut().expect("config").name = "second".to_string();
+        let caps: helix_dap::DebuggerCapabilities = serde_json::from_value(serde_json::json!({
+            "supportsConditionalBreakpoints": true
+        }))?;
+        client.caps = Some(caps);
+        let thread: helix_dap::ThreadId = serde_json::from_value(serde_json::json!(1))?;
+        client.thread_id = Some(thread);
+        let frame: helix_dap::StackFrame = serde_json::from_value(serde_json::json!({
+            "id": 100,
+            "name": "main",
+            "line": 3,
+            "column": 5
+        }))?;
+        client.stack_frames.insert(thread, vec![frame]);
+        client.active_frame = Some(0);
+    }
+
+    let sessions_raw = helix_term::commands::dap_sessions_json(&app.session.editor);
+    let sessions_expected = serde_json::json!([
+        {
+            "active": false,
+            "caps": {
+                "breakpointLocations": true,
+                "completions": true,
+                "conditional": true,
+                "dataBreakpoints": true,
+                "disassemble": true,
+                "exceptionFilters": 2,
+                "exceptionInfo": true,
+                "hitConditional": true,
+                "instructionBreakpoints": true,
+                "loadedSources": true,
+                "logPoints": true,
+                "memory": true,
+                "modules": true,
+                "restart": true,
+                "restartFrame": true,
+                "setExpression": true,
+                "setVariable": true,
+                "stepBack": true,
+                "terminate": true,
+                "terminateThreads": true,
+                "writeMemory": true
+            },
+            "filters": [
+                {
+                    "conditionDescription": "hit count",
+                    "default": true,
+                    "filter": "all",
+                    "label": "All Exceptions",
+                    "supportsCondition": true
+                },
+                {
+                    "conditionDescription": null,
+                    "default": false,
+                    "filter": "uncaught",
+                    "label": "Uncaught",
+                    "supportsCondition": false
+                }
+            ],
+            "frame": null,
+            "id": 1,
+            "language": "rust",
+            "name": "first",
+            "program": "hello",
+            "state": "running",
+            "thread": null
+        },
+        {
+            "active": true,
+            "caps": {
+                "breakpointLocations": false,
+                "completions": false,
+                "conditional": true,
+                "dataBreakpoints": false,
+                "disassemble": false,
+                "exceptionFilters": 0,
+                "exceptionInfo": false,
+                "hitConditional": false,
+                "instructionBreakpoints": false,
+                "loadedSources": false,
+                "logPoints": false,
+                "memory": false,
+                "modules": false,
+                "restart": false,
+                "restartFrame": false,
+                "setExpression": false,
+                "setVariable": false,
+                "stepBack": false,
+                "terminate": false,
+                "terminateThreads": false,
+                "writeMemory": false
+            },
+            "filters": [],
+            "frame": { "column": 4, "id": 100, "line": 2, "name": "main" },
+            "id": 2,
+            "language": null,
+            "name": "second",
+            "program": null,
+            "state": "stopped",
+            "thread": 1
+        }
+    ]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&sessions_raw)?,
+        sessions_expected
+    );
+    assert_eq!(
+        sessions_raw,
+        sessions_expected.to_string(),
+        "sessions 快照的 key 顺序与值必须与旧实现一致"
+    );
+
+    let path_a = dir.path().join("a.rs");
+    let path_b = dir.path().join("b.rs");
+    let path_a_text = path_a.to_string_lossy().into_owned();
+    let path_b_text = path_b.to_string_lossy().into_owned();
+    let mut disabled = helix_view::editor::Breakpoint::new(1);
+    disabled.enabled = false;
+    app.session.editor.breakpoints.set(&path_a, disabled);
+    let mut full = helix_view::editor::Breakpoint::new(5);
+    full.column = Some(4);
+    full.condition = Some("x > 0".to_string());
+    full.hit_condition = Some("3".to_string());
+    full.log_message = Some("x={x}".to_string());
+    full.verified = true;
+    full.message = Some("verified".to_string());
+    full.id = Some(12);
+    app.session.editor.breakpoints.set(&path_a, full);
+    app.session
+        .editor
+        .breakpoints
+        .set(&path_b, helix_view::editor::Breakpoint::new(0));
+
+    let breakpoints_raw = helix_term::commands::dap_breakpoints_json(&app.session.editor);
+    let breakpoints_expected = serde_json::json!([
+        {
+            "column": null,
+            "condition": null,
+            "enabled": false,
+            "hit": null,
+            "id": null,
+            "line": 1,
+            "log": null,
+            "message": null,
+            "path": path_a_text,
+            "verified": false
+        },
+        {
+            "column": 4,
+            "condition": "x > 0",
+            "enabled": true,
+            "hit": "3",
+            "id": 12,
+            "line": 5,
+            "log": "x={x}",
+            "message": "verified",
+            "path": path_a_text,
+            "verified": true
+        },
+        {
+            "column": null,
+            "condition": null,
+            "enabled": true,
+            "hit": null,
+            "id": null,
+            "line": 0,
+            "log": null,
+            "message": null,
+            "path": path_b_text,
+            "verified": false
+        }
+    ]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&breakpoints_raw)?,
+        breakpoints_expected
+    );
+    assert_eq!(
+        breakpoints_raw,
+        breakpoints_expected.to_string(),
+        "breakpoints 快照的顺序、key 顺序与值必须与旧实现一致"
+    );
+
+    app.session.editor.debug_adapters.remove_client(first);
+    app.session.editor.debug_adapters.remove_client(second);
+    Ok(())
+}
+
 /// `runInTerminal` 优先在核心内嵌终端里启动，并把 pty pid 回给 adapter，
 /// 不再要求配置外部 `[editor] terminal`。
 #[cfg(unix)]
