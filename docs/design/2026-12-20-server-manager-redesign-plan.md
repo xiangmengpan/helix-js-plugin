@@ -149,7 +149,7 @@ helix-term
 - [x] 删除 `attach.rs` 对 `Configuration` 的原地叠加；改为 loader 在合并配置时调用 `resolve` 投影（启动、`:config-reload`、`hx --health` 共用同一函数）。安装/卸载/停用后触发异步重算 + 事件，由现有 LSP/DAP 生命周期按新投影增删。
 - [ ] `commands/typed/server_ops/*` 与 `commands/server_tasks.rs` 全部改为调用 `ServerService`（`server_tasks` 的队列改为向 service 的 actor 提交请求并回传同一 `ServerTaskEvent` 形状，不保留 `op_lock`）。
 - [x] `health.rs` / `lint.rs` 改读 `EffectiveTools`；health 缺失提示仍保留「可经 server manager 安装」一行。
-- [ ] 集成测试注入机制：`ServerService::for_test(managed_root, path_dirs)` 供测试 harness 在构造 `Application` 时传入；需要走 `hx` 子进程的用例改用测试专用配置路径参数，不再依赖进程级 `SM_*`；把 `helix-term/tests/test/server_manager.rs` 的夹具迁到该机制。
+- [x] 集成测试注入机制：`ServerService::for_test(managed_root, path_dirs)` 供测试 harness 在构造 `Application` 时传入；需要走 `hx` 子进程的用例改用测试专用配置路径参数，不再依赖进程级 `SM_*`；把 `helix-term/tests/test/server_manager.rs` 的夹具迁到该机制。
 - [x] 删除停止规则：现有语言悬接/重载测试（`server_manager` 模块内 `attach::tests`、`helix-term/tests/test/server_manager.rs` 中挂接相关用例）未全绿前不得删除 `attach.rs`。
 
 **验证：**

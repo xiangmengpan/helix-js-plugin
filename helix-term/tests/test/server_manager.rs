@@ -1,39 +1,47 @@
 use super::*;
 
-/// env RAII(仿 lib 的 EnvGuard):Drop 恢复旧值/删除。SM_* 是进程级变量,测试 panic
-/// 会跳过尾部清理 → 残留指向已删 tempdir 的 env 污染后续串行测试;guard 在 unwind 时
-/// 也执行 Drop,panic 安全。
-pub struct EnvGuard(&'static str, Option<String>);
-impl EnvGuard {
-    pub fn new(key: &'static str, val: String) -> Self {
-        let prev = std::env::var(key).ok();
-        std::env::set_var(key, &val);
-        EnvGuard(key, prev)
-    }
-}
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        match &self.1 {
-            Some(v) => std::env::set_var(self.0, v),
-            None => std::env::remove_var(self.0),
-        }
-    }
-}
+use helix_servers::service::ServiceConfig;
 
-/// 标准 SM_* 三件套 guard:managed 目录 / languages.toml / 禁用宿主 PATH(hermetic)
-fn sm_env(root: &std::path::Path) -> [EnvGuard; 4] {
-    [
-        EnvGuard::new(
-            "SM_MANAGED_DIR",
-            root.join("managed").to_string_lossy().into_owned(),
-        ),
-        EnvGuard::new(
-            "SM_LANGS_TOML",
-            root.join("languages.toml").to_string_lossy().into_owned(),
-        ),
-        EnvGuard::new("SM_PATH", String::new()),
-        EnvGuard::new("SM_SERVER_RECIPES", String::new()),
-    ]
+/// 集成测试通过显式 ServiceConfig 注入服务（不依赖进程级 SM_* 环境变量）。
+pub struct SmGuard {
+    config: ServiceConfig,
+}
+impl SmGuard {
+    fn apply(&self) {
+        helix_term::set_test_server_service_config(Some(self.config.clone()));
+    }
+    fn recipes(mut self, recipes: std::path::PathBuf) -> Self {
+        self.config.recipes_file = Some(recipes);
+        self.apply();
+        self
+    }
+}
+impl Drop for SmGuard {
+    fn drop(&mut self) {
+        helix_term::set_test_server_service_config(None);
+    }
+}
+fn sm_guard(
+    managed: std::path::PathBuf,
+    path_env: Option<std::ffi::OsString>,
+    recipes: Option<std::path::PathBuf>,
+    config_file: Option<std::path::PathBuf>,
+) -> SmGuard {
+    let guard = SmGuard {
+        config: ServiceConfig {
+            managed_root: managed,
+            path_env,
+            recipes_file: recipes,
+            config_file,
+            probe_versions: false,
+            proxy: None,
+        },
+    };
+    guard.apply();
+    guard
+}
+fn sm_env(root: &std::path::Path) -> SmGuard {
+    sm_guard(root.join("managed"), None, None, None)
 }
 
 /// **server_manager 一族专用窄锁**（原来是 tests/test/helpers.rs 的**全局**
@@ -190,20 +198,7 @@ async fn server_local_short_circuit_and_unmanage() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&ra, std::fs::Permissions::from_mode(0o755))?;
     }
-    let _sm = [
-        EnvGuard::new(
-            "SM_MANAGED_DIR",
-            dir.path().join("managed").to_string_lossy().into_owned(),
-        ),
-        EnvGuard::new(
-            "SM_LANGS_TOML",
-            dir.path()
-                .join("languages.toml")
-                .to_string_lossy()
-                .into_owned(),
-        ),
-        EnvGuard::new("SM_PATH", bins.to_string_lossy().to_string()),
-    ];
+    let _sm = sm_guard(dir.path().join("managed"), Some(bins.clone().into_os_string()), None, None);
 
     test_key_sequences(
         &mut AppBuilder::new().with_file(file, None).build()?,
@@ -318,13 +313,6 @@ async fn server_arsenal_task_install_background_file_source() -> anyhow::Result<
     let file = dir.path().join("arsenal.txt");
     std::fs::write(&file, "x\n")?;
     let managed = dir.path().join("managed");
-    let user_langs = dir.path().join("user-languages.toml");
-    let _sm = [
-        EnvGuard::new("SM_MANAGED_DIR", managed.to_string_lossy().into_owned()),
-        EnvGuard::new("SM_LANGS_TOML", user_langs.to_string_lossy().into_owned()),
-        EnvGuard::new("SM_PATH", String::new()),
-        EnvGuard::new("SM_SERVER_RECIPES", String::new()),
-    ];
 
     // 假 release:file://{dir}/rel/1.0.0/demo.tar.gz(顶层 demo-bin-1.0.0/,strip=1 → demo-bin)
     let rel_dir = dir.path().join("rel").join("1.0.0");
@@ -340,7 +328,7 @@ async fn server_arsenal_task_install_background_file_source() -> anyhow::Result<
             fixture_bin("demo-bin")
         ),
     )?;
-    let _sm_cfg = EnvGuard::new("SM_SERVER_CONFIG", cfg.to_string_lossy().into_owned());
+    let _sm = sm_guard(managed.clone(), None, Some(cfg.clone()), None);
 
     // 驱动 JS:helix.server.task 提交后台 install,回调把事件汇聚进脚本级数组;
     // :arsenal-e2e-dump 一次性 echo 全序列(状态栏每泵会覆写,跨泵断言不靠单步截屏)。
@@ -440,7 +428,7 @@ async fn server_arsenal_contract_runtime_smoke() -> anyhow::Result<()> {
             fixture_bin("demo-bin")
         ),
     )?;
-    let _sm_cfg = EnvGuard::new("SM_SERVER_CONFIG", cfg.to_string_lossy().into_owned());
+    let _sm = _sm.recipes(cfg.clone());
 
     let plugin_dir = dir.path().join("arsenal-contract");
     std::fs::create_dir_all(&plugin_dir)?;
@@ -593,7 +581,7 @@ async fn server_arsenal_ui_smoke() -> anyhow::Result<()> {
             fixture_bin("demo-bin")
         ),
     )?;
-    let _sm_cfg = EnvGuard::new("SM_SERVER_CONFIG", cfg.to_string_lossy().into_owned());
+    let _sm = _sm.recipes(cfg.clone());
 
     let plugin = repo_plugin("arsenal/plugin.js").display().to_string();
 
@@ -794,7 +782,7 @@ async fn server_arsenal_wide_desc_truncated_inside_frame() -> anyhow::Result<()>
             fixture_bin("wide-tool")
         ),
     )?;
-    let _sm_cfg = EnvGuard::new("SM_SERVER_CONFIG", cfg.to_string_lossy().into_owned());
+    let _sm = _sm.recipes(cfg.clone());
 
     let plugin = repo_plugin("arsenal/plugin.js").display().to_string();
     let mut app = AppBuilder::new().with_file(file, None).build()?;
@@ -858,7 +846,7 @@ async fn server_arsenal_batch_two_installs() -> anyhow::Result<()> {
             fixture_bin("demob")
         ),
     )?;
-    let _sm_cfg = EnvGuard::new("SM_SERVER_CONFIG", cfg.to_string_lossy().into_owned());
+    let _sm = _sm.recipes(cfg.clone());
 
     let plugin = repo_plugin("arsenal/plugin.js").display().to_string();
 
@@ -940,12 +928,11 @@ async fn server_recipes_file_visible_in_editor() -> anyhow::Result<()> {
     std::fs::write(&file, "x\n")?;
     // SM_* 是**进程级**变量:裸 set_var 既不恢复,又会把"指向已删 tempdir"的值
     // 残留给后续测试 ⇒ 一律走 guard(Drop 时恢复)✓
-    let _env = sm_env(dir.path());
+    let _sm = sm_env(dir.path());
     let repo = repo_root().to_string_lossy().into_owned();
-    let _rec = EnvGuard::new(
-        "SM_SERVER_RECIPES",
-        format!("{repo}/contrib/server-manager-recipes.toml"),
-    );
+    let _sm = _sm.recipes(std::path::PathBuf::from(format!(
+        "{repo}/contrib/server-manager-recipes.toml"
+    )));
     test_key_sequences(
         &mut AppBuilder::new().with_file(file, None).build()?,
         vec![
@@ -1025,13 +1012,7 @@ description = "attach test fixture"
 "#,
     )?;
 
-    let _env = [
-        EnvGuard::new("SM_MANAGED_DIR", managed.to_string_lossy().into_owned()),
-        EnvGuard::new("SM_SERVER_CONFIG", empty_cfg.to_string_lossy().into_owned()),
-        EnvGuard::new("SM_SERVER_RECIPES", recipes.to_string_lossy().into_owned()),
-        EnvGuard::new("SM_PATH", local_bin_dir.to_string_lossy().into_owned()),
-        EnvGuard::new("SM_TEST_ATTACH", "1".to_string()),
-    ];
+    let _sm = sm_guard(managed.clone(), Some(local_bin_dir.clone().into_os_string()), Some(recipes.clone()), Some(empty_cfg.clone()));
 
     let file = dir.path().join("meson.build");
     std::fs::write(&file, "project('attach-test')\n")?;

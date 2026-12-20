@@ -6,7 +6,29 @@ use anyhow::Result;
 use helix_servers::service::ServiceConfig;
 pub(crate) use helix_servers::service::ServerService;
 
+#[cfg(feature = "integration")]
+static TEST_CONFIG: std::sync::Mutex<Option<ServiceConfig>> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "integration")]
+pub(crate) fn set_test_config(config: Option<ServiceConfig>) {
+    *TEST_CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = config;
+}
+
+#[cfg(feature = "integration")]
+fn test_config() -> Option<ServiceConfig> {
+    TEST_CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 fn config(probe_versions: bool) -> ServiceConfig {
+    if let Some(mut cfg) = test_override_config() {
+        cfg.probe_versions = probe_versions;
+        return cfg;
+    }
     let proxy = [
         "https_proxy",
         "HTTPS_PROXY",
@@ -17,36 +39,24 @@ fn config(probe_versions: bool) -> ServiceConfig {
     ]
     .iter()
     .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()));
-    #[cfg(feature = "integration")]
-    let (path_env, recipes_file, config_file) = {
-        // 过渡：尚未迁移的集成夹具仍用 SM_* 注入，阶段 4 完成迁移后删除。
-        let path_env = std::env::var_os("SM_PATH").or_else(|| std::env::var_os("PATH"));
-        let recipes_file = std::env::var_os("SM_SERVER_RECIPES")
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("SM_SERVER_CONFIG")
-                    .filter(|v| !v.is_empty())
-                    .map(std::path::PathBuf::from)
-            })
-            .or_else(|| Some(helix_loader::config_dir().join("server-manager-recipes.toml")));
-        let config_file = helix_loader::config_file_opt();
-        (path_env, recipes_file, config_file)
-    };
-    #[cfg(not(feature = "integration"))]
-    let (path_env, recipes_file, config_file) = (
-        std::env::var_os("PATH"),
-        Some(helix_loader::config_dir().join("server-manager-recipes.toml")),
-        helix_loader::config_file_opt(),
-    );
     ServiceConfig {
         managed_root: helix_loader::managed_dir(),
-        path_env,
-        recipes_file,
-        config_file,
+        path_env: std::env::var_os("PATH"),
+        recipes_file: Some(helix_loader::config_dir().join("server-manager-recipes.toml")),
+        config_file: helix_loader::config_file_opt(),
         probe_versions,
         proxy,
     }
+}
+
+#[cfg(feature = "integration")]
+fn test_override_config() -> Option<ServiceConfig> {
+    test_config()
+}
+
+#[cfg(not(feature = "integration"))]
+fn test_override_config() -> Option<ServiceConfig> {
+    None
 }
 
 pub(crate) fn from_loader() -> Result<Arc<ServerService>> {
