@@ -1581,6 +1581,41 @@ impl Compositor {
         false
     }
 
+    /// 在指定终端叶子内原地替换组件（保持 leaf id/比例/焦点），并同步布局缓存。
+    /// 旧组件被 Drop（旧 pty 终止、旧 term_feed 路由停止）。找不到叶子时返回 false。
+    pub fn replace_terminal_leaf_component(
+        &mut self,
+        leaf_id: u64,
+        component: Box<dyn Component>,
+        js: Option<&mut helix_js::host::JsHost>,
+    ) -> bool {
+        if !self.main_tree.replace_leaf_component(leaf_id, component) {
+            return false;
+        }
+        self.sync_layout_cache(js);
+        true
+    }
+
+    /// 清除布局叶子终端上匹配的 reuse_key，保留终端继续运行（DAP detach 用）。
+    /// 只扫布局叶子；嵌入面板的终端不参与 DAP 槽位复用。
+    pub fn clear_terminal_reuse_key(&mut self, reuse_key: &str) -> bool {
+        use crate::ui::plugin_terminal::PluginTerminal;
+        let leaf_ids = self.main_tree.leaf_ids();
+        let mut cleared = false;
+        for leaf_id in leaf_ids {
+            let Some(component) = self.main_tree.component_mut(leaf_id) else {
+                continue;
+            };
+            if let Some(terminal) = component.as_any_mut().downcast_mut::<PluginTerminal>() {
+                if terminal.reuse_key() == Some(reuse_key) {
+                    terminal.clear_reuse_key();
+                    cleared = true;
+                }
+            }
+        }
+        cleared
+    }
+
     /// 重置全部插件面板/弹窗的脏格 diff 状态（测试向不同 surface 渲染时用）
     /// 设置主编辑器（布局树的 id=0 叶子；替换原来的 push EditorView）
     pub fn set_main_editor(&mut self, component: Box<dyn Component>) {

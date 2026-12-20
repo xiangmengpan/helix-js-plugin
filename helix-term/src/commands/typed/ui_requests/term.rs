@@ -69,6 +69,7 @@ pub(crate) fn handle_open_terminal(
         host.emit_term_open(pty_id, &cmd);
     }
     if let Some(panel_id) = embed {
+        // 嵌入面板的终端不是布局叶子，不参与 reuse_key 槽位复用；key 仅随组件保存。
         job::dispatch_blocking(move |editor, compositor, js| {
             let host_state = js
                 .as_deref()
@@ -100,6 +101,13 @@ pub(crate) fn handle_open_terminal(
             .as_deref()
             .map(|h| h.state_rc().clone())
             .or_else(|| crate::session_host::get(editor));
+        // 命中 reuse_key 时先记住目标叶子：先完成新 terminal 构造，再在同一叶子内替换，
+        // 保留 leaf id、split ratio/位置与焦点；旧 component Drop 负责 kill 旧 pty。
+        let reuse_leaf = reuse_key.as_deref().and_then(|key| {
+            compositor
+                .layout_tree()
+                .find_terminal_leaf_by_reuse_key(key)
+        });
         let terminal = PluginTerminal::new(view_id, pty_id, size)
             .with_owner(owner)
             .with_cmd(cmd)
@@ -107,6 +115,14 @@ pub(crate) fn handle_open_terminal(
             .with_reuse_key(reuse_key)
             .with_host_state(host_state)
             .with_session_cache(editor);
+        if let Some(leaf_id) = reuse_leaf {
+            if !compositor.replace_terminal_leaf_component(leaf_id, Box::new(terminal), js) {
+                editor.set_error(format!(
+                    "open_terminal: failed to reuse terminal leaf {leaf_id}; terminal closed"
+                ));
+            }
+            return;
+        }
         let (dir, first) = match side_enum {
             crate::ui::plugin_panel::PanelSide::Right => (SplitDir::H, false),
             crate::ui::plugin_panel::PanelSide::Left => (SplitDir::H, true),

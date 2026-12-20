@@ -861,3 +861,487 @@ async fn run_in_terminal_uses_builtin_terminal_and_replies_pid() -> anyhow::Resu
     app.session.editor.debug_adapters.remove_client(id);
     Ok(())
 }
+
+/// 假会话：自动回复 editor 发来的请求（如 disconnect），并把收到的所有消息转发给测试。
+#[cfg(unix)]
+fn insert_stream_session(
+    app: &mut Application,
+) -> anyhow::Result<(
+    helix_dap::registry::DebugAdapterId,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+)> {
+    let registry = &mut app.session.editor.debug_adapters;
+    let id = registry.reserve();
+    let (client_io, adapter_io) = tokio::io::duplex(65536);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (adapter_read, mut adapter_write) = tokio::io::split(adapter_io);
+    let (client, receiver) = helix_dap::Client::streams(
+        Box::new(tokio::io::BufReader::new(client_read)),
+        Box::new(client_write),
+        None,
+        id,
+        None,
+    )?;
+
+    let (msg_tx, msg_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut reader = tokio::io::BufReader::new(adapter_read);
+        let mut out_seq = 1u64;
+        loop {
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
+                    len = rest.trim().parse().unwrap_or(0);
+                }
+            }
+            if len == 0 {
+                return;
+            }
+            let mut buf = vec![0u8; len];
+            if reader.read_exact(&mut buf).await.is_err() {
+                return;
+            }
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&buf) else {
+                continue;
+            };
+            if value["type"] == "request" {
+                let response = serde_json::json!({
+                    "seq": out_seq,
+                    "type": "response",
+                    "request_seq": value["seq"].as_u64().unwrap_or(0),
+                    "success": true,
+                    "command": value["command"].as_str().unwrap_or(""),
+                    "body": serde_json::Value::Null,
+                });
+                out_seq += 1;
+                let text = response.to_string();
+                let frame = format!("Content-Length: {}\r\n\r\n{}", text.len(), text);
+                if adapter_write.write_all(frame.as_bytes()).await.is_err() {
+                    return;
+                }
+                let _ = adapter_write.flush().await;
+            }
+            let _ = msg_tx.send(value);
+        }
+    });
+
+    let config = helix_core::syntax::config::DebugAdapterConfig {
+        name: "fake".to_string(),
+        transport: "stdio".to_string(),
+        command: String::new(),
+        args: Vec::new(),
+        port_arg: None,
+        default_console: None,
+        templates: Vec::new(),
+        quirks: Default::default(),
+    };
+    registry.insert_client(id, client, receiver, &config, true)?;
+    Ok((id, msg_rx))
+}
+
+#[cfg(unix)]
+fn host_state(app: &Application) -> std::rc::Rc<helix_js::host::HostState> {
+    app.session
+        .js_host
+        .as_ref()
+        .expect("Application 始终持有 JS 宿主")
+        .state_rc()
+        .clone()
+}
+
+/// 当前 DAP 复用键终端：（leaf id, view_id, pty_id）。
+#[cfg(unix)]
+fn dap_terminal_info(app: &mut Application) -> Option<(u64, u64, u64)> {
+    use helix_term::ui::PluginTerminal;
+    let tree = app.compositor.layout_tree();
+    let leaf = tree.find_terminal_leaf_by_reuse_key("dap")?;
+    let terminal = tree
+        .component(leaf)?
+        .as_any()
+        .downcast_ref::<PluginTerminal>()?;
+    Some((leaf, terminal.view_id(), terminal.pty_id()))
+}
+
+#[cfg(unix)]
+fn terminal_component_count(app: &mut Application) -> usize {
+    let terminal_type = std::any::type_name::<helix_term::ui::PluginTerminal>();
+    app.compositor.layout_tree().count_type(terminal_type)
+}
+
+#[cfg(unix)]
+fn dispatch_run_in_terminal(
+    app: &mut Application,
+    adapter_id: helix_dap::registry::DebugAdapterId,
+    seq: u64,
+    dir: &Path,
+) -> anyhow::Result<()> {
+    let host = host_state(app);
+    let request = helix_view::editor::DapTerminalRequest {
+        id: seq,
+        adapter_id,
+        request_seq: seq,
+        command: "runInTerminal".to_string(),
+        arguments: serde_json::from_value(serde_json::json!({
+            "cwd": dir.to_string_lossy(),
+            "args": ["sh", "-c", "sleep 30"]
+        }))?,
+        console: None,
+    };
+    helix_term::commands::fallback_run_in_terminal(
+        &mut app.session.editor,
+        Some(host.as_ref()),
+        request,
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn pump_until_run_in_terminal_reply(
+    app: &mut Application,
+    msg_rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    seq: u64,
+    what: &str,
+    mut cond: impl FnMut(&mut Application) -> bool,
+) -> anyhow::Result<serde_json::Value> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut reply = None;
+    loop {
+        while let Ok(msg) = msg_rx.try_recv() {
+            if msg["type"] == "response" && msg["request_seq"].as_u64() == Some(seq) {
+                reply = Some(msg);
+            }
+        }
+        if reply.is_some() && cond(app) {
+            return Ok(reply.expect("checked above"));
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!(
+                "等待 {what} 超时（reply={:?}, status={:?}）",
+                reply,
+                status_text(app)
+            );
+        }
+        run_event_loop_until_idle(app).await;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[cfg(unix)]
+async fn wait_until(
+    app: &mut Application,
+    what: &str,
+    mut cond: impl FnMut(&mut Application) -> bool,
+) -> anyhow::Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if cond(app) {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!("等待 {what} 超时（status={:?}）", status_text(app));
+        }
+        run_event_loop_until_idle(app).await;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// 连续两次 `runInTerminal`：复用同一个 terminal 叶子（id/比例/焦点稳定），
+/// 旧组件 Drop 清理旧 pty，不新增分屏。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn run_in_terminal_reuses_same_leaf_and_kills_old_pty() -> anyhow::Result<()> {
+    use helix_term::ui::PluginTerminal;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "int main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+    let (id, mut msg_rx) = insert_stream_session(&mut app)?;
+    let st = host_state(&app);
+
+    dispatch_run_in_terminal(&mut app, id, 1, dir.path())?;
+    let reply1 =
+        pump_until_run_in_terminal_reply(&mut app, &mut msg_rx, 1, "first runInTerminal", |a| {
+            dap_terminal_info(a).is_some()
+        })
+        .await?;
+    assert_eq!(reply1["success"], true, "{reply1}");
+    assert!(
+        reply1["body"]["processId"].as_u64().unwrap_or(0) > 0,
+        "{reply1}"
+    );
+    let (leaf1, view1, pty1) = dap_terminal_info(&mut app).expect("first terminal");
+
+    let area = app.compositor.area();
+    render_rows(&mut app, area);
+    let rect1 = app
+        .compositor
+        .layout_tree()
+        .leaf_rect(leaf1)
+        .expect("first terminal geometry");
+    let leaves1 = app.compositor.layout_tree().leaf_ids();
+    assert_eq!(terminal_component_count(&mut app), 1);
+
+    // 把焦点放回编辑器：复用替换不应该抢焦点。
+    app.compositor.layout_tree().focus(0);
+    assert_eq!(app.compositor.layout_tree().active(), 0);
+
+    dispatch_run_in_terminal(&mut app, id, 2, dir.path())?;
+    let reply2 =
+        pump_until_run_in_terminal_reply(&mut app, &mut msg_rx, 2, "second runInTerminal", |a| {
+            dap_terminal_info(a).is_some_and(|(_, view, _)| view != view1)
+        })
+        .await?;
+    assert_eq!(reply2["success"], true, "{reply2}");
+    let (leaf2, view2, pty2) = dap_terminal_info(&mut app).expect("reused terminal");
+
+    assert_eq!(leaf2, leaf1, "复用同一个 leaf id");
+    assert_ne!(view2, view1, "新终端使用新的 view_id");
+    assert_ne!(pty2, pty1, "新终端使用新的 pty_id");
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids(),
+        leaves1,
+        "复用不新增叶子"
+    );
+    assert_eq!(terminal_component_count(&mut app), 1, "旧终端组件已清理");
+    render_rows(&mut app, area);
+    let rect2 = app
+        .compositor
+        .layout_tree()
+        .leaf_rect(leaf2)
+        .expect("reused terminal geometry");
+    assert_eq!(rect2, rect1, "位置与 split 比例保持稳定");
+    assert_eq!(app.compositor.layout_tree().active(), 0, "替换不抢焦点");
+    assert!(
+        app.compositor.with_terminal_mut(view1, |_| ()).is_none(),
+        "旧 view_id 不再可达"
+    );
+    assert!(
+        app.compositor.with_terminal_mut(view2, |_| ()).is_some(),
+        "新 view_id 可定位"
+    );
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .component(leaf2)
+            .and_then(|c| c.as_any().downcast_ref::<PluginTerminal>())
+            .and_then(|t| t.reuse_key().map(str::to_string))
+            .as_deref(),
+        Some("dap")
+    );
+    assert!(
+        helix_js::term_write_with(st.as_ref(), pty1, "").is_err(),
+        "旧 pty 应被旧组件 Drop 清理"
+    );
+    assert!(
+        helix_js::term_write_with(st.as_ref(), pty2, "").is_ok(),
+        "新 pty 应可用"
+    );
+
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// terminate 后再次 launch：现有 terminal 叶子上的 reuse_key 保留，下一次仍原地复用。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn terminate_then_relaunch_reuses_terminal_leaf() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "int main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+    let (id, mut msg_rx) = insert_stream_session(&mut app)?;
+    let st = host_state(&app);
+
+    dispatch_run_in_terminal(&mut app, id, 1, dir.path())?;
+    pump_until_run_in_terminal_reply(&mut app, &mut msg_rx, 1, "first runInTerminal", |a| {
+        dap_terminal_info(a).is_some()
+    })
+    .await?;
+    let (leaf1, view1, pty1) = dap_terminal_info(&mut app).expect("first terminal");
+
+    app.compositor.layout_tree().focus(0);
+    pump(&mut app, ":debug-terminate<ret>").await?;
+    wait_until(&mut app, "terminate removes session", |a| {
+        a.session.editor.debug_adapters.active_id().is_none()
+    })
+    .await?;
+    assert_eq!(
+        dap_terminal_info(&mut app).map(|info| info.0),
+        Some(leaf1),
+        "terminate 保留 terminal 叶子及其 reuse_key"
+    );
+    assert_eq!(terminal_component_count(&mut app), 1);
+
+    let (id2, mut msg_rx2) = insert_stream_session(&mut app)?;
+    dispatch_run_in_terminal(&mut app, id2, 2, dir.path())?;
+    pump_until_run_in_terminal_reply(&mut app, &mut msg_rx2, 2, "relaunch runInTerminal", |a| {
+        dap_terminal_info(a).is_some_and(|(_, view, _)| view != view1)
+    })
+    .await?;
+    let (leaf2, _view2, pty2) = dap_terminal_info(&mut app).expect("relaunched terminal");
+    assert_eq!(leaf2, leaf1, "relaunch 复用同一 terminal 叶子");
+    assert_eq!(terminal_component_count(&mut app), 1);
+    assert!(
+        helix_js::term_write_with(st.as_ref(), pty1, "").is_err(),
+        "旧 pty 已清理"
+    );
+    assert!(helix_js::term_write_with(st.as_ref(), pty2, "").is_ok());
+
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// 用户手动关闭 terminal 叶子后，下一次 `runInTerminal` 重新创建一个终端叶子。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn closed_terminal_leaf_is_recreated_on_next_run_in_terminal() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "int main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+    let (id, mut msg_rx) = insert_stream_session(&mut app)?;
+    let st = host_state(&app);
+
+    dispatch_run_in_terminal(&mut app, id, 1, dir.path())?;
+    pump_until_run_in_terminal_reply(&mut app, &mut msg_rx, 1, "first runInTerminal", |a| {
+        dap_terminal_info(a).is_some()
+    })
+    .await?;
+    let (leaf1, view1, pty1) = dap_terminal_info(&mut app).expect("first terminal");
+
+    let closed = {
+        let js = app.session.js_host.as_deref_mut();
+        app.compositor.close_terminal_by_view_id(view1, js)
+    };
+    assert!(closed, "手动关闭 terminal 叶子应成功");
+    assert!(dap_terminal_info(&mut app).is_none());
+    assert_eq!(terminal_component_count(&mut app), 0);
+    assert!(
+        helix_js::term_write_with(st.as_ref(), pty1, "").is_err(),
+        "关闭叶子后旧 pty 已清理"
+    );
+
+    dispatch_run_in_terminal(&mut app, id, 2, dir.path())?;
+    let reply2 = pump_until_run_in_terminal_reply(
+        &mut app,
+        &mut msg_rx,
+        2,
+        "runInTerminal after close",
+        |a| dap_terminal_info(a).is_some_and(|(_, view, _)| view != view1),
+    )
+    .await?;
+    assert_eq!(reply2["success"], true, "{reply2}");
+    let (leaf2, _view2, pty2) = dap_terminal_info(&mut app).expect("recreated terminal");
+    assert_ne!(leaf2, leaf1, "关闭后新建 terminal 叶子");
+    assert_eq!(terminal_component_count(&mut app), 1);
+    assert!(helix_js::term_write_with(st.as_ref(), pty2, "").is_ok());
+    assert!(
+        !status_text(&app).contains("open_terminal:"),
+        "重开不应报错: {}",
+        status_text(&app)
+    );
+
+    let _ = app.close().await;
+    Ok(())
+}
+
+/// detach 保留终端继续运行并清除 DAP reuse_key；后续调试 launch 新建独立终端而不是替换它。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn detach_clears_reuse_key_and_keeps_terminal_running() -> anyhow::Result<()> {
+    use helix_term::ui::PluginTerminal;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("main.c");
+    std::fs::write(&file, "int main(){}\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+    let (id, mut msg_rx) = insert_stream_session(&mut app)?;
+    let st = host_state(&app);
+
+    dispatch_run_in_terminal(&mut app, id, 1, dir.path())?;
+    pump_until_run_in_terminal_reply(&mut app, &mut msg_rx, 1, "first runInTerminal", |a| {
+        dap_terminal_info(a).is_some()
+    })
+    .await?;
+    let (leaf1, view1, pty1) = dap_terminal_info(&mut app).expect("first terminal");
+
+    app.compositor.layout_tree().focus(0);
+    pump(&mut app, ":debug-detach<ret>").await?;
+    wait_until(&mut app, "detach clears dap reuse key", |a| {
+        a.compositor
+            .layout_tree()
+            .find_terminal_leaf_by_reuse_key("dap")
+            .is_none()
+    })
+    .await?;
+    wait_until(&mut app, "detach removes session", |a| {
+        a.session.editor.debug_adapters.active_id().is_none()
+    })
+    .await?;
+
+    let reuse_key = app
+        .compositor
+        .layout_tree()
+        .component(leaf1)
+        .and_then(|c| c.as_any().downcast_ref::<PluginTerminal>())
+        .and_then(|t| t.reuse_key().map(str::to_string));
+    assert_eq!(reuse_key, None, "detach 应清除 DAP reuse_key");
+    assert!(
+        app.compositor.with_terminal_mut(view1, |_| ()).is_some(),
+        "detached 终端仍存在"
+    );
+    assert!(
+        status_text(&app).contains("Detached (process keeps running)"),
+        "detach 状态保持: {}",
+        status_text(&app)
+    );
+    assert!(
+        helix_js::term_write_with(st.as_ref(), pty1, "").is_ok(),
+        "detached 终端进程继续运行"
+    );
+
+    let (id2, mut msg_rx2) = insert_stream_session(&mut app)?;
+    dispatch_run_in_terminal(&mut app, id2, 2, dir.path())?;
+    let reply2 = pump_until_run_in_terminal_reply(
+        &mut app,
+        &mut msg_rx2,
+        2,
+        "runInTerminal after detach",
+        |a| dap_terminal_info(a).is_some(),
+    )
+    .await?;
+    assert_eq!(reply2["success"], true, "{reply2}");
+    let (leaf2, view2, pty2) = dap_terminal_info(&mut app).expect("new dap terminal");
+
+    assert_ne!(leaf2, leaf1, "detach 后新会话不应替换旧终端叶子");
+    assert_eq!(terminal_component_count(&mut app), 2);
+    assert!(
+        app.compositor.with_terminal_mut(view1, |_| ()).is_some(),
+        "旧 detached 终端仍保留"
+    );
+    assert!(
+        app.compositor.with_terminal_mut(view2, |_| ()).is_some(),
+        "新 DAP 终端独立存在"
+    );
+    assert!(
+        helix_js::term_write_with(st.as_ref(), pty1, "").is_ok(),
+        "旧 detached 进程未被误杀"
+    );
+    assert!(helix_js::term_write_with(st.as_ref(), pty2, "").is_ok());
+    assert_ne!(pty2, pty1);
+
+    let _ = app.close().await;
+    Ok(())
+}

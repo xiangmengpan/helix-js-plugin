@@ -963,6 +963,11 @@ impl PluginTerminal {
         self.reuse_key.as_deref()
     }
 
+    /// 清除复用键（detach 后保留终端继续运行，但不再被下一次调试会话复用/替换）。
+    pub(crate) fn clear_reuse_key(&mut self) {
+        self.reuse_key = None;
+    }
+
     pub fn exit_code(&self) -> Option<i32> {
         self.exit_code
     }

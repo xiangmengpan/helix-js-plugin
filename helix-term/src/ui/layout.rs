@@ -553,6 +553,24 @@ impl LayoutTree {
         })
     }
 
+    /// 按复用键查找布局叶子中的终端（嵌入面板的终端不参与槽位复用）。
+    pub fn find_terminal_leaf_by_reuse_key(&self, reuse_key: &str) -> Option<u64> {
+        use crate::ui::plugin_terminal::PluginTerminal;
+        self.find_leaf_id::<PluginTerminal>(|terminal| terminal.reuse_key() == Some(reuse_key))
+    }
+
+    /// 在同一叶子内替换组件：保留 leaf id、split ratio/位置与当前焦点。
+    ///
+    /// 旧组件随 `attach_content` 的 `remove_content_of` 被 Drop（终端随之 kill pty、
+    /// 注销旧 view_id 的清理/路由）。目标必须是树中的叶子且已有组件。
+    pub fn replace_leaf_component(&mut self, id: u64, component: Box<dyn Component>) -> bool {
+        if self.node_kind(id) != Some(NodeKind::Leaf) || !self.pane_content.contains_key(&id) {
+            return false;
+        }
+        self.attach_content(id, component);
+        true
+    }
+
     /// 标记 pty_id 对应的终端退出状态（布局叶子或面板嵌入终端）。
     pub fn mark_terminal_exited(&mut self, pty_id: u64, code: i32) {
         use crate::ui::plugin_panel::PluginPanel;

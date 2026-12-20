@@ -82,6 +82,11 @@ pub fn dap_detach_impl(editor: &mut Editor, jobs: &mut Jobs) {
         suspend_debuggee: None,
     }));
     editor.set_status("Detached (process keeps running)");
+    // detach 保留终端继续运行，但要清掉 DAP 固定槽位的 reuse_key：
+    // 后续调试会话不应替换并杀掉这个 detached 进程。命令没有 compositor，排队到主循环处理。
+    crate::job::dispatch_blocking(|_editor, compositor, _js| {
+        compositor.clear_terminal_reuse_key("dap");
+    });
     dap_callback(jobs, request, move |editor, _compositor, _response: ()| {
         teardown_session(editor, Some(active));
     });
