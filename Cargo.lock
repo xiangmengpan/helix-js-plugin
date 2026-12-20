@@ -2310,6 +2310,7 @@ dependencies = [
  "helix-lsp",
  "helix-plugin-host",
  "helix-protocol",
+ "helix-servers",
  "helix-stdx",
  "helix-tui",
  "helix-vcs",

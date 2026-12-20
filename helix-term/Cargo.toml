@@ -61,6 +61,7 @@ helix-dap = { path = "../helix-dap" }
 helix-vcs = { path = "../helix-vcs" }
 helix-loader = { path = "../helix-loader" }
 helix-js = { path = "../helix-js" }
+helix-servers = { path = "../helix-servers" }
 helix-protocol = { path = "../helix-protocol" }
 helix-plugin-host = { path = "../helix-plugin-host" }
 
