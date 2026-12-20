@@ -14,6 +14,7 @@
 :server remove <name>           # 只删除归属记录内文件与链接
 :server unmanage <name>         # 停用/恢复某工具的自动挂接（ignored.txt）
 :server status                  # 受管/本机统计、挂接数量、ignored 名单
+:server plan <op> <name>        # 只展示 install/update/remove 计划，不改磁盘
 :server doctor [name]           # 自检：可执行、工具链、是否被语言引用
 :server log [name] [n]          # 查看日志尾部
 :server sync [check] [prune]    # 按项目清单 .helix/servers.toml 对齐
