@@ -1,4 +1,6 @@
-# 第三方插件迁移指南：破坏性升级到契约 v2
+# 第三方插件迁移指南：破坏性升级到契约 v2（历史）
+
+> 契约 v2 已被 v3 取代；当前迁移请见 [`plugin-migration-v3.md`](plugin-migration-v3.md)。
 
 > 适用版本：插件 manifest `schema_version: 2`、协议 `PROTOCOL_VERSION = 2`。
 > v1 manifest / v1 协议帧不再兼容，会直接报错并提示按本指南迁移。
