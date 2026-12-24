@@ -36,6 +36,10 @@ pub struct ProtocolPlugins {
     pending_surface_closes: Vec<u64>,
 }
 
+/// Bound on unresolved async surface input requests kept per session.
+/// A hung worker must not let the queue grow without bound.
+const MAX_INFLIGHT_INPUTS: usize = 32;
+
 struct InflightInput {
     runtime: usize,
     request_id: u64,
@@ -1102,17 +1106,53 @@ impl ProtocolPlugins {
         wait_budget: Duration,
     ) -> Option<SurfaceInputDispatch> {
         let surface_id = event.surface_id;
+        self.dispatch_surface_event_async(surface_id, SurfaceInputEvent::Key { event }, wait_budget)
+    }
+
+    pub(crate) fn dispatch_surface_paste_async(
+        &mut self,
+        surface_id: u64,
+        target: String,
+        text: String,
+        wait_budget: Duration,
+    ) -> Option<SurfaceInputDispatch> {
+        self.dispatch_surface_event_async(
+            surface_id,
+            SurfaceInputEvent::Paste {
+                surface_id,
+                target,
+                text,
+            },
+            wait_budget,
+        )
+    }
+
+    fn dispatch_surface_event_async(
+        &mut self,
+        surface_id: u64,
+        event: SurfaceInputEvent,
+        wait_budget: Duration,
+    ) -> Option<SurfaceInputDispatch> {
         let idx = self
             .runtimes
             .iter()
             .position(|runtime| runtime.handles_surface(surface_id))?;
-        let request_id = match self.runtimes[idx].input_event_async(event) {
+        let request_id = match self.runtimes[idx].surface_input_async(event) {
             Ok(id) => id,
             Err(error) => return Some(SurfaceInputDispatch::Immediate(Err(error))),
         };
         if let Some(response) = self.runtimes[idx].wait_async_response(request_id, wait_budget) {
             let result = self.runtimes[idx].apply_async_input_response(response);
             return Some(SurfaceInputDispatch::Immediate(result));
+        }
+        if self.inflight_inputs.len() >= MAX_INFLIGHT_INPUTS {
+            let dropped = self.inflight_inputs.remove(0);
+            log::warn!(
+                "protocol surface input queue full for '{}'; dropped request {} on surface {}",
+                self.runtimes[dropped.runtime].name(),
+                dropped.request_id,
+                dropped.surface_id
+            );
         }
         self.inflight_inputs.push(InflightInput {
             runtime: idx,
@@ -1228,21 +1268,6 @@ impl ProtocolPlugins {
             outcomes.push((plugin, outcome));
         }
         outcomes
-    }
-
-    /// Route a paste into an input node to the runtime owning its surface.
-    pub fn dispatch_surface_paste(
-        &mut self,
-        surface_id: u64,
-        target: String,
-        text: String,
-        timeout: Duration,
-    ) -> Option<Result<Value, RpcError>> {
-        let runtime = self
-            .runtimes
-            .iter_mut()
-            .find(|runtime| runtime.handles_surface(surface_id))?;
-        Some(runtime.paste(surface_id, target, text, timeout))
     }
 }
 
@@ -2864,10 +2889,26 @@ impl ProtocolPluginRuntime {
         event: helix_protocol::UiInputEvent,
     ) -> Result<u64, RpcError> {
         self.clear_hook_caches();
+        self.surface_input_async(helix_protocol::SurfaceInputEvent::Key { event })
+    }
+
+    pub fn surface_input_async(&mut self, event: SurfaceInputEvent) -> Result<u64, RpcError> {
         self.worker
-            .request_async(helix_protocol::HostCall::SurfaceInput {
-                event: helix_protocol::SurfaceInputEvent::Key { event },
-            })
+            .request_async(helix_protocol::HostCall::SurfaceInput { event })
+    }
+
+    pub fn paste_async(
+        &mut self,
+        surface_id: u64,
+        target: String,
+        text: String,
+    ) -> Result<u64, RpcError> {
+        self.clear_hook_caches();
+        self.surface_input_async(SurfaceInputEvent::Paste {
+            surface_id,
+            target,
+            text,
+        })
     }
 
     pub fn wait_async_response(
@@ -2886,27 +2927,6 @@ impl ProtocolPluginRuntime {
             return Err(error);
         }
         let result = response.result.unwrap_or(Value::Null);
-        self.record_common_result(&result);
-        Ok(result)
-    }
-
-    /// Route a paste into an input node; refreshes the rendered tree afterward.
-    pub fn paste(
-        &mut self,
-        surface_id: u64,
-        target: String,
-        text: String,
-        timeout: Duration,
-    ) -> Result<Value, RpcError> {
-        self.clear_hook_caches();
-        let result = self.surface_input(
-            helix_protocol::SurfaceInputEvent::Paste {
-                surface_id,
-                target,
-                text,
-            },
-            timeout,
-        )?;
         self.record_common_result(&result);
         Ok(result)
     }

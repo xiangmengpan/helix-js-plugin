@@ -376,6 +376,10 @@ impl Component for PluginPopup {
             if self.surface.is_proxy() || exists {
                 self.refresh(viewport);
             }
+        } else if self.surface.is_proxy() && self.surface.viewport() != viewport {
+            // A pushed tree may have grown past the previous viewport; re-measure
+            // with the available area before deriving the popup size.
+            self.refresh(viewport);
         }
         let (width, height) = self.surface.with_lines(|lines| {
             let width = lines

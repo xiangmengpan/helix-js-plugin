@@ -126,6 +126,26 @@
 - `get_layout()` 的文档补一行成本公式（上面那条）。
 - 把本次的阈值写进 `cargo xtask` 守卫（`bench-check`），防止下次有人把 5 万行塞进 `items()`。
 
+## 表面渲染：每帧 JS vs 推送缓存（2026-12-24）
+
+插件渲染重设计把表面求值移出绘制路径：状态/视口变化时求值一次并缓存 `UiNode`，
+paint 只对缓存树做纯 Rust 布局。复现（debug 构建，忽略测试）：
+
+```bash
+cargo test -p helix-term --features integration --test integration \
+  bench_surface_cached_paint_vs_per_frame_js -- --ignored --nocapture
+```
+
+实测（30 行列表表面，78×20 视口，50 次平均）：
+
+| 路径 | 每帧耗时 |
+|---|---|
+| 每帧 JS render + 解析 + `comp_layout::layout` | **1.64 ms/帧** |
+| 缓存树纯 Rust `comp_layout::layout` | **0.26 ms/帧**（约 6.3× 更快） |
+
+真实表面回归 `session_surface_paint_does_not_call_js_render` 同时断言：无状态变化时重复
+绘制不会再次进入 JS render 回调。
+
 ## 未测 / 局限
 
 - **wasm（wasmtime）未测**：触发条件是 boa 与 quickjs 差距 < 2×，实测 2.9–9.5× ⇒ 不触发。

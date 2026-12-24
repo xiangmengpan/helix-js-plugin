@@ -382,15 +382,23 @@ pub(crate) fn proxy_paste_event_result(
     cx: &mut Context,
 ) -> EventResult {
     let outcome = crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
-        plugins.dispatch_surface_paste(
+        plugins.dispatch_surface_paste_async(
             surface_id,
             target,
             text.to_string(),
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_millis(15),
         )
     });
+    let outcome = match outcome {
+        Some(crate::plugin_protocol::SurfaceInputDispatch::Immediate(result)) => result,
+        Some(crate::plugin_protocol::SurfaceInputDispatch::Queued) => {
+            helix_event::request_redraw();
+            return EventResult::Consumed(None);
+        }
+        None => return EventResult::Ignored(None),
+    };
     match outcome {
-        Some(Ok(result)) => {
+        Ok(result) => {
             let messages = result
                 .get("messages")
                 .and_then(serde_json::Value::as_array)
@@ -411,14 +419,13 @@ pub(crate) fn proxy_paste_event_result(
             helix_event::request_redraw();
             EventResult::Consumed(None)
         }
-        Some(Err(error)) => {
+        Err(error) => {
             cx.editor.set_error(format!(
                 "protocol plugin paste failed: {:?}: {}",
                 error.code, error.message
             ));
             EventResult::Consumed(None)
         }
-        None => EventResult::Ignored(None),
     }
 }
 

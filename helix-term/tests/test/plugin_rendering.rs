@@ -484,3 +484,307 @@ async fn session_surface_paint_does_not_call_js_render() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// A hung paste handler must not block the UI thread; the update applies on a
+/// later pump when the worker response arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn hung_paste_worker_does_not_block_ui() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    use crossterm::event::Event;
+    #[cfg(not(windows))]
+    use termina::event::Event;
+    use tokio_stream::wrappers::UnboundedReceiverStream;
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("paste-hang.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin_dir = dir.path().join("paste-hang");
+    std::fs::create_dir_all(&plugin_dir)?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"paste-hang","schema_version":3,"main":"main.js","runtime":"process"}"#,
+    )?;
+    std::fs::write(
+        plugin_dir.join("main.js"),
+        r#"
+        let val = "";
+        helix.register_command("paste-hang-popup", () => {
+            __helix_open_surface("panel", {
+                side: "right",
+                size: 30,
+                focusable: true,
+                render: () => helix.el("col", [
+                    { type: "input", id: "inp", value: val, onChange: (v) => {
+                        const start = Date.now();
+                        while (Date.now() - start < 900) {}
+                        val = v;
+                    } },
+                    helix.el("text", "VAL:" + val),
+                ]),
+            });
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    pump(&mut app, ":paste-hang-popup<ret>").await?;
+    pump(&mut app, "<tab>").await?;
+    pump(&mut app, "").await?;
+    let area = helix_view::graphics::Rect::new(0, 0, 80, 20);
+    let screen = render_rows(&mut app, area).concat();
+    assert!(screen.contains("VAL:"), "initial tree missing: {screen:?}");
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut rx_stream = UnboundedReceiverStream::new(rx);
+    tx.send(Ok(Event::Paste("PASTED".to_string())))?;
+
+    let started = std::time::Instant::now();
+    app.event_loop_until_idle(&mut rx_stream).await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(600),
+        "paste blocked on hung worker: {:?}",
+        started.elapsed()
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    pump(&mut app, "").await?;
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("VAL:PASTED"),
+        "queued paste response should apply updated tree: {screen:?}"
+    );
+    Ok(())
+}
+
+/// Stale and malformed patch batches are rejected atomically, keeping the last
+/// good tree; a later valid revision applies normally.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_and_malformed_patches_keep_last_good_tree() -> anyhow::Result<()> {
+    use helix_protocol::{diff_frame, UiNode, UiNodeKind, UiPatch, UiPatchBatch};
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("stale.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin_dir = dir.path().join("stale-demo");
+    std::fs::create_dir_all(&plugin_dir)?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"stale-demo","schema_version":3,"main":"main.js"}"#,
+    )?;
+    std::fs::write(
+        plugin_dir.join("main.js"),
+        r#"
+        helix.register_command("stale-popup", () => {
+            const id = __helix_open_surface("popup", {
+                width: 24,
+                height: 4,
+                render: () => helix.el("text", "INITIAL"),
+            });
+            helix.echo("ID:" + id);
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    pump(&mut app, ":stale-popup<ret>").await?;
+    pump(&mut app, "").await?;
+    let id: u64 = status_text(&app)
+        .strip_prefix("ID:")
+        .and_then(|id| id.trim().parse().ok())
+        .unwrap_or_else(|| panic!("surface id missing from status: {:?}", status_text(&app)));
+    let area = helix_view::graphics::Rect::new(0, 0, 80, 20);
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("INITIAL"),
+        "initial tree missing: {screen:?}"
+    );
+
+    let make_tree = |text: &str| {
+        UiNode::new(
+            "root",
+            UiNodeKind::Text {
+                text: text.into(),
+                style: None,
+            },
+        )
+    };
+    let initial = make_tree("INITIAL");
+    let updated = make_tree("UPDATED");
+    assert!(app
+        .apply_protocol_ui_patch_batch(diff_frame(id, 10, Some(&initial), Some(&updated)))
+        .map_err(anyhow::Error::msg)?);
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("UPDATED"),
+        "valid patch missing: {screen:?}"
+    );
+
+    let stale = UiPatchBatch {
+        surface_id: id,
+        revision: 5,
+        patches: vec![UiPatch::Clear],
+    };
+    assert!(
+        app.apply_protocol_ui_patch_batch(stale).is_err(),
+        "stale revision must be rejected"
+    );
+    let malformed = UiPatchBatch {
+        surface_id: id,
+        revision: 11,
+        patches: vec![UiPatch::Remove {
+            key: "ghost".into(),
+        }],
+    };
+    assert!(
+        app.apply_protocol_ui_patch_batch(malformed).is_err(),
+        "malformed patch must be rejected"
+    );
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("UPDATED"),
+        "rejected patches must keep last good tree: {screen:?}"
+    );
+
+    let recovered = make_tree("RECOVERED");
+    assert!(app
+        .apply_protocol_ui_patch_batch(diff_frame(id, 12, Some(&updated), Some(&recovered)))
+        .map_err(anyhow::Error::msg)?);
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("RECOVERED"),
+        "valid recovery patch missing: {screen:?}"
+    );
+    Ok(())
+}
+
+/// A render error in a worker keeps the last good tree; a later valid tree is
+/// accepted and painted.
+#[tokio::test(flavor = "multi_thread")]
+async fn worker_render_error_keeps_last_good_tree_and_recovers() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("recover.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin_dir = dir.path().join("recover-demo");
+    std::fs::create_dir_all(&plugin_dir)?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"recover-demo","schema_version":3,"main":"main.js","runtime":"process"}"#,
+    )?;
+    std::fs::write(
+        plugin_dir.join("main.js"),
+        r#"
+        let phase = 0;
+        helix.register_command("recover-popup", () => {
+            __helix_open_surface("popup", {
+                width: 40,
+                height: 4,
+                render: () => {
+                    if (phase === 1) return { type: "bogus" };
+                    return helix.el("text", phase === 2 ? "RECOVERED" : "STABLE");
+                },
+                onKey: (key) => {
+                    if (key.name === "b") { phase = 1; return "handled"; }
+                    if (key.name === "r") { phase = 2; return "handled"; }
+                    return "handled";
+                },
+            });
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    pump(&mut app, ":recover-popup<ret>").await?;
+    pump(&mut app, "").await?;
+    let area = helix_view::graphics::Rect::new(0, 0, 80, 20);
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("STABLE"),
+        "initial tree missing: {screen:?}"
+    );
+
+    pump(&mut app, "b").await?;
+    pump(&mut app, "").await?;
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("STABLE"),
+        "render error must keep last good tree: {screen:?}"
+    );
+
+    pump(&mut app, "r").await?;
+    pump(&mut app, "").await?;
+    let rows = render_rows(&mut app, area);
+    let screen = rows.join("\n");
+    assert!(
+        screen.contains("RECOVERED"),
+        "recovered tree missing:\n{screen}"
+    );
+    Ok(())
+}
+
+/// Manual benchmark: compare per-frame JS surface evaluation + Rust layout
+/// against layout of the cached pushed tree. Not part of CI.
+#[test]
+#[ignore = "manual benchmark; run with --ignored --nocapture"]
+fn bench_surface_cached_paint_vs_per_frame_js() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let mut host = helix_js::host::JsHost::new();
+    host.load_script(
+        r#"
+        __helix_open_surface("popup", {
+            width: 80,
+            height: 24,
+            render: () => {
+                const rows = [];
+                for (let i = 0; i < 30; i++) rows.push("src/file_" + i + ".rs  12:3  fn item_" + i);
+                return rows;
+            },
+        });
+        "#,
+    )
+    .unwrap();
+    let st = host.state();
+    let id = helix_js::popup_ids_in(st)[0];
+    let viewport = (78u16, 20u16);
+    let cached = helix_js::refresh_surface_frame_in(st, id, viewport.0, viewport.1, None).unwrap();
+    let iterations = 50usize;
+
+    let started = Instant::now();
+    for _ in 0..iterations {
+        let tree =
+            helix_js::refresh_surface_frame_in(st, id, viewport.0, viewport.1, None).unwrap();
+        black_box(helix_term::ui::comp_layout::layout(&tree, viewport));
+    }
+    let per_frame_js = started.elapsed() / iterations as u32;
+
+    let started = Instant::now();
+    for _ in 0..iterations {
+        black_box(helix_term::ui::comp_layout::layout(&cached, viewport));
+    }
+    let cached_paint = started.elapsed() / iterations as u32;
+
+    eprintln!(
+        "surface 30-row: per-frame JS render+layout = {per_frame_js:?}/frame, cached Rust layout = {cached_paint:?}/frame"
+    );
+    assert!(
+        cached_paint < per_frame_js,
+        "cached layout should be cheaper than per-frame JS: {cached_paint:?} vs {per_frame_js:?}"
+    );
+}

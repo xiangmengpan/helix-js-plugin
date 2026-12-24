@@ -329,6 +329,12 @@ impl JsSurface {
             .with_state(self.cache_id, |state| state.lines.clone())
     }
 
+    /// Viewport of the last applied proxy layout.
+    pub(crate) fn viewport(&self) -> (u16, u16) {
+        self.surface_cache
+            .with_state(self.cache_id, |state| state.viewport)
+    }
+
     /// 在持有借用期间访问当前布局行（布局期测量避免复制整段行）。
     pub(crate) fn with_lines<R>(&self, f: impl FnOnce(&[StyledLine]) -> R) -> R {
         self.surface_cache
