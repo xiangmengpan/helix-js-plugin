@@ -13,46 +13,6 @@ use helix_view::editor::StatusLineElement as StatusLineElementID;
 use tui::buffer::Buffer as Surface;
 use tui::text::{Span, Spans};
 
-fn statusline_ctx_json(ctx: &helix_js::StatuslineCtx) -> serde_json::Value {
-    serde_json::json!({
-        "path": ctx.path,
-        "mode": ctx.mode,
-        "cursor": [ctx.cursor.0, ctx.cursor.1],
-        "total_lines": ctx.total_lines,
-        "diagnostics_error": ctx.diagnostics_error,
-        "diagnostics_warning": ctx.diagnostics_warning,
-        "window_mode": ctx.window_mode,
-        "active_leaf_type": ctx.active_leaf_type,
-        "active_leaf_path": ctx.active_leaf_path,
-        "modified": ctx.modified,
-        "selections": ctx.selections,
-        "selections_primary": ctx.selections_primary,
-        "read_only": ctx.read_only,
-        "encoding": ctx.encoding,
-        "line_ending": ctx.line_ending,
-        "register": ctx.register,
-        "primary_selection_length": ctx.primary_selection_length,
-        "indent_style": ctx.indent_style,
-        "file_type": ctx.file_type,
-        "cwd": ctx.cwd,
-        "code_action_hint": ctx.code_action_hint,
-        "workspace_diagnostics_error": ctx.workspace_diagnostics_error,
-        "workspace_diagnostics_warning": ctx.workspace_diagnostics_warning,
-        "workspace_diagnostics_info": ctx.workspace_diagnostics_info,
-        "workspace_diagnostics_hint": ctx.workspace_diagnostics_hint,
-        "spinner": ctx.spinner,
-        "debug": ctx.debug,
-        "git_branch": ctx.git_branch,
-        "input_badges": ctx.input_badges,
-        "proc_stats": ctx.proc_stats.map(|p| serde_json::json!({
-            "cpu_ms": p.cpu_ms.unwrap_or(0),
-            "rss_kb": p.rss_kb.unwrap_or(0),
-        })),
-        "config_revision": ctx.config_revision,
-        "theme_revision": ctx.theme_revision,
-    })
-}
-
 pub struct RenderContext<'a> {
     pub editor: &'a Editor,
     pub doc: &'a Document,
@@ -282,49 +242,13 @@ pub fn render(context: &mut RenderContext, viewport: Rect, surface: &mut Surface
             .map(helix_js::theme_revision_in)
             .unwrap_or(0),
     };
-    // D-2:状态栏钩子是最热的 JS 入口(每帧)⇒ 走 `&mut JsHost` 泵入口
-    let js_parts = match context.js.as_deref_mut() {
-        Some(host) => host.statusline_parts(&js_ctx),
-        None => context
-            .state
-            .as_deref()
-            .and_then(|st| helix_js::statusline_parts(st, &js_ctx)),
-    };
-    // L4-③:用**构造时捕获**的状态(不再摸隐式宿主)。无状态 ⇒ 没有 JS 替换模式。
-    let js_replace_inprocess = match context.state.as_deref() {
-        Some(st) => helix_js::statusline_replaces(st),
-        None => false,
-    };
-    // Isolated protocol plugins: only query when in-process hook did not answer.
-    // Signature lets the runtime reuse its last result when the context is unchanged,
-    // so idle frames do not round-trip to the worker.
-    let protocol_statusline = if js_parts.is_none() {
-        let signature = js_ctx.signature();
-        let ctx_value = statusline_ctx_json(&js_ctx);
-        crate::plugin_protocol::with_protocol_plugins(context.editor, |plugins| {
-            if plugins.has_statusline() {
-                plugins.query_statusline(
-                    &ctx_value,
-                    signature,
-                    std::time::Duration::from_millis(250),
-                )
-            } else {
-                None
-            }
-        })
-    } else {
-        None
-    };
-    let protocol_zones = protocol_statusline.as_ref().map(|parts| parts.zones);
-    let js_parts = js_parts.or_else(|| {
-        protocol_statusline
-            .as_ref()
-            .map(|parts| parts.parts.clone())
+    // 模板结果来自缓存；缓存过期时只入队，绘制阶段不进 JS/worker。
+    let template = crate::plugin_protocol::with_protocol_plugins(context.editor, |plugins| {
+        plugins.statusline_template(context.state.as_deref(), &js_ctx)
     });
-    let js_replace = js_replace_inprocess
-        || protocol_statusline
-            .as_ref()
-            .is_some_and(|parts| parts.replace);
+    let protocol_zones = template.zones;
+    let js_parts = template.parts;
+    let js_replace = template.replace;
 
     if js_replace {
         // 全替换模式：左/中/右三区。

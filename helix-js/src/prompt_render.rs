@@ -1,4 +1,4 @@
-//! 整块命令行渲染钩子（`helix.set_prompt_render`）。
+//! 整块命令行渲染模板（`prompt`）。
 //!
 //! 与 picker / which-key 同一思路：**核心算状态，插件画界面**。
 //! 核心保留输入编辑、补全、历史、doc 计算与按键；插件只负责把
@@ -45,7 +45,7 @@ pub struct PromptRenderState {
     pub height: u16,
 }
 
-/// `helix.set_prompt_render(fn | null)`：注册/清空整块命令行渲染器。
+/// 注册/清空整块命令行渲染器（SDK 模板桥内部入口）。
 pub(crate) fn js_set_prompt_render(
     _this: &JsValue,
     args: &[JsValue],
@@ -111,8 +111,8 @@ pub fn signature(
 ) -> u64 {
     let mut signature = prompt_context_signature(state, width, height);
     if let Some(st) = st {
-        signature ^= st.config_revision.get().rotate_left(17)
-            ^ st.theme_revision.get().rotate_left(33);
+        signature ^=
+            st.config_revision.get().rotate_left(17) ^ st.theme_revision.get().rotate_left(33);
     }
     signature
 }

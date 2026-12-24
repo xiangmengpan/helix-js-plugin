@@ -1,3 +1,4 @@
+use helix_term::application::Application;
 use helix_view::current_ref;
 use helix_view::input::parse_macro;
 use tokio_stream::wrappers::UnboundedReceiverStream;
@@ -9,6 +10,57 @@ use termina::event::{Event, KeyEvent};
 
 use super::*;
 
+/// Render the statusline for `area` while driving the push-based template
+/// queue to completion (integration tests bypass `Application::render`).
+#[allow(clippy::too_many_arguments)]
+fn render_statusline_buf(
+    app: &mut Application,
+    area: helix_view::graphics::Rect,
+    focused: bool,
+    window_mode: bool,
+    pane_mode: Option<&'static str>,
+    input_badges: &str,
+    active_leaf_type: &'static str,
+    active_leaf_path: Option<&str>,
+) -> tui::buffer::Buffer {
+    let render_once = |app: &mut Application| -> tui::buffer::Buffer {
+        let mut buf = tui::buffer::Buffer::empty(area);
+        {
+            let (view, doc) = current_ref!(app.session.editor);
+            let spinners = helix_term::ui::ProgressSpinners::default();
+            let mut rc = helix_term::ui::statusline::RenderContext::new(
+                &app.session.editor,
+                doc,
+                view,
+                focused,
+                &spinners,
+                window_mode,
+                pane_mode,
+                input_badges.to_string(),
+                active_leaf_type,
+                active_leaf_path.map(str::to_string),
+                None,
+            )
+            .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
+            helix_term::ui::statusline::render(&mut rc, area, &mut buf);
+        }
+        buf
+    };
+    for _ in 0..100 {
+        let _ = render_once(app);
+        app.pump_protocol_plugins();
+        app.drain_ready_callbacks();
+        if !app.pump_templates() {
+            app.drain_ready_callbacks();
+            break;
+        }
+        app.pump_protocol_plugins();
+        app.drain_ready_callbacks();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    render_once(app)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_statusline_renders() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -18,52 +70,24 @@ async fn plugin_statusline_renders() -> anyhow::Result<()> {
     std::fs::write(
         &plugin_path,
         r#"
-        helix.set_statusline((ctx) => "PLUGIN|" + ctx.mode + "|" + ctx.cursor.row);
+        definePlugin({ name: "test-statusline", templates: { statusline: (ctx) => "PLUGIN|" + ctx.mode + "|" + ctx.cursor.row } });
         "#,
     )?;
 
-    test_key_sequences(
-        &mut AppBuilder::new().with_file(file, None).build()?,
-        vec![
-            (
-                Some(&format!(":plugin-load {}<ret>", plugin_path.display())),
-                None,
-            ),
-            (
-                Some("i"), // 进入 insert 模式，触发重渲染
-                Some(&|app| {
-                    // 构造 RenderContext 渲染状态栏到独立 surface（仿 bufferline 集成测试）
-                    let (view, doc) = current_ref!(app.session.editor);
-                    let area = helix_view::graphics::Rect::new(0, 0, 200, 1);
-                    let mut buf = tui::buffer::Buffer::empty(area);
-                    let spinners = helix_term::ui::ProgressSpinners::default();
-                    let mut rc = helix_term::ui::statusline::RenderContext::new(
-                        &app.session.editor,
-                        doc,
-                        view,
-                        true,
-                        &spinners,
-                        false,
-                        None,
-                        String::new(), // input_badges（RenderContext::new 第 8 个参数）
-                        "editor",
-                        None,
-                        None,
-                    )
-                    .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-                    helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-                    let rendered: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
-                    assert!(
-                        rendered.contains("PLUGIN|insert|0"),
-                        "statusline missing plugin text: {rendered:?}"
-                    );
-                }),
-            ),
-        ],
-        false,
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", plugin_path.display()),
     )
     .await?;
-
+    pump(&mut app, "i").await?;
+    let area = helix_view::graphics::Rect::new(0, 0, 200, 1);
+    let buf = render_statusline_buf(&mut app, area, true, false, None, "", "editor", None);
+    let rendered: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
+    assert!(
+        rendered.contains("PLUGIN|insert|0"),
+        "statusline missing plugin text: {rendered:?}"
+    );
     Ok(())
 }
 
@@ -81,7 +105,7 @@ async fn isolated_plugin_statusline_renders() -> anyhow::Result<()> {
     )?;
     std::fs::write(
         proc_dir.join("main.js"),
-        r#"helix.set_statusline((ctx) => "ISO|" + ctx.mode + "|" + ctx.path);"#,
+        r#"definePlugin({ name: "test-statusline", templates: { statusline: (ctx) => "ISO|" + ctx.mode + "|" + ctx.path } });"#,
     )?;
 
     let mut app = AppBuilder::new().with_file(file, None).build()?;
@@ -92,26 +116,7 @@ async fn isolated_plugin_statusline_renders() -> anyhow::Result<()> {
     .await?;
     assert_eq!(app.protocol_plugin_count(), 1);
     let area = helix_view::graphics::Rect::new(0, 0, 200, 1);
-    let mut buf = tui::buffer::Buffer::empty(area);
-    let spinners = helix_term::ui::ProgressSpinners::default();
-    {
-        let (view, doc) = current_ref!(app.session.editor);
-        let mut rc = helix_term::ui::statusline::RenderContext::new(
-            &app.session.editor,
-            doc,
-            view,
-            true,
-            &spinners,
-            false,
-            None,
-            String::new(),
-            "editor",
-            None,
-            None,
-        )
-        .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-        helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-    }
+    let buf = render_statusline_buf(&mut app, area, true, false, None, "", "editor", None);
     let rendered: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
     assert!(
         rendered.contains("ISO|normal|") && rendered.contains("iso.txt"),
@@ -157,26 +162,7 @@ async fn repo_statusline_contract_renders() -> anyhow::Result<()> {
         "protocol runtime should advertise statusline hook"
     );
     let area = helix_view::graphics::Rect::new(0, 0, 200, 1);
-    let mut buf = tui::buffer::Buffer::empty(area);
-    let spinners = helix_term::ui::ProgressSpinners::default();
-    {
-        let (view, doc) = current_ref!(app.session.editor);
-        let mut rc = helix_term::ui::statusline::RenderContext::new(
-            &app.session.editor,
-            doc,
-            view,
-            true,
-            &spinners,
-            false,
-            None,
-            String::new(),
-            "editor",
-            None,
-            None,
-        )
-        .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-        helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-    }
+    let buf = render_statusline_buf(&mut app, area, true, false, None, "", "editor", None);
     let rendered: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
     assert!(
         rendered.contains("NORMAL") && rendered.contains("st.txt"),
@@ -195,11 +181,11 @@ async fn plugin_statusline_replace_mode() -> anyhow::Result<()> {
     std::fs::write(
         &plugin_path,
         r#"
-        helix.set_statusline((ctx) => [
+        definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => [
             { text: "LL", style: "ui.statusline.insert" },
             { text: "CC", zone: "center" },
             { text: "RR", zone: "right" },
-        ], { replace: true, zones: [1, 1, 1] });
+        ], options: { replace: true, zones: [1, 1, 1] } } } });
         "#,
     )?;
 
@@ -213,27 +199,7 @@ async fn plugin_statusline_replace_mode() -> anyhow::Result<()> {
 
     // 渲染状态栏行（最后一行）
     let area = helix_view::graphics::Rect::new(0, 0, 80, 1);
-    let mut buf = tui::buffer::Buffer::empty(area);
-    // 渲染状态栏（RenderContext 构造）
-    let spinners = helix_term::ui::ProgressSpinners::default();
-    {
-        let (view, doc) = current_ref!(app.session.editor);
-        let mut rc = helix_term::ui::statusline::RenderContext::new(
-            &app.session.editor,
-            doc,
-            view,
-            true,
-            &spinners,
-            false,
-            None,
-            String::new(), // input_badges（RenderContext::new 第 8 个参数）
-            "editor",
-            None,
-            None,
-        )
-        .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-        helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-    }
+    let buf = render_statusline_buf(&mut app, area, true, false, None, "", "editor", None);
     let row0: String = buf
         .content
         .iter()
@@ -280,13 +246,13 @@ async fn plugin_statusline_right_flush_edge() -> anyhow::Result<()> {
     std::fs::write(
         &plugin_path,
         r#"
-        helix.set_statusline((ctx) => [
+        definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => [
             { text: " N ", style: "ui.statusline.normal" },
             { text: "main.rs", style: null },
             { text: "1:1", style: null, zone: "right" },
             { text: "1%", style: "ui.virtual", zone: "right" },
             { text: "126", style: "ui.virtual", zone: "right" },
-        ], { replace: true, zones: [2, 3, 1] });
+        ], options: { replace: true, zones: [2, 3, 1] } } } });
         "#,
     )?;
 
@@ -299,26 +265,7 @@ async fn plugin_statusline_right_flush_edge() -> anyhow::Result<()> {
     app.event_loop_until_idle(&mut rx_stream).await;
 
     let area = helix_view::graphics::Rect::new(0, 0, 126, 1);
-    let mut buf = tui::buffer::Buffer::empty(area);
-    let spinners = helix_term::ui::ProgressSpinners::default();
-    {
-        let (view, doc) = current_ref!(app.session.editor);
-        let mut rc = helix_term::ui::statusline::RenderContext::new(
-            &app.session.editor,
-            doc,
-            view,
-            true,
-            &spinners,
-            false,
-            None,
-            String::new(), // input_badges（RenderContext::new 第 8 个参数）
-            "editor",
-            None,
-            None,
-        )
-        .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-        helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-    }
+    let buf = render_statusline_buf(&mut app, area, true, false, None, "", "editor", None);
     let row: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
     // 右区右对齐贴行尾：最后 4 字符应为 " 126"（右区内容 "1:1 1% 126" 右对齐）
     let trimmed_end = row.trim_end();
@@ -341,11 +288,11 @@ async fn plugin_statusline_flex_ignores_zones_when_content_fits() -> anyhow::Res
     std::fs::write(
         &plugin_path,
         r#"
-        helix.set_statusline((ctx) => [
+        definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => [
             { text: "L", style: "ui.statusline.insert" },
             { text: "M", zone: "center" },
             { text: "R", zone: "right" },
-        ], { replace: true, zones: [2, 3, 1] });
+        ], options: { replace: true, zones: [2, 3, 1] } } } });
         "#,
     )?;
 
@@ -358,26 +305,7 @@ async fn plugin_statusline_flex_ignores_zones_when_content_fits() -> anyhow::Res
     app.event_loop_until_idle(&mut rx_stream).await;
 
     let area = helix_view::graphics::Rect::new(0, 0, 90, 1);
-    let mut buf = tui::buffer::Buffer::empty(area);
-    let spinners = helix_term::ui::ProgressSpinners::default();
-    {
-        let (view, doc) = current_ref!(app.session.editor);
-        let mut rc = helix_term::ui::statusline::RenderContext::new(
-            &app.session.editor,
-            doc,
-            view,
-            true,
-            &spinners,
-            false,
-            None,
-            String::new(), // input_badges（RenderContext::new 第 8 个参数）
-            "editor",
-            None,
-            None,
-        )
-        .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-        helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-    }
+    let buf = render_statusline_buf(&mut app, area, true, false, None, "", "editor", None);
     let row: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
     // 内容自适应（宽 90）：L 在 x0，R 在 x89，M 居中于 [1, 89) ⇒ x = 1 + (87-1)/2 = 44
     // （旧行为是 52：那时按 zones 2:3:1 硬分 30/45/15）
@@ -402,10 +330,10 @@ async fn plugin_statusline_flex_no_truncate_when_center_empty() -> anyhow::Resul
     std::fs::write(
         &plugin_path,
         r#"
-        helix.set_statusline((ctx) => [
+        definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => [
             { text: "a-very-long-file-name.rs" },
             { text: "1:1", zone: "right" },
-        ], { replace: true, zones: [1, 3, 2] });
+        ], options: { replace: true, zones: [1, 3, 2] } } } });
         "#,
     )?;
 
@@ -418,26 +346,7 @@ async fn plugin_statusline_flex_no_truncate_when_center_empty() -> anyhow::Resul
     app.event_loop_until_idle(&mut rx_stream).await;
 
     let area = helix_view::graphics::Rect::new(0, 0, 40, 1);
-    let mut buf = tui::buffer::Buffer::empty(area);
-    let spinners = helix_term::ui::ProgressSpinners::default();
-    {
-        let (view, doc) = current_ref!(app.session.editor);
-        let mut rc = helix_term::ui::statusline::RenderContext::new(
-            &app.session.editor,
-            doc,
-            view,
-            true,
-            &spinners,
-            false,
-            None,
-            String::new(),
-            "editor",
-            None,
-            None,
-        )
-        .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-        helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-    }
+    let buf = render_statusline_buf(&mut app, area, true, false, None, "", "editor", None);
     let row: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
     assert!(
         row.starts_with("a-very-long-file-name.rs"),
@@ -462,11 +371,11 @@ async fn plugin_statusline_center_skipped_when_no_room() -> anyhow::Result<()> {
     std::fs::write(
         &plugin_path,
         r#"
-        helix.set_statusline((ctx) => [
+        definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => [
             { text: "LLLLLLLL" },
             { text: "CCCCCCCCCC", zone: "center" },
             { text: "RRRR", zone: "right" },
-        ], { replace: true, zones: [1, 1, 1] });
+        ], options: { replace: true, zones: [1, 1, 1] } } } });
         "#,
     )?;
 
@@ -480,26 +389,7 @@ async fn plugin_statusline_center_skipped_when_no_room() -> anyhow::Result<()> {
 
     // 宽 16：需要 8+1+10+1+4=24 ⇒ 超；但 8+1+4=13 ≤ 16 ⇒ 情形 2
     let area = helix_view::graphics::Rect::new(0, 0, 16, 1);
-    let mut buf = tui::buffer::Buffer::empty(area);
-    let spinners = helix_term::ui::ProgressSpinners::default();
-    {
-        let (view, doc) = current_ref!(app.session.editor);
-        let mut rc = helix_term::ui::statusline::RenderContext::new(
-            &app.session.editor,
-            doc,
-            view,
-            true,
-            &spinners,
-            false,
-            None,
-            String::new(),
-            "editor",
-            None,
-            None,
-        )
-        .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-        helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-    }
+    let buf = render_statusline_buf(&mut app, area, true, false, None, "", "editor", None);
     let row: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
     assert!(row.starts_with("LLLLLLLL"), "左侧完整: {row:?}");
     assert!(row.ends_with("RRRR"), "右侧完整: {row:?}");
@@ -517,11 +407,11 @@ async fn plugin_statusline_zones_compress_on_overflow() -> anyhow::Result<()> {
     std::fs::write(
         &plugin_path,
         r#"
-        helix.set_statusline((ctx) => [
+        definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => [
             { text: "LLLLLLLL" },
             { text: "CC", zone: "center" },
             { text: "RRRR", zone: "right" },
-        ], { replace: true, zones: [1, 1, 1] });
+        ], options: { replace: true, zones: [1, 1, 1] } } } });
         "#,
     )?;
 
@@ -535,26 +425,7 @@ async fn plugin_statusline_zones_compress_on_overflow() -> anyhow::Result<()> {
 
     // 宽 10：内容需要 8+1+4=13 ⇒ 超载。zones [1,*,1] ⇒ usable=9，左 4 / 右 5
     let area = helix_view::graphics::Rect::new(0, 0, 10, 1);
-    let mut buf = tui::buffer::Buffer::empty(area);
-    let spinners = helix_term::ui::ProgressSpinners::default();
-    {
-        let (view, doc) = current_ref!(app.session.editor);
-        let mut rc = helix_term::ui::statusline::RenderContext::new(
-            &app.session.editor,
-            doc,
-            view,
-            true,
-            &spinners,
-            false,
-            None,
-            String::new(),
-            "editor",
-            None,
-            None,
-        )
-        .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-        helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-    }
+    let buf = render_statusline_buf(&mut app, area, true, false, None, "", "editor", None);
     let row: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
     assert!(row.starts_with("LLLL"), "超载时按 zones 压缩左侧: {row:?}");
     assert!(row.ends_with("RRRR"), "右侧贴行尾: {row:?}");
@@ -569,48 +440,22 @@ async fn plugin_statusline_window_mode_field() -> anyhow::Result<()> {
     let plugin_path = dir.path().join("sl.js");
     std::fs::write(
         &plugin_path,
-        r#"helix.set_statusline((ctx) => ctx.window_mode ? "MODE_ON" : "MODE_OFF");"#,
+        r#"definePlugin({ name: "test-statusline", templates: { statusline: (ctx) => ctx.window_mode ? "MODE_ON" : "MODE_OFF" } });"#,
     )?;
-    test_key_sequences(
-        &mut AppBuilder::new().build()?,
-        vec![
-            (
-                Some(&format!(":plugin-load {}<ret>", plugin_path.display())),
-                None,
-            ),
-            (
-                Some("C-p"),
-                Some(&|app| {
-                    let (view, doc) = current_ref!(app.session.editor);
-                    let area = helix_view::graphics::Rect::new(0, 0, 120, 1);
-                    let mut buf = tui::buffer::Buffer::empty(area);
-                    let spinners = helix_term::ui::ProgressSpinners::default();
-                    let mut rc = helix_term::ui::statusline::RenderContext::new(
-                        &app.session.editor,
-                        doc,
-                        view,
-                        true,
-                        &spinners,
-                        true,
-                        None,
-                        String::new(), // input_badges（RenderContext::new 第 8 个参数）
-                        "editor",
-                        None, // window_mode=true
-                        None,
-                    )
-                    .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-                    helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-                    let rendered: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
-                    assert!(
-                        rendered.contains("MODE_ON"),
-                        "window_mode 透传给 JS: {rendered:?}"
-                    );
-                }),
-            ),
-        ],
-        false,
+    let mut app = AppBuilder::new().build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", plugin_path.display()),
     )
     .await?;
+    pump(&mut app, "C-p").await?;
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 1);
+    let buf = render_statusline_buf(&mut app, area, true, true, None, "", "editor", None);
+    let rendered: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
+    assert!(
+        rendered.contains("MODE_ON"),
+        "window_mode 透传给 JS: {rendered:?}"
+    );
     Ok(())
 }
 
@@ -621,7 +466,7 @@ async fn plugin_statusline_window_leaf_fields() -> anyhow::Result<()> {
     let plugin_path = dir.path().join("sl.js");
     std::fs::write(
         &plugin_path,
-        r#"helix.set_statusline((ctx) => ctx.active_leaf_type + "|" + (ctx.active_leaf_path || "null"));"#,
+        r#"definePlugin({ name: "test-statusline", templates: { statusline: (ctx) => ctx.active_leaf_type + "|" + (ctx.active_leaf_path || "null") } });"#,
     )?;
     let mut app = AppBuilder::new().build()?;
     // 泵入插件加载(仿 filetree 测试的 pump;plugin_statusline 模块无 pump helper,内联)
@@ -632,25 +477,17 @@ async fn plugin_statusline_window_leaf_fields() -> anyhow::Result<()> {
     }
     app.event_loop_until_idle(&mut rx_stream).await;
     // 手动渲染:window_mode + active_leaf=editor(/tmp/a.rs)
-    let (view, doc) = current_ref!(app.session.editor);
     let area = helix_view::graphics::Rect::new(0, 0, 120, 1);
-    let mut buf = tui::buffer::Buffer::empty(area);
-    let spinners = helix_term::ui::ProgressSpinners::default();
-    let mut rc = helix_term::ui::statusline::RenderContext::new(
-        &app.session.editor,
-        doc,
-        view,
+    let buf = render_statusline_buf(
+        &mut app,
+        area,
         true,
-        &spinners,
-        true,          // window_mode
-        None,          // pane_mode
-        String::new(), // input_badges（RenderContext::new 第 8 个参数）
-        "editor",
-        Some("/tmp/a.rs".to_string()),
+        true,
         None,
-    )
-    .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-    helix_term::ui::statusline::render(&mut rc, area, &mut buf);
+        "",
+        "editor",
+        Some("/tmp/a.rs"),
+    );
     let rendered: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
     assert!(
         rendered.contains("editor|/tmp/a.rs"),
@@ -673,10 +510,10 @@ async fn plugin_statusline_parts_have_per_part_style() -> anyhow::Result<()> {
     std::fs::write(
         &plugin_path,
         r#"
-        helix.set_statusline((ctx) => [
+        definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => [
             { text: "L", style: "ui.statusline" },
             { text: "R", style: "error", zone: "right" },
-        ], { replace: true, zones: [1, 0, 1] });
+        ], options: { replace: true, zones: [1, 0, 1] } } } });
         "#,
     )?;
 
@@ -690,26 +527,7 @@ async fn plugin_statusline_parts_have_per_part_style() -> anyhow::Result<()> {
 
     // zones 1:0:1，宽 90 ⇒ L 在 x=0，R 右对齐在 x=89
     let area = helix_view::graphics::Rect::new(0, 0, 90, 1);
-    let mut buf = tui::buffer::Buffer::empty(area);
-    let spinners = helix_term::ui::ProgressSpinners::default();
-    {
-        let (view, doc) = current_ref!(app.session.editor);
-        let mut rc = helix_term::ui::statusline::RenderContext::new(
-            &app.session.editor,
-            doc,
-            view,
-            true,
-            &spinners,
-            false,
-            None,
-            String::new(), // input_badges（RenderContext::new 第 8 个参数）
-            "editor",
-            None,
-            None,
-        )
-        .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-        helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-    }
+    let buf = render_statusline_buf(&mut app, area, true, false, None, "", "editor", None);
 
     let expect_l = app.session.editor.theme.get("ui.statusline").fg;
     let expect_r = app.session.editor.theme.get("error").fg;
@@ -734,10 +552,10 @@ async fn plugin_statusline_right_overflow_keeps_tail() -> anyhow::Result<()> {
     std::fs::write(
         &plugin_path,
         r#"
-        helix.set_statusline((ctx) => [
+        definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => [
             { text: "LLLL" },
             { text: "RRRRRRRR", zone: "right" },
-        ], { replace: true, zones: [1, 1, 1] });
+        ], options: { replace: true, zones: [1, 1, 1] } } } });
         "#,
     )?;
 
@@ -751,26 +569,7 @@ async fn plugin_statusline_right_overflow_keeps_tail() -> anyhow::Result<()> {
 
     // 宽 10：4 + 1 + 8 = 13 ⇒ 超载；zones [1,*,1] ⇒ 左 4 / 右 5。
     let area = helix_view::graphics::Rect::new(0, 0, 10, 1);
-    let mut buf = tui::buffer::Buffer::empty(area);
-    let spinners = helix_term::ui::ProgressSpinners::default();
-    {
-        let (view, doc) = current_ref!(app.session.editor);
-        let mut rc = helix_term::ui::statusline::RenderContext::new(
-            &app.session.editor,
-            doc,
-            view,
-            true,
-            &spinners,
-            false,
-            None,
-            String::new(),
-            "editor",
-            None,
-            None,
-        )
-        .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-        helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-    }
+    let buf = render_statusline_buf(&mut app, area, true, false, None, "", "editor", None);
     let row: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
     assert!(row.starts_with("LLLL"), "左侧从头保留: {row:?}");
     assert!(row.ends_with("RRRR"), "右侧必须保留尾部: {row:?}");
@@ -793,14 +592,14 @@ async fn statusline_snapshot_fields_reach_both_runtimes() -> anyhow::Result<()> 
         std::fs::write(
             proc_dir.join("main.js"),
             r#"
-            helix.set_statusline((ctx) => [
+            definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => [
                 "CTX",
                 ctx.input_badges,
                 String(ctx.git_branch),
                 ctx.proc_stats ? "proc" : "noproc",
                 String(ctx.config_revision),
                 String(ctx.theme_revision),
-            ].join("|"), { replace: true, zones: [1, 0, 1] });
+            ].join("|"), options: { replace: true, zones: [1, 0, 1] } } } });
             "#,
         )?;
         let manifest = proc_dir.join("plugin.json");
@@ -834,26 +633,16 @@ async fn statusline_snapshot_fields_reach_both_runtimes() -> anyhow::Result<()> 
             })
             .unwrap_or((0, 0));
         let area = helix_view::graphics::Rect::new(0, 0, 200, 1);
-        let mut buf = tui::buffer::Buffer::empty(area);
-        let spinners = helix_term::ui::ProgressSpinners::default();
-        {
-            let (view, doc) = current_ref!(app.session.editor);
-            let mut rc = helix_term::ui::statusline::RenderContext::new(
-                &app.session.editor,
-                doc,
-                view,
-                true,
-                &spinners,
-                false,
-                None,
-                "DEBUG│PANE".to_string(),
-                "editor",
-                None,
-                None,
-            )
-            .with_state(app.session.js_host.as_deref().map(|h| h.state_rc().clone()));
-            helix_term::ui::statusline::render(&mut rc, area, &mut buf);
-        }
+        let buf = render_statusline_buf(
+            &mut app,
+            area,
+            true,
+            false,
+            None,
+            "DEBUG│PANE",
+            "editor",
+            None,
+        );
         let rendered: String = buf.content.iter().map(|c| c.symbol.as_str()).collect();
         let expected = format!("CTX|DEBUG│PANE|null|proc|{cfg_rev}|{theme_rev}");
         assert!(

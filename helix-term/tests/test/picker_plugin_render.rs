@@ -122,7 +122,7 @@ async fn picker_js_renderer_failure_keeps_rust_cursor_visible() -> anyhow::Resul
         &plugin,
         r#"
         helix.plugin("bad-picker", { deps: [] });
-        helix.set_picker_render(() => { throw new Error("boom"); });
+        definePlugin({ name: "bad-picker", templates: { picker: () => { throw new Error("boom"); } } });
         "#,
     )?;
 

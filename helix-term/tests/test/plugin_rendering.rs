@@ -89,10 +89,10 @@ async fn statusline_hook_is_cached_for_unchanged_context() -> anyhow::Result<()>
         plugin_dir.join("main.js"),
         r#"
         let calls = 0;
-        helix.set_statusline((ctx) => {
+        definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => {
             calls += 1;
             return "ST:" + calls;
-        }, { replace: true });
+        }, options: { replace: true } } } });
         "#,
     )?;
 
@@ -127,6 +127,15 @@ async fn statusline_hook_is_cached_for_unchanged_context() -> anyhow::Result<()>
         buf.content.iter().map(|c| c.symbol.as_str()).collect()
     };
 
+    for _ in 0..50 {
+        let _ = render_once(&mut app);
+        app.pump_protocol_plugins();
+        app.drain_ready_callbacks();
+        if !app.pump_templates() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let first = render_once(&mut app);
     let second = render_once(&mut app);
     assert!(first.contains("ST:"), "first statusline render: {first:?}");
@@ -181,5 +190,111 @@ async fn oversized_surface_tree_is_rejected() -> anyhow::Result<()> {
     // Still responsive after rejection.
     pump(&mut app, ":huge-popup<ret>").await?;
     pump(&mut app, "").await?;
+    Ok(())
+}
+
+/// A hung process worker evaluating a core-UI template must not block paint
+/// or input handling; the core fallback renders while the request times out.
+#[tokio::test(flavor = "multi_thread")]
+async fn hung_template_worker_keeps_paint_and_input_responsive() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("hung.txt");
+    std::fs::write(&file, "hung\n")?;
+    let plugin_dir = dir.path().join("hung-status");
+    std::fs::create_dir_all(&plugin_dir)?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"hung-status","schema_version":3,"main":"main.js","runtime":"process"}"#,
+    )?;
+    std::fs::write(
+        plugin_dir.join("main.js"),
+        r#"
+        definePlugin({
+            name: "hung-status",
+            templates: {
+                statusline: {
+                    view: () => {
+                        const start = Date.now();
+                        while (Date.now() - start < 1500) {}
+                        return "STUCK";
+                    },
+                    options: { replace: true },
+                },
+            },
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 80, 20);
+    let paint = |app: &mut helix_term::application::Application| -> String {
+        let mut buf = tui::buffer::Buffer::empty(area);
+        app.compositor.reset_plugin_diffs();
+        let mut jobs = helix_term::job::Jobs::new();
+        let mut cx = helix_term::compositor::Context {
+            editor: &mut app.session.editor,
+            scroll: None,
+            jobs: &mut jobs,
+            js: app.session.js_host.as_deref_mut(),
+        };
+        app.compositor.render(area, &mut buf, &mut cx);
+        (0..area.height)
+            .map(|y| {
+                buf.content
+                    .iter()
+                    .skip(y as usize * area.width as usize)
+                    .take(area.width as usize)
+                    .map(|c| c.symbol.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    // First paint queues the statusline template request for the current viewport.
+    let _ = paint(&mut app);
+    let pump_started = std::time::Instant::now();
+    app.pump_templates();
+    assert!(
+        pump_started.elapsed() < std::time::Duration::from_millis(200),
+        "template pump blocked on hung worker: {:?}",
+        pump_started.elapsed()
+    );
+    let paint_started = std::time::Instant::now();
+    let screen = paint(&mut app);
+    assert!(
+        paint_started.elapsed() < std::time::Duration::from_millis(200),
+        "paint blocked on hung worker: {:?}",
+        paint_started.elapsed()
+    );
+    assert!(
+        screen.contains("NOR") && screen.contains("hung.txt"),
+        "core statusline fallback should still paint: {screen:?}"
+    );
+
+    let input_started = std::time::Instant::now();
+    pump(&mut app, "i").await?;
+    assert!(
+        input_started.elapsed() < std::time::Duration::from_millis(1200),
+        "input blocked on hung worker: {:?}",
+        input_started.elapsed()
+    );
+    assert_eq!(
+        app.session.editor.mode(),
+        helix_view::document::Mode::Insert,
+        "insert mode switch should not wait for the hung template worker"
+    );
+
+    // Let the template timeout expire, then confirm the editor still renders.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let _ = app.pump_templates();
+    let _ = paint(&mut app);
     Ok(())
 }

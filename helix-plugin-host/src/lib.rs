@@ -2356,10 +2356,7 @@ pub struct InProcessPluginHost {
 }
 
 impl InProcessPluginHost {
-    pub fn new(
-        _label: impl Into<String>,
-        wake: Option<Arc<dyn Fn() + Send + Sync>>,
-    ) -> Self {
+    pub fn new(_label: impl Into<String>, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         Self {
             next_id: 1,
             worker: PluginWorker::new(),
@@ -2505,10 +2502,7 @@ impl IsolatedPluginHost {
         Self::spawn_with_wake(label.into(), None)
     }
 
-    fn spawn_with_wake(
-        label: String,
-        wake: Option<Arc<dyn Fn() + Send + Sync>>,
-    ) -> Self {
+    fn spawn_with_wake(label: String, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         let (request_tx, request_rx) = mpsc::channel();
         let (response_tx, response_rx) = mpsc::channel();
         let async_ids = Arc::new(Mutex::new(HashSet::new()));
@@ -2517,13 +2511,7 @@ impl IsolatedPluginHost {
             .name(format!("helix-plugin-{label}"))
             .spawn(move || {
                 let mut worker = PluginWorker::new();
-                worker_loop(
-                    &mut worker,
-                    request_rx,
-                    response_tx,
-                    wake,
-                    thread_async_ids,
-                );
+                worker_loop(&mut worker, request_rx, response_tx, wake, thread_async_ids);
             })
             .ok();
         Self {
@@ -2538,6 +2526,7 @@ impl IsolatedPluginHost {
         }
     }
 
+    #[cfg(test)]
     fn spawn_with(
         label: String,
         body: impl FnOnce(Receiver<HostRequest>, Sender<Response>) + Send + 'static,
@@ -3120,10 +3109,10 @@ mod tests {
             descriptor(),
             json!({
                 "script": r#"
-                    helix.set_statusline((ctx) => [
+                    definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => [
                         { text: ctx.mode },
                         { text: ctx.path || "-", style: "ui.text", zone: "right" },
-                    ], { replace: true, zones: [2, 0, 1] });
+                    ], options: { replace: true, zones: [2, 0, 1] } } } });
                 "#
             }),
             Duration::from_secs(5),

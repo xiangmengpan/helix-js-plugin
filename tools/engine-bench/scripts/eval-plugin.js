@@ -132,9 +132,9 @@ helix.map("normal", "C-b", "bench-toggle");
 helix.map("normal", "C-w", "bench-wide");
 
 // ── 状态栏（可选能力） ───────────────────────────────────────
-helix.set_statusline(function (ctx) {
+definePlugin({ name: "test-statusline", templates: { statusline: function (ctx) {
   return "bench " + (CONFIG.last || "—");
-});
+} } });
 
 // 让"这段代码真的执行了"可被断言（防引擎把顶层优化掉）
 var BENCH_READY = true;

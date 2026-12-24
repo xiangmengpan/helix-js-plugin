@@ -423,7 +423,7 @@ async fn plugin_scope_shows_in_input_badges() -> anyhow::Result<()> {
           keys: { "q": { action: "close", desc: "关" } },
         });
         // 状态栏 hook 跑在 **app 宿主**上 ⇒ `input_badges()` 读到的是同一份缓存
-        helix.set_statusline((ctx) => "B:" + helix.input_badges(), { replace: true, zones: [1, 1, 1] });
+        definePlugin({ name: "bd-demo", templates: { statusline: { view: (ctx) => "B:" + helix.input_badges(), options: { replace: true, zones: [1, 1, 1] } } } });
         helix.register_command("bd-panel", () => {
           helix.open_panel({
             side: "right", size: 30, scope: "bd-demo", focusable: true,

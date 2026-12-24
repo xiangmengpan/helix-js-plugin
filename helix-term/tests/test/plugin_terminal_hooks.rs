@@ -332,7 +332,7 @@ async fn keymap_hint_js_replaces_info() -> anyhow::Result<()> {
     std::fs::write(
         &plugin_path,
         r#"
-        helix.set_keymap_hint((ctx) => "JS-HINT-" + ctx.title + " n=" + ctx.entries.length);
+        definePlugin({ name: "test-keymap-hint", templates: { keymapHint: (ctx) => "JS-HINT-" + ctx.title + " n=" + ctx.entries.length } });
         "#,
     )?;
     let mut app = AppBuilder::new().build()?;
@@ -859,7 +859,7 @@ async fn keymap_hint_position_bottom_left() -> anyhow::Result<()> {
     std::fs::write(
         &plugin_path,
         r#"
-        helix.set_keymap_hint((ctx) => ({ text: "P-HINT", position: "bottom-left" }));
+        definePlugin({ name: "test-keymap-hint", templates: { keymapHint: (ctx) => ({ text: "P-HINT", position: "bottom-left" }) } });
         "#,
     )?;
     let mut app = AppBuilder::new().build()?;

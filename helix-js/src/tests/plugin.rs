@@ -781,9 +781,12 @@ fn reload_keeps_plugins_with_deps_and_hooks() {
     .unwrap();
     std::fs::write(
         d.join("features/statusline.js"),
-        r#"helix.plugin("statusline", { deps: ["lib/icons.js"] });
-           const IC = helix.load("lib/icons.js");
-           helix.set_statusline(() => "SL" + (IC ? "-" + IC.src : ""));"#,
+        r#"const IC = helix.load("lib/icons.js");
+           definePlugin({
+             name: "statusline",
+             deps: ["lib/icons.js"],
+             templates: { statusline: () => "SL" + (IC ? "-" + IC.src : "") },
+           });"#,
     )
     .unwrap();
     std::fs::write(
@@ -1672,7 +1675,7 @@ helix.register_command("a-cmd", () => { helix.echo("a"); });
 helix.register_command("a-cmd2", () => {});
 helix.on("mode-change", () => { helix.echo("a-event"); });
 helix.on("save", () => { helix.echo("a-save"); });
-helix.set_statusline(() => "A");
+definePlugin({ name: "a", templates: { statusline: () => "A" } });
 helix.map("normal", "C-b", "a-cmd");
 helix.set_theme({ "ui.text": "#ff0000" });
 helix.open_popup({ render: () => ["popup"] });"##,
@@ -1800,7 +1803,7 @@ fn unload_orphans_only_removes_unowned_registrations() {
 helix.register_command("owned-cmd", () => {});
 helix.register_command("orphan-cmd", () => {});
 helix.on("save", () => {});
-helix.set_statusline(() => "owned");"#,
+definePlugin({ name: "owned", templates: { statusline: () => "owned" } });"#,
         )
         .unwrap()
     });

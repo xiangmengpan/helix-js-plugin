@@ -4,7 +4,7 @@
 //! containing declarative `ui` frames into incremental `UiPatchBatch`es, and lets
 //! `Application` pump patches/snapshots into the compositor and broker.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use helix_plugin_host::{CapabilityBroker, PluginHost};
 use helix_protocol::{
@@ -24,6 +24,234 @@ pub struct ProtocolPlugins {
         u64,
         std::sync::mpsc::Receiver<helix_js::ServerTaskEvent>,
     )>,
+    /// Latest template input waiting to be evaluated per core UI slot.
+    pending_templates: std::collections::HashMap<TemplateSlot, PendingTemplate>,
+    /// In-flight asynchronous template requests sent to process workers.
+    inflight_templates: Vec<InflightTemplate>,
+    /// Monotonic revision for pending template requests.
+    template_revision: u64,
+}
+
+/// Core UI surfaces that accept plugin declarative templates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TemplateSlot {
+    Prompt,
+    Picker,
+    Statusline,
+    KeymapHint,
+}
+
+impl TemplateSlot {
+    fn kind(self) -> TemplateKind {
+        match self {
+            Self::Prompt => TemplateKind::Prompt,
+            Self::Picker => TemplateKind::Picker,
+            Self::Statusline => TemplateKind::Statusline,
+            Self::KeymapHint => TemplateKind::KeymapHint,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum TemplateInput {
+    Prompt {
+        state: helix_js::prompt_render::PromptRenderState,
+        width: u16,
+        height: u16,
+    },
+    Picker {
+        state: helix_js::picker_render::PickerRenderState,
+        width: u16,
+        height: u16,
+    },
+    Statusline {
+        ctx: helix_js::StatuslineCtx,
+    },
+    KeymapHint {
+        title: String,
+        mode: Option<String>,
+        prefix: Option<String>,
+        entries: Vec<helix_js::KeymapHintEntry>,
+    },
+}
+
+struct PendingTemplate {
+    revision: u64,
+    signature: u64,
+    input: TemplateInput,
+}
+
+struct InflightTemplate {
+    slot: TemplateSlot,
+    runtime: usize,
+    request_id: u64,
+    revision: u64,
+    signature: u64,
+    deadline: Instant,
+}
+
+/// Outcome of looking up the statusline template (in-process or protocol).
+pub struct StatuslineTemplateOutcome {
+    pub parts: Option<Vec<helix_js::StatuslinePart>>,
+    pub replace: bool,
+    pub zones: Option<[u16; 3]>,
+}
+
+fn template_timeout(slot: TemplateSlot) -> Duration {
+    match slot {
+        TemplateSlot::Prompt | TemplateSlot::Picker => Duration::from_millis(500),
+        TemplateSlot::Statusline => Duration::from_millis(250),
+        TemplateSlot::KeymapHint => Duration::from_millis(250),
+    }
+}
+
+fn slot_has_inprocess(st: &helix_js::host::HostState, slot: TemplateSlot) -> bool {
+    match slot {
+        TemplateSlot::Prompt => helix_js::prompt_render::has_prompt_render_in(st),
+        TemplateSlot::Picker => helix_js::picker_render::has_picker_render_in(st),
+        TemplateSlot::Statusline => helix_js::statusline_hook_registered_in(st),
+        TemplateSlot::KeymapHint => helix_js::keymap_hint_registered_in(st),
+    }
+}
+
+fn evaluate_inprocess(st: &helix_js::host::HostState, input: &TemplateInput) {
+    match input {
+        TemplateInput::Prompt {
+            state,
+            width,
+            height,
+        } => {
+            helix_js::prompt_render::evaluate_prompt_render_in(st, state, *width, *height);
+        }
+        TemplateInput::Picker {
+            state,
+            width,
+            height,
+        } => {
+            helix_js::picker_render::evaluate_picker_render_in(st, state, *width, *height);
+        }
+        TemplateInput::Statusline { ctx } => {
+            helix_js::evaluate_statusline_parts_in(st, ctx);
+        }
+        TemplateInput::KeymapHint {
+            title,
+            mode,
+            prefix,
+            entries,
+        } => {
+            helix_js::evaluate_keymap_hint_ctx_in(
+                st,
+                title,
+                mode.as_deref(),
+                prefix.as_deref(),
+                entries,
+            );
+        }
+    }
+}
+
+fn template_state_json(input: &TemplateInput) -> Value {
+    match input {
+        TemplateInput::Prompt {
+            state,
+            width,
+            height,
+        } => json!({
+            "prefix": state.prefix,
+            "line": state.line,
+            "cursor": state.cursor,
+            "suggestion": state.suggestion,
+            "doc": state.doc,
+            "width": width,
+            "height": height,
+            "selected": state.selected,
+            "completions": state.completions.iter().map(|completion| json!({
+                "text": completion.text,
+                "style": completion.style,
+                "doc": completion.doc,
+            })).collect::<Vec<_>>(),
+        }),
+        TemplateInput::Picker {
+            state,
+            width,
+            height,
+        } => json!({
+            "title": state.title,
+            "query": state.query,
+            "prompt_cursor": state.prompt_cursor,
+            "matched": state.matched,
+            "total": state.total,
+            "cursor": state.cursor,
+            "offset": state.offset,
+            "running": state.running,
+            "preview": state.preview,
+            "width": width,
+            "height": height,
+            "rows": state.rows,
+        }),
+        TemplateInput::Statusline { ctx } => serde_json::json!({
+            "path": ctx.path,
+            "mode": ctx.mode,
+            "cursor": [ctx.cursor.0, ctx.cursor.1],
+            "total_lines": ctx.total_lines,
+            "diagnostics_error": ctx.diagnostics_error,
+            "diagnostics_warning": ctx.diagnostics_warning,
+            "window_mode": ctx.window_mode,
+            "active_leaf_type": ctx.active_leaf_type,
+            "active_leaf_path": ctx.active_leaf_path,
+            "modified": ctx.modified,
+            "selections": ctx.selections,
+            "selections_primary": ctx.selections_primary,
+            "read_only": ctx.read_only,
+            "encoding": ctx.encoding,
+            "line_ending": ctx.line_ending,
+            "register": ctx.register,
+            "primary_selection_length": ctx.primary_selection_length,
+            "indent_style": ctx.indent_style,
+            "file_type": ctx.file_type,
+            "cwd": ctx.cwd,
+            "code_action_hint": ctx.code_action_hint,
+            "workspace_diagnostics_error": ctx.workspace_diagnostics_error,
+            "workspace_diagnostics_warning": ctx.workspace_diagnostics_warning,
+            "workspace_diagnostics_info": ctx.workspace_diagnostics_info,
+            "workspace_diagnostics_hint": ctx.workspace_diagnostics_hint,
+            "spinner": ctx.spinner,
+            "debug": ctx.debug,
+            "git_branch": ctx.git_branch,
+            "input_badges": ctx.input_badges,
+            "proc_stats": ctx.proc_stats.map(|p| serde_json::json!({
+                "cpu_ms": p.cpu_ms.unwrap_or(0),
+                "rss_kb": p.rss_kb.unwrap_or(0),
+            })),
+            "config_revision": ctx.config_revision,
+            "theme_revision": ctx.theme_revision,
+        }),
+        TemplateInput::KeymapHint {
+            title,
+            mode,
+            prefix,
+            entries,
+        } => {
+            let entries_json: Vec<Value> = entries
+                .iter()
+                .map(|entry| {
+                    json!({
+                        "keys": entry.keys,
+                        "doc": entry.doc,
+                        "command": entry.command,
+                        "owner": entry.owner,
+                        "kind": entry.kind,
+                    })
+                })
+                .collect();
+            json!({
+                "title": title,
+                "mode": mode,
+                "prefix": prefix,
+                "entries": entries_json,
+            })
+        }
+    }
 }
 
 impl ProtocolPlugins {
@@ -31,6 +259,442 @@ impl ProtocolPlugins {
         for runtime in &mut self.runtimes {
             runtime.clear_hook_caches();
         }
+    }
+
+    fn queue_template(&mut self, slot: TemplateSlot, signature: u64, input: TemplateInput) {
+        if self
+            .pending_templates
+            .get(&slot)
+            .is_some_and(|pending| pending.signature == signature)
+        {
+            return;
+        }
+        if self
+            .inflight_templates
+            .iter()
+            .any(|inflight| inflight.slot == slot && inflight.signature == signature)
+        {
+            return;
+        }
+        self.template_revision = self.template_revision.saturating_add(1);
+        let revision = self.template_revision;
+        self.pending_templates.insert(
+            slot,
+            PendingTemplate {
+                revision,
+                signature,
+                input,
+            },
+        );
+        helix_event::request_redraw();
+    }
+
+    /// Look up the prompt template result, queueing evaluation when stale.
+    pub fn prompt_template(
+        &mut self,
+        st: Option<&helix_js::host::HostState>,
+        state: &helix_js::prompt_render::PromptRenderState,
+        width: u16,
+        height: u16,
+    ) -> Option<helix_js::Content> {
+        if let Some(st) = st {
+            if helix_js::prompt_render::has_prompt_render_in(st) {
+                let lookup =
+                    helix_js::prompt_render::cached_prompt_render_in(st, state, width, height);
+                if !lookup.fresh {
+                    let signature =
+                        helix_js::prompt_render::signature(Some(st), state, width, height);
+                    self.queue_template(
+                        TemplateSlot::Prompt,
+                        signature,
+                        TemplateInput::Prompt {
+                            state: state.clone(),
+                            width,
+                            height,
+                        },
+                    );
+                }
+                return lookup.value;
+            }
+        }
+        let signature = helix_js::prompt_render::signature(st, state, width, height);
+        let mut value = None;
+        let mut all_fresh = true;
+        let mut any_runtime = false;
+        for runtime in &self.runtimes {
+            if !runtime.has_prompt_render() {
+                continue;
+            }
+            any_runtime = true;
+            let lookup = runtime.prompt_render_lookup(signature);
+            if !lookup.fresh {
+                all_fresh = false;
+            }
+            if value.is_none() {
+                value = lookup.value;
+            }
+        }
+        if any_runtime && !all_fresh {
+            self.queue_template(
+                TemplateSlot::Prompt,
+                signature,
+                TemplateInput::Prompt {
+                    state: state.clone(),
+                    width,
+                    height,
+                },
+            );
+        }
+        value
+    }
+
+    /// Look up the picker template result, queueing evaluation when stale.
+    pub fn picker_template(
+        &mut self,
+        st: Option<&helix_js::host::HostState>,
+        state: &helix_js::picker_render::PickerRenderState,
+        width: u16,
+        height: u16,
+    ) -> Option<helix_js::Content> {
+        if let Some(st) = st {
+            if helix_js::picker_render::has_picker_render_in(st) {
+                let lookup =
+                    helix_js::picker_render::cached_picker_render_in(st, state, width, height);
+                if !lookup.fresh {
+                    let signature =
+                        helix_js::picker_render::signature(Some(st), state, width, height);
+                    self.queue_template(
+                        TemplateSlot::Picker,
+                        signature,
+                        TemplateInput::Picker {
+                            state: state.clone(),
+                            width,
+                            height,
+                        },
+                    );
+                }
+                return lookup.value;
+            }
+        }
+        let signature = helix_js::picker_render::signature(st, state, width, height);
+        let mut value = None;
+        let mut all_fresh = true;
+        let mut any_runtime = false;
+        for runtime in &self.runtimes {
+            if !runtime.has_picker_render() {
+                continue;
+            }
+            any_runtime = true;
+            let lookup = runtime.picker_render_lookup(signature);
+            if !lookup.fresh {
+                all_fresh = false;
+            }
+            if value.is_none() {
+                value = lookup.value;
+            }
+        }
+        if any_runtime && !all_fresh {
+            self.queue_template(
+                TemplateSlot::Picker,
+                signature,
+                TemplateInput::Picker {
+                    state: state.clone(),
+                    width,
+                    height,
+                },
+            );
+        }
+        value
+    }
+
+    /// Look up the statusline template result, queueing evaluation when stale.
+    pub fn statusline_template(
+        &mut self,
+        st: Option<&helix_js::host::HostState>,
+        ctx: &helix_js::StatuslineCtx,
+    ) -> StatuslineTemplateOutcome {
+        if let Some(st) = st {
+            if helix_js::statusline_hook_registered_in(st) {
+                let lookup = helix_js::cached_statusline_parts_in(st, ctx);
+                if !lookup.fresh {
+                    self.queue_template(
+                        TemplateSlot::Statusline,
+                        ctx.signature(),
+                        TemplateInput::Statusline { ctx: ctx.clone() },
+                    );
+                }
+                return StatuslineTemplateOutcome {
+                    parts: lookup.value,
+                    replace: helix_js::statusline_replaces(st),
+                    zones: Some(helix_js::statusline_zones(st)),
+                };
+            }
+        }
+        let signature = ctx.signature();
+        let mut parts = Vec::new();
+        let mut replace = false;
+        let mut zones = [1u16, 1, 1];
+        let mut any = false;
+        let mut all_fresh = true;
+        let mut any_runtime = false;
+        for runtime in &self.runtimes {
+            if !runtime.has_statusline() {
+                continue;
+            }
+            any_runtime = true;
+            let lookup = runtime.statusline_lookup(signature);
+            if !lookup.fresh {
+                all_fresh = false;
+            }
+            let Some(value) = lookup.value else {
+                continue;
+            };
+            if value.get("parts").is_some_and(|parts| !parts.is_null()) {
+                any = true;
+                if let Some(entries) = value.get("parts").and_then(Value::as_array) {
+                    for entry in entries {
+                        let Some(text) = entry.get("text").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        parts.push(helix_js::StatuslinePart {
+                            text: text.to_string(),
+                            style: entry
+                                .get("style")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            zone: entry
+                                .get("zone")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        });
+                    }
+                }
+            }
+            if value.get("replace").and_then(Value::as_bool) == Some(true) {
+                replace = true;
+            }
+            if let Some(entries) = value.get("zones").and_then(Value::as_array) {
+                if entries.len() == 3 {
+                    if let (Some(l), Some(c), Some(r)) = (
+                        entries[0].as_u64(),
+                        entries[1].as_u64(),
+                        entries[2].as_u64(),
+                    ) {
+                        zones = [l as u16, c as u16, r as u16];
+                    }
+                }
+            }
+        }
+        if any_runtime && !all_fresh {
+            self.queue_template(
+                TemplateSlot::Statusline,
+                signature,
+                TemplateInput::Statusline { ctx: ctx.clone() },
+            );
+        }
+        StatuslineTemplateOutcome {
+            parts: any.then_some(parts),
+            replace: any && replace,
+            zones: any.then_some(zones),
+        }
+    }
+
+    /// Look up the keymap hint template result, queueing evaluation when stale.
+    pub fn keymap_hint_template(
+        &mut self,
+        st: Option<&helix_js::host::HostState>,
+        title: &str,
+        mode: Option<&str>,
+        prefix: Option<&str>,
+        entries: &[helix_js::KeymapHintEntry],
+    ) -> Option<helix_js::KeymapHint> {
+        let signature = helix_js::keymap_hint_signature(st, title, mode, prefix, entries);
+        if let Some(st) = st {
+            if helix_js::keymap_hint_registered_in(st) {
+                let lookup = helix_js::cached_keymap_hint_ctx_in(st, title, mode, prefix, entries);
+                if !lookup.fresh {
+                    self.queue_template(
+                        TemplateSlot::KeymapHint,
+                        signature,
+                        TemplateInput::KeymapHint {
+                            title: title.to_string(),
+                            mode: mode.map(str::to_string),
+                            prefix: prefix.map(str::to_string),
+                            entries: entries.to_vec(),
+                        },
+                    );
+                }
+                return lookup.value;
+            }
+        }
+        let mut value = None;
+        let mut all_fresh = true;
+        let mut any_runtime = false;
+        for runtime in &self.runtimes {
+            if !runtime.has_keymap_hint() {
+                continue;
+            }
+            any_runtime = true;
+            let lookup = runtime.keymap_hint_lookup(signature);
+            if !lookup.fresh {
+                all_fresh = false;
+            }
+            if value.is_none() {
+                value = lookup.value;
+            }
+        }
+        if any_runtime && !all_fresh {
+            self.queue_template(
+                TemplateSlot::KeymapHint,
+                signature,
+                TemplateInput::KeymapHint {
+                    title: title.to_string(),
+                    mode: mode.map(str::to_string),
+                    prefix: prefix.map(str::to_string),
+                    entries: entries.to_vec(),
+                },
+            );
+        }
+        value
+    }
+
+    pub fn has_template_work(&self) -> bool {
+        !self.pending_templates.is_empty() || !self.inflight_templates.is_empty()
+    }
+
+    /// Evaluate queued template inputs and poll asynchronous worker responses.
+    /// Called outside the paint stack (before `compositor.render`).
+    pub fn pump_templates(&mut self, st: Option<&helix_js::host::HostState>) -> bool {
+        let mut evaluated = false;
+        for idx in 0..self.runtimes.len() {
+            let responses = self.runtimes[idx].poll_template_responses();
+            for response in responses {
+                let Some(pos) = self.inflight_templates.iter().position(|inflight| {
+                    inflight.runtime == idx && inflight.request_id == response.id
+                }) else {
+                    continue;
+                };
+                let inflight = self.inflight_templates.remove(pos);
+                let messages = self.runtimes[idx].apply_template_response(
+                    inflight.slot,
+                    inflight.signature,
+                    response,
+                );
+                evaluated = true;
+                if let Some(st) = st {
+                    for message in messages {
+                        helix_js::host::push_message_in(st, message);
+                    }
+                }
+            }
+        }
+
+        let now = Instant::now();
+        let expired: Vec<usize> = self
+            .inflight_templates
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, inflight)| (inflight.deadline <= now).then_some(pos))
+            .collect();
+        for pos in expired.into_iter().rev() {
+            let inflight = self.inflight_templates.remove(pos);
+            log::warn!(
+                "protocol template {:?} timed out for '{}'",
+                inflight.slot,
+                self.runtimes[inflight.runtime].name()
+            );
+            self.runtimes[inflight.runtime].mark_dead();
+            self.runtimes[inflight.runtime].fail_template(inflight.slot, inflight.signature);
+            evaluated = true;
+        }
+
+        let pending = std::mem::take(&mut self.pending_templates);
+        for (slot, entry) in pending {
+            if let Some(st) = st {
+                if slot_has_inprocess(st, slot) {
+                    evaluate_inprocess(st, &entry.input);
+                    evaluated = true;
+                    continue;
+                }
+            }
+            let targets: Vec<usize> = self
+                .runtimes
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, runtime)| {
+                    let matches_slot = match slot {
+                        TemplateSlot::Prompt => runtime.has_prompt_render(),
+                        TemplateSlot::Picker => runtime.has_picker_render(),
+                        TemplateSlot::Statusline => runtime.has_statusline(),
+                        TemplateSlot::KeymapHint => runtime.has_keymap_hint(),
+                    };
+                    matches_slot.then_some(idx)
+                })
+                .collect();
+            if targets.is_empty() {
+                continue;
+            }
+            let state_json = template_state_json(&entry.input);
+            let mut retry = false;
+            for idx in targets {
+                if self.runtimes[idx].template_is_fresh(slot, entry.signature) {
+                    continue;
+                }
+                let inflight_revision = self
+                    .inflight_templates
+                    .iter()
+                    .find(|inflight| inflight.slot == slot && inflight.runtime == idx)
+                    .map(|inflight| inflight.revision);
+                if let Some(inflight_revision) = inflight_revision {
+                    if inflight_revision < entry.revision {
+                        retry = true;
+                    }
+                    continue;
+                }
+                if self.runtimes[idx].transport == RuntimeKind::InProcess {
+                    let messages = self.runtimes[idx].evaluate_template_now(
+                        slot,
+                        entry.signature,
+                        state_json.clone(),
+                        template_timeout(slot),
+                    );
+                    evaluated = true;
+                    if let Some(st) = st {
+                        for message in messages {
+                            helix_js::host::push_message_in(st, message);
+                        }
+                    }
+                } else {
+                    match self.runtimes[idx].request_template_async(slot, state_json.clone()) {
+                        Ok(request_id) => {
+                            self.inflight_templates.push(InflightTemplate {
+                                slot,
+                                runtime: idx,
+                                request_id,
+                                revision: entry.revision,
+                                signature: entry.signature,
+                                deadline: Instant::now() + template_timeout(slot),
+                            });
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                "protocol template {:?} request failed for '{}': {:?}: {}",
+                                slot,
+                                self.runtimes[idx].name(),
+                                error.code,
+                                error.message
+                            );
+                            self.runtimes[idx].fail_template(slot, entry.signature);
+                            evaluated = true;
+                        }
+                    }
+                }
+            }
+            if retry {
+                self.pending_templates.entry(slot).or_insert(entry);
+            }
+        }
+        evaluated
     }
 
     /// Whether any isolated runtime registered a statusline hook.
@@ -1189,7 +1853,11 @@ impl ProtocolPluginRuntime {
         let name = descriptor.name.clone();
         let stored_descriptor = descriptor.clone();
         let stored_config = config.clone();
-        let mut worker = PluginHost::for_runtime(runtime, name.clone());
+        let mut worker = PluginHost::for_runtime_with_wake(
+            runtime,
+            name.clone(),
+            Some(std::sync::Arc::new(helix_event::request_redraw)),
+        );
         let response = worker.init(descriptor.clone(), config, timeout);
         if let Some(error) = response.error {
             let _ = worker.deactivate(timeout);
@@ -1352,7 +2020,6 @@ impl ProtocolPluginRuntime {
         &mut self,
         timeout: Duration,
     ) -> Vec<helix_js::UiRequest> {
-        self.clear_hook_caches();
         let pending = std::mem::take(&mut self.pending_surfaces);
         let mut requests = Vec::new();
         for value in pending {
@@ -1459,6 +2126,246 @@ impl ProtocolPluginRuntime {
         self.prompt_render_cache = None;
         self.picker_render_cache = None;
         self.keymap_hint_cache = None;
+    }
+
+    fn template_is_fresh(&self, slot: TemplateSlot, signature: u64) -> bool {
+        match slot {
+            TemplateSlot::Prompt => self
+                .prompt_render_cache
+                .as_ref()
+                .is_some_and(|(cached, _)| *cached == signature),
+            TemplateSlot::Picker => self
+                .picker_render_cache
+                .as_ref()
+                .is_some_and(|(cached, _)| *cached == signature),
+            TemplateSlot::Statusline => self
+                .statusline_cache
+                .as_ref()
+                .is_some_and(|(cached, _)| *cached == signature),
+            TemplateSlot::KeymapHint => self
+                .keymap_hint_cache
+                .as_ref()
+                .is_some_and(|(cached, _, _)| *cached == signature),
+        }
+    }
+
+    pub fn prompt_render_lookup(
+        &self,
+        signature: u64,
+    ) -> helix_js::TemplateLookup<helix_js::Content> {
+        match &self.prompt_render_cache {
+            Some((cached, value)) => helix_js::TemplateLookup {
+                value: value.clone(),
+                fresh: *cached == signature,
+            },
+            None => helix_js::TemplateLookup {
+                value: None,
+                fresh: false,
+            },
+        }
+    }
+
+    pub fn picker_render_lookup(
+        &self,
+        signature: u64,
+    ) -> helix_js::TemplateLookup<helix_js::Content> {
+        match &self.picker_render_cache {
+            Some((cached, value)) => helix_js::TemplateLookup {
+                value: value.clone(),
+                fresh: *cached == signature,
+            },
+            None => helix_js::TemplateLookup {
+                value: None,
+                fresh: false,
+            },
+        }
+    }
+
+    pub fn statusline_lookup(&self, signature: u64) -> helix_js::TemplateLookup<Value> {
+        match &self.statusline_cache {
+            Some((cached, value)) => helix_js::TemplateLookup {
+                value: Some(value.clone()),
+                fresh: *cached == signature,
+            },
+            None => helix_js::TemplateLookup {
+                value: None,
+                fresh: false,
+            },
+        }
+    }
+
+    pub fn keymap_hint_lookup(
+        &self,
+        signature: u64,
+    ) -> helix_js::TemplateLookup<helix_js::KeymapHint> {
+        match &self.keymap_hint_cache {
+            Some((cached, hint, _)) => helix_js::TemplateLookup {
+                value: hint.clone(),
+                fresh: *cached == signature,
+            },
+            None => helix_js::TemplateLookup {
+                value: None,
+                fresh: false,
+            },
+        }
+    }
+
+    pub fn poll_template_responses(&mut self) -> Vec<helix_protocol::Response> {
+        self.worker.poll_responses()
+    }
+
+    pub fn mark_dead(&mut self) {
+        self.worker.mark_dead();
+    }
+
+    pub fn request_template_async(
+        &mut self,
+        slot: TemplateSlot,
+        state: Value,
+    ) -> Result<u64, RpcError> {
+        self.worker
+            .request_async(helix_protocol::HostCall::TemplateRender {
+                kind: slot.kind(),
+                state,
+            })
+    }
+
+    pub fn fail_template(&mut self, slot: TemplateSlot, signature: u64) {
+        match slot {
+            TemplateSlot::Prompt => {
+                let previous = self.prompt_render_cache.take().and_then(|(_, value)| value);
+                self.prompt_render_cache = Some((signature, previous));
+            }
+            TemplateSlot::Picker => {
+                let previous = self.picker_render_cache.take().and_then(|(_, value)| value);
+                self.picker_render_cache = Some((signature, previous));
+            }
+            TemplateSlot::Statusline => {
+                let previous = self
+                    .statusline_cache
+                    .take()
+                    .map(|(_, value)| value)
+                    .unwrap_or(Value::Null);
+                self.statusline_cache = Some((signature, previous));
+            }
+            TemplateSlot::KeymapHint => {
+                let (hint, messages) = self
+                    .keymap_hint_cache
+                    .take()
+                    .map(|(_, hint, messages)| (hint, messages))
+                    .unwrap_or((None, Vec::new()));
+                self.keymap_hint_cache = Some((signature, hint, messages));
+            }
+        }
+    }
+
+    pub fn evaluate_template_now(
+        &mut self,
+        slot: TemplateSlot,
+        signature: u64,
+        state: Value,
+        timeout: Duration,
+    ) -> Vec<String> {
+        let response = self.worker.request(
+            helix_protocol::HostCall::TemplateRender {
+                kind: slot.kind(),
+                state,
+            },
+            timeout,
+        );
+        self.apply_template_response(slot, signature, response)
+    }
+
+    pub fn apply_template_response(
+        &mut self,
+        slot: TemplateSlot,
+        signature: u64,
+        response: helix_protocol::Response,
+    ) -> Vec<String> {
+        if let Some(error) = response.error {
+            log::warn!(
+                "protocol template {:?} failed for '{}': {:?}: {}",
+                slot,
+                self.name,
+                error.code,
+                error.message
+            );
+            self.fail_template(slot, signature);
+            if matches!(slot, TemplateSlot::KeymapHint) {
+                return vec![format!(
+                    "keymap hint failed: {:?}: {}",
+                    error.code, error.message
+                )];
+            }
+            return Vec::new();
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        match slot {
+            TemplateSlot::Prompt => {
+                let content = result.get("content").and_then(parse_render_content);
+                self.prompt_render_cache = Some((signature, content));
+                Vec::new()
+            }
+            TemplateSlot::Picker => {
+                let content = result.get("content").and_then(parse_render_content);
+                self.picker_render_cache = Some((signature, content));
+                Vec::new()
+            }
+            TemplateSlot::Statusline => {
+                self.statusline_cache = Some((signature, result));
+                Vec::new()
+            }
+            TemplateSlot::KeymapHint => {
+                if result.get("commands").is_some() {
+                    self.commands = parse_commands(&result);
+                }
+                self.events = parse_events(&result).into_iter().collect();
+                self.update_statusline_flag(&result);
+                if let Some(flag) = result.get("keymap_hint").and_then(Value::as_bool) {
+                    self.has_keymap_hint = flag;
+                }
+                self.pending_keymaps
+                    .extend(parse_keymaps(&self.name, &result));
+                self.pending_surfaces.extend(parse_surfaces(&result));
+                self.pending_requests.extend(parse_actions(&result));
+                self.record_server_requests(&result);
+                self.pending_native_commands
+                    .extend(parse_native_commands(&result));
+                self.record_providers(&result);
+                self.record_keymap_scopes(&result);
+                let messages: Vec<String> = result
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .map(|messages| {
+                        messages
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let hint = match result.get("hint") {
+                    None | Some(Value::Null) => None,
+                    Some(hint) => match hint.get("kind").and_then(Value::as_str) {
+                        Some("hide") => Some(helix_js::KeymapHint::Hide),
+                        Some("text") => hint.get("text").and_then(Value::as_str).map(|text| {
+                            let position = hint
+                                .get("position")
+                                .and_then(Value::as_str)
+                                .unwrap_or("bottom-right")
+                                .to_string();
+                            helix_js::KeymapHint::Text {
+                                text: text.to_string(),
+                                position,
+                            }
+                        }),
+                        _ => None,
+                    },
+                };
+                self.keymap_hint_cache = Some((signature, hint, messages.clone()));
+                messages
+            }
+        }
     }
 
     /// Evaluate the worker's statusline hook against the host-provided context.
@@ -2151,7 +3058,7 @@ mod tests {
             descriptor("statusline-demo"),
             json!({
                 "script": r#"
-                    helix.set_statusline((ctx) => "mode:" + ctx.mode, { replace: true });
+                    definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => "mode:" + ctx.mode, options: { replace: true } } } });
                 "#
             }),
             Duration::from_secs(5),

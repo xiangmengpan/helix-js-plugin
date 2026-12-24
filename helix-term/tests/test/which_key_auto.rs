@@ -15,13 +15,13 @@ async fn plugin_map_doc_and_fallback_reach_keymap_hint() -> anyhow::Result<()> {
         helix.map("normal", "gN", "wh-nodoc");
         helix.map("normal", "gF", () => {}, { doc: "回调说明" });
 
-        helix.set_keymap_hint((ctx) => {
+        definePlugin({ name: "test-keymap-hint", templates: { keymapHint: (ctx) => {
             const docs = ctx.entries
                 .filter((e) => e.keys === "D" || e.keys === "N" || e.keys === "F")
                 .map((e) => e.doc + "@" + (e.owner || "-"));
             if (docs.length) helix.echo(ctx.mode + ":" + ctx.prefix + ":" + docs.join("|"));
             return { hide: true };
-        });
+        } } });
         "#,
     )?;
 

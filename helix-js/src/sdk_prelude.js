@@ -210,8 +210,14 @@ function definePlugin(spec) {
   const pendingDefers = new Set();
   let disposed = false;
   function applyTemplate(kind, template) {
+    if (template != null && typeof template !== "function" && typeof template !== "object") {
+      throw new Error("definePlugin: template '" + kind + "' must be a function, object or null");
+    }
     const def = template && typeof template === "object" ? template : null;
     const fn = def ? def.view : template;
+    if (fn != null && typeof fn !== "function") {
+      throw new Error("definePlugin: template '" + kind + "' view must be a function or null");
+    }
     const view = typeof fn === "function" ? (ctx) => fn(ctx, plugin) : null;
     const register = typeof __helix_template === "function" ? __helix_template : null;
     if (!register) throw new Error("definePlugin: template bridge unavailable");

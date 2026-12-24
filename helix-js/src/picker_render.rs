@@ -1,4 +1,4 @@
-//! 整块 picker 渲染钩子（`helix.set_picker_render`）。
+//! 整块 picker 渲染模板（`picker`）。
 //!
 //! 与 which-key 的 `set_keymap_hint` 同一思路：**核心算状态，插件画界面**。
 //! 区别只是 picker 的 payload 更大（标题/查询/可见行/选中/滚动偏移）。
@@ -39,7 +39,7 @@ pub struct PickerRenderState {
     pub rows: Vec<Vec<String>>,
 }
 
-/// `helix.set_picker_render(fn | null)`：注册/清空整块 picker 渲染器。
+/// 注册/清空整块 picker 渲染器（SDK 模板桥内部入口）。
 ///
 /// - `null` / `undefined` ⇒ 清空
 /// - 非函数 ⇒ 报错（与 `set_component_render` 一致）
@@ -113,8 +113,8 @@ pub fn signature(
 ) -> u64 {
     let mut signature = picker_context_signature(state, width, height);
     if let Some(st) = st {
-        signature ^= st.config_revision.get().rotate_left(17)
-            ^ st.theme_revision.get().rotate_left(33);
+        signature ^=
+            st.config_revision.get().rotate_left(17) ^ st.theme_revision.get().rotate_left(33);
     }
     signature
 }

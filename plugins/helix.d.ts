@@ -1487,38 +1487,11 @@ interface Helix {
     opts?: { pure?: boolean },
   ): void;
 
-  /**
-   * 注册**整块内置 picker** 的渲染器（null = 清空并回退 Rust 原生渲染）。
-   *
-   * 核心仍负责匹配/分页/预览/模态键；插件只画外观。回调返回组件树或行数组；抛错/返回空时核心自动回退。
-   */
-  set_picker_render(
-    fn: ((ctx: PickerRenderCtx) => (string | StyledText)[]) | null,
-  ): void;
-
-  /**
-   * 注册**整块 `:` 命令行**渲染器（null = 清空并回退原生 Prompt）。
-   *
-   * 核心保留输入/补全/历史/doc/按键；插件只画外观。只对命令模式启用。
-   */
-  set_prompt_render(
-    fn: ((ctx: PromptRenderCtx) => (string | StyledText)[]) | null,
-  ): void;
-
   // ── 界面定制 ──
-  /**
-   * 状态栏钩子。返回 `null` = 隐藏；返回 `string` = 单行纯文本；
-   * 返回 `StatuslinePart[]` = 富文本（每段各自带主题色/分区）。
-   * 段间自动插 1 空格 gap（首段前不插）。
-   */
-  set_statusline(
-    fn: ((ctx: StatuslineCtx) => string | StatuslinePart[] | null) | null,
-    opts?: StatuslineOptions,
-  ): void;
   /**
    * 注册一个**外部状态栏段**（给自己之外的渲染方用）：段名 → 渲染函数。
    *
-   * 为什么需要：`statusline` 插件的段是**闭集**（它自己的 `SEGMENTS` 表），而 `set_statusline`
+   * 为什么需要：`statusline` 插件的段是**闭集**（它自己的 `SEGMENTS` 表），而 `statusline` 模板
    * 的追加模式会被 `replace: true` 短路 ⇒ 别的插件无法往状态栏加段。注册后把段名写进
    * `[plugins.statusline] left/center/right` 列表即可显示。
    *
@@ -1542,16 +1515,6 @@ interface Helix {
   set_completion_icon(fn: (kindNum: number) => string): void;
   set_completion_render(fn: (ctx: CompletionCtx) => (string | StyledText)[] | ElNode): void;
   set_diagnostic_icons(icons: { error?: string; warning?: string; info?: string; hint?: string }): void;
-  /**
-   * 键位前缀提示（which-key）。
-   *
-   * 回调返回：
-   * - `string` → 多行文本，默认位置；
-   * - `{ text, position? }` → 指定位置（`bottom-right|bottom-left|top-right|top-left|center`）；
-   * - **`{ hide: true }` → 一个格子都不画**（提示放在状态栏/面板页脚时用；核心不会拿内置
-   *   Info 兜底）；
-   * - `null` → 退回核心内置 Info（英文 doc）。
-   */
   /**
    * 切换**强制只读**（编辑闸门：`Document::apply` / `:write` 都检查它；与文件权限位的
    * `readonly` 无关）。
@@ -1585,13 +1548,6 @@ interface Helix {
    * 每次增量 25 次落盘到 `~/.cache/helix/keys-frecency.json`；没有数据时返回 `{}`。
    */
   key_frecency(): Record<string, number>;
-  set_keymap_hint(
-    fn:
-      | ((
-          ctx: KeymapHintCtx,
-        ) => string | { text: string; position?: string } | { hide: true } | null)
-      | null,
-  ): void;
 
   // ── 终端 ──
   open_terminal(opts: TerminalOptions): number; // 返回 view_id

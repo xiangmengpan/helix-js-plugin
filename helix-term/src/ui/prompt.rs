@@ -633,20 +633,9 @@ impl Prompt {
             return false;
         }
         let state = self.plugin_state(area, cx);
-        let content = if main_has {
-            main_state.as_deref().and_then(|st| {
-                helix_js::prompt_render::render_prompt_in(st, &state, area.width, area.height)
-            })
-        } else {
-            crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
-                plugins.query_prompt_render(
-                    &state,
-                    area.width,
-                    area.height,
-                    std::time::Duration::from_millis(500),
-                )
-            })
-        };
+        let content = crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+            plugins.prompt_template(main_state.as_deref(), &state, area.width, area.height)
+        });
         let Some(content) = content else {
             return false;
         };

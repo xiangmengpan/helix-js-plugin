@@ -155,9 +155,9 @@ pub(crate) const CB_HOOK_KEYMAP_HINT: u8 = 14;
 pub(crate) const CB_HOOK_STATUSLINE_SEGMENT: u8 = 15;
 /// DAP Promise（`helix.dap.*`）：按 id 的回调，兑现时按属主跑 `.then/.catch`。
 pub(crate) const CB_DAP: u8 = 16;
-/// 整块 picker 渲染器（`helix.set_picker_render`）：单例钩子，同上。
+/// 整块 picker 渲染器（`picker` 模板）：单例钩子，同上。
 pub(crate) const CB_HOOK_PICKER_RENDER: u8 = 17;
-/// 整块命令行渲染器（`helix.set_prompt_render`）：单例钩子，同上。
+/// 整块命令行渲染器（`prompt` 模板）：单例钩子，同上。
 pub(crate) const CB_HOOK_PROMPT_RENDER: u8 = 18;
 
 impl CbKey {

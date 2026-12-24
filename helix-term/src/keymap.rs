@@ -140,6 +140,9 @@ pub(crate) fn resolve_keymap_hint(
     prefix: Option<&str>,
     entries: &[helix_js::KeymapHintEntry],
 ) -> Option<helix_js::KeymapHint> {
+    // Keymap hints are resolved at key-event boundaries (never in paint) and
+    // feed `editor.autoinfo` immediately; keep that path synchronous while the
+    // worker/runtime caches still avoid repeat evaluation.
     if let Some(st) = st {
         if helix_js::keymap_hint_registered_in(st) {
             return helix_js::keymap_hint_ctx_in(st, title, mode, prefix, entries);

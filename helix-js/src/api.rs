@@ -1879,22 +1879,6 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Root,
-        "set_picker_render",
-        1,
-        crate::picker_render::js_set_picker_render,
-        "js_set_picker_render",
-        &[],
-    ),
-    e(
-        Target::Root,
-        "set_prompt_render",
-        1,
-        crate::prompt_render::js_set_prompt_render,
-        "js_set_prompt_render",
-        &[],
-    ),
-    e(
-        Target::Root,
         "close_popup",
         1,
         crate::popup::js_close_popup,
@@ -1976,14 +1960,6 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Root,
-        "set_statusline",
-        1,
-        crate::popup::js_set_statusline,
-        "js_set_statusline",
-        &[],
-    ),
-    e(
-        Target::Root,
         "register_statusline_segment",
         2,
         crate::popup::js_register_statusline_segment,
@@ -1996,14 +1972,6 @@ pub static API: &[Entry] = &[
         2,
         crate::popup::js_statusline_segment,
         "js_statusline_segment",
-        &[],
-    ),
-    e(
-        Target::Root,
-        "set_keymap_hint",
-        1,
-        crate::popup::js_set_keymap_hint,
-        "js_set_keymap_hint",
         &[],
     ),
     e(
@@ -2465,8 +2433,8 @@ pub(crate) fn register_globals(engine: &mut Context) {
         )
         .expect("register TABBAR_ID");
     // Internal SDK bridge for declarative templates (used by sdk_prelude.js).
-    let template_bridge =
-        NativeFunction::from_fn_ptr(crate::popup::js_register_template).to_js_function(engine.realm());
+    let template_bridge = NativeFunction::from_fn_ptr(crate::popup::js_register_template)
+        .to_js_function(engine.realm());
     engine
         .register_global_property(
             JsString::from("__helix_template"),

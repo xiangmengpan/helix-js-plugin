@@ -887,6 +887,30 @@ async fn pump_until_inner(
 /// 其中 plugin_components 那份漏了 reset(且**从未被调用**),合并时按可调用方
 /// 的语义保留 reset。
 pub fn render_rows(app: &mut Application, area: helix_view::graphics::Rect) -> Vec<String> {
+    // Core-UI templates are pushed/queued during render and evaluated by the
+    // host pump. Direct test renders bypass `Application::render`, so let the
+    // template queue converge for this viewport before capturing the frame.
+    for _ in 0..100 {
+        let mut buf = tui::buffer::Buffer::empty(area);
+        app.compositor.reset_plugin_diffs();
+        let mut jobs = helix_term::job::Jobs::new();
+        let mut cx = helix_term::compositor::Context {
+            editor: &mut app.session.editor,
+            scroll: None,
+            jobs: &mut jobs,
+            js: app.session.js_host.as_deref_mut(),
+        };
+        app.compositor.render(area, &mut buf, &mut cx);
+        drop(cx);
+        app.drain_ready_callbacks();
+        if !app.pump_templates() {
+            app.drain_ready_callbacks();
+            break;
+        }
+        app.pump_protocol_plugins();
+        app.drain_ready_callbacks();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let mut buf = tui::buffer::Buffer::empty(area);
     app.compositor.reset_plugin_diffs();
     let mut jobs = helix_term::job::Jobs::new();

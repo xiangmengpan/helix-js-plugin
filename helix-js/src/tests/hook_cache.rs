@@ -19,7 +19,7 @@ fn statusline_cache_invalidates_when_plugin_state_changes() {
     load_script(
         r#"
         let n = 0;
-        helix.set_statusline(() => "N" + n, { replace: true });
+        definePlugin({ name: "test-statusline", templates: { statusline: { view: () => "N" + n, options: { replace: true } } } });
         helix.register_command("bump", () => { n += 1; });
         "#,
     )

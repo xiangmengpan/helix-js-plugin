@@ -1135,14 +1135,14 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 .min(snapshot.matched_item_count().saturating_sub(1))
         }
 
-        // ★ 整块 JS 渲染器（`helix.set_picker_render`）：有则画完直接返回。
+        // ★ 整块声明式 picker 模板：有则画完直接返回。
         // 没有/失败 ⇒ 继续走下面的 Rust 原生路径（fallback）。
-        let use_main_renderer = self.use_full_picker_renderer(host_state.as_deref());
-        let use_protocol_renderer = !self.has_instance_js_renderer(host_state.as_deref())
-            && crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
-                plugins.has_picker_render()
-            });
-        let js_content = if use_main_renderer || use_protocol_renderer {
+        let use_template = !self.has_instance_js_renderer(host_state.as_deref())
+            && (self.use_full_picker_renderer(host_state.as_deref())
+                || crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+                    plugins.has_picker_render()
+                }));
+        let js_content = if use_template {
             const JS_BLOCK: Block<'_> = Block::bordered();
             let js_inner = JS_BLOCK.inner(area);
             // border(2) + prompt(1) + separator(1) + footer(1)
@@ -1173,20 +1173,14 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 preview: self.file_fn.is_some(),
                 rows,
             };
-            if use_main_renderer {
-                host_state.as_deref().and_then(|st| {
-                    helix_js::picker_render::render_picker_in(st, &state, area.width, area.height)
-                })
-            } else {
-                crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
-                    plugins.query_picker_render(
-                        &state,
-                        area.width,
-                        area.height,
-                        std::time::Duration::from_millis(500),
-                    )
-                })
-            }
+            crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+                plugins.picker_template(
+                    host_state.as_deref(),
+                    &state,
+                    area.width,
+                    area.height,
+                )
+            })
         } else {
             None
         };

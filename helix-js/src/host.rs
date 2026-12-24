@@ -270,12 +270,12 @@ pub struct HostState {
     /// 上次 keymap hint 的输入指纹与结果。
     pub(crate) keymap_hint_cache: RefCell<Option<(u64, Option<crate::popup::KeymapHint>)>>,
 
-    /// 整块 picker 渲染器（`helix.set_picker_render`）。单例钩子。
+    /// 整块 picker 渲染器（`picker` 模板）。单例钩子。
     pub(crate) picker_render_hook: RefCell<Option<JsValue>>,
     /// 上次 picker 渲染的输入指纹与结果（输入未变时不再进 JS）。
     pub(crate) picker_render_cache: RefCell<Option<(u64, Option<crate::types::Content>)>>,
 
-    /// 整块命令行渲染器（`helix.set_prompt_render`）。单例钩子。
+    /// 整块命令行渲染器（`prompt` 模板）。单例钩子。
     pub(crate) prompt_render_hook: RefCell<Option<JsValue>>,
     /// 上次 prompt 渲染的输入指纹与结果。
     pub(crate) prompt_render_cache: RefCell<Option<(u64, Option<crate::types::Content>)>>,
@@ -1390,7 +1390,7 @@ impl JsHost {
         self.pump(crate::server_tasks::resolve_events_in)
     }
 
-    /// 泵入口·状态栏插件钩子(`helix.set_statusline`)
+    /// 泵入口·状态栏插件钩子(`statusline` 模板)
     pub fn statusline_parts(
         &mut self,
         ctx: &crate::types::StatuslineCtx,

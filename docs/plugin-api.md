@@ -126,7 +126,7 @@
 
 ### 弹窗 / 组件树 / 面板 / 界面定制
 
-`helix.open_popup`(模态层,onKey 三态)、`helix.el` 组件树(text/row/col/scroll/button/input,焦点系统 + 引擎权威 input)、`helix.open_panel`(布局叶子)/`close_panel`/`move_panel`;`helix.set_statusline`、`set_buffer_icon`、`set_completion_icon`(kind 列图标)、`set_completion_render`(候选行 JS 渲染,回退原生两列)、`set_diagnostic_icons`、`set_component_render`(组件外观)、`set_picker_render`(整块内置 picker 外观)、`get_component_state`、`set_keymap_hint`(which-key)。
+`helix.open_popup`(模态层,onKey 三态)、`helix.el` 组件树(text/row/col/scroll/button/input,焦点系统 + 引擎权威 input)、`helix.open_panel`(布局叶子)/`close_panel`/`move_panel`;`definePlugin({ templates })` / `plugin.setTemplate`(核心界面的 `prompt`/`picker`/`statusline`/`keymapHint` 声明式外观模板，paint 阶段只读缓存结果)、`set_buffer_icon`、`set_completion_icon`(kind 列图标)、`set_completion_render`(候选行 JS 渲染,回退原生两列)、`set_diagnostic_icons`、`set_component_render`(组件外观)、`get_component_state`。
 
 - 优点:声明式树 + 焦点;input 引擎权威;渲染脏格 diff;补全/组件外观全可定制且回退安全。
 - 局限:scroll O(内容);flex/换行后的命中是近似值;面板节点焦点需显式开启;completion 行钩子每帧每行(勿跑重逻辑)。
@@ -264,7 +264,7 @@ if (hit && hit.command) { helix.run_command(hit.command); return "handled"; }
 
 #### 状态栏的外部段(`register_statusline_segment`)
 
-`statusline` 插件的段是**闭集**(它自己的 `SEGMENTS` 表)，`set_statusline` 的**追加模式**又会被
+`statusline` 插件的段是**闭集**(它自己的 `SEGMENTS` 表)，`statusline` 模板的**追加模式**又会被
 `replace: true` 短路 ⇒ 其他插件本来无法往状态栏加段。现在两道 API 把这个口子做成正式契约：
 
 ```js
@@ -1335,7 +1335,7 @@ helix.setup({
 | `line`（推荐） | **1 行核心 Info 文本回退**，只列键名（`f F e . b j …`） | 一行带说明的摘要（`Space ▸ f 文件选择器 · …`） | 常用：不挡内容，且**不会被别的消息吞掉** |
 | `status` | 不画（核心 `{ hide: true }`） | 一行带说明的摘要 | 极致干净，但状态栏是共享消息位，可能被 dap/LSP 的消息盖掉 |
 
-> `box` / `line` 的浮层走 `set_keymap_hint` 的 `{text, position}` 文本回退，由核心 Info（`ui.popup.info`）绘制，因此不会复用 `plugin.ui.box` 的统一视觉基线；默认 `popup` 主弹层与 `:which-key` 作用域弹层才是插件统一外观。
+> `box` / `line` 的浮层走 `keymapHint` 模板的 `{text, position}` 文本回退，由核心 Info（`ui.popup.info`）绘制，因此不会复用 `plugin.ui.box` 的统一视觉基线；默认 `popup` 主弹层与 `:which-key` 作用域弹层才是插件统一外观。
 
 `line` 为什么还要留一行浮层：状态栏是**共享**的，调试时 dap 的 `set_status` 一多，
 纯状态栏提示会一闪就没（实测）；1 行浮层的宽度只有几十列、高度 1，配合 `avoid_panels`
@@ -1443,7 +1443,7 @@ helix.setup({
 
 legacy `config.toml` 同名字段写在 `[plugins.statusline]`。
 
-statusline 固定**平直**，没有 `╭ ╮` / powerline 端帽（`corners` 字段已删除）。内置 `statusline` 默认通过 `set_statusline({replace:true})` 提供该外观（核心默认状态栏保留为 `renderer = "core"` / 卸载 / 失败回退）。内置 `statusline` manifest 不声明能力（`permissions: {}`），也不再监听 `buffer-open`/`cwd-change` 自己起 git 进程；git 分支/输入徽标/进程统计/诊断与版本号全部来自 `StatuslineCtx` 只读快照。
+statusline 固定**平直**，没有 `╭ ╮` / powerline 端帽（`corners` 字段已删除）。内置 `statusline` 默认通过 `statusline` 模板注册 `{ replace: true }` 提供该外观（核心默认状态栏保留为 `renderer = "core"` / 卸载 / 失败回退）。内置 `statusline` manifest 不声明能力（`permissions: {}`），也不再监听 `buffer-open`/`cwd-change` 自己起 git 进程；git 分支/输入徽标/进程统计/诊断与版本号全部来自 `StatuslineCtx` 只读快照。
 
 可用段名:`layers` `mode` `file` `git` `diagnostics` `position` `percent` `modified`
 `selections` `readonly` `encoding` `line-ending` `register` `chars` `indent` `filetype`
@@ -1521,7 +1521,7 @@ show_hidden = false            # 普通配置键，照旧
 
 - 四个 UI override 插件的 `renderer`（`plugin` 默认 / `core` 回退核心默认）在加载时读取 ⇒ 修改后需 `:plugin-reload`。
 - **`zones` 与 `renderer` 是注册态**(且现在只当"放不下时的压缩权重"):`setup.plugins.statusline.zones`（legacy `[plugins.statusline]`）只在
-  `set_statusline` 注册时读一次 ⇒ 改比例/切 `renderer = "core"` 要
+  `statusline` 模板注册时读一次 ⇒ 改比例/切 `renderer = "core"` 要
   `:plugin-reload`;同段的 `left/center/right` 是每帧读,`:config-reload` 即时生效。
 - **声明了却没人读的键已清零(2026-10-23)**:`filetree.show_hidden` 与 `examples/tabbar.max_labels` 已接线;
   另两个键**从 schema 删除**了,因为当前拿不到实现它们的数据 —— `filetree.refresh_ms`(boa 没有
@@ -1815,32 +1815,43 @@ const id = helix.open_panel({
 
 #### 界面定制
 
-##### `helix.set_statusline(fn, opts?)`
+##### 状态栏模板（`definePlugin({ templates: { statusline } })`）
 
 ```js
 // ① 纯文本（与内置状态栏共存）
-helix.set_statusline(({ mode, path }) => " N " + path);
+definePlugin({
+  name: "my-status",
+  templates: {
+    statusline: ({ mode, path }) => " N " + path,
+  },
+});
 
 // ② 富文本：每段自带主题色 + 分区，整行接管
-helix.set_statusline(
-  () => [
-    { text: " N ", style: "ui.statusline.insert" },
-    { text: "main.rs" },
-    { text: " 2 errors ", style: "error", zone: "right" },
-  ],
-  { replace: true, zones: [1, 0, 1] },
-);
+definePlugin({
+  name: "my-status",
+  templates: {
+    statusline: {
+      view: () => [
+        { text: " N ", style: "ui.statusline.insert" },
+        { text: "main.rs" },
+        { text: " 2 errors ", style: "error", zone: "right" },
+      ],
+      options: { replace: true, zones: [1, 0, 1] },
+    },
+  },
+});
 
 // 返回 null → 隐藏状态栏；未注册 → 内置状态栏
 ```
 
-`fn(ctx)` 的 `ctx` 是完整的 `StatuslineCtx`（`path`/`mode`/`cursor`/`total_lines`/`modified`/`diagnostics_*`/`window_mode`/`active_leaf_type`/`read_only`/`encoding`/`line_ending`/`register`/`file_type`/`cwd`/`workspace_diagnostics_*`/`spinner`/`git_branch`/`input_badges`/`proc_stats`/`config_revision`/`theme_revision` …，字段与 `helix-js/src/types.rs::StatuslineCtx` 一一对应；完整签名见 `plugins/helix.d.ts`）。配置与图标按 `config_revision` / `theme_revision` 失效，git 分支/输入徽标/进程统计/诊断都随上下文快照提供，钩子里不要再每帧跨边界取这些事实。
+`view(ctx)` 的 `ctx` 是完整的 `StatuslineCtx`（`path`/`mode`/`cursor`/`total_lines`/`modified`/`diagnostics_*`/`window_mode`/`active_leaf_type`/`read_only`/`encoding`/`line_ending`/`register`/`file_type`/`cwd`/`workspace_diagnostics_*`/`spinner`/`git_branch`/`input_badges`/`proc_stats`/`config_revision`/`theme_revision` …，字段与 `helix-js/src/types.rs::StatuslineCtx` 一一对应；完整签名见 `plugins/helix.d.ts`）。配置与图标按 `config_revision` / `theme_revision` 失效，git 分支/输入徽标/进程统计/诊断都随上下文快照提供，模板里不要再跨边界取这些事实。
 
 - 返回数组 = **富文本**：`{ text, style?, zone? }`，`style` 是主题 scope 名（解析失败/省略 = 跟随状态栏基样式）。
 - 段间**自动插 1 空格** gap（首段前不插）；`zone` 缺省 `"left"`（`replace: true` 时才分区）。分区是**弹性**的：内容放得下就左/右/居中（`zones` 不参与），真放不下才按 `zones` 压缩。
 - `replace: true` 时内置组件（模式/文件名/位置…）不渲染，整行归插件。
+- 模板只在上下文修订变化时求值，结果被宿主缓存；paint 阶段只读缓存、不进 JS/worker。`plugin.setTemplate("statusline", null)` 清空并回退核心默认。
 
-**优缺点**：优点：整行接管 + 逐段真主题色（不是 ANSI 拼接），分区比例可调；`null` 隐藏。局限：纯文本形态无富文本段；钩子**每帧**都调（实测 `statusline` 是最热的 JS 入口），里面不要跑重活。
+**优缺点**：优点：整行接管 + 逐段真主题色（不是 ANSI 拼接），分区比例可调；`null` 隐藏。局限：纯文本形态无富文本段；模板热路径不要跑重活。
 
 > 回归锁：`plugin_statusline_parts_have_per_part_style`（断言每段 fg 各自等于 `theme.get(scope).fg`）。
 
@@ -1869,7 +1880,7 @@ helix.set_completion_render((ctx) => [                             // 整行 JS 
 
 诊断标记列图标(未设置用默认 ●)。**优缺点**：优点：任意字符串(nerd font)。局限：整体替换;非字符串忽略。
 
-##### `helix.set_component_render(id, fn)` / `helix.get_component_state(id)` / `helix.set_keymap_hint(fn)`
+##### `helix.set_component_render(id, fn)` / `helix.get_component_state(id)` / keymapHint 模板
 
 **`{ pure: true }`:跳过整次 JS 调用。** 声明"我的渲染**只依赖宿主传入的输入**"(focus + ctx 尺寸 +
 调用前宿主喂给这个组件的快照),宿主才会按输入签名缓存 —— 命中时**连回调都不调**(每帧渲染的组件
@@ -1885,12 +1896,18 @@ helix.set_completion_render((ctx) => [                             // 整行 JS 
 
 ```js
 helix.set_component_render(tid, (ctx) => [{ type: "text", text: " " + (helix.get_component_state(tid).title || "term") }]);
-helix.set_keymap_hint((ctx) => ({
-  text: ctx.entries.map(e =>
-    e.keys + " " + e.doc + (e.owner ? `  ← ${e.owner}` : "")
-  ).join("\n"),
-  position: "bottom-right",
-}));
+
+definePlugin({
+  name: "my-which-key",
+  templates: {
+    keymapHint: (ctx) => ({
+      text: ctx.entries.map(e =>
+        e.keys + " " + e.doc + (e.owner ? `  ← ${e.owner}` : "")
+      ).join("\n"),
+      position: "bottom-right",
+    }),
+  },
+});
 ```
 
 `ctx` 形状：
@@ -1914,9 +1931,9 @@ helix.set_keymap_hint((ctx) => ({
 `helix.map` 绑定自动出现，不需要 which-key 逐插件配置。局限：网格渲染留 Rust(JS
 只能画行级内容);提示回调只在前缀 pending 时调用，不是每帧。
 
-##### `helix.set_picker_render(fn)`
+##### Picker 外观模板（`definePlugin({ templates: { picker } })`）
 
-内置 picker 的**整块**外观由 JS 绘制；核心仍负责匹配、分页、预览、模态键和数据源。内置 `plugins/picker` 默认注册该渲染器（共享 `plugin.ui.box` 基线；`[plugins.picker] renderer = "core"` 时不注册、回退核心原生 picker）。回调收到：
+内置 picker 的**整块**外观由声明式模板绘制；核心仍负责匹配、分页、预览、模态键和数据源。内置 `plugins/picker` 默认注册该模板（共享 `plugin.ui.box` 基线；`[plugins.picker] renderer = "core"` 时不注册、回退核心原生 picker）。回调收到：
 
 ```ts
 {
@@ -1933,13 +1950,13 @@ helix.set_keymap_hint((ctx) => ({
 ```
 
 返回组件树（`plugin.ui.box` 等 `helix.el` 节点）或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退 Rust 原生 picker。
-`helix.set_picker_render(null)` 清空；插件卸载时按属主自动清空。优先级：旧的
-`set_component_render(id)` / 默认 `set_component_render(0)` 优先于整块 picker 渲染器。
+`plugin.setTemplate("picker", null)` 清空；插件卸载时按属主自动清空。优先级：旧的
+`set_component_render(id)` / 默认 `set_component_render(0)` 优先于整块 picker 模板。
 详见 §4.10。
 
-##### `helix.set_prompt_render(fn)`
+##### 命令行外观模板（`definePlugin({ templates: { prompt } })`）
 
-`:` 命令行的**整块**外观由 JS 绘制；核心仍负责输入编辑、补全、历史、doc 与按键。
+`:` 命令行的**整块**外观由声明式模板绘制；核心仍负责输入编辑、补全、历史、doc 与按键。
 只对命令模式启用（`/` 搜索等走原生）。回调收到：
 
 ```ts
@@ -1956,9 +1973,9 @@ helix.set_keymap_hint((ctx) => ({
 ```
 
 返回组件树（`plugin.ui.box` 等 `helix.el` 节点）或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退原生
-`Prompt`。`helix.set_prompt_render(null)` 清空；插件卸载时按属主自动清空。
-渲染器采用透明合成：只写带 style 的格子，未绘制的区域保留编辑器内容。
-内置 `plugins/commandline` 默认加载并注册该渲染器（共享 `plugin.ui.box` 基线；`renderer = "core"` 时不注册、回退核心原生 `Prompt`）。配置写在 `init.js`：
+`Prompt`。`plugin.setTemplate("prompt", null)` 清空；插件卸载时按属主自动清空。
+模板采用透明合成：只写带 style 的格子，未绘制的区域保留编辑器内容。
+内置 `plugins/commandline` 默认加载并注册该模板（共享 `plugin.ui.box` 基线；`renderer = "core"` 时不注册、回退核心原生 `Prompt`）。配置写在 `init.js`：
 ```js
 helix.setup({
   plugins: { commandline: { renderer: "plugin", max_rows: 8, show_docs: true } },
@@ -2321,34 +2338,39 @@ definePlugin({
 - 样式只使用主题 scope（如 `ui.popup` / `ui.text.focus` / 自定义 `helix.set_theme({ "my.scope": … })`），不直接写颜色；立即模式绘制 API 已删除。
 - 内置 `commandline` / `picker` / `statusline` / `which-key` 的 `settings.renderer` 控制是否使用其模板（默认 `plugin`，`core` 或插件卸载/失败回退核心默认）。
 
-#### 内置 picker 的 JS 渲染层（统一外观 override，`helix.set_picker_render`）
+#### 内置 picker 的模板外观（统一外观 override，`templates.picker`）
 
 核心原生 picker 的默认渲染保持不变并作为回退；内置 `plugins/picker` 默认加载并通过
-`setPickerRender` 提供统一插件外观（共享 `plugin.ui.box` 基线、圆角边框/标题/选中行/底栏）。
+声明式 `picker` 模板提供统一插件外观（共享 `plugin.ui.box` 基线、圆角边框/标题/选中行/底栏）。
 需要回退核心原生渲染时，在 `init.js`/`config.toml` 配置 `setup.plugins.picker.renderer = "core"`
-（legacy `[plugins.picker] renderer = "core"`）或在插件中显式调用 `helix.set_picker_render`；
+（legacy `[plugins.picker] renderer = "core"`）或调用 `plugin.setTemplate("picker", null)`；
 核心仍负责 nucleo 匹配、分页、预览、模态键和数据源。
 
 ```js
-helix.set_picker_render((ctx) => {
-  // ctx = {
-  //   width, height,
-  //   title, query, prompt_cursor,
-  //   matched, total, cursor, offset,
-  //   running, preview,
-  //   rows: [["cell1", "cell2"], ...],
-  // }
-  return helix.el("text", "…");   // 或返回 RenderLine[]
+definePlugin({
+  name: "my-picker-look",
+  templates: {
+    picker: (ctx) => {
+      // ctx = {
+      //   width, height,
+      //   title, query, prompt_cursor,
+      //   matched, total, cursor, offset,
+      //   running, preview,
+      //   rows: [["cell1", "cell2"], ...],
+      // }
+      return helix.el("text", "…");   // 或返回 RenderLine[]
+    },
+  },
 });
 ```
 
 - 回调拿到的是**当前可见窗口**；`cursor - offset` 是选中行下标。
 - `preview` 只表示该 picker 支持预览；是否打开由核心控制，插件底栏据此显示 `C-t`。
 - 插件抛错 / 返回空 / 未注册 ⇒ 核心回退 Rust 原生 picker。
-- `helix.set_picker_render(null)` 清空；`:plugin-unload <owner>` 也会按属主自动清空。
+- `plugin.setTemplate("picker", null)` 清空；`:plugin-unload <owner>` 也会按属主自动清空。
 - 预览内容仍由核心渲染（语法高亮/大文件缓存保留），插件只画 picker 本身。
 - 优先级：`set_component_render(id)` / 默认 `set_component_render(0)` 的旧式列表渲染器
-  优先于 `set_picker_render`；都没有时才回退 Rust。
+  优先于 picker 模板；都没有时才回退 Rust。
 
 #### Picker 选择器(helix.picker)
 
@@ -3786,8 +3808,7 @@ helix.path_join(a, b, …)                        // **平台分隔符**拼接(�
 helix.path_parent(path)                         // 上一级;到根 → null
 helix.path_name(path)                           // 最后一段(带扩展名);根 → null
 helix.dap.*（调试，见下「DAP」段）
-helix.set_statusline(fn, opts?)                 // fn(ctx) -> string | StatuslinePart[] | null
-                                               // opts = { replace?: true, zones?: [左,中,右] }
+definePlugin({ templates: { prompt, picker, statusline, keymapHint } }) // 核心界面声明式外观模板
 helix.register_statusline_segment(name, fn|null) // 外部状态栏段(段名写进 statusline 的 left/center/right 列表即生效)
 helix.statusline_segment(name, ctx)             // 渲染方取外部段;未注册 ⇒ 抛错,段函数抛错 ⇒ null
 helix.set_buffer_icon(fn)                       // fn(path) -> string|null
@@ -3795,10 +3816,7 @@ helix.set_completion_icon(fn)                   // fn(kindNum) -> 图标字符(k
 helix.set_completion_render(fn)                 // fn(ctx) -> 行内容数组|组件树(补全菜单行钩子)
 helix.set_diagnostic_icons({...})               // 诊断标记列图标(gutter)
 helix.set_component_render(id, fn)              // 组件外观 JS 绘制
-helix.set_picker_render(fn)                     // 整块 picker 外观 JS 绘制(null = 回退)
-helix.set_prompt_render(fn)                     // 整块 `:` 命令行外观 JS 绘制(null = 回退)
 helix.get_component_state(id)                   // 组件状态读取
-helix.set_keymap_hint(fn)                       // which-key 提示
 helix.set_theme({ scope: color | {fg,bg,modifiers} })
 helix.reset_theme()
 helix.get_style(scope)

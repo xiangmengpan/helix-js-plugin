@@ -623,7 +623,7 @@ fn statusline_hook() {
     crate::host::with_state_or_init(|st| assert_eq!(statusline_parts(st, &ctx), None));
 
     // 字符串 → 单段（style None）
-    load_script(r#"helix.set_statusline((ctx) => ctx.mode + ":" + ctx.cursor.row);"#).unwrap();
+    load_script(r#"definePlugin({ name: "test-statusline", templates: { statusline: (ctx) => ctx.mode + ":" + ctx.cursor.row } });"#).unwrap();
     assert_eq!(
         crate::host::with_state_or_init(|st| statusline_parts(st, &ctx)),
         Some(vec![StatuslinePart {
@@ -636,11 +636,11 @@ fn statusline_hook() {
     // 数组 → 多段（字符串项 / {text, style} 项混用；style 透传）
     load_script(
         r#"
-    helix.set_statusline((ctx) => [
+    definePlugin({ name: "test-statusline", templates: { statusline: (ctx) => [
         { text: " N ", style: "ui.statusline.normal" },
         ctx.mode + ":" + ctx.cursor.row,
         { text: String(ctx.diagnostics_error), style: "error", zone: "right" },
-    ]);
+    ] } });
     "#,
     )
     .unwrap();
@@ -666,16 +666,23 @@ fn statusline_hook() {
     );
 
     // 返回 null → None
-    load_script(r#"helix.set_statusline(() => null);"#).unwrap();
+    load_script(
+        r#"definePlugin({ name: "test-statusline", templates: { statusline: () => null } });"#,
+    )
+    .unwrap();
     crate::host::with_state_or_init(|st| assert_eq!(statusline_parts(st, &ctx), None));
     // 抛错 → None
-    load_script(r#"helix.set_statusline(() => { throw new Error("boom"); });"#).unwrap();
+    load_script(r#"definePlugin({ name: "test-statusline", templates: { statusline: () => { throw new Error("boom"); } } });"#).unwrap();
     crate::host::with_state_or_init(|st| assert_eq!(statusline_parts(st, &ctx), None));
     // set_statusline(null) 清除
-    load_script(r#"helix.set_statusline(null);"#).unwrap();
+    load_script(r#"definePlugin({ name: "test-statusline", templates: { statusline: null } });"#)
+        .unwrap();
     crate::host::with_state_or_init(|st| assert_eq!(statusline_parts(st, &ctx), None));
     // 非法参数 → JS 报错
-    assert!(load_script(r#"helix.set_statusline(42);"#).is_err());
+    assert!(load_script(
+        r#"definePlugin({ name: "test-statusline", templates: { statusline: 42 } });"#
+    )
+    .is_err());
 }
 
 /// 状态栏只读快照字段：git 分支 / 输入徽标 / 进程统计 / 配置与主题版本。
@@ -686,12 +693,12 @@ fn statusline_ctx_exposes_snapshot_fields() {
     let ctx = statusline_ctx();
     load_script(
         r#"
-    helix.set_statusline((ctx) => [
+    definePlugin({ name: "test-statusline", templates: { statusline: (ctx) => [
         ctx.git_branch,
         ctx.input_badges,
         String(ctx.config_revision) + ":" + String(ctx.theme_revision),
         String(ctx.proc_stats.cpu_ms) + "/" + String(ctx.proc_stats.rss_kb),
-    ]);
+    ] } });
     "#,
     )
     .unwrap();
@@ -703,7 +710,7 @@ fn statusline_ctx_exposes_snapshot_fields() {
     bare.proc_stats = None;
     bare.git_branch = None;
     load_script(
-        r#"helix.set_statusline((ctx) => String(ctx.proc_stats) + ":" + String(ctx.git_branch));"#,
+        r#"definePlugin({ name: "test-statusline", templates: { statusline: (ctx) => String(ctx.proc_stats) + ":" + String(ctx.git_branch) } });"#,
     )
     .unwrap();
     let parts = crate::host::with_state_or_init(|st| statusline_parts(st, &bare));
@@ -1374,9 +1381,9 @@ fn picker_render_hook() {
 
     load_script(
         r#"
-        helix.set_picker_render((ctx) => [
+        definePlugin({ name: "test-picker", templates: { picker: (ctx) => [
             ctx.title + " " + ctx.matched + "/" + ctx.total + " " + ctx.rows[0][0]
-        ]);
+        ] } });
         "#,
     )
     .unwrap();
@@ -1401,7 +1408,7 @@ fn picker_render_hook() {
         other => panic!("expected Lines, got {other:?}"),
     }
 
-    load_script(r#"helix.set_picker_render(null);"#).unwrap();
+    load_script(r#"definePlugin({ name: "test-picker", templates: { picker: null } });"#).unwrap();
     assert!(!crate::picker_render::has_picker_render());
 }
 
@@ -1414,11 +1421,11 @@ fn prompt_render_hook() {
 
     load_script(
         r#"
-        helix.set_prompt_render((ctx) => [
+        definePlugin({ name: "test-prompt", templates: { prompt: (ctx) => [
             ctx.prefix + ctx.line + " " + ctx.cursor + " " +
             ctx.completions[0].text + ":" + ctx.completions[0].doc +
             " sel=" + ctx.selected
-        ]);
+        ] } });
         "#,
     )
     .unwrap();
@@ -1446,7 +1453,7 @@ fn prompt_render_hook() {
         other => panic!("expected Lines, got {other:?}"),
     }
 
-    load_script(r#"helix.set_prompt_render(null);"#).unwrap();
+    load_script(r#"definePlugin({ name: "test-prompt", templates: { prompt: null } });"#).unwrap();
     assert!(!crate::prompt_render::has_prompt_render());
 }
 
@@ -1460,11 +1467,11 @@ fn keymap_hint_hook() {
     // 注册:字符串 → (文本, 默认位置);对象 → 指定位置
     load_script(
         r#"
-        helix.set_keymap_hint((ctx) => {
+        definePlugin({ name: "test-keymap-hint", templates: { keymapHint: (ctx) => {
             if (ctx.title === "g") return "h 左移\ng 分组";
             if (ctx.title === "x") return { text: "x 提示", position: "bottom-left" };
             return null;
-        });
+        } } });
         "#,
     )
     .unwrap();
@@ -1485,16 +1492,17 @@ fn keymap_hint_hook() {
         other => panic!("期望 Text,得到 {other:?}"),
     }
     // {hide: true} → 一个格子都不画
-    load_script(r#"helix.set_keymap_hint((ctx) => (ctx.title === "h" ? { hide: true } : null));"#)
+    load_script(r#"definePlugin({ name: "test-keymap-hint", templates: { keymapHint: (ctx) => (ctx.title === "h" ? { hide: true } : null) } });"#)
         .unwrap();
     assert_eq!(keymap_hint("h", &entries), Some(KeymapHint::Hide));
     // 回到原回调
-    load_script(r#"helix.set_keymap_hint((ctx) => (ctx.title === "g" ? "h 左移" : null));"#)
+    load_script(r#"definePlugin({ name: "test-keymap-hint", templates: { keymapHint: (ctx) => (ctx.title === "g" ? "h 左移" : null) } });"#)
         .unwrap();
     // 其他前缀 → null → None
     assert_eq!(keymap_hint("z", &entries), None);
     // 清除
-    load_script(r#"helix.set_keymap_hint(null);"#).unwrap();
+    load_script(r#"definePlugin({ name: "test-keymap-hint", templates: { keymapHint: null } });"#)
+        .unwrap();
     assert_eq!(keymap_hint("g", &entries), None);
 }
 

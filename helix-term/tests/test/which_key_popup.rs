@@ -11,7 +11,7 @@ async fn bottom_popup_hint_passes_non_page_keys() -> anyhow::Result<()> {
         &plugin,
         r#"
         let popupId = null;
-        helix.set_keymap_hint((ctx) => {
+        definePlugin({ name: "test-keymap-hint", templates: { keymapHint: (ctx) => {
             if (ctx.title !== "Goto") return null;
             popupId = helix.open_popup({
                 layer: "popup-hint",
@@ -27,7 +27,7 @@ async fn bottom_popup_hint_passes_non_page_keys() -> anyhow::Result<()> {
                 },
             });
             return { hide: true };
-        });
+        } } });
         "#,
     )?;
 
@@ -69,7 +69,7 @@ async fn bottom_popup_escape_closes_and_cancels_prefix() -> anyhow::Result<()> {
         &plugin,
         r#"
         let popupId = null;
-        helix.set_keymap_hint((ctx) => {
+        definePlugin({ name: "test-keymap-hint", templates: { keymapHint: (ctx) => {
             if (ctx.title !== "Goto") return null;
             popupId = helix.open_popup({
                 layer: "popup-esc",
@@ -85,7 +85,7 @@ async fn bottom_popup_escape_closes_and_cancels_prefix() -> anyhow::Result<()> {
                 },
             });
             return { hide: true };
-        });
+        } } });
         "#,
     )?;
 

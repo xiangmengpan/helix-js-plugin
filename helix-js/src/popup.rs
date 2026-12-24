@@ -2507,7 +2507,7 @@ pub(crate) fn js_set_statusline(
         crate::state::set_statusline_replace(st, replace);
     } else {
         return Err(crate::js_err(
-            "helix.set_statusline: expected a function or null",
+            "statusline template: expected a function or null",
         ));
     }
     Ok(JsValue::undefined())
@@ -2616,7 +2616,7 @@ pub(crate) fn js_statusline_segment(
 
 /// 调状态栏钩子；返回分段（每段可带 theme scope）。
 /// 回调返回 null/undefined → None；字符串 → 单段；数组 [{text, style?} | "str", ...] → 多段。
-/// keymap 前缀提示注册:helix.set_keymap_hint(fn) / 清除:set_keymap_hint(null)。
+/// keymap 前缀提示注册（模板桥 `keymapHint`；null 清除）。
 /// 回调 fn(ctx) → 多行文本(显示提示)| null(不显示);ctx = {title, entries:[{keys, doc}]}。
 /// 未注册回调 → Rust 内置 Info 兜底。
 pub(crate) fn js_set_keymap_hint(
@@ -2737,8 +2737,8 @@ pub fn keymap_hint_signature(
     }
     let mut signature = h.finish();
     if let Some(st) = st {
-        signature ^= st.config_revision.get().rotate_left(17)
-            ^ st.theme_revision.get().rotate_left(33);
+        signature ^=
+            st.config_revision.get().rotate_left(17) ^ st.theme_revision.get().rotate_left(33);
     }
     signature
 }

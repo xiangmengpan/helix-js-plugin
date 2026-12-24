@@ -1576,6 +1576,55 @@ impl Application {
 
     /// Event-loop boundary: inject real editor snapshots and apply queued UI
     /// patch batches from isolated protocol plugins.
+    /// Run callbacks dispatched to the job channel that are already ready.
+    pub fn drain_ready_callbacks(&mut self) {
+        loop {
+            let next = self.jobs.callbacks.try_recv();
+            match next {
+                Ok(callback) => {
+                    if let Some(job) = self.jobs.handle_callback(
+                        &mut self.session.editor,
+                        &mut self.compositor,
+                        self.session.js_host.as_deref_mut(),
+                        Ok(Some(callback)),
+                    ) {
+                        self.jobs.add(job);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Evaluate queued core-UI templates and poll async worker template responses.
+    /// Returns true while template evaluation work is still pending/in flight.
+    pub fn pump_templates(&mut self) -> bool {
+        let st = self
+            .session
+            .js_host
+            .as_deref()
+            .map(|host| host.state_rc().clone());
+        let (evaluated, pending) =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                let evaluated = plugins.pump_templates(st.as_deref());
+                (evaluated, plugins.has_template_work())
+            });
+        if evaluated {
+            // Template hooks may queue host UI actions (e.g. a keymap hint popup).
+            let reqs =
+                crate::commands::typed::take_ui_requests_for(self.session.js_host.as_deref());
+            if !reqs.is_empty() {
+                if let Err(err) = crate::commands::typed::apply_ui_requests(
+                    self.session.js_host.as_deref_mut(),
+                    reqs,
+                ) {
+                    self.session.editor.set_error(err.to_string());
+                }
+            }
+        }
+        evaluated || pending
+    }
+
     pub fn pump_protocol_plugins(&mut self) {
         let plugin_overrides = self
             .session
@@ -1964,6 +2013,8 @@ impl Application {
             .map(|h| h.state_rc().clone());
         // 泵：worker 结果在每帧绘制前 resolve，回调的编辑/消息同帧上屏
         self.pump_term_events();
+        // 核心界面模板只消费已到达/已入队的结果，绘制阶段不再同步进 JS 或 worker。
+        self.pump_templates();
         self.pump_protocol_plugins();
 
         // `helix.run_command` 的核心回退与 `helix.command.run` 共用原生队列；
