@@ -387,7 +387,7 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
 const PANEL_SIDES: [&str; 3] = ["right", "left", "bottom"];
 
 /// 侧边面板：校验 side 白名单 / size / render 后注册回调（onKey 可选，同 popup surface），
-/// 入队 OpenPanel。id 与弹窗共用 NEXT_POPUP_ID 空间，面板渲染复用 render_popup 同一注册表。
+/// 入队 OpenPanel。id 与弹窗共用 NEXT_POPUP_ID 空间，面板渲染复用同一表面注册表。
 pub(crate) fn js_open_surface_panel(
     _this: &JsValue,
     args: &[JsValue],
@@ -3432,7 +3432,7 @@ pub(crate) fn js_set_completion_render(
 
 /// 调用补全行渲染钩子；未注册 / 抛错 / 返回不可用内容 → Err（调用方回退原生两列）。
 /// ctx 对象：{ label, kind, kindNum, provider, detail, deprecated, matchIndices }。
-/// 返回 Content：数组 → Lines；对象含 type → Tree（与 render_popup 同语义）。
+/// 返回 keyed `UiNode`：数组 → 行 Col；对象含 type → 节点树（与表面渲染同语义）。
 #[allow(clippy::too_many_arguments)]
 pub fn render_completion_row_in(
     st: &crate::host::HostState,

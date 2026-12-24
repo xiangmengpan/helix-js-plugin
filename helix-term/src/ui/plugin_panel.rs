@@ -10,8 +10,8 @@ use super::plugin_popup::key_to_plugin_key;
 /// 侧边面板停靠边（与 open_panel 的 side 白名单对应；协议类型在 helix-js）
 pub use helix_js::session_runtime::PaneSide as PanelSide;
 
-/// JS 插件侧边面板层：内容由 JS `render` 回调绘制（复用 render_popup 注册表），
-/// 按键由 JS `onKey` 回调处理（未注册 onKey 时缺省全 Ignore——事件穿透给编辑器）。
+/// JS 插件侧边面板层：内容由宿主缓存的 keyed `UiNode` 帧绘制，
+/// 按键由 surface 输入回调处理（未注册时缺省全 Ignore——事件穿透给编辑器）。
 pub struct PluginPanel {
     /// 共享骨架:焦点/可聚焦节点/行缓存/脏格 diff(见 `ui::js_surface`)
     surface: crate::ui::js_surface::JsSurface,
