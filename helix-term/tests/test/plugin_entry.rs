@@ -298,10 +298,9 @@ async fn builtin_manifests_align_and_load_inprocess() -> anyhow::Result<()> {
     std::fs::write(
         &probe,
         r#"helix.register_command("probe-builtin-manifests", () => {
-  const widgets = helix.load("widgets");
   const expected = [
     "arsenal", "commandline", "dashboard", "filetree", "picker",
-    "plugin-manager", "statusline", "tutor", "which-key", "widgets",
+    "plugin-manager", "statusline", "tutor", "which-key",
   ];
   const manifests = helix.plugin.manifests()
     .filter((m) => expected.includes(m.name))
@@ -314,10 +313,7 @@ async fn builtin_manifests_align_and_load_inprocess() -> anyhow::Result<()> {
       lazy: m.lazy,
       version: m.version,
     }));
-  helix.echo(JSON.stringify({
-    widgets_loaded: !!(widgets && typeof widgets.list === "function"),
-    manifests,
-  }));
+  helix.echo(JSON.stringify({ manifests }));
 });"#,
     )?;
 
@@ -334,12 +330,8 @@ async fn builtin_manifests_align_and_load_inprocess() -> anyhow::Result<()> {
                     let (status, _) = app.session.editor.get_status().unwrap();
                     let probe: serde_json::Value = serde_json::from_str(status.as_ref())
                         .unwrap_or_else(|e| panic!("probe not JSON ({e}): {status}"));
-                    assert_eq!(
-                        probe["widgets_loaded"], true,
-                        "widgets must load through its inprocess builtin manifest: {probe}"
-                    );
                     let manifests = probe["manifests"].as_array().unwrap();
-                    assert_eq!(manifests.len(), 10, "all builtin manifests listed: {probe}");
+                    assert_eq!(manifests.len(), 9, "all builtin manifests listed: {probe}");
                     for entry in manifests {
                         let name = entry["name"].as_str().unwrap();
                         assert_eq!(entry["has_manifest"], true, "{name}: {entry}");

@@ -1879,7 +1879,7 @@ helix.el("button", "run", { id: "btn1", onPress: () => helix.echo("pressed") })
 - 多 span 行不坍缩(一行多色);渲染走脏格 diff(只写变化的格)。
 
 **可复用构造器**：SDK 在 `plugin.ui` 上提供 `list` / `table` / `form` / `tabs` / `button` / `row` / `col` / `box`，
-基于上面的 `el` 树，点击/Enter 自动走 `onPress`。`helix.load("widgets")` 保留为兼容壳，返回同一组构造器。
+基于上面的 `el` 树，点击/Enter 自动走 `onPress`。旧的 `widgets` 兼容壳已退役，统一使用 `plugin.ui`。
 默认 `box` 使用 `border: "round"`、`style: "ui.popup"`（盒内文字继承其背景色），标题使用 `ui.text`；内置插件统一复用该基线，
 不再自绘边框或硬编码颜色。
 
@@ -2065,9 +2065,9 @@ helix.setup({
 
 ---
 
-##### 共享 UI 构造器（`plugin.ui`，`widgets` 兼容壳）
+##### 共享 UI 构造器（`plugin.ui`）
 
-`plugin.ui`（以及兼容入口 `const w = helix.load("widgets")`）返回一组基于 `helix.el` 的**纯构造器**
+`plugin.ui` 返回一组基于 `helix.el` 的**纯构造器**
 （不自动开面板，也不注册命令）。它们只负责拼树；焦点、Enter/Space、鼠标点击全部由核心的
 `button`/`input` 路由到 `onPress`。默认 box 样式统一为 round 边框 + `ui.popup` 表面/背景（盒内文字 span 缺 `bg` 时继承盒背景），**不要**在插件内硬编码颜色。
 
@@ -2081,7 +2081,7 @@ helix.setup({
 | `w.row/col/box(children, opts)` | `gap` / `flex` / `border` / `title` / `width` / `height` | 布局容器 |
 
 ```js
-const w = helix.load("widgets"); // 或 definePlugin 回调里的 plugin.ui
+const w = plugin.ui; // definePlugin 回调里的 plugin.ui
 helix.open_panel({
   side: "left", size: 40,
   render: () => w.list(items, {
@@ -3720,7 +3720,7 @@ helix.plugin.remove("name");    // 必须已在 manifest 里
 | **Shift-Tab 的表示** | `Shift-Tab` 在 JS 侧**不是**独立键名:键码层无 `BackTab`(`input.rs` 把 termina 的它归一化成 `Tab+SHIFT`)⇒ 插件看到的是 `{name:"Tab", shift:true}`。焦点环已支持反向(`S-tab`),但**判断方向必须看 `shift`**,别找 `"BackTab"` |
 | **面板节点焦点需显式开启** | 缺省 `focusable: false` ⇒ 面板 render 收到 `focus = null`;`open_panel({focusable: true})` 后启用节点焦点路由:Tab 移动焦点、Esc 取消、焦点在节点时按键直达(实测 2026-10-10) |
 | **`move_panel` 只支持 rail** | 面板住在布局树里(`open_panel` → rail 叶子或普通叶子);`move_panel` 走树后已可用,但**只有 rail 面板**能换边(普通叶分裂换边会牵动布局树结构),非 rail 会明确拒绝 |
-| **行级命中是近似的** | 带 `id` 的节点支持鼠标点击/悬停（`comp_layout::hit_test`）；`Col`/`Row`/`Box`/`Button`/`Input`/`Text` 精确，`flex` 与超长换行按近似尺寸算。表格/列表建议用 `plugins/widgets/plugin.js` 的 `table`/`list` |
+| **行级命中是近似的** | 带 `id` 的节点支持鼠标点击/悬停（`comp_layout::hit_test`）；`Col`/`Row`/`Box`/`Button`/`Input`/`Text` 精确，`flex` 与超长换行按近似尺寸算。表格/列表建议用 `plugin.ui` 的 `table`/`list` |
 | ~~堆叠未持久化~~ **（已支持）** | `layout.get()` 已含 `stacks`（`LayoutDump.stacks`），`restore` 按锚重建；堆叠组也有 header 行（`▶类型名` 标记当前显示的那个）。回归：`restore_roundtrip_keeps_stacks`（`helix-term/src/ui/layout.rs`） |
 | **picker 键位只可「加」不可「改」** | 源可选的 `onKey` 只能认领**核心不认识的键**(`Esc`/`Enter`/`Tab`/翻页等核心先处理,插件拿不到)=> 无法重绑核心键;纯字符输入也永不交给插件(防吞打字)。详见 §4.10 |
 | **Scroll 全量布局** | scroll 是 O(内容) 而非 O(视口),几千行内容每帧全量布局 |

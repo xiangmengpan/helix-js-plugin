@@ -218,7 +218,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
   运行时显式声明优先
 - **一致性校验**:`plugin.json` 与 `helix.plugin(...)` 的 `name`/`schema_version`/`deps`/`permissions`
   不一致 ⇒ **只警告不拒载**（运行时声明仍是权威）
-- **内置插件**：内置插件都带 `plugin.json`（`schema_version: 2`、`runtime: "inprocess"`），经协议运行时同进程传输加载并与第三方共享同一 manifest/协议描述和 `helix.d.ts` 类型面；`widgets` 以 `"library": true` 在调用方 Realm 加载同步 `exports`。
+- **内置插件**：内置插件都带 `plugin.json`（`schema_version: 2`、`runtime: "inprocess"`），经协议运行时同进程传输加载并与第三方共享同一 manifest/协议描述和 `helix.d.ts` 类型面。
 - **已实现（Phase 1/2）**:只声明 `onCommand:` / `onEvent:` 的插件启动时**只注册命令桩
   与事件激活项**，首次执行命令或触发事件才 eval `plugin.js`；清单里显示为 `name→lazy`，
   加载后变 `name→loaded`

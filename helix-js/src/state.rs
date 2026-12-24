@@ -2197,7 +2197,6 @@ mod static_manifest_tests {
             "statusline",
             "tutor",
             "which-key",
-            "widgets",
         ];
         for name in expected {
             let info = infos
