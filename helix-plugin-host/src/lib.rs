@@ -25,6 +25,8 @@ pub struct PluginWorker {
     host: JsHost,
     plugin_name: Option<String>,
     initialized: bool,
+    surface_viewports: std::collections::HashMap<u64, (u16, u16, Option<String>)>,
+    surface_revisions: std::collections::HashMap<u64, u64>,
 }
 
 impl PluginWorker {
@@ -33,13 +35,29 @@ impl PluginWorker {
             host: JsHost::new(),
             plugin_name: None,
             initialized: false,
+            surface_viewports: std::collections::HashMap::new(),
+            surface_revisions: std::collections::HashMap::new(),
         }
     }
 
     /// Handle one request. Returns the response and whether the worker should stop.
     pub fn handle(&mut self, request: HostRequest) -> (Response, bool) {
         let id = request.id;
-        match request.call {
+        let collect_updates = matches!(
+            &request.call,
+            HostCall::Init { .. }
+                | HostCall::Activate { .. }
+                | HostCall::Command { .. }
+                | HostCall::Event { .. }
+                | HostCall::SnapshotDelta { .. }
+                | HostCall::SurfaceInput { .. }
+                | HostCall::SurfaceViewport { .. }
+                | HostCall::UiInput { .. }
+                | HostCall::UiPaste { .. }
+                | HostCall::ServerRowsResult { .. }
+                | HostCall::ServerTaskEvent { .. }
+        );
+        let (mut response, stop) = match request.call {
             HostCall::Init {
                 protocol_version,
                 plugin,
@@ -57,6 +75,15 @@ impl PluginWorker {
             HostCall::Event { name, payload } => (self.handle_event(id, name, payload), false),
             HostCall::SnapshotDelta { delta } => (self.handle_snapshot_delta(id, delta), false),
             HostCall::SurfaceInput { event } => (self.handle_surface_input(id, event), false),
+            HostCall::SurfaceViewport {
+                surface_id,
+                width,
+                height,
+                focus,
+            } => (
+                self.handle_surface_viewport(id, surface_id, width, height, focus),
+                false,
+            ),
             HostCall::UiInput { event } => (self.handle_ui_input(id, event), false),
             HostCall::UiPaste {
                 surface_id,
@@ -104,7 +131,75 @@ impl PluginWorker {
                 let response = self.handle_deactivate(id);
                 (response, true)
             }
+        };
+        if collect_updates && !stop && response.error.is_none() && self.initialized {
+            let updates = self.collect_surface_updates();
+            if !updates.is_empty() {
+                if let Some(object) = response.result.as_mut().and_then(Value::as_object_mut) {
+                    object.insert("updates".into(), Value::Array(updates));
+                }
+            }
         }
+        (response, stop)
+    }
+
+    fn handle_surface_viewport(
+        &mut self,
+        id: RequestId,
+        surface_id: u64,
+        width: u16,
+        height: u16,
+        focus: Option<String>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        self.surface_viewports
+            .insert(surface_id, (width, height, focus));
+        Response::ok(id, json!({ "ok": true }))
+    }
+
+    /// Re-evaluate every open surface against its last known viewport and
+    /// return keyed trees ready to be sent as `surface.update` calls.
+    fn collect_surface_updates(&mut self) -> Vec<Value> {
+        let ids = helix_js::popup_ids_in(self.host.state());
+        let mut updates = Vec::new();
+        for surface_id in ids {
+            let Some((width, height, focus)) = self.surface_viewports.get(&surface_id).cloned()
+            else {
+                continue;
+            };
+            let content = match helix_js::render_popup(
+                self.host.state(),
+                surface_id,
+                width,
+                height,
+                focus.as_deref(),
+            ) {
+                Ok(content) => content,
+                Err(_) => continue,
+            };
+            let content = match content {
+                helix_js::Content::Ops(ops) => {
+                    helix_js::Content::Lines(helix_js::draw::rasterize(&ops, width, height))
+                }
+                other => other,
+            };
+            let Some(node) = content_to_ui_node(content, "root") else {
+                continue;
+            };
+            let revision = self.surface_revisions.entry(surface_id).or_insert(0);
+            *revision = revision.saturating_add(1);
+            updates.push(json!({
+                "surface_id": surface_id,
+                "revision": *revision,
+                "tree": node,
+            }));
+        }
+        updates
     }
 
     fn handle_init(
@@ -1557,15 +1652,29 @@ fn content_to_ui_node(content: helix_js::Content, key_prefix: &str) -> Option<Ui
 
 fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
     let child = |index: usize| format!("{key}/{index}");
+    let layout = |width: Option<u16>, flex: Option<u16>, wrap: bool, multiline: bool| {
+        helix_protocol::UiNodeLayout {
+            width,
+            flex,
+            wrap,
+            multiline,
+        }
+    };
     match node {
-        helix_js::CompNode::Text { spans, id, .. } => {
+        helix_js::CompNode::Text {
+            spans,
+            width,
+            id,
+            flex,
+            wrap,
+        } => {
             let text = spans
                 .iter()
                 .map(|span| span.text.as_str())
                 .collect::<String>();
             let style = spans.first().and_then(|span| span.style.clone());
             let key = id.unwrap_or(key);
-            if spans.len() <= 1 {
+            let node = if spans.len() <= 1 {
                 UiNode::new(key, UiNodeKind::Text { text, style })
             } else {
                 let spans = spans
@@ -1576,23 +1685,36 @@ fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
                     })
                     .collect();
                 UiNode::new(key, UiNodeKind::RichText { spans })
-            }
+            };
+            node.with_layout(layout(width, flex, wrap, false))
         }
-        helix_js::CompNode::Row { children, gap, .. } => {
+        helix_js::CompNode::Row {
+            children,
+            gap,
+            flex,
+        } => {
             let children = children
                 .into_iter()
                 .enumerate()
                 .map(|(index, node)| comp_node_to_ui(node, child(index)))
                 .collect();
-            UiNode::new(key, UiNodeKind::Row { gap }).with_children(children)
+            UiNode::new(key, UiNodeKind::Row { gap })
+                .with_layout(layout(None, flex, false, false))
+                .with_children(children)
         }
-        helix_js::CompNode::Col { children, gap, .. } => {
+        helix_js::CompNode::Col {
+            children,
+            gap,
+            flex,
+        } => {
             let children = children
                 .into_iter()
                 .enumerate()
                 .map(|(index, node)| comp_node_to_ui(node, child(index)))
                 .collect();
-            UiNode::new(key, UiNodeKind::Col { gap }).with_children(children)
+            UiNode::new(key, UiNodeKind::Col { gap })
+                .with_layout(layout(None, flex, false, false))
+                .with_children(children)
         }
         helix_js::CompNode::Scroll {
             children,
@@ -1614,7 +1736,12 @@ fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
             )
             .with_children(children)
         }
-        helix_js::CompNode::Button { label, id, .. } => {
+        helix_js::CompNode::Button {
+            label,
+            width,
+            id,
+            flex,
+        } => {
             let label = label
                 .iter()
                 .map(|span| span.text.as_str())
@@ -1626,9 +1753,15 @@ fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
                     disabled: false,
                 },
             )
+            .with_layout(layout(width, flex, false, false))
         }
         helix_js::CompNode::Input {
-            value, cursor, id, ..
+            value,
+            cursor,
+            width,
+            id,
+            flex,
+            multiline,
         } => UiNode::new(
             id,
             UiNodeKind::Input {
@@ -1636,7 +1769,8 @@ fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
                 cursor,
                 focused: false,
             },
-        ),
+        )
+        .with_layout(layout(width, flex, false, multiline)),
         helix_js::CompNode::Box {
             children,
             border,
@@ -1644,7 +1778,7 @@ fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
             style,
             width,
             height,
-            ..
+            flex,
         } => {
             let border = Some(
                 match border {
@@ -1678,6 +1812,7 @@ fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
                     height,
                 },
             )
+            .with_layout(layout(None, flex, false, false))
             .with_children(children)
         }
     }
@@ -1779,6 +1914,7 @@ pub struct CapabilityBroker {
     keymap_bindings: Vec<KeymapBinding>,
     subscriptions: Vec<Subscription>,
     surface_decls: std::collections::HashMap<u64, SurfaceDecl>,
+    surface_revisions: std::collections::HashMap<u64, u64>,
     revisions: std::collections::HashMap<String, u64>,
     pending_edits: Vec<EditProposal>,
     logs: Vec<(LogLevel, String)>,
@@ -1835,6 +1971,7 @@ impl CapabilityBroker {
             keymap_bindings: Vec::new(),
             subscriptions: Vec::new(),
             surface_decls: std::collections::HashMap::new(),
+            surface_revisions: std::collections::HashMap::new(),
             revisions: std::collections::HashMap::new(),
             pending_edits: Vec::new(),
             logs: Vec::new(),
@@ -1984,13 +2121,19 @@ impl CapabilityBroker {
                 self.surface_decls.insert(surface.surface_id, surface);
                 Ok(json!({ "declared": true }))
             }
-            PluginCall::SurfaceUpdate { surface_id, tree } => {
+            PluginCall::SurfaceUpdate {
+                surface_id,
+                revision,
+                tree,
+            } => {
+                helix_protocol::ui::validate_ui_tree(&tree)
+                    .map_err(|message| RpcError::new(ErrorCode::InvalidParams, message))?;
                 let kind = self
                     .surface_decls
                     .get(&surface_id)
                     .map(|decl| if decl.panel { 1 } else { 0 })
                     .unwrap_or(0);
-                self.handle_ui_frame(kind, json!({ "surface_id": surface_id, "node": tree }))
+                self.handle_surface_update(surface_id, revision, kind, tree)
             }
             PluginCall::Log { level, message } => {
                 if message.len() > 4096 {
@@ -2034,6 +2177,32 @@ impl CapabilityBroker {
                 .push(KeymapBinding { mode, key, command });
         }
         Ok(json!({ "bound": true }))
+    }
+
+    fn handle_surface_update(
+        &mut self,
+        surface_id: u64,
+        revision: u64,
+        kind: u8,
+        tree: UiNode,
+    ) -> Result<Value, RpcError> {
+        let last = self
+            .surface_revisions
+            .get(&surface_id)
+            .copied()
+            .unwrap_or(0);
+        if revision != 0 && revision <= last {
+            return Err(RpcError::new(
+                ErrorCode::StaleRevision,
+                format!(
+                    "surface.update revision {revision} is stale for surface {surface_id} (current {last})"
+                ),
+            ));
+        }
+        if revision != 0 {
+            self.surface_revisions.insert(surface_id, revision);
+        }
+        self.handle_ui_frame(kind, json!({ "surface_id": surface_id, "node": tree }))
     }
 
     fn handle_ui_frame(&mut self, kind: u8, request: Value) -> Result<Value, RpcError> {
@@ -3439,6 +3608,7 @@ mod tests {
             panel: true,
             focusable: true,
             title: Some("Demo".into()),
+            ..Default::default()
         };
         let result = broker
             .dispatch(PluginCall::SurfaceDeclare { surface })
@@ -3454,11 +3624,51 @@ mod tests {
         let batch = broker
             .dispatch(PluginCall::SurfaceUpdate {
                 surface_id: 3,
+                revision: 1,
                 tree,
             })
             .unwrap();
         assert_eq!(batch["surface_id"], 3);
         assert!(batch["patches"].as_array().is_some_and(|p| !p.is_empty()));
+
+        // Same revision is stale; duplicate sibling keys are rejected before diffing.
+        let stale = broker
+            .dispatch(PluginCall::SurfaceUpdate {
+                surface_id: 3,
+                revision: 1,
+                tree: UiNode::new(
+                    "root",
+                    UiNodeKind::Text {
+                        text: "stale".into(),
+                        style: None,
+                    },
+                ),
+            })
+            .unwrap_err();
+        assert_eq!(stale.code, ErrorCode::StaleRevision);
+        let invalid = broker
+            .dispatch(PluginCall::SurfaceUpdate {
+                surface_id: 3,
+                revision: 2,
+                tree: UiNode::new("root", UiNodeKind::Col { gap: 0 }).with_children(vec![
+                    UiNode::new(
+                        "dup",
+                        UiNodeKind::Text {
+                            text: "a".into(),
+                            style: None,
+                        },
+                    ),
+                    UiNode::new(
+                        "dup",
+                        UiNodeKind::Text {
+                            text: "b".into(),
+                            style: None,
+                        },
+                    ),
+                ]),
+            })
+            .unwrap_err();
+        assert_eq!(invalid.code, ErrorCode::InvalidParams);
 
         let result = broker
             .dispatch(PluginCall::Log {

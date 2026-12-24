@@ -220,7 +220,7 @@ fn bare_plugin_name_loads_plugin_entry_file() {
     mk(
         user.path(),
         "manifestplug/plugin.json",
-        r#"{"name":"manifestplug","schema_version":2,"main":"src/main.js","runtime":"inprocess"}"#,
+        r#"{"name":"manifestplug","schema_version":3,"main":"src/main.js","runtime":"inprocess"}"#,
     );
     mk(
         user.path(),
@@ -247,7 +247,7 @@ fn bare_plugin_name_loads_plugin_entry_file() {
     mk(
         user.path(),
         "lazyplug/plugin.json",
-        r#"{"name":"lazyplug","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:lazy-cmd"],
+        r#"{"name":"lazyplug","schema_version":3,"runtime":"inprocess","activationEvents":["onCommand:lazy-cmd"],
             "contributes":{"commands":["lazy-cmd"]}}"#,
     );
     mk(
@@ -466,7 +466,7 @@ async fn process_manifest_command_is_dispatched_to_isolated_runtime() -> anyhow:
     let manifest = dir.path().join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"isolated-demo","schema_version":2,"main":"main.js",
+        r#"{"name":"isolated-demo","schema_version":3,"main":"main.js",
             "contributes":{"keymaps":[{"mode":"normal","key":"space z","command":"iso-cmd"}]}}"#,
     )?;
     std::fs::write(
@@ -529,7 +529,7 @@ async fn proxy_popup_renders_and_routes_keys_to_isolated_runtime() -> anyhow::Re
     let manifest = proc_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"proxy-input-demo","schema_version":2,"main":"main.js"}"#,
+        r#"{"name":"proxy-input-demo","schema_version":3,"main":"main.js"}"#,
     )?;
     std::fs::write(
         proc_dir.join("main.js"),
@@ -621,7 +621,7 @@ async fn isolated_popup_opens_renders_and_routes_keys() -> anyhow::Result<()> {
     let manifest = proc_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"iso-ui-demo","schema_version":2,"main":"main.js"}"#,
+        r#"{"name":"iso-ui-demo","schema_version":3,"main":"main.js"}"#,
     )?;
     std::fs::write(
         proc_dir.join("main.js"),
@@ -690,7 +690,7 @@ async fn isolated_panel_opens_and_renders() -> anyhow::Result<()> {
     let manifest = proc_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"iso-panel-demo","schema_version":2,"main":"main.js"}"#,
+        r#"{"name":"iso-panel-demo","schema_version":3,"main":"main.js"}"#,
     )?;
     std::fs::write(
         proc_dir.join("main.js"),
@@ -754,7 +754,7 @@ async fn isolated_popup_input_node_edits() -> anyhow::Result<()> {
     let manifest = proc_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"iso-input-demo","schema_version":2,"main":"main.js"}"#,
+        r#"{"name":"iso-input-demo","schema_version":3,"main":"main.js"}"#,
     )?;
     std::fs::write(
         proc_dir.join("main.js"),

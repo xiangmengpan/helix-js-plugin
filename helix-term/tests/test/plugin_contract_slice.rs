@@ -41,7 +41,7 @@ fn copy_filetree_manifest(
     std::fs::write(dir.join("plugin.js"), script)?;
     copy_repo_plugin_lib(dir, "filetree")?;
     let manifest = format!(
-        r#"{{"name":"filetree","schema_version":2,"runtime":"{runtime}","deps":[],"permissions":{{"process":true,"fs_read":true,"fs_write":true}}}}"#
+        r#"{{"name":"filetree","schema_version":3,"runtime":"{runtime}","deps":[],"permissions":{{"process":true,"fs_read":true,"fs_write":true}}}}"#
     );
     let manifest_path = dir.join("plugin.json");
     std::fs::write(&manifest_path, manifest)?;

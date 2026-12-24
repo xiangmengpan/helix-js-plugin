@@ -13,7 +13,7 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
     std::fs::create_dir_all(proot.path().join("demo/src"))?;
     std::fs::write(
         proot.path().join("demo/plugin.json"),
-        r#"{"name":"demo","schema_version":2,"main":"src/main.js"}"#,
+        r#"{"name":"demo","schema_version":3,"main":"src/main.js"}"#,
     )?;
     std::fs::write(proot.path().join("demo/src/main.js"), "")?;
     // 冲突夹具：两个 manifest 抢同一个命令 → :plugin doctor 应报告
@@ -22,7 +22,7 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
         std::fs::write(
             proot.path().join(name).join("plugin.json"),
             format!(
-                r#"{{"name":"{name}","schema_version":2,"activationEvents":["onCommand:dup-cmd"],
+                r#"{{"name":"{name}","schema_version":3,"activationEvents":["onCommand:dup-cmd"],
                     "contributes":{{"commands":["dup-cmd"]}}}}"#
             ),
         )?;
@@ -32,7 +32,7 @@ async fn plugin_manager_list_status() -> anyhow::Result<()> {
     std::fs::create_dir_all(proot.path().join("keymap-a"))?;
     std::fs::write(
         proot.path().join("keymap-a/plugin.json"),
-        r#"{"name":"keymap-a","schema_version":2,"activationEvents":["onStartup"],
+        r#"{"name":"keymap-a","schema_version":3,"activationEvents":["onStartup"],
             "contributes":{"commands":["ghost-cmd"],
             "keymaps":[{"mode":"normal","key":"space g","command":"ghost-cmd"}]}}"#,
     )?;
@@ -643,7 +643,7 @@ async fn plugin_manager_contract_list_install_remove() -> anyhow::Result<()> {
     let manifest = plugin_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"plugin-manager","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{"process":true,"fs_read":true,"fs_write":true}}"#,
+        r#"{"name":"plugin-manager","schema_version":3,"runtime":"inprocess","deps":[],"permissions":{"process":true,"fs_read":true,"fs_write":true}}"#,
     )?;
 
     let mut app = AppBuilder::new().with_file(file, None).build()?;

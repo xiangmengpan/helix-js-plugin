@@ -1035,6 +1035,51 @@ pub struct StatuslineCtx {
     pub theme_revision: u64,
 }
 
+impl StatuslineCtx {
+    /// 状态栏上下文的廉价指纹：用于宿主侧渲染缓存失效（上下文未变时不重复调用
+    /// 插件渲染钩子；插件自身状态变化由宿主在命令/事件边界清缓存）。
+    pub fn signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.path.hash(&mut h);
+        self.mode.hash(&mut h);
+        self.cursor.hash(&mut h);
+        self.total_lines.hash(&mut h);
+        self.diagnostics_error.hash(&mut h);
+        self.diagnostics_warning.hash(&mut h);
+        self.window_mode.hash(&mut h);
+        self.active_leaf_type.hash(&mut h);
+        self.active_leaf_path.hash(&mut h);
+        self.modified.hash(&mut h);
+        self.selections.hash(&mut h);
+        self.selections_primary.hash(&mut h);
+        self.read_only.hash(&mut h);
+        self.encoding.hash(&mut h);
+        self.line_ending.hash(&mut h);
+        self.register.hash(&mut h);
+        self.primary_selection_length.hash(&mut h);
+        self.indent_style.hash(&mut h);
+        self.file_type.hash(&mut h);
+        self.cwd.hash(&mut h);
+        self.code_action_hint.hash(&mut h);
+        self.workspace_diagnostics_error.hash(&mut h);
+        self.workspace_diagnostics_warning.hash(&mut h);
+        self.workspace_diagnostics_info.hash(&mut h);
+        self.workspace_diagnostics_hint.hash(&mut h);
+        self.spinner.hash(&mut h);
+        self.debug.hash(&mut h);
+        self.git_branch.hash(&mut h);
+        self.input_badges.hash(&mut h);
+        if let Some(stats) = &self.proc_stats {
+            stats.cpu_ms.hash(&mut h);
+            stats.rss_kb.hash(&mut h);
+        }
+        self.config_revision.hash(&mut h);
+        self.theme_revision.hash(&mut h);
+        h.finish()
+    }
+}
+
 /// 状态栏分段：text + 可选 theme scope（null = 跟随状态栏基样式）。
 /// zone 决定 replace 模式下的区域："left"（默认）| "center" | "right"（右对齐）。
 #[derive(Debug, Clone, PartialEq, Eq)]

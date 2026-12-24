@@ -384,12 +384,12 @@ fn plugin_schema_version_is_enforced() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     // 与编辑器同版 ⇒ 放行
-    load_script(r#"helix.plugin("ok", { schema_version: 2, deps: [] });"#).unwrap();
+    load_script(r#"helix.plugin("ok", { schema_version: 3, deps: [] });"#).unwrap();
     // 高于编辑器 ⇒ 抛错,且消息里有版本号与修法
-    let err = load_script(r#"helix.plugin("future", { schema_version: 3, deps: [] });"#)
+    let err = load_script(r#"helix.plugin("future", { schema_version: 4, deps: [] });"#)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("schema_version 3"), "{err}");
+    assert!(err.contains("schema_version 4"), "{err}");
     assert!(err.contains("高于本编辑器支持"), "{err}");
 }
 
@@ -2117,7 +2117,7 @@ fn static_manifest_main_entry_loads() {
     };
     mk(
         "demo/plugin.json",
-        r#"{"name":"demo","schema_version":2,"main":"src/main.js","runtime":"inprocess"}"#,
+        r#"{"name":"demo","schema_version":3,"main":"src/main.js","runtime":"inprocess"}"#,
     );
     mk(
         "demo/src/main.js",
@@ -2169,7 +2169,7 @@ fn explicit_process_manifest_via_helix_load_queues_protocol_request() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"main":"main.js","runtime":"process","permissions":{"fs_read":true}}"#,
+        r#"{"name":"demo","schema_version":3,"main":"main.js","runtime":"process","permissions":{"fs_read":true}}"#,
     )
     .unwrap();
     std::fs::write(demo.join("main.js"), r#"helix.echo("in-process-decoy");"#).unwrap();
@@ -2201,7 +2201,7 @@ fn omitted_runtime_third_party_manifest_queues_process_load() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"main":"main.js"}"#,
+        r#"{"name":"demo","schema_version":3,"main":"main.js"}"#,
     )
     .unwrap();
     std::fs::write(demo.join("main.js"), r#"helix.echo("in-process-decoy");"#).unwrap();
@@ -2232,7 +2232,7 @@ fn omitted_runtime_builtin_manifest_queues_inprocess_protocol_load() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"main":"main.js"}"#,
+        r#"{"name":"demo","schema_version":3,"main":"main.js"}"#,
     )
     .unwrap();
     std::fs::write(demo.join("main.js"), r#"helix.echo("builtin-inprocess");"#).unwrap();
@@ -2268,7 +2268,7 @@ fn lazy_builtin_manifest_defers_protocol_load_until_command() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"proto-lazy-demo","schema_version":2,"runtime":"inprocess",
+        r#"{"name":"proto-lazy-demo","schema_version":3,"runtime":"inprocess",
             "activationEvents":["onCommand:proto-lazy-demo-cmd"],
             "contributes":{"commands":[{"name":"proto-lazy-demo-cmd","doc":"懒加载协议命令"}]}}"#,
     )
@@ -2339,7 +2339,7 @@ fn lazy_user_override_dir_wins() {
     let _ = take_messages();
     let bundled = tempfile::tempdir().unwrap();
     let user = tempfile::tempdir().unwrap();
-    let manifest = r#"{"name":"lazy-ov","schema_version":2,"runtime":"inprocess",
+    let manifest = r#"{"name":"lazy-ov","schema_version":3,"runtime":"inprocess",
         "activationEvents":["onCommand:lazy-ov-cmd"],
         "contributes":{"commands":[{"name":"lazy-ov-cmd","doc":"doc"}]}}"#;
     for (root, tag) in [(bundled.path(), "bundled"), (user.path(), "user")] {
@@ -2387,7 +2387,7 @@ fn static_manifest_missing_main_is_an_error() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"main":"src/missing.js"}"#,
+        r#"{"name":"demo","schema_version":3,"main":"src/missing.js"}"#,
     )
     .unwrap();
     std::fs::write(demo.join("plugin.js"), "helix.echo('fallback');").unwrap();
@@ -2423,13 +2423,13 @@ fn plugin_manifests_scan_and_override() {
     mk(
         bundled.path(),
         "demo/plugin.json",
-        r#"{"name":"demo","schema_version":2,"main":"src/bundled.js"}"#,
+        r#"{"name":"demo","schema_version":3,"main":"src/bundled.js"}"#,
     );
     mk(bundled.path(), "demo/src/bundled.js", "b");
     mk(
         bundled.path(),
         "broken/plugin.json",
-        r#"{"name": "broken","schema_version":2, "#,
+        r#"{"name": "broken","schema_version":3, "#,
     );
     mk(bundled.path(), "broken/plugin.js", "x");
     // 只有 helper 的目录不算插件
@@ -2438,7 +2438,7 @@ fn plugin_manifests_scan_and_override() {
     mk(
         user.path(),
         "demo/plugin.json",
-        r#"{"name":"demo","schema_version":2,"main":"src/user.js"}"#,
+        r#"{"name":"demo","schema_version":3,"main":"src/user.js"}"#,
     );
     mk(user.path(), "demo/src/user.js", "u");
 
@@ -2494,7 +2494,7 @@ fn static_manifest_runtime_mismatch_warns_but_loads() {
     std::fs::write(dep.join("plugin.js"), r#"helix.plugin("a", {});"#).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","runtime":"inprocess","schema_version":2,"deps":["a"],"permissions":{"process":false}}"#,
+        r#"{"name":"demo","runtime":"inprocess","schema_version":3,"deps":["a"],"permissions":{"process":false}}"#,
     )
     .unwrap();
     std::fs::write(
@@ -2547,7 +2547,7 @@ fn manifest_runtime_contributes_mismatch_is_rejected() {
         demo.join("plugin.json"),
         r#"{
             "name":"demo",
-            "schema_version":2,
+            "schema_version":3,
             "runtime":"inprocess",
             "activationEvents":["onStartup"],
             "contributes":{"commands":["expected"]}
@@ -2585,7 +2585,7 @@ fn manifest_oncommand_is_lazy_until_command_runs() {
         demo.join("plugin.json"),
         r#"{
             "name":"demo",
-            "schema_version":2,
+            "schema_version":3,
             "runtime":"inprocess",
             "activationEvents":["onCommand:demo-cmd"],
             "contributes":{"commands":[{"name":"demo-cmd","doc":"演示命令"}]}
@@ -2653,7 +2653,7 @@ fn lazy_activation_failure_stops_retrying_until_reload() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:bad-cmd"],
+        r#"{"name":"demo","schema_version":3,"runtime":"inprocess","activationEvents":["onCommand:bad-cmd"],
             "contributes":{"commands":["bad-cmd"]}}"#,
     )
     .unwrap();
@@ -2703,13 +2703,13 @@ fn failed_eager_plugin_load_rolls_back_partial_registrations() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"runtime":"inprocess"}"#,
+        r#"{"name":"demo","schema_version":3,"runtime":"inprocess"}"#,
     )
     .unwrap();
     std::fs::write(
         demo.join("plugin.js"),
         r#"
-        helix.plugin("demo", { schema_version: 2, deps: [] });
+        helix.plugin("demo", { schema_version: 3, deps: [] });
         helix.register_command("partial-cmd", () => {});
         helix.on("save", () => {});
         throw new Error("boom");
@@ -2748,7 +2748,7 @@ fn failed_lazy_activation_rolls_back_partial_registrations_and_keeps_stub() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:bad-cmd"],
+        r#"{"name":"demo","schema_version":3,"runtime":"inprocess","activationEvents":["onCommand:bad-cmd"],
             "contributes":{"commands":["bad-cmd"]}}"#,
     )
     .unwrap();
@@ -2801,7 +2801,7 @@ fn failed_dependency_load_rolls_back_parent_registrations() {
     for (name, src) in [
         (
             "parent",
-            r#"helix.plugin("parent", { schema_version: 2, deps: ["dep"] });
+            r#"helix.plugin("parent", { schema_version: 3, deps: ["dep"] });
                helix.register_command("parent-partial", () => {});"#,
         ),
         (
@@ -2814,7 +2814,7 @@ fn failed_dependency_load_rolls_back_parent_registrations() {
         std::fs::create_dir_all(&p).unwrap();
         std::fs::write(
             p.join("plugin.json"),
-            format!(r#"{{"name":"{name}","schema_version":2,"runtime":"inprocess"}}"#),
+            format!(r#"{{"name":"{name}","schema_version":3,"runtime":"inprocess"}}"#),
         )
         .unwrap();
         std::fs::write(p.join("plugin.js"), src).unwrap();
@@ -2848,7 +2848,7 @@ fn lazy_plugin_loaded_as_dependency_is_evaluated() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
+        r#"{"name":"demo","schema_version":3,"runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
             "contributes":{"commands":["demo-cmd"]}}"#,
     )
     .unwrap();
@@ -2891,7 +2891,7 @@ fn manifest_onevent_is_lazy_until_event_fires() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onEvent:save"],
+        r#"{"name":"demo","schema_version":3,"runtime":"inprocess","activationEvents":["onEvent:save"],
             "contributes":{"events":["save"]}}"#,
     )
     .unwrap();
@@ -2952,7 +2952,7 @@ fn lazy_event_failure_is_swallowed_and_not_retried() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onEvent:save"]}"#,
+        r#"{"name":"demo","schema_version":3,"runtime":"inprocess","activationEvents":["onEvent:save"]}"#,
     )
     .unwrap();
     std::fs::write(
@@ -2999,7 +2999,7 @@ fn manifest_keymaps_bind_before_load_and_activate() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
+        r#"{"name":"demo","schema_version":3,"runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
             "contributes":{
               "commands":[{"name":"demo-cmd","doc":"演示命令"}],
               "keymaps":[{"mode":"normal","key":"space e","command":"demo-cmd"}]
@@ -3104,7 +3104,7 @@ fn unload_all_removes_unactivated_lazy_stubs() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
+        r#"{"name":"demo","schema_version":3,"runtime":"inprocess","activationEvents":["onCommand:demo-cmd"],
             "contributes":{"commands":["demo-cmd"]}}"#,
     )
     .unwrap();
@@ -3144,12 +3144,12 @@ fn manifest_keymap_skipped_when_command_owned_by_other_plugin() {
     for (name, manifest, body) in [
         (
             "first",
-            r#"{"name":"first","schema_version":2,"runtime":"inprocess"}"#,
+            r#"{"name":"first","schema_version":3,"runtime":"inprocess"}"#,
             r#"helix.plugin("first", {}); helix.register_command("dup-cmd", () => {});"#,
         ),
         (
             "second",
-            r#"{"name":"second","schema_version":2,"runtime":"inprocess","activationEvents":["onCommand:dup-cmd"],
+            r#"{"name":"second","schema_version":3,"runtime":"inprocess","activationEvents":["onCommand:dup-cmd"],
                 "contributes":{"commands":["dup-cmd"],
                 "keymaps":[{"mode":"normal","key":"space e","command":"dup-cmd"}]}}"#,
             r#"helix.plugin("second", {}); helix.register_command("dup-cmd", () => {});"#,
@@ -3197,7 +3197,7 @@ fn static_manifest_permissions_fallback_and_deps_are_applied() {
     std::fs::create_dir_all(&demo).unwrap();
     std::fs::write(
         demo.join("plugin.json"),
-        r#"{"name":"demo","schema_version":2,"runtime":"inprocess","deps":["dep"],
+        r#"{"name":"demo","schema_version":3,"runtime":"inprocess","deps":["dep"],
             "permissions":{"process":false,"fs_read":false,"fs_write":false}}"#,
     )
     .unwrap();

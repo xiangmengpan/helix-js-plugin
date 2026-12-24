@@ -166,13 +166,14 @@ impl PatchSurface {
                     Err(format!("remove key '{key}' not found"))
                 }
             }
-            UiPatch::Update { key, props } => {
+            UiPatch::Update { key, props, layout } => {
                 let Some(root) = self.root.as_mut() else {
                     return Err("update in empty tree".into());
                 };
                 let node = find_node_mut(root, &key)
                     .ok_or_else(|| format!("update key '{key}' not found"))?;
                 node.kind = props;
+                node.layout = layout;
                 Ok(())
             }
             UiPatch::Move { parent, from, to } => {
@@ -447,16 +448,17 @@ fn collect_focusables(node: &UiNode, out: &mut Vec<String>) {
 
 pub(crate) fn to_comp_node(node: &UiNode) -> CompNode {
     let children = || node.children.iter().map(to_comp_node).collect::<Vec<_>>();
+    let layout = &node.layout;
     match &node.kind {
         UiNodeKind::Text { text, style } => CompNode::Text {
             spans: vec![TextSpan {
                 text: text.clone(),
                 style: style.clone(),
             }],
-            width: None,
+            width: layout.width,
             id: Some(node.key.clone()),
-            flex: None,
-            wrap: false,
+            flex: layout.flex,
+            wrap: layout.wrap,
         },
         UiNodeKind::RichText { spans } => CompNode::Text {
             spans: spans
@@ -466,10 +468,10 @@ pub(crate) fn to_comp_node(node: &UiNode) -> CompNode {
                     style: span.style.clone(),
                 })
                 .collect(),
-            width: None,
+            width: layout.width,
             id: Some(node.key.clone()),
-            flex: None,
-            wrap: false,
+            flex: layout.flex,
+            wrap: layout.wrap,
         },
         UiNodeKind::Box {
             border,
@@ -491,41 +493,47 @@ pub(crate) fn to_comp_node(node: &UiNode) -> CompNode {
                 })
                 .collect(),
             style: style.clone(),
-            width: *width,
+            width: layout.width.or(*width),
             height: *height,
-            flex: None,
+            flex: layout.flex,
         },
         UiNodeKind::Row { gap } => CompNode::Row {
             children: children(),
             gap: *gap,
-            flex: None,
+            flex: layout.flex,
         },
         UiNodeKind::Col { gap } => CompNode::Col {
             children: children(),
             gap: *gap,
-            flex: None,
+            flex: layout.flex,
         },
         UiNodeKind::Scroll { height, offset } => CompNode::Scroll {
             children: children(),
             height: *height,
             offset: Some(*offset),
         },
-        UiNodeKind::Button { label, .. } => CompNode::Button {
+        UiNodeKind::Button {
+            label, disabled, ..
+        } => CompNode::Button {
             label: vec![TextSpan {
-                text: label.clone(),
+                text: if *disabled {
+                    format!("{label} (disabled)")
+                } else {
+                    label.clone()
+                },
                 style: None,
             }],
-            width: None,
+            width: layout.width,
             id: node.key.clone(),
-            flex: None,
+            flex: layout.flex,
         },
         UiNodeKind::Input { value, cursor, .. } => CompNode::Input {
             value: value.clone(),
             cursor: *cursor,
-            width: None,
+            width: layout.width,
             id: node.key.clone(),
-            flex: None,
-            multiline: false,
+            flex: layout.flex,
+            multiline: layout.multiline,
         },
     }
 }
@@ -606,6 +614,7 @@ mod tests {
                         text: "TWO".into(),
                         style: None,
                     },
+                    layout: helix_protocol::UiNodeLayout::default(),
                 },
                 UiPatch::Insert {
                     parent: Some("missing".into()),

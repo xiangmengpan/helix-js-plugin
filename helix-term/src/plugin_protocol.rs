@@ -9,7 +9,7 @@ use std::time::Duration;
 use helix_plugin_host::{CapabilityBroker, PluginHost};
 use helix_protocol::{
     ErrorCode, PluginCall, PluginDescriptor, ResourceKind, RpcError, RuntimeKind, SnapshotDelta,
-    SnapshotKind, SurfaceInputEvent, UiNode, UiPatchBatch,
+    SnapshotKind, SurfaceDecl, SurfaceInputEvent, UiNode, UiPatchBatch,
 };
 use serde_json::{json, Value};
 
@@ -27,6 +27,12 @@ pub struct ProtocolPlugins {
 }
 
 impl ProtocolPlugins {
+    fn clear_hook_caches(&mut self) {
+        for runtime in &mut self.runtimes {
+            runtime.clear_hook_caches();
+        }
+    }
+
     /// Whether any isolated runtime registered a statusline hook.
     pub fn has_statusline(&self) -> bool {
         self.runtimes.iter().any(|runtime| runtime.has_statusline())
@@ -36,6 +42,7 @@ impl ProtocolPlugins {
     pub fn query_statusline(
         &mut self,
         context: &Value,
+        signature: u64,
         timeout: Duration,
     ) -> Option<ProtocolStatusline> {
         let mut parts = Vec::new();
@@ -46,7 +53,7 @@ impl ProtocolPlugins {
             if !runtime.has_statusline() {
                 continue;
             }
-            let Ok(value) = runtime.statusline(context.clone(), timeout) else {
+            let Ok(value) = runtime.statusline_cached(context.clone(), signature, timeout) else {
                 continue;
             };
             if value.get("parts").is_some_and(|parts| !parts.is_null()) {
@@ -109,6 +116,7 @@ impl ProtocolPlugins {
         payload: &[String],
         timeout: Duration,
     ) -> Result<Vec<helix_js::UiRequest>, RpcError> {
+        self.clear_hook_caches();
         let Some(runtime) = self.runtimes.iter_mut().find(|r| r.name() == plugin) else {
             return Err(RpcError::new(
                 ErrorCode::NotRunning,
@@ -126,6 +134,7 @@ impl ProtocolPlugins {
         payload: &[String],
         timeout: Duration,
     ) -> Option<(String, usize)> {
+        self.clear_hook_caches();
         self.runtimes
             .iter_mut()
             .find(|r| r.name() == plugin)
@@ -217,11 +226,12 @@ impl ProtocolPlugins {
                 "doc": completion.doc,
             })).collect::<Vec<_>>(),
         });
+        let signature = hash_json(&state);
         for runtime in &mut self.runtimes {
             if !runtime.has_prompt_render() {
                 continue;
             }
-            if let Some(content) = runtime.prompt_render(state.clone(), timeout) {
+            if let Some(content) = runtime.prompt_render_cached(state.clone(), signature, timeout) {
                 return Some(content);
             }
         }
@@ -257,11 +267,12 @@ impl ProtocolPlugins {
             "height": height,
             "rows": state.rows,
         });
+        let signature = hash_json(&state);
         for runtime in &mut self.runtimes {
             if !runtime.has_picker_render() {
                 continue;
             }
-            if let Some(content) = runtime.picker_render(state.clone(), timeout) {
+            if let Some(content) = runtime.picker_render_cached(state.clone(), signature, timeout) {
                 return Some(content);
             }
         }
@@ -312,6 +323,7 @@ impl ProtocolPlugins {
         rows: Vec<helix_js::HelixServersSnapshot>,
         timeout: Duration,
     ) -> Option<Result<(), RpcError>> {
+        self.clear_hook_caches();
         let runtime = self.runtimes.iter_mut().find(|r| r.name() == plugin)?;
         Some(runtime.deliver_server_rows(request_id, rows, timeout))
     }
@@ -604,6 +616,13 @@ pub(crate) fn manifest_keymap_requests(
         .collect()
 }
 
+fn hash_json(value: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    value.to_string().hash(&mut h);
+    h.finish()
+}
+
 pub struct ProtocolStatusline {
     pub parts: Vec<helix_js::StatuslinePart>,
     pub replace: bool,
@@ -634,8 +653,6 @@ pub struct ProtocolPluginRuntime {
     surfaces: std::collections::HashSet<u64>,
     surface_panels: std::collections::HashMap<u64, bool>,
     surface_viewports: std::collections::HashMap<u64, (u16, u16)>,
-    surface_frames: std::collections::HashMap<u64, Option<UiNode>>,
-    surface_revisions: std::collections::HashMap<u64, u64>,
     snapshot_revs: std::collections::HashMap<ResourceKind, u64>,
     snapshot_cache: std::collections::HashMap<ResourceKind, Value>,
     snapshot_subscriptions: std::collections::HashSet<ResourceKind>,
@@ -643,6 +660,10 @@ pub struct ProtocolPluginRuntime {
     has_keymap_hint: bool,
     has_prompt_render: bool,
     has_picker_render: bool,
+    statusline_cache: Option<(u64, Value)>,
+    prompt_render_cache: Option<(u64, Option<helix_js::Content>)>,
+    picker_render_cache: Option<(u64, Option<helix_js::Content>)>,
+    keymap_hint_cache: Option<(u64, Option<helix_js::KeymapHint>, Vec<String>)>,
 }
 
 fn parse_surfaces(result: &Value) -> Vec<Value> {
@@ -713,6 +734,42 @@ fn parse_surface_open(value: &Value) -> Option<(helix_js::UiRequest, u64, (u16, 
             Some((helix_js::UiRequest::OpenPanel(request), id, (80, 24)))
         }
         _ => None,
+    }
+}
+
+fn surface_decl_from_open(value: &Value, surface_id: u64, panel: bool) -> SurfaceDecl {
+    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+    let number = |key: &str| value.get(key).and_then(Value::as_u64).map(|n| n as u16);
+    let flag = |key: &str| value.get(key).and_then(Value::as_bool);
+    let pair = |key: &str| {
+        let entries = value.get(key)?.as_array()?;
+        Some([
+            entries.first()?.as_u64()? as u16,
+            entries.get(1)?.as_u64()? as u16,
+        ])
+    };
+    SurfaceDecl {
+        surface_id,
+        panel,
+        focusable: flag("focusable").unwrap_or(false),
+        title: text("title"),
+        width: number("width"),
+        height: number("height"),
+        position: pair("position"),
+        layer: text("layer"),
+        center: flag("center"),
+        bottom: flag("bottom"),
+        keep_pane_mode: flag("keep_pane_mode"),
+        delegate_unhandled: flag("delegate_unhandled"),
+        size_pct: pair("size_pct"),
+        native: flag("native"),
+        esc_blur: flag("esc_blur"),
+        side: text("side"),
+        size: number("size"),
+        rail: flag("rail"),
+        at: text("at"),
+        scope: text("scope"),
+        owner: text("owner"),
     }
 }
 
@@ -1224,8 +1281,6 @@ impl ProtocolPluginRuntime {
             surfaces: std::collections::HashSet::new(),
             surface_panels: std::collections::HashMap::new(),
             surface_viewports: std::collections::HashMap::new(),
-            surface_frames: std::collections::HashMap::new(),
-            surface_revisions: std::collections::HashMap::new(),
             snapshot_revs: std::collections::HashMap::new(),
             snapshot_cache: std::collections::HashMap::new(),
             snapshot_subscriptions: [
@@ -1240,6 +1295,10 @@ impl ProtocolPluginRuntime {
             has_keymap_hint,
             has_prompt_render,
             has_picker_render,
+            statusline_cache: None,
+            prompt_render_cache: None,
+            picker_render_cache: None,
+            keymap_hint_cache: None,
         })
     }
 
@@ -1290,6 +1349,7 @@ impl ProtocolPluginRuntime {
         &mut self,
         timeout: Duration,
     ) -> Vec<helix_js::UiRequest> {
+        self.clear_hook_caches();
         let pending = std::mem::take(&mut self.pending_surfaces);
         let mut requests = Vec::new();
         for value in pending {
@@ -1300,31 +1360,80 @@ impl ProtocolPluginRuntime {
             self.surfaces.insert(id);
             self.surface_panels.insert(id, panel);
             self.surface_viewports.insert(id, viewport);
-            self.refresh_surface(id, timeout);
+            let decl = surface_decl_from_open(&value, id, panel);
+            let _ = self
+                .broker
+                .dispatch(PluginCall::SurfaceDeclare { surface: decl });
+            self.request_surface_viewport(id, timeout);
             requests.push(request);
         }
         requests
     }
 
-    fn refresh_surface(&mut self, surface_id: u64, timeout: Duration) {
+    fn request_surface_viewport(&mut self, surface_id: u64, timeout: Duration) {
         let Some((width, height)) = self.surface_viewports.get(&surface_id).copied() else {
             return;
         };
-        let Ok(node) = self.render_surface(surface_id, width, height, None, timeout) else {
+        let response = self.worker.request(
+            helix_protocol::HostCall::SurfaceViewport {
+                surface_id,
+                width,
+                height,
+                focus: None,
+            },
+            timeout,
+        );
+        if let Some(error) = response.error {
+            log::warn!(
+                "protocol surface viewport for '{surface_id}' failed: {:?}: {}",
+                error.code,
+                error.message
+            );
+            return;
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        self.apply_surface_updates(&result);
+    }
+
+    /// Consume worker-pushed `surface.update` trees: validate, diff and queue patches.
+    fn apply_surface_updates(&mut self, result: &Value) {
+        let Some(updates) = result.get("updates").and_then(Value::as_array) else {
             return;
         };
-        let revision = self.surface_revisions.entry(surface_id).or_insert(0);
-        *revision = revision.saturating_add(1);
-        let revision = *revision;
-        let previous = self
-            .surface_frames
-            .get(&surface_id)
-            .and_then(|node| node.as_ref());
-        let batch = helix_protocol::diff_frame(surface_id, revision, previous, node.as_ref());
-        self.surface_frames.insert(surface_id, node);
-        if !batch.is_empty() {
-            self.surfaces.insert(surface_id);
-            self.pending_patches.push(batch);
+        for update in updates {
+            let Some(surface_id) = update.get("surface_id").and_then(Value::as_u64) else {
+                continue;
+            };
+            let Some(tree) = update.get("tree") else {
+                continue;
+            };
+            let node: UiNode = match serde_json::from_value(tree.clone()) {
+                Ok(node) => node,
+                Err(error) => {
+                    log::warn!("protocol surface.update invalid tree for {surface_id}: {error}");
+                    continue;
+                }
+            };
+            if let Err(message) = helix_protocol::ui::validate_ui_tree(&node) {
+                log::warn!("protocol surface.update rejected for {surface_id}: {message}");
+                continue;
+            }
+            let revision = update.get("revision").and_then(Value::as_u64).unwrap_or(0);
+            let batch = self.broker.dispatch(PluginCall::SurfaceUpdate {
+                surface_id,
+                revision,
+                tree: node,
+            });
+            let Ok(value) = batch else {
+                continue;
+            };
+            let Ok(batch) = serde_json::from_value::<UiPatchBatch>(value) else {
+                continue;
+            };
+            if !batch.is_empty() {
+                self.surfaces.insert(surface_id);
+                self.pending_patches.push(batch);
+            }
         }
     }
 
@@ -1363,15 +1472,41 @@ impl ProtocolPluginRuntime {
             })
     }
 
+    fn clear_hook_caches(&mut self) {
+        self.statusline_cache = None;
+        self.prompt_render_cache = None;
+        self.picker_render_cache = None;
+        self.keymap_hint_cache = None;
+    }
+
     /// Evaluate the worker's statusline hook against the host-provided context.
-    pub fn statusline(&mut self, context: Value, timeout: Duration) -> Result<Value, RpcError> {
+    /// `signature` is a cheap fingerprint of `context`; repeated calls with the
+    /// same signature reuse the last result instead of round-tripping to the worker.
+    pub fn statusline_cached(
+        &mut self,
+        context: Value,
+        signature: u64,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
+        if let Some((cached_signature, cached)) = &self.statusline_cache {
+            if *cached_signature == signature {
+                return Ok(cached.clone());
+            }
+        }
         let response = self
             .worker
             .request(helix_protocol::HostCall::Statusline { context }, timeout);
         if let Some(error) = response.error {
             return Err(error);
         }
-        Ok(response.result.unwrap_or(Value::Null))
+        let value = response.result.unwrap_or(Value::Null);
+        self.statusline_cache = Some((signature, value.clone()));
+        Ok(value)
+    }
+
+    #[cfg(test)]
+    pub fn statusline(&mut self, context: Value, timeout: Duration) -> Result<Value, RpcError> {
+        self.statusline_cached(context, 0, timeout)
     }
 
     pub fn picker_action(
@@ -1428,19 +1563,57 @@ impl ProtocolPluginRuntime {
     }
 
     pub fn prompt_render(&mut self, state: Value, timeout: Duration) -> Option<helix_js::Content> {
+        self.prompt_render_cached(state, u64::MAX, timeout)
+    }
+
+    fn prompt_render_cached(
+        &mut self,
+        state: Value,
+        signature: u64,
+        timeout: Duration,
+    ) -> Option<helix_js::Content> {
+        if let Some((cached_signature, cached)) = &self.prompt_render_cache {
+            if *cached_signature == signature {
+                return cached.clone();
+            }
+        }
         let response = self
             .worker
             .request(helix_protocol::HostCall::PromptRender { state }, timeout);
-        let result = response.result?;
-        parse_render_content(result.get("content")?)
+        let content = response
+            .result
+            .as_ref()
+            .and_then(|result| result.get("content"))
+            .and_then(parse_render_content);
+        self.prompt_render_cache = Some((signature, content.clone()));
+        content
     }
 
     pub fn picker_render(&mut self, state: Value, timeout: Duration) -> Option<helix_js::Content> {
+        self.picker_render_cached(state, u64::MAX, timeout)
+    }
+
+    fn picker_render_cached(
+        &mut self,
+        state: Value,
+        signature: u64,
+        timeout: Duration,
+    ) -> Option<helix_js::Content> {
+        if let Some((cached_signature, cached)) = &self.picker_render_cache {
+            if *cached_signature == signature {
+                return cached.clone();
+            }
+        }
         let response = self
             .worker
             .request(helix_protocol::HostCall::PickerRender { state }, timeout);
-        let result = response.result?;
-        parse_render_content(result.get("content")?)
+        let content = response
+            .result
+            .as_ref()
+            .and_then(|result| result.get("content"))
+            .and_then(parse_render_content);
+        self.picker_render_cache = Some((signature, content.clone()));
+        content
     }
 
     pub fn keymap_hint(
@@ -1451,6 +1624,26 @@ impl ProtocolPluginRuntime {
         entries: &[helix_js::KeymapHintEntry],
         timeout: Duration,
     ) -> (Option<helix_js::KeymapHint>, Vec<String>) {
+        let signature = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            title.hash(&mut h);
+            mode.hash(&mut h);
+            prefix.hash(&mut h);
+            for entry in entries {
+                entry.keys.hash(&mut h);
+                entry.doc.hash(&mut h);
+                entry.command.hash(&mut h);
+                entry.owner.hash(&mut h);
+                entry.kind.hash(&mut h);
+            }
+            h.finish()
+        };
+        if let Some((cached_signature, hint, messages)) = &self.keymap_hint_cache {
+            if *cached_signature == signature {
+                return (hint.clone(), messages.clone());
+            }
+        }
         let entries_json: Vec<Value> = entries
             .iter()
             .map(|entry| {
@@ -1499,7 +1692,7 @@ impl ProtocolPluginRuntime {
             .extend(parse_native_commands(&result));
         self.record_providers(&result);
         self.record_keymap_scopes(&result);
-        let messages = result
+        let messages: Vec<String> = result
             .get("messages")
             .and_then(Value::as_array)
             .map(|messages| {
@@ -1528,6 +1721,7 @@ impl ProtocolPluginRuntime {
                 _ => None,
             },
         };
+        self.keymap_hint_cache = Some((signature, hint.clone(), messages.clone()));
         (hint, messages)
     }
 
@@ -1539,8 +1733,6 @@ impl ProtocolPluginRuntime {
         self.surfaces.remove(&surface_id);
         self.surface_panels.remove(&surface_id);
         self.surface_viewports.remove(&surface_id);
-        self.surface_frames.remove(&surface_id);
-        self.surface_revisions.remove(&surface_id);
         if let Some(error) = response.error {
             return Err(error);
         }
@@ -1667,29 +1859,13 @@ impl ProtocolPluginRuntime {
         context: Value,
         timeout: Duration,
     ) -> Result<Value, RpcError> {
+        self.clear_hook_caches();
         let response = self.worker.command(name, args, context, timeout);
         if let Some(error) = response.error {
             return Err(error);
         }
         let result = response.result.unwrap_or(Value::Null);
-        if result.get("commands").is_some() {
-            self.commands = parse_commands(&result);
-        }
-        self.events = parse_events(&result).into_iter().collect();
-        self.update_statusline_flag(&result);
-        self.pending_keymaps
-            .extend(parse_keymaps(&self.name, &result));
-        self.pending_surfaces.extend(parse_surfaces(&result));
-        self.pending_requests.extend(parse_actions(&result));
-        self.record_server_requests(&result);
-        self.pending_native_commands
-            .extend(parse_native_commands(&result));
-        self.record_providers(&result);
-        self.record_keymap_scopes(&result);
-        if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
-            self.surfaces.insert(batch.surface_id);
-            self.pending_patches.push(batch);
-        }
+        self.record_common_result(&result);
         Ok(result)
     }
 
@@ -1700,35 +1876,10 @@ impl ProtocolPluginRuntime {
         event: helix_protocol::UiInputEvent,
         timeout: Duration,
     ) -> Result<Value, RpcError> {
-        let surface_id = event.surface_id;
-        let response = self
-            .worker
-            .request(helix_protocol::HostCall::UiInput { event }, timeout);
-        if let Some(error) = response.error {
-            return Err(error);
-        }
-        let result = response.result.unwrap_or(Value::Null);
-        if result.get("commands").is_some() {
-            self.commands = parse_commands(&result);
-        }
-        self.events = parse_events(&result).into_iter().collect();
-        self.update_statusline_flag(&result);
-        self.pending_keymaps
-            .extend(parse_keymaps(&self.name, &result));
-        self.pending_surfaces.extend(parse_surfaces(&result));
-        self.pending_requests.extend(parse_actions(&result));
-        self.record_server_requests(&result);
-        self.pending_native_commands
-            .extend(parse_native_commands(&result));
-        self.record_providers(&result);
-        self.record_keymap_scopes(&result);
-        if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
-            self.surfaces.insert(batch.surface_id);
-            self.pending_patches.push(batch);
-        }
-        if self.surface_viewports.contains_key(&surface_id) {
-            self.refresh_surface(surface_id, timeout);
-        }
+        self.clear_hook_caches();
+        let result =
+            self.surface_input(helix_protocol::SurfaceInputEvent::Key { event }, timeout)?;
+        self.record_common_result(&result);
         Ok(result)
     }
 
@@ -1740,35 +1891,16 @@ impl ProtocolPluginRuntime {
         text: String,
         timeout: Duration,
     ) -> Result<Value, RpcError> {
-        let response = self.worker.request(
-            helix_protocol::HostCall::UiPaste {
+        self.clear_hook_caches();
+        let result = self.surface_input(
+            helix_protocol::SurfaceInputEvent::Paste {
                 surface_id,
                 target,
                 text,
             },
             timeout,
-        );
-        if let Some(error) = response.error {
-            return Err(error);
-        }
-        let result = response.result.unwrap_or(Value::Null);
-        if result.get("commands").is_some() {
-            self.commands = parse_commands(&result);
-        }
-        self.events = parse_events(&result).into_iter().collect();
-        self.update_statusline_flag(&result);
-        self.pending_keymaps
-            .extend(parse_keymaps(&self.name, &result));
-        self.pending_surfaces.extend(parse_surfaces(&result));
-        self.pending_requests.extend(parse_actions(&result));
-        self.record_server_requests(&result);
-        self.pending_native_commands
-            .extend(parse_native_commands(&result));
-        self.record_providers(&result);
-        self.record_keymap_scopes(&result);
-        if self.surface_viewports.contains_key(&surface_id) {
-            self.refresh_surface(surface_id, timeout);
-        }
+        )?;
+        self.record_common_result(&result);
         Ok(result)
     }
 
@@ -1778,13 +1910,16 @@ impl ProtocolPluginRuntime {
         delta: SnapshotDelta,
         timeout: Duration,
     ) -> Result<Value, RpcError> {
+        self.clear_hook_caches();
         let response = self
             .worker
             .request(helix_protocol::HostCall::SnapshotDelta { delta }, timeout);
         if let Some(error) = response.error {
             return Err(error);
         }
-        Ok(response.result.unwrap_or(Value::Null))
+        let result = response.result.unwrap_or(Value::Null);
+        self.record_common_result(&result);
+        Ok(result)
     }
 
     /// Deliver a frame-batched surface input event to the connected transport.
@@ -1809,29 +1944,13 @@ impl ProtocolPluginRuntime {
         payload: String,
         timeout: Duration,
     ) -> Result<Value, RpcError> {
+        self.clear_hook_caches();
         let response = self.worker.event(name, Value::String(payload), timeout);
         if let Some(error) = response.error {
             return Err(error);
         }
         let result = response.result.unwrap_or(Value::Null);
-        if result.get("commands").is_some() {
-            self.commands = parse_commands(&result);
-        }
-        self.events = parse_events(&result).into_iter().collect();
-        self.update_statusline_flag(&result);
-        self.pending_keymaps
-            .extend(parse_keymaps(&self.name, &result));
-        self.pending_surfaces.extend(parse_surfaces(&result));
-        self.pending_requests.extend(parse_actions(&result));
-        self.record_server_requests(&result);
-        self.pending_native_commands
-            .extend(parse_native_commands(&result));
-        self.record_providers(&result);
-        self.record_keymap_scopes(&result);
-        if let Some(batch) = ui_patch_from_command_result(&mut self.broker, &result) {
-            self.surfaces.insert(batch.surface_id);
-            self.pending_patches.push(batch);
-        }
+        self.record_common_result(&result);
         Ok(result)
     }
 
@@ -1864,14 +1983,11 @@ impl ProtocolPluginRuntime {
             .extend(parse_native_commands(result));
         self.record_providers(result);
         self.record_keymap_scopes(result);
-    }
-
-    fn refresh_all_surfaces(&mut self, timeout: Duration) {
-        let mut ids: Vec<u64> = self.surface_viewports.keys().copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            self.refresh_surface(id, timeout);
+        if let Some(batch) = ui_patch_from_command_result(&mut self.broker, result) {
+            self.surfaces.insert(batch.surface_id);
+            self.pending_patches.push(batch);
         }
+        self.apply_surface_updates(result);
     }
 
     /// Deliver host-computed rows to a pending `helix.server.rows` callback.
@@ -1890,7 +2006,6 @@ impl ProtocolPluginRuntime {
         }
         let result = response.result.unwrap_or(Value::Null);
         self.record_common_result(&result);
-        self.refresh_all_surfaces(timeout);
         Ok(())
     }
 
@@ -1900,6 +2015,7 @@ impl ProtocolPluginRuntime {
         event: helix_js::ServerTaskEvent,
         timeout: Duration,
     ) -> Result<(), RpcError> {
+        self.clear_hook_caches();
         let event: helix_protocol::ui::HelixServerTaskEvent = event;
         let response = self
             .worker
@@ -1909,7 +2025,6 @@ impl ProtocolPluginRuntime {
         }
         let result = response.result.unwrap_or(Value::Null);
         self.record_common_result(&result);
-        self.refresh_all_surfaces(timeout);
         Ok(())
     }
 
@@ -2108,16 +2223,18 @@ mod tests {
             .command("open", Vec::new(), json!({}), Duration::from_secs(5))
             .unwrap();
         assert_eq!(result["handled"], true);
-        let surfaces = runtime.take_pending_surfaces();
-        assert_eq!(surfaces.len(), 1);
-        assert_eq!(surfaces[0]["kind"], "popup");
-        let id = surfaces[0]["id"].as_u64().expect("surface id");
-        assert!(runtime.take_pending_surfaces().is_empty());
-
-        let node = runtime
-            .render_surface(id, 20, 4, None, Duration::from_secs(5))
-            .unwrap()
-            .expect("rendered node");
+        let requests = runtime.take_pending_surface_opens(Duration::from_secs(5));
+        assert_eq!(requests.len(), 1);
+        assert!(matches!(&requests[0], helix_js::UiRequest::OpenPopup(_)));
+        let batches = runtime.take_pending_patches();
+        let node = batches
+            .iter()
+            .flat_map(|batch| batch.patches.iter())
+            .find_map(|patch| match patch {
+                helix_protocol::UiPatch::Insert { node, .. } => Some(node.clone()),
+                _ => None,
+            })
+            .expect("pushed initial surface tree");
         assert_eq!(node.key, "root");
         match &node.kind {
             helix_protocol::UiNodeKind::Col { gap } => assert_eq!(*gap, 0),

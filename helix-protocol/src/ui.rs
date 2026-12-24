@@ -8,12 +8,44 @@ use std::collections::HashSet;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// 节点通用布局属性（与节点类型正交：文本、容器、按钮、输入都可带宽度/弹性/换行语义）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct UiNodeLayout {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flex: Option<u16>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wrap: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multiline: bool,
+}
+
+impl UiNodeLayout {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// 契约 v3 UI IR 的硬上限：防止畸形/失控插件把渲染拖入无界内存或栈溢出。
+pub const MAX_UI_NODES: usize = 4096;
+pub const MAX_UI_DEPTH: usize = 64;
+pub const MAX_UI_KEY_BYTES: usize = 256;
+pub const MAX_UI_TEXT_BYTES: usize = 512 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UiNode {
     /// Stable node identity used for diffing across frames.
     pub key: String,
     #[serde(flatten)]
     pub kind: UiNodeKind,
+    #[serde(default, skip_serializing_if = "UiNodeLayout::is_default")]
+    pub layout: UiNodeLayout,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<UiNode>,
 }
@@ -82,14 +114,74 @@ impl UiNode {
         Self {
             key: key.into(),
             kind,
+            layout: UiNodeLayout::default(),
             children: Vec::new(),
         }
+    }
+
+    pub fn with_layout(mut self, layout: UiNodeLayout) -> Self {
+        self.layout = layout;
+        self
     }
 
     pub fn with_children(mut self, children: Vec<UiNode>) -> Self {
         self.children = children;
         self
     }
+}
+
+/// 校验一棵表面树：key 非空且同级唯一、节点总数/深度/文本字节在上限内。
+pub fn validate_ui_tree(root: &UiNode) -> Result<(), String> {
+    let mut count = 0usize;
+    let mut text_bytes = 0usize;
+    fn text_len(kind: &UiNodeKind) -> usize {
+        match kind {
+            UiNodeKind::Text { text, .. } => text.len(),
+            UiNodeKind::RichText { spans } => spans.iter().map(|span| span.text.len()).sum(),
+            UiNodeKind::Box { title, .. } => title.iter().map(|span| span.text.len()).sum(),
+            UiNodeKind::Button { label, .. } => label.len(),
+            UiNodeKind::Input { value, .. } => value.len(),
+            UiNodeKind::Row { .. } | UiNodeKind::Col { .. } | UiNodeKind::Scroll { .. } => 0,
+        }
+    }
+    fn walk(
+        node: &UiNode,
+        depth: usize,
+        count: &mut usize,
+        text_bytes: &mut usize,
+    ) -> Result<(), String> {
+        if depth > MAX_UI_DEPTH {
+            return Err(format!("ui tree exceeds max depth {MAX_UI_DEPTH}"));
+        }
+        *count += 1;
+        if *count > MAX_UI_NODES {
+            return Err(format!("ui tree exceeds max nodes {MAX_UI_NODES}"));
+        }
+        if node.key.is_empty() || node.key.len() > MAX_UI_KEY_BYTES {
+            return Err(format!(
+                "ui node key must be 1..={MAX_UI_KEY_BYTES} bytes (got {})",
+                node.key.len()
+            ));
+        }
+        *text_bytes += text_len(&node.kind);
+        if *text_bytes > MAX_UI_TEXT_BYTES {
+            return Err(format!(
+                "ui tree exceeds max text bytes {MAX_UI_TEXT_BYTES}"
+            ));
+        }
+        let mut keys = HashSet::new();
+        for child in &node.children {
+            if !keys.insert(child.key.as_str()) {
+                return Err(format!(
+                    "duplicate sibling key '{}' under '{}'",
+                    child.key, node.key
+                ));
+            }
+            walk(child, depth + 1, count, text_bytes)?;
+        }
+        Ok(())
+    }
+    walk(root, 0, &mut count, &mut text_bytes)
 }
 
 /// Input event routed to a declarative surface (optionally a focused node key).
@@ -134,6 +226,8 @@ pub enum UiPatch {
     Update {
         key: String,
         props: UiNodeKind,
+        #[serde(default, skip_serializing_if = "UiNodeLayout::is_default")]
+        layout: UiNodeLayout,
     },
     Move {
         parent: String,
@@ -197,10 +291,11 @@ pub fn diff_ui(old: Option<&UiNode>, new: Option<&UiNode>) -> Vec<UiPatch> {
 }
 
 fn diff_node(old: &UiNode, new: &UiNode, patches: &mut Vec<UiPatch>) {
-    if old.kind != new.kind {
+    if old.kind != new.kind || old.layout != new.layout {
         patches.push(UiPatch::Update {
             key: new.key.clone(),
             props: new.kind.clone(),
+            layout: new.layout.clone(),
         });
     }
     let new_keys: HashSet<&str> = new.children.iter().map(|c| c.key.as_str()).collect();
@@ -290,7 +385,8 @@ mod tests {
                 props: UiNodeKind::Text {
                     text: "TWO".into(),
                     style: None
-                }
+                },
+                layout: UiNodeLayout::default()
             }]
         );
     }
@@ -332,7 +428,8 @@ mod tests {
                 props: UiNodeKind::Text {
                     text: "changed".into(),
                     style: None
-                }
+                },
+                layout: UiNodeLayout::default()
             }]
         );
     }
@@ -434,6 +531,80 @@ mod tests {
     }
 
     #[test]
+    fn layout_props_roundtrip_and_diff_updates_layout() {
+        let old = UiNode::new(
+            "a",
+            UiNodeKind::Text {
+                text: "hi".into(),
+                style: None,
+            },
+        );
+        let new = UiNode::new(
+            "a",
+            UiNodeKind::Text {
+                text: "hi".into(),
+                style: None,
+            },
+        )
+        .with_layout(UiNodeLayout {
+            width: Some(20),
+            flex: Some(2),
+            wrap: true,
+            multiline: false,
+        });
+        let patches = diff_ui(Some(&old), Some(&new));
+        assert_eq!(
+            patches,
+            vec![UiPatch::Update {
+                key: "a".into(),
+                props: UiNodeKind::Text {
+                    text: "hi".into(),
+                    style: None,
+                },
+                layout: new.layout.clone(),
+            }]
+        );
+        let json = serde_json::to_string(&new).unwrap();
+        assert!(json.contains("\"layout\""), "{json}");
+        let decoded: UiNode = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, new);
+    }
+
+    #[test]
+    fn validate_ui_tree_rejects_duplicate_keys_and_limits() {
+        let duplicate = col(vec![text("a", "1"), text("a", "2")]);
+        assert!(validate_ui_tree(&duplicate)
+            .unwrap_err()
+            .contains("duplicate sibling key"));
+
+        let empty_key = UiNode::new(
+            "",
+            UiNodeKind::Text {
+                text: "x".into(),
+                style: None,
+            },
+        );
+        assert!(validate_ui_tree(&empty_key).unwrap_err().contains("key"));
+
+        let mut deep = text("leaf", "x");
+        for index in 0..=MAX_UI_DEPTH {
+            deep = UiNode::new(format!("n{index}"), UiNodeKind::Col { gap: 0 })
+                .with_children(vec![deep]);
+        }
+        assert!(validate_ui_tree(&deep).unwrap_err().contains("depth"));
+
+        let wide = col((0..=MAX_UI_NODES)
+            .map(|i| text(&format!("k{i}"), "x"))
+            .collect());
+        assert!(validate_ui_tree(&wide).unwrap_err().contains("nodes"));
+
+        let huge = text("big", &"x".repeat(MAX_UI_TEXT_BYTES + 1));
+        assert!(validate_ui_tree(&huge).unwrap_err().contains("text bytes"));
+        assert!(validate_ui_tree(&text("ok", "hello")).is_ok());
+    }
+
+    #[test]
+    #[test]
     fn input_event_and_outcome_roundtrip_json() {
         let event = UiInputEvent {
             surface_id: 4,
@@ -526,7 +697,6 @@ mod servers_snapshot_tests {
         assert_eq!(back, row);
     }
 }
-
 
 /// 后台 server-manager 任务事件（宿主 → 插件；与 `helix.js` 行协议同形）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

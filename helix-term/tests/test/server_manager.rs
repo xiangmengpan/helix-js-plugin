@@ -437,7 +437,7 @@ async fn server_arsenal_contract_runtime_smoke() -> anyhow::Result<()> {
     let manifest = plugin_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"arsenal","version":"3.0","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{"process":true}}"#,
+        r#"{"name":"arsenal","version":"3.0","schema_version":3,"runtime":"inprocess","deps":[],"permissions":{"process":true}}"#,
     )?;
 
     let mut app = AppBuilder::new().with_file(file, None).build()?;

@@ -77,7 +77,7 @@ async fn isolated_plugin_statusline_renders() -> anyhow::Result<()> {
     let manifest = proc_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"iso-statusline","schema_version":2,"main":"main.js"}"#,
+        r#"{"name":"iso-statusline","schema_version":3,"main":"main.js"}"#,
     )?;
     std::fs::write(
         proc_dir.join("main.js"),
@@ -136,7 +136,7 @@ async fn repo_statusline_contract_renders() -> anyhow::Result<()> {
     let manifest = plugin_dir.join("plugin.json");
     std::fs::write(
         &manifest,
-        r#"{"name":"statusline","schema_version":2,"runtime":"inprocess","deps":[],"permissions":{"process":true,"fs_read":true}}"#,
+        r#"{"name":"statusline","schema_version":3,"runtime":"inprocess","deps":[],"permissions":{"process":true,"fs_read":true}}"#,
     )?;
 
     let mut app = AppBuilder::new().with_file(file, None).build()?;
@@ -808,7 +808,7 @@ async fn statusline_snapshot_fields_reach_both_runtimes() -> anyhow::Result<()> 
             &manifest,
             serde_json::json!({
                 "name": name,
-                "schema_version": 2,
+                "schema_version": 3,
                 "main": "main.js",
                 "runtime": runtime,
             })

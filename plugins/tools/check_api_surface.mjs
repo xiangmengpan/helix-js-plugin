@@ -448,10 +448,10 @@ function main() {
     }
     if (m.name !== dir)
       problems.push(`${mf}: name=${JSON.stringify(m.name)} 与目录 ${JSON.stringify(dir)} 不一致`);
-    const MANIFEST_SCHEMA_VERSION = 2;
+    const MANIFEST_SCHEMA_VERSION = 3;
     if (m.schema_version !== MANIFEST_SCHEMA_VERSION)
       problems.push(
-        `${mf}: schema_version=${JSON.stringify(m.schema_version)} 必须为 ${MANIFEST_SCHEMA_VERSION}（契约 v2）`,
+        `${mf}: schema_version=${JSON.stringify(m.schema_version)} 必须为 ${MANIFEST_SCHEMA_VERSION}（契约 v3）`,
       );
     if (m.main != null) {
       const bad =

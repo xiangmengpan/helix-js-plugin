@@ -16,15 +16,15 @@ pub mod schema;
 pub mod ui;
 pub use schema::{schema_document, typescript_declarations};
 pub use ui::{
-    diff_frame, diff_ui, UiInputEvent, UiKeyOutcome, UiNode, UiNodeKind, UiPatch, UiPatchBatch,
-    UiTextSpan,
+    diff_frame, diff_ui, UiInputEvent, UiKeyOutcome, UiNode, UiNodeKind, UiNodeLayout, UiPatch,
+    UiPatchBatch, UiTextSpan,
 };
 
 /// Current wire protocol version. Bumped on breaking changes.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
-/// Manifest declaration schema version supported by contract v2.
-pub const MANIFEST_SCHEMA_VERSION: u32 = 2;
+/// Manifest declaration schema version supported by contract v3.
+pub const MANIFEST_SCHEMA_VERSION: u32 = 3;
 
 /// Maximum accepted single JSON frame (bytes, excluding the trailing newline).
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -141,7 +141,7 @@ pub fn ensure_protocol_version(version: u16) -> Result<(), RpcError> {
         Err(RpcError::new(
             ErrorCode::Unsupported,
             format!(
-                "protocol version {version} unsupported (expected {PROTOCOL_VERSION}); v1 plugins must migrate to contract v2"
+                "protocol version {version} unsupported (expected {PROTOCOL_VERSION}); older plugins must migrate to contract v3 (see docs/plugin-migration-v3.md)"
             ),
         ))
     }
@@ -151,11 +151,11 @@ pub fn ensure_protocol_version(version: u16) -> Result<(), RpcError> {
 pub fn ensure_manifest_schema_version(version: Option<u32>) -> Result<(), String> {
     match version {
         Some(v) if v == MANIFEST_SCHEMA_VERSION => Ok(()),
-        Some(1) => Err(format!(
-            "plugin.json schema_version 1 已不再支持；请升到 schema_version: {MANIFEST_SCHEMA_VERSION}（契约 v2，见 docs/plugin-migration-v2.md）"
+        Some(v) if v < MANIFEST_SCHEMA_VERSION => Err(format!(
+            "plugin.json schema_version {v} 已不再支持；请升到 schema_version: {MANIFEST_SCHEMA_VERSION}（契约 v3，见 docs/plugin-migration-v3.md）"
         )),
         None => Err(format!(
-            "plugin.json 缺少 schema_version；契约 v2 需要 schema_version: {MANIFEST_SCHEMA_VERSION}"
+            "plugin.json 缺少 schema_version；契约 v3 需要 schema_version: {MANIFEST_SCHEMA_VERSION}"
         )),
         Some(v) => Err(format!(
             "plugin.json schema_version {v} 与本编辑器支持的 {MANIFEST_SCHEMA_VERSION} 不一致"
@@ -229,16 +229,82 @@ pub struct EditProposal {
     pub metadata: Option<Value>,
 }
 
-/// Declarative surface registration (contract v2).
+/// Declarative surface registration (contract v3).
+///
+/// `panel == false` declares a popup: geometry/anchoring fields apply.
+/// `panel == true` declares a layout panel: side/size/rail/scope fields apply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
 pub struct SurfaceDecl {
     pub surface_id: u64,
-    #[serde(default)]
     pub panel: bool,
-    #[serde(default)]
     pub focusable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    // popup geometry
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<[u16; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_pane_mode: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegate_unhandled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_pct: Option<[u16; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub esc_blur: Option<bool>,
+    // panel geometry / routing
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rail: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
+
+impl Default for SurfaceDecl {
+    fn default() -> Self {
+        Self {
+            surface_id: 0,
+            panel: false,
+            focusable: false,
+            title: None,
+            width: None,
+            height: None,
+            position: None,
+            layer: None,
+            center: None,
+            bottom: None,
+            keep_pane_mode: None,
+            delegate_unhandled: None,
+            size_pct: None,
+            native: None,
+            esc_blur: None,
+            side: None,
+            size: None,
+            rail: None,
+            at: None,
+            scope: None,
+            owner: None,
+        }
+    }
 }
 
 /// Frame-batched surface input (contract v2).
@@ -295,6 +361,15 @@ pub enum HostCall {
     },
     SurfaceInput {
         event: SurfaceInputEvent,
+    },
+    /// Notify the worker of a surface's viewport/focus geometry change; the
+    /// worker answers with updated trees for its open surfaces.
+    SurfaceViewport {
+        surface_id: u64,
+        width: u16,
+        height: u16,
+        #[serde(default)]
+        focus: Option<String>,
     },
     /// v1 迁移诊断：由 `surface_input` 取代，行 7 删除。
     UiInput {
@@ -437,7 +512,12 @@ pub enum PluginCall {
     #[serde(rename = "surface.declare")]
     SurfaceDeclare { surface: SurfaceDecl },
     #[serde(rename = "surface.update")]
-    SurfaceUpdate { surface_id: u64, tree: UiNode },
+    SurfaceUpdate {
+        surface_id: u64,
+        #[serde(default)]
+        revision: u64,
+        tree: UiNode,
+    },
     #[serde(rename = "log")]
     Log { level: LogLevel, message: String },
 }
@@ -887,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn protocol_v2_rejects_v1_frames() {
+    fn protocol_v3_rejects_older_frames() {
         let req: HostRequest = decode_frame(
             br#"{"id":1,"method":"init","protocol_version":1,"plugin":{"name":"old","permissions":{}},"config":{}}"#,
         )
@@ -901,18 +981,18 @@ mod tests {
         assert_eq!(protocol_version, 1);
         let err = ensure_protocol_version(protocol_version).unwrap_err();
         assert_eq!(err.code, ErrorCode::Unsupported);
-        assert!(err.message.contains("expected 2"), "{}", err.message);
+        assert!(err.message.contains("expected 3"), "{}", err.message);
         assert!(ensure_protocol_version(PROTOCOL_VERSION).is_ok());
     }
 
     #[test]
-    fn manifest_schema_v1_rejected() {
-        assert!(ensure_manifest_schema_version(Some(2)).is_ok());
-        for version in [None, Some(1)] {
+    fn manifest_schema_v3_accepts_only_current() {
+        assert!(ensure_manifest_schema_version(Some(3)).is_ok());
+        for version in [None, Some(1), Some(2)] {
             let err = ensure_manifest_schema_version(version).unwrap_err();
             assert!(err.contains("schema_version"), "{err}");
         }
-        assert!(ensure_manifest_schema_version(Some(3)).is_err());
+        assert!(ensure_manifest_schema_version(Some(4)).is_err());
     }
 
     #[test]
@@ -1017,10 +1097,12 @@ mod tests {
                     panel: true,
                     focusable: true,
                     title: Some("Demo".into()),
+                    ..Default::default()
                 },
             },
             PluginCall::SurfaceUpdate {
                 surface_id: 9,
+                revision: 1,
                 tree: UiNode::new(
                     "root",
                     UiNodeKind::Text {

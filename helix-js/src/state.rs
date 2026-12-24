@@ -2163,7 +2163,7 @@ mod static_manifest_tests {
         let schema = if extra.contains("schema_version") {
             ""
         } else {
-            r#","schema_version":2"#
+            r#","schema_version":3"#
         };
         format!(r#"{{"name":"{name}"{schema}{extra}}}"#)
     }

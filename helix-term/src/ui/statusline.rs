@@ -296,11 +296,18 @@ pub fn render(context: &mut RenderContext, viewport: Rect, surface: &mut Surface
         None => false,
     };
     // Isolated protocol plugins: only query when in-process hook did not answer.
+    // Signature lets the runtime reuse its last result when the context is unchanged,
+    // so idle frames do not round-trip to the worker.
     let protocol_statusline = if js_parts.is_none() {
+        let signature = js_ctx.signature();
         let ctx_value = statusline_ctx_json(&js_ctx);
         crate::plugin_protocol::with_protocol_plugins(context.editor, |plugins| {
             if plugins.has_statusline() {
-                plugins.query_statusline(&ctx_value, std::time::Duration::from_millis(250))
+                plugins.query_statusline(
+                    &ctx_value,
+                    signature,
+                    std::time::Duration::from_millis(250),
+                )
             } else {
                 None
             }

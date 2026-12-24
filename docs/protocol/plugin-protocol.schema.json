@@ -1558,6 +1558,12 @@
               ],
               "type": "string"
             },
+            "revision": {
+              "default": 0,
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
             "surface_id": {
               "format": "uint64",
               "minimum": 0.0,
@@ -1939,6 +1945,12 @@
               ],
               "type": "string"
             },
+            "revision": {
+              "default": 0,
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
             "surface_id": {
               "format": "uint64",
               "minimum": 0.0,
@@ -2167,17 +2179,132 @@
       "type": "object"
     },
     "SurfaceDecl": {
-      "description": "Declarative surface registration (contract v2).",
+      "description": "Declarative surface registration (contract v3).\n\n`panel == false` declares a popup: geometry/anchoring fields apply. `panel == true` declares a layout panel: side/size/rail/scope fields apply.",
       "properties": {
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bottom": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "center": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "delegate_unhandled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "esc_blur": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "focusable": {
           "default": false,
           "type": "boolean"
+        },
+        "height": {
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "keep_pane_mode": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "layer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "native": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "panel": {
           "default": false,
           "type": "boolean"
         },
+        "position": {
+          "items": {
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "rail": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "side": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size_pct": {
+          "items": {
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "surface_id": {
+          "default": 0,
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
@@ -2187,11 +2314,16 @@
             "string",
             "null"
           ]
+        },
+        "width": {
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
-      "required": [
-        "surface_id"
-      ],
       "type": "object"
     },
     "SurfaceInputEvent": {
@@ -2615,6 +2747,9 @@
         "key": {
           "description": "Stable node identity used for diffing across frames.",
           "type": "string"
+        },
+        "layout": {
+          "$ref": "#/definitions/UiNodeLayout"
         }
       },
       "required": [
@@ -2837,6 +2972,34 @@
         }
       ]
     },
+    "UiNodeLayout": {
+      "description": "节点通用布局属性（与节点类型正交：文本、容器、按钮、输入都可带宽度/弹性/换行语义）。",
+      "properties": {
+        "flex": {
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "multiline": {
+          "type": "boolean"
+        },
+        "width": {
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wrap": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "UiPatch": {
       "oneOf": [
         {
@@ -2906,6 +3069,9 @@
           "properties": {
             "key": {
               "type": "string"
+            },
+            "layout": {
+              "$ref": "#/definitions/UiNodeLayout"
             },
             "op": {
               "enum": [
@@ -3001,5 +3167,5 @@
     }
   },
   "title": "Helix Plugin Protocol",
-  "version": 2
+  "version": 3
 }

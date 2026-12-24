@@ -1820,6 +1820,14 @@ pub fn render_component_cached(
 ///
 /// 语义差异(有意):渲染器**存在但抛错**时,本函数仍返回 true(旧探针返回 false)。
 /// 调用方随后本就会真的渲染一次并处理 Err,所以只影响"错误路径上少省一次载荷构造"。
+/// 当前仍然打开的 popup/panel 表面 id（升序）。供 worker 在状态变化后
+/// 主动为已打开表面计算最新 keyed 树并推送 surface.update。
+pub fn popup_ids_in(st: &HostState) -> Vec<u64> {
+    let mut ids = crate::state::with_popups(st, |p| p.keys().copied().collect::<Vec<_>>());
+    ids.sort_unstable();
+    ids
+}
+
 pub fn has_component_render_in(st: &HostState, id: u64) -> bool {
     crate::state::with_popups(st, |p| {
         p.get(&id)
