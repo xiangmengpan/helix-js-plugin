@@ -93,7 +93,7 @@ enum TemplateInput {
         height: u16,
     },
     Statusline {
-        ctx: helix_js::StatuslineCtx,
+        ctx: Box<helix_js::StatuslineCtx>,
     },
     KeymapHint {
         title: String,
@@ -448,7 +448,9 @@ impl ProtocolPlugins {
                     self.queue_template(
                         TemplateSlot::Statusline,
                         ctx.signature(),
-                        TemplateInput::Statusline { ctx: ctx.clone() },
+                        TemplateInput::Statusline {
+                            ctx: Box::new(ctx.clone()),
+                        },
                     );
                 }
                 return StatuslineTemplateOutcome {
@@ -517,7 +519,9 @@ impl ProtocolPlugins {
             self.queue_template(
                 TemplateSlot::Statusline,
                 signature,
-                TemplateInput::Statusline { ctx: ctx.clone() },
+                TemplateInput::Statusline {
+                    ctx: Box::new(ctx.clone()),
+                },
             );
         }
         StatuslineTemplateOutcome {

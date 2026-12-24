@@ -137,12 +137,14 @@ pub fn collect_env_for_names(
     collect_env_filtered(managed_root, path_env, platform, Some(wanted))
 }
 
+type VersionCacheEntry = (Option<SystemTime>, Option<String>);
+
 thread_local! {
     /// PATH 目录条目名缓存（与旧 DIR_CACHE 同语义；每线程独立，避免全局锁与慢挂载重复 read_dir）。
     static PATH_DIR_CACHE: RefCell<HashMap<PathBuf, Arc<HashSet<String>>>> =
         RefCell::new(HashMap::new());
     /// 版本探测缓存：(path → (mtime, version))；mtime 变化自动失效。
-    static VERSION_CACHE: RefCell<HashMap<PathBuf, (Option<SystemTime>, Option<String>)>> =
+    static VERSION_CACHE: RefCell<HashMap<PathBuf, VersionCacheEntry>> =
         RefCell::new(HashMap::new());
 }
 

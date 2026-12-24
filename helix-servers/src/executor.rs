@@ -642,7 +642,7 @@ mod tests {
         .unwrap();
         assert!(!dest_bin.exists());
         assert!(!fx.root.join("bin/demo").exists());
-        assert!(fx.root.join(".meta/demo.json").exists() == false);
+        assert!(!fx.root.join(".meta/demo.json").exists());
         assert_eq!(
             std::fs::read_to_string(fx.root.join("demo/extra.txt")).unwrap(),
             "keep"

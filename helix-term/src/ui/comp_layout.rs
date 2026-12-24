@@ -584,9 +584,9 @@ fn layout_box(
         } else {
             (1.min(w), 1.min(h), w.saturating_sub(1), h.saturating_sub(1))
         };
-        for row in fy0..fy1 {
-            for col in fx0..fx1 {
-                grid[row][col] = BoxCell::Ch(' ', Some(fill_style.clone()));
+        for row in grid.iter_mut().skip(fy0).take(fy1.saturating_sub(fy0)) {
+            for cell in row.iter_mut().skip(fx0).take(fx1.saturating_sub(fx0)) {
+                *cell = BoxCell::Ch(' ', Some(fill_style.clone()));
             }
         }
     }

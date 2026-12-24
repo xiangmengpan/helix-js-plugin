@@ -11,19 +11,10 @@ use crate::resolve::{pick_download, BlockReason, EnvSnapshot};
 use crate::state::StateSnapshot;
 use crate::version::expand_template;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ApplyOptions {
     pub allow_unverified: bool,
     pub allow_project_changes: bool,
-}
-
-impl Default for ApplyOptions {
-    fn default() -> Self {
-        Self {
-            allow_unverified: false,
-            allow_project_changes: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

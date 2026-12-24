@@ -233,7 +233,7 @@ pub struct EditProposal {
 ///
 /// `panel == false` declares a popup: geometry/anchoring fields apply.
 /// `panel == true` declares a layout panel: side/size/rail/scope fields apply.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SurfaceDecl {
     pub surface_id: u64,
@@ -277,34 +277,6 @@ pub struct SurfaceDecl {
     pub scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
-}
-
-impl Default for SurfaceDecl {
-    fn default() -> Self {
-        Self {
-            surface_id: 0,
-            panel: false,
-            focusable: false,
-            title: None,
-            width: None,
-            height: None,
-            position: None,
-            layer: None,
-            center: None,
-            bottom: None,
-            keep_pane_mode: None,
-            delegate_unhandled: None,
-            size_pct: None,
-            native: None,
-            esc_blur: None,
-            side: None,
-            size: None,
-            rail: None,
-            at: None,
-            scope: None,
-            owner: None,
-        }
-    }
 }
 
 /// Frame-batched surface input (contract v2).
