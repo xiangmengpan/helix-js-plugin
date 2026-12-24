@@ -54,6 +54,16 @@ use std::rc::Rc;
 ///
 /// ⚠ 逐层搬迁中：目前只有 `next_map_id` 一个字段在这里（L1 的闭环验证），
 /// 其余 61 个字段仍在 `JsHost` 上。
+/// Clear cached render-hook output. Called at JS state-mutation boundaries
+/// (commands, events, input callbacks, async pump) so hooks that read plugin
+/// state never serve stale UI when the input signature is unchanged.
+pub(crate) fn invalidate_render_hook_caches(st: &HostState) {
+    *st.picker_render_cache.borrow_mut() = None;
+    *st.prompt_render_cache.borrow_mut() = None;
+    *st.statusline_cache.borrow_mut() = None;
+    *st.keymap_hint_cache.borrow_mut() = None;
+}
+
 /// 一条插件键位记录：(command, owner, 单条 doc 覆盖)。
 pub(crate) type KeymapBindingRecord = (String, String, Option<String>);
 

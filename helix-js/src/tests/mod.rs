@@ -148,6 +148,7 @@ mod draw_ops;
 mod events_cwd;
 mod events_lsp;
 mod fs_async;
+mod hook_cache;
 mod keymap_model;
 mod log_api;
 mod object_model;

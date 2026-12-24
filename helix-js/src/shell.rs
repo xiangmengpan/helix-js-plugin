@@ -1205,6 +1205,7 @@ pub fn in_pump() -> bool {
 
 /// 显式会话版本：泵 boa promise job 队列。
 pub fn pump_jobs_in(st: &HostState) -> Result<()> {
+    crate::host::invalidate_render_hook_caches(st);
     if in_pump_in(st) {
         // 重入：本次不泵，交给外层那次循环（`run_jobs` 会一直排空到队列空）
         return Ok(());

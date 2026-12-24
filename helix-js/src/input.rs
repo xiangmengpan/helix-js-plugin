@@ -142,6 +142,7 @@ pub fn dispatch_input_key(
     node_id: &str,
     key: &str,
 ) -> anyhow::Result<()> {
+    crate::host::invalidate_render_hook_caches(st);
     use anyhow::anyhow;
     use boa_engine::object::builtins::JsFunction;
 
@@ -200,6 +201,7 @@ pub fn dispatch_input_paste(
     node_id: &str,
     text: &str,
 ) -> anyhow::Result<()> {
+    crate::host::invalidate_render_hook_caches(st);
     use anyhow::anyhow;
     use boa_engine::object::builtins::JsFunction;
 

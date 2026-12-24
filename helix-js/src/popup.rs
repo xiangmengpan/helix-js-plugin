@@ -2243,6 +2243,7 @@ pub fn popup_key(
     key: &PluginKey,
     ctx: &CommandContext,
 ) -> Result<PopupKeyResult> {
+    crate::host::invalidate_render_hook_caches(st);
     crate::state::with_engine_in(st, |engine| {
         let callbacks = crate::state::with_popups(st, |p| p.get(&id).cloned())
             .ok_or_else(|| anyhow!("popup {id} not open"))?;
@@ -2715,7 +2716,9 @@ pub fn keymap_hint_ctx_in(
     prefix: Option<&str>,
     entries: &[KeymapHintEntry],
 ) -> Option<KeymapHint> {
-    let signature = keymap_hint_signature(title, mode, prefix, entries);
+    let signature = keymap_hint_signature(title, mode, prefix, entries)
+        ^ st.config_revision.get().rotate_left(17)
+        ^ st.theme_revision.get().rotate_left(33);
     if let Some((cached_signature, cached)) = &*st.keymap_hint_cache.borrow() {
         if *cached_signature == signature {
             return cached.clone();

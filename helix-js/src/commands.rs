@@ -1886,6 +1886,7 @@ pub(crate) fn ctx_to_js(
 /// **L4-④**:状态由调用方给出(`JsHost::run_command` 经 `pump` 传入),本函数不再摸隐式宿主;
 /// 只有 `with_engine` 仍走隐式 —— 那是"引擎已借出"的那一类(原生回调),不在本档范围。
 pub fn run_command(st: &HostState, name: &str, ctx: &CommandContext) -> Result<bool> {
+    crate::host::invalidate_render_hook_caches(st);
     // C-2 归属:命令的属主(注册期绑定);执行完恢复上一个(嵌套 run_command 也正确)
     let prev_owner = crate::permissions::set_current_owner(
         st,
@@ -2268,6 +2269,7 @@ fn emit_event_impl(
     // 只有 content-* / pane-content-change 用
     content: Option<&crate::types::ContentEventData>,
 ) -> Result<Option<String>> {
+    crate::host::invalidate_render_hook_caches(st);
     crate::state::with_edits(st, |c| c.clear());
     crate::state::with_decoration_requests(st, |c| c.clear());
     crate::state::with_cursor_requests(st, |c| c.clear());
@@ -2751,6 +2753,7 @@ pub fn emit_term_title(pty_id: u64, title: &str) {
 }
 /// 组件事件(鼠标点击/滚动等):构造 {kind, x, y} 对象;插件返回 true → 消费该事件。
 pub fn emit_component_event(st: &HostState, id: u64, kind: &str, x: u16, y: u16) -> bool {
+    crate::host::invalidate_render_hook_caches(st);
     let handlers = crate::state::with_event_handlers(st, |h| h.get("component-event").cloned());
     let Some(handlers) = handlers else {
         return false;
@@ -3296,6 +3299,7 @@ pub fn dispatch_node_event(
     node_id: &str,
     key: Option<&str>,
 ) -> Result<()> {
+    crate::host::invalidate_render_hook_caches(st);
     let result = crate::state::with_engine_in(st, |engine| {
         let handlers = crate::state::with_node_handlers(st, |h| {
             h.get(&(view_id, node_id.to_string()))

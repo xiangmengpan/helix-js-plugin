@@ -112,7 +112,9 @@ pub fn render_picker_in(
     if !has_picker_render_in(st) {
         return None;
     }
-    let signature = picker_signature(state, width, height);
+    let signature = picker_signature(state, width, height)
+        ^ st.config_revision.get().rotate_left(17)
+        ^ st.theme_revision.get().rotate_left(33);
     if let Some((cached_signature, cached)) = &*st.picker_render_cache.borrow() {
         if *cached_signature == signature {
             return cached.clone();

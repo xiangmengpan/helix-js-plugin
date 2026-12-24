@@ -110,7 +110,9 @@ pub fn render_prompt_in(
     if !has_prompt_render_in(st) {
         return None;
     }
-    let signature = prompt_signature(state, width, height);
+    let signature = prompt_signature(state, width, height)
+        ^ st.config_revision.get().rotate_left(17)
+        ^ st.theme_revision.get().rotate_left(33);
     if let Some((cached_signature, cached)) = &*st.prompt_render_cache.borrow() {
         if *cached_signature == signature {
             return cached.clone();
