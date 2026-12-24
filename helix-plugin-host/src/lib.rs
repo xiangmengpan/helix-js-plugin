@@ -2793,6 +2793,49 @@ mod tests {
     }
 
     #[test]
+    fn declarative_templates_register_and_render_on_both_transports() {
+        for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let mut host = PluginHost::for_runtime(runtime, "template-demo");
+            let resp = host.init(
+                descriptor(),
+                json!({
+                    "script": r#"
+                        definePlugin({
+                            name: "template-demo",
+                            templates: {
+                                prompt(ctx, plugin) {
+                                    return plugin.el("text", "TPL:" + ctx.line);
+                                },
+                            },
+                        });
+                    "#
+                }),
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            assert_eq!(
+                resp.result.expect("init result")["prompt_render"],
+                true,
+                "{runtime:?}"
+            );
+            let resp = host.request(
+                HostCall::PromptRender {
+                    state: json!({"width": 20, "height": 3, "line": "spli"}),
+                },
+                Duration::from_secs(5),
+            );
+            assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
+            let result = resp.result.expect("prompt result");
+            assert_eq!(result["content"]["kind"], "node", "{runtime:?}: {result}");
+            assert_eq!(
+                result["content"]["node"]["text"], "TPL:spli",
+                "{runtime:?}: {result}"
+            );
+            host.deactivate(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
     fn worker_statusline_hook_returns_parts_replace_and_zones() {
         let mut host = IsolatedPluginHost::spawn("statusline");
         let resp = host.init(
