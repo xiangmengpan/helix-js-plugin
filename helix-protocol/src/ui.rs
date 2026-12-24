@@ -68,7 +68,7 @@ pub enum UiNodeKind {
     },
     /// 多段富文本：保留每段主题 scope（`Text` 只携带首段样式，兼容旧帧）。
     RichText { spans: Vec<UiTextSpan> },
-    /// 带边框/标题/表面样式的容器（与 `plugin.ui.box` / `CompNode::Box` 同形）。
+    /// 带边框/标题/表面样式的容器（与 `plugin.ui.box` 同形）。
     Box {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         border: Option<String>,

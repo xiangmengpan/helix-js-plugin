@@ -1,4 +1,4 @@
-// which-key/plugin.js — 快捷键提示(方案 3:set_keymap_hint 接管原生 Info)
+// which-key/plugin.js — 快捷键提示(方案 3:keymapHint 模板接管原生 Info)
 // 依赖:definePlugin template `keymapHint` (ctx => 多行文本|null)
 // ctx = { title: 前缀名, entries: [{keys, doc}] }
 // 平级模式(C-g Locked / C-p Pane；Pane 内 r=Resize / y=Scroll)由 compositor
@@ -686,7 +686,7 @@ function in_debug_workspace() {
       return emit_hintline(ctx.title || "keys", all);
     }
     last_line = null; // 回到 box 形态时清掉状态栏去重记忆
-    // box 形态是核心 Info 文本回退（`set_keymap_hint` 的 {text, position} 路径）：
+    // box 形态是核心 Info 文本回退（`keymapHint` 模板的 {text, position} 路径）：
     // 由核心 ui.popup.info 绘制，不复用 plugin.ui.box；默认 popup 与 :which-key 弹层才是统一外观。
     const text = all.join("\n");
     return { text, position: pick_position(cfg, text) };

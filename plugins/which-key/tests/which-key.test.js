@@ -1,7 +1,7 @@
 // which-key node 级测试 —— 配置面(language / show_docs / position)的纯 JS 行为。
 // 运行:node --test plugins/which-key/tests/which-key.test.js
 // 原理:插件不是 CommonJS 模块(顶层直接跑),所以 require 之前注入最小 `global.helix` 桩,
-//      从 `set_keymap_hint(fn)` 捕获 render,再拿自造 ctx 直接调它。
+//      从 `onTemplate(kind, view)` 捕获 render,再拿自造 ctx 直接调它。
 'use strict';
 
 const { test } = require('node:test');
@@ -53,9 +53,6 @@ function load(cfg, pane_mode, opts) {
     },
     revision: () => cap.revision,
     load: (rel) => require(path.resolve(__dirname, "..", rel)),
-    set_keymap_hint(fn) {
-      cap.hint = fn;
-    },
     export(obj) {
       cap.exported = obj;
     },
@@ -87,7 +84,7 @@ function load(cfg, pane_mode, opts) {
     },
     command_args: () => o.args || [],
     layout: o.layout ? { get: () => o.layout } : undefined,
-    open_popup: (opts) => {
+    open_surface: (_kind, opts) => {
       cap.popup = opts;
       return 1;
     },
@@ -118,14 +115,14 @@ function load(cfg, pane_mode, opts) {
       keyFrecency: () => (h.key_frecency ? h.key_frecency() : null),
       inputBadges: () => (h.input_badges ? h.input_badges() : ''),
       el: (kind, children, opts) => h.el(kind, children, opts),
-      openPopup: (opts) => h.open_popup(opts),
+      openPopup: (opts) => h.open_surface("popup", opts),
       closePopup: (id) => h.close_popup(id),
       keymapActiveScope: () =>
         h.keymap && h.keymap.active_scope ? h.keymap.active_scope() : null,
       keymapScopeEntries: (scope) =>
         h.keymap && h.keymap.scope_entries ? h.keymap.scope_entries(scope) : [],
       keymapHints: (scope) => (h.keymap && h.keymap.hints ? h.keymap.hints(scope) : null),
-      setKeymapHint: (fn) => h.set_keymap_hint(fn),
+      onTemplate: (kind, view) => { if (kind === "keymapHint") cap.hint = view; },
       commandArgs: () => (h.command_args ? h.command_args() : []),
     }),
   });
@@ -133,9 +130,9 @@ function load(cfg, pane_mode, opts) {
   delete require.cache[require.resolve(PLUGIN)];
   require(PLUGIN);
   if ((cap.cfg.renderer || 'plugin') === 'plugin') {
-    assert.ok(cap.hint, '插件应注册 set_keymap_hint');
+    assert.ok(cap.hint, '插件应注册 keymapHint 模板');
   } else {
-    assert.equal(cap.hint, null, 'renderer=core 不应注册 set_keymap_hint');
+    assert.equal(cap.hint, null, 'renderer=core 不应注册 keymapHint 模板');
   }
   return cap;
 }
@@ -611,7 +608,7 @@ test(':which-key 注册成命令', () => {
 test(':which-key 在插件层里弹窗显示作用域表', () => {
   const cap = load({ language: 'zh-CN' }, null, { scope: 'filetree', hints: () => SCOPE_HINTS });
   assert.equal(cap.command.fn(), true, '应弹出弹窗');
-  assert.ok(cap.popup, '应调 open_popup');
+  assert.ok(cap.popup, '应调 openSurface');
   const text = JSON.stringify(renderTree(cap));
   assert.ok(text.includes('关闭面板'), `内容应来自作用域表: ${text}`);
   assert.ok(text.includes('[plugins.filetree.keys] 可改'), '标题要点明新写法');
@@ -1084,7 +1081,7 @@ test('popup 模式：平级模式退出（Normal）会关闭浮层', () => {
   assert.ok(cap.closes.length >= 1, '退出 Pane 模式应 close_popup');
 });
 
-test('默认 renderer=plugin；renderer=core 不注册 set_keymap_hint', () => {
+test('默认 renderer=plugin；renderer=core 不注册 keymapHint 模板', () => {
   assert.equal(DEFAULTS.renderer, 'plugin');
   const core = load({ renderer: 'core' });
   assert.equal(core.hint, null);

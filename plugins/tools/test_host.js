@@ -190,26 +190,24 @@ function createDefinePlugin(options) {
     );
     const plugin = o.plugin ? o.plugin(spec, base, helix) || base : base;
     const applyTemplate = (kind, template) => {
+      if (template != null && typeof template !== 'function' && typeof template !== 'object') {
+        throw new Error("definePlugin: template '" + kind + "' must be a function, object or null");
+      }
       const def = template && typeof template === 'object' ? template : null;
       const fn = def ? def.view : template;
+      if (fn != null && typeof fn !== 'function') {
+        throw new Error("definePlugin: template '" + kind + "' view must be a function or null");
+      }
       const view = typeof fn === 'function' ? (ctx) => fn(ctx, plugin) : null;
-      if (kind === 'prompt') {
-        if (plugin.setPromptRender) plugin.setPromptRender(view);
-        else if (helix.set_prompt_render) helix.set_prompt_render(view);
-      } else if (kind === 'picker') {
-        if (plugin.setPickerRender) plugin.setPickerRender(view);
-        else if (helix.set_picker_render) helix.set_picker_render(view);
-      } else if (kind === 'statusline') {
-        const options =
-          (def && def.options) ||
-          (def && (def.replace !== undefined || def.zones !== undefined)
-            ? { replace: def.replace, zones: def.zones }
-            : {});
-        if (plugin.setStatusline) plugin.setStatusline(view, options);
-        else if (helix.set_statusline) helix.set_statusline(view, options);
-      } else if (kind === 'keymapHint') {
-        if (plugin.setKeymapHint) plugin.setKeymapHint(view);
-        else if (helix.set_keymap_hint) helix.set_keymap_hint(view);
+      const options =
+        kind === 'statusline'
+          ? (def && def.options) ||
+            (def && (def.replace !== undefined || def.zones !== undefined)
+              ? { replace: def.replace, zones: def.zones }
+              : {})
+          : {};
+      if (typeof plugin.onTemplate === 'function') {
+        plugin.onTemplate(kind, view, options);
       } else {
         throw new Error("definePlugin: unknown template '" + kind + "'");
       }

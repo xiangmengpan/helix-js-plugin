@@ -1,14 +1,14 @@
 // dashboard/plugin.js —— LazyVim 风格启动屏(**弹窗式**,A′)。
 //
 // ## 为什么是弹窗(实测决定,非推断)
-//   · `open_panel(...)` 需要必填 `side: string` ✗ ⇒ 它是**停靠侧边**的面板,
+//   · `plugin.openSurface("panel", ...)` 需要必填 `side: string` ✗ ⇒ 它是**停靠侧边**的面板,
 //     不是全屏居中界面(探针实得:`open_panel: 'side' must be a string` ✓)
-//   · `open_popup({width:"80%",height:"70%",position:"center",render,onKey,onClose})` ✓
+//   · `plugin.openSurface("dashboard", { ... })` 模态弹窗 ✓
 //     实测:render 被调用且 ctx 给出**自己盒子的宽高**(80%×120=96 ✓ / 70%×150=105 ✓);
 //     裸键走 onKey ✓;返回 "close" 真的关闭 ✓ 且触发 onClose ✓;关闭后不再拦键 ✓
 //
 // ## 弹窗式带来的四个"自动正确"(对比 buffer 式)
-//   ① 启动即显示:open_popup **不需要 ctx.doc** ✓ ⇒ 无 ctx/时序难题 ✓
+//   ① 启动即显示:`plugin.openSurface` **不需要 ctx.doc** ✓ ⇒ 无 ctx/时序难题 ✓
 //   ② q 退出程序:onKey 里直接 run_command("quit") ✓
 //   ③ 能回到界面:再开一次弹窗即可 ✓(不需要"常驻 buffer" ✓)
 //   ④ 无未保存警告:**从不碰任何 buffer** ✓
@@ -186,7 +186,7 @@ function open_dashboard() {
     null
   );
   if (id === null || id === undefined) {
-    say("dashboard: open_popup 失败(该版本可能不支持)");
+    say("dashboard: openSurface 失败(该版本可能不支持)");
     return;
   }
   PLUGIN.state.popup_id = id;

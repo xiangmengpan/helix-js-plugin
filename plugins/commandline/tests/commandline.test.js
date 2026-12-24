@@ -40,10 +40,6 @@ global.helix = {
   },
   get_config: () => Object.assign({}, DEFAULTS, config.values || {}),
   text: { width: (s) => dw(s), truncate: (s, w) => cut(s, w) },
-  set_prompt_render(fn) {
-    rendererCalls++;
-    renderer = fn;
-  },
   el: (type, children, props) => Object.assign({ type, children: children || [] }, props || {}),
 };
 
@@ -52,7 +48,12 @@ const { createDefinePlugin } = require('../../tools/test_host.js');
 global.definePlugin = createDefinePlugin({
   plugin: (spec, base, h) => ({
     ...base,
-    setPromptRender: (fn) => h.set_prompt_render(fn),
+    onTemplate: (kind, view) => {
+      if (kind === "prompt") {
+        rendererCalls++;
+        renderer = view;
+      }
+    },
     el: (type, children, opts) => h.el(type, children, opts),
   }),
 });
@@ -217,7 +218,7 @@ test('文件候选 style 透传（非选中行）', () => {
   assert.ok(spansOf(row).some((s) => s.style === 'ui.text.directory'));
 });
 
-test('renderer=core 时不注册 set_prompt_render，默认 plugin 注册', () => {
+test('renderer=core 时不注册 prompt 模板，默认 plugin 注册', () => {
   loadPlugin({ renderer: 'core' });
   assert.equal(renderer, null);
   assert.equal(rendererCalls, 0);

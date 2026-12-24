@@ -24,7 +24,7 @@ safe_load("which-key"); // 内置键位提示(核心原生 Info 提示保留为 
 safe_load("filetree");
 
 // 方案 3 可选：状态栏 mode 图标（整行替换默认状态栏，默认不启用）
-// helix.set_statusline(({ mode, path }) => {
+// definePlugin({ name: "my-status", templates: { statusline: ({ mode, path }) => {
 //   const name = path ? path.split("/").pop() : "";
 //   return (helix.icons.mode(mode) + " " + name).trim();
 // });

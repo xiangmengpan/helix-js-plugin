@@ -226,7 +226,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
   （与 `helix.map` 同一条 MapKey 队列；`:plugin-unload` 能解绑，which-key/`:keys` 可见）；
   运行时 `helix.plugin(name, { contributes })` 同时接受旧字符串数组与
   `{commands,events,keymaps}` 对象
-- **贡献面**：命令 / 事件 / 键位 / settings schema 已解析校验；宿主预置 schema 并校验 manifest 与运行时 `contributes` 漂移（不一致拒载）；状态栏通过声明式 `setStatusline` / 状态栏 hook 注册，面板通过 `definePlugin({ surfaces })` 声明
+- **贡献面**：命令 / 事件 / 键位 / settings schema 已解析校验；宿主预置 schema 并校验 manifest 与运行时 `contributes` 漂移（不一致拒载）；状态栏通过声明式 `statusline` 模板注册，面板通过 `definePlugin({ surfaces })` 声明
 - **分发/校验**：`cargo xtask sync-runtime` 同步根级文件、`<plugin>/*.{js,json,md}`、`<plugin>/tests/*.js` 与 `<plugin>/lib/**`；`cargo xtask api-check [--runtime <dir>]`（或 `HELIX_RUNTIME`）逐文件校验源与 `<runtime>/plugins`（含 `lib/**`，跳过 `tools/`、`examples/`）；显式 runtime 目录缺失/漂移直接失败
 - 与代码的关系:`helix.plugin(name, {deps})` 保留为**运行时校验** —— manifest 与代码不一致就报错
 - `plugin.json` 与 `<user>/manifest.json` 不是同一个东西:后者是 `:plugin` 安装管理器的账本

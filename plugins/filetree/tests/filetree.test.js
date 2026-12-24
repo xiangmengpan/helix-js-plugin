@@ -3,7 +3,7 @@
 // 运行:node --test plugins/filetree/tests/filetree.test.js
 //      (node ≥ 24 不接受目录参数;零依赖 node:test)
 //
-// 为什么只测这两个:roll 自己的 draw 代码依赖 `helix.draw`(引擎侧),端到端由
+// 为什么只测这两个:roll 自己的样式代码依赖主题 scope(引擎侧),端到端由
 // `helix-term` 的集成测试覆盖;而"窗口算错一格就整棵树错位"这类错,全部落在
 // `window_rows` / `scroll_top` 这两个纯函数上 ⇒ 在这里钉死。
 'use strict';
@@ -39,7 +39,7 @@ global.helix = {
   // ── `?` 帮助弹窗（接线用例用）──
   // 视口/提示表都可从用例里改：`global.__viewport` / `global.__hints`
   viewport: () => global.__viewport || [120, 40],
-  open_popup: (opts) => {
+  open_surface: (_kind, opts) => {
     global.__popup = opts;
     return 1;
   },
@@ -149,7 +149,7 @@ global.definePlugin = createDefinePlugin({
             return out === 'pass' ? 'ignore' : out;
           },
         });
-        return def.kind === 'popup' ? h.open_popup(callbacks) : 1;
+        return def.kind === 'popup' ? h.open_surface('popup', callbacks) : 1;
       },
       closeSurface(id) {
         if (h.close_panel) h.close_panel(id);

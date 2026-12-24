@@ -5,9 +5,9 @@
 //       用 glob,如 node --test "plugins/features/arsenal/tests/*.test.js";零依赖 node:test)
 // 原理:index.js 底部模块化导出(S + run_action/batch_run/handle_key 等,engine 加载时
 //       module 未定义自动跳过)。node 直接 require 前注入最小 global.helix 桩:
-//       plugin/register_command 空转(engine 接线不需要);echo/open_popup/server.task
-//       捕获调用;open_popup 存下 opts → 测试可驱动版本输入/菜单弹窗的 onKey/onClose。
-//       render/el 不参与动作路径(open_popup 桩不调 render),无需真实实现。
+//       plugin/register_command 空转(engine 接线不需要);echo/open_surface/server.task
+//       捕获调用;open_surface 存下 opts → 测试可驱动版本输入/菜单弹窗的 onKey/onClose。
+//       render/el 不参与动作路径(open_surface 桩不调 render),无需真实实现。
 'use strict';
 
 const { test, beforeEach } = require('node:test');
@@ -30,7 +30,7 @@ global.helix = {
   el() {
     return {};
   },
-  open_popup(opts) {
+  open_surface(_kind, opts) {
     const id = popup_seq++;
     calls.popups.push({ id, opts });
     alivePopups.add(id);
@@ -74,7 +74,7 @@ global.definePlugin = createDefinePlugin({
     ...base,
     runCommand: (name, ctx) => h.run_command && h.run_command(name, ctx),
     el: (...args) => h.el(...args),
-    openPopup: (opts) => h.open_popup(opts),
+    openPopup: (opts) => h.open_surface("popup", opts),
     viewport: () => [120, 40],
     popupExists: (id) => h.popup_exists(id),
     setRegister: (text, reg) => h.set_register && h.set_register(text, reg),
@@ -147,7 +147,7 @@ function reset() {
 }
 beforeEach(reset);
 
-// 便捷:最后一次 open_popup / 指定 layer 的弹窗 / 最后一次任务
+// 便捷:最后一次弹窗 / 指定 layer 的弹窗 / 最后一次任务
 const lastPopup = () => calls.popups[calls.popups.length - 1];
 function popupOn(layer) {
   const p = calls.popups.find((p) => p.opts.layer === layer);

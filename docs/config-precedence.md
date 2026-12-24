@@ -21,7 +21,7 @@
 | **`editor.*`** | `setup.editor` | `helix.set_option(path, value)`（运行期，**仅全局**） | **运行期 JS**（下一帧生效；`get_option` 读快照） | 回落 `setup.editor` |
 | **插件设置** | `setup.plugins.<name>` | `:plugin-set` / `:plugin-toggle`（**运行期，不写盘**） | setup 是持久来源；运行期命令覆盖当前进程 | 运行期修改丢失，回落 setup |
 | **插件面板/弹层键位** | `setup.plugins.<名>.keys`（辅助作用域 `.子名`） | `helix.keymap.scope(name, …)` | **用户 setup**（`resolve()` 先查覆盖，再查声明） | setup 的在；插件声明随插件重载重建 |
-| **状态栏 / 图标 / 补全 UI / 面板** | —— | `set_statusline` / `set_*_icon` / `set_completion_render` / `open_panel` | JS | 插件重跑时重新注册 |
+| **状态栏 / 图标 / 补全 UI / 面板** | —— | `definePlugin({ templates })` / `set_*_icon` / `set_completion_render` / `plugin.openSurface` | JS | 插件重跑时重新注册 |
 
 ## 3. 只有一条路的三个例外
 

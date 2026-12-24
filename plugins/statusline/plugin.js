@@ -28,10 +28,10 @@ if (typeof definePlugin === "function") {
   });
 }
 
-// 依赖：icons（统一图标映射,已进核心 `helix.icons.*`）；set_statusline replace 模式 + zones 比例。
+// 依赖：icons（统一图标映射,已进核心 `helix.icons.*`）；statusline 模板 replace 模式 + zones 比例。
 // 布局：left / center / right 三个**段名列表**（config.toml 可配），平直无圆角。
 //   · 每个区按列表顺序渲染,段间自动 1 空格 gap（Rust 端插）⇒ **空段必须丢**,否则双空格
-//   · zones = [左,中,右] 宽度比例；它是**注册态**(Rust `statusline_zones` 只在 set_statusline
+//   · zones = [左,中,右] 宽度比例；它是**注册态**(Rust `statusline_zones` 只在 statusline 模板
 //     时写入)⇒ 改比例要 `:plugin-reload`。其余键按 ctx.config_revision 缓存,`:config-reload` 后版本变化即时生效。
 
 // 当前帧的 ctx（render 期间挂上；注册期的 zoneWeights 等没有帧时由 revision 缓存兜底）

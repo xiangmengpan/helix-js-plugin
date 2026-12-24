@@ -88,10 +88,6 @@ function load(cfg, styles, segments, opts) {
       return Object.assign({}, cfgData);
     },
     revision: () => o.revision || { config: 1, theme: 1, frecency: 1, panes: 1 },
-    set_statusline(fn, opts) {
-      captured.render = fn;
-      captured.opts = opts;
-    },
     on() {},
     log(msg) {
       captured.logs.push(msg);
@@ -170,7 +166,7 @@ function load(cfg, styles, segments, opts) {
       layout: () => (h.layout && h.layout.get ? h.layout.get() : null),
       log: (...args) => h.log(...args),
       statuslineSegment: (name, c) => h.statusline_segment(name, c),
-      setStatusline: (fn, opts) => h.set_statusline(fn, opts),
+      onTemplate: (kind, view, options) => { if (kind === "statusline") { captured.render = view; captured.opts = options; } },
       icons: {
         file: (n) => h.icons.file(n),
         dir: (e) => h.icons.dir(e),

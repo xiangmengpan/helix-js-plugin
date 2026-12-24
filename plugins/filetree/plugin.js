@@ -316,7 +316,7 @@ function bump_diag_version() {
 // 面板实例：每面板一份的**视图状态**
 function new_panel(root) {
   return {
-    id: null,          // helix.open_panel 的返回值（null = 面板没开）
+    id: null,          // plugin.openSurface 的返回值（null = 面板没开）
     root: root === undefined ? null : root,
     tree: null,        // 根 Node（虚拟容器）
     cursor: 0,         // 选中行索引（rows_for_view(panel) 序）

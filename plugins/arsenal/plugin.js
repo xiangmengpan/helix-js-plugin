@@ -65,7 +65,7 @@ const wc_ell = (s, cols) => PLUGIN.textEllipsis(String(s ?? ""), cols);
 const wc_pad = (s, cols) => PLUGIN.textPad(String(s ?? ""), cols);
 
 const S = {
-  popup: null, // 主窗 open_popup id(null = 未打开)
+  popup: null, // 主窗 surface id(null = 未打开)
   rows: [], // 全部配方行(server.rows 回传)
   loaded: false, // 至少成功回传过一次(首帧显示 loading 而不是"没有服务器")
   kind: "all", // 当前页签

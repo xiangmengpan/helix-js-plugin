@@ -19,10 +19,6 @@ global.helix = {
   echo() {},
   get_config: () => Object.assign({ renderer: 'plugin' }, config),
   cwd: () => '/proj',
-  set_picker_render(fn) {
-    rendererCalls++;
-    renderer = fn;
-  },
   text: {
     width: (s) => sharedText.width(s),
     truncate: (s, w) => sharedText.truncate(s, w),
@@ -53,7 +49,12 @@ global.definePlugin = createDefinePlugin({
     documentSymbols: () => Promise.resolve([]),
     setCursor: (r, c) => h.set_cursor && h.set_cursor(r, c),
     commandArgs: () => (h.command_args ? h.command_args() : []),
-    setPickerRender: (fn) => h.set_picker_render && h.set_picker_render(fn),
+    onTemplate: (kind, view) => {
+      if (kind === "picker") {
+        rendererCalls++;
+        renderer = view;
+      }
+    },
     el: (type, children, opts) => h.el(type, children, opts),
   }),
 });
@@ -192,7 +193,7 @@ test('溢出时列表带滚动条（█ 当前位置 / │ 轨道）', () => {
   assert.deepEqual(chars, ['│', '█', '│']);
 });
 
-test('renderer=core 时不注册 set_picker_render，核心原生渲染为回退', () => {
+test('renderer=core 时不注册 picker 模板，核心原生渲染为回退', () => {
   loadPlugin({ renderer: 'core' });
   assert.equal(renderer, null);
   assert.equal(rendererCalls, 0);

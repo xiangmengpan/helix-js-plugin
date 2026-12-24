@@ -35,7 +35,7 @@ plugins/
 3. `deps` 写**插件名**(如 `["other-plugin"]`),不写文件路径
 4. 用户层覆盖是**目录级**:有就是全有,没有就全用内置 —— 避免"用户的 plugin.js + 内置的 lib/"这种混合体
 5. **面板/弹窗的键位写成声明表**:有 ≥3 个固定动作键就 `helix.keymap.scope(name, { keys })`,
-   并把 `scope` 传给 `open_panel` / `open_popup`(徽标、`Esc` 兜底、`?`/`:keys`/`:which-key` 都靠它);
+   并把 `scope` 传给 `definePlugin` surface / `plugin.openSurface`(徽标、`Esc` 兜底、`?`/`:keys`/`:which-key` 都靠它);
    用户改键走 `[plugins.<name>.keys]`。**纯文本输入不声明**(搜索框/重命名框里字符是内容,不是绑定)
 
 细则与理由见 [`docs/plugin-layout.md`](../docs/plugin-layout.md) §3–§5。
@@ -47,11 +47,11 @@ plugins/
 | `tutor` | `:tutor`(教程;打开随软件分发的内容,不绑定路径) | ✅ |
 | `plugin-manager` | `:plugin`（插件管理器的 JS 侧实现：list/status/install/remove/update/pin/unpin/reload/doctor） | ✅ |
 | `dashboard` | `:dashboard` `:dashboard-close` `:dashboard-diag`(LazyVim 风格启动屏) | ✅ |
-| `picker` | 内置 picker 的数据源与命令(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`)；默认通过 `setPickerRender` 提供统一插件外观（核心原生 picker 保留为 `[plugins.picker] renderer = "core"`/卸载/失败回退） | ✅ |
-| `statusline` | 状态栏三段分栏:`mode`/`layers`/`dap`/`git`/`file`/`modified` + 诊断 · 文件类型 · 位置 · 百分比;`cpu`/`mem` 等段按需启用；默认 `setStatusline({replace:true})`（核心默认状态栏保留为 `renderer = "core"` 回退） | ✅ |
-| `commandline` | `:` 命令行的内置插件渲染层（共享 `plugin.ui.box` 圆角浮层、补全与文档）；默认 `setPromptRender`（核心原生 `Prompt` 保留为 `renderer = "core"` 回退） | ✅ |
+| `picker` | 内置 picker 的数据源与命令(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`)；默认通过声明式 `picker` 模板提供统一插件外观（核心原生 picker 保留为 `[plugins.picker] renderer = "core"`/卸载/失败回退） | ✅ |
+| `statusline` | 状态栏三段分栏:`mode`/`layers`/`dap`/`git`/`file`/`modified` + 诊断 · 文件类型 · 位置 · 百分比;`cpu`/`mem` 等段按需启用；默认 `statusline` 模板 `{replace:true}`（核心默认状态栏保留为 `renderer = "core"` 回退） | ✅ |
+| `commandline` | `:` 命令行的内置插件渲染层（共享 `plugin.ui.box` 圆角浮层、补全与文档）；默认 `prompt` 模板（核心原生 `Prompt` 保留为 `renderer = "core"` 回退） | ✅ |
 | `filetree` | `:filetree` `:filetree-open` `:filetree-reveal` `:filetree-find` `:filetree-search`（侧边文件树面板（**普通分屏，非 rail**）；`/` 按名搜索（Tab 切全库）· `G` 内容搜索树 · `>` 过滤表达式（glob / git 谓词）· `?` 键位 · `:filetree-find` 原生 picker · `:filetree-search <词>` 直接内容搜；配置 `show_hidden`/`filter`/`git_status`/`persist`/`max_panels`/`close_on_esc`；键位可在 **`[plugins.filetree.keys]`** 改；支持**两个面板**（`:filetree-open`）） | ✅ |
-| `which-key` | 按键提示(`set_keymap_hint` 接管原生 Info,含中文说明)；默认 `popup` 弹层与 `:which-key` 作用域弹层统一 `plugin.ui.box` 外观与 scope（`box`/`line` 文本形态保留为核心 Info 回退）；`:which-key` 与任何前缀键提示都会带上**当前插件作用域**的键位；核心 Info 提示保留为 `renderer = "core"` 回退 | ✅ |
+| `which-key` | 按键提示(`keymapHint` 模板接管原生 Info,含中文说明)；默认 `popup` 弹层与 `:which-key` 作用域弹层统一 `plugin.ui.box` 外观与 scope（`box`/`line` 文本形态保留为核心 Info 回退）；`:which-key` 与任何前缀键提示都会带上**当前插件作用域**的键位；核心 Info 提示保留为 `renderer = "core"` 回退 | ✅ |
 | `arsenal` | `:arsenal`(工具市场窗,server 管理前端) | ❌ 需自己加一行 |
 
 每个插件的细节(键位、设计取舍、已知天花板)写在**该插件 `plugin.js` 的文件头注释**里 —— 就近维护,不在本文件重复。
@@ -163,7 +163,7 @@ definePlugin({
    即使该目录尚未安装镜像也会严格比对并报缺失/漂移。
 2. **`deps` 的时序反直觉**:依赖在本脚本 `eval` **之后**才加载(见 §5)。
 3. **每帧路径别引 JS**:实测 **release** JS 自绘 picker ≈ **0.125 ms/帧/个可见 picker** = 60fps 预算的 **0.75%**
-   (旧的 debug 3.2ms 数字已作废)。内置 `picker` 插件默认经 `setPickerRender` 提供统一外观并支付该成本；
+   (旧的 debug 3.2ms 数字已作废)。内置 `picker` 插件默认经声明式 `picker` 模板提供统一外观并支付该成本；
    核心原生 picker 仍保留，设置 `[plugins.picker] renderer = "core"` 可完全回退核心原生渲染；编辑路径始终不付。
    判定清单见 [`docs/plugin-vs-core.md`](../docs/plugin-vs-core.md)。
 4. **改了 API 忘了改 `helix.d.ts`**:d.ts 是**手工维护**的 ⇒ 加/改/删 API 后跑 §6 的对账脚本。

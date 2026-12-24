@@ -89,8 +89,8 @@ helix 主进程
 | `cap.request` | 首次使用某能力时询问 | — |
 | `fs.read` / `fs.write` | `helix.read_file` / `write_file` | `fs_read` / `fs_write` |
 | `process.run` | `helix.run` / `spawn` | `process` |
-| `ui.popup` / `ui.panel` | `open_popup` / `open_panel` | 无（受 UI 策略限制） |
-| `ui.statusline` | `set_statusline` | 无 |
+| `ui.popup` / `ui.panel` | `definePlugin({ surfaces })` / `plugin.openSurface` | 无（受 UI 策略限制） |
+| `ui.statusline` | `statusline` 模板 | 无 |
 | `keymap.bind` | `helix.map` | 无（冲突由宿主诊断） |
 | `config.get` | `helix.get_config` | 无 |
 | `state.snapshot` | buffers/windows/panes 只读快照 | 无 |
