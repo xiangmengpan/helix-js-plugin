@@ -8,7 +8,6 @@
 
 use super::*;
 
-
 mod doctor;
 mod install;
 mod list;
@@ -39,9 +38,7 @@ pub(super) fn apply_plans_async(
     service: std::sync::Arc<crate::server_service::ServerService>,
     plans: Vec<helix_servers::plan::Plan>,
     opts: helix_servers::plan::ApplyOptions,
-    on_done: impl FnOnce(
-            Vec<(String, Result<helix_servers::executor::Applied, String>)>,
-        ) -> (bool, String)
+    on_done: impl FnOnce(Vec<(String, Result<helix_servers::executor::Applied, String>)>) -> (bool, String)
         + Send
         + 'static,
 ) {

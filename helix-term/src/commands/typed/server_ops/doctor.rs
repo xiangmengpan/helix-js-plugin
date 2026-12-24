@@ -132,7 +132,9 @@ fn check_spec(
     use helix_servers::resolve::{Availability, BlockReason};
     let mut out = Vec::new();
     let (bin, avail) = match status.map(|s| &s.availability) {
-        Some(Availability::Managed { path, .. }) => (Some(path.clone()), "受管（server-manager 装的）"),
+        Some(Availability::Managed { path, .. }) => {
+            (Some(path.clone()), "受管（server-manager 装的）")
+        }
         Some(Availability::Local { path, .. }) => (Some(path.clone()), "本机已有（PATH 里）"),
         Some(Availability::Blocked { reason }) => {
             let why = match reason {

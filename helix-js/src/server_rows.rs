@@ -13,7 +13,7 @@ use boa_engine::{Context, JsString, JsValue};
 use std::collections::HashMap;
 
 use crate::host::HostState;
-use crate::types::{ServerListRowsReq, HelixServersSnapshot, UiRequest};
+use crate::types::{HelixServersSnapshot, ServerListRowsReq, UiRequest};
 
 /// server rows 一次性回调 id 计数器(T0:原 thread_local `NEXT_ID` ⇒ 宿主字段)
 fn next_id_in(st: &HostState) -> u64 {

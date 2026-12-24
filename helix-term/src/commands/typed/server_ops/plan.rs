@@ -2,11 +2,7 @@
 
 use super::*;
 
-pub(super) fn run(
-    editor: &mut Editor,
-    op: Option<&str>,
-    name: Option<&str>,
-) -> anyhow::Result<()> {
+pub(super) fn run(editor: &mut Editor, op: Option<&str>, name: Option<&str>) -> anyhow::Result<()> {
     let (Some(op), Some(name)) = (op, name) else {
         return Err(anyhow!("usage: server plan <install|update|remove> <name>"));
     };

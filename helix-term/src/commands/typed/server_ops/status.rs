@@ -46,7 +46,13 @@ pub(super) fn run(editor: &mut Editor) -> anyhow::Result<()> {
     let unverified: Vec<&str> = effective
         .tools
         .iter()
-        .filter(|t| t.unverified && !matches!(t.availability, helix_servers::resolve::Availability::Managed { .. }))
+        .filter(|t| {
+            t.unverified
+                && !matches!(
+                    t.availability,
+                    helix_servers::resolve::Availability::Managed { .. }
+                )
+        })
         .map(|t| t.name.as_str())
         .collect();
     let mut msg = format!(

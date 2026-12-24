@@ -2409,8 +2409,8 @@ pub(crate) fn register_globals(engine: &mut Context) {
                 | boa_engine::property::Attribute::NON_ENUMERABLE,
         )
         .expect("register __helix_template");
-    let surface_bridge = NativeFunction::from_fn_ptr(crate::popup::js_open_surface)
-        .to_js_function(engine.realm());
+    let surface_bridge =
+        NativeFunction::from_fn_ptr(crate::popup::js_open_surface).to_js_function(engine.realm());
     engine
         .register_global_property(
             JsString::from("__helix_open_surface"),

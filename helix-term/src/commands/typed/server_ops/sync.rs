@@ -40,10 +40,8 @@ pub(super) fn run(
     let snapshot = service.snapshot();
     let effective = service.effective();
     let env = service.env();
-    let desired = helix_servers::manifest::parse_project_manifest(
-        &manifest_text,
-        &snapshot.manifest,
-    )?;
+    let desired =
+        helix_servers::manifest::parse_project_manifest(&manifest_text, &snapshot.manifest)?;
     let opts = helix_servers::plan::ApplyOptions {
         allow_unverified: snapshot.manifest.settings.allow_unverified,
         allow_project_changes: false,
@@ -65,13 +63,8 @@ pub(super) fn run(
     if !prune {
         // 默认不卸载清单外的受管项：把它们并入期望集合，避免 plan_sync 生成 remove。
         for record in snapshot.records.values() {
-            if !wanted.contains_key(&record.name)
-                && env.managed_bins.contains(&record.bin_name)
-            {
-                report.push(format!(
-                    "· {}: 已装但清单没有（要卸加 prune）",
-                    record.name
-                ));
+            if !wanted.contains_key(&record.name) && env.managed_bins.contains(&record.bin_name) {
+                report.push(format!("· {}: 已装但清单没有（要卸加 prune）", record.name));
                 wanted.insert(record.name.clone(), Some(record.version.clone()));
             }
         }
@@ -86,7 +79,7 @@ pub(super) fn run(
     }
 
     // 未知名会让 plan_sync 报错；先过滤掉并在上面已记入报告。
-        let plans = helix_servers::plan::plan_sync(&snapshot, &env, &wanted, &opts)?;
+    let plans = helix_servers::plan::plan_sync(&snapshot, &env, &wanted, &opts)?;
     let head = if check_only {
         "server sync --check"
     } else {
@@ -125,7 +118,9 @@ pub(super) fn run(
             helix_servers::project::TrustDecision::Changed => "项目清单内容已变化，信任失效",
             helix_servers::project::TrustDecision::Trusted => unreachable!(),
         };
-        report.push(format!("! {why}；确认后运行 :server trust，再执行 :server sync"));
+        report.push(format!(
+            "! {why}；确认后运行 :server trust，再执行 :server sync"
+        ));
         editor.set_status(format!("{head}: {why}（未执行，未下载）"));
         show(editor, head, &report, true)?;
         return Ok(());
@@ -159,10 +154,7 @@ pub(super) fn run(
                     }
                 }
                 report2.push("✓ 运行时挂接已刷新".to_string());
-                let status = format!(
-                    "{head_owned}: 完成（{} 项，详见 buffer）",
-                    report2.len()
-                );
+                let status = format!("{head_owned}: 完成（{} 项，详见 buffer）", report2.len());
                 handle.spawn(async move {
                     let _ = crate::job::dispatch(move |editor, _compositor, _js| {
                         let _ = show(editor, &head_owned, &report2, false);
