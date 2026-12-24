@@ -3183,7 +3183,7 @@ impl Compositor {
     }
 
     /// 键位提示（`input_router::hints()` 是唯一来源）：调试层优先，其次平级模式。
-    /// 经 `keymap_hint` 可由 JS `set_keymap_hint` 接管，缺省用内置文本。
+    /// 经 `keymap_hint` 可由 JS keymap hint 模板接管，缺省用内置文本。
     fn pane_mode_hint(&mut self, mode: PaneMode, cx: &mut Context) {
         use helix_view::info::Info;
         let hint = crate::input_router::hints_with_prefix_en(mode, false, self.pane_prefix);

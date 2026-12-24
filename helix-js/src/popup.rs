@@ -35,7 +35,7 @@ pub(crate) fn opt_u16(
     Ok(Some(n as u16))
 }
 
-/// open_popup width/height 尺寸值:数字 → 像素(px);"NN%" 字符串 → 视口百分比
+/// surface open width/height 尺寸值:数字 → 像素(px);"NN%" 字符串 → 视口百分比
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Dim {
     Px(u16),
@@ -155,15 +155,15 @@ pub(crate) fn js_open_surface(
         .map_err(|_| crate::js_err("__helix_open_surface: kind must be a string"))?;
     let rest = args.get(1..).unwrap_or(&[]);
     match kind.as_str() {
-        "popup" => js_open_popup(&JsValue::undefined(), rest, ctx),
-        "panel" => js_open_panel(&JsValue::undefined(), rest, ctx),
+        "popup" => js_open_surface_popup(&JsValue::undefined(), rest, ctx),
+        "panel" => js_open_surface_panel(&JsValue::undefined(), rest, ctx),
         other => Err(crate::js_err(format!(
             "__helix_open_surface: unknown surface kind '{other}'"
         ))),
     }
 }
 
-pub(crate) fn js_open_popup(
+pub(crate) fn js_open_surface_popup(
     _this: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
@@ -172,10 +172,10 @@ pub(crate) fn js_open_popup(
         .first()
         .unwrap_or(&JsValue::undefined())
         .as_object()
-        .ok_or_else(|| crate::js_err("open_popup: options object required"))?;
+        .ok_or_else(|| crate::js_err("open surface: options object required"))?;
     let render = opts.get(JsString::from("render"), ctx)?;
     if render.as_callable().is_none() {
-        return Err(crate::js_err("open_popup: render must be a function"));
+        return Err(crate::js_err("open surface: render must be a function"));
     }
     let on_key = opts.get(JsString::from("onKey"), ctx)?;
     let on_key = on_key.as_callable().map(|_| on_key);
@@ -195,7 +195,7 @@ pub(crate) fn js_open_popup(
         .filter(|v| !v.is_null_or_undefined())
         .map(|v| {
             v.as_boolean()
-                .ok_or_else(|| crate::js_err("open_popup: 'keep_pane_mode' must be a boolean"))
+                .ok_or_else(|| crate::js_err("open surface: 'keep_pane_mode' must be a boolean"))
         })
         .transpose()?
         .unwrap_or(false);
@@ -206,8 +206,9 @@ pub(crate) fn js_open_popup(
         .ok()
         .filter(|v| !v.is_null_or_undefined())
         .map(|v| {
-            v.as_boolean()
-                .ok_or_else(|| crate::js_err("open_popup: 'delegate_unhandled' must be a boolean"))
+            v.as_boolean().ok_or_else(|| {
+                crate::js_err("open surface: 'delegate_unhandled' must be a boolean")
+            })
         })
         .transpose()?;
     // 图层名/尺寸/位置在注册前解析：任一非法则整体失败，不产生半注册。
@@ -218,7 +219,7 @@ pub(crate) fn js_open_popup(
             "plugin-popup".to_string()
         } else {
             v.try_js_into::<String>(ctx)
-                .map_err(|_| crate::js_err("open_popup: 'layer' must be a string"))?
+                .map_err(|_| crate::js_err("open surface: 'layer' must be a string"))?
         }
     };
     // position: "center" → 居中浮层;"bottom" → 贴底浮层(预留 statusline);{row,col} → anchor 参照点;缺省 → anchor
@@ -228,14 +229,14 @@ pub(crate) fn js_open_popup(
             (None, false, false)
         } else if let Some(obj) = v.as_object() {
             let row = opt_u16(&obj.get(JsString::from("row"), ctx)?, ctx, "position.row")?
-                .ok_or_else(|| crate::js_err("open_popup: 'position.row' is required"))?;
+                .ok_or_else(|| crate::js_err("open surface: 'position.row' is required"))?;
             let col = opt_u16(&obj.get(JsString::from("col"), ctx)?, ctx, "position.col")?
-                .ok_or_else(|| crate::js_err("open_popup: 'position.col' is required"))?;
+                .ok_or_else(|| crate::js_err("open surface: 'position.col' is required"))?;
             (Some((row, col)), false, false)
         } else {
             let s: String = v.try_js_into(ctx).map_err(|_| {
                 crate::js_err(
-                    "open_popup: 'position' must be an object with row/col or \"center\"/\"bottom\""
+                    "open surface: 'position' must be an object with row/col or \"center\"/\"bottom\""
                 )
             })?;
             match s.as_str() {
@@ -243,7 +244,7 @@ pub(crate) fn js_open_popup(
                 "bottom" => (None, false, true),
                 _ => {
                     return Err(crate::js_err(
-                        "open_popup: 'position' must be an object with row/col or \"center\"/\"bottom\"",
+                        "open surface: 'position' must be an object with row/col or \"center\"/\"bottom\"",
                     ));
                 }
             }
@@ -257,12 +258,12 @@ pub(crate) fn js_open_popup(
         (Some(Dim::Pct(w)), Some(Dim::Pct(h))) if center || bottom => (None, None, Some((w, h))),
         (Some(Dim::Pct(_)), _) | (_, Some(Dim::Pct(_))) if !(center || bottom) => {
             return Err(crate::js_err(
-                "open_popup: percentage sizes require position: \"center\" or \"bottom\"",
+                "open surface: percentage sizes require position: \"center\" or \"bottom\"",
             ));
         }
         (Some(Dim::Pct(_)), _) | (_, Some(Dim::Pct(_))) => {
             return Err(crate::js_err(
-                "open_popup: percentage width/height must be given as a pair",
+                "open surface: percentage width/height must be given as a pair",
             ));
         }
         (Some(Dim::Px(w)), Some(Dim::Px(h))) => (Some(w), Some(h), None),
@@ -333,7 +334,7 @@ pub(crate) fn js_open_popup(
 
 /// 登记一个**核心弹窗**（`helix.dialog.*`）并入队 `OpenPopup`。
 ///
-/// 与 JS 的 `open_popup` 共用同一套弹层机制（layer/几何/关闭），区别只有两点：
+/// 与 JS 表面共用同一套弹层机制（layer/几何/关闭），区别只有两点：
 /// render 不吃 JS（`NativeDialog` 直接给组件树）、Esc/Enter 由核心判。
 pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dialog::NativeDialog) {
     // 弹层名由调用方给（同层会互相替换：主窗与叠在它上面的菜单要分属两层）
@@ -345,7 +346,7 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
     let height = dlg.height;
     // 注册期绑定属主：`on_submit`/`on_ok`/`on_pick`/`on_key` 由**核心**在按键路径里调，
     // 那时执行期属主是 None ⇒ 受保护 API（fs/process）会 fail-closed。与
-    // `js_open_popup` / `js_open_panel` 同一条约定（回调经 `with_popup_owner` 切回来）。
+    // `js_open_surface_popup` / `js_open_surface_panel` 同一条约定（回调经 `with_popup_owner` 切回来）。
     crate::permissions::bind_callback(
         crate::host::host_state(ctx),
         crate::permissions::CbKey::popup(id),
@@ -475,9 +476,9 @@ pub(crate) fn js_set_component_render(
 /// open_panel 允许的 side 白名单
 const PANEL_SIDES: [&str; 3] = ["right", "left", "bottom"];
 
-/// 侧边面板：校验 side 白名单 / size / render 后注册回调（onKey 可选，同 open_popup），
+/// 侧边面板：校验 side 白名单 / size / render 后注册回调（onKey 可选，同 popup surface），
 /// 入队 OpenPanel。id 与弹窗共用 NEXT_POPUP_ID 空间，面板渲染复用 render_popup 同一注册表。
-pub(crate) fn js_open_panel(
+pub(crate) fn js_open_surface_panel(
     _this: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
@@ -2737,21 +2738,25 @@ pub(crate) fn js_register_template(
         .map_err(|_| crate::js_err("__helix_template: kind must be a string"))?;
     let rest = args.get(1..).unwrap_or(&[]);
     match kind.as_str() {
-        "prompt" => {
-            crate::prompt_render::js_set_prompt_render(&JsValue::undefined(), rest, context)
-        }
-        "picker" => {
-            crate::picker_render::js_set_picker_render(&JsValue::undefined(), rest, context)
-        }
-        "statusline" => js_set_statusline(&JsValue::undefined(), rest, context),
-        "keymapHint" => js_set_keymap_hint(&JsValue::undefined(), rest, context),
+        "prompt" => crate::prompt_template::js_register_prompt_template(
+            &JsValue::undefined(),
+            rest,
+            context,
+        ),
+        "picker" => crate::picker_template::js_register_picker_template(
+            &JsValue::undefined(),
+            rest,
+            context,
+        ),
+        "statusline" => js_register_statusline_template(&JsValue::undefined(), rest, context),
+        "keymapHint" => js_register_keymap_hint_template(&JsValue::undefined(), rest, context),
         other => Err(crate::js_err(format!(
             "__helix_template: unknown template kind '{other}'"
         ))),
     }
 }
 
-pub(crate) fn js_set_statusline(
+pub(crate) fn js_register_statusline_template(
     _this: &JsValue,
     args: &[JsValue],
     context: &mut Context,
@@ -2785,7 +2790,7 @@ pub(crate) fn js_set_statusline(
                     }
                 }
                 if ok {
-                    crate::state::set_statusline_zones(crate::host::host_state(context), zones);
+                    crate::state::store_statusline_zones(crate::host::host_state(context), zones);
                 }
             }
         }
@@ -2794,7 +2799,7 @@ pub(crate) fn js_set_statusline(
         let st = crate::host::host_state(context);
         with_statusline_hook(st, |h| *h = None);
         *st.statusline_cache.borrow_mut() = None;
-        crate::state::set_statusline_replace(st, false);
+        crate::state::store_statusline_replace(st, false);
     } else if arg.as_callable().is_some() {
         // 注册期绑定属主(状态栏钩子在每帧路径上跑,属主必须是注册它的插件)
         crate::permissions::bind_callback(
@@ -2804,7 +2809,7 @@ pub(crate) fn js_set_statusline(
         let st = crate::host::host_state(context);
         with_statusline_hook(st, |h| *h = Some(arg));
         *st.statusline_cache.borrow_mut() = None;
-        crate::state::set_statusline_replace(st, replace);
+        crate::state::store_statusline_replace(st, replace);
     } else {
         return Err(crate::js_err(
             "statusline template: expected a function or null",
@@ -2828,7 +2833,7 @@ fn statusline_segment_name_ok(name: &str) -> bool {
 
 /// `helix.register_statusline_segment(name, fn|null)`
 ///
-/// 存在的理由：`statusline` 插件的段是**闭集**(它自己的 `SEGMENTS` 常量)，而 `set_statusline`
+/// 存在的理由：`statusline` 插件的段是**闭集**(它自己的 `SEGMENTS` 常量)，而 `statusline template`
 /// 的追加模式会被 `replace: true` 短路 ⇒ 别的插件没法往状态栏加段。这道口子把"段表"拆成两半：
 /// 内置段在渲染方(插件)里，外部段注册到这里，渲染方按段名取。
 ///
@@ -2856,7 +2861,7 @@ pub(crate) fn js_register_statusline_segment(
         crate::state::with_statusline_segments(st, |m| m.remove(&name));
         crate::permissions::forget_callback(crate::host::host_state(context), &key);
     } else if f.as_callable().is_some() {
-        // 注册期绑定属主:段函数在**每帧**路径上跑,卸载时按属主回收(同 `set_statusline`)
+        // 注册期绑定属主:段函数在**每帧**路径上跑,卸载时按属主回收(同 `statusline template`)
         crate::permissions::bind_callback(crate::host::host_state(context), key);
         crate::state::with_statusline_segments(st, |m| {
             m.insert(name, f);
@@ -2919,7 +2924,7 @@ pub(crate) fn js_statusline_segment(
 /// keymap 前缀提示注册（模板桥 `keymapHint`；null 清除）。
 /// 回调 fn(ctx) → 多行文本(显示提示)| null(不显示);ctx = {title, entries:[{keys, doc}]}。
 /// 未注册回调 → Rust 内置 Info 兜底。
-pub(crate) fn js_set_keymap_hint(
+pub(crate) fn js_register_keymap_hint_template(
     _this: &JsValue,
     args: &[JsValue],
     context: &mut Context,
@@ -2937,7 +2942,7 @@ pub(crate) fn js_set_keymap_hint(
     Ok(JsValue::undefined())
 }
 
-/// `set_keymap_hint` 回调的返回。
+/// `keymap hint template` 回调的返回。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeymapHint {
     /// 画一个 Info 框(文本 + 位置字符串)
@@ -2947,7 +2952,7 @@ pub enum KeymapHint {
     Hide,
 }
 
-/// 一条传给 `set_keymap_hint` 的前缀条目。
+/// 一条传给 `keymap hint template` 的前缀条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeymapHintEntry {
     pub keys: String,
@@ -3808,7 +3813,7 @@ mod tests {
     /// v2 弹窗:position:"center" + width/height "NN%" + layer → OpenPopup{center:true,
     /// size_pct:Some((w,h)), layer} 且 px width/height/position 均为 None
     #[test]
-    fn open_popup_v2_center_pct_layer() {
+    fn popup_surface_v2_center_pct_layer() {
         let _guard = crate::tests::TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -3850,7 +3855,7 @@ mod tests {
 
     /// `delegate_unhandled`：which-key 的居中分页浮层需要“未消费键透传”。
     #[test]
-    fn open_popup_delegate_unhandled_flag() {
+    fn popup_surface_delegate_unhandled_flag() {
         let _guard = crate::tests::TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -3874,7 +3879,7 @@ mod tests {
 
     /// v2 校验失败路径:任一非法 → 整体报错且不产生任何 UI 请求(无半注册)
     #[test]
-    fn open_popup_v2_validation_failures() {
+    fn popup_surface_v2_validation_failures() {
         let _guard = crate::tests::TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -3936,7 +3941,7 @@ mod tests {
     /// 兼容:旧调用(px + {row,col},无 layer) → 缺省 layer="plugin-popup"、center:false、
     /// size_pct:None,width/height/position 原值透传(行为与 v1 完全一致)
     #[test]
-    fn open_popup_v2_legacy_call_unchanged() {
+    fn popup_surface_legacy_call_unchanged() {
         let _guard = crate::tests::TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());

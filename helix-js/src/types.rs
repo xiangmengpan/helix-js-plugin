@@ -86,7 +86,7 @@ pub struct OpenPopupReq {
     pub height: Option<u16>,
     /// anchor 模式:参照点 (row, col);center 模式忽略(恒 None)
     pub position: Option<(u16, u16)>,
-    /// 图层名:同层 open_popup 替换、不同层并存(JS 缺省 "plugin-popup" 保兼容)
+    /// 图层名:同层 surface 替换、不同层并存(JS 缺省 "plugin-popup" 保兼容)
     pub layer: String,
     /// 居中浮层(position:"center")
     pub center: bool,

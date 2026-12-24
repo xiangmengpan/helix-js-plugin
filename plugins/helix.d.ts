@@ -229,7 +229,7 @@ interface BufferSelectionPosition {
   col: number;
 }
 
-/** which-key / set_keymap_hint 的前缀条目。 */
+/** which-key / keymapHint 模板 的前缀条目。 */
 interface KeymapHintEntry {
   keys: string;
   doc: string;
@@ -245,7 +245,7 @@ interface KeymapHintCtx {
   entries: KeymapHintEntry[];
 }
 
-/** `set_prompt_render` 回调收到的一条补全候选。 */
+/** `prompt 模板` 回调收到的一条补全候选。 */
 interface PromptCompletion {
   text: string;
   /** 主题 scope（如 `ui.text.directory`）；null = `ui.text`。 */
@@ -254,8 +254,8 @@ interface PromptCompletion {
   doc: string | null;
 }
 
-/** `set_prompt_render` 回调收到的命令行状态快照。 */
-interface PromptRenderCtx {
+/** `prompt 模板` 回调收到的命令行状态快照。 */
+interface PromptTemplateCtx {
   width: number;
   height: number;
   /** 提示前缀：`:` / `/` … */
@@ -272,8 +272,8 @@ interface PromptRenderCtx {
   selected: number | null;
 }
 
-/** `set_picker_render` 回调收到的 picker 状态快照。 */
-interface PickerRenderCtx {
+/** `picker 模板` 回调收到的 picker 状态快照。 */
+interface PickerTemplateCtx {
   width: number;
   height: number;
   title: string;
@@ -715,7 +715,7 @@ interface DapNamespace {
   request(name: string, args?: Record<string, unknown>, id?: number): Promise<unknown>;
 }
 
-/** `set_statusline` 的入参（与 `helix-js/src/types.rs::StatuslineCtx` 一一对应） */
+/** `statusline 模板` 的入参（与 `helix-js/src/types.rs::StatuslineCtx` 一一对应） */
 interface StatuslineCtx {
   path: string | null;
   mode: string;
@@ -760,7 +760,7 @@ interface StatuslineCtx {
   theme_revision: number;
 }
 
-/** 状态栏的一段（`set_statusline` 返回数组 = 富文本，`replace: true` 时整体接管） */
+/** 状态栏的一段（`statusline 模板` 返回数组 = 富文本，`replace: true` 时整体接管） */
 interface StatuslinePart {
   text: string;
   /** 主题 scope 名（如 `"ui.statusline"` / `"error"`）；解析失败/省略 = 无样式 */
@@ -769,7 +769,7 @@ interface StatuslinePart {
   zone?: "left" | "center" | "right";
 }
 
-/** `set_statusline` 第二参：整体接管状态栏时的分区比例 */
+/** `statusline 模板` 第二参：整体接管状态栏时的分区比例 */
 interface StatuslineOptions {
   /** true = 整行由插件控制（默认组件不渲染）；false/省略 = 与内置状态栏共存 */
   replace?: boolean;

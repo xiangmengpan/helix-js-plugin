@@ -83,12 +83,12 @@ impl TemplateSlot {
 #[derive(Clone)]
 enum TemplateInput {
     Prompt {
-        state: helix_js::prompt_render::PromptRenderState,
+        state: helix_js::prompt_template::PromptTemplateState,
         width: u16,
         height: u16,
     },
     Picker {
-        state: helix_js::picker_render::PickerRenderState,
+        state: helix_js::picker_template::PickerTemplateState,
         width: u16,
         height: u16,
     },
@@ -135,8 +135,8 @@ fn template_timeout(slot: TemplateSlot) -> Duration {
 
 fn slot_has_inprocess(st: &helix_js::host::HostState, slot: TemplateSlot) -> bool {
     match slot {
-        TemplateSlot::Prompt => helix_js::prompt_render::has_prompt_render_in(st),
-        TemplateSlot::Picker => helix_js::picker_render::has_picker_render_in(st),
+        TemplateSlot::Prompt => helix_js::prompt_template::has_prompt_render_in(st),
+        TemplateSlot::Picker => helix_js::picker_template::has_picker_render_in(st),
         TemplateSlot::Statusline => helix_js::statusline_hook_registered_in(st),
         TemplateSlot::KeymapHint => helix_js::keymap_hint_registered_in(st),
     }
@@ -149,14 +149,14 @@ fn evaluate_inprocess(st: &helix_js::host::HostState, input: &TemplateInput) {
             width,
             height,
         } => {
-            helix_js::prompt_render::evaluate_prompt_render_in(st, state, *width, *height);
+            helix_js::prompt_template::evaluate_prompt_render_in(st, state, *width, *height);
         }
         TemplateInput::Picker {
             state,
             width,
             height,
         } => {
-            helix_js::picker_render::evaluate_picker_render_in(st, state, *width, *height);
+            helix_js::picker_template::evaluate_picker_render_in(st, state, *width, *height);
         }
         TemplateInput::Statusline { ctx } => {
             helix_js::evaluate_statusline_parts_in(st, ctx);
@@ -321,17 +321,17 @@ impl ProtocolPlugins {
     pub fn prompt_template(
         &mut self,
         st: Option<&helix_js::host::HostState>,
-        state: &helix_js::prompt_render::PromptRenderState,
+        state: &helix_js::prompt_template::PromptTemplateState,
         width: u16,
         height: u16,
     ) -> Option<helix_protocol::UiNode> {
         if let Some(st) = st {
-            if helix_js::prompt_render::has_prompt_render_in(st) {
+            if helix_js::prompt_template::has_prompt_render_in(st) {
                 let lookup =
-                    helix_js::prompt_render::cached_prompt_render_in(st, state, width, height);
+                    helix_js::prompt_template::cached_prompt_render_in(st, state, width, height);
                 if !lookup.fresh {
                     let signature =
-                        helix_js::prompt_render::signature(Some(st), state, width, height);
+                        helix_js::prompt_template::signature(Some(st), state, width, height);
                     self.queue_template(
                         TemplateSlot::Prompt,
                         signature,
@@ -345,7 +345,7 @@ impl ProtocolPlugins {
                 return lookup.value;
             }
         }
-        let signature = helix_js::prompt_render::signature(st, state, width, height);
+        let signature = helix_js::prompt_template::signature(st, state, width, height);
         let mut value = None;
         let mut all_fresh = true;
         let mut any_runtime = false;
@@ -380,17 +380,17 @@ impl ProtocolPlugins {
     pub fn picker_template(
         &mut self,
         st: Option<&helix_js::host::HostState>,
-        state: &helix_js::picker_render::PickerRenderState,
+        state: &helix_js::picker_template::PickerTemplateState,
         width: u16,
         height: u16,
     ) -> Option<helix_protocol::UiNode> {
         if let Some(st) = st {
-            if helix_js::picker_render::has_picker_render_in(st) {
+            if helix_js::picker_template::has_picker_render_in(st) {
                 let lookup =
-                    helix_js::picker_render::cached_picker_render_in(st, state, width, height);
+                    helix_js::picker_template::cached_picker_render_in(st, state, width, height);
                 if !lookup.fresh {
                     let signature =
-                        helix_js::picker_render::signature(Some(st), state, width, height);
+                        helix_js::picker_template::signature(Some(st), state, width, height);
                     self.queue_template(
                         TemplateSlot::Picker,
                         signature,
@@ -404,7 +404,7 @@ impl ProtocolPlugins {
                 return lookup.value;
             }
         }
-        let signature = helix_js::picker_render::signature(st, state, width, height);
+        let signature = helix_js::picker_template::signature(st, state, width, height);
         let mut value = None;
         let mut all_fresh = true;
         let mut any_runtime = false;
@@ -951,7 +951,7 @@ impl ProtocolPlugins {
     /// registered a prompt render hook.
     pub fn query_prompt_render(
         &mut self,
-        state: &helix_js::prompt_render::PromptRenderState,
+        state: &helix_js::prompt_template::PromptTemplateState,
         width: u16,
         height: u16,
         timeout: Duration,
@@ -993,7 +993,7 @@ impl ProtocolPlugins {
     /// Render one picker frame through the first protocol runtime with a hook.
     pub fn query_picker_render(
         &mut self,
-        state: &helix_js::picker_render::PickerRenderState,
+        state: &helix_js::picker_template::PickerTemplateState,
         width: u16,
         height: u16,
         timeout: Duration,

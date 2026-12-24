@@ -385,14 +385,14 @@ pub(crate) fn with_dap_promises<T>(
     f(&mut st.dap_promises.borrow_mut())
 }
 
-pub(crate) fn set_statusline_replace(st: &HostState, v: bool) {
+pub(crate) fn store_statusline_replace(st: &HostState, v: bool) {
     st.statusline_replace.set(v);
 }
 
 /// 访问外部状态栏段表：段名 → 渲染函数。
 ///
 /// 存在的理由：`statusline` 插件的段是**闭集**(它自己的 `SEGMENTS` 常量)，别的插件无法往
-/// 状态栏加段；而 `set_statusline` 的追加模式会被 `replace: true` 短路(核心全替换分支直接
+/// 状态栏加段；而 statusline 模板 的追加模式会被 `replace: true` 短路(核心全替换分支直接
 /// `return`)。这道口子让"渲染方"(statusline 插件)能按段名拿到"注册方"(外部插件)的函数。
 pub(crate) fn with_statusline_segments<T>(
     st: &HostState,
@@ -409,7 +409,7 @@ pub fn statusline_replaces(st: &HostState) -> bool {
 }
 
 /// 设置 replace 模式区域比例 [左, 中, 右]（0 允许：该区不分配宽度）
-pub(crate) fn set_statusline_zones(st: &HostState, zones: [u16; 3]) {
+pub(crate) fn store_statusline_zones(st: &HostState, zones: [u16; 3]) {
     *st.statusline_zones.borrow_mut() = zones;
 }
 

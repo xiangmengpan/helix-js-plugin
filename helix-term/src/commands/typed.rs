@@ -7810,7 +7810,7 @@ fn handle_legacy_ui_request(
     req: helix_js::UiRequest,
 ) -> anyhow::Result<()> {
     match req {
-        helix_js::UiRequest::OpenPopup(req) => popup::handle_open_popup(js.as_deref_mut(), req)?,
+        helix_js::UiRequest::OpenPopup(req) => popup::handle_popup_request(js.as_deref_mut(), req)?,
         helix_js::UiRequest::Quit => doc::handle_quit()?,
         // 热重载排到 job 队列 ⇒ 在**命令边界**跑，不与当前 JS 栈重入（`reload_plugins`
         // 会在 boa 上重跑全部脚本，同步跑必 panic）。`None` 走的是同一条自由函数

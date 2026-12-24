@@ -765,7 +765,7 @@ fn decorations_cleared_on_reload() {
 #[test]
 #[ignore = "手动跑(--ignored):会复制仓库 plugins/ 并做一次 reload,较慢;默认套件不跑"]
 fn reload_keeps_plugins_with_deps_and_hooks() {
-    // 模拟真实 init.js 场景:相对名 + deps 声明 + set_statusline + 命令 + 事件
+    // 模拟真实 init.js 场景:相对名 + deps 声明 + statusline 模板 + 命令 + 事件
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let dir = tempfile::tempdir().unwrap();

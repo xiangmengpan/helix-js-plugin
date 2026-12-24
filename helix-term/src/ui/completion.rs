@@ -209,7 +209,7 @@ impl menu::Item for CompletionItem {
 
 /// 把 JS 行渲染钩子的返回内容转成 menu 行。仅支持单行单列：所有 span 拼进第一个 Cell，
 /// 多 Cell/多行会破坏 Table 对齐（本批次不支持）。Tree / 空内容 → None（调用方回退原生两列）。
-/// style 字符串经当前主题查表（参照 set_statusline 的 style 解析）；scope 未知 → 默认样式。
+/// style 字符串经当前主题查表（参照 statusline 模板的 style 解析）；scope 未知 → 默认样式。
 fn content_to_row(content: helix_protocol::UiNode) -> Option<menu::Row<'static>> {
     fn push_spans(
         node: &helix_protocol::UiNode,

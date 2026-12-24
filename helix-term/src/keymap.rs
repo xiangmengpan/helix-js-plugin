@@ -60,7 +60,7 @@ impl KeyTrieNode {
         Info::new(self.name.clone(), &self.entries())
     }
 
-    /// 前缀提示:优先 JS `set_keymap_hint` 回调。
+    /// 前缀提示:优先 JS keymap hint 模板。
     ///
     /// `None` = **不画**（两种来源：JS 显式 `{hide: true}`；或当前模式没有键位条目）。
     /// 无回调/回调返回 null ⇒ 内置 Info（英文 doc 兜底）。
@@ -88,7 +88,7 @@ impl KeyTrieNode {
         }
     }
 
-    /// 键位条目：(键组合, 说明)——JS keymap 提示(set_keymap_hint)与内置 Info 共用数据
+    /// 键位条目：(键组合, 说明)——JS keymap 提示(keymap hint 模板)与内置 Info 共用数据
     pub fn entries(&self) -> Vec<(String, String)> {
         let mut body: Vec<(BTreeSet<KeyEvent>, &str)> = Vec::with_capacity(self.len());
         for (&key, trie) in self.iter() {

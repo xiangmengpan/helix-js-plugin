@@ -5,7 +5,7 @@
 
 use super::*;
 
-pub(crate) fn handle_open_popup(
+pub(crate) fn handle_popup_request(
     js: Option<&mut helix_js::host::JsHost>,
     OpenPopupReq {
         id,

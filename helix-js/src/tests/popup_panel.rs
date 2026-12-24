@@ -205,7 +205,7 @@ fn popup_exists_reports_live_layers() {
     let id = crate::host::with_state_or_init(|st| {
         crate::state::with_popups(st, |p| p.keys().copied().max())
     })
-    .expect("open_popup 应登记一层");
+    .expect("popup surface 应登记一层");
     assert!(crate::popup::popup_exists(id), "刚打开的层必须存在");
 
     // JS 侧读到的结论必须与 Rust 一致(用 throw 让不一致变成 Result::Err)
@@ -719,7 +719,7 @@ fn statusline_hook() {
     // 抛错 → None
     load_script(r#"definePlugin({ name: "test-statusline", templates: { statusline: () => { throw new Error("boom"); } } });"#).unwrap();
     crate::host::with_state_or_init(|st| assert_eq!(statusline_parts(st, &ctx), None));
-    // set_statusline(null) 清除
+    // statusline 模板 null 清除
     load_script(r#"definePlugin({ name: "test-statusline", templates: { statusline: null } });"#)
         .unwrap();
     crate::host::with_state_or_init(|st| assert_eq!(statusline_parts(st, &ctx), None));
@@ -1434,7 +1434,7 @@ fn component_render_supports_dirty_null_reuse() {
 fn picker_render_hook() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
-    assert!(!crate::picker_render::has_picker_render());
+    assert!(!crate::picker_template::has_picker_render());
 
     load_script(
         r#"
@@ -1444,9 +1444,9 @@ fn picker_render_hook() {
         "#,
     )
     .unwrap();
-    assert!(crate::picker_render::has_picker_render());
+    assert!(crate::picker_template::has_picker_render());
 
-    let state = crate::picker_render::PickerRenderState {
+    let state = crate::picker_template::PickerTemplateState {
         title: "files".into(),
         query: "conf".into(),
         prompt_cursor: 4,
@@ -1458,14 +1458,14 @@ fn picker_render_hook() {
         preview: true,
         rows: vec![vec!["config.md  docs/api/".into()]],
     };
-    let content = crate::picker_render::render_picker(&state, 80, 20).unwrap();
+    let content = crate::picker_template::render_picker(&state, 80, 20).unwrap();
     assert_eq!(
         node_text_content(&content.children[0]),
         "files 3/10 config.md  docs/api/"
     );
 
     load_script(r#"definePlugin({ name: "test-picker", templates: { picker: null } });"#).unwrap();
-    assert!(!crate::picker_render::has_picker_render());
+    assert!(!crate::picker_template::has_picker_render());
 }
 
 /// 整块命令行渲染器：注册/调用/清空；状态原样喂给 JS。
@@ -1473,7 +1473,7 @@ fn picker_render_hook() {
 fn prompt_render_hook() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
-    assert!(!crate::prompt_render::has_prompt_render());
+    assert!(!crate::prompt_template::has_prompt_render());
 
     load_script(
         r#"
@@ -1485,15 +1485,15 @@ fn prompt_render_hook() {
         "#,
     )
     .unwrap();
-    assert!(crate::prompt_render::has_prompt_render());
+    assert!(crate::prompt_template::has_prompt_render());
 
-    let state = crate::prompt_render::PromptRenderState {
+    let state = crate::prompt_template::PromptTemplateState {
         prefix: ":".into(),
         line: "sp".into(),
         cursor: 2,
         suggestion: None,
         doc: Some("typed".into()),
-        completions: vec![crate::prompt_render::PromptCompletion {
+        completions: vec![crate::prompt_template::PromptCompletion {
             text: "split".into(),
             style: None,
             doc: Some("horizontal".into()),
@@ -1502,17 +1502,17 @@ fn prompt_render_hook() {
         width: 80,
         height: 20,
     };
-    let content = crate::prompt_render::render_prompt(&state, 80, 20).unwrap();
+    let content = crate::prompt_template::render_prompt(&state, 80, 20).unwrap();
     assert_eq!(
         node_text_content(&content.children[0]),
         ":sp 2 split:horizontal sel=0"
     );
 
     load_script(r#"definePlugin({ name: "test-prompt", templates: { prompt: null } });"#).unwrap();
-    assert!(!crate::prompt_render::has_prompt_render());
+    assert!(!crate::prompt_template::has_prompt_render());
 }
 
-/// keymap 前缀提示:set_keymap_hint 回调 → keymap_hint 调用;null/无注册 → None
+/// keymap 前缀提示:keymap hint 模板回调 → keymap_hint 调用;null/无注册 → None
 #[test]
 fn keymap_hint_hook() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1708,7 +1708,7 @@ fn decorations_cleared_on_script_load() {
 }
 
 #[test]
-fn open_popup_accepts_bottom_position() {
+fn popup_surface_accepts_bottom_position() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let _ = take_ui_requests();

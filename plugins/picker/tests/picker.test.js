@@ -40,7 +40,7 @@ global.definePlugin = createDefinePlugin({
     documentSymbols: () => Promise.resolve([]),
     setCursor: (r, c) => h.set_cursor && h.set_cursor(r, c),
     commandArgs: () => (h.command_args ? h.command_args() : []),
-    onTemplate: (kind, view) => { if (kind === "picker" && h.set_picker_render) h.set_picker_render(view); },
+    onTemplate: () => {},
     draw: {
       rect: (...a) => h.draw.rect(...a),
       fill: (...a) => h.draw.fill(...a),

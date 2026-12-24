@@ -700,7 +700,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     /// 本帧是否走全局整块 JS picker 渲染器。
     fn use_full_picker_renderer(&self, st: Option<&helix_js::host::HostState>) -> bool {
         !self.has_instance_js_renderer(st)
-            && st.is_some_and(helix_js::picker_render::has_picker_render_in)
+            && st.is_some_and(helix_js::picker_template::has_picker_render_in)
     }
 
     pub fn truncate_start(mut self, truncate_start: bool) -> Self {
@@ -1176,7 +1176,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 rows.push(cells);
             }
             let prompt_cursor = self.prompt.line()[..self.prompt.position()].width() as u16;
-            let state = helix_js::picker_render::PickerRenderState {
+            let state = helix_js::picker_template::PickerTemplateState {
                 title: self.title.clone().unwrap_or_default(),
                 query: self.prompt.line().clone(),
                 prompt_cursor,
@@ -1189,12 +1189,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 rows,
             };
             crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
-                plugins.picker_template(
-                    host_state.as_deref(),
-                    &state,
-                    area.width,
-                    area.height,
-                )
+                plugins.picker_template(host_state.as_deref(), &state, area.width, area.height)
             })
         } else {
             None
@@ -1208,7 +1203,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             });
             let background = cx.editor.theme.get("ui.background");
             surface.clear_with(area, background);
-            let lines = crate::ui::comp_layout::render(content, (area.width, area.height));
+            let lines = crate::ui::comp_layout::layout(&content, (area.width, area.height));
             let mut dr = crate::ui::comp_layout::DiffRenderer;
             dr.render(&lines, area, surface, &cx.editor.theme);
             return;

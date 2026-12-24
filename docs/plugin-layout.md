@@ -81,7 +81,7 @@ helix.load("which-key");
 {
   "name": "filetree",
   "version": "1.0.0",
-  "schema_version": 2,
+  "schema_version": 3,
   "main": "src/main.js",
   "runtime": "inprocess",
   "permissions": { "process": false, "fs_read": true, "fs_write": false }
@@ -103,13 +103,13 @@ helix.load("which-key");
 - 有 `plugin.json` 时它是入口的**唯一来源**，不会拿内置的 `plugin.js` 顶上（目录级覆盖）；
 - 显式 `helix.load("filetree/plugin.js")` / 绝对路径不受 `main` 影响。
 
-`plugin.json` 现在要求 `schema_version: 2`（v1 拒绝并提示迁移），正式字段包括
+`plugin.json` 现在要求 `schema_version: 3`（v1/v2 拒绝并提示迁移），正式字段包括
 `name` / `version` / `schema_version` / `min_editor` / `main` / `runtime` / `deps` /
 `permissions` / `activationEvents` / `contributes`，以及库插件的 `"library": true`。
 内置插件经协议运行时（`inprocess` 传输）加载，第三方缺省 `process`；库插件的同步 `exports`
 在调用方 Realm 加载。`activationEvents` 驱动命令级懒加载（见下），
-`contributes.commands/events/keymaps` 为声明面；旧 `helix.*` 注册 API 与 v2 SDK 替换表见
-[`plugin-migration-v2.md`](plugin-migration-v2.md)。
+`contributes.commands/events/keymaps` 为声明面；旧 `helix.*` 注册/UI API 与 v2→v3 替换表见
+[`plugin-migration-v3.md`](plugin-migration-v3.md)（v2 历史见 [`plugin-migration-v2.md`](plugin-migration-v2.md)）。
 
 #### 命令/事件级懒加载（已实现）
 
@@ -130,7 +130,7 @@ helix.load("<name>")  →  只注册命令桩 / 事件激活项（不 eval plugi
 - 内置命令驱动插件 `arsenal` / `plugin-manager` / `tutor` 用 `onCommand:`；
   `statusline` / `dashboard` / `picker` / `filetree` / `which-key` / `commandline`
   因启动期钩子或全局注册保持 `onStartup`；其中 `picker` / `commandline` / `statusline` /
-  `which-key` 默认由内置 `init.js` 加载并通过各自 override 钩子提供统一外观（核心默认渲染保留为回退）
+  `which-key` 默认由内置 `init.js` 加载并通过各自声明式模板提供统一外观（核心默认渲染保留为回退）
 - 被别的插件 `deps` 引用时 ⇒ 立即加载（依赖必须是真求值，不能只给桩）
 - `contributes.keymaps` 在插件未加载时就绑到命令桩；插件代码自己绑了同一个键 ⇒ 以代码为准
 - manifest 声明 `onCommand:X` 时必须同时有 `contributes.commands` 的 X；
@@ -195,7 +195,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
   "main": "src/main.js",
   "runtime": "inprocess",
   "deps": ["other-plugin"],
-  "schema_version": 2,
+  "schema_version": 3,
   "min_editor": "0.1.0",
   "permissions": { "process": false, "fs_read": true, "fs_write": true },
   "activationEvents": ["onCommand:demo"],

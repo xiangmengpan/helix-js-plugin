@@ -1,7 +1,7 @@
 // statusline node 级测试 —— 配置面(段名/位置/模式块)的纯 JS 行为。
 // 运行:node --test plugins/statusline/tests/statusline.test.js
 // 原理:插件不是 CommonJS 模块(顶层直接跑),所以在 require 之前注入最小 `global.helix` 桩,
-//      从 `set_statusline(fn, opts)` 捕获 render 与 zones,再拿自造 ctx 直接调它。
+//      从 `definePlugin({ templates: { statusline } })` 拿到模板,再拿自造 ctx 直接调它。
 'use strict';
 
 const { test } = require('node:test');

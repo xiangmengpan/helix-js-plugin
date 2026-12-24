@@ -126,7 +126,7 @@
 
 ### 弹窗 / 组件树 / 面板 / 界面定制
 
-`definePlugin({ surfaces })` / `plugin.openSurface`(模态弹窗与布局面板)、`helix.el` 组件树(text/row/col/scroll/button/input,焦点系统 + 引擎权威 input)、`plugin.openSurface`(布局叶子)/`close_panel`/`move_panel`;`definePlugin({ templates })` / `plugin.setTemplate`(核心界面的 `prompt`/`picker`/`statusline`/`keymapHint` 声明式外观模板，paint 阶段只读缓存结果)、`set_buffer_icon`、`set_completion_icon`(kind 列图标)、`set_completion_render`(候选行 JS 渲染,回退原生两列)、`set_diagnostic_icons`、`set_component_render`(组件外观)、`get_component_state`。
+`definePlugin({ surfaces })` / `plugin.openSurface`(模态弹窗与布局面板；表面在状态/动作/视口变化时求值一次并推送带 revision 的 keyed `UiNode` 树，paint 只读宿主缓存帧)、`helix.el` 组件树(text/row/col/box/scroll/button/input,焦点系统 + 引擎权威 input)、`close_panel`/`move_panel`;`definePlugin({ templates })` / `plugin.setTemplate`(核心界面的 `prompt`/`picker`/`statusline`/`keymapHint` 声明式外观模板，paint 阶段只读缓存结果)、`set_buffer_icon`、`set_completion_icon`(kind 列图标)、`set_completion_render`(候选行 JS 渲染,回退原生两列)、`set_diagnostic_icons`、`set_component_render`(组件外观)、`get_component_state`。
 
 - 优点:声明式树 + 焦点;input 引擎权威;渲染脏格 diff;补全/组件外观全可定制且回退安全。
 - 局限:scroll O(内容);flex/换行后的命中是近似值;面板节点焦点需显式开启;completion 行钩子每帧每行(勿跑重逻辑)。
@@ -236,7 +236,7 @@ if (hit && hit.command) { helix.run_command(hit.command); return "handled"; }
   （大写，如 `FILETREE`）⇒ 状态栏 `layers` 段自动显示"键现在归谁"。
 * **Esc 兜底（B 阶段）**：`esc: "blur"` ⇒ 插件层没消费 Esc 时，核心把焦点挪回编辑器、**面板保留**
   （叶子式面板才有效；弹层是模态的，"Esc 关闭"请照旧在 `onKey` 里返回 `"close"`）。
-* **弹层不再吞掉一切（B 阶段）**：给 `open_popup`/`open_panel` 传 `scope`，再在作用域里声明
+* **弹层不再吞掉一切（B 阶段）**：给弹窗/面板 surface 传 `scope`，再在作用域里声明
   `passthrough: [":", "C-w"]` ⇒ 这些**全局前缀**在弹层里照常可用（核心在调 `onKey` **之前**放行）；
   `swallow: "unmapped"` ⇒ JS 没给明确答复（`undefined`）时交回编辑器。
   `unmapped: "consume"` ⇒ JS 返回 `"ignore"` 时由面板**吞掉**，不落给编辑器；
@@ -707,7 +707,7 @@ if (!rejected) throw new Error("native override should be rejected");
 - `list` / `lookup` / `layers`：**核心 keymap**，也就是 `:keys` / `:keys-buffer` 看到的那张表，
   包含默认键位、用户 `init.js` 的 `setup.keys.*` 覆盖（legacy `[keys.*]`）和插件 `helix.map` 绑定。
 - `scope` / `resolve` / `hints` / `scope_entries` / `unregister` / `active_scope`：
-  **面板/弹窗的插件作用域键位**，只服务 `open_panel` / `open_popup` 的单键声明。
+  **面板/弹窗的插件作用域键位**，只服务面板/弹窗 surface 的单键声明。
 
 两套机制不要混用。想查“`g` 前缀下有什么”“`x` 现在绑了什么”用前者；想声明
 一个面板自己的单键动作表用后者。
@@ -1692,7 +1692,7 @@ helix.on("layout-change", (kind, doc) => {
 
 ##### `plugin.openPopup({ render, onKey?, onClose?, width?, height?, position?, layer? })`
 
-JS 渲染的覆盖层弹窗(模态层;同 `layer` 重复 `open_popup` 替换同层,不同 layer 叠层并存)。返回弹窗 id。
+JS 渲染的覆盖层弹窗(模态层;同 `layer` 重复打开替换同层,不同 layer 叠层并存)。返回弹窗 id。
 
 ```js
 plugin.openPopup({
@@ -1798,7 +1798,7 @@ helix.el("button", "run", { id: "btn1", onPress: () => helix.echo("pressed"), st
 const id = plugin.openSurface({
   side: "right", size: 30,
   render: (focus) => [ "面板内容" ],
-  onKey: (key, doc) => { /* 同 open_popup 语义 */ },
+  onKey: (key, doc) => { /* 同 popup surface 语义 */ },
   onClose: () => { /* 面板关闭时 */ },
 });
 ```

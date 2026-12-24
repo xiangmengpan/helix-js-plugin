@@ -3601,7 +3601,7 @@ fn orphan_hooks(st: &HostState) -> usize {
             .is_none()
     {
         crate::state::with_statusline_hook(st, |h| *h = None);
-        crate::state::set_statusline_replace(st, false);
+        crate::state::store_statusline_replace(st, false);
         removed += 1;
     }
     if crate::state::with_buffer_icon_hook(st, |h| h.is_some())
@@ -3888,7 +3888,7 @@ fn reclaim_owned_callbacks(
             }
             crate::permissions::CB_HOOK_STATUSLINE => {
                 crate::state::with_statusline_hook(st, |h| *h = None);
-                crate::state::set_statusline_replace(st, false);
+                crate::state::store_statusline_replace(st, false);
                 report.hooks += 1;
             }
             crate::permissions::CB_HOOK_BUFFER_ICON => {

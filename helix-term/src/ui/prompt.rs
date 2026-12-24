@@ -149,7 +149,7 @@ impl Prompt {
         &self.line
     }
 
-    /// 允许 JS 整块渲染命令行（`:set_prompt_render` 注册时生效）。
+    /// 允许 JS 整块渲染命令行（prompt 模板注册时生效）。
     pub fn with_plugin_render(mut self, on: bool) -> Self {
         self.plugin_render = on;
         self
@@ -625,7 +625,7 @@ impl Prompt {
         let main_state = cx.session_state();
         let main_has = main_state
             .as_deref()
-            .is_some_and(helix_js::prompt_render::has_prompt_render_in);
+            .is_some_and(helix_js::prompt_template::has_prompt_render_in);
         let protocol_has = crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
             plugins.has_prompt_render()
         });
@@ -648,8 +648,8 @@ impl Prompt {
         &mut self,
         area: Rect,
         cx: &mut Context,
-    ) -> helix_js::prompt_render::PromptRenderState {
-        use helix_js::prompt_render::{PromptCompletion, PromptRenderState};
+    ) -> helix_js::prompt_template::PromptTemplateState {
+        use helix_js::prompt_template::{PromptCompletion, PromptTemplateState};
 
         let theme = &cx.editor.theme;
         // 只映射主题**显式定义**的 scope：未定义的 scope 会回退成默认 Style，
@@ -685,7 +685,7 @@ impl Prompt {
             None
         };
 
-        PromptRenderState {
+        PromptTemplateState {
             prefix: self.prompt.to_string(),
             line: self.line.clone(),
             cursor: self.line[..self.cursor].width() as u16,

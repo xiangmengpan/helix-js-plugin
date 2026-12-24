@@ -305,8 +305,8 @@ impl PluginWorker {
                 "keymap_scopes": self.keymap_scopes_json(),
                 "statusline": self.statusline_registered(),
                 "keymap_hint": self.keymap_hint_registered(),
-                "prompt_render": helix_js::prompt_render::has_prompt_render_in(self.host.state()),
-                "picker_render": helix_js::picker_render::has_picker_render_in(self.host.state()),
+                "prompt_render": helix_js::prompt_template::has_prompt_render_in(self.host.state()),
+                "picker_render": helix_js::picker_template::has_picker_render_in(self.host.state()),
             }),
         )
     }
@@ -889,7 +889,7 @@ impl PluginWorker {
             .map(|entries| {
                 entries
                     .iter()
-                    .map(|entry| helix_js::prompt_render::PromptCompletion {
+                    .map(|entry| helix_js::prompt_template::PromptCompletion {
                         text: entry
                             .get("text")
                             .and_then(Value::as_str)
@@ -908,7 +908,7 @@ impl PluginWorker {
             .get("selected")
             .and_then(Value::as_u64)
             .map(|n| n as usize);
-        let prompt_state = helix_js::prompt_render::PromptRenderState {
+        let prompt_state = helix_js::prompt_template::PromptTemplateState {
             prefix: text("prefix").unwrap_or_default(),
             line: text("line").unwrap_or_default(),
             cursor: state.get("cursor").and_then(Value::as_u64).unwrap_or(0) as u16,
@@ -919,7 +919,7 @@ impl PluginWorker {
             width,
             height,
         };
-        let content = helix_js::prompt_render::render_prompt_in(
+        let content = helix_js::prompt_template::render_prompt_in(
             self.host.state(),
             &prompt_state,
             width,
@@ -940,7 +940,7 @@ impl PluginWorker {
         let height = state.get("height").and_then(Value::as_u64).unwrap_or(24) as u16;
         let text = |key: &str| state.get(key).and_then(Value::as_str).map(str::to_string);
         let count = |key: &str| state.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
-        let picker_state = helix_js::picker_render::PickerRenderState {
+        let picker_state = helix_js::picker_template::PickerTemplateState {
             title: text("title").unwrap_or_default(),
             query: text("query").unwrap_or_default(),
             prompt_cursor: count("prompt_cursor") as u16,
@@ -976,7 +976,7 @@ impl PluginWorker {
                 })
                 .unwrap_or_default(),
         };
-        let content = helix_js::picker_render::render_picker_in(
+        let content = helix_js::picker_template::render_picker_in(
             self.host.state(),
             &picker_state,
             width,

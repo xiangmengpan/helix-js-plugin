@@ -1,10 +1,10 @@
 //! 整块 picker 渲染模板（`picker`）。
 //!
-//! 与 which-key 的 `set_keymap_hint` 同一思路：**核心算状态，插件画界面**。
+//! 与 which-key 的 `keymap hint 模板` 同一思路：**核心算状态，插件画界面**。
 //! 区别只是 picker 的 payload 更大（标题/查询/可见行/选中/滚动偏移）。
 //!
 //! 引擎仍留在核心（nucleo 匹配、分页、预览、模态键、列过滤）；插件只负责把
-//! `PickerRenderState` 画成圆角浮层。插件未加载/抛错/返回空 ⇒ 调用方回退 Rust
+//! `PickerTemplateState` 画成圆角浮层。插件未加载/抛错/返回空 ⇒ 调用方回退 Rust
 //! 原生渲染。
 
 use boa_engine::object::builtins::JsArray;
@@ -14,7 +14,7 @@ use boa_engine::{Context, JsString, JsValue};
 
 /// 一帧 picker 的状态。只含**事实**，不含主题/渲染策略。
 #[derive(Debug, Clone, Default)]
-pub struct PickerRenderState {
+pub struct PickerTemplateState {
     /// picker 名称（`files` / `buffers` / `diagnostics` …）
     pub title: String,
     /// 当前查询原文
@@ -42,7 +42,7 @@ pub struct PickerRenderState {
 /// - `null` / `undefined` ⇒ 清空
 /// - 非函数 ⇒ 报错（与 `set_component_render` 一致）
 /// - 注册时绑定当前插件属主，`:plugin-unload` 自动清空
-pub(crate) fn js_set_picker_render(
+pub(crate) fn js_register_picker_template(
     _this: &JsValue,
     args: &[JsValue],
     context: &mut Context,
@@ -51,7 +51,7 @@ pub(crate) fn js_set_picker_render(
     let clear = arg.is_null_or_undefined();
     if !clear && arg.as_callable().is_none() {
         return Err(crate::js_err(
-            "set_picker_render: render must be a function or null",
+            "picker 模板: render must be a function or null",
         ));
     }
     if !clear {
@@ -78,7 +78,7 @@ pub fn has_picker_render() -> bool {
 }
 
 /// 显式宿主：调插件渲染器；无 hook / 返回空 / 抛错 ⇒ `None`（调用方回退 Rust）。
-fn picker_context_signature(state: &PickerRenderState, width: u16, height: u16) -> u64 {
+fn picker_context_signature(state: &PickerTemplateState, width: u16, height: u16) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     width.hash(&mut h);
@@ -105,7 +105,7 @@ fn picker_context_signature(state: &PickerRenderState, width: u16, height: u16) 
 /// when a host state is available.
 pub fn signature(
     st: Option<&crate::host::HostState>,
-    state: &PickerRenderState,
+    state: &PickerTemplateState,
     width: u16,
     height: u16,
 ) -> u64 {
@@ -120,7 +120,7 @@ pub fn signature(
 /// Read the cached picker template result without executing JS.
 pub fn cached_picker_render_in(
     st: &crate::host::HostState,
-    state: &PickerRenderState,
+    state: &PickerTemplateState,
     width: u16,
     height: u16,
 ) -> crate::types::TemplateLookup<helix_protocol::UiNode> {
@@ -147,7 +147,7 @@ pub fn cached_picker_render_in(
 /// the cache.
 pub fn evaluate_picker_render_in(
     st: &crate::host::HostState,
-    state: &PickerRenderState,
+    state: &PickerTemplateState,
     width: u16,
     height: u16,
 ) -> Option<helix_protocol::UiNode> {
@@ -167,7 +167,7 @@ pub fn evaluate_picker_render_in(
 
 pub fn render_picker_in(
     st: &crate::host::HostState,
-    state: &PickerRenderState,
+    state: &PickerTemplateState,
     width: u16,
     height: u16,
 ) -> Option<helix_protocol::UiNode> {
@@ -176,7 +176,7 @@ pub fn render_picker_in(
 
 fn render_picker_uncached(
     st: &crate::host::HostState,
-    state: &PickerRenderState,
+    state: &PickerTemplateState,
     width: u16,
     height: u16,
 ) -> Option<helix_protocol::UiNode> {
@@ -292,7 +292,7 @@ fn render_picker_uncached(
 /// 旧隐式入口（测试用）。
 #[cfg(test)]
 pub fn render_picker(
-    state: &PickerRenderState,
+    state: &PickerTemplateState,
     width: u16,
     height: u16,
 ) -> Option<helix_protocol::UiNode> {

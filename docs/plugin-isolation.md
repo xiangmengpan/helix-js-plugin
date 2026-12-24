@@ -68,36 +68,51 @@ helix 主进程
 - 可选优化：同一作者的多个插件共用一个 host（需要信任分组，先不做）。
 - 主进程维护 `plugin_id → child` 表；`:plugin-unload` 发送 `deactivate` 后 kill。
 
-## 5. 消息协议（草案）
+## 5. 消息协议（契约 v3 已落地）
 
-所有消息是 JSON，带 `{ "id", "method", "params" }` / `{ "id", "result" | "error" }`。
+协议类型定义在 `helix-protocol/src/lib.rs`（`PROTOCOL_VERSION = 3`）；消息是带 `id` 的
+`HostRequest` / `PluginRequest`，响应为 `Response { id, result | error }`，错误码包含
+`InvalidParams` / `CapabilityDenied` / `Timeout` / `ScriptError` / `NotRunning` / `Unsupported` /
+`StaleRevision` / `Internal`。
 
-**宿主 → 插件**
+**宿主 → 插件（`HostCall`）**
 
 | method | 说明 |
 |---|---|
-| `init` | 传 manifest、api_version、只读配置 |
+| `init` | manifest 描述、协议版本、脚本与配置、视图/根目录 |
 | `activate` | 触发激活（命令/事件/启动） |
-| `command` | 执行命令（带 CommandContext 快照） |
-| `event` | 事件 payload（沿用现有具名 payload） |
+| `command` | 执行命令（带 CommandContext 快照）；响应附带 `surfaces`/`updates`/`actions` |
+| `event` | 具名事件 payload |
+| `snapshot_delta` | 带 base/revision 的只读快照增量（buffers/windows/panes/layout/config/diagnostics） |
+| `surface_viewport` | 通知表面视口/焦点变化，worker 在响应中附带更新树 |
+| `surface_input` | `key` / `paste` / `node` 语义输入事件；宿主短等待后异步应用 |
+| `picker_action` / `picker_preview` | picker 源回调与预览元数据 |
+| `template_render` | 按声明式 `prompt`/`picker`/`statusline`/`keymapHint` 模板求值（宿主缓存结果） |
+| `pane_mode` / `close_surface` | 平级模式快照 / 通知 worker 表面已关闭 |
+| `server_rows_result` / `server_task_event` | 宿主把 `helix.server.rows/task` 结果投回 worker |
 | `deactivate` | 卸载前清理，超时后 kill |
 
-**插件 → 宿主**
+**插件 → 宿主（`PluginCall`）**
 
 | method | 对应现有能力 | 权限 |
 |---|---|---|
-| `cap.request` | 首次使用某能力时询问 | — |
-| `fs.read` / `fs.write` | `helix.read_file` / `write_file` | `fs_read` / `fs_write` |
+| `cap.request` | 首次使用某能力时询问（`engine` 能力面） | — |
+| `fs.read` / `fs.write` | `helix.read_file` / `write_file`（及异步 fs） | `fs_read` / `fs_write` |
 | `process.run` | `helix.run` / `spawn` | `process` |
-| `ui.popup` / `ui.panel` | `definePlugin({ surfaces })` / `plugin.openSurface` | 无（受 UI 策略限制） |
-| `ui.statusline` | `statusline` 模板 | 无 |
 | `keymap.bind` | `helix.map` | 无（冲突由宿主诊断） |
 | `config.get` | `helix.get_config` | 无 |
-| `state.snapshot` | buffers/windows/panes 只读快照 | 无 |
+| `surface.declare` / `surface.update` | `definePlugin({ surfaces })` / `plugin.openSurface` | 无（受 UI 策略与上限校验） |
+| `edit.propose` | 文档编辑提案（带 revision 校验） | `editor` |
+| `subscribe` / `unsubscribe` | 快照/事件兴趣订阅 | 无 |
+| `log` | 插件日志入宿主日志环 | 无 |
 
-- 所有宿主侧实现仍是**同一份 Rust 函数**；RPC 只是多了一层权限与进程边界。
-- 快照按需发送（沿用现有 `snapshot_wanted` 思路），避免每帧全量序列化。
-- 事件/命令的返回值需要 schema 校验：第三方插件不能把任意 JS 对象塞回宿主。
+- 所有宿主侧实现仍是**同一份 Rust 函数**；进程内与进程传输共用同一 `PluginWorker` 处理逻辑与
+  `CapabilityBroker` 校验，RPC 只多一层进程边界与超时隔离。
+- 表面更新由 worker 主动推送带单调 `revision` 的 keyed `UiNode` 树；宿主编排器拒绝过期 revision、
+  畸形节点和超限树（4096 节点 / 深度 64 / key 256B / 文本 512 KiB），把增量 `UiPatchBatch`
+  应用到 proxy 表面。paint 路径只读缓存树，不执行 JS/IPC。
+- 表面输入异步派发：宿主短等待 15ms 保留快速 worker 的 `handled`/`ignored`/`close` 语义；
+  超时立即归还 UI 线程（`Queued` 按已消费处理），响应由后续 pump 应用，未决输入队列有界。
 
 ## 6. 能力与权限映射
 
@@ -111,10 +126,12 @@ helix 主进程
 
 ## 7. UI 与性能
 
-- 插件绘制继续用 `helix.el` 树，但跨进程发送**差异**而不是整棵树；
-- 按键路径：主进程把键事件发给 host，host 返回 `handled/close/pass`，主进程再决定是否继续；
-- 输入框等高频交互需要批处理（每帧一次 flush），否则 RPC 往返会成为瓶颈；
-- 终端插件（pty）留在主进程，插件只持有只读句柄/输出流。
+- 插件用声明式 `helix.el` / `UiNode` 组件树表达界面；表面更新走 `surface.update`（完整 keyed 树 +
+  revision，宿主 diff 成增量 patch 并原子回滚），不再每帧拉取 JS。
+- 键输入：宿主按表面/焦点路由并异步发 `surface_input`，快速 worker 保留三态结果；慢/挂起 worker
+  不阻塞绘制或输入，保留最后好树并在超时后隔离。
+- 每个表面单飞合并最新 revision；输入与视口在途请求有上限；模板按上下文指纹缓存。
+- 终端插件（pty）留在宿主进程，插件只持有只读句柄/输出流。
 
 ## 8. 兼容与迁移
 
@@ -131,9 +148,13 @@ helix 主进程
 
 ## 9. 落地状态与后续
 
-1–4 阶段已落地：协议 v2 类型/schema/TS、worker/stdio 宿主、能力代理、声明式表面与输入/增量 patch、状态栏/keymap/prompt/picker/server/dialog/terminal 桥接。
-5 阶段默认策略已生效：第三方默认 `process`，内置默认 `inprocess`；v1 manifest/协议帧明确拒绝。
-剩余收口：删除仅内部/测试仍使用的 v1 诊断变体与无 manifest 临时脚本加载。
+1–5 阶段已落地：协议 v3 类型/schema/TS、worker/stdio 宿主、能力代理、声明式表面与输入/增量 patch、
+状态栏/keymap/prompt/picker/server/dialog/terminal 桥接。
+5 阶段默认策略已生效：第三方默认 `process`，内置默认 `inprocess`；v1/v2 manifest/协议帧明确拒绝。
+渲染重设计已落地：唯一 keyed `UiNode` 树与 `UiPatchBatch`；表面在状态/视口边界求值并推送缓存帧；
+核心界面模板由宿主缓存并在 paint 路径只读；旧 `CompNode`/`Content`/`DrawOp`/`render_popup` 与
+`ui_input`/`ui_paste`/`render_surface` 旧调用已删除；挂起/慢 worker 与畸形/stale 更新由真实表面
+集成测试覆盖。
 
 ## 10. 开放问题
 

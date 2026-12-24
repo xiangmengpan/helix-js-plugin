@@ -2,7 +2,7 @@
 
 > **一句话总则**:插件决定**「什么」**,核心负责**「怎么把它画到屏幕上、且不出错」**。
 >
-> 契约 v2 下的落地边界：插件通过 `definePlugin` 声明命令/事件/表面/设置，核心持有布局、焦点、输入路由、撤销、能力检查与渲染路径；插件代码不参与每帧渲染。传输与能力模型见 [`plugin-isolation.md`](plugin-isolation.md)，迁移见 [`plugin-migration-v2.md`](plugin-migration-v2.md)。
+> 契约 v3 下的落地边界：插件通过 `definePlugin` 声明命令/事件/表面/模板/设置，核心持有唯一 keyed `UiNode` 布局、焦点、命中、输入路由、撤销、能力检查与绘制路径；表面与模板在状态/视口修订变化时求值并推送缓存帧，paint 阶段不执行 JS。传输与能力模型见 [`plugin-isolation.md`](plugin-isolation.md)，迁移见 [`plugin-migration-v3.md`](plugin-migration-v3.md)。
 
 本清单不是原则推演 —— **每一条判据后面都挂着一条本项目的实测数字或一次真实事故**
 (来源:2026-10 的 picker / 布局 / 模式三轮改造,见文末「证据」)。
@@ -13,7 +13,7 @@
 
 | 闸门 | 问法 | 判据 |
 |---|---|---|
-| **G1 是否在每帧路径上?** | 它每帧都被调用吗? | 是 ⇒ **默认留核心**。实测(2026-10-21 复核):每帧 JS 渲染 picker = **0.125 ms**(release)= 预算 **0.75%**;旧的 3.2ms 是 debug 数字,已作废 —— 详见 [`architecture-plugin-engine-bench.md`](architecture-plugin-engine-bench.md) |
+| **G1 是否在每帧路径上?** | 它每帧都被调用吗? | 是 ⇒ **默认留核心**。v3 要求每帧路径零 JS：插件只推送带 revision 的 keyed 树，paint 只做纯 Rust 布局。实测缓存树布局 **0.26 ms/帧** vs 每帧 JS 求值 **1.64 ms/帧**(debug，30 行表面)；release 旧每帧 JS 渲染 0.125 ms/帧。详见 [`architecture-plugin-engine-bench.md`](architecture-plugin-engine-bench.md) |
 | **G2 它是否承载不变量?** | 比例 / 焦点 / 事件路由 / 资源清理 / 几何一致性 | 是 ⇒ **机制留核心**,只把**决策**外移。实例:`move_panel` 搬走后**丢了比例** |
 | **G3 是否已有一份插件侧实现?** | 别处是否已有同样功能 | 是 ⇒ 先**消除重复**,再谈搬运。实例:`files` 源曾有**两套**实现(核心 `Space f` + 插件源) |
 
@@ -78,7 +78,8 @@ Q3 已有两份实现?  是 → 先合并,再判定
 - **D3 同版本契约**：内置插件与宿主同版本，移除旧宿主探测/兼容回退（保留 `PLUGIN.permissions()` 能力检查）；`statusline` 不再声明 `process`/`fs_read` 能力或注册 `buffer-open`/`cwd-change` 事件。
 - **D4 激活声明**：`arsenal` / `plugin-manager` / `tutor` 用 `onCommand:` 懒加载（激活前只注册命令桩与文档，顶层不执行、协议运行时不启动）；`dashboard` / `picker` / `commandline` / `statusline` / `which-key` / `filetree` 保持 `onStartup` 并由内置 `init.js` 默认加载。
 - **D5 键位基线**：面板/弹层键位全部来自 `keymapScopes` / manifest `contributes.keymaps`，`?`、`:keys`、which-key 提示同源；不占用全局 Normal 键，`:`/`C-w`/`C-p` 作为 passthrough；纯文本输入不声明 scope。
-- **D6 UI 基线**：共享 `plugin.ui` 构造器（`box` 统一 round 边框 + `ui.popup` 表面/背景 + `ui.text` 标题），列表选中统一 `ui.text.focus`，文本输入光标保留 `ui.selection`，禁止插件硬编码颜色或自绘边框；`picker` / `commandline` 的 JS 渲染器改走 `plugin.ui` 组件树，`which-key` 默认 `popup` 主弹层与 `:which-key` 作用域弹层统一同一组 scope（其 `box`/`line` 文本形态保留为核心 `Info` 的 `{text, position}` 回退，不参与 `plugin.ui.box` 外观）。协议 UI 树新增 `Box` / `RichText` 节点以在 `inprocess` 协议运行时路径保留边框/标题与多段样式。
+- **D6 UI 基线**：共享 `plugin.ui` 构造器（`box` 统一 round 边框 + `ui.popup` 表面/背景 + `ui.text` 标题），列表选中统一 `ui.text.focus`，文本输入光标保留 `ui.selection`，禁止插件硬编码颜色或自绘边框；`picker` / `commandline` 的视图改走 `plugin.ui` 组件树，`which-key` 默认 `popup` 主弹层与 `:which-key` 作用域弹层统一同一组 scope（其 `box`/`line` 文本形态保留为核心 `Info` 的 `{text, position}` 回退，不参与 `plugin.ui.box` 外观）。协议 UI 树以 `UiNode` 承载 `Box` / `RichText` / `Scroll` / `Input` 等节点。
+- **D7 表面推送与 paint 零 JS**：表面与模板只在状态/动作/视口修订变化时求值，结果按 revision 推送并由宿主缓存；paint 只读缓存 `UiNode` 并做布局/命中/绘制。旧 `CompNode` / `DrawOp` / `render_popup` 拉取路径已删除；挂起或慢 worker 不阻塞 UI，输入经 15 ms 短等待异步派发，恢复后由 pump 应用更新。
 - **共享基础设施**：`plugins/tools/text.js`（显示宽度/截断/pad/tailFit/ellipsis）与 `helix.text.*` 同口径；`plugins/tools/test_host.js` 统一 node 测试宿主（`definePlugin`/text/keymap/UI 桩）。
 - **状态快照/热路径**：`StatuslineCtx` 提供 `git_branch`、`input_badges`、`proc_stats`、`config_revision`、`theme_revision`；`helix.revision()` 增加 `config`/`theme`/`frecency`/`panes`；`statusline`/`which-key` 按版本缓存配置、图标、frecency、面板几何与进程统计，无每帧多余跨边界调用。
 - **结构**：`filetree` / `arsenal` / `which-key` 入口拆分到 `<plugin>/lib/*.js`（引擎用 `helix.load("./lib/...")`，node 测试用 `module.exports`），协议运行时按入口路径解析私有模块并随宿主回收/重载。
@@ -100,7 +101,8 @@ Q3 已有两份实现?  是 → 先合并,再判定
 | 堆叠 pane:旁表表示 **~10 处**改动 vs `LayoutNode` 加变体 **~67 处**匹配点 | 见当前布局树实现与测试 |
 | `sync_layout_cache()` **37 处**调用 / 仅 **10 处**设种类 | 实测 grep(与 `docs/plugin-api.md` §4.7 一致) |
 | 内置 picker 的**默认渲染**由 `plugins/picker` 通过声明式 `picker` 模板提供（共享 `plugin.ui.box` 基线）；核心原生 picker 保留为 `renderer="core"`/卸载/失败回退 | `plugins/picker/plugin.js`、`plugins/picker/plugin.json`、`helix-term/src/ui/picker.rs` |
-| 内置 `commandline` / `statusline` / `which-key` 与 `picker` 同一 override 模式：核心默认保留、插件默认提供统一外观、`renderer=core` 回退 | `plugins/{commandline,statusline,which-key}/plugin.{js,json}`、`plugins/init.js`、`helix-js/src/{prompt_render,popup}.rs` |
+| 内置 `commandline` / `statusline` / `which-key` 与 `picker` 同一模板模式：核心默认保留、插件默认提供统一外观、`renderer=core` 回退 | `plugins/{commandline,statusline,which-key}/plugin.{js,json}`、`plugins/init.js`、`helix-js/src/{prompt_template,popup}.rs` |
+| 表面缓存帧布局 0.26 ms/帧 vs 每帧 JS 求值 1.64 ms/帧（debug，30 行表面，50 次平均） | `cargo test -p helix-term --features integration --test integration bench_surface_cached_paint_vs_per_frame_js -- --ignored --nocapture` |
 | 状态栏热路径快照与版本化缓存：git 分支/输入徽标/进程统计/配置与主题版本来自 `StatuslineCtx`，`statusline` 每帧不跨边界读配置/图标 | `helix-js/src/types.rs::StatuslineCtx`、`helix-term/src/ui/statusline.rs`、`plugins/statusline/plugin.js` |
 | 共享 UI/测试基线：`plugin.ui`、`keymapScopes`、`plugins/tools/{text,test_host}.js` | `helix-js/src/sdk_prelude.js`、`plugins/tools/` |
 | 大插件拆分：`filetree`/`arsenal`/`which-key` 私有 `lib/` 模块由相对 `helix.load` 加载（含协议 worker） | `plugins/*/lib/`、`helix-plugin-host/src/lib.rs`（`entry` 路径基准） |

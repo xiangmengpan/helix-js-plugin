@@ -2,7 +2,7 @@
 //!
 //! 与 picker / which-key 同一思路：**核心算状态，插件画界面**。
 //! 核心保留输入编辑、补全、历史、doc 计算与按键；插件只负责把
-//! `PromptRenderState` 画成命令行浮层。插件未加载/抛错/返回空 ⇒ 回退原生
+//! `PromptTemplateState` 画成命令行浮层。插件未加载/抛错/返回空 ⇒ 回退原生
 //! `Prompt` 渲染。
 
 use boa_engine::object::builtins::JsArray;
@@ -23,7 +23,7 @@ pub struct PromptCompletion {
 
 /// 一帧命令行的状态。
 #[derive(Debug, Clone, Default)]
-pub struct PromptRenderState {
+pub struct PromptTemplateState {
     /// 提示前缀：`:` / `/` / `pipe:` …
     pub prefix: String,
     /// 当前输入行（不含前缀）
@@ -44,7 +44,7 @@ pub struct PromptRenderState {
 }
 
 /// 注册/清空整块命令行渲染器（SDK 模板桥内部入口）。
-pub(crate) fn js_set_prompt_render(
+pub(crate) fn js_register_prompt_template(
     _this: &JsValue,
     args: &[JsValue],
     context: &mut Context,
@@ -53,7 +53,7 @@ pub(crate) fn js_set_prompt_render(
     let clear = arg.is_null_or_undefined();
     if !clear && arg.as_callable().is_none() {
         return Err(crate::js_err(
-            "set_prompt_render: render must be a function or null",
+            "prompt 模板: render must be a function or null",
         ));
     }
     if !clear {
@@ -80,7 +80,7 @@ pub fn has_prompt_render() -> bool {
 }
 
 /// 显式宿主：调插件渲染器；无 hook / 返回空 / 抛错 ⇒ `None`（调用方回退原生）。
-fn prompt_context_signature(state: &PromptRenderState, width: u16, height: u16) -> u64 {
+fn prompt_context_signature(state: &PromptTemplateState, width: u16, height: u16) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     width.hash(&mut h);
@@ -103,7 +103,7 @@ fn prompt_context_signature(state: &PromptRenderState, width: u16, height: u16) 
 /// when a host state is available.
 pub fn signature(
     st: Option<&crate::host::HostState>,
-    state: &PromptRenderState,
+    state: &PromptTemplateState,
     width: u16,
     height: u16,
 ) -> u64 {
@@ -118,7 +118,7 @@ pub fn signature(
 /// Read the cached prompt template result without executing JS.
 pub fn cached_prompt_render_in(
     st: &crate::host::HostState,
-    state: &PromptRenderState,
+    state: &PromptTemplateState,
     width: u16,
     height: u16,
 ) -> crate::types::TemplateLookup<helix_protocol::UiNode> {
@@ -145,7 +145,7 @@ pub fn cached_prompt_render_in(
 /// the cache.
 pub fn evaluate_prompt_render_in(
     st: &crate::host::HostState,
-    state: &PromptRenderState,
+    state: &PromptTemplateState,
     width: u16,
     height: u16,
 ) -> Option<helix_protocol::UiNode> {
@@ -166,7 +166,7 @@ pub fn evaluate_prompt_render_in(
 /// Evaluate (or reuse the cached value for) the prompt template.
 pub fn render_prompt_in(
     st: &crate::host::HostState,
-    state: &PromptRenderState,
+    state: &PromptTemplateState,
     width: u16,
     height: u16,
 ) -> Option<helix_protocol::UiNode> {
@@ -175,7 +175,7 @@ pub fn render_prompt_in(
 
 fn render_prompt_uncached(
     st: &crate::host::HostState,
-    state: &PromptRenderState,
+    state: &PromptTemplateState,
     width: u16,
     height: u16,
 ) -> Option<helix_protocol::UiNode> {
@@ -298,7 +298,7 @@ fn render_prompt_uncached(
 /// 旧隐式入口（测试用）。
 #[cfg(test)]
 pub fn render_prompt(
-    state: &PromptRenderState,
+    state: &PromptTemplateState,
     width: u16,
     height: u16,
 ) -> Option<helix_protocol::UiNode> {

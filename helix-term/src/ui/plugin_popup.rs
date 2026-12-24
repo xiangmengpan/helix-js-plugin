@@ -12,9 +12,9 @@ pub struct PluginPopup {
     surface: crate::ui::js_surface::JsSurface,
     /// 本会话宿主态句柄（布局期 `required_size` 无 Context 时显式取用）
     host_state: Option<std::rc::Rc<helix_js::host::HostState>>,
-    /// open_popup 的 width/height 尺寸上限(两者都提供时才生效)
+    /// popup surface 的 width/height 尺寸上限(两者都提供时才生效)
     size_hint: Option<(u16, u16)>,
-    /// 本弹窗所在图层名(open_popup layer;None = 直构/单测,Close 时回退 pop)
+    /// 本弹窗所在图层名(popup surface layer;None = 直构/单测,Close 时回退 pop)
     layer: Option<&'static str>,
     /// 绑定的键位作用域（B 阶段：状态栏徽标与 Esc 兜底）—— 由 `OpenPopupReq.scope` 带下来，
     /// **不**在渲染期反查宿主（多宿主下会查错表，实测踩过）
@@ -56,7 +56,7 @@ impl PluginPopup {
         self
     }
 
-    /// 绑定键位作用域（`open_popup({scope})`）
+    /// 绑定键位作用域（popup surface `scope`）
     pub fn with_scope(mut self, scope: Option<String>) -> Self {
         self.scope = scope;
         self
@@ -75,7 +75,7 @@ impl PluginPopup {
         self
     }
 
-    /// 弹层实例 id(`open_popup` 返回的那个)—— compositor 按它移除层。
+    /// 弹层实例 id(surface open 返回的那个)—— compositor 按它移除层。
     pub(crate) fn id(&self) -> u64 {
         self.surface.id
     }
