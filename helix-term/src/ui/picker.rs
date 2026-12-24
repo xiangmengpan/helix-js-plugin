@@ -476,6 +476,12 @@ fn load_cached_preview(
         .unwrap_or(CachedPreview::NotFound)
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ListWindow {
+    rect: Rect,
+    offset: u32,
+}
+
 pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     columns: Arc<[Column<T, D>]>,
     primary_column: usize,
@@ -491,6 +497,8 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     show_preview: bool,
     /// 预览滚动偏移（行）：相对“居中到匹配行”的位移，0 = 跟随匹配。
     preview_scroll: isize,
+    /// 最近一帧列表行的屏幕区域与起始条目（鼠标点击命中用）。
+    list_window: Option<ListWindow>,
     /// picker 名称（`files` / `buffers` …）；JS 整块渲染器用它画标题
     title: Option<String>,
     /// 上一帧是否真的由整块 JS 渲染器画成功；失败回退 Rust 时不能隐藏终端光标。
@@ -631,6 +639,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             truncate_start: true,
             show_preview: false,
             preview_scroll: 0,
+            list_window: None,
             title: None,
             js_render_ok: std::cell::Cell::new(false),
             widths_cache_id: std::cell::Cell::new(0),
@@ -1187,6 +1196,14 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         self.js_render_ok.set(js_content.is_some());
 
         if let Some(content) = js_content {
+            const JS_BLOCK: Block<'_> = Block::bordered();
+            let js_inner = JS_BLOCK.inner(area);
+            let js_rows = js_inner.height.saturating_sub(3) as u32;
+            let offset = self.cursor - (self.cursor % std::cmp::max(1, js_rows));
+            self.list_window = Some(ListWindow {
+                rect: Rect::new(js_inner.x, js_inner.y + 2, js_inner.width, js_rows as u16),
+                offset,
+            });
             let background = cx.editor.theme.get("ui.background");
             surface.clear_with(area, background);
             let lines = crate::ui::comp_layout::render(content, (area.width, area.height));
@@ -1194,6 +1211,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             dr.render(&lines, area, surface, &cx.editor.theme);
             return;
         }
+        self.list_window = None;
 
         let text_style = cx.editor.theme.get("ui.text");
         let selected = cx.editor.theme.get("ui.text.focus");
@@ -1250,8 +1268,13 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         // -- Render the contents:
         // subtract area of prompt from top
         let inner = inner.clip_top(2);
-        let rows = inner.height.saturating_sub(self.header_height()) as u32;
+        let header_height = self.header_height();
+        let rows = inner.height.saturating_sub(header_height) as u32;
         let offset = self.cursor - (self.cursor % std::cmp::max(1, rows));
+        self.list_window = Some(ListWindow {
+            rect: Rect::new(inner.x, inner.y + header_height, inner.width, rows as u16),
+            offset,
+        });
         let cursor = self.cursor.saturating_sub(offset);
         let end = offset
             .saturating_add(rows)
@@ -1618,6 +1641,30 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 }
 
 impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
+    fn handle_mouse_event(&mut self, mouse: &helix_view::input::MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::Down(helix_view::input::MouseButton::Left) => {
+                let Some(window) = self.list_window else {
+                    return;
+                };
+                let rect = window.rect;
+                let (x, y) = (mouse.column, mouse.row);
+                if x < rect.x || x >= rect.right() || y < rect.y || y >= rect.bottom() {
+                    return;
+                }
+                let index = window.offset.saturating_add((y - rect.y) as u32);
+                let count = self.matcher.snapshot().matched_item_count();
+                if index < count {
+                    self.cursor = index;
+                    self.preview_scroll = 0;
+                }
+            }
+            MouseEventKind::ScrollDown if self.preview_active() => self.scroll_preview(3),
+            MouseEventKind::ScrollUp if self.preview_active() => self.scroll_preview(-3),
+            _ => {}
+        }
+    }
+
     fn close_picker(&mut self) -> EventResult {
         // if the picker is very large don't store it as last_picker to avoid
         // excessive memory consumption
@@ -1656,13 +1703,7 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
             // Picker is a modal and should consume mouse events so clicks don't fall
             // through to the editor underneath. 滚轮在预览打开时滚动预览。
             Event::Mouse(mouse) => {
-                if self.preview_active() {
-                    match mouse.kind {
-                        MouseEventKind::ScrollDown => self.scroll_preview(3),
-                        MouseEventKind::ScrollUp => self.scroll_preview(-3),
-                        _ => {}
-                    }
-                }
+                self.handle_mouse_event(mouse);
                 return EventResult::Consumed(None);
             }
             _ => return EventResult::Ignored(None),

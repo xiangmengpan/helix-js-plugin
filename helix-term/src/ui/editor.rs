@@ -31,7 +31,7 @@ use helix_view::{
     graphics::{Color, CursorKind, Modifier, Rect, Style},
     input::{KeyEvent, MouseButton, MouseEvent, MouseEventKind},
     keyboard::{KeyCode, KeyModifiers},
-    Document, Editor, Theme, View,
+    Document, DocumentId, Editor, Theme, View,
 };
 use std::{mem::take, num::NonZeroUsize, ops, path::PathBuf, rc::Rc};
 
@@ -52,6 +52,25 @@ pub struct EditorView {
     /// buffer 身份:焦点可能在多个未认领 view 之间移动 ⇒ 渲染时动态记录,
     /// 供 `BufferLike` 把内容解析到正确的 buffer。
     last_view_id: Option<helix_view::ViewId>,
+    /// 最近一帧顶部 bufferline 的标签命中范围（绝对屏幕列）。
+    bufferline_hits: Vec<BufferlineHit>,
+    /// 最近一帧 bufferline 所在屏幕行。
+    bufferline_y: u16,
+    /// 按住 bufferline 标签时的拖动状态。
+    bufferline_drag: Option<BufferlineDrag>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BufferlineHit {
+    doc_id: DocumentId,
+    x0: u16,
+    x1: u16,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BufferlineDrag {
+    doc_id: DocumentId,
+    start_column: u16,
 }
 
 /// 启动期 `file:line` 居中请求：视图几何在首帧渲染才由 LayoutTree 叶子赋值，
@@ -109,6 +128,9 @@ impl EditorView {
             terminal_focused: true,
             claimed_views: Vec::new(),
             last_view_id: None,
+            bufferline_hits: Vec::new(),
+            bufferline_y: 0,
+            bufferline_drag: None,
         }
     }
 
@@ -773,6 +795,16 @@ impl EditorView {
         viewport: Rect,
         surface: &mut Surface,
     ) {
+        Self::render_bufferline_hits(js, editor, viewport, surface);
+    }
+
+    fn render_bufferline_hits(
+        js: Option<&mut helix_js::host::JsHost>,
+        editor: &Editor,
+        viewport: Rect,
+        surface: &mut Surface,
+    ) -> Vec<BufferlineHit> {
+        let mut hits = Vec::new();
         let scratch = PathBuf::from(SCRATCH_BUFFER_NAME); // default filename to use for scratch buffer
         surface.clear_with(
             viewport,
@@ -837,15 +869,25 @@ impl EditorView {
             let text = format!(" {}{} ", fname, if doc.is_modified() { "[+]" } else { "" });
             // 只在叶子矩形内绘制:不得溢出到相邻叶子(如右/下的 terminal)顶行
             let rem_width = viewport.right().saturating_sub(x);
+            let start_x = x;
 
             x = surface
                 .set_stringn(x, viewport.y, &text, rem_width as usize, style)
                 .0;
 
+            if x > start_x {
+                hits.push(BufferlineHit {
+                    doc_id: doc.id(),
+                    x0: start_x,
+                    x1: x,
+                });
+            }
+
             if x >= viewport.right() {
                 break;
             }
         }
+        hits
     }
 
     pub fn render_gutter<'d>(
@@ -1375,6 +1417,99 @@ impl EditorView {
         self.pseudo_pending.clear();
     }
 
+    fn handle_bufferline_mouse(
+        &mut self,
+        event: &MouseEvent,
+        cxt: &mut commands::Context,
+    ) -> Option<EventResult> {
+        use helix_view::input::MouseEventKind::{Down, Drag, Up};
+
+        if let Up(MouseButton::Left) = event.kind {
+            let drag = self.bufferline_drag.take()?;
+            if event.row == self.bufferline_y {
+                let to = self
+                    .bufferline_drop_index(cxt.editor, event.column)
+                    .unwrap_or_else(|| {
+                        cxt.editor
+                            .document_ids()
+                            .iter()
+                            .position(|id| *id == drag.doc_id)
+                            .unwrap_or(0)
+                    });
+                if event.column != drag.start_column {
+                    if let Some(view_id) = self.bufferline_view(cxt.editor) {
+                        if cxt.editor.document(drag.doc_id).is_some() {
+                            cxt.editor.move_document_to(drag.doc_id, to);
+                            if cxt.editor.views.try_get(view_id).is_some() {
+                                cxt.editor.set_view_document(view_id, drag.doc_id);
+                            }
+                        }
+                    }
+                }
+            }
+            return Some(EventResult::Consumed(None));
+        }
+
+        if self.bufferline_hits.is_empty() || event.row != self.bufferline_y {
+            return None;
+        }
+
+        match event.kind {
+            Down(MouseButton::Left) => {
+                let hit = self
+                    .bufferline_hits
+                    .iter()
+                    .find(|hit| event.column >= hit.x0 && event.column < hit.x1)
+                    .copied()?;
+                let view_id = self.bufferline_view(cxt.editor)?;
+                let current_doc = cxt.editor.views.get(view_id).doc;
+                if current_doc != hit.doc_id && cxt.editor.document(hit.doc_id).is_some() {
+                    cxt.editor.set_view_document(view_id, hit.doc_id);
+                    self.clear_completion(cxt.editor);
+                }
+                self.bufferline_drag = Some(BufferlineDrag {
+                    doc_id: hit.doc_id,
+                    start_column: event.column,
+                });
+                Some(EventResult::Consumed(None))
+            }
+            Drag(MouseButton::Left) => self
+                .bufferline_drag
+                .is_some()
+                .then_some(EventResult::Consumed(None)),
+            _ => None,
+        }
+    }
+
+    fn bufferline_view(&self, editor: &Editor) -> Option<helix_view::ViewId> {
+        let id = self
+            .last_view_id
+            .filter(|id| editor.views.try_get(*id).is_some())
+            .unwrap_or(editor.views.focus);
+        editor.views.try_get(id).is_some().then_some(id)
+    }
+
+    fn bufferline_drop_index(&self, editor: &Editor, column: u16) -> Option<usize> {
+        let target_id = if let Some(hit) = self.bufferline_hits.iter().find(|hit| {
+            column >= hit.x0 && column < hit.x1 && editor.document(hit.doc_id).is_some()
+        }) {
+            hit.doc_id
+        } else if let Some(first) = self.bufferline_hits.first() {
+            if column < first.x0 {
+                first.doc_id
+            } else {
+                self.bufferline_hits
+                    .iter()
+                    .rev()
+                    .find(|hit| editor.document(hit.doc_id).is_some())
+                    .map(|hit| hit.doc_id)?
+            }
+        } else {
+            return None;
+        };
+        editor.document_ids().iter().position(|id| *id == target_id)
+    }
+
     fn handle_mouse_event(
         &mut self,
         event: &MouseEvent,
@@ -1382,6 +1517,10 @@ impl EditorView {
     ) -> EventResult {
         if event.kind != MouseEventKind::Moved {
             self.handle_non_key_input(cxt)
+        }
+
+        if let Some(result) = self.handle_bufferline_mouse(event, cxt) {
+            return result;
         }
 
         let config = cxt.editor.config();
@@ -1909,8 +2048,10 @@ impl Component for EditorView {
             }
         }
 
+        self.bufferline_hits.clear();
+        self.bufferline_y = area.y;
         if use_bufferline {
-            Self::render_bufferline(
+            self.bufferline_hits = Self::render_bufferline_hits(
                 cx.js.as_deref_mut(),
                 cx.editor,
                 area.with_height(1),

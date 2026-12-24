@@ -30,6 +30,7 @@ mod test {
     mod folding;
     mod ibuffer;
     mod markdown_preview;
+    mod mouse_interactions;
     mod movement;
     mod objects;
     mod pane_modes;
