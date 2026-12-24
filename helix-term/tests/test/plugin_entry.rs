@@ -299,7 +299,7 @@ async fn builtin_manifests_align_and_load_inprocess() -> anyhow::Result<()> {
         &probe,
         r#"helix.register_command("probe-builtin-manifests", () => {
   const expected = [
-    "arsenal", "commandline", "dashboard", "filetree", "picker",
+    "arsenal", "dashboard", "filetree", "picker",
     "plugin-manager", "statusline", "tutor", "which-key",
   ];
   const manifests = helix.plugin.manifests()
@@ -331,7 +331,7 @@ async fn builtin_manifests_align_and_load_inprocess() -> anyhow::Result<()> {
                     let probe: serde_json::Value = serde_json::from_str(status.as_ref())
                         .unwrap_or_else(|e| panic!("probe not JSON ({e}): {status}"));
                     let manifests = probe["manifests"].as_array().unwrap();
-                    assert_eq!(manifests.len(), 9, "all builtin manifests listed: {probe}");
+                    assert_eq!(manifests.len(), 8, "all builtin manifests listed: {probe}");
                     for entry in manifests {
                         let name = entry["name"].as_str().unwrap();
                         assert_eq!(entry["has_manifest"], true, "{name}: {entry}");

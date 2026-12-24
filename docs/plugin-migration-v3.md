@@ -44,5 +44,5 @@
 以下目标记录在 [`docs/design/2026-12-24-plugin-rendering-redesign-plan.md`](design/2026-12-24-plugin-rendering-redesign-plan.md)，将在后续切片中继续落地：
 
 - 删除脚本层直接 UI API（`helix.open_popup` / `open_panel` / `draw` / `el` 与 `set_picker_render` 等钩子注册）；
-- 内置 picker / commandline / statusline / which-key 完全迁移到核心原生渲染 + 声明式模型；
+- 内置 `commandline` 插件已退役（核心原生 `Prompt` 为唯一默认外观）；内置 picker / statusline / which-key 迁移到核心原生渲染 + 声明式模型仍待完成；
 - `Content` / `CompNode` / `DrawOp` 旧中间表示的彻底移除。

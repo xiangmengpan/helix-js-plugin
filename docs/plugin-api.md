@@ -1419,7 +1419,6 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 | `[plugins.dashboard]` | `enabled` / `logo` / `width` / `height` |
 | `[plugins.filetree]` | `show_hidden` / `filter` / `git_status` / `persist` / `max_panels` / `close_on_esc` |
 | `[plugins.picker]` | `renderer`（`plugin` 默认 / `core` 回退核心原生 picker） |
-| `[plugins.commandline]` | `renderer`（`plugin` 默认 / `core` 回退核心原生 `Prompt`） / `max_rows` / `show_docs` |
 | `[plugins.statusline]` | `renderer`（`plugin` 默认 / `core` 回退核心默认状态栏） / `left` / `center` / `right`(段名数组)· `zones`(比例数组) |
 | `[plugins.which-key]` | `renderer`（`plugin` 默认 / `core` 回退核心原生 Info 提示） / `position` / `language`（默认 `en`，可切 `zh-CN`；运行时 `:which-key-language`） / `show_docs` / `avoid_panels` / `mode` / `popup_position` / `max_lines` / `popup_width` / `popup_height` / `popup_width_pct` / `popup_height_pct` / `show_scope_keys` / `min_entries` / `sort_by_frecency` / `keys_help_command` / `on_debug_hint`（默认 `off`） / `debug_workspace_mode`（默认 `off`，可选 `status`/`hintline`/`popup`…） |
 
@@ -1958,7 +1957,7 @@ helix.set_keymap_hint((ctx) => ({
 返回组件树（`plugin.ui.box` 等 `helix.el` 节点）或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退原生
 `Prompt`。`helix.set_prompt_render(null)` 清空；插件卸载时按属主自动清空。
 渲染器采用透明合成：只写带 style 的格子，未绘制的区域保留编辑器内容。
-内置 `plugins/commandline` 默认加载并注册该渲染器（共享 `plugin.ui.box` 基线；`renderer = "core"` 时不注册、回退核心原生 `Prompt`）。配置写在 `init.js`：
+内置 `commandline` 插件已退役；核心原生 `Prompt` 是默认外观，`set_prompt_render` 仍作为第三方显式扩展点保留。示例：
 
 ```js
 helix.setup({

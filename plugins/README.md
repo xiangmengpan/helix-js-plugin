@@ -49,7 +49,6 @@ plugins/
 | `dashboard` | `:dashboard` `:dashboard-close` `:dashboard-diag`(LazyVim 风格启动屏) | ✅ |
 | `picker` | 内置 picker 的数据源与命令(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`)；默认通过 `setPickerRender` 提供统一插件外观（核心原生 picker 保留为 `[plugins.picker] renderer = "core"`/卸载/失败回退） | ✅ |
 | `statusline` | 状态栏三段分栏:`mode`/`layers`/`dap`/`git`/`file`/`modified` + 诊断 · 文件类型 · 位置 · 百分比;`cpu`/`mem` 等段按需启用；默认 `setStatusline({replace:true})`（核心默认状态栏保留为 `renderer = "core"` 回退） | ✅ |
-| `commandline` | `:` 命令行的内置插件渲染层（共享 `plugin.ui.box` 圆角浮层、补全与文档）；默认 `setPromptRender`（核心原生 `Prompt` 保留为 `renderer = "core"` 回退） | ✅ |
 | `filetree` | `:filetree` `:filetree-open` `:filetree-reveal` `:filetree-find` `:filetree-search`（侧边文件树面板（**普通分屏，非 rail**）；`/` 按名搜索（Tab 切全库）· `G` 内容搜索树 · `>` 过滤表达式（glob / git 谓词）· `?` 键位 · `:filetree-find` 原生 picker · `:filetree-search <词>` 直接内容搜；配置 `show_hidden`/`filter`/`git_status`/`persist`/`max_panels`/`close_on_esc`；键位可在 **`[plugins.filetree.keys]`** 改；支持**两个面板**（`:filetree-open`）） | ✅ |
 | `which-key` | 按键提示(`set_keymap_hint` 接管原生 Info,含中文说明)；默认 `popup` 弹层与 `:which-key` 作用域弹层统一 `plugin.ui.box` 外观与 scope（`box`/`line` 文本形态保留为核心 Info 回退）；`:which-key` 与任何前缀键提示都会带上**当前插件作用域**的键位；核心 Info 提示保留为 `renderer = "core"` 回退 | ✅ |
 | `arsenal` | `:arsenal`(工具市场窗,server 管理前端) | ❌ 需自己加一行 |
@@ -58,7 +57,7 @@ plugins/
 
 全部内置插件都带 `plugin.json` 静态 manifest：显式 `runtime: "inprocess"`（保持同进程零开销路径），并声明与 `definePlugin(...)` 一致的 `schema_version`/`deps`/`permissions`，与第三方插件共享同一 manifest/协议描述和 `helix.d.ts` 类型面。`plugin.json` 与运行时声明的 `name`/`schema_version`/`deps`/`permissions`/`contributes` 漂移会拒载。
 
-激活声明：`arsenal` / `plugin-manager` / `tutor` 只声明 `onCommand:*`（激活前只注册命令桩和文档，顶层不执行，首次使用才启动协议运行时）；`statusline` / `dashboard` / `picker` / `filetree` / `which-key` / `commandline` 因启动期钩子/全局注册保持 `onStartup`。 四个 UI override 插件（`picker` / `commandline` / `statusline` / `which-key`）统一 `settings.renderer`（默认 `plugin` / `core` 回退核心默认），在加载时读取 ⇒ 修改后需 `:plugin-reload`；核心默认渲染器始终保留为未加载、卸载或失败时的 fallback。`statusline` 不声明任何能力（`permissions: {}`），git 分支/输入徽标/进程统计/配置与主题版本均由 `StatuslineCtx` 只读快照提供。
+激活声明：`arsenal` / `plugin-manager` / `tutor` 只声明 `onCommand:*`（激活前只注册命令桩和文档，顶层不执行，首次使用才启动协议运行时）；`statusline` / `dashboard` / `picker` / `filetree` / `which-key` 因启动期钩子/全局注册保持 `onStartup`。 其余 UI override 插件（`picker` / `statusline` / `which-key`）统一 `settings.renderer`（默认 `plugin` / `core` 回退核心默认），在加载时读取 ⇒ 修改后需 `:plugin-reload`；核心默认渲染器始终保留为未加载、卸载或失败时的 fallback。`statusline` 不声明任何能力（`permissions: {}`），git 分支/输入徽标/进程统计/配置与主题版本均由 `StatuslineCtx` 只读快照提供。
 
 ## 3. 启动时加载什么
 
@@ -180,8 +179,8 @@ definePlugin({
 - (已收) `plugin-manager` 的目录名、manifest 名与属主现在一致；注册的命令仍是 `:plugin`。
   如果用户配置里还写着 `safe_load("plugin")`，需要改成 `safe_load("plugin-manager")`
   —— 这里**不保留**旧目录兼容 shim。
-- 内置 `init.js` 加载 8 个插件(`tutor` / `plugin-manager` / `dashboard` / `picker` /
-  `commandline` / `statusline` / `which-key` / `filetree`),**未加载 `arsenal`**;
+- 内置 `init.js` 加载 7 个插件(`tutor` / `plugin-manager` / `dashboard` / `picker` /
+  `statusline` / `which-key` / `filetree`),**未加载 `arsenal`**;
   需要时自己在 `init.js` 加 `safe_load("<name>")`(见 §4)。
 
 ## 10. 相关文档

@@ -128,8 +128,8 @@ helix.load("<name>")  →  只注册命令桩 / 事件激活项（不 eval plugi
   `helix.plugin.manifests()` 的 `loaded` 变 `true`、`lazy` 变 `false`
 - 含 `onStartup` 或缺省 `activationEvents` ⇒ 立即加载（等价旧行为）
 - 内置命令驱动插件 `arsenal` / `plugin-manager` / `tutor` 用 `onCommand:`；
-  `statusline` / `dashboard` / `picker` / `filetree` / `which-key` / `commandline`
-  因启动期钩子或全局注册保持 `onStartup`；其中 `picker` / `commandline` / `statusline` /
+  `statusline` / `dashboard` / `picker` / `filetree` / `which-key`
+  因启动期钩子或全局注册保持 `onStartup`；其中 `picker` / `statusline` /
   `which-key` 默认由内置 `init.js` 加载并通过各自 override 钩子提供统一外观（核心默认渲染保留为回退）
 - 被别的插件 `deps` 引用时 ⇒ 立即加载（依赖必须是真求值，不能只给桩）
 - `contributes.keymaps` 在插件未加载时就绑到命令桩；插件代码自己绑了同一个键 ⇒ 以代码为准
