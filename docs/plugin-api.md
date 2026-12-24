@@ -1957,12 +1957,10 @@ helix.set_keymap_hint((ctx) => ({
 返回组件树（`plugin.ui.box` 等 `helix.el` 节点）或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退原生
 `Prompt`。`helix.set_prompt_render(null)` 清空；插件卸载时按属主自动清空。
 渲染器采用透明合成：只写带 style 的格子，未绘制的区域保留编辑器内容。
-内置 `commandline` 插件已退役；核心原生 `Prompt` 是默认外观，`set_prompt_render` 仍作为第三方显式扩展点保留。示例：
+内置 `commandline` 插件已退役；核心原生 `Prompt` 是默认外观，`set_prompt_render` 仍作为第三方显式扩展点保留：
 
 ```js
-helix.setup({
-  plugins: { commandline: { renderer: "plugin", max_rows: 8, show_docs: true } },
-});
+helix.set_prompt_render((ctx) => helix.el("text", "> " + ctx.line));
 ```
 
 ---
