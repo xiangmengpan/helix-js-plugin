@@ -39,9 +39,16 @@ pub struct ProtocolPlugins {
 /// Bound on unresolved async surface input requests kept per session.
 /// A hung worker must not let the queue grow without bound.
 const MAX_INFLIGHT_INPUTS: usize = 32;
+const SURFACE_OPEN_WAIT_BUDGET: Duration = Duration::from_millis(15);
 
 struct InflightInput {
     runtime: usize,
+    request_id: u64,
+    surface_id: u64,
+    deadline: Instant,
+}
+
+struct RuntimeInflightViewport {
     request_id: u64,
     surface_id: u64,
     deadline: Instant,
@@ -580,7 +587,12 @@ impl ProtocolPlugins {
     }
 
     pub fn has_template_work(&self) -> bool {
-        !self.pending_templates.is_empty() || !self.inflight_templates.is_empty()
+        !self.pending_templates.is_empty()
+            || !self.inflight_templates.is_empty()
+            || self
+                .runtimes
+                .iter()
+                .any(ProtocolPluginRuntime::has_pending_viewports)
     }
 
     /// Evaluate queued template inputs and poll asynchronous worker responses.
@@ -588,7 +600,10 @@ impl ProtocolPlugins {
     pub fn pump_templates(&mut self, st: Option<&helix_js::host::HostState>) -> bool {
         let mut evaluated = false;
         for idx in 0..self.runtimes.len() {
-            let responses = self.runtimes[idx].poll_template_responses();
+            let (responses, viewport_applied) = self.runtimes[idx].poll_template_responses();
+            if viewport_applied {
+                evaluated = true;
+            }
             for response in responses {
                 if let Some(pos) = self.inflight_templates.iter().position(|inflight| {
                     inflight.runtime == idx && inflight.request_id == response.id
@@ -1425,6 +1440,7 @@ pub struct ProtocolPluginRuntime {
     pending_patches: Vec<UiPatchBatch>,
     /// Latest unflushed surface tree per surface (single-flight coalescing by revision).
     pending_surface_updates: std::collections::HashMap<u64, (u64, UiNode)>,
+    inflight_viewports: Vec<RuntimeInflightViewport>,
     pending_keymaps: Vec<helix_js::UiRequest>,
     pending_requests: Vec<helix_js::UiRequest>,
     pending_native_commands: Vec<helix_js::NativeCommandReq>,
@@ -2025,6 +2041,7 @@ impl ProtocolPluginRuntime {
             broker: CapabilityBroker::new(descriptor),
             pending_patches: Vec::new(),
             pending_surface_updates: std::collections::HashMap::new(),
+            inflight_viewports: Vec::new(),
             pending_keymaps,
             pending_requests: Vec::new(),
             pending_native_commands: Vec::new(),
@@ -2122,35 +2139,57 @@ impl ProtocolPluginRuntime {
             let _ = self
                 .broker
                 .dispatch(PluginCall::SurfaceDeclare { surface: decl });
-            self.request_surface_viewport(id, timeout);
+            self.request_surface_viewport(id);
             requests.push(request);
         }
+        let _ = timeout;
         requests
     }
 
-    fn request_surface_viewport(&mut self, surface_id: u64, timeout: Duration) {
+    fn request_surface_viewport(&mut self, surface_id: u64) {
         let Some((width, height)) = self.surface_viewports.get(&surface_id).copied() else {
             return;
         };
-        let response = self.worker.request(
-            helix_protocol::HostCall::SurfaceViewport {
-                surface_id,
-                width,
-                height,
-                focus: None,
-            },
-            timeout,
-        );
-        if let Some(error) = response.error {
-            log::warn!(
-                "protocol surface viewport for '{surface_id}' failed: {:?}: {}",
-                error.code,
-                error.message
-            );
+        let request_id = match self.surface_viewport_async(surface_id, width, height, None) {
+            Ok(id) => id,
+            Err(error) => {
+                log::warn!(
+                    "protocol surface viewport for '{surface_id}' request failed: {:?}: {}",
+                    error.code,
+                    error.message
+                );
+                return;
+            }
+        };
+        if let Some(response) = self
+            .worker
+            .wait_response(request_id, SURFACE_OPEN_WAIT_BUDGET)
+        {
+            match self.apply_viewport_response(response) {
+                Ok(result) => self.apply_surface_updates(&result),
+                Err(error) => {
+                    log::warn!(
+                        "protocol surface viewport for '{surface_id}' failed: {:?}: {}",
+                        error.code,
+                        error.message
+                    );
+                }
+            }
             return;
         }
-        let result = response.result.unwrap_or(Value::Null);
-        self.apply_surface_updates(&result);
+        if self.inflight_viewports.len() >= MAX_INFLIGHT_INPUTS {
+            let dropped = self.inflight_viewports.remove(0);
+            log::warn!(
+                "protocol surface viewport queue full for '{}'; dropped request {}",
+                self.name,
+                dropped.request_id
+            );
+        }
+        self.inflight_viewports.push(RuntimeInflightViewport {
+            request_id,
+            surface_id,
+            deadline: Instant::now() + Duration::from_secs(5),
+        });
     }
 
     /// Consume worker-pushed `surface.update` trees. Validation happens here;
@@ -2298,8 +2337,55 @@ impl ProtocolPluginRuntime {
         }
     }
 
-    pub fn poll_template_responses(&mut self) -> Vec<helix_protocol::Response> {
-        self.worker.poll_responses()
+    pub fn has_pending_viewports(&self) -> bool {
+        !self.inflight_viewports.is_empty()
+    }
+
+    pub fn poll_template_responses(&mut self) -> (Vec<helix_protocol::Response>, bool) {
+        let responses = self.worker.poll_responses();
+        let mut remaining = Vec::new();
+        let mut viewport_applied = false;
+        for response in responses {
+            if let Some(pos) = self
+                .inflight_viewports
+                .iter()
+                .position(|inflight| inflight.request_id == response.id)
+            {
+                let inflight = self.inflight_viewports.remove(pos);
+                match self.apply_viewport_response(response) {
+                    Ok(result) => {
+                        self.apply_surface_updates(&result);
+                        viewport_applied = true;
+                    }
+                    Err(error) => log::warn!(
+                        "protocol surface viewport for '{}' failed: {:?}: {}",
+                        self.name,
+                        error.code,
+                        error.message
+                    ),
+                }
+                let _ = inflight;
+                continue;
+            }
+            remaining.push(response);
+        }
+        let now = Instant::now();
+        let expired: Vec<usize> = self
+            .inflight_viewports
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, inflight)| (inflight.deadline <= now).then_some(pos))
+            .collect();
+        for pos in expired.into_iter().rev() {
+            let inflight = self.inflight_viewports.remove(pos);
+            log::warn!(
+                "protocol surface viewport timed out for '{}' (surface {})",
+                self.name,
+                inflight.surface_id
+            );
+            self.worker.mark_dead();
+        }
+        (remaining, viewport_applied)
     }
 
     pub fn mark_dead(&mut self) {
@@ -2316,6 +2402,32 @@ impl ProtocolPluginRuntime {
                 kind: slot.kind(),
                 state,
             })
+    }
+
+    pub fn surface_viewport_async(
+        &mut self,
+        surface_id: u64,
+        width: u16,
+        height: u16,
+        focus: Option<String>,
+    ) -> Result<u64, RpcError> {
+        self.worker
+            .request_async(helix_protocol::HostCall::SurfaceViewport {
+                surface_id,
+                width,
+                height,
+                focus,
+            })
+    }
+
+    pub fn apply_viewport_response(
+        &mut self,
+        response: helix_protocol::Response,
+    ) -> Result<Value, RpcError> {
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        Ok(response.result.unwrap_or(Value::Null))
     }
 
     pub fn fail_template(&mut self, slot: TemplateSlot, signature: u64) {
