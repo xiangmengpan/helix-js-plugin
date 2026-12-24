@@ -27,6 +27,7 @@ pub struct PluginWorker {
     initialized: bool,
     surface_viewports: std::collections::HashMap<u64, (u16, u16, Option<String>)>,
     surface_revisions: std::collections::HashMap<u64, u64>,
+    surface_frames: std::collections::HashMap<u64, UiNode>,
 }
 
 impl PluginWorker {
@@ -37,6 +38,7 @@ impl PluginWorker {
             initialized: false,
             surface_viewports: std::collections::HashMap::new(),
             surface_revisions: std::collections::HashMap::new(),
+            surface_frames: std::collections::HashMap::new(),
         }
     }
 
@@ -121,20 +123,25 @@ impl PluginWorker {
         };
         if collect_updates && !stop && response.error.is_none() && self.initialized {
             let updates = self.collect_surface_updates();
-            if !updates.is_empty() {
-                if let Some(object) = response.result.as_mut().and_then(Value::as_object_mut) {
-                    if let Some(surface_id) = viewport_surface_id {
-                        if let Some(node) = updates
-                            .iter()
-                            .find(|update| {
-                                update.get("surface_id").and_then(Value::as_u64) == Some(surface_id)
-                            })
-                            .and_then(|update| update.get("tree"))
-                            .cloned()
-                        {
-                            object.insert("node".into(), node);
-                        }
+            if let Some(object) = response.result.as_mut().and_then(Value::as_object_mut) {
+                if let Some(surface_id) = viewport_surface_id {
+                    let node = updates
+                        .iter()
+                        .find(|update| {
+                            update.get("surface_id").and_then(Value::as_u64) == Some(surface_id)
+                        })
+                        .and_then(|update| update.get("tree"))
+                        .cloned()
+                        .or_else(|| {
+                            self.surface_frames
+                                .get(&surface_id)
+                                .and_then(|node| serde_json::to_value(node).ok())
+                        });
+                    if let Some(node) = node {
+                        object.insert("node".into(), node);
                     }
+                }
+                if !updates.is_empty() {
                     object.insert("updates".into(), Value::Array(updates));
                 }
             }
@@ -165,6 +172,9 @@ impl PluginWorker {
     /// return keyed trees ready to be sent as `surface.update` calls.
     fn collect_surface_updates(&mut self) -> Vec<Value> {
         let ids = helix_js::popup_ids_in(self.host.state());
+        self.surface_viewports.retain(|id, _| ids.contains(id));
+        self.surface_revisions.retain(|id, _| ids.contains(id));
+        self.surface_frames.retain(|id, _| ids.contains(id));
         let mut updates = Vec::new();
         for surface_id in ids {
             let Some((width, height, focus)) = self.surface_viewports.get(&surface_id).cloned()
@@ -190,6 +200,10 @@ impl PluginWorker {
             let Some(node) = content_to_ui_node(content, "root") else {
                 continue;
             };
+            if self.surface_frames.get(&surface_id) == Some(&node) {
+                continue;
+            }
+            self.surface_frames.insert(surface_id, node.clone());
             let revision = self.surface_revisions.entry(surface_id).or_insert(0);
             *revision = revision.saturating_add(1);
             updates.push(json!({
@@ -819,6 +833,9 @@ impl PluginWorker {
                 let _ = helix_js::close_popup_in(self.host.state(), surface_id);
             }
         }
+        self.surface_viewports.remove(&surface_id);
+        self.surface_revisions.remove(&surface_id);
+        self.surface_frames.remove(&surface_id);
         self.settle_async_promises();
         let messages = take_messages_in(self.host.state());
         let (keymaps, surfaces, actions) = self.take_ui_effects();
