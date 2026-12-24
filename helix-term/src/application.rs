@@ -1852,6 +1852,19 @@ impl Application {
             });
             helix_event::request_redraw();
         }
+        let closes =
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                plugins.take_pending_surface_closes()
+            });
+        for surface_id in closes {
+            crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                plugins.close_surface(surface_id, std::time::Duration::from_millis(500))
+            });
+            if !self.compositor.close_popup_by_id(surface_id) {
+                self.compositor
+                    .close_panel_by_id(surface_id, self.session.js_host.as_deref_mut());
+            }
+        }
     }
 
     /// Bridge worker `helix.server.rows/task` requests to the host server manager

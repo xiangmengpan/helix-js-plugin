@@ -30,6 +30,23 @@ pub struct ProtocolPlugins {
     inflight_templates: Vec<InflightTemplate>,
     /// Monotonic revision for pending template requests.
     template_revision: u64,
+    /// In-flight asynchronous surface input requests.
+    inflight_inputs: Vec<InflightInput>,
+    /// Surfaces whose plugin input response asked the host to close them.
+    pending_surface_closes: Vec<u64>,
+}
+
+struct InflightInput {
+    runtime: usize,
+    request_id: u64,
+    surface_id: u64,
+    deadline: Instant,
+}
+
+/// Result of routing a key into a proxy surface's owning worker.
+pub(crate) enum SurfaceInputDispatch {
+    Immediate(Result<Value, RpcError>),
+    Queued,
 }
 
 /// Core UI surfaces that accept plugin declarative templates.
@@ -569,21 +586,51 @@ impl ProtocolPlugins {
         for idx in 0..self.runtimes.len() {
             let responses = self.runtimes[idx].poll_template_responses();
             for response in responses {
-                let Some(pos) = self.inflight_templates.iter().position(|inflight| {
+                if let Some(pos) = self.inflight_templates.iter().position(|inflight| {
                     inflight.runtime == idx && inflight.request_id == response.id
-                }) else {
+                }) {
+                    let inflight = self.inflight_templates.remove(pos);
+                    let messages = self.runtimes[idx].apply_template_response(
+                        inflight.slot,
+                        inflight.signature,
+                        response,
+                    );
+                    evaluated = true;
+                    if let Some(st) = st {
+                        for message in messages {
+                            helix_js::host::push_message_in(st, message);
+                        }
+                    }
                     continue;
-                };
-                let inflight = self.inflight_templates.remove(pos);
-                let messages = self.runtimes[idx].apply_template_response(
-                    inflight.slot,
-                    inflight.signature,
-                    response,
-                );
-                evaluated = true;
-                if let Some(st) = st {
-                    for message in messages {
-                        helix_js::host::push_message_in(st, message);
+                }
+                if let Some(pos) = self.inflight_inputs.iter().position(|inflight| {
+                    inflight.runtime == idx && inflight.request_id == response.id
+                }) {
+                    let inflight = self.inflight_inputs.remove(pos);
+                    match self.runtimes[idx].apply_async_input_response(response) {
+                        Ok(result) => {
+                            if let Some(st) = st {
+                                if let Some(messages) =
+                                    result.get("messages").and_then(Value::as_array)
+                                {
+                                    for message in messages.iter().filter_map(Value::as_str) {
+                                        helix_js::host::push_message_in(st, message);
+                                    }
+                                }
+                            }
+                            if result.get("outcome").and_then(Value::as_str) == Some("close") {
+                                self.pending_surface_closes.push(inflight.surface_id);
+                            }
+                            evaluated = true;
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                "protocol surface input failed for '{}': {:?}: {}",
+                                self.runtimes[idx].name(),
+                                error.code,
+                                error.message
+                            );
+                        }
                     }
                 }
             }
@@ -606,6 +653,21 @@ impl ProtocolPlugins {
             self.runtimes[inflight.runtime].mark_dead();
             self.runtimes[inflight.runtime].fail_template(inflight.slot, inflight.signature);
             evaluated = true;
+        }
+
+        let expired_inputs: Vec<usize> = self
+            .inflight_inputs
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, inflight)| (inflight.deadline <= now).then_some(pos))
+            .collect();
+        for pos in expired_inputs.into_iter().rev() {
+            let inflight = self.inflight_inputs.remove(pos);
+            log::warn!(
+                "protocol surface input timed out for '{}'",
+                self.runtimes[inflight.runtime].name()
+            );
+            self.runtimes[inflight.runtime].mark_dead();
         }
 
         let pending = std::mem::take(&mut self.pending_templates);
@@ -1029,6 +1091,40 @@ impl ProtocolPlugins {
             .iter_mut()
             .find(|runtime| runtime.handles_surface(event.surface_id))?;
         Some(runtime.input_event(event, timeout))
+    }
+
+    /// Route a key without blocking the UI thread on a slow/hung worker.
+    /// Fast workers answer within `wait_budget` and keep exact outcome semantics;
+    /// slower workers continue asynchronously and their result is applied by the pump.
+    pub(crate) fn dispatch_surface_input_async(
+        &mut self,
+        event: helix_protocol::UiInputEvent,
+        wait_budget: Duration,
+    ) -> Option<SurfaceInputDispatch> {
+        let surface_id = event.surface_id;
+        let idx = self
+            .runtimes
+            .iter()
+            .position(|runtime| runtime.handles_surface(surface_id))?;
+        let request_id = match self.runtimes[idx].input_event_async(event) {
+            Ok(id) => id,
+            Err(error) => return Some(SurfaceInputDispatch::Immediate(Err(error))),
+        };
+        if let Some(response) = self.runtimes[idx].wait_async_response(request_id, wait_budget) {
+            let result = self.runtimes[idx].apply_async_input_response(response);
+            return Some(SurfaceInputDispatch::Immediate(result));
+        }
+        self.inflight_inputs.push(InflightInput {
+            runtime: idx,
+            request_id,
+            surface_id,
+            deadline: Instant::now() + Duration::from_secs(5),
+        });
+        Some(SurfaceInputDispatch::Queued)
+    }
+
+    pub(crate) fn take_pending_surface_closes(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.pending_surface_closes)
     }
 
     /// Deactivate and remove every protocol runtime (used by reload-all before
@@ -2759,6 +2855,37 @@ impl ProtocolPluginRuntime {
         self.clear_hook_caches();
         let result =
             self.surface_input(helix_protocol::SurfaceInputEvent::Key { event }, timeout)?;
+        self.record_common_result(&result);
+        Ok(result)
+    }
+
+    pub fn input_event_async(
+        &mut self,
+        event: helix_protocol::UiInputEvent,
+    ) -> Result<u64, RpcError> {
+        self.clear_hook_caches();
+        self.worker
+            .request_async(helix_protocol::HostCall::SurfaceInput {
+                event: helix_protocol::SurfaceInputEvent::Key { event },
+            })
+    }
+
+    pub fn wait_async_response(
+        &mut self,
+        id: u64,
+        timeout: Duration,
+    ) -> Option<helix_protocol::Response> {
+        self.worker.wait_response(id, timeout)
+    }
+
+    pub fn apply_async_input_response(
+        &mut self,
+        response: helix_protocol::Response,
+    ) -> Result<Value, RpcError> {
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
         self.record_common_result(&result);
         Ok(result)
     }

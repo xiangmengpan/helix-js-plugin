@@ -298,3 +298,79 @@ async fn hung_template_worker_keeps_paint_and_input_responsive() -> anyhow::Resu
     let _ = paint(&mut app);
     Ok(())
 }
+
+/// A hung surface input handler must not block the UI thread; the host returns
+/// control immediately and keeps painting the last good tree while the worker
+/// finishes the request asynchronously.
+#[tokio::test(flavor = "multi_thread")]
+async fn hung_surface_input_worker_does_not_block_ui() -> anyhow::Result<()> {
+    use helix_view::current_ref;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("hang-input.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin_dir = dir.path().join("hang-input");
+    std::fs::create_dir_all(&plugin_dir)?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"hang-input","schema_version":3,"main":"main.js","runtime":"process"}"#,
+    )?;
+    std::fs::write(
+        plugin_dir.join("main.js"),
+        r#"
+        helix.register_command("hang-input-popup", () => {
+            __helix_open_surface("popup", {
+                width: 24,
+                height: 4,
+                render: () => helix.el("text", "READY"),
+                onKey: (key) => {
+                    if (key.name === "b") {
+                        const start = Date.now();
+                        while (Date.now() - start < 800) {}
+                    }
+                    return "handled";
+                },
+            });
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    pump(&mut app, ":hang-input-popup<ret>").await?;
+    pump(&mut app, "").await?;
+    let area = helix_view::graphics::Rect::new(0, 0, 80, 20);
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("READY"),
+        "initial surface tree missing: {screen:?}"
+    );
+
+    let input_started = std::time::Instant::now();
+    pump(&mut app, "b").await?;
+    assert!(
+        input_started.elapsed() < std::time::Duration::from_millis(900),
+        "surface input blocked on hung worker: {:?}",
+        input_started.elapsed()
+    );
+
+    let paint_started = std::time::Instant::now();
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        paint_started.elapsed() < std::time::Duration::from_millis(300),
+        "paint blocked while surface worker is hung: {:?}",
+        paint_started.elapsed()
+    );
+    assert!(
+        screen.contains("READY"),
+        "last good surface tree should remain visible: {screen:?}"
+    );
+    // Keep the test bound to a live editor state after async input dispatch.
+    let (_, doc) = current_ref!(app.session.editor);
+    assert_eq!(doc.text().to_string(), "x\n");
+    Ok(())
+}

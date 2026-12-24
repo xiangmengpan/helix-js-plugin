@@ -299,8 +299,17 @@ pub(crate) fn proxy_key_event_result(route: PatchInputRoute, cx: &mut Context) -
         PatchInputRoute::Input(event) => {
             let surface_id = event.surface_id;
             let outcome = crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
-                plugins.dispatch_surface_input(event, std::time::Duration::from_secs(5))
+                plugins.dispatch_surface_input_async(event, std::time::Duration::from_millis(15))
             });
+            let outcome = match outcome {
+                Some(crate::plugin_protocol::SurfaceInputDispatch::Immediate(result)) => {
+                    Some(result)
+                }
+                Some(crate::plugin_protocol::SurfaceInputDispatch::Queued) => {
+                    return EventResult::Consumed(None);
+                }
+                None => None,
+            };
             match outcome {
                 Some(Ok(result)) => {
                     let messages = result

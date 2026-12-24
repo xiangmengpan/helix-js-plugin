@@ -2079,6 +2079,15 @@ impl PluginHost {
         }
     }
 
+    /// Wait up to `timeout` for a specific async response without abandoning
+    /// the request or marking the host dead on a short wait.
+    pub fn wait_response(&mut self, id: RequestId, timeout: Duration) -> Option<Response> {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.wait_response(id, timeout),
+            PluginHostBackend::InProcess(host) => host.wait_response(id, timeout),
+        }
+    }
+
     /// Abandon the worker after a timeout or protocol failure.
     pub fn mark_dead(&mut self) {
         match &mut self.backend {
@@ -2201,6 +2210,11 @@ impl InProcessPluginHost {
 
     pub fn poll_responses(&mut self) -> Vec<Response> {
         self.ready.drain(..).collect()
+    }
+
+    pub fn wait_response(&mut self, id: RequestId, _timeout: Duration) -> Option<Response> {
+        let pos = self.ready.iter().position(|response| response.id == id)?;
+        self.ready.remove(pos)
     }
 
     pub fn mark_dead(&mut self) {
@@ -2439,6 +2453,33 @@ impl IsolatedPluginHost {
                         id,
                         RpcError::new(ErrorCode::NotRunning, "plugin host disconnected"),
                     );
+                }
+            }
+        }
+    }
+
+    pub fn wait_response(&mut self, id: RequestId, timeout: Duration) -> Option<Response> {
+        if let Some(response) = self.pending_responses.remove(&id) {
+            return Some(response);
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            if !self.alive {
+                return None;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            match self.response_rx.recv_timeout(remaining) {
+                Ok(response) if response.id == id => return Some(response),
+                Ok(response) => {
+                    self.pending_responses.insert(response.id, response);
+                }
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.mark_dead();
+                    return None;
                 }
             }
         }
