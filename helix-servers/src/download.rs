@@ -131,11 +131,7 @@ impl Http for UreqHttp {
         let mut out = std::fs::File::create(dest)?;
         let mut buf = [0u8; 64 * 1024];
         let mut acc = 0u64;
-        let mut agg = ProgressAgg::new(
-            256 * 1024,
-            std::time::Duration::from_millis(80),
-            progress,
-        );
+        let mut agg = ProgressAgg::new(256 * 1024, std::time::Duration::from_millis(80), progress);
         loop {
             let n = reader
                 .read(&mut buf)

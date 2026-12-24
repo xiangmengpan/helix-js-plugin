@@ -52,14 +52,20 @@ fn untrusted_project_blocks_then_trust_plan_apply_resolve_remove() {
     // 1. 未信任：只得到 Untrusted，不生成/执行任何计划。
     let store_path = trust_store_path(&root.join("data"));
     let mut store = TrustStore::load(&store_path).unwrap();
-    assert_eq!(store.decide(&project, manifest_text), TrustDecision::Untrusted);
+    assert_eq!(
+        store.decide(&project, manifest_text),
+        TrustDecision::Untrusted
+    );
     assert!(!managed.exists());
 
     // 2. 信任后同样清单变 Trusted。
     store.trust(&project, manifest_text);
     store.save(&store_path).unwrap();
     let store = TrustStore::load(&store_path).unwrap();
-    assert_eq!(store.decide(&project, manifest_text), TrustDecision::Trusted);
+    assert_eq!(
+        store.decide(&project, manifest_text),
+        TrustDecision::Trusted
+    );
 
     // 3. plan_sync → apply → 磁盘结果与计划一致。
     let state = load_state(manifest, &managed);
@@ -84,10 +90,7 @@ fn untrusted_project_blocks_then_trust_plan_apply_resolve_remove() {
 
     // 4. 重新采集环境并 resolve：受管 + 语言挂接 + 版本探测路径。
     env = collect_env(&managed, None, Platform::current());
-    let snapshot = load_state(
-        Manifest::load(&recipes_text, None, None).unwrap(),
-        &managed,
-    );
+    let snapshot = load_state(Manifest::load(&recipes_text, None, None).unwrap(), &managed);
     let effective = resolve(&snapshot, &env);
     assert!(matches!(
         effective.tool("demo").unwrap().availability,
@@ -113,5 +116,4 @@ fn untrusted_project_blocks_then_trust_plan_apply_resolve_remove() {
     assert!(!managed.join("demo/demo").exists());
     assert!(!managed.join("bin/demo").exists());
     assert!(!managed.join(".meta/demo.json").exists());
-
 }

@@ -24,10 +24,18 @@ pub struct EnvSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Availability {
-    Managed { path: PathBuf, version: Option<String> },
-    Local { path: PathBuf, version: Option<String> },
+    Managed {
+        path: PathBuf,
+        version: Option<String>,
+    },
+    Local {
+        path: PathBuf,
+        version: Option<String>,
+    },
     Missing,
-    Blocked { reason: BlockReason },
+    Blocked {
+        reason: BlockReason,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,7 +151,9 @@ fn is_upgradable(
     detected: &Option<String>,
     latest: Option<&String>,
 ) -> bool {
-    let have = detected.clone().or_else(|| record.map(|r| r.version.clone()));
+    let have = detected
+        .clone()
+        .or_else(|| record.map(|r| r.version.clone()));
     match spec.version.as_deref() {
         Some(want) => have.is_some_and(|v| !v.contains(want)),
         None => {
@@ -269,10 +279,7 @@ fn add_attachments(
         match spec.kind {
             Kind::Lsp => entry.lsp.push(make(language)),
             Kind::Dap => {
-                let want = settings
-                    .prefer
-                    .get(language)
-                    .and_then(|p| p.dap.as_deref());
+                let want = settings.prefer.get(language).and_then(|p| p.dap.as_deref());
                 choose_single(&mut entry.debugger, want, make(language));
             }
             Kind::Formatter => {
@@ -305,10 +312,7 @@ fn choose_single(slot: &mut Option<Attachment>, want: Option<&str>, candidate: A
 }
 
 /// 从配方挑出实际要用的下载资产（平台匹配优先，回落单模板）。
-pub fn pick_download(
-    spec: &ToolSpec,
-    env: &EnvSnapshot,
-) -> Option<(String, String, String)> {
+pub fn pick_download(spec: &ToolSpec, env: &EnvSnapshot) -> Option<(String, String, String)> {
     // (url_template, bin_rel, sha256)
     match &spec.install {
         crate::manifest::Install::Archive {
@@ -492,15 +496,14 @@ mod tests {
 
         // attach_local 打开后 local 的 black 也进入候选；prefer 指定 black 则胜出
         state.manifest.settings.attach_local = true;
-        state
-            .manifest
-            .settings
-            .prefer
-            .insert("python".to_string(), crate::manifest::Prefer {
+        state.manifest.settings.prefer.insert(
+            "python".to_string(),
+            crate::manifest::Prefer {
                 formatter: Some("black".to_string()),
                 dap: None,
                 linters: None,
-            });
+            },
+        );
         let eff = resolve(&state, &e);
         assert_eq!(
             eff.languages["python"].formatter.as_ref().unwrap().name,
@@ -508,8 +511,13 @@ mod tests {
         );
 
         // prefer 指定未安装的 formatter ⇒ 槽位留空
-        state.manifest.settings.prefer.get_mut("python").unwrap().formatter =
-            Some("missing-fmt".to_string());
+        state
+            .manifest
+            .settings
+            .prefer
+            .get_mut("python")
+            .unwrap()
+            .formatter = Some("missing-fmt".to_string());
         let eff = resolve(&state, &e);
         assert!(eff.languages["python"].formatter.is_none());
     }

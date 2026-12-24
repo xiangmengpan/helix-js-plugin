@@ -80,11 +80,7 @@ impl TrustStore {
         self.projects.remove(&project_key(project_root)).is_some()
     }
 
-    pub fn decide(
-        &self,
-        project_root: &Path,
-        manifest_text: &str,
-    ) -> TrustDecision {
+    pub fn decide(&self, project_root: &Path, manifest_text: &str) -> TrustDecision {
         match self.projects.get(&project_key(project_root)) {
             None => TrustDecision::Untrusted,
             Some(stored) if stored == &manifest_hash(manifest_text) => TrustDecision::Trusted,

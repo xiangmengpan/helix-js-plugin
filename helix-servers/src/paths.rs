@@ -42,7 +42,10 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
         return Err(anyhow!("受管记录里的路径必须相对: {rel}"));
     }
     for comp in rel_path.components() {
-        if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
             return Err(anyhow!("受管记录里的路径越界: {rel}"));
         }
     }
@@ -119,7 +122,11 @@ pub fn load_state(manifest: Manifest, root: &Path) -> StateSnapshot {
 }
 
 /// 边界采集：扫描 PATH 目录与受管 `bin/`，填充环境快照（版本探测另行注入）。
-pub fn collect_env(managed_root: &Path, path_env: Option<&OsStr>, platform: Platform) -> EnvSnapshot {
+pub fn collect_env(
+    managed_root: &Path,
+    path_env: Option<&OsStr>,
+    platform: Platform,
+) -> EnvSnapshot {
     collect_env_filtered(managed_root, path_env, platform, None)
 }
 
@@ -234,14 +241,11 @@ fn collect_env_filtered(
 pub fn probe_version(bin: &Path) -> Option<String> {
     let mtime = std::fs::metadata(bin).ok().and_then(|m| m.modified().ok());
     if let Some(version) = VERSION_CACHE.with(|cache| {
-        cache
-            .try_borrow()
-            .ok()
-            .and_then(|cache| {
-                cache.get(bin).and_then(|(cached_mtime, version)| {
-                    (*cached_mtime == mtime).then(|| version.clone())
-                })
+        cache.try_borrow().ok().and_then(|cache| {
+            cache.get(bin).and_then(|(cached_mtime, version)| {
+                (*cached_mtime == mtime).then(|| version.clone())
             })
+        })
     }) {
         return version;
     }
@@ -309,8 +313,14 @@ fn probe_version_uncached(bin: &Path) -> Option<String> {
             return None;
         }
         match rx.recv_timeout(remaining) {
-            Ok((0, buf)) => { out = buf; want_readers -= 1; }
-            Ok((_, buf)) => { err = buf; want_readers -= 1; }
+            Ok((0, buf)) => {
+                out = buf;
+                want_readers -= 1;
+            }
+            Ok((_, buf)) => {
+                err = buf;
+                want_readers -= 1;
+            }
             Err(_) => return None,
         }
     }
@@ -418,7 +428,10 @@ mod tests {
         let script = dir.path().join("tool");
         std::fs::write(
             &script,
-            format!("#!/bin/sh\necho run >> {}\necho tool 1.0.0\n", count.display()),
+            format!(
+                "#!/bin/sh\necho run >> {}\necho tool 1.0.0\n",
+                count.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -435,11 +448,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("hang");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\n(sleep 6) &\necho hang 1.0\n",
-        )
-        .unwrap();
+        std::fs::write(&script, "#!/bin/sh\n(sleep 6) &\necho hang 1.0\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let started = std::time::Instant::now();
         let _ = probe_version(&script);
@@ -449,5 +458,4 @@ mod tests {
             started.elapsed()
         );
     }
-
 }

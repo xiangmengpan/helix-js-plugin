@@ -3,17 +3,15 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use helix_servers::service::ServiceConfig;
 pub(crate) use helix_servers::service::ServerService;
+use helix_servers::service::ServiceConfig;
 
 #[cfg(feature = "integration")]
 static TEST_CONFIG: std::sync::Mutex<Option<ServiceConfig>> = std::sync::Mutex::new(None);
 
 #[cfg(feature = "integration")]
 pub(crate) fn set_test_config(config: Option<ServiceConfig>) {
-    *TEST_CONFIG
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = config;
+    *TEST_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = config;
 }
 
 #[cfg(feature = "integration")]

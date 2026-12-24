@@ -389,8 +389,13 @@ mod tests {
         let opts = ApplyOptions::default();
         let plan = plan_install(&state, &env, "ra", Some("1.2.3"), &opts).unwrap();
         match &plan.actions[0] {
-            PlanAction::InstallArchive { url, sha256, dest, .. } => {
-                assert_eq!(url, "https://mirror.example/https://example/1.2.3/ra.tar.gz");
+            PlanAction::InstallArchive {
+                url, sha256, dest, ..
+            } => {
+                assert_eq!(
+                    url,
+                    "https://mirror.example/https://example/1.2.3/ra.tar.gz"
+                );
                 assert_eq!(sha256.as_deref(), Some("abc123"));
                 assert_eq!(dest, &PathBuf::from("/m/ra"));
             }
@@ -412,17 +417,23 @@ mod tests {
     fn install_refuses_local_and_managed_and_unknown() {
         let (state, env) = fixture("/m");
         let mut env = env;
-        env.path_bins
-            .insert("rust-analyzer".to_string(), PathBuf::from("/bin/rust-analyzer"));
-        assert!(plan_install(&state, &env, "ra", Some("1"), &Default::default())
-            .unwrap_err()
-            .to_string()
-            .contains("本地已可用"));
+        env.path_bins.insert(
+            "rust-analyzer".to_string(),
+            PathBuf::from("/bin/rust-analyzer"),
+        );
+        assert!(
+            plan_install(&state, &env, "ra", Some("1"), &Default::default())
+                .unwrap_err()
+                .to_string()
+                .contains("本地已可用")
+        );
         env.managed_bins.insert("rust-analyzer".to_string());
-        assert!(plan_install(&state, &env, "ra", Some("1"), &Default::default())
-            .unwrap_err()
-            .to_string()
-            .contains("已安装"));
+        assert!(
+            plan_install(&state, &env, "ra", Some("1"), &Default::default())
+                .unwrap_err()
+                .to_string()
+                .contains("已安装")
+        );
         assert!(plan_install(&state, &env, "nope", None, &Default::default()).is_err());
     }
 
@@ -451,7 +462,10 @@ mod tests {
         let (mut state, env) = fixture("/m");
         let mut env = env;
         env.managed_bins.insert("rust-analyzer".to_string());
-        assert!(plan_remove(&state, &env, "ra").unwrap_err().to_string().contains("未归属"));
+        assert!(plan_remove(&state, &env, "ra")
+            .unwrap_err()
+            .to_string()
+            .contains("未归属"));
         state.records.insert(
             "ra".to_string(),
             ManagedRecord {
@@ -467,7 +481,10 @@ mod tests {
         let plan = plan_remove(&state, &env, "ra").unwrap();
         assert_eq!(
             plan.removed_files,
-            vec!["ra/bin/rust-analyzer".to_string(), "bin/rust-analyzer".to_string()]
+            vec![
+                "ra/bin/rust-analyzer".to_string(),
+                "bin/rust-analyzer".to_string()
+            ]
         );
         match &plan.actions[0] {
             PlanAction::Remove { files, .. } => assert_eq!(files.len(), 2),

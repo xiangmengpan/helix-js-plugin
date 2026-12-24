@@ -66,7 +66,8 @@ fn replace_link(root: &Path, bin_name: &str, target: &Path) -> Result<Option<Pat
         }
     });
     let _ = std::fs::remove_file(&link);
-    symlink_file(target, &link).with_context(|| format!("symlink {} -> {}", link.display(), target.display()))?;
+    symlink_file(target, &link)
+        .with_context(|| format!("symlink {} -> {}", link.display(), target.display()))?;
     Ok(old)
 }
 
@@ -127,7 +128,15 @@ pub fn apply(
                     ));
                 }
                 apply_install_archive(
-                    root, name, bin_name, bin_rel, *strip, url, sha256.as_deref(), version, http,
+                    root,
+                    name,
+                    bin_name,
+                    bin_rel,
+                    *strip,
+                    url,
+                    sha256.as_deref(),
+                    version,
+                    http,
                     progress,
                 )?;
                 Applied {
@@ -374,13 +383,7 @@ fn apply_install_tool(
     Ok(())
 }
 
-fn apply_remove(
-    root: &Path,
-    name: &str,
-    files: &[PathBuf],
-    link: &Path,
-    dir: &Path,
-) -> Result<()> {
+fn apply_remove(root: &Path, name: &str, files: &[PathBuf], link: &Path, dir: &Path) -> Result<()> {
     for file in files {
         if !file.starts_with(root) {
             return Err(anyhow!("拒绝删除根外文件 {}", file.display()));
@@ -522,7 +525,12 @@ mod tests {
     }
 
     impl Http for CountingHttp {
-        fn download(&self, _url: &str, _dest: &Path, _p: &mut dyn FnMut(u64, Option<u64>)) -> Result<()> {
+        fn download(
+            &self,
+            _url: &str,
+            _dest: &Path,
+            _p: &mut dyn FnMut(u64, Option<u64>),
+        ) -> Result<()> {
             *self.calls.borrow_mut() += 1;
             Err(anyhow!("should not be called"))
         }

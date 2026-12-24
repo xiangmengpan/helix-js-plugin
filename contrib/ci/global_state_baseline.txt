@@ -11,6 +11,7 @@
 1	helix-js/src/watch.rs
 2	helix-term/src/commands/server_tasks.rs
 3	helix-term/src/commands/typed.rs
+1	helix-term/src/config.rs
 2	helix-term/src/input_router.rs
 1	helix-term/src/job.rs
 6	helix-term/src/keymap.rs
@@ -21,3 +22,5 @@
 1	helix-term/src/server_manager/mod.rs
 2	helix-term/src/server_manager/registry.rs
 2	helix-term/src/server_manager/version.rs
+1	helix-term/src/server_service.rs
+2	helix-view/src/editor.rs

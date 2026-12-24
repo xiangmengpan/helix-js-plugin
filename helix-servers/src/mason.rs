@@ -611,8 +611,7 @@ fn map_language(name: &str, ids: &BTreeSet<String>) -> Option<String> {
 const HELIX_LANGUAGES_TOML: &str = include_str!("../../languages.toml");
 
 pub(crate) fn helix_language_ids() -> BTreeSet<String> {
-    let value: toml::Value =
-        toml::from_str(HELIX_LANGUAGES_TOML).expect("languages.toml 解析失败");
+    let value: toml::Value = toml::from_str(HELIX_LANGUAGES_TOML).expect("languages.toml 解析失败");
     value
         .get("language")
         .and_then(toml::Value::as_array)
@@ -628,7 +627,10 @@ pub(crate) fn builtin_specs_map() -> BTreeMap<String, bool> {
         .expect("内置配方解析失败")
         .specs
         .into_iter()
-        .map(|spec| { let installable = spec.is_installable(); (spec.name, installable) })
+        .map(|spec| {
+            let installable = spec.is_installable();
+            (spec.name, installable)
+        })
         .collect()
 }
 
@@ -807,8 +809,6 @@ mod tests {
             "url = \"https://github.com/acme/lua/releases/download/v{version}/lua.tar.gz\""
         ));
     }
-
-
 
     #[test]
     fn picks_primary_bin_for_multi_bin() {

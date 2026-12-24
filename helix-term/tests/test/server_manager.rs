@@ -196,7 +196,12 @@ async fn server_local_short_circuit_and_unmanage() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&ra, std::fs::Permissions::from_mode(0o755))?;
     }
-    let _sm = sm_guard(dir.path().join("managed"), Some(bins.clone().into_os_string()), None, None);
+    let _sm = sm_guard(
+        dir.path().join("managed"),
+        Some(bins.clone().into_os_string()),
+        None,
+        None,
+    );
 
     test_key_sequences(
         &mut AppBuilder::new().with_file(file, None).build()?,
@@ -1007,7 +1012,12 @@ description = "attach test fixture"
 "#,
     )?;
 
-    let _sm = sm_guard(managed.clone(), Some(local_bin_dir.clone().into_os_string()), Some(recipes.clone()), Some(empty_cfg.clone()));
+    let _sm = sm_guard(
+        managed.clone(),
+        Some(local_bin_dir.clone().into_os_string()),
+        Some(recipes.clone()),
+        Some(empty_cfg.clone()),
+    );
 
     let file = dir.path().join("meson.build");
     std::fs::write(&file, "project('attach-test')\n")?;
@@ -1036,4 +1046,3 @@ description = "attach test fixture"
 
     Ok(())
 }
-

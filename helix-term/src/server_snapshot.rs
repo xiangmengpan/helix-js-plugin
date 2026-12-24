@@ -53,10 +53,7 @@ pub(crate) fn rows_for_js(
         .collect()
 }
 
-pub(crate) fn rows(
-    state: &StateSnapshot,
-    effective: &EffectiveTools,
-) -> Vec<HelixServersSnapshot> {
+pub(crate) fn rows(state: &StateSnapshot, effective: &EffectiveTools) -> Vec<HelixServersSnapshot> {
     let _ = state;
     effective
         .tools

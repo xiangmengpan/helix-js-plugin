@@ -8,7 +8,6 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use anyhow::{anyhow, Result};
 use crate::download::UreqHttp;
 use crate::executor::{self, Applied};
 use crate::manifest::Manifest;
@@ -18,6 +17,7 @@ use crate::provider::SystemProcess;
 use crate::resolve::{resolve, EffectiveTools, EnvSnapshot};
 use crate::state::StateSnapshot;
 use crate::version::Platform;
+use anyhow::{anyhow, Result};
 
 /// 构造参数（由 Application/测试显式传入）。
 #[derive(Debug, Clone)]
@@ -102,15 +102,26 @@ impl ServerService {
     }
 
     pub fn snapshot(&self) -> Arc<StateSnapshot> {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).state.clone()
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state
+            .clone()
     }
 
     pub fn env(&self) -> Arc<EnvSnapshot> {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).env.clone()
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .env
+            .clone()
     }
 
     pub fn revision(&self) -> u64 {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).revision
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .revision
     }
 
     /// 一次性取状态与环境的一致快照并解析。
@@ -407,7 +418,9 @@ mod tests {
             svc.effective().tool("demo").unwrap().availability,
             Availability::Missing
         ));
-        let plan = svc.plan_install("demo", None, ApplyOptions::default()).unwrap();
+        let plan = svc
+            .plan_install("demo", None, ApplyOptions::default())
+            .unwrap();
         let progress_seen = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let progress_seen_for_cb = Arc::clone(&progress_seen);
         let applied = svc
@@ -421,14 +434,20 @@ mod tests {
         assert!(root.join(".meta/demo.json").is_file());
         // 应用成功后 actor 已刷新状态与 revision
         assert!(svc.revision() >= 2);
-        assert!(svc.effective().tool("demo").unwrap().availability
-            == Availability::Managed {
-                path: root.join("bin/demo"),
-                version: None,
-            });
+        assert!(
+            svc.effective().tool("demo").unwrap().availability
+                == Availability::Managed {
+                    path: root.join("bin/demo"),
+                    version: None,
+                }
+        );
         // 再次 plan install 被拒；update 可规划；env 快照含受管 bin
-        assert!(svc.plan_install("demo", None, ApplyOptions::default()).is_err());
-        assert!(svc.plan_update("demo", Some("1.0.0"), ApplyOptions::default()).is_ok());
+        assert!(svc
+            .plan_install("demo", None, ApplyOptions::default())
+            .is_err());
+        assert!(svc
+            .plan_update("demo", Some("1.0.0"), ApplyOptions::default())
+            .is_ok());
         assert!(svc.env().managed_bins.contains("demo"));
         // unmanage 更新 ignored 并 bump revision
         let before = svc.revision();
@@ -440,7 +459,9 @@ mod tests {
         }
         // remove 后回到 Missing（本机无 demo）
         let plan = svc.plan_remove("demo").unwrap();
-        let applied = svc.apply(&plan, ApplyOptions::default(), |_, _| {}).unwrap();
+        let applied = svc
+            .apply(&plan, ApplyOptions::default(), |_, _| {})
+            .unwrap();
         assert!(applied.message.contains("removed"));
         assert!(!root.join("demo/demo").exists());
     }
@@ -473,9 +494,13 @@ mod tests {
             apply_delay_ms: 0,
         })
         .unwrap();
-        let plan = svc.plan_install("u", None, ApplyOptions::default()).unwrap();
+        let plan = svc
+            .plan_install("u", None, ApplyOptions::default())
+            .unwrap();
         assert!(plan.blocked.is_some());
-        let err = svc.apply(&plan, ApplyOptions::default(), |_, _| {}).unwrap_err();
+        let err = svc
+            .apply(&plan, ApplyOptions::default(), |_, _| {})
+            .unwrap_err();
         assert!(format!("{err:#}").contains("sha256") || format!("{err:#}").contains("未校验"));
         assert!(!root.exists());
     }
@@ -492,11 +517,16 @@ mod tests {
             apply_delay_ms: 300,
         })
         .unwrap();
-        let plan = svc.plan_install("demo", None, ApplyOptions::default()).unwrap();
+        let plan = svc
+            .plan_install("demo", None, ApplyOptions::default())
+            .unwrap();
         let svc2 = Arc::clone(&svc);
         let (tx, rx) = mpsc::channel::<bool>();
         let worker = std::thread::spawn(move || {
-            let _ = tx.send(svc2.apply(&plan, ApplyOptions::default(), |_, _| {}).is_ok());
+            let _ = tx.send(
+                svc2.apply(&plan, ApplyOptions::default(), |_, _| {})
+                    .is_ok(),
+            );
         });
         let start = std::time::Instant::now();
         let mut max_latency = std::time::Duration::ZERO;
@@ -522,5 +552,4 @@ mod tests {
         );
         assert!(svc.revision() >= 2);
     }
-
 }

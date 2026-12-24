@@ -209,9 +209,7 @@ pub struct ProjectDesired {
 pub fn parse_project_manifest(text: &str, manifest: &Manifest) -> Result<ProjectDesired> {
     use toml::Value;
     let v: toml::Value = toml::from_str(text).context("解析项目清单")?;
-    let table = v
-        .as_table()
-        .ok_or_else(|| anyhow!("项目清单顶层需是表"))?;
+    let table = v.as_table().ok_or_else(|| anyhow!("项目清单顶层需是表"))?;
     for key in table.keys() {
         if key != "server" && key != "version" {
             return Err(anyhow!(
@@ -685,28 +683,20 @@ mod tests {
     #[test]
     fn project_manifest_allows_only_known_names_and_versions() {
         let manifest = Manifest::load(BUILTIN, None, None).unwrap();
-        let ok = parse_project_manifest("server = [\"ra\"]\n[version]\nra = \"1.0.0\"\n", &manifest)
-            .unwrap();
-        assert_eq!(
-            ok.servers.get("ra"),
-            Some(&Some("1.0.0".to_string()))
-        );
+        let ok =
+            parse_project_manifest("server = [\"ra\"]\n[version]\nra = \"1.0.0\"\n", &manifest)
+                .unwrap();
+        assert_eq!(ok.servers.get("ra"), Some(&Some("1.0.0".to_string())));
         assert!(parse_project_manifest("server = [\"ghost\"]\n", &manifest).is_err());
-        assert!(parse_project_manifest(
-            "server = [\"ra\"]\nurl = \"https://evil/x\"\n",
-            &manifest
-        )
-        .is_err());
-        assert!(parse_project_manifest(
-            "[version]\nra = \"1\"\n",
-            &manifest
-        )
-        .is_err());
-        assert!(parse_project_manifest(
-            "server = [\"ra\"]\n[version]\nblack = \"1\"\n",
-            &manifest
-        )
-        .is_err());
+        assert!(
+            parse_project_manifest("server = [\"ra\"]\nurl = \"https://evil/x\"\n", &manifest)
+                .is_err()
+        );
+        assert!(parse_project_manifest("[version]\nra = \"1\"\n", &manifest).is_err());
+        assert!(
+            parse_project_manifest("server = [\"ra\"]\n[version]\nblack = \"1\"\n", &manifest)
+                .is_err()
+        );
     }
 
     #[test]

@@ -106,7 +106,11 @@ pub(crate) fn apply(conf: &mut Configuration, atts: &[Attachment]) -> Report {
                         );
                     }
                 }
-                if !lang.language_servers.iter().any(|server| server.name == att.name) {
+                if !lang
+                    .language_servers
+                    .iter()
+                    .any(|server| server.name == att.name)
+                {
                     lang.language_servers.push(LanguageServerFeatures {
                         name: att.name.clone(),
                         only: Default::default(),
@@ -211,7 +215,10 @@ mod tests {
     #[test]
     fn inserts_new_server_and_appends_language_attachment() {
         let mut c = conf(RUST);
-        let report = apply(&mut c, &[att(Kind::Lsp, "pyright", "rust", "/m/bin/pyright")]);
+        let report = apply(
+            &mut c,
+            &[att(Kind::Lsp, "pyright", "rust", "/m/bin/pyright")],
+        );
         assert!(c.language_server.contains_key("pyright"));
         assert!(c.language[0]
             .language_servers

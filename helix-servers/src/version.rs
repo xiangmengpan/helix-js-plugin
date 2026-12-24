@@ -80,11 +80,7 @@ mod tests {
     fn expands_all_placeholders() {
         let p = Platform::new("linux", "x86_64");
         assert_eq!(
-            expand_template(
-                "https://x/{version}/{os}-{arch}/{triple}",
-                "1.2.3",
-                &p
-            ),
+            expand_template("https://x/{version}/{os}-{arch}/{triple}", "1.2.3", &p),
             "https://x/1.2.3/linux-x86_64/x86_64-unknown-linux-gnu"
         );
     }

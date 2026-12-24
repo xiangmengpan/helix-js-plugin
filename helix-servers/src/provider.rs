@@ -4,9 +4,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, Result};
 
-use crate::plan::{
-    plan_install, plan_remove, plan_update, ApplyOptions, Plan,
-};
+use crate::plan::{plan_install, plan_remove, plan_update, ApplyOptions, Plan};
 use crate::resolve::EnvSnapshot;
 use crate::state::StateSnapshot;
 

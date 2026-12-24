@@ -5,12 +5,7 @@ use std::path::Path;
 use anyhow::{anyhow, Context as _, Result};
 
 /// 安装用载荷落盘：zip/tar 走目录解压；单文件 gzip 解码为 `bin_rel`。
-pub fn install_payload(
-    archive: &Path,
-    out_dir: &Path,
-    strip: usize,
-    bin_rel: &str,
-) -> Result<()> {
+pub fn install_payload(archive: &Path, out_dir: &Path, strip: usize, bin_rel: &str) -> Result<()> {
     let raw = std::fs::read(archive)?;
     extract_bytes(&raw, out_dir, strip, Some(bin_rel))
 }
@@ -49,8 +44,8 @@ pub fn extract_bytes(
             write_single(&dec, out_dir, name)
         }
     } else if raw.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        let dec = zstd::stream::decode_all(std::io::Cursor::new(raw))
-            .with_context(|| "zstd 解压失败")?;
+        let dec =
+            zstd::stream::decode_all(std::io::Cursor::new(raw)).with_context(|| "zstd 解压失败")?;
         if is_tar_bytes(&dec) {
             extract_tar_bytes(&dec, out_dir, strip)
         } else {
