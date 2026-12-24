@@ -67,6 +67,7 @@ mod test {
     mod plugin_popup_edit;
     mod plugin_reload;
     mod plugin_reload_real;
+    mod plugin_rendering;
     mod plugin_run;
     mod plugin_selection;
     mod plugin_snapshots;
