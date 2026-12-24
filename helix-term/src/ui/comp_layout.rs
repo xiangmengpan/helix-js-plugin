@@ -1,30 +1,15 @@
-//! 组件树布局引擎：把 JS render 返回的 CompNode 树渲染成样式化行（StyledLine）。
-//! 样式名不在此解析（helix-js 只透传字符串），由调用方经 theme.get 映射。
+//! 组件树布局引擎：把 keyed `UiNode` 树渲染成样式化行（StyledLine），并由同一棵
+//! 树派生命中矩形。样式名不在此解析（只透传 scope 字符串），由调用方经 theme.get 映射。
 
-use helix_js::{CompNode, Content, StyledLine, TextSpan};
+use helix_js::{StyledLine, TextSpan};
+use helix_protocol::{UiNode, UiNodeKind};
 use helix_view::graphics::{Color, Rect};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
-/// 统一入口：
-/// - `Lines` 原样返回（旧行 API）；
-/// - `Tree` 走布局引擎。
-pub fn render(content: Content, viewport: (u16, u16)) -> Vec<StyledLine> {
-    match content {
-        Content::Lines(lines) => lines,
-        Content::Tree(node) => layout(&node, viewport),
-    }
-}
-
-/// 弹性权重:flex 字段(Scroll 无 flex → None)。
-fn flex_of(node: &CompNode) -> Option<u16> {
-    match node {
-        CompNode::Text { flex, .. }
-        | CompNode::Row { flex, .. }
-        | CompNode::Col { flex, .. }
-        | CompNode::Button { flex, .. }
-        | CompNode::Input { flex, .. }
-        | CompNode::Box { flex, .. } => *flex,
-        CompNode::Scroll { .. } => None,
-    }
+/// 弹性权重（节点通用 layout 属性）。
+fn flex_of(node: &UiNode) -> Option<u16> {
+    node.layout.flex
 }
 
 /// 相邻相同 style 的 (char, style) 流合并成 TextSpan。
@@ -45,85 +30,86 @@ fn merge_spans(stream: &[(char, Option<String>)]) -> Vec<TextSpan> {
     out
 }
 
+fn node_spans(node: &UiNode) -> Vec<TextSpan> {
+    match &node.kind {
+        UiNodeKind::Text { text, style } => vec![TextSpan {
+            text: text.clone(),
+            style: style.clone(),
+        }],
+        UiNodeKind::RichText { spans } => spans
+            .iter()
+            .map(|span| TextSpan {
+                text: span.text.clone(),
+                style: span.style.clone(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BorderSpec {
+    None,
+    Plain,
+    Round,
+    Double,
+    Thick,
+}
+
+impl BorderSpec {
+    fn parse(border: Option<&str>) -> Self {
+        match border {
+            Some("none") => Self::None,
+            Some("round") => Self::Round,
+            Some("double") => Self::Double,
+            Some("thick") => Self::Thick,
+            _ => Self::Plain,
+        }
+    }
+
+    fn pad(self) -> u16 {
+        if self == Self::None {
+            0
+        } else {
+            2
+        }
+    }
+
+    fn chars(self) -> (char, char, char, char, char, char) {
+        match self {
+            Self::None => (' ', ' ', ' ', ' ', ' ', ' '),
+            Self::Plain => ('┌', '┐', '└', '┘', '─', '│'),
+            Self::Round => ('╭', '╮', '╰', '╯', '─', '│'),
+            Self::Double => ('╔', '╗', '╚', '╝', '═', '║'),
+            Self::Thick => ('┏', '┓', '┗', '┛', '━', '┃'),
+        }
+    }
+}
+
 /// 组件树 → 样式化行：
-/// - text → 单行（width 截断，viewport 宽度优先）
-/// - col → 子节点自上而下堆叠（gap 空行；viewport 高度限制）
-/// - row → 子节点各自布局成行集，第 i 行 = 各子第 i 行拼接（行数不足补空行；
-///   gap 列间距；总宽超 viewport 截断）
-/// - scroll → 按 col（无 gap）布局后保留最后 height 行（viewport 高度内）
-pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
-    match node {
-        // 带边框容器:框用绘制原语,子内容在框内按 col 布局后贴进去
-        // (两件事各有现成的实现 ⇒ 不在这里手写一遍边框与宽字符处理)
-        CompNode::Box {
-            children,
+/// - text/rich_text → 单行（width 截断，wrap 按显示宽度换行）
+/// - col → 子节点自上而下堆叠（gap 空行；flex 按权重分配剩余高度）
+/// - row → 子节点按行拼接（gap 列间距；flex 按权重分配剩余宽度）
+/// - scroll → 按 col 布局后取窗口（offset 缺省 = 保留最后 height 行）
+/// - box → 边框/标题/底色 + 内部 col 布局
+pub fn layout(node: &UiNode, viewport: (u16, u16)) -> Vec<StyledLine> {
+    match &node.kind {
+        UiNodeKind::Box {
             border,
             title,
             style,
             width,
             height,
-            ..
-        } => {
-            let pad: u16 = if *border == helix_js::draw::BorderKind::None {
-                0
-            } else {
-                2
-            };
-            let outer_w = width.unwrap_or(viewport.0).min(viewport.0);
-            let inner_w = outer_w.saturating_sub(pad);
-            let inner_h = height.map(|h| h.saturating_sub(pad)).unwrap_or(viewport.1);
-            let inner = layout(
-                &CompNode::Col {
-                    children: children.clone(),
-                    gap: 0,
-                    flex: None,
-                },
-                (inner_w, inner_h),
-            );
-            let outer_h = height
-                .unwrap_or((inner.len() as u16).saturating_add(pad))
-                .min(viewport.1);
-            if outer_w == 0 || outer_h == 0 {
-                return Vec::new();
-            }
-            let ops = vec![helix_js::draw::DrawOp::Rect {
-                x: 0,
-                y: 0,
-                w: outer_w,
-                h: outer_h,
-                style: style.clone(),
-                border: *border,
-                // 有 style 的框连带把内部底色铺上(否则子内容的空隙会露出编辑器背景)
-                fill: style.clone(),
-                title: if title.is_empty() {
-                    None
-                } else {
-                    Some(title.clone())
-                },
-            }];
-            let mut lines = helix_js::draw::rasterize_then_paste(
-                &ops,
-                &inner,
-                (pad / 2, pad / 2),
-                outer_w,
-                outer_h,
-            );
-            if let Some(scope) = style.as_ref() {
-                for line in &mut lines {
-                    line.base_style = Some(scope.clone());
-                }
-            }
-            lines
-        }
-        CompNode::Text {
-            spans, width, wrap, ..
-        } => {
+        } => layout_box(node, border, title, style, *width, *height, viewport),
+        UiNodeKind::Text { .. } | UiNodeKind::RichText { .. } => {
+            let spans = node_spans(node);
+            let width = node.layout.width;
+            let wrap = node.layout.wrap;
             let limit = width.unwrap_or(viewport.0).min(viewport.0) as usize;
-            if *wrap
+            if wrap
                 && spans.iter().map(|s| s.text.chars().count()).sum::<usize>() > limit
                 && limit > 0
             {
-                // (char, style) 流按 limit 切行;每行合并相邻同 style 段
                 let stream: Vec<(char, Option<String>)> = spans
                     .iter()
                     .flat_map(|s| s.text.chars().map(|c| (c, s.style.clone())))
@@ -148,10 +134,9 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                 }
                 lines
             } else {
-                // 现有截断逻辑保持不动;显式 width 时不足补齐到 limit(固定列宽语义)
                 let mut taken = 0usize;
                 let mut out_spans = Vec::new();
-                for span in spans {
+                for span in &spans {
                     if taken >= limit {
                         break;
                     }
@@ -174,211 +159,30 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                 }]
             }
         }
-        CompNode::Col { children, gap, .. } => {
-            let total_flex: u32 = children.iter().filter_map(flex_of).map(|f| f as u32).sum();
-            if total_flex == 0 {
-                // ==== 现有逻辑(不动) ====
-                let mut out = Vec::new();
-                for child in children {
-                    if out.len() >= viewport.1 as usize {
-                        break;
-                    }
-                    // gap：子节点之间插空行（不超 viewport 高度）
-                    if !out.is_empty() && *gap > 0 && out.len() < viewport.1 as usize {
-                        out.push(StyledLine::plain(""));
-                    }
-                    for line in layout(child, viewport) {
-                        if out.len() >= viewport.1 as usize {
-                            break;
-                        }
-                        out.push(line);
-                    }
-                }
-                out
-            } else {
-                // ==== 两遍分配(垂直) ====
-                // 第一遍: flex=0 子节点正常布局并记录高度; flex>0 子节点留空
-                let mut parts: Vec<Vec<StyledLine>> = Vec::with_capacity(children.len());
-                let mut fixed_h = 0usize;
-                for child in children {
-                    match flex_of(child) {
-                        None => {
-                            let lines = layout(child, viewport);
-                            fixed_h += lines.len();
-                            parts.push(lines);
-                        }
-                        Some(_) => parts.push(Vec::new()),
-                    }
-                }
-                // 剩余高度 = viewport 高 - 固定高 - gap 总高;按 flex 权重分配(阶梯法,无浮点)
-                let gaps = children.len().saturating_sub(1) * *gap as usize;
-                let remaining = (viewport.1 as usize)
-                    .saturating_sub(fixed_h)
-                    .saturating_sub(gaps);
-                let mut alloc: Vec<usize> = Vec::with_capacity(children.len());
-                let mut acc = 0usize;
-                for child in children {
-                    match flex_of(child) {
-                        Some(f) => {
-                            let lo = acc * remaining / total_flex as usize;
-                            acc += f as usize;
-                            let hi = acc * remaining / total_flex as usize;
-                            alloc.push(hi - lo);
-                        }
-                        None => alloc.push(0),
-                    }
-                }
-                // 第二遍: flex>0 子节点用分配高布局,不足补空行
-                for (i, child) in children.iter().enumerate() {
-                    if flex_of(child).is_some() {
-                        let mut lines = layout(child, (viewport.0, alloc[i] as u16));
-                        while lines.len() < alloc[i] {
-                            lines.push(StyledLine::plain(""));
-                        }
-                        lines.truncate(alloc[i]); // 防止 flex 子节点溢出分配槽(嵌套 Col/wrap 多行场景)
-                        parts[i] = lines;
-                    }
-                }
-                // 拼接(带 gap 空行,clamp 到 viewport 高度)
-                let mut out = Vec::new();
-                for (i, part) in parts.into_iter().enumerate() {
-                    if out.len() >= viewport.1 as usize {
-                        break;
-                    }
-                    if !out.is_empty() && i > 0 && *gap > 0 && out.len() < viewport.1 as usize {
-                        out.push(StyledLine::plain(""));
-                    }
-                    for line in part {
-                        if out.len() >= viewport.1 as usize {
-                            break;
-                        }
-                        out.push(line);
-                    }
-                }
-                out
-            }
-        }
-        CompNode::Row { children, gap, .. } => {
-            let total_flex: u32 = children.iter().filter_map(flex_of).map(|f| f as u32).sum();
-            let parts: Vec<Vec<StyledLine>> = if total_flex == 0 {
-                // ==== 现有逻辑(不动) ====
-                children.iter().map(|c| layout(c, viewport)).collect()
-            } else {
-                // ==== 两遍分配(水平) ====
-                // 第一遍: flex=0 子节点正常布局并记录宽度; flex>0 子节点留空
-                let mut parts: Vec<Vec<StyledLine>> = Vec::with_capacity(children.len());
-                let mut fixed_w = 0usize;
-                for child in children {
-                    match flex_of(child) {
-                        None => {
-                            let lines = layout(child, viewport);
-                            fixed_w += lines.iter().map(|l| l.width()).max().unwrap_or(0);
-                            parts.push(lines);
-                        }
-                        Some(_) => parts.push(Vec::new()),
-                    }
-                }
-                // 剩余空间 = viewport 宽 - 固定宽 - gap 总宽;按 flex 权重分配(阶梯法,无浮点)
-                let gaps = children.len().saturating_sub(1) * *gap as usize;
-                let remaining = (viewport.0 as usize)
-                    .saturating_sub(fixed_w)
-                    .saturating_sub(gaps);
-                let mut alloc: Vec<usize> = Vec::with_capacity(children.len());
-                let mut acc = 0usize;
-                for child in children {
-                    match flex_of(child) {
-                        Some(f) => {
-                            let lo = acc * remaining / total_flex as usize;
-                            acc += f as usize;
-                            let hi = acc * remaining / total_flex as usize;
-                            alloc.push(hi - lo);
-                        }
-                        None => alloc.push(0),
-                    }
-                }
-                // 第二遍: flex>0 子节点用分配宽布局(Text 补空格到分配宽)
-                for (i, child) in children.iter().enumerate() {
-                    if flex_of(child).is_some() {
-                        let mut lines = layout(child, (alloc[i] as u16, viewport.1));
-                        for line in &mut lines {
-                            let pad = alloc[i].saturating_sub(line.width());
-                            if pad > 0 {
-                                line.spans.push(TextSpan {
-                                    text: " ".repeat(pad),
-                                    style: None,
-                                });
-                            }
-                        }
-                        parts[i] = lines;
-                    }
-                }
-                parts
-            };
-            let rows = parts.iter().map(Vec::len).max().unwrap_or(0);
-            let mut out = Vec::with_capacity(rows);
-            for i in 0..rows {
-                // 多 span 行：每段独立样式（不再坍缩），gap 作为普通空格段
-                let mut spans: Vec<TextSpan> = Vec::new();
-                let mut width_used = 0usize;
-                for (ci, part) in parts.iter().enumerate() {
-                    if width_used >= viewport.0 as usize {
-                        break;
-                    }
-                    if ci > 0 {
-                        let gap = (*gap as usize).min(viewport.0 as usize - width_used);
-                        if gap > 0 {
-                            spans.push(TextSpan {
-                                text: " ".repeat(gap),
-                                style: None,
-                            });
-                        }
-                        width_used += gap;
-                    }
-                    if let Some(line) = part.get(i) {
-                        let mut rem = viewport.0 as usize - width_used;
-                        for span in &line.spans {
-                            if rem == 0 {
-                                break;
-                            }
-                            let t: String = span.text.chars().take(rem).collect();
-                            rem -= t.chars().count();
-                            width_used += t.chars().count();
-                            spans.push(TextSpan {
-                                text: t,
-                                style: span.style.clone(),
-                            });
-                        }
-                    }
-                }
-                out.push(StyledLine {
-                    spans,
-                    base_style: None,
-                });
-            }
-            out
-        }
-        CompNode::Button {
+        UiNodeKind::Col { gap } => layout_col(&node.children, *gap, viewport),
+        UiNodeKind::Row { gap } => layout_row(&node.children, *gap, viewport),
+        UiNodeKind::Button {
             label,
-            width,
+            disabled,
             style,
-            ..
         } => {
-            // 渲染为 [ label ]（焦点样式由 JS 侧 render(focus) 控制）
+            let label = if *disabled {
+                format!("{label} (disabled)")
+            } else {
+                label.clone()
+            };
+            let width = node.layout.width;
             let limit = width.unwrap_or(u16::MAX).min(viewport.0.saturating_sub(2)) as usize;
             let mut spans = vec![TextSpan {
                 text: "[ ".into(),
                 style: style.clone(),
             }];
-            let mut taken = 0usize;
-            for span in label {
-                if taken >= limit {
-                    break;
-                }
-                let t: String = span.text.chars().take(limit - taken).collect();
-                taken += t.chars().count();
+            let taken = label.chars().count().min(limit);
+            if taken > 0 {
+                let t: String = label.chars().take(limit).collect();
                 spans.push(TextSpan {
                     text: t,
-                    style: span.style.clone().or_else(|| style.clone()),
+                    style: style.clone(),
                 });
             }
             spans.push(TextSpan {
@@ -390,18 +194,16 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                 base_style: style.clone(),
             }]
         }
-        CompNode::Input {
+        UiNodeKind::Input {
             value,
             cursor,
-            width,
-            multiline,
             style,
             ..
         } => {
+            let width = node.layout.width;
+            let multiline = node.layout.multiline;
             let limit = width.unwrap_or(u16::MAX).min(viewport.0) as usize;
-            if *multiline {
-                // 多行渲染：按 \n 分行，光标所在行插 "|"（行模型同 input_edit：
-                // 光标落在 \n 位置属上一行行尾），每行截断到 limit
+            if multiline {
                 let mut lines: Vec<String> = value.split('\n').map(str::to_string).collect();
                 let mut remaining = (*cursor).min(value.chars().count());
                 for line in lines.iter_mut() {
@@ -412,7 +214,7 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                         *line = chars.into_iter().collect();
                         break;
                     }
-                    remaining = remaining.saturating_sub(llen + 1); // +1 跳过 \n
+                    remaining = remaining.saturating_sub(llen + 1);
                 }
                 lines
                     .into_iter()
@@ -425,7 +227,6 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                     })
                     .collect()
             } else {
-                // 光标处插入 "|"（char 索引；越界 clamp 末尾）
                 let mut chars: Vec<char> = value.chars().collect();
                 let c = (*cursor).min(chars.len());
                 chars.insert(c, '|');
@@ -436,43 +237,29 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                 }]
             }
         }
-        CompNode::Scroll {
-            children,
-            height,
-            offset,
-        } => {
+        UiNodeKind::Scroll { height, offset } => {
             let h = (*height).min(viewport.1) as usize;
             if h == 0 {
                 return Vec::new();
             }
             match offset {
                 None => {
-                    // 现状语义(保持): 全量布局取末 h 行
-                    let col = layout(
-                        &CompNode::Col {
-                            children: children.clone(),
-                            gap: 0,
-                            flex: None,
-                        },
-                        (viewport.0, u16::MAX),
-                    );
+                    let col = layout_col(&node.children, 0, (viewport.0, u16::MAX));
                     let skip = col.len().saturating_sub(h);
                     col.into_iter().skip(skip).collect()
                 }
                 Some(off) => {
                     let off = *off as usize;
-                    // 快路径: 全部子节点确定单行 → offset 即子节点索引,按索引切片(产出 O(视口))
-                    if children.iter().all(is_single_line) {
+                    if node.children.iter().all(is_single_line) {
                         let mut out = Vec::new();
-                        for child in children.iter().skip(off).take(h) {
+                        for child in node.children.iter().skip(off).take(h) {
                             out.extend(layout(child, viewport));
                         }
                         return out;
                     }
-                    // 慢路径: 布局并跳过 offset 行(混合高度/wrap 场景,最坏 O(内容))
                     let mut out = Vec::new();
                     let mut produced = 0usize;
-                    'outer: for child in children {
+                    'outer: for child in &node.children {
                         for line in layout(child, (viewport.0, u16::MAX)) {
                             if produced < off {
                                 produced += 1;
@@ -491,23 +278,401 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
     }
 }
 
-/// 子节点是否确定只渲染 1 行(单行列表的 scroll 快路径用)。
-fn is_single_line(node: &CompNode) -> bool {
-    match node {
-        CompNode::Text { wrap, .. } => !*wrap,
-        CompNode::Button { .. } => true,
-        CompNode::Input { multiline, .. } => !*multiline,
-        CompNode::Box { .. } => false,
-        CompNode::Row { children, .. } => {
-            !children.is_empty() && children.iter().all(is_single_line)
+fn layout_col(children: &[UiNode], gap: u16, viewport: (u16, u16)) -> Vec<StyledLine> {
+    let total_flex: u32 = children.iter().filter_map(flex_of).map(|f| f as u32).sum();
+    if total_flex == 0 {
+        let mut out = Vec::new();
+        for child in children {
+            if out.len() >= viewport.1 as usize {
+                break;
+            }
+            if !out.is_empty() && gap > 0 && out.len() < viewport.1 as usize {
+                out.push(StyledLine::plain(""));
+            }
+            for line in layout(child, viewport) {
+                if out.len() >= viewport.1 as usize {
+                    break;
+                }
+                out.push(line);
+            }
         }
-        CompNode::Col { .. } | CompNode::Scroll { .. } => false,
+        out
+    } else {
+        let mut parts: Vec<Vec<StyledLine>> = Vec::with_capacity(children.len());
+        let mut fixed_h = 0usize;
+        for child in children {
+            match flex_of(child) {
+                None => {
+                    let lines = layout(child, viewport);
+                    fixed_h += lines.len();
+                    parts.push(lines);
+                }
+                Some(_) => parts.push(Vec::new()),
+            }
+        }
+        let gaps = children.len().saturating_sub(1) * gap as usize;
+        let remaining = (viewport.1 as usize)
+            .saturating_sub(fixed_h)
+            .saturating_sub(gaps);
+        let mut alloc: Vec<usize> = Vec::with_capacity(children.len());
+        let mut acc = 0usize;
+        for child in children {
+            match flex_of(child) {
+                Some(f) => {
+                    let lo = acc * remaining / total_flex as usize;
+                    acc += f as usize;
+                    let hi = acc * remaining / total_flex as usize;
+                    alloc.push(hi - lo);
+                }
+                None => alloc.push(0),
+            }
+        }
+        for (i, child) in children.iter().enumerate() {
+            if flex_of(child).is_some() {
+                let mut lines = layout(child, (viewport.0, alloc[i] as u16));
+                while lines.len() < alloc[i] {
+                    lines.push(StyledLine::plain(""));
+                }
+                lines.truncate(alloc[i]);
+                parts[i] = lines;
+            }
+        }
+        let mut out = Vec::new();
+        for (i, part) in parts.into_iter().enumerate() {
+            if out.len() >= viewport.1 as usize {
+                break;
+            }
+            if !out.is_empty() && i > 0 && gap > 0 && out.len() < viewport.1 as usize {
+                out.push(StyledLine::plain(""));
+            }
+            for line in part {
+                if out.len() >= viewport.1 as usize {
+                    break;
+                }
+                out.push(line);
+            }
+        }
+        out
     }
 }
 
+fn layout_row(children: &[UiNode], gap: u16, viewport: (u16, u16)) -> Vec<StyledLine> {
+    let total_flex: u32 = children.iter().filter_map(flex_of).map(|f| f as u32).sum();
+    let parts: Vec<Vec<StyledLine>> = if total_flex == 0 {
+        children.iter().map(|c| layout(c, viewport)).collect()
+    } else {
+        let mut parts: Vec<Vec<StyledLine>> = Vec::with_capacity(children.len());
+        let mut fixed_w = 0usize;
+        for child in children {
+            match flex_of(child) {
+                None => {
+                    let lines = layout(child, viewport);
+                    fixed_w += lines.iter().map(|l| l.width()).max().unwrap_or(0);
+                    parts.push(lines);
+                }
+                Some(_) => parts.push(Vec::new()),
+            }
+        }
+        let gaps = children.len().saturating_sub(1) * gap as usize;
+        let remaining = (viewport.0 as usize)
+            .saturating_sub(fixed_w)
+            .saturating_sub(gaps);
+        let mut alloc: Vec<usize> = Vec::with_capacity(children.len());
+        let mut acc = 0usize;
+        for child in children {
+            match flex_of(child) {
+                Some(f) => {
+                    let lo = acc * remaining / total_flex as usize;
+                    acc += f as usize;
+                    let hi = acc * remaining / total_flex as usize;
+                    alloc.push(hi - lo);
+                }
+                None => alloc.push(0),
+            }
+        }
+        for (i, child) in children.iter().enumerate() {
+            if flex_of(child).is_some() {
+                let mut lines = layout(child, (alloc[i] as u16, viewport.1));
+                for line in &mut lines {
+                    let pad = alloc[i].saturating_sub(line.width());
+                    if pad > 0 {
+                        line.spans.push(TextSpan {
+                            text: " ".repeat(pad),
+                            style: None,
+                        });
+                    }
+                }
+                parts[i] = lines;
+            }
+        }
+        parts
+    };
+    let rows = parts.iter().map(Vec::len).max().unwrap_or(0);
+    let mut out = Vec::with_capacity(rows);
+    for i in 0..rows {
+        let mut spans: Vec<TextSpan> = Vec::new();
+        let mut width_used = 0usize;
+        for (ci, part) in parts.iter().enumerate() {
+            if width_used >= viewport.0 as usize {
+                break;
+            }
+            if ci > 0 {
+                let gap = (gap as usize).min(viewport.0 as usize - width_used);
+                if gap > 0 {
+                    spans.push(TextSpan {
+                        text: " ".repeat(gap),
+                        style: None,
+                    });
+                }
+                width_used += gap;
+            }
+            if let Some(line) = part.get(i) {
+                let mut rem = viewport.0 as usize - width_used;
+                for span in &line.spans {
+                    if rem == 0 {
+                        break;
+                    }
+                    let t: String = span.text.chars().take(rem).collect();
+                    rem -= t.chars().count();
+                    width_used += t.chars().count();
+                    spans.push(TextSpan {
+                        text: t,
+                        style: span.style.clone(),
+                    });
+                }
+            }
+        }
+        out.push(StyledLine {
+            spans,
+            base_style: None,
+        });
+    }
+    out
+}
+
+/// 子节点是否确定只渲染 1 行（单行列表的 scroll 快路径用）。
+fn is_single_line(node: &UiNode) -> bool {
+    match &node.kind {
+        UiNodeKind::Text { .. } | UiNodeKind::RichText { .. } => !node.layout.wrap,
+        UiNodeKind::Button { .. } => true,
+        UiNodeKind::Input { .. } => !node.layout.multiline,
+        UiNodeKind::Box { .. } => false,
+        UiNodeKind::Row { gap: _ } => {
+            !node.children.is_empty() && node.children.iter().all(is_single_line)
+        }
+        UiNodeKind::Col { .. } | UiNodeKind::Scroll { .. } => false,
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum BoxCell {
+    Blank,
+    Ch(char, Option<String>),
+    Shadow,
+}
+
+/// 在盒网格上写一个窄字符；落到宽字符右半格时把左邻宽字符清成空格。
+fn box_put_cell(
+    grid: &mut [Vec<BoxCell>],
+    w: usize,
+    h: usize,
+    x: usize,
+    y: usize,
+    ch: char,
+    style: &Option<String>,
+) {
+    if y >= h || x >= w {
+        return;
+    }
+    if grid[y][x] == BoxCell::Shadow && x > 0 {
+        grid[y][x - 1] = BoxCell::Ch(' ', style.clone());
+    }
+    grid[y][x] = BoxCell::Ch(ch, style.clone());
+}
+
+fn box_put_grapheme(
+    grid: &mut [Vec<BoxCell>],
+    w: usize,
+    h: usize,
+    x: usize,
+    y: usize,
+    g: &str,
+    style: &Option<String>,
+) -> usize {
+    let gw = g.width();
+    if gw == 0 || y >= h || x >= w || (gw == 2 && x + 1 >= w) {
+        return 0;
+    }
+    if gw == 2 {
+        if grid[y][x] == BoxCell::Shadow && x > 0 {
+            grid[y][x - 1] = BoxCell::Ch(' ', style.clone());
+        }
+        if grid[y][x + 1] == BoxCell::Shadow && x + 1 > 0 {
+            grid[y][x] = BoxCell::Ch(' ', style.clone());
+        }
+    } else if grid[y][x] == BoxCell::Shadow && x > 0 {
+        grid[y][x - 1] = BoxCell::Ch(' ', style.clone());
+    }
+    let Some(ch) = g.chars().next() else {
+        return 0;
+    };
+    grid[y][x] = BoxCell::Ch(ch, style.clone());
+    if gw == 2 {
+        grid[y][x + 1] = BoxCell::Shadow;
+    }
+    gw
+}
+
+fn box_row_to_line(row: &[BoxCell]) -> StyledLine {
+    let mut end = row.len();
+    while end > 0 && row[end - 1] == BoxCell::Blank {
+        end -= 1;
+    }
+    let mut spans: Vec<TextSpan> = Vec::new();
+    for cell in &row[..end] {
+        let (ch, style) = match cell {
+            BoxCell::Shadow => continue,
+            BoxCell::Blank => (' ', None),
+            BoxCell::Ch(ch, style) => (*ch, style.clone()),
+        };
+        match spans.last_mut() {
+            Some(last) if last.style == style => last.text.push(ch),
+            _ => spans.push(TextSpan {
+                text: ch.to_string(),
+                style,
+            }),
+        }
+    }
+    StyledLine {
+        spans,
+        base_style: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_box(
+    node: &UiNode,
+    border: &Option<String>,
+    title: &[helix_protocol::UiTextSpan],
+    style: &Option<String>,
+    width: Option<u16>,
+    height: Option<u16>,
+    viewport: (u16, u16),
+) -> Vec<StyledLine> {
+    let spec = BorderSpec::parse(border.as_deref());
+    let pad = spec.pad();
+    let outer_w = width
+        .or(node.layout.width)
+        .unwrap_or(viewport.0)
+        .min(viewport.0);
+    let inner_w = outer_w.saturating_sub(pad);
+    let inner_h = height.map(|h| h.saturating_sub(pad)).unwrap_or(viewport.1);
+    let inner = layout_col(&node.children, 0, (inner_w, inner_h));
+    let outer_h = height
+        .unwrap_or((inner.len() as u16).saturating_add(pad))
+        .min(viewport.1);
+    if outer_w == 0 || outer_h == 0 {
+        return Vec::new();
+    }
+    let w = outer_w as usize;
+    let h = outer_h as usize;
+    let mut grid = vec![vec![BoxCell::Blank; w]; h];
+    // 底色填充（有边框时铺内部，无边框时铺整块），边框最后画不被覆盖。
+    if let Some(fill_style) = style {
+        let (fx0, fy0, fx1, fy1) = if spec == BorderSpec::None {
+            (0, 0, w, h)
+        } else {
+            (1.min(w), 1.min(h), w.saturating_sub(1), h.saturating_sub(1))
+        };
+        for row in fy0..fy1 {
+            for col in fx0..fx1 {
+                grid[row][col] = BoxCell::Ch(' ', Some(fill_style.clone()));
+            }
+        }
+    }
+    if spec != BorderSpec::None {
+        let (tl, tr, bl, br, hor, ver) = spec.chars();
+        if h == 1 {
+            for col in 0..w {
+                box_put_cell(&mut grid, w, h, col, 0, hor, style);
+            }
+        } else if w == 1 {
+            for row in 0..h {
+                box_put_cell(&mut grid, w, h, 0, row, ver, style);
+            }
+        } else {
+            box_put_cell(&mut grid, w, h, 0, 0, tl, style);
+            box_put_cell(&mut grid, w, h, w - 1, 0, tr, style);
+            box_put_cell(&mut grid, w, h, 0, h - 1, bl, style);
+            box_put_cell(&mut grid, w, h, w - 1, h - 1, br, style);
+            for col in 1..w - 1 {
+                box_put_cell(&mut grid, w, h, col, 0, hor, style);
+                if h > 2 {
+                    box_put_cell(&mut grid, w, h, col, h - 1, hor, style);
+                }
+            }
+            for row in 1..h - 1 {
+                box_put_cell(&mut grid, w, h, 0, row, ver, style);
+                box_put_cell(&mut grid, w, h, w - 1, row, ver, style);
+            }
+            if !title.is_empty() {
+                let right = w - 1;
+                let mut cx = 2usize;
+                if cx < right {
+                    box_put_cell(&mut grid, w, h, 1, 0, ' ', style);
+                }
+                'outer: for span in title {
+                    let own = span.style.clone().or_else(|| style.clone());
+                    for g in span.text.graphemes(true) {
+                        let gw = g.width();
+                        if gw == 0 {
+                            continue;
+                        }
+                        if cx + gw >= right {
+                            break 'outer;
+                        }
+                        if box_put_grapheme(&mut grid, w, h, cx, 0, g, &own) == 0 {
+                            break 'outer;
+                        }
+                        cx += gw;
+                    }
+                }
+                if cx < right {
+                    box_put_cell(&mut grid, w, h, cx, 0, ' ', style);
+                }
+            }
+        }
+    }
+    let (px, py) = ((pad / 2) as usize, (pad / 2) as usize);
+    for (i, line) in inner.iter().enumerate() {
+        let row = py + i;
+        if row >= h {
+            break;
+        }
+        let mut cx = px;
+        for span in &line.spans {
+            for g in span.text.graphemes(true) {
+                let gw = g.width();
+                if gw == 0 {
+                    continue;
+                }
+                if box_put_grapheme(&mut grid, w, h, cx, row, g, &span.style) == 0 {
+                    break;
+                }
+                cx += gw;
+            }
+        }
+    }
+    let mut lines: Vec<StyledLine> = grid.iter().map(|row| box_row_to_line(row)).collect();
+    if let Some(scope) = style {
+        for line in &mut lines {
+            line.base_style = Some(scope.clone());
+        }
+    }
+    lines
+}
+
 use helix_view::graphics::Style;
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 // ── 脏格增量渲染（方案乙③）──
 
@@ -665,54 +830,56 @@ fn spans_width(spans: &[TextSpan]) -> u16 {
         .fold(0u16, |acc, w| acc.saturating_add(w))
 }
 
-fn node_id(node: &CompNode) -> Option<&str> {
-    match node {
-        CompNode::Text { id, .. } => id.as_deref(),
-        CompNode::Button { id, .. } => Some(id),
-        CompNode::Input { id, .. } => Some(id),
+fn node_id(node: &UiNode) -> Option<&str> {
+    match &node.kind {
+        UiNodeKind::Text { .. }
+        | UiNodeKind::RichText { .. }
+        | UiNodeKind::Button { .. }
+        | UiNodeKind::Input { .. } => Some(&node.key),
         _ => None,
     }
 }
 
-/// 一个节点的**可视尺寸**（用于鼠标命中；与 `layout` 的常规路径一致，
-/// `flex`/超长换行做近似 —— 表格/列表这类 `Col→Row→Button` 是精确的）。
-fn measure(node: &CompNode, viewport: (u16, u16)) -> (u16, u16) {
-    match node {
-        CompNode::Text {
-            spans, width, wrap, ..
-        } => {
+/// 一个节点的**可视尺寸**（用于鼠标命中；与 `layout` 的常规路径一致）。
+fn measure(node: &UiNode, viewport: (u16, u16)) -> (u16, u16) {
+    match &node.kind {
+        UiNodeKind::Text { .. } | UiNodeKind::RichText { .. } => {
+            let spans = node_spans(node);
+            let width = node.layout.width;
+            let wrap = node.layout.wrap;
             let limit = width.unwrap_or(viewport.0).min(viewport.0);
-            let total = spans_width(spans);
+            let total = spans_width(&spans);
             let w = if width.is_some() {
                 limit
             } else {
                 total.min(limit)
             };
-            let h = if *wrap && limit > 0 && total > limit {
+            let h = if wrap && limit > 0 && total > limit {
                 total.div_ceil(limit).max(1)
             } else {
                 1
             };
             (w, h)
         }
-        CompNode::Button { label, width, .. } => {
-            // 与 `layout` 的 Button 分支一致：渲染成 `[ label ]`，label 受
-            // `width`（label 上限）与 viewport-2 约束；总宽再 +4。
+        UiNodeKind::Button {
+            label, disabled, ..
+        } => {
+            let label = if *disabled {
+                format!("{label} (disabled)")
+            } else {
+                label.clone()
+            };
+            let width = node.layout.width;
             let limit = width.unwrap_or(u16::MAX).min(viewport.0.saturating_sub(2)) as usize;
-            let used = (spans_width(label) as usize).min(limit);
+            let used = (label.chars().count() as usize).min(limit);
             let total = (2usize + used + 2).min(viewport.0 as usize) as u16;
             (total, 1)
         }
-        CompNode::Input {
-            value,
-            cursor,
-            width,
-            multiline,
-            ..
-        } => {
+        UiNodeKind::Input { value, cursor, .. } => {
+            let width = node.layout.width;
+            let multiline = node.layout.multiline;
             let limit = width.unwrap_or(u16::MAX).min(viewport.0) as usize;
-            if *multiline {
-                // 与 `layout` 的多行 input 一致：cursor 所在行插 `|`，每行截到 limit。
+            if multiline {
                 let lines: Vec<&str> = value.split('\n').collect();
                 let mut remaining = (*cursor).min(value.chars().count());
                 let mut w = 0usize;
@@ -730,15 +897,14 @@ fn measure(node: &CompNode, viewport: (u16, u16)) -> (u16, u16) {
                     lines.len().max(1) as u16,
                 )
             } else {
-                // 单行只画到 `value + |`，不补满 width。
                 let w = (value.chars().count().saturating_add(1)).min(limit);
                 (w as u16, 1)
             }
         }
-        CompNode::Row { children, gap, .. } => {
+        UiNodeKind::Row { gap } => {
             let mut w = 0u16;
             let mut h = 0u16;
-            for (i, child) in children.iter().enumerate() {
+            for (i, child) in node.children.iter().enumerate() {
                 if i > 0 {
                     w = w.saturating_add(*gap);
                 }
@@ -751,10 +917,10 @@ fn measure(node: &CompNode, viewport: (u16, u16)) -> (u16, u16) {
             }
             (w.min(viewport.0), h.min(viewport.1))
         }
-        CompNode::Col { children, gap, .. } => {
+        UiNodeKind::Col { gap } => {
             let mut w = 0u16;
             let mut h = 0u16;
-            for (i, child) in children.iter().enumerate() {
+            for (i, child) in node.children.iter().enumerate() {
                 if i > 0 {
                     h = h.saturating_add(*gap);
                 }
@@ -767,51 +933,51 @@ fn measure(node: &CompNode, viewport: (u16, u16)) -> (u16, u16) {
             }
             (w.min(viewport.0), h.min(viewport.1))
         }
-        CompNode::Box {
-            children,
+        UiNodeKind::Box {
             border,
             width,
             height,
             ..
         } => {
-            let pad: u16 = if *border == helix_js::draw::BorderKind::None {
-                0
-            } else {
-                2
-            };
-            let outer_w = width.unwrap_or(viewport.0).min(viewport.0);
+            let spec = BorderSpec::parse(border.as_deref());
+            let pad = spec.pad();
+            let outer_w = width
+                .or(node.layout.width)
+                .unwrap_or(viewport.0)
+                .min(viewport.0);
             let inner_w = outer_w.saturating_sub(pad).max(1);
             let inner_h = height.map(|h| h.saturating_sub(pad)).unwrap_or(viewport.1);
-            let (_, measured_h) = measure(
-                &CompNode::Col {
-                    children: children.clone(),
-                    gap: 0,
-                    flex: None,
-                },
-                (inner_w, inner_h),
-            );
+            let (_, measured_h) = measure_col(&node.children, 0, (inner_w, inner_h));
             let outer_h = height
                 .unwrap_or(measured_h.saturating_add(pad))
                 .min(viewport.1);
             (outer_w, outer_h)
         }
-        CompNode::Scroll {
-            children, height, ..
-        } => {
-            let (_, content_h) = measure(
-                &CompNode::Col {
-                    children: children.clone(),
-                    gap: 0,
-                    flex: None,
-                },
-                (viewport.0, 1000),
-            );
+        UiNodeKind::Scroll { height, .. } => {
+            let (_, content_h) = measure_col(&node.children, 0, (viewport.0, 1000));
             (viewport.0, (*height).min(content_h).min(viewport.1))
         }
     }
 }
 
-fn place(node: &CompNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Vec<(String, Rect)>) {
+fn measure_col(children: &[UiNode], gap: u16, viewport: (u16, u16)) -> (u16, u16) {
+    let mut w = 0u16;
+    let mut h = 0u16;
+    for (i, child) in children.iter().enumerate() {
+        if i > 0 {
+            h = h.saturating_add(gap);
+        }
+        let (cw, ch) = measure(child, viewport);
+        w = w.max(cw);
+        h = h.saturating_add(ch);
+        if h >= viewport.1 {
+            break;
+        }
+    }
+    (w.min(viewport.0), h.min(viewport.1))
+}
+
+fn place(node: &UiNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Vec<(String, Rect)>) {
     let (w, h) = measure(node, viewport);
     if w == 0 || h == 0 {
         return;
@@ -827,10 +993,10 @@ fn place(node: &CompNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Ve
             },
         ));
     }
-    match node {
-        CompNode::Row { children, gap, .. } => {
+    match &node.kind {
+        UiNodeKind::Row { gap } => {
             let mut x = origin.0;
-            for child in children {
+            for child in &node.children {
                 let (cw, _) = measure(child, (viewport.0.saturating_sub(x - origin.0), viewport.1));
                 place(
                     child,
@@ -844,9 +1010,9 @@ fn place(node: &CompNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Ve
                 }
             }
         }
-        CompNode::Col { children, gap, .. } => {
+        UiNodeKind::Col { gap } => {
             let mut y = origin.1;
-            for child in children {
+            for child in &node.children {
                 let (_, ch) = measure(child, (viewport.0, viewport.1.saturating_sub(y - origin.1)));
                 place(
                     child,
@@ -860,23 +1026,16 @@ fn place(node: &CompNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Ve
                 }
             }
         }
-        CompNode::Box {
-            children, border, ..
-        } => {
-            let pad: u16 = if *border == helix_js::draw::BorderKind::None {
-                0
-            } else {
-                2
-            };
+        UiNodeKind::Box { border, .. } => {
+            let pad = BorderSpec::parse(border.as_deref()).pad();
             let inner_origin = (
                 origin.0.saturating_add(pad / 2),
                 origin.1.saturating_add(pad / 2),
             );
             let inner_view = (w.saturating_sub(pad).max(1), h.saturating_sub(pad).max(1));
-            // `layout` 把 Box 的子节点按 Col（gap 0）纵向堆叠，不是叠在同一原点。
             let start = out.len();
             let mut y = inner_origin.1;
-            for child in children {
+            for child in &node.children {
                 let (_, ch) = measure(
                     child,
                     (
@@ -887,7 +1046,6 @@ fn place(node: &CompNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Ve
                 place(child, (inner_origin.0, y), inner_view, out);
                 y = y.saturating_add(ch);
             }
-            // 固定 height 的 Box 会把超出内容裁掉；命中也不能落到框外。
             clip_new_rects(
                 out,
                 start,
@@ -899,18 +1057,13 @@ fn place(node: &CompNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Ve
                 },
             );
         }
-        CompNode::Scroll {
-            children,
-            height,
-            offset,
-        } => {
-            // 与 `layout` 的 Scroll 分支一致：offset=Some(off) 跳过 off 行；
-            // offset=None 显示最后 height 行。只放可见子节点，并把矩形裁到 Scroll 区域。
+        UiNodeKind::Scroll { height, offset } => {
             let visible_h = measure(node, viewport).1;
             if visible_h == 0 {
                 return;
             }
-            let heights: Vec<u16> = children
+            let heights: Vec<u16> = node
+                .children
                 .iter()
                 .map(|child| measure(child, (viewport.0, visible_h)).1)
                 .collect();
@@ -930,7 +1083,7 @@ fn place(node: &CompNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Ve
             };
             let start = out.len();
             let mut line = 0u16;
-            for (child, ch) in children.iter().zip(heights.iter()) {
+            for (child, ch) in node.children.iter().zip(heights.iter()) {
                 let child_start = line;
                 line = line.saturating_add(*ch);
                 if line <= skip {
@@ -954,7 +1107,6 @@ fn place(node: &CompNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Ve
     }
 }
 
-/// 把 `out[start..]` 的矩形裁到 `clip`，空矩形丢弃。
 fn clip_new_rects(out: &mut Vec<(String, Rect)>, start: usize, clip: Rect) {
     if start >= out.len() {
         return;
@@ -995,15 +1147,15 @@ pub fn hit_map_at(map: &[(String, Rect)], x: u16, y: u16) -> Option<String> {
         .map(|(id, _)| id.clone())
 }
 
-/// 树里所有带 `id` 的节点的屏幕矩形（相对 surface 左上角）。
-pub fn hit_map(node: &CompNode, viewport: (u16, u16)) -> Vec<(String, Rect)> {
+/// 树里所有可命中节点的屏幕矩形（相对 surface 左上角）。
+pub fn hit_map(node: &UiNode, viewport: (u16, u16)) -> Vec<(String, Rect)> {
     let mut out = Vec::new();
     place(node, (0, 0), viewport, &mut out);
     out
 }
 
 /// 命中 `(x, y)` 的**最内层**节点 id（后序节点覆盖先序；无命中 ⇒ `None`）。
-pub fn hit_test(node: &CompNode, viewport: (u16, u16), x: u16, y: u16) -> Option<String> {
+pub fn hit_test(node: &UiNode, viewport: (u16, u16), x: u16, y: u16) -> Option<String> {
     if x >= viewport.0 || y >= viewport.1 {
         return None;
     }
@@ -1011,37 +1163,191 @@ pub fn hit_test(node: &CompNode, viewport: (u16, u16), x: u16, y: u16) -> Option
 }
 
 #[cfg(test)]
+fn t_text(
+    spans: Vec<TextSpan>,
+    width: Option<u16>,
+    id: Option<String>,
+    flex: Option<u16>,
+    wrap: bool,
+) -> UiNode {
+    let spans: Vec<helix_protocol::UiTextSpan> = spans
+        .into_iter()
+        .map(|span| helix_protocol::UiTextSpan {
+            text: span.text,
+            style: span.style,
+        })
+        .collect();
+    let key = id.unwrap_or_else(|| "text".to_string());
+    let kind = if spans.len() <= 1 {
+        UiNodeKind::Text {
+            text: spans
+                .first()
+                .map(|span| span.text.clone())
+                .unwrap_or_default(),
+            style: spans.first().and_then(|span| span.style.clone()),
+        }
+    } else {
+        UiNodeKind::RichText { spans }
+    };
+    UiNode::new(key, kind).with_layout(helix_protocol::UiNodeLayout {
+        width,
+        flex,
+        wrap,
+        multiline: false,
+    })
+}
+
+#[cfg(test)]
+fn t_row(children: Vec<UiNode>, gap: u16, flex: Option<u16>) -> UiNode {
+    UiNode::new("row", UiNodeKind::Row { gap })
+        .with_layout(helix_protocol::UiNodeLayout {
+            width: None,
+            flex,
+            wrap: false,
+            multiline: false,
+        })
+        .with_children(children)
+}
+
+#[cfg(test)]
+fn t_col(children: Vec<UiNode>, gap: u16, flex: Option<u16>) -> UiNode {
+    UiNode::new("col", UiNodeKind::Col { gap })
+        .with_layout(helix_protocol::UiNodeLayout {
+            width: None,
+            flex,
+            wrap: false,
+            multiline: false,
+        })
+        .with_children(children)
+}
+
+#[cfg(test)]
+fn t_scroll(children: Vec<UiNode>, height: u16, offset: Option<u16>) -> UiNode {
+    UiNode::new("scroll", UiNodeKind::Scroll { height, offset }).with_children(children)
+}
+
+#[cfg(test)]
+fn t_button(
+    label: Vec<TextSpan>,
+    width: Option<u16>,
+    id: String,
+    flex: Option<u16>,
+    style: Option<String>,
+) -> UiNode {
+    let label = label.into_iter().map(|span| span.text).collect::<String>();
+    UiNode::new(
+        id,
+        UiNodeKind::Button {
+            label,
+            disabled: false,
+            style,
+        },
+    )
+    .with_layout(helix_protocol::UiNodeLayout {
+        width,
+        flex,
+        wrap: false,
+        multiline: false,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn t_input(
+    value: String,
+    cursor: usize,
+    width: Option<u16>,
+    id: String,
+    flex: Option<u16>,
+    multiline: bool,
+    style: Option<String>,
+) -> UiNode {
+    UiNode::new(
+        id,
+        UiNodeKind::Input {
+            value,
+            cursor,
+            focused: false,
+            style,
+        },
+    )
+    .with_layout(helix_protocol::UiNodeLayout {
+        width,
+        flex,
+        wrap: false,
+        multiline,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn t_box(
+    children: Vec<UiNode>,
+    border: Option<String>,
+    title: Vec<TextSpan>,
+    style: Option<String>,
+    width: Option<u16>,
+    height: Option<u16>,
+    flex: Option<u16>,
+) -> UiNode {
+    let title = title
+        .into_iter()
+        .map(|span| helix_protocol::UiTextSpan {
+            text: span.text,
+            style: span.style,
+        })
+        .collect();
+    UiNode::new(
+        "box",
+        UiNodeKind::Box {
+            border,
+            title,
+            style,
+            width,
+            height,
+        },
+    )
+    .with_layout(helix_protocol::UiNodeLayout {
+        width: None,
+        flex,
+        wrap: false,
+        multiline: false,
+    })
+    .with_children(children)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use helix_js::TextSpan;
 
-    fn text(t: &str) -> CompNode {
-        CompNode::Text {
-            spans: vec![TextSpan {
+    fn text(t: &str) -> UiNode {
+        t_text(
+            vec![TextSpan {
                 text: t.into(),
                 style: None,
             }],
-            width: None,
-            id: None,
-            flex: None,
-            wrap: false,
-        }
+            None,
+            None,
+            None,
+            false,
+        )
     }
 
-    fn styled(t: &str, s: &str) -> CompNode {
-        CompNode::Text {
-            spans: vec![TextSpan {
+    fn styled(t: &str, s: &str) -> UiNode {
+        t_text(
+            vec![TextSpan {
                 text: t.into(),
                 style: Some(s.into()),
             }],
-            width: None,
-            id: None,
-            flex: None,
-            wrap: false,
-        }
+            None,
+            None,
+            None,
+            false,
+        )
     }
 
-    fn texts(ts: &[&str]) -> Vec<CompNode> {
+    fn texts(ts: &[&str]) -> Vec<UiNode> {
         ts.iter().map(|t| text(t)).collect()
     }
 
@@ -1145,12 +1451,8 @@ mod tests {
     #[test]
     fn scroll_full_window_outputs_all_rows() {
         // 模拟 filetree：viewport (32, 40)，scroll height 39，children 39 行
-        let children: Vec<CompNode> = (0..39).map(|i| text(&format!("row{i:02}"))).collect();
-        let node = CompNode::Scroll {
-            children,
-            height: 39,
-            offset: None,
-        };
+        let children: Vec<UiNode> = (0..39).map(|i| text(&format!("row{i:02}"))).collect();
+        let node = t_scroll(children, 39, None);
         let out = layout(&node, (32, 40));
         assert_eq!(out.len(), 39, "scroll 应输出全部 39 行，实际 {}", out.len());
         // 行内容应是前 39 行（skip=0）
@@ -1161,12 +1463,8 @@ mod tests {
     #[test]
     fn scroll_truncates_to_viewport() {
         // children 100 行，viewport 高度 40，height 39 → 保留最后 39 行
-        let children: Vec<CompNode> = (0..100).map(|i| text(&format!("r{i:03}"))).collect();
-        let node = CompNode::Scroll {
-            children,
-            height: 39,
-            offset: None,
-        };
+        let children: Vec<UiNode> = (0..100).map(|i| text(&format!("r{i:03}"))).collect();
+        let node = t_scroll(children, 39, None);
         let out = layout(&node, (32, 40));
         assert_eq!(out.len(), 39, "scroll 应截断到 39 行");
         assert_eq!(line_text(&out[0]), "r061", "保留最后 39 行的第一行");
@@ -1175,32 +1473,32 @@ mod tests {
     #[test]
     fn row_mixed_styles_keep_spans() {
         // 多 span 行模型：row 混合样式不再坍缩——每段独立保留
-        let node = CompNode::Row {
-            children: vec![
-                CompNode::Text {
-                    spans: vec![TextSpan {
+        let node = t_row(
+            vec![
+                t_text(
+                    vec![TextSpan {
                         text: "a".into(),
                         style: None,
                     }],
-                    width: None,
-                    id: None,
-                    flex: None,
-                    wrap: false,
-                },
-                CompNode::Text {
-                    spans: vec![TextSpan {
+                    None,
+                    None,
+                    None,
+                    false,
+                ),
+                t_text(
+                    vec![TextSpan {
                         text: "b".into(),
                         style: Some("error".into()),
                     }],
-                    width: None,
-                    id: None,
-                    flex: None,
-                    wrap: false,
-                },
+                    None,
+                    None,
+                    None,
+                    false,
+                ),
             ],
-            gap: 0,
-            flex: None,
-        };
+            0,
+            None,
+        );
         let out = layout(&node, (40, 10));
         assert_eq!(out.len(), 1);
         assert_eq!(line_text(&out[0]), "ab");
@@ -1214,16 +1512,16 @@ mod tests {
         // width 截断
         assert_eq!(
             layout(
-                &CompNode::Text {
-                    spans: vec![TextSpan {
+                &t_text(
+                    vec![TextSpan {
                         text: "hello".into(),
                         style: None
                     }],
-                    width: Some(3),
-                    id: None,
-                    flex: None,
-                    wrap: false
-                },
+                    Some(3),
+                    None,
+                    None,
+                    false
+                ),
                 (40, 10)
             ),
             vec![line("hel")]
@@ -1231,16 +1529,16 @@ mod tests {
         // viewport 宽度优先于 width
         assert_eq!(
             layout(
-                &CompNode::Text {
-                    spans: vec![TextSpan {
+                &t_text(
+                    vec![TextSpan {
                         text: "hello".into(),
                         style: None
                     }],
-                    width: Some(10),
-                    id: None,
-                    flex: None,
-                    wrap: false
-                },
+                    Some(10),
+                    None,
+                    None,
+                    false
+                ),
                 (3, 10)
             ),
             vec![line("hel")]
@@ -1255,16 +1553,8 @@ mod tests {
         );
     }
 
-    fn input_node(value: &str, cursor: usize) -> CompNode {
-        CompNode::Input {
-            value: value.into(),
-            cursor,
-            width: None,
-            id: "q".into(),
-            flex: None,
-            multiline: false,
-            style: None,
-        }
+    fn input_node(value: &str, cursor: usize) -> UiNode {
+        t_input(value.into(), cursor, None, "q".into(), None, false, None)
     }
 
     #[test]
@@ -1287,26 +1577,10 @@ mod tests {
         // cursor 越界 → clamp 末尾
         assert_eq!(layout(&input_node("abc", 99), (40, 10)), vec![line("abc|")]);
         // width 截断（先插 "|" 再截断：cursor 0 + width 3 → "|ab"）
-        let node = CompNode::Input {
-            value: "abc".into(),
-            cursor: 0,
-            width: Some(3),
-            id: "q".into(),
-            flex: None,
-            multiline: false,
-            style: None,
-        };
+        let node = t_input("abc".into(), 0, Some(3), "q".into(), None, false, None);
         assert_eq!(layout(&node, (40, 10)), vec![line("|ab")]);
         // viewport 宽度优先于 width
-        let node = CompNode::Input {
-            value: "abc".into(),
-            cursor: 1,
-            width: Some(10),
-            id: "q".into(),
-            flex: None,
-            multiline: false,
-            style: None,
-        };
+        let node = t_input("abc".into(), 1, Some(10), "q".into(), None, false, None);
         assert_eq!(layout(&node, (2, 10)), vec![line("a|")]);
     }
 
@@ -1330,37 +1604,17 @@ mod tests {
         // 空值 → 单行光标（退化）
         assert_eq!(layout(&input_node_ml("", 0), (40, 10)), vec![line("|")]);
         // 宽度截断每行（先插 "|" 再截断）
-        let node = CompNode::Input {
-            value: "abc\ndef".into(),
-            cursor: 1,
-            width: Some(2),
-            id: "q".into(),
-            flex: None,
-            multiline: true,
-            style: None,
-        };
+        let node = t_input("abc\ndef".into(), 1, Some(2), "q".into(), None, true, None);
         assert_eq!(layout(&node, (40, 10)), vec![line("a|"), line("de")]);
     }
 
-    fn input_node_ml(value: &str, cursor: usize) -> CompNode {
-        CompNode::Input {
-            value: value.into(),
-            cursor,
-            width: None,
-            id: "q".into(),
-            flex: None,
-            multiline: true,
-            style: None,
-        }
+    fn input_node_ml(value: &str, cursor: usize) -> UiNode {
+        t_input(value.into(), cursor, None, "q".into(), None, true, None)
     }
 
     #[test]
     fn col_stacks_and_clamps_to_viewport() {
-        let node = CompNode::Col {
-            children: texts(&["a", "b", "c"]),
-            gap: 0,
-            flex: None,
-        };
+        let node = t_col(texts(&["a", "b", "c"]), 0, None);
         assert_eq!(
             layout(&node, (40, 10)),
             vec![line("a"), line("b"), line("c")]
@@ -1371,11 +1625,7 @@ mod tests {
 
     #[test]
     fn col_gap_inserts_blank_lines() {
-        let node = CompNode::Col {
-            children: texts(&["a", "b"]),
-            gap: 1,
-            flex: None,
-        };
+        let node = t_col(texts(&["a", "b"]), 1, None);
         assert_eq!(
             layout(&node, (40, 10)),
             vec![line("a"), line(""), line("b")]
@@ -1384,11 +1634,7 @@ mod tests {
 
     #[test]
     fn row_side_by_side_with_gap() {
-        let node = CompNode::Row {
-            children: texts(&["left", "right"]),
-            gap: 1,
-            flex: None,
-        };
+        let node = t_row(texts(&["left", "right"]), 1, None);
         let out = layout(&node, (40, 10));
         assert_eq!(line_text(&out[0]), "left right");
         assert_eq!(out[0].spans.len(), 3); // left + gap + right（每段独立 span）
@@ -1397,18 +1643,11 @@ mod tests {
     #[test]
     fn row_pads_shorter_children() {
         // 子节点高度不一致：短子补空行（第 2 行 = 长子第 2 行，短子为空）
-        let node = CompNode::Row {
-            children: vec![
-                CompNode::Col {
-                    children: texts(&["a1", "a2"]),
-                    gap: 0,
-                    flex: None,
-                },
-                text("b"),
-            ],
-            gap: 0,
-            flex: None,
-        };
+        let node = t_row(
+            vec![t_col(texts(&["a1", "a2"]), 0, None), text("b")],
+            0,
+            None,
+        );
         let out = layout(&node, (40, 10));
         assert_eq!(line_text(&out[0]), "a1b");
         assert_eq!(line_text(&out[1]), "a2");
@@ -1416,11 +1655,7 @@ mod tests {
 
     #[test]
     fn row_width_sum_and_viewport_truncation() {
-        let node = CompNode::Row {
-            children: texts(&["aaaa", "bbbb"]),
-            gap: 1,
-            flex: None,
-        };
+        let node = t_row(texts(&["aaaa", "bbbb"]), 1, None);
         // 宽度求和 + gap
         let out = layout(&node, (40, 10));
         assert_eq!(line_text(&out[0]), "aaaa bbbb");
@@ -1431,18 +1666,10 @@ mod tests {
 
     #[test]
     fn scroll_keeps_last_height_lines() {
-        let node = CompNode::Scroll {
-            children: texts(&["s1", "s2"]),
-            height: 1,
-            offset: None,
-        };
+        let node = t_scroll(texts(&["s1", "s2"]), 1, None);
         assert_eq!(layout(&node, (40, 10)), vec![line("s2")]);
         // height 超 viewport → clamp 到视口
-        let node = CompNode::Scroll {
-            children: texts(&["s1", "s2"]),
-            height: 10,
-            offset: None,
-        };
+        let node = t_scroll(texts(&["s1", "s2"]), 10, None);
         assert_eq!(layout(&node, (40, 1)), vec![line("s2")]);
     }
 
@@ -1452,11 +1679,7 @@ mod tests {
         let children = (0..10)
             .map(|i| text(&format!("row{i}")))
             .collect::<Vec<_>>();
-        let node = CompNode::Scroll {
-            children,
-            height: 4,
-            offset: Some(3),
-        };
+        let node = t_scroll(children, 4, Some(3));
         let lines = layout(&node, (40, 20));
         assert_eq!(lines.len(), 4);
         let joined = lines
@@ -1472,11 +1695,7 @@ mod tests {
         let children = (0..10)
             .map(|i| text(&format!("row{i}")))
             .collect::<Vec<_>>();
-        let node = CompNode::Scroll {
-            children,
-            height: 4,
-            offset: None,
-        };
+        let node = t_scroll(children, 4, None);
         let lines = layout(&node, (40, 20));
         let joined = lines
             .iter()
@@ -1488,11 +1707,7 @@ mod tests {
     #[test]
     fn scroll_offset_past_end_yields_empty() {
         let children = (0..3).map(|i| text(&format!("row{i}"))).collect::<Vec<_>>();
-        let node = CompNode::Scroll {
-            children,
-            height: 4,
-            offset: Some(10),
-        };
+        let node = t_scroll(children, 4, Some(10));
         assert!(layout(&node, (40, 20)).is_empty());
     }
 
@@ -1501,24 +1716,20 @@ mod tests {
         // 混合: 单行 + wrap 多行子节点 → 慢路径按行号跳过也正确
         let children = vec![
             text("a"),
-            CompNode::Text {
-                spans: vec![TextSpan {
+            t_text(
+                vec![TextSpan {
                     text: "0123456789".into(),
                     style: None,
                 }],
-                width: Some(5),
-                id: None,
-                flex: None,
-                wrap: true,
-            },
+                Some(5),
+                None,
+                None,
+                true,
+            ),
             text("c"),
         ];
         // 内容行: a / 01234 / 56789 / c → 4 行; offset=2 → 56789 / c
-        let node = CompNode::Scroll {
-            children,
-            height: 10,
-            offset: Some(2),
-        };
+        let node = t_scroll(children, 10, Some(2));
         let lines = layout(&node, (40, 20));
         let joined = lines
             .iter()
@@ -1529,23 +1740,15 @@ mod tests {
 
     #[test]
     fn nested_col_row_text() {
-        let node = CompNode::Col {
-            children: vec![
+        let node = t_col(
+            vec![
                 styled("title", "error"),
-                CompNode::Row {
-                    children: texts(&["left", "right"]),
-                    gap: 1,
-                    flex: None,
-                },
-                CompNode::Scroll {
-                    children: texts(&["s1", "s2"]),
-                    height: 1,
-                    offset: None,
-                },
+                t_row(texts(&["left", "right"]), 1, None),
+                t_scroll(texts(&["s1", "s2"]), 1, None),
             ],
-            gap: 0,
-            flex: None,
-        };
+            0,
+            None,
+        );
         let out = layout(&node, (40, 10));
         assert_eq!(line_text(&out[0]), "title");
         assert_eq!(out[0].spans[0].style.as_deref(), Some("error"));
@@ -1557,32 +1760,32 @@ mod tests {
     #[test]
     fn row_flex_allocates_ratio() {
         // viewport (100, 10); flex:1 + flex:2 → 两列按 1:2 分(减 1 个 gap)
-        let node = CompNode::Row {
-            children: vec![
-                CompNode::Text {
-                    spans: vec![TextSpan {
+        let node = t_row(
+            vec![
+                t_text(
+                    vec![TextSpan {
                         text: "a".into(),
                         style: None,
                     }],
-                    width: None,
-                    id: None,
-                    flex: Some(1),
-                    wrap: false,
-                },
-                CompNode::Text {
-                    spans: vec![TextSpan {
+                    None,
+                    None,
+                    Some(1),
+                    false,
+                ),
+                t_text(
+                    vec![TextSpan {
                         text: "b".into(),
                         style: None,
                     }],
-                    width: None,
-                    id: None,
-                    flex: Some(2),
-                    wrap: false,
-                },
+                    None,
+                    None,
+                    Some(2),
+                    false,
+                ),
             ],
-            gap: 1,
-            flex: None,
-        };
+            1,
+            None,
+        );
         let lines = layout(&node, (100, 10));
         let text = lines[0]
             .spans
@@ -1604,32 +1807,32 @@ mod tests {
     fn row_flex_max_u16_no_overflow() {
         // 信任边界: 插件可传 flex 到 u16::MAX(el 解析上限),两个 65535 之和 131070 溢出 u16
         // → u16 累加在 debug panic / release 回绕成错误比值;必须不 panic 且比例合理
-        let node = CompNode::Row {
-            children: vec![
-                CompNode::Text {
-                    spans: vec![TextSpan {
+        let node = t_row(
+            vec![
+                t_text(
+                    vec![TextSpan {
                         text: "a".into(),
                         style: None,
                     }],
-                    width: None,
-                    id: None,
-                    flex: Some(u16::MAX),
-                    wrap: false,
-                },
-                CompNode::Text {
-                    spans: vec![TextSpan {
+                    None,
+                    None,
+                    Some(u16::MAX),
+                    false,
+                ),
+                t_text(
+                    vec![TextSpan {
                         text: "b".into(),
                         style: None,
                     }],
-                    width: None,
-                    id: None,
-                    flex: Some(u16::MAX),
-                    wrap: false,
-                },
+                    None,
+                    None,
+                    Some(u16::MAX),
+                    false,
+                ),
             ],
-            gap: 1,
-            flex: None,
-        };
+            1,
+            None,
+        );
         let lines = layout(&node, (100, 10));
         let text = lines[0]
             .spans
@@ -1646,32 +1849,32 @@ mod tests {
     #[test]
     fn row_flex_zero_keeps_content_width() {
         // flex:0(缺省) + 固定 width:8 → 总宽 = 内容 + 8 + gap
-        let node = CompNode::Row {
-            children: vec![
-                CompNode::Text {
-                    spans: vec![TextSpan {
+        let node = t_row(
+            vec![
+                t_text(
+                    vec![TextSpan {
                         text: "hello".into(),
                         style: None,
                     }],
-                    width: None,
-                    id: None,
-                    flex: None,
-                    wrap: false,
-                },
-                CompNode::Text {
-                    spans: vec![TextSpan {
+                    None,
+                    None,
+                    None,
+                    false,
+                ),
+                t_text(
+                    vec![TextSpan {
                         text: "size".into(),
                         style: None,
                     }],
-                    width: Some(8),
-                    id: None,
-                    flex: None,
-                    wrap: false,
-                },
+                    Some(8),
+                    None,
+                    None,
+                    false,
+                ),
             ],
-            gap: 1,
-            flex: None,
-        };
+            1,
+            None,
+        );
         let lines = layout(&node, (100, 10));
         let text = lines[0]
             .spans
@@ -1684,32 +1887,32 @@ mod tests {
     #[test]
     fn col_flex_allocates_height_ratio() {
         // flex:1 + flex:2 的 Col → 剩余高度按 1:2 分: a 槽 2 行(内容 1 + 空行 1), b 槽 4 行
-        let node = CompNode::Col {
-            children: vec![
-                CompNode::Text {
-                    spans: vec![TextSpan {
+        let node = t_col(
+            vec![
+                t_text(
+                    vec![TextSpan {
                         text: "a".into(),
                         style: None,
                     }],
-                    width: None,
-                    id: None,
-                    flex: Some(1),
-                    wrap: false,
-                },
-                CompNode::Text {
-                    spans: vec![TextSpan {
+                    None,
+                    None,
+                    Some(1),
+                    false,
+                ),
+                t_text(
+                    vec![TextSpan {
                         text: "b".into(),
                         style: None,
                     }],
-                    width: None,
-                    id: None,
-                    flex: Some(2),
-                    wrap: false,
-                },
+                    None,
+                    None,
+                    Some(2),
+                    false,
+                ),
             ],
-            gap: 0,
-            flex: None,
-        };
+            0,
+            None,
+        );
         let out = layout(&node, (10, 6));
         let texts: Vec<String> = out.iter().map(line_text).collect();
         assert_eq!(out.len(), 6, "a 槽 2 行 + b 槽 4 行");
@@ -1722,32 +1925,32 @@ mod tests {
     #[test]
     fn col_flex_truncates_overflow_to_slot() {
         // wrap 子节点行数 > 分配高时截断到槽内,不溢入下一兄弟槽
-        let node = CompNode::Col {
-            children: vec![
-                CompNode::Text {
-                    spans: vec![TextSpan {
+        let node = t_col(
+            vec![
+                t_text(
+                    vec![TextSpan {
                         text: "abcdefghijklmnop".into(),
                         style: None,
                     }],
-                    width: None,
-                    id: None,
-                    flex: Some(1),
-                    wrap: true,
-                },
-                CompNode::Text {
-                    spans: vec![TextSpan {
+                    None,
+                    None,
+                    Some(1),
+                    true,
+                ),
+                t_text(
+                    vec![TextSpan {
                         text: "x".into(),
                         style: None,
                     }],
-                    width: None,
-                    id: None,
-                    flex: Some(1),
-                    wrap: false,
-                },
+                    None,
+                    None,
+                    Some(1),
+                    false,
+                ),
             ],
-            gap: 0,
-            flex: None,
-        };
+            0,
+            None,
+        );
         // 16 字符 limit 4 → wrap 4 行,但两槽各只分 2 行:必须截断,不能把 "x" 挤出视口
         let out = layout(&node, (4, 4));
         let texts: Vec<String> = out.iter().map(line_text).collect();
@@ -1761,16 +1964,16 @@ mod tests {
     #[test]
     fn text_wrap_multiline() {
         // wrap=true, width=5: "abcdefghij" → 两行 "abcde" / "fghij"
-        let node = CompNode::Text {
-            spans: vec![TextSpan {
+        let node = t_text(
+            vec![TextSpan {
                 text: "abcdefghij".into(),
                 style: None,
             }],
-            width: Some(5),
-            id: None,
-            flex: None,
-            wrap: true,
-        };
+            Some(5),
+            None,
+            None,
+            true,
+        );
         let lines = layout(&node, (5, 10));
         assert_eq!(lines.len(), 2);
         let joined = lines
@@ -1783,16 +1986,16 @@ mod tests {
     #[test]
     fn text_wrap_cjk_keeps_chars() {
         // 中文 6 字符 width=4 → 两行,不切坏字符
-        let node = CompNode::Text {
-            spans: vec![TextSpan {
+        let node = t_text(
+            vec![TextSpan {
                 text: "中文测试文本".into(),
                 style: None,
             }],
-            width: Some(4),
-            id: None,
-            flex: None,
-            wrap: true,
-        };
+            Some(4),
+            None,
+            None,
+            true,
+        );
         let lines = layout(&node, (4, 10));
         let joined: String = lines
             .iter()
@@ -1805,31 +2008,23 @@ mod tests {
     #[test]
     fn text_wrap_false_truncates() {
         // 回归: 无 wrap → 现状截断
-        let node = CompNode::Text {
-            spans: vec![TextSpan {
+        let node = t_text(
+            vec![TextSpan {
                 text: "hello world".into(),
                 style: None,
             }],
-            width: Some(5),
-            id: None,
-            flex: None,
-            wrap: false,
-        };
+            Some(5),
+            None,
+            None,
+            false,
+        );
         assert_eq!(layout(&node, (100, 10)).len(), 1);
     }
 
     #[test]
-    fn render_passthrough_lines_and_tree() {
-        let lines = vec![line("x")];
-        assert_eq!(render(Content::Lines(lines.clone()), (40, 10)), lines);
-        let out = render(
-            Content::Tree(CompNode::Row {
-                children: texts(&["a", "b"]),
-                gap: 0,
-                flex: None,
-            }),
-            (40, 10),
-        );
+    fn layout_row_joins_children() {
+        let node = t_row(texts(&["a", "b"]), 0, None);
+        let out = layout(&node, (40, 10));
         assert_eq!(line_text(&out[0]), "ab");
     }
 }
@@ -1837,35 +2032,34 @@ mod tests {
 #[cfg(test)]
 mod box_tests {
     use super::*;
-    use helix_js::draw::BorderKind;
     use helix_js::TextSpan;
 
-    fn text(t: &str) -> CompNode {
-        CompNode::Text {
-            spans: vec![TextSpan {
+    fn text(t: &str) -> UiNode {
+        t_text(
+            vec![TextSpan {
                 text: t.into(),
                 style: None,
             }],
-            width: None,
-            id: None,
-            flex: None,
-            wrap: false,
-        }
+            None,
+            None,
+            None,
+            false,
+        )
     }
 
-    fn boxed(children: Vec<CompNode>, w: Option<u16>, h: Option<u16>) -> CompNode {
-        CompNode::Box {
+    fn boxed(children: Vec<UiNode>, w: Option<u16>, h: Option<u16>) -> UiNode {
+        t_box(
             children,
-            border: BorderKind::Round,
-            title: vec![TextSpan {
+            Some("round".to_string()),
+            vec![TextSpan {
                 text: "hi".into(),
                 style: None,
             }],
-            style: None,
-            width: w,
-            height: h,
-            flex: None,
-        }
+            None,
+            w,
+            h,
+            None,
+        )
     }
 
     fn joined(lines: &[StyledLine], i: usize) -> String {
@@ -1898,8 +2092,8 @@ mod box_tests {
     #[test]
     fn box_without_border_is_just_a_group() {
         let mut node = boxed(vec![text("ab")], Some(4), None);
-        if let CompNode::Box { border, .. } = &mut node {
-            *border = BorderKind::None;
+        if let UiNodeKind::Box { border, .. } = &mut node.kind {
+            *border = Some("none".to_string());
         }
         let lines = layout(&node, (10, 5));
         assert_eq!(lines.len(), 1);
@@ -1909,16 +2103,16 @@ mod box_tests {
     /// 框内的 button 仍然可聚焦(焦点提取与容器无关)
     #[test]
     fn box_children_stay_focusable() {
-        let child = CompNode::Button {
-            label: vec![TextSpan {
+        let child = t_button(
+            vec![TextSpan {
                 text: "ok".into(),
                 style: None,
             }],
-            width: None,
-            id: "b1".into(),
-            flex: None,
-            style: None,
-        };
+            None,
+            "b1".into(),
+            None,
+            None,
+        );
         let node = boxed(vec![child], Some(6), None);
         let mut ids = Vec::new();
         helix_js::focusable_node_ids(&node, &mut ids);
@@ -1931,29 +2125,24 @@ mod box_tests {
 #[cfg(test)]
 mod hit_tests {
     use super::*;
-    use helix_js::draw::BorderKind;
     use helix_js::TextSpan;
 
-    fn button(id: &str, label: &str) -> CompNode {
-        CompNode::Button {
-            label: vec![TextSpan {
+    fn button(id: &str, label: &str) -> UiNode {
+        t_button(
+            vec![TextSpan {
                 text: label.into(),
                 style: None,
             }],
-            width: None,
-            id: id.into(),
-            flex: None,
-            style: None,
-        }
+            None,
+            id.into(),
+            None,
+            None,
+        )
     }
 
     #[test]
     fn col_hits_each_button() {
-        let node = CompNode::Col {
-            children: vec![button("a", "aa"), button("b", "bb")],
-            gap: 0,
-            flex: None,
-        };
+        let node = t_col(vec![button("a", "aa"), button("b", "bb")], 0, None);
         assert_eq!(hit_test(&node, (10, 5), 0, 0).as_deref(), Some("a"));
         assert_eq!(hit_test(&node, (10, 5), 0, 1).as_deref(), Some("b"));
         assert_eq!(hit_test(&node, (10, 5), 0, 2), None);
@@ -1962,11 +2151,7 @@ mod hit_tests {
 
     #[test]
     fn row_hits_by_column() {
-        let node = CompNode::Row {
-            children: vec![button("a", "aa"), button("b", "bb")],
-            gap: 1,
-            flex: None,
-        };
+        let node = t_row(vec![button("a", "aa"), button("b", "bb")], 1, None);
         // 按钮渲染成 `[ aa ]`（宽 6），不是 label 宽度 2
         assert_eq!(hit_test(&node, (10, 5), 0, 0).as_deref(), Some("a"));
         assert_eq!(hit_test(&node, (10, 5), 5, 0).as_deref(), Some("a"));
@@ -1976,15 +2161,15 @@ mod hit_tests {
 
     #[test]
     fn box_offsets_children_by_border() {
-        let node = CompNode::Box {
-            children: vec![button("b", "ok")],
-            border: BorderKind::Round,
-            title: Vec::new(),
-            style: None,
-            width: Some(8),
-            height: Some(4),
-            flex: None,
-        };
+        let node = t_box(
+            vec![button("b", "ok")],
+            Some("round".to_string()),
+            Vec::new(),
+            None,
+            Some(8),
+            Some(4),
+            None,
+        );
         // 边框占 1 格：内层从 (1,1) 开始
         assert_eq!(hit_test(&node, (20, 10), 0, 0), None);
         assert_eq!(hit_test(&node, (20, 10), 1, 1).as_deref(), Some("b"));
@@ -1992,35 +2177,31 @@ mod hit_tests {
 
     #[test]
     fn innermost_id_wins() {
-        let node = CompNode::Box {
-            children: vec![CompNode::Col {
-                children: vec![button("inner", "x")],
-                gap: 0,
-                flex: None,
-            }],
-            border: BorderKind::Round,
-            title: Vec::new(),
-            style: None,
-            width: Some(10),
-            height: Some(5),
-            flex: None,
-        };
+        let node = t_box(
+            vec![t_col(vec![button("inner", "x")], 0, None)],
+            Some("round".to_string()),
+            Vec::new(),
+            None,
+            Some(10),
+            Some(5),
+            None,
+        );
         // Box 没有 id ⇒ 命中的是内层 button
         assert_eq!(hit_test(&node, (20, 10), 1, 1).as_deref(), Some("inner"));
     }
 
     #[test]
     fn text_with_id_is_hittable() {
-        let node = CompNode::Text {
-            spans: vec![TextSpan {
+        let node = t_text(
+            vec![TextSpan {
                 text: "hello".into(),
                 style: None,
             }],
-            width: None,
-            id: Some("note".into()),
-            flex: None,
-            wrap: false,
-        };
+            None,
+            Some("note".into()),
+            None,
+            false,
+        );
         assert_eq!(hit_test(&node, (20, 3), 3, 0).as_deref(), Some("note"));
         assert_eq!(hit_test(&node, (20, 3), 6, 0), None);
     }
@@ -2036,15 +2217,15 @@ mod hit_tests {
 
     #[test]
     fn box_stacks_children() {
-        let node = CompNode::Box {
-            children: vec![button("a", "a"), button("b", "b")],
-            border: BorderKind::Round,
-            title: Vec::new(),
-            style: None,
-            width: Some(12),
-            height: Some(6),
-            flex: None,
-        };
+        let node = t_box(
+            vec![button("a", "a"), button("b", "b")],
+            Some("round".to_string()),
+            Vec::new(),
+            None,
+            Some(12),
+            Some(6),
+            None,
+        );
         // 边框 1 格：两个按钮应在 y=1 / y=2，而不是同一行
         assert_eq!(hit_test(&node, (20, 10), 1, 1).as_deref(), Some("a"));
         assert_eq!(hit_test(&node, (20, 10), 1, 2).as_deref(), Some("b"));
@@ -2052,27 +2233,26 @@ mod hit_tests {
 
     #[test]
     fn fixed_height_box_clips_children() {
-        let node = CompNode::Box {
-            children: vec![button("a", "a"), button("b", "b")],
-            border: BorderKind::Round,
-            title: Vec::new(),
-            style: None,
-            width: Some(12),
-            // 外高 3 ⇒ 内高 1：第二个按钮被裁掉
-            height: Some(3),
-            flex: None,
-        };
+        let node = t_box(
+            vec![button("a", "a"), button("b", "b")],
+            Some("round".to_string()),
+            Vec::new(),
+            None,
+            Some(12),
+            Some(3),
+            None,
+        );
         assert_eq!(hit_test(&node, (20, 10), 1, 1).as_deref(), Some("a"));
         assert_eq!(hit_test(&node, (20, 10), 1, 2), None, "框外不命中");
     }
 
     #[test]
     fn scroll_offset_maps_visible_rows() {
-        let node = CompNode::Scroll {
-            children: vec![button("a", "a"), button("b", "b"), button("c", "c")],
-            height: 2,
-            offset: Some(1),
-        };
+        let node = t_scroll(
+            vec![button("a", "a"), button("b", "b"), button("c", "c")],
+            2,
+            Some(1),
+        );
         // offset=1 ⇒ 显示 b,c；点第一行应是 b，不是 a
         assert_eq!(hit_test(&node, (10, 10), 0, 0).as_deref(), Some("b"));
         assert_eq!(hit_test(&node, (10, 10), 0, 1).as_deref(), Some("c"));
@@ -2081,31 +2261,19 @@ mod hit_tests {
 
     #[test]
     fn scroll_without_offset_shows_last_rows() {
-        let node = CompNode::Scroll {
-            children: vec![button("a", "a"), button("b", "b"), button("c", "c")],
-            height: 2,
-            offset: None,
-        };
+        let node = t_scroll(
+            vec![button("a", "a"), button("b", "b"), button("c", "c")],
+            2,
+            None,
+        );
         assert_eq!(hit_test(&node, (10, 10), 0, 0).as_deref(), Some("b"));
         assert_eq!(hit_test(&node, (10, 10), 0, 1).as_deref(), Some("c"));
     }
 
     #[test]
     fn input_width_matches_rendered_text() {
-        let input = CompNode::Input {
-            value: "x".into(),
-            cursor: 1,
-            width: Some(20),
-            id: "i".into(),
-            flex: None,
-            multiline: false,
-            style: None,
-        };
-        let node = CompNode::Row {
-            children: vec![input, button("b", "bb")],
-            gap: 1,
-            flex: None,
-        };
+        let input = t_input("x".into(), 1, Some(20), "i".into(), None, false, None);
+        let node = t_row(vec![input, button("b", "bb")], 1, None);
         // input 实际只画 "x|"（2 列），button 从 x=3 开始；不是从 21
         assert_eq!(hit_test(&node, (30, 5), 0, 0).as_deref(), Some("i"));
         assert_eq!(hit_test(&node, (30, 5), 2, 0), None, "gap");

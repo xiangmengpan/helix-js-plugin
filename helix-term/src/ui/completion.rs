@@ -210,21 +210,37 @@ impl menu::Item for CompletionItem {
 /// 把 JS 行渲染钩子的返回内容转成 menu 行。仅支持单行单列：所有 span 拼进第一个 Cell，
 /// 多 Cell/多行会破坏 Table 对齐（本批次不支持）。Tree / 空内容 → None（调用方回退原生两列）。
 /// style 字符串经当前主题查表（参照 set_statusline 的 style 解析）；scope 未知 → 默认样式。
-fn content_to_row(content: helix_js::Content) -> Option<menu::Row<'static>> {
-    let helix_js::Content::Lines(lines) = content else {
-        return None;
-    };
-    let theme = crate::commands::typed::current_theme_snapshot();
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    for line in lines {
-        for span in line.spans {
-            let style = theme
-                .as_ref()
-                .and_then(|t| span.style.as_deref().and_then(|scope| t.try_get(scope)))
-                .unwrap_or_default();
-            spans.push(Span::styled(span.text, style));
+fn content_to_row(content: helix_protocol::UiNode) -> Option<menu::Row<'static>> {
+    fn push_spans(
+        node: &helix_protocol::UiNode,
+        theme: Option<&helix_view::Theme>,
+        spans: &mut Vec<Span<'static>>,
+    ) {
+        match &node.kind {
+            helix_protocol::UiNodeKind::Text { text, style } => {
+                let style = theme
+                    .and_then(|t| style.as_deref().and_then(|scope| t.try_get(scope)))
+                    .unwrap_or_default();
+                spans.push(Span::styled(text.clone(), style));
+            }
+            helix_protocol::UiNodeKind::RichText { spans: parts } => {
+                for part in parts {
+                    let style = theme
+                        .and_then(|t| part.style.as_deref().and_then(|scope| t.try_get(scope)))
+                        .unwrap_or_default();
+                    spans.push(Span::styled(part.text.clone(), style));
+                }
+            }
+            _ => {
+                for child in &node.children {
+                    push_spans(child, theme, spans);
+                }
+            }
         }
     }
+    let theme = crate::commands::typed::current_theme_snapshot();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    push_spans(&content, theme.as_ref(), &mut spans);
     if spans.is_empty() {
         return None;
     }

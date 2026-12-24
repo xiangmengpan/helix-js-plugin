@@ -51,11 +51,11 @@ pub mod cursor;
 pub mod dap;
 pub mod diagnostics;
 pub mod dialog;
-pub mod draw;
 pub mod log;
 pub mod server_rows;
 pub mod server_tasks;
 pub mod setup;
+mod text;
 pub mod watch;
 
 pub use commands::*;

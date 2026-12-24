@@ -296,7 +296,7 @@ impl ProtocolPlugins {
         state: &helix_js::prompt_render::PromptRenderState,
         width: u16,
         height: u16,
-    ) -> Option<helix_js::Content> {
+    ) -> Option<helix_protocol::UiNode> {
         if let Some(st) = st {
             if helix_js::prompt_render::has_prompt_render_in(st) {
                 let lookup =
@@ -355,7 +355,7 @@ impl ProtocolPlugins {
         state: &helix_js::picker_render::PickerRenderState,
         width: u16,
         height: u16,
-    ) -> Option<helix_js::Content> {
+    ) -> Option<helix_protocol::UiNode> {
         if let Some(st) = st {
             if helix_js::picker_render::has_picker_render_in(st) {
                 let lookup =
@@ -874,7 +874,7 @@ impl ProtocolPlugins {
         width: u16,
         height: u16,
         timeout: Duration,
-    ) -> Option<helix_js::Content> {
+    ) -> Option<helix_protocol::UiNode> {
         let state = json!({
             "prefix": state.prefix,
             "line": state.line,
@@ -916,7 +916,7 @@ impl ProtocolPlugins {
         width: u16,
         height: u16,
         timeout: Duration,
-    ) -> Option<helix_js::Content> {
+    ) -> Option<helix_protocol::UiNode> {
         let state = json!({
             "title": state.title,
             "query": state.query,
@@ -1327,8 +1327,8 @@ pub struct ProtocolPluginRuntime {
     has_prompt_render: bool,
     has_picker_render: bool,
     statusline_cache: Option<(u64, Value)>,
-    prompt_render_cache: Option<(u64, Option<helix_js::Content>)>,
-    picker_render_cache: Option<(u64, Option<helix_js::Content>)>,
+    prompt_render_cache: Option<(u64, Option<helix_protocol::UiNode>)>,
+    picker_render_cache: Option<(u64, Option<helix_protocol::UiNode>)>,
     keymap_hint_cache: Option<(u64, Option<helix_js::KeymapHint>, Vec<String>)>,
 }
 
@@ -1758,45 +1758,12 @@ fn parse_native_commands(result: &Value) -> Vec<helix_js::NativeCommandReq> {
         .unwrap_or_default()
 }
 
-fn parse_render_content(content: &Value) -> Option<helix_js::Content> {
+fn parse_render_content(content: &Value) -> Option<UiNode> {
     if content.is_null() {
         return None;
     }
     match content.get("kind").and_then(Value::as_str)? {
-        "lines" => {
-            let lines = content
-                .get("lines")?
-                .as_array()?
-                .iter()
-                .map(|line| helix_js::StyledLine {
-                    spans: line
-                        .as_array()
-                        .map(|spans| {
-                            spans
-                                .iter()
-                                .filter_map(|span| {
-                                    Some(helix_js::TextSpan {
-                                        text: span.get("text")?.as_str()?.to_string(),
-                                        style: span
-                                            .get("style")
-                                            .and_then(Value::as_str)
-                                            .map(str::to_string),
-                                    })
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    base_style: None,
-                })
-                .collect();
-            Some(helix_js::Content::Lines(lines))
-        }
-        "node" => {
-            let node: UiNode = serde_json::from_value(content.get("node")?.clone()).ok()?;
-            Some(helix_js::Content::Tree(crate::ui::ui_proxy::to_comp_node(
-                &node,
-            )))
-        }
+        "node" => serde_json::from_value(content.get("node")?.clone()).ok(),
         _ => None,
     }
 }
@@ -2152,7 +2119,7 @@ impl ProtocolPluginRuntime {
     pub fn prompt_render_lookup(
         &self,
         signature: u64,
-    ) -> helix_js::TemplateLookup<helix_js::Content> {
+    ) -> helix_js::TemplateLookup<helix_protocol::UiNode> {
         match &self.prompt_render_cache {
             Some((cached, value)) => helix_js::TemplateLookup {
                 value: value.clone(),
@@ -2168,7 +2135,7 @@ impl ProtocolPluginRuntime {
     pub fn picker_render_lookup(
         &self,
         signature: u64,
-    ) -> helix_js::TemplateLookup<helix_js::Content> {
+    ) -> helix_js::TemplateLookup<helix_protocol::UiNode> {
         match &self.picker_render_cache {
             Some((cached, value)) => helix_js::TemplateLookup {
                 value: value.clone(),
@@ -2455,7 +2422,11 @@ impl ProtocolPluginRuntime {
         Some((path, line))
     }
 
-    pub fn prompt_render(&mut self, state: Value, timeout: Duration) -> Option<helix_js::Content> {
+    pub fn prompt_render(
+        &mut self,
+        state: Value,
+        timeout: Duration,
+    ) -> Option<helix_protocol::UiNode> {
         self.prompt_render_cached(state, u64::MAX, timeout)
     }
 
@@ -2464,7 +2435,7 @@ impl ProtocolPluginRuntime {
         state: Value,
         signature: u64,
         timeout: Duration,
-    ) -> Option<helix_js::Content> {
+    ) -> Option<helix_protocol::UiNode> {
         if let Some((cached_signature, cached)) = &self.prompt_render_cache {
             if *cached_signature == signature {
                 return cached.clone();
@@ -2486,7 +2457,11 @@ impl ProtocolPluginRuntime {
         content
     }
 
-    pub fn picker_render(&mut self, state: Value, timeout: Duration) -> Option<helix_js::Content> {
+    pub fn picker_render(
+        &mut self,
+        state: Value,
+        timeout: Duration,
+    ) -> Option<helix_protocol::UiNode> {
         self.picker_render_cached(state, u64::MAX, timeout)
     }
 
@@ -2495,7 +2470,7 @@ impl ProtocolPluginRuntime {
         state: Value,
         signature: u64,
         timeout: Duration,
-    ) -> Option<helix_js::Content> {
+    ) -> Option<helix_protocol::UiNode> {
         if let Some((cached_signature, cached)) = &self.picker_render_cache {
             if *cached_signature == signature {
                 return cached.clone();

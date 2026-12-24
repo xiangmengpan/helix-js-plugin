@@ -1,7 +1,6 @@
 use boa_engine::JsValue;
 use serde::{Deserialize, Serialize};
 
-use crate::draw::BorderKind;
 use crate::picker::RowSpec;
 
 /// 一次文档变更的 (旧文本坐标, 新文本坐标)，均为 char 索引；doc-change 事件窗口内合并后序列化。
@@ -834,7 +833,7 @@ pub(crate) struct PopupCallbacks {
     pub(crate) native: Option<crate::dialog::NativeDialog>,
     /// 脏渲染协议的**上次内容**:回调返回 null/undefined 表示"无变化"⇒ 复用这份,不再解析。
     /// 生命周期天然安全:注销(id 移除)、`:plugin-unload`(按 id 摘表)与 reload 的兜底回收都会丢掉它。
-    pub(crate) last: Option<Content>,
+    pub(crate) last: Option<helix_protocol::UiNode>,
     /// 上次的**输入签名**(只对 `pure` 渲染器有意义):命中则**连 JS 都不调**。
     pub(crate) last_key: Option<String>,
     /// 插件声明:渲染**只依赖宿主传入的输入**(focus + ctx{width,height} + 调用前宿主 `set_*`
@@ -883,73 +882,6 @@ impl StyledLine {
     pub fn width(&self) -> usize {
         self.spans.iter().map(|s| s.text.chars().count()).sum()
     }
-}
-
-/// 组件树节点：render 返回单节点对象（含 type 字段）时解析出的布局树。
-/// Text 单行（style/width 可选，flex 弹性宽占比、wrap 超宽换行）；Row 水平并排（gap 列间距，flex 弹性宽占比）；
-/// Col 垂直堆叠（gap 行间距，flex 弹性高占比）；Scroll 高度裁剪容器（保留最后 height 行，offset 指定起始行）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CompNode {
-    Text {
-        spans: Vec<TextSpan>,
-        width: Option<u16>,
-        id: Option<String>,
-        flex: Option<u16>,
-        wrap: bool,
-    },
-    Row {
-        children: Vec<CompNode>,
-        gap: u16,
-        flex: Option<u16>,
-    },
-    Col {
-        children: Vec<CompNode>,
-        gap: u16,
-        flex: Option<u16>,
-    },
-    Scroll {
-        children: Vec<CompNode>,
-        height: u16,
-        offset: Option<u16>,
-    },
-    /// 可聚焦按钮：Enter/Space 触发 onPress（id 必填）
-    Button {
-        label: Vec<TextSpan>,
-        width: Option<u16>,
-        id: String,
-        flex: Option<u16>,
-        style: Option<String>,
-    },
-    /// 带边框的容器：框是绘制原语，`children` 在**框内**按 col 布局（可含 button/input ⇒
-    /// 节点焦点照旧工作）。`width`/`height` 是**外框**尺寸（含边框）。
-    Box {
-        children: Vec<CompNode>,
-        border: BorderKind,
-        /// 标题：画在上边框上（`╭ ti ─╮`）
-        title: Vec<TextSpan>,
-        style: Option<String>,
-        width: Option<u16>,
-        height: Option<u16>,
-        flex: Option<u16>,
-    },
-    /// 可聚焦输入框：按键路由到 onKey（id 必填，value/cursor 由引擎状态渲染）
-    /// multiline：true 时 Enter 换行、Up/Down 行间移动、Home/End 行级、多行渲染（单行不变）
-    Input {
-        value: String,
-        cursor: usize,
-        width: Option<u16>,
-        id: String,
-        flex: Option<u16>,
-        multiline: bool,
-        style: Option<String>,
-    },
-}
-
-/// render 回调的返回：数组（字符串/样式对象）→ 旧行 API；单节点对象（含 type）→ 组件树
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Content {
-    Lines(Vec<StyledLine>),
-    Tree(CompNode),
 }
 
 /// Result of looking up a cached core-UI template result.

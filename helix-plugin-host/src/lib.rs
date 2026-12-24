@@ -18,7 +18,7 @@ use helix_protocol::{
     diff_frame, ensure_edit_revision, ensure_protocol_version, Capability, EditProposal, ErrorCode,
     HostCall, HostRequest, LogLevel, PluginCall, PluginDescriptor, RequestId, ResourceKind,
     Response, RpcError, RuntimeKind, SnapshotDelta, SnapshotKind, Subscription, SurfaceDecl,
-    SurfaceInputEvent, TemplateKind, UiNode, UiNodeKind, UiPatchBatch, PROTOCOL_VERSION,
+    SurfaceInputEvent, TemplateKind, UiNode, UiPatchBatch, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -184,9 +184,7 @@ impl PluginWorker {
                 Ok(content) => content,
                 Err(_) => continue,
             };
-            let Some(node) = content_to_ui_node(content, "root") else {
-                continue;
-            };
+            let node = content;
             if self.surface_frames.get(&surface_id) == Some(&node) {
                 continue;
             }
@@ -925,9 +923,7 @@ impl PluginWorker {
             width,
             height,
         );
-        let content = content
-            .map(|content| protocol_content_json(content, width, height))
-            .unwrap_or(Value::Null);
+        let content = content.map(protocol_content_json).unwrap_or(Value::Null);
         Response::ok(id, json!({ "content": content }))
     }
 
@@ -984,9 +980,7 @@ impl PluginWorker {
             width,
             height,
         );
-        let content = content
-            .map(|content| protocol_content_json(content, width, height))
-            .unwrap_or(Value::Null);
+        let content = content.map(protocol_content_json).unwrap_or(Value::Null);
         Response::ok(id, json!({ "content": content }))
     }
 
@@ -1592,221 +1586,8 @@ fn statusline_ctx_from_value(value: &Value) -> helix_js::StatuslineCtx {
     }
 }
 
-fn lines_content_json(lines: &[helix_js::StyledLine]) -> Value {
-    json!({
-        "kind": "lines",
-        "lines": lines.iter().map(|line| {
-            line.spans.iter().map(|span| {
-                json!({ "text": span.text, "style": span.style })
-            }).collect::<Vec<_>>()
-        }).collect::<Vec<_>>()
-    })
-}
-
-fn protocol_content_json(content: helix_js::Content, _width: u16, _height: u16) -> Value {
-    match content {
-        helix_js::Content::Lines(lines) => lines_content_json(&lines),
-        helix_js::Content::Tree(node) => {
-            json!({"kind": "node", "node": comp_node_to_ui(node, "root".to_string())})
-        }
-    }
-}
-
-fn content_to_ui_node(content: helix_js::Content, key_prefix: &str) -> Option<UiNode> {
-    match content {
-        helix_js::Content::Tree(node) => Some(comp_node_to_ui(node, key_prefix.to_string())),
-        helix_js::Content::Lines(lines) => {
-            let children = lines
-                .into_iter()
-                .enumerate()
-                .map(|(index, line)| {
-                    let text = line
-                        .spans
-                        .iter()
-                        .map(|span| span.text.as_str())
-                        .collect::<String>();
-                    let style = line.spans.first().and_then(|span| span.style.clone());
-                    UiNode::new(
-                        format!("{key_prefix}/line{index}"),
-                        UiNodeKind::Text { text, style },
-                    )
-                })
-                .collect();
-            Some(UiNode::new(key_prefix, UiNodeKind::Col { gap: 0 }).with_children(children))
-        }
-    }
-}
-
-fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
-    let child = |index: usize| format!("{key}/{index}");
-    let layout = |width: Option<u16>, flex: Option<u16>, wrap: bool, multiline: bool| {
-        helix_protocol::UiNodeLayout {
-            width,
-            flex,
-            wrap,
-            multiline,
-        }
-    };
-    match node {
-        helix_js::CompNode::Text {
-            spans,
-            width,
-            id,
-            flex,
-            wrap,
-        } => {
-            let text = spans
-                .iter()
-                .map(|span| span.text.as_str())
-                .collect::<String>();
-            let style = spans.first().and_then(|span| span.style.clone());
-            let key = id.unwrap_or(key);
-            let node = if spans.len() <= 1 {
-                UiNode::new(key, UiNodeKind::Text { text, style })
-            } else {
-                let spans = spans
-                    .into_iter()
-                    .map(|span| helix_protocol::UiTextSpan {
-                        text: span.text,
-                        style: span.style,
-                    })
-                    .collect();
-                UiNode::new(key, UiNodeKind::RichText { spans })
-            };
-            node.with_layout(layout(width, flex, wrap, false))
-        }
-        helix_js::CompNode::Row {
-            children,
-            gap,
-            flex,
-        } => {
-            let children = children
-                .into_iter()
-                .enumerate()
-                .map(|(index, node)| comp_node_to_ui(node, child(index)))
-                .collect();
-            UiNode::new(key, UiNodeKind::Row { gap })
-                .with_layout(layout(None, flex, false, false))
-                .with_children(children)
-        }
-        helix_js::CompNode::Col {
-            children,
-            gap,
-            flex,
-        } => {
-            let children = children
-                .into_iter()
-                .enumerate()
-                .map(|(index, node)| comp_node_to_ui(node, child(index)))
-                .collect();
-            UiNode::new(key, UiNodeKind::Col { gap })
-                .with_layout(layout(None, flex, false, false))
-                .with_children(children)
-        }
-        helix_js::CompNode::Scroll {
-            children,
-            height,
-            offset,
-            ..
-        } => {
-            let children = children
-                .into_iter()
-                .enumerate()
-                .map(|(index, node)| comp_node_to_ui(node, child(index)))
-                .collect();
-            UiNode::new(
-                key,
-                UiNodeKind::Scroll {
-                    height,
-                    offset: offset.unwrap_or(0),
-                },
-            )
-            .with_children(children)
-        }
-        helix_js::CompNode::Button {
-            label,
-            width,
-            id,
-            flex,
-            style,
-        } => {
-            let label = label
-                .iter()
-                .map(|span| span.text.as_str())
-                .collect::<String>();
-            UiNode::new(
-                id,
-                UiNodeKind::Button {
-                    label,
-                    disabled: false,
-                    style,
-                },
-            )
-            .with_layout(layout(width, flex, false, false))
-        }
-        helix_js::CompNode::Input {
-            value,
-            cursor,
-            width,
-            id,
-            flex,
-            multiline,
-            style,
-        } => UiNode::new(
-            id,
-            UiNodeKind::Input {
-                value,
-                cursor,
-                focused: false,
-                style,
-            },
-        )
-        .with_layout(layout(width, flex, false, multiline)),
-        helix_js::CompNode::Box {
-            children,
-            border,
-            title,
-            style,
-            width,
-            height,
-            flex,
-        } => {
-            let border = Some(
-                match border {
-                    helix_js::draw::BorderKind::None => "none",
-                    helix_js::draw::BorderKind::Plain => "plain",
-                    helix_js::draw::BorderKind::Round => "round",
-                    helix_js::draw::BorderKind::Double => "double",
-                    helix_js::draw::BorderKind::Thick => "thick",
-                }
-                .to_string(),
-            );
-            let title = title
-                .into_iter()
-                .map(|span| helix_protocol::UiTextSpan {
-                    text: span.text,
-                    style: span.style,
-                })
-                .collect();
-            let children = children
-                .into_iter()
-                .enumerate()
-                .map(|(index, node)| comp_node_to_ui(node, child(index)))
-                .collect();
-            UiNode::new(
-                key,
-                UiNodeKind::Box {
-                    border,
-                    title,
-                    style,
-                    width,
-                    height,
-                },
-            )
-            .with_layout(layout(None, flex, false, false))
-            .with_children(children)
-        }
-    }
+fn protocol_content_json(content: UiNode) -> Value {
+    json!({ "kind": "node", "node": content })
 }
 
 fn script_from_config(config: &Value) -> Result<String, String> {
@@ -2785,6 +2566,7 @@ fn worker_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use helix_protocol::UiNodeKind;
     use helix_protocol::{ActivationReason, RuntimeKind};
     use std::time::Duration;
 

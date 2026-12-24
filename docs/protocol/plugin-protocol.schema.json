@@ -2242,10 +2242,12 @@
               "type": "integer"
             },
             "offset": {
-              "default": 0,
               "format": "uint16",
               "minimum": 0.0,
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "type": {
               "enum": [
@@ -2488,10 +2490,12 @@
               "type": "integer"
             },
             "offset": {
-              "default": 0,
               "format": "uint16",
               "minimum": 0.0,
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "type": {
               "enum": [

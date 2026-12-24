@@ -273,12 +273,12 @@ pub struct HostState {
     /// 整块 picker 渲染器（`picker` 模板）。单例钩子。
     pub(crate) picker_render_hook: RefCell<Option<JsValue>>,
     /// 上次 picker 渲染的输入指纹与结果（输入未变时不再进 JS）。
-    pub(crate) picker_render_cache: RefCell<Option<(u64, Option<crate::types::Content>)>>,
+    pub(crate) picker_render_cache: RefCell<Option<(u64, Option<helix_protocol::UiNode>)>>,
 
     /// 整块命令行渲染器（`prompt` 模板）。单例钩子。
     pub(crate) prompt_render_hook: RefCell<Option<JsValue>>,
     /// 上次 prompt 渲染的输入指纹与结果。
-    pub(crate) prompt_render_cache: RefCell<Option<(u64, Option<crate::types::Content>)>>,
+    pub(crate) prompt_render_cache: RefCell<Option<(u64, Option<helix_protocol::UiNode>)>>,
 
     /// 组件节点事件处理器(1b-3b:原 thread_local `Option<&'static mut …>` + leak)
     pub(crate) node_handlers: RefCell<HashMap<(u64, String), NodeHandlers>>,
@@ -951,7 +951,7 @@ impl JsHost {
         width: u16,
         height: u16,
         focus: Option<&str>,
-    ) -> anyhow::Result<crate::types::Content> {
+    ) -> anyhow::Result<helix_protocol::UiNode> {
         self.pump(|st| crate::popup::render_component(st, id, width, height, focus))
     }
 
@@ -963,7 +963,7 @@ impl JsHost {
         height: u16,
         focus: Option<&str>,
         sig: &str,
-    ) -> anyhow::Result<crate::types::Content> {
+    ) -> anyhow::Result<helix_protocol::UiNode> {
         self.pump(|st| crate::popup::render_component_cached(st, id, width, height, focus, sig))
     }
 
@@ -974,7 +974,7 @@ impl JsHost {
         width: u16,
         height: u16,
         focus: Option<&str>,
-    ) -> anyhow::Result<crate::types::Content> {
+    ) -> anyhow::Result<helix_protocol::UiNode> {
         self.pump(|st| crate::popup::render_popup(st, id, width, height, focus))
     }
 

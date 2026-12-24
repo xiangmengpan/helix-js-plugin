@@ -1705,15 +1705,15 @@ fn parse_line_item(
     }
 }
 
-/// 把 render 回调返回值转成 Content：数组 → Lines（旧行 API）；单对象（含 type）→ Tree。
-/// 数组也是对象，数组判断在前。what 用于错误消息（如 "popup 3" / "completion row"）。
+/// 把 render 回调返回值转成 keyed `UiNode`：数组 → 每行一个 text 子节点的 Col；
+/// 单对象（含 type）→ 组件树。数组也是对象，数组判断在前。what 用于错误消息。
 pub(crate) fn content_from_value(
     _st: &HostState,
     value: &JsValue,
     engine: &mut Context,
     id: u64,
     what: &str,
-) -> Result<Content> {
+) -> Result<helix_protocol::UiNode> {
     if let Ok(arr) = value.try_js_into::<JsArray>(engine) {
         let len: usize = arr
             .get(JsString::from("length"), engine)
@@ -1725,20 +1725,41 @@ pub(crate) fn content_from_value(
             let item = arr
                 .get(i, engine)
                 .map_err(|e| anyhow!("{what} render line {i} read failed: {e}"))?;
-            lines.push(
-                parse_line_item(&item, engine, what, i)
-                    .map_err(|e| anyhow!("{what} render failed: {e}"))?,
-            );
+            let line = parse_line_item(&item, engine, what, i)
+                .map_err(|e| anyhow!("{what} render failed: {e}"))?;
+            let spans: Vec<helix_protocol::UiTextSpan> = line
+                .spans
+                .into_iter()
+                .map(|span| helix_protocol::UiTextSpan {
+                    text: span.text,
+                    style: span.style,
+                })
+                .collect();
+            let key = format!("root/line{i}");
+            let kind = if spans.len() <= 1 {
+                helix_protocol::UiNodeKind::Text {
+                    text: spans
+                        .first()
+                        .map(|span| span.text.clone())
+                        .unwrap_or_default(),
+                    style: spans.first().and_then(|span| span.style.clone()),
+                }
+            } else {
+                helix_protocol::UiNodeKind::RichText { spans }
+            };
+            lines.push(helix_protocol::UiNode::new(key, kind));
         }
-        Ok(Content::Lines(lines))
+        Ok(
+            helix_protocol::UiNode::new("root", helix_protocol::UiNodeKind::Col { gap: 0 })
+                .with_children(lines),
+        )
     } else if let Some(obj) = value.as_object() {
         let has_type = obj
             .has_own_property(JsString::from("type"), engine)
             .map_err(|e| anyhow!("{what} type read failed: {e}"))?;
         if has_type {
-            let node = parse_node(value, engine, id, what)
-                .map_err(|e| anyhow!("{what} render failed: {e}"))?;
-            Ok(Content::Tree(node))
+            parse_node(value, engine, id, what, "root")
+                .map_err(|e| anyhow!("{what} render failed: {e}"))
         } else {
             Err(anyhow!(
                 "{what} render must return an array of strings/styled objects, or a node object with 'type'"
@@ -1751,7 +1772,7 @@ pub(crate) fn content_from_value(
     }
 }
 
-/// 调 JS render 回调，返回内容：数组 → Content::Lines（旧行 API）；单节点对象（含 type）→ Content::Tree。
+/// 调 JS render 回调，返回 keyed `UiNode` 树（数组 → 行 Col；单节点对象 → 组件树）。
 /// ctx 对象 { width, height }。
 /// 通用组件渲染入口:与 render_popup 同一实现(panel/popup/任意组件共用注册表),
 /// 命名语义化——JS 视图层渲染任意已注册组件。
@@ -1761,7 +1782,7 @@ pub fn render_component(
     width: u16,
     height: u16,
     focus: Option<&str>,
-) -> Result<Content> {
+) -> Result<helix_protocol::UiNode> {
     render_popup(st, id, width, height, focus)
 }
 
@@ -1778,7 +1799,7 @@ pub fn render_component_cached(
     height: u16,
     focus: Option<&str>,
     signature: &str,
-) -> Result<Content> {
+) -> Result<helix_protocol::UiNode> {
     let pure = crate::state::with_popups(st, |p| p.get(&id).map(|cb| cb.pure).unwrap_or(false));
     if !pure {
         return render_component(st, id, width, height, focus);
@@ -1849,7 +1870,7 @@ pub fn render_popup(
     width: u16,
     height: u16,
     focus: Option<&str>,
-) -> Result<Content> {
+) -> Result<helix_protocol::UiNode> {
     // Native dialogs (`helix.dialog.panel/select/...`) own their renderer in
     // the JS host; isolated protocol workers surface them through the same
     // `render_popup` entry as script-rendered popups.
@@ -1904,14 +1925,15 @@ pub fn render_popup(
     })
 }
 
-/// 递归解析节点对象 → CompNode。type 白名单 + 字段校验（text 必需；style/width/gap/height 可选）。
-/// id 供节点事件处理器注册（输入状态键）；what 用于错误消息。
+/// 递归解析节点对象 → keyed `UiNode`。type 白名单 + 字段校验（text 必需；style/width/gap/height 可选）。
+/// key 优先取节点 `id`，否则用树路径（`root/0/1`）；what 用于错误消息。
 fn parse_node(
     value: &JsValue,
     ctx: &mut Context,
-    id: u64,
+    view_id: u64,
     what: &str,
-) -> boa_engine::JsResult<CompNode> {
+    key_path: &str,
+) -> boa_engine::JsResult<helix_protocol::UiNode> {
     let api = format!("{what} render");
     let obj = value
         .as_object()
@@ -1921,35 +1943,39 @@ fn parse_node(
         .try_js_into(ctx)
         .map_err(|_| crate::js_err(format!("{api}: node 'type' must be a string")))?;
     match type_.as_str() {
-        "text" => node_text(&obj, ctx, id, &api),
+        "text" => node_text(&obj, ctx, view_id, &api, key_path),
         "row" | "col" => {
-            let children = parse_children(&obj, ctx, id, what)?;
+            let id = obj_opt_str(&obj, "id", ctx, &api)?;
+            let key = id.unwrap_or_else(|| key_path.to_string());
+            let children = parse_children(&obj, ctx, view_id, what, &key)?;
             let gap = obj_opt_u16(&obj, "gap", ctx, &api)?.unwrap_or(0);
-            let flex = obj_opt_u16(&obj, "flex", ctx, &api)?;
-            Ok(if type_ == "row" {
-                CompNode::Row {
-                    children,
-                    gap,
-                    flex,
-                }
+            let layout = helix_protocol::UiNodeLayout {
+                width: None,
+                flex: obj_opt_u16(&obj, "flex", ctx, &api)?,
+                wrap: false,
+                multiline: false,
+            };
+            let kind = if type_ == "row" {
+                helix_protocol::UiNodeKind::Row { gap }
             } else {
-                CompNode::Col {
-                    children,
-                    gap,
-                    flex,
-                }
-            })
+                helix_protocol::UiNodeKind::Col { gap }
+            };
+            Ok(helix_protocol::UiNode::new(key, kind)
+                .with_layout(layout)
+                .with_children(children))
         }
-        "box" => node_box(&obj, ctx, id, what, &api),
+        "box" => node_box(&obj, ctx, view_id, what, &api, key_path),
         "scroll" => {
-            let children = parse_children(&obj, ctx, id, what)?;
+            let id = obj_opt_str(&obj, "id", ctx, &api)?;
+            let key = id.unwrap_or_else(|| key_path.to_string());
+            let children = parse_children(&obj, ctx, view_id, what, &key)?;
             let height = obj_opt_u16(&obj, "height", ctx, &api)?.unwrap_or(0);
             let offset = obj_opt_u16(&obj, "offset", ctx, &api)?;
-            Ok(CompNode::Scroll {
-                children,
-                height,
-                offset,
-            })
+            Ok(helix_protocol::UiNode::new(
+                key,
+                helix_protocol::UiNodeKind::Scroll { height, offset },
+            )
+            .with_children(children))
         }
         "button" => {
             let node_id: String = obj
@@ -1959,72 +1985,102 @@ fn parse_node(
                     crate::js_err(format!("{api}: button node must have a string 'id'"))
                 })?;
             let label = parse_text_spans(&obj, ctx, &api)?;
-            let width = obj_opt_u16(&obj, "width", ctx, &api)?;
-            register_node_handlers(&obj, ctx, id, Some(&node_id))?;
-            let flex = obj_opt_u16(&obj, "flex", ctx, &api)?;
+            let label_text = label
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>();
+            register_node_handlers(&obj, ctx, view_id, Some(&node_id))?;
+            let layout = helix_protocol::UiNodeLayout {
+                width: obj_opt_u16(&obj, "width", ctx, &api)?,
+                flex: obj_opt_u16(&obj, "flex", ctx, &api)?,
+                wrap: false,
+                multiline: false,
+            };
             let style = obj_opt_str(&obj, "style", ctx, &api)?;
-            Ok(CompNode::Button {
-                label,
-                width,
-                id: node_id,
-                flex,
-                style,
-            })
+            let disabled = obj_opt_bool(&obj, "disabled", ctx, &api)?.unwrap_or(false);
+            Ok(helix_protocol::UiNode::new(
+                node_id,
+                helix_protocol::UiNodeKind::Button {
+                    label: label_text,
+                    disabled,
+                    style,
+                },
+            )
+            .with_layout(layout))
         }
-        "input" => node_input(&obj, ctx, id, &api),
+        "input" => node_input(&obj, ctx, view_id, &api),
         other => Err(crate::js_err(format!(
             "{api}: unknown node type '{other}' (expected text|row|col|scroll|button|input)"
         ))),
     }
 }
 
-/// `text` 节点:字符串或富文本段数组 → `CompNode::Text`
+/// `text` 节点:字符串或富文本段数组 → `Text` / `RichText`
 fn node_text(
     obj: &boa_engine::JsObject,
     ctx: &mut Context,
-    id: u64,
+    view_id: u64,
     api: &str,
-) -> boa_engine::JsResult<CompNode> {
+    key_path: &str,
+) -> boa_engine::JsResult<helix_protocol::UiNode> {
     let spans = parse_text_spans(obj, ctx, api)?;
     let width = obj_opt_u16(obj, "width", ctx, api)?;
     let node_id = obj_opt_str(obj, "id", ctx, api)?;
-    register_node_handlers(obj, ctx, id, node_id.as_deref())?;
+    register_node_handlers(obj, ctx, view_id, node_id.as_deref())?;
     let flex = obj_opt_u16(obj, "flex", ctx, api)?;
     let wrap = obj_opt_bool(obj, "wrap", ctx, api)?.unwrap_or(false);
-    Ok(CompNode::Text {
-        spans,
-        width,
-        id: node_id,
-        flex,
-        wrap,
-    })
+    let key = node_id.unwrap_or_else(|| key_path.to_string());
+    let kind = if spans.len() <= 1 {
+        helix_protocol::UiNodeKind::Text {
+            text: spans
+                .first()
+                .map(|span| span.text.clone())
+                .unwrap_or_default(),
+            style: spans.first().and_then(|span| span.style.clone()),
+        }
+    } else {
+        helix_protocol::UiNodeKind::RichText { spans }
+    };
+    Ok(
+        helix_protocol::UiNode::new(key, kind).with_layout(helix_protocol::UiNodeLayout {
+            width,
+            flex,
+            wrap,
+            multiline: false,
+        }),
+    )
 }
 
 /// `box` 节点:children + 边框/标题/尺寸
 fn node_box(
     obj: &boa_engine::JsObject,
     ctx: &mut Context,
-    id: u64,
+    view_id: u64,
     what: &str,
     api: &str,
-) -> boa_engine::JsResult<CompNode> {
-    let children = parse_children(obj, ctx, id, what)?;
+    key_path: &str,
+) -> boa_engine::JsResult<helix_protocol::UiNode> {
+    let id = obj_opt_str(obj, "id", ctx, api)?;
+    let key = id.unwrap_or_else(|| key_path.to_string());
+    let children = parse_children(obj, ctx, view_id, what, &key)?;
     let border = match obj_opt_str(obj, "border", ctx, api)? {
-        Some(s) => crate::draw::BorderKind::parse(&s).ok_or_else(|| {
-            crate::js_err(format!(
-                "{api}: box 'border' must be plain|round|double|thick|none"
-            ))
-        })?,
-        None => crate::draw::BorderKind::Plain,
+        Some(s) => {
+            if !matches!(s.as_str(), "plain" | "round" | "double" | "thick" | "none") {
+                return Err(crate::js_err(format!(
+                    "{api}: box 'border' must be plain|round|double|thick|none"
+                )));
+            }
+            Some(s)
+        }
+        None => Some("plain".to_string()),
     };
     let style = obj_opt_str(obj, "style", ctx, api)?;
-    // title:字符串 / 富文本段数组(与 text 节点同一套解析)
     let title = {
         let v = obj.get(JsString::from("title"), ctx)?;
         if v.is_null_or_undefined() {
             Vec::new()
         } else if let Ok(s) = v.try_js_into::<String>(ctx) {
-            vec![TextSpan {
+            vec![helix_protocol::UiTextSpan {
                 text: s,
                 style: style.clone(),
             }]
@@ -2047,7 +2103,7 @@ fn node_box(
                     .get(JsString::from("text"), ctx)?
                     .try_js_into(ctx)
                     .map_err(|_| crate::js_err(format!("{api}: title segment needs 'text'")))?;
-                spans.push(TextSpan {
+                spans.push(helix_protocol::UiTextSpan {
                     text: t,
                     style: obj_opt_str(&o, "style", ctx, api)?.or_else(|| style.clone()),
                 });
@@ -2055,24 +2111,33 @@ fn node_box(
             spans
         }
     };
-    Ok(CompNode::Box {
-        children,
-        border,
-        title,
-        style,
-        width: obj_opt_u16(obj, "width", ctx, api)?,
-        height: obj_opt_u16(obj, "height", ctx, api)?,
+    let layout = helix_protocol::UiNodeLayout {
+        width: None,
         flex: obj_opt_u16(obj, "flex", ctx, api)?,
-    })
+        wrap: false,
+        multiline: false,
+    };
+    Ok(helix_protocol::UiNode::new(
+        key,
+        helix_protocol::UiNodeKind::Box {
+            border,
+            title,
+            style,
+            width: obj_opt_u16(obj, "width", ctx, api)?,
+            height: obj_opt_u16(obj, "height", ctx, api)?,
+        },
+    )
+    .with_layout(layout)
+    .with_children(children))
 }
 
 /// `input` 节点:引擎权威的输入状态(首次用 JS 传值初始化,之后以宿主状态为准)
 fn node_input(
     obj: &boa_engine::JsObject,
     ctx: &mut Context,
-    id: u64,
+    view_id: u64,
     api: &str,
-) -> boa_engine::JsResult<CompNode> {
+) -> boa_engine::JsResult<helix_protocol::UiNode> {
     let node_id: String = obj
         .get(JsString::from("id"), ctx)?
         .try_js_into(ctx)
@@ -2082,15 +2147,12 @@ fn node_input(
         .try_js_into(ctx)
         .unwrap_or_default();
     let width = obj_opt_u16(obj, "width", ctx, api)?;
-    register_node_handlers(obj, ctx, id, Some(&node_id))?;
+    register_node_handlers(obj, ctx, view_id, Some(&node_id))?;
     let flex = obj_opt_u16(obj, "flex", ctx, api)?;
-    // multiline 开关：Enter 换行 + 行感知光标 + 多行渲染（缺省 false，单行行为不变）
     let multiline_param = obj_opt_bool(obj, "multiline", ctx, api)?.unwrap_or(false);
-    // 引擎权威：首次渲染用 JS 传值初始化；之后用 InputStates 状态覆盖 JS 传值。
-    // multiline 同取 state(引擎权威)——渲染回调动态改参不与编辑语义分叉。
     let st = crate::host::host_state(ctx);
     let (value, cursor, multiline) = {
-        crate::input::with_input_states(st, |m| match m.entry((id, node_id.clone())) {
+        crate::input::with_input_states(st, |m| match m.entry((view_id, node_id.clone())) {
             std::collections::hash_map::Entry::Occupied(e) => {
                 let s = e.get();
                 (s.value.clone(), s.cursor, s.multiline)
@@ -2107,27 +2169,33 @@ fn node_input(
         })
     };
     let style = obj_opt_str(obj, "style", ctx, api)?;
-    Ok(CompNode::Input {
-        value,
-        cursor,
+    Ok(helix_protocol::UiNode::new(
+        node_id,
+        helix_protocol::UiNodeKind::Input {
+            value,
+            cursor,
+            focused: false,
+            style,
+        },
+    )
+    .with_layout(helix_protocol::UiNodeLayout {
         width,
-        id: node_id,
         flex,
+        wrap: false,
         multiline,
-        style,
-    })
+    }))
 }
 
-/// 解析富文本段数组 [{text, style}, ...] 或字符串 → `Vec<TextSpan>`
+/// 解析富文本段数组 [{text, style}, ...] 或字符串 → `Vec<UiTextSpan>`
 fn parse_text_spans(
     obj: &boa_engine::JsObject,
     ctx: &mut Context,
     api: &str,
-) -> boa_engine::JsResult<Vec<TextSpan>> {
+) -> boa_engine::JsResult<Vec<helix_protocol::UiTextSpan>> {
     let text_val = obj.get(JsString::from("text"), ctx)?;
     let node_style = obj_opt_str(obj, "style", ctx, api)?;
     if let Ok(s) = text_val.try_js_into::<String>(ctx) {
-        Ok(vec![TextSpan {
+        Ok(vec![helix_protocol::UiTextSpan {
             text: s,
             style: node_style,
         }])
@@ -2150,7 +2218,7 @@ fn parse_text_spans(
                     ))
                 })?;
             let st = obj_opt_str(&seg_obj, "style", ctx, api)?;
-            spans.push(TextSpan { text: t, style: st });
+            spans.push(helix_protocol::UiTextSpan { text: t, style: st });
         }
         Ok(spans)
     } else {
@@ -2209,9 +2277,10 @@ fn register_node_handlers(
 fn parse_children(
     obj: &JsObject,
     ctx: &mut Context,
-    id: u64,
+    view_id: u64,
     what: &str,
-) -> boa_engine::JsResult<Vec<CompNode>> {
+    parent_key: &str,
+) -> boa_engine::JsResult<Vec<helix_protocol::UiNode>> {
     let api = format!("{what} render");
     let v = obj.get(JsString::from("children"), ctx)?;
     let arr: JsArray = v.try_js_into(ctx).map_err(|_| {
@@ -2228,7 +2297,13 @@ fn parse_children(
         let item = arr
             .get(i, ctx)
             .map_err(|_| crate::js_err(format!("{api}: children[{i}] read failed")))?;
-        out.push(parse_node(&item, ctx, id, what)?);
+        out.push(parse_node(
+            &item,
+            ctx,
+            view_id,
+            what,
+            &format!("{parent_key}/{i}"),
+        )?);
     }
     Ok(out)
 }
@@ -3321,7 +3396,7 @@ pub fn render_completion_row_in(
     detail: Option<&str>,
     deprecated: bool,
     match_indices: &[u32],
-) -> Result<Content> {
+) -> Result<helix_protocol::UiNode> {
     let hook = crate::state::with_completion_render_hook(st, |h| h.clone())
         .ok_or_else(|| anyhow!("completion render hook not registered"))?;
     crate::state::with_engine_in(st, |engine| {
@@ -3397,7 +3472,7 @@ pub fn render_completion_row(
     detail: Option<&str>,
     deprecated: bool,
     match_indices: &[u32],
-) -> Result<Content> {
+) -> Result<helix_protocol::UiNode> {
     crate::init();
     crate::host::with_host_ref(|h| {
         render_completion_row_in(
@@ -3477,14 +3552,22 @@ mod tests {
         let content =
             crate::popup::render_completion_row("foo", "method", 2, "lsp", None, false, &[0, 1])
                 .unwrap();
-        let joined = match &content {
-            crate::types::Content::Lines(lines) => lines
-                .iter()
-                .flat_map(|l| l.spans.iter())
-                .map(|s| s.text.as_str())
-                .collect::<String>(),
-            _ => panic!("expected lines"),
-        };
+        fn text_of(node: &helix_protocol::UiNode, out: &mut String) {
+            match &node.kind {
+                helix_protocol::UiNodeKind::Text { text, .. } => out.push_str(text),
+                helix_protocol::UiNodeKind::RichText { spans } => {
+                    for span in spans {
+                        out.push_str(&span.text);
+                    }
+                }
+                _ => {}
+            }
+            for child in &node.children {
+                text_of(child, out);
+            }
+        }
+        let mut joined = String::new();
+        text_of(&content, &mut joined);
         assert_eq!(joined, "foo|lsp");
         // 抛错 → Err(回退原生两列)
         crate::load_script(r#"helix.set_completion_render(() => { throw new Error("x"); });"#)

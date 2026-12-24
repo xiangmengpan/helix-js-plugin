@@ -4,7 +4,7 @@
 //! patches, and renders through `comp_layout` without consulting a JS host on
 //! the paint path.
 
-use helix_js::{CompNode, Content, StyledLine, TextSpan};
+use helix_js::StyledLine;
 use helix_protocol::{UiInputEvent, UiNode, UiNodeKind, UiPatch, UiPatchBatch};
 use helix_view::graphics::Rect;
 use helix_view::input::{KeyCode, KeyEvent, KeyModifiers};
@@ -210,7 +210,7 @@ impl PatchSurface {
             return &self.lines;
         }
         self.lines = match &self.root {
-            Some(root) => comp_layout::render(Content::Tree(to_comp_node(root)), viewport),
+            Some(root) => comp_layout::layout(root, viewport),
             None => Vec::new(),
         };
         self.rendered = Some(key);
@@ -227,7 +227,7 @@ impl PatchSurface {
     pub fn hit_map(&self, viewport: (u16, u16)) -> Vec<(String, Rect)> {
         self.root
             .as_ref()
-            .map(|root| comp_layout::hit_map(&to_comp_node(root), viewport))
+            .map(|root| comp_layout::hit_map(root, viewport))
             .unwrap_or_default()
     }
 
@@ -462,107 +462,6 @@ fn collect_focusables(node: &UiNode, out: &mut Vec<String>) {
     }
     for child in &node.children {
         collect_focusables(child, out);
-    }
-}
-
-pub(crate) fn to_comp_node(node: &UiNode) -> CompNode {
-    let children = || node.children.iter().map(to_comp_node).collect::<Vec<_>>();
-    let layout = &node.layout;
-    match &node.kind {
-        UiNodeKind::Text { text, style } => CompNode::Text {
-            spans: vec![TextSpan {
-                text: text.clone(),
-                style: style.clone(),
-            }],
-            width: layout.width,
-            id: Some(node.key.clone()),
-            flex: layout.flex,
-            wrap: layout.wrap,
-        },
-        UiNodeKind::RichText { spans } => CompNode::Text {
-            spans: spans
-                .iter()
-                .map(|span| TextSpan {
-                    text: span.text.clone(),
-                    style: span.style.clone(),
-                })
-                .collect(),
-            width: layout.width,
-            id: Some(node.key.clone()),
-            flex: layout.flex,
-            wrap: layout.wrap,
-        },
-        UiNodeKind::Box {
-            border,
-            title,
-            style,
-            width,
-            height,
-        } => CompNode::Box {
-            children: children(),
-            border: border
-                .as_deref()
-                .and_then(helix_js::draw::BorderKind::parse)
-                .unwrap_or(helix_js::draw::BorderKind::Plain),
-            title: title
-                .iter()
-                .map(|span| TextSpan {
-                    text: span.text.clone(),
-                    style: span.style.clone(),
-                })
-                .collect(),
-            style: style.clone(),
-            width: layout.width.or(*width),
-            height: *height,
-            flex: layout.flex,
-        },
-        UiNodeKind::Row { gap } => CompNode::Row {
-            children: children(),
-            gap: *gap,
-            flex: layout.flex,
-        },
-        UiNodeKind::Col { gap } => CompNode::Col {
-            children: children(),
-            gap: *gap,
-            flex: layout.flex,
-        },
-        UiNodeKind::Scroll { height, offset } => CompNode::Scroll {
-            children: children(),
-            height: *height,
-            offset: Some(*offset),
-        },
-        UiNodeKind::Button {
-            label,
-            disabled,
-            style,
-        } => CompNode::Button {
-            label: vec![TextSpan {
-                text: if *disabled {
-                    format!("{label} (disabled)")
-                } else {
-                    label.clone()
-                },
-                style: None,
-            }],
-            width: layout.width,
-            id: node.key.clone(),
-            flex: layout.flex,
-            style: style.clone(),
-        },
-        UiNodeKind::Input {
-            value,
-            cursor,
-            style,
-            ..
-        } => CompNode::Input {
-            value: value.clone(),
-            cursor: *cursor,
-            width: layout.width,
-            id: node.key.clone(),
-            flex: layout.flex,
-            multiline: layout.multiline,
-            style: style.clone(),
-        },
     }
 }
 

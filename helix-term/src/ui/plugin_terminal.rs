@@ -1684,7 +1684,7 @@ impl Component for PluginTerminal {
             .is_some_and(|st| helix_js::has_component_render_in(st, self.view_id));
         if has_view {
             if let Ok(content) = cx.js_render_component(self.view_id, area.width, 1, None) {
-                let lines = crate::ui::comp_layout::render(content, (area.width, 1));
+                let lines = crate::ui::comp_layout::layout(&content, (area.width, 1));
                 self.diff
                     .render(&lines, area.with_height(1), surface, &cx.editor.theme);
             }

@@ -336,8 +336,8 @@ pub fn input_is_multiline_in(st: &HostState, popup_id: u64, node_id: &str) -> bo
 mod tests {
     use super::*;
     use crate::{
-        close_popup, load_script, render_popup, take_messages, take_ui_requests, CompNode, Content,
-        OpenPopupReq, UiRequest,
+        close_popup, load_script, render_popup, take_messages, take_ui_requests, OpenPopupReq,
+        UiRequest,
     };
     use std::sync::Mutex;
 
@@ -429,9 +429,15 @@ mod tests {
         assert!(!input_has_state_in(&st, id, "q"));
         // 首次渲染：JS 传 value 初始化 InputStates
         match crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap() {
-            Content::Tree(CompNode::Col { children, .. }) => {
-                assert!(matches!(&children[0], CompNode::Input { value, cursor, .. }
-                    if value == "a" && *cursor == 1));
+            helix_protocol::UiNode {
+                kind: helix_protocol::UiNodeKind::Col { .. },
+                children,
+                ..
+            } => {
+                assert!(
+                    matches!(&children[0].kind, helix_protocol::UiNodeKind::Input { value, cursor, .. }
+                    if value == "a" && *cursor == 1)
+                );
             }
             _ => panic!("expected tree"),
         }
@@ -441,9 +447,15 @@ mod tests {
         assert_eq!(take_messages(), vec!["chg:ab"]);
         // 引擎状态覆盖 JS 传值：再渲染仍是引擎里的 "ab"
         match crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap() {
-            Content::Tree(CompNode::Col { children, .. }) => {
-                assert!(matches!(&children[0], CompNode::Input { value, cursor, .. }
-                    if value == "ab" && *cursor == 2));
+            helix_protocol::UiNode {
+                kind: helix_protocol::UiNodeKind::Col { .. },
+                children,
+                ..
+            } => {
+                assert!(
+                    matches!(&children[0].kind, helix_protocol::UiNodeKind::Input { value, cursor, .. }
+                    if value == "ab" && *cursor == 2)
+                );
             }
             _ => panic!("expected tree"),
         }
@@ -458,9 +470,15 @@ mod tests {
         // set_input_value：JS 强制改值，cursor 置末尾
         load_script(&format!("helix.set_input_value({id}, \"q\", \"setval\");")).unwrap();
         match crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap() {
-            Content::Tree(CompNode::Col { children, .. }) => {
-                assert!(matches!(&children[0], CompNode::Input { value, cursor, .. }
-                    if value == "setval" && *cursor == 6));
+            helix_protocol::UiNode {
+                kind: helix_protocol::UiNodeKind::Col { .. },
+                children,
+                ..
+            } => {
+                assert!(
+                    matches!(&children[0].kind, helix_protocol::UiNodeKind::Input { value, cursor, .. }
+                    if value == "setval" && *cursor == 6)
+                );
             }
             _ => panic!("expected tree"),
         }

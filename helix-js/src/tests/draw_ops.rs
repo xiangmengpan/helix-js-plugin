@@ -36,9 +36,9 @@ fn text_helpers_width_truncate_pad() {
     );
 }
 
-/// `helix.el("box", …)` ⇒ `CompNode::Box`(边框容器,子节点照旧可聚焦)
+/// `helix.el("box", …)` ⇒ keyed `UiNodeKind::Box`(边框容器,子节点照旧可聚焦)
 #[test]
-fn el_box_parses_into_comp_node() {
+fn el_box_parses_into_ui_node() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let id = open(
@@ -53,24 +53,22 @@ fn el_box_parses_into_comp_node() {
     "#,
     );
     let content = crate::host::with_state_or_init(|st| render_popup(st, id, 20, 10, None)).unwrap();
-    let Content::Tree(CompNode::Box {
+    let helix_protocol::UiNodeKind::Box {
         border,
         title,
         width,
         height,
         style,
-        children,
-        ..
-    }) = &content
+    } = &content.kind
     else {
-        panic!("expected Tree(Box), got {content:?}")
+        panic!("expected Box, got {content:?}")
     };
-    assert_eq!(*border, crate::draw::BorderKind::Double);
+    assert_eq!(border.as_deref(), Some("double"));
     assert_eq!(title.len(), 1);
     assert_eq!(title[0].text, "T");
     assert_eq!((*width, *height), (Some(10), Some(4)));
     assert_eq!(style.as_deref(), Some("ui.popup"));
-    assert_eq!(children.len(), 2, "button + text");
+    assert_eq!(content.children.len(), 2, "button + text");
     // 边框名不认识 ⇒ 明确报错
     let id2 = open(
         r#"
@@ -99,15 +97,15 @@ fn button_and_input_keep_container_style() {
     "#,
     );
     let content = crate::host::with_state_or_init(|st| render_popup(st, id, 20, 6, None)).unwrap();
-    let Content::Tree(CompNode::Col { children, .. }) = &content else {
-        panic!("expected Tree(Col), got {content:?}")
+    let helix_protocol::UiNodeKind::Col { .. } = &content.kind else {
+        panic!("expected Col, got {content:?}")
     };
     assert!(matches!(
-        &children[0],
-        CompNode::Button { style: Some(style), .. } if style == "my.button"
+        &content.children[0].kind,
+        helix_protocol::UiNodeKind::Button { style: Some(style), .. } if style == "my.button"
     ));
     assert!(matches!(
-        &children[1],
-        CompNode::Input { style: Some(style), .. } if style == "my.input"
+        &content.children[1].kind,
+        helix_protocol::UiNodeKind::Input { style: Some(style), .. } if style == "my.input"
     ));
 }

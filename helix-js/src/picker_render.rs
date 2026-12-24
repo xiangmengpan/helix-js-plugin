@@ -12,8 +12,6 @@ use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsString, JsValue};
 
-use crate::types::Content;
-
 /// 一帧 picker 的状态。只含**事实**，不含主题/渲染策略。
 #[derive(Debug, Clone, Default)]
 pub struct PickerRenderState {
@@ -125,7 +123,7 @@ pub fn cached_picker_render_in(
     state: &PickerRenderState,
     width: u16,
     height: u16,
-) -> crate::types::TemplateLookup<Content> {
+) -> crate::types::TemplateLookup<helix_protocol::UiNode> {
     if !has_picker_render_in(st) {
         return crate::types::TemplateLookup {
             value: None,
@@ -152,7 +150,7 @@ pub fn evaluate_picker_render_in(
     state: &PickerRenderState,
     width: u16,
     height: u16,
-) -> Option<Content> {
+) -> Option<helix_protocol::UiNode> {
     if !has_picker_render_in(st) {
         return None;
     }
@@ -172,7 +170,7 @@ pub fn render_picker_in(
     state: &PickerRenderState,
     width: u16,
     height: u16,
-) -> Option<Content> {
+) -> Option<helix_protocol::UiNode> {
     evaluate_picker_render_in(st, state, width, height)
 }
 
@@ -181,7 +179,7 @@ fn render_picker_uncached(
     state: &PickerRenderState,
     width: u16,
     height: u16,
-) -> Option<Content> {
+) -> Option<helix_protocol::UiNode> {
     let hook = crate::state::with_picker_render_hook(st, |h| h.clone())?;
     let func = hook
         .as_callable()
@@ -293,6 +291,10 @@ fn render_picker_uncached(
 
 /// 旧隐式入口（测试用）。
 #[cfg(test)]
-pub fn render_picker(state: &PickerRenderState, width: u16, height: u16) -> Option<Content> {
+pub fn render_picker(
+    state: &PickerRenderState,
+    width: u16,
+    height: u16,
+) -> Option<helix_protocol::UiNode> {
     crate::host::with_host_ref(|h| render_picker_in(h.state(), state, width, height))
 }

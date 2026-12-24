@@ -3362,19 +3362,15 @@ pub fn dispatch_node_event(
 }
 
 /// 收集组件树中的可聚焦节点 id（button/input，树序）
-pub fn focusable_node_ids(node: &CompNode, out: &mut Vec<String>) {
-    match node {
-        CompNode::Button { id, .. } => out.push(id.clone()),
-        CompNode::Input { id, .. } => out.push(id.clone()),
-        CompNode::Row { children, .. }
-        | CompNode::Col { children, .. }
-        | CompNode::Box { children, .. }
-        | CompNode::Scroll { children, .. } => {
-            for c in children {
-                focusable_node_ids(c, out);
-            }
-        }
-        CompNode::Text { .. } => {}
+pub fn focusable_node_ids(node: &helix_protocol::UiNode, out: &mut Vec<String>) {
+    if matches!(
+        node.kind,
+        helix_protocol::UiNodeKind::Button { .. } | helix_protocol::UiNodeKind::Input { .. }
+    ) {
+        out.push(node.key.clone());
+    }
+    for child in &node.children {
+        focusable_node_ids(child, out);
     }
 }
 

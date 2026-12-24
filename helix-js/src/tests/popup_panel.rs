@@ -2,6 +2,30 @@
 
 use super::*;
 
+fn node_text_content(node: &helix_protocol::UiNode) -> String {
+    match &node.kind {
+        helix_protocol::UiNodeKind::Text { text, .. } => text.clone(),
+        helix_protocol::UiNodeKind::RichText { spans } => {
+            spans.iter().map(|span| span.text.as_str()).collect()
+        }
+        _ => String::new(),
+    }
+}
+
+fn node_lines(node: &helix_protocol::UiNode) -> Vec<(String, Option<String>)> {
+    node.children
+        .iter()
+        .map(|child| match &child.kind {
+            helix_protocol::UiNodeKind::Text { text, style } => (text.clone(), style.clone()),
+            helix_protocol::UiNodeKind::RichText { spans } => (
+                spans.iter().map(|span| span.text.as_str()).collect(),
+                spans.first().and_then(|span| span.style.clone()),
+            ),
+            other => panic!("expected text line, got {other:?}"),
+        })
+        .collect()
+}
+
 #[test]
 fn theme_overrides_api() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -242,14 +266,14 @@ fn popup_lifecycle() {
     };
     assert_eq!(id, 1); // 自增从 1 开始
 
-    let lines = crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap();
+    let content = crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap();
     assert_eq!(
-        lines,
-        Content::Lines(vec![
-            StyledLine::plain("a"),
-            StyledLine::plain("b"),
-            StyledLine::plain("c"),
-        ])
+        node_lines(&content),
+        vec![
+            ("a".to_string(), None),
+            ("b".to_string(), None),
+            ("c".to_string(), None),
+        ]
     );
 
     let key = PluginKey {
@@ -439,14 +463,14 @@ fn popup_styled_lines() {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
         _ => unreachable!("expected OpenPopup"),
     };
-    let lines = crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap();
+    let content = crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap();
     assert_eq!(
-        lines,
-        Content::Lines(vec![
-            StyledLine::styled("err: ", "error"),
-            StyledLine::plain("plain"),
-            StyledLine::plain("warn"),
-        ])
+        node_lines(&content),
+        vec![
+            ("err: ".to_string(), Some("error".to_string())),
+            ("plain".to_string(), None),
+            ("warn".to_string(), None),
+        ]
     );
     close_popup(id).unwrap();
     // 非法元素（缺 text / 非字符串非对象）→ Err
@@ -856,9 +880,7 @@ fn node_events_and_focusables() {
     let content =
         crate::host::with_state_or_init(|st| render_popup(st, id, 60, 20, Some("btn1"))).unwrap();
     let mut focusables = Vec::new();
-    if let Content::Tree(node) = &content {
-        focusable_node_ids(node, &mut focusables);
-    }
+    focusable_node_ids(&content, &mut focusables);
     assert_eq!(focusables, vec!["btn1".to_string(), "in1".to_string()]);
     // 事件分发：button onPress
     crate::host::with_state_or_init(
@@ -878,7 +900,7 @@ fn node_events_and_focusables() {
     close_popup(id).unwrap();
 }
 
-/// 简报验证测试：el 构造节点、render 返回树 → Content::Tree、非法节点类型 → Err
+/// 简报验证测试：el 构造节点、render 返回 UiNode 树、非法节点类型 → Err
 #[test]
 fn component_nodes() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -917,23 +939,22 @@ fn component_nodes() {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => *id,
         _ => unreachable!("expected OpenPopup"),
     };
-    match crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap() {
-        Content::Tree(root) => {
-            assert!(matches!(&root, CompNode::Col { .. }));
-            match &root {
-                CompNode::Col { children, .. } => {
-                    assert_eq!(children.len(), 3);
-                    assert!(
-                        matches!(&children[0], CompNode::Text { spans, .. } if spans.len() == 1 && spans[0].text == "title" && spans[0].style.as_deref() == Some("error"))
-                    );
-                    assert!(matches!(&children[1], CompNode::Row { .. }));
-                    assert!(matches!(&children[2], CompNode::Scroll { .. }));
-                }
-                _ => panic!(),
-            }
-        }
-        _ => panic!("expected tree"),
-    }
+    let root = crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap();
+    assert!(matches!(&root.kind, helix_protocol::UiNodeKind::Col { .. }));
+    assert_eq!(root.children.len(), 3);
+    assert!(matches!(
+        &root.children[0].kind,
+        helix_protocol::UiNodeKind::Text { text, style }
+            if text == "title" && style.as_deref() == Some("error")
+    ));
+    assert!(matches!(
+        &root.children[1].kind,
+        helix_protocol::UiNodeKind::Row { .. }
+    ));
+    assert!(matches!(
+        &root.children[2].kind,
+        helix_protocol::UiNodeKind::Scroll { .. }
+    ));
     close_popup(id).unwrap();
     // 非法节点类型 → Err
     load_script(r#"helix.open_popup({ render: () => ({ type: "bogus" }) });"#).unwrap();
@@ -970,48 +991,48 @@ fn el_new_opts_parse() {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => *id,
         _ => unreachable!("expected OpenPopup"),
     };
-    match crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap() {
-        Content::Tree(CompNode::Col { children, .. }) => {
-            assert_eq!(children.len(), 6);
-            assert!(matches!(
-                &children[0],
-                CompNode::Scroll {
-                    height: 4,
-                    offset: Some(2),
-                    ..
-                }
-            ));
-            assert!(matches!(
-                &children[1],
-                CompNode::Text {
-                    flex: Some(2),
-                    wrap: true,
-                    ..
-                }
-            ));
-            assert!(matches!(
-                &children[2],
-                CompNode::Text {
-                    flex: None,
-                    wrap: false,
-                    ..
-                }
-            ));
-            assert!(
-                matches!(&children[3], CompNode::Row { gap: 1, flex: Some(3), children, .. }
-                if matches!(&children[0], CompNode::Text { flex: Some(1), .. }))
-            );
-            assert!(matches!(
-                &children[4],
-                CompNode::Button { flex: Some(1), .. }
-            ));
-            assert!(matches!(
-                &children[5],
-                CompNode::Input { flex: Some(2), .. }
-            ));
+    let root = crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap();
+    let children = &root.children;
+    assert_eq!(children.len(), 6);
+    assert!(matches!(
+        &children[0].kind,
+        helix_protocol::UiNodeKind::Scroll {
+            height: 4,
+            offset: Some(2),
+            ..
         }
-        _ => panic!("expected tree"),
-    }
+    ));
+    assert!(matches!(
+        &children[1].layout,
+        helix_protocol::UiNodeLayout {
+            flex: Some(2),
+            wrap: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &children[2].layout,
+        helix_protocol::UiNodeLayout {
+            flex: None,
+            wrap: false,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&children[3].kind, helix_protocol::UiNodeKind::Row { gap: 1 } if matches!(&children[3].layout, helix_protocol::UiNodeLayout { flex: Some(3), .. }))
+            && matches!(
+                &children[3].children[0].layout,
+                helix_protocol::UiNodeLayout { flex: Some(1), .. }
+            )
+    );
+    assert!(matches!(
+        &children[4].layout,
+        helix_protocol::UiNodeLayout { flex: Some(1), .. }
+    ));
+    assert!(matches!(
+        &children[5].layout,
+        helix_protocol::UiNodeLayout { flex: Some(2), .. }
+    ));
     close_popup(id).unwrap();
     // 类型错误：flex 传字符串 → Err（el 构造时即抛）
     load_script(r#"helix.open_popup({ render: () => helix.el("text", "x", { flex: "big" }) });"#)
@@ -1183,14 +1204,13 @@ fn component_render_registration() {
     let content =
         crate::host::with_state_or_init(|st| render_component(st, 3, 10, 1, None)).unwrap();
     // 数组返回 → Lines;组件树对象 → Tree;两种都支持(与 popup render 同语义)
-    let joined = match &content {
-        Content::Lines(lines) => lines
-            .iter()
-            .flat_map(|l| l.spans.iter())
-            .map(|s| s.text.as_str())
-            .collect::<String>(),
-        Content::Tree(_) => String::new(),
-    };
+    let mut joined = String::new();
+    for child in &content.children {
+        joined.push_str(&node_text_content(child));
+    }
+    if joined.is_empty() {
+        joined = node_text_content(&content);
+    }
     assert_eq!(joined, "hi-view", "set_component_render 回调内容可读");
     // 未注册 → Err
     assert!(crate::host::with_state_or_init(|st| render_component(st, 999, 10, 1, None)).is_err());
@@ -1401,12 +1421,11 @@ fn picker_render_hook() {
         preview: true,
         rows: vec![vec!["config.md  docs/api/".into()]],
     };
-    match crate::picker_render::render_picker(&state, 80, 20).unwrap() {
-        crate::types::Content::Lines(lines) => {
-            assert_eq!(lines[0].spans[0].text, "files 3/10 config.md  docs/api/");
-        }
-        other => panic!("expected Lines, got {other:?}"),
-    }
+    let content = crate::picker_render::render_picker(&state, 80, 20).unwrap();
+    assert_eq!(
+        node_text_content(&content.children[0]),
+        "files 3/10 config.md  docs/api/"
+    );
 
     load_script(r#"definePlugin({ name: "test-picker", templates: { picker: null } });"#).unwrap();
     assert!(!crate::picker_render::has_picker_render());
@@ -1446,12 +1465,11 @@ fn prompt_render_hook() {
         width: 80,
         height: 20,
     };
-    match crate::prompt_render::render_prompt(&state, 80, 20).unwrap() {
-        crate::types::Content::Lines(lines) => {
-            assert_eq!(lines[0].spans[0].text, ":sp 2 split:horizontal sel=0");
-        }
-        other => panic!("expected Lines, got {other:?}"),
-    }
+    let content = crate::prompt_render::render_prompt(&state, 80, 20).unwrap();
+    assert_eq!(
+        node_text_content(&content.children[0]),
+        ":sp 2 split:horizontal sel=0"
+    );
 
     load_script(r#"definePlugin({ name: "test-prompt", templates: { prompt: null } });"#).unwrap();
     assert!(!crate::prompt_render::has_prompt_render());
@@ -1861,30 +1879,22 @@ fn dialog_select_compact_height_and_hint() {
         }
         other => panic!("expected OpenPopup, got {other:?}"),
     };
-    match crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
-        .expect("native dialog content")
-    {
-        Content::Tree(CompNode::Box { children, .. }) => {
-            match &children[0] {
-                CompNode::Scroll {
-                    children: rows,
-                    height,
-                    ..
-                } => {
-                    assert_eq!(*height, 3, "列表区应为 3 行");
-                    assert_eq!(rows.len(), 3, "行数应填满列表区");
-                }
-                other => panic!("expected Scroll, got {other:?}"),
-            }
-            match &children[1] {
-                CompNode::Text { spans, .. } => {
-                    assert_eq!(spans[0].text, "HINT", "自定义提示应贴底渲染");
-                }
-                other => panic!("expected hint Text, got {other:?}"),
-            }
+    let root =
+        crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
+            .expect("native dialog content");
+    assert!(matches!(&root.kind, helix_protocol::UiNodeKind::Box { .. }));
+    match &root.children[0].kind {
+        helix_protocol::UiNodeKind::Scroll { height, .. } => {
+            assert_eq!(*height, 3, "列表区应为 3 行");
+            assert_eq!(root.children[0].children.len(), 3, "行数应填满列表区");
         }
-        other => panic!("expected tree, got {other:?}"),
+        other => panic!("expected Scroll, got {other:?}"),
     }
+    assert_eq!(
+        node_text_content(&root.children[1]),
+        "HINT",
+        "自定义提示应贴底渲染"
+    );
     close_popup(id).unwrap();
     crate::state::set_viewport(old.0, old.1);
 }
@@ -1916,30 +1926,26 @@ fn dialog_panel_pads_short_rows_before_footer() {
         }
         other => panic!("expected OpenPopup, got {other:?}"),
     };
-    match crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
-        .expect("native dialog content")
-    {
-        Content::Tree(CompNode::Box { children, .. }) => {
-            match &children[1] {
-                CompNode::Scroll {
-                    children: rows,
-                    height,
-                    ..
-                } => {
-                    assert_eq!(*height, 24, "列表区应为 28 - 2 边框 - 头部 - footer");
-                    assert_eq!(rows.len(), 24, "单行数据后应补空行，footer 才能贴底");
-                }
-                other => panic!("expected Scroll, got {other:?}"),
-            }
-            match &children[2] {
-                CompNode::Text { spans, .. } => {
-                    assert_eq!(spans[0].text, "FOOT", "footer 应在列表区之后");
-                }
-                other => panic!("expected footer Text, got {other:?}"),
-            }
+    let root =
+        crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
+            .expect("native dialog content");
+    assert!(matches!(&root.kind, helix_protocol::UiNodeKind::Box { .. }));
+    match &root.children[1].kind {
+        helix_protocol::UiNodeKind::Scroll { height, .. } => {
+            assert_eq!(*height, 24, "列表区应为 28 - 2 边框 - 头部 - footer");
+            assert_eq!(
+                root.children[1].children.len(),
+                24,
+                "单行数据后应补空行，footer 才能贴底"
+            );
         }
-        other => panic!("expected tree, got {other:?}"),
+        other => panic!("expected Scroll, got {other:?}"),
     }
+    assert_eq!(
+        node_text_content(&root.children[2]),
+        "FOOT",
+        "footer 应在列表区之后"
+    );
     close_popup(id).unwrap();
     crate::state::set_viewport(old.0, old.1);
 }
@@ -1968,18 +1974,14 @@ fn dialog_default_hints_are_english() {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => *id,
         other => panic!("expected OpenPopup, got {other:?}"),
     };
-    match crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
-        .expect("select content")
-    {
-        Content::Tree(CompNode::Box { children, .. }) => match &children[1] {
-            CompNode::Text { spans, .. } => assert_eq!(
-                spans[0].text, "j/k move · Enter select · Esc cancel",
-                "select 默认提示应为英文"
-            ),
-            other => panic!("expected hint Text, got {other:?}"),
-        },
-        other => panic!("expected tree, got {other:?}"),
-    }
+    let root =
+        crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
+            .expect("select content");
+    assert_eq!(
+        node_text_content(&root.children[1]),
+        "j/k move · Enter select · Esc cancel",
+        "select 默认提示应为英文"
+    );
     close_popup(id).unwrap();
 
     let _ = take_ui_requests();
@@ -1998,18 +2000,14 @@ fn dialog_default_hints_are_english() {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => *id,
         other => panic!("expected OpenPopup, got {other:?}"),
     };
-    match crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
-        .expect("panel content")
-    {
-        Content::Tree(CompNode::Box { children, .. }) => match &children[2] {
-            CompNode::Text { spans, .. } => assert_eq!(
-                spans[0].text, "j/k move · Enter run · Esc clear/close",
-                "panel 默认 footer 应为英文"
-            ),
-            other => panic!("expected footer Text, got {other:?}"),
-        },
-        other => panic!("expected tree, got {other:?}"),
-    }
+    let root =
+        crate::host::with_state_or_init(|st| crate::native_dialog_content(st, id, (120, 40)))
+            .expect("panel content");
+    assert_eq!(
+        node_text_content(&root.children[2]),
+        "j/k move · Enter run · Esc clear/close",
+        "panel 默认 footer 应为英文"
+    );
     close_popup(id).unwrap();
     crate::state::set_viewport(old.0, old.1);
 }

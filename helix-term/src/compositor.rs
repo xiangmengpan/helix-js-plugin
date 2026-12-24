@@ -109,7 +109,7 @@ impl Context<'_> {
         width: u16,
         height: u16,
         focus: Option<&str>,
-    ) -> anyhow::Result<helix_js::Content> {
+    ) -> anyhow::Result<helix_protocol::UiNode> {
         match self.session_state() {
             Some(st) => helix_js::render_component(&st, id, width, height, focus),
             None => Err(anyhow::anyhow!("no JS host in session")),
@@ -124,7 +124,7 @@ impl Context<'_> {
         height: u16,
         focus: Option<&str>,
         sig: &str,
-    ) -> anyhow::Result<helix_js::Content> {
+    ) -> anyhow::Result<helix_protocol::UiNode> {
         match self.session_state() {
             Some(st) => helix_js::render_component_cached(&st, id, width, height, focus, sig),
             None => Err(anyhow::anyhow!("no JS host in session")),
@@ -138,7 +138,7 @@ impl Context<'_> {
         width: u16,
         height: u16,
         focus: Option<&str>,
-    ) -> anyhow::Result<helix_js::Content> {
+    ) -> anyhow::Result<helix_protocol::UiNode> {
         match self.session_state() {
             Some(st) => helix_js::render_popup(&st, id, width, height, focus),
             None => Err(anyhow::anyhow!("no JS host in session")),
@@ -1085,7 +1085,7 @@ impl Compositor {
                 None => Err(anyhow::anyhow!("no JS host in session")),
             };
             if let Ok(content) = rendered {
-                let lines = crate::ui::comp_layout::render(content, (area.width, 1));
+                let lines = crate::ui::comp_layout::layout(&content, (area.width, 1));
                 self.tabbar_diff
                     .render(&lines, area.with_height(1), surface, &cx.editor.theme);
             }

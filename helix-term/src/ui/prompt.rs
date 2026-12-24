@@ -639,7 +639,7 @@ impl Prompt {
         let Some(content) = content else {
             return false;
         };
-        let lines = ui::comp_layout::render(content, (area.width, area.height));
+        let lines = ui::comp_layout::layout(&content, (area.width, area.height));
         ui::comp_layout::TransparentRenderer.render(&lines, area, surface, &cx.editor.theme);
         true
     }

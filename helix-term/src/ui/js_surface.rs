@@ -60,7 +60,7 @@ struct JsSurfaceCacheInner {
 #[derive(Default)]
 struct SurfaceState {
     lines: Vec<StyledLine>,
-    tree: Option<helix_js::CompNode>,
+    tree: Option<helix_protocol::UiNode>,
     viewport: (u16, u16),
     render_revision: u64,
     last_hover: Option<String>,
@@ -338,7 +338,7 @@ impl JsSurface {
     /// 其余（焦点收集、脏格 diff）与 `refresh` 完全一致。
     pub fn refresh_native(
         &mut self,
-        content: helix_js::Content,
+        content: helix_protocol::UiNode,
         viewport: (u16, u16),
         opts: SurfaceOpts,
     ) {
@@ -366,26 +366,21 @@ impl JsSurface {
 
     fn apply_content(
         &mut self,
-        rendered: Result<helix_js::Content, String>,
+        rendered: Result<helix_protocol::UiNode, String>,
         viewport: (u16, u16),
         opts: SurfaceOpts,
     ) {
         match rendered {
-            Ok(content) => {
-                let tree = match &content {
-                    helix_js::Content::Tree(node) => Some(node.clone()),
-                    _ => None,
-                };
+            Ok(node) => {
+                let tree = Some(node.clone());
                 let new_focusables = if opts.collect_focusables {
                     let mut focusables = Vec::new();
-                    if let helix_js::Content::Tree(node) = &content {
-                        helix_js::focusable_node_ids(node, &mut focusables);
-                    }
+                    helix_js::focusable_node_ids(&node, &mut focusables);
                     Some(focusables)
                 } else {
                     None
                 };
-                let lines = comp_layout::render(content, viewport);
+                let lines = comp_layout::layout(&node, viewport);
                 if let Some(focusables) = new_focusables {
                     self.focusables = focusables;
                     // 弹窗：首个可聚焦节点直接拿焦点（否则 input 收不到任何编辑键）

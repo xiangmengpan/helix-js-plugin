@@ -10,8 +10,6 @@ use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsString, JsValue};
 
-use crate::types::Content;
-
 /// 一条补全候选。只含显示所需的事实。
 #[derive(Debug, Clone, Default)]
 pub struct PromptCompletion {
@@ -123,7 +121,7 @@ pub fn cached_prompt_render_in(
     state: &PromptRenderState,
     width: u16,
     height: u16,
-) -> crate::types::TemplateLookup<Content> {
+) -> crate::types::TemplateLookup<helix_protocol::UiNode> {
     if !has_prompt_render_in(st) {
         return crate::types::TemplateLookup {
             value: None,
@@ -150,7 +148,7 @@ pub fn evaluate_prompt_render_in(
     state: &PromptRenderState,
     width: u16,
     height: u16,
-) -> Option<Content> {
+) -> Option<helix_protocol::UiNode> {
     if !has_prompt_render_in(st) {
         return None;
     }
@@ -171,7 +169,7 @@ pub fn render_prompt_in(
     state: &PromptRenderState,
     width: u16,
     height: u16,
-) -> Option<Content> {
+) -> Option<helix_protocol::UiNode> {
     evaluate_prompt_render_in(st, state, width, height)
 }
 
@@ -180,7 +178,7 @@ fn render_prompt_uncached(
     state: &PromptRenderState,
     width: u16,
     height: u16,
-) -> Option<Content> {
+) -> Option<helix_protocol::UiNode> {
     let hook = crate::state::with_prompt_render_hook(st, |h| h.clone())?;
     let func = hook
         .as_callable()
@@ -299,6 +297,10 @@ fn render_prompt_uncached(
 
 /// 旧隐式入口（测试用）。
 #[cfg(test)]
-pub fn render_prompt(state: &PromptRenderState, width: u16, height: u16) -> Option<Content> {
+pub fn render_prompt(
+    state: &PromptRenderState,
+    width: u16,
+    height: u16,
+) -> Option<helix_protocol::UiNode> {
     crate::host::with_host_ref(|h| render_prompt_in(h.state(), state, width, height))
 }

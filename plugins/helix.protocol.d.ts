@@ -414,7 +414,7 @@ export type UiNode = {
   type: "col";
 } | {
   height?: number;
-  offset?: number;
+  offset?: number | null;
   type: "scroll";
 } | {
   disabled?: boolean;
@@ -451,7 +451,7 @@ export type UiNodeKind = {
   type: "col";
 } | {
   height?: number;
-  offset?: number;
+  offset?: number | null;
   type: "scroll";
 } | {
   disabled?: boolean;

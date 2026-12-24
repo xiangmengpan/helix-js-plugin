@@ -92,8 +92,8 @@ pub enum UiNodeKind {
     Scroll {
         #[serde(default)]
         height: u16,
-        #[serde(default)]
-        offset: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u16>,
     },
     Button {
         label: String,
@@ -464,7 +464,7 @@ mod tests {
                 "scroll",
                 UiNodeKind::Scroll {
                     height: 3,
-                    offset: 1,
+                    offset: Some(1),
                 },
             ),
         ]);

@@ -15,7 +15,7 @@
 //! ```
 //!
 //! 实现要点（两个真实的坑，改这里前请先读）：
-//! * **不走 JS render**：`NativeDialog` 直接给出 `CompNode` 树 —— 少一跳、少一份外壳；
+//! * **不走 JS render**：`NativeDialog` 直接给出 `UiNode` 树 —— 少一跳、少一份外壳；
 //! * **Enter 归 input 节点**：焦点在单行 input 时核心把 Enter 路由给该节点的 `onKey`
 //!   （`js_surface::node_key`），根本不经过弹窗的 onKey。所以这里的 Esc/Enter 由
 //!   `PluginPopup::handle_event` 在节点路由**之前**问一次（`native_dialog_key`）。
@@ -162,6 +162,68 @@ fn geometry(
     (width, height)
 }
 
+fn dialog_text_node(
+    key: impl Into<String>,
+    text: impl Into<String>,
+    style: Option<String>,
+) -> helix_protocol::UiNode {
+    helix_protocol::UiNode::new(
+        key,
+        helix_protocol::UiNodeKind::Text {
+            text: text.into(),
+            style,
+        },
+    )
+}
+
+fn dialog_rich_node(
+    key: impl Into<String>,
+    spans: Vec<crate::types::TextSpan>,
+) -> helix_protocol::UiNode {
+    let spans: Vec<helix_protocol::UiTextSpan> = spans
+        .into_iter()
+        .map(|span| helix_protocol::UiTextSpan {
+            text: span.text,
+            style: span.style,
+        })
+        .collect();
+    let kind = if spans.len() <= 1 {
+        helix_protocol::UiNodeKind::Text {
+            text: spans
+                .first()
+                .map(|span| span.text.clone())
+                .unwrap_or_default(),
+            style: spans.first().and_then(|span| span.style.clone()),
+        }
+    } else {
+        helix_protocol::UiNodeKind::RichText { spans }
+    };
+    helix_protocol::UiNode::new(key, kind)
+}
+
+fn dialog_box_node(
+    key: impl Into<String>,
+    children: Vec<helix_protocol::UiNode>,
+    title: impl Into<String>,
+    width: u16,
+    height: u16,
+) -> helix_protocol::UiNode {
+    helix_protocol::UiNode::new(
+        key,
+        helix_protocol::UiNodeKind::Box {
+            border: Some("round".into()),
+            title: vec![helix_protocol::UiTextSpan {
+                text: title.into(),
+                style: None,
+            }],
+            style: None,
+            width: Some(width),
+            height: Some(height),
+        },
+    )
+    .with_children(children)
+}
+
 /// 把 `NativeDialog` 渲染成组件树（`el("box")` 等价物，直接构造 Rust 类型）。
 ///
 /// 输入节点的**当前值取自 input_states**（引擎权威）；第一次渲染时用初值初始化。
@@ -170,54 +232,43 @@ fn content(
     popup_id: u64,
     dlg: &NativeDialog,
     area: (u16, u16),
-) -> crate::types::Content {
-    use crate::types::CompNode;
-
+) -> helix_protocol::UiNode {
     // 浮层实际区域可能比声明值小（小终端/测试夹具）⇒ 内容按真实区域收缩，
     // 否则 footer 会被 Scroll 挤出屏幕。
     let width = dlg.width.min(area.0).max(1);
     let height = dlg.height.min(area.1).max(1);
 
-    // 列表弹窗：走"可滚动行 + 提示"那条分支
     if dlg.kind.is_select() {
         return select_content(st, popup_id, dlg, area);
     }
 
-    let mut children: Vec<CompNode> = Vec::new();
+    let mut children: Vec<helix_protocol::UiNode> = Vec::new();
     if dlg.kind == DialogKind::Prompt {
         let (value, cursor) = crate::input::ensure_state(st, popup_id, &dlg.input_id, &dlg.initial);
-        children.push(CompNode::Input {
-            value,
-            cursor,
-            width: Some(width.saturating_sub(4)),
-            id: dlg.input_id.clone(),
-            flex: None,
-            multiline: false,
-            style: None,
-        });
+        children.push(
+            helix_protocol::UiNode::new(
+                dlg.input_id.clone(),
+                helix_protocol::UiNodeKind::Input {
+                    value,
+                    cursor,
+                    focused: false,
+                    style: None,
+                },
+            )
+            .with_layout(helix_protocol::UiNodeLayout {
+                width: Some(width.saturating_sub(4)),
+                flex: None,
+                wrap: false,
+                multiline: false,
+            }),
+        );
     }
-    children.push(CompNode::Text {
-        spans: vec![crate::types::TextSpan {
-            text: dlg.default_hint().to_string(),
-            style: Some("ui.help".to_string()),
-        }],
-        width: None,
-        id: None,
-        flex: None,
-        wrap: false,
-    });
-    crate::types::Content::Tree(CompNode::Box {
-        children,
-        border: crate::draw::BorderKind::Round,
-        title: vec![crate::types::TextSpan {
-            text: format!(" {} ", dlg.title),
-            style: None,
-        }],
-        style: None,
-        width: Some(width),
-        height: Some(height),
-        flex: None,
-    })
+    children.push(dialog_text_node(
+        "hint",
+        dlg.default_hint(),
+        Some("ui.help".to_string()),
+    ));
+    dialog_box_node("root", children, format!(" {} ", dlg.title), width, height)
 }
 
 /// `helix.dialog.prompt({ title, value?, width?, on_submit, on_cancel? })`
@@ -607,7 +658,7 @@ pub fn native_dialog_content(
     st: &crate::host::HostState,
     popup_id: u64,
     area: (u16, u16),
-) -> Option<crate::types::Content> {
+) -> Option<helix_protocol::UiNode> {
     let dlg = crate::state::with_popups(st, |p| {
         p.get(&popup_id)
             .and_then(|cb| cb.native.as_ref().map(NativeDialog::clone_shallow))
@@ -671,7 +722,10 @@ pub fn native_dialog_ids(st: &crate::host::HostState) -> Vec<u64> {
 
 /// `native_dialog_content` 的**环境宿主**版本（布局期 `required_size` 拿不到 Context）。
 #[cfg(test)]
-pub fn native_dialog_content_env(popup_id: u64, area: (u16, u16)) -> Option<crate::types::Content> {
+pub fn native_dialog_content_env(
+    popup_id: u64,
+    area: (u16, u16),
+) -> Option<helix_protocol::UiNode> {
     let st = crate::host::state_handle_or_init();
     native_dialog_content(&st, popup_id, area)
 }
@@ -1038,9 +1092,7 @@ fn select_content(
     popup_id: u64,
     dlg: &NativeDialog,
     area: (u16, u16),
-) -> crate::types::Content {
-    use crate::types::{CompNode, TextSpan};
-
+) -> helix_protocol::UiNode {
     if dlg.kind == DialogKind::Panel {
         return panel_content(st, popup_id, dlg, area);
     }
@@ -1053,51 +1105,33 @@ fn select_content(
     let mut rows = list_rows(st, dlg, &items, &sel, body);
     // Scroll 的实测高度 = min(请求高度, 内容高度)；补空行让它填满列表区，
     // 提示才会贴着底框，而不是跟在最后一条数据后面。
+    let mut pad = rows.len();
     while rows.len() < body {
-        rows.push(CompNode::Text {
-            spans: vec![TextSpan {
-                text: " ".to_string(),
-                style: None,
-            }],
-            width: None,
-            id: None,
-            flex: None,
-            wrap: false,
-        });
+        rows.push(dialog_text_node(format!("pad-{pad}"), " ", None));
+        pad += 1;
     }
 
     let hint = dlg
         .hint
         .clone()
         .unwrap_or_else(|| dlg.default_hint().to_string());
-    crate::types::Content::Tree(CompNode::Box {
-        children: vec![
-            CompNode::Scroll {
-                children: rows,
-                height: body as u16,
-                offset: None,
-            },
-            CompNode::Text {
-                spans: vec![TextSpan {
-                    text: hint,
-                    style: Some("ui.help".to_string()),
-                }],
-                width: None,
-                id: None,
-                flex: None,
-                wrap: false,
-            },
+    dialog_box_node(
+        "root",
+        vec![
+            helix_protocol::UiNode::new(
+                "scroll",
+                helix_protocol::UiNodeKind::Scroll {
+                    height: body as u16,
+                    offset: Some(0),
+                },
+            )
+            .with_children(rows),
+            dialog_text_node("hint", hint, Some("ui.help".to_string())),
         ],
-        border: crate::draw::BorderKind::Round,
-        title: vec![TextSpan {
-            text: format!(" {} ", dlg.title),
-            style: None,
-        }],
-        style: None,
-        width: Some(width),
-        height: Some(height),
-        flex: None,
-    })
+        format!(" {} ", dlg.title),
+        width,
+        height,
+    )
 }
 
 /// 面板式：头部（自定义 header 或 标题右侧 status）+ 列表 + 脚注（可含搜索框）。
@@ -1108,9 +1142,7 @@ fn panel_content(
     popup_id: u64,
     dlg: &NativeDialog,
     area: (u16, u16),
-) -> crate::types::Content {
-    use crate::types::{CompNode, TextSpan};
-
+) -> helix_protocol::UiNode {
     let width = dlg.width.min(area.0).max(1);
     let height = dlg.height.min(area.1).max(1);
     let inner_w = width.saturating_sub(2);
@@ -1120,18 +1152,10 @@ fn panel_content(
     // 内容区 = 外框高 - 边框(2) - 头部(1) - 脚注(1) - gap
     let body = (height as usize).saturating_sub(4).max(1);
     let mut rows = list_rows(st, dlg, &items, &sel, body);
-    // 同 select：短列表补空行，否则 Scroll 收缩、footer 会浮在最后一行下面。
+    let mut pad = rows.len();
     while rows.len() < body {
-        rows.push(CompNode::Text {
-            spans: vec![TextSpan {
-                text: " ".to_string(),
-                style: None,
-            }],
-            width: None,
-            id: None,
-            flex: None,
-            wrap: false,
-        });
+        rows.push(dialog_text_node(format!("pad-{pad}"), " ", None));
+        pad += 1;
     }
 
     // 头部：插件自定义行优先，否则退化成"标题左 / status 右"
@@ -1146,7 +1170,7 @@ fn panel_content(
                 .as_ref()
                 .and_then(|f| call_string_w(st, f, inner_w))
                 .unwrap_or_default();
-            vec![TextSpan {
+            vec![crate::types::TextSpan {
                 text: right,
                 style: Some("ui.virtual".to_string()),
             }]
@@ -1170,41 +1194,24 @@ fn panel_content(
         (footer_text, "ui.help")
     };
 
-    crate::types::Content::Tree(CompNode::Box {
-        children: vec![
-            CompNode::Text {
-                spans: header_spans,
-                width: None,
-                id: None,
-                flex: None,
-                wrap: false,
-            },
-            CompNode::Scroll {
-                children: rows,
-                height: body as u16,
-                offset: None,
-            },
-            CompNode::Text {
-                spans: vec![TextSpan {
-                    text: footer,
-                    style: Some(footer_style.to_string()),
-                }],
-                width: None,
-                id: None,
-                flex: None,
-                wrap: false,
-            },
+    dialog_box_node(
+        "root",
+        vec![
+            dialog_rich_node("header", header_spans),
+            helix_protocol::UiNode::new(
+                "scroll",
+                helix_protocol::UiNodeKind::Scroll {
+                    height: body as u16,
+                    offset: Some(0),
+                },
+            )
+            .with_children(rows),
+            dialog_text_node("footer", footer, Some(footer_style.to_string())),
         ],
-        border: crate::draw::BorderKind::Round,
-        title: vec![TextSpan {
-            text: format!(" {} ", dlg.title),
-            style: None,
-        }],
-        style: None,
-        width: Some(width),
-        height: Some(height),
-        flex: None,
-    })
+        format!(" {} ", dlg.title),
+        width,
+        height,
+    )
 }
 
 /// 列表项：`items_fn(query)` 优先（面板式搜索），否则用声明时的 items。
@@ -1361,9 +1368,7 @@ fn list_rows(
     items: &[(String, String)],
     sel: &SelectState,
     body: usize,
-) -> Vec<crate::types::CompNode> {
-    use crate::types::{CompNode, TextSpan};
-
+) -> Vec<helix_protocol::UiNode> {
     // 内容宽度（供插件的行长排版用）：外框宽 - 左右边框
     let inner_w = dlg.width.saturating_sub(2);
 
@@ -1397,7 +1402,7 @@ fn list_rows(
             } else {
                 ""
             };
-            spans = vec![TextSpan {
+            spans = vec![crate::types::TextSpan {
                 text: format!("{marker}{check}{label}"),
                 style: Some(if is_cursor {
                     "ui.selection".to_string()
@@ -1412,13 +1417,7 @@ fn list_rows(
                 }
             }
         }
-        rows.push(CompNode::Text {
-            spans,
-            width: None,
-            id: None,
-            flex: None,
-            wrap: false,
-        });
+        rows.push(dialog_rich_node(format!("row-{i}"), spans));
     }
     rows
 }

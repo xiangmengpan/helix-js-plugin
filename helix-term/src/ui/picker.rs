@@ -1339,7 +1339,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             None => cx.js_render_component_cached(0, inner.width, inner.height, None, sig),
         };
         if let Ok(content) = js_content {
-            let lines = crate::ui::comp_layout::render(content, (inner.width, inner.height));
+            let lines = crate::ui::comp_layout::layout(&content, (inner.width, inner.height));
             let mut dr = crate::ui::comp_layout::DiffRenderer; // 零字段单元结构体 ⇒ 零成本 ✓
             dr.render(&lines, inner, surface, &cx.editor.theme); // 全量渲染:清空区域 + 写全部行 ✓
             return;
