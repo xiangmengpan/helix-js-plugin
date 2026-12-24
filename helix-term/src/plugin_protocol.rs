@@ -1983,10 +1983,6 @@ impl ProtocolPluginRuntime {
             .extend(parse_native_commands(result));
         self.record_providers(result);
         self.record_keymap_scopes(result);
-        if let Some(batch) = ui_patch_from_command_result(&mut self.broker, result) {
-            self.surfaces.insert(batch.surface_id);
-            self.pending_patches.push(batch);
-        }
         self.apply_surface_updates(result);
     }
 
@@ -2079,27 +2075,6 @@ impl ProtocolPluginRuntime {
 
 /// Extract an optional `ui: { surface_id, panel?, node? }` frame from a command
 /// result and dispatch it through the broker. Empty batches are dropped.
-fn ui_patch_from_command_result(
-    broker: &mut CapabilityBroker,
-    result: &Value,
-) -> Option<UiPatchBatch> {
-    let ui = result.get("ui")?;
-    let surface_id = ui.get("surface_id")?.as_u64()?;
-    let panel = ui.get("panel").and_then(Value::as_bool).unwrap_or(false);
-    let request = json!({
-        "surface_id": surface_id,
-        "node": ui.get("node").cloned().unwrap_or(Value::Null),
-    });
-    let call = if panel {
-        PluginCall::UiPanel { request }
-    } else {
-        PluginCall::UiPopup { request }
-    };
-    let value = broker.dispatch(call).ok()?;
-    let batch: UiPatchBatch = serde_json::from_value(value).ok()?;
-    (!batch.is_empty()).then_some(batch)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2730,55 +2705,6 @@ mod tests {
             }
             other => panic!("expected MapKey request, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn command_result_ui_frame_is_broked_to_incremental_patch() {
-        let mut broker = CapabilityBroker::new(descriptor("ui-demo"));
-        let frame =
-            UiNode::new("root", UiNodeKind::Col { gap: 0 }).with_children(vec![UiNode::new(
-                "t",
-                UiNodeKind::Text {
-                    text: "hi".into(),
-                    style: None,
-                },
-            )]);
-        let result = json!({ "ui": { "surface_id": 12, "node": frame } });
-        let batch = ui_patch_from_command_result(&mut broker, &result).expect("first frame patch");
-        assert_eq!(batch.surface_id, 12);
-        assert_eq!(batch.revision, 1);
-        assert_eq!(batch.patches.len(), 1);
-        assert!(matches!(
-            batch.patches[0],
-            helix_protocol::UiPatch::Insert { parent: None, .. }
-        ));
-
-        // Same frame again yields no patches (dropped).
-        assert!(ui_patch_from_command_result(&mut broker, &result).is_none());
-        // Panel namespace is separate from popup.
-        let panel = json!({ "ui": { "surface_id": 12, "panel": true, "node": frame } });
-        let batch = ui_patch_from_command_result(&mut broker, &panel).expect("panel first frame");
-        assert_eq!(batch.surface_id, 12);
-        assert_eq!(batch.patches.len(), 1);
-    }
-
-    #[test]
-    fn runtime_injects_snapshots_for_state_requests() {
-        let mut runtime = ProtocolPluginRuntime::start(
-            descriptor("snap"),
-            json!({ "script": "1" }),
-            Duration::from_secs(5),
-        )
-        .unwrap();
-        runtime.set_snapshots(&[(SnapshotKind::Buffers, json!([{ "id": 1, "path": "a.rs" }]))]);
-        let result = runtime
-            .broker_mut()
-            .dispatch(PluginCall::StateSnapshot {
-                kind: SnapshotKind::Buffers,
-            })
-            .unwrap();
-        assert_eq!(result["data"][0]["path"], "a.rs");
-        runtime.deactivate(Duration::from_secs(5));
     }
 
     #[test]

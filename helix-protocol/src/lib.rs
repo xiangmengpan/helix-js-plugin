@@ -480,15 +480,6 @@ pub enum PluginCall {
         #[serde(default)]
         cwd: Option<String>,
     },
-    /// v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。
-    #[serde(rename = "ui.popup")]
-    UiPopup { request: Value },
-    /// v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。
-    #[serde(rename = "ui.panel")]
-    UiPanel { request: Value },
-    /// v1 迁移诊断：由 manifest `contributes.statusline` 取代，行 7 删除。
-    #[serde(rename = "ui.statusline")]
-    UiStatusline { content: Value },
     #[serde(rename = "keymap.bind")]
     KeymapBind {
         mode: String,
@@ -500,9 +491,6 @@ pub enum PluginCall {
         #[serde(default)]
         path: Option<String>,
     },
-    /// v1 迁移诊断：由 `subscribe` + `snapshot_delta` 取代，行 7 删除。
-    #[serde(rename = "state.snapshot")]
-    StateSnapshot { kind: SnapshotKind },
     #[serde(rename = "subscribe")]
     Subscribe { subscriptions: Vec<Subscription> },
     #[serde(rename = "unsubscribe")]
@@ -822,24 +810,6 @@ mod tests {
                 "process.run",
             ),
             (
-                PluginCall::UiPopup {
-                    request: serde_json::json!({"id": 1}),
-                },
-                "ui.popup",
-            ),
-            (
-                PluginCall::UiPanel {
-                    request: serde_json::json!({"id": 1}),
-                },
-                "ui.panel",
-            ),
-            (
-                PluginCall::UiStatusline {
-                    content: serde_json::json!("hi"),
-                },
-                "ui.statusline",
-            ),
-            (
                 PluginCall::KeymapBind {
                     mode: "normal".into(),
                     key: "C-b".into(),
@@ -848,12 +818,6 @@ mod tests {
                 "keymap.bind",
             ),
             (PluginCall::ConfigGet { path: None }, "config.get"),
-            (
-                PluginCall::StateSnapshot {
-                    kind: SnapshotKind::Buffers,
-                },
-                "state.snapshot",
-            ),
         ];
         for (call, method) in cases {
             let req = PluginRequest::new(3, call);

@@ -85,6 +85,12 @@ export type HostCall = {
   event: SurfaceInputEvent;
   method: "surface_input";
 } | {
+  focus?: string | null;
+  height: number;
+  method: "surface_viewport";
+  surface_id: number;
+  width: number;
+} | {
   event: UiInputEvent;
   method: "ui_input";
 } | {
@@ -165,6 +171,12 @@ export type HostRequest = {
   event: SurfaceInputEvent;
   method: "surface_input";
 } | {
+  focus?: string | null;
+  height: number;
+  method: "surface_viewport";
+  surface_id: number;
+  width: number;
+} | {
   event: UiInputEvent;
   method: "ui_input";
 } | {
@@ -244,15 +256,6 @@ export type PluginCall = {
   cwd?: string | null;
   method: "process.run";
 } | {
-  method: "ui.popup";
-  request: any;
-} | {
-  method: "ui.panel";
-  request: any;
-} | {
-  content: any;
-  method: "ui.statusline";
-} | {
   command: string;
   key: string;
   method: "keymap.bind";
@@ -260,9 +263,6 @@ export type PluginCall = {
 } | {
   method: "config.get";
   path?: string | null;
-} | {
-  kind: SnapshotKind;
-  method: "state.snapshot";
 } | {
   method: "subscribe";
   subscriptions: Subscription[];
@@ -312,15 +312,6 @@ export type PluginRequest = {
   cwd?: string | null;
   method: "process.run";
 } | {
-  method: "ui.popup";
-  request: any;
-} | {
-  method: "ui.panel";
-  request: any;
-} | {
-  content: any;
-  method: "ui.statusline";
-} | {
   command: string;
   key: string;
   method: "keymap.bind";
@@ -328,9 +319,6 @@ export type PluginRequest = {
 } | {
   method: "config.get";
   path?: string | null;
-} | {
-  kind: SnapshotKind;
-  method: "state.snapshot";
 } | {
   method: "subscribe";
   subscriptions: Subscription[];

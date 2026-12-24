@@ -422,6 +422,46 @@
           "type": "object"
         },
         {
+          "description": "Notify the worker of a surface's viewport/focus geometry change; the worker answers with updated trees for its open surfaces.",
+          "properties": {
+            "focus": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "height": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "method": {
+              "enum": [
+                "surface_viewport"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "width": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "height",
+            "method",
+            "surface_id",
+            "width"
+          ],
+          "type": "object"
+        },
+        {
           "description": "v1 迁移诊断：由 `surface_input` 取代，行 7 删除。",
           "properties": {
             "event": {
@@ -883,6 +923,46 @@
           "required": [
             "event",
             "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Notify the worker of a surface's viewport/focus geometry change; the worker answers with updated trees for its open surfaces.",
+          "properties": {
+            "focus": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "height": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "method": {
+              "enum": [
+                "surface_viewport"
+              ],
+              "type": "string"
+            },
+            "surface_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "width": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "height",
+            "method",
+            "surface_id",
+            "width"
           ],
           "type": "object"
         },
@@ -1356,57 +1436,6 @@
           "type": "object"
         },
         {
-          "description": "v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。",
-          "properties": {
-            "method": {
-              "enum": [
-                "ui.popup"
-              ],
-              "type": "string"
-            },
-            "request": true
-          },
-          "required": [
-            "method",
-            "request"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。",
-          "properties": {
-            "method": {
-              "enum": [
-                "ui.panel"
-              ],
-              "type": "string"
-            },
-            "request": true
-          },
-          "required": [
-            "method",
-            "request"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "v1 迁移诊断：由 manifest `contributes.statusline` 取代，行 7 删除。",
-          "properties": {
-            "content": true,
-            "method": {
-              "enum": [
-                "ui.statusline"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "content",
-            "method"
-          ],
-          "type": "object"
-        },
-        {
           "properties": {
             "command": {
               "type": "string"
@@ -1449,25 +1478,6 @@
             }
           },
           "required": [
-            "method"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "v1 迁移诊断：由 `subscribe` + `snapshot_delta` 取代，行 7 删除。",
-          "properties": {
-            "kind": {
-              "$ref": "#/definitions/SnapshotKind"
-            },
-            "method": {
-              "enum": [
-                "state.snapshot"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
             "method"
           ],
           "type": "object"
@@ -1743,57 +1753,6 @@
           "type": "object"
         },
         {
-          "description": "v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。",
-          "properties": {
-            "method": {
-              "enum": [
-                "ui.popup"
-              ],
-              "type": "string"
-            },
-            "request": true
-          },
-          "required": [
-            "method",
-            "request"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "v1 迁移诊断：由 `surface.declare` / `surface.update` 取代，行 7 删除。",
-          "properties": {
-            "method": {
-              "enum": [
-                "ui.panel"
-              ],
-              "type": "string"
-            },
-            "request": true
-          },
-          "required": [
-            "method",
-            "request"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "v1 迁移诊断：由 manifest `contributes.statusline` 取代，行 7 删除。",
-          "properties": {
-            "content": true,
-            "method": {
-              "enum": [
-                "ui.statusline"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "content",
-            "method"
-          ],
-          "type": "object"
-        },
-        {
           "properties": {
             "command": {
               "type": "string"
@@ -1836,25 +1795,6 @@
             }
           },
           "required": [
-            "method"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "v1 迁移诊断：由 `subscribe` + `snapshot_delta` 取代，行 7 删除。",
-          "properties": {
-            "kind": {
-              "$ref": "#/definitions/SnapshotKind"
-            },
-            "method": {
-              "enum": [
-                "state.snapshot"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
             "method"
           ],
           "type": "object"

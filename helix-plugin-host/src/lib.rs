@@ -1910,7 +1910,6 @@ pub struct CapabilityBroker {
     ui_surfaces: std::collections::HashMap<(u8, u64), UiProxySurface>,
     config: Value,
     snapshots: std::collections::HashMap<SnapshotKind, Value>,
-    statusline: Option<Value>,
     keymap_bindings: Vec<KeymapBinding>,
     subscriptions: Vec<Subscription>,
     surface_decls: std::collections::HashMap<u64, SurfaceDecl>,
@@ -1967,7 +1966,6 @@ impl CapabilityBroker {
             ui_surfaces: std::collections::HashMap::new(),
             config,
             snapshots: std::collections::HashMap::new(),
-            statusline: None,
             keymap_bindings: Vec::new(),
             subscriptions: Vec::new(),
             surface_decls: std::collections::HashMap::new(),
@@ -1980,10 +1978,6 @@ impl CapabilityBroker {
 
     pub fn set_snapshot(&mut self, kind: SnapshotKind, data: Value) {
         self.snapshots.insert(kind, data);
-    }
-
-    pub fn statusline(&self) -> Option<&Value> {
-        self.statusline.as_ref()
     }
 
     pub fn keymap_bindings(&self) -> &[KeymapBinding] {
@@ -2065,27 +2059,11 @@ impl CapabilityBroker {
                     "stderr": String::from_utf8_lossy(&output.stderr),
                 }))
             }
-            PluginCall::UiPopup { request } => self.handle_ui_frame(0, request),
-            PluginCall::UiPanel { request } => self.handle_ui_frame(1, request),
-            PluginCall::UiStatusline { content } => {
-                if content.is_null() {
-                    return Err(RpcError::new(
-                        ErrorCode::InvalidParams,
-                        "ui.statusline content must not be null",
-                    ));
-                }
-                self.statusline = Some(content);
-                Ok(json!({ "accepted": true }))
-            }
             PluginCall::KeymapBind { mode, key, command } => {
                 self.handle_keymap_bind(mode, key, command)
             }
             PluginCall::ConfigGet { path } => Ok(json!({
                 "value": config_value_at(&self.config, path.as_deref())
-            })),
-            PluginCall::StateSnapshot { kind } => Ok(json!({
-                "kind": kind,
-                "data": self.snapshots.get(&kind).cloned().unwrap_or(Value::Null),
             })),
             PluginCall::Subscribe { subscriptions } => {
                 for subscription in subscriptions {
@@ -3387,73 +3365,90 @@ mod tests {
     }
 
     #[test]
-    fn broker_ui_frames_emit_keyed_incremental_patches() {
+    fn broker_surface_updates_emit_keyed_incremental_patches() {
         let mut broker = CapabilityBroker::new(descriptor_with(Default::default()));
-        let frame1 = serde_json::json!({
-            "surface_id": 9,
-            "node": {
-                "key": "root",
-                "type": "col",
-                "children": [
-                    {"key": "title", "type": "text", "text": "one"}
-                ]
-            }
-        });
+        let tree = |child_text: &str| {
+            UiNode::new("root", UiNodeKind::Col { gap: 0 }).with_children(vec![UiNode::new(
+                "title",
+                UiNodeKind::Text {
+                    text: child_text.into(),
+                    style: None,
+                },
+            )])
+        };
+        broker
+            .dispatch(PluginCall::SurfaceDeclare {
+                surface: SurfaceDecl {
+                    surface_id: 9,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
         let result = broker
-            .dispatch(PluginCall::UiPopup {
-                request: frame1.clone(),
+            .dispatch(PluginCall::SurfaceUpdate {
+                surface_id: 9,
+                revision: 1,
+                tree: tree("one"),
             })
             .unwrap();
         assert_eq!(result["patches"].as_array().unwrap().len(), 1);
         assert_eq!(result["patches"][0]["op"], "insert");
 
-        // Unchanged frame => no patches (no full-tree serialization needed).
+        // Unchanged tree at a newer revision => no patches.
         let result = broker
-            .dispatch(PluginCall::UiPopup { request: frame1 })
+            .dispatch(PluginCall::SurfaceUpdate {
+                surface_id: 9,
+                revision: 2,
+                tree: tree("one"),
+            })
             .unwrap();
         assert!(result.get("patches").is_none(), "{result}");
 
         // Changed node => one Update patch keyed by "title".
-        let frame2 = serde_json::json!({
-            "surface_id": 9,
-            "node": {
-                "key": "root",
-                "type": "col",
-                "children": [
-                    {"key": "title", "type": "text", "text": "two"}
-                ]
-            }
-        });
         let result = broker
-            .dispatch(PluginCall::UiPopup { request: frame2 })
+            .dispatch(PluginCall::SurfaceUpdate {
+                surface_id: 9,
+                revision: 3,
+                tree: tree("two"),
+            })
             .unwrap();
         let patches = result["patches"].as_array().unwrap();
         assert_eq!(patches.len(), 1);
         assert_eq!(patches[0]["op"], "update");
         assert_eq!(patches[0]["key"], "title");
 
-        // Popup and panel surfaces are isolated by kind.
-        let panel = serde_json::json!({"surface_id": 9, "node": {"key": "root", "type": "text", "text": "panel"}});
+        // Panel surfaces use their own declaration and patch stream.
+        broker
+            .dispatch(PluginCall::SurfaceDeclare {
+                surface: SurfaceDecl {
+                    surface_id: 10,
+                    panel: true,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
         let result = broker
-            .dispatch(PluginCall::UiPanel { request: panel })
+            .dispatch(PluginCall::SurfaceUpdate {
+                surface_id: 10,
+                revision: 1,
+                tree: UiNode::new(
+                    "root",
+                    UiNodeKind::Text {
+                        text: "panel".into(),
+                        style: None,
+                    },
+                ),
+            })
             .unwrap();
         assert_eq!(result["patches"][0]["op"], "insert");
     }
 
     #[test]
-    fn broker_statusline_keymap_config_and_state_proxy() {
+    fn broker_keymap_config_proxy() {
         let mut broker = CapabilityBroker::with_config(
             descriptor_with(Default::default()),
             json!({"name": "demo", "nested": {"count": 3}}),
         );
-
-        let result = broker
-            .dispatch(PluginCall::UiStatusline {
-                content: json!("hello"),
-            })
-            .unwrap();
-        assert_eq!(result["accepted"], true);
-        assert_eq!(broker.statusline(), Some(&json!("hello")));
 
         let result = broker
             .dispatch(PluginCall::KeymapBind {
@@ -3500,20 +3495,6 @@ mod tests {
             })
             .unwrap();
         assert!(result["value"].is_null());
-
-        let result = broker
-            .dispatch(PluginCall::StateSnapshot {
-                kind: SnapshotKind::Buffers,
-            })
-            .unwrap();
-        assert!(result["data"].is_null());
-        broker.set_snapshot(SnapshotKind::Buffers, json!([{"path": "a"}]));
-        let result = broker
-            .dispatch(PluginCall::StateSnapshot {
-                kind: SnapshotKind::Buffers,
-            })
-            .unwrap();
-        assert_eq!(result["data"][0]["path"], "a");
     }
 
     #[test]

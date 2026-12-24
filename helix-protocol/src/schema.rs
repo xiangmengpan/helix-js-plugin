@@ -331,12 +331,10 @@ mod tests {
             "fs.read",
             "fs.write",
             "process.run",
-            "ui.popup",
-            "ui.panel",
-            "ui.statusline",
             "keymap.bind",
             "config.get",
-            "state.snapshot",
+            "surface.declare",
+            "surface.update",
         ] {
             assert!(
                 has_variant("PluginCall", "method", method),
@@ -368,12 +366,10 @@ mod tests {
         assert_eq!(host["method"], "init");
         let plugin = serde_json::to_value(PluginRequest::new(
             3,
-            crate::PluginCall::StateSnapshot {
-                kind: crate::SnapshotKind::Buffers,
-            },
+            crate::PluginCall::ConfigGet { path: None },
         ))
         .unwrap();
-        assert_eq!(plugin["method"], "state.snapshot");
+        assert_eq!(plugin["method"], "config.get");
         let activation = serde_json::to_value(ActivationReason::Command {
             name: "demo.run".into(),
         })
@@ -391,7 +387,7 @@ mod tests {
             "export type UiNode =",
             "export type UiPatchBatch =",
             "\"init\"",
-            "\"state.snapshot\"",
+            "\"surface.update\"",
             "\"text\"",
             "\"insert\"",
             "method: \"ui_input\"",
