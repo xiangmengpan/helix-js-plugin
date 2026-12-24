@@ -408,17 +408,6 @@ export type UiInputEvent = {
   target?: string | null;
 };
 
-export type UiKeyOutcome = {
-  outcome: "handled";
-} | {
-  outcome: "ignored";
-} | {
-  outcome: "close";
-} | {
-  key?: string | null;
-  outcome: "focus_changed";
-};
-
 export type UiNode = {
   children?: UiNode[];
   key: string;

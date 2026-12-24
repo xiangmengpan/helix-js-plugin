@@ -199,16 +199,6 @@ pub struct UiInputEvent {
     pub alt: bool,
 }
 
-/// Result of routing a key inside a declarative surface.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum UiKeyOutcome {
-    Handled,
-    Ignored,
-    Close,
-    FocusChanged { key: Option<String> },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum UiPatch {
@@ -618,19 +608,6 @@ mod tests {
         assert!(text.contains("\"key\":\"Tab\""));
         let decoded: UiInputEvent = serde_json::from_str(&text).unwrap();
         assert_eq!(decoded, event);
-
-        for outcome in [
-            UiKeyOutcome::Handled,
-            UiKeyOutcome::Ignored,
-            UiKeyOutcome::Close,
-            UiKeyOutcome::FocusChanged {
-                key: Some("btn".into()),
-            },
-        ] {
-            let text = serde_json::to_string(&outcome).unwrap();
-            let decoded: UiKeyOutcome = serde_json::from_str(&text).unwrap();
-            assert_eq!(decoded, outcome);
-        }
     }
 }
 

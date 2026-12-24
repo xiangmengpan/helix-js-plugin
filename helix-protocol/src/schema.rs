@@ -4,9 +4,7 @@ use schemars::gen::SchemaGenerator;
 use schemars::schema::Schema;
 use serde_json::{json, Map, Value};
 
-use crate::ui::{
-    UiInputEvent, UiKeyOutcome, UiNode, UiNodeKind, UiNodeLayout, UiPatch, UiPatchBatch,
-};
+use crate::ui::{UiInputEvent, UiNode, UiNodeKind, UiNodeLayout, UiPatch, UiPatchBatch};
 use crate::{
     ActivationReason, Capability, EditProposal, EditRange, ErrorCode, Frame, HostCall, HostRequest,
     LogLevel, PermissionSet, PluginCall, PluginDescriptor, PluginRequest, ResourceKind, Response,
@@ -57,7 +55,6 @@ fn ui_entry_types(generator: &mut SchemaGenerator) -> Vec<(&'static str, Schema)
         ("UiNodeKind", generator.subschema_for::<UiNodeKind>()),
         ("UiNodeLayout", generator.subschema_for::<UiNodeLayout>()),
         ("UiInputEvent", generator.subschema_for::<UiInputEvent>()),
-        ("UiKeyOutcome", generator.subschema_for::<UiKeyOutcome>()),
         ("UiPatch", generator.subschema_for::<UiPatch>()),
         ("UiPatchBatch", generator.subschema_for::<UiPatchBatch>()),
     ]
@@ -282,7 +279,6 @@ mod tests {
             "UiNode",
             "UiNodeKind",
             "UiInputEvent",
-            "UiKeyOutcome",
             "UiPatch",
             "UiPatchBatch",
         ] {

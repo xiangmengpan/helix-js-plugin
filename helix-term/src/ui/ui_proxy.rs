@@ -5,7 +5,7 @@
 //! the paint path.
 
 use helix_js::{CompNode, Content, StyledLine, TextSpan};
-use helix_protocol::{UiInputEvent, UiKeyOutcome, UiNode, UiNodeKind, UiPatch, UiPatchBatch};
+use helix_protocol::{UiInputEvent, UiNode, UiNodeKind, UiPatch, UiPatchBatch};
 use helix_view::graphics::Rect;
 use helix_view::input::{KeyCode, KeyEvent, KeyModifiers};
 use helix_view::Theme;
@@ -307,8 +307,8 @@ pub(crate) fn proxy_key_event_result(route: PatchInputRoute, cx: &mut Context) -
                         cx.editor.set_status(messages);
                     }
                     match outcome_from_value(&result) {
-                        UiKeyOutcome::Ignored => return EventResult::Ignored(None),
-                        UiKeyOutcome::Close => {
+                        ProxyKeyOutcome::Ignored => return EventResult::Ignored(None),
+                        ProxyKeyOutcome::Close => {
                             return EventResult::Consumed(Some(Box::new(
                                 move |compositor: &mut crate::compositor::Compositor,
                                       cx: &mut Context| {
@@ -335,7 +335,7 @@ pub(crate) fn proxy_key_event_result(route: PatchInputRoute, cx: &mut Context) -
                                 },
                             )));
                         }
-                        UiKeyOutcome::Handled | UiKeyOutcome::FocusChanged { .. } => {}
+                        ProxyKeyOutcome::Handled => {}
                     }
                     helix_event::request_redraw();
                     EventResult::Consumed(None)
@@ -385,7 +385,7 @@ pub(crate) fn proxy_paste_event_result(
             if !messages.is_empty() {
                 cx.editor.set_status(messages);
             }
-            if outcome_from_value(&result) == UiKeyOutcome::Ignored {
+            if outcome_from_value(&result) == ProxyKeyOutcome::Ignored {
                 return EventResult::Ignored(None);
             }
             helix_event::request_redraw();
@@ -402,12 +402,20 @@ pub(crate) fn proxy_paste_event_result(
     }
 }
 
+/// Host-side interpretation of a worker input response's outcome string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProxyKeyOutcome {
+    Handled,
+    Ignored,
+    Close,
+}
+
 /// Parse a worker input response's declarative outcome (missing = handled).
-pub(crate) fn outcome_from_value(result: &serde_json::Value) -> UiKeyOutcome {
+pub(crate) fn outcome_from_value(result: &serde_json::Value) -> ProxyKeyOutcome {
     match result.get("outcome").and_then(serde_json::Value::as_str) {
-        Some("close") => UiKeyOutcome::Close,
-        Some("ignored") => UiKeyOutcome::Ignored,
-        _ => UiKeyOutcome::Handled,
+        Some("close") => ProxyKeyOutcome::Close,
+        Some("ignored") => ProxyKeyOutcome::Ignored,
+        _ => ProxyKeyOutcome::Handled,
     }
 }
 
