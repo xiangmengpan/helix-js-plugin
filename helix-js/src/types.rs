@@ -918,6 +918,7 @@ pub enum CompNode {
         width: Option<u16>,
         id: String,
         flex: Option<u16>,
+        style: Option<String>,
     },
     /// 带边框的容器：框是绘制原语，`children` 在**框内**按 col 布局（可含 button/input ⇒
     /// 节点焦点照旧工作）。`width`/`height` 是**外框**尺寸（含边框）。
@@ -940,6 +941,7 @@ pub enum CompNode {
         id: String,
         flex: Option<u16>,
         multiline: bool,
+        style: Option<String>,
     },
 }
 

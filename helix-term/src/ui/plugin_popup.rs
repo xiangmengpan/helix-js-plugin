@@ -509,6 +509,7 @@ mod tests {
                     value: "v".into(),
                     cursor: 1,
                     focused: false,
+                    style: None,
                 },
             ),
         ]);

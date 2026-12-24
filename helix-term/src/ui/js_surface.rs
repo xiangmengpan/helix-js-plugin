@@ -893,6 +893,7 @@ mod tests {
                 UiNodeKind::Button {
                     label: "Run".into(),
                     disabled: false,
+                    style: None,
                 },
             ),
         ]);

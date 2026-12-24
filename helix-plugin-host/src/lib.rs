@@ -1701,6 +1701,7 @@ fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
             width,
             id,
             flex,
+            style,
         } => {
             let label = label
                 .iter()
@@ -1711,6 +1712,7 @@ fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
                 UiNodeKind::Button {
                     label,
                     disabled: false,
+                    style,
                 },
             )
             .with_layout(layout(width, flex, false, false))
@@ -1722,12 +1724,14 @@ fn comp_node_to_ui(node: helix_js::CompNode, key: String) -> UiNode {
             id,
             flex,
             multiline,
+            style,
         } => UiNode::new(
             id,
             UiNodeKind::Input {
                 value,
                 cursor,
                 focused: false,
+                style,
             },
         )
         .with_layout(layout(width, flex, false, multiline)),
@@ -4239,7 +4243,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_draw_ops_render_to_keyed_node_on_both_transports() {
+    fn worker_el_node_renders_to_keyed_node_on_both_transports() {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "draw-demo");
             let resp = host.init(
@@ -4250,10 +4254,9 @@ mod tests {
                             helix.open_popup({
                                 width: 20,
                                 height: 3,
-                                render: () => {
-                                    helix.draw.text(0, 0, "drawn-line", {});
-                                    return helix.draw.done();
-                                },
+                                render: () => helix.el("col", [
+                                    helix.el("text", "drawn-line"),
+                                ]),
                             });
                         });
                     "#

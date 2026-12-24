@@ -4388,6 +4388,7 @@ mod scene_snapshot_tests {
                 UiNodeKind::Button {
                     label: "Run".into(),
                     disabled: false,
+                    style: None,
                 },
             ),
             UiNode::new(
@@ -4396,6 +4397,7 @@ mod scene_snapshot_tests {
                     value: "v".into(),
                     cursor: 1,
                     focused: false,
+                    style: None,
                 },
             ),
         ]);

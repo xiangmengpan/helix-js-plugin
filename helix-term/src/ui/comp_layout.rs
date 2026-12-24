@@ -357,12 +357,17 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
             }
             out
         }
-        CompNode::Button { label, width, .. } => {
+        CompNode::Button {
+            label,
+            width,
+            style,
+            ..
+        } => {
             // 渲染为 [ label ]（焦点样式由 JS 侧 render(focus) 控制）
             let limit = width.unwrap_or(u16::MAX).min(viewport.0.saturating_sub(2)) as usize;
             let mut spans = vec![TextSpan {
                 text: "[ ".into(),
-                style: None,
+                style: style.clone(),
             }];
             let mut taken = 0usize;
             for span in label {
@@ -373,16 +378,16 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                 taken += t.chars().count();
                 spans.push(TextSpan {
                     text: t,
-                    style: span.style.clone(),
+                    style: span.style.clone().or_else(|| style.clone()),
                 });
             }
             spans.push(TextSpan {
                 text: " ]".into(),
-                style: None,
+                style: style.clone(),
             });
             vec![StyledLine {
                 spans,
-                base_style: None,
+                base_style: style.clone(),
             }]
         }
         CompNode::Input {
@@ -390,6 +395,7 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
             cursor,
             width,
             multiline,
+            style,
             ..
         } => {
             let limit = width.unwrap_or(u16::MAX).min(viewport.0) as usize;
@@ -410,7 +416,13 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                 }
                 lines
                     .into_iter()
-                    .map(|l| StyledLine::plain(l.chars().take(limit).collect::<String>()))
+                    .map(|l| {
+                        let text: String = l.chars().take(limit).collect();
+                        match style {
+                            Some(style) => StyledLine::styled(text, style.clone()),
+                            None => StyledLine::plain(text),
+                        }
+                    })
                     .collect()
             } else {
                 // 光标处插入 "|"（char 索引；越界 clamp 末尾）
@@ -418,7 +430,10 @@ pub fn layout(node: &CompNode, viewport: (u16, u16)) -> Vec<StyledLine> {
                 let c = (*cursor).min(chars.len());
                 chars.insert(c, '|');
                 let text: String = chars.into_iter().take(limit).collect();
-                vec![StyledLine::plain(text)]
+                vec![match style {
+                    Some(style) => StyledLine::styled(text, style.clone()),
+                    None => StyledLine::plain(text),
+                }]
             }
         }
         CompNode::Scroll {
@@ -1248,6 +1263,7 @@ mod tests {
             id: "q".into(),
             flex: None,
             multiline: false,
+            style: None,
         }
     }
 
@@ -1278,6 +1294,7 @@ mod tests {
             id: "q".into(),
             flex: None,
             multiline: false,
+            style: None,
         };
         assert_eq!(layout(&node, (40, 10)), vec![line("|ab")]);
         // viewport 宽度优先于 width
@@ -1288,6 +1305,7 @@ mod tests {
             id: "q".into(),
             flex: None,
             multiline: false,
+            style: None,
         };
         assert_eq!(layout(&node, (2, 10)), vec![line("a|")]);
     }
@@ -1319,6 +1337,7 @@ mod tests {
             id: "q".into(),
             flex: None,
             multiline: true,
+            style: None,
         };
         assert_eq!(layout(&node, (40, 10)), vec![line("a|"), line("de")]);
     }
@@ -1331,6 +1350,7 @@ mod tests {
             id: "q".into(),
             flex: None,
             multiline: true,
+            style: None,
         }
     }
 
@@ -1897,6 +1917,7 @@ mod box_tests {
             width: None,
             id: "b1".into(),
             flex: None,
+            style: None,
         };
         let node = boxed(vec![child], Some(6), None);
         let mut ids = Vec::new();
@@ -1922,6 +1943,7 @@ mod hit_tests {
             width: None,
             id: id.into(),
             flex: None,
+            style: None,
         }
     }
 
@@ -2077,6 +2099,7 @@ mod hit_tests {
             id: "i".into(),
             flex: None,
             multiline: false,
+            style: None,
         };
         let node = CompNode::Row {
             children: vec![input, button("b", "bb")],

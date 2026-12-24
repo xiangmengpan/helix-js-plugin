@@ -566,6 +566,7 @@ async fn proxy_popup_renders_and_routes_keys_to_isolated_runtime() -> anyhow::Re
                 value: "v".into(),
                 cursor: 1,
                 focused: false,
+                style: None,
             },
         ),
     ]);

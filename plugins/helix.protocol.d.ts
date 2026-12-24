@@ -439,10 +439,12 @@ export type UiNode = {
 } | {
   disabled?: boolean;
   label: string;
+  style?: string | null;
   type: "button";
 } | {
   cursor?: number;
   focused?: boolean;
+  style?: string | null;
   type: "input";
   value: string;
 });
@@ -474,10 +476,12 @@ export type UiNodeKind = {
 } | {
   disabled?: boolean;
   label: string;
+  style?: string | null;
   type: "button";
 } | {
   cursor?: number;
   focused?: boolean;
+  style?: string | null;
   type: "input";
   value: string;
 };

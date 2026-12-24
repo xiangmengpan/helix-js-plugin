@@ -532,7 +532,9 @@ pub(crate) fn to_comp_node(node: &UiNode) -> CompNode {
             offset: Some(*offset),
         },
         UiNodeKind::Button {
-            label, disabled, ..
+            label,
+            disabled,
+            style,
         } => CompNode::Button {
             label: vec![TextSpan {
                 text: if *disabled {
@@ -545,14 +547,21 @@ pub(crate) fn to_comp_node(node: &UiNode) -> CompNode {
             width: layout.width,
             id: node.key.clone(),
             flex: layout.flex,
+            style: style.clone(),
         },
-        UiNodeKind::Input { value, cursor, .. } => CompNode::Input {
+        UiNodeKind::Input {
+            value,
+            cursor,
+            style,
+            ..
+        } => CompNode::Input {
             value: value.clone(),
             cursor: *cursor,
             width: layout.width,
             id: node.key.clone(),
             flex: layout.flex,
             multiline: layout.multiline,
+            style: style.clone(),
         },
     }
 }
@@ -682,6 +691,7 @@ mod tests {
                 UiNodeKind::Button {
                     label: "ok".into(),
                     disabled: false,
+                    style: None,
                 },
             ),
             UiNode::new("row", UiNodeKind::Row { gap: 0 }).with_children(vec![UiNode::new(
@@ -690,6 +700,7 @@ mod tests {
                     value: "v".into(),
                     cursor: 1,
                     focused: false,
+                    style: None,
                 },
             )]),
         ]);
@@ -708,6 +719,7 @@ mod tests {
                 UiNodeKind::Button {
                     label: "one".into(),
                     disabled: false,
+                    style: None,
                 },
             ),
             UiNode::new(
@@ -715,6 +727,7 @@ mod tests {
                 UiNodeKind::Button {
                     label: "two".into(),
                     disabled: false,
+                    style: None,
                 },
             ),
         ]);
@@ -732,6 +745,7 @@ mod tests {
             UiNodeKind::Button {
                 label: "two".into(),
                 disabled: false,
+                style: None,
             },
         )]);
         surface
@@ -751,6 +765,7 @@ mod tests {
                 UiNodeKind::Button {
                     label: "one".into(),
                     disabled: false,
+                    style: None,
                 },
             ),
             UiNode::new(
@@ -759,6 +774,7 @@ mod tests {
                     value: "v".into(),
                     cursor: 1,
                     focused: false,
+                    style: None,
                 },
             ),
         ]);

@@ -99,6 +99,8 @@ pub enum UiNodeKind {
         label: String,
         #[serde(default)]
         disabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<String>,
     },
     Input {
         value: String,
@@ -106,6 +108,8 @@ pub enum UiNodeKind {
         cursor: usize,
         #[serde(default)]
         focused: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<String>,
     },
 }
 
@@ -444,6 +448,7 @@ mod tests {
                 UiNodeKind::Button {
                     label: "Run".into(),
                     disabled: false,
+                    style: None,
                 },
             ),
             UiNode::new(
@@ -452,6 +457,7 @@ mod tests {
                     value: "abc".into(),
                     cursor: 3,
                     focused: true,
+                    style: None,
                 },
             ),
             UiNode::new(

@@ -1603,7 +1603,15 @@ fn el_input_props(
     take_opt_props(
         &obj,
         ctx,
-        &["onKey", "onPress", "onChange", "multiline", "width", "flex"],
+        &[
+            "onKey",
+            "onPress",
+            "onChange",
+            "multiline",
+            "width",
+            "flex",
+            "style",
+        ],
         &mut props,
     )?;
     Ok(props)
@@ -1954,11 +1962,13 @@ fn parse_node(
             let width = obj_opt_u16(&obj, "width", ctx, &api)?;
             register_node_handlers(&obj, ctx, id, Some(&node_id))?;
             let flex = obj_opt_u16(&obj, "flex", ctx, &api)?;
+            let style = obj_opt_str(&obj, "style", ctx, &api)?;
             Ok(CompNode::Button {
                 label,
                 width,
                 id: node_id,
                 flex,
+                style,
             })
         }
         "input" => node_input(&obj, ctx, id, &api),
@@ -2096,6 +2106,7 @@ fn node_input(
             }
         })
     };
+    let style = obj_opt_str(obj, "style", ctx, api)?;
     Ok(CompNode::Input {
         value,
         cursor,
@@ -2103,6 +2114,7 @@ fn node_input(
         id: node_id,
         flex,
         multiline,
+        style,
     })
 }
 

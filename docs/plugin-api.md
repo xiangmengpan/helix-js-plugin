@@ -1754,12 +1754,12 @@ helix.el("box", [child, ...], { border: "round", title: "标题", width: 30, hei
 // scroll:高度裁剪容器(保留最后 height 行)
 helix.el("scroll", [child, ...], { height: 10 })
 
-// button:可聚焦按钮,渲染为 [ label ],Enter/Space 触发 onPress
-helix.el("button", "run", { id: "btn1", onPress: () => helix.echo("pressed") })
+// button:可聚焦按钮,渲染为 [ label ],Enter/Space 触发 onPress;style = 主题 scope
+helix.el("button", "run", { id: "btn1", onPress: () => helix.echo("pressed"), style: "my.button" })
 
 // input:可聚焦输入框。value 由引擎权威维护(JS 传值仅初始化),渲染带光标 "|";
 // 编辑键自动改值触发 onChange;导航键走 onKey;multiline: true → 多行输入(Enter 换行/Up-Down 行间)
-{ type: "input", id: "q", value: "abc", width: 20, multiline: false,
+{ type: "input", id: "q", value: "abc", width: 20, multiline: false, style: "my.input",
   onChange: (v) => { }, onKey: (k) => { } }
 ```
 

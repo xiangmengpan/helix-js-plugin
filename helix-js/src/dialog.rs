@@ -193,6 +193,7 @@ fn content(
             id: dlg.input_id.clone(),
             flex: None,
             multiline: false,
+            style: None,
         });
     }
     children.push(CompNode::Text {

@@ -82,3 +82,32 @@ fn el_box_parses_into_comp_node() {
         .to_string();
     assert!(err.contains("plain|round|double|thick|none"), "{err}");
 }
+
+/// 按钮/输入节点保留容器 style（主题 scope），供声明式模板自定义外观。
+#[test]
+fn button_and_input_keep_container_style() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    let id = open(
+        r#"
+    helix.open_popup({
+        render: () => helix.el("col", [
+            helix.el("button", "Go", { id: "b1", style: "my.button" }),
+            helix.el("input", { id: "i1", value: "x", style: "my.input" }),
+        ]),
+    });
+    "#,
+    );
+    let content = crate::host::with_state_or_init(|st| render_popup(st, id, 20, 6, None)).unwrap();
+    let Content::Tree(CompNode::Col { children, .. }) = &content else {
+        panic!("expected Tree(Col), got {content:?}")
+    };
+    assert!(matches!(
+        &children[0],
+        CompNode::Button { style: Some(style), .. } if style == "my.button"
+    ));
+    assert!(matches!(
+        &children[1],
+        CompNode::Input { style: Some(style), .. } if style == "my.input"
+    ));
+}

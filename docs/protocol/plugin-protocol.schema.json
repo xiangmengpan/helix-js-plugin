@@ -2392,6 +2392,12 @@
             "label": {
               "type": "string"
             },
+            "style": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "enum": [
                 "button"
@@ -2416,6 +2422,12 @@
             "focused": {
               "default": false,
               "type": "boolean"
+            },
+            "style": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "type": {
               "enum": [
@@ -2626,6 +2638,12 @@
             "label": {
               "type": "string"
             },
+            "style": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "enum": [
                 "button"
@@ -2650,6 +2668,12 @@
             "focused": {
               "default": false,
               "type": "boolean"
+            },
+            "style": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "type": {
               "enum": [
