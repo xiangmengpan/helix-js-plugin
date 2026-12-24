@@ -1,12 +1,12 @@
-# 第三方插件隔离与契约 v2 传输
+# 第三方插件隔离与契约 v3 传输
 
-> 状态：**已落地（契约 v2）**。`helix-protocol` 定义唯一 `HostCall` / `PluginCall` 消息面（`PROTOCOL_VERSION = 2`、帧上限 8 MiB）；`helix-plugin-host` 提供 `inprocess` 与 `process` 两种传输、同一 `CapabilityBroker` 宿主边界检查与超时死亡语义（`Timeout` / `NotRunning`）；`helix-js` 提供 `definePlugin(spec)` 声明式 SDK（命令 / 事件 / 表面 / 设置 / effects / fs / process / 只读数据面 / keymapScopes / contentProviders / exports / onUnload）。
+> 状态：**契约 v3 已落地基础层**。`helix-protocol` 定义唯一 `HostCall` / `PluginCall` 消息面（`PROTOCOL_VERSION = 3`、帧上限 8 MiB）；`helix-plugin-host` 提供 `inprocess` 与 `process` 两种传输、同一 `CapabilityBroker` 宿主边界检查与超时死亡语义（`Timeout` / `NotRunning`）；`helix-js` 提供 `definePlugin(spec)` 声明式 SDK（命令 / 事件 / 表面 / 设置 / effects / fs / process / 只读数据面 / keymapScopes / contentProviders / exports / onUnload）。
 >
-> 内置插件与第三方插件走同一套契约消息与能力检查：内置缺省 `inprocess`，第三方缺省 `process`；只有 `process` 承诺超时/崩溃隔离。manifest `schema_version` 必须为 `2`（v1 拒绝并提示迁移）；库插件（如 `widgets`）在 manifest 标记 `"library": true`，由调用方同 Realm 加载其 `exports`（同步函数不能跨协议边界）。
+> 内置插件与第三方插件走同一套契约消息与能力检查：内置缺省 `inprocess`，第三方缺省 `process`；只有 `process` 承诺超时/崩溃隔离。manifest `schema_version` 必须为 `3`（v1/v2 拒绝并提示迁移）；库插件（如 `widgets`）在 manifest 标记 `"library": true`，由调用方同 Realm 加载其 `exports`（同步函数不能跨协议边界）。
 >
-> 协议运行时的渲染路径：宿主发 `surface_input`，worker 返回 keyed `UiNode` 树；宿主 diff 成增量 `UiPatchBatch` 并在 proxy 表面渲染，帧渲染路径不调用 JS。原生 picker/preview/action、状态栏、keymap hint、prompt/picker render、服务器 `rows/task`、原生 `dialog.panel/select` 与终端（宿主侧 pty）均已桥接。能力权限持久化在 `<config_dir>/permissions.json`（`:js-permission allow|deny|list` 同一存储）。
+> 协议运行时的渲染路径：worker 在命令/事件/输入/视口变化后主动推送 `surface.update { surface_id, revision, tree }` 的 keyed `UiNode` 树（带节点/深度/体积上限与 revision 单调校验）；宿主经 `surface.declare` 记录表面元数据、diff 成增量 `UiPatchBatch` 并在 proxy 表面渲染，帧渲染路径不调用 JS。`ui_input`/`ui_paste`/`render_surface`、`ui.popup`/`ui.panel`/`ui.statusline`/`state.snapshot` 旧协议调用已删除，输入统一走 `surface_input`。原生 picker/preview/action、状态栏、keymap hint、prompt/picker render、服务器 `rows/task`、原生 `dialog.panel/select` 与终端（宿主侧 pty）均已桥接，渲染钩子按输入指纹缓存结果避免空闲帧重复求值。能力权限持久化在 `<config_dir>/permissions.json`（`:js-permission allow|deny|list` 同一存储）。
 >
-> 第三方迁移步骤、manifest/API 替换表见 [`plugin-migration-v2.md`](plugin-migration-v2.md)。
+> 第三方迁移步骤、manifest/API 替换表见 [`plugin-migration-v3.md`](plugin-migration-v3.md)（v2 历史见 [`plugin-migration-v2.md`](plugin-migration-v2.md)）。
 >
 > 延迟基线（空载本机，debug 单测）：worker 无 UI `command` RPC 往返 p50≈0.21ms / p95≈0.37ms（预算 p95 ≤ 25ms），`HostRequest` 帧 JSON 编解码 p50≈14µs / p95≈17µs（预算 p95 ≤ 5ms）。
 >
