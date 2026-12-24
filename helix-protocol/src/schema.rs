@@ -315,10 +315,8 @@ mod tests {
             "activate",
             "command",
             "event",
-            "ui_input",
-            "ui_paste",
+            "surface_viewport",
             "statusline",
-            "render_surface",
             "deactivate",
         ] {
             assert!(
@@ -390,7 +388,7 @@ mod tests {
             "\"surface.update\"",
             "\"text\"",
             "\"insert\"",
-            "method: \"ui_input\"",
+            "method: \"surface_viewport\"",
             "key: string;",
         ] {
             assert!(ts.contains(needle), "missing TS snippet {needle:?}");

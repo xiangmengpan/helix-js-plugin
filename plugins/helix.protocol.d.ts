@@ -91,14 +91,6 @@ export type HostCall = {
   surface_id: number;
   width: number;
 } | {
-  event: UiInputEvent;
-  method: "ui_input";
-} | {
-  method: "ui_paste";
-  surface_id: number;
-  target: string;
-  text: string;
-} | {
   context: any;
   method: "statusline";
 } | {
@@ -134,12 +126,6 @@ export type HostCall = {
 } | {
   event: HelixServerTaskEvent;
   method: "server_task_event";
-} | {
-  focus?: string | null;
-  height: number;
-  method: "render_surface";
-  surface_id: number;
-  width: number;
 } | {
   method: "deactivate";
   timeout_ms?: number;
@@ -177,14 +163,6 @@ export type HostRequest = {
   surface_id: number;
   width: number;
 } | {
-  event: UiInputEvent;
-  method: "ui_input";
-} | {
-  method: "ui_paste";
-  surface_id: number;
-  target: string;
-  text: string;
-} | {
   context: any;
   method: "statusline";
 } | {
@@ -220,12 +198,6 @@ export type HostRequest = {
 } | {
   event: HelixServerTaskEvent;
   method: "server_task_event";
-} | {
-  focus?: string | null;
-  height: number;
-  method: "render_surface";
-  surface_id: number;
-  width: number;
 } | {
   method: "deactivate";
   timeout_ms?: number;

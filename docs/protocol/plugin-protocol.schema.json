@@ -462,54 +462,6 @@
           "type": "object"
         },
         {
-          "description": "v1 迁移诊断：由 `surface_input` 取代，行 7 删除。",
-          "properties": {
-            "event": {
-              "$ref": "#/definitions/UiInputEvent"
-            },
-            "method": {
-              "enum": [
-                "ui_input"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "event",
-            "method"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "v1 迁移诊断：由 `surface_input` 取代，行 7 删除。",
-          "properties": {
-            "method": {
-              "enum": [
-                "ui_paste"
-              ],
-              "type": "string"
-            },
-            "surface_id": {
-              "format": "uint64",
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "target": {
-              "type": "string"
-            },
-            "text": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "method",
-            "surface_id",
-            "target",
-            "text"
-          ],
-          "type": "object"
-        },
-        {
           "properties": {
             "context": true,
             "method": {
@@ -731,46 +683,6 @@
           "required": [
             "event",
             "method"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。",
-          "properties": {
-            "focus": {
-              "default": null,
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "height": {
-              "format": "uint16",
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "method": {
-              "enum": [
-                "render_surface"
-              ],
-              "type": "string"
-            },
-            "surface_id": {
-              "format": "uint64",
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "width": {
-              "format": "uint16",
-              "minimum": 0.0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "height",
-            "method",
-            "surface_id",
-            "width"
           ],
           "type": "object"
         },
@@ -967,54 +879,6 @@
           "type": "object"
         },
         {
-          "description": "v1 迁移诊断：由 `surface_input` 取代，行 7 删除。",
-          "properties": {
-            "event": {
-              "$ref": "#/definitions/UiInputEvent"
-            },
-            "method": {
-              "enum": [
-                "ui_input"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "event",
-            "method"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "v1 迁移诊断：由 `surface_input` 取代，行 7 删除。",
-          "properties": {
-            "method": {
-              "enum": [
-                "ui_paste"
-              ],
-              "type": "string"
-            },
-            "surface_id": {
-              "format": "uint64",
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "target": {
-              "type": "string"
-            },
-            "text": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "method",
-            "surface_id",
-            "target",
-            "text"
-          ],
-          "type": "object"
-        },
-        {
           "properties": {
             "context": true,
             "method": {
@@ -1236,46 +1100,6 @@
           "required": [
             "event",
             "method"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。",
-          "properties": {
-            "focus": {
-              "default": null,
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "height": {
-              "format": "uint16",
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "method": {
-              "enum": [
-                "render_surface"
-              ],
-              "type": "string"
-            },
-            "surface_id": {
-              "format": "uint64",
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "width": {
-              "format": "uint16",
-              "minimum": 0.0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "height",
-            "method",
-            "surface_id",
-            "width"
           ],
           "type": "object"
         },

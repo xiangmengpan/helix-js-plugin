@@ -43,6 +43,10 @@ impl PluginWorker {
     /// Handle one request. Returns the response and whether the worker should stop.
     pub fn handle(&mut self, request: HostRequest) -> (Response, bool) {
         let id = request.id;
+        let viewport_surface_id = match &request.call {
+            HostCall::SurfaceViewport { surface_id, .. } => Some(*surface_id),
+            _ => None,
+        };
         let collect_updates = matches!(
             &request.call,
             HostCall::Init { .. }
@@ -52,8 +56,6 @@ impl PluginWorker {
                 | HostCall::SnapshotDelta { .. }
                 | HostCall::SurfaceInput { .. }
                 | HostCall::SurfaceViewport { .. }
-                | HostCall::UiInput { .. }
-                | HostCall::UiPaste { .. }
                 | HostCall::ServerRowsResult { .. }
                 | HostCall::ServerTaskEvent { .. }
         );
@@ -84,12 +86,6 @@ impl PluginWorker {
                 self.handle_surface_viewport(id, surface_id, width, height, focus),
                 false,
             ),
-            HostCall::UiInput { event } => (self.handle_ui_input(id, event), false),
-            HostCall::UiPaste {
-                surface_id,
-                target,
-                text,
-            } => (self.handle_ui_paste(id, surface_id, target, text), false),
             HostCall::Statusline { context } => (self.handle_statusline(id, context), false),
             HostCall::PickerAction { source, payload } => {
                 (self.handle_picker_action(id, source, payload), false)
@@ -118,15 +114,6 @@ impl PluginWorker {
             HostCall::ServerTaskEvent { event } => {
                 (self.handle_server_task_event(id, event), false)
             }
-            HostCall::RenderSurface {
-                surface_id,
-                width,
-                height,
-                focus,
-            } => (
-                self.handle_render_surface(id, surface_id, width, height, focus),
-                false,
-            ),
             HostCall::Deactivate { timeout_ms: _ } => {
                 let response = self.handle_deactivate(id);
                 (response, true)
@@ -136,6 +123,18 @@ impl PluginWorker {
             let updates = self.collect_surface_updates();
             if !updates.is_empty() {
                 if let Some(object) = response.result.as_mut().and_then(Value::as_object_mut) {
+                    if let Some(surface_id) = viewport_surface_id {
+                        if let Some(node) = updates
+                            .iter()
+                            .find(|update| {
+                                update.get("surface_id").and_then(Value::as_u64) == Some(surface_id)
+                            })
+                            .and_then(|update| update.get("tree"))
+                            .cloned()
+                        {
+                            object.insert("node".into(), node);
+                        }
+                    }
                     object.insert("updates".into(), Value::Array(updates));
                 }
             }
@@ -616,51 +615,6 @@ impl PluginWorker {
                 "statusline": self.statusline_registered(),
             }),
         )
-    }
-
-    fn handle_render_surface(
-        &mut self,
-        id: RequestId,
-        surface_id: u64,
-        width: u16,
-        height: u16,
-        focus: Option<String>,
-    ) -> Response {
-        if !self.initialized {
-            return Response::err(
-                id,
-                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
-            );
-        }
-        match helix_js::render_popup(
-            self.host.state(),
-            surface_id,
-            width,
-            height,
-            focus.as_deref(),
-        ) {
-            Ok(content) => {
-                let content = match content {
-                    helix_js::Content::Ops(ops) => {
-                        helix_js::Content::Lines(helix_js::draw::rasterize(&ops, width, height))
-                    }
-                    other => other,
-                };
-                match content_to_ui_node(content, "root") {
-                    Some(node) => Response::ok(id, json!({ "node": node })),
-                    None => Response::err(
-                        id,
-                        RpcError::new(
-                            ErrorCode::Unsupported,
-                            "surface content cannot be represented as a keyed tree",
-                        ),
-                    ),
-                }
-            }
-            Err(error) => {
-                Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()))
-            }
-        }
     }
 
     fn handle_activate(
@@ -2790,17 +2744,23 @@ mod tests {
             alt: false,
         };
         let resp = host.request(
-            HostCall::UiInput { event: event("a") },
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Key { event: event("a") },
+            },
             Duration::from_secs(5),
         );
         assert_eq!(resp.result.unwrap()["outcome"], "handled");
         let resp = host.request(
-            HostCall::UiInput { event: event("x") },
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Key { event: event("x") },
+            },
             Duration::from_secs(5),
         );
         assert_eq!(resp.result.unwrap()["outcome"], "ignored");
         let resp = host.request(
-            HostCall::UiInput { event: event("c") },
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Key { event: event("c") },
+            },
             Duration::from_secs(5),
         );
         assert_eq!(resp.result.unwrap()["outcome"], "close");
@@ -2812,7 +2772,9 @@ mod tests {
         let resp = bare.init(descriptor(), json!({"script": "1"}), Duration::from_secs(5));
         assert!(resp.error.is_none(), "{resp:?}");
         let resp = bare.request(
-            HostCall::UiInput { event: event("a") },
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Key { event: event("a") },
+            },
             Duration::from_secs(5),
         );
         assert_eq!(resp.result.unwrap()["outcome"], "ignored");
@@ -2916,7 +2878,7 @@ mod tests {
         let id = surface["id"].as_u64().expect("surface id");
 
         let resp = host.request(
-            HostCall::RenderSurface {
+            HostCall::SurfaceViewport {
                 surface_id: id,
                 width: 30,
                 height: 6,
@@ -2973,7 +2935,7 @@ mod tests {
         let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
         // First render parses the input node and initializes its state.
         let resp = host.request(
-            HostCall::RenderSurface {
+            HostCall::SurfaceViewport {
                 surface_id: id,
                 width: 20,
                 height: 4,
@@ -2985,14 +2947,16 @@ mod tests {
         assert_eq!(resp.result.unwrap()["node"]["key"], "inp");
 
         let resp = host.request(
-            HostCall::UiInput {
-                event: helix_protocol::UiInputEvent {
-                    surface_id: id,
-                    target: Some("inp".into()),
-                    key: "a".into(),
-                    shift: false,
-                    ctrl: false,
-                    alt: false,
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Key {
+                    event: helix_protocol::UiInputEvent {
+                        surface_id: id,
+                        target: Some("inp".into()),
+                        key: "a".into(),
+                        shift: false,
+                        ctrl: false,
+                        alt: false,
+                    },
                 },
             },
             Duration::from_secs(5),
@@ -3003,10 +2967,12 @@ mod tests {
         assert_eq!(result["messages"], json!(["CH:a"]));
 
         let resp = host.request(
-            HostCall::UiPaste {
-                surface_id: id,
-                target: "inp".into(),
-                text: "bc".into(),
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Paste {
+                    surface_id: id,
+                    target: "inp".into(),
+                    text: "bc".into(),
+                },
             },
             Duration::from_secs(5),
         );
@@ -3016,7 +2982,7 @@ mod tests {
         assert_eq!(result["messages"], json!(["CH:abc"]));
 
         let resp = host.request(
-            HostCall::RenderSurface {
+            HostCall::SurfaceViewport {
                 surface_id: id,
                 width: 20,
                 height: 4,
@@ -3067,8 +3033,10 @@ mod tests {
             alt: false,
         };
         let resp = host.request(
-            HostCall::UiInput {
-                event: ui_input("z"),
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Key {
+                    event: ui_input("z"),
+                },
             },
             Duration::from_secs(5),
         );
@@ -3076,8 +3044,10 @@ mod tests {
         assert_eq!(result["outcome"], "handled");
         assert_eq!(result["messages"], json!(["PK:z"]));
         let resp = host.request(
-            HostCall::UiInput {
-                event: ui_input("a"),
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Key {
+                    event: ui_input("a"),
+                },
             },
             Duration::from_secs(5),
         );
@@ -3106,14 +3076,16 @@ mod tests {
         let result = resp.result.unwrap();
         let id = result["surfaces"][0]["id"].as_u64().expect("panel id");
         let resp = bare.request(
-            HostCall::UiInput {
-                event: helix_protocol::UiInputEvent {
-                    surface_id: id,
-                    target: None,
-                    key: "a".into(),
-                    shift: false,
-                    ctrl: false,
-                    alt: false,
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Key {
+                    event: helix_protocol::UiInputEvent {
+                        surface_id: id,
+                        target: None,
+                        key: "a".into(),
+                        shift: false,
+                        ctrl: false,
+                        alt: false,
+                    },
                 },
             },
             Duration::from_secs(5),
@@ -3150,7 +3122,7 @@ mod tests {
         let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
         // First render registers node handlers.
         let resp = host.request(
-            HostCall::RenderSurface {
+            HostCall::SurfaceViewport {
                 surface_id: id,
                 width: 20,
                 height: 4,
@@ -3160,14 +3132,16 @@ mod tests {
         );
         assert!(resp.error.is_none(), "{resp:?}");
         let resp = host.request(
-            HostCall::UiInput {
-                event: helix_protocol::UiInputEvent {
-                    surface_id: id,
-                    target: Some("btn".into()),
-                    key: "Click".into(),
-                    shift: false,
-                    ctrl: false,
-                    alt: false,
+            HostCall::SurfaceInput {
+                event: SurfaceInputEvent::Key {
+                    event: helix_protocol::UiInputEvent {
+                        surface_id: id,
+                        target: Some("btn".into()),
+                        key: "Click".into(),
+                        shift: false,
+                        ctrl: false,
+                        alt: false,
+                    },
                 },
             },
             Duration::from_secs(5),
@@ -3765,7 +3739,7 @@ mod tests {
             assert_eq!(result["messages"], json!(["KEY:x"]), "{runtime:?}");
 
             let resp = host.request(
-                HostCall::RenderSurface {
+                HostCall::SurfaceViewport {
                     surface_id: id,
                     width: 20,
                     height: 3,
@@ -3885,7 +3859,7 @@ mod tests {
                 .expect("open result");
             let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
             let resp = host.request(
-                HostCall::RenderSurface {
+                HostCall::SurfaceViewport {
                     surface_id: id,
                     width: 20,
                     height: 3,
@@ -3979,7 +3953,7 @@ mod tests {
                 .expect("ask result");
             let id = result["surfaces"][0]["id"].as_u64().expect("prompt id");
             let resp = host.request(
-                HostCall::RenderSurface {
+                HostCall::SurfaceViewport {
                     surface_id: id,
                     width: 60,
                     height: 3,
@@ -4240,7 +4214,7 @@ mod tests {
             for surface in surfaces {
                 let id = surface["id"].as_u64().expect("surface id");
                 let resp = host.request(
-                    HostCall::RenderSurface {
+                    HostCall::SurfaceViewport {
                         surface_id: id,
                         width: 20,
                         height: 3,
@@ -4287,7 +4261,7 @@ mod tests {
                 .expect("draw result");
             let id = result["surfaces"][0]["id"].as_u64().expect("surface id");
             let resp = host.request(
-                HostCall::RenderSurface {
+                HostCall::SurfaceViewport {
                     surface_id: id,
                     width: 20,
                     height: 3,
@@ -4389,7 +4363,7 @@ mod tests {
             }
             let surface_id = surfaces[0]["id"].as_u64().expect("surface id");
             let resp = host.request(
-                HostCall::RenderSurface {
+                HostCall::SurfaceViewport {
                     surface_id,
                     width: 48,
                     height: 12,

@@ -371,16 +371,6 @@ pub enum HostCall {
         #[serde(default)]
         focus: Option<String>,
     },
-    /// v1 迁移诊断：由 `surface_input` 取代，行 7 删除。
-    UiInput {
-        event: UiInputEvent,
-    },
-    /// v1 迁移诊断：由 `surface_input` 取代，行 7 删除。
-    UiPaste {
-        surface_id: u64,
-        target: String,
-        text: String,
-    },
     Statusline {
         context: Value,
     },
@@ -428,14 +418,6 @@ pub enum HostCall {
     /// Forward one background server-manager task event into the worker.
     ServerTaskEvent {
         event: ui::HelixServerTaskEvent,
-    },
-    /// v1 迁移诊断：宿主不再每帧回调 render（改为插件 `surface.update`），行 7 删除。
-    RenderSurface {
-        surface_id: u64,
-        width: u16,
-        height: u16,
-        #[serde(default)]
-        focus: Option<String>,
     },
     Deactivate {
         #[serde(default = "default_deactivate_timeout_ms")]
@@ -680,21 +662,6 @@ mod tests {
                 name: "doc-change".into(),
                 payload: serde_json::json!({"id": 7}),
             },
-            HostCall::UiInput {
-                event: UiInputEvent {
-                    surface_id: 3,
-                    target: Some("btn".into()),
-                    key: "Enter".into(),
-                    shift: false,
-                    ctrl: false,
-                    alt: false,
-                },
-            },
-            HostCall::UiPaste {
-                surface_id: 12,
-                target: "inp".into(),
-                text: "pasted".into(),
-            },
             HostCall::Statusline {
                 context: serde_json::json!({"mode": "normal", "path": "src/main.rs"}),
             },
@@ -754,7 +721,7 @@ mod tests {
                     total: None,
                 },
             },
-            HostCall::RenderSurface {
+            HostCall::SurfaceViewport {
                 surface_id: 12,
                 width: 80,
                 height: 24,

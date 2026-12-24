@@ -1437,41 +1437,6 @@ impl ProtocolPluginRuntime {
         }
     }
 
-    /// Evaluate a worker popup/panel render callback and return its keyed tree.
-    pub fn render_surface(
-        &mut self,
-        surface_id: u64,
-        width: u16,
-        height: u16,
-        focus: Option<String>,
-        timeout: Duration,
-    ) -> Result<Option<UiNode>, RpcError> {
-        let response = self.worker.request(
-            helix_protocol::HostCall::RenderSurface {
-                surface_id,
-                width,
-                height,
-                focus,
-            },
-            timeout,
-        );
-        if let Some(error) = response.error {
-            return Err(error);
-        }
-        let result = response.result.unwrap_or(Value::Null);
-        let Some(node) = result.get("node").filter(|node| !node.is_null()) else {
-            return Ok(None);
-        };
-        serde_json::from_value(node.clone())
-            .map(Some)
-            .map_err(|error| {
-                RpcError::new(
-                    ErrorCode::Internal,
-                    format!("invalid surface node: {error}"),
-                )
-            })
-    }
-
     fn clear_hook_caches(&mut self) {
         self.statusline_cache = None;
         self.prompt_render_cache = None;
@@ -2078,7 +2043,7 @@ impl ProtocolPluginRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use helix_protocol::{PermissionSet, RuntimeKind, UiNode, UiNodeKind};
+    use helix_protocol::{PermissionSet, RuntimeKind};
 
     fn descriptor(name: &str) -> PluginDescriptor {
         PluginDescriptor {
