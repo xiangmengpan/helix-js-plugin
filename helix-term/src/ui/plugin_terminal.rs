@@ -831,7 +831,6 @@ pub struct PluginTerminal {
     /// 会话级渲染尺寸缓存 id（见 `TerminalSizeCache`）；组件不保存尺寸状态。
     size_cache_id: u64,
     /// 标题条脏格 diff 渲染器(JS 视图层内容只重绘变化格)
-    diff: crate::ui::comp_layout::DiffRenderer,
     /// 创建该终端的插件属主（用于隐藏内容描述符关联 provider）。
     owner: Option<String>,
     /// 启动命令文本（选择器展示用）。
@@ -847,14 +846,6 @@ pub struct PluginTerminal {
 }
 
 impl PluginTerminal {
-    fn grid_area(area: Rect, has_view: bool) -> Rect {
-        if has_view {
-            area.clip_top(1)
-        } else {
-            area
-        }
-    }
-
     pub fn new(view_id: u64, pty_id: u64, size: u16) -> Self {
         let id: &'static str = Box::leak(format!("plugin-terminal-{view_id}").into_boxed_str());
         let cols = size.max(1);
@@ -867,7 +858,6 @@ impl PluginTerminal {
             engine_cache,
             engine_id,
             size_cache_id: 0,
-            diff: Default::default(),
             owner: None,
             cmd: String::new(),
             cwd: None,
@@ -1100,9 +1090,7 @@ impl PluginTerminal {
     }
 
     /// 清空脏格 diff 状态(测试向不同 surface 渲染时需要重置)
-    pub(crate) fn reset_render_state(&mut self) {
-        self.diff = Default::default();
-    }
+    pub(crate) fn reset_render_state(&mut self) {}
 
     /// 把一块 PTY 输出喂进网格（TermFeed 请求路由到此处）
     /// ⚠️ 本函数里会发 `term-title`;调用方是 `job::dispatch_blocking` 的 Send 闭包
@@ -1570,7 +1558,6 @@ impl Drop for PluginTerminal {
         if let Some(st) = self.host_state.as_deref() {
             let _ = helix_js::term_kill_with(st, self.pty_id);
             helix_js::unregister_component_state(st, self.view_id);
-            helix_js::unregister_component_render_with(st, self.view_id);
         }
         self.engine_cache.remove(self.engine_id);
     }
@@ -1627,11 +1614,7 @@ impl Component for PluginTerminal {
         if let Event::Mouse(mouse) = event {
             self.engine_state_mut(|state| state.pending_keys.clear());
             let st = self.host_state.clone().or_else(|| cx.session_state());
-            let has_view = st
-                .as_deref()
-                .is_some_and(|st| helix_js::has_component_render_in(st, self.view_id));
-            let grid_area = Self::grid_area(area, has_view);
-            return self.on_mouse(mouse, grid_area, st.as_deref());
+            return self.on_mouse(mouse, area, st.as_deref());
         }
         self.handle_event(event, cx)
     }
@@ -1678,18 +1661,7 @@ impl Component for PluginTerminal {
         if let Some(st) = host_state.as_deref() {
             helix_js::register_component_state(st, self.view_id, move |_| snap.clone());
         }
-        // 标题条：JS 视图回调优先(顶部 1 行,网格下移);无回调 → 无标题条(现状)
-        let has_view = host_state
-            .as_deref()
-            .is_some_and(|st| helix_js::has_component_render_in(st, self.view_id));
-        if has_view {
-            if let Ok(content) = cx.js_render_component(self.view_id, area.width, 1, None) {
-                let lines = crate::ui::comp_layout::layout(&content, (area.width, 1));
-                self.diff
-                    .render(&lines, area.with_height(1), surface, &cx.editor.theme);
-            }
-        }
-        let grid_area = Self::grid_area(area, has_view);
+        let grid_area = area;
         let rows = grid_area.height.max(1);
         let cols = grid_area.width.max(1);
         if self.size_cache_id == 0 {

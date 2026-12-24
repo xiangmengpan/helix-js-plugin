@@ -812,15 +812,15 @@ pub struct PluginKey {
     pub alt: bool,
 }
 
-/// popup_key 的返回：关闭弹窗 / 已消费按键 / 穿透给编辑器
+/// surface_key_dispatch 的返回：关闭弹窗 / 已消费按键 / 穿透给编辑器
 #[derive(Debug, PartialEq, Eq)]
-pub enum PopupKeyResult {
+pub enum SurfaceKeyOutcome {
     Close,
     Handled,
     Ignored,
 }
 
-/// 弹窗回调注册表项（JsValue 是 Clone 的，popup_key 需要克隆出来调）
+/// 弹窗回调注册表项（JsValue 是 Clone 的，surface_key_dispatch 需要克隆出来调）
 #[derive(Clone)]
 pub(crate) struct PopupCallbacks {
     pub(crate) render: JsValue,
@@ -831,15 +831,6 @@ pub(crate) struct PopupCallbacks {
     /// **核心弹窗**（`helix.dialog.prompt/confirm`）：有它就**不走 JS render**，
     /// 渲染树与 Esc/Enter 都由核心处理（见 `dialog` 模块）。
     pub(crate) native: Option<crate::dialog::NativeDialog>,
-    /// 脏渲染协议的**上次内容**:回调返回 null/undefined 表示"无变化"⇒ 复用这份,不再解析。
-    /// 生命周期天然安全:注销(id 移除)、`:plugin-unload`(按 id 摘表)与 reload 的兜底回收都会丢掉它。
-    pub(crate) last: Option<helix_protocol::UiNode>,
-    /// 上次的**输入签名**(只对 `pure` 渲染器有意义):命中则**连 JS 都不调**。
-    pub(crate) last_key: Option<String>,
-    /// 插件声明:渲染**只依赖宿主传入的输入**(focus + ctx{width,height} + 调用前宿主 `set_*`
-    /// 喂进去的快照),不含主题/缓冲区/时间等外部状态 ⇒ 允许按输入签名缓存。见
-    /// `set_component_render` 的第三个参数与 `render_component_cached`。
-    pub(crate) pure: bool,
     /// 表面（popup/panel）最近一次推送式求值的结果；绘制路径只读它，不执行 JS。
     pub(crate) frame: Option<CachedSurfaceFrame>,
     /// 宿主报告的视口/焦点（表面求值的输入）。
@@ -848,8 +839,6 @@ pub(crate) struct PopupCallbacks {
     pub(crate) refreshed_epoch: u64,
     /// 显式标脏（打开、原生对话框状态变化等）。
     pub(crate) dirty: bool,
-    /// 是否为弹窗/面板表面（`set_component_render` 的组件钩子不是表面）。
-    pub(crate) is_surface: bool,
 }
 
 #[derive(Clone, Debug)]

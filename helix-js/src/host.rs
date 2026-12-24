@@ -790,7 +790,7 @@ pub fn park_or_forget(host: Box<JsHost>) {
 /// JS 的**泵入口**(Phase D-2):全部要求 `&mut JsHost`。
 ///
 /// 关键性质:这些方法拿的是**独占借用**。同一个宿主在同一棵 Rust 调用树里
-/// 只需两次就会撞上借用检查器 ⇒ “JS 回调里再调一次 `render_component`”
+/// 只需两次就会撞上借用检查器 ⇒ “JS 回调里再调一次宿主入口”
 /// 不再是一个运行期 panic(借用冲突),而是**编译不过**。
 /// 反例见 `helix-term/src/compositor.rs` 的 `Context::with_js` 文档。
 /// **原生回调路径**：从引擎取回宿主状态。
@@ -938,38 +938,15 @@ impl JsHost {
     /// }
     /// ```
     ///
-    /// 语言上的要点:**归属**的两种写法差别很大 —— “先 `render_component` 拿返回值、
+    /// 语言上的要点:**归属**的两种写法差别很大 —— “先拿返回值、
     /// 再调一次”是合法的(借用已结束),而“在本次入口还在跑的时候再进一次”不合法。
     /// 后者就是重入,而这里用借用检查器挡住了它。
     ///
-    /// 边界(不夸大):两条**旧的自由函数**(`helix_js::render_component` 等)走的是
-    /// 那层隐式宿主解析,重入仍会在运行期报“engine used again while already borrowed”。
-    /// 它们的存在理由是 D-3 那三类“拿不到 `cx`”的调用点;新代码应当走 `host.*` 泵方法。
+    /// 边界(不夸大):自由函数走隐式宿主解析时,重入仍会在运行期报
+    /// “engine used again while already borrowed”;需要宿主态的入口应走 `host.*` 泵方法。
     ///
-    /// 对照:纯**查询**入口(`has_component_render`/`command_names`/`input_has_state`)
+    /// 对照:纯**查询**入口(`command_names`/`input_has_state`)
     /// 不拿宿主也不执行 JS,从回调里调它们合法、也不该被收进来。
-    pub fn render_component(
-        &mut self,
-        id: u64,
-        width: u16,
-        height: u16,
-        focus: Option<&str>,
-    ) -> anyhow::Result<helix_protocol::UiNode> {
-        self.pump(|st| crate::popup::render_component(st, id, width, height, focus))
-    }
-
-    /// 泵入口·带输入签名缓存的组件渲染
-    pub fn render_component_cached(
-        &mut self,
-        id: u64,
-        width: u16,
-        height: u16,
-        focus: Option<&str>,
-        sig: &str,
-    ) -> anyhow::Result<helix_protocol::UiNode> {
-        self.pump(|st| crate::popup::render_component_cached(st, id, width, height, focus, sig))
-    }
-
     /// 泵入口·把按键送给节点回调(`onKey`)
     pub fn dispatch_input_key(
         &mut self,
@@ -1001,13 +978,13 @@ impl JsHost {
     }
 
     /// 泵入口·弹窗/面板节点按键(`onKey` + 节点路由),返回插件决定
-    pub fn popup_key(
+    pub fn dispatch_surface_key_in(
         &mut self,
         id: u64,
         key: &crate::types::PluginKey,
         ctx: &crate::types::CommandContext,
-    ) -> anyhow::Result<crate::types::PopupKeyResult> {
-        self.pump(|st| crate::popup::popup_key(st, id, key, ctx))
+    ) -> anyhow::Result<crate::types::SurfaceKeyOutcome> {
+        self.pump(|st| crate::popup::dispatch_surface_key_in(st, id, key, ctx))
     }
 
     /// 泵入口·组件节点上的鼠标/输入事件;返回 true = 插件消费了该事件
@@ -1459,7 +1436,7 @@ pub(crate) fn try_with_messages<T>(f: impl FnOnce(&mut Vec<String>) -> T) -> Opt
 /// 2. **不执行 JS,拿宿主只为定位队列/快照**:
 ///    * 状态读写:`take_*` / `set_viewport` / `set_picker_state` / `cache_*` /
 ///      `theme_overrides` / `set_layout_change_kind`(已删)/ `reset_theme` …;
-///    * 纯查询:`has_handlers` / `has_component_render` / `input_has_state` /
+///    * 纯查询:`has_handlers` / `input_has_state` /
 ///      `command_names` / `popup_exists` / `panel_has_onkey` …(走 `try_with_host_ref`:
 ///      无宿主 ⇒ **不建**宿主、给默认值);
 ///    * 通道/worker:`server_tasks::push_event` / `watch::push_watch_event` / `drain_*`(跨线程);

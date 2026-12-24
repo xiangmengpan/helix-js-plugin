@@ -294,14 +294,10 @@ pub(crate) fn js_open_surface_popup(
                 on_close,
                 key_scope: key_scope.clone(),
                 native: None,
-                last: None,
-                last_key: None,
-                pure: false,
                 frame: None,
                 viewport: Some((view_w, view_h, None)),
                 refreshed_epoch: 0,
                 dirty: true,
-                is_surface: true,
             },
         )
     });
@@ -360,14 +356,10 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
                 on_close: None,
                 key_scope: None,
                 native: Some(dlg),
-                last: None,
-                last_key: None,
-                pure: false,
                 frame: None,
                 viewport: Some((width, height, None)),
                 refreshed_epoch: 0,
                 dirty: true,
-                is_surface: true,
             },
         )
     });
@@ -389,88 +381,6 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
             native: false,
         }),
     );
-}
-
-/// 注销组件视图回调(组件 Drop 时;纯移除,不触发 onClose)。/// 注销组件视图回调(组件 Drop 时;纯移除,不触发 onClose)。
-/// 旧隐式入口（测试用）。
-#[cfg(test)]
-pub fn unregister_component_render(id: u64) {
-    crate::host::with_host_ref(|h| unregister_component_render_with(h.state(), id));
-}
-
-/// **显式变体**(L4-③):调用方自带 `&HostState`。
-pub fn unregister_component_render_with(st: &HostState, id: u64) {
-    crate::state::with_popups(st, |p| {
-        p.remove(&id);
-    });
-}
-
-/// 组件视图回调注册:helix.set_component_render(id, fn)。
-/// 不创建弹窗/面板——只把 render 回调挂到共享注册表;
-/// Rust 组件(如终端)渲染时经 render_component 调用,JS 视图层画其外观。
-pub(crate) fn js_set_component_render(
-    _this: &JsValue,
-    args: &[JsValue],
-    ctx: &mut Context,
-) -> boa_engine::JsResult<JsValue> {
-    let id: u64 = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .try_js_into(ctx)
-        .map_err(|_| crate::js_err("set_component_render: id must be a number"))?;
-    let render = match args.get(1) {
-        Some(v) => v,
-        None => &JsValue::undefined(),
-    };
-    if render.as_callable().is_none() {
-        return Err(crate::js_err(
-            "set_component_render: render must be a function",
-        ));
-    }
-    // 第三个可选参数 `{ pure: true }`:插件声明"我的渲染**只依赖宿主传入的输入**"
-    // (focus + ctx{width,height} + 调用前宿主 `set_*` 喂进来、我读到的快照),**不含**主题 /
-    // 缓冲区 / 配置 / 时间等外部状态。只有这样声明过的渲染器,才允许被 `render_component_cached`
-    // 按输入签名命中并**跳过整次 JS 调用**(未声明 ⇒ 逐帧真渲染,行为与今天一致)。
-    let mut pure = false;
-    if let Some(v) = args.get(2) {
-        if !v.is_undefined() && !v.is_null() {
-            let obj = v
-                .as_object()
-                .ok_or_else(|| crate::js_err("set_component_render: opts must be an object"))?;
-            let p = obj.get(JsString::from("pure"), ctx)?;
-            if !p.is_undefined() {
-                pure = p.as_boolean().ok_or_else(|| {
-                    crate::js_err("set_component_render: opts.pure must be a boolean")
-                })?;
-            }
-        }
-    }
-    // 注册期绑定属主:render/onKey/onClose 执行时由 `with_callback_owner` 切回来
-    crate::permissions::bind_callback(
-        crate::host::host_state(ctx),
-        crate::permissions::CbKey::popup(id),
-    );
-    with_popups(crate::host::host_state(ctx), |p| {
-        p.insert(
-            id,
-            PopupCallbacks {
-                render: render.clone(),
-                on_key: None,
-                on_close: None,
-                key_scope: None,
-                native: None,
-                last: None,
-                last_key: None,
-                pure,
-                frame: None,
-                viewport: None,
-                refreshed_epoch: 0,
-                dirty: false,
-                is_surface: false,
-            },
-        )
-    });
-    Ok(JsValue::undefined())
 }
 
 /// open_panel 允许的 side 白名单
@@ -561,14 +471,10 @@ pub(crate) fn js_open_surface_panel(
                 on_close,
                 key_scope: key_scope.clone(),
                 native: None,
-                last: None,
-                last_key: None,
-                pure: false,
                 frame: None,
                 viewport: Some((view_w.max(1), view_h.max(1), None)),
                 refreshed_epoch: 0,
                 dirty: true,
-                is_surface: true,
             },
         )
     });
@@ -1875,96 +1781,9 @@ fn evaluate_surface_node(
     })
 }
 
-/// 组件渲染入口（`set_component_render` 钩子，例如 tabbar/终端标题条）。
-pub fn render_component(
-    st: &HostState,
-    id: u64,
-    width: u16,
-    height: u16,
-    focus: Option<&str>,
-) -> Result<helix_protocol::UiNode> {
-    let previous = crate::state::with_popups(st, |p| p.get(&id).and_then(|cb| cb.last.clone()));
-    let content = evaluate_surface_node(st, id, width, height, focus, previous)
-        .map_err(anyhow::Error::msg)?;
-    crate::state::with_popups(st, |p| {
-        if let Some(cb) = p.get_mut(&id) {
-            cb.last = Some(content.clone());
-        }
-    });
-    Ok(content)
-}
-
-/// 同 [`render_component`],但**允许命中"跳过 JS 调用"的缓存** —— 仅当该 id 注册时声明过
-/// `{ pure: true }`(渲染只依赖宿主传入的输入)。
-///
-/// `signature` 必须覆盖**调用方喂给该渲染器的全部输入**(例如 picker 的状态摘要字符串);
-/// 宿主另把 `width/height/focus` 一起算进键。命中 ⇒ 直接返回上次解析好的 Content,**不调 JS**。
-/// 未声明 `pure` ⇒ 退化为逐帧真渲染(与 `render_component` 完全一致)。
-pub fn render_component_cached(
-    st: &HostState,
-    id: u64,
-    width: u16,
-    height: u16,
-    focus: Option<&str>,
-    signature: &str,
-) -> Result<helix_protocol::UiNode> {
-    let pure = crate::state::with_popups(st, |p| p.get(&id).map(|cb| cb.pure).unwrap_or(false));
-    if !pure {
-        return render_component(st, id, width, height, focus);
-    }
-    // 键 = 尺寸 + focus + 调用方签名;分隔符用 \u{1}(普通 `|` 可能出现在签名里)
-    const SEP: char = '\u{1}';
-    let key = format!(
-        "{width}x{height}{SEP}{}{SEP}{signature}",
-        focus.unwrap_or("")
-    );
-    let hit = crate::state::with_popups(st, |p| {
-        p.get(&id).and_then(|cb| match (&cb.last_key, &cb.last) {
-            (Some(k), Some(c)) if k == &key => Some(c.clone()),
-            _ => None,
-        })
-    });
-    if let Some(content) = hit {
-        return Ok(content);
-    }
-    let content = render_component(st, id, width, height, focus)?;
-    crate::state::with_popups(st, |p| {
-        if let Some(cb) = p.get_mut(&id) {
-            cb.last_key = Some(key);
-            cb.last = Some(content.clone());
-        }
-    });
-    Ok(content)
-}
-
-/// 该 id 是否注册了渲染回调(**只查注册表,不调 JS**)。
-pub fn has_component_render_in(st: &HostState, id: u64) -> bool {
-    crate::state::with_popups(st, |p| {
-        p.get(&id)
-            .map(|cb| cb.render.as_callable().is_some())
-            .unwrap_or(false)
-    })
-}
-
-/// 旧隐式入口（测试用）。
-#[cfg(test)]
-pub fn has_component_render(id: u64) -> bool {
-    crate::state::try_with_popups(|p| {
-        p.get(&id)
-            .map(|cb| cb.render.as_callable().is_some())
-            .unwrap_or(false)
-    })
-    .unwrap_or(false)
-}
-
 /// 当前仍然打开的 popup/panel 表面 id（升序）；组件钩子不计入。
 pub fn popup_ids_in(st: &HostState) -> Vec<u64> {
-    let mut ids = crate::state::with_popups(st, |p| {
-        p.iter()
-            .filter(|(_, cb)| cb.is_surface)
-            .map(|(id, _)| *id)
-            .collect::<Vec<_>>()
-    });
+    let mut ids = crate::state::with_popups(st, |p| p.keys().copied().collect::<Vec<_>>());
     ids.sort_unstable();
     ids
 }
@@ -2116,7 +1935,7 @@ pub fn refresh_surface_frames_in(st: &HostState) -> bool {
     let mut any = false;
     for id in ids {
         let Some((width, height, focus, stale)) = crate::state::with_popups(st, |p| {
-            p.get(&id).filter(|cb| cb.is_surface).map(|cb| {
+            p.get(&id).map(|cb| {
                 let (width, height, focus) = cb.viewport.clone().unwrap_or_else(|| {
                     let (vw, vh) = crate::viewport_snapshot_in(st);
                     (vw.max(1), vh.max(1), None)
@@ -2143,9 +1962,7 @@ pub fn refresh_surface_frames_in(st: &HostState) -> bool {
     let final_epoch = st.js_epoch.get();
     crate::state::with_popups(st, |p| {
         for cb in p.values_mut() {
-            if cb.is_surface {
-                cb.refreshed_epoch = final_epoch;
-            }
+            cb.refreshed_epoch = final_epoch;
         }
     });
     any
@@ -2536,12 +2353,12 @@ fn parse_children(
 
 /// 调 JS onKey 回调（第二个参数是可编辑的 doc 快照）。
 /// 未注册 onKey 或缺省时：Esc→Close，其他→Ignore。
-pub fn popup_key(
+pub fn dispatch_surface_key_in(
     st: &HostState,
     id: u64,
     key: &PluginKey,
     ctx: &CommandContext,
-) -> Result<PopupKeyResult> {
+) -> Result<SurfaceKeyOutcome> {
     crate::host::invalidate_render_hook_caches(st);
     crate::state::with_engine_in(st, |engine| {
         let callbacks = crate::state::with_popups(st, |p| p.get(&id).cloned())
@@ -2563,7 +2380,7 @@ pub fn popup_key(
                 // 如果 onKey 没有明确处理，下面再按 passthrough 语义交回编辑器。
                 let is_space = key.name == " " || key.name.eq_ignore_ascii_case("space");
                 if !is_space {
-                    return Ok(PopupKeyResult::Ignored);
+                    return Ok(SurfaceKeyOutcome::Ignored);
                 }
                 passthrough = true;
             }
@@ -2574,9 +2391,9 @@ pub fn popup_key(
             .unwrap_or(false);
         let Some(on_key) = callbacks.on_key else {
             return Ok(if key.name == "Esc" {
-                PopupKeyResult::Close
+                SurfaceKeyOutcome::Close
             } else {
-                PopupKeyResult::Ignored
+                SurfaceKeyOutcome::Ignored
             });
         };
         let func = on_key
@@ -2603,30 +2420,30 @@ pub fn popup_key(
         .map_err(|e| anyhow!("popup {id} onKey failed: {e}"))?;
         let s: Option<String> = value.try_js_into(engine).ok();
         Ok(match s.as_deref() {
-            Some("close") => PopupKeyResult::Close,
-            Some("handled") => PopupKeyResult::Handled,
-            Some("ignore") => PopupKeyResult::Ignored,
+            Some("close") => SurfaceKeyOutcome::Close,
+            Some("handled") => SurfaceKeyOutcome::Handled,
+            Some("ignore") => SurfaceKeyOutcome::Ignored,
             // 未识别返回值：默认"消费"（安全默认）；声明了 `swallow: "unmapped"` 的
             // 作用域则交回编辑器（面板非模态时这才是对的语义）
-            _ if gives_back || passthrough => PopupKeyResult::Ignored,
-            _ => PopupKeyResult::Handled,
+            _ if gives_back || passthrough => SurfaceKeyOutcome::Ignored,
+            _ => SurfaceKeyOutcome::Handled,
         })
     })
 }
 
 /// 该弹窗/面板绑定的**键位作用域**（B 阶段：状态栏徽标 `FILETREE` 与 Esc 兜底用）。
-pub fn popup_key_scope_in(st: &crate::host::HostState, id: u64) -> Option<String> {
+pub fn surface_key_scope_in(st: &crate::host::HostState, id: u64) -> Option<String> {
     crate::state::with_popups(st, |p| p.get(&id).and_then(|cb| cb.key_scope.clone()))
 }
 
 /// 同上，走"当前宿主"解析（测试用；无宿主 ⇒ `None`，不为了回答问题而建宿主）。
 #[cfg(test)]
-pub fn popup_key_scope(id: u64) -> Option<String> {
-    crate::host::try_with_host_ref(|h| popup_key_scope_in(h.state(), id)).flatten()
+pub fn surface_key_scope(id: u64) -> Option<String> {
+    crate::host::try_with_host_ref(|h| surface_key_scope_in(h.state(), id)).flatten()
 }
 
-/// 面板是否注册了 onKey 回调。helix-term 侧据此决定是否把按键交给 popup_key：
-/// 无 onKey 的面板缺省全 Ignore（事件穿透），不调 popup_key（其缺省 Esc→Close 语义不适用于面板）。
+/// 面板是否注册了 onKey 回调。helix-term 侧据此决定是否把按键交给 surface_key_dispatch：
+/// 无 onKey 的面板缺省全 Ignore（事件穿透），不调 surface_key_dispatch（其缺省 Esc→Close 语义不适用于面板）。
 /// 旧隐式入口（测试用）。
 #[cfg(test)]
 pub fn panel_has_onkey(id: u64) -> bool {

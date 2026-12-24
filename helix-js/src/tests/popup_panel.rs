@@ -157,7 +157,7 @@ fn panel_onkey() {
         unreachable!("expected OpenPanel")
     };
     assert!(take_messages()[0].starts_with("pid:"));
-    // popup_key 走同一注册表：Esc → close，其他 → handled
+    // surface_key_dispatch 走同一注册表：Esc → close，其他 → handled
     let ctx = CommandContext {
         docs: vec![],
         path: None,
@@ -173,14 +173,14 @@ fn panel_onkey() {
     };
     crate::host::with_state_or_init(|st| {
         assert_eq!(
-            popup_key(st, id, &esc, &ctx).unwrap(),
-            PopupKeyResult::Close
+            dispatch_surface_key_in(st, id, &esc, &ctx).unwrap(),
+            SurfaceKeyOutcome::Close
         )
     });
     assert_eq!(take_messages(), vec!["panel-key:Esc"]);
     // panel_has_onkey：有 onKey → true（简报测试的补充断言）
     assert!(panel_has_onkey(id));
-    // 无 onKey 的面板：false（helix-term 侧据此全 Ignore 穿透，不调 popup_key）
+    // 无 onKey 的面板：false（helix-term 侧据此全 Ignore 穿透，不调 surface_key_dispatch）
     load_script(
         r#"__helix_open_surface("panel", { side: "left", size: 10, render: () => ["x"] });"#,
     )
@@ -297,8 +297,8 @@ fn popup_lifecycle() {
     };
     crate::host::with_state_or_init(|st| {
         assert_eq!(
-            popup_key(st, id, &key, &ctx).unwrap(),
-            PopupKeyResult::Handled
+            dispatch_surface_key_in(st, id, &key, &ctx).unwrap(),
+            SurfaceKeyOutcome::Handled
         )
     });
     let key = PluginKey {
@@ -309,8 +309,8 @@ fn popup_lifecycle() {
     };
     crate::host::with_state_or_init(|st| {
         assert_eq!(
-            popup_key(st, id, &key, &ctx).unwrap(),
-            PopupKeyResult::Close
+            dispatch_surface_key_in(st, id, &key, &ctx).unwrap(),
+            SurfaceKeyOutcome::Close
         )
     });
 
@@ -348,8 +348,8 @@ fn popup_default_keys_and_validation() {
     };
     crate::host::with_state_or_init(|st| {
         assert_eq!(
-            popup_key(st, id, &key, &ctx).unwrap(),
-            PopupKeyResult::Ignored
+            dispatch_surface_key_in(st, id, &key, &ctx).unwrap(),
+            SurfaceKeyOutcome::Ignored
         )
     });
     let key = PluginKey {
@@ -360,8 +360,8 @@ fn popup_default_keys_and_validation() {
     };
     crate::host::with_state_or_init(|st| {
         assert_eq!(
-            popup_key(st, id, &key, &ctx).unwrap(),
-            PopupKeyResult::Close
+            dispatch_surface_key_in(st, id, &key, &ctx).unwrap(),
+            SurfaceKeyOutcome::Close
         )
     });
     close_popup(id).unwrap();
@@ -542,8 +542,8 @@ fn popup_onkey_edits_doc() {
     };
     crate::host::with_state_or_init(|st| {
         assert_eq!(
-            popup_key(st, id, &key, &ctx).unwrap(),
-            PopupKeyResult::Close
+            dispatch_surface_key_in(st, id, &key, &ctx).unwrap(),
+            SurfaceKeyOutcome::Close
         )
     });
     assert_eq!(
@@ -1091,57 +1091,6 @@ fn el_new_opts_parse() {
     close_popup(id).unwrap();
 }
 
-/// ③ 每帧代价(手动基准,不进 CI):
-/// `cargo test -p helix-js --lib bench_picker_frame -- --ignored --nocapture`
-#[test]
-#[ignore]
-fn bench_picker_frame() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init();
-    // 模拟 picker 插件的**真实**渲染器:30 行 × 3 列 + 每行样式读取 + 选中标记
-    load_script(
-        r#"
-helix.set_component_render(0, function (_focus, ctx) {
-  var rows = [];
-  for (var i = 0; i < 30; i++) rows.push("src/file_" + i + ".rs\t12:3\tfn item_" + i);
-  var w = (ctx && ctx.width) ? ctx.width : 80;
-  var cur = 12;
-  var out = [{ type: "text", text: "JS-DRAWN  q=abc" }];
-  for (var i = 0; i < rows.length; i++) {
-var cells = rows[i].split("\t");
-var mark = (i === cur) ? "\u25b8 " : "  ";
-var line = { type: "text", text: mark + cells.join("   ") };
-if (i === cur) { var st = null; try { st = helix.get_style("ui.text.focus"); } catch (e) {} if (st) line.style = st; }
-out.push(line);
-  }
-  return out;
-});
-"#,
-    )
-    .unwrap();
-    let (w, h) = (80u16, 30u16);
-    for _ in 0..30 {
-        let _ = crate::host::with_state_or_init(|st| render_component(st, 0, w, h, None));
-    }
-    const N: u32 = 300;
-    let t0 = std::time::Instant::now();
-    for _ in 0..N {
-        let c = crate::host::with_state_or_init(|st| render_component(st, 0, w, h, None)).unwrap();
-        std::hint::black_box(&c);
-    }
-    let el = t0.elapsed();
-    let us = el.as_micros() as f64 / N as f64;
-    println!(
-        "\n③ 每帧 **JS 渲染** 代价: {us:.1} µs/frame ({N} 次, 总 {el:?})\n   载荷: 30 行 × 3 列 + 每行样式读取 + 选中标记\n   ⇒ 60fps 预算 16667 µs ⇒ 占比 {:.3}%\n   ⇒ 裁决: **高于\"免费\"**(约 3 ms/帧/个可见 picker)⇒ 保持`按实例注册`为默认策略,\n             `默认渲染器(id=0)`仅在**明确需要**时启用 ✓(数字见 docs/plugin-layout.md)\n",
-        us / 16667.0 * 100.0
-    );
-    // 只做"灾难级回归"的哨兵(实测约 3.3 ms;> 20 ms 才算异常)⇒ 避免把基准变成红灯测试 ✓
-    assert!(
-        us < 20000.0,
-        "每帧 JS 渲染异常慢(> 20ms),疑似灾难级回归: {us} µs"
-    );
-}
-
 /// S1–S3:插件源的可选 `onKey` —— 校验 + 钩子契约
 /// 验收:A1(无 onKey ⇒ 行为不变 ✓)/ A2(认领 ⇒ 消费 ✓)/ A3(不认领 ⇒ 不消费 ✓)
 ///       A4' 事实只读暴露 ✓ / A6(抛错 ⇒ 未处理,不上抛不崩 ✓)/ A8(无源 ⇒ 回退 ✓)
@@ -1227,67 +1176,9 @@ fn picker_on_key_hook_contract() {
     );
 }
 
-/// 组件视图回调:set_component_render(id, fn) → render_component 读取
-#[test]
-fn component_render_registration() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init();
-    // 非法参数
-    assert!(load_script(r#"helix.set_component_render("x", () => []);"#).is_err());
-    assert!(load_script(r#"helix.set_component_render(3, 42);"#).is_err());
-    // 注册后 render_component 可读
-    load_script(r#"helix.set_component_render(3, () => [{ type: "text", text: "hi-view" }]);"#)
-        .unwrap();
-    let content =
-        crate::host::with_state_or_init(|st| render_component(st, 3, 10, 1, None)).unwrap();
-    // 数组返回 → Lines;组件树对象 → Tree;两种都支持(与 popup render 同语义)
-    let mut joined = String::new();
-    for child in &content.children {
-        joined.push_str(&node_text_content(child));
-    }
-    if joined.is_empty() {
-        joined = node_text_content(&content);
-    }
-    assert_eq!(joined, "hi-view", "set_component_render 回调内容可读");
-    // 未注册 → Err
-    assert!(crate::host::with_state_or_init(|st| render_component(st, 999, 10, 1, None)).is_err());
-}
-
-/// `has_component_render` 是给"每帧问一句有没有渲染器"用的 ⇒ 它**不得调用 JS 回调**
-/// (旧做法 `crate::host::with_state_or_init(|st| render_component(st, id,1,1,None)).is_ok()` 会真的渲染一次)。这里用副作用计数器钉死。
-#[test]
-fn has_component_render_probes_without_calling_js() {
-    let _g = crate::tests::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    crate::init();
-    load_script(
-        r#"globalThis.__probe_calls = 0;
-           helix.set_component_render(77, () => { globalThis.__probe_calls++; return ["x"]; });"#,
-    )
-    .unwrap();
-
-    assert!(crate::has_component_render(77), "已注册应报存在");
-    assert!(!crate::has_component_render(78), "未注册应报不存在");
-
-    let calls = crate::host::with_engine(|e| {
-        e.eval(boa_engine::Source::from_bytes("globalThis.__probe_calls"))
-            .unwrap()
-            .to_number(e)
-            .unwrap()
-    });
-    assert_eq!(
-        calls, 0.0,
-        "存在性查询不得触发渲染回调(调用了几次: {calls})"
-    );
-
-    crate::unregister_component_render(77);
-    assert!(!crate::has_component_render(77), "注销后应报不存在");
-}
-
 /// 查询类入口**不得**创建宿主:`crate::init()` 在没有宿主的线程上会
 /// `install_default(JsHost::new())` —— 一个布尔查询就能把整个 boa 引擎建起来,
-/// 而它们全在每帧路径上(`has_handlers`/`has_component_render`/`popup_exists`…)。
+/// 而它们全在每帧路径上(`has_handlers`/`popup_exists`…)。
 ///
 /// 手法:另起一条**没有宿主**的线程调用它们,断言返回空答案**且**宿主仍不存在。
 #[test]
@@ -1297,7 +1188,6 @@ fn queries_do_not_create_a_host() {
         assert!(!crate::host::engine_exists(), "新线程本不该有宿主");
 
         assert!(!crate::has_handlers("startup"), "无宿主 ⇒ 无处理器");
-        assert!(!crate::has_component_render(1), "无宿主 ⇒ 无渲染器");
         assert!(!crate::popup_exists(1), "无宿主 ⇒ 无弹窗");
         assert!(
             !crate::picker::picker_has_on_key("no-such-source"),
@@ -1317,116 +1207,6 @@ fn queries_do_not_create_a_host() {
     })
     .join()
     .expect("查询不得 panic");
-}
-
-/// `{pure:true}` 的渲染器按**输入签名**命中缓存 ⇒ 命中时**连 JS 都不调**;
-/// 未声明 `pure` 的渲染器逐帧照常调用(与今天一致,不会因缓存而陈旧)。
-#[test]
-fn pure_component_render_skips_js_when_inputs_unchanged() {
-    let _g = crate::tests::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    crate::init();
-    load_script(
-        r#"globalThis.__pure_calls = 0;
-           globalThis.__impure_calls = 0;
-           helix.set_component_render(93, () => { globalThis.__pure_calls++; return ["p"]; }, { pure: true });
-           helix.set_component_render(94, () => { globalThis.__impure_calls++; return ["i"]; });"#,
-    )
-    .unwrap();
-    let count = |expr: &str| {
-        crate::host::with_engine(|e| {
-            e.eval(boa_engine::Source::from_bytes(expr))
-                .unwrap()
-                .to_number(e)
-                .unwrap()
-        })
-    };
-
-    let _ =
-        crate::host::with_state_or_init(|st| render_component_cached(st, 93, 10, 3, None, "sig-A"))
-            .unwrap();
-    let _ =
-        crate::host::with_state_or_init(|st| render_component_cached(st, 93, 10, 3, None, "sig-A"))
-            .unwrap();
-    assert_eq!(
-        count("globalThis.__pure_calls"),
-        1.0,
-        "同一签名第二次应命中缓存(不调 JS)"
-    );
-
-    let _ =
-        crate::host::with_state_or_init(|st| render_component_cached(st, 93, 10, 3, None, "sig-B"))
-            .unwrap();
-    assert_eq!(count("globalThis.__pure_calls"), 2.0, "签名变化应重新渲染");
-
-    let _ =
-        crate::host::with_state_or_init(|st| render_component_cached(st, 93, 11, 3, None, "sig-B"))
-            .unwrap();
-    assert_eq!(
-        count("globalThis.__pure_calls"),
-        3.0,
-        "尺寸变化也是输入变化"
-    );
-
-    let _ =
-        crate::host::with_state_or_init(|st| render_component_cached(st, 94, 10, 3, None, "sig-A"))
-            .unwrap();
-    let _ =
-        crate::host::with_state_or_init(|st| render_component_cached(st, 94, 10, 3, None, "sig-A"))
-            .unwrap();
-    assert_eq!(
-        count("globalThis.__impure_calls"),
-        2.0,
-        "未声明 pure 时不得缓存(逐帧真渲染)"
-    );
-}
-
-/// 脏渲染协议:回调返回 `null`/`undefined` = "无变化" ⇒ 复用上次内容(**不再解析**);
-/// 但**首次**就返回 null ⇒ 明确报错(而不是静默空内容)。是否脏由插件决定 ⇒ 无陈旧风险。
-#[test]
-fn component_render_supports_dirty_null_reuse() {
-    let _g = crate::tests::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    crate::init();
-    load_script(
-        r#"globalThis.__dirty_calls = 0;
-           helix.set_component_render(88, () => {
-             globalThis.__dirty_calls++;
-             return globalThis.__dirty_calls === 1 ? ["first"] : null;
-           });"#,
-    )
-    .unwrap();
-
-    let first = crate::host::with_state_or_init(|st| render_component(st, 88, 10, 3, None))
-        .expect("首帧应有内容");
-    let second = crate::host::with_state_or_init(|st| render_component(st, 88, 10, 3, None))
-        .expect("null 应复用上次内容");
-    assert_eq!(first, second, "null 之后应拿到**同一份**内容");
-
-    let calls = crate::host::with_engine(|e| {
-        e.eval(boa_engine::Source::from_bytes("globalThis.__dirty_calls"))
-            .unwrap()
-            .to_number(e)
-            .unwrap()
-    });
-    assert_eq!(calls, 2.0, "两次渲染都应真的调用回调(脏不脏由插件决定)");
-
-    // `undefined`(忘了 return)仍是**错误** —— 不能退化成静默陈旧
-    load_script(r#"helix.set_component_render(90, () => {});"#).unwrap();
-    assert!(
-        crate::host::with_state_or_init(|st| render_component(st, 90, 10, 3, None)).is_err(),
-        "undefined 应仍按原样报错(不是'无变化')"
-    );
-
-    load_script(r#"helix.set_component_render(89, () => null);"#).unwrap();
-    let err = crate::host::with_state_or_init(|st| render_component(st, 89, 10, 3, None))
-        .expect_err("首次返回 null 应报错");
-    assert!(
-        format!("{err}").contains("无变化"),
-        "错误信息应点明脏协议语义: {err}"
-    );
 }
 
 /// 整块 picker 渲染器：注册/调用/清空；状态原样喂给 JS。
@@ -2108,8 +1888,8 @@ fn passthrough_space_reaches_onkey() {
     };
     crate::host::with_state_or_init(|st| {
         assert_eq!(
-            popup_key(st, id, &key, &ctx).unwrap(),
-            PopupKeyResult::Handled,
+            dispatch_surface_key_in(st, id, &key, &ctx).unwrap(),
+            SurfaceKeyOutcome::Handled,
             "passthrough space 必须先给 onKey"
         );
     });

@@ -1246,7 +1246,6 @@ fn reload_all_real_plugins_keeps_commands() {
 helix.load("statusline");
 helix.load("filetree");
 helix.load("which-key");
-helix.load("tabbar");
 helix.map("normal", "space-f", () => helix.picker.run("files"));"#;
     let init_path = d.join("init.js");
     let r = crate::host::with_state_or_init(|st| {

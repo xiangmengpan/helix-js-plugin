@@ -1,5 +1,5 @@
 use crate::compositor::{Component, Compositor, Context, Event, EventResult};
-use helix_js::{PluginKey, PopupKeyResult, StyledLine};
+use helix_js::{PluginKey, StyledLine, SurfaceKeyOutcome};
 use helix_view::graphics::Rect;
 use helix_view::input::KeyEvent;
 use helix_view::keyboard::{KeyCode, KeyModifiers};
@@ -96,7 +96,7 @@ impl PluginPopup {
         self.surface.route_patch_key(key)
     }
 
-    /// 核心弹窗的 Esc/Enter：调回调 → 关层（与 `PopupKeyResult::Close` 同一路径）。
+    /// 核心弹窗的 Esc/Enter：调回调 → 关层（与 `SurfaceKeyOutcome::Close` 同一路径）。
     fn native_dialog_key(
         &mut self,
         key: &helix_js::PluginKey,
@@ -304,11 +304,11 @@ impl Component for PluginPopup {
         }
         // 构建当前文档快照(弹窗是模态层,打开期间文档不变;每次按键重新序列化)
         let ctx = crate::ui::js_surface::JsSurface::command_context(cx);
-        let result = cx.js_popup_key(self.surface.id, &key, &ctx);
-        // 应用编辑/光标/消息(在 popup_key 之后:onKey 入队的编辑在本次按键内同步应用)
+        let result = cx.js_dispatch_surface_key_in(self.surface.id, &key, &ctx);
+        // 应用编辑/光标/消息(在 surface_key_dispatch 之后:onKey 入队的编辑在本次按键内同步应用)
         crate::ui::js_surface::JsSurface::drain_after_onkey(cx, OPTS);
         match result {
-            Ok(PopupKeyResult::Close) => {
+            Ok(SurfaceKeyOutcome::Close) => {
                 let id = self.surface.id;
                 let layer = self.layer;
                 // 先通知 JS(触发 onClose,echo 消息入队),再弹掉图层,最后把
@@ -335,9 +335,9 @@ impl Component for PluginPopup {
                     },
                 )))
             }
-            Ok(PopupKeyResult::Handled) => EventResult::Consumed(None),
+            Ok(SurfaceKeyOutcome::Handled) => EventResult::Consumed(None),
             // 穿透给编辑器;Err 仅发生在 JS 侧异常时,同样放行
-            Ok(PopupKeyResult::Ignored) | Err(_) => EventResult::Ignored(None),
+            Ok(SurfaceKeyOutcome::Ignored) | Err(_) => EventResult::Ignored(None),
         }
     }
 

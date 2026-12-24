@@ -102,35 +102,6 @@ impl Context<'_> {
     // 一处就有 8 个分发点),match 糊在各处会把真正的改动淹掉;包装把“走哪条路”
     // 收敛到一处 ⇒ **legacy 分支只在这些包装里出现**。
 
-    /// 渲染组件(有宿主 ⇒ `JsHost::render_component`,独占借用)
-    pub fn js_render_component(
-        &mut self,
-        id: u64,
-        width: u16,
-        height: u16,
-        focus: Option<&str>,
-    ) -> anyhow::Result<helix_protocol::UiNode> {
-        match self.session_state() {
-            Some(st) => helix_js::render_component(&st, id, width, height, focus),
-            None => Err(anyhow::anyhow!("no JS host in session")),
-        }
-    }
-
-    /// 带输入签名缓存的组件渲染
-    pub fn js_render_component_cached(
-        &mut self,
-        id: u64,
-        width: u16,
-        height: u16,
-        focus: Option<&str>,
-        sig: &str,
-    ) -> anyhow::Result<helix_protocol::UiNode> {
-        match self.session_state() {
-            Some(st) => helix_js::render_component_cached(&st, id, width, height, focus, sig),
-            None => Err(anyhow::anyhow!("no JS host in session")),
-        }
-    }
-
     /// 把按键送给节点回调(`onKey`/input 光标移动)
     /// `input` 节点是否有编辑状态；**必须**与 `js_dispatch_input_key` 用同一份宿主，
     /// 否则路由会判成"不是 input"（字符被当普通 onKey 丢掉，实测踩过）。
@@ -184,15 +155,15 @@ impl Context<'_> {
     }
 
     /// 弹窗/面板节点按键(`onKey` + 节点路由)
-    pub fn js_popup_key(
+    pub fn js_dispatch_surface_key_in(
         &mut self,
         id: u64,
         key: &helix_js::PluginKey,
         ctx: &helix_js::CommandContext,
-    ) -> anyhow::Result<helix_js::PopupKeyResult> {
+    ) -> anyhow::Result<helix_js::SurfaceKeyOutcome> {
         match self.session_state() {
-            Some(st) => helix_js::popup_key(&st, id, key, ctx),
-            None => Ok(helix_js::PopupKeyResult::Ignored),
+            Some(st) => helix_js::dispatch_surface_key_in(&st, id, key, ctx),
+            None => Ok(helix_js::SurfaceKeyOutcome::Ignored),
         }
     }
 
@@ -380,10 +351,6 @@ pub(crate) fn dispatch_scene_focus_key(
     }
 }
 
-/// 布局标签条组件 id：JS 侧经 set_component_render(TABBAR_ID, fn) 注册视图回调，
-/// compositor 渲染时在屏幕顶部画 1 行（未注册 → 树占满）。
-pub const TABBAR_ID: u64 = 0x7ABB_0001;
-
 fn overlay_meta(layer: &dyn Component) -> helix_view::scene::SceneOverlay {
     helix_view::scene::SceneOverlay {
         id: layer.id().map(str::to_string),
@@ -420,7 +387,6 @@ pub struct Compositor {
     /// 最近一帧主区域（标签按这里的几何绘制）
     tree_area: Rect,
     /// 标签条脏格 diff 渲染器
-    tabbar_diff: crate::ui::comp_layout::DiffRenderer,
     /// 下一次 `sync_layout_cache` 要带的种类(`set_layout_change_kind` 写入,读完即清)。
     /// 种类存在**变更发生的那一层**(而不是宿主字段):谁标谁用,不用隔着共享状态"先 set 再 emit"。
     layout_change_stash: Option<&'static str>,
@@ -467,7 +433,6 @@ impl Compositor {
             pane_labels: None,
             tree_area: area,
             last_focused_content: None,
-            tabbar_diff: Default::default(),
             layout_change_stash: None,
             layout_change_batch: false,
             pending_layout_changes: Vec::new(),
@@ -1015,25 +980,6 @@ impl Compositor {
                 self.sync_layout_cache(cx.js.as_deref_mut());
             }
         }
-        // 标签条：顶部 1 行（有视图回调时）
-        let has_tabbar = cx
-            .session_state()
-            .is_some_and(|st| helix_js::has_component_render_in(&st, TABBAR_ID));
-        if has_tabbar
-            && y == self.render_area.y
-            && cx.js_emit_component_event(TABBAR_ID, "click", x, y)
-        {
-            return true;
-        }
-        // 叶子命中：有视图回调的叶子把点击交给 JS 视图层
-        if let Some(id) = scene.leaf_id_at(x, y) {
-            let has_view = cx
-                .session_state()
-                .is_some_and(|st| helix_js::has_component_render_in(&st, id));
-            if has_view && cx.js_emit_component_event(id, "click", x, y) {
-                return true;
-            }
-        }
         false
     }
 
@@ -1057,25 +1003,9 @@ impl Compositor {
         // commandline（prompt/picker）活跃时占状态栏上一行：树多让 1 行；
         // 状态栏永远在最底 1 行（commandline 关闭后自动恢复）
         let bottom_ui = scene.bottom_ui_active();
-        // 标签条（JS 视图,顶部 1 行；未注册回调 → 树占满）
-        let tabbar = cx
-            .session_state()
-            .is_some_and(|st| helix_js::has_component_render_in(&st, TABBAR_ID));
-        let tree_area = area
-            .clip_top(if tabbar { 1 } else { 0 })
-            .clip_bottom(if bottom_ui { 2 } else { 1 });
+        // 树区占满顶部（核心不再为 JS 组件视图预留槽位）
+        let tree_area = area.clip_top(0).clip_bottom(if bottom_ui { 2 } else { 1 });
         self.tree_area = tree_area;
-        if tabbar {
-            let rendered = match cx.session_state() {
-                Some(st) => helix_js::render_component(&st, TABBAR_ID, area.width, 1, None),
-                None => Err(anyhow::anyhow!("no JS host in session")),
-            };
-            if let Ok(content) = rendered {
-                let lines = crate::ui::comp_layout::layout(&content, (area.width, 1));
-                self.tabbar_diff
-                    .render(&lines, area.with_height(1), surface, &cx.editor.theme);
-            }
-        }
         // 主区域布局树：编辑器/终端/面板叶子各自在矩形里渲染
         // 主编辑器内容(leaf 0)的 view id 是渲染期动态决定的 ⇒ 渲染前后比较，
         // 变了就补一次内容快照(无需等待几何变化)。
@@ -1225,11 +1155,7 @@ impl Compositor {
     pub fn cursor(&self, area: Rect, editor: &Editor) -> (Option<Position>, CursorKind) {
         let scene = self.cached_scene_query();
         let bottom_ui = scene.bottom_ui_active();
-        let tabbar = crate::session_host::get(editor)
-            .is_some_and(|st| helix_js::has_component_render_in(&st, TABBAR_ID));
-        let tree_area = area
-            .clip_top(if tabbar { 1 } else { 0 })
-            .clip_bottom(if bottom_ui { 2 } else { 1 });
+        let tree_area = area.clip_top(0).clip_bottom(if bottom_ui { 2 } else { 1 });
         let overlay_cursor = self.session_layers.with_ref(|stack| {
             let len = scene.overlays.len();
             for idx in (0..len).rev() {
@@ -4009,7 +3935,6 @@ impl Compositor {
     }
 
     pub fn reset_plugin_diffs(&mut self) {
-        self.tabbar_diff = Default::default();
         self.session_layers.with_mut(|stack| {
             for entry in stack.iter_mut() {
                 let layer = entry.component.as_mut();

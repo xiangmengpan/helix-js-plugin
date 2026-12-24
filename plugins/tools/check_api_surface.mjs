@@ -10,7 +10,7 @@
 ///
 /// ## 权威来源(全部**从源码解析**,不需要 cargo 编译)
 ///   1. `helix-js/src/lib.rs` + `helix-js/src/register/*.rs`
-///                                 —— `helix.*` 成员:根名 + 各命名空间成员 + 全局量(helix/TABBAR_ID)
+///                                 —— `helix.*` 成员:根名 + 各命名空间成员 + 全局量(helix 与隐藏 bridge)
 ///                                    (G6 起成员按命名空间拆到 register/ 下,lib.rs 只留拼装)
 ///   2. `helix-js/src/icons.rs`    —— `helix.icons.*`(经 `native_fns()` **动态**注册,lib.rs 里看不到名字)
 ///   3. `helix-js/src/commands.rs` —— `EVENT_WHITELIST`(`helix.on` 允许的事件名)
@@ -138,7 +138,7 @@ function parseRustRegistry() {
   const surface = JSON.parse(read(src));
   const members = new Map(); // ns → Map(name → info)；"root" = helix 根上的函数
   const callables = new Map(); // 函数对象根名（helix.plugin）
-  const globals = new Map(); // 引擎全局量（TABBAR_ID）
+  const globals = new Map(); // 引擎全局量
   const attached = new Set(); // 出现过的命名空间
   const push = (map, ns, name, info) => {
     if (!map.has(ns)) map.set(ns, new Map());

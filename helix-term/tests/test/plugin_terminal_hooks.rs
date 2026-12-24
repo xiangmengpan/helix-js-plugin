@@ -14,29 +14,6 @@ use termina::event::{Event, KeyEvent};
 
 use super::*;
 
-async fn pump_mouse(app: &mut Application, col: u16, row: u16) -> anyhow::Result<()> {
-    // termina 事件流;application 经 .into() 转 helix_view 事件
-    #[cfg(not(windows))]
-    let mouse = termina::event::MouseEvent {
-        kind: termina::event::MouseEventKind::Down(termina::event::MouseButton::Left),
-        column: col,
-        row,
-        modifiers: termina::event::Modifiers::NONE,
-    };
-    #[cfg(windows)]
-    let mouse = crossterm::event::MouseEvent {
-        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
-        column: col,
-        row,
-        modifiers: crossterm::event::KeyModifiers::NONE,
-    };
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    tx.send(Ok(Event::Mouse(mouse)))?;
-    app.event_loop_until_idle(&mut UnboundedReceiverStream::new(rx))
-        .await;
-    Ok(())
-}
-
 /// Esc 切 terminal normal(滚动)模式;q 无操作——关闭统一交给 window 模式 x
 #[tokio::test(flavor = "multi_thread")]
 async fn esc_switches_to_normal_q_noop() -> anyhow::Result<()> {
@@ -213,113 +190,6 @@ async fn terminal_state_via_get_component_state() -> anyhow::Result<()> {
     assert!(
         status.contains("\"mode\"") && status.contains("\"normal\""),
         "Esc 后 get_component_state 应读到 normal 模式: {status:?}"
-    );
-    Ok(())
-}
-
-/// 终端视图 JS 化:set_component_render(tid) 画标题条(顶部 1 行),网格在下方
-#[tokio::test(flavor = "multi_thread")]
-async fn terminal_title_bar_from_js_view() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let plugin_path = dir.path().join("tview.js");
-    std::fs::write(
-        &plugin_path,
-        r#"
-        // 测试夹具:fail-closed 之后,脚本必须声明它用的能力(否则被拒)
-        helix.plugin("test-fixture", { deps: [], permissions: { process: true, fs_read: true, fs_write: true } });
-
-
-        helix.register_command("tv-open", () => {
-            const tid = helix.open_terminal({ cmd: "cat", side: "right", size: 30 });
-            helix.set_component_render(tid, () => [{ type: "text", text: "TITLE-BAR" }]);
-        });
-        "#,
-    )?;
-    let mut app = AppBuilder::new().build()?;
-    pump(
-        &mut app,
-        &format!(":plugin-load {}<ret>", plugin_path.display()),
-    )
-    .await?;
-    pump(&mut app, ":tv-open<ret>").await?;
-    let rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 120, 30));
-    let joined = rows.join("\n");
-    assert!(
-        joined.contains("TITLE-BAR"),
-        "JS 视图标题条渲染在终端顶部: {joined:?}"
-    );
-    Ok(())
-}
-
-/// 标签条示范:set_component_render(TABBAR_ID) 画顶部 1 行;树区下移
-#[tokio::test(flavor = "multi_thread")]
-async fn tabbar_renders_top_row_from_js_view() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let plugin_path = dir.path().join("tabbar.js");
-    std::fs::write(
-        &plugin_path,
-        r#"
-        helix.set_component_render(TABBAR_ID, () => {
-            const layout = helix.layout.get();
-            const n = layout && layout.leafs ? layout.leafs.length : 0;
-            return [{ type: "text", text: "TAB-" + n }];
-        });
-        "#,
-    )?;
-    let mut app = AppBuilder::new().build()?;
-    pump(
-        &mut app,
-        &format!(":plugin-load {}<ret>", plugin_path.display()),
-    )
-    .await?;
-    // 无叶子时 TAB-0(编辑器算一个?看 get_layout 的 leafs 语义——编辑器 id=0 是否在 leafs)
-    let rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 120, 30));
-    assert!(rows[0].contains("TAB-"), "标签条渲染在顶部: {:?}", &rows[0]);
-    Ok(())
-}
-
-/// 鼠标命中:点击有视图回调的叶子 → component-event;JS 返回 true → 消费
-#[tokio::test(flavor = "multi_thread")]
-async fn mouse_click_hits_js_view_component() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let plugin_path = dir.path().join("mhit.js");
-    std::fs::write(
-        &plugin_path,
-        r#"
-        let clicks = 0;
-        helix.on("component-event", (id, ev) => {
-            if (ev.kind === "click" && id === globalThis.__lid) { clicks += 1; return true; }
-            return false;
-        });
-        helix.register_command("mh-open", () => {
-            const id = helix.split("right", { panel: { render: () => ["P"], size: 40 } });
-            globalThis.__lid = id;
-            helix.set_component_render(id, () => [{ type: "text", text: "HIT-ZONE" }]);
-        });
-        helix.register_command("mh-count", () => helix.echo("clicks:" + clicks));
-        "#,
-    )?;
-    let mut app = AppBuilder::new().build()?;
-    pump(
-        &mut app,
-        &format!(":plugin-load {}<ret>", plugin_path.display()),
-    )
-    .await?;
-    pump(&mut app, ":mh-open<ret>").await?;
-    // 渲染一次(记录叶子区域)
-    let _rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 120, 30));
-    // 点击右半区(面板叶子区域)
-    pump_mouse(&mut app, 80, 15).await?;
-    pump(&mut app, "<esc>:mh-count<ret>").await?;
-    let status = app
-        .session
-        .editor
-        .get_status()
-        .map(|(s, _)| s.to_string())
-        .unwrap_or_default();
-    assert!(
-        status.contains("clicks:1"),
-        "点击命中视图回调叶子 → component-event: {status:?}"
     );
     Ok(())
 }
@@ -1062,35 +932,6 @@ async fn cursor_position_not_swapped() -> anyhow::Result<()> {
         pos.row
     );
     assert!(pos.col >= 5, "光标 col 在内容区(行号右侧): col={}", pos.col);
-    Ok(())
-}
-
-/// `[plugins.tabbar] max_labels = 2` 真的生效:3 个叶子 ⇒ 第三个折叠成 `+1`(2026-10-23 接线)
-#[tokio::test(flavor = "multi_thread")]
-async fn tabbar_config_max_labels_folds_extra() -> anyhow::Result<()> {
-    // 配置合并缓存是进程级的 ⇒ 与其它写 [plugins.*] 的用例串行
-    let _cfg = plugin_config_lock().await;
-    let dir = tempfile::tempdir()?;
-    let plugin = dir.path().join("tabbar.js");
-    std::fs::write(
-        &plugin,
-        std::fs::read_to_string(repo_plugin("examples/tabbar/plugin.js"))?,
-    )?;
-
-    let mut cfg = test_config();
-    cfg.plugins = Some(toml::from_str("[tabbar]\nmax_labels = 2\n")?);
-    let mut app = AppBuilder::new().with_config(cfg).build()?;
-    pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
-    // 造 4 个叶子:编辑器 + 3 次 vsplit ⇒ max_labels=2 ⇒ 折叠 `+2`
-    pump(&mut app, ":vsplit<ret>").await?;
-    pump(&mut app, ":vsplit<ret>").await?;
-    pump(&mut app, ":vsplit<ret>").await?;
-    let rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 120, 30));
-    assert!(
-        rows[0].contains("+2"),
-        "max_labels=2 ⇒ 多出的 2 个标签折叠成 +2,实得: {:?}",
-        &rows[0]
-    );
     Ok(())
 }
 

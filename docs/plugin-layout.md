@@ -247,10 +247,8 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 | 现状 | 迁到 |
 |---|---|
 | `features/statusline.js` | ✅ **已迁** → `<name>/plugin.js` |
-| `features/tabbar.js` | ✅ **已迁** → `examples/tabbar/plugin.js`(示范组件) |
 | `features/which-key.js` | ✅ **已迁** → `which-key/plugin.js`,init 改为 `helix.load("which-key")` |
 | `features/{arsenal,filetree}/index.js` | ✅ **已迁** → `<name>/plugin.js`(目录整体 `git mv`,含 `tests/`) |
-| `examples/tabbar/plugin.js` | 保持(示范组件) |
 | `lib/icons.js` | ✅ **已删**（图标表进核心 `helix.icons.*`；主题在 `runtime/icons/`） |
 | `init.js` 的 `helix.load("features/x/index.js")` | `helix.load("x")` |
 

@@ -61,7 +61,6 @@ fn build_columns(names: &[String]) -> Vec<Column<PickerRow, ()>> {
 /// action/preview 回调经 source 名查 JS 侧 define 的配置；未定义/抛错 → 回退无操作。
 pub(crate) fn open_picker(
     compositor: &mut Compositor,
-    host_state: Option<std::rc::Rc<helix_js::host::HostState>>,
     source: &str,
     rows: Vec<RowSpec>,
     columns: Vec<String>,
@@ -88,11 +87,6 @@ pub(crate) fn open_picker(
         .unwrap_or_else(|| source.to_string());
     let action_src = source.to_string();
     let preview_src = source.to_string();
-    // 仅**标记**该 picker 可由 JS 代绘 ✓(本片无读取者 ⇒ 零行为变化 ✓)
-    // 本地原子计数器——`helix-js` 的 `state::next_term_id` 在 helix-term 不可达 ✗(跨 crate 私有 ✓)
-    // 本片只需一个**稳定的标记 id**(无读取者 ✓)⇒ 自己发号即可 ✓,不引入任何依赖 ✓
-    static NEXT_RENDER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let render_id = NEXT_RENDER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let picker = Picker::new(
         build_columns(&columns),
         0,
@@ -159,17 +153,9 @@ pub(crate) fn open_picker(
             Some((PathOrId::Path(path), Some((line, 0))))
         },
     );
-    // ★ 在**打开那一刻**就把 id 推给 JS ✓ ——
-    //   理由(实测):核心 picker 会**接管键盘** ✗,所以"先开 picker 再敲命令去注册"走不通 ✓
-    //   ⇒ 先推 id ⇒ 插件可在**同一命令内**完成 set_component_render ✓(无需任何后续敲键 ✓)
-    //   此时窗口行尚不存在 ⇒ 只推摘要 + id ✓(渲染开始后由 render_picker 推完整状态 ✓)
-    if let Some(st) = host_state.as_deref() {
-        helix_js::set_picker_state_in(st, &format!("{} js_id={render_id}", picker.state_summary()));
-    }
     compositor.push(Box::new(overlaid(
         picker
             .with_title(display_source)
-            .with_js_render_id(render_id)
             .with_js_key_source(source.to_string()),
     )));
 }

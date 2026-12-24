@@ -82,6 +82,7 @@ v3 一次性删除旧 UI 中间表示与直接注册 API，不保留兼容层：
 | `helix.set_prompt_render(fn)` | `definePlugin({ templates: { prompt } })` 或 `plugin.setTemplate("prompt", ...)` |
 | `helix.set_picker_render(fn)` | `definePlugin({ templates: { picker } })` 或 `plugin.setTemplate("picker", ...)` |
 | `helix.draw.*` | 删除；使用 `helix.el` / `UiNode`（`text`/`rich text`/`row`/`col`/`box`/`scroll`/`button`/`input`） |
+| `helix.set_component_render(id, fn)` / `TABBAR_ID` | 删除；组件外观改用声明式表面或核心界面模板，`helix.get_component_state(id)` 仅保留只读状态读取 |
 | 行数组 / `CompNode` / `Content::{Lines,Tree,Ops}` / `DrawOp` | 唯一 IR：keyed `UiNode` 树 + `UiPatchBatch` |
 | 宿主每帧 `render` 回调 / `RenderSurface` 拉取 | 插件在状态/动作/视口变化时推送 `surface.update`；模板按修订缓存，paint 只读缓存 |
 

@@ -511,9 +511,6 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     default_action: Action,
 
     pub truncate_start: bool,
-    /// **JS 渲染委托 id**(为"UI 归 JS"铺路 ✓);未设(默认)⇒ 原渲染路径一字不改 ✓
-    /// 本片只加字段与构建器,**无任何读取者** ⇒ **零行为变化** ✓
-    js_render_id: Option<u64>,
     /// S4:插件源名(有则核心不认识的键先问其 onKey);None 则完全不影响
     js_key_source: Option<String>,
     /// 会话级预览缓存句柄（`Editor` 扩展槽持有同一份；见 `PickerPreviewCache`）
@@ -626,7 +623,6 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         let query = PickerQuery::new(columns.iter().map(|col| &col.name).cloned(), default_column);
 
         Self {
-            js_render_id: None,
             js_key_source: None,
             columns,
             primary_column: default_column,
@@ -665,42 +661,10 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         }
     }
 
-    /// 标记"本 picker 的渲染可由 JS 代劳"(默认不设 ⇒ 原路径 ✓)
-    pub fn with_js_render_id(mut self, id: u64) -> Self {
-        self.js_render_id = Some(id);
-        self
-    }
-
-    /// S4:绑定插件源名(照 with_js_render_id 同款)
+    /// S4:绑定插件源名(有则核心不认识的键先问其 onKey);None 则完全不影响
     pub fn with_js_key_source(mut self, src: String) -> Self {
         self.js_key_source = Some(src);
         self
-    }
-
-    /// 供后续渲染分支使用(本片暂无读取者 ✓)
-    pub fn js_render_id(&self) -> Option<u64> {
-        self.js_render_id
-    }
-
-    /// 是否有**按实例/默认**注册的旧式列表渲染器（`set_component_render`）。
-    /// 这类渲染器只接管列表内容，核心仍画 chrome；优先级高于全局整块渲染器。
-    fn has_instance_js_renderer(&self, st: Option<&helix_js::host::HostState>) -> bool {
-        let Some(st) = st else {
-            return false;
-        };
-        match self.js_render_id {
-            Some(id) => {
-                helix_js::has_component_render_in(st, id)
-                    || helix_js::has_component_render_in(st, 0)
-            }
-            None => helix_js::has_component_render_in(st, 0),
-        }
-    }
-
-    /// 本帧是否走全局整块 JS picker 渲染器。
-    fn use_full_picker_renderer(&self, st: Option<&helix_js::host::HostState>) -> bool {
-        !self.has_instance_js_renderer(st)
-            && st.is_some_and(helix_js::picker_template::has_picker_render_in)
     }
 
     pub fn truncate_start(mut self, truncate_start: bool) -> Self {
@@ -889,7 +853,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     fn completion_height_for(&self, area: Rect, st: Option<&helix_js::host::HostState>) -> u16 {
         let popup = Self::popup_area(area, self.wants_preview(area));
-        if self.use_full_picker_renderer(st) {
+        if st.is_some_and(helix_js::picker_template::has_picker_render_in) {
             // border(2) + prompt(1) + separator(1) + footer(1)
             popup.height.saturating_sub(5)
         } else {
@@ -1147,11 +1111,12 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
         // ★ 整块声明式 picker 模板：有则画完直接返回。
         // 没有/失败 ⇒ 继续走下面的 Rust 原生路径（fallback）。
-        let use_template = !self.has_instance_js_renderer(host_state.as_deref())
-            && (self.use_full_picker_renderer(host_state.as_deref())
-                || crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
-                    plugins.has_picker_render()
-                }));
+        let use_template = host_state
+            .as_deref()
+            .is_some_and(helix_js::picker_template::has_picker_render_in)
+            || crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+                plugins.has_picker_render()
+            });
         let template_layout = if use_template {
             const JS_BLOCK: Block<'_> = Block::bordered();
             let js_inner = JS_BLOCK.inner(area);
@@ -1282,66 +1247,6 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         if self.file_fn.is_some() {
             matcher.config.set_match_paths()
         }
-
-        // ★ ④ 把状态喂给 JS:**仅当确有 JS 渲染器注册时** ✓
-        //   实测教训:此前**无条件**每帧为可见窗口的每行调用 `column.format(...)` ✗
-        //   —— 那是渲染原本不做的额外工作 ⇒ 用户实测"响应慢 10 多秒" ✓
-        //   ⇒ 用与 tabbar 同一个**廉价探针**(`has_component_render(id)` ✓ —— 只查注册表、**不调 JS** ✓)先问一句 ✓
-        // 有**实例**渲染器或**默认**渲染器(哨兵 0 ✓)其一存在 ⇒ 才构造载荷 ✓(否则零额外开销 ✓)
-        // 状态摘要同时充当**输入签名**:`{pure:true}` 的渲染器按它命中缓存、跳过整次 JS 调用 ✓
-        let mut js_state_sig: Option<String> = None;
-        let js_wants_state = self.has_instance_js_renderer(host_state.as_deref());
-        if js_wants_state {
-            //   格式(简单、免转义):首行为摘要;其后每个可见项一行,单元格以 \t 分隔 ✓
-            // 首行末尾附上**委托 id** ✓(JS 据此调用 set_component_render(id, fn) ✓
-            // —— 否则 JS 无法知道该给哪个 id 注册 ✓)
-            let mut s = match self.js_render_id {
-                Some(id) => format!("{} js_id={id}", self.state_summary()),
-                None => self.state_summary(),
-            };
-            for item in snapshot.matched_items(offset..end) {
-                s.push('\n');
-                let mut first = true;
-                for column in self.columns.iter() {
-                    if !first {
-                        s.push('\t');
-                    }
-                    first = false;
-                    // 照同文件 `format_text` 的写法:`.content.into()` → String ✓
-                    // (编译器实测:`.content` 是 `Text<'_>`,不是 `&str` ✗)
-                    let text: String = column.format(item.data, &self.editor_data).content.into();
-                    s.push_str(&text);
-                }
-            }
-            if let Some(st) = host_state.as_deref() {
-                helix_js::set_picker_state_in(st, &s);
-            }
-            js_state_sig = Some(s);
-        }
-
-        // ★ ③(b) JS 渲染委托:有委托 ⇒ 用 JS 的行来画并返回;**无委托 ⇒ 以下一行不执行,原路径一字不改** ✓
-        //   (js_render_id 仅在 js_picker 路径被设置 ⇒ 其余 19 个调用者完全不受影响 ✓)
-        // 解析顺序:① 本实例 id 有注册 ⇒ 用它 ✓ ② 否则**默认渲染器**(哨兵 id = 0 ✓)⇒ 用它 ✓
-        // ③ 都没有 ⇒ **原路径**(安全网 ✓ + 性能最优路径 ✓)
-        // 为什么用哨兵 0:真实组件 id 从 1 起(见 js_picker 的原子计数器 ✓)⇒ 0 空闲 ⇒ **无需新增 API** ✓
-        // 有签名 ⇒ 走"可缓存"入口(仅对该 id 声明过 `pure` 且签名命中时才真省掉 JS 调用);
-        // 无签名(未构造状态 ⇒ 本来也没有渲染器)⇒ 传空串,等价于逐帧真渲染 ✓
-        let sig = js_state_sig.as_deref().unwrap_or("");
-        let js_content = match self.js_render_id {
-            Some(js_id) => cx
-                .js_render_component_cached(js_id, inner.width, inner.height, None, sig)
-                .or_else(|_| {
-                    cx.js_render_component_cached(0, inner.width, inner.height, None, sig)
-                }),
-            None => cx.js_render_component_cached(0, inner.width, inner.height, None, sig),
-        };
-        if let Ok(content) = js_content {
-            let lines = crate::ui::comp_layout::layout(&content, (inner.width, inner.height));
-            let mut dr = crate::ui::comp_layout::DiffRenderer; // 零字段单元结构体 ⇒ 零成本 ✓
-            dr.render(&lines, inner, surface, &cx.editor.theme); // 全量渲染:清空区域 + 写全部行 ✓
-            return;
-        }
-        // 拿不到内容(未注册/失败)⇒ **落回原路径** ✓(正常回退,不是错误 ✓)
 
         let mut widths = self.picker_widths(cx.editor);
         let options = snapshot.matched_items(offset..end).map(|item| {

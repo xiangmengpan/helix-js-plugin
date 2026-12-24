@@ -1,7 +1,7 @@
 use crate::compositor::{Component, Compositor, Context, Event, EventResult};
 use crate::ui::displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable};
 use crate::ui::plugin_terminal::PluginTerminal;
-use helix_js::{PopupKeyResult, StyledLine};
+use helix_js::{StyledLine, SurfaceKeyOutcome};
 use helix_view::graphics::Rect;
 use tui::buffer::Buffer as Surface;
 
@@ -371,7 +371,7 @@ impl PluginPanel {
                 return result;
             }
         }
-        // 无 onKey 的面板：缺省全 Ignore，不调 popup_key（其缺省 Esc→Close 语义只适用于弹窗）。
+        // 无 onKey 的面板：缺省全 Ignore，不调 surface_key_dispatch（其缺省 Esc→Close 语义只适用于弹窗）。
         // 面板在 JS 注册表已丢失（reload/状态丢失的僵尸）：自动移除自愈
         // 活性检查必须问**同一个宿主**（`cx.js`）。走隐式解析时若当前没有 active host,
         // 解析会建一个空的新宿主 ⇒ 面板被判成僵尸（真实现象：按 `t` 时面板被自愈关掉）。
@@ -394,11 +394,11 @@ impl PluginPanel {
         };
         // 构建当前文档快照（面板非模态，文档可编辑；每次按键重新序列化，同 PluginPopup）
         let ctx = crate::ui::js_surface::JsSurface::command_context(cx);
-        let result = cx.js_popup_key(self.surface.id, &key, &ctx);
-        // 应用编辑/光标/消息（在 popup_key 之后：onKey 入队的编辑在本次按键内同步应用）
+        let result = cx.js_dispatch_surface_key_in(self.surface.id, &key, &ctx);
+        // 应用编辑/光标/消息（在 surface_key_dispatch 之后：onKey 入队的编辑在本次按键内同步应用）
         crate::ui::js_surface::JsSurface::drain_after_onkey(cx, self.opts());
         match result {
-            Ok(PopupKeyResult::Close) => {
+            Ok(SurfaceKeyOutcome::Close) => {
                 let id = self.surface.id;
                 // 先通知 JS（触发 onClose，echo 消息入队），再按实例 id 移除层，最后把
                 // echo 消息刷成状态栏（与命令路径取消息的约定一致）。
@@ -418,10 +418,10 @@ impl PluginPanel {
                     },
                 )))
             }
-            Ok(PopupKeyResult::Handled) => EventResult::Consumed(None),
+            Ok(SurfaceKeyOutcome::Handled) => EventResult::Consumed(None),
             // 穿透给编辑器；Err 仅发生在 JS 侧异常时（popup 已不在 JS 注册表——热重载/状态
             // 丢失后的僵尸面板）：自动移除面板自愈，否则渲染报错 + 按键穿透无法关闭
-            Ok(PopupKeyResult::Ignored) => {
+            Ok(SurfaceKeyOutcome::Ignored) => {
                 // `unmapped: "consume"` 的面板：JS 没处理的键默认吞掉，不落到编辑器。
                 // 例外一：`passthrough`（`:`, `space`, `C-w` …）仍然放行。
                 let Some(scope) = self.scope.as_deref() else {
@@ -447,7 +447,7 @@ impl PluginPanel {
                 }
                 EventResult::Consumed(None)
             }
-            // 这里原先一律当"僵尸面板"自愈 —— 但 `js_popup_key` 的 Err 也包含
+            // 这里原先一律当"僵尸面板"自愈 —— 但 `js_surface_key` 的 Err 也包含
             // **onKey 自己抛异常**（两层含义不同，混起来会把真错误报成"面板状态丢失"）。
             Err(err) => {
                 let id = self.surface.id;

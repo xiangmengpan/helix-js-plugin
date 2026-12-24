@@ -40,7 +40,7 @@ pub struct PickerTemplateState {
 /// 注册/清空整块 picker 渲染器（SDK 模板桥内部入口）。
 ///
 /// - `null` / `undefined` ⇒ 清空
-/// - 非函数 ⇒ 报错（与 `set_component_render` 一致）
+/// - 非函数 ⇒ 报错
 /// - 注册时绑定当前插件属主，`:plugin-unload` 自动清空
 pub(crate) fn js_register_picker_template(
     _this: &JsValue,

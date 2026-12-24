@@ -2,9 +2,8 @@
 
 这里放的是**示例 / 模板 / demo**,不是随软件运行的功能插件;内置 `init.js` **不会**加载它们。
 
-| 文件 | 是什么 | 为什么在这 |
-|---|---|---|
-| `tabbar/plugin.js` | 布局标签条**示范组件**(顶部槽位,点击聚焦) | 主观 UI 选择,不适合默认加载 |
+当前没有示例插件：旧的 `tabbar` 组件渲染示例随 `set_component_render` / `TABBAR_ID` 在契约 v3 中删除；
+组件外观请使用声明式表面（`definePlugin({ surfaces })`）或核心界面模板。
 
 用法:`:plugin-load <path>` 或 `helix.load("<path>")`,不会自动加载（示例需按当前契约 v2 写法适配）。
 

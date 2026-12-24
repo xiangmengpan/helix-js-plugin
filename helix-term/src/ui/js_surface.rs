@@ -803,7 +803,7 @@ impl JsSurface {
 
     /// onKey 之后的收尾:应用游标/编辑/装饰、刷消息、即时应用 UI 请求。
     ///
-    /// 顺序不能变:编辑在 `popup_key` 之后同步应用,否则会拖到下一次按键。
+    /// 顺序不能变:编辑在 `surface_key_dispatch` 之后同步应用,否则会拖到下一次按键。
     pub fn drain_after_onkey(cx: &mut Context, opts: SurfaceOpts) {
         let st = cx.session_state();
         let cursor_reqs = st

@@ -36,7 +36,7 @@ pub enum Target {
     Ns(&'static str),
     /// `helix.<name>`（根上的函数/常量）
     Root,
-    /// 引擎全局（不在 `helix` 上），如 `TABBAR_ID`
+    /// 引擎全局（不在 `helix` 上）
     Global,
 }
 
@@ -47,7 +47,7 @@ pub enum MemberKind {
     Fn,
     /// 函数对象（`FunctionObjectBuilder`，目前只有 `helix.plugin`）
     FunctionObject,
-    /// 常量（`api_version` / `TABBAR_ID`）
+    /// 常量（`api_version`）
     Const,
     /// 由数据源**动态**注册（`helix.icons.*`）；表里只登记，供对账
     Dynamic,
@@ -1863,14 +1863,6 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Root,
-        "set_component_render",
-        2,
-        crate::popup::js_set_component_render,
-        "js_set_component_render",
-        &[],
-    ),
-    e(
-        Target::Root,
         "close_popup",
         1,
         crate::popup::js_close_popup,
@@ -2297,8 +2289,6 @@ pub static API: &[Entry] = &[
     //    （挂载顺序见 `ATTACH`；这里只登记，供 describe()/dts 对账）
     e_kind(Target::Root, "plugin", 2, MemberKind::FunctionObject, &[]),
     e_kind(Target::Root, "api_version", 0, MemberKind::Const, &[]),
-    // ── 全局量（不是 helix 的属性）
-    e_kind(Target::Global, "TABBAR_ID", 0, MemberKind::Const, &[]),
 ];
 
 /// 命名空间对象的**挂载顺序**（与测试/插件看到的 `Object.keys(helix)` 顺序一致）
@@ -2408,14 +2398,6 @@ fn attach_plugin_members(engine: &mut Context, obj: &JsFunction) {
 
 /// 引擎全局量
 pub(crate) fn register_globals(engine: &mut Context) {
-    engine
-        .register_global_property(
-            JsString::from("TABBAR_ID"),
-            JsValue::from(0x7ABB_0001_u64),
-            boa_engine::property::Attribute::READONLY
-                | boa_engine::property::Attribute::NON_ENUMERABLE,
-        )
-        .expect("register TABBAR_ID");
     // Internal SDK bridge for declarative templates (used by sdk_prelude.js).
     let template_bridge = NativeFunction::from_fn_ptr(crate::popup::js_register_template)
         .to_js_function(engine.realm());

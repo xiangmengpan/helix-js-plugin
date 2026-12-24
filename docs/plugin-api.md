@@ -126,7 +126,7 @@
 
 ### 弹窗 / 组件树 / 面板 / 界面定制
 
-`definePlugin({ surfaces })` / `plugin.openSurface`(模态弹窗与布局面板；表面在状态/动作/视口变化时求值一次并推送带 revision 的 keyed `UiNode` 树，paint 只读宿主缓存帧)、`helix.el` 组件树(text/row/col/box/scroll/button/input,焦点系统 + 引擎权威 input)、`close_panel`/`move_panel`;`definePlugin({ templates })` / `plugin.setTemplate`(核心界面的 `prompt`/`picker`/`statusline`/`keymapHint` 声明式外观模板，paint 阶段只读缓存结果)、`set_buffer_icon`、`set_completion_icon`(kind 列图标)、`set_completion_render`(候选行 JS 渲染,回退原生两列)、`set_diagnostic_icons`、`set_component_render`(组件外观)、`get_component_state`。
+`definePlugin({ surfaces })` / `plugin.openSurface`(模态弹窗与布局面板；表面在状态/动作/视口变化时求值一次并推送带 revision 的 keyed `UiNode` 树，paint 只读宿主缓存帧)、`helix.el` 组件树(text/row/col/box/scroll/button/input,焦点系统 + 引擎权威 input)、`close_panel`/`move_panel`;`definePlugin({ templates })` / `plugin.setTemplate`(核心界面的 `prompt`/`picker`/`statusline`/`keymapHint` 声明式外观模板，paint 阶段只读缓存结果)、`set_buffer_icon`、`set_completion_icon`(kind 列图标)、`set_completion_render`(候选行 JS 渲染,回退原生两列)、`set_diagnostic_icons`、`get_component_state`(组件只读状态)。
 
 - 优点:声明式树 + 焦点;input 引擎权威;渲染脏格 diff;补全/组件外观全可定制且回退安全。
 - 局限:scroll O(内容);flex/换行后的命中是近似值;面板节点焦点需显式开启;completion 行钩子每帧每行(勿跑重逻辑)。
@@ -1391,7 +1391,7 @@ schema 是在**插件脚本执行时**才注册的,所以"合并结果"必须在
 - **每次现取**(`helix.get_config` 写在 render / 命令回调里):`:config-reload` 后**立即生效**。
   现状:which-key、statusline、dashboard、picker。
 - **加载时缓存一份**(模块顶层 `const CFG = helix.get_config(...)`):改完配置要 `:plugin-reload`
-  脚本才会重取。现状:filetree(以及示例 `examples/tabbar`)。
+  脚本才会重取。现状:filetree。
 - 特例:`icons` 走 `helix.setup({ icons: { theme, glyph_set } })`，核心直接应用，`:config-reload` 后生效；
   旧的 `setup.plugins.icons.nerd_font` 仅作兼容映射（`false` → `glyph_set = "ascii"`）。
 
@@ -1523,9 +1523,7 @@ show_hidden = false            # 普通配置键，照旧
 - **`zones` 与 `renderer` 是注册态**(且现在只当"放不下时的压缩权重"):`setup.plugins.statusline.zones`（legacy `[plugins.statusline]`）只在
   `statusline` 模板注册时读一次 ⇒ 改比例/切 `renderer = "core"` 要
   `:plugin-reload`;同段的 `left/center/right` 是每帧读,`:config-reload` 即时生效。
-- **声明了却没人读的键已清零(2026-10-23)**:`filetree.show_hidden` 与 `examples/tabbar.max_labels` 已接线;
-  另两个键**从 schema 删除**了,因为当前拿不到实现它们的数据 —— `filetree.refresh_ms`(boa 没有
-  定时器)与 `examples/tabbar.show_dirty`(布局快照 `leafs` 里没有逐叶子的 buffer id)。写了会报
+- **声明了却没人读的键已清零(2026-10-23)**:`filetree.show_hidden` 已接线;`filetree.refresh_ms` 因 boa 没有定时器**从 schema 删除**了。写了会报
   `未在 define_config 中声明（已忽略）`,不会静默生效。
 - 校验/告警一次只显示一条(见 §2)。
 - `setup.plugins`（legacy `[plugins]`）顶层键目前只被捕获、没有读取入口(不存在 `get_config("")` 这种用法)。
@@ -1880,23 +1878,15 @@ helix.set_completion_render((ctx) => [                             // 整行 JS 
 
 诊断标记列图标(未设置用默认 ●)。**优缺点**：优点：任意字符串(nerd font)。局限：整体替换;非字符串忽略。
 
-##### `helix.set_component_render(id, fn)` / `helix.get_component_state(id)` / keymapHint 模板
+##### `helix.get_component_state(id)` / keymapHint 模板
 
-**`{ pure: true }`:跳过整次 JS 调用。** 声明"我的渲染**只依赖宿主传入的输入**"(focus + ctx 尺寸 +
-调用前宿主喂给这个组件的快照),宿主才会按输入签名缓存 —— 命中时**连回调都不调**(每帧渲染的组件
-如 picker 受益最大)。声明了却实际读了主题/缓冲区等外部状态 ⇒ UI 不会更新;不声明则永远是安全的
-逐帧真渲染。
+旧的组件渲染回调 `set_component_render` 与 `TABBAR_ID` 在契约 v3 中已删除：paint 路径不再执行 JS
+组件渲染回调。可定制外观改由声明式表面（`definePlugin({ surfaces })` / `plugin.openSurface`）与核心界面模板
+（`definePlugin({ templates })`）承担；`helix.get_component_state(id)` 仍可读取组件注册的只读状态（未注册 → `null`）。
 
-**脏渲染**:`fn` 返回**显式 `null`** 表示"自上次以来无变化",宿主会**复用上次内容**并跳过
-本次解析(省一次转换/分配);何时脏由插件决定,因此不会出现"宿主以为没变其实变了"的陈旧 UI。
-注意**首次**调用必须真的返回内容(首次返回 `null` 会报错,因为无内容可复用);而 `undefined`
-(例如忘了 `return`)仍按原来的"返回值非法"报错 —— 这是有意的:忘返回是真 bug,不该被静默成陈旧 UI。
-
-组件外观 JS 绘制 + 组件状态读取 + which-key 提示:
+which-key 提示模板：
 
 ```js
-helix.set_component_render(tid, (ctx) => [{ type: "text", text: " " + (helix.get_component_state(tid).title || "term") }]);
-
 definePlugin({
   name: "my-which-key",
   templates: {
@@ -1950,8 +1940,7 @@ definePlugin({
 ```
 
 返回组件树（`plugin.ui.box` 等 `helix.el` 节点）或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退 Rust 原生 picker。
-`plugin.setTemplate("picker", null)` 清空；插件卸载时按属主自动清空。优先级：旧的
-`set_component_render(id)` / 默认 `set_component_render(0)` 优先于整块 picker 模板。
+`plugin.setTemplate("picker", null)` 清空；插件卸载时按属主自动清空。
 详见 §4.10。
 
 ##### 命令行外观模板（`definePlugin({ templates: { prompt } })`）
@@ -2369,8 +2358,6 @@ definePlugin({
 - 插件抛错 / 返回空 / 未注册 ⇒ 核心回退 Rust 原生 picker。
 - `plugin.setTemplate("picker", null)` 清空；`:plugin-unload <owner>` 也会按属主自动清空。
 - 预览内容仍由核心渲染（语法高亮/大文件缓存保留），插件只画 picker 本身。
-- 优先级：`set_component_render(id)` / 默认 `set_component_render(0)` 的旧式列表渲染器
-  优先于 picker 模板；都没有时才回退 Rust。
 
 #### Picker 选择器(helix.picker)
 
@@ -3815,7 +3802,6 @@ helix.set_buffer_icon(fn)                       // fn(path) -> string|null
 helix.set_completion_icon(fn)                   // fn(kindNum) -> 图标字符(kind 列)
 helix.set_completion_render(fn)                 // fn(ctx) -> 行内容数组|组件树(补全菜单行钩子)
 helix.set_diagnostic_icons({...})               // 诊断标记列图标(gutter)
-helix.set_component_render(id, fn)              // 组件外观 JS 绘制
 helix.get_component_state(id)                   // 组件状态读取
 helix.set_theme({ scope: color | {fg,bg,modifiers} })
 helix.reset_theme()

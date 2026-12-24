@@ -109,14 +109,10 @@ pub(crate) fn js_split(
                         on_close: None,
                         key_scope: key_scope.clone(),
                         native: None,
-                        last: None,
-                        last_key: None,
-                        pure: false,
                         frame: None,
                         viewport: Some((view_w.max(1), view_h.max(1), None)),
                         refreshed_epoch: 0,
                         dirty: true,
-                        is_surface: true,
                     },
                 )
             });

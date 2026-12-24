@@ -1160,7 +1160,7 @@ impl PluginWorker {
             }
         }
         // Real popup/panel surfaces registered in the worker route keys through
-        // popup_key / node callbacks instead of the generic component-event hook.
+        // surface_key_dispatch / node callbacks instead of the generic component-event hook.
         if helix_js::popup_exists_in(self.host.state(), event.surface_id) {
             let is_panel = helix_js::panel_exists_in(self.host.state(), event.surface_id);
             let outcome = if let Some(target) = event.target.as_deref() {
@@ -1173,7 +1173,7 @@ impl PluginWorker {
                             ctrl: event.ctrl,
                             alt: event.alt,
                         };
-                        match popup_key_outcome(
+                        match surface_key_outcome(
                             self.host.state(),
                             event.surface_id,
                             is_panel,
@@ -1203,7 +1203,8 @@ impl PluginWorker {
                     ctrl: event.ctrl,
                     alt: event.alt,
                 };
-                match popup_key_outcome(self.host.state(), event.surface_id, is_panel, &key, &ctx) {
+                match surface_key_outcome(self.host.state(), event.surface_id, is_panel, &key, &ctx)
+                {
                     Ok(outcome) => outcome,
                     Err(error) => {
                         return Response::err(id, RpcError::new(ErrorCode::ScriptError, error))
@@ -1490,7 +1491,7 @@ fn node_input_outcome(
     }
 }
 
-fn popup_key_outcome(
+fn surface_key_outcome(
     st: &helix_js::host::HostState,
     surface_id: u64,
     is_panel: bool,
@@ -1500,10 +1501,10 @@ fn popup_key_outcome(
     if is_panel && !helix_js::panel_has_onkey_in(st, surface_id) {
         return Ok("ignored");
     }
-    match helix_js::popup_key(st, surface_id, key, ctx) {
-        Ok(helix_js::PopupKeyResult::Close) => Ok("close"),
-        Ok(helix_js::PopupKeyResult::Handled) => Ok("handled"),
-        Ok(helix_js::PopupKeyResult::Ignored) => Ok("ignored"),
+    match helix_js::dispatch_surface_key_in(st, surface_id, key, ctx) {
+        Ok(helix_js::SurfaceKeyOutcome::Close) => Ok("close"),
+        Ok(helix_js::SurfaceKeyOutcome::Handled) => Ok("handled"),
+        Ok(helix_js::SurfaceKeyOutcome::Ignored) => Ok("ignored"),
         Err(error) => Err(error.to_string()),
     }
 }
