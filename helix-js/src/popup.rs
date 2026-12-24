@@ -2463,16 +2463,20 @@ pub(crate) fn js_set_statusline(
         }
     }
     if arg.is_null_or_undefined() {
-        with_statusline_hook(crate::host::host_state(context), |h| *h = None);
-        crate::state::set_statusline_replace(crate::host::host_state(context), false);
+        let st = crate::host::host_state(context);
+        with_statusline_hook(st, |h| *h = None);
+        *st.statusline_cache.borrow_mut() = None;
+        crate::state::set_statusline_replace(st, false);
     } else if arg.as_callable().is_some() {
         // 注册期绑定属主(状态栏钩子在每帧路径上跑,属主必须是注册它的插件)
         crate::permissions::bind_callback(
             crate::host::host_state(context),
             crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_STATUSLINE),
         );
-        with_statusline_hook(crate::host::host_state(context), |h| *h = Some(arg));
-        crate::state::set_statusline_replace(crate::host::host_state(context), replace);
+        let st = crate::host::host_state(context);
+        with_statusline_hook(st, |h| *h = Some(arg));
+        *st.statusline_cache.borrow_mut() = None;
+        crate::state::set_statusline_replace(st, replace);
     } else {
         return Err(crate::js_err(
             "helix.set_statusline: expected a function or null",
@@ -2599,9 +2603,9 @@ pub(crate) fn js_set_keymap_hint(
             crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_KEYMAP_HINT),
         );
     }
-    *crate::host::host_state(context)
-        .keymap_hint_hook
-        .borrow_mut() = if arg.is_null() { None } else { Some(arg) };
+    let st = crate::host::host_state(context);
+    *st.keymap_hint_hook.borrow_mut() = if arg.is_null() { None } else { Some(arg) };
+    *st.keymap_hint_cache.borrow_mut() = None;
     Ok(JsValue::undefined())
 }
 
@@ -2683,7 +2687,46 @@ pub fn keymap_hint(title: &str, entries: &[(String, String)]) -> Option<KeymapHi
 }
 
 /// 显式宿主：keymap 前缀提示。
+fn keymap_hint_signature(
+    title: &str,
+    mode: Option<&str>,
+    prefix: Option<&str>,
+    entries: &[KeymapHintEntry],
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    title.hash(&mut h);
+    mode.hash(&mut h);
+    prefix.hash(&mut h);
+    for entry in entries {
+        entry.keys.hash(&mut h);
+        entry.doc.hash(&mut h);
+        entry.command.hash(&mut h);
+        entry.owner.hash(&mut h);
+        entry.kind.hash(&mut h);
+    }
+    h.finish()
+}
+
 pub fn keymap_hint_ctx_in(
+    st: &crate::host::HostState,
+    title: &str,
+    mode: Option<&str>,
+    prefix: Option<&str>,
+    entries: &[KeymapHintEntry],
+) -> Option<KeymapHint> {
+    let signature = keymap_hint_signature(title, mode, prefix, entries);
+    if let Some((cached_signature, cached)) = &*st.keymap_hint_cache.borrow() {
+        if *cached_signature == signature {
+            return cached.clone();
+        }
+    }
+    let hint = keymap_hint_ctx_uncached(st, title, mode, prefix, entries);
+    *st.keymap_hint_cache.borrow_mut() = Some((signature, hint.clone()));
+    hint
+}
+
+fn keymap_hint_ctx_uncached(
     st: &crate::host::HostState,
     title: &str,
     mode: Option<&str>,
@@ -2790,6 +2833,18 @@ pub fn statusline_hook_registered_in(st: &HostState) -> bool {
 }
 
 pub fn statusline_parts(st: &HostState, ctx: &StatuslineCtx) -> Option<Vec<StatuslinePart>> {
+    let signature = ctx.signature();
+    if let Some((cached_signature, cached)) = &*st.statusline_cache.borrow() {
+        if *cached_signature == signature {
+            return cached.clone();
+        }
+    }
+    let parts = statusline_parts_uncached(st, ctx);
+    *st.statusline_cache.borrow_mut() = Some((signature, parts.clone()));
+    parts
+}
+
+fn statusline_parts_uncached(st: &HostState, ctx: &StatuslineCtx) -> Option<Vec<StatuslinePart>> {
     let hook = crate::state::with_statusline_hook(st, |h| h.clone())?;
     crate::state::with_engine_in(st, |engine| {
         let func = hook.as_callable().and_then(JsFunction::from_object)?;

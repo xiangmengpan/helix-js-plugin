@@ -257,12 +257,18 @@ pub struct HostState {
 
     /// keymap 前缀提示回调。1b-3 同上
     pub(crate) keymap_hint_hook: RefCell<Option<JsValue>>,
+    /// 上次 keymap hint 的输入指纹与结果。
+    pub(crate) keymap_hint_cache: RefCell<Option<(u64, Option<crate::popup::KeymapHint>)>>,
 
     /// 整块 picker 渲染器（`helix.set_picker_render`）。单例钩子。
     pub(crate) picker_render_hook: RefCell<Option<JsValue>>,
+    /// 上次 picker 渲染的输入指纹与结果（输入未变时不再进 JS）。
+    pub(crate) picker_render_cache: RefCell<Option<(u64, Option<crate::types::Content>)>>,
 
     /// 整块命令行渲染器（`helix.set_prompt_render`）。单例钩子。
     pub(crate) prompt_render_hook: RefCell<Option<JsValue>>,
+    /// 上次 prompt 渲染的输入指纹与结果。
+    pub(crate) prompt_render_cache: RefCell<Option<(u64, Option<crate::types::Content>)>>,
 
     /// 组件节点事件处理器(1b-3b:原 thread_local `Option<&'static mut …>` + leak)
     pub(crate) node_handlers: RefCell<HashMap<(u64, String), NodeHandlers>>,
@@ -281,6 +287,8 @@ pub struct HostState {
 
     /// 状态栏钩子(1b-3b:原 thread_local `Option<&'static mut …>` + leak)
     pub(crate) statusline_hook: RefCell<Option<JsValue>>,
+    /// 上次 statusline 上下文的指纹与分段结果。
+    pub(crate) statusline_cache: RefCell<Option<(u64, Option<Vec<crate::types::StatuslinePart>>)>>,
 
     /// 待派发的 DAP 请求（`helix.dap.*` 的 Promise 已挂起，等 helix-term 派发）
     pub(crate) dap_requests: RefCell<Vec<crate::dap::DapRequest>>,
@@ -566,14 +574,18 @@ impl JsHost {
             event_handlers: RefCell::new(HashMap::new()),
             popups: RefCell::new(HashMap::new()),
             keymap_hint_hook: RefCell::new(None),
+            keymap_hint_cache: RefCell::new(None),
             picker_render_hook: RefCell::new(None),
+            picker_render_cache: RefCell::new(None),
             prompt_render_hook: RefCell::new(None),
+            prompt_render_cache: RefCell::new(None),
             node_handlers: RefCell::new(HashMap::new()),
             buffer_icon_hook: RefCell::new(None),
             completion_icon_hook: RefCell::new(None),
             completion_render_hook: RefCell::new(None),
             picker_sources: RefCell::new(HashMap::new()),
             statusline_hook: RefCell::new(None),
+            statusline_cache: RefCell::new(None),
             statusline_segments: RefCell::new(HashMap::new()),
             dap_requests: RefCell::new(Vec::new()),
             dap_promises: RefCell::new(HashMap::new()),

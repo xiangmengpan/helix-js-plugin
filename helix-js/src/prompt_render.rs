@@ -64,9 +64,9 @@ pub(crate) fn js_set_prompt_render(
             crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_PROMPT_RENDER),
         );
     }
-    *crate::host::host_state(context)
-        .prompt_render_hook
-        .borrow_mut() = if clear { None } else { Some(arg) };
+    let st = crate::host::host_state(context);
+    *st.prompt_render_hook.borrow_mut() = if clear { None } else { Some(arg) };
+    *st.prompt_render_cache.borrow_mut() = None;
     Ok(JsValue::undefined())
 }
 
@@ -82,6 +82,25 @@ pub fn has_prompt_render() -> bool {
 }
 
 /// 显式宿主：调插件渲染器；无 hook / 返回空 / 抛错 ⇒ `None`（调用方回退原生）。
+fn prompt_signature(state: &PromptRenderState, width: u16, height: u16) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    width.hash(&mut h);
+    height.hash(&mut h);
+    state.prefix.hash(&mut h);
+    state.line.hash(&mut h);
+    state.cursor.hash(&mut h);
+    state.suggestion.hash(&mut h);
+    state.doc.hash(&mut h);
+    state.selected.hash(&mut h);
+    for completion in &state.completions {
+        completion.text.hash(&mut h);
+        completion.style.hash(&mut h);
+        completion.doc.hash(&mut h);
+    }
+    h.finish()
+}
+
 pub fn render_prompt_in(
     st: &crate::host::HostState,
     state: &PromptRenderState,
@@ -91,6 +110,23 @@ pub fn render_prompt_in(
     if !has_prompt_render_in(st) {
         return None;
     }
+    let signature = prompt_signature(state, width, height);
+    if let Some((cached_signature, cached)) = &*st.prompt_render_cache.borrow() {
+        if *cached_signature == signature {
+            return cached.clone();
+        }
+    }
+    let content = render_prompt_uncached(st, state, width, height);
+    *st.prompt_render_cache.borrow_mut() = Some((signature, content.clone()));
+    content
+}
+
+fn render_prompt_uncached(
+    st: &crate::host::HostState,
+    state: &PromptRenderState,
+    width: u16,
+    height: u16,
+) -> Option<Content> {
     let hook = crate::state::with_prompt_render_hook(st, |h| h.clone())?;
     let func = hook
         .as_callable()

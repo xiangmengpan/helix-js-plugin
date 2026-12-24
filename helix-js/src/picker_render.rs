@@ -62,9 +62,9 @@ pub(crate) fn js_set_picker_render(
             crate::permissions::CbKey::hook(crate::permissions::CB_HOOK_PICKER_RENDER),
         );
     }
-    *crate::host::host_state(context)
-        .picker_render_hook
-        .borrow_mut() = if clear { None } else { Some(arg) };
+    let st = crate::host::host_state(context);
+    *st.picker_render_hook.borrow_mut() = if clear { None } else { Some(arg) };
+    *st.picker_render_cache.borrow_mut() = None;
     Ok(JsValue::undefined())
 }
 
@@ -80,6 +80,29 @@ pub fn has_picker_render() -> bool {
 }
 
 /// 显式宿主：调插件渲染器；无 hook / 返回空 / 抛错 ⇒ `None`（调用方回退 Rust）。
+fn picker_signature(state: &PickerRenderState, width: u16, height: u16) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    width.hash(&mut h);
+    height.hash(&mut h);
+    state.title.hash(&mut h);
+    state.query.hash(&mut h);
+    state.prompt_cursor.hash(&mut h);
+    state.matched.hash(&mut h);
+    state.total.hash(&mut h);
+    state.cursor.hash(&mut h);
+    state.offset.hash(&mut h);
+    state.running.hash(&mut h);
+    state.preview.hash(&mut h);
+    for row in &state.rows {
+        for cell in row {
+            cell.hash(&mut h);
+        }
+        h.write_u8(0xff);
+    }
+    h.finish()
+}
+
 pub fn render_picker_in(
     st: &crate::host::HostState,
     state: &PickerRenderState,
@@ -89,6 +112,23 @@ pub fn render_picker_in(
     if !has_picker_render_in(st) {
         return None;
     }
+    let signature = picker_signature(state, width, height);
+    if let Some((cached_signature, cached)) = &*st.picker_render_cache.borrow() {
+        if *cached_signature == signature {
+            return cached.clone();
+        }
+    }
+    let content = render_picker_uncached(st, state, width, height);
+    *st.picker_render_cache.borrow_mut() = Some((signature, content.clone()));
+    content
+}
+
+fn render_picker_uncached(
+    st: &crate::host::HostState,
+    state: &PickerRenderState,
+    width: u16,
+    height: u16,
+) -> Option<Content> {
     let hook = crate::state::with_picker_render_hook(st, |h| h.clone())?;
     let func = hook
         .as_callable()
