@@ -2422,6 +2422,35 @@ pub fn close_last_panel() -> Result<()> {
     crate::host::with_host_ref_or_init(|h| close_last_panel_in(h.state()))
 }
 
+/// Internal SDK bridge used by `sdk_prelude.js` to register declarative
+/// templates. Plugins should use `definePlugin({ templates })` or
+/// `plugin.setTemplate(kind, fn)`; this global is not a public plugin API.
+pub(crate) fn js_register_template(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let kind: String = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(context)
+        .map_err(|_| crate::js_err("__helix_template: kind must be a string"))?;
+    let rest = args.get(1..).unwrap_or(&[]);
+    match kind.as_str() {
+        "prompt" => {
+            crate::prompt_render::js_set_prompt_render(&JsValue::undefined(), rest, context)
+        }
+        "picker" => {
+            crate::picker_render::js_set_picker_render(&JsValue::undefined(), rest, context)
+        }
+        "statusline" => js_set_statusline(&JsValue::undefined(), rest, context),
+        "keymapHint" => js_set_keymap_hint(&JsValue::undefined(), rest, context),
+        other => Err(crate::js_err(format!(
+            "__helix_template: unknown template kind '{other}'"
+        ))),
+    }
+}
+
 pub(crate) fn js_set_statusline(
     _this: &JsValue,
     args: &[JsValue],
@@ -2685,8 +2714,10 @@ pub fn keymap_hint(title: &str, entries: &[(String, String)]) -> Option<KeymapHi
     crate::host::try_with_host_ref(|h| keymap_hint_in(h.state(), title, entries)).flatten()
 }
 
-/// 显式宿主：keymap 前缀提示。
-fn keymap_hint_signature(
+/// Signature of the keymap hint template input, including config/theme
+/// revisions when a host state is available.
+pub fn keymap_hint_signature(
+    st: Option<&crate::host::HostState>,
     title: &str,
     mode: Option<&str>,
     prefix: Option<&str>,
@@ -2704,7 +2735,61 @@ fn keymap_hint_signature(
         entry.owner.hash(&mut h);
         entry.kind.hash(&mut h);
     }
-    h.finish()
+    let mut signature = h.finish();
+    if let Some(st) = st {
+        signature ^= st.config_revision.get().rotate_left(17)
+            ^ st.theme_revision.get().rotate_left(33);
+    }
+    signature
+}
+
+/// Read the cached keymap hint template result without executing JS.
+pub fn cached_keymap_hint_ctx_in(
+    st: &crate::host::HostState,
+    title: &str,
+    mode: Option<&str>,
+    prefix: Option<&str>,
+    entries: &[KeymapHintEntry],
+) -> crate::types::TemplateLookup<KeymapHint> {
+    if !keymap_hint_registered_in(st) {
+        return crate::types::TemplateLookup {
+            value: None,
+            fresh: true,
+        };
+    }
+    let signature = keymap_hint_signature(Some(st), title, mode, prefix, entries);
+    match &*st.keymap_hint_cache.borrow() {
+        Some((cached_signature, cached)) => crate::types::TemplateLookup {
+            value: cached.clone(),
+            fresh: *cached_signature == signature,
+        },
+        None => crate::types::TemplateLookup {
+            value: None,
+            fresh: false,
+        },
+    }
+}
+
+/// Evaluate the keymap hint template now and update the cache.
+pub fn evaluate_keymap_hint_ctx_in(
+    st: &crate::host::HostState,
+    title: &str,
+    mode: Option<&str>,
+    prefix: Option<&str>,
+    entries: &[KeymapHintEntry],
+) -> Option<KeymapHint> {
+    if !keymap_hint_registered_in(st) {
+        return None;
+    }
+    let signature = keymap_hint_signature(Some(st), title, mode, prefix, entries);
+    if let Some((cached_signature, cached)) = &*st.keymap_hint_cache.borrow() {
+        if *cached_signature == signature {
+            return cached.clone();
+        }
+    }
+    let hint = keymap_hint_ctx_uncached(st, title, mode, prefix, entries);
+    *st.keymap_hint_cache.borrow_mut() = Some((signature, hint.clone()));
+    hint
 }
 
 pub fn keymap_hint_ctx_in(
@@ -2714,17 +2799,7 @@ pub fn keymap_hint_ctx_in(
     prefix: Option<&str>,
     entries: &[KeymapHintEntry],
 ) -> Option<KeymapHint> {
-    let signature = keymap_hint_signature(title, mode, prefix, entries)
-        ^ st.config_revision.get().rotate_left(17)
-        ^ st.theme_revision.get().rotate_left(33);
-    if let Some((cached_signature, cached)) = &*st.keymap_hint_cache.borrow() {
-        if *cached_signature == signature {
-            return cached.clone();
-        }
-    }
-    let hint = keymap_hint_ctx_uncached(st, title, mode, prefix, entries);
-    *st.keymap_hint_cache.borrow_mut() = Some((signature, hint.clone()));
-    hint
+    evaluate_keymap_hint_ctx_in(st, title, mode, prefix, entries)
 }
 
 fn keymap_hint_ctx_uncached(
@@ -2833,7 +2908,38 @@ pub fn statusline_hook_registered_in(st: &HostState) -> bool {
     crate::state::with_statusline_hook(st, |hook| hook.is_some())
 }
 
-pub fn statusline_parts(st: &HostState, ctx: &StatuslineCtx) -> Option<Vec<StatuslinePart>> {
+/// Read the cached statusline template result without executing JS.
+pub fn cached_statusline_parts_in(
+    st: &HostState,
+    ctx: &StatuslineCtx,
+) -> crate::types::TemplateLookup<Vec<StatuslinePart>> {
+    if !statusline_hook_registered_in(st) {
+        return crate::types::TemplateLookup {
+            value: None,
+            fresh: true,
+        };
+    }
+    let signature = ctx.signature();
+    match &*st.statusline_cache.borrow() {
+        Some((cached_signature, cached)) => crate::types::TemplateLookup {
+            value: cached.clone(),
+            fresh: *cached_signature == signature,
+        },
+        None => crate::types::TemplateLookup {
+            value: None,
+            fresh: false,
+        },
+    }
+}
+
+/// Evaluate the statusline template now and update the cache.
+pub fn evaluate_statusline_parts_in(
+    st: &HostState,
+    ctx: &StatuslineCtx,
+) -> Option<Vec<StatuslinePart>> {
+    if !statusline_hook_registered_in(st) {
+        return None;
+    }
     let signature = ctx.signature();
     if let Some((cached_signature, cached)) = &*st.statusline_cache.borrow() {
         if *cached_signature == signature {
@@ -2843,6 +2949,10 @@ pub fn statusline_parts(st: &HostState, ctx: &StatuslineCtx) -> Option<Vec<Statu
     let parts = statusline_parts_uncached(st, ctx);
     *st.statusline_cache.borrow_mut() = Some((signature, parts.clone()));
     parts
+}
+
+pub fn statusline_parts(st: &HostState, ctx: &StatuslineCtx) -> Option<Vec<StatuslinePart>> {
+    evaluate_statusline_parts_in(st, ctx)
 }
 
 fn statusline_parts_uncached(st: &HostState, ctx: &StatuslineCtx) -> Option<Vec<StatuslinePart>> {

@@ -200,7 +200,11 @@ function createDefinePlugin(options) {
         if (plugin.setPickerRender) plugin.setPickerRender(view);
         else if (helix.set_picker_render) helix.set_picker_render(view);
       } else if (kind === 'statusline') {
-        const options = (def && def.options) || {};
+        const options =
+          (def && def.options) ||
+          (def && (def.replace !== undefined || def.zones !== undefined)
+            ? { replace: def.replace, zones: def.zones }
+            : {});
         if (plugin.setStatusline) plugin.setStatusline(view, options);
         else if (helix.set_statusline) helix.set_statusline(view, options);
       } else if (kind === 'keymapHint') {

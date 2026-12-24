@@ -80,7 +80,7 @@ pub fn has_picker_render() -> bool {
 }
 
 /// 显式宿主：调插件渲染器；无 hook / 返回空 / 抛错 ⇒ `None`（调用方回退 Rust）。
-fn picker_signature(state: &PickerRenderState, width: u16, height: u16) -> u64 {
+fn picker_context_signature(state: &PickerRenderState, width: u16, height: u16) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     width.hash(&mut h);
@@ -103,7 +103,51 @@ fn picker_signature(state: &PickerRenderState, width: u16, height: u16) -> u64 {
     h.finish()
 }
 
-pub fn render_picker_in(
+/// Signature of the picker template input, including config/theme revisions
+/// when a host state is available.
+pub fn signature(
+    st: Option<&crate::host::HostState>,
+    state: &PickerRenderState,
+    width: u16,
+    height: u16,
+) -> u64 {
+    let mut signature = picker_context_signature(state, width, height);
+    if let Some(st) = st {
+        signature ^= st.config_revision.get().rotate_left(17)
+            ^ st.theme_revision.get().rotate_left(33);
+    }
+    signature
+}
+
+/// Read the cached picker template result without executing JS.
+pub fn cached_picker_render_in(
+    st: &crate::host::HostState,
+    state: &PickerRenderState,
+    width: u16,
+    height: u16,
+) -> crate::types::TemplateLookup<Content> {
+    if !has_picker_render_in(st) {
+        return crate::types::TemplateLookup {
+            value: None,
+            fresh: true,
+        };
+    }
+    let signature = signature(Some(st), state, width, height);
+    match &*st.picker_render_cache.borrow() {
+        Some((cached_signature, cached)) => crate::types::TemplateLookup {
+            value: cached.clone(),
+            fresh: *cached_signature == signature,
+        },
+        None => crate::types::TemplateLookup {
+            value: None,
+            fresh: false,
+        },
+    }
+}
+
+/// Evaluate the picker template now (used by the event-driven pump) and update
+/// the cache.
+pub fn evaluate_picker_render_in(
     st: &crate::host::HostState,
     state: &PickerRenderState,
     width: u16,
@@ -112,9 +156,7 @@ pub fn render_picker_in(
     if !has_picker_render_in(st) {
         return None;
     }
-    let signature = picker_signature(state, width, height)
-        ^ st.config_revision.get().rotate_left(17)
-        ^ st.theme_revision.get().rotate_left(33);
+    let signature = signature(Some(st), state, width, height);
     if let Some((cached_signature, cached)) = &*st.picker_render_cache.borrow() {
         if *cached_signature == signature {
             return cached.clone();
@@ -123,6 +165,15 @@ pub fn render_picker_in(
     let content = render_picker_uncached(st, state, width, height);
     *st.picker_render_cache.borrow_mut() = Some((signature, content.clone()));
     content
+}
+
+pub fn render_picker_in(
+    st: &crate::host::HostState,
+    state: &PickerRenderState,
+    width: u16,
+    height: u16,
+) -> Option<Content> {
+    evaluate_picker_render_in(st, state, width, height)
 }
 
 fn render_picker_uncached(

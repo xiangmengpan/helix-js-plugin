@@ -213,12 +213,14 @@ function definePlugin(spec) {
     const def = template && typeof template === "object" ? template : null;
     const fn = def ? def.view : template;
     const view = typeof fn === "function" ? (ctx) => fn(ctx, plugin) : null;
+    const register = typeof __helix_template === "function" ? __helix_template : null;
+    if (!register) throw new Error("definePlugin: template bridge unavailable");
     switch (kind) {
       case "prompt":
-        plugin.setPromptRender(view);
+        register("prompt", view);
         break;
       case "picker":
-        plugin.setPickerRender(view);
+        register("picker", view);
         break;
       case "statusline": {
         const options =
@@ -226,11 +228,11 @@ function definePlugin(spec) {
           (def && (def.replace !== undefined || def.zones !== undefined)
             ? { replace: def.replace, zones: def.zones }
             : {});
-        plugin.setStatusline(view, options);
+        register("statusline", view, options);
         break;
       }
       case "keymapHint":
-        plugin.setKeymapHint(view);
+        register("keymapHint", view);
         break;
       default:
         throw new Error("definePlugin: unknown template '" + kind + "'");
@@ -327,17 +329,8 @@ function definePlugin(spec) {
     layoutLoad(name) {
       if (helix.layout && helix.layout.load) helix.layout.load(String(name));
     },
-    setStatusline(render, options) {
-      if (helix.set_statusline) helix.set_statusline(render, options || {});
-    },
     setTemplate(kind, template) {
       applyTemplate(kind, template);
-    },
-    setPromptRender(render) {
-      if (helix.set_prompt_render) helix.set_prompt_render(render);
-    },
-    setPickerRender(render) {
-      if (helix.set_picker_render) helix.set_picker_render(render);
     },
     focusBuffer(id) {
       return helix.buffer && helix.buffer.focus ? helix.buffer.focus(id) : false;
@@ -390,9 +383,6 @@ function definePlugin(spec) {
       return helix.keymap && helix.keymap.scope_entries
         ? helix.keymap.scope_entries(scope)
         : [];
-    },
-    setKeymapHint(render) {
-      if (helix.set_keymap_hint) helix.set_keymap_hint(render);
     },
     openFile: (path, options) => helix.open_file(String(path), options || {}),
     closePanel: (id) => {

@@ -3,7 +3,7 @@
 // 架构（与 picker / which-key / statusline 同一模式）：
 //   核心保持原生 `Prompt` 默认渲染与输入/补全/历史/doc/按键；
 //   本插件只负责外观：`[plugins.commandline] renderer = "plugin"`（默认）注册
-//   `setPromptRender(fn)`，`renderer = "core"` 时不注册、回退核心原生；卸载/抛错同样回退。
+//   `prompt` 声明式模板，`renderer = "core"` 时不注册、回退核心原生；卸载/抛错同样回退。
 // 只对 `:` 命令模式启用；`/` 搜索等仍走原生。
 
 const STATE = { renderer_on: false };
@@ -17,11 +17,7 @@ if (typeof definePlugin === "function") {
     state: STATE,
     onUnload: (state) => {
       if (state.renderer_on) {
-        guard(() =>
-          PLUGIN.setTemplate
-            ? PLUGIN.setTemplate("prompt", null)
-            : PLUGIN.setPromptRender(null),
-        );
+        guard(() => PLUGIN.setTemplate("prompt", null));
       }
       state.renderer_on = false;
     },
@@ -223,8 +219,7 @@ if (PLUGIN) {
   const startCfg = cfg();
   if ((startCfg.renderer || "plugin") === "plugin") {
     STATE.renderer_on = guard(() => {
-      if (PLUGIN.setTemplate) PLUGIN.setTemplate("prompt", render);
-      else PLUGIN.setPromptRender(render);
+      PLUGIN.setTemplate("prompt", render);
       return true;
     }, false);
   }

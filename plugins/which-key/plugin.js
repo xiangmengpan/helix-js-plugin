@@ -1,5 +1,5 @@
 // which-key/plugin.js — 快捷键提示(方案 3:set_keymap_hint 接管原生 Info)
-// 依赖:helix.set_keymap_hint(ctx => 多行文本|null)
+// 依赖:definePlugin template `keymapHint` (ctx => 多行文本|null)
 // ctx = { title: 前缀名, entries: [{keys, doc}] }
 // 平级模式(C-g Locked / C-p Pane；Pane 内 r=Resize / y=Scroll)由 compositor
 // 在进入时调 keymap_hint("C-p", ...) 等 → 本文件返回对应中文键位表。
@@ -852,8 +852,7 @@ function in_debug_workspace() {
   if (PLUGIN) {
     const startCfg = PLUGIN.config ? PLUGIN.config() || {} : {};
     if ((startCfg.renderer || "plugin") === "plugin") {
-      if (PLUGIN.setTemplate) PLUGIN.setTemplate("keymapHint", render);
-      else PLUGIN.setKeymapHint(render);
+      PLUGIN.setTemplate("keymapHint", render);
     }
   }
 })();

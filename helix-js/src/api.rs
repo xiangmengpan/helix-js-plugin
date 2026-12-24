@@ -2464,6 +2464,17 @@ pub(crate) fn register_globals(engine: &mut Context) {
                 | boa_engine::property::Attribute::NON_ENUMERABLE,
         )
         .expect("register TABBAR_ID");
+    // Internal SDK bridge for declarative templates (used by sdk_prelude.js).
+    let template_bridge =
+        NativeFunction::from_fn_ptr(crate::popup::js_register_template).to_js_function(engine.realm());
+    engine
+        .register_global_property(
+            JsString::from("__helix_template"),
+            JsValue::from(template_bridge),
+            boa_engine::property::Attribute::READONLY
+                | boa_engine::property::Attribute::NON_ENUMERABLE,
+        )
+        .expect("register __helix_template");
 }
 
 /// 把一个表项变成可注册的 `NativeFunction`：**能力在派发点检查**

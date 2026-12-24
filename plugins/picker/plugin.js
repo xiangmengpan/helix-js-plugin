@@ -2,7 +2,7 @@
 //
 // 架构（与 commandline / statusline / which-key 同一模式）：
 //   核心保留原生 picker 默认渲染作为回退，并算 picker 状态（匹配/分页/预览/键位）
-//   → `[plugins.picker] renderer = "plugin"`（默认）注册 `helix.set_picker_render(fn)`
+//   → `[plugins.picker] renderer = "plugin"`（默认）注册 `picker` 声明式模板
 //   → 本插件用共享 `plugin.ui.box` 基线画整个 picker（圆角浮层/标题/查询行/列表/滚动条/底栏）
 //   → `renderer = "core"`、卸载、抛错或返回空 ⇒ 自动回退核心原生 picker。
 //
@@ -29,9 +29,7 @@ if (typeof definePlugin === "function") {
     onUnload: (state) => {
       if (state.renderer_on) {
         guard(() =>
-          PLUGIN.setTemplate
-            ? PLUGIN.setTemplate("picker", null)
-            : PLUGIN.setPickerRender(null),
+          PLUGIN.setTemplate("picker", null),
         );
       }
       state.renderer_on = false;
@@ -585,8 +583,7 @@ if (PLUGIN) {
   const cfg = PLUGIN.config ? PLUGIN.config() || {} : {};
   if ((cfg.renderer || "plugin") === "plugin") {
     STATE.renderer_on = guard(() => {
-      if (PLUGIN.setTemplate) PLUGIN.setTemplate("picker", render_picker);
-      else PLUGIN.setPickerRender(render_picker);
+      PLUGIN.setTemplate("picker", render_picker);
       return true;
     }, false);
   }

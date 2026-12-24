@@ -952,6 +952,18 @@ pub enum Content {
     Tree(CompNode),
 }
 
+/// Result of looking up a cached core-UI template result.
+///
+/// `value` is the last accepted result (possibly stale when `fresh` is false);
+/// `fresh` reports whether it matches the current input signature. Callers that
+/// cannot evaluate immediately render `value` (or their core fallback when
+/// `None`) and evaluate the pending input outside paint.
+#[derive(Debug, Clone, Default)]
+pub struct TemplateLookup<T> {
+    pub value: Option<T>,
+    pub fresh: bool,
+}
+
 /// 插件命令收到的只读上下文快照（由 helix-term 序列化编辑器状态得到）
 pub struct CommandContext {
     pub path: Option<String>,
@@ -971,6 +983,7 @@ pub struct DocSnapshot {
 }
 
 /// 状态栏钩子收到的轻量上下文（不含 doc.text，避免每帧克隆全文）
+#[derive(Clone)]
 pub struct StatuslineCtx {
     pub path: Option<String>,
     pub mode: String,
