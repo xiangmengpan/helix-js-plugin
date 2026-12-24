@@ -11,6 +11,7 @@
 - **表面更新带修订号**：`surface.update` 必须携带每表面单调递增的 `revision`；过期更新、畸形节点树与超限树（节点数/深度/key 长度/文本字节）会被拒绝。
 - **推送式表面更新**：worker 在命令/事件/输入/视口变化后主动推送 `surface.update` 树；宿主不再发送 `render_surface` 拉取帧，也不再在每次输入后强制刷新表面。
 - **输入统一走 `surface_input`**：宿主侧旧的 `ui_input` / `ui_paste` 协议调用已删除，统一走 `surface_input` 的 `key` / `paste` / `node` 事件；宿主解释 worker 返回的 `outcome` 字符串（`handled` / `ignored` / `close`）。
+- **删除 `helix.draw.*` 绘制原语**：立即模式显示列表（`helix.draw.rect/fill/text/braille/push_clip/push_scroll/pop/done`）与 `Content::Ops` 已移除；界面/图表统一用声明式 `helix.el` 组件树（`text`/`rich text`/`row`/`col`/`box`/`scroll`/`button`/`input`）。
 - **删除旧 UI 帧协议调用**：`ui.popup`、`ui.panel`、`ui.statusline`、`state.snapshot` 这些 v1/v2 过渡变体已从协议移除；状态快照通过 `snapshot_delta` 推送，表面通过 `surface.declare` / `surface.update` 管理。
 - **宿主结果缓存**：statusline / prompt / picker / keymap hint 的渲染钩子按输入指纹复用上次结果，空闲帧不再重复跨边界求值；命令/事件/输入会清空缓存。
 

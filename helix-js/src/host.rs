@@ -343,7 +343,6 @@ pub struct HostState {
     /// 插件日志序号（原 `log.rs` 进程级 AtomicU64）。
     pub(crate) log_next_seq: Cell<u64>,
     /// 当前帧绘制状态（原 `draw.rs` thread_local）。
-    pub(crate) draw_state: RefCell<crate::draw::DrawState>,
     /// promise job 泵重入保护（原 `shell.rs` thread_local）。
     pub(crate) in_pump: Cell<bool>,
     /// 图标 glyph_set 模式（原 `icons.rs` 进程级 AtomicU8）。
@@ -613,7 +612,6 @@ impl JsHost {
             log_entries: RefCell::new(std::collections::VecDeque::new()),
             log_sink: RefCell::new(None),
             log_next_seq: Cell::new(1),
-            draw_state: RefCell::new(crate::draw::DrawState::default()),
             in_pump: Cell::new(false),
             icons_glyph_set: Cell::new(0),
             icons_default_set: RefCell::new(Some(crate::icons::build_default_set())),

@@ -1724,103 +1724,6 @@ helix.open_popup({
 
 **优缺点**：优点：模态清晰、onKey 三态返回;同层替换、异层并存(主窗 + 叠层菜单/信息);center/bottom 浮层比例尺寸。局限：不传 layer 时同层 open 替换前一个(无多弹窗);百分比仅 center/bottom 且须成对;Shift-Tab 不可表示。
 
-#### 绘制原语(`helix.draw`)
-
-组件树负责**流式布局**(col/row/flex),但"在 (10,10) 画一个 20×5 的框"这种**绝对坐标**
-画法它做不了。`helix.draw.*` 补这层:一次 render 里按顺序发几条 op,最后
-`return helix.draw.done()` 交给宿主。
-
-```js
-helix.open_popup({
-  width: 40, height: 12,
-  render: () => {
-    helix.draw.rect(0, 0, 20, 5, { border: "round", title: "日志", style: "ui.popup" });
-    helix.draw.text(2, 1, "hi 中文");
-    helix.draw.fill(2, 3, 16, 1, { style: "ui.selection" });   // 铺底色
-    helix.draw.hline(0, 5, 20);                                // 分隔线
-    helix.draw.vline(21, 0, 6);                                // 竖分隔
-    return helix.draw.done();
-  },
-});
-```
-
-| API | 说明 |
-|---|---|
-| `rect(x, y, w, h, opts?)` | 矩形。`opts.border`: `plain`(缺省)/`round`/`double`/`thick`/`none`;`opts.title`: 画在上边框;`opts.fill`: `true`(用 `style` 填)或 scope 名;`opts.style`: 边框/整块的 scope |
-| `fill(x, y, w, h, opts?)` | 无边框填充块。缺省铺带 `opts.style` 的**空格**(TUI 里"上底色"的手段);`opts.ch` 给单字符纹理 |
-| `hline(x, y, len, opts?)` / `vline(...)` | 单字符重复线(缺省 `─` / `│`,可用 `opts.ch` 换) |
-| `text(x, y, s \| [{text,style}], opts?)` | 按坐标写文字,`opts.maxWidth` 限宽(列) |
-| `braille(pts, opts?)` | **半像素点阵**:`pts` = `[[dx,dy], …]`(1 列 = 2 点、1 行 = 4 点),同格的点 OR 成一个盲文字符;适合曲线/散点/细粒度进度 |
-| `push_clip(x,y,w,h)` / `pop()` | **显式裁剪区**:区间内产生的 op 只在矩形内可见(坐标仍绝对);忘记 pop 时 `done()` 兜底闭合 |
-| `push_scroll(x,y,w,h,{dx,dy})` / `pop()` | **滚动容器**:矩形同时是裁剪区,内部坐标减去 `(dx,dy)` 后显示(**内容坐标系**)⇒ 长列表画一次、滚动只改 `dy` |
-| `done()` | **必须 `return`**;它把本帧 op 交给宿主 |
-
-> **完整样板**(两个真实插件,照着抄):
-> - `plugins/picker/plugin.js` —— **内置 picker 渲染器**:圆角外框 + 标题、查询行、列表、底栏
->   分隔、`fill` 打选中行底色、`push_scroll` 装列表(滚动只改 `dy`)、`vline` 画滚动条、状态行;
-> - `plugins/filetree/plugin.js` —— **侧边面板骨架**:头(根名 + 开关标记)+ 分隔线 +
->   `push_scroll` 装的滚动树(缩进/图标/选中底色/当前文件标记),窗口与滚动位置由两个
->   纯函数 `window_rows` / `scroll_top` 算(node 单测钉住)。
-
-约定(定死,别猜):
-
-- `(0,0)` = 组件(弹窗/面板)可视区左上角;**越界自动裁剪**,不报错。
-- 样式 = 主题 scope 名(与 `el`/状态栏同一语义);自定义颜色先 `set_theme({scope: …})` 注册。
-  `set_theme` 是**合并**语义(不清掉别人的 scope),`{}` = 清空,详见 §4.10。
-- 宽字符(CJK/全角)占 **2 列**;后续写格落在它的第二列时,该字会被清成空格(不会出现半个汉字)。
-- **画布不参与交互**:Tab 焦点/点击仍由 `el("button")` / `el("input")` 承担。要"框里有按钮",
-  用 `el("box")`(下面)或在画布旁放节点树。
-- 同一次 render 里"画了但返回行数组" ⇒ 按**返回的值**渲染,op 丢弃(既有契约不变);
-  手写 `{type:"draw"}` 而没调 `done()` ⇒ 明确报错。
-
-##### 滚动容器(内容坐标系 + 偏移)
-
-长列表/长文档的常见需求:"内容按自己的坐标画一次,滚动只改偏移"。`push_scroll` 就是这个:
-
-```js
-let top = 0;                                  // 已滚过的行数
-render: () => {
-  helix.draw.push_scroll(0, 0, 30, 6, { dy: top });
-    for (let i = 0; i < 200; i++) {           // 200 行只按内容坐标画
-      helix.draw.text(2, i, `第 ${i} 行`);      // "屏幕第 0 行" = 内容第 top 行
-    }
-  helix.draw.pop();                           // 矩形之外的内容自动被裁掉
-  return helix.draw.done();
-}
-```
-
-- **语义**:屏幕位置 = 内容坐标 − `(dx, dy)`;`dy = 10` = "已滚过 10 行",内容第 10 行顶到容器上沿。
-- **容器位置不平移坐标系**(与 clip 同一条纪律):容器在 `(2,1)` 时内容也要写 `(2,1)` 起。
-- 嵌套:`push_scroll` 套 `push_clip`/`push_scroll` 都行,偏移**相加**、裁剪取**交集**;
-  `pop()` 只闭**最内层**(所以混用不会错配)。
-- 宽字符跨容器边界 ⇒ 整字丢弃(不会出现半个汉字)。
-- 与组件树里的 `el("scroll")` 不同:后者是**布局期**"只保留最后 N 行",这里是**绘制期**的
-  裁剪 + 平移,能配合绝对坐标与 braille。
-
-##### 半像素(braille)与裁剪区
-
-```js
-render: (focus, { width, height }) => {
-  // 裁剪区:右半边画波形,左半边画文字 —— 两边互不越界
-  helix.draw.push_clip(0, 0, 10, 4);
-    helix.draw.text(0, 0, "left only, clipped at col 10");
-  helix.draw.pop();
-
-  // braille:1 列 = 2 点、1 行 = 4 点 ⇒ 8 倍分辨率
-  const pts = [];
-  for (let dx = 20; dx < 60; dx++) {
-    const dy = 2 * 4 + Math.round(2 * Math.sin(dx / 4));   // 点坐标
-    pts.push([dx, dy]);
-  }
-  helix.draw.braille(pts, { style: "ui.text" });
-  return helix.draw.done();
-}
-```
-
-- 点坐标是**绝对**的(`x` 以**点**为单位:列 `c` 的左边 = `2c`),不是相对裁剪区。
-- 同一格的多条 braille op:**后画的覆盖**先画的(格子只能放一个字符 + 一份样式)。
-  要叠加多个系列,就在 JS 里先把点合并成一个数组再调一次。
-
 #### 显示宽度工具(`helix.text`)
 
 与渲染器**同一张宽度表**,替代各插件自己写的 `dw()`/`cut()`:
@@ -2029,7 +1932,7 @@ helix.set_keymap_hint((ctx) => ({
 }
 ```
 
-返回组件树（`plugin.ui.box` 等 `helix.el` 节点）/ `helix.draw.done()` / `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退 Rust 原生 picker。
+返回组件树（`plugin.ui.box` 等 `helix.el` 节点）或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退 Rust 原生 picker。
 `helix.set_picker_render(null)` 清空；插件卸载时按属主自动清空。优先级：旧的
 `set_component_render(id)` / 默认 `set_component_render(0)` 优先于整块 picker 渲染器。
 详见 §4.10。
@@ -2052,7 +1955,7 @@ helix.set_keymap_hint((ctx) => ({
 }
 ```
 
-返回组件树（`plugin.ui.box` 等 `helix.el` 节点）/ `helix.draw.done()` / `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退原生
+返回组件树（`plugin.ui.box` 等 `helix.el` 节点）或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退原生
 `Prompt`。`helix.set_prompt_render(null)` 清空；插件卸载时按属主自动清空。
 渲染器采用透明合成：只写带 style 的格子，未绘制的区域保留编辑器内容。
 内置 `plugins/commandline` 默认加载并注册该渲染器（共享 `plugin.ui.box` 基线；`renderer = "core"` 时不注册、回退核心原生 `Prompt`）。配置写在 `init.js`：
@@ -2409,7 +2312,7 @@ helix.set_picker_render((ctx) => {
   //   running, preview,
   //   rows: [["cell1", "cell2"], ...],
   // }
-  return helix.draw.done();   // 或返回 RenderLine[]
+  return helix.el("text", "…");   // 或返回 RenderLine[]
 });
 ```
 
@@ -3829,14 +3732,6 @@ helix.cwd()                                     // **当前**工作目录绝对�
 helix.home_dir()                                // 家目录(跨平台:Unix `$HOME`/Windows `USERPROFILE`;定位不到 → null)
 helix.defer(fn, ms)                             // 单线程定时器:ms 后执行 fn,返回 id(JS 无 setTimeout)
 helix.cancel_defer(id)                          // 取消 defer;返回是否真的删掉了一个任务
-helix.draw.rect(x,y,w,h,{border,title,fill,style}) // 立即模式绘制:边框盒子/填充(最后必须 `return helix.draw.done()`)
-helix.draw.fill(x,y,w,h,{style,ch})             // 无边框填充块(缺省铺带样式的空格)
-helix.draw.hline(x,y,len,{ch,style})            // 水平线(缺省 ─)
-helix.draw.vline(x,y,len,{ch,style})            // 垂直线(缺省 │)
-helix.draw.text(x,y,"字"|[{text,style}],{style,maxWidth}) // 按坐标写文字(宽字符占 2 列)
-helix.draw.braille([[dx,dy],…],{style})         // **半像素**点阵(1 列 = 2 点、1 行 = 4 点)
-helix.draw.push_clip(x,y,w,h) / pop()           // 显式裁剪区(坐标仍绝对;done 兜底闭合)
-helix.draw.push_scroll(x,y,w,h,{dx,dy}) / pop() // 滚动容器(内容坐标 - 偏移;矩形即裁剪区)
 helix.text.width(s) / truncate(s,w) / pad(s,w,{align}) // 显示宽度口径(与渲染器同表;替代插件里的 dw()/cut())
 helix.runtime_path(name)                        // 自带 runtime 内的绝对路径(找不到 → null;内置内容型插件用)
 helix.remove_plugin_file(rel)                   // 删**插件根内**的文件/目录(限域;true=删了,false=本来没有)
@@ -3925,7 +3820,6 @@ helix.picker.*   define, run
 helix.lsp.*   code_actions, completion, document_symbols, execute_code_action, format, goto_definition, hover, rename
 helix.dap.*   attach, breakpoint_locations, clear_breakpoints, completions, configs, continue, data_breakpoint_info, disassemble, eval, exception_info, launch, list_breakpoints, loaded_sources, modules, next, pause, read_memory, remove_breakpoint, reply_run_in_terminal, request, restart, reverse_continue, scopes, sessions, set_breakpoint, set_data_breakpoints, set_exception_breakpoints, set_expression, set_function_breakpoints, set_instruction_breakpoints, set_variable, stack_frames, step_in, step_out, switch_frame, switch_session, terminate, terminate_threads, threads, variables, write_memory
 helix.server.*   doctor, log, rows, task
-helix.draw.*   braille, done, fill, hline, pop, push_clip, push_scroll, rect, text, vline
 helix.text.*   pad, truncate, width
 
 事件(41 个):

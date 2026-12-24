@@ -6,13 +6,11 @@ use helix_view::graphics::{Color, Rect};
 
 /// 统一入口：
 /// - `Lines` 原样返回（旧行 API）；
-/// - `Tree` 走布局引擎；
-/// - `Ops` 走光栅化（`helix.draw.*` 的显示列表 → 行，之后与 `Lines` 同一条渲染路径）。
+/// - `Tree` 走布局引擎。
 pub fn render(content: Content, viewport: (u16, u16)) -> Vec<StyledLine> {
     match content {
         Content::Lines(lines) => lines,
         Content::Tree(node) => layout(&node, viewport),
-        Content::Ops(ops) => helix_js::draw::rasterize(&ops, viewport.0, viewport.1),
     }
 }
 

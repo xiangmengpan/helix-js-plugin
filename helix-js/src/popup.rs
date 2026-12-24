@@ -1700,7 +1700,7 @@ fn parse_line_item(
 /// 把 render 回调返回值转成 Content：数组 → Lines（旧行 API）；单对象（含 type）→ Tree。
 /// 数组也是对象，数组判断在前。what 用于错误消息（如 "popup 3" / "completion row"）。
 pub(crate) fn content_from_value(
-    st: &HostState,
+    _st: &HostState,
     value: &JsValue,
     engine: &mut Context,
     id: u64,
@@ -1728,18 +1728,6 @@ pub(crate) fn content_from_value(
             .has_own_property(JsString::from("type"), engine)
             .map_err(|e| anyhow!("{what} type read failed: {e}"))?;
         if has_type {
-            // `helix.draw.done()` 的哨兵:本帧的显示列表在 `crate::draw` 里(见那儿的状态注释)
-            let ty = obj
-                .get(JsString::from("type"), engine)
-                .ok()
-                .and_then(|v| v.as_string().map(|s| s.to_std_string_escaped()));
-            if ty.as_deref() == Some("draw") {
-                return crate::draw::take_armed_in(st).map(Content::Ops).ok_or_else(|| {
-                    anyhow!(
-                        "{what}: got a draw sentinel but no ops ——                          忘了 `helix.draw.done()`?(绘制必须 `return helix.draw.done()`)"
-                    )
-                });
-            }
             let node = parse_node(value, engine, id, what)
                 .map_err(|e| anyhow!("{what} render failed: {e}"))?;
             Ok(Content::Tree(node))
@@ -1860,8 +1848,6 @@ pub fn render_popup(
     if let Some(content) = crate::dialog::native_dialog_content(st, id, (width, height)) {
         return Ok(content);
     }
-    // 上一次 render 忘调 `done()` / 画完又返回别的内容 ⇒ 脏 op 不能跨帧
-    crate::draw::reset_in(st);
     crate::state::with_engine_in(st, |engine| {
         let render = crate::state::with_popups(st, |p| p.get(&id).map(|cb| cb.render.clone()))
             .ok_or_else(|| anyhow!("popup {id} not open"))?;

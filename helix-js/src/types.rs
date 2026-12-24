@@ -1,7 +1,7 @@
 use boa_engine::JsValue;
 use serde::{Deserialize, Serialize};
 
-use crate::draw::{BorderKind, DrawOp};
+use crate::draw::BorderKind;
 use crate::picker::RowSpec;
 
 /// 一次文档变更的 (旧文本坐标, 新文本坐标)，均为 char 索引；doc-change 事件窗口内合并后序列化。
@@ -948,9 +948,6 @@ pub enum CompNode {
 pub enum Content {
     Lines(Vec<StyledLine>),
     Tree(CompNode),
-    /// 显示列表(`helix.draw.*`):按绝对坐标发几条 op,由 `draw::rasterize` 光栅化成行。
-    /// 与 `Lines`/`Tree` **并存且互不影响**(既有插件零改动)。
-    Ops(Vec<DrawOp>),
 }
 
 /// 插件命令收到的只读上下文快照（由 helix-term 序列化编辑器状态得到）

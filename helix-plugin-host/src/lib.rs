@@ -191,12 +191,6 @@ impl PluginWorker {
                 Ok(content) => content,
                 Err(_) => continue,
             };
-            let content = match content {
-                helix_js::Content::Ops(ops) => {
-                    helix_js::Content::Lines(helix_js::draw::rasterize(&ops, width, height))
-                }
-                other => other,
-            };
             let Some(node) = content_to_ui_node(content, "root") else {
                 continue;
             };
@@ -1582,13 +1576,9 @@ fn lines_content_json(lines: &[helix_js::StyledLine]) -> Value {
     })
 }
 
-fn protocol_content_json(content: helix_js::Content, width: u16, height: u16) -> Value {
+fn protocol_content_json(content: helix_js::Content, _width: u16, _height: u16) -> Value {
     match content {
         helix_js::Content::Lines(lines) => lines_content_json(&lines),
-        helix_js::Content::Ops(ops) => {
-            let lines = helix_js::draw::rasterize(&ops, width, height);
-            lines_content_json(&lines)
-        }
         helix_js::Content::Tree(node) => {
             json!({"kind": "node", "node": comp_node_to_ui(node, "root".to_string())})
         }
@@ -1617,7 +1607,6 @@ fn content_to_ui_node(content: helix_js::Content, key_prefix: &str) -> Option<Ui
                 .collect();
             Some(UiNode::new(key_prefix, UiNodeKind::Col { gap: 0 }).with_children(children))
         }
-        helix_js::Content::Ops(_) => None,
     }
 }
 

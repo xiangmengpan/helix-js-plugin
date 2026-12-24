@@ -319,16 +319,6 @@ function definePlugin(spec) {
     setCursor(row, col) {
       if (helix.set_cursor) helix.set_cursor(row, col);
     },
-    draw: {
-      rect: (...args) => helix.draw.rect(...args),
-      fill: (...args) => helix.draw.fill(...args),
-      text: (...args) => helix.draw.text(...args),
-      hline: (...args) => helix.draw.hline(...args),
-      vline: (...args) => helix.draw.vline(...args),
-      push_clip: (...args) => helix.draw.push_clip(...args),
-      pop: () => helix.draw.pop(),
-      done: () => helix.draw.done(),
-    },
     statuslineSegment(name, ctx) {
       return helix.statusline_segment(String(name), ctx);
     },

@@ -62,34 +62,10 @@ interface StyledText {
   style?: string | null;
 }
 type RenderLine = string | StyledText;
-type RenderContent = RenderLine[] | ElNode | DrawSentinel;
+type RenderContent = RenderLine[] | ElNode;
 type RenderFn = (focus: string | null, ctx: { width: number; height: number }) => RenderContent;
 
 type KeyHandler = (key: PluginKey, doc: Doc) => KeyResult;
-
-// ────────────────────────── 绘制原语(helix.draw) ──────────────────────────
-
-/** `helix.draw.done()` 的返回值：把本帧的 op 交给宿主 */
-type DrawSentinel = { type: "draw" };
-
-type DrawBorder = "plain" | "round" | "double" | "thick" | "none";
-
-interface DrawTextOpts {
-  style?: string | null;
-  /** 最大显示宽度（列） */
-  maxWidth?: number;
-}
-
-interface DrawRectOpts {
-  /** 边框/整块的主题 scope 名 */
-  style?: string | null;
-  /** 边框字符集，缺省 plain */
-  border?: DrawBorder;
-  /** `true` = 用 `style` 填内部；字符串 = 用该 scope 填内部（铺底色） */
-  fill?: boolean | string;
-  /** 上边框上的标题（字符串或富文本段） */
-  title?: string | StyledText[];
-}
 
 // ────────────────────────── el 组件树 ──────────────────────────
 
@@ -1518,7 +1494,7 @@ interface Helix {
    * 或行数组；抛错/返回空时核心自动回退。
    */
   set_picker_render(
-    fn: ((ctx: PickerRenderCtx) => (string | StyledText)[] | DrawSentinel) | null,
+    fn: ((ctx: PickerRenderCtx) => (string | StyledText)[]) | null,
   ): void;
 
   /**
@@ -1527,7 +1503,7 @@ interface Helix {
    * 核心保留输入/补全/历史/doc/按键；插件只画外观。只对命令模式启用。
    */
   set_prompt_render(
-    fn: ((ctx: PromptRenderCtx) => (string | StyledText)[] | DrawSentinel) | null,
+    fn: ((ctx: PromptRenderCtx) => (string | StyledText)[]) | null,
   ): void;
 
   // ── 界面定制 ──
@@ -2355,55 +2331,6 @@ interface Helix {
   picker: {
     define(name: string, opts: PickerOptions): void;
     run(name: string): void;
-  };
-
-  // ── 绘制原语（B 档：显示列表 / immediate mode）──
-  /**
-   * 立即模式绘制：**在 render 里按顺序调几条，最后 `return helix.draw.done()`**。
-   *
-   * 坐标系：`(0,0)` = 组件（弹窗/面板）可视区左上角；越界自动裁剪，不报错。
-   * 样式是主题 scope 名（与 StyledLine/el 同一语义）；要自定义颜色先用 `set_theme` 注册 scope。
-   * 画布**不参与交互**：Tab 焦点/点击仍由 `el("button")` / `el("input")` 承担。
-   * 宽字符（CJK/全角）占 2 列，后续写格落在其第二列时会把该字清成空格（不会切出半个字）。
-   */
-  draw: {
-    /** 矩形：可带边框/标题/内部填充 */
-    rect(x: number, y: number, w: number, h: number, opts?: DrawRectOpts): void;
-    /** 无边框填充块（缺省铺带样式的空格；`opts.ch` 给单字符纹理） */
-    fill(x: number, y: number, w: number, h: number, opts?: { style?: string | null; ch?: string }): void;
-    /** 水平线（缺省字符 `─`） */
-    hline(x: number, y: number, len: number, opts?: { style?: string | null; ch?: string }): void;
-    /** 垂直线（缺省字符 `│`） */
-    vline(x: number, y: number, len: number, opts?: { style?: string | null; ch?: string }): void;
-    /** 文字（字符串或富文本段数组） */
-    text(x: number, y: number, text: string | StyledText[], opts?: DrawTextOpts): void;
-    /**
-     * **半像素点阵**(braille):`pts` = `[[dx,dy], …]` 或 `[{x,y}, …]`。
-     *
-     * 点坐标是**绝对点坐标**:1 列 = 2 点、1 行 = 4 点 ⇒ 分辨率是字符格的 8 倍
-     * (曲线/散点/进度条的细粒度就靠它)。同格的点 OR 成一个盲文字符(U+2800..U+28FF);
-     * 后画的 braille op 会覆盖同格(一个格子只能放一个字符 + 一份样式)。
-     */
-    braille(pts: [number, number][] | { x: number; y: number }[], opts?: { style?: string | null }): void;
-    /**
-     * 开始一个**裁剪区**:之后产生的 op 只在这个矩形内可见(坐标仍是绝对的)。
-     * 必须与 `pop()` 配对;忘了 pop 时 `done()` 会兜底闭合。
-     */
-    push_clip(x: number, y: number, w: number, h: number): void;
-    /**
-     * 开始一个**滚动容器**:矩形**同时**是裁剪区,内部 op 的坐标与父空间同一套,
-     * 显示时统一减去 `(dx, dy)`(屏幕位置 = 内容 - offset)。
-     *
-     * `dy = 10` 意味着"已滚过 10 行" ⇒ 内容第 10 行顶到容器上沿。于是长列表只需按
-     * 内容坐标画一次,滚动时只改 `dy`,不必每帧重算屏幕坐标,也画不到容器外。
-     *
-     * ⚠️ 容器位置**不**平移坐标系:容器在 `(2,1)` 时,里面的内容要写 `(2,1)`。
-     */
-    push_scroll(x: number, y: number, w: number, h: number, opts?: { dx?: number; dy?: number }): void;
-    /** 闭合**最内层**区域(clip 或 scroll 都行;栈空 = 无害 no-op) */
-    pop(): void;
-    /** 收尾：把本帧的 op 交给宿主。**render 必须 `return helix.draw.done()`** */
-    done(): DrawSentinel;
   };
 
   // ── 显示宽度工具（与渲染器同一张宽度表）──
