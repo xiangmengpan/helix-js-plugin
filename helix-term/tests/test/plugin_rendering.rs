@@ -374,3 +374,64 @@ async fn hung_surface_input_worker_does_not_block_ui() -> anyhow::Result<()> {
     assert_eq!(doc.text().to_string(), "x\n");
     Ok(())
 }
+
+/// A queued surface input response from a slow worker is applied on a later
+/// pump and pushes the updated tree to the host.
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_surface_input_response_applies_update() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("slow-input.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin_dir = dir.path().join("slow-input");
+    std::fs::create_dir_all(&plugin_dir)?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"slow-input","schema_version":3,"main":"main.js","runtime":"process"}"#,
+    )?;
+    std::fs::write(
+        plugin_dir.join("main.js"),
+        r#"
+        let count = 0;
+        helix.register_command("slow-input-popup", () => {
+            __helix_open_surface("popup", {
+                width: 24,
+                height: 4,
+                render: () => helix.el("text", "COUNT:" + count),
+                onKey: (key) => {
+                    if (key.name === "b") {
+                        count += 1;
+                        const start = Date.now();
+                        while (Date.now() - start < 120) {}
+                    }
+                    return "handled";
+                },
+            });
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    pump(&mut app, ":slow-input-popup<ret>").await?;
+    pump(&mut app, "").await?;
+    let area = helix_view::graphics::Rect::new(0, 0, 80, 20);
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("COUNT:0"),
+        "initial tree missing: {screen:?}"
+    );
+
+    pump(&mut app, "b").await?;
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let screen = render_rows(&mut app, area).concat();
+    assert!(
+        screen.contains("COUNT:1"),
+        "queued input response should push updated tree: {screen:?}"
+    );
+    Ok(())
+}
