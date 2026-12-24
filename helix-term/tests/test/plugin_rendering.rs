@@ -136,3 +136,50 @@ async fn statusline_hook_is_cached_for_unchanged_context() -> anyhow::Result<()>
     );
     Ok(())
 }
+
+/// Oversized surface trees are rejected by the host before diffing; the editor
+/// stays responsive and the rejected tree never reaches the screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_surface_tree_is_rejected() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("huge.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin_dir = dir.path().join("huge-demo");
+    std::fs::create_dir_all(&plugin_dir)?;
+    let manifest = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest,
+        r#"{"name":"huge-demo","schema_version":3,"main":"main.js"}"#,
+    )?;
+    std::fs::write(
+        plugin_dir.join("main.js"),
+        r#"
+        helix.register_command("huge-popup", () => {
+            helix.open_popup({
+                width: 20,
+                height: 4,
+                render: () => helix.el("col", Array.from({ length: 4105 }, (_, i) =>
+                    helix.el("text", "node-" + i))),
+            });
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", manifest.display()),
+    )
+    .await?;
+    pump(&mut app, ":huge-popup<ret>").await?;
+    pump(&mut app, "").await?;
+    let screen = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 80, 20)).concat();
+    assert!(
+        !screen.contains("node-4104"),
+        "oversized tree must not reach the screen: {screen:?}"
+    );
+    // Still responsive after rejection.
+    pump(&mut app, ":huge-popup<ret>").await?;
+    pump(&mut app, "").await?;
+    Ok(())
+}
