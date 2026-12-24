@@ -9,7 +9,7 @@ use std::time::Duration;
 use helix_plugin_host::{CapabilityBroker, PluginHost};
 use helix_protocol::{
     ErrorCode, PluginCall, PluginDescriptor, ResourceKind, RpcError, RuntimeKind, SnapshotDelta,
-    SnapshotKind, SurfaceDecl, SurfaceInputEvent, UiNode, UiPatchBatch,
+    SnapshotKind, SurfaceDecl, SurfaceInputEvent, TemplateKind, UiNode, UiPatchBatch,
 };
 use serde_json::{json, Value};
 
@@ -1475,9 +1475,13 @@ impl ProtocolPluginRuntime {
                 return Ok(cached.clone());
             }
         }
-        let response = self
-            .worker
-            .request(helix_protocol::HostCall::Statusline { context }, timeout);
+        let response = self.worker.request(
+            helix_protocol::HostCall::TemplateRender {
+                kind: TemplateKind::Statusline,
+                state: context,
+            },
+            timeout,
+        );
         if let Some(error) = response.error {
             return Err(error);
         }
@@ -1559,9 +1563,13 @@ impl ProtocolPluginRuntime {
                 return cached.clone();
             }
         }
-        let response = self
-            .worker
-            .request(helix_protocol::HostCall::PromptRender { state }, timeout);
+        let response = self.worker.request(
+            helix_protocol::HostCall::TemplateRender {
+                kind: TemplateKind::Prompt,
+                state,
+            },
+            timeout,
+        );
         let content = response
             .result
             .as_ref()
@@ -1586,9 +1594,13 @@ impl ProtocolPluginRuntime {
                 return cached.clone();
             }
         }
-        let response = self
-            .worker
-            .request(helix_protocol::HostCall::PickerRender { state }, timeout);
+        let response = self.worker.request(
+            helix_protocol::HostCall::TemplateRender {
+                kind: TemplateKind::Picker,
+                state,
+            },
+            timeout,
+        );
         let content = response
             .result
             .as_ref()
@@ -1639,11 +1651,14 @@ impl ProtocolPluginRuntime {
             })
             .collect();
         let response = self.worker.request(
-            helix_protocol::HostCall::KeymapHint {
-                title: title.to_string(),
-                mode: mode.map(str::to_string),
-                prefix: prefix.map(str::to_string),
-                entries: entries_json,
+            helix_protocol::HostCall::TemplateRender {
+                kind: TemplateKind::KeymapHint,
+                state: json!({
+                    "title": title,
+                    "mode": mode,
+                    "prefix": prefix,
+                    "entries": entries_json,
+                }),
             },
             timeout,
         );

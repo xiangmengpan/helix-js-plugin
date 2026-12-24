@@ -91,34 +91,23 @@ export type HostCall = {
   surface_id: number;
   width: number;
 } | {
-  context: any;
-  method: "statusline";
-} | {
   method: "picker_action";
   payload: string[];
   source: string;
 } | {
+  kind: TemplateKind;
+  method: "template_render";
+  state: any;
+} | {
   method: "picker_preview";
   payload: string[];
   source: string;
-} | {
-  entries?: any[];
-  method: "keymap_hint";
-  mode?: string | null;
-  prefix?: string | null;
-  title: string;
 } | {
   method: "pane_mode";
   snapshot: any;
 } | {
   method: "close_surface";
   surface_id: number;
-} | {
-  method: "prompt_render";
-  state: any;
-} | {
-  method: "picker_render";
-  state: any;
 } | {
   method: "server_rows_result";
   request_id: number;
@@ -163,34 +152,23 @@ export type HostRequest = {
   surface_id: number;
   width: number;
 } | {
-  context: any;
-  method: "statusline";
-} | {
   method: "picker_action";
   payload: string[];
   source: string;
 } | {
+  kind: TemplateKind;
+  method: "template_render";
+  state: any;
+} | {
   method: "picker_preview";
   payload: string[];
   source: string;
-} | {
-  entries?: any[];
-  method: "keymap_hint";
-  mode?: string | null;
-  prefix?: string | null;
-  title: string;
 } | {
   method: "pane_mode";
   snapshot: any;
 } | {
   method: "close_surface";
   surface_id: number;
-} | {
-  method: "prompt_render";
-  state: any;
-} | {
-  method: "picker_render";
-  state: any;
 } | {
   method: "server_rows_result";
   request_id: number;
@@ -393,6 +371,8 @@ export type SurfaceInputEvent = {
   surface_id: number;
   target: string;
 };
+
+export type TemplateKind = "prompt" | "picker" | "statusline" | "keymap_hint";
 
 export type TextEdit = {
   range: EditRange;

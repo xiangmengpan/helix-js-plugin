@@ -600,7 +600,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn input_event_and_outcome_roundtrip_json() {
         let event = UiInputEvent {
             surface_id: 4,

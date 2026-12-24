@@ -462,22 +462,6 @@
           "type": "object"
         },
         {
-          "properties": {
-            "context": true,
-            "method": {
-              "enum": [
-                "statusline"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "context",
-            "method"
-          ],
-          "type": "object"
-        },
-        {
           "description": "Invoke a picker source's selection callback in the owning plugin.",
           "properties": {
             "method": {
@@ -504,6 +488,27 @@
           "type": "object"
         },
         {
+          "description": "Evaluate one declarative core-surface template against a state snapshot.",
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/TemplateKind"
+            },
+            "method": {
+              "enum": [
+                "template_render"
+              ],
+              "type": "string"
+            },
+            "state": true
+          },
+          "required": [
+            "kind",
+            "method",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Ask a picker source for preview metadata for the selected row.",
           "properties": {
             "method": {
@@ -526,44 +531,6 @@
             "method",
             "payload",
             "source"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "Evaluate the plugin's keymap-prefix hint hook for the given entries.",
-          "properties": {
-            "entries": {
-              "default": [],
-              "items": true,
-              "type": "array"
-            },
-            "method": {
-              "enum": [
-                "keymap_hint"
-              ],
-              "type": "string"
-            },
-            "mode": {
-              "default": null,
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "prefix": {
-              "default": null,
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "title": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "method",
-            "title"
           ],
           "type": "object"
         },
@@ -602,40 +569,6 @@
           "required": [
             "method",
             "surface_id"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "Render one command-line frame through the plugin's prompt hook.",
-          "properties": {
-            "method": {
-              "enum": [
-                "prompt_render"
-              ],
-              "type": "string"
-            },
-            "state": true
-          },
-          "required": [
-            "method",
-            "state"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "Render one picker frame through the plugin's picker-render hook.",
-          "properties": {
-            "method": {
-              "enum": [
-                "picker_render"
-              ],
-              "type": "string"
-            },
-            "state": true
-          },
-          "required": [
-            "method",
-            "state"
           ],
           "type": "object"
         },
@@ -879,22 +812,6 @@
           "type": "object"
         },
         {
-          "properties": {
-            "context": true,
-            "method": {
-              "enum": [
-                "statusline"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "context",
-            "method"
-          ],
-          "type": "object"
-        },
-        {
           "description": "Invoke a picker source's selection callback in the owning plugin.",
           "properties": {
             "method": {
@@ -921,6 +838,27 @@
           "type": "object"
         },
         {
+          "description": "Evaluate one declarative core-surface template against a state snapshot.",
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/TemplateKind"
+            },
+            "method": {
+              "enum": [
+                "template_render"
+              ],
+              "type": "string"
+            },
+            "state": true
+          },
+          "required": [
+            "kind",
+            "method",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Ask a picker source for preview metadata for the selected row.",
           "properties": {
             "method": {
@@ -943,44 +881,6 @@
             "method",
             "payload",
             "source"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "Evaluate the plugin's keymap-prefix hint hook for the given entries.",
-          "properties": {
-            "entries": {
-              "default": [],
-              "items": true,
-              "type": "array"
-            },
-            "method": {
-              "enum": [
-                "keymap_hint"
-              ],
-              "type": "string"
-            },
-            "mode": {
-              "default": null,
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "prefix": {
-              "default": null,
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "title": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "method",
-            "title"
           ],
           "type": "object"
         },
@@ -1019,40 +919,6 @@
           "required": [
             "method",
             "surface_id"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "Render one command-line frame through the plugin's prompt hook.",
-          "properties": {
-            "method": {
-              "enum": [
-                "prompt_render"
-              ],
-              "type": "string"
-            },
-            "state": true
-          },
-          "required": [
-            "method",
-            "state"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "Render one picker frame through the plugin's picker-render hook.",
-          "properties": {
-            "method": {
-              "enum": [
-                "picker_render"
-              ],
-              "type": "string"
-            },
-            "state": true
-          },
-          "required": [
-            "method",
-            "state"
           ],
           "type": "object"
         },
@@ -2168,6 +2034,16 @@
           "type": "object"
         }
       ]
+    },
+    "TemplateKind": {
+      "description": "Core standard surface whose declarative template the host asks the worker to evaluate.",
+      "enum": [
+        "prompt",
+        "picker",
+        "statusline",
+        "keymap_hint"
+      ],
+      "type": "string"
     },
     "TextEdit": {
       "properties": {

@@ -16,7 +16,7 @@ use helix_protocol::{
     diff_frame, ensure_edit_revision, ensure_protocol_version, Capability, EditProposal, ErrorCode,
     HostCall, HostRequest, LogLevel, PluginCall, PluginDescriptor, RequestId, ResourceKind,
     Response, RpcError, RuntimeKind, SnapshotDelta, SnapshotKind, Subscription, SurfaceDecl,
-    SurfaceInputEvent, UiNode, UiNodeKind, UiPatchBatch, PROTOCOL_VERSION,
+    SurfaceInputEvent, TemplateKind, UiNode, UiNodeKind, UiPatchBatch, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -88,28 +88,19 @@ impl PluginWorker {
                 self.handle_surface_viewport(id, surface_id, width, height, focus),
                 false,
             ),
-            HostCall::Statusline { context } => (self.handle_statusline(id, context), false),
             HostCall::PickerAction { source, payload } => {
                 (self.handle_picker_action(id, source, payload), false)
             }
             HostCall::PickerPreview { source, payload } => {
                 (self.handle_picker_preview(id, source, payload), false)
             }
-            HostCall::KeymapHint {
-                title,
-                mode,
-                prefix,
-                entries,
-            } => (
-                self.handle_keymap_hint(id, title, mode, prefix, entries),
-                false,
-            ),
             HostCall::PaneMode { snapshot } => (self.handle_pane_mode(id, snapshot), false),
             HostCall::CloseSurface { surface_id } => {
                 (self.handle_close_surface(id, surface_id), false)
             }
-            HostCall::PromptRender { state } => (self.handle_prompt_render(id, state), false),
-            HostCall::PickerRender { state } => (self.handle_picker_render(id, state), false),
+            HostCall::TemplateRender { kind, state } => {
+                (self.handle_template_render(id, kind, state), false)
+            }
             HostCall::ServerRowsResult { request_id, rows } => {
                 (self.handle_server_rows_result(id, request_id, rows), false)
             }
@@ -844,6 +835,40 @@ impl PluginWorker {
                 "statusline": self.statusline_registered(),
             }),
         )
+    }
+
+    fn handle_template_render(
+        &mut self,
+        id: RequestId,
+        kind: TemplateKind,
+        state: Value,
+    ) -> Response {
+        match kind {
+            TemplateKind::Prompt => self.handle_prompt_render(id, state),
+            TemplateKind::Picker => self.handle_picker_render(id, state),
+            TemplateKind::Statusline => self.handle_statusline(id, state),
+            TemplateKind::KeymapHint => {
+                let title = state
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let mode = state
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let prefix = state
+                    .get("prefix")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let entries = state
+                    .get("entries")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                self.handle_keymap_hint(id, title, mode, prefix, entries)
+            }
+        }
     }
 
     fn handle_prompt_render(&mut self, id: RequestId, state: Value) -> Response {
@@ -2819,7 +2844,8 @@ mod tests {
                 "{runtime:?}"
             );
             let resp = host.request(
-                HostCall::PromptRender {
+                HostCall::TemplateRender {
+                    kind: TemplateKind::Prompt,
                     state: json!({"width": 20, "height": 3, "line": "spli"}),
                 },
                 Duration::from_secs(5),
@@ -2854,8 +2880,9 @@ mod tests {
         assert_eq!(resp.result.unwrap()["statusline"], true);
 
         let resp = host.request(
-            HostCall::Statusline {
-                context: json!({"mode": "insert", "path": "a.rs", "cwd": "proj"}),
+            HostCall::TemplateRender {
+                kind: TemplateKind::Statusline,
+                state: json!({"mode": "insert", "path": "a.rs", "cwd": "proj"}),
             },
             Duration::from_secs(5),
         );
@@ -2879,8 +2906,9 @@ mod tests {
         assert!(resp.error.is_none(), "{resp:?}");
         assert_eq!(resp.result.unwrap()["statusline"], false);
         let resp = bare.request(
-            HostCall::Statusline {
-                context: json!({"mode": "normal"}),
+            HostCall::TemplateRender {
+                kind: TemplateKind::Statusline,
+                state: json!({"mode": "normal"}),
             },
             Duration::from_secs(5),
         );
@@ -4353,13 +4381,13 @@ mod tests {
             let result = resp.result.expect("init result");
             assert_eq!(result["statusline"], true, "{runtime:?}: {result}");
             let resp = host.request(
-                HostCall::Statusline {
-                    context: json!({
+                HostCall::TemplateRender {
+                    kind: TemplateKind::Statusline,
+                    state: json!({
                         "mode": "normal",
                         "path": "/tmp/a.rs",
                         "cursor": {"row": 0, "col": 0},
-                        "total_lines": 10,
-                    }),
+                        "total_lines": 10 }),
                 },
                 Duration::from_secs(5),
             );

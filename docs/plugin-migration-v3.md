@@ -32,6 +32,7 @@
 | 表面树仅含旧字段 | `UiNode` 可带 `layout`（`width` / `flex` / `wrap` / `multiline`）；`SurfaceDecl` 带完整 popup/panel 几何与路由字段 |
 | 输入用单独的 `ui_input` / `ui_paste` 调用 | 统一 `surface_input { kind: "key" | "paste" | "node" }` |
 | `ui.popup` / `ui.panel` / `ui.statusline` / `state.snapshot` | 已移除；使用 `surface.declare` / `surface.update` / `snapshot_delta` |
+| `statusline` / `keymap_hint` / `prompt_render` / `picker_render` 四个拉取调用 | 已收敛为单一内部 `template_render { kind, state }` 通道（插件侧通过声明式模板注册） |
 
 ## 4. 校验与上限
 

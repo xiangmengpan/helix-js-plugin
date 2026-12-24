@@ -9,7 +9,7 @@ use crate::{
     ActivationReason, Capability, EditProposal, EditRange, ErrorCode, Frame, HostCall, HostRequest,
     LogLevel, PermissionSet, PluginCall, PluginDescriptor, PluginRequest, ResourceKind, Response,
     RpcError, RuntimeKind, SnapshotDelta, SnapshotKind, Subscription, SurfaceDecl,
-    SurfaceInputEvent, TextEdit,
+    SurfaceInputEvent, TemplateKind, TextEdit,
 };
 
 fn entry_types(generator: &mut SchemaGenerator) -> Vec<(&'static str, Schema)> {
@@ -37,6 +37,7 @@ fn entry_types(generator: &mut SchemaGenerator) -> Vec<(&'static str, Schema)> {
             "SurfaceInputEvent",
             generator.subschema_for::<SurfaceInputEvent>(),
         ),
+        ("TemplateKind", generator.subschema_for::<TemplateKind>()),
         ("LogLevel", generator.subschema_for::<LogLevel>()),
         ("HostCall", generator.subschema_for::<HostCall>()),
         ("HostRequest", generator.subschema_for::<HostRequest>()),
@@ -312,7 +313,7 @@ mod tests {
             "command",
             "event",
             "surface_viewport",
-            "statusline",
+            "template_render",
             "deactivate",
         ] {
             assert!(
@@ -385,6 +386,7 @@ mod tests {
             "\"text\"",
             "\"insert\"",
             "method: \"surface_viewport\"",
+            "method: \"template_render\"",
             "key: string;",
         ] {
             assert!(ts.contains(needle), "missing TS snippet {needle:?}");

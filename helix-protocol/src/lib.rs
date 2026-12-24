@@ -335,6 +335,16 @@ pub enum LogLevel {
     Debug,
 }
 
+/// Core standard surface whose declarative template the host asks the worker to evaluate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TemplateKind {
+    Prompt,
+    Picker,
+    Statusline,
+    KeymapHint,
+}
+
 /// Host→plugin call. Serialized with an internal `method` tag.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "method", rename_all = "snake_case")]
@@ -371,28 +381,20 @@ pub enum HostCall {
         #[serde(default)]
         focus: Option<String>,
     },
-    Statusline {
-        context: Value,
-    },
     /// Invoke a picker source's selection callback in the owning plugin.
     PickerAction {
         source: String,
         payload: Vec<String>,
     },
+    /// Evaluate one declarative core-surface template against a state snapshot.
+    TemplateRender {
+        kind: TemplateKind,
+        state: Value,
+    },
     /// Ask a picker source for preview metadata for the selected row.
     PickerPreview {
         source: String,
         payload: Vec<String>,
-    },
-    /// Evaluate the plugin's keymap-prefix hint hook for the given entries.
-    KeymapHint {
-        title: String,
-        #[serde(default)]
-        mode: Option<String>,
-        #[serde(default)]
-        prefix: Option<String>,
-        #[serde(default)]
-        entries: Vec<Value>,
     },
     /// Publish the host's current pane-mode snapshot to the worker.
     PaneMode {
@@ -401,14 +403,6 @@ pub enum HostCall {
     /// Notify the worker that the host closed one of its surfaces.
     CloseSurface {
         surface_id: u64,
-    },
-    /// Render one command-line frame through the plugin's prompt hook.
-    PromptRender {
-        state: Value,
-    },
-    /// Render one picker frame through the plugin's picker-render hook.
-    PickerRender {
-        state: Value,
     },
     /// Deliver host-computed rows for a worker `helix.server.rows` request.
     ServerRowsResult {
@@ -662,8 +656,9 @@ mod tests {
                 name: "doc-change".into(),
                 payload: serde_json::json!({"id": 7}),
             },
-            HostCall::Statusline {
-                context: serde_json::json!({"mode": "normal", "path": "src/main.rs"}),
+            HostCall::TemplateRender {
+                kind: TemplateKind::Statusline,
+                state: serde_json::json!({"mode": "normal", "path": "src/main.rs"}),
             },
             HostCall::PickerAction {
                 source: "filetree-find".into(),
@@ -673,20 +668,20 @@ mod tests {
                 source: "filetree-find".into(),
                 payload: vec!["/tmp/a.rs".into()],
             },
-            HostCall::KeymapHint {
-                title: "g".into(),
-                mode: Some("normal".into()),
-                prefix: Some("g".into()),
-                entries: vec![serde_json::json!({"keys":"d","doc":"goto"})],
+            HostCall::TemplateRender {
+                kind: TemplateKind::KeymapHint,
+                state: serde_json::json!({"title":"g","mode":"normal","prefix":"g","entries":[{"keys":"d","doc":"goto"}]}),
             },
             HostCall::PaneMode {
                 snapshot: serde_json::json!({"mode":"C-w","title":"C-w","keys":[]}),
             },
             HostCall::CloseSurface { surface_id: 7 },
-            HostCall::PromptRender {
+            HostCall::TemplateRender {
+                kind: TemplateKind::Prompt,
                 state: serde_json::json!({"prefix": ":", "line": "sp", "width": 80, "height": 24}),
             },
-            HostCall::PickerRender {
+            HostCall::TemplateRender {
+                kind: TemplateKind::Picker,
                 state: serde_json::json!({"title": "files", "rows": [["a.rs"]], "width": 80, "height": 24}),
             },
             HostCall::ServerRowsResult {
