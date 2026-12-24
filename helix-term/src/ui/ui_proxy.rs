@@ -21,6 +21,9 @@ pub struct PatchSurface {
     focus: Option<String>,
     lines: Vec<StyledLine>,
     viewport: (u16, u16),
+    /// `(revision, width, height)` of the cached `lines`; paints with the same
+    /// tree revision and viewport reuse the layout instead of re-running it.
+    rendered: Option<(u64, u16, u16)>,
     diff: DiffRenderer,
 }
 
@@ -33,6 +36,7 @@ impl PatchSurface {
             focus: None,
             lines: Vec::new(),
             viewport: (0, 0),
+            rendered: None,
             diff: DiffRenderer,
         }
     }
@@ -108,6 +112,7 @@ impl PatchSurface {
             }
         }
         self.revision = batch.revision;
+        self.rendered = None;
         if let Some(focus) = &self.focus {
             if !self.focusable_keys().iter().any(|key| key == focus) {
                 self.focus = None;
@@ -197,12 +202,18 @@ impl PatchSurface {
     }
 
     /// Re-layout the cached keyed tree for `viewport` and return styled lines.
+    /// Repeated paints with the same tree revision and viewport reuse the cache.
     pub fn refresh(&mut self, viewport: (u16, u16)) -> &[StyledLine] {
         self.viewport = viewport;
+        let key = (self.revision, viewport.0, viewport.1);
+        if self.rendered == Some(key) {
+            return &self.lines;
+        }
         self.lines = match &self.root {
             Some(root) => comp_layout::render(Content::Tree(to_comp_node(root)), viewport),
             None => Vec::new(),
         };
+        self.rendered = Some(key);
         &self.lines
     }
 
