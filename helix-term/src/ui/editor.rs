@@ -1436,15 +1436,8 @@ impl EditorView {
                             .position(|id| *id == drag.doc_id)
                             .unwrap_or(0)
                     });
-                if event.column != drag.start_column {
-                    if let Some(view_id) = self.bufferline_view(cxt.editor) {
-                        if cxt.editor.document(drag.doc_id).is_some() {
-                            cxt.editor.move_document_to(drag.doc_id, to);
-                            if cxt.editor.views.try_get(view_id).is_some() {
-                                cxt.editor.set_view_document(view_id, drag.doc_id);
-                            }
-                        }
-                    }
+                if event.column != drag.start_column && cxt.editor.document(drag.doc_id).is_some() {
+                    cxt.editor.move_document_to(drag.doc_id, to);
                 }
             }
             return Some(EventResult::Consumed(None));
@@ -1462,9 +1455,13 @@ impl EditorView {
                     .find(|hit| event.column >= hit.x0 && event.column < hit.x1)
                     .copied()?;
                 let view_id = self.bufferline_view(cxt.editor)?;
+                if cxt.editor.views.focus != view_id {
+                    cxt.editor.focus(view_id);
+                }
                 let current_doc = cxt.editor.views.get(view_id).doc;
                 if current_doc != hit.doc_id && cxt.editor.document(hit.doc_id).is_some() {
-                    cxt.editor.set_view_document(view_id, hit.doc_id);
+                    cxt.editor
+                        .switch(hit.doc_id, helix_view::editor::Action::Replace);
                     self.clear_completion(cxt.editor);
                 }
                 self.bufferline_drag = Some(BufferlineDrag {

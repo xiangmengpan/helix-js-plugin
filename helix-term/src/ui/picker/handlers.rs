@@ -13,6 +13,7 @@ use super::{DynQueryCallback, Picker};
 
 pub(super) struct PreviewHighlightHandler<T: 'static + Send + Sync, D: 'static + Send + Sync> {
     trigger: Option<Arc<Path>>,
+    attempted: Option<Arc<Path>>,
     phantom_data: std::marker::PhantomData<(T, D)>,
 }
 
@@ -20,6 +21,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Default for PreviewHigh
     fn default() -> Self {
         Self {
             trigger: None,
+            attempted: None,
             phantom_data: Default::default(),
         }
     }
@@ -35,6 +37,15 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> AsyncHook
         path: Self::Event,
         timeout: Option<tokio::time::Instant>,
     ) -> Option<tokio::time::Instant> {
+        if self
+            .attempted
+            .as_ref()
+            .is_some_and(|attempted| attempted == &path)
+        {
+            // A language-less or unparsable preview would re-request highlighting on every
+            // render; only attempt each path once until another path is previewed.
+            return None;
+        }
         if self
             .trigger
             .as_ref()
@@ -52,6 +63,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> AsyncHook
         let Some(path) = self.trigger.take() else {
             return;
         };
+        self.attempted = Some(Arc::clone(&path));
 
         job::dispatch_blocking(move |editor, compositor, mut _js| {
             let Some((text, language)) = compositor

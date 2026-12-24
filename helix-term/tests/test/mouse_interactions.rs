@@ -167,6 +167,32 @@ async fn bufferline_click_switches_buffer() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bufferline_click_in_insert_mode_switches_like_buffer_switch() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut app, _paths) = buffer_app(&dir).await?;
+    pump(&mut app, "i").await?;
+    assert_eq!(
+        app.session.editor.mode(),
+        helix_view::document::Mode::Insert
+    );
+
+    let area = screen_area();
+    let rows = render_rows(&mut app, area);
+    let (y, line) = bufferline_row(&rows);
+    let col = tab_column(&line, "a.txt");
+    pump_mouse(&mut app, MouseAction::Down, col, y as u16).await?;
+    pump_mouse(&mut app, MouseAction::Up, col, y as u16).await?;
+
+    assert_eq!(current(&app), "a.txt");
+    assert_eq!(
+        app.session.editor.mode(),
+        helix_view::document::Mode::Normal,
+        "点击 bufferline 切换 buffer 应退出 Insert 模式"
+    );
+    close_app(app).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bufferline_drag_reorders_buffers() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut app, _paths) = buffer_app(&dir).await?;
@@ -291,8 +317,8 @@ async fn picker_click_maps_rows_after_list_scroll() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn picker_mouse_wheel_scrolls_preview() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let body: String = (0..120).map(|i| format!("// line-{i:03}\n")).collect();
-    std::fs::write(dir.path().join("big.rs"), body)?;
+    let body: String = (0..120).map(|i| format!("line-{i:03}\n")).collect();
+    std::fs::write(dir.path().join("big.txt"), body)?;
     let anchor = dir.path().join("seed.txt");
     std::fs::write(&anchor, "seed\n")?;
     let mut app = AppBuilder::new().with_file(&anchor, None).build()?;

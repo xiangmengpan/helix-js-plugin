@@ -1034,7 +1034,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                             // handler.
                             let needs_highlight = matches!(
                                 preview,
-                                CachedPreview::Document(doc) if doc.syntax().is_none()
+                                CachedPreview::Document(doc)
+                                    if doc.syntax().is_none() && doc.language_config().is_some()
                             );
                             (needs_highlight, Arc::clone(cached_path))
                         })
@@ -1151,12 +1152,17 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 || crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
                     plugins.has_picker_render()
                 }));
-        let js_content = if use_template {
+        let template_layout = if use_template {
             const JS_BLOCK: Block<'_> = Block::bordered();
             let js_inner = JS_BLOCK.inner(area);
             // border(2) + prompt(1) + separator(1) + footer(1)
             let js_rows = js_inner.height.saturating_sub(3) as u32;
             let offset = self.cursor - (self.cursor % std::cmp::max(1, js_rows));
+            Some((js_inner, js_rows, offset))
+        } else {
+            None
+        };
+        let js_content = if let Some((_, js_rows, offset)) = template_layout {
             let end = offset
                 .saturating_add(js_rows)
                 .min(snapshot.matched_item_count());
@@ -1196,11 +1202,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         self.js_render_ok.set(js_content.is_some());
 
         if let Some(content) = js_content {
-            const JS_BLOCK: Block<'_> = Block::bordered();
-            let js_inner = JS_BLOCK.inner(area);
-            let js_rows = js_inner.height.saturating_sub(3) as u32;
-            let offset = self.cursor - (self.cursor % std::cmp::max(1, js_rows));
-            self.list_window = Some(ListWindow {
+            self.list_window = template_layout.map(|(js_inner, js_rows, offset)| ListWindow {
                 rect: Rect::new(js_inner.x, js_inner.y + 2, js_inner.width, js_rows as u16),
                 offset,
             });
