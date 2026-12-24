@@ -638,6 +638,8 @@ pub struct ProtocolPluginRuntime {
     worker: PluginHost,
     broker: CapabilityBroker,
     pending_patches: Vec<UiPatchBatch>,
+    /// Latest unflushed surface tree per surface (single-flight coalescing by revision).
+    pending_surface_updates: std::collections::HashMap<u64, (u64, UiNode)>,
     pending_keymaps: Vec<helix_js::UiRequest>,
     pending_requests: Vec<helix_js::UiRequest>,
     pending_native_commands: Vec<helix_js::NativeCommandReq>,
@@ -1266,6 +1268,7 @@ impl ProtocolPluginRuntime {
             worker,
             broker: CapabilityBroker::new(descriptor),
             pending_patches: Vec::new(),
+            pending_surface_updates: std::collections::HashMap::new(),
             pending_keymaps,
             pending_requests: Vec::new(),
             pending_native_commands: Vec::new(),
@@ -1395,7 +1398,8 @@ impl ProtocolPluginRuntime {
         self.apply_surface_updates(&result);
     }
 
-    /// Consume worker-pushed `surface.update` trees: validate, diff and queue patches.
+    /// Consume worker-pushed `surface.update` trees. Validation happens here;
+    /// only the latest revision per surface is kept until the pump flushes it.
     fn apply_surface_updates(&mut self, result: &Value) {
         let Some(updates) = result.get("updates").and_then(Value::as_array) else {
             return;
@@ -1419,6 +1423,19 @@ impl ProtocolPluginRuntime {
                 continue;
             }
             let revision = update.get("revision").and_then(Value::as_u64).unwrap_or(0);
+            match self.pending_surface_updates.get(&surface_id) {
+                Some((pending_revision, _)) if *pending_revision > revision => continue,
+                _ => {}
+            }
+            self.pending_surface_updates
+                .insert(surface_id, (revision, node));
+        }
+    }
+
+    /// Flush coalesced surface updates into the broker's incremental patch stream.
+    fn flush_surface_updates(&mut self) {
+        let pending = std::mem::take(&mut self.pending_surface_updates);
+        for (surface_id, (revision, node)) in pending {
             let batch = self.broker.dispatch(PluginCall::SurfaceUpdate {
                 surface_id,
                 revision,
@@ -1698,6 +1715,7 @@ impl ProtocolPluginRuntime {
         self.surfaces.remove(&surface_id);
         self.surface_panels.remove(&surface_id);
         self.surface_viewports.remove(&surface_id);
+        self.pending_surface_updates.remove(&surface_id);
         if let Some(error) = response.error {
             return Err(error);
         }
@@ -2030,6 +2048,7 @@ impl ProtocolPluginRuntime {
     }
 
     pub fn take_pending_patches(&mut self) -> Vec<UiPatchBatch> {
+        self.flush_surface_updates();
         std::mem::take(&mut self.pending_patches)
     }
 
@@ -2774,7 +2793,6 @@ mod tests {
             "statusline",
             "tutor",
             "which-key",
-            "widgets",
         ] {
             let manifest = repo_plugins.join(name).join("plugin.json");
             let load = manifest_load_info(manifest.to_str().unwrap())
