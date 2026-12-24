@@ -490,7 +490,7 @@ impl Component for PluginPanel {
     fn handle_esc(
         &mut self,
         key_event: &helix_view::input::KeyEvent,
-        _cx: &mut Context,
+        cx: &mut Context,
     ) -> Option<EventResult> {
         if self.surface.is_proxy() {
             if self.surface.focus.is_some() {
@@ -509,6 +509,7 @@ impl Component for PluginPanel {
         // 面板非模态：Esc 只退出节点焦点；无节点焦点时返回 None 走 onKey/scope 兜底。
         if self.surface.focus.is_some() {
             self.surface.release_focus();
+            self.surface.sync_focus_to_host(cx);
             Some(EventResult::Consumed(None))
         } else {
             None
@@ -518,13 +519,14 @@ impl Component for PluginPanel {
     fn handle_tab(
         &mut self,
         key_event: &helix_view::input::KeyEvent,
-        _cx: &mut Context,
+        cx: &mut Context,
     ) -> Option<EventResult> {
         if self.surface.is_proxy() || !self.focusable || self.surface.focusables.is_empty() {
             return None;
         }
         let key = key_to_plugin_key(key_event)?;
         if key.name == "Tab" && self.surface.tab_focus(key.shift) {
+            self.surface.sync_focus_to_host(cx);
             Some(EventResult::Consumed(None))
         } else {
             None

@@ -29,7 +29,6 @@ pub struct PluginWorker {
     initialized: bool,
     surface_viewports: std::collections::HashMap<u64, (u16, u16, Option<String>)>,
     surface_revisions: std::collections::HashMap<u64, u64>,
-    surface_frames: std::collections::HashMap<u64, UiNode>,
 }
 
 impl PluginWorker {
@@ -40,7 +39,6 @@ impl PluginWorker {
             initialized: false,
             surface_viewports: std::collections::HashMap::new(),
             surface_revisions: std::collections::HashMap::new(),
-            surface_frames: std::collections::HashMap::new(),
         }
     }
 
@@ -126,8 +124,8 @@ impl PluginWorker {
                         .and_then(|update| update.get("tree"))
                         .cloned()
                         .or_else(|| {
-                            self.surface_frames
-                                .get(&surface_id)
+                            helix_js::cached_surface_frame_in(self.host.state(), surface_id)
+                                .and_then(|frame| frame.tree)
                                 .and_then(|node| serde_json::to_value(node).ok())
                         });
                     if let Some(node) = node {
@@ -157,44 +155,49 @@ impl PluginWorker {
             );
         }
         self.surface_viewports
-            .insert(surface_id, (width, height, focus));
+            .insert(surface_id, (width, height, focus.clone()));
+        helix_js::note_surface_viewport_in(
+            self.host.state(),
+            surface_id,
+            width,
+            height,
+            focus.as_deref(),
+        );
         Response::ok(id, json!({ "ok": true }))
     }
 
-    /// Re-evaluate every open surface against its last known viewport and
-    /// return keyed trees ready to be sent as `surface.update` calls.
+    /// Refresh open surfaces at state/viewport boundaries and return changed
+    /// keyed trees ready to be sent as `surface.update` calls.
     fn collect_surface_updates(&mut self) -> Vec<Value> {
+        helix_js::refresh_surface_frames_in(self.host.state());
         let ids = helix_js::popup_ids_in(self.host.state());
         self.surface_viewports.retain(|id, _| ids.contains(id));
         self.surface_revisions.retain(|id, _| ids.contains(id));
-        self.surface_frames.retain(|id, _| ids.contains(id));
         let mut updates = Vec::new();
         for surface_id in ids {
-            let Some((width, height, focus)) = self.surface_viewports.get(&surface_id).cloned()
+            if !self.surface_viewports.contains_key(&surface_id) {
+                continue;
+            }
+            let Some(frame) = helix_js::cached_surface_frame_in(self.host.state(), surface_id)
             else {
                 continue;
             };
-            let content = match helix_js::render_popup(
-                self.host.state(),
-                surface_id,
-                width,
-                height,
-                focus.as_deref(),
-            ) {
-                Ok(content) => content,
-                Err(_) => continue,
+            let Some(tree) = frame.tree else {
+                continue;
             };
-            let node = content;
-            if self.surface_frames.get(&surface_id) == Some(&node) {
+            let sent = self
+                .surface_revisions
+                .get(&surface_id)
+                .copied()
+                .unwrap_or(0);
+            if frame.revision <= sent {
                 continue;
             }
-            self.surface_frames.insert(surface_id, node.clone());
-            let revision = self.surface_revisions.entry(surface_id).or_insert(0);
-            *revision = revision.saturating_add(1);
+            self.surface_revisions.insert(surface_id, frame.revision);
             updates.push(json!({
                 "surface_id": surface_id,
-                "revision": *revision,
-                "tree": node,
+                "revision": frame.revision,
+                "tree": tree,
             }));
         }
         updates
@@ -820,7 +823,6 @@ impl PluginWorker {
         }
         self.surface_viewports.remove(&surface_id);
         self.surface_revisions.remove(&surface_id);
-        self.surface_frames.remove(&surface_id);
         self.settle_async_promises();
         let messages = take_messages_in(self.host.state());
         let (keymaps, surfaces, actions) = self.take_ui_effects();

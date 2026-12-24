@@ -70,6 +70,8 @@ pub(crate) type KeymapBindingRecord = (String, String, Option<String>);
 pub struct HostState {
     /// 映射命令 id 计数器（4a L1 起就在这里）
     pub(crate) next_map_id: Cell<u64>,
+    /// 每次进入 JS 引擎后前进；表面刷新用它判断状态是否可能变化。
+    pub(crate) js_epoch: Cell<u64>,
     /// JS 引擎（**普通 `RefCell<Context>`**）。放在这里使只有 `&HostState` 的路径也能经
     /// [`with_engine_in`] 显式借引擎；`try_borrow_mut()` 仍是排他/重入检测。
     /// 引擎里 `insert_data` 持有同一个 `Rc<HostState>` ⇒ 宿主按既有设计永不 drop。
@@ -518,6 +520,7 @@ impl JsHost {
     pub fn new() -> Self {
         let state = Rc::new(HostState {
             next_map_id: Cell::new(1),
+            js_epoch: Cell::new(0),
             engine: RefCell::new(Context::default()),
             messages: RefCell::new(Vec::new()),
             pending_protocol_loads: RefCell::new(Vec::new()),
@@ -965,17 +968,6 @@ impl JsHost {
         sig: &str,
     ) -> anyhow::Result<helix_protocol::UiNode> {
         self.pump(|st| crate::popup::render_component_cached(st, id, width, height, focus, sig))
-    }
-
-    /// 泵入口·渲染弹窗
-    pub fn render_popup(
-        &mut self,
-        id: u64,
-        width: u16,
-        height: u16,
-        focus: Option<&str>,
-    ) -> anyhow::Result<helix_protocol::UiNode> {
-        self.pump(|st| crate::popup::render_popup(st, id, width, height, focus))
     }
 
     /// 泵入口·把按键送给节点回调(`onKey`)
@@ -1582,6 +1574,7 @@ pub(crate) fn with_engine_in<T>(st: &HostState, f: impl FnOnce(&mut Context) -> 
              (同一线程在 JS 调用树内重入;见 commands.rs 里 helix.load 的注释)"
         ),
     };
+    st.js_epoch.set(st.js_epoch.get().wrapping_add(1));
     // 引擎借用已释放：runtime 现在执行命令体排出的效果（起 worker / 回灌事件）。
     crate::session_runtime::run_pending_effects(st);
     out

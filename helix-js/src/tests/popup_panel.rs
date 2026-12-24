@@ -118,14 +118,15 @@ fn panel_api() {
     ));
     assert!(take_messages()[0].starts_with("id:"));
     // 校验：side 白名单 / size / render
-    assert!(
-        load_script(r#"__helix_open_surface("panel", { side: "top", size: 10, render: () => [] });"#).is_err()
-    );
+    assert!(load_script(
+        r#"__helix_open_surface("panel", { side: "top", size: 10, render: () => [] });"#
+    )
+    .is_err());
     assert!(load_script(r#"__helix_open_surface("panel", { side: "right", size: 10 });"#).is_err()); // 缺 render
-    assert!(
-        load_script(r#"__helix_open_surface("panel", { side: "right", size: "big", render: () => [] });"#)
-            .is_err()
-    );
+    assert!(load_script(
+        r#"__helix_open_surface("panel", { side: "right", size: "big", render: () => [] });"#
+    )
+    .is_err());
     crate::host::with_state_or_init(|st| crate::state::with_open_panels(st, |p| p.clear()));
     // 清 OPEN_PANELS，防污染后续测试
 }
@@ -180,7 +181,10 @@ fn panel_onkey() {
     // panel_has_onkey：有 onKey → true（简报测试的补充断言）
     assert!(panel_has_onkey(id));
     // 无 onKey 的面板：false（helix-term 侧据此全 Ignore 穿透，不调 popup_key）
-    load_script(r#"__helix_open_surface("panel", { side: "left", size: 10, render: () => ["x"] });"#).unwrap();
+    load_script(
+        r#"__helix_open_surface("panel", { side: "left", size: 10, render: () => ["x"] });"#,
+    )
+    .unwrap();
     let UiRequest::OpenPanel(OpenPanelReq { id: id2, .. }) = take_ui_requests()[0] else {
         unreachable!("expected OpenPanel")
     };
@@ -266,7 +270,9 @@ fn popup_lifecycle() {
     };
     assert_eq!(id, 1); // 自增从 1 开始
 
-    let content = crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap();
+    let content =
+        crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 40, 10, None))
+            .unwrap();
     assert_eq!(
         node_lines(&content),
         vec![
@@ -310,7 +316,10 @@ fn popup_lifecycle() {
 
     close_popup(id).unwrap();
     assert_eq!(take_messages(), vec!["closed:null"]);
-    assert!(crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).is_err());
+    assert!(
+        crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 40, 10, None))
+            .is_err()
+    );
     // 已关闭，注册表移除
 }
 
@@ -363,7 +372,10 @@ fn popup_default_keys_and_validation() {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
         _ => unreachable!("expected OpenPopup"),
     };
-    assert!(crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).is_err());
+    assert!(
+        crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 40, 10, None))
+            .is_err()
+    );
     close_popup(id).unwrap();
 
     // 参数缺失/类型错误 → JS 报错
@@ -440,7 +452,10 @@ fn popup_size_position() {
         other => panic!("expected OpenPopup, got {other:?}"),
     }
     // 非法类型
-    assert!(load_script(r#"__helix_open_surface("popup", { render: () => [], width: "big" });"#).is_err());
+    assert!(
+        load_script(r#"__helix_open_surface("popup", { render: () => [], width: "big" });"#)
+            .is_err()
+    );
 }
 
 #[test]
@@ -463,7 +478,9 @@ fn popup_styled_lines() {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
         _ => unreachable!("expected OpenPopup"),
     };
-    let content = crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap();
+    let content =
+        crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 40, 10, None))
+            .unwrap();
     assert_eq!(
         node_lines(&content),
         vec![
@@ -474,12 +491,16 @@ fn popup_styled_lines() {
     );
     close_popup(id).unwrap();
     // 非法元素（缺 text / 非字符串非对象）→ Err
-    load_script(r#"__helix_open_surface("popup", { render: () => [{ style: "error" }] });"#).unwrap();
+    load_script(r#"__helix_open_surface("popup", { render: () => [{ style: "error" }] });"#)
+        .unwrap();
     let id = match take_ui_requests()[0] {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
         _ => unreachable!("expected OpenPopup"),
     };
-    assert!(crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).is_err());
+    assert!(
+        crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 40, 10, None))
+            .is_err()
+    );
     close_popup(id).unwrap();
 }
 
@@ -877,8 +898,10 @@ fn node_events_and_focusables() {
         other => panic!("expected OpenPopup, got {other:?}"),
     };
     // render 传 focus → JS render(focus, ctx) 收到（focus 样式分支由 JS 处理，这里验证渲染不崩 + focusables 收集）
-    let content =
-        crate::host::with_state_or_init(|st| render_popup(st, id, 60, 20, Some("btn1"))).unwrap();
+    let content = crate::host::with_state_or_init(|st| {
+        refresh_surface_frame_in(st, id, 60, 20, Some("btn1"))
+    })
+    .unwrap();
     let mut focusables = Vec::new();
     focusable_node_ids(&content, &mut focusables);
     assert_eq!(focusables, vec!["btn1".to_string(), "in1".to_string()]);
@@ -939,7 +962,8 @@ fn component_nodes() {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => *id,
         _ => unreachable!("expected OpenPopup"),
     };
-    let root = crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap();
+    let root = crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 40, 10, None))
+        .unwrap();
     assert!(matches!(&root.kind, helix_protocol::UiNodeKind::Col { .. }));
     assert_eq!(root.children.len(), 3);
     assert!(matches!(
@@ -957,12 +981,16 @@ fn component_nodes() {
     ));
     close_popup(id).unwrap();
     // 非法节点类型 → Err
-    load_script(r#"__helix_open_surface("popup", { render: () => ({ type: "bogus" }) });"#).unwrap();
+    load_script(r#"__helix_open_surface("popup", { render: () => ({ type: "bogus" }) });"#)
+        .unwrap();
     let id = match take_ui_requests()[0] {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
         _ => unreachable!("expected OpenPopup"),
     };
-    assert!(crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).is_err());
+    assert!(
+        crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 40, 10, None))
+            .is_err()
+    );
     close_popup(id).unwrap();
 }
 
@@ -991,7 +1019,8 @@ fn el_new_opts_parse() {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => *id,
         _ => unreachable!("expected OpenPopup"),
     };
-    let root = crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).unwrap();
+    let root = crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 40, 10, None))
+        .unwrap();
     let children = &root.children;
     assert_eq!(children.len(), 6);
     assert!(matches!(
@@ -1041,16 +1070,24 @@ fn el_new_opts_parse() {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
         _ => unreachable!("expected OpenPopup"),
     };
-    assert!(crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).is_err());
+    assert!(
+        crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 40, 10, None))
+            .is_err()
+    );
     close_popup(id).unwrap();
     // 类型错误：wrap 传数字 → Err
-    load_script(r#"__helix_open_surface("popup", { render: () => helix.el("text", "x", { wrap: 1 }) });"#)
-        .unwrap();
+    load_script(
+        r#"__helix_open_surface("popup", { render: () => helix.el("text", "x", { wrap: 1 }) });"#,
+    )
+    .unwrap();
     let id = match take_ui_requests()[0] {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
         _ => unreachable!("expected OpenPopup"),
     };
-    assert!(crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).is_err());
+    assert!(
+        crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 40, 10, None))
+            .is_err()
+    );
     close_popup(id).unwrap();
 }
 
@@ -1688,7 +1725,8 @@ fn open_popup_accepts_bottom_position() {
         other => panic!("expected OpenPopup, got {other:?}"),
     }
     assert!(
-        load_script(r#"__helix_open_surface("popup", { position: "top", render: () => [] });"#).is_err(),
+        load_script(r#"__helix_open_surface("popup", { position: "top", render: () => [] });"#)
+            .is_err(),
         "未知 position 应报错"
     );
 }

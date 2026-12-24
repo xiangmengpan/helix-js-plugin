@@ -63,6 +63,8 @@ struct SurfaceState {
     tree: Option<helix_protocol::UiNode>,
     viewport: (u16, u16),
     render_revision: u64,
+    /// Revision of the cached host-pushed surface frame last laid out.
+    frame_revision: u64,
     last_hover: Option<String>,
     /// Optional host-pushed keyed-tree patch surface (Phase 5D). When attached,
     /// renders derive from patches without calling JS on the paint path.
@@ -251,6 +253,17 @@ impl JsSurface {
         });
     }
 
+    /// Notify the JS host that the focused node changed so the next refresh boundary
+    /// evaluates the surface view with the new focus (paint only reads the cache).
+    pub fn sync_focus_to_host(&self, cx: &mut Context) {
+        let Some(st) = cx.session_state() else {
+            return;
+        };
+        if helix_js::note_surface_focus_in(&st, self.id, self.focus.as_deref()) {
+            helix_event::request_redraw();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn set_lines_for_test(&mut self, lines: Vec<StyledLine>) {
         self.surface_cache
@@ -328,23 +341,11 @@ impl JsSurface {
             self.apply_proxy_view(viewport, opts);
             return;
         }
-        let rendered = cx.js_render_popup(self.id, viewport.0, viewport.1, self.focus.as_deref());
-        self.apply_content(rendered.map_err(|e| e.to_string()), viewport, opts);
+        let st = cx.session_state();
+        self.refresh_cached(st.as_deref(), viewport, opts);
     }
 
-    /// 用**环境宿主**刷新(无 `Context` 的路径:`Component::required_size` 在布局期被调用,
-    /// 拿不到 `&mut Context`,只能走全局解析)。
-    /// 用**核心给定的内容**刷新（`helix.dialog.*`）：跳过 JS render 回调，
-    /// 其余（焦点收集、脏格 diff）与 `refresh` 完全一致。
-    pub fn refresh_native(
-        &mut self,
-        content: helix_protocol::UiNode,
-        viewport: (u16, u16),
-        opts: SurfaceOpts,
-    ) {
-        self.apply_content(Ok(content), viewport, opts);
-    }
-
+    /// 无 `Context` 的布局期路径；同样只读宿主推送的缓存帧，不执行 JS。
     pub fn refresh_global(
         &mut self,
         st: Option<&helix_js::host::HostState>,
@@ -355,13 +356,68 @@ impl JsSurface {
             self.apply_proxy_view(viewport, opts);
             return;
         }
+        self.refresh_cached(st, viewport, opts);
+    }
+
+    fn refresh_cached(
+        &mut self,
+        st: Option<&helix_js::host::HostState>,
+        viewport: (u16, u16),
+        opts: SurfaceOpts,
+    ) {
         let Some(st) = st else {
-            self.apply_content(Err("no JS host in session".to_string()), viewport, opts);
+            let empty = self.surface_cache.with_state(self.cache_id, |state| {
+                state.tree.is_none() && state.lines.is_empty()
+            });
+            if empty {
+                self.apply_content(Err("no JS host in session".to_string()), viewport, opts);
+            }
             return;
         };
-        let rendered =
-            helix_js::render_popup(st, self.id, viewport.0, viewport.1, self.focus.as_deref());
-        self.apply_content(rendered.map_err(|e| e.to_string()), viewport, opts);
+        if viewport.0 != 0 && viewport.1 != 0 {
+            let changed = helix_js::note_surface_viewport_in(
+                st,
+                self.id,
+                viewport.0,
+                viewport.1,
+                self.focus.as_deref(),
+            );
+            if changed {
+                helix_event::request_redraw();
+            }
+        }
+        let Some(frame) = helix_js::cached_surface_frame_in(st, self.id) else {
+            let empty = self.surface_cache.with_state(self.cache_id, |state| {
+                state.tree.is_none() && state.lines.is_empty()
+            });
+            if empty {
+                self.apply_content(Err(format!("popup {} not open", self.id)), viewport, opts);
+            }
+            return;
+        };
+        let (last_revision, last_viewport) =
+            self.surface_cache.with_state(self.cache_id, |state| {
+                (state.frame_revision, state.viewport)
+            });
+        if last_revision == frame.revision && last_viewport == viewport {
+            return;
+        }
+        let focus_before = self.focus.clone();
+        match frame.tree {
+            Some(node) => self.apply_content(Ok(node), viewport, opts),
+            None => {
+                if let Some(error) = frame.error {
+                    self.apply_content(Err(error), viewport, opts);
+                }
+            }
+        }
+        if self.focus != focus_before
+            && helix_js::note_surface_focus_in(st, self.id, self.focus.as_deref())
+        {
+            helix_event::request_redraw();
+        }
+        self.surface_cache
+            .with_state_mut(self.cache_id, |state| state.frame_revision = frame.revision);
     }
 
     fn apply_content(
@@ -411,6 +467,7 @@ impl JsSurface {
                 self.surface_cache.with_state_mut(self.cache_id, |state| {
                     state.render_revision = state.render_revision.wrapping_add(1);
                     state.tree = None;
+                    state.viewport = viewport;
                     state.last_hover = None;
                     state.lines = vec![line];
                 });
@@ -536,6 +593,7 @@ impl JsSurface {
                     return Some(EventResult::Consumed(None));
                 }
                 self.focus = Some(id.clone());
+                self.sync_focus_to_host(cx);
                 match cx.js_dispatch_node_event(self.id, &id, None) {
                     Ok(()) => {
                         drain_light(cx);

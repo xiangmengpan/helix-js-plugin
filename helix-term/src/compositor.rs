@@ -131,20 +131,6 @@ impl Context<'_> {
         }
     }
 
-    /// 渲染弹窗
-    pub fn js_render_popup(
-        &mut self,
-        id: u64,
-        width: u16,
-        height: u16,
-        focus: Option<&str>,
-    ) -> anyhow::Result<helix_protocol::UiNode> {
-        match self.session_state() {
-            Some(st) => helix_js::render_popup(&st, id, width, height, focus),
-            None => Err(anyhow::anyhow!("no JS host in session")),
-        }
-    }
-
     /// 把按键送给节点回调(`onKey`/input 光标移动)
     /// `input` 节点是否有编辑状态；**必须**与 `js_dispatch_input_key` 用同一份宿主，
     /// 否则路由会判成"不是 input"（字符被当普通 onKey 丢掉，实测踩过）。

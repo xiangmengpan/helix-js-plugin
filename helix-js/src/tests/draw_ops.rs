@@ -52,7 +52,9 @@ fn el_box_parses_into_ui_node() {
     });
     "#,
     );
-    let content = crate::host::with_state_or_init(|st| render_popup(st, id, 20, 10, None)).unwrap();
+    let content =
+        crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 20, 10, None))
+            .unwrap();
     let helix_protocol::UiNodeKind::Box {
         border,
         title,
@@ -75,7 +77,7 @@ fn el_box_parses_into_ui_node() {
     __helix_open_surface("popup", { render: () => helix.el("box", [], { border: "wavy" }) });
     "#,
     );
-    let err = crate::host::with_state_or_init(|st| render_popup(st, id2, 10, 3, None))
+    let err = crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id2, 10, 3, None))
         .unwrap_err()
         .to_string();
     assert!(err.contains("plain|round|double|thick|none"), "{err}");
@@ -96,7 +98,9 @@ fn button_and_input_keep_container_style() {
     });
     "#,
     );
-    let content = crate::host::with_state_or_init(|st| render_popup(st, id, 20, 6, None)).unwrap();
+    let content =
+        crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 20, 6, None))
+            .unwrap();
     let helix_protocol::UiNodeKind::Col { .. } = &content.kind else {
         panic!("expected Col, got {content:?}")
     };

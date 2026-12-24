@@ -99,6 +99,7 @@ pub(crate) fn js_split(
                 .filter(|v| !v.is_null_or_undefined())
                 .and_then(|v| v.try_js_into::<String>(ctx).ok());
             let size: u16 = obj_opt_u16(&panel, "size", ctx, "helix.split")?.unwrap_or(30);
+            let (view_w, view_h) = crate::viewport_snapshot_in(crate::host::host_state(ctx));
             with_popups(crate::host::host_state(ctx), |p| {
                 p.insert(
                     id,
@@ -111,6 +112,11 @@ pub(crate) fn js_split(
                         last: None,
                         last_key: None,
                         pure: false,
+                        frame: None,
+                        viewport: Some((view_w.max(1), view_h.max(1), None)),
+                        refreshed_epoch: 0,
+                        dirty: true,
+                        is_surface: true,
                     },
                 )
             });

@@ -272,6 +272,13 @@ pub(crate) fn js_open_popup(
     };
 
     let id = crate::state::next_popup_id(crate::host::host_state(ctx));
+    let (view_w, view_h) = {
+        let (vw, vh) = crate::viewport_snapshot_in(crate::host::host_state(ctx));
+        (
+            width.unwrap_or_else(|| vw.max(1)),
+            height.unwrap_or_else(|| vh.max(1)),
+        )
+    };
     // 注册期绑定属主:render/onKey/onClose 执行时由 `with_callback_owner` 切回来
     crate::permissions::bind_callback(
         crate::host::host_state(ctx),
@@ -289,6 +296,11 @@ pub(crate) fn js_open_popup(
                 last: None,
                 last_key: None,
                 pure: false,
+                frame: None,
+                viewport: Some((view_w, view_h, None)),
+                refreshed_epoch: 0,
+                dirty: true,
+                is_surface: true,
             },
         )
     });
@@ -350,6 +362,11 @@ pub(crate) fn register_native_dialog(ctx: &mut Context, id: u64, dlg: crate::dia
                 last: None,
                 last_key: None,
                 pure: false,
+                frame: None,
+                viewport: Some((width, height, None)),
+                refreshed_epoch: 0,
+                dirty: true,
+                is_surface: true,
             },
         )
     });
@@ -444,6 +461,11 @@ pub(crate) fn js_set_component_render(
                 last: None,
                 last_key: None,
                 pure,
+                frame: None,
+                viewport: None,
+                refreshed_epoch: 0,
+                dirty: false,
+                is_surface: false,
             },
         )
     });
@@ -528,6 +550,7 @@ pub(crate) fn js_open_panel(
         crate::host::host_state(ctx),
         crate::permissions::CbKey::popup(id),
     );
+    let (view_w, view_h) = crate::viewport_snapshot_in(crate::host::host_state(ctx));
     with_popups(crate::host::host_state(ctx), |p| {
         p.insert(
             id,
@@ -540,6 +563,11 @@ pub(crate) fn js_open_panel(
                 last: None,
                 last_key: None,
                 pure: false,
+                frame: None,
+                viewport: Some((view_w.max(1), view_h.max(1), None)),
+                refreshed_epoch: 0,
+                dirty: true,
+                is_surface: true,
             },
         )
     });
@@ -1795,9 +1823,58 @@ pub(crate) fn content_from_value(
 }
 
 /// 调 JS render 回调，返回 keyed `UiNode` 树（数组 → 行 Col；单节点对象 → 组件树）。
-/// ctx 对象 { width, height }。
-/// 通用组件渲染入口:与 render_popup 同一实现(panel/popup/任意组件共用注册表),
-/// 命名语义化——JS 视图层渲染任意已注册组件。
+/// 只在显式刷新/组件渲染边界调用，不是绘制路径入口。
+fn evaluate_surface_node(
+    st: &HostState,
+    id: u64,
+    width: u16,
+    height: u16,
+    focus: Option<&str>,
+    previous: Option<helix_protocol::UiNode>,
+) -> std::result::Result<helix_protocol::UiNode, String> {
+    if let Some(content) = crate::dialog::native_dialog_content(st, id, (width, height)) {
+        return Ok(content);
+    }
+    crate::state::with_engine_in(st, |engine| {
+        let render = crate::state::with_popups(st, |p| p.get(&id).map(|cb| cb.render.clone()))
+            .ok_or_else(|| format!("popup {id} not open"))?;
+        let ctx_obj = ObjectInitializer::new(engine)
+            .property(JsString::from("width"), width, Attribute::all())
+            .property(JsString::from("height"), height, Attribute::all())
+            .build();
+        let func = render
+            .as_callable()
+            .and_then(JsFunction::from_object)
+            .ok_or_else(|| format!("popup {id} render is not a function"))?;
+        let undefined = JsValue::undefined();
+        // render(focus, ctx)：focus 为当前焦点节点 id（JS 侧据此渲染焦点样式）
+        let focus_arg = match focus {
+            Some(f) => JsValue::from(JsString::from(f.to_string())),
+            None => JsValue::null(),
+        };
+        let value: JsValue = crate::permissions::with_callback_owner(
+            st,
+            &crate::permissions::CbKey::popup(id),
+            || func.call(&undefined, &[focus_arg, JsValue::from(ctx_obj)], engine),
+        )
+        .map_err(|e| format!("popup {id} render failed: {e}"))?;
+
+        // 脏渲染协议(插件声明式):返回**显式 `null`** = "自上次以来无变化" ⇒ 复用上次解析好的
+        // Content,跳过本次转换与分配。⚠️ 只认 `null`:`undefined` 仍按原样报错。
+        if value.is_null() {
+            return previous.ok_or_else(|| {
+                format!(
+                    "popup {id} render returned null, but there is no previous content \
+                     to reuse —— 脏协议里 null 意为\"无变化\",首次(或内容被清空后)必须真的给出内容"
+                )
+            });
+        }
+        content_from_value(st, &value, engine, id, &format!("popup {id}"))
+            .map_err(|e| format!("{e:#}"))
+    })
+}
+
+/// 组件渲染入口（`set_component_render` 钩子，例如 tabbar/终端标题条）。
 pub fn render_component(
     st: &HostState,
     id: u64,
@@ -1805,7 +1882,15 @@ pub fn render_component(
     height: u16,
     focus: Option<&str>,
 ) -> Result<helix_protocol::UiNode> {
-    render_popup(st, id, width, height, focus)
+    let previous = crate::state::with_popups(st, |p| p.get(&id).and_then(|cb| cb.last.clone()));
+    let content = evaluate_surface_node(st, id, width, height, focus, previous)
+        .map_err(anyhow::Error::msg)?;
+    crate::state::with_popups(st, |p| {
+        if let Some(cb) = p.get_mut(&id) {
+            cb.last = Some(content.clone());
+        }
+    });
+    Ok(content)
 }
 
 /// 同 [`render_component`],但**允许命中"跳过 JS 调用"的缓存** —— 仅当该 id 注册时声明过
@@ -1841,7 +1926,7 @@ pub fn render_component_cached(
     if let Some(content) = hit {
         return Ok(content);
     }
-    let content = render_popup(st, id, width, height, focus)?;
+    let content = render_component(st, id, width, height, focus)?;
     crate::state::with_popups(st, |p| {
         if let Some(cb) = p.get_mut(&id) {
             cb.last_key = Some(key);
@@ -1852,21 +1937,6 @@ pub fn render_component_cached(
 }
 
 /// 该 id 是否注册了渲染回调(**只查注册表,不调 JS**)。
-///
-/// 为什么需要:UI 常要"问一句有没有渲染器"再决定要不要构造载荷 —— 此前是用
-/// `crate::host::with_state_or_init(|st| render_component(st, id, 1, 1, None)).is_ok()` 当探针,那会**每帧真的调一次 JS 回调**
-/// (渲染器存在时),只为拿一个布尔。这里直接查注册表:零 JS 调用、零转换、零分配。
-///
-/// 语义差异(有意):渲染器**存在但抛错**时,本函数仍返回 true(旧探针返回 false)。
-/// 调用方随后本就会真的渲染一次并处理 Err,所以只影响"错误路径上少省一次载荷构造"。
-/// 当前仍然打开的 popup/panel 表面 id（升序）。供 worker 在状态变化后
-/// 主动为已打开表面计算最新 keyed 树并推送 surface.update。
-pub fn popup_ids_in(st: &HostState) -> Vec<u64> {
-    let mut ids = crate::state::with_popups(st, |p| p.keys().copied().collect::<Vec<_>>());
-    ids.sort_unstable();
-    ids
-}
-
 pub fn has_component_render_in(st: &HostState, id: u64) -> bool {
     crate::state::with_popups(st, |p| {
         p.get(&id)
@@ -1886,65 +1956,198 @@ pub fn has_component_render(id: u64) -> bool {
     .unwrap_or(false)
 }
 
-pub fn render_popup(
+/// 当前仍然打开的 popup/panel 表面 id（升序）；组件钩子不计入。
+pub fn popup_ids_in(st: &HostState) -> Vec<u64> {
+    let mut ids = crate::state::with_popups(st, |p| {
+        p.iter()
+            .filter(|(_, cb)| cb.is_surface)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>()
+    });
+    ids.sort_unstable();
+    ids
+}
+
+fn viewport_frame_key(width: u16, height: u16, focus: Option<&str>) -> String {
+    format!("{width}x{height}\u{1}{}", focus.unwrap_or(""))
+}
+
+/// 绘制路径读取的最近一次表面帧快照（不执行 JS）。
+#[derive(Clone, Debug)]
+pub struct SurfaceFrame {
+    pub revision: u64,
+    pub tree: Option<helix_protocol::UiNode>,
+    pub error: Option<String>,
+}
+
+pub fn cached_surface_frame_in(st: &HostState, id: u64) -> Option<SurfaceFrame> {
+    crate::state::with_popups(st, |p| {
+        p.get(&id).and_then(|cb| {
+            cb.frame.as_ref().map(|frame| SurfaceFrame {
+                revision: frame.revision,
+                tree: frame.tree.clone(),
+                error: frame.error.clone(),
+            })
+        })
+    })
+}
+
+/// 记录表面实际视口/焦点；返回是否发生变化。变化会在下一次刷新边界触发重新求值。
+pub fn note_surface_viewport_in(
     st: &HostState,
     id: u64,
     width: u16,
     height: u16,
     focus: Option<&str>,
-) -> Result<helix_protocol::UiNode> {
-    // Native dialogs (`helix.dialog.panel/select/...`) own their renderer in
-    // the JS host; isolated protocol workers surface them through the same
-    // `render_popup` entry as script-rendered popups.
-    if let Some(content) = crate::dialog::native_dialog_content(st, id, (width, height)) {
-        return Ok(content);
-    }
-    crate::state::with_engine_in(st, |engine| {
-        let render = crate::state::with_popups(st, |p| p.get(&id).map(|cb| cb.render.clone()))
-            .ok_or_else(|| anyhow!("popup {id} not open"))?;
-        let ctx_obj = ObjectInitializer::new(engine)
-            .property(JsString::from("width"), width, Attribute::all())
-            .property(JsString::from("height"), height, Attribute::all())
-            .build();
-        let func = render
-            .as_callable()
-            .and_then(JsFunction::from_object)
-            .ok_or_else(|| anyhow!("popup {id} render is not a function"))?;
-        let undefined = JsValue::undefined();
-        // render(focus, ctx)：focus 为当前焦点节点 id（JS 侧据此渲染焦点样式）
-        let focus_arg = match focus {
-            Some(f) => JsValue::from(JsString::from(f.to_string())),
-            None => JsValue::null(),
+) -> bool {
+    let next = (width, height, focus.map(str::to_string));
+    crate::state::with_popups(st, |p| {
+        let Some(cb) = p.get_mut(&id) else {
+            return false;
         };
-        let value: JsValue = crate::permissions::with_callback_owner(
-            st,
-            &crate::permissions::CbKey::popup(id),
-            || func.call(&undefined, &[focus_arg, JsValue::from(ctx_obj)], engine),
-        )
-        .map_err(|e| anyhow!("popup {id} render failed: {e}"))?;
-
-        // 脏渲染协议(插件声明式):返回**显式 `null`** = "自上次以来无变化" ⇒ 复用上次解析好的
-        // Content,跳过本次转换与分配。**由插件决定何时脏**,所以不存在"宿主按输入猜测导致 UI
-        // 陈旧"的风险(那需要缓存输入签名,而渲染器可能读任意宿主状态)。
-        // ⚠️ 只认 `null`:`undefined`(例如插件忘了 `return`)仍按原样报错 —— 否则"忘记返回"
-        //    这类真 bug 会退化成**静默的陈旧 UI**,比报错难查得多。
-        if value.is_null() {
-            return crate::state::with_popups(st, |p| p.get(&id).and_then(|cb| cb.last.clone()))
-                .ok_or_else(|| {
-                    anyhow!(
-                        "popup {id} render returned null, but there is no previous content \
-                     to reuse —— 脏协议里 null 意为\"无变化\",首次(或内容被清空后)必须真的给出内容"
-                    )
-                });
+        let changed = cb.viewport.as_ref() != Some(&next);
+        if changed {
+            cb.viewport = Some(next);
         }
-        let content = content_from_value(st, &value, engine, id, &format!("popup {id}"))?;
-        crate::state::with_popups(st, |p| {
-            if let Some(cb) = p.get_mut(&id) {
-                cb.last = Some(content.clone());
-            }
-        });
-        Ok(content)
+        changed
     })
+}
+
+/// 显式标记某表面在下个刷新边界重新求值（用于非 JS 状态变化，如原生对话框导航）。
+pub fn mark_surface_dirty_in(st: &HostState, id: u64) {
+    crate::state::with_popups(st, |p| {
+        if let Some(cb) = p.get_mut(&id) {
+            cb.dirty = true;
+        }
+    });
+}
+
+/// 更新表面的焦点输入（不改变已记录的视口尺寸）；变化时标脏。
+pub fn note_surface_focus_in(st: &HostState, id: u64, focus: Option<&str>) -> bool {
+    let (vw, vh) = crate::viewport_snapshot_in(st);
+    crate::state::with_popups(st, |p| {
+        let Some(cb) = p.get_mut(&id) else {
+            return false;
+        };
+        let (w, h, _) = cb
+            .viewport
+            .clone()
+            .unwrap_or_else(|| (vw.max(1), vh.max(1), None));
+        let next = (w, h, focus.map(str::to_string));
+        if cb.viewport.as_ref() == Some(&next) {
+            return false;
+        }
+        cb.viewport = Some(next);
+        cb.dirty = true;
+        true
+    })
+}
+
+/// 在状态变化/动作处理后求值一个表面并写入帧缓存。
+/// 返回最新树；失败时保留上一棵好树并记录错误。
+pub fn refresh_surface_frame_in(
+    st: &HostState,
+    id: u64,
+    width: u16,
+    height: u16,
+    focus: Option<&str>,
+) -> std::result::Result<helix_protocol::UiNode, String> {
+    let key = viewport_frame_key(width, height, focus);
+    let previous = crate::state::with_popups(st, |p| {
+        p.get(&id)
+            .and_then(|cb| cb.frame.as_ref().and_then(|f| f.tree.clone()))
+    });
+    let result = evaluate_surface_node(st, id, width, height, focus, previous);
+    let epoch = st.js_epoch.get();
+    crate::state::with_popups(st, |p| {
+        let Some(cb) = p.get_mut(&id) else {
+            return;
+        };
+        let prev = cb.frame.clone();
+        let prev_rev = prev.as_ref().map(|f| f.revision).unwrap_or(0);
+        match &result {
+            Ok(tree) => {
+                let tree_changed = prev.as_ref().and_then(|f| f.tree.as_ref()) != Some(tree);
+                let changed = tree_changed
+                    || prev
+                        .as_ref()
+                        .is_none_or(|f| f.tree.is_none() || f.error.is_some());
+                let rev = if changed {
+                    prev_rev.saturating_add(1)
+                } else {
+                    prev_rev
+                };
+                cb.frame = Some(CachedSurfaceFrame {
+                    viewport_key: key,
+                    tree: Some(tree.clone()),
+                    error: None,
+                    revision: rev,
+                });
+            }
+            Err(error) => {
+                let prev_tree = prev.as_ref().and_then(|f| f.tree.clone());
+                let changed = prev.as_ref().is_none_or(|f| {
+                    f.error.as_deref() != Some(error.as_str()) || f.viewport_key != key
+                });
+                let rev = if changed {
+                    prev_rev.saturating_add(1)
+                } else {
+                    prev_rev
+                };
+                cb.frame = Some(CachedSurfaceFrame {
+                    viewport_key: key,
+                    tree: prev_tree,
+                    error: Some(error.clone()),
+                    revision: rev,
+                });
+            }
+        }
+        cb.dirty = false;
+        cb.refreshed_epoch = epoch;
+    });
+    result
+}
+
+/// 刷新所有陈旧表面（JS 状态变化或视口/焦点变化）。返回是否求值过任何表面。
+pub fn refresh_surface_frames_in(st: &HostState) -> bool {
+    let ids = popup_ids_in(st);
+    let epoch = st.js_epoch.get();
+    let mut any = false;
+    for id in ids {
+        let Some((width, height, focus, stale)) = crate::state::with_popups(st, |p| {
+            p.get(&id).filter(|cb| cb.is_surface).map(|cb| {
+                let (width, height, focus) = cb.viewport.clone().unwrap_or_else(|| {
+                    let (vw, vh) = crate::viewport_snapshot_in(st);
+                    (vw.max(1), vh.max(1), None)
+                });
+                let key = viewport_frame_key(width, height, focus.as_deref());
+                let stale = cb.dirty
+                    || cb.refreshed_epoch != epoch
+                    || cb
+                        .frame
+                        .as_ref()
+                        .map(|f| f.viewport_key != key)
+                        .unwrap_or(true);
+                (width, height, focus, stale)
+            })
+        }) else {
+            continue;
+        };
+        if !stale {
+            continue;
+        }
+        let _ = refresh_surface_frame_in(st, id, width, height, focus.as_deref());
+        any = true;
+    }
+    let final_epoch = st.js_epoch.get();
+    crate::state::with_popups(st, |p| {
+        for cb in p.values_mut() {
+            if cb.is_surface {
+                cb.refreshed_epoch = final_epoch;
+            }
+        }
+    });
+    any
 }
 
 /// 递归解析节点对象 → keyed `UiNode`。type 白名单 + 字段校验（text 必需；style/width/gap/height 可选）。
@@ -3677,17 +3880,19 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner());
         crate::init();
         // 数字宽高但尺寸为无 % 的非数字字符串
-        assert!(
-            crate::load_script(r#"__helix_open_surface("popup", { render: () => [], width: "78" });"#).is_err()
-        );
+        assert!(crate::load_script(
+            r#"__helix_open_surface("popup", { render: () => [], width: "78" });"#
+        )
+        .is_err());
         // position 非对象非 "center" 字符串
-        assert!(
-            crate::load_script(r#"__helix_open_surface("popup", { render: () => [], position: 42 });"#).is_err()
-        );
-        assert!(
-            crate::load_script(r#"__helix_open_surface("popup", { render: () => [], position: "left" });"#)
-                .is_err()
-        );
+        assert!(crate::load_script(
+            r#"__helix_open_surface("popup", { render: () => [], position: 42 });"#
+        )
+        .is_err());
+        assert!(crate::load_script(
+            r#"__helix_open_surface("popup", { render: () => [], position: "left" });"#
+        )
+        .is_err());
         // anchor(对象 position) + % → 拒绝(百分比仅 center 模式)
         assert!(
             crate::load_script(
@@ -3720,9 +3925,10 @@ mod tests {
             .is_err()
         );
         // layer 非字符串
-        assert!(
-            crate::load_script(r#"__helix_open_surface("popup", { render: () => [], layer: 7 });"#).is_err()
-        );
+        assert!(crate::load_script(
+            r#"__helix_open_surface("popup", { render: () => [], layer: 7 });"#
+        )
+        .is_err());
         // 以上失败都不应留下任何请求
         assert!(crate::take_ui_requests().is_empty());
     }

@@ -1604,12 +1604,17 @@ impl Application {
             .js_host
             .as_deref()
             .map(|host| host.state_rc().clone());
+        // Session-host surfaces evaluate at state/viewport boundaries; paint reads
+        // the cached frame only.
+        let surface_refreshed = st
+            .as_deref()
+            .is_some_and(helix_js::refresh_surface_frames_in);
         let (evaluated, pending) =
             crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
                 let evaluated = plugins.pump_templates(st.as_deref());
                 (evaluated, plugins.has_template_work())
             });
-        if evaluated {
+        if evaluated || surface_refreshed {
             // Template hooks may queue host UI actions (e.g. a keymap hint popup).
             let reqs =
                 crate::commands::typed::take_ui_requests_for(self.session.js_host.as_deref());
@@ -1622,7 +1627,7 @@ impl Application {
                 }
             }
         }
-        evaluated || pending
+        evaluated || pending || surface_refreshed
     }
 
     pub fn pump_protocol_plugins(&mut self) {

@@ -435,3 +435,52 @@ async fn slow_surface_input_response_applies_update() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Session-host surfaces evaluate at state boundaries; painting additional
+/// frames without a state change must not re-enter the JS render callback.
+#[tokio::test(flavor = "multi_thread")]
+async fn session_surface_paint_does_not_call_js_render() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("paint.txt");
+    std::fs::write(&file, "x\n")?;
+    let plugin_path = dir.path().join("paint.js");
+    std::fs::write(
+        &plugin_path,
+        r#"
+        let renders = 0;
+        helix.register_command("paint-popup", () => {
+            __helix_open_surface("popup", {
+                render: () => helix.el("text", "R:" + (++renders)),
+            });
+        });
+        "#,
+    )?;
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>", plugin_path.display()),
+    )
+    .await?;
+    pump(&mut app, ":paint-popup<ret>").await?;
+    pump(&mut app, "").await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 80, 20);
+    let first = render_rows(&mut app, area).concat();
+    let start = first
+        .find("R:")
+        .unwrap_or_else(|| panic!("popup frame missing: {first:?}"));
+    let marker: String = first[start..]
+        .chars()
+        .take_while(|c| *c == 'R' || *c == ':' || c.is_ascii_digit())
+        .collect();
+    assert!(marker.len() > 2, "render marker missing digits: {marker:?}");
+    for _ in 0..3 {
+        let again = render_rows(&mut app, area).concat();
+        assert!(
+            again.contains(&marker),
+            "paint re-executed JS render: first={first:?} again={again:?}"
+        );
+    }
+    Ok(())
+}

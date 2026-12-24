@@ -183,12 +183,6 @@ impl PluginPopup {
             self.surface.refresh_global(None, viewport, OPTS);
             return;
         }
-        // 布局期的预渲染（`required_size` 拿不到 Context）：核心弹窗的尺寸来自
-        // `width`/`height`，由 `with_native` 标记后**跳过**预渲染 —— JS render 对它是
-        // undefined，走那条路只会渲染出一行错误。
-        if self.native {
-            return;
-        }
         let Some(st) = self.host_state.as_deref() else {
             return;
         };
@@ -218,13 +212,14 @@ impl Component for PluginPopup {
     fn handle_tab(
         &mut self,
         key_event: &helix_view::input::KeyEvent,
-        _cx: &mut Context,
+        cx: &mut Context,
     ) -> Option<EventResult> {
         if self.surface.is_proxy() {
             return None;
         }
         let key = key_to_plugin_key(key_event)?;
         if key.name == "Tab" && self.surface.tab_focus(key.shift) {
+            self.surface.sync_focus_to_host(cx);
             Some(EventResult::Consumed(None))
         } else {
             None
@@ -351,34 +346,20 @@ impl Component for PluginPopup {
     }
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
-        if self.surface.is_proxy() {
-            self.surface.refresh(cx, (area.width, area.height), OPTS);
-            self.surface.render_lines(area, surface, &cx.editor.theme);
-            return;
+        if !self.surface.is_proxy() {
+            let id = self.surface.id;
+            // `helix.close_popup(id)` 会先摘 JS 注册表，再把 compositor 图层移除排到 job 队列。
+            // 两者之间可能还有一帧：此时图层还在，但缓存已无帧 —— 重绘上一帧内容，等 job 摘层。
+            let exists = cx
+                .session_state()
+                .is_some_and(|st| helix_js::popup_exists_in(&st, id));
+            if !exists {
+                self.surface.reset_render_state();
+                self.surface.render_lines(area, surface, &cx.editor.theme);
+                return;
+            }
         }
-        let id = self.surface.id;
-        // `helix.close_popup(id)` 会先摘 JS 注册表，再把 compositor 图层移除排到 job 队列。
-        // 两者之间可能还有一帧：此时图层还在，但 render 已经找不到回调 —— 不能把
-        // `<plugin popup error: popup N not open>` 画到屏幕上。重绘上一帧内容，等 job 摘层。
-        let exists = cx
-            .session_state()
-            .is_some_and(|st| helix_js::popup_exists_in(&st, id));
-        if !exists {
-            self.surface.reset_render_state();
-            self.surface.render_lines(area, surface, &cx.editor.theme);
-            return;
-        }
-        // 核心弹窗（`helix.dialog.*`）：内容由核心给，跳过 JS render
-        let native_area = (area.width, area.height);
-        let native = cx
-            .session_state()
-            .and_then(|st| helix_js::native_dialog_content(&st, id, native_area));
-        match native {
-            Some(content) => self
-                .surface
-                .refresh_native(content, (area.width, area.height), OPTS),
-            None => self.surface.refresh(cx, (area.width, area.height), OPTS),
-        }
+        self.surface.refresh(cx, (area.width, area.height), OPTS);
         // 脏格 diff 渲染:只重绘变化格
         self.surface.render_lines(area, surface, &cx.editor.theme);
     }

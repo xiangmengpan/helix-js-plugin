@@ -840,6 +840,24 @@ pub(crate) struct PopupCallbacks {
     /// 喂进去的快照),不含主题/缓冲区/时间等外部状态 ⇒ 允许按输入签名缓存。见
     /// `set_component_render` 的第三个参数与 `render_component_cached`。
     pub(crate) pure: bool,
+    /// 表面（popup/panel）最近一次推送式求值的结果；绘制路径只读它，不执行 JS。
+    pub(crate) frame: Option<CachedSurfaceFrame>,
+    /// 宿主报告的视口/焦点（表面求值的输入）。
+    pub(crate) viewport: Option<(u16, u16, Option<String>)>,
+    /// 上次刷新时宿主的 JS epoch；epoch 前进说明状态可能变化，需要重新求值。
+    pub(crate) refreshed_epoch: u64,
+    /// 显式标脏（打开、原生对话框状态变化等）。
+    pub(crate) dirty: bool,
+    /// 是否为弹窗/面板表面（`set_component_render` 的组件钩子不是表面）。
+    pub(crate) is_surface: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CachedSurfaceFrame {
+    pub(crate) viewport_key: String,
+    pub(crate) tree: Option<helix_protocol::UiNode>,
+    pub(crate) error: Option<String>,
+    pub(crate) revision: u64,
 }
 
 /// 一段带样式的文本（多 span 行模型：一行可有多段不同样式）
