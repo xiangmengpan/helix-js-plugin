@@ -27,7 +27,13 @@ if (typeof definePlugin === "function") {
     permissions: { process: true, fs_read: true },
     state: STATE,
     onUnload: (state) => {
-      if (state.renderer_on) guard(() => PLUGIN.setPickerRender(null));
+      if (state.renderer_on) {
+        guard(() =>
+          PLUGIN.setTemplate
+            ? PLUGIN.setTemplate("picker", null)
+            : PLUGIN.setPickerRender(null),
+        );
+      }
       state.renderer_on = false;
     },
     commands: {
@@ -579,7 +585,8 @@ if (PLUGIN) {
   const cfg = PLUGIN.config ? PLUGIN.config() || {} : {};
   if ((cfg.renderer || "plugin") === "plugin") {
     STATE.renderer_on = guard(() => {
-      PLUGIN.setPickerRender(render_picker);
+      if (PLUGIN.setTemplate) PLUGIN.setTemplate("picker", render_picker);
+      else PLUGIN.setPickerRender(render_picker);
       return true;
     }, false);
   }

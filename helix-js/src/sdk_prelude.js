@@ -209,6 +209,34 @@ function definePlugin(spec) {
   const surfaces = spec.surfaces || {};
   const pendingDefers = new Set();
   let disposed = false;
+  function applyTemplate(kind, template) {
+    const def = template && typeof template === "object" ? template : null;
+    const fn = def ? def.view : template;
+    const view = typeof fn === "function" ? (ctx) => fn(ctx, plugin) : null;
+    switch (kind) {
+      case "prompt":
+        plugin.setPromptRender(view);
+        break;
+      case "picker":
+        plugin.setPickerRender(view);
+        break;
+      case "statusline": {
+        const options =
+          (def && def.options) ||
+          (def && (def.replace !== undefined || def.zones !== undefined)
+            ? { replace: def.replace, zones: def.zones }
+            : {});
+        plugin.setStatusline(view, options);
+        break;
+      }
+      case "keymapHint":
+        plugin.setKeymapHint(view);
+        break;
+      default:
+        throw new Error("definePlugin: unknown template '" + kind + "'");
+    }
+  }
+
   const plugin = {
     name: spec.name,
     state: spec.state || {},
@@ -301,6 +329,9 @@ function definePlugin(spec) {
     },
     setStatusline(render, options) {
       if (helix.set_statusline) helix.set_statusline(render, options || {});
+    },
+    setTemplate(kind, template) {
+      applyTemplate(kind, template);
     },
     setPromptRender(render) {
       if (helix.set_prompt_render) helix.set_prompt_render(render);
@@ -686,6 +717,9 @@ function definePlugin(spec) {
     if (helix.keymap && helix.keymap.scope) {
       helix.keymap.scope(scopeName, scopeSpec);
     }
+  }
+  for (const [kind, template] of Object.entries(spec.templates || {})) {
+    applyTemplate(kind, template);
   }
   const disposeInstance = () => {
     if (disposed) return;

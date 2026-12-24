@@ -2294,6 +2294,33 @@ tsc --noEmit -p plugins/jsconfig.json
 
 ### 4.10 Picker 与主题
 
+#### 声明式界面模板（`definePlugin({ templates })`）
+
+插件可以用纯视图函数定制核心标准界面的**完整外观**，同时保持 paint 路径不执行 JS：
+
+```js
+definePlugin({
+  name: "my-ui",
+  templates: {
+    prompt(ctx, plugin) {
+      return plugin.ui.box([
+        plugin.ui.el("text", [{ text: "> ", style: "ui.virtual" }, { text: ctx.line, style: "ui.text" }]),
+        plugin.ui.text("Tab complete · Enter run · Esc cancel", "ui.text.inactive"),
+      ], { border: "round", style: "ui.popup", width: ctx.width, height: 4,
+           title: [{ text: " " + ctx.prefix + " command ", style: "ui.text" }] });
+    },
+    picker(ctx, plugin) { /* 返回整块 picker 的 UiNode 组件树 */ },
+    statusline(ctx, plugin) { /* 返回 StatuslinePart[] 或字符串 */ },
+    keymapHint(ctx, plugin) { /* 返回 {text, position} / null */ },
+  },
+});
+```
+
+- `ctx` 是核心提供的只读状态快照（`prompt`：width/height/prefix/line/cursor/completions/selected/doc；`picker`：title/query/rows/offset/cursor/…；`statusline`：`StatuslineCtx`；`keymapHint`：title/mode/prefix/entries）。
+- 模板只在上下文修订变化时求值，结果被宿主缓存并走声明式 `UiNode` 布局/主题/命中管线；`plugin.setTemplate(kind, fn)` 可运行时替换或清空，`renderer = "core"` / 未加载 / 抛错 / 返回空回退核心默认外观。
+- 样式只使用主题 scope（如 `ui.popup` / `ui.text.focus` / 自定义 `helix.set_theme({ "my.scope": … })`），不直接写颜色；立即模式绘制 API 已删除。
+- 内置 `commandline` / `picker` / `statusline` / `which-key` 的 `settings.renderer` 控制是否使用其模板（默认 `plugin`，`core` 或插件卸载/失败回退核心默认）。
+
 #### 内置 picker 的 JS 渲染层（统一外观 override，`helix.set_picker_render`）
 
 核心原生 picker 的默认渲染保持不变并作为回退；内置 `plugins/picker` 默认加载并通过

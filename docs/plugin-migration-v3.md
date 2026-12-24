@@ -39,10 +39,39 @@
 - 同一 surface 的 `revision` 必须递增；重复或回退的 revision 返回 `StaleRevision`。
 - 顶层帧仍受 8 MiB 帧上限约束。
 
-## 5. 尚未在本版本完成的事项
+## 5. 声明式界面模板（推荐的外观定制方式）
+
+内置与第三方插件都可以通过 `definePlugin({ templates })` 或 `plugin.setTemplate(kind, fn)` 定制核心标准界面的完整外观。模板是纯视图 `(ctx, plugin) -> UiNode / 状态栏分段数据`，只在上下文修订变化时求值并由宿主缓存；核心负责布局、主题 scope 解析、命中与输入，paint 路径不执行 JS：
+
+```js
+definePlugin({
+  name: "my-commandline",
+  templates: {
+    prompt(ctx, plugin) {
+      return plugin.ui.box([
+        plugin.ui.el("text", [
+          { text: "> ", style: "ui.virtual" },
+          { text: ctx.line, style: "ui.text" },
+        ]),
+        plugin.ui.text("Tab complete · Enter run · Esc cancel", "ui.text.inactive"),
+      ], {
+        border: "round",
+        style: "ui.popup",
+        width: ctx.width,
+        height: 4,
+        title: " : command ",
+      });
+    },
+  },
+});
+```
+
+`templates` 支持 `prompt` / `picker` / `statusline` / `keymapHint`；运行时可用 `plugin.setTemplate("picker", fn)` 替换或 `null` 清空。`renderer = "core"`、未加载、抛错或返回空都回退核心默认外观。内置 `commandline` / `picker` / `statusline` / `which-key` 继续通过模板提供各自的圆角框、标题、选中行、底栏与自定义主题 scope 外观；`helix.draw` 立即模式绘制已删除，样式统一使用主题 scope（`helix.set_theme` 注册自定义 scope）。
+
+## 6. 尚未在本版本完成的事项
 
 以下目标记录在 [`docs/design/2026-12-24-plugin-rendering-redesign-plan.md`](design/2026-12-24-plugin-rendering-redesign-plan.md)，将在后续切片中继续落地：
 
-- 删除脚本层直接 UI API（`helix.open_popup` / `open_panel` / `draw` / `el` 与 `set_picker_render` 等钩子注册）；
-- 内置 picker / commandline / statusline / which-key 完全迁移到核心原生渲染 + 声明式模型；
-- `Content` / `CompNode` / `DrawOp` 旧中间表示的彻底移除。
+- 删除脚本层直接 UI API（`helix.open_popup` / `open_panel` / `el` 与 `set_picker_render` 等内部钩子适配）；
+- `Content` / `CompNode` / `DrawOp` 旧中间表示的彻底移除；
+- 将核心界面模板的求值进一步移出 render 调用栈（当前通过宿主缓存与修订签名避免空闲帧重复求值）。

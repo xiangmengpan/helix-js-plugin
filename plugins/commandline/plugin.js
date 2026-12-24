@@ -16,7 +16,13 @@ if (typeof definePlugin === "function") {
     deps: [],
     state: STATE,
     onUnload: (state) => {
-      if (state.renderer_on) guard(() => PLUGIN.setPromptRender(null));
+      if (state.renderer_on) {
+        guard(() =>
+          PLUGIN.setTemplate
+            ? PLUGIN.setTemplate("prompt", null)
+            : PLUGIN.setPromptRender(null),
+        );
+      }
       state.renderer_on = false;
     },
   });
@@ -217,7 +223,8 @@ if (PLUGIN) {
   const startCfg = cfg();
   if ((startCfg.renderer || "plugin") === "plugin") {
     STATE.renderer_on = guard(() => {
-      PLUGIN.setPromptRender(render);
+      if (PLUGIN.setTemplate) PLUGIN.setTemplate("prompt", render);
+      else PLUGIN.setPromptRender(render);
       return true;
     }, false);
   }

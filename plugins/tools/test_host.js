@@ -189,6 +189,31 @@ function createDefinePlugin(options) {
       textMethods(helix),
     );
     const plugin = o.plugin ? o.plugin(spec, base, helix) || base : base;
+    const applyTemplate = (kind, template) => {
+      const def = template && typeof template === 'object' ? template : null;
+      const fn = def ? def.view : template;
+      const view = typeof fn === 'function' ? (ctx) => fn(ctx, plugin) : null;
+      if (kind === 'prompt') {
+        if (plugin.setPromptRender) plugin.setPromptRender(view);
+        else if (helix.set_prompt_render) helix.set_prompt_render(view);
+      } else if (kind === 'picker') {
+        if (plugin.setPickerRender) plugin.setPickerRender(view);
+        else if (helix.set_picker_render) helix.set_picker_render(view);
+      } else if (kind === 'statusline') {
+        const options = (def && def.options) || {};
+        if (plugin.setStatusline) plugin.setStatusline(view, options);
+        else if (helix.set_statusline) helix.set_statusline(view, options);
+      } else if (kind === 'keymapHint') {
+        if (plugin.setKeymapHint) plugin.setKeymapHint(view);
+        else if (helix.set_keymap_hint) helix.set_keymap_hint(view);
+      } else {
+        throw new Error("definePlugin: unknown template '" + kind + "'");
+      }
+    };
+    plugin.setTemplate = (kind, template) => applyTemplate(kind, template);
+    for (const [kind, template] of Object.entries(spec.templates || {})) {
+      applyTemplate(kind, template);
+    }
     if (o.afterPlugin) o.afterPlugin(spec, plugin, helix, scopes);
     if (o.commands !== false) {
       for (const [name, entry] of Object.entries(spec.commands || {})) {

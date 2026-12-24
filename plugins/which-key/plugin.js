@@ -851,6 +851,9 @@ function in_debug_workspace() {
 
   if (PLUGIN) {
     const startCfg = PLUGIN.config ? PLUGIN.config() || {} : {};
-    if ((startCfg.renderer || "plugin") === "plugin") PLUGIN.setKeymapHint(render);
+    if ((startCfg.renderer || "plugin") === "plugin") {
+      if (PLUGIN.setTemplate) PLUGIN.setTemplate("keymapHint", render);
+      else PLUGIN.setKeymapHint(render);
+    }
   }
 })();

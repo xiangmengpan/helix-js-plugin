@@ -332,6 +332,8 @@ function zoneWeights() {
 if (PLUGIN) {
   const startCfg = PLUGIN.config ? PLUGIN.config() || {} : {};
   if ((startCfg.renderer || "plugin") === "plugin") {
-    PLUGIN.setStatusline(render, { replace: true, zones: zoneWeights() });
+    const options = { replace: true, zones: zoneWeights() };
+    if (PLUGIN.setTemplate) PLUGIN.setTemplate("statusline", { view: render, options });
+    else PLUGIN.setStatusline(render, options);
   }
 }
