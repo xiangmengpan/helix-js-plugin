@@ -85,7 +85,7 @@ async fn ibuffer_restores_hidden_panel() -> anyhow::Result<()> {
         &plugin_path,
         r#"
         helix.register_command("ib-panel", () => {
-            helix.open_panel({ side: "right", size: 20, focusable: true, render: () => ["panel"] });
+            __helix_open_surface("panel", { side: "right", size: 20, focusable: true, render: () => ["panel"] });
         });
         "#,
     )?;

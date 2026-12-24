@@ -17,7 +17,7 @@ fn rail_plugin(dir: &std::path::Path, side: &str) -> std::path::PathBuf {
         format!(
             r#"
             helix.register_command("open-rail", () => {{
-                helix.open_panel({{ side: "{side}", size: 24, rail: true, render: () => ["row1", "row2"] }});
+                __helix_open_surface("panel", {{ side: "{side}", size: 24, rail: true, render: () => ["row1", "row2"] }});
             }});
             "#
         ),
@@ -186,7 +186,7 @@ fn keyed_panel_plugin(dir: &std::path::Path, rail: bool) -> std::path::PathBuf {
         format!(
             r#"
             helix.register_command("open-keyed", () => {{
-                helix.open_panel({{
+                __helix_open_surface("panel", {{
                     side: "right",
                     size: 24,
                     rail: {rail},
@@ -250,7 +250,7 @@ async fn panel_opened_from_event_receives_keys() -> anyhow::Result<()> {
         &p,
         r#"
         helix.on("save", () => {
-            helix.open_panel({
+            __helix_open_surface("panel", {
                 side: "right",
                 size: 24,
                 focusable: true,

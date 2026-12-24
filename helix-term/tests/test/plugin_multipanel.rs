@@ -12,10 +12,10 @@ async fn two_right_panels_coexist_and_close_by_id() -> anyhow::Result<()> {
         r#"
         let a, b;
         helix.register_command("open-a", () => {
-            a = helix.open_panel({ side: "right", size: 20, render: (ctx) => Array.from({ length: 2 }, () => "A".repeat(20)) });
+            a = __helix_open_surface("panel", { side: "right", size: 20, render: (ctx) => Array.from({ length: 2 }, () => "A".repeat(20)) });
         });
         helix.register_command("open-b", () => {
-            b = helix.open_panel({ side: "right", size: 10, render: (ctx) => Array.from({ length: 2 }, () => "B".repeat(10)) });
+            b = __helix_open_surface("panel", { side: "right", size: 10, render: (ctx) => Array.from({ length: 2 }, () => "B".repeat(10)) });
         });
         helix.register_command("close-a", () => { helix.close_panel(a); });
         "#,

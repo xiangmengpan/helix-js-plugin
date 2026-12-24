@@ -14,7 +14,7 @@ async fn plugin_popup_edits_document() -> anyhow::Result<()> {
         helix.register_command("snippet", () => {
             const items = ["AAA", "BBB", "CCC"];
             let idx = 0;
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 render: () => items.map((s, i) => (i === idx ? "> " + s : "  " + s)),
                 onKey: (key, doc) => {
                     if (key.name === "Down") { idx = Math.min(items.length - 1, idx + 1); return "handled"; }

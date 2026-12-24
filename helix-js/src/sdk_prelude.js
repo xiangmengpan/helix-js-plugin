@@ -1,6 +1,13 @@
 // Declarative contract-v2 SDK prelude, prepended to worker/contract plugin scripts.
 // Plugin scripts call definePlugin(spec) instead of imperative helix.* registration.
 
+function _sdkOpenSurface(kind, callbacks) {
+  if (typeof __helix_open_surface !== "function") {
+    throw new Error("definePlugin: surface bridge unavailable");
+  }
+  return __helix_open_surface(kind, callbacks);
+}
+
 function _sdkToEl(node, plugin, instanceState) {
   if (node == null) throw new Error("definePlugin: render returned null/undefined");
   if (typeof node === "string") return helix.el("text", node, {});
@@ -372,7 +379,7 @@ function definePlugin(spec) {
     },
     popupExists: (id) => (helix.popup_exists ? helix.popup_exists(id) : true),
     setRegister: (text, register) => helix.set_register(String(text), register),
-    openPopup: (callbacks) => helix.open_popup(callbacks),
+    openPopup: (callbacks) => _sdkOpenSurface("popup", callbacks),
     paneList() {
       return helix.pane && helix.pane.list ? helix.pane.list() : [];
     },
@@ -509,7 +516,7 @@ function definePlugin(spec) {
       };
       const callbacks = Object.assign({}, opts, { render, onKey, onClose });
       const kind = def.kind || "panel";
-      id = kind === "popup" ? helix.open_popup(callbacks) : helix.open_panel(callbacks);
+      id = _sdkOpenSurface(kind === "popup" ? "popup" : "panel", callbacks);
       plugin.handles[key] = { id: id, kind: kind };
       plugin._handlesById[id] = { id: id, kind: kind, key: key };
       return id;
@@ -551,7 +558,7 @@ function definePlugin(spec) {
         }
       };
       const width = opts && opts.width ? opts.width : 60;
-      popupId = helix.open_popup({
+      popupId = _sdkOpenSurface("popup", {
         width: width,
         height: 3,
         position: "center",
@@ -607,7 +614,7 @@ function definePlugin(spec) {
         }
       };
       const message = String((opts && (opts.message || opts.title)) || "Confirm?");
-      popupId = helix.open_popup({
+      popupId = _sdkOpenSurface("popup", {
         width: (opts && opts.width) || 50,
         height: 3,
         position: "center",

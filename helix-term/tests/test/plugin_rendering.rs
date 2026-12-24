@@ -21,7 +21,7 @@ async fn surface_updates_push_after_input() -> anyhow::Result<()> {
         r#"
         helix.register_command("push-demo", () => {
             let count = 0;
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 width: 24,
                 height: 4,
                 render: () => helix.el("text", "COUNT:" + count),
@@ -164,7 +164,7 @@ async fn oversized_surface_tree_is_rejected() -> anyhow::Result<()> {
         plugin_dir.join("main.js"),
         r#"
         helix.register_command("huge-popup", () => {
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 width: 20,
                 height: 4,
                 render: () => helix.el("col", Array.from({ length: 4105 }, (_, i) =>

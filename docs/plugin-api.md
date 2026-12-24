@@ -126,7 +126,7 @@
 
 ### 弹窗 / 组件树 / 面板 / 界面定制
 
-`helix.open_popup`(模态层,onKey 三态)、`helix.el` 组件树(text/row/col/scroll/button/input,焦点系统 + 引擎权威 input)、`helix.open_panel`(布局叶子)/`close_panel`/`move_panel`;`definePlugin({ templates })` / `plugin.setTemplate`(核心界面的 `prompt`/`picker`/`statusline`/`keymapHint` 声明式外观模板，paint 阶段只读缓存结果)、`set_buffer_icon`、`set_completion_icon`(kind 列图标)、`set_completion_render`(候选行 JS 渲染,回退原生两列)、`set_diagnostic_icons`、`set_component_render`(组件外观)、`get_component_state`。
+`definePlugin({ surfaces })` / `plugin.openSurface`(模态弹窗与布局面板)、`helix.el` 组件树(text/row/col/scroll/button/input,焦点系统 + 引擎权威 input)、`plugin.openSurface`(布局叶子)/`close_panel`/`move_panel`;`definePlugin({ templates })` / `plugin.setTemplate`(核心界面的 `prompt`/`picker`/`statusline`/`keymapHint` 声明式外观模板，paint 阶段只读缓存结果)、`set_buffer_icon`、`set_completion_icon`(kind 列图标)、`set_completion_render`(候选行 JS 渲染,回退原生两列)、`set_diagnostic_icons`、`set_component_render`(组件外观)、`get_component_state`。
 
 - 优点:声明式树 + 焦点;input 引擎权威;渲染脏格 diff;补全/组件外观全可定制且回退安全。
 - 局限:scroll O(内容);flex/换行后的命中是近似值;面板节点焦点需显式开启;completion 行钩子每帧每行(勿跑重逻辑)。
@@ -181,7 +181,7 @@ helix.dialog.select({
 ```js
 let value = initial, id = 0;
 const submit = () => { on_submit(value); helix.close_popup(id); };
-id = helix.open_popup({
+id = plugin.openPopup({
   render: () => helix.el("box", [
     helix.el("input", {
       id: "my-input", value, width: 40,
@@ -393,7 +393,7 @@ function loadDir(dir) {
 
 helix.register_command("filetree", () => {
   loadDir(cwd);
-  const id = helix.open_panel({
+  const id = plugin.openSurface({
     side: "left",
     size: 32,
     render: (focus) => {
@@ -1690,12 +1690,12 @@ helix.on("layout-change", (kind, doc) => {
 
 #### 弹窗
 
-##### `helix.open_popup({ render, onKey?, onClose?, width?, height?, position?, layer? })`
+##### `plugin.openPopup({ render, onKey?, onClose?, width?, height?, position?, layer? })`
 
 JS 渲染的覆盖层弹窗(模态层;同 `layer` 重复 `open_popup` 替换同层,不同 layer 叠层并存)。返回弹窗 id。
 
 ```js
-helix.open_popup({
+plugin.openPopup({
   width: 40, height: 10,                     // 可选:尺寸上限(clamp)
   position: { row: 5, col: 10 },             // 可选:屏幕锚点
   render: (focus, ctx) => [                  // focus = 焦点节点 id 或 null(见组件树)
@@ -1790,12 +1790,12 @@ helix.el("button", "run", { id: "btn1", onPress: () => helix.echo("pressed"), st
 
 #### 侧边面板
 
-##### `helix.open_panel({ side, size, render, onKey?, onClose?, focusable? })`
+##### `plugin.openSurface({ side, size, render, onKey?, onClose?, focusable? })`
 
 返回面板 id。面板是**布局树叶子**:真实收缩编辑器布局(切分活动叶子,推挤而非覆盖)。
 
 ```js
-const id = helix.open_panel({
+const id = plugin.openSurface({
   side: "right", size: 30,
   render: (focus) => [ "面板内容" ],
   onKey: (key, doc) => { /* 同 open_popup 语义 */ },
@@ -2001,7 +2001,7 @@ helix.setup({
 
 ```js
 const w = plugin.ui; // definePlugin 回调里的 plugin.ui
-helix.open_panel({
+plugin.openSurface({
   side: "left", size: 40,
   render: () => w.list(items, {
     label: (it) => it.name,
@@ -2956,7 +2956,7 @@ helix.pane.minimize(g.id, true); // 整组折成底部一条横条，兄弟占�
 - 核心命令 `:term [--side left|right|bottom] [--size N] [--at root|active|<group-id>] [cmd...]` 打开终端（默认底部 15 格）；`C-w T` 在整窗底边开一个整宽终端（等价 `--side bottom --size 15 --at root`）。
 - 组 zoom：`helix.pane.zoom(组 id)` 把整组放大到全区（组内仍按原分割铺开），
   `pane.unzoom()` 还原；Pane 模式 `f` 在组 zoom 时同样是"再按一次取消"。
-- 面板也认 `at`：`helix.open_panel({ side:"bottom", rail:false, at:"root", render })`。
+- 面板也认 `at`：`plugin.openSurface({ side:"bottom", rail:false, at:"root", render })`。
 - 组 resize：`helix.pane.resize(组 id, 0.3)` 只调**该组自己那条分界**（这一排占 30%），
   不动祖先；传叶子时仍是老行为（路径上所有祖先一起改）。
 - 搬**整组**：`helix.pane.move_into(组 id, { at:"root", dir:"bottom" })` —— 组内结构原样
@@ -3105,7 +3105,7 @@ helix.register_command("lsp-hover", async () => {
   const text = Array.isArray(content)
     ? content.map((c) => (typeof c === "string" ? c : c.value ?? "")).join("\n")
     : (typeof content === "string" ? content : content.value ?? "");
-  helix.open_popup({ width: 60, height: 10, render: () => text.split("\n") });
+  plugin.openPopup({ width: 60, height: 10, render: () => text.split("\n") });
 });
 ```
 
@@ -3726,9 +3726,9 @@ helix.set_option(path, value)                   // 入队，下一帧生效
 helix.set_cursor(row, col)
 helix.set_selection(ar, ac, hr, hc)
 helix.set_input_value(popup_id, node_id, value)   // 强制改 input 值(光标置末尾)
-helix.open_popup({ render, onKey?, onClose?, width?, height?, position? }) -> id
+plugin.openPopup({ render, onKey?, onClose?, width?, height?, position? }) -> id
 helix.popup_exists(id) -> boolean / helix.close_popup(id)   // 自查 + 主动关闭(等价于 onKey 返回 "close")
-helix.open_panel({ side, size, render, onKey?, onClose?, focusable? }) -> id
+plugin.openSurface({ side, size, render, onKey?, onClose?, focusable? }) -> id
 helix.close_panel(id)
 helix.move_panel(id, side)
 helix.open_file(path, { row?, col? })

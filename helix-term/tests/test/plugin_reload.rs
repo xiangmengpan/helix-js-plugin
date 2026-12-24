@@ -13,7 +13,7 @@ async fn plugin_reload_command() -> anyhow::Result<()> {
     std::fs::write(
         &plugin_path,
         r#"helix.register_command("reload-demo", () => { helix.echo("reloaded-ok"); });
-helix.register_command("show-panel", () => { helix.open_panel({ side: "right", size: 30, render: () => ["p1"] }); });"#,
+helix.register_command("show-panel", () => { __helix_open_surface("panel", { side: "right", size: 30, render: () => ["p1"] }); });"#,
     )?;
 
     let panel_type = std::any::type_name::<ui::PluginPanel>();

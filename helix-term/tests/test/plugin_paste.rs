@@ -21,7 +21,7 @@ async fn plugin_paste_inserts_batch_into_focused_input() -> anyhow::Result<()> {
         r#"
         let inputVal = "";
         helix.register_command("ps-open", () => {
-            helix.open_panel({
+            __helix_open_surface("panel", {
                 side: "right", size: 30, focusable: true,
                 render: (focus) => helix.el("col", [
                     { type: "input", id: "i1", multiline: true, value: inputVal,
@@ -72,7 +72,7 @@ async fn plugin_paste_unfocused_bubbles_to_editor() -> anyhow::Result<()> {
         &plugin_path,
         r#"
         helix.register_command("ps-open2", () => {
-            helix.open_panel({
+            __helix_open_surface("panel", {
                 side: "right", size: 30, focusable: true,
                 render: (focus) => helix.el("col", [
                     { type: "input", id: "i1", multiline: true, value: "", onChange: (v) => {} },

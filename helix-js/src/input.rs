@@ -412,7 +412,7 @@ mod tests {
         let st = crate::host::state_handle_or_init();
         load_script(
             r#"
-        helix.open_popup({
+        __helix_open_surface("popup", {
             render: () => helix.el("col", [
                 { type: "input", id: "q", value: "a", onChange: (v) => { helix.echo("chg:" + v); } },
             ]),

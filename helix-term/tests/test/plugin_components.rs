@@ -49,7 +49,7 @@ async fn popup_component_tree_renders_layout() -> anyhow::Result<()> {
         &plugin_path,
         r#"
         helix.register_command("tree-popup", () => {
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 render: () => helix.el("col", [
                     helix.el("text", "title", { style: "error" }),
                     helix.el("row", [
@@ -130,7 +130,7 @@ async fn popup_scroll_offset_shows_window() -> anyhow::Result<()> {
         helix.register_command("scroll-popup", () => {
             const rows = [];
             for (let i = 0; i < 100; i++) rows.push(helix.el("text", "row" + i));
-            helix.open_popup({ render: () => helix.el("scroll", rows, { height: 5, offset: 42 }) });
+            __helix_open_surface("popup", { render: () => helix.el("scroll", rows, { height: 5, offset: 42 }) });
         });
         "#,
     )?;
@@ -200,7 +200,7 @@ async fn plugin_node_focus_events() -> anyhow::Result<()> {
         &plugin_path,
         r#"
         helix.register_command("focus-popup", () => {
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 render: (focus) => helix.el("col", [
                     helix.el("button", "run", { id: "btn1", onPress: () => helix.echo("PRESSED"), style: focus === "btn1" ? "error" : null }),
                     helix.el("button", "cancel", { id: "btn2", onPress: () => helix.echo("CANCELED") }),
@@ -265,7 +265,7 @@ async fn popup_button_click_dispatches_on_press() -> anyhow::Result<()> {
         &plugin_path,
         r#"
         helix.register_command("click-popup", () => {
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 width: 30, height: 6, position: "center",
                 render: () => helix.el("col", [
                     helix.el("button", "run", { id: "run", onPress: () => helix.echo("PRESSED") }),
@@ -379,7 +379,7 @@ async fn plugin_open_file_from_panel_key() -> anyhow::Result<()> {
         &plugin_path,
         r#"
         helix.register_command("pf-panel", () => {
-            helix.open_panel({
+            __helix_open_surface("panel", {
                 side: "right", size: 30,
                 render: () => ["enter to open"],
                 onKey: (key) => {

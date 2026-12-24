@@ -529,7 +529,7 @@ async fn plugin_multi_panel_reload_all_closed() -> anyhow::Result<()> {
         &two,
         r#"
         helix.register_command("two-open", () => {
-            helix.open_panel({ side: "right", size: 20, render: () => helix.el("text", "two"), onKey: () => "ignore" });
+            __helix_open_surface("panel", { side: "right", size: 20, render: () => helix.el("text", "two"), onKey: () => "ignore" });
         });
         "#,
     )?;

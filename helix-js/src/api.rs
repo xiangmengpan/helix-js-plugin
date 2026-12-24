@@ -1863,14 +1863,6 @@ pub static API: &[Entry] = &[
     ),
     e(
         Target::Root,
-        "open_popup",
-        1,
-        crate::popup::js_open_popup,
-        "js_open_popup",
-        &[],
-    ),
-    e(
-        Target::Root,
         "set_component_render",
         2,
         crate::popup::js_set_component_render,
@@ -1891,14 +1883,6 @@ pub static API: &[Entry] = &[
         1,
         crate::popup::js_popup_exists,
         "js_popup_exists",
-        &[],
-    ),
-    e(
-        Target::Root,
-        "open_panel",
-        1,
-        crate::popup::js_open_panel,
-        "js_open_panel",
         &[],
     ),
     e(
@@ -2443,6 +2427,16 @@ pub(crate) fn register_globals(engine: &mut Context) {
                 | boa_engine::property::Attribute::NON_ENUMERABLE,
         )
         .expect("register __helix_template");
+    let surface_bridge = NativeFunction::from_fn_ptr(crate::popup::js_open_surface)
+        .to_js_function(engine.realm());
+    engine
+        .register_global_property(
+            JsString::from("__helix_open_surface"),
+            JsValue::from(surface_bridge),
+            boa_engine::property::Attribute::READONLY
+                | boa_engine::property::Attribute::NON_ENUMERABLE,
+        )
+        .expect("register __helix_open_surface");
 }
 
 /// 把一个表项变成可注册的 `NativeFunction`：**能力在派发点检查**

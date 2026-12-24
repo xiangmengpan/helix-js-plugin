@@ -87,7 +87,7 @@ fn opt_dim(v: &JsValue, ctx: &mut Context, name: &str) -> boa_engine::JsResult<O
     Ok(Some(Dim::Pct(pct)))
 }
 
-/// helix.open_popup({ render, onKey?, onClose?, width?, height?, position?, layer? })。
+/// __helix_open_surface("popup", { render, onKey?, onClose?, width?, height?, position?, layer? })。
 /// - render 必需(函数);onKey/onClose 可选函数。
 /// - width/height:数字 → px 尺寸(锚点模式 = 上限 hint;center 模式 = 固定 px);
 ///   "NN%"(0<NN≤100)→ 视口百分比——仅 position:"center" 支持且须两轴成对,否则报错。
@@ -139,6 +139,28 @@ pub(crate) fn js_popup_exists(
         crate::host::host_state(context),
         id,
     )))
+}
+
+/// Internal SDK bridge used to open a modal surface (popup/panel).
+/// Public plugins use `definePlugin({ surfaces })` / `plugin.openSurface`.
+pub(crate) fn js_open_surface(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> boa_engine::JsResult<JsValue> {
+    let kind: String = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .try_js_into(ctx)
+        .map_err(|_| crate::js_err("__helix_open_surface: kind must be a string"))?;
+    let rest = args.get(1..).unwrap_or(&[]);
+    match kind.as_str() {
+        "popup" => js_open_popup(&JsValue::undefined(), rest, ctx),
+        "panel" => js_open_panel(&JsValue::undefined(), rest, ctx),
+        other => Err(crate::js_err(format!(
+            "__helix_open_surface: unknown surface kind '{other}'"
+        ))),
+    }
 }
 
 pub(crate) fn js_open_popup(
@@ -3590,7 +3612,7 @@ mod tests {
         crate::init();
         crate::load_script(
             r#"
-        helix.open_popup({ render: () => ["x"], width: "78%", height: "75%", position: "center", layer: "arsenal" });
+        __helix_open_surface("popup", { render: () => ["x"], width: "78%", height: "75%", position: "center", layer: "arsenal" });
         "#,
         )
         .unwrap();
@@ -3631,7 +3653,7 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner());
         crate::init();
         crate::load_script(
-            r#"helix.open_popup({ render: () => ["x"], delegate_unhandled: true });"#,
+            r#"__helix_open_surface("popup", { render: () => ["x"], delegate_unhandled: true });"#,
         )
         .unwrap();
         let reqs = crate::take_ui_requests();
@@ -3642,7 +3664,7 @@ mod tests {
             other => panic!("expected OpenPopup, got {other:?}"),
         }
         assert!(crate::load_script(
-            r#"helix.open_popup({ render: () => [], delegate_unhandled: "yes" });"#
+            r#"__helix_open_surface("popup", { render: () => [], delegate_unhandled: "yes" });"#
         )
         .is_err());
     }
@@ -3656,50 +3678,50 @@ mod tests {
         crate::init();
         // 数字宽高但尺寸为无 % 的非数字字符串
         assert!(
-            crate::load_script(r#"helix.open_popup({ render: () => [], width: "78" });"#).is_err()
+            crate::load_script(r#"__helix_open_surface("popup", { render: () => [], width: "78" });"#).is_err()
         );
         // position 非对象非 "center" 字符串
         assert!(
-            crate::load_script(r#"helix.open_popup({ render: () => [], position: 42 });"#).is_err()
+            crate::load_script(r#"__helix_open_surface("popup", { render: () => [], position: 42 });"#).is_err()
         );
         assert!(
-            crate::load_script(r#"helix.open_popup({ render: () => [], position: "left" });"#)
+            crate::load_script(r#"__helix_open_surface("popup", { render: () => [], position: "left" });"#)
                 .is_err()
         );
         // anchor(对象 position) + % → 拒绝(百分比仅 center 模式)
         assert!(
             crate::load_script(
-                r#"helix.open_popup({ render: () => [], width: "78%", height: "75%", position: { row: 0, col: 0 } });"#
+                r#"__helix_open_surface("popup", { render: () => [], width: "78%", height: "75%", position: { row: 0, col: 0 } });"#
             )
             .is_err()
         );
         // 仅单轴 % → 拒绝(须两轴成对)
         assert!(crate::load_script(
-            r#"helix.open_popup({ render: () => [], width: "78%", position: "center" });"#
+            r#"__helix_open_surface("popup", { render: () => [], width: "78%", position: "center" });"#
         )
         .is_err());
         // % 越界(0 / >100 / 非整数)
         assert!(
             crate::load_script(
-                r#"helix.open_popup({ render: () => [], width: "0%", height: "50%", position: "center" });"#
+                r#"__helix_open_surface("popup", { render: () => [], width: "0%", height: "50%", position: "center" });"#
             )
             .is_err()
         );
         assert!(
             crate::load_script(
-                r#"helix.open_popup({ render: () => [], width: "101%", height: "50%", position: "center" });"#
+                r#"__helix_open_surface("popup", { render: () => [], width: "101%", height: "50%", position: "center" });"#
             )
             .is_err()
         );
         assert!(
             crate::load_script(
-                r#"helix.open_popup({ render: () => [], width: "7.5%", height: "50%", position: "center" });"#
+                r#"__helix_open_surface("popup", { render: () => [], width: "7.5%", height: "50%", position: "center" });"#
             )
             .is_err()
         );
         // layer 非字符串
         assert!(
-            crate::load_script(r#"helix.open_popup({ render: () => [], layer: 7 });"#).is_err()
+            crate::load_script(r#"__helix_open_surface("popup", { render: () => [], layer: 7 });"#).is_err()
         );
         // 以上失败都不应留下任何请求
         assert!(crate::take_ui_requests().is_empty());
@@ -3715,7 +3737,7 @@ mod tests {
         crate::init();
         crate::load_script(
             r#"
-        helix.open_popup({ render: () => ["x"], width: 10, height: 5, position: { row: 0, col: 0 } });
+        __helix_open_surface("popup", { render: () => ["x"], width: 10, height: 5, position: { row: 0, col: 0 } });
         "#,
         )
         .unwrap();

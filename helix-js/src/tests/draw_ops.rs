@@ -43,7 +43,7 @@ fn el_box_parses_into_ui_node() {
     init();
     let id = open(
         r#"
-    helix.open_popup({
+    __helix_open_surface("popup", {
         render: () =>
             helix.el("box", [
                 helix.el("button", "ok", { id: "b1" }),
@@ -72,7 +72,7 @@ fn el_box_parses_into_ui_node() {
     // 边框名不认识 ⇒ 明确报错
     let id2 = open(
         r#"
-    helix.open_popup({ render: () => helix.el("box", [], { border: "wavy" }) });
+    __helix_open_surface("popup", { render: () => helix.el("box", [], { border: "wavy" }) });
     "#,
     );
     let err = crate::host::with_state_or_init(|st| render_popup(st, id2, 10, 3, None))
@@ -88,7 +88,7 @@ fn button_and_input_keep_container_style() {
     init();
     let id = open(
         r#"
-    helix.open_popup({
+    __helix_open_surface("popup", {
         render: () => helix.el("col", [
             helix.el("button", "Go", { id: "b1", style: "my.button" }),
             helix.el("input", { id: "i1", value: "x", style: "my.input" }),

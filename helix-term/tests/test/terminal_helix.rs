@@ -1057,7 +1057,7 @@ async fn terminal_picker_lists_and_focuses_embedded_panel_terminal() -> anyhow::
         r#"
         helix.plugin("tp-embed", { deps: [], permissions: { process: true } });
         helix.register_command("tp-embed-open", () => {
-            const panel = helix.open_panel({
+            const panel = __helix_open_surface("panel", {
                 side: "bottom", size: 8, focusable: true,
                 render: () => ["PANEL-JS"],
                 onKey: () => "ignore",

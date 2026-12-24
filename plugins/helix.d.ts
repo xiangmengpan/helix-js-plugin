@@ -1448,12 +1448,11 @@ interface Helix {
   path_name(path: string): string | null;
 
   // ── 弹窗 / 组件 / 面板 ──
-  open_popup(opts: PopupOptions): number; // 返回 id;重复打开替换前一个
   /**
    * 弹层是否仍在 JS 注册表里(`false` = 已被关闭/reload 清掉)。
    *
    * 用来给"自己记的 popup id"做自愈:层可能被 `onKey` 返回的 "close"、
-   * `helix.close_popup(id)`、reload 或别的插件移除,本地句柄会失效。
+   * closing the surface、reload 或别的插件移除,本地句柄会失效。
    */
   popup_exists(id: number): boolean;
 
@@ -1463,7 +1462,6 @@ interface Helix {
    */
   close_popup(id: number): void;
   // 关面板用 `close_panel(id)` / `pane.close(id)`（弹窗与面板是两套层）。
-  open_panel(opts: PanelOptions): number;
   close_panel(id: number): void;
   move_panel(id: number, side: PanelSide): void;
   open_file(path: string, opts?: { row?: number; col?: number }): void;
@@ -2101,7 +2099,7 @@ interface Helix {
       swallow?: "all" | "unmapped";
       /** 插件层**没消费 Esc** 时核心怎么兜底（B 阶段）：
        *  `"ignore"`（默认，现状）Esc 继续往编辑器落；
-       *  `"blur"` 焦点回编辑器（**面板保留**）—— 只对**叶子式**插件层（`open_panel`）有意义，
+       *  `"blur"` 焦点回编辑器（**面板保留**）—— 只对**叶子式**插件层（panel surface）有意义，
        *  弹层是模态的（压在层栈顶），blur 对它等于空动作，Esc 关闭请照旧在 `onKey` 里返回 `"close"`。 */
       esc?: "blur" | "ignore";
     }): void;

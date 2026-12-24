@@ -14,7 +14,7 @@ async fn plugin_input_edit_and_nav() -> anyhow::Result<()> {
         &plugin_path,
         r#"
         helix.register_command("inp", () => {
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 render: (focus) => helix.el("col", [
                     { type: "input", id: "q", value: "", onChange: (v) => { helix.echo("chg:" + v); }, onKey: (k) => { helix.echo("key:" + k); } },
                 ]),

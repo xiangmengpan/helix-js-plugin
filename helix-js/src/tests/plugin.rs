@@ -1334,7 +1334,7 @@ fn reload_closes_open_panel_layer() {
     init();
     // 面板由命令打开（不在加载时），保证 reload 重跑脚本不会自动重开面板
     load_script(
-        r#"helix.register_command("open-panel", () => { helix.open_panel({ side: "right", size: 30, render: () => ["p1"] }); });"#,
+        r#"helix.register_command("open-panel", () => { __helix_open_surface("panel", { side: "right", size: 30, render: () => ["p1"] }); });"#,
     )
     .unwrap();
     let ctx = CommandContext {
@@ -1678,7 +1678,7 @@ helix.on("save", () => { helix.echo("a-save"); });
 definePlugin({ name: "a", templates: { statusline: () => "A" } });
 helix.map("normal", "C-b", "a-cmd");
 helix.set_theme({ "ui.text": "#ff0000" });
-helix.open_popup({ render: () => ["popup"] });"##,
+__helix_open_surface("popup", { render: () => ["popup"] });"##,
         )
         .unwrap()
     });

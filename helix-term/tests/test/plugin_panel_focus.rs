@@ -12,7 +12,7 @@ let showExtra = true;
 let inputVal = "";
 const report = () => helix.echo("focus:" + (lastFocus ?? "none") + " count:" + onKeyCount);
 helix.register_command("fp-open", () => {
-    helix.open_panel({
+    __helix_open_surface("panel", {
         side: "right", size: 30, focusable: true,
         render: (focus) => {
             lastFocus = focus;
@@ -216,7 +216,7 @@ async fn non_focusable_panel_tab_still_onkey() -> anyhow::Result<()> {
         r#"
         let nfTabCount = 0;
         helix.register_command("nf-open", () => {
-            helix.open_panel({
+            __helix_open_surface("panel", {
                 side: "right", size: 30,
                 render: () => helix.el("button", "go", { id: "b1" }),
                 onKey: (key) => { if (key.name === "Tab") nfTabCount++; return "ignore"; },
@@ -365,7 +365,7 @@ async fn shift_tab_passes_through_when_no_focusables() -> anyhow::Result<()> {
     const PASSTHRU_JS: &str = r#"
 let tab = 0;
 let stab = 0;
-helix.register_command("pt-open", () => helix.open_panel({
+helix.register_command("pt-open", () => __helix_open_surface("panel", {
     side: "right", size: 30, focusable: false,
     render: () => helix.el("col", [helix.el("text", "x")]),
     onKey: (k) => { if (k.name === "Tab") { if (k.shift) stab++; else tab++; } return "ignore"; },

@@ -363,7 +363,7 @@ async fn onpress_is_denied_for_declared_plugin() -> anyhow::Result<()> {
         r#"
         helix.plugin("perm-onpress", { deps: [], permissions: {} });
         helix.register_command("perm-onpress-popup", () => {
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 render: () => helix.el("col", [
                     helix.el("button", "run", {
                         id: "b1",

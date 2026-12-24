@@ -19,7 +19,7 @@ async fn tree_panel_diff_reset() -> anyhow::Result<()> {
         &plugin,
         r#"
         helix.register_command("mini", () => {
-            helix.open_panel({ side: "left", size: 32, render: () => ["hello-panel"] });
+            __helix_open_surface("panel", { side: "left", size: 32, render: () => ["hello-panel"] });
         });
         "#,
     )?;
@@ -256,7 +256,7 @@ fn parse_pair(s: &str) -> (u16, u16) {
     (nums[0], nums[1])
 }
 
-/// `helix.open_panel({side:"bottom", rail:false, at:"root"})`：面板也认 `at`，
+/// `__helix_open_surface("panel", {side:"bottom", rail:false, at:"root"})`：面板也认 `at`，
 /// 跨满整宽（而不是在焦点那个窗口里再裂一刀）。
 #[tokio::test(flavor = "multi_thread")]
 async fn js_open_panel_at_root_spans_full_width() -> anyhow::Result<()> {
@@ -267,7 +267,7 @@ async fn js_open_panel_at_root_spans_full_width() -> anyhow::Result<()> {
         r#"
 helix.register_command("p-root", () => {
     helix.split("right", { panel: { render: () => ["ed2"], size: 40 } });
-    helix.open_panel({ side: "bottom", size: 6, at: "root", render: () => ["bottom-panel"] });
+    __helix_open_surface("panel", { side: "bottom", size: 6, at: "root", render: () => ["bottom-panel"] });
 });
 helix.register_command("p-diag", () => {
     const panes = helix.pane.list().filter((p) => p.kind !== "group");

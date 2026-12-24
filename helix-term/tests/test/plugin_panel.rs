@@ -119,7 +119,7 @@ async fn plugin_panel_open_edit_close() -> anyhow::Result<()> {
         &plugin_path,
         r#"
         helix.register_command("panel-demo", () => {
-            helix.open_panel({ side: "right", size: 20, render: () => ["== panel ==", "content"] });
+            __helix_open_surface("panel", { side: "right", size: 20, render: () => ["== panel ==", "content"] });
         });
         "#,
     )?;
@@ -188,7 +188,7 @@ async fn layout_change_args_shape_end_to_end() -> anyhow::Result<()> {
             helix.write_file("{}", "lc-shape " + k + " " + d);
         }});
         helix.register_command("lc-open", () => {{
-            helix.open_panel({{ side: "right", size: 20, render: () => ["== panel =="] }});
+            __helix_open_surface("panel", {{ side: "right", size: 20, render: () => ["== panel =="] }});
         }});
         "#,
             js_path(&marker)

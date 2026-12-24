@@ -359,7 +359,7 @@ async fn popup_passthrough_lets_colon_through() -> anyhow::Result<()> {
           keys: { "q": { action: "close", desc: "关闭" } },
         });
         helix.register_command("pt-open", () => {
-          helix.open_popup({
+          __helix_open_surface("popup", {
             scope: "pt-demo",
             width: 40,
             height: 5,
@@ -425,14 +425,14 @@ async fn plugin_scope_shows_in_input_badges() -> anyhow::Result<()> {
         // 状态栏 hook 跑在 **app 宿主**上 ⇒ `input_badges()` 读到的是同一份缓存
         definePlugin({ name: "bd-demo", templates: { statusline: { view: (ctx) => "B:" + helix.input_badges(), options: { replace: true, zones: [1, 1, 1] } } } });
         helix.register_command("bd-panel", () => {
-          helix.open_panel({
+          __helix_open_surface("panel", {
             side: "right", size: 30, scope: "bd-demo", focusable: true,
             render: () => "panel",
             onKey: (k) => (k && k.name === "q" ? "close" : k && k.name === "Esc" ? "ignore" : "handled"),
           });
         }, "开面板");
         helix.register_command("bd-open", () => {
-          helix.open_popup({
+          __helix_open_surface("popup", {
             scope: "bd-demo", width: 30, height: 4,
             render: () => "bd",
             onKey: (k) => (k && k.name === "q" ? "close" : k && k.name === "Esc" ? "ignore" : "handled"),
@@ -643,7 +643,7 @@ async fn dialog_input_autofocus_accepts_typing() -> anyhow::Result<()> {
         helix.register_command("dlg-open", () => {
           let value = "";
           let pid = 0;
-          pid = helix.open_popup({
+          pid = __helix_open_surface("popup", {
             scope: "dlg-demo",
             width: 40, height: 4,
             render: () => helix.el("box", [

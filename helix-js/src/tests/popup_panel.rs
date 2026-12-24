@@ -101,7 +101,7 @@ fn panel_api() {
     init();
     load_script(
         r#"
-    const pid = helix.open_panel({ side: "right", size: 30, render: () => ["p1", "p2"] });
+    const pid = __helix_open_surface("panel", { side: "right", size: 30, render: () => ["p1", "p2"] });
     helix.echo("id:" + pid);
     helix.close_panel(pid);
     "#,
@@ -119,11 +119,11 @@ fn panel_api() {
     assert!(take_messages()[0].starts_with("id:"));
     // 校验：side 白名单 / size / render
     assert!(
-        load_script(r#"helix.open_panel({ side: "top", size: 10, render: () => [] });"#).is_err()
+        load_script(r#"__helix_open_surface("panel", { side: "top", size: 10, render: () => [] });"#).is_err()
     );
-    assert!(load_script(r#"helix.open_panel({ side: "right", size: 10 });"#).is_err()); // 缺 render
+    assert!(load_script(r#"__helix_open_surface("panel", { side: "right", size: 10 });"#).is_err()); // 缺 render
     assert!(
-        load_script(r#"helix.open_panel({ side: "right", size: "big", render: () => [] });"#)
+        load_script(r#"__helix_open_surface("panel", { side: "right", size: "big", render: () => [] });"#)
             .is_err()
     );
     crate::host::with_state_or_init(|st| crate::state::with_open_panels(st, |p| p.clear()));
@@ -136,7 +136,7 @@ fn panel_onkey() {
     init();
     load_script(
         r#"
-    const pid = helix.open_panel({
+    const pid = __helix_open_surface("panel", {
         side: "right", size: 20,
         render: () => ["p"],
         onKey: (key) => { helix.echo("panel-key:" + key.name); return key.name === "Esc" ? "close" : "handled"; },
@@ -180,7 +180,7 @@ fn panel_onkey() {
     // panel_has_onkey：有 onKey → true（简报测试的补充断言）
     assert!(panel_has_onkey(id));
     // 无 onKey 的面板：false（helix-term 侧据此全 Ignore 穿透，不调 popup_key）
-    load_script(r#"helix.open_panel({ side: "left", size: 10, render: () => ["x"] });"#).unwrap();
+    load_script(r#"__helix_open_surface("panel", { side: "left", size: 10, render: () => ["x"] });"#).unwrap();
     let UiRequest::OpenPanel(OpenPanelReq { id: id2, .. }) = take_ui_requests()[0] else {
         unreachable!("expected OpenPanel")
     };
@@ -197,7 +197,7 @@ fn panel_onkey() {
 fn popup_exists_reports_live_layers() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
-    load_script(r#"helix.open_popup({ render: () => [{ text: "x" }] });"#).unwrap();
+    load_script(r#"__helix_open_surface("popup", { render: () => [{ text: "x" }] });"#).unwrap();
     let id = crate::host::with_state_or_init(|st| {
         crate::state::with_popups(st, |p| p.keys().copied().max())
     })
@@ -251,7 +251,7 @@ fn popup_lifecycle() {
     load_script(
         r#"
     let rendered = null;
-    helix.open_popup({
+    __helix_open_surface("popup", {
         render: () => ["a", "b", "c"],
         onKey: (key) => key.name === "Down" ? "handled" : "close",
         onClose: () => helix.echo("closed:" + rendered),
@@ -319,7 +319,7 @@ fn popup_default_keys_and_validation() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     // 未提供 onKey：Esc 默认关闭，其他穿透
-    load_script(r#"helix.open_popup({ render: () => ["x"] });"#).unwrap();
+    load_script(r#"__helix_open_surface("popup", { render: () => ["x"] });"#).unwrap();
     let id = match take_ui_requests()[0] {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
         _ => unreachable!("expected OpenPopup"),
@@ -358,7 +358,7 @@ fn popup_default_keys_and_validation() {
     close_popup(id).unwrap();
 
     // render 非数组 → Err
-    load_script(r#"helix.open_popup({ render: () => "not an array" });"#).unwrap();
+    load_script(r#"__helix_open_surface("popup", { render: () => "not an array" });"#).unwrap();
     let id = match take_ui_requests()[0] {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
         _ => unreachable!("expected OpenPopup"),
@@ -367,8 +367,8 @@ fn popup_default_keys_and_validation() {
     close_popup(id).unwrap();
 
     // 参数缺失/类型错误 → JS 报错
-    assert!(load_script(r#"helix.open_popup({});"#).is_err());
-    assert!(load_script(r#"helix.open_popup({ render: 42 });"#).is_err());
+    assert!(load_script(r#"__helix_open_surface("popup", {});"#).is_err());
+    assert!(load_script(r#"__helix_open_surface("popup", { render: 42 });"#).is_err());
 }
 
 #[test]
@@ -406,8 +406,8 @@ fn popup_size_position() {
     init();
     load_script(
         r#"
-    helix.open_popup({ render: () => ["x"], width: 40, height: 10, position: { row: 3, col: 4 } });
-    helix.open_popup({ render: () => ["y"] });
+    __helix_open_surface("popup", { render: () => ["x"], width: 40, height: 10, position: { row: 3, col: 4 } });
+    __helix_open_surface("popup", { render: () => ["y"] });
     "#,
     )
     .unwrap();
@@ -440,7 +440,7 @@ fn popup_size_position() {
         other => panic!("expected OpenPopup, got {other:?}"),
     }
     // 非法类型
-    assert!(load_script(r#"helix.open_popup({ render: () => [], width: "big" });"#).is_err());
+    assert!(load_script(r#"__helix_open_surface("popup", { render: () => [], width: "big" });"#).is_err());
 }
 
 #[test]
@@ -449,7 +449,7 @@ fn popup_styled_lines() {
     init();
     load_script(
         r#"
-    helix.open_popup({
+    __helix_open_surface("popup", {
         render: () => [
             { text: "err: ", style: "error" },
             "plain",
@@ -474,7 +474,7 @@ fn popup_styled_lines() {
     );
     close_popup(id).unwrap();
     // 非法元素（缺 text / 非字符串非对象）→ Err
-    load_script(r#"helix.open_popup({ render: () => [{ style: "error" }] });"#).unwrap();
+    load_script(r#"__helix_open_surface("popup", { render: () => [{ style: "error" }] });"#).unwrap();
     let id = match take_ui_requests()[0] {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
         _ => unreachable!("expected OpenPopup"),
@@ -489,7 +489,7 @@ fn popup_onkey_edits_doc() {
     init();
     load_script(
         r#"
-    helix.open_popup({
+    __helix_open_surface("popup", {
         render: () => ["a", "b"],
         onKey: (key, doc) => {
             if (key.name === "Enter") {
@@ -863,7 +863,7 @@ fn node_events_and_focusables() {
     init();
     load_script(
         r#"
-        helix.open_popup({
+        __helix_open_surface("popup", {
             render: (focus) => helix.el("col", [
                 helix.el("button", "run", { id: "btn1", onPress: () => helix.echo("pressed"), style: focus === "btn1" ? "error" : null }),
                 helix.el("input", { id: "in1", value: "abc", onKey: (k) => helix.echo("key:" + k) }),
@@ -907,7 +907,7 @@ fn component_nodes() {
     init();
     load_script(
         r#"
-    helix.open_popup({
+    __helix_open_surface("popup", {
         render: () => helix.el("col", [
             helix.el("text", "title", { style: "error" }),
             helix.el("row", [
@@ -957,7 +957,7 @@ fn component_nodes() {
     ));
     close_popup(id).unwrap();
     // 非法节点类型 → Err
-    load_script(r#"helix.open_popup({ render: () => ({ type: "bogus" }) });"#).unwrap();
+    load_script(r#"__helix_open_surface("popup", { render: () => ({ type: "bogus" }) });"#).unwrap();
     let id = match take_ui_requests()[0] {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
         _ => unreachable!("expected OpenPopup"),
@@ -973,7 +973,7 @@ fn el_new_opts_parse() {
     init();
     load_script(
         r#"
-    helix.open_popup({
+    __helix_open_surface("popup", {
         render: () => helix.el("col", [
             helix.el("scroll", [helix.el("text", "x")], { height: 4, offset: 2 }),
             helix.el("text", "y", { flex: 2, wrap: true }),
@@ -1035,7 +1035,7 @@ fn el_new_opts_parse() {
     ));
     close_popup(id).unwrap();
     // 类型错误：flex 传字符串 → Err（el 构造时即抛）
-    load_script(r#"helix.open_popup({ render: () => helix.el("text", "x", { flex: "big" }) });"#)
+    load_script(r#"__helix_open_surface("popup", { render: () => helix.el("text", "x", { flex: "big" }) });"#)
         .unwrap();
     let id = match take_ui_requests()[0] {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
@@ -1044,7 +1044,7 @@ fn el_new_opts_parse() {
     assert!(crate::host::with_state_or_init(|st| render_popup(st, id, 40, 10, None)).is_err());
     close_popup(id).unwrap();
     // 类型错误：wrap 传数字 → Err
-    load_script(r#"helix.open_popup({ render: () => helix.el("text", "x", { wrap: 1 }) });"#)
+    load_script(r#"__helix_open_surface("popup", { render: () => helix.el("text", "x", { wrap: 1 }) });"#)
         .unwrap();
     let id = match take_ui_requests()[0] {
         UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
@@ -1676,7 +1676,7 @@ fn open_popup_accepts_bottom_position() {
     init();
     let _ = take_ui_requests();
     load_script(
-        r#"helix.open_popup({ position: "bottom", width: 80, height: 10, render: () => [] });"#,
+        r#"__helix_open_surface("popup", { position: "bottom", width: 80, height: 10, render: () => [] });"#,
     )
     .unwrap();
     let reqs = take_ui_requests();
@@ -1688,7 +1688,7 @@ fn open_popup_accepts_bottom_position() {
         other => panic!("expected OpenPopup, got {other:?}"),
     }
     assert!(
-        load_script(r#"helix.open_popup({ position: "top", render: () => [] });"#).is_err(),
+        load_script(r#"__helix_open_surface("popup", { position: "top", render: () => [] });"#).is_err(),
         "未知 position 应报错"
     );
 }
@@ -2040,7 +2040,7 @@ fn passthrough_space_reaches_onkey() {
     load_script(
         r#"
         helix.keymap.scope("ptspace", { passthrough: ["space"] });
-        helix.open_popup({
+        __helix_open_surface("popup", {
           scope: "ptspace",
           render: () => ["x"],
           onKey: (k) => {

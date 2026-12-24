@@ -33,7 +33,7 @@ async fn el_box_renders_frame_and_children() -> anyhow::Result<()> {
     let (_dir, mut app) = setup(
         r#"
     helix.register_command("box-ui", () => {
-        helix.open_popup({
+        __helix_open_surface("popup", {
             width: 24, height: 7, position: "center",
             render: () =>
                 helix.el("box", [

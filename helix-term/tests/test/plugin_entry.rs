@@ -506,7 +506,7 @@ async fn proxy_popup_renders_and_routes_keys_to_isolated_runtime() -> anyhow::Re
         &opener,
         r#"
         helix.register_command("open-compat-popup", () => {
-            const id = helix.open_popup({
+            const id = __helix_open_surface("popup", {
                 width: 30,
                 height: 5,
                 render: () => helix.el("text", "compat-render"),
@@ -620,7 +620,7 @@ async fn isolated_popup_opens_renders_and_routes_keys() -> anyhow::Result<()> {
         proc_dir.join("main.js"),
         r#"
         helix.register_command("iso-popup", () => {
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 width: 30,
                 height: 5,
                 render: () => helix.el("col", [
@@ -689,7 +689,7 @@ async fn isolated_panel_opens_and_renders() -> anyhow::Result<()> {
         proc_dir.join("main.js"),
         r#"
         helix.register_command("iso-panel", () => {
-            helix.open_panel({
+            __helix_open_surface("panel", {
                 side: "right",
                 size: 24,
                 render: () => helix.el("text", "ISO-PANEL-TREE"),
@@ -753,7 +753,7 @@ async fn isolated_popup_input_node_edits() -> anyhow::Result<()> {
         proc_dir.join("main.js"),
         r#"
         helix.register_command("iso-input-popup", () => {
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 width: 24,
                 height: 4,
                 render: () => helix.el("input", {

@@ -258,7 +258,7 @@ async fn open_terminal_embed_attaches_to_panel_and_show_hides() -> anyhow::Resul
         r#"
         helix.plugin("term-embed", { deps: [], permissions: { process: true } });
         helix.register_command("t-embed", () => {
-            const panel = helix.open_panel({
+            const panel = __helix_open_surface("panel", {
                 side: "bottom", size: 8, focusable: true,
                 render: () => ["tab-bar"],
                 onKey: () => "ignore",

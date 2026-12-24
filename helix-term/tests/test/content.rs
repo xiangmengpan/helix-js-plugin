@@ -177,7 +177,7 @@ async fn hidden_panel_restores_original_side_and_ratio() -> anyhow::Result<()> {
         &plugin_path,
         r#"
         helix.register_command("panel-left", () => {
-            helix.open_panel({ side: "left", size: 20, render: () => ["left panel"] });
+            __helix_open_surface("panel", { side: "left", size: 20, render: () => ["left panel"] });
         });
         "#,
     )?;
@@ -231,7 +231,7 @@ async fn hidden_bottom_panel_restores_as_dock() -> anyhow::Result<()> {
         &plugin_path,
         r#"
         helix.register_command("panel-bottom", () => {
-            helix.open_panel({ side: "bottom", rail: true, size: 10, render: () => ["bottom panel"] });
+            __helix_open_surface("panel", { side: "bottom", rail: true, size: 10, render: () => ["bottom panel"] });
         });
         "#,
     )?;

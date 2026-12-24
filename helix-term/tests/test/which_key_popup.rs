@@ -13,7 +13,7 @@ async fn bottom_popup_hint_passes_non_page_keys() -> anyhow::Result<()> {
         let popupId = null;
         definePlugin({ name: "test-keymap-hint", templates: { keymapHint: (ctx) => {
             if (ctx.title !== "Goto") return null;
-            popupId = helix.open_popup({
+            popupId = __helix_open_surface("popup", {
                 layer: "popup-hint",
                 width: 80,
                 height: 10,
@@ -71,7 +71,7 @@ async fn bottom_popup_escape_closes_and_cancels_prefix() -> anyhow::Result<()> {
         let popupId = null;
         definePlugin({ name: "test-keymap-hint", templates: { keymapHint: (ctx) => {
             if (ctx.title !== "Goto") return null;
-            popupId = helix.open_popup({
+            popupId = __helix_open_surface("popup", {
                 layer: "popup-esc",
                 width: 80,
                 height: 10,

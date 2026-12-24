@@ -2951,7 +2951,7 @@ mod tests {
             json!({
                 "script": r#"
                     helix.register_command("open", () => {
-                        helix.open_popup({
+                        __helix_open_surface("popup", {
                             width: 30,
                             height: 6,
                             position: "center",
@@ -3018,7 +3018,7 @@ mod tests {
             json!({
                 "script": r#"
                     helix.register_command("open", () => {
-                        helix.open_popup({
+                        __helix_open_surface("popup", {
                             width: 20,
                             height: 4,
                             render: () => helix.el("input", {
@@ -3109,7 +3109,7 @@ mod tests {
             json!({
                 "script": r#"
                     helix.register_command("open", () => {
-                        helix.open_panel({
+                        __helix_open_surface("panel", {
                             side: "right",
                             size: 20,
                             render: () => helix.el("text", "panel"),
@@ -3165,7 +3165,7 @@ mod tests {
             json!({
                 "script": r#"
                     helix.register_command("open", () => {
-                        helix.open_panel({
+                        __helix_open_surface("panel", {
                             side: "right",
                             size: 20,
                             render: () => helix.el("text", "panel"),
@@ -3207,7 +3207,7 @@ mod tests {
             json!({
                 "script": r#"
                     helix.register_command("open", () => {
-                        helix.open_popup({
+                        __helix_open_surface("popup", {
                             width: 20,
                             height: 4,
                             render: () => helix.el("button", "Run", {
@@ -3798,7 +3798,7 @@ mod tests {
                 json!({
                     "script": r#"
                         helix.register_command("open", () => {
-                            helix.open_popup({
+                            __helix_open_surface("popup", {
                                 width: 20,
                                 height: 3,
                                 render: () => helix.el("button", "Go", {
@@ -4345,7 +4345,7 @@ mod tests {
                 json!({
                     "script": r#"
                         helix.register_command("draw", () => {
-                            helix.open_popup({
+                            __helix_open_surface("popup", {
                                 width: 20,
                                 height: 3,
                                 render: () => helix.el("col", [

@@ -46,7 +46,7 @@ async fn plugin_popup_open_and_close() -> anyhow::Result<()> {
         &path,
         r#"
         helix.register_command("showbox", () => {
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 render: () => ["╔═ box ═╗", "║  hi   ║", "╚═══════╝"],
                 onKey: (key) => key.name === "Esc" ? "close" : "handled",
                 onClose: () => helix.echo("box closed"),
@@ -105,7 +105,7 @@ async fn plugin_close_popup_by_id() -> anyhow::Result<()> {
         r#"
         let box_id = null;
         helix.register_command("show-box2", () => {
-            box_id = helix.open_popup({
+            box_id = __helix_open_surface("popup", {
                 render: () => ["box2"],
                 onClose: () => helix.echo("box2 closed"),
             });
@@ -163,7 +163,7 @@ async fn plugin_popup_size_smoke() -> anyhow::Result<()> {
         &plugin_path,
         r#"
         helix.register_command("size-popup", () => {
-            helix.open_popup({ render: () => ["line1", "line2", "line3"], width: 20, height: 4, position: { row: 2, col: 3 } });
+            __helix_open_surface("popup", { render: () => ["line1", "line2", "line3"], width: 20, height: 4, position: { row: 2, col: 3 } });
         });
         "#,
     )?;
@@ -207,14 +207,14 @@ async fn plugin_popup_layer_close_removes_only_own() -> anyhow::Result<()> {
         r#"
         helix.register_command("layers", () => {
             // 下层 layer-a：x/Esc → close
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 layer: "layer-a", width: 30, height: 8, position: { row: 2, col: 2 },
                 render: () => ["LOWER"],
                 onKey: (key) => (key.name === "x" || key.name === "Esc") ? "close" : "handled",
                 onClose: () => helix.echo("lower-closed"),
             });
             // 上层 layer-b：y → echo（证明活着且在最上）；Esc → close；其余 ignore（放行冒泡到下层）
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 layer: "layer-b", width: 30, height: 8, position: { row: 4, col: 4 },
                 render: () => ["UPPER"],
                 onKey: (key) => {

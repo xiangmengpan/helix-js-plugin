@@ -3064,7 +3064,7 @@ mod tests {
             json!({
                 "script": r#"
                     helix.register_command("open", () => {
-                        helix.open_popup({
+                        __helix_open_surface("popup", {
                             width: 20,
                             height: 4,
                             render: () => ["line-one", "line-two"],
@@ -3137,7 +3137,7 @@ mod tests {
                 json!({
                     "script": r#"
                         helix.register_command("open", () => {
-                            helix.open_popup({
+                            __helix_open_surface("popup", {
                                 width: 20,
                                 height: 3,
                                 render: () => helix.el("text", "hi"),
@@ -3199,7 +3199,7 @@ mod tests {
             json!({
                 "script": r#"
                     helix.register_command("open", () => {
-                        helix.open_popup({
+                        __helix_open_surface("popup", {
                             width: 20,
                             height: 3,
                             render: () => helix.el("text", "hi"),
@@ -3233,10 +3233,10 @@ mod tests {
     fn unload_all_runtimes_clears_runtimes_and_returns_surfaces() {
         let mut plugins = ProtocolPlugins::default();
         let popup_script = json!({
-            "script": r#"helix.register_command("open", () => { helix.open_popup({ width: 20, height: 3, render: () => helix.el("text", "hi") }); });"#
+            "script": r#"helix.register_command("open", () => { __helix_open_surface("popup", { width: 20, height: 3, render: () => helix.el("text", "hi") }); });"#
         });
         let panel_script = json!({
-            "script": r#"helix.register_command("open", () => { helix.open_panel({ side: "right", size: 20, render: () => helix.el("text", "hi") }); });"#
+            "script": r#"helix.register_command("open", () => { __helix_open_surface("panel", { side: "right", size: 20, render: () => helix.el("text", "hi") }); });"#
         });
         for (name, config) in [("reload-a", popup_script), ("reload-b", panel_script)] {
             let mut runtime = ProtocolPluginRuntime::start_with_runtime(
@@ -3596,7 +3596,7 @@ mod tests {
                 "script": r#"
                     helix.register_command("open", () => {
                         let count = 0;
-                        helix.open_popup({
+                        __helix_open_surface("popup", {
                             width: 20,
                             height: 4,
                             render: () => helix.el("text", "COUNT:" + count),

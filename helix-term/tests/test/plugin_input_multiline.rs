@@ -16,7 +16,7 @@ async fn plugin_input_multiline_enter_newline_and_line_move() -> anyhow::Result<
         r#"
         let mval = "ab\ncd";
         helix.register_command("ml", () => {
-            helix.open_popup({
+            __helix_open_surface("popup", {
                 render: () => helix.el("col", [
                     { type: "input", id: "m", multiline: true, value: mval,
                       onChange: (v) => { mval = v; helix.echo("chg:" + JSON.stringify(v)); },
