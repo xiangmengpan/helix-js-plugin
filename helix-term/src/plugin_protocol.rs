@@ -2692,6 +2692,77 @@ mod tests {
     }
 
     #[test]
+    fn pending_surface_updates_coalesce_to_latest_revision() {
+        let mut runtime = ProtocolPluginRuntime::start(
+            descriptor("coalesce-demo"),
+            json!({
+                "script": r#"
+                    helix.register_command("open", () => {
+                        let count = 0;
+                        helix.open_popup({
+                            width: 20,
+                            height: 4,
+                            render: () => helix.el("text", "COUNT:" + count),
+                            onKey: (key) => {
+                                if (key.name === "b") count += 1;
+                                return "handled";
+                            },
+                        });
+                    });
+                "#
+            }),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        runtime
+            .command("open", Vec::new(), json!({}), Duration::from_secs(5))
+            .unwrap();
+        let requests = runtime.take_pending_surface_opens(Duration::from_secs(5));
+        let id = match &requests[0] {
+            helix_js::UiRequest::OpenPopup(request) => request.id,
+            other => panic!("expected open popup, got {other:?}"),
+        };
+        // Viewport produced revision 1 (COUNT:0), then input produces revision 2
+        // before the host pump flushes. Only the latest tree may reach the broker.
+        runtime
+            .input_event(
+                helix_protocol::UiInputEvent {
+                    surface_id: id,
+                    target: None,
+                    key: "b".into(),
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                },
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        let batches = runtime.take_pending_patches();
+        assert_eq!(batches.len(), 1, "coalesced into one batch: {batches:?}");
+        let node = batches[0]
+            .patches
+            .iter()
+            .find_map(|patch| match patch {
+                helix_protocol::UiPatch::Insert { node, .. } => Some(node.clone()),
+                _ => None,
+            })
+            .expect("root insert");
+        let text = match &node.kind {
+            helix_protocol::UiNodeKind::Text { text, .. } => text.clone(),
+            _ => node
+                .children
+                .iter()
+                .find_map(|child| match &child.kind {
+                    helix_protocol::UiNodeKind::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+        };
+        assert_eq!(text, "COUNT:1", "latest revision wins: {node:?}");
+        runtime.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
     fn runtime_routes_ui_input_to_worker_component_event() {
         let mut runtime = ProtocolPluginRuntime::start(
             descriptor("input-demo"),
