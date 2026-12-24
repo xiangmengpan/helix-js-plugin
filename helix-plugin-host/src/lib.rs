@@ -5,8 +5,10 @@
 //! Transport failures, panics, and timeouts become typed RPC errors instead of
 //! corrupting the caller.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -2251,12 +2253,23 @@ enum PluginHostBackend {
 
 impl PluginHost {
     pub fn for_runtime(runtime: RuntimeKind, label: impl Into<String>) -> Self {
+        Self::for_runtime_with_wake(runtime, label, None)
+    }
+
+    pub fn for_runtime_with_wake(
+        runtime: RuntimeKind,
+        label: impl Into<String>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
         match runtime {
             RuntimeKind::InProcess => Self {
-                backend: PluginHostBackend::InProcess(InProcessPluginHost::new(label)),
+                backend: PluginHostBackend::InProcess(InProcessPluginHost::new(label, wake)),
             },
             RuntimeKind::Process => Self {
-                backend: PluginHostBackend::Process(IsolatedPluginHost::spawn(label)),
+                backend: PluginHostBackend::Process(IsolatedPluginHost::spawn_with_wake(
+                    label.into(),
+                    wake,
+                )),
             },
         }
     }
@@ -2265,6 +2278,31 @@ impl PluginHost {
         match &mut self.backend {
             PluginHostBackend::Process(host) => host.request(call, timeout),
             PluginHostBackend::InProcess(host) => host.request(call, timeout),
+        }
+    }
+
+    /// Send a request without waiting for its response. Responses are drained
+    /// via [`PluginHost::poll_responses`].
+    pub fn request_async(&mut self, call: HostCall) -> Result<RequestId, RpcError> {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.request_async(call),
+            PluginHostBackend::InProcess(host) => host.request_async(call),
+        }
+    }
+
+    /// Drain any responses that have already arrived, without blocking.
+    pub fn poll_responses(&mut self) -> Vec<Response> {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.poll_responses(),
+            PluginHostBackend::InProcess(host) => host.poll_responses(),
+        }
+    }
+
+    /// Abandon the worker after a timeout or protocol failure.
+    pub fn mark_dead(&mut self) {
+        match &mut self.backend {
+            PluginHostBackend::Process(host) => host.mark_dead(),
+            PluginHostBackend::InProcess(host) => host.mark_dead(),
         }
     }
 
@@ -2313,21 +2351,25 @@ pub struct InProcessPluginHost {
     next_id: RequestId,
     worker: PluginWorker,
     alive: bool,
+    ready: VecDeque<Response>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl InProcessPluginHost {
-    pub fn new(_label: impl Into<String>) -> Self {
+    pub fn new(
+        _label: impl Into<String>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
         Self {
             next_id: 1,
             worker: PluginWorker::new(),
             alive: true,
+            ready: VecDeque::new(),
+            wake,
         }
     }
 
-    pub fn request(&mut self, call: HostCall, timeout: Duration) -> Response {
-        let _ = timeout;
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+    fn dispatch(&mut self, id: RequestId, call: HostCall) -> Response {
         if !self.alive {
             return Response::err(
                 id,
@@ -2353,6 +2395,39 @@ impl InProcessPluginHost {
                 )
             }
         }
+    }
+
+    pub fn request(&mut self, call: HostCall, timeout: Duration) -> Response {
+        let _ = timeout;
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        self.dispatch(id, call)
+    }
+
+    pub fn request_async(&mut self, call: HostCall) -> Result<RequestId, RpcError> {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        if !self.alive {
+            return Err(RpcError::new(
+                ErrorCode::NotRunning,
+                "plugin host is not running",
+            ));
+        }
+        let response = self.dispatch(id, call);
+        self.ready.push_back(response);
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+        Ok(id)
+    }
+
+    pub fn poll_responses(&mut self) -> Vec<Response> {
+        self.ready.drain(..).collect()
+    }
+
+    pub fn mark_dead(&mut self) {
+        self.alive = false;
+        self.ready.clear();
     }
 
     pub fn init(&mut self, plugin: PluginDescriptor, config: Value, timeout: Duration) -> Response {
@@ -2421,14 +2496,46 @@ pub struct IsolatedPluginHost {
     join: Option<JoinHandle<()>>,
     alive: bool,
     label: String,
+    pending_responses: HashMap<RequestId, Response>,
+    async_ids: Arc<Mutex<HashSet<RequestId>>>,
 }
 
 impl IsolatedPluginHost {
     pub fn spawn(label: impl Into<String>) -> Self {
-        Self::spawn_with(label.into(), |rx, tx| {
-            let mut worker = PluginWorker::new();
-            worker_loop(&mut worker, rx, tx);
-        })
+        Self::spawn_with_wake(label.into(), None)
+    }
+
+    fn spawn_with_wake(
+        label: String,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        let (request_tx, request_rx) = mpsc::channel();
+        let (response_tx, response_rx) = mpsc::channel();
+        let async_ids = Arc::new(Mutex::new(HashSet::new()));
+        let thread_async_ids = Arc::clone(&async_ids);
+        let join = thread::Builder::new()
+            .name(format!("helix-plugin-{label}"))
+            .spawn(move || {
+                let mut worker = PluginWorker::new();
+                worker_loop(
+                    &mut worker,
+                    request_rx,
+                    response_tx,
+                    wake,
+                    thread_async_ids,
+                );
+            })
+            .ok();
+        Self {
+            next_id: 1,
+            request_tx: Some(request_tx),
+            response_rx,
+            join,
+            alive: true,
+            label,
+            pending_responses: HashMap::new(),
+            async_ids,
+        }
     }
 
     fn spawn_with(
@@ -2448,6 +2555,8 @@ impl IsolatedPluginHost {
             join,
             alive: true,
             label,
+            pending_responses: HashMap::new(),
+            async_ids: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -2459,47 +2568,108 @@ impl IsolatedPluginHost {
         self.alive
     }
 
-    pub fn request(&mut self, call: HostCall, timeout: Duration) -> Response {
+    fn send_call(&mut self, call: HostCall, is_async: bool) -> Result<RequestId, Response> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         if !self.alive {
-            return Response::err(
+            return Err(Response::err(
                 id,
                 RpcError::new(ErrorCode::NotRunning, "plugin host is not running"),
-            );
+            ));
         }
-        let Some(tx) = self.request_tx.as_ref() else {
+        let Some(tx) = self.request_tx.clone() else {
             self.alive = false;
-            return Response::err(
+            return Err(Response::err(
                 id,
                 RpcError::new(ErrorCode::NotRunning, "plugin host is not running"),
-            );
+            ));
         };
         if tx.send(HostRequest::new(id, call)).is_err() {
             self.mark_dead();
-            return Response::err(
+            return Err(Response::err(
                 id,
                 RpcError::new(ErrorCode::NotRunning, "plugin host disconnected"),
-            );
+            ));
         }
-        match self.response_rx.recv_timeout(timeout) {
-            Ok(response) => response,
-            Err(RecvTimeoutError::Timeout) => {
+        if is_async {
+            if let Ok(mut ids) = self.async_ids.lock() {
+                ids.insert(id);
+            }
+        }
+        Ok(id)
+    }
+
+    pub fn request_async(&mut self, call: HostCall) -> Result<RequestId, RpcError> {
+        self.send_call(call, true).map_err(|response| {
+            response
+                .error
+                .unwrap_or_else(|| RpcError::new(ErrorCode::Internal, "plugin host send failed"))
+        })
+    }
+
+    pub fn poll_responses(&mut self) -> Vec<Response> {
+        let mut out: Vec<Response> = self
+            .pending_responses
+            .drain()
+            .map(|(_, response)| response)
+            .collect();
+        loop {
+            let next = self.response_rx.try_recv();
+            match next {
+                Ok(response) => out.push(response),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.mark_dead();
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn request(&mut self, call: HostCall, timeout: Duration) -> Response {
+        let id = match self.send_call(call, false) {
+            Ok(id) => id,
+            Err(response) => return response,
+        };
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(response) = self.pending_responses.remove(&id) {
+                return response;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 self.mark_dead();
-                Response::err(
+                return Response::err(
                     id,
                     RpcError::new(
                         ErrorCode::Timeout,
                         format!("plugin host timed out after {timeout:?}"),
                     ),
-                )
+                );
             }
-            Err(RecvTimeoutError::Disconnected) => {
-                self.mark_dead();
-                Response::err(
-                    id,
-                    RpcError::new(ErrorCode::NotRunning, "plugin host disconnected"),
-                )
+            match self.response_rx.recv_timeout(remaining) {
+                Ok(response) if response.id == id => return response,
+                Ok(response) => {
+                    self.pending_responses.insert(response.id, response);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.mark_dead();
+                    return Response::err(
+                        id,
+                        RpcError::new(
+                            ErrorCode::Timeout,
+                            format!("plugin host timed out after {timeout:?}"),
+                        ),
+                    );
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.mark_dead();
+                    return Response::err(
+                        id,
+                        RpcError::new(ErrorCode::NotRunning, "plugin host disconnected"),
+                    );
+                }
             }
         }
     }
@@ -2576,13 +2746,38 @@ impl Drop for IsolatedPluginHost {
     }
 }
 
-fn worker_loop(worker: &mut PluginWorker, rx: Receiver<HostRequest>, tx: Sender<Response>) {
+fn notify_async_wake(
+    wake: &Option<Arc<dyn Fn() + Send + Sync>>,
+    async_ids: &Arc<Mutex<HashSet<RequestId>>>,
+    id: RequestId,
+) {
+    let Some(wake) = wake else {
+        return;
+    };
+    let was_async = async_ids
+        .lock()
+        .map(|mut ids| ids.remove(&id))
+        .unwrap_or(false);
+    if was_async {
+        wake();
+    }
+}
+
+fn worker_loop(
+    worker: &mut PluginWorker,
+    rx: Receiver<HostRequest>,
+    tx: Sender<Response>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    async_ids: Arc<Mutex<HashSet<RequestId>>>,
+) {
     while let Ok(request) = rx.recv() {
         let id = request.id;
         let outcome = catch_unwind(AssertUnwindSafe(|| worker.handle(request)));
         match outcome {
             Ok((response, shutdown)) => {
-                if tx.send(response).is_err() || shutdown {
+                let send_failed = tx.send(response).is_err();
+                notify_async_wake(&wake, &async_ids, id);
+                if send_failed || shutdown {
                     break;
                 }
             }
@@ -2591,6 +2786,7 @@ fn worker_loop(worker: &mut PluginWorker, rx: Receiver<HostRequest>, tx: Sender<
                     id,
                     RpcError::new(ErrorCode::Internal, "plugin worker panicked"),
                 ));
+                notify_async_wake(&wake, &async_ids, id);
                 break;
             }
         }
@@ -2652,6 +2848,62 @@ mod tests {
         assert!(!host.is_alive());
         let after = host.command("ping", Vec::new(), json!({}), Duration::from_secs(1));
         assert_eq!(after.error.unwrap().code, ErrorCode::NotRunning);
+    }
+
+    #[test]
+    fn async_request_polls_response_and_wakes() {
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let woken_thread = Arc::clone(&woken);
+        let mut host = PluginHost::for_runtime_with_wake(
+            RuntimeKind::Process,
+            "async-demo",
+            Some(Arc::new(move || {
+                woken_thread.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })),
+        );
+        let resp = host.init(
+            descriptor(),
+            json!({
+                "script": r#"
+                    helix.register_command("noop", () => {});
+                "#
+            }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let resp = host.request(
+            HostCall::Activate {
+                reason: ActivationReason::Startup,
+            },
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let id = host
+            .request_async(HostCall::Command {
+                name: "noop".into(),
+                args: Vec::new(),
+                context: json!({}),
+            })
+            .expect("async send");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut response = None;
+        while Instant::now() < deadline {
+            for resp in host.poll_responses() {
+                if resp.id == id {
+                    response = Some(resp);
+                }
+            }
+            if response.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let response = response.expect("async command response");
+        assert!(response.error.is_none(), "{response:?}");
+        assert!(
+            woken.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "async response must wake the host loop"
+        );
     }
 
     #[test]
