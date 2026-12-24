@@ -1490,8 +1490,7 @@ interface Helix {
   /**
    * 注册**整块内置 picker** 的渲染器（null = 清空并回退 Rust 原生渲染）。
    *
-   * 核心仍负责匹配/分页/预览/模态键；插件只画外观。回调返回 `helix.draw.done()`
-   * 或行数组；抛错/返回空时核心自动回退。
+   * 核心仍负责匹配/分页/预览/模态键；插件只画外观。回调返回组件树或行数组；抛错/返回空时核心自动回退。
    */
   set_picker_render(
     fn: ((ctx: PickerRenderCtx) => (string | StyledText)[]) | null,
