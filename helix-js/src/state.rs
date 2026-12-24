@@ -2189,6 +2189,7 @@ mod static_manifest_tests {
         let infos = scan_static_manifests(host.state());
         let expected = [
             "arsenal",
+            "commandline",
             "dashboard",
             "filetree",
             "picker",

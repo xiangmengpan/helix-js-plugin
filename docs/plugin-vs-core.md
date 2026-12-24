@@ -73,18 +73,18 @@ Q3 已有两份实现?  是 → 先合并,再判定
 
 ## 七、内置 JS 插件优化结论（2026-12）
 
-- **D1 渲染边界（核心默认 + 内置插件统一外观）**：核心原生 picker / `Prompt` / 状态栏 / keymap hint Info 的默认渲染保持不变，并作为回退；三个内置 UI 插件（`picker` / `statusline` / `which-key`）随默认加载通过 `setPickerRender` / `setPromptRender` / `setStatusline` / `setKeymapHint` 提供统一插件外观。三者统一 `settings.renderer`（`plugin` 默认 / `core` 时跳过 override、回退核心默认）；卸载或渲染抛错同样回退核心默认。
+- **D1 渲染边界（核心默认 + 内置插件统一外观）**：核心原生 picker / `Prompt` / 状态栏 / keymap hint Info 的默认渲染保持不变，并作为回退；四个内置 UI 插件（`picker` / `commandline` / `statusline` / `which-key`）随默认加载通过 `setPickerRender` / `setPromptRender` / `setStatusline` / `setKeymapHint` 提供统一插件外观。四者统一 `settings.renderer`（`plugin` 默认 / `core` 时跳过 override、回退核心默认）；卸载或渲染抛错同样回退核心默认。
 - **D2 制品与校验**：内置插件仍由 `plugins/` 源生成 runtime 制品；`cargo xtask sync-runtime` 同步 `<plugin>/lib/**`；`cargo xtask api-check [--runtime <dir>]`（或 `HELIX_RUNTIME`）复用 `check_api_surface.mjs` 逐文件校验源与 `<runtime>/plugins`，显式目录缺失/漂移直接失败。
 - **D3 同版本契约**：内置插件与宿主同版本，移除旧宿主探测/兼容回退（保留 `PLUGIN.permissions()` 能力检查）；`statusline` 不再声明 `process`/`fs_read` 能力或注册 `buffer-open`/`cwd-change` 事件。
-- **D4 激活声明**：`arsenal` / `plugin-manager` / `tutor` 用 `onCommand:` 懒加载（激活前只注册命令桩与文档，顶层不执行、协议运行时不启动）；`dashboard` / `picker` / `statusline` / `which-key` / `filetree` 保持 `onStartup` 并由内置 `init.js` 默认加载。
+- **D4 激活声明**：`arsenal` / `plugin-manager` / `tutor` 用 `onCommand:` 懒加载（激活前只注册命令桩与文档，顶层不执行、协议运行时不启动）；`dashboard` / `picker` / `commandline` / `statusline` / `which-key` / `filetree` 保持 `onStartup` 并由内置 `init.js` 默认加载。
 - **D5 键位基线**：面板/弹层键位全部来自 `keymapScopes` / manifest `contributes.keymaps`，`?`、`:keys`、which-key 提示同源；不占用全局 Normal 键，`:`/`C-w`/`C-p` 作为 passthrough；纯文本输入不声明 scope。
-- **D6 UI 基线**：共享 `plugin.ui` 构造器（`box` 统一 round 边框 + `ui.popup` 表面/背景 + `ui.text` 标题），列表选中统一 `ui.text.focus`，文本输入光标保留 `ui.selection`，禁止插件硬编码颜色或自绘边框；`picker` 的 JS 渲染器改走 `plugin.ui` 组件树，`which-key` 默认 `popup` 主弹层与 `:which-key` 作用域弹层统一同一组 scope（其 `box`/`line` 文本形态保留为核心 `Info` 的 `{text, position}` 回退，不参与 `plugin.ui.box` 外观）。协议 UI 树新增 `Box` / `RichText` 节点以在 `inprocess` 协议运行时路径保留边框/标题与多段样式。
+- **D6 UI 基线**：共享 `plugin.ui` 构造器（`box` 统一 round 边框 + `ui.popup` 表面/背景 + `ui.text` 标题），列表选中统一 `ui.text.focus`，文本输入光标保留 `ui.selection`，禁止插件硬编码颜色或自绘边框；`picker` / `commandline` 的 JS 渲染器改走 `plugin.ui` 组件树，`which-key` 默认 `popup` 主弹层与 `:which-key` 作用域弹层统一同一组 scope（其 `box`/`line` 文本形态保留为核心 `Info` 的 `{text, position}` 回退，不参与 `plugin.ui.box` 外观）。协议 UI 树新增 `Box` / `RichText` 节点以在 `inprocess` 协议运行时路径保留边框/标题与多段样式。
 - **共享基础设施**：`plugins/tools/text.js`（显示宽度/截断/pad/tailFit/ellipsis）与 `helix.text.*` 同口径；`plugins/tools/test_host.js` 统一 node 测试宿主（`definePlugin`/text/keymap/UI 桩）。
 - **状态快照/热路径**：`StatuslineCtx` 提供 `git_branch`、`input_badges`、`proc_stats`、`config_revision`、`theme_revision`；`helix.revision()` 增加 `config`/`theme`/`frecency`/`panes`；`statusline`/`which-key` 按版本缓存配置、图标、frecency、面板几何与进程统计，无每帧多余跨边界调用。
 - **结构**：`filetree` / `arsenal` / `which-key` 入口拆分到 `<plugin>/lib/*.js`（引擎用 `helix.load("./lib/...")`，node 测试用 `module.exports`），协议运行时按入口路径解析私有模块并随宿主回收/重载。
 
 ### 破坏性/契约调整
-- `plugins/picker` / `statusline` / `which-key` 统一 `settings.renderer`（默认 `plugin`，核心默认渲染保留为 `core`/失败回退）；`init.js` 默认加载 `which-key`。
+- `plugins/picker` / `commandline` / `statusline` / `which-key` 统一 `settings.renderer`（默认 `plugin`，核心默认渲染保留为 `core`/失败回退）；`init.js` 默认加载 `commandline` 与 `which-key`。
 - `StatuslineCtx` 新增只读快照字段；状态栏插件的段数据改从 ctx 获取。
 - `helix.revision()` 返回值新增 `config`、`theme`、`frecency`，`panes` 改为 pane 清单实际内容修订号。
 - 内置 `plugin.json` 的 `activationEvents`/`contributes`/`permissions` 与代码对齐，manifest 与运行时 contributes 漂移拒载。
@@ -100,7 +100,7 @@ Q3 已有两份实现?  是 → 先合并,再判定
 | 堆叠 pane:旁表表示 **~10 处**改动 vs `LayoutNode` 加变体 **~67 处**匹配点 | 见当前布局树实现与测试 |
 | `sync_layout_cache()` **37 处**调用 / 仅 **10 处**设种类 | 实测 grep(与 `docs/plugin-api.md` §4.7 一致) |
 | 内置 picker 的**默认渲染**由 `plugins/picker` 通过 `setPickerRender` 提供（共享 `plugin.ui.box` 基线）；核心原生 picker 保留为 `renderer="core"`/卸载/失败回退 | `plugins/picker/plugin.js`、`plugins/picker/plugin.json`、`helix-term/src/ui/picker.rs` |
-| 内置 `statusline` / `which-key` 与 `picker` 同一 override 模式：核心默认保留、插件默认提供统一外观、`renderer=core` 回退 | `plugins/{statusline,which-key,picker}/plugin.{js,json}`、`plugins/init.js`、`helix-js/src/popup.rs` |
+| 内置 `commandline` / `statusline` / `which-key` 与 `picker` 同一 override 模式：核心默认保留、插件默认提供统一外观、`renderer=core` 回退 | `plugins/{commandline,statusline,which-key}/plugin.{js,json}`、`plugins/init.js`、`helix-js/src/{prompt_render,popup}.rs` |
 | 状态栏热路径快照与版本化缓存：git 分支/输入徽标/进程统计/配置与主题版本来自 `StatuslineCtx`，`statusline` 每帧不跨边界读配置/图标 | `helix-js/src/types.rs::StatuslineCtx`、`helix-term/src/ui/statusline.rs`、`plugins/statusline/plugin.js` |
 | 共享 UI/测试基线：`plugin.ui`、`keymapScopes`、`plugins/tools/{text,test_host}.js` | `helix-js/src/sdk_prelude.js`、`plugins/tools/` |
 | 大插件拆分：`filetree`/`arsenal`/`which-key` 私有 `lib/` 模块由相对 `helix.load` 加载（含协议 worker） | `plugins/*/lib/`、`helix-plugin-host/src/lib.rs`（`entry` 路径基准） |

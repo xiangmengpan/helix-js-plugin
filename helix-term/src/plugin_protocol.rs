@@ -2856,6 +2856,7 @@ mod tests {
             .join("plugins");
         for name in [
             "arsenal",
+            "commandline",
             "dashboard",
             "filetree",
             "picker",
