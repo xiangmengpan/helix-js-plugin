@@ -6,6 +6,10 @@ use anyhow::{anyhow, Result};
 
 use super::{PtyChild, PtyChildStdio, PtyMaster, PtyResize, TermSize};
 
+/// `ptsname(3)` returns a pointer to a process-global static buffer, so
+/// concurrent PTY creation needs serialization from naming through the copy.
+static PTSNAME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `std::process::Child` 的 pty 适配：把「杀整组 / 等退出码」翻译成 trait 方法。
 pub(crate) struct UnixChild {
     child: std::process::Child,
@@ -166,13 +170,18 @@ pub(crate) fn open_pty() -> Result<(Master, File)> {
         if libc::unlockpt(master.fd()) != 0 {
             return Err(anyhow!("unlockpt: {}", std::io::Error::last_os_error()));
         }
-        let name = libc::ptsname(master.fd());
-        if name.is_null() {
-            return Err(anyhow!("ptsname: {}", std::io::Error::last_os_error()));
-        }
-        let name = std::ffi::CStr::from_ptr(name)
-            .to_string_lossy()
-            .into_owned();
+        let name = {
+            let _guard = PTSNAME_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let name = libc::ptsname(master.fd());
+            if name.is_null() {
+                return Err(anyhow!("ptsname: {}", std::io::Error::last_os_error()));
+            }
+            std::ffi::CStr::from_ptr(name)
+                .to_string_lossy()
+                .into_owned()
+        };
         let slave = libc::open(
             std::ffi::CString::new(name)?.as_ptr(),
             libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
