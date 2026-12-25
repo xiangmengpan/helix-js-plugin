@@ -1151,14 +1151,44 @@ fn place_with(
                 if child_start >= skip.saturating_add(visible_h) {
                     break;
                 }
-                let dy = child_start.saturating_sub(skip);
-                let remaining_h = visible_h.saturating_sub(dy);
-                place(
-                    child,
-                    (origin.0, origin.1.saturating_add(dy)),
-                    (viewport.0, remaining_h),
-                    out,
-                );
+                let clipped_top = skip.saturating_sub(child_start);
+                if clipped_top == 0 {
+                    let dy = child_start.saturating_sub(skip);
+                    let remaining_h = visible_h.saturating_sub(dy);
+                    place(
+                        child,
+                        (origin.0, origin.1.saturating_add(dy)),
+                        (viewport.0, remaining_h),
+                        out,
+                    );
+                } else {
+                    let mut tmp = Vec::new();
+                    let child_view_h = clipped_top.saturating_add(visible_h);
+                    place(child, (0, 0), (viewport.0, child_view_h), &mut tmp);
+                    for (id, r) in tmp {
+                        let mut y = r.y;
+                        let mut height = r.height;
+                        if y < clipped_top {
+                            let cut = clipped_top - y;
+                            if cut >= height {
+                                continue;
+                            }
+                            y = 0;
+                            height -= cut;
+                        } else {
+                            y -= clipped_top;
+                        }
+                        out.push((
+                            id,
+                            Rect {
+                                x: origin.0.saturating_add(r.x),
+                                y: origin.1.saturating_add(y),
+                                width: r.width,
+                                height,
+                            },
+                        ));
+                    }
+                }
             }
             clip_new_rects(out, start, clip);
         }
@@ -2394,6 +2424,21 @@ mod hit_tests {
         assert_eq!(hit_test(&node, (10, 10), 0, 0).as_deref(), Some("b"));
         assert_eq!(hit_test(&node, (10, 10), 0, 1).as_deref(), Some("c"));
         assert_eq!(hit_test(&node, (10, 10), 0, 2), None, "scroll 外不命中");
+    }
+
+    #[test]
+    fn scroll_offset_inside_multiline_child_clips_hit_rects() {
+        let node = t_scroll(
+            vec![
+                t_col(vec![button("a", "a"), button("b", "b")], 0, None),
+                button("c", "c"),
+            ],
+            2,
+            Some(1),
+        );
+        assert_eq!(hit_test(&node, (10, 10), 0, 0).as_deref(), Some("b"));
+        assert_eq!(hit_test(&node, (10, 10), 0, 1).as_deref(), Some("c"));
+        assert_eq!(hit_test(&node, (10, 10), 0, 2), None);
     }
 
     #[test]
