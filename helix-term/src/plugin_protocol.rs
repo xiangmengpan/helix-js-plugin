@@ -4,6 +4,7 @@
 //! containing declarative `ui` frames into incremental `UiPatchBatch`es, and lets
 //! `Application` pump patches/snapshots into the compositor and broker.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use helix_plugin_host::{CapabilityBroker, PluginHost};
@@ -34,6 +35,15 @@ pub struct ProtocolPlugins {
     inflight_inputs: Vec<InflightInput>,
     /// Surfaces whose plugin input response asked the host to close them.
     pending_surface_closes: Vec<u64>,
+}
+
+/// Protocol workers allocate terminal view/pty ids starting at 1 in their own
+/// Boa realm. Remap them into a host-wide namespace so terminals opened by
+/// different workers (or the session host) can never alias each other.
+static NEXT_PROTOCOL_TERMINAL_ID: AtomicU64 = AtomicU64::new(1u64 << 48);
+
+fn next_protocol_terminal_id() -> u64 {
+    NEXT_PROTOCOL_TERMINAL_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Bound on unresolved async surface input requests kept per session.
@@ -1489,6 +1499,8 @@ pub struct ProtocolPluginRuntime {
     inflight_viewports: Vec<RuntimeInflightViewport>,
     pending_keymaps: Vec<helix_js::UiRequest>,
     pending_requests: Vec<helix_js::UiRequest>,
+    /// Worker-local terminal view_id → host-assigned view_id.
+    terminal_views: std::collections::HashMap<u64, u64>,
     pending_native_commands: Vec<helix_js::NativeCommandReq>,
     pending_server_rows: Vec<u64>,
     pending_server_tasks: Vec<PendingServerTask>,
@@ -2209,6 +2221,7 @@ impl ProtocolPluginRuntime {
             inflight_viewports: Vec::new(),
             pending_keymaps,
             pending_requests: Vec::new(),
+            terminal_views: std::collections::HashMap::new(),
             pending_native_commands: Vec::new(),
             pending_server_rows: Vec::new(),
             pending_server_tasks: Vec::new(),
@@ -2692,7 +2705,7 @@ impl ProtocolPluginRuntime {
                 self.pending_keymaps
                     .extend(parse_keymaps(&self.name, &result));
                 self.pending_surfaces.extend(parse_surfaces(&result));
-                self.pending_requests.extend(parse_actions(&result));
+                self.push_actions(&result);
                 self.record_server_requests(&result);
                 self.pending_native_commands
                     .extend(parse_native_commands(&result));
@@ -2797,7 +2810,7 @@ impl ProtocolPluginRuntime {
         self.record_providers(&result);
         self.record_keymap_scopes(&result);
         self.record_server_requests(&result);
-        Ok(parse_actions(&result))
+        Ok(self.remap_actions(parse_actions(&result)))
     }
 
     pub fn picker_preview(
@@ -2963,7 +2976,7 @@ impl ProtocolPluginRuntime {
         self.pending_keymaps
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
-        self.pending_requests.extend(parse_actions(&result));
+        self.push_actions(&result);
         self.record_server_requests(&result);
         self.pending_native_commands
             .extend(parse_native_commands(&result));
@@ -3023,7 +3036,7 @@ impl ProtocolPluginRuntime {
         self.pending_keymaps
             .extend(parse_keymaps(&self.name, &result));
         self.pending_surfaces.extend(parse_surfaces(&result));
-        self.pending_requests.extend(parse_actions(&result));
+        self.push_actions(&result);
         self.record_server_requests(&result);
         self.pending_native_commands
             .extend(parse_native_commands(&result));
@@ -3272,6 +3285,56 @@ impl ProtocolPluginRuntime {
         std::mem::take(&mut self.pending_server_tasks)
     }
 
+    fn push_actions(&mut self, result: &Value) {
+        let actions = parse_actions(result);
+        let actions = self.remap_actions(actions);
+        self.pending_requests.extend(actions);
+    }
+
+    /// Remap worker-local terminal ids into host-wide ids and reject terminal
+    /// operations on terminals this worker does not own.
+    fn remap_actions(&mut self, actions: Vec<helix_js::UiRequest>) -> Vec<helix_js::UiRequest> {
+        use helix_js::UiRequest;
+        actions
+            .into_iter()
+            .filter_map(|action| match action {
+                UiRequest::OpenTerminal(mut req) => {
+                    let host_view_id = next_protocol_terminal_id();
+                    let host_pty_id = next_protocol_terminal_id();
+                    self.terminal_views.insert(req.view_id, host_view_id);
+                    req.view_id = host_view_id;
+                    req.pty_id = host_pty_id;
+                    Some(UiRequest::OpenTerminal(req))
+                }
+                UiRequest::TermFeed(mut req) => {
+                    req.view_id = *self.terminal_views.get(&req.view_id)?;
+                    Some(UiRequest::TermFeed(req))
+                }
+                UiRequest::TermShow(mut req) => {
+                    req.view_id = *self.terminal_views.get(&req.view_id)?;
+                    Some(UiRequest::TermShow(req))
+                }
+                UiRequest::TermClear(mut req) => {
+                    req.view_id = *self.terminal_views.get(&req.view_id)?;
+                    Some(UiRequest::TermClear(req))
+                }
+                UiRequest::TermSave(mut req) => {
+                    req.view_id = *self.terminal_views.get(&req.view_id)?;
+                    Some(UiRequest::TermSave(req))
+                }
+                UiRequest::TermResize(mut req) => {
+                    req.view_id = *self.terminal_views.get(&req.view_id)?;
+                    Some(UiRequest::TermResize(req))
+                }
+                UiRequest::TermClose(mut req) => {
+                    req.view_id = self.terminal_views.remove(&req.view_id)?;
+                    Some(UiRequest::TermClose(req))
+                }
+                other => Some(other),
+            })
+            .collect()
+    }
+
     fn record_common_result(&mut self, result: &Value) {
         if result.get("commands").is_some() {
             self.commands = parse_commands(result);
@@ -3281,7 +3344,7 @@ impl ProtocolPluginRuntime {
         self.pending_keymaps
             .extend(parse_keymaps(&self.name, result));
         self.pending_surfaces.extend(parse_surfaces(result));
-        self.pending_requests.extend(parse_actions(result));
+        self.push_actions(result);
         self.record_server_requests(result);
         self.pending_native_commands
             .extend(parse_native_commands(result));
@@ -3415,6 +3478,97 @@ mod tests {
         assert_eq!(runtime.commands().len(), 1);
         assert!(runtime.take_pending_patches().is_empty());
         runtime.deactivate(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn protocol_runtime_remaps_terminal_ids_and_rejects_foreign_views() {
+        let mut runtime = ProtocolPluginRuntime::start_with_runtime(
+            descriptor("term-ids-a"),
+            json!({"script": r#"helix.register_command("noop", () => {});"#}),
+            RuntimeKind::InProcess,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let mut other = ProtocolPluginRuntime::start_with_runtime(
+            descriptor("term-ids-b"),
+            json!({"script": r#"helix.register_command("noop", () => {});"#}),
+            RuntimeKind::InProcess,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+
+        let open = |cmd: &str| {
+            helix_js::UiRequest::OpenTerminal(helix_js::OpenTerminalReq {
+                view_id: 1,
+                pty_id: 1,
+                cmd: cmd.into(),
+                argv: None,
+                cwd: None,
+                env: Vec::new(),
+                side: "right".into(),
+                size: 40,
+                at: None,
+                owner: None,
+                embed: None,
+                reuse_key: None,
+            })
+        };
+        let actions = runtime.remap_actions(vec![
+            open("bash"),
+            helix_js::UiRequest::TermFeed(helix_js::TermFeedReq {
+                view_id: 1,
+                chunk: "hi".into(),
+            }),
+            helix_js::UiRequest::TermResize(helix_js::TermResizeReq {
+                view_id: 1,
+                size: 50,
+            }),
+            helix_js::UiRequest::TermClose(helix_js::TermCloseReq { view_id: 1 }),
+        ]);
+        assert_eq!(actions.len(), 4);
+        let (host_view, host_pty) = match &actions[0] {
+            helix_js::UiRequest::OpenTerminal(req) => (req.view_id, req.pty_id),
+            other => panic!("expected OpenTerminal, got {other:?}"),
+        };
+        assert!(host_view >= (1u64 << 48));
+        assert!(host_pty >= (1u64 << 48));
+        assert_ne!(host_view, host_pty);
+        assert_ne!(host_view, 1);
+        assert_ne!(host_pty, 1);
+        match &actions[1] {
+            helix_js::UiRequest::TermFeed(req) => assert_eq!(req.view_id, host_view),
+            other => panic!("expected TermFeed, got {other:?}"),
+        }
+        match &actions[2] {
+            helix_js::UiRequest::TermResize(req) => assert_eq!(req.view_id, host_view),
+            other => panic!("expected TermResize, got {other:?}"),
+        }
+        match &actions[3] {
+            helix_js::UiRequest::TermClose(req) => assert_eq!(req.view_id, host_view),
+            other => panic!("expected TermClose, got {other:?}"),
+        }
+
+        let other_actions = other.remap_actions(vec![open("fish")]);
+        let other_host_view = match &other_actions[0] {
+            helix_js::UiRequest::OpenTerminal(req) => req.view_id,
+            other => panic!("expected OpenTerminal, got {other:?}"),
+        };
+        assert_ne!(other_host_view, host_view);
+
+        assert!(runtime
+            .remap_actions(vec![helix_js::UiRequest::TermFeed(helix_js::TermFeedReq {
+                view_id: 99,
+                chunk: "foreign".into(),
+            })])
+            .is_empty());
+        assert!(runtime
+            .remap_actions(vec![helix_js::UiRequest::TermClose(
+                helix_js::TermCloseReq { view_id: 1 }
+            )])
+            .is_empty());
+
+        runtime.deactivate(Duration::from_secs(5));
+        other.deactivate(Duration::from_secs(5));
     }
 
     #[test]
