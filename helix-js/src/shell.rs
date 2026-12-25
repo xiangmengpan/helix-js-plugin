@@ -651,12 +651,29 @@ pub(crate) fn spawn_pty_worker(args: PtyWorkerArgs) {
         drop(done_tx);
 
         // 主循环：写 master / kill；读线程 EOF（子进程退出关闭 slave → master 读 EIO）后收尾
+        let mut pending_write: Vec<u8> = Vec::new();
+        const MAX_PENDING_PTY_WRITE: usize = 4 * 1024 * 1024;
+        let flush_pty = |master: &mut Box<dyn pty::PtyMaster>, pending: &mut Vec<u8>| {
+            const CHUNK: usize = 1024;
+            while !pending.is_empty() && master.is_writable() {
+                let n = pending.len().min(CHUNK);
+                if master.write_all(&pending[..n]).is_err() {
+                    pending.clear();
+                    break;
+                }
+                pending.drain(..n);
+            }
+        };
         loop {
+            flush_pty(&mut master, &mut pending_write);
             while let Ok(msg) = ctrl_rx.try_recv() {
                 match msg {
                     TermCtrl::Write(text) => {
-                        let _ = master.write_all(text.as_bytes());
-                        let _ = master.flush();
+                        let bytes = text.as_bytes();
+                        if pending_write.len() + bytes.len() <= MAX_PENDING_PTY_WRITE {
+                            pending_write.extend_from_slice(bytes);
+                        }
+                        flush_pty(&mut master, &mut pending_write);
                     }
                     TermCtrl::Kill => {
                         // 杀整棵进程树（Unix: kill(-pgid)；Windows: Job Object）

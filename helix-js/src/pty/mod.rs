@@ -122,7 +122,10 @@ pub(crate) trait PtyMaster: Send + 'static {
     /// 读端独占一份（Unix 是 dup 出的第二个 File）。
     fn reader(&self) -> anyhow::Result<Box<dyn std::io::Read + Send>>;
     fn write_all(&mut self, buf: &[u8]) -> anyhow::Result<()>;
-    fn flush(&mut self) -> anyhow::Result<()>;
+    /// Whether the backend reports write readiness right now.
+    fn is_writable(&self) -> bool {
+        true
+    }
     /// 注册进 `TERM_MASTERS` 的 resize 句柄（`term_resize` 走它）。
     fn resize_handle(&self) -> std::sync::Arc<dyn PtyResize>;
     /// 把子进程设为该 pty 的**前台进程组**（交互 shell 的 job control 需要）；

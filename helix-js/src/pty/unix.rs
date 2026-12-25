@@ -108,11 +108,13 @@ impl PtyMaster for Master {
         Ok(())
     }
 
-    fn flush(&mut self) -> Result<()> {
-        use std::io::Write;
-        let mut file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(self.0) });
-        file.flush()?;
-        Ok(())
+    fn is_writable(&self) -> bool {
+        let mut pfd = libc::pollfd {
+            fd: self.0,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        unsafe { libc::poll(&mut pfd, 1, 0) > 0 && (pfd.revents & libc::POLLOUT) != 0 }
     }
 
     fn resize_handle(&self) -> Arc<dyn PtyResize> {

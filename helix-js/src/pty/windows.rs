@@ -97,17 +97,6 @@ impl PtyMaster for Master {
         Ok(())
     }
 
-    fn flush(&mut self) -> Result<()> {
-        let handle = self
-            .input
-            .as_ref()
-            .ok_or_else(|| anyhow!("pty: ConPTY 已关闭"))?;
-        let mut file =
-            std::mem::ManuallyDrop::new(unsafe { File::from_raw_handle(handle.as_raw_handle()) });
-        file.flush()?;
-        Ok(())
-    }
-
     fn resize_handle(&self) -> Arc<dyn PtyResize> {
         Arc::new(WinResize { hpc: self.hpc })
     }
