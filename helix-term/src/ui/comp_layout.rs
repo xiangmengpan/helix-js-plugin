@@ -12,24 +12,6 @@ fn flex_of(node: &UiNode) -> Option<u16> {
     node.layout.flex
 }
 
-/// 相邻相同 style 的 (char, style) 流合并成 TextSpan。
-fn merge_spans(stream: &[(char, Option<String>)]) -> Vec<TextSpan> {
-    let mut out: Vec<TextSpan> = Vec::new();
-    for (ch, style) in stream {
-        if let Some(last) = out.last_mut() {
-            if last.style == *style {
-                last.text.push(*ch);
-                continue;
-            }
-        }
-        out.push(TextSpan {
-            text: ch.to_string(),
-            style: style.clone(),
-        });
-    }
-    out
-}
-
 fn node_spans(node: &UiNode) -> Vec<TextSpan> {
     match &node.kind {
         UiNodeKind::Text { text, style } => vec![TextSpan {
@@ -106,46 +88,56 @@ pub fn layout(node: &UiNode, viewport: (u16, u16)) -> Vec<StyledLine> {
             let width = node.layout.width;
             let wrap = node.layout.wrap;
             let limit = width.unwrap_or(viewport.0).min(viewport.0) as usize;
-            if wrap
-                && spans.iter().map(|s| s.text.chars().count()).sum::<usize>() > limit
-                && limit > 0
-            {
-                let stream: Vec<(char, Option<String>)> = spans
-                    .iter()
-                    .flat_map(|s| s.text.chars().map(|c| (c, s.style.clone())))
-                    .collect();
-                let mut lines: Vec<StyledLine> = Vec::with_capacity(stream.len() / limit + 1);
-                let mut cur: Vec<(char, Option<String>)> = Vec::new();
-                for item in stream {
-                    if cur.len() == limit {
-                        lines.push(StyledLine {
-                            spans: merge_spans(&cur),
-                            base_style: None,
-                        });
-                        cur.clear();
+            let total_width: usize = spans.iter().map(|s| s.text.as_str().width()).sum();
+            if wrap && total_width > limit && limit > 0 {
+                let mut lines: Vec<Vec<TextSpan>> = Vec::new();
+                let mut cur: Vec<TextSpan> = Vec::new();
+                let mut cur_w = 0usize;
+                for span in &spans {
+                    for grapheme in span.text.graphemes(true) {
+                        let gw = grapheme.width();
+                        if cur_w > 0 && cur_w + gw > limit {
+                            lines.push(std::mem::take(&mut cur));
+                            cur_w = 0;
+                        }
+                        push_styled_text(&mut cur, grapheme, &span.style);
+                        cur_w += gw;
                     }
-                    cur.push(item);
                 }
                 if !cur.is_empty() {
-                    lines.push(StyledLine {
-                        spans: merge_spans(&cur),
-                        base_style: None,
-                    });
+                    lines.push(cur);
                 }
                 lines
+                    .into_iter()
+                    .map(|spans| StyledLine {
+                        spans,
+                        base_style: None,
+                    })
+                    .collect()
             } else {
                 let mut taken = 0usize;
                 let mut out_spans = Vec::new();
-                for span in &spans {
-                    if taken >= limit {
-                        break;
+                let mut stopped = false;
+                'outer: for span in &spans {
+                    let mut text = String::new();
+                    for grapheme in span.text.graphemes(true) {
+                        let gw = grapheme.width();
+                        if taken + gw > limit {
+                            stopped = true;
+                            break;
+                        }
+                        text.push_str(grapheme);
+                        taken += gw;
                     }
-                    let t: String = span.text.chars().take(limit - taken).collect();
-                    taken += t.chars().count();
-                    out_spans.push(TextSpan {
-                        text: t,
-                        style: span.style.clone(),
-                    });
+                    if !text.is_empty() {
+                        out_spans.push(TextSpan {
+                            text,
+                            style: span.style.clone(),
+                        });
+                    }
+                    if stopped {
+                        break 'outer;
+                    }
                 }
                 if width.is_some() && taken < limit {
                     out_spans.push(TextSpan {
@@ -436,9 +428,13 @@ fn layout_row(children: &[UiNode], gap: u16, viewport: (u16, u16)) -> Vec<Styled
                     if rem == 0 {
                         break;
                     }
-                    let t: String = span.text.chars().take(rem).collect();
-                    rem -= t.chars().count();
-                    width_used += t.chars().count();
+                    let t = truncate_to_width(&span.text, rem);
+                    if t.is_empty() {
+                        break;
+                    }
+                    let tw = t.as_str().width();
+                    rem = rem.saturating_sub(tw);
+                    width_used += tw;
                     spans.push(TextSpan {
                         text: t,
                         style: span.style.clone(),
@@ -830,8 +826,35 @@ impl TransparentRenderer {
 fn spans_width(spans: &[TextSpan]) -> u16 {
     spans
         .iter()
-        .map(|s| s.text.chars().count() as u16)
+        .map(|s| s.text.as_str().width() as u16)
         .fold(0u16, |acc, w| acc.saturating_add(w))
+}
+
+fn push_styled_text(spans: &mut Vec<TextSpan>, text: &str, style: &Option<String>) {
+    if let Some(last) = spans.last_mut() {
+        if &last.style == style {
+            last.text.push_str(text);
+            return;
+        }
+    }
+    spans.push(TextSpan {
+        text: text.to_string(),
+        style: style.clone(),
+    });
+}
+
+fn truncate_to_width(text: &str, max_width: usize) -> String {
+    let mut out = String::new();
+    let mut width = 0usize;
+    for grapheme in text.graphemes(true) {
+        let gw = grapheme.width();
+        if width + gw > max_width {
+            break;
+        }
+        out.push_str(grapheme);
+        width += gw;
+    }
+    out
 }
 
 fn node_id(node: &UiNode) -> Option<&str> {

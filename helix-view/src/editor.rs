@@ -1536,6 +1536,8 @@ pub enum DapIntent {
     Variables { frame_id: usize, focus: bool },
     /// 发 `launch`/`attach`（在客户端插入注册表**之后**；debugpy 要等 configurationDone）
     StartRequest {
+        /// Public session id this launch/attach belongs to.
+        session: u64,
         request: String,
         args: serde_json::Value,
     },

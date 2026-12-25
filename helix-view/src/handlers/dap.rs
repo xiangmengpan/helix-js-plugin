@@ -62,8 +62,22 @@ pub fn dap_pos_to_pos(doc: &helix_core::Rope, line: usize, column: usize) -> Opt
     Some(line_start + chars)
 }
 
-pub async fn select_thread_id(editor: &mut Editor, thread_id: ThreadId, force: bool) {
-    let debugger = debugger!(editor);
+pub async fn select_thread_id(
+    editor: &mut Editor,
+    adapter_id: Option<DebugAdapterId>,
+    thread_id: ThreadId,
+    force: bool,
+) {
+    let debugger = match adapter_id {
+        Some(id) => match editor.debug_adapters.get_client_mut(id) {
+            Some(debugger) => debugger,
+            None => return,
+        },
+        None => match editor.debug_adapters.get_active_client_mut() {
+            Some(debugger) => debugger,
+            None => return,
+        },
+    };
 
     if !force && debugger.thread_id.is_some() {
         return;
@@ -266,7 +280,7 @@ impl Editor {
                         // `force = true`：即使 `thread_id` 已有值也重新抓栈帧 —— 停止事件
                         // 可能没有配对的 `continued`（attach/pause），旧 frames 不可信。
                         if let Some(tid) = thread_id {
-                            select_thread_id(self, tid, true).await;
+                            select_thread_id(self, Some(adapter_id), tid, true).await;
                         }
                         if self
                             .debug_variables_doc
@@ -274,7 +288,7 @@ impl Editor {
                         {
                             if let Some(frame_id) = self
                                 .debug_adapters
-                                .get_active_client()
+                                .get_client(adapter_id)
                                 .and_then(|c| c.current_stack_frame())
                                 .map(|f| f.id)
                             {

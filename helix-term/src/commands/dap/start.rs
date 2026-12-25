@@ -117,6 +117,7 @@ pub(super) fn start_session_with(
                             }),
                         );
                         editor.dap_intents.push(DapIntent::StartRequest {
+                            session: public,
                             request: request_for_record.clone(),
                             args: send_args.clone(),
                         });

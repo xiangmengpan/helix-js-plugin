@@ -62,8 +62,17 @@ pub(super) fn dispatch_one(
     intent: DapIntent,
 ) {
     match intent {
-        DapIntent::StartRequest { request, args } => {
-            let Some(debugger) = editor.debug_adapters.get_active_client() else {
+        DapIntent::StartRequest {
+            session,
+            request,
+            args,
+        } => {
+            let target = editor
+                .debug_adapters
+                .by_public_id(session)
+                .or_else(|| editor.debug_adapters.active_id());
+            let Some(debugger) = target.and_then(|id| editor.debug_adapters.get_client_mut(id))
+            else {
                 editor.set_error("调试会话还没插入注册表，launch 已跳过");
                 return;
             };
