@@ -31,7 +31,7 @@ function header_h(panel) {
 /// 规则：宽度/高度都**不超过视口**（边框各留 1 格 + 上下留 2 行余量），
 /// 内容放不下 ⇒ `need_scroll`，由调用方套 `helix.el("scroll", …)`。
 function help_geometry(line_count, widest_cell, vw, vh, title_cell) {
-  const CHROME = 3; // 标题 + footer + 上下边框
+  const CHROME = 4; // 标题行 + footer 行 + 上下边框
   const width = Math.min(
     Math.max(title_cell || 24, widest_cell + 2) + 4,
     Math.max(20, vw - 4),

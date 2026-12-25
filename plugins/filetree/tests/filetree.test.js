@@ -1106,7 +1106,7 @@ test('help_geometry:大终端一次显示完，不滚动', () => {
   const g = help_geometry(30, 40, 120, 40, 30);
   assert.equal(g.need_scroll, false, '40 行终端装得下 30 条');
   assert.equal(g.body_h, 30);
-  assert.equal(g.height, 33, '内容 + 标题 + footer + 边框');
+  assert.equal(g.height, 34, '内容 + 标题行 + footer 行 + 上下边框');
   assert.ok(g.width <= 116, `宽度不该超过视口: ${g.width}`);
 });
 
