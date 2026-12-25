@@ -960,18 +960,25 @@ buffer 的关闭用 `C-w q`：Document 仍在 bufferline 和 buffer picker 里�
 
 | 键 | 作用 |
 |---|---|
-| `n` / `p`、`↓` / `↑`、`Tab` / `S-Tab` | 移动 |
+| `n` / `p`、`C-n` / `C-p`、`↓` / `↑`、`Tab` / `S-Tab` | 移动 |
+| `C-u` / `C-d`、`PageUp` / `PageDown`、`Home` / `End` | 翻页 / 首尾 |
 | `Enter` | buffer 切换；隐藏内容恢复；可见内容聚焦 |
 | `C-s` / `C-v` | buffer 分屏打开 |
 | `k` / `K` | 关闭当前 buffer（修改时拒绝）/ 强制关闭；内容行销毁 |
-| `d` / `m` / `u` / `t` / `U` | 标记 / 取消 / 反转 / 全清 |
+| `d` / `m` / `t` / `u` / `U` | 标记切换 / 取消当前 / 全清 |
 | `x` / `X` | 执行标记（修改 buffer 跳过）/ 强制执行 |
 | `% m` / `% n` / `% u` | 标记当前组 / 正则标记 / 正则取消 |
 | `s n` / `s r` / `s k` / `s s` | 名称 / 最近 / 类型 / 大小排序 |
 | `T` | 折叠/展开当前组 |
 | `/` | 过滤输入（Enter 保留，Esc 清空） |
 | `g` | 刷新 |
-| `q` / `Esc` | 关闭 |
+| `q` / `C-c` / `Esc` | 关闭 |
+
+界面文案为英文，外观与内置 picker 对齐：`plugins/picker` 加载时 ibuffer 经同一个 `picker` 模板渲染
+（`ctx.kind === "ibuffer"`，带 `columns`/`rows_meta`/`footer_left`/`hints`），可用
+`[plugins.picker.ibuffer.styles]` 把 `title`/`query`/`separator`/`header`/`group`/`item`/`selected`/
+`marked`/`current`/`hidden`/`modified`/`footer`/`hint` 等角色映射到主题 scope；未加载、
+`renderer = "core"` 或模板返回空时回退 Rust 原生渲染。
 
 `space b` 保留原生 buffer picker（nucleo 模糊匹配 + 预览）。
 
@@ -1928,6 +1935,7 @@ definePlugin({
 ```ts
 {
   width: number; height: number;
+  kind: "picker" | "ibuffer";   // ibuffer 复用同一个模板钩子
   title: string;
   query: string;
   prompt_cursor: number;
@@ -1936,10 +1944,21 @@ definePlugin({
   running: boolean;
   preview: boolean;
   rows: string[][];
+  columns: string[];            // 列头；空 = 不画
+  rows_meta: {                  // 与 rows 对齐；ibuffer 提供分组/标记/隐藏态
+    kind: "item" | "group";
+    group: string;
+    selected: boolean; marked: boolean; current: boolean;
+    visible: boolean; modified: boolean; collapsed: boolean;
+  }[];
+  footer_left: string;          // 底栏左侧摘要（ibuffer 计数）
+  hints: { keys: string; label: string }[];
 }
 ```
 
 返回组件树（`plugin.ui.box` 等 `helix.el` 节点）或 `RenderLine[]`。未注册 / 抛错 / 返回空 ⇒ 回退 Rust 原生 picker。
+ibuffer（`space B`）也走这个模板：`ctx.kind === "ibuffer"`，默认由 `plugins/picker` 的 `render_ibuffer`
+绘制，样式角色可用 `[plugins.picker.ibuffer.styles]` 覆盖（如 `selected = "ui.selection"`）。
 `plugin.setTemplate("picker", null)` 清空；插件卸载时按属主自动清空。
 详见 §4.10。
 
@@ -2353,11 +2372,23 @@ definePlugin({
 });
 ```
 
-- 回调拿到的是**当前可见窗口**；`cursor - offset` 是选中行下标。
+- 回调拿到的是**当前可见窗口**；`cursor - offset` 是选中行下标（ibuffer 行带 `rows_meta[].selected`）。
 - `preview` 只表示该 picker 支持预览；是否打开由核心控制，插件底栏据此显示 `C-t`。
 - 插件抛错 / 返回空 / 未注册 ⇒ 核心回退 Rust 原生 picker。
 - `plugin.setTemplate("picker", null)` 清空；`:plugin-unload <owner>` 也会按属主自动清空。
 - 预览内容仍由核心渲染（语法高亮/大文件缓存保留），插件只画 picker 本身。
+- ibuffer 复用同一模板（`ctx.kind === "ibuffer"`）；`plugins/picker` 内置 `render_ibuffer`，其样式角色
+  默认对齐核心主题 scope，可在插件配置里覆盖：
+  ```js
+  helix.setup({
+    plugins: {
+      picker: {
+        renderer: "plugin",
+        ibuffer: { styles: { selected: "ui.selection", group: "ui.picker.header" } },
+      },
+    },
+  });
+  ```
 
 #### Picker 选择器(helix.picker)
 

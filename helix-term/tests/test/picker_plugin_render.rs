@@ -28,6 +28,36 @@ async fn load_picker(app: &mut Application) -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn picker_plugin_ibuffer_uses_picker_chrome() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "a\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    load_picker(&mut app).await?;
+    pump(&mut app, "<space>B").await?;
+    let mut text = String::new();
+    for _ in 0..10 {
+        text = screen(&mut app);
+        if text.contains("Enter open") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(text.contains("ibuffer"), "ibuffer 标题: {text}");
+    assert!(
+        text.contains("Name") && text.contains("Kind"),
+        "列头: {text}"
+    );
+    assert!(text.contains("Buffers"), "分组头: {text}");
+    assert!(text.contains("a.txt"), "条目: {text}");
+    assert!(text.contains("buffers ·"), "底栏统计: {text}");
+    assert!(text.contains("Enter open"), "底栏提示: {text}");
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":plugin-unload picker<ret>").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn picker_plugin_file_picker_is_rounded_and_filename_first() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     std::fs::create_dir_all(dir.path().join("docs/api"))?;

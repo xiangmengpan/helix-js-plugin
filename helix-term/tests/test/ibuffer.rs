@@ -124,6 +124,52 @@ async fn ibuffer_restores_hidden_panel() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ibuffer_uses_picker_template_and_falls_back() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("template.txt");
+    std::fs::write(&file, "hello\n")?;
+    let plugin = dir.path().join("ibuffer-template.js");
+    std::fs::write(
+        &plugin,
+        r#"
+        helix.plugin("ibuffer-template", { deps: [] });
+        definePlugin({
+            name: "ibuffer-template",
+            templates: {
+                picker: (ctx) => (ctx.kind === "ibuffer" ? ["TEMPLATE-IBUFFER " + ctx.title] : null),
+            },
+        });
+        "#,
+    )?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
+    pump(&mut app, "<space>B").await?;
+    let mut text = String::new();
+    for _ in 0..10 {
+        text = screen(&mut app);
+        if text.contains("TEMPLATE-IBUFFER") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    assert!(
+        text.contains("TEMPLATE-IBUFFER ibuffer"),
+        "ibuffer 应经 picker 模板渲染并带上 kind: {text}"
+    );
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":plugin-unload ibuffer-template<ret>").await?;
+
+    pump(&mut app, "<space>B").await?;
+    let text = screen(&mut app);
+    assert!(
+        text.contains("Name") && text.contains("Path / Title"),
+        "卸载模板后应回退原生渲染: {text}"
+    );
+    pump(&mut app, "<esc>").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ibuffer_marks_and_closes_buffer() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let a = dir.path().join("a.txt");

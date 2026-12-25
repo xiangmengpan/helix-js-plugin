@@ -2335,7 +2335,7 @@ impl Compositor {
                 kind: entry.kind,
                 info: pane
                     .map(|pane| format!("pane {pane}"))
-                    .unwrap_or_else(|| "hidden · 隐藏".to_string()),
+                    .unwrap_or_else(|| "hidden".to_string()),
                 modified: false,
                 visible: pane.is_some(),
                 current: pane == Some(self.main_tree.active()),
@@ -2391,13 +2391,13 @@ impl Compositor {
                     IbufferKey::Buffer(doc_id) => match editor.close_document(doc_id, force) {
                         Ok(()) => Ok(()),
                         Err(helix_view::editor::CloseError::BufferModified(name)) => {
-                            Err(format!("{name} 已修改；K 强制关闭"))
+                            Err(format!("{name} modified; press K to force close"))
                         }
                         Err(helix_view::editor::CloseError::DoesNotExist) => {
-                            Err("buffer 不存在".to_string())
+                            Err("buffer does not exist".to_string())
                         }
                         Err(helix_view::editor::CloseError::SaveError(err)) => {
-                            Err(format!("保存失败: {err}"))
+                            Err(format!("save failed: {err}"))
                         }
                     },
                     IbufferKey::Content(content_id) => {
@@ -2407,9 +2407,9 @@ impl Compositor {
                 match result {
                     Ok(()) => {
                         state.marks.remove(&key);
-                        editor.set_status("已关闭");
+                        editor.set_status("Closed");
                     }
-                    Err(err) => editor.set_error(format!("关闭失败: {err}")),
+                    Err(err) => editor.set_error(format!("Close failed: {err}")),
                 }
             }
             IbufferAction::Execute { force, keys } => {
@@ -2445,7 +2445,7 @@ impl Compositor {
                     }
                 }
                 editor.set_status(format!(
-                    "关闭 {closed} buffer · 销毁 {destroyed} 内容 · 跳过 {skipped} 修改 · 失败 {failed}"
+                    "closed {closed} buffers · destroyed {destroyed} contents · skipped {skipped} modified · failed {failed}"
                 ));
             }
             IbufferAction::Refresh => {}

@@ -949,7 +949,14 @@ impl PluginWorker {
         let height = state.get("height").and_then(Value::as_u64).unwrap_or(24) as u16;
         let text = |key: &str| state.get(key).and_then(Value::as_str).map(str::to_string);
         let count = |key: &str| state.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
+        use helix_js::picker_template::{
+            PickerHint, PickerRowKind, PickerRowMeta, PickerTemplateKind,
+        };
         let picker_state = helix_js::picker_template::PickerTemplateState {
+            kind: match text("kind").as_deref() {
+                Some("ibuffer") => PickerTemplateKind::Ibuffer,
+                _ => PickerTemplateKind::Picker,
+            },
             title: text("title").unwrap_or_default(),
             query: text("query").unwrap_or_default(),
             prompt_cursor: count("prompt_cursor") as u16,
@@ -980,6 +987,73 @@ impl PluginWorker {
                                         .collect()
                                 })
                                 .unwrap_or_default()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            columns: state
+                .get("columns")
+                .and_then(Value::as_array)
+                .map(|columns| {
+                    columns
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            rows_meta: state
+                .get("rows_meta")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .map(|meta| PickerRowMeta {
+                            kind: match meta.get("kind").and_then(Value::as_str) {
+                                Some("group") => PickerRowKind::Group,
+                                _ => PickerRowKind::Item,
+                            },
+                            group: meta
+                                .get("group")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            selected: meta
+                                .get("selected")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            marked: meta.get("marked").and_then(Value::as_bool).unwrap_or(false),
+                            current: meta
+                                .get("current")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            visible: meta
+                                .get("visible")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            modified: meta
+                                .get("modified")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            collapsed: meta
+                                .get("collapsed")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            footer_left: text("footer_left").unwrap_or_default(),
+            hints: state
+                .get("hints")
+                .and_then(Value::as_array)
+                .map(|hints| {
+                    hints
+                        .iter()
+                        .filter_map(|hint| {
+                            Some(PickerHint {
+                                keys: hint.get("keys")?.as_str()?.to_string(),
+                                label: hint.get("label")?.as_str()?.to_string(),
+                            })
                         })
                         .collect()
                 })

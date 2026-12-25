@@ -1142,6 +1142,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             }
             let prompt_cursor = self.prompt.line()[..self.prompt.position()].width() as u16;
             let state = helix_js::picker_template::PickerTemplateState {
+                kind: helix_js::picker_template::PickerTemplateKind::Picker,
                 title: self.title.clone().unwrap_or_default(),
                 query: self.prompt.line().clone(),
                 prompt_cursor,
@@ -1152,6 +1153,15 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 running: status.running || self.matcher.active_injectors() > 0,
                 preview: self.file_fn.is_some(),
                 rows,
+                columns: self
+                    .columns
+                    .iter()
+                    .filter(|column| !column.hidden)
+                    .map(|column| column.name.to_string())
+                    .collect(),
+                rows_meta: Vec::new(),
+                footer_left: String::new(),
+                hints: Vec::new(),
             };
             crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
                 plugins.picker_template(host_state.as_deref(), &state, area.width, area.height)

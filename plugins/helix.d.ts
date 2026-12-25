@@ -271,10 +271,30 @@ interface PromptTemplateCtx {
   selected: number | null;
 }
 
+/** picker 模板可见行的附加事实（普通 picker 缺省；ibuffer 提供分组/标记/隐藏态）。 */
+interface PickerRowMeta {
+  kind: "item" | "group";
+  group: string;
+  selected: boolean;
+  marked: boolean;
+  current: boolean;
+  visible: boolean;
+  modified: boolean;
+  collapsed: boolean;
+}
+
+/** 底栏键位提示的一条。 */
+interface PickerHint {
+  keys: string;
+  label: string;
+}
+
 /** `picker 模板` 回调收到的 picker 状态快照。 */
 interface PickerTemplateCtx {
   width: number;
   height: number;
+  /** 承载的面板种类："picker" 或复用的 "ibuffer"。 */
+  kind: "picker" | "ibuffer";
   title: string;
   query: string;
   /** 查询光标在 `> ` 之后的显示列宽。 */
@@ -286,6 +306,14 @@ interface PickerTemplateCtx {
   running: boolean;
   preview: boolean;
   rows: string[][];
+  /** 列头文案；空数组表示不画列头。 */
+  columns: string[];
+  /** 与 `rows` 对齐的附加事实；长度可小于 `rows`，缺省按普通条目处理。 */
+  rows_meta: PickerRowMeta[];
+  /** 底栏左侧摘要（如 ibuffer 计数）。 */
+  footer_left: string;
+  /** 底栏键位提示。 */
+  hints: PickerHint[];
 }
 
 /** `buffer.text` 的可选半开范围；缺省端点为文档开头/结尾。 */

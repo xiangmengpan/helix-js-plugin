@@ -356,19 +356,23 @@ function input_window(text, cursor, width) {
   return { text: out, offset: start };
 }
 
-function prompt_spans(prompt, prompt_cursor, list_w) {
+function prompt_spans(prompt, prompt_cursor, list_w, style) {
+  const s = style || {};
+  const promptStyle = s.prompt || "ui.virtual";
+  const queryStyle = s.query || "ui.text";
+  const cursorStyle = s.cursor || "ui.selection";
   const prompt_w = Math.max(0, list_w - 3);
   const view = input_window(prompt, prompt_cursor, prompt_w);
   const visible = String(view.text || "");
   const rel = Math.max(0, Number(prompt_cursor || 0) - (view.offset || 0));
   const [before, after] = split_at_col(visible, rel);
   const spans = [
-    { text: " ", style: "ui.virtual" },
-    { text: "> ", style: "ui.virtual" },
+    { text: " ", style: promptStyle },
+    { text: "> ", style: promptStyle },
   ];
-  if (before) spans.push({ text: before, style: "ui.text" });
-  spans.push({ text: "▏", style: "ui.selection" });
-  if (after) spans.push({ text: after, style: "ui.text" });
+  if (before) spans.push({ text: before, style: queryStyle });
+  spans.push({ text: "▏", style: cursorStyle });
+  if (after) spans.push({ text: after, style: queryStyle });
   return spans;
 }
 
@@ -390,6 +394,7 @@ function list_row_spans(title, cells, selected, content_w) {
 }
 
 function render_picker(ctx) {
+  if (ctx && ctx.kind === "ibuffer") return render_ibuffer(ctx);
   const w = Math.max(1, Number(ctx && ctx.width) || 1);
   const h = Math.max(1, Number(ctx && ctx.height) || 1);
   const title = String((ctx && ctx.title) || "");
@@ -479,6 +484,265 @@ function render_picker(ctx) {
 
   return PLUGIN.ui.box(children, {
     title: [{ text: " picker" + (title ? " · " + title : "") + " ", style: "ui.text" }],
+    width: w,
+    height: h,
+  });
+}
+
+// ── ibuffer 渲染（复用 picker 模板与 UI 基线，样式角色可由配置覆盖） ──────
+const IBUFFER_STYLE_DEFAULTS = {
+  title: "ui.text",
+  prompt: "ui.virtual",
+  query: "ui.text",
+  cursor: "ui.selection",
+  separator: "ui.background.separator",
+  header: "ui.picker.header",
+  group: "ui.picker.header",
+  item: "ui.text",
+  selected: "ui.text.focus",
+  marked: "special",
+  current: "ui.text",
+  hidden: "ui.text.inactive",
+  modified: "diff.delta",
+  footer: "ui.text.inactive",
+  hint: "ui.text.inactive",
+};
+
+function ibuffer_styles() {
+  const out = Object.assign({}, IBUFFER_STYLE_DEFAULTS);
+  const cfg = guard(() => PLUGIN.config() || {}, {});
+  const table = cfg && typeof cfg === "object" && cfg.ibuffer && cfg.ibuffer.styles;
+  if (table && typeof table === "object") {
+    for (const role of Object.keys(out)) {
+      const value = table[role];
+      if (typeof value === "string" && value.trim()) out[role] = value.trim();
+    }
+  }
+  return out;
+}
+
+function trim_width(text, width) {
+  const s = String(text ?? "");
+  const limit = Math.max(0, Number(width) || 0);
+  if (PLUGIN.textWidth(s) <= limit) return s;
+  return PLUGIN.textTruncate(s, limit);
+}
+
+function render_ibuffer(ctx) {
+  const st = ibuffer_styles();
+  const w = Math.max(1, Number(ctx && ctx.width) || 1);
+  const h = Math.max(1, Number(ctx && ctx.height) || 1);
+  const title = String((ctx && ctx.title) || "ibuffer");
+  const rows = Array.isArray(ctx && ctx.rows) ? ctx.rows : [];
+  const metas = Array.isArray(ctx && ctx.rows_meta) ? ctx.rows_meta : [];
+  const columns = Array.isArray(ctx && ctx.columns) ? ctx.columns : [];
+  const matched = Number(ctx && ctx.matched) || 0;
+  const total = Number(ctx && ctx.total) || 0;
+  const offset = Number(ctx && ctx.offset) || 0;
+  const footerLeft = String((ctx && ctx.footer_left) || "");
+  const hints = Array.isArray(ctx && ctx.hints) ? ctx.hints : [];
+  const inner_w = Math.max(1, w - 2);
+  const list_w = Math.max(1, w - 4);
+  // border(2) + prompt(1) + separator(1) + column header(1) + footer(1)
+  const list_h = Math.max(0, h - 6);
+
+  const marker_w = 2;
+  const kind_w = Math.max(6, Math.min(9, Math.floor(inner_w / 5)));
+  const name_w = Math.min(
+    Math.max(12, Math.floor((inner_w * 30) / 100)),
+    Math.max(1, inner_w - (marker_w + kind_w + 6)),
+  );
+  const info_w = Math.max(4, inner_w - (marker_w + name_w + kind_w + 5));
+
+  const children = [];
+  children.push(
+    PLUGIN.el("text", prompt_spans(ctx && ctx.query, ctx && ctx.prompt_cursor, list_w, st)),
+  );
+  children.push(PLUGIN.el("text", [{ text: "─".repeat(inner_w), style: st.separator }]));
+
+  let header = [{ text: " ".repeat(1 + marker_w), style: st.header }];
+  const colTexts = columns.length > 0 ? columns : ["Name", "Kind", "Path / Title"];
+  const colWidths = [name_w, kind_w, info_w];
+  colTexts.forEach((col, index) => {
+    const width = colWidths[Math.min(index, colWidths.length - 1)];
+    header.push({
+      text: PLUGIN.textPad(trim_width(col, width), width),
+      style: st.header,
+    });
+    if (index < colTexts.length - 1) header.push({ text: " ", style: st.header });
+  });
+  header = pad_spans(fit_spans(header, inner_w), inner_w, st.header);
+  children.push(PLUGIN.el("text", header));
+
+  const visibleRows = rows.slice(0, Math.max(0, list_h));
+  let itemRows = 0;
+  for (let i = 0; i < visibleRows.length; i++) {
+    const meta = metas[i] || {};
+    if (meta.kind !== "group") itemRows += 1;
+  }
+  const scroll = offset > 0 || matched > itemRows;
+  const targetW = scroll ? Math.max(1, inner_w - 1) : inner_w;
+  const maxScroll = Math.max(1, matched - list_h);
+  const thumb =
+    list_h > 0 ? Math.min(list_h - 1, Math.round((offset / maxScroll) * (list_h - 1))) : 0;
+
+  if (visibleRows.length === 0) {
+    const msg = total > 0 && matched === 0 ? "no matches" : "no items";
+    children.push(PLUGIN.el("text", [{ text: " " + msg, style: st.footer }]));
+    for (let i = 1; i < list_h; i++) children.push(PLUGIN.ui.text("", null));
+  } else {
+    for (let i = 0; i < visibleRows.length; i++) {
+      const cells = Array.isArray(visibleRows[i]) ? visibleRows[i] : [];
+      const meta = Object.assign({ kind: "item" }, metas[i] || {});
+      if (meta.kind === "group") {
+        const label = String(cells[0] || meta.group || "");
+        const spans = pad_spans(
+          fit_spans(
+            [
+              { text: " ", style: st.group },
+              { text: trim_width(label, Math.max(1, inner_w - 2)), style: st.group },
+            ],
+            targetW,
+          ),
+          targetW,
+          st.group,
+        );
+        if (scroll) {
+          const ch = i === thumb ? "█" : "│";
+          children.push(
+            PLUGIN.ui.row(
+              [
+                PLUGIN.el("text", spans),
+                PLUGIN.el("text", [{ text: ch, style: ch === "█" ? st.item : st.footer }]),
+              ],
+              { gap: 0 },
+            ),
+          );
+        } else {
+          children.push(PLUGIN.el("text", spans));
+        }
+        continue;
+      }
+      const selected = !!meta.selected;
+      const styleFor = (role) => (selected ? st.selected : role);
+      let marker = " ";
+      let markerRole = st.item;
+      if (meta.marked) {
+        marker = "*";
+        markerRole = st.marked;
+      } else if (meta.current || meta.visible) {
+        marker = "▸";
+        markerRole = st.current;
+      } else if (String(cells[1] || "").toLowerCase() !== "buffer") {
+        marker = "◌";
+        markerRole = st.hidden;
+      }
+      const spans = [
+        { text: " ", style: styleFor(st.item) },
+        {
+          text: marker + " ".repeat(Math.max(0, marker_w - 1)),
+          style: styleFor(markerRole),
+        },
+      ];
+      const name = String(cells[0] || "");
+      const modified = !!meta.modified;
+      const nameBudget = Math.max(0, name_w - (modified ? 2 : 0));
+      const shownName = trim_width(name, nameBudget);
+      spans.push({
+        text: PLUGIN.textPad(shownName, nameBudget),
+        style: styleFor(st.item),
+      });
+      if (modified) spans.push({ text: " ●", style: styleFor(st.modified) });
+      spans.push({ text: " ", style: styleFor(st.item) });
+      spans.push({
+        text: PLUGIN.textPad(trim_width(cells[1] || "", kind_w), kind_w),
+        style: styleFor(st.item),
+      });
+      spans.push({ text: " ", style: styleFor(st.item) });
+      spans.push({
+        text: trim_width(cells[2] || "", info_w),
+        style: styleFor(st.item),
+      });
+      const padStyle = selected ? st.selected : st.item;
+      if (scroll) {
+        const ch = i === thumb ? "█" : "│";
+        children.push(
+          PLUGIN.ui.row(
+            [
+              PLUGIN.el(
+                "text",
+                pad_spans(
+                  fit_spans(spans, Math.max(1, targetW)),
+                  targetW,
+                  padStyle,
+                ),
+              ),
+              PLUGIN.el("text", [{ text: ch, style: ch === "█" ? st.item : st.footer }]),
+            ],
+            { gap: 0 },
+          ),
+        );
+      } else {
+        children.push(
+          PLUGIN.el(
+            "text",
+            pad_spans(fit_spans(spans, targetW), targetW, padStyle),
+          ),
+        );
+      }
+    }
+    for (let i = visibleRows.length; i < list_h; i++) {
+      if (scroll) {
+        children.push(
+          PLUGIN.ui.row(
+            [
+              PLUGIN.el("text", [
+                { text: " ".repeat(Math.max(1, inner_w - 1)), style: st.item },
+              ]),
+              PLUGIN.el("text", [{ text: "│", style: st.footer }]),
+            ],
+            { gap: 0 },
+          ),
+        );
+      } else {
+        children.push(PLUGIN.ui.text("", null));
+      }
+    }
+  }
+
+  const countText = "[" + matched + "/" + total + "]";
+  const budget = Math.max(1, inner_w - 2);
+  let leftText = countText + (footerLeft ? "  " + footerLeft : "");
+  if (PLUGIN.textWidth(leftText) > budget) leftText = trim_width(leftText, budget);
+  const hintTexts = hints
+    .map((hint) => {
+      const keys = String((hint && hint.keys) || "");
+      const label = String((hint && hint.label) || "");
+      return keys && label ? keys + " " + label : keys || label;
+    })
+    .filter(Boolean);
+  let shownHints = hintTexts.slice();
+  let hintJoined = shownHints.join(" · ");
+  while (
+    shownHints.length > 0 &&
+    PLUGIN.textWidth(leftText) + 2 + PLUGIN.textWidth(hintJoined) + 1 > inner_w
+  ) {
+    shownHints = shownHints.slice(0, -1);
+    hintJoined = shownHints.join(" · ");
+  }
+  const footerSpans = [
+    { text: " ", style: st.footer },
+    { text: leftText, style: st.footer },
+  ];
+  if (hintJoined) {
+    footerSpans.push({ text: "  ", style: st.footer });
+    const hintRoom = Math.max(0, inner_w - 1 - PLUGIN.textWidth(leftText) - 2);
+    footerSpans.push({ text: trim_width(hintJoined, hintRoom), style: st.hint });
+  }
+  children.push(PLUGIN.el("text", footerSpans));
+
+  return PLUGIN.ui.box(children, {
+    title: [{ text: " " + title + " ", style: st.title }],
     width: w,
     height: h,
   });

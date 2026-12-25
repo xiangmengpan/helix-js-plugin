@@ -47,7 +47,7 @@ plugins/
 | `tutor` | `:tutor`(教程;打开随软件分发的内容,不绑定路径) | ✅ |
 | `plugin-manager` | `:plugin`（插件管理器的 JS 侧实现：list/status/install/remove/update/pin/unpin/reload/doctor） | ✅ |
 | `dashboard` | `:dashboard` `:dashboard-close` `:dashboard-diag`(LazyVim 风格启动屏) | ✅ |
-| `picker` | 内置 picker 的数据源与命令(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`)；默认通过声明式 `picker` 模板提供统一插件外观（核心原生 picker 保留为 `[plugins.picker] renderer = "core"`/卸载/失败回退） | ✅ |
+| `picker` | 内置 picker 的数据源与命令(`:pick` `:pick-files` `:pick-buffers` `:pick-grep` `:pick-symbols` `:pick-changes` `:pick-diag`)；默认通过声明式 `picker` 模板提供统一插件外观（核心原生 picker 保留为 `[plugins.picker] renderer = "core"`/卸载/失败回退）；ibuffer（`space B`）复用同一模板提供统一外观，`[plugins.picker.ibuffer.styles]` 可覆盖样式角色 | ✅ |
 | `statusline` | 状态栏三段分栏:`mode`/`layers`/`dap`/`git`/`file`/`modified` + 诊断 · 文件类型 · 位置 · 百分比;`cpu`/`mem` 等段按需启用；默认 `statusline` 模板 `{replace:true}`（核心默认状态栏保留为 `renderer = "core"` 回退） | ✅ |
 | `commandline` | `:` 命令行的内置插件渲染层（共享 `plugin.ui.box` 圆角浮层、补全与文档）；默认 `prompt` 模板（核心原生 `Prompt` 保留为 `renderer = "core"` 回退） | ✅ |
 | `filetree` | `:filetree` `:filetree-open` `:filetree-reveal` `:filetree-find` `:filetree-search`（侧边文件树面板（**普通分屏，非 rail**）；`/` 按名搜索（Tab 切全库）· `G` 内容搜索树 · `>` 过滤表达式（glob / git 谓词）· `?` 键位 · `:filetree-find` 原生 picker · `:filetree-search <词>` 直接内容搜；配置 `show_hidden`/`filter`/`git_status`/`persist`/`max_panels`/`close_on_esc`；键位可在 **`[plugins.filetree.keys]`** 改；支持**两个面板**（`:filetree-open`）） | ✅ |

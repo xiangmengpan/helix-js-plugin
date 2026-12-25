@@ -204,6 +204,7 @@ fn template_state_json(input: &TemplateInput) -> Value {
             width,
             height,
         } => json!({
+            "kind": state.kind.as_str(),
             "title": state.title,
             "query": state.query,
             "prompt_cursor": state.prompt_cursor,
@@ -216,6 +217,22 @@ fn template_state_json(input: &TemplateInput) -> Value {
             "width": width,
             "height": height,
             "rows": state.rows,
+            "columns": state.columns,
+            "rows_meta": state.rows_meta.iter().map(|meta| json!({
+                "kind": meta.kind.as_str(),
+                "group": meta.group,
+                "selected": meta.selected,
+                "marked": meta.marked,
+                "current": meta.current,
+                "visible": meta.visible,
+                "modified": meta.modified,
+                "collapsed": meta.collapsed,
+            })).collect::<Vec<_>>(),
+            "footer_left": state.footer_left,
+            "hints": state.hints.iter().map(|hint| json!({
+                "keys": hint.keys,
+                "label": hint.label,
+            })).collect::<Vec<_>>(),
         }),
         TemplateInput::Statusline { ctx } => serde_json::json!({
             "path": ctx.path,

@@ -280,10 +280,13 @@ impl Ibuffer {
 
     fn apply_mark_regex(&mut self, unmark: bool, ctx: &mut Context) {
         let pattern = std::mem::take(&mut self.mark_text);
-        let matcher = match RegexMatcherBuilder::new().build(&pattern) {
+        let matcher = match RegexMatcherBuilder::new()
+            .case_insensitive(true)
+            .build(&pattern)
+        {
             Ok(matcher) => matcher,
             Err(err) => {
-                ctx.editor.set_error(format!("正则无效: {err}"));
+                ctx.editor.set_error(format!("Invalid regex: {err}"));
                 return;
             }
         };
@@ -418,7 +421,7 @@ impl Ibuffer {
                 's' => self.sort_by(IbufferSort::Size),
                 _ => ctx
                     .editor
-                    .set_status("排序: n 名称 / r 最近 / k 类型 / s 大小"),
+                    .set_status("Sort: n name / r recent / k kind / s size"),
             },
             Prefix::Mark => match ch {
                 'm' => self.mark_group(),
@@ -432,7 +435,7 @@ impl Ibuffer {
                 }
                 _ => ctx
                     .editor
-                    .set_status("标记: m 当前组 / n 正则标记 / u 正则取消"),
+                    .set_status("Mark: m group / n regex mark / u regex unmark"),
             },
         }
         EventResult::Consumed(None)
@@ -441,13 +444,38 @@ impl Ibuffer {
     fn handle_normal(&mut self, key: &helix_view::input::KeyEvent) -> EventResult {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Char('q') => self.close(),
+            KeyCode::Char('q') if !ctrl => self.close(),
+            KeyCode::Char('c') if ctrl => self.close(),
             KeyCode::Char('n') | KeyCode::Down if !ctrl => {
                 self.move_by(1);
                 EventResult::Consumed(None)
             }
             KeyCode::Char('p') | KeyCode::Up if !ctrl => {
                 self.move_by(-1);
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('n') if ctrl => {
+                self.move_by(1);
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('p') if ctrl => {
+                self.move_by(-1);
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('d') if ctrl => {
+                self.move_by(10);
+                EventResult::Consumed(None)
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.move_by(-10);
+                EventResult::Consumed(None)
+            }
+            KeyCode::Home => {
+                self.move_by(isize::MIN / 2);
+                EventResult::Consumed(None)
+            }
+            KeyCode::End => {
+                self.move_by(isize::MAX / 2);
                 EventResult::Consumed(None)
             }
             KeyCode::PageDown => {
@@ -463,7 +491,7 @@ impl Ibuffer {
             KeyCode::Char('v') if ctrl => self.open_selected(IbufferOpenMode::VerticalSplit),
             KeyCode::Char('k') if !ctrl => self.kill_selected(false),
             KeyCode::Char('K') if !ctrl => self.kill_selected(true),
-            KeyCode::Char('d') | KeyCode::Char('m') if !ctrl => {
+            KeyCode::Char('d') | KeyCode::Char('m') | KeyCode::Char('t') if !ctrl => {
                 self.toggle_mark();
                 EventResult::Consumed(None)
             }
@@ -473,15 +501,6 @@ impl Ibuffer {
             }
             KeyCode::Char('T') if !ctrl => {
                 self.collapse_selected();
-                EventResult::Consumed(None)
-            }
-            KeyCode::Char('t') if !ctrl => {
-                let Some(key) = self.selected_item().map(|item| item.key) else {
-                    return EventResult::Consumed(None);
-                };
-                if !self.state.marks.remove(&key) {
-                    self.state.marks.insert(key);
-                }
                 EventResult::Consumed(None)
             }
             KeyCode::Char('U') if !ctrl => {
@@ -505,6 +524,137 @@ impl Ibuffer {
             KeyCode::Char('g') if !ctrl => self.action(IbufferAction::Refresh),
             _ => EventResult::Consumed(None),
         }
+    }
+
+    fn footer_stats(&self) -> String {
+        let buffers = self.items.iter().filter(|item| item.is_buffer()).count();
+        let hidden = self
+            .items
+            .iter()
+            .filter(|item| !item.is_buffer() && !item.visible)
+            .count();
+        let visible = self
+            .items
+            .iter()
+            .filter(|item| !item.is_buffer() && item.visible)
+            .count();
+        format!(
+            "{buffers} buffers · {hidden} hidden · {visible} visible · {} marked",
+            self.state.marks.len()
+        )
+    }
+
+    fn template_state(
+        &self,
+        rows: &[Row],
+        body_height: usize,
+    ) -> helix_js::picker_template::PickerTemplateState {
+        use helix_js::picker_template::{
+            PickerHint, PickerRowKind, PickerRowMeta, PickerTemplateKind, PickerTemplateState,
+        };
+
+        let offset = self.scroll.min(rows.len());
+        let end = offset.saturating_add(body_height).min(rows.len());
+        let selected_item = self.visible_items().get(self.cursor).copied();
+        let mut cells = Vec::with_capacity(end.saturating_sub(offset));
+        let mut rows_meta = Vec::with_capacity(end.saturating_sub(offset));
+        for row in &rows[offset..end] {
+            match *row {
+                Row::Header(group, count) => {
+                    let collapsed = self.state.collapsed.contains(&group) && !self.filter_active();
+                    let marker = if collapsed { "▶" } else { "▼" };
+                    cells.push(vec![format!("{marker} {} ({count})", group.title())]);
+                    rows_meta.push(PickerRowMeta {
+                        kind: PickerRowKind::Group,
+                        group: group.title().to_string(),
+                        collapsed,
+                        ..Default::default()
+                    });
+                }
+                Row::Item(index) => {
+                    let item = &self.items[index];
+                    cells.push(vec![
+                        item.name.clone(),
+                        item.kind.as_str().to_string(),
+                        item.info.clone(),
+                    ]);
+                    rows_meta.push(PickerRowMeta {
+                        kind: PickerRowKind::Item,
+                        group: item.group.title().to_string(),
+                        selected: selected_item == Some(index),
+                        marked: self.state.marks.contains(&item.key),
+                        current: item.current,
+                        visible: item.visible,
+                        modified: item.modified,
+                        collapsed: false,
+                    });
+                }
+            }
+        }
+        let query = match self.input {
+            InputMode::Filter => self.state.filter.clone(),
+            InputMode::MarkRegex { unmark } => {
+                format!("% {} {}", if unmark { "u" } else { "n" }, self.mark_text)
+            }
+            InputMode::None => self.state.filter.clone(),
+        };
+        let prompt_cursor = UnicodeWidthStr::width(query.as_str()) as u16;
+        PickerTemplateState {
+            kind: PickerTemplateKind::Ibuffer,
+            title: "ibuffer".to_string(),
+            query,
+            prompt_cursor,
+            matched: self.visible_items().len(),
+            total: self.items.len(),
+            cursor: self.cursor,
+            offset,
+            running: false,
+            preview: false,
+            rows: cells,
+            columns: vec!["Name".into(), "Kind".into(), "Path / Title".into()],
+            rows_meta,
+            footer_left: self.footer_stats(),
+            hints: IBUFFER_HINTS
+                .iter()
+                .map(|(keys, label)| PickerHint {
+                    keys: (*keys).to_string(),
+                    label: (*label).to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    fn render_template(
+        &self,
+        popup: Rect,
+        rows: &[Row],
+        body_height: usize,
+        surface: &mut Surface,
+        cx: &mut Context,
+    ) -> bool {
+        let host_state = cx.session_state();
+        let use_template = host_state
+            .as_deref()
+            .is_some_and(helix_js::picker_template::has_picker_render_in)
+            || crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+                plugins.has_picker_render()
+            });
+        if !use_template {
+            return false;
+        }
+        let state = self.template_state(rows, body_height);
+        let content = crate::plugin_protocol::with_protocol_plugins(cx.editor, |plugins| {
+            plugins.picker_template(host_state.as_deref(), &state, popup.width, popup.height)
+        });
+        let Some(content) = content else {
+            return false;
+        };
+        let background = cx.editor.theme.get("ui.background");
+        surface.clear_with(popup, background);
+        let lines = crate::ui::comp_layout::layout(&content, (popup.width, popup.height));
+        let mut renderer = crate::ui::comp_layout::DiffRenderer;
+        renderer.render(&lines, popup, surface, &cx.editor.theme);
+        true
     }
 }
 
@@ -610,24 +760,8 @@ impl Component for Ibuffer {
     }
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
-        let theme = &cx.editor.theme;
-        let bg = theme.get("ui.background");
-        let text = theme.get("ui.text");
-        let dim = theme.get("ui.text.inactive");
-        let selected = theme.get("ui.text.focus");
-
         let popup = popup_area(area);
         if popup.width < 24 || popup.height < 6 {
-            return;
-        }
-
-        surface.clear_with(popup, bg);
-        let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .title(Span::styled(" ibuffer ", text));
-        let inner = block.inner(popup);
-        block.render(popup, surface);
-        if inner.width < 10 || inner.height < 5 {
             return;
         }
 
@@ -637,10 +771,7 @@ impl Component for Ibuffer {
             rows.iter()
                 .position(|row| matches!(row, Row::Item(i) if *i == index))
         });
-
-        let footer_y = inner.bottom().saturating_sub(1);
-        let body_top = inner.y + 3;
-        let body_height = footer_y.saturating_sub(body_top) as usize;
+        let body_height = popup.height.saturating_sub(6) as usize;
         if let Some(row) = selected_row {
             if row < self.scroll {
                 self.scroll = row;
@@ -654,159 +785,161 @@ impl Component for Ibuffer {
             self.scroll = rows.len() - body_height;
         }
 
-        // query / count
-        let count = format!("{}/{}", self.visible_items().len(), self.items.len());
-        let query = match self.input {
-            InputMode::Filter => format!("> /{}", self.state.filter),
-            InputMode::MarkRegex { unmark } => {
-                format!("% {} {}", if unmark { "u" } else { "n" }, self.mark_text)
+        if self.render_template(popup, &rows, body_height, surface, cx) {
+            return;
+        }
+
+        let theme = &cx.editor.theme;
+        let bg = theme.get("ui.background");
+        let text = theme.get("ui.text");
+        let dim = theme.get("ui.text.inactive");
+        let selected = theme.get("ui.text.focus");
+        let popup_style = theme.get("ui.popup");
+        let sep_style = theme.get("ui.background.separator");
+        let header_style = theme.get("ui.picker.header");
+        let group_style = theme.get("ui.picker.header");
+        let marked_style = theme.get("special");
+        let modified_style = theme.get("diff.delta");
+        let cursor_style = theme.get("ui.selection");
+
+        surface.clear_with(popup, bg);
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(popup_style)
+            .style(popup_style)
+            .title(Span::styled(" ibuffer ", text));
+        let inner = block.inner(popup);
+        block.render(popup, surface);
+        if inner.width < 10 || inner.height < 5 {
+            return;
+        }
+
+        let footer_y = inner.bottom().saturating_sub(1);
+        let body_top = inner.y + 3;
+        let x0 = inner.x + 1;
+        let usable_w = inner.width.saturating_sub(2) as usize;
+
+        // query line
+        let (prefix, body, body_style, show_cursor) = match self.input {
+            InputMode::Filter => ("> ", self.state.filter.clone(), text, true),
+            InputMode::MarkRegex { unmark } => (
+                if unmark { "% u " } else { "% n " },
+                self.mark_text.clone(),
+                text,
+                true,
+            ),
+            InputMode::None if self.state.filter.is_empty() => {
+                ("> ", "/ filter".to_string(), dim, false)
             }
-            InputMode::None => "> / 过滤".to_string(),
+            InputMode::None => ("> ", self.state.filter.clone(), text, false),
         };
-        surface.set_stringn(
-            inner.x + 1,
-            inner.y,
-            &query,
-            inner.width.saturating_sub(count.len() as u16 + 2) as usize,
-            if self.input == InputMode::None {
-                dim
-            } else {
-                text
-            },
-        );
-        surface.set_stringn(
-            inner.right().saturating_sub(count.len() as u16),
-            inner.y,
-            &count,
-            count.len().min(inner.width as usize),
-            dim,
-        );
+        let prefix_w = UnicodeWidthStr::width(prefix) as u16;
+        surface.set_stringn(x0, inner.y, prefix, usable_w, dim);
+        let body_x = x0.saturating_add(prefix_w);
+        let body_avail = usable_w.saturating_sub(prefix_w as usize);
+        let body_limit = body_avail.saturating_sub(usize::from(show_cursor));
+        let shown = take_width(&body, body_limit);
+        surface.set_stringn(body_x, inner.y, shown, body_avail, body_style);
+        if show_cursor {
+            let cursor_x = body_x.saturating_add(UnicodeWidthStr::width(shown) as u16);
+            if cursor_x < inner.right() {
+                surface.set_stringn(cursor_x, inner.y, "▏", 1, cursor_style);
+            }
+        }
 
         // separator
         let line = BorderType::line_symbols(BorderType::Plain).horizontal;
         for x in inner.left()..inner.right() {
             if let Some(cell) = surface.get_mut(x, inner.y + 1) {
-                cell.set_symbol(line).set_style(dim);
+                cell.set_symbol(line).set_style(sep_style);
             }
         }
 
         // column widths
         let marker_w = 2usize;
-        let kind_w = 9usize.min(inner.width as usize / 5).max(6);
-        let name_w = ((inner.width as usize * 30 / 100).max(12))
-            .min((inner.width as usize).saturating_sub(marker_w + kind_w + 6));
-        let info_w = (inner.width as usize)
+        let kind_w = 9usize.min(usable_w / 5).max(6);
+        let name_w =
+            ((usable_w * 30 / 100).max(12)).min(usable_w.saturating_sub(marker_w + kind_w + 6));
+        let info_w = usable_w
             .saturating_sub(marker_w + name_w + kind_w + 5)
             .max(4);
-        let name_x = inner.x + 1 + marker_w as u16;
+        let name_x = x0 + marker_w as u16;
         let kind_x = name_x + name_w as u16 + 1;
         let info_x = kind_x + kind_w as u16 + 1;
 
-        surface.set_stringn(
-            inner.x + 1,
-            inner.y + 2,
-            &format!(
-                "{:<marker_w$}{} {} {}",
-                "",
-                pad("名称", name_w),
-                pad("类型", kind_w),
-                "路径 / 标题",
-                marker_w = marker_w
-            ),
-            inner.width.saturating_sub(2) as usize,
-            dim,
+        let header_line = format!(
+            "{:<marker_w$}{} {} {}",
+            "",
+            pad("Name", name_w),
+            pad("Kind", kind_w),
+            truncate("Path / Title", info_w),
+            marker_w = marker_w
         );
+        surface.set_stringn(x0, inner.y + 2, &header_line, usable_w, header_style);
 
-        let body = &rows[self.scroll.min(rows.len())..];
-        for (offset, row) in body.iter().take(body_height).enumerate() {
+        let body_rows = &rows[self.scroll.min(rows.len())..];
+        for (offset, row) in body_rows.iter().take(body_height).enumerate() {
             let y = body_top + offset as u16;
             match *row {
                 Row::Header(group, count) => {
-                    let collapsed = self.state.collapsed.contains(&group);
-                    let marker = if collapsed && !self.filter_active() {
-                        "▶"
-                    } else {
-                        "▼"
-                    };
-                    let line = pad(
-                        &format!("{marker} {} ({count})", group.title()),
-                        inner.width.saturating_sub(2) as usize,
-                    );
-                    surface.set_stringn(
-                        inner.x + 1,
-                        y,
-                        &line,
-                        inner.width.saturating_sub(2) as usize,
-                        dim,
-                    );
+                    let collapsed = self.state.collapsed.contains(&group) && !self.filter_active();
+                    let marker = if collapsed { "▶" } else { "▼" };
+                    let line = pad(&format!("{marker} {} ({count})", group.title()), usable_w);
+                    surface.set_stringn(x0, y, &line, usable_w, group_style);
                 }
                 Row::Item(index) => {
                     let item = &self.items[index];
                     let is_selected = selected_item == Some(index);
+                    let row_style = if is_selected { selected } else { text };
                     let marked = self.state.marks.contains(&item.key);
-                    let marker = if marked {
-                        '*'
+                    let (marker, marker_style) = if marked {
+                        ("*", marked_style)
                     } else if item.current || item.visible {
-                        '▸'
+                        ("▸", text)
                     } else if item.is_buffer() {
-                        ' '
+                        (" ", text)
                     } else {
-                        '◌'
+                        ("◌", dim)
                     };
-                    let name = if item.modified {
-                        format!("{} ●", item.name)
+                    let marker_style = if is_selected { selected } else { marker_style };
+                    let dot_style = if is_selected {
+                        selected
                     } else {
-                        item.name.clone()
+                        modified_style
                     };
-                    let line = pad(
-                        &format!(
-                            "{marker:<marker_w$} {} {} {}",
-                            pad(&name, name_w),
-                            pad(item.kind.as_str(), kind_w),
-                            truncate(&item.info, info_w),
-                            marker_w = marker_w
-                        ),
-                        inner.width.saturating_sub(2) as usize,
-                    );
-                    let style = if is_selected { selected } else { text };
                     if is_selected {
                         surface.set_style(Rect::new(inner.x, y, inner.width, 1), selected);
                     }
-                    surface.set_stringn(
-                        name_x.saturating_sub(marker_w as u16 + 1),
-                        y,
-                        &line,
-                        inner.width.saturating_sub(2) as usize,
-                        style,
-                    );
-                    let _ = (name_x, kind_x, info_x);
+                    surface.set_stringn(x0, y, marker, marker_w, marker_style);
+                    let name_limit = name_w.saturating_sub(if item.modified { 2 } else { 0 });
+                    let name = truncate(&item.name, name_limit);
+                    surface.set_stringn(name_x, y, &name, name_w, row_style);
+                    if item.modified {
+                        let dot_x =
+                            name_x.saturating_add(UnicodeWidthStr::width(name.as_str()) as u16);
+                        surface.set_stringn(dot_x, y, " ●", 2, dot_style);
+                    }
+                    let kind = truncate(item.kind.as_str(), kind_w);
+                    surface.set_stringn(kind_x, y, &kind, kind_w, row_style);
+                    let info = truncate(&item.info, info_w);
+                    surface.set_stringn(info_x, y, &info, info_w, row_style);
                 }
             }
         }
 
-        // footer
-        let buffers = self.items.iter().filter(|item| item.is_buffer()).count();
-        let hidden = self
-            .items
+        let matched = self.visible_items().len();
+        let hints = IBUFFER_HINTS
             .iter()
-            .filter(|item| !item.is_buffer() && !item.visible)
-            .count();
-        let visible = self
-            .items
-            .iter()
-            .filter(|item| !item.is_buffer() && item.visible)
-            .count();
+            .map(|(keys, label)| format!("{keys} {label}"))
+            .collect::<Vec<_>>()
+            .join(" · ");
         let footer = format!(
-            "{buffers} buffers · {hidden} hidden · {visible} visible · {} marked   Enter 打开/恢复  k 关闭  d 标记  x 执行  / 过滤  q 退出",
-            self.state.marks.len()
+            "[{matched}/{}]  {}  {}",
+            self.items.len(),
+            self.footer_stats(),
+            hints
         );
-        surface.set_stringn(
-            inner.x + 1,
-            footer_y,
-            &truncate(&footer, inner.width.saturating_sub(2) as usize),
-            inner.width.saturating_sub(2) as usize,
-            dim,
-        );
+        surface.set_stringn(x0, footer_y, &truncate(&footer, usable_w), usable_w, dim);
     }
 
     fn cursor(
@@ -820,6 +953,28 @@ impl Component for Ibuffer {
     fn type_name(&self) -> &'static str {
         "Ibuffer"
     }
+}
+
+const IBUFFER_HINTS: &[(&str, &str)] = &[
+    ("Enter", "open"),
+    ("C-s", "split"),
+    ("k", "close"),
+    ("d", "mark"),
+    ("x", "execute"),
+    ("/", "filter"),
+    ("q", "quit"),
+];
+
+fn take_width(s: &str, width: usize) -> &str {
+    let mut used = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cw > width {
+            return &s[..idx];
+        }
+        used += cw;
+    }
+    s
 }
 
 fn popup_area(area: Rect) -> Rect {
@@ -935,6 +1090,50 @@ mod tests {
             .map(|index| ib.items[index].name.as_str())
             .collect();
         assert_eq!(names, vec!["a", "b", "panel"]);
+    }
+
+    #[test]
+    fn template_state_and_footer_are_picker_metadata() {
+        use helix_js::picker_template::{PickerRowKind, PickerTemplateKind};
+
+        let hidden_term = item(1, "zsh", IbufferGroup::Terminals, ContentKind::Terminal);
+        let mut visible_term = item(2, "logs", IbufferGroup::Terminals, ContentKind::Terminal);
+        visible_term.visible = true;
+        visible_term.current = true;
+        let buf = IbufferItem {
+            key: IbufferKey::Buffer(DocumentId::default()),
+            name: "main.rs".into(),
+            kind: ContentKind::Buffer,
+            info: "src/main.rs".into(),
+            modified: true,
+            visible: true,
+            current: false,
+            recent: 0,
+            size: 1,
+            group: IbufferGroup::Buffers,
+        };
+        let mut ib = Ibuffer::new(
+            vec![hidden_term, visible_term, buf],
+            IbufferState::default(),
+        );
+        ib.state
+            .marks
+            .insert(IbufferKey::Content(ContentId::from_u64(1)));
+        let rows = ib.rows();
+        let state = ib.template_state(&rows, 10);
+        assert_eq!(state.kind, PickerTemplateKind::Ibuffer);
+        assert_eq!(state.title, "ibuffer");
+        assert_eq!(state.columns, vec!["Name", "Kind", "Path / Title"]);
+        assert_eq!(
+            state.footer_left,
+            "1 buffers · 1 hidden · 1 visible · 1 marked"
+        );
+        assert_eq!(state.rows[0], vec!["▼ Buffers (1)"]);
+        assert_eq!(state.rows_meta[0].kind, PickerRowKind::Group);
+        assert_eq!(state.rows[1], vec!["main.rs", "buffer", "src/main.rs"]);
+        assert!(state.rows_meta[1].modified);
+        assert!(state.rows_meta.iter().any(|meta| meta.selected));
+        assert!(state.hints.iter().any(|hint| hint.keys == "Enter"));
     }
 
     #[test]

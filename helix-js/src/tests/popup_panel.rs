@@ -1278,6 +1278,7 @@ fn picker_render_hook() {
         running: false,
         preview: true,
         rows: vec![vec!["config.md  docs/api/".into()]],
+        ..Default::default()
     };
     let content = crate::picker_template::render_picker(&state, 80, 20).unwrap();
     assert_eq!(

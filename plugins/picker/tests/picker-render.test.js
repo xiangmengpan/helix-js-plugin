@@ -193,6 +193,112 @@ test('溢出时列表带滚动条（█ 当前位置 / │ 轨道）', () => {
   assert.deepEqual(chars, ['│', '█', '│']);
 });
 
+test('ibuffer kind 渲染分组头/列头/标记/选中行/底栏', () => {
+  const tree = render({
+    kind: 'ibuffer',
+    title: 'ibuffer',
+    width: 80,
+    height: 18,
+    query: 'a',
+    prompt_cursor: 1,
+    columns: ['Name', 'Kind', 'Path / Title'],
+    rows: [
+      ['▼ Buffers (2)'],
+      ['a.txt', 'buffer', 'a.txt'],
+      ['b.txt', 'buffer', 'b.txt'],
+      ['▼ Terminals (1)'],
+      ['term', 'terminal', 'hidden'],
+    ],
+    rows_meta: [
+      { kind: 'group', group: 'Buffers' },
+      { kind: 'item', group: 'Buffers', selected: true, current: true, modified: true },
+      { kind: 'item', group: 'Buffers', marked: true },
+      { kind: 'group', group: 'Terminals' },
+      { kind: 'item', group: 'Terminals' },
+    ],
+    matched: 3,
+    total: 3,
+    footer_left: '2 buffers · 1 hidden · 0 visible · 1 marked',
+    hints: [
+      { keys: 'Enter', label: 'open' },
+      { keys: 'k', label: 'close' },
+      { keys: 'q', label: 'quit' },
+    ],
+  });
+  assert.equal(tree.type, 'box');
+  assert.equal(tree.title[0].style, 'ui.text');
+  assert.ok(tree.title[0].text.includes('ibuffer'), tree.title[0].text);
+
+  const header = tree.children[2];
+  assert.ok(lineText(header).includes('Name'), lineText(header));
+  assert.ok(lineText(header).includes('Path / Title'), lineText(header));
+
+  const group = tree.children[3];
+  assert.ok(lineText(group).includes('▼ Buffers (2)'), lineText(group));
+  assert.ok(spansOf(group).every((s) => s.style === 'ui.picker.header'));
+
+  const selected = tree.children[4];
+  assert.ok(lineText(selected).startsWith(' ▸ a.txt'), lineText(selected));
+  assert.ok(lineText(selected).includes('●'), lineText(selected));
+  assert.ok(spansOf(selected).every((s) => s.style === 'ui.text.focus'));
+
+  const marked = tree.children[5];
+  assert.ok(lineText(marked).includes('*'), lineText(marked));
+  assert.ok(
+    spansOf(marked).some((s) => s.style === 'special'),
+    '已标记行使用 marked 样式',
+  );
+
+  const hidden = tree.children[7];
+  assert.ok(lineText(hidden).includes('◌'), lineText(hidden));
+  assert.ok(
+    spansOf(hidden).some((s) => s.style === 'ui.text.inactive'),
+    '隐藏行使用 hidden 样式',
+  );
+
+  const footer = tree.children[tree.children.length - 1];
+  const footerText = lineText(footer);
+  assert.ok(footerText.includes('[3/3]'), footerText);
+  assert.ok(footerText.includes('2 buffers · 1 hidden'), footerText);
+  assert.ok(footerText.includes('Enter open'), footerText);
+  const footerSpans = spansOf(footer);
+  assert.ok(footerSpans.some((s) => s.style === 'ui.text.inactive'));
+});
+
+test('ibuffer 样式角色可通过配置覆盖', () => {
+  loadPlugin({
+    renderer: 'plugin',
+    ibuffer: { styles: { selected: 'ui.selection', group: 'ui.text', marked: 'warning' } },
+  });
+  const tree = render({
+    kind: 'ibuffer',
+    width: 70,
+    height: 14,
+    rows: [
+      ['▼ Buffers (2)'],
+      ['a.txt', 'buffer', 'a.txt'],
+      ['b.txt', 'buffer', 'b.txt'],
+    ],
+    rows_meta: [
+      { kind: 'group', group: 'Buffers' },
+      { kind: 'item', group: 'Buffers', selected: true },
+      { kind: 'item', group: 'Buffers', marked: true },
+    ],
+    matched: 2,
+    total: 2,
+  });
+  const group = tree.children[3];
+  assert.ok(spansOf(group).every((s) => s.style === 'ui.text'));
+  const selected = tree.children[4];
+  assert.ok(spansOf(selected).every((s) => s.style === 'ui.selection'));
+  const marked = tree.children[5];
+  assert.ok(
+    spansOf(marked).some((s) => s.style === 'warning'),
+    'marked 覆盖应生效',
+  );
+  loadPlugin();
+});
+
 test('renderer=core 时不注册 picker 模板，核心原生渲染为回退', () => {
   loadPlugin({ renderer: 'core' });
   assert.equal(renderer, null);

@@ -12,9 +12,65 @@ use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsString, JsValue};
 
+/// 模板承载的面板种类：普通 picker，或复用的 ibuffer。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PickerTemplateKind {
+    #[default]
+    Picker,
+    Ibuffer,
+}
+
+impl PickerTemplateKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Picker => "picker",
+            Self::Ibuffer => "ibuffer",
+        }
+    }
+}
+
+/// 行种类：普通条目，或 ibuffer 的分组标题。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PickerRowKind {
+    #[default]
+    Item,
+    Group,
+}
+
+impl PickerRowKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Item => "item",
+            Self::Group => "group",
+        }
+    }
+}
+
+/// 可见行的附加事实（普通 picker 留空；ibuffer 用来画分组/标记/隐藏态）。
+#[derive(Debug, Clone, Default)]
+pub struct PickerRowMeta {
+    pub kind: PickerRowKind,
+    pub group: String,
+    pub selected: bool,
+    pub marked: bool,
+    pub current: bool,
+    pub visible: bool,
+    pub modified: bool,
+    pub collapsed: bool,
+}
+
+/// 底栏键位提示的一条。
+#[derive(Debug, Clone, Default)]
+pub struct PickerHint {
+    pub keys: String,
+    pub label: String,
+}
+
 /// 一帧 picker 的状态。只含**事实**，不含主题/渲染策略。
 #[derive(Debug, Clone, Default)]
 pub struct PickerTemplateState {
+    /// 承载的面板种类（`picker` / `ibuffer`）
+    pub kind: PickerTemplateKind,
     /// picker 名称（`files` / `buffers` / `diagnostics` …）
     pub title: String,
     /// 当前查询原文
@@ -35,6 +91,14 @@ pub struct PickerTemplateState {
     pub preview: bool,
     /// 当前可见行；每行是各列的纯文本
     pub rows: Vec<Vec<String>>,
+    /// 列头文案（空 = 不画列头）
+    pub columns: Vec<String>,
+    /// 与 `rows` 对齐的附加事实（长度可小于 `rows`，缺省按普通条目处理）
+    pub rows_meta: Vec<PickerRowMeta>,
+    /// 底栏左侧摘要（如 ibuffer 的计数）
+    pub footer_left: String,
+    /// 底栏键位提示
+    pub hints: Vec<PickerHint>,
 }
 
 /// 注册/清空整块 picker 渲染器（SDK 模板桥内部入口）。
@@ -83,6 +147,7 @@ fn picker_context_signature(state: &PickerTemplateState, width: u16, height: u16
     let mut h = std::collections::hash_map::DefaultHasher::new();
     width.hash(&mut h);
     height.hash(&mut h);
+    state.kind.as_str().hash(&mut h);
     state.title.hash(&mut h);
     state.query.hash(&mut h);
     state.prompt_cursor.hash(&mut h);
@@ -97,6 +162,27 @@ fn picker_context_signature(state: &PickerTemplateState, width: u16, height: u16
             cell.hash(&mut h);
         }
         h.write_u8(0xff);
+    }
+    for column in &state.columns {
+        column.hash(&mut h);
+        h.write_u8(0xfe);
+    }
+    for meta in &state.rows_meta {
+        meta.kind.as_str().hash(&mut h);
+        meta.group.hash(&mut h);
+        meta.selected.hash(&mut h);
+        meta.marked.hash(&mut h);
+        meta.current.hash(&mut h);
+        meta.visible.hash(&mut h);
+        meta.modified.hash(&mut h);
+        meta.collapsed.hash(&mut h);
+        h.write_u8(0xfd);
+    }
+    state.footer_left.hash(&mut h);
+    for hint in &state.hints {
+        hint.keys.hash(&mut h);
+        hint.label.hash(&mut h);
+        h.write_u8(0xfc);
     }
     h.finish()
 }
@@ -201,6 +287,81 @@ fn render_picker_uncached(
                 return None;
             }
         }
+        let columns = JsArray::new(engine).ok()?;
+        for column in &state.columns {
+            if columns
+                .push(JsValue::from(JsString::from(column.clone())), engine)
+                .is_err()
+            {
+                return None;
+            }
+        }
+        let rows_meta = JsArray::new(engine).ok()?;
+        for meta in &state.rows_meta {
+            let obj = ObjectInitializer::new(engine)
+                .property(
+                    JsString::from("kind"),
+                    JsValue::from(JsString::from(meta.kind.as_str())),
+                    Attribute::all(),
+                )
+                .property(
+                    JsString::from("group"),
+                    JsValue::from(JsString::from(meta.group.clone())),
+                    Attribute::all(),
+                )
+                .property(
+                    JsString::from("selected"),
+                    JsValue::from(meta.selected),
+                    Attribute::all(),
+                )
+                .property(
+                    JsString::from("marked"),
+                    JsValue::from(meta.marked),
+                    Attribute::all(),
+                )
+                .property(
+                    JsString::from("current"),
+                    JsValue::from(meta.current),
+                    Attribute::all(),
+                )
+                .property(
+                    JsString::from("visible"),
+                    JsValue::from(meta.visible),
+                    Attribute::all(),
+                )
+                .property(
+                    JsString::from("modified"),
+                    JsValue::from(meta.modified),
+                    Attribute::all(),
+                )
+                .property(
+                    JsString::from("collapsed"),
+                    JsValue::from(meta.collapsed),
+                    Attribute::all(),
+                )
+                .build();
+            if rows_meta.push(JsValue::from(obj), engine).is_err() {
+                return None;
+            }
+        }
+        let hints = JsArray::new(engine).ok()?;
+        for hint in &state.hints {
+            let obj = ObjectInitializer::new(engine)
+                .property(
+                    JsString::from("keys"),
+                    JsValue::from(JsString::from(hint.keys.clone())),
+                    Attribute::all(),
+                )
+                .property(
+                    JsString::from("label"),
+                    JsValue::from(JsString::from(hint.label.clone())),
+                    Attribute::all(),
+                )
+                .build();
+            if hints.push(JsValue::from(obj), engine).is_err() {
+                return None;
+            }
+        }
         let ctx = ObjectInitializer::new(engine)
             .property(
                 JsString::from("width"),
@@ -258,8 +419,33 @@ fn render_picker_uncached(
                 Attribute::all(),
             )
             .property(
+                JsString::from("kind"),
+                JsValue::from(JsString::from(state.kind.as_str())),
+                Attribute::all(),
+            )
+            .property(
                 JsString::from("rows"),
                 JsValue::from(rows),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("columns"),
+                JsValue::from(columns),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("rows_meta"),
+                JsValue::from(rows_meta),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("footer_left"),
+                JsValue::from(JsString::from(state.footer_left.clone())),
+                Attribute::all(),
+            )
+            .property(
+                JsString::from("hints"),
+                JsValue::from(hints),
                 Attribute::all(),
             )
             .build();
@@ -297,4 +483,44 @@ pub fn render_picker(
     height: u16,
 ) -> Option<helix_protocol::UiNode> {
     crate::host::with_host_ref(|h| render_picker_in(h.state(), state, width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signature_includes_ibuffer_metadata() {
+        let base = PickerTemplateState::default();
+        let baseline = signature(None, &base, 60, 20);
+
+        let mut ibuffer = base.clone();
+        ibuffer.kind = PickerTemplateKind::Ibuffer;
+        assert_ne!(baseline, signature(None, &ibuffer, 60, 20));
+
+        let mut columns = base.clone();
+        columns.columns.push("Name".into());
+        assert_ne!(baseline, signature(None, &columns, 60, 20));
+
+        let mut meta = base.clone();
+        meta.rows_meta.push(PickerRowMeta {
+            kind: PickerRowKind::Group,
+            group: "Buffers".into(),
+            selected: true,
+            marked: true,
+            current: true,
+            visible: true,
+            modified: true,
+            collapsed: true,
+        });
+        assert_ne!(baseline, signature(None, &meta, 60, 20));
+
+        let mut footer = base.clone();
+        footer.footer_left = "1 buffers".into();
+        footer.hints.push(PickerHint {
+            keys: "Enter".into(),
+            label: "open".into(),
+        });
+        assert_ne!(baseline, signature(None, &footer, 60, 20));
+    }
 }
