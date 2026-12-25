@@ -162,6 +162,31 @@ test('选中行整行 ui.text.focus，标记 ▸，铺满边框内区', () => {
   assert.ok(other.some((s) => s.style === 'ui.text'), '非选中行保留内容样式');
 });
 
+test('grep 源标题下路径和行号使用路径/弱化样式', () => {
+  const tree = render({
+    width: 80,
+    height: 14,
+    title: 'grep',
+    rows: [['src/a.rs:1:  let a = 1;'], ['src/b.rs:7:  let b = 2;']],
+    matched: 2,
+    total: 2,
+    cursor: 0,
+  });
+  const other = spansOf(tree.children[3]);
+  assert.ok(
+    other.some((s) => s.style === 'ui.text.directory' && s.text === 'src/'),
+    JSON.stringify(other)
+  );
+  assert.ok(
+    other.some((s) => s.style === 'ui.virtual' && s.text === ':7'),
+    JSON.stringify(other)
+  );
+  assert.ok(
+    other.some((s) => s.style === 'ui.virtual' && s.text.includes('let b = 2;')),
+    JSON.stringify(other)
+  );
+});
+
 test('footer 使用 ui.text.inactive，预览时带滚动提示', () => {
   const tree = render({ width: 80, height: 20, preview: true });
   const footer = tree.children[tree.children.length - 1];

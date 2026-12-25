@@ -271,6 +271,15 @@ function cell_spans(title, cells) {
     return [[...path_spans(c(0)), { text: "  " + c(1), style: "ui.virtual" }]];
   }
 
+  if (t === "grep") {
+    const raw = c(0);
+    const m = /^(.*?):(\d+):\s?(.*)$/.exec(raw);
+    if (!m) return [[...path_spans(raw)]];
+    const out = [...path_spans(m[1]), { text: ":" + m[2], style: "ui.virtual" }];
+    if (m[3]) out.push({ text: "  " + m[3], style: "ui.virtual" });
+    return [out];
+  }
+
   if (t === "locations") {
     return [path_spans(c(0))];
   }
