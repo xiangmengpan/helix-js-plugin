@@ -177,6 +177,19 @@ fn set_nonblocking(fd: std::os::fd::RawFd) {
 
 /// 启动 worker 线程：sh -c 跑子进程，读线程逐块发 Chunk（或聚合进 stdout）；
 /// 主线程轮询控制通道（写 stdin / kill）与读线程完成信号，全部读完才收尾发 Exit。
+/// Kill the worker's whole process group on Unix so grandchildren do not
+/// keep stdio open or stay alive after a pipe-mode kill.
+fn kill_child_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    unsafe {
+        let pid = child.id() as i32;
+        if pid > 1 {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+}
+
 /// 控制通道由 term_write/term_kill 发消息；无人发 Kill 且子进程不退出时 worker 一直存活（终端会话语义）。
 #[cfg(unix)]
 fn spawn_worker(
@@ -203,6 +216,11 @@ fn spawn_worker(
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         let mut child = match command.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -232,8 +250,7 @@ fn spawn_worker(
                         }
                     }
                     TermCtrl::Kill => {
-                        // pipe worker 未设 process_group：杀直接子进程（sh 单命令会 exec，等于杀目标）
-                        let _ = child.kill();
+                        kill_child_group(&mut child);
                     }
                 }
             }
@@ -287,7 +304,20 @@ fn spawn_worker(
             }
         }
         drop(stdin); // 关 stdin → 仍等输入的子进程读到 EOF 后退出
-        let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+                     // Keep servicing the control channel while waiting so Kill still works
+                     // after the child closed its output streams.
+        let code = loop {
+            while let Ok(msg) = stdin_rx.try_recv() {
+                if matches!(msg, TermCtrl::Kill) {
+                    kill_child_group(&mut child);
+                }
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break status.code().unwrap_or(-1),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(_) => break -1,
+            }
+        };
         let stdout = if aggregate {
             // 全部原始字节统一 lossy 解码（跨块字符在整流上解码，不产生 U+FFFD）
             Some(String::from_utf8_lossy(&output).into_owned())

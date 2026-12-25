@@ -256,8 +256,21 @@ pub fn dap_run_to_cursor(cx: &mut Context) {
     breakpoints::set_default_and_sync(cx.editor, path, line);
     dap_continue(cx);
 }
+pub(super) fn resume_session(
+    editor: &mut Editor,
+    session: Option<helix_dap::registry::DebugAdapterId>,
+) {
+    let target = session.or_else(|| editor.debug_adapters.active_id());
+    if let Some(debugger) = target.and_then(|id| editor.debug_adapters.get_client_mut(id)) {
+        debugger.resume_application();
+    }
+}
+
 pub fn dap_continue(cx: &mut Context) {
-    let debugger = debugger!(cx.editor);
+    let session = cx.editor.debug_adapters.active_id();
+    let Some(debugger) = session.and_then(|id| cx.editor.debug_adapters.get_client_mut(id)) else {
+        return;
+    };
 
     if let Some(thread_id) = debugger.thread_id {
         let request = debugger.continue_thread(thread_id);
@@ -265,8 +278,8 @@ pub fn dap_continue(cx: &mut Context) {
         dap_callback(
             cx.jobs,
             request,
-            |editor, _compositor, _response: dap::requests::ContinueResponse| {
-                debugger!(editor).resume_application();
+            move |editor, _compositor, _response: dap::requests::ContinueResponse| {
+                resume_session(editor, session);
             },
         );
     } else {
@@ -284,14 +297,21 @@ pub fn dap_pause(cx: &mut Context) {
     })
 }
 pub fn dap_step_in(cx: &mut Context) {
-    let debugger = debugger!(cx.editor);
+    let session = cx.editor.debug_adapters.active_id();
+    let Some(debugger) = session.and_then(|id| cx.editor.debug_adapters.get_client_mut(id)) else {
+        return;
+    };
 
     if let Some(thread_id) = debugger.thread_id {
         let request = debugger.step_in(thread_id);
 
-        dap_callback(cx.jobs, request, |editor, _compositor, _response: ()| {
-            debugger!(editor).resume_application();
-        });
+        dap_callback(
+            cx.jobs,
+            request,
+            move |editor, _compositor, _response: ()| {
+                resume_session(editor, session);
+            },
+        );
     } else {
         cx.editor
             .set_error("Currently active thread is not stopped. Switch the thread.");
@@ -299,7 +319,10 @@ pub fn dap_step_in(cx: &mut Context) {
 }
 /// `space G u`：反向单步（`stepBack`，adapter 需支持）。
 pub fn dap_step_back(cx: &mut Context) {
-    let debugger = debugger!(cx.editor);
+    let session = cx.editor.debug_adapters.active_id();
+    let Some(debugger) = session.and_then(|id| cx.editor.debug_adapters.get_client_mut(id)) else {
+        return;
+    };
     if !debugger
         .caps
         .as_ref()
@@ -318,14 +341,21 @@ pub fn dap_step_back(cx: &mut Context) {
         "stepBack",
         Some(serde_json::json!({ "threadId": thread_id })),
     );
-    dap_callback(cx.jobs, request, |editor, _compositor, _response: Value| {
-        debugger!(editor).resume_application();
-    });
+    dap_callback(
+        cx.jobs,
+        request,
+        move |editor, _compositor, _response: Value| {
+            resume_session(editor, session);
+        },
+    );
 }
 /// `:debug-reverse-continue`：反向继续（`reverseContinue`，与 `stepBack`
 /// 共用 `supportsStepBack`）。
 pub fn dap_reverse_continue(cx: &mut Context) {
-    let debugger = debugger!(cx.editor);
+    let session = cx.editor.debug_adapters.active_id();
+    let Some(debugger) = session.and_then(|id| cx.editor.debug_adapters.get_client_mut(id)) else {
+        return;
+    };
     if !debugger
         .caps
         .as_ref()
@@ -341,10 +371,14 @@ pub fn dap_reverse_continue(cx: &mut Context) {
         return;
     };
     let request = debugger.reverse_continue(thread_id);
-    dap_callback(cx.jobs, request, |editor, _compositor, _response: Value| {
-        debugger!(editor).resume_application();
-        editor.set_status("Reverse continuing");
-    });
+    dap_callback(
+        cx.jobs,
+        request,
+        move |editor, _compositor, _response: Value| {
+            resume_session(editor, session);
+            editor.set_status("Reverse continuing");
+        },
+    );
 }
 /// `A-T` / `:debug-terminate-thread`：结束单个线程（需要 adapter 支持
 /// `supportsTerminateThreadsRequest`）。
@@ -407,26 +441,40 @@ pub fn dap_restart_frame(cx: &mut Context) {
     });
 }
 pub fn dap_step_out(cx: &mut Context) {
-    let debugger = debugger!(cx.editor);
+    let session = cx.editor.debug_adapters.active_id();
+    let Some(debugger) = session.and_then(|id| cx.editor.debug_adapters.get_client_mut(id)) else {
+        return;
+    };
 
     if let Some(thread_id) = debugger.thread_id {
         let request = debugger.step_out(thread_id);
-        dap_callback(cx.jobs, request, |editor, _compositor, _response: ()| {
-            debugger!(editor).resume_application();
-        });
+        dap_callback(
+            cx.jobs,
+            request,
+            move |editor, _compositor, _response: ()| {
+                resume_session(editor, session);
+            },
+        );
     } else {
         cx.editor
             .set_error("Currently active thread is not stopped. Switch the thread.");
     }
 }
 pub fn dap_next(cx: &mut Context) {
-    let debugger = debugger!(cx.editor);
+    let session = cx.editor.debug_adapters.active_id();
+    let Some(debugger) = session.and_then(|id| cx.editor.debug_adapters.get_client_mut(id)) else {
+        return;
+    };
 
     if let Some(thread_id) = debugger.thread_id {
         let request = debugger.next(thread_id);
-        dap_callback(cx.jobs, request, |editor, _compositor, _response: ()| {
-            debugger!(editor).resume_application();
-        });
+        dap_callback(
+            cx.jobs,
+            request,
+            move |editor, _compositor, _response: ()| {
+                resume_session(editor, session);
+            },
+        );
     } else {
         cx.editor
             .set_error("Currently active thread is not stopped. Switch the thread.");
@@ -497,6 +545,7 @@ pub fn dispatch_dap_request(
         return;
     }
 
+    let kind_label = kind.clone();
     let mut action = match DapAction::parse(&kind, &params) {
         Ok(action) => action,
         Err(err) => {
@@ -603,7 +652,12 @@ pub fn dispatch_dap_request(
         let call: Callback = Callback::EditorCompositor(Box::new(
             move |editor: &mut Editor, _compositor: &mut Compositor, mut js| {
                 // 副作用在**兑现之前**做：Promise 的 .then 里读快照必须已是新状态
-                apply_dap_side_effects(editor, &action_for_callback, &outcome);
+                apply_dap_side_effects(editor, &action_for_callback, &outcome, session_id);
+                if id == 0 {
+                    if let DapOutcome::Err(message) = &outcome {
+                        editor.set_error(format!("debug {kind_label}: {message}"));
+                    }
+                }
                 refresh_dap_snapshots(editor, js.as_deref_mut());
                 let st = js
                     .as_deref()
@@ -632,6 +686,7 @@ pub(super) fn apply_dap_side_effects(
     editor: &mut Editor,
     action: &DapAction,
     outcome: &helix_js::dap::DapOutcome,
+    session: Option<helix_dap::registry::DebugAdapterId>,
 ) {
     if matches!(outcome, helix_js::dap::DapOutcome::Err(_)) {
         return;
@@ -642,15 +697,13 @@ pub(super) fn apply_dap_side_effects(
         | DapAction::StepIn { .. }
         | DapAction::StepOut { .. }
         | DapAction::Next { .. } => {
-            if let Some(debugger) = editor.debug_adapters.get_active_client_mut() {
-                debugger.resume_application();
-            }
+            resume_session(editor, session);
         }
         DapAction::Terminate => {
-            if let Some(id) = editor.debug_adapters.active_id() {
+            let target = session.or_else(|| editor.debug_adapters.active_id());
+            if let Some(id) = target {
                 let public = editor.debug_adapters.public_id(id).unwrap_or(0);
                 editor.debug_adapters.remove_client(id);
-                editor.debug_adapters.unset_active_client();
                 editor.emit_dap_event("dap-session", json!({ "id": public, "kind": "removed" }));
                 editor.breakpoints.invalidate_session(public);
             } else {
@@ -1207,17 +1260,6 @@ pub(super) fn thread_required(
     };
     thread.ok_or_else(|| DapOutcome::err(missing))
 }
-/// 在主线程回调中兑现 DAP 请求（供后台任务提前失败的路径使用；不跨线程携带 Rc）。
-pub(super) fn resolve_dap_outcome_callback(
-    request_id: u64,
-    outcome: helix_js::dap::DapOutcome,
-) -> Callback {
-    Callback::EditorCompositor(Box::new(move |editor, _compositor, _js| {
-        if let Some(st) = crate::session_host::get(editor) {
-            let _ = helix_js::dap::resolve(&st, request_id, outcome);
-        }
-    }))
-}
 /// `helix.dap.launch` / `attach`：与 `:debug-start` 同一条路（reserve → 后台 spawn → 回调插入）。
 pub(super) fn dispatch_dap_start(
     editor: &mut Editor,
@@ -1294,16 +1336,27 @@ pub(super) fn dispatch_dap_start(
     let kind_for_job = kind.clone();
     let adapter_name = config.name.clone();
 
+    let fail_start = move |message: String| -> Callback {
+        Callback::EditorCompositor(Box::new(move |editor, _compositor, js| {
+            editor.debug_adapters.remove_client(start_id);
+            let st = js
+                .as_deref()
+                .map(|host| std::rc::Rc::clone(host.state_rc()))
+                .or_else(|| crate::session_host::get(editor));
+            if let Some(st) = st.as_deref() {
+                let _ = helix_js::dap::resolve(st, request_id, DapOutcome::err(message));
+            }
+            helix_event::request_redraw();
+        }))
+    };
+
     let job = Box::pin(async move {
         let spawned =
             helix_dap::registry::Registry::spawn_raw(start_id, None, &config_for_job).await;
         let (mut client, receiver) = match spawned {
             Ok(v) => v,
             Err(e) => {
-                return Ok(resolve_dap_outcome_callback(
-                    request_id,
-                    DapOutcome::err(format!("启动 adapter 失败: {e}")),
-                ));
+                return Ok(fail_start(format!("启动 adapter 失败: {e}")));
             }
         };
         client.set_path_mappings(path_mappings);
@@ -1314,12 +1367,10 @@ pub(super) fn dispatch_dap_start(
         {
             Ok(caps) => caps,
             Err(e) => {
-                return Ok(resolve_dap_outcome_callback(
-                    request_id,
-                    DapOutcome::err(format!("initialize 失败: {e}")),
-                ));
+                return Ok(fail_start(format!("initialize 失败: {e}")));
             }
         };
+        let args_for_record = args.clone();
         // 先插入注册表再发 launch/attach：否则 launch 期间的 `runInTerminal`
         // 等反向请求滞留在 receiver 里，双方互等直到 20s 超时。
         let call: Callback = Callback::EditorCompositor(Box::new(
@@ -1332,6 +1383,7 @@ pub(super) fn dispatch_dap_start(
                     true,
                 );
                 if let Err(e) = inserted {
+                    editor.debug_adapters.remove_client(start_id);
                     refresh_dap_snapshots(editor, js.as_deref_mut());
                     let st = js
                         .as_deref()
@@ -1348,6 +1400,8 @@ pub(super) fn dispatch_dap_start(
                 }
                 if let Some(c) = editor.debug_adapters.get_client_mut(start_id) {
                     c.caps = Some(caps);
+                    c.remember_start(&kind_for_job, &args_for_record);
+                    c.language = Some(language.clone());
                 }
                 editor.emit_dap_event(
                     "dap-session",

@@ -78,8 +78,10 @@ function readManifestEx() {
   try {
     entries = PLUGIN.fs.readDir(PLUGIN.pluginsDir());
   } catch (e) {
-    // 插件根还没建（首次安装）⇒ 当作空；其它错误留给后续写操作报。
-    return { ok: true, m: {} };
+    // 插件根还没建（首次安装）⇒ 当作空；其它错误必须报出来，避免写操作覆盖旧 manifest。
+    const msg = String((e && e.message) || e);
+    if (/No such file|not found|os error 2/i.test(msg)) return { ok: true, m: {} };
+    return { ok: false, error: "读插件目录失败: " + msg };
   }
   if (!entries.some((e) => e.name === "manifest.json")) return { ok: true, m: {} };
   let raw;

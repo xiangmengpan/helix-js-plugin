@@ -1,4 +1,4 @@
-use super::dispatch::dap_callback;
+use super::dispatch::{dap_callback, resume_session};
 use super::views::{active_debug_handle, open_path_at_line};
 use crate::commands::Context;
 use crate::compositor::Compositor;
@@ -111,10 +111,15 @@ pub fn dap_step_in_targets(cx: &mut Context) {
                 |target: &dap::requests::StepInTarget, _| target.label.as_str().into(),
             )];
             let picker = Picker::new(columns, 0, targets.targets, (), move |cx, target, _| {
-                let debugger = debugger!(cx.editor);
+                let session = cx.editor.debug_adapters.active_id();
+                let Some(debugger) =
+                    session.and_then(|id| cx.editor.debug_adapters.get_client_mut(id))
+                else {
+                    return;
+                };
                 let request = debugger.step_in_with_target(thread_id, Some(target.id));
-                dap_callback(cx.jobs, request, |editor, _, _response: Value| {
-                    debugger!(editor).resume_application();
+                dap_callback(cx.jobs, request, move |editor, _, _response: Value| {
+                    resume_session(editor, session);
                 });
             })
             .with_title("step in targets");
@@ -171,10 +176,15 @@ pub fn dap_goto_targets(cx: &mut Context) {
                 },
             )];
             let picker = Picker::new(columns, 0, targets.targets, (), move |cx, target, _| {
-                let debugger = debugger!(cx.editor);
+                let session = cx.editor.debug_adapters.active_id();
+                let Some(debugger) =
+                    session.and_then(|id| cx.editor.debug_adapters.get_client_mut(id))
+                else {
+                    return;
+                };
                 let request = debugger.goto(thread_id, target.id);
-                dap_callback(cx.jobs, request, |editor, _, _response: Value| {
-                    debugger!(editor).resume_application();
+                dap_callback(cx.jobs, request, move |editor, _, _response: Value| {
+                    resume_session(editor, session);
                 });
             })
             .with_title("goto targets");

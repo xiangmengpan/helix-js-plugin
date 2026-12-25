@@ -325,11 +325,26 @@ fn apply_install_tool(
         err
     };
 
+    let shell_cmd = cmd == "sh"
+        || cmd == "bash"
+        || cmd.ends_with("/sh")
+        || cmd.ends_with("/bash")
+        || cmd.ends_with("\\sh.exe")
+        || cmd.ends_with("\\bash.exe");
+    let quote_shell = |value: &str| -> String {
+        if shell_cmd {
+            format!("'{}'", value.replace('\'', "'\\''"))
+        } else {
+            value.to_string()
+        }
+    };
+    let prefix_value = quote_shell(&dest.to_string_lossy());
+    let version_value = quote_shell(version);
     let expanded: Vec<String> = args
         .iter()
         .map(|a| {
-            a.replace("{prefix}", &dest.to_string_lossy())
-                .replace("{version}", version)
+            a.replace("{prefix}", &prefix_value)
+                .replace("{version}", &version_value)
         })
         .collect();
     let out = proc

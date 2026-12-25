@@ -128,7 +128,7 @@ function in_debug_workspace() {
     if (areas.length === 0) return preferred;
 
     const lines = text.split("\n");
-    const w = lines.reduce((m, l) => Math.max(m, l.length), 0) + 2; // 与 Info 的 width 同口径
+    const w = lines.reduce((m, l) => Math.max(m, display_width(l)), 0) + 2; // 与 Info 的 width 同口径
     const h = lines.length;
     let vw = 80;
     let vh = 24;
@@ -643,7 +643,7 @@ function in_debug_workspace() {
         });
         if (cfg.mode === "status") return emit_status(tag(pm.mode || ctx.title || "mode"), lines);
         if (cfg.mode === "line") {
-          last_bar_position = pick_position(cfg, "*");
+          last_bar_position = pick_position(cfg, key_bar(lines, 24));
           return emit_bar(tag(pm.mode || ctx.title || "mode"), lines);
         }
         if (cfg.mode === "hintline") {
@@ -679,7 +679,7 @@ function in_debug_workspace() {
     const all = scope_lines.length ? capped.concat(scope_lines) : capped;
     if (cfg.mode === "status") return emit_status(ctx.title || "keys", all);
     if (cfg.mode === "line") {
-      last_bar_position = pick_position(cfg, "*");
+      last_bar_position = pick_position(cfg, key_bar(all, 24));
       return emit_bar(tag(ctx.title || "keys"), all);
     }
     if (cfg.mode === "hintline") {

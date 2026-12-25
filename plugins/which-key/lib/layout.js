@@ -3,6 +3,14 @@
 
 /** 某个角上的提示框矩形(宽高按文本行数/最长行估算,与核心的 Info 尺寸同一口径)。 */
 function box_at(position, w, h, vw, vh) {
+  if (position === "center") {
+    return {
+      x: Math.max(0, Math.floor((vw - Math.min(w, vw)) / 2)),
+      y: Math.max(0, Math.floor((vh - Math.min(h, vh)) / 2)),
+      w: Math.min(w, vw),
+      h: Math.min(h, vh),
+    };
+  }
   const x = position.endsWith("right") ? Math.max(0, vw - w) : 0;
   const y = position.startsWith("bottom") ? Math.max(0, vh - h) : 0;
   return { x, y, w: Math.min(w, vw), h: Math.min(h, vh) };

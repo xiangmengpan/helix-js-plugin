@@ -526,13 +526,28 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     // 这是插件私有模块的入口：不依赖 plugin roots 是否已设置，也不受
     // `:plugin-load /abs/path/plugin.js` 这种加载方式影响。
     let relative_name = if name.starts_with("./") || name.starts_with("../") {
-        let base =
-            crate::state::current_load_path(crate::host::host_state(ctx)).ok_or_else(|| {
-                crate::js_err(format!(
-                    "helix.load('{name}'): relative path outside a loading script"
-                ))
-            })?;
-        Some(base.join(name).to_string_lossy().into_owned())
+        let st = crate::host::host_state(ctx);
+        let base = crate::state::current_load_path(st).ok_or_else(|| {
+            crate::js_err(format!(
+                "helix.load('{name}'): relative path outside a loading script"
+            ))
+        })?;
+        let candidate = base.join(name);
+        let base_real = base.canonicalize().unwrap_or_else(|_| base.clone());
+        let cand_real = candidate
+            .canonicalize()
+            .unwrap_or_else(|_| candidate.clone());
+        let root_real = crate::state::current_load_root(st).and_then(|r| r.canonicalize().ok());
+        let inside = cand_real.starts_with(&base_real)
+            || root_real
+                .as_ref()
+                .is_some_and(|root| cand_real.starts_with(root));
+        if !inside {
+            return Err(crate::js_err(format!(
+                "helix.load('{name}'): relative path escapes the plugin root"
+            )));
+        }
+        Some(candidate.to_string_lossy().into_owned())
     } else {
         None
     };

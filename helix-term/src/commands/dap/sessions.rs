@@ -2,13 +2,33 @@ use super::breakpoints;
 use super::dispatch::dap_callback;
 use crate::commands::Context;
 use crate::dap_config;
-use crate::job::Jobs;
+use crate::job::{Callback, Jobs};
 use helix_dap::registry::DebugAdapterId;
 use helix_dap::requests::{DisconnectArguments, TerminateArguments};
 use helix_dap::{self as dap};
 use helix_view::Editor;
 use serde_json::{to_value, Value};
 use std::path::PathBuf;
+
+fn finish_session_request(
+    jobs: &mut Jobs,
+    call: impl std::future::Future<Output = helix_dap::Result<serde_json::Value>> + Send + 'static,
+    id: Option<DebugAdapterId>,
+    what: &'static str,
+) {
+    let callback = Box::pin(async move {
+        let result = call.await;
+        let call: Callback =
+            Callback::EditorCompositor(Box::new(move |editor, _compositor, _js| {
+                if let Err(err) = result {
+                    editor.set_error(format!("{what} failed: {err}"));
+                }
+                teardown_session(editor, id);
+            }));
+        Ok(call)
+    });
+    jobs.callback(callback);
+}
 
 pub fn dap_terminate(cx: &mut Context) {
     cx.editor.set_status("Terminating debug session...");
@@ -17,7 +37,11 @@ pub fn dap_terminate(cx: &mut Context) {
     // 核心据此关掉"本次会话打开的文档"。早先漏了 ⇒ 按 `T` 之后面板/多余 buffer 一直留着。
     // 注意顺序：`debugger!` 会拿走 `&mut`，所有只读查询都要在它之前做完。
     let active = cx.editor.debug_adapters.active_id();
-    if let Some(public) = active.and_then(|id| cx.editor.debug_adapters.public_id(id)) {
+    let Some(active) = active else {
+        cx.editor.set_error("没有活动调试会话");
+        return;
+    };
+    if let Some(public) = cx.editor.debug_adapters.public_id(active) {
         cx.editor.emit_dap_event(
             "dap-terminated",
             serde_json::json!({ "id": public, "restart": serde_json::Value::Null }),
@@ -36,18 +60,9 @@ pub fn dap_terminate(cx: &mut Context) {
         });
 
         let request = debugger.terminate(terminate_arguments);
-        dap_callback(
-            cx.jobs,
-            request,
-            move |editor, _compositor, _response: ()| {
-                // **摘掉会话本身**（不能只 unset_active）：
-                // 早先只清 active ⇒ registry 里还留着这个 client，`helix.dap.sessions()` 照样返回它
-                // ⇒ 状态栏一直挂着 `#1 ⏸ t…`，插件也以为会话还在。
-                teardown_session(editor, active);
-            },
-        );
+        finish_session_request(cx.jobs, request, Some(active), "terminate");
     } else {
-        teardown_session(cx.editor, active);
+        teardown_session(cx.editor, Some(active));
     }
 }
 /// `D` / `:debug-detach`：断开调试器，但**不终止被调试进程**（attach 场景）。
@@ -87,17 +102,16 @@ pub fn dap_detach_impl(editor: &mut Editor, jobs: &mut Jobs) {
     crate::job::dispatch_blocking(|editor, compositor, js| {
         crate::commands::dap::layout::on_detach_debug_session(editor, compositor, js);
     });
-    dap_callback(jobs, request, move |editor, _compositor, _response: ()| {
-        teardown_session(editor, Some(active));
-    });
+    finish_session_request(jobs, request, Some(active), "detach");
 }
 /// 结束一条会话后的统一收尾（`T` 与 Terminated 两条路径一致）。
 pub(super) fn teardown_session(editor: &mut Editor, id: Option<DebugAdapterId>) {
     let public = id.and_then(|id| editor.debug_adapters.public_id(id));
     if let Some(id) = id {
         editor.debug_adapters.remove_client(id);
+    } else {
+        editor.debug_adapters.unset_active_client();
     }
-    editor.debug_adapters.unset_active_client();
     // 只清这个会话的回填；还有别的会话时它们的 ● 不该跟着变 ◯
     match public {
         Some(public) => {
