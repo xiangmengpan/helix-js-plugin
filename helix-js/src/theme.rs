@@ -152,26 +152,59 @@ pub(crate) fn js_set_theme(
     // 主题覆盖属主:卸载时按 scope 摘掉该插件设的覆盖
     let owner = crate::permissions::current_owner(crate::host::host_state(ctx))
         .or_else(|| crate::permissions::current_declared(crate::host::host_state(ctx)));
-    if let Some(owner) = owner {
-        let scopes: Vec<String> = overrides.keys().cloned().collect();
-        let st = crate::host::host_state(ctx);
-        crate::state::with_theme_owners(st, |m| {
-            for s in scopes {
-                m.insert(s, owner.clone());
-            }
-        });
-    }
     let st = crate::host::host_state(ctx);
     if overrides.is_empty() {
-        // 空对象 = 清空（历史兼容：`set_theme({})` 被当 reset 用）
-        with_theme_overrides(st, |o| o.clear());
-    } else {
-        // 合并：只改本次给出的 scope，其它插件的覆盖原地不动
-        with_theme_overrides(st, |o| {
-            for (scope, style) in overrides {
-                o.insert(scope, style);
+        // 空对象 = 清空该插件自己的覆盖（历史兼容：`set_theme({})` 被当 reset 用）
+        match &owner {
+            Some(owner) => {
+                let scopes: Vec<String> = crate::state::with_theme_owners(st, |owners| {
+                    owners
+                        .iter()
+                        .filter(|(_, existing)| *existing == owner)
+                        .map(|(scope, _)| scope.clone())
+                        .collect()
+                });
+                crate::state::with_theme_overrides(st, |o| {
+                    for scope in &scopes {
+                        o.remove(scope);
+                    }
+                });
+                crate::state::with_theme_owners(st, |owners| {
+                    for scope in &scopes {
+                        owners.remove(scope);
+                    }
+                });
             }
-        });
+            None => {
+                crate::state::with_theme_overrides(st, |o| o.clear());
+                crate::state::with_theme_owners(st, |owners| owners.clear());
+            }
+        }
+    } else {
+        // 合并：只改本次给出的 scope，且不覆盖其他插件拥有的 scope
+        if let Some(owner) = &owner {
+            crate::state::with_theme_owners(st, |owners| {
+                for scope in overrides.keys() {
+                    if owners.get(scope).is_none_or(|existing| existing == owner) {
+                        owners.insert(scope.clone(), owner.clone());
+                    }
+                }
+            });
+            let owners_snapshot = crate::state::with_theme_owners(st, |owners| owners.clone());
+            with_theme_overrides(st, |o| {
+                for (scope, style) in overrides {
+                    if owners_snapshot.get(&scope) == Some(owner) {
+                        o.insert(scope, style);
+                    }
+                }
+            });
+        } else {
+            with_theme_overrides(st, |o| {
+                for (scope, style) in overrides {
+                    o.insert(scope, style);
+                }
+            });
+        }
     }
     mark_theme_dirty(st);
     Ok(JsValue::undefined())
@@ -184,7 +217,33 @@ pub(crate) fn js_reset_theme(
     ctx: &mut Context,
 ) -> boa_engine::JsResult<JsValue> {
     let st = crate::host::host_state(ctx);
-    crate::state::with_theme_overrides(st, |o| o.clear());
+    let owner =
+        crate::permissions::current_owner(st).or_else(|| crate::permissions::current_declared(st));
+    match owner {
+        Some(owner) => {
+            let scopes: Vec<String> = crate::state::with_theme_owners(st, |owners| {
+                owners
+                    .iter()
+                    .filter(|(_, existing)| *existing == &owner)
+                    .map(|(scope, _)| scope.clone())
+                    .collect()
+            });
+            crate::state::with_theme_overrides(st, |o| {
+                for scope in &scopes {
+                    o.remove(scope);
+                }
+            });
+            crate::state::with_theme_owners(st, |owners| {
+                for scope in &scopes {
+                    owners.remove(scope);
+                }
+            });
+        }
+        None => {
+            crate::state::with_theme_overrides(st, |o| o.clear());
+            crate::state::with_theme_owners(st, |owners| owners.clear());
+        }
+    }
     mark_theme_dirty(st);
     Ok(JsValue::undefined())
 }
@@ -192,6 +251,7 @@ pub(crate) fn js_reset_theme(
 /// 显式会话版本：清除主题覆盖并置脏。
 pub fn reset_theme_in(st: &HostState) {
     with_theme_overrides(st, |o| o.clear());
+    crate::state::with_theme_owners(st, |owners| owners.clear());
     mark_theme_dirty(st);
 }
 

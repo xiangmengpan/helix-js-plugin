@@ -2023,7 +2023,7 @@ fn unload_plugin_removes_its_theme_scopes() {
 /// 注：`reset_theme()` / `theme_overrides()` 走的是**当前宿主**（`_current` 访问器），
 /// 所以这条测试用默认宿主 + `TEST_LOCK` 串行（私有宿主看不到它的效果）。
 #[test]
-fn reset_theme_clears_overrides_but_keeps_owner_table() {
+fn reset_theme_clears_overrides_and_owner_table() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     init();
     let st = crate::host::state_handle_or_init();
@@ -2044,12 +2044,67 @@ fn reset_theme_clears_overrides_but_keeps_owner_table() {
         !crate::state::with_theme_overrides(&st, |o| o.contains_key("themed2.a")),
         "reset_theme 应清空覆盖"
     );
-    // 属主条目还在：这是**有界**残留（键 = scope 名），换主题次数不影响它
     assert!(
-        crate::state::with_theme_owners(&st, |m| m.contains_key("themed2.a")),
-        "属主表按 scope 名收敛，不随主题切换增长（已知且可接受）"
+        !crate::state::with_theme_owners(&st, |m| m.contains_key("themed2.a")),
+        "reset_theme 也要清空属主表"
     );
     let _ = crate::unload_plugin(&st, "themed2");
+}
+
+#[test]
+fn theme_overrides_are_owner_isolated_and_reset_scoped() {
+    let mut host = crate::host::JsHost::new();
+    host.load_script_named(
+        "alpha.js",
+        r##"
+        helix.plugin("alpha", { permissions: {} });
+        helix.set_theme({ "shared.scope": "red", "alpha.only": "red" });
+        "##,
+    )
+    .expect("alpha loads");
+    host.load_script_named(
+        "beta.js",
+        r##"
+        helix.plugin("beta", { permissions: {} });
+        helix.set_theme({ "shared.scope": "blue", "beta.only": "green" });
+        helix.register_command("beta-reset", () => { helix.reset_theme(); });
+        "##,
+    )
+    .expect("beta loads");
+    let st = host.state();
+    assert_eq!(
+        crate::state::with_theme_overrides(st, |o| o
+            .get("shared.scope")
+            .and_then(|style| style.fg.clone())),
+        Some("red".to_string()),
+        "beta must not overwrite alpha's scope"
+    );
+    assert!(
+        crate::state::with_theme_overrides(st, |o| o.contains_key("beta.only")),
+        "beta may set its own scope"
+    );
+
+    let ctx = CommandContext {
+        path: None,
+        text: String::new(),
+        cursor: (0, 0),
+        selection: ((0, 0), (0, 0)),
+        docs: vec![],
+    };
+    run_command(st, "beta-reset", &ctx).expect("beta reset command");
+    assert!(
+        crate::state::with_theme_overrides(st, |o| o.contains_key("alpha.only")),
+        "beta reset must keep alpha's scopes"
+    );
+    assert!(
+        !crate::state::with_theme_overrides(st, |o| o.contains_key("beta.only")),
+        "beta reset clears beta's scopes"
+    );
+    assert_eq!(
+        crate::state::with_theme_owners(st, |m| m.get("shared.scope").cloned()),
+        Some("alpha".to_string()),
+        "shared scope must remain owned by alpha"
+    );
 }
 
 /// `set_theme` 是**合并**语义：两个插件各注册自己的 scope，互相不能抹掉对方。
