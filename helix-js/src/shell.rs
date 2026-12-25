@@ -177,6 +177,34 @@ fn set_nonblocking(fd: std::os::fd::RawFd) {
 
 /// 启动 worker 线程：sh -c 跑子进程，读线程逐块发 Chunk（或聚合进 stdout）；
 /// 主线程轮询控制通道（写 stdin / kill）与读线程完成信号，全部读完才收尾发 Exit。
+/// Flush queued stdin bytes to a nonblocking pipe without blocking the worker loop.
+#[cfg(unix)]
+fn flush_stdin(stdin: &mut Option<std::process::ChildStdin>, pending: &mut Vec<u8>) {
+    use std::io::Write;
+    loop {
+        if pending.is_empty() {
+            break;
+        }
+        let Some(s) = stdin.as_mut() else {
+            pending.clear();
+            break;
+        };
+        match s.write(pending) {
+            Ok(0) => break,
+            Ok(n) => {
+                pending.drain(..n);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                *stdin = None;
+                pending.clear();
+                break;
+            }
+        }
+    }
+}
+
 /// Kill the worker's whole process group on Unix so grandchildren do not
 /// keep stdio open or stay alive after a pipe-mode kill.
 fn kill_child_group(child: &mut std::process::Child) {
@@ -200,7 +228,6 @@ fn spawn_worker(
     stdin_rx: std::sync::mpsc::Receiver<TermCtrl>,
 ) {
     std::thread::spawn(move || {
-        use std::io::Write;
         use std::process::Stdio;
         crate::state::js_dbg(format_args!("worker start id={id}"));
         // 两种形态的构造只有一处：`platform::Cmd::to_command`（过 shell / argv 不经 shell）
@@ -233,6 +260,12 @@ fn spawn_worker(
         let mut out = child.stdout.take().map(Pipe::new);
         let mut err = child.stderr.take().map(Pipe::new);
         let mut stdin = child.stdin.take();
+        if let Some(s) = stdin.as_ref() {
+            use std::os::fd::AsRawFd;
+            set_nonblocking(s.as_raw_fd());
+        }
+        let mut pending_stdin: Vec<u8> = Vec::new();
+        const MAX_PENDING_STDIN: usize = 4 * 1024 * 1024;
         // 聚合缓冲存原始字节，EOF 后统一 lossy 解码：跨块多字节字符不损坏
         let mut output: Vec<u8> = Vec::new();
 
@@ -244,9 +277,12 @@ fn spawn_worker(
             while let Ok(msg) = stdin_rx.try_recv() {
                 match msg {
                     TermCtrl::Write(text) => {
-                        if let Some(s) = stdin.as_mut() {
-                            let _ = s.write_all(text.as_bytes());
-                            let _ = s.flush();
+                        if stdin.is_some() {
+                            let bytes = text.as_bytes();
+                            if pending_stdin.len() + bytes.len() <= MAX_PENDING_STDIN {
+                                pending_stdin.extend_from_slice(bytes);
+                            }
+                            flush_stdin(&mut stdin, &mut pending_stdin);
                         }
                     }
                     TermCtrl::Kill => {
@@ -255,8 +291,8 @@ fn spawn_worker(
                 }
             }
 
-            let mut fds: Vec<libc::pollfd> = Vec::with_capacity(2);
-            let mut slots: Vec<u8> = Vec::with_capacity(2); // 0 = stdout, 1 = stderr
+            let mut fds: Vec<libc::pollfd> = Vec::with_capacity(3);
+            let mut slots: Vec<u8> = Vec::with_capacity(3); // 0 = stdout, 1 = stderr, 2 = stdin
             if let Some(p) = out.as_ref().filter(|p| p.is_open()) {
                 fds.push(libc::pollfd {
                     fd: p.fd,
@@ -273,8 +309,19 @@ fn spawn_worker(
                 });
                 slots.push(1);
             }
+            if !pending_stdin.is_empty() {
+                if let Some(s) = stdin.as_ref() {
+                    use std::os::fd::AsRawFd;
+                    fds.push(libc::pollfd {
+                        fd: s.as_raw_fd(),
+                        events: libc::POLLOUT,
+                        revents: 0,
+                    });
+                    slots.push(2);
+                }
+            }
             if fds.is_empty() {
-                break; // 两条流都 EOF
+                break; // 两条输出流都 EOF 且没有待写 stdin
             }
 
             let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 5) };
@@ -285,8 +332,12 @@ fn spawn_worker(
                 if pfd.revents == 0 {
                     continue;
                 }
-                let ready = pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0;
-                if !ready {
+                let mask = if slots[i] == 2 {
+                    libc::POLLOUT | libc::POLLHUP | libc::POLLERR
+                } else {
+                    libc::POLLIN | libc::POLLHUP | libc::POLLERR
+                };
+                if pfd.revents & mask == 0 {
                     continue;
                 }
                 match slots[i] {
@@ -295,14 +346,16 @@ fn spawn_worker(
                             p.drain(aggregate, &mut output, id, &tx);
                         }
                     }
-                    _ => {
+                    1 => {
                         if let Some(p) = err.as_mut() {
                             p.drain(aggregate, &mut output, id, &tx);
                         }
                     }
+                    _ => flush_stdin(&mut stdin, &mut pending_stdin),
                 }
             }
         }
+        flush_stdin(&mut stdin, &mut pending_stdin);
         drop(stdin); // 关 stdin → 仍等输入的子进程读到 EOF 后退出
                      // Keep servicing the control channel while waiting so Kill still works
                      // after the child closed its output streams.
