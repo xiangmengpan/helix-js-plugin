@@ -3954,7 +3954,7 @@ helix.plugin("my-plugin", {
 | `fs_write` | `helix.write_file` / `helix.write_file_async` / `helix.write_plugin_file` / **`helix.copy_plugin_file`** / **`helix.remove_plugin_file`** | 写缓存/状态文件、插件自更新、安装带二进制资源的插件 |
 | `editor` | `helix.command.run`(native) / `helix.cmd` / `helix.key` / `helix.command.advise` / `unadvise` / `override_native` / `helix.set_option` / `helix.lsp.register_server` / `unregister_server` | 调核心命令、给命令加前后逻辑、在指定条件下拦截命令、运行时改 `editor.*`、注册运行时 LSP server |
 
-`helix.write_plugin_file` 是**限域**写作(只能写自己插件目录下的相对路径),但仍属 `fs_write`。
+`helix.write_plugin_file` 是**限域**写作(只能写用户插件根内的相对路径，可覆盖同根其它插件文件，需按路径自行限定),但仍属 `fs_write`。
 `helix.copy_plugin_file(src, rel)` 是同一限域下的**字节级**复制（需要 `fs_read` + `fs_write`），
 用于图标/图片等非 UTF-8 资源；文本写入仍优先用 `write_plugin_file`。
 打开 buffer、读 `doc.text`、`helix.by_path` 读**已打开**的文档都**不需要**声明(不是文件系统访问)。

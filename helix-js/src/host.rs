@@ -706,6 +706,19 @@ thread_local! {
         const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
+impl Drop for JsHost {
+    fn drop(&mut self) {
+        // HostState holds the Boa engine while the engine's context data holds
+        // an Rc back to HostState. Break that cycle when this is the last
+        // external owner so dropping a worker releases its whole realm.
+        if Rc::strong_count(&self.state) <= 2 {
+            if let Ok(mut engine) = self.state.engine.try_borrow_mut() {
+                let _ = std::mem::take(&mut *engine);
+            }
+        }
+    }
+}
+
 impl Default for JsHost {
     fn default() -> Self {
         Self::new()

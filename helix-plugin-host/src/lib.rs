@@ -500,6 +500,22 @@ impl PluginWorker {
                 helix_js::UiRequest::ReloadPlugins => {
                     actions.push(json!({ "kind": "reload_plugins" }))
                 }
+                helix_js::UiRequest::BufferText(req) => {
+                    // Process workers have no host-side editor round trip for
+                    // buffer text yet; fail the Promise fast instead of hanging
+                    // the worker's settle loop for the full budget.
+                    let _ = helix_js::resolve_async_event(
+                        self.host.state(),
+                        req.promise,
+                        helix_js::AsyncEvent::BufferText(
+                            req.promise,
+                            Err(
+                                "helix.buffer.text is not available in the process runtime yet"
+                                    .to_string(),
+                            ),
+                        ),
+                    );
+                }
                 _ => {}
             }
         }

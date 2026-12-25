@@ -768,6 +768,19 @@ function in_debug_workspace() {
     );
     const widest = lines.reduce((m, l) => Math.max(m, cell(l)), 20);
     const geo = scope_box(lines.length, widest, vw, vh, cell(title));
+    const visibleLines = geo.need_scroll
+      ? (() => {
+          const head = Math.max(0, geo.body_h - 1);
+          const rest = Math.max(0, lines.length - head);
+          return lines.slice(0, head).concat([
+            tr(
+              cfg,
+              "… 还有 " + rest + " 条（:keys 查看全部）",
+              "… " + rest + " more (see :keys)",
+            ),
+          ]);
+        })()
+      : lines;
     PLUGIN.openPopup({
       width: geo.width,
       height: geo.height,
@@ -775,7 +788,7 @@ function in_debug_workspace() {
       render: () =>
         PLUGIN.ui.box(
           [
-            ...lines.map((l) => PLUGIN.el("text", scope_line_spans(l))),
+            ...visibleLines.map((l) => PLUGIN.el("text", scope_line_spans(l))),
             PLUGIN.el(
               "text",
               tr(
