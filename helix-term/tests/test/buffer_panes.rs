@@ -526,6 +526,60 @@ async fn pane_close_reclaims_unmodified_orphan() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn js_pane_close_refuses_dirty_orphan_and_reclaims_unmodified() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = write_files(&dir, &["a.txt", "b.txt"])?;
+    let mut app = AppBuilder::new().with_file(&paths[0], None).build()?;
+    pump(&mut app, &format!(":vsplit {}<ret>", paths[1].display())).await?;
+    assert_eq!(leaf_ids(&mut app).len(), 2);
+
+    let plugin = dir.path().join("pane_close.js");
+    std::fs::write(
+        &plugin,
+        r#"
+        helix.register_command("pane-close-js", () => {
+            const leaf = helix.pane.list().find((p) => p.kind === "BufferLeaf");
+            if (leaf) helix.pane.close(leaf.id);
+        });
+        "#,
+    )?;
+    pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
+
+    // JS `pane.close` is non-force: dirty orphan refuses and keeps the pane open.
+    pump(&mut app, "iXXX<esc>").await?;
+    pump(&mut app, ":pane-close-js<ret>").await?;
+    assert_eq!(
+        leaf_ids(&mut app).len(),
+        2,
+        "JS pane.close must refuse dirty orphan"
+    );
+    assert!(
+        status_text(&app).contains("unsaved"),
+        "JS close should report unsaved buffers: {}",
+        status_text(&app)
+    );
+    assert_eq!(app.session.editor.documents.len(), 2);
+    assert_eq!(active_doc_name(&app), "b.txt");
+
+    // :pane-close! is the explicit force exit; then a fresh unmodified pane closes via JS.
+    pump(&mut app, ":pane-close!<ret>").await?;
+    assert_eq!(leaf_ids(&mut app), vec![0]);
+    pump(&mut app, &format!(":vsplit {}<ret>", paths[1].display())).await?;
+    assert_eq!(leaf_ids(&mut app).len(), 2);
+    assert_eq!(app.session.editor.documents.len(), 2);
+    pump(&mut app, ":pane-close-js<ret>").await?;
+    assert_eq!(leaf_ids(&mut app), vec![0]);
+    assert_eq!(
+        app.session.editor.documents.len(),
+        1,
+        "unmodified orphan closed through JS path"
+    );
+    let left = leaf_view(&mut app, 0);
+    assert_eq!(view_names(&app, left), ["a.txt"]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bufferline_renders_each_pane_list_and_active() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let paths = write_files(&dir, &["a.txt", "b.txt"])?;
