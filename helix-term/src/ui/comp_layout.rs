@@ -1005,7 +1005,19 @@ fn measure_col(children: &[UiNode], gap: u16, viewport: (u16, u16)) -> (u16, u16
 }
 
 fn place(node: &UiNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Vec<(String, Rect)>) {
-    let (w, h) = measure(node, viewport);
+    place_with(node, origin, viewport, out, None);
+}
+
+fn place_with(
+    node: &UiNode,
+    origin: (u16, u16),
+    viewport: (u16, u16),
+    out: &mut Vec<(String, Rect)>,
+    forced: Option<(Option<u16>, Option<u16>)>,
+) {
+    let (measured_w, measured_h) = measure(node, viewport);
+    let w = forced.and_then(|f| f.0).unwrap_or(measured_w);
+    let h = forced.and_then(|f| f.1).unwrap_or(measured_h);
     if w == 0 || h == 0 {
         return;
     }
@@ -1022,15 +1034,25 @@ fn place(node: &UiNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Vec<
     }
     match &node.kind {
         UiNodeKind::Row { gap } => {
+            let widths = flex_allocs(node, viewport.0, viewport.1, *gap, true);
             let mut x = origin.0;
-            for child in &node.children {
-                let (cw, _) = measure(child, (viewport.0.saturating_sub(x - origin.0), viewport.1));
-                place(
-                    child,
-                    (x, origin.1),
-                    (viewport.0.saturating_sub(x - origin.0).max(cw), viewport.1),
-                    out,
-                );
+            for (child, cw) in node.children.iter().zip(widths) {
+                if flex_of(child).is_some() {
+                    place_with(
+                        child,
+                        (x, origin.1),
+                        (cw, viewport.1),
+                        out,
+                        Some((Some(cw), None)),
+                    );
+                } else {
+                    place(
+                        child,
+                        (x, origin.1),
+                        (viewport.0.saturating_sub(x - origin.0).max(cw), viewport.1),
+                        out,
+                    );
+                }
                 x = x.saturating_add(cw).saturating_add(*gap);
                 if x >= origin.0.saturating_add(viewport.0) {
                     break;
@@ -1038,15 +1060,25 @@ fn place(node: &UiNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Vec<
             }
         }
         UiNodeKind::Col { gap } => {
+            let heights = flex_allocs(node, viewport.1, viewport.0, *gap, false);
             let mut y = origin.1;
-            for child in &node.children {
-                let (_, ch) = measure(child, (viewport.0, viewport.1.saturating_sub(y - origin.1)));
-                place(
-                    child,
-                    (origin.0, y),
-                    (viewport.0, viewport.1.saturating_sub(y - origin.1).max(ch)),
-                    out,
-                );
+            for (child, ch) in node.children.iter().zip(heights) {
+                if flex_of(child).is_some() {
+                    place_with(
+                        child,
+                        (origin.0, y),
+                        (viewport.0, ch),
+                        out,
+                        Some((None, Some(ch))),
+                    );
+                } else {
+                    place(
+                        child,
+                        (origin.0, y),
+                        (viewport.0, viewport.1.saturating_sub(y - origin.1).max(ch)),
+                        out,
+                    );
+                }
                 y = y.saturating_add(ch).saturating_add(*gap);
                 if y >= origin.1.saturating_add(viewport.1) {
                     break;
@@ -1132,6 +1164,48 @@ fn place(node: &UiNode, origin: (u16, u16), viewport: (u16, u16), out: &mut Vec<
         }
         _ => {}
     }
+}
+
+/// Per-child extents matching the rendering flex layout for hit-map placement.
+fn flex_allocs(node: &UiNode, available: u16, cross: u16, gap: u16, horizontal: bool) -> Vec<u16> {
+    let children = &node.children;
+    let total_flex: u32 = children.iter().filter_map(flex_of).map(|f| f as u32).sum();
+    let measure_one = |child: &UiNode| -> u16 {
+        if horizontal {
+            measure(child, (available, cross)).0
+        } else {
+            measure(child, (cross, available)).1
+        }
+    };
+    if total_flex == 0 {
+        return children.iter().map(measure_one).collect();
+    }
+    let mut extents = vec![0usize; children.len()];
+    let mut fixed = 0usize;
+    for (i, child) in children.iter().enumerate() {
+        if flex_of(child).is_none() {
+            let m = measure_one(child);
+            extents[i] = m as usize;
+            fixed += m as usize;
+        }
+    }
+    let gaps = children.len().saturating_sub(1) * gap as usize;
+    let remaining = (available as usize)
+        .saturating_sub(fixed)
+        .saturating_sub(gaps);
+    let mut acc = 0u32;
+    for (i, child) in children.iter().enumerate() {
+        if let Some(f) = flex_of(child) {
+            let lo = (acc as usize * remaining) / total_flex as usize;
+            acc += f as u32;
+            let hi = (acc as usize * remaining) / total_flex as usize;
+            extents[i] = hi - lo;
+        }
+    }
+    extents
+        .into_iter()
+        .map(|v| v.min(u16::MAX as usize) as u16)
+        .collect()
 }
 
 fn clip_new_rects(out: &mut Vec<(String, Rect)>, start: usize, clip: Rect) {
@@ -1828,6 +1902,42 @@ mod tests {
             "1:2 比例: b 距 a {}(期望 ~33)",
             b - a
         );
+    }
+
+    #[test]
+    fn hit_map_matches_row_flex_allocation() {
+        let node = t_row(
+            vec![
+                t_text(
+                    vec![TextSpan {
+                        text: "a".into(),
+                        style: None,
+                    }],
+                    None,
+                    Some("a".into()),
+                    Some(1),
+                    false,
+                ),
+                t_text(
+                    vec![TextSpan {
+                        text: "b".into(),
+                        style: None,
+                    }],
+                    None,
+                    Some("b".into()),
+                    Some(1),
+                    false,
+                ),
+            ],
+            1,
+            None,
+        );
+        let map = hit_map(&node, (100, 10));
+        let a = map.iter().find(|(k, _)| k == "a").unwrap().1;
+        let b = map.iter().find(|(k, _)| k == "b").unwrap().1;
+        assert_eq!(a.x, 0);
+        assert_eq!(b.x, 50, "second flex child starts after first + gap");
+        assert_eq!(a.width + b.width, 99);
     }
 
     #[test]

@@ -1679,6 +1679,9 @@ impl Component for PluginTerminal {
             "scroll_offset": scroll_offset,
         })
         .to_string();
+        if self.host_state.is_none() {
+            self.host_state = cx.session_state();
+        }
         let host_state = self.host_state.clone().or_else(|| cx.session_state());
         // 显式取态(没有宿主就没人读这个快照)
         if let Some(st) = host_state.as_deref() {
