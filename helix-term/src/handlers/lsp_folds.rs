@@ -32,7 +32,7 @@ pub fn request_lsp_folds(editor: &mut Editor, doc_id: DocumentId) {
         return;
     };
 
-    let cancel = doc.pull_diagnostic_controller.restart();
+    let cancel = doc.lsp_fold_controller.restart();
     let identifier = doc.identifier();
 
     let futures: FuturesUnordered<_> = {

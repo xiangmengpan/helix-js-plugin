@@ -101,13 +101,20 @@ pub fn fallback_run_in_terminal(
             .args(&args)
             .spawn()
         {
-            Ok(process) => (
-                Ok(json!(dap::requests::RunInTerminalResponse {
-                    process_id: Some(process.id()),
-                    shell_process_id: None,
-                })),
-                None,
-            ),
+            Ok(mut process) => {
+                let pid = process.id();
+                // Reap the external terminal when it exits instead of leaving a zombie.
+                std::thread::spawn(move || {
+                    let _ = process.wait();
+                });
+                (
+                    Ok(json!(dap::requests::RunInTerminalResponse {
+                        process_id: Some(pid),
+                        shell_process_id: None,
+                    })),
+                    None,
+                )
+            }
             Err(err) => {
                 let msg = format!("Error starting external terminal: {err}");
                 (Err(dap::Error::Other(anyhow!(msg.clone()))), Some(msg))

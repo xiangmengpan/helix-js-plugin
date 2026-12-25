@@ -1508,6 +1508,37 @@ pub(crate) fn remove_plugin_file_in_st(st: &HostState, rel: &str) -> Result<bool
 // (见 `resolve_in` 的 `rev()`),装到内置层既无意义也可能没权限。
 // 父目录**按需创建**:实测 `helix-js` 原本没有任何建目录 API,连单文件安装都做不了。
 
+/// Verify the destination (and each existing ancestor) resolves inside `root`,
+/// rejecting symlinked destinations before writing/copying.
+fn ensure_contained_destination(root: &Path, p: &Path) -> Result<(), String> {
+    let real_root = root.canonicalize().map_err(|e| e.to_string())?;
+    let mut ancestor = p.parent();
+    while let Some(a) = ancestor {
+        if a.exists() {
+            break;
+        }
+        ancestor = a.parent();
+    }
+    if let Some(a) = ancestor {
+        let real_a = a.canonicalize().map_err(|e| e.to_string())?;
+        if !real_a.starts_with(&real_root) {
+            return Err("目标路径解析后落在插件根之外".to_string());
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(p) {
+        if meta.file_type().is_symlink() {
+            return Err("目标路径是符号链接".to_string());
+        }
+        if meta.file_type().is_file() {
+            let real_p = p.canonicalize().map_err(|e| e.to_string())?;
+            if !real_p.starts_with(&real_root) {
+                return Err("目标路径解析后落在插件根之外".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 纯函数版(吃 roots)便于单测:校验 + 写入 + 按需建父目录。返回写入的绝对路径。
 pub(crate) fn write_plugin_file_in(
     roots: &[PathBuf],
@@ -1519,8 +1550,14 @@ pub(crate) fn write_plugin_file_in(
         .last()
         .ok_or_else(|| "helix.write_plugin_file: 没有可写的插件根(未推入?)".to_string())?;
     let p = root.join(rel);
+    ensure_contained_destination(root, &p)?;
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let real_root = root.canonicalize().map_err(|e| e.to_string())?;
+        let real_parent = parent.canonicalize().map_err(|e| e.to_string())?;
+        if !real_parent.starts_with(&real_root) {
+            return Err("目标父目录解析后落在插件根之外".to_string());
+        }
     }
     std::fs::write(&p, text).map_err(|e| e.to_string())?;
     Ok(p)
@@ -1550,8 +1587,14 @@ pub(crate) fn copy_plugin_file_in(
         .last()
         .ok_or_else(|| "helix.copy_plugin_file: 没有可写的插件根(未推入?)".to_string())?;
     let p = root.join(rel);
+    ensure_contained_destination(root, &p)?;
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let real_root = root.canonicalize().map_err(|e| e.to_string())?;
+        let real_parent = parent.canonicalize().map_err(|e| e.to_string())?;
+        if !real_parent.starts_with(&real_root) {
+            return Err("目标父目录解析后落在插件根之外".to_string());
+        }
     }
     std::fs::copy(src, &p).map_err(|e| format!("copy_plugin_file({src:?} → {rel:?}): {e}"))?;
     Ok(p)

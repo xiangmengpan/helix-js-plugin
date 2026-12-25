@@ -196,7 +196,12 @@ impl Transport {
                 self.id, res.message, res.body, res.request_seq, res.command
             );
 
-            Err(Error::Other(anyhow::format_err!("{:?}", res.body)))
+            let body = format!("{:?}", res.body);
+            let message = match res.message.filter(|m| !m.is_empty()) {
+                Some(message) => format!("{message} ({body})"),
+                None => body,
+            };
+            Err(Error::Other(anyhow::format_err!("{message}")))
         }
     }
 

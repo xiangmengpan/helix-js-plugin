@@ -20,7 +20,9 @@ if (typeof definePlugin === "function") {
         doc: "插件管理面板（加载/卸载/重载）",
         run: () => {
           const a = PLUGIN.commandArgs();
-          runOp(a[0] || "status", a[1]);
+          const op = a[0] || "status";
+          const arg = op === "install" ? a.slice(1).join(" ").trim() : a[1];
+          runOp(op, arg);
         },
       },
     },
@@ -56,6 +58,9 @@ function safeName(name) {
     name.length > 0 &&
     name !== "." &&
     name !== ".." &&
+    name !== "__proto__" &&
+    name !== "prototype" &&
+    name !== "constructor" &&
     !/[\/\\\0]/.test(name)
   );
 }
@@ -482,7 +487,8 @@ function runOp(sub, arg) {
         const t = gitTargets[i];
         const dir = PLUGIN.path.join(pluginRoot, t);
         const next = () => {
-          PLUGIN.defer(() => step(i + 1), 0);
+          const id = PLUGIN.defer ? PLUGIN.defer(() => step(i + 1), 0) : null;
+          if (id == null) step(i + 1);
         };
         PLUGIN.process.spawn({
           cmd: ["git", "-C", dir, "pull", "--ff-only", "--quiet"],

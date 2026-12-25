@@ -127,7 +127,19 @@ pub(crate) fn apply(conf: &mut Configuration, atts: &[Attachment]) -> Report {
                     continue;
                 }
                 let (command, args) = match att.dap_cmd.as_deref() {
-                    Some([first, rest @ ..]) if !first.is_empty() => (first.clone(), rest.to_vec()),
+                    Some([first, rest @ ..]) if !first.is_empty() => {
+                        // Managed installs live outside the editor PATH; resolve a
+                        // bare dap-cmd name to the managed/local binary path.
+                        let resolved = if att.command.file_stem().and_then(|s| s.to_str())
+                            == Some(first.as_str())
+                            || att.command.to_string_lossy() == *first
+                        {
+                            att.command.to_string_lossy().into_owned()
+                        } else {
+                            first.clone()
+                        };
+                        (resolved, rest.to_vec())
+                    }
                     _ => (att.command.to_string_lossy().into_owned(), Vec::new()),
                 };
                 lang.debugger = Some(DebugAdapterConfig {

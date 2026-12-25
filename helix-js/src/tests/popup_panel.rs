@@ -994,6 +994,47 @@ fn component_nodes() {
     close_popup(id).unwrap();
 }
 
+/// Deeply nested UI node trees are rejected before recursion can overflow the stack.
+#[test]
+fn ui_node_depth_is_bounded() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    load_script(
+        r#"
+        __helix_open_surface("popup", {
+            render: () => {
+                let n = helix.el("text", "x");
+                for (let i = 0; i < 200; i++) n = helix.el("col", [n]);
+                return n;
+            },
+        });
+        "#,
+    )
+    .unwrap();
+    let id = match take_ui_requests()[0] {
+        UiRequest::OpenPopup(OpenPopupReq { id, .. }) => id,
+        _ => unreachable!("expected OpenPopup"),
+    };
+    let result =
+        crate::host::with_state_or_init(|st| refresh_surface_frame_in(st, id, 40, 10, None));
+    assert!(result.is_err(), "deep tree must be rejected");
+    close_popup(id).unwrap();
+}
+
+/// Oversized picker column arrays are rejected instead of allocating unbounded memory.
+#[test]
+fn picker_columns_length_is_bounded() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    init();
+    assert!(
+        load_script(
+            r#"helix.picker.define("cols-big", { columns: { length: 1099511627776 }, items: () => [] });"#
+        )
+        .is_err(),
+        "huge columns length must be rejected"
+    );
+}
+
 /// 布局增强任务 1 验证：el/parse_node 透传 flex/wrap/offset 新 opts（含缺省与类型错误）
 #[test]
 fn el_new_opts_parse() {

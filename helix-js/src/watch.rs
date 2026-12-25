@@ -91,9 +91,10 @@ pub(crate) fn drain_watch_events_in(st: &HostState) -> Vec<WatchEvent> {
 /// 显式会话版本：把待处理 watcher 事件投递到对应 id 的 JS 回调。
 pub fn resolve_watch_events_in(st: &HostState) -> Result<()> {
     let events = drain_watch_events_in(st);
+    let mut first_error = None;
     for event in events {
         let WatchEvent::Changed(id, changes) = event;
-        crate::host::with_engine_in(st, |engine| -> Result<()> {
+        let outcome = crate::host::with_engine_in(st, |engine| -> Result<()> {
             let cb = with_watch_callbacks_in(st, |m| m.get(&id).cloned());
             let Some(cb) = cb else { return Ok(()) };
             let func = cb
@@ -124,9 +125,17 @@ pub fn resolve_watch_events_in(st: &HostState) -> Result<()> {
             )
             .map_err(|e| anyhow!("watch {id} callback failed: {e}"))?;
             Ok(())
-        })?;
+        });
+        if let Err(err) = outcome {
+            if first_error.is_none() {
+                first_error = Some(err);
+            }
+        }
     }
-    Ok(())
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// 把全部待处理 watcher 事件投递到对应 id 的 JS 回调。

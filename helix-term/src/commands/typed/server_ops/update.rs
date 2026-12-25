@@ -2,7 +2,11 @@
 
 use super::*;
 
-pub(super) fn run(editor: &mut Editor, arg: Option<&str>) -> anyhow::Result<()> {
+pub(super) fn run(
+    editor: &mut Editor,
+    arg: Option<&str>,
+    version: Option<&str>,
+) -> anyhow::Result<()> {
     let service = service(editor)?;
     let snapshot = service.snapshot();
     let effective = service.effective();
@@ -47,8 +51,10 @@ pub(super) fn run(editor: &mut Editor, arg: Option<&str>) -> anyhow::Result<()> 
     };
     let mut plans = Vec::new();
     let mut pre_failed: Vec<String> = Vec::new();
+    let single_target = targets.len() == 1;
     for name in targets {
-        match service.plan_update(&name, None, opts) {
+        let version = if single_target { version } else { None };
+        match service.plan_update(&name, version, opts) {
             Ok(plan) => plans.push(plan),
             Err(e) => pre_failed.push(format!("{name}: {e:#}")),
         }

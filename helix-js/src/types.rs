@@ -1545,6 +1545,8 @@ pub struct ProtocolLoadRequest {
     pub script: String,
     pub runtime: helix_protocol::RuntimeKind,
     pub permissions: PluginPermissions,
+    /// True when the manifest came from a built-in runtime root.
+    pub builtin: bool,
     pub keymaps: Vec<KeymapContribution>,
     /// serialized manifest settings schema, seeded into the worker host.
     pub settings_schema: Option<String>,

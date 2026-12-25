@@ -1219,6 +1219,24 @@ pub(super) fn dispatch_dap_start(
 ) {
     use helix_js::dap::DapOutcome;
     let session_host = crate::session_host::get(editor);
+    // Refuse to spawn a debug adapter from JS in an untrusted workspace.
+    let workspace = doc!(editor).workspace_root().to_path_buf();
+    if !editor
+        .workspace_trust
+        .query(&workspace, helix_loader::workspace_trust::TrustQuery::Dap)
+        .is_trusted()
+    {
+        if let Some(st) = session_host.as_deref() {
+            let _ = helix_js::dap::resolve(
+                st,
+                request_id,
+                DapOutcome::err(
+                    "Workspace is not trusted. Run `:workspace-trust` to enable the debug adapter.",
+                ),
+            );
+        }
+        return;
+    }
     let doc = doc!(editor);
     let Some(config) = doc.language_config().and_then(|c| c.debugger.as_ref()) else {
         if let Some(st) = session_host.as_deref() {

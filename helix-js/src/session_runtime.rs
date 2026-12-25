@@ -85,6 +85,7 @@ pub enum PaneOp {
         first: bool,
         size: u16,
         kind: String,
+        cmd: Option<String>,
         at: SplitAt,
         owner: Option<String>,
     },

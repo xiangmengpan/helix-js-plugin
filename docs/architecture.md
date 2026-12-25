@@ -17,7 +17,7 @@
 | `helix-vcs` | Version-control integration |
 | `helix-parsec` | Parser combinators used by snippets |
 | `helix-js` | Boa JS plugin host and `helix.*` API implementation |
-| `helix-protocol` | Plugin contract v2 messages, manifests and protocol schema |
+| `helix-protocol` | Plugin contract v3 messages, manifests and protocol schema |
 | `helix-plugin-host` | Plugin worker process host and action bridge |
 | `xtask` | Development tasks (`api-check`, `docgen`, `install-plugins`, ...) |
 

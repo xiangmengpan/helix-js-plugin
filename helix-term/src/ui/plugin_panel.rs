@@ -559,6 +559,9 @@ impl Component for PluginPanel {
     }
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
         // focusable 面板:刷新时传焦点 + 提取可聚焦节点;未启用保持现状(传 None 不提取)
         self.surface
             .refresh(cx, (area.width, area.height), self.opts());
@@ -567,9 +570,6 @@ impl Component for PluginPanel {
 
         // 嵌入终端覆盖整个面板正文。
         let term_area = area;
-        if term_area.height == 0 {
-            return;
-        }
         if let Some(terminal) = self.visible_terminal_mut() {
             terminal.render(term_area, surface, cx);
         }

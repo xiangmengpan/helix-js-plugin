@@ -282,6 +282,7 @@ pub struct Document {
     /// Per-view task controllers for canceling in-flight code action requests.
     pub code_action_controllers: HashMap<ViewId, TaskController>,
     pub pull_diagnostic_controller: TaskController,
+    pub lsp_fold_controller: TaskController,
     pub document_link_controller: TaskController,
 
     // NOTE: this field should eventually go away - we should use the Editor's syn_loader instead
@@ -838,6 +839,7 @@ impl Document {
             syn_loader,
             previous_diagnostic_ids: HashMap::new(),
             pull_diagnostic_controller: TaskController::new(),
+            lsp_fold_controller: TaskController::new(),
             document_link_controller: TaskController::new(),
         }
     }

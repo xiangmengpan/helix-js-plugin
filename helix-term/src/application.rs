@@ -92,7 +92,7 @@ pub struct Application {
     theme_mode: Option<theme::Mode>,
 
     /// 光标检测上次位置(cursor-move 帧级节流)
-    last_cursor: Option<(usize, usize)>,
+    last_cursor: Option<(u64, usize, usize)>,
     /// 首帧是否已把布局快照推给 JS：`helix.layout.get()` / `:layout save` 在**没改过布局**
     /// 的新会话里也要有数据（此前只有布局变更后才写缓存 ⇒ 刚启动时 `:layout save` 报
     /// "还没有布局快照"）。这里只写缓存、不发 `layout-change` 事件。
@@ -106,6 +106,8 @@ pub struct Application {
     applied_managed: Vec<helix_servers::resolve::Attachment>,
     /// 会话级 server service（阶段 4）：持有快照与环境，写操作走后台 actor。
     server_service: Option<std::sync::Arc<crate::server_service::ServerService>>,
+    /// Last `ServerService` revision reflected into runtime language config.
+    last_server_revision: u64,
     /// 选区数上次值(selection-change 变化检测)
     last_selection_count: usize,
 }
@@ -723,6 +725,7 @@ impl Application {
             base_lang_config,
             applied_managed,
             server_service,
+            last_server_revision: 0,
         };
 
         // 首帧前重放 init.js 注册的运行时 server（受管挂接已在上面应用过）。
@@ -922,10 +925,16 @@ impl Application {
             Some(host) => host.take_lsp_servers_dirty(),
             None => false,
         };
-        let managed_dirty = false;
+        let current_revision = self
+            .server_service
+            .as_ref()
+            .map(|service| service.revision())
+            .unwrap_or(0);
+        let managed_dirty = self.last_server_revision != current_revision;
         if !force && !js_dirty && !managed_dirty {
             return;
         }
+        self.last_server_revision = current_revision;
 
         let old_loader = self.session.editor.syn_loader.load_full();
         let servers = match self.session.js_host.as_deref() {
@@ -937,8 +946,6 @@ impl Application {
 
         // ① base + ② 受管挂接（纯内存投影）
         let mut conf = self.base_lang_config.clone();
-        if managed_dirty { /* legacy flag removed; reload below */ }
-        let _ = managed_dirty;
         if let Some(service) = self.server_service.as_ref() {
             let _ = service.reload();
         }
@@ -1261,6 +1268,15 @@ impl Application {
                         "output": format!("{}\n", line.line),
                     }),
                 );
+            }
+            let output_open = self
+                .session
+                .editor
+                .debug_views
+                .get(crate::debug_ui::OUTPUT_KEY)
+                .is_some_and(|id| self.session.editor.documents.contains_key(id));
+            if output_open {
+                crate::debug_ui::refresh_output(&mut self.session.editor, false);
             }
         }
 
@@ -1668,6 +1684,7 @@ impl Application {
                     "script": load.script.clone(),
                     "entry": load.entry_path,
                     "settings_schema": load.settings_schema,
+                    "builtin": load.builtin,
                 }),
                 self.session.js_host.as_deref().map(|host| host.state()),
             );
@@ -2165,29 +2182,29 @@ impl Application {
             }
         }
         // 光标/选区变化检测(帧级节流:变化才 emit)
-        if let Some((row, col)) =
-            crate::plugins_cursor::cursor_change(&self.session.editor, &mut self.last_cursor)
-        {
-            let (_, doc) = current_ref!(self.session.editor);
-            let mode = match self.session.editor.mode() {
-                helix_view::document::Mode::Insert => "insert",
-                helix_view::document::Mode::Normal => "normal",
-                helix_view::document::Mode::Select => "select",
-            };
-            let count = crate::plugins_cursor::selection_count(&self.session.editor);
-            let changed_sel = count != self.last_selection_count;
+        let cursor_change =
+            crate::plugins_cursor::cursor_change(&self.session.editor, &mut self.last_cursor);
+        let count = crate::plugins_cursor::selection_count(&self.session.editor);
+        let changed_sel = count != self.last_selection_count;
+        if changed_sel {
             self.last_selection_count = count;
-            // 光标/选区事件走显式宿主态
-            if let Some(st) = st.as_deref() {
-                helix_js::cursor::emit_cursor_move(st, doc.id().as_u64(), row, col, mode);
-                if changed_sel {
-                    helix_js::cursor::emit_selection_change_in(
-                        st,
-                        doc.id().as_u64(),
-                        count,
-                        row,
-                        col,
-                    );
+        }
+        if cursor_change.is_some() || changed_sel {
+            let pos = cursor_change
+                .or_else(|| crate::plugins_cursor::current_cursor(&self.session.editor));
+            if let Some((doc_id, row, col)) = pos {
+                let mode = match self.session.editor.mode() {
+                    helix_view::document::Mode::Insert => "insert",
+                    helix_view::document::Mode::Normal => "normal",
+                    helix_view::document::Mode::Select => "select",
+                };
+                if let Some(st) = st.as_deref() {
+                    if cursor_change.is_some() {
+                        helix_js::cursor::emit_cursor_move(st, doc_id, row, col, mode);
+                    }
+                    if changed_sel {
+                        helix_js::cursor::emit_selection_change_in(st, doc_id, count, row, col);
+                    }
                 }
             }
         }

@@ -311,9 +311,13 @@ fn layout_col(children: &[UiNode], gap: u16, viewport: (u16, u16)) -> Vec<Styled
             }
         }
         let gaps = children.len().saturating_sub(1) * gap as usize;
+        // Scroll lays children out with a huge sentinel height; flex sizing
+        // must not expand that into tens of thousands of blank lines.
+        const MAX_FLEX_EXTENT: usize = 4096;
         let remaining = (viewport.1 as usize)
             .saturating_sub(fixed_h)
-            .saturating_sub(gaps);
+            .saturating_sub(gaps)
+            .min(MAX_FLEX_EXTENT);
         let mut alloc: Vec<usize> = Vec::with_capacity(children.len());
         let mut acc = 0usize;
         for child in children {

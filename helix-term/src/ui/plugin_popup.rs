@@ -21,6 +21,8 @@ pub struct PluginPopup {
     scope: Option<String>,
     /// **核心弹窗**（`helix.dialog.*`）：布局期跳过 JS 预渲染（render 是 undefined）
     native: bool,
+    /// Last viewport used to lay out the popup contents.
+    last_viewport: (u16, u16),
 }
 
 /// 弹窗的共享层差异:恒收集可聚焦节点;**不做**焦点失效重置(与面板不同,保持原行为)。
@@ -41,6 +43,7 @@ impl PluginPopup {
             scope: None,
             native: false,
             layer: None,
+            last_viewport: (0, 0),
         }
     }
 
@@ -368,18 +371,27 @@ impl Component for PluginPopup {
         // 首帧 lines 为空时预布局(树内容需真实 viewport 才能算出尺寸;
         // 否则 Popup 先按 required_size 得到 0×0,树布局永远被裁成空)。
         // 已被 close_popup 摘掉注册表的层不要刷新 —— 否则又会把 "popup not open" 当首帧内容。
+        use unicode_width::UnicodeWidthStr;
+        let exists = self
+            .host_state
+            .as_deref()
+            .is_some_and(|st| helix_js::popup_exists_in(st, self.surface.id));
         if self.surface.with_lines(|lines| lines.is_empty()) {
-            let exists = self
-                .host_state
-                .as_deref()
-                .is_some_and(|st| helix_js::popup_exists_in(st, self.surface.id));
             if self.surface.is_proxy() || exists {
                 self.refresh(viewport);
+                self.last_viewport = viewport;
             }
-        } else if self.surface.is_proxy() && self.surface.viewport() != viewport {
-            // A pushed tree may have grown past the previous viewport; re-measure
-            // with the available area before deriving the popup size.
+        } else if self.surface.is_proxy() {
+            // A pushed tree may have grown past the previous content area;
+            // re-measure against the screen viewport before deriving size.
+            if self.surface.viewport() != viewport {
+                self.refresh(viewport);
+                self.last_viewport = viewport;
+            }
+        } else if exists && self.last_viewport != viewport {
+            // JS-rendered popups also re-measure when the terminal resizes.
             self.refresh(viewport);
+            self.last_viewport = viewport;
         }
         let (width, height) = self.surface.with_lines(|lines| {
             let width = lines
@@ -387,13 +399,13 @@ impl Component for PluginPopup {
                 .map(|l| {
                     l.spans
                         .iter()
-                        .map(|sp| sp.text.chars().count() as u16)
-                        .sum()
+                        .map(|sp| sp.text.as_str().width())
+                        .sum::<usize>()
                 })
                 .max()
                 .unwrap_or(0)
-                .min(viewport.0);
-            (width, lines.len() as u16)
+                .min(viewport.0 as usize);
+            (width as u16, (lines.len() as u16).min(viewport.1))
         });
         let (width, height) = match self.size_hint {
             Some((w, h)) => (width.min(w), height.min(h)),

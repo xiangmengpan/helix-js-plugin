@@ -74,9 +74,11 @@ fn debounce_forward(
                 }
             }
             Ok(Err(_)) => {} // notify 自身错误（如被监听文件被删）：丢弃，watcher 继续
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => flush(&pending, id, &sender),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                flush(&mut pending, id, &sender);
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                flush(&pending, id, &sender);
+                flush(&mut pending, id, &sender);
                 return;
             }
         }
@@ -84,12 +86,13 @@ fn debounce_forward(
 }
 
 fn flush(
-    pending: &[(String, String)],
+    pending: &mut Vec<(String, String)>,
     id: u64,
     sender: &std::sync::mpsc::Sender<helix_js::WatchEvent>,
 ) {
-    for (kind, path) in pending {
-        helix_js::watch::send_watch_event(sender, id, kind, path.clone());
+    let batch = std::mem::take(pending);
+    for (kind, path) in batch {
+        helix_js::watch::send_watch_event(sender, id, &kind, path);
     }
 }
 
@@ -99,6 +102,14 @@ fn flush(
 fn event_to_change(ev: &notify::Event) -> Option<(&'static str, String)> {
     use notify::event::{EventKind, ModifyKind};
     let is_rename = matches!(ev.kind, EventKind::Modify(ModifyKind::Name(_)));
+    // `From` carries only the old/source path; the destination arrives in a
+    // separate `To` event. Skip it so the reported path is never the source.
+    if matches!(
+        ev.kind,
+        EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::From))
+    ) {
+        return None;
+    }
     let kind = match ev.kind {
         EventKind::Create(_) => "create",
         EventKind::Remove(_) => "delete",

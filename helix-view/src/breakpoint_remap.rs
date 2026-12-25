@@ -75,6 +75,8 @@ fn apply_edits(
             next.id = None;
             next.verified = false;
             next.message = None;
+            next.adapters.clear();
+            next.refresh_view();
             store.set(edit.path.clone(), next);
             moved = true;
         }

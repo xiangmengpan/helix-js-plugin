@@ -569,6 +569,11 @@ pub(crate) fn js_open_terminal(
         let len = array
             .length(ctx)
             .map_err(|_| crate::js_err("open_terminal: 'cmd' array length"))?;
+        if len > MAX_UI_NODES as u64 {
+            return Err(crate::js_err(format!(
+                "open_terminal: 'cmd' argv length {len} exceeds maximum {MAX_UI_NODES}"
+            )));
+        }
         let mut argv = Vec::with_capacity(len as usize);
         for i in 0..len {
             let arg = array
@@ -1715,7 +1720,8 @@ pub(crate) fn content_from_value(
             .has_own_property(JsString::from("type"), engine)
             .map_err(|e| anyhow!("{what} type read failed: {e}"))?;
         if has_type {
-            parse_node(value, engine, id, what, "root")
+            let mut count = 0usize;
+            parse_node(value, engine, id, what, "root", 0, &mut count)
                 .map_err(|e| anyhow!("{what} render failed: {e}"))
         } else {
             Err(anyhow!(
@@ -1970,14 +1976,34 @@ pub fn refresh_surface_frames_in(st: &HostState) -> bool {
 
 /// 递归解析节点对象 → keyed `UiNode`。type 白名单 + 字段校验（text 必需；style/width/gap/height 可选）。
 /// key 优先取节点 `id`，否则用树路径（`root/0/1`）；what 用于错误消息。
+/// Hard limits for plugin-supplied UI node trees. Parsing happens before the
+/// protocol-layer validator runs, so recursion and allocation must be bounded
+/// here as well.
+const MAX_UI_DEPTH: usize = 64;
+const MAX_UI_NODES: usize = 4096;
+
+#[allow(clippy::too_many_arguments)]
 fn parse_node(
     value: &JsValue,
     ctx: &mut Context,
     view_id: u64,
     what: &str,
     key_path: &str,
+    depth: usize,
+    count: &mut usize,
 ) -> boa_engine::JsResult<helix_protocol::UiNode> {
     let api = format!("{what} render");
+    if depth > MAX_UI_DEPTH {
+        return Err(crate::js_err(format!(
+            "{api}: UI node tree exceeds maximum depth {MAX_UI_DEPTH}"
+        )));
+    }
+    *count += 1;
+    if *count > MAX_UI_NODES {
+        return Err(crate::js_err(format!(
+            "{api}: UI node tree exceeds maximum node count {MAX_UI_NODES}"
+        )));
+    }
     let obj = value
         .as_object()
         .ok_or_else(|| crate::js_err(format!("{api}: node must be an object with 'type'")))?;
@@ -1990,7 +2016,7 @@ fn parse_node(
         "row" | "col" => {
             let id = obj_opt_str(&obj, "id", ctx, &api)?;
             let key = id.unwrap_or_else(|| key_path.to_string());
-            let children = parse_children(&obj, ctx, view_id, what, &key)?;
+            let children = parse_children(&obj, ctx, view_id, what, &key, depth, count)?;
             let gap = obj_opt_u16(&obj, "gap", ctx, &api)?.unwrap_or(0);
             let layout = helix_protocol::UiNodeLayout {
                 width: None,
@@ -2007,11 +2033,11 @@ fn parse_node(
                 .with_layout(layout)
                 .with_children(children))
         }
-        "box" => node_box(&obj, ctx, view_id, what, &api, key_path),
+        "box" => node_box(&obj, ctx, view_id, what, &api, key_path, depth, count),
         "scroll" => {
             let id = obj_opt_str(&obj, "id", ctx, &api)?;
             let key = id.unwrap_or_else(|| key_path.to_string());
-            let children = parse_children(&obj, ctx, view_id, what, &key)?;
+            let children = parse_children(&obj, ctx, view_id, what, &key, depth, count)?;
             let height = obj_opt_u16(&obj, "height", ctx, &api)?.unwrap_or(0);
             let offset = obj_opt_u16(&obj, "offset", ctx, &api)?;
             Ok(helix_protocol::UiNode::new(
@@ -2095,6 +2121,7 @@ fn node_text(
 }
 
 /// `box` 节点:children + 边框/标题/尺寸
+#[allow(clippy::too_many_arguments)]
 fn node_box(
     obj: &boa_engine::JsObject,
     ctx: &mut Context,
@@ -2102,10 +2129,12 @@ fn node_box(
     what: &str,
     api: &str,
     key_path: &str,
+    depth: usize,
+    count: &mut usize,
 ) -> boa_engine::JsResult<helix_protocol::UiNode> {
     let id = obj_opt_str(obj, "id", ctx, api)?;
     let key = id.unwrap_or_else(|| key_path.to_string());
-    let children = parse_children(obj, ctx, view_id, what, &key)?;
+    let children = parse_children(obj, ctx, view_id, what, &key, depth, count)?;
     let border = match obj_opt_str(obj, "border", ctx, api)? {
         Some(s) => {
             if !matches!(s.as_str(), "plain" | "round" | "double" | "thick" | "none") {
@@ -2323,6 +2352,8 @@ fn parse_children(
     view_id: u64,
     what: &str,
     parent_key: &str,
+    depth: usize,
+    count: &mut usize,
 ) -> boa_engine::JsResult<Vec<helix_protocol::UiNode>> {
     let api = format!("{what} render");
     let v = obj.get(JsString::from("children"), ctx)?;
@@ -2335,6 +2366,11 @@ fn parse_children(
         .get(JsString::from("length"), ctx)?
         .try_js_into(ctx)
         .map_err(|_| crate::js_err(format!("{api}: children length invalid")))?;
+    if len > MAX_UI_NODES {
+        return Err(crate::js_err(format!(
+            "{api}: children length {len} exceeds maximum {MAX_UI_NODES}"
+        )));
+    }
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
         let item = arr
@@ -2346,6 +2382,8 @@ fn parse_children(
             view_id,
             what,
             &format!("{parent_key}/{i}"),
+            depth + 1,
+            count,
         )?);
     }
     Ok(out)
@@ -2486,22 +2524,25 @@ pub fn close_popup_in(st: &crate::host::HostState, id: u64) -> Result<()> {
         let Some(callbacks) = callbacks else {
             return Ok(());
         };
-        // 注册表项没了 ⇒ 属主绑定也该没(避免 id 复用带错属主)
-        crate::permissions::forget_callback(st, &crate::permissions::CbKey::popup(id));
-        if let Some(on_close) = callbacks.on_close {
+        let close_result = if let Some(on_close) = callbacks.on_close {
             let func = on_close
                 .as_callable()
                 .and_then(JsFunction::from_object)
                 .ok_or_else(|| anyhow!("popup {id} onClose is not a function"))?;
             let undefined = JsValue::undefined();
-            let _: JsValue = crate::permissions::with_callback_owner(
+            crate::permissions::with_callback_owner(
                 st,
                 &crate::permissions::CbKey::popup(id),
                 || func.call(&undefined, &[], engine),
             )
-            .map_err(|e| anyhow!("popup {id} onClose failed: {e}"))?;
-        }
-        Ok(())
+            .map_err(|e| anyhow!("popup {id} onClose failed: {e}"))
+            .map(|_| ())
+        } else {
+            Ok(())
+        };
+        // 注册表项没了 ⇒ 属主绑定也该没(避免 id 复用带错属主)
+        crate::permissions::forget_callback(st, &crate::permissions::CbKey::popup(id));
+        close_result
     })
 }
 

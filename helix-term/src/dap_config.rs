@@ -199,6 +199,7 @@ pub fn load(
                 }
                 slot.args = args;
                 slot.request = t.request;
+                slot.build = t.build.or(slot.build.take());
                 slot.language = t.language.or(slot.language.take());
                 slot.adapter = t.adapter.or(slot.adapter.take());
                 slot.source = Source::Toml;
@@ -556,14 +557,16 @@ pub fn parse_json(text: &str) -> Result<(Vec<LaunchConfig>, Vec<String>), String
     Ok((out, warnings))
 }
 
-/// 剥掉 `//` 行注释与 `/* */` 块注释（VS Code 的 launch.json 是 JSONC）。
-/// **字符串里的注释标记不能动** —— 例如 `"args": ["http://x"]`。
+/// 剥掉 `//` 行注释、`/* */` 块注释与尾逗号（VS Code 的 launch.json 是 JSONC）。
+/// **字符串里的注释标记与逗号不能动** —— 例如 `"args": ["http://x"]`。
 fn strip_json_comments(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
+    let mut i = 0usize;
     let mut in_str = false;
     let mut escaped = false;
-    while let Some(c) = chars.next() {
+    while i < chars.len() {
+        let c = chars[i];
         if in_str {
             out.push(c);
             if escaped {
@@ -573,31 +576,45 @@ fn strip_json_comments(text: &str) -> String {
             } else if c == '"' {
                 in_str = false;
             }
+            i += 1;
             continue;
         }
         match c {
             '"' => {
                 in_str = true;
                 out.push(c);
+                i += 1;
             }
-            '/' if chars.peek() == Some(&'/') => {
-                while let Some(&n) = chars.peek() {
-                    if n == '\n' {
-                        break;
-                    }
-                    chars.next();
+            '/' if chars.get(i + 1) == Some(&'/') => {
+                i += 2;
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
                 }
             }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                while let Some(c2) = chars.next() {
-                    if c2 == '*' && chars.peek() == Some(&'/') {
-                        chars.next();
+            '/' if chars.get(i + 1) == Some(&'*') => {
+                i += 2;
+                while i + 1 < chars.len() {
+                    if chars[i] == '*' && chars[i + 1] == '/' {
+                        i += 2;
                         break;
                     }
+                    i += 1;
                 }
             }
-            _ => out.push(c),
+            ',' => {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if !matches!(chars.get(j), Some('}') | Some(']')) {
+                    out.push(c);
+                }
+                i += 1;
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
         }
     }
     out

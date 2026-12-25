@@ -330,9 +330,35 @@ function pad_spans(spans, width, style) {
   return spans.concat([{ text: " ".repeat(gap), style }]);
 }
 
+// Visible window of `text` that keeps the cursor inside `width` display columns.
+function input_window(text, cursor, width) {
+  const s = String(text ?? "");
+  const total = PLUGIN.textWidth(s);
+  if (width <= 0) return { text: "", offset: 0 };
+  if (total <= width) return { text: s, offset: 0 };
+  const cur = Math.max(0, Math.min(Number(cursor) || 0, total));
+  const start = cur >= width ? cur - width + 1 : 0;
+  let col = 0;
+  let out = "";
+  let outW = 0;
+  for (const ch of Array.from(s)) {
+    const w = PLUGIN.textWidth(ch);
+    const next = col + w;
+    if (next <= start) {
+      col = next;
+      continue;
+    }
+    if (outW + w > width) break;
+    out += ch;
+    outW += w;
+    col = next;
+  }
+  return { text: out, offset: start };
+}
+
 function prompt_spans(prompt, prompt_cursor, list_w) {
   const prompt_w = Math.max(0, list_w - 3);
-  const view = PLUGIN.textTailFit(prompt, prompt_w);
+  const view = input_window(prompt, prompt_cursor, prompt_w);
   const visible = String(view.text || "");
   const rel = Math.max(0, Number(prompt_cursor || 0) - (view.offset || 0));
   const [before, after] = split_at_col(visible, rel);
@@ -513,7 +539,7 @@ PLUGIN.picker.define("grep", {
         return rows;
       })
       .catch((e) => {
-        if (e && /^exit 1/.test(String(e.message))) return [];
+        if (e && /^exit 1(:|\s|$)/.test(String(e.message))) return [];
         throw e;
       }),
   preview: (row) => ({ path: row[0], line: Number(row[1]) }),

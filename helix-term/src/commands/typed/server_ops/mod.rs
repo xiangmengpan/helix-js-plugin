@@ -96,7 +96,7 @@ pub(crate) fn server_op(
         "list" => list::run(editor),
         "search" => search::run(editor, arg),
         "install" => install::run(editor, arg, arg2),
-        "update" => update::run(editor, arg),
+        "update" => update::run(editor, arg, arg2),
         "remove" => remove::run(editor, arg),
         "unmanage" | "ignore" => unmanage::run(editor, arg),
         "status" => status::run(editor),

@@ -244,7 +244,12 @@ function glob_to_regex(pat) {
       re += c.replace(/[.+^${}()|\\]/g, "\\$&");
     }
   }
-  return new RegExp("^" + re + "$", "i");
+  try {
+    return new RegExp("^" + re + "$", "i");
+  } catch (_) {
+    // Malformed character classes never match instead of throwing from input handling.
+    return /$^/;
+  }
 }
 
 // 过滤表达式 → 编译结果（`null` = 空表达式 = 不过滤）。词以空格分隔，**全部**命中才算命中；

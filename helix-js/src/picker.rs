@@ -33,10 +33,19 @@ pub(crate) fn js_picker_define(
     };
     // 校验 columns：字符串数组
     let columns = config.get(JsString::from("columns"), context)?;
-    columns
+    let columns_obj = columns
         .as_object()
-        .and_then(|o| o.get(JsString::from("length"), context).ok())
         .ok_or_else(|| crate::js_err("picker.define: columns must be an array"))?;
+    let columns_arr = boa_engine::object::builtins::JsArray::from_object(columns_obj)
+        .map_err(|_| crate::js_err("picker.define: columns must be an array"))?;
+    let columns_len = columns_arr
+        .length(context)
+        .map_err(|_| crate::js_err("picker.define: columns must be an array"))?;
+    if columns_len > MAX_PICKER_CELLS as u64 {
+        return Err(crate::js_err(format!(
+            "picker.define: columns length {columns_len} exceeds maximum {MAX_PICKER_CELLS}"
+        )));
+    }
     // 校验 items：可调用
     let items = config.get(JsString::from("items"), context)?;
     if !items.is_callable() {
@@ -429,12 +438,20 @@ fn parse_row(value: JsValue, context: &mut Context) -> boa_engine::JsResult<RowS
     Ok(RowSpec { cells, payload })
 }
 
+/// Upper bound for JS-controlled arrays converted into Rust vectors.
+const MAX_PICKER_CELLS: usize = 65_536;
+
 /// 读 JS 数组元素为字符串（数字/布尔经 to_string 归一）
 fn read_cells(arr: &JsObject, context: &mut Context) -> boa_engine::JsResult<Vec<String>> {
     let length = arr
         .get(JsString::from("length"), context)?
         .as_number()
         .unwrap_or(0.0) as usize;
+    if length > MAX_PICKER_CELLS {
+        return Err(crate::js_err(format!(
+            "array length {length} exceeds maximum {MAX_PICKER_CELLS}"
+        )));
+    }
     let mut out = Vec::with_capacity(length);
     for i in 0..length {
         let v = arr.get(i, context)?;

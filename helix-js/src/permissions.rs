@@ -247,6 +247,14 @@ pub(crate) fn record_manifest(st: &HostState, mut manifest: PluginManifest) {
     });
 }
 
+/// True when the host has seeded this worker with a specific plugin identity
+/// and the script is trying to declare a different name (alias escalation).
+pub(crate) fn host_lock_conflict(st: &HostState, name: &str) -> bool {
+    with_state(st, |s| {
+        !s.host_locked.is_empty() && !s.host_locked.contains(name)
+    })
+}
+
 /// Host-authoritative permissions for an isolated plugin worker.
 ///
 /// Seeds a manifest whose permission set cannot be escalated by a later
@@ -307,20 +315,38 @@ pub(crate) fn set_current_owner(st: &HostState, name: Option<&str>) -> Option<St
 /// `:js <expr>` 的信任上下文：用户**手输**的表达式不受插件 manifest 约束。
 /// 执行期间把属主临时设为内置的 `user`（fs/process 全部放行）。
 pub fn with_user_context<T>(st: &HostState, f: impl FnOnce() -> T) -> T {
+    struct Restore<'a>(&'a HostState, Option<String>);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            restore_owner(self.0, self.1.take());
+        }
+    }
     let prev = with_state(st, |s| {
         let prev = s.current.clone();
         s.current = Some("user".to_string());
         s.builtin.entry("user".to_string()).or_insert(true);
         prev
     });
-    let out = f();
-    with_state(st, |s| s.current = prev);
-    out
+    let _guard = Restore(st, prev);
+    f()
 }
 
 /// 恢复属主
 pub(crate) fn restore_owner(st: &HostState, prev: Option<String>) {
     with_state(st, |s| s.current = prev);
+}
+
+/// Run `f` with `owner` installed and restore the previous owner even on panic.
+pub(crate) fn with_owner<T>(st: &HostState, owner: Option<String>, f: impl FnOnce() -> T) -> T {
+    struct Restore<'a>(&'a HostState, Option<String>);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            restore_owner(self.0, self.1.take());
+        }
+    }
+    let prev = set_current_owner(st, owner.as_deref());
+    let _guard = Restore(st, prev);
+    f()
 }
 
 /// 注册期绑定:这个回调是谁注册的(不传 owner = 取当前属主)。
@@ -1026,6 +1052,15 @@ mod tests {
         );
         let perms = manifest(st, "demo").unwrap().permissions.unwrap();
         assert!(!perms.process && !perms.fs_read && !perms.fs_write && !perms.editor);
+    }
+
+    #[test]
+    fn host_lock_rejects_alias_identity() {
+        let host = crate::host::JsHost::new();
+        let st = host.state();
+        seed_host_permissions(st, "demo", PluginPermissions::none());
+        assert!(!host_lock_conflict(st, "demo"));
+        assert!(host_lock_conflict(st, "alias"));
     }
 
     /// `PluginPermissions::allows` 与能力名一一对应

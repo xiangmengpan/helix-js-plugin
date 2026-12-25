@@ -4,6 +4,7 @@
   "schema_version": 3,
   "runtime": "inprocess",
   "deps": [],
+  "permissions": {},
   "activationEvents": [
     "onStartup"
   ],

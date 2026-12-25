@@ -220,14 +220,14 @@ impl JsSurface {
         opts: SurfaceOpts,
     ) -> Result<(), String> {
         let result = self.surface_cache.with_state_mut(self.cache_id, |state| {
-            if state.proxy.is_none() {
-                state.proxy = Some(PatchSurface::new(batch.surface_id));
+            if let Some(proxy) = state.proxy.as_mut() {
+                proxy.apply_batch(batch.clone())
+            } else {
+                let mut proxy = PatchSurface::new(batch.surface_id);
+                proxy.apply_batch(batch)?;
+                state.proxy = Some(proxy);
+                Ok(())
             }
-            state
-                .proxy
-                .as_mut()
-                .expect("proxy initialized above")
-                .apply_batch(batch)
         });
         result?;
         let viewport = self

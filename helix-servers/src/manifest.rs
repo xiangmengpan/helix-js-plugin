@@ -384,9 +384,25 @@ fn version_gate_ok(
     !single.contains("{version}") && !assets.iter().any(|a| a.url.contains("{version}"))
 }
 
+fn valid_path_component(value: &str) -> bool {
+    !value.is_empty() && value != "." && value != ".." && !value.contains(['/', '\\', '\0', ':'])
+}
+
+fn valid_relative_path(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('/')
+        && !value.contains(['\\', '\0', ':'])
+        && value.split('/').all(valid_path_component)
+}
+
 /// 解析 `[server-manager.registry.<name>]` 配方表。
 pub fn parse_tool_spec(name: &str, tbl: &toml::Table) -> Result<ToolSpec> {
     use toml::Value;
+    if !valid_path_component(name) {
+        return Err(anyhow!(
+            "registry '{name}': 非法 name（不能含路径分隔符/..）"
+        ));
+    }
     let kind = match tbl.get("kind").and_then(Value::as_str) {
         None | Some("lsp") => Kind::Lsp,
         Some("dap") => Kind::Dap,
@@ -428,6 +444,11 @@ pub fn parse_tool_spec(name: &str, tbl: &toml::Table) -> Result<ToolSpec> {
         .and_then(Value::as_str)
         .unwrap_or(name)
         .to_string();
+    if !valid_path_component(&bin_name) {
+        return Err(anyhow!(
+            "registry '{name}': bin-name '{bin_name}' 非法（不能含路径分隔符/..）"
+        ));
+    }
     let latest_source = tbl
         .get("latest")
         .and_then(Value::as_str)
@@ -498,12 +519,18 @@ pub fn parse_tool_spec(name: &str, tbl: &toml::Table) -> Result<ToolSpec> {
                 .and_then(Value::as_integer)
                 .unwrap_or(1)
                 .max(0) as usize;
+            let bin_rel = need("bin")?;
+            if !valid_relative_path(&bin_rel) {
+                return Err(anyhow!(
+                    "registry '{name}': bin '{bin_rel}' 非法（必须是根内相对路径）"
+                ));
+            }
             Install::Archive {
                 url_template: url,
                 assets,
                 sha256,
                 strip,
-                bin_rel: need("bin")?,
+                bin_rel,
             }
         }
         (None, false) => {

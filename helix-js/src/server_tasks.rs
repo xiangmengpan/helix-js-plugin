@@ -156,10 +156,18 @@ pub fn deliver_event_in(st: &HostState, ev: ServerTaskEvent) -> Result<()> {
 /// 显式会话版本：把待处理任务事件投递到对应 task_id 的 JS 回调。
 pub fn resolve_events_in(st: &HostState) -> Result<()> {
     let events = drain_events_in(st);
+    let mut first_error = None;
     for ev in events {
-        deliver_event_in(st, ev)?;
+        if let Err(err) = deliver_event_in(st, ev) {
+            if first_error.is_none() {
+                first_error = Some(err);
+            }
+        }
     }
-    Ok(())
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// Create a task event channel whose wake hook triggers the host redraw hook.

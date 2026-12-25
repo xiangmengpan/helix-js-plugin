@@ -1,6 +1,6 @@
 # Helix JS 插件系统:总览、API 参考与索引
 
-> **Breaking change（契约 v2）**：插件 manifest 必须为 `schema_version: 2`，入口使用 `definePlugin(spec)` 声明式 SDK；v1 manifest / 协议帧不再兼容。旧 `helix.*` 注册写法与 v2 SDK 的替换表、manifest 升级步骤见 [`plugin-migration-v2.md`](plugin-migration-v2.md)。内置插件经协议运行时（`inprocess` 传输）加载，第三方插件默认 `process`；声明式 SDK 与契约消息是新的插件作者入口。
+> **Breaking change（契约 v3）**：插件 manifest 必须为 `schema_version: 3`，入口使用 `definePlugin(spec)` 声明式 SDK；v1/v2 manifest / 协议帧不再兼容。升级步骤与替换表见 [`plugin-migration-v3.md`](plugin-migration-v3.md)（历史 v2 迁移见 `plugin-migration-v2.md`）。内置插件经协议运行时（`inprocess` 传输）加载，第三方插件默认 `process`；声明式 SDK 与契约消息是新的插件作者入口。
 >
 > 本文档描述 helix 魔改版的 JavaScript 插件系统(`helix-js` crate,boa 引擎)。插件为 `.js` 文件。
 > 所有 API 通过全局 `helix` 对象暴露。**本文是唯一权威文档：总览、各域详细说明（签名/示例/优缺点）、能力模型与速查索引都在这里。**

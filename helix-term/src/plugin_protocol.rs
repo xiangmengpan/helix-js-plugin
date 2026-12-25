@@ -1195,7 +1195,30 @@ impl ProtocolPlugins {
             runtime.deactivate(Duration::from_millis(2000));
         }
         self.retry_patches.clear();
+        self.inflight_templates.clear();
+        self.inflight_inputs.clear();
         surfaces
+    }
+
+    fn purge_inflight_for_runtime(&mut self, index: usize, removed: bool) {
+        self.inflight_templates.retain_mut(|inflight| {
+            if inflight.runtime == index {
+                return false;
+            }
+            if removed && inflight.runtime > index {
+                inflight.runtime -= 1;
+            }
+            true
+        });
+        self.inflight_inputs.retain_mut(|inflight| {
+            if inflight.runtime == index {
+                return false;
+            }
+            if removed && inflight.runtime > index {
+                inflight.runtime -= 1;
+            }
+            true
+        });
     }
 
     /// Deactivate and remove a protocol runtime, returning its open surfaces
@@ -1206,6 +1229,7 @@ impl ProtocolPlugins {
             .iter()
             .position(|runtime| runtime.name() == name)?;
         let mut runtime = self.runtimes.remove(index);
+        self.purge_inflight_for_runtime(index, true);
         let surfaces = runtime.take_surface_ids();
         runtime.deactivate(Duration::from_millis(2000));
         let ids: Vec<u64> = surfaces.iter().map(|(id, _)| *id).collect();
@@ -1260,6 +1284,7 @@ impl ProtocolPlugins {
         self.retry_patches
             .retain(|batch| !old_ids.contains(&batch.surface_id));
         self.runtimes[index] = replacement;
+        self.purge_inflight_for_runtime(index, false);
         Ok(Some(RuntimeReload { surfaces, keymaps }))
     }
 
@@ -3296,7 +3321,7 @@ mod tests {
             descriptor("statusline-demo"),
             json!({
                 "script": r#"
-                    definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => "mode:" + ctx.mode, options: { replace: true } } } });
+                    definePlugin({ name: "statusline-demo", templates: { statusline: { view: (ctx) => "mode:" + ctx.mode, options: { replace: true } } } });
                 "#
             }),
             Duration::from_secs(5),

@@ -218,7 +218,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
   运行时显式声明优先
 - **一致性校验**:`plugin.json` 与 `helix.plugin(...)` 的 `name`/`schema_version`/`deps`/`permissions`
   不一致 ⇒ **只警告不拒载**（运行时声明仍是权威）
-- **内置插件**：内置插件都带 `plugin.json`（`schema_version: 2`、`runtime: "inprocess"`），经协议运行时同进程传输加载并与第三方共享同一 manifest/协议描述和 `helix.d.ts` 类型面。
+- **内置插件**：内置插件都带 `plugin.json`（`schema_version: 3`、`runtime: "inprocess"`），经协议运行时同进程传输加载并与第三方共享同一 manifest/协议描述和 `helix.d.ts` 类型面。
 - **已实现（Phase 1/2）**:只声明 `onCommand:` / `onEvent:` 的插件启动时**只注册命令桩
   与事件激活项**，首次执行命令或触发事件才 eval `plugin.js`；清单里显示为 `name→lazy`，
   加载后变 `name→loaded`
@@ -226,7 +226,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
   （与 `helix.map` 同一条 MapKey 队列；`:plugin-unload` 能解绑，which-key/`:keys` 可见）；
   运行时 `helix.plugin(name, { contributes })` 同时接受旧字符串数组与
   `{commands,events,keymaps}` 对象
-- **贡献面**：命令 / 事件 / 键位 / settings schema 已解析校验；宿主预置 schema 并校验 manifest 与运行时 `contributes` 漂移（不一致拒载）；状态栏通过声明式 `statusline` 模板注册，面板通过 `definePlugin({ surfaces })` 声明
+- **贡献面**：命令 / 事件 / 键位 / settings schema 已解析校验；宿主预置 schema 并校验 manifest 与运行时 `contributes` 漂移（不一致时告警并记录）；状态栏通过声明式 `statusline` 模板注册，面板通过 `definePlugin({ surfaces })` 声明
 - **分发/校验**：`cargo xtask sync-runtime` 同步根级文件、`<plugin>/*.{js,json,md}`、`<plugin>/tests/*.js` 与 `<plugin>/lib/**`；`cargo xtask api-check [--runtime <dir>]`（或 `HELIX_RUNTIME`）逐文件校验源与 `<runtime>/plugins`（含 `lib/**`，跳过 `tools/`、`examples/`）；显式 runtime 目录缺失/漂移直接失败
 - 与代码的关系:`helix.plugin(name, {deps})` 保留为**运行时校验** —— manifest 与代码不一致就报错
 - `plugin.json` 与 `<user>/manifest.json` 不是同一个东西:后者是 `:plugin` 安装管理器的账本
@@ -239,7 +239,7 @@ md5sum ~/.config/helix/plugins/dashboard/plugin.js <repo>/plugins/dashboard/plug
 > 都会让该插件**加载失败**。这里**不保留**“无效 manifest 自动回退 `plugin.js`”的兼容路径
 > —— 已有第三方插件如果带了旧式 `plugin.json`，需要先改成这份 schema。
 
-> 契约 v2 的 inprocess / process 双传输、能力检查与隔离边界见
+> 契约 v3 的 inprocess / process 双传输、能力检查与隔离边界见
 > [`plugin-isolation.md`](plugin-isolation.md)。
 
 ## 6. 迁移步骤(现有插件 → 本约定)

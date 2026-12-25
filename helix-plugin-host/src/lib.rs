@@ -29,6 +29,7 @@ pub struct PluginWorker {
     initialized: bool,
     surface_viewports: std::collections::HashMap<u64, (u16, u16, Option<String>)>,
     surface_revisions: std::collections::HashMap<u64, u64>,
+    resource_revisions: std::collections::HashMap<ResourceKind, u64>,
 }
 
 impl PluginWorker {
@@ -39,6 +40,7 @@ impl PluginWorker {
             initialized: false,
             surface_viewports: std::collections::HashMap::new(),
             surface_revisions: std::collections::HashMap::new(),
+            resource_revisions: std::collections::HashMap::new(),
         }
     }
 
@@ -233,6 +235,13 @@ impl PluginWorker {
                 editor: plugin.permissions.editor,
             },
         );
+        if config
+            .get("builtin")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            helix_js::mark_builtin_in(self.host.state(), &plugin.name, true);
+        }
         helix_js::set_remote_terminal_in(self.host.state(), true);
         if let Some(roots) = config
             .get("plugin_roots")
@@ -1058,15 +1067,43 @@ impl PluginWorker {
                 RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
             );
         }
+        if matches!(delta.kind, ResourceKind::Registry) {
+            return Response::err(
+                id,
+                RpcError::new(
+                    ErrorCode::Unsupported,
+                    "snapshot_delta Registry resources land in a later contract slice",
+                ),
+            );
+        }
+        let current = self
+            .resource_revisions
+            .get(&delta.kind)
+            .copied()
+            .unwrap_or(0);
+        if delta.base_revision != current {
+            return Response::err(
+                id,
+                RpcError::new(
+                    ErrorCode::StaleRevision,
+                    format!(
+                        "snapshot_delta base_revision {} != published revision {current}",
+                        delta.base_revision
+                    ),
+                ),
+            );
+        }
         let payload = delta.delta.to_string();
         let st = self.host.state();
         let published_kind = match delta.kind {
-            ResourceKind::Buffer => Some((helix_js::SnapshotKind::Buffers, {
+            ResourceKind::Buffer => {
                 helix_js::cache_buffers(st, &payload);
-            })),
-            ResourceKind::Diagnostics => Some((helix_js::SnapshotKind::Diagnostics, {
+                Some(helix_js::SnapshotKind::Buffers)
+            }
+            ResourceKind::Diagnostics => {
                 helix_js::cache_diagnostics(st, &payload);
-            })),
+                Some(helix_js::SnapshotKind::Diagnostics)
+            }
             ResourceKind::Layout => {
                 helix_js::cache_layout(st, &payload);
                 None
@@ -1075,32 +1112,12 @@ impl PluginWorker {
                 helix_js::apply_plugin_overrides_in(st, &payload);
                 None
             }
-            ResourceKind::Registry => {
-                return Response::err(
-                    id,
-                    RpcError::new(
-                        ErrorCode::Unsupported,
-                        "snapshot_delta Registry resources land in a later contract slice",
-                    ),
-                );
-            }
+            ResourceKind::Registry => unreachable!("handled above"),
         };
-        if let Some((kind, ())) = published_kind {
-            let current = helix_js::snapshot_published_revision_in(st, kind).unwrap_or(0);
-            if delta.base_revision != current {
-                return Response::err(
-                    id,
-                    RpcError::new(
-                        ErrorCode::StaleRevision,
-                        format!(
-                            "snapshot_delta base_revision {} != published revision {current}",
-                            delta.base_revision
-                        ),
-                    ),
-                );
-            }
+        if let Some(kind) = published_kind {
             helix_js::set_snapshot_published_in(st, kind, delta.revision);
         }
+        self.resource_revisions.insert(delta.kind, delta.revision);
         Response::ok(
             id,
             json!({
@@ -1854,9 +1871,17 @@ impl CapabilityBroker {
                 Ok(json!({ "subscribed": self.subscriptions.len() }))
             }
             PluginCall::EditPropose { proposal } => {
-                let current = self.revisions.get(&proposal.doc_id).copied().unwrap_or(0);
+                self.require(Capability::Editor, "edit.propose")?;
+                let Some(&current) = self.revisions.get(&proposal.doc_id) else {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        format!("edit.propose: unknown document '{}'", proposal.doc_id),
+                    ));
+                };
                 ensure_edit_revision(&proposal, current)?;
                 let proposal_id = self.pending_edits.len() as u64;
+                self.revisions
+                    .insert(proposal.doc_id.clone(), current.saturating_add(1));
                 self.pending_edits.push(proposal);
                 Ok(json!({ "queued": true, "proposal_id": proposal_id }))
             }
@@ -2615,8 +2640,12 @@ mod tests {
     use std::time::Duration;
 
     fn descriptor() -> PluginDescriptor {
+        descriptor_named("demo")
+    }
+
+    fn descriptor_named(name: &str) -> PluginDescriptor {
         PluginDescriptor {
-            name: "demo".into(),
+            name: name.into(),
             version: Some("0.1".into()),
             main: None,
             runtime: Some(RuntimeKind::Process),
@@ -2889,7 +2918,7 @@ mod tests {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "template-demo");
             let resp = host.init(
-                descriptor(),
+                descriptor_named("template-demo"),
                 json!({
                     "script": r#"
                         definePlugin({
@@ -2932,7 +2961,7 @@ mod tests {
     fn worker_statusline_hook_returns_parts_replace_and_zones() {
         let mut host = IsolatedPluginHost::spawn("statusline");
         let resp = host.init(
-            descriptor(),
+            descriptor_named("test-statusline"),
             json!({
                 "script": r#"
                     definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => [
@@ -3650,7 +3679,9 @@ mod tests {
 
     #[test]
     fn stale_edit_proposal_is_rejected_without_queueing() {
-        let mut broker = CapabilityBroker::new(descriptor());
+        let mut plugin = descriptor();
+        plugin.permissions.editor = true;
+        let mut broker = CapabilityBroker::new(plugin);
         broker.set_revision("doc-1", 4);
         let proposal = EditProposal {
             doc_id: "doc-1".into(),
@@ -3961,7 +3992,7 @@ mod tests {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "sdk-demo");
             let resp = host.init(
-                descriptor(),
+                descriptor_named("sdk-demo"),
                 json!({
                     "script": r#"
                         definePlugin({
@@ -4066,7 +4097,7 @@ mod tests {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "sdk-dialog");
             let resp = host.init(
-                descriptor(),
+                descriptor_named("sdk-dialog"),
                 json!({
                     "script": r#"
                         const plugin = definePlugin({
@@ -4180,7 +4211,7 @@ mod tests {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "sdk-snapshot");
             let resp = host.init(
-                descriptor(),
+                descriptor_named("sdk-snapshot"),
                 json!({
                     "script": r#"
                         definePlugin({
@@ -4236,7 +4267,7 @@ mod tests {
         let dir_json = serde_json::to_string(dir.path().to_string_lossy().as_ref()).unwrap();
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "sdk-fs");
-            let mut plugin = descriptor();
+            let mut plugin = descriptor_named("sdk-fs");
             plugin.permissions.fs_read = true;
             plugin.permissions.fs_write = true;
             plugin.permissions.process = true;
@@ -4277,7 +4308,7 @@ mod tests {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "sdk-layout");
             let resp = host.init(
-                descriptor(),
+                descriptor_named("sdk-layout"),
                 json!({
                     "script": r#"
                         definePlugin({
@@ -4324,7 +4355,7 @@ mod tests {
         for runtime in [RuntimeKind::InProcess, RuntimeKind::Process] {
             let mut host = PluginHost::for_runtime(runtime, "sdk-multi");
             let resp = host.init(
-                descriptor(),
+                descriptor_named("sdk-multi"),
                 json!({
                     "script": r#"
                         definePlugin({

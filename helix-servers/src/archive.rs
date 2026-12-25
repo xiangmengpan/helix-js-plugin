@@ -107,10 +107,10 @@ pub fn extract_zip_bytes(raw: &[u8], out_dir: &Path, strip: usize) -> Result<()>
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(raw))?;
     let names: Vec<(String, bool)> = (0..z.len())
         .map(|i| {
-            let f = z.by_index(i).unwrap();
-            (f.name().to_string(), f.is_dir())
+            let f = z.by_index(i)?;
+            Ok((f.name().to_string(), f.is_dir()))
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     for (name, is_dir) in names {
         let rel = strip_path(&safe_relative(&name)?, strip);
         if rel.is_empty() {
@@ -133,6 +133,12 @@ pub fn extract_tar_bytes(raw: &[u8], out_dir: &Path, strip: usize) -> Result<()>
     let mut ar = tar::Archive::new(std::io::Cursor::new(raw));
     for entry in ar.entries()? {
         let mut e = entry?;
+        let entry_type = e.header().entry_type();
+        if !(entry_type.is_file() || entry_type.is_dir()) {
+            return Err(anyhow!(
+                "归档包含不支持的条目类型（符号链接/硬链接/设备等）: {entry_type:?}"
+            ));
+        }
         let path_in = e.path()?.into_owned();
         let name = path_in.to_string_lossy();
         let rel = strip_path(&safe_relative(&name)?, strip);
@@ -140,10 +146,19 @@ pub fn extract_tar_bytes(raw: &[u8], out_dir: &Path, strip: usize) -> Result<()>
             continue;
         }
         let dest = out_dir.join(&rel);
-        if e.header().entry_type().is_dir() {
+        if entry_type.is_dir() {
             std::fs::create_dir_all(&dest)?;
         } else {
-            std::fs::create_dir_all(dest.parent().unwrap())?;
+            let parent = dest
+                .parent()
+                .ok_or_else(|| anyhow!("归档条目没有父目录: {name}"))?;
+            std::fs::create_dir_all(parent)?;
+            // Belt-and-suspenders: the parent must resolve inside out_dir.
+            let real_root = out_dir.canonicalize()?;
+            let real_parent = parent.canonicalize()?;
+            if !real_parent.starts_with(&real_root) {
+                return Err(anyhow!("归档条目目标越出输出目录: {name}"));
+            }
             e.unpack(&dest)?;
         }
     }
@@ -207,6 +222,24 @@ mod tests {
         let zstd = zstd::stream::encode_all(Cursor::new(&tar), 3).unwrap();
         let (_dir, bin) = extract("tool.tar.zst", &zstd);
         assert!(std::fs::read_to_string(&bin).unwrap().contains("echo zstd"));
+    }
+
+    #[test]
+    fn rejects_tar_symlink_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        header.set_mode(0o777);
+        builder
+            .append_link(&mut header, "link", "/tmp/escape")
+            .unwrap();
+        let raw = builder.into_inner().unwrap();
+        let err = extract_tar_bytes(&raw, &out, 0).unwrap_err();
+        assert!(err.to_string().contains("不支持的条目类型"), "{err}");
     }
 
     #[test]

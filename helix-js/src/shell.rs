@@ -1238,8 +1238,9 @@ pub fn pump_jobs() -> Result<()> {
 /// outstanding. Contract workers use this to wait for async command work before
 /// returning their response batch.
 pub fn has_pending_promises_in(st: &HostState) -> bool {
+    // `terms` holds long-lived spawn/PTY callbacks, not pending promises;
+    // counting them makes every RPC wait for the full 2s settle budget.
     !st.term_promises.borrow().is_empty()
-        || !st.terms.borrow().is_empty()
         || !st.async_promises.borrow().is_empty()
         || !st.pending_effects.borrow().is_empty()
 }
@@ -1368,20 +1369,27 @@ pub fn resolve_term_event(st: &HostState, id: u64, event: TermEvent) -> Result<(
                         .map_err(|e| anyhow!("term {id} onChunk failed: {e}"))?;
                 }
                 TermEvent::Exit(_, code, _stdout) => {
-                    if let Some(on_exit) = callbacks.on_exit {
+                    let exit_result = if let Some(on_exit) = callbacks.on_exit {
                         let func = on_exit
                             .as_callable()
                             .and_then(JsFunction::from_object)
-                            .ok_or_else(|| anyhow!("term {id} onExit not callable"))?;
-                        let _: JsValue = func
-                            .call(&undefined, &[JsValue::from(code)], engine)
-                            .map_err(|e| anyhow!("term {id} onExit failed: {e}"))?;
-                    }
+                            .ok_or_else(|| anyhow!("term {id} onExit not callable"));
+                        match func {
+                            Ok(func) => func
+                                .call(&undefined, &[JsValue::from(code)], engine)
+                                .map(|_| ())
+                                .map_err(|e| anyhow!("term {id} onExit failed: {e}")),
+                            Err(err) => Err(err),
+                        }
+                    } else {
+                        Ok(())
+                    };
                     crate::state::with_terms(st, |m| m.remove(&id));
                     st.term_workers.borrow_mut().remove(&id);
                     #[cfg(unix)]
                     st.term_masters.borrow_mut().remove(&id);
                     crate::permissions::forget_callback(st, &crate::permissions::CbKey::term(id));
+                    exit_result?;
                 }
             }
             Ok(())

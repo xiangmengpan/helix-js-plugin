@@ -244,11 +244,12 @@ pub fn dap_switch_stack_frame(cx: &mut Context) {
         }
     };
 
-    let frames = debugger.stack_frames[&thread_id]
-        .iter()
-        .cloned()
-        .enumerate()
-        .collect::<Vec<_>>();
+    let Some(frames_vec) = debugger.stack_frames.get(&thread_id) else {
+        cx.editor
+            .set_error("No stack frames available for the active thread");
+        return;
+    };
+    let frames = frames_vec.iter().cloned().enumerate().collect::<Vec<_>>();
     let thread_state = debugger
         .thread_states
         .get(&thread_id)

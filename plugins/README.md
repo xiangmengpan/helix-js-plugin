@@ -40,7 +40,7 @@ plugins/
 
 细则与理由见 [`docs/plugin-layout.md`](../docs/plugin-layout.md) §3–§5。
 
-## 2. 内置插件一览(10 个)
+## 2. 内置插件一览(9 个)
 
 | 插件 | 提供 | 自带 `init.js` 自动加载? |
 |---|---|---|
@@ -56,7 +56,7 @@ plugins/
 
 每个插件的细节(键位、设计取舍、已知天花板)写在**该插件 `plugin.js` 的文件头注释**里 —— 就近维护,不在本文件重复。
 
-全部内置插件都带 `plugin.json` 静态 manifest：显式 `runtime: "inprocess"`（保持同进程零开销路径），并声明与 `definePlugin(...)` 一致的 `schema_version`/`deps`/`permissions`，与第三方插件共享同一 manifest/协议描述和 `helix.d.ts` 类型面。`plugin.json` 与运行时声明的 `name`/`schema_version`/`deps`/`permissions`/`contributes` 漂移会拒载。
+全部内置插件都带 `plugin.json` 静态 manifest：显式 `runtime: "inprocess"`（保持同进程零开销路径），并声明与 `definePlugin(...)` 一致的 `schema_version`/`deps`/`permissions`，与第三方插件共享同一 manifest/协议描述和 `helix.d.ts` 类型面。`plugin.json` 与运行时声明的 `name`/`schema_version`/`deps`/`permissions`/`contributes` 漂移会告警并记录。
 
 激活声明：`arsenal` / `plugin-manager` / `tutor` 只声明 `onCommand:*`（激活前只注册命令桩和文档，顶层不执行，首次使用才启动协议运行时）；`statusline` / `dashboard` / `picker` / `filetree` / `which-key` / `commandline` 因启动期钩子/全局注册保持 `onStartup`。 四个 UI override 插件（`picker` / `commandline` / `statusline` / `which-key`）统一 `settings.renderer`（默认 `plugin` / `core` 回退核心默认），在加载时读取 ⇒ 修改后需 `:plugin-reload`；核心默认渲染器始终保留为未加载、卸载或失败时的 fallback。`statusline` 不声明任何能力（`permissions: {}`），git 分支/输入徽标/进程统计/配置与主题版本均由 `StatuslineCtx` 只读快照提供。
 
@@ -97,7 +97,7 @@ plugins/
 
 ## 5. 写一个插件(最小骨架)
 
-目录 `<name>/` 下放 `plugin.json`（`schema_version: 2`）与 `plugin.js`，入口用契约 v2 的 `definePlugin(spec)`：
+目录 `<name>/` 下放 `plugin.json`（`schema_version: 3`）与 `plugin.js`，入口用契约 v3 的 `definePlugin(spec)`：
 
 ```js
 definePlugin({
@@ -190,7 +190,7 @@ definePlugin({
 |---|---|
 | [`docs/plugin-api.md`](../docs/plugin-api.md) | 单文件 API 参考（架构/加载/命令/键位/配置/事件/UI/对象/进程/终端/LSP/DAP/server/变量/限制/速查） |
 | [`docs/plugin-layout.md`](../docs/plugin-layout.md) | 本目录的约定与分发 |
-| [`docs/plugin-isolation.md`](../docs/plugin-isolation.md) | 契约 v2 双传输、能力边界与隔离 |
-| [`docs/plugin-migration-v2.md`](../docs/plugin-migration-v2.md) | v1 → v2 迁移指南 |
+| [`docs/plugin-isolation.md`](../docs/plugin-isolation.md) | 契约 v3 双传输、能力边界与隔离 |
+| [`docs/plugin-migration-v3.md`](../docs/plugin-migration-v3.md) | v2 → v3 迁移指南（历史 v1 → v2 见 `plugin-migration-v2.md`） |
 | [`docs/plugin-vs-core.md`](../docs/plugin-vs-core.md) | 什么该插件化、什么该留核心(三闸门 + 四条红线) |
 | [`docs/design/`](../docs/design/) | 当前设计记录 |

@@ -89,7 +89,7 @@ async fn statusline_hook_is_cached_for_unchanged_context() -> anyhow::Result<()>
         plugin_dir.join("main.js"),
         r#"
         let calls = 0;
-        definePlugin({ name: "test-statusline", templates: { statusline: { view: (ctx) => {
+        definePlugin({ name: "status-demo", templates: { statusline: { view: (ctx) => {
             calls += 1;
             return "ST:" + calls;
         }, options: { replace: true } } } });

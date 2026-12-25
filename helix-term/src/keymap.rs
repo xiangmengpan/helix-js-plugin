@@ -512,6 +512,7 @@ impl Keymaps {
         let mut current = (**self.map.load()).clone();
         merge_keys(&mut current, HashMap::from([(mode, trie)]));
         self.map.store(Arc::new(current.clone()));
+        self.clear_merged_cache();
 
         // 属主 + `:keys` 快照：插件的绑定必须在 `:keys` 里看得见（早先快照是启动时那一次，
         // 插件绑的键在 `:keys` 里根本不出现 —— 与"抢键可见"是同一个洞）。
@@ -899,6 +900,7 @@ impl Keymaps {
             Self::remove_from_trie(trie, keys);
         }
         self.map.store(Arc::new(current.clone()));
+        self.clear_merged_cache();
         self.owners
             .lock()
             .unwrap_or_else(|e| e.into_inner())

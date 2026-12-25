@@ -171,13 +171,15 @@ pub fn dispatch_input_key(
             .and_then(JsFunction::from_object)
             .ok_or_else(|| anyhow!("node {node_id} onChange not callable"))?;
         let undefined = JsValue::undefined();
-        let _: JsValue = func
-            .call(
+        let key = crate::permissions::CbKey::node(popup_id, node_id);
+        let _: JsValue = crate::permissions::with_callback_owner(st, &key, || {
+            func.call(
                 &undefined,
                 &[JsValue::from(JsString::from(new_value))],
                 engine,
             )
-            .map_err(|e| anyhow!("node {node_id} onChange failed: {e}"))?;
+        })
+        .map_err(|e| anyhow!("node {node_id} onChange failed: {e}"))?;
         Ok(())
     })
 }
@@ -227,13 +229,15 @@ pub fn dispatch_input_paste(
             .and_then(JsFunction::from_object)
             .ok_or_else(|| anyhow!("node {node_id} onChange not callable"))?;
         let undefined = JsValue::undefined();
-        let _: JsValue = func
-            .call(
+        let key = crate::permissions::CbKey::node(popup_id, node_id);
+        let _: JsValue = crate::permissions::with_callback_owner(st, &key, || {
+            func.call(
                 &undefined,
                 &[JsValue::from(JsString::from(new_value))],
                 engine,
             )
-            .map_err(|e| anyhow!("node {node_id} onChange failed: {e}"))?;
+        })
+        .map_err(|e| anyhow!("node {node_id} onChange failed: {e}"))?;
         Ok(())
     })
 }

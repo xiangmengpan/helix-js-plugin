@@ -162,6 +162,11 @@ pub use permissions::{
 pub fn seed_host_permissions_in(st: &host::HostState, name: &str, perms: PluginPermissions) {
     permissions::seed_host_permissions(st, name, perms);
 }
+
+/// Mark a protocol worker's plugin as built-in (trusted runtime root).
+pub fn mark_builtin_in(st: &host::HostState, name: &str, builtin: bool) {
+    permissions::mark_builtin(st, name, builtin);
+}
 pub use theme::*;
 pub use types::DocChange;
 pub use types::*;

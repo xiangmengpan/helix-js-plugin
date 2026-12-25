@@ -65,9 +65,14 @@ fn replace_link(root: &Path, bin_name: &str, target: &Path) -> Result<Option<Pat
             None
         }
     });
-    let _ = std::fs::remove_file(&link);
-    symlink_file(target, &link)
-        .with_context(|| format!("symlink {} -> {}", link.display(), target.display()))?;
+    let tmp = dir.join(format!(".{bin_name}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    symlink_file(target, &tmp)
+        .with_context(|| format!("symlink {} -> {}", tmp.display(), target.display()))?;
+    if let Err(err) = std::fs::rename(&tmp, &link) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("replace {}", link.display()));
+    }
     Ok(old)
 }
 
@@ -357,7 +362,7 @@ fn apply_install_tool(
             bin_in.display()
         )));
     }
-    let old_link = replace_link(root, bin_name, &bin_in)?;
+    let old_link = replace_link(root, bin_name, &bin_in).map_err(&rollback)?;
     let mut owned = Vec::new();
     walk_relative(root, &dest, &mut owned)?;
     owned.push(format!("bin/{bin_name}"));

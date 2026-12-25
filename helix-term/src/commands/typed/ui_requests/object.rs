@@ -29,7 +29,13 @@ fn find_view(editor: &Editor, id: u64) -> Option<ViewId> {
         .map(|(view, _)| view.id)
 }
 
-fn build_selection(text: &helix_core::Rope, selections: &[BufferSelection]) -> Selection {
+fn build_selection(
+    text: &helix_core::Rope,
+    selections: &[BufferSelection],
+) -> anyhow::Result<Selection> {
+    if selections.is_empty() {
+        anyhow::bail!("selections must not be empty");
+    }
     let mut ranges: SmallVec<[Range; 1]> = selections
         .iter()
         .map(|selection| {
@@ -40,23 +46,27 @@ fn build_selection(text: &helix_core::Rope, selections: &[BufferSelection]) -> S
         .collect();
     if ranges.len() == 1 {
         let range = ranges.pop().expect("one selection range");
-        Selection::single(range.anchor, range.head)
+        Ok(Selection::single(range.anchor, range.head))
     } else {
         ranges.sort_unstable_by_key(Range::from);
         let primary = ranges.len() - 1;
-        Selection::new(ranges, primary)
+        Ok(Selection::new(ranges, primary))
     }
 }
 
-fn apply_selection(editor: &mut Editor, view_id: ViewId, selections: &[BufferSelection]) -> bool {
+fn apply_selection(
+    editor: &mut Editor,
+    view_id: ViewId,
+    selections: &[BufferSelection],
+) -> anyhow::Result<()> {
     let Some(view) = editor.views.try_get(view_id) else {
-        return false;
+        anyhow::bail!("no window with id {}", view_id.as_u64());
     };
     let doc_id = view.doc;
+    let selection = build_selection(doc_mut!(editor, &doc_id).text(), selections)?;
     let doc = doc_mut!(editor, &doc_id);
-    let selection = build_selection(doc.text(), selections);
     doc.set_selection(view_id, selection);
-    true
+    Ok(())
 }
 
 pub(crate) fn handle_object_op(req: helix_js::ObjectOpReq) -> anyhow::Result<()> {
@@ -77,7 +87,9 @@ pub(crate) fn handle_object_op(req: helix_js::ObjectOpReq) -> anyhow::Result<()>
                 ));
                 return;
             };
-            apply_selection(editor, view_id, &selections);
+            if let Err(err) = apply_selection(editor, view_id, &selections) {
+                editor.set_error(format!("buffer.set_selection: {err}"));
+            }
         }
         ObjectOp::BufferSave { id } => {
             let Some(doc_id) = find_document(editor, id) else {
@@ -124,8 +136,8 @@ pub(crate) fn handle_object_op(req: helix_js::ObjectOpReq) -> anyhow::Result<()>
                 editor.set_error(format!("window.set_selection: no window with id {id}"));
                 return;
             };
-            if !apply_selection(editor, view_id, &selections) {
-                editor.set_error(format!("window.set_selection: window {id} disappeared"));
+            if let Err(err) = apply_selection(editor, view_id, &selections) {
+                editor.set_error(format!("window.set_selection: {err}"));
             }
         }
     });

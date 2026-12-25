@@ -166,7 +166,16 @@ fn map_path(path: &std::path::Path, mappings: &[PathMapping], to_local: bool) ->
         if to.ends_with('/') || to.ends_with('\\') {
             return PathBuf::from(format!("{to}{}", rest.trim_start_matches(['/', '\\'])));
         }
-        return PathBuf::from(format!("{to}{rest}"));
+        let trimmed = rest.trim_start_matches(['/', '\\']);
+        if trimmed.is_empty() {
+            return PathBuf::from(to);
+        }
+        let sep = if to.contains('\\') && !to.contains('/') {
+            '\\'
+        } else {
+            '/'
+        };
+        return PathBuf::from(format!("{to}{sep}{trimmed}"));
     }
     path.to_path_buf()
 }
@@ -437,9 +446,11 @@ impl Client {
         port_format: &str,
         id: DebugAdapterId,
     ) -> Result<(Self, UnboundedReceiver<(DebugAdapterId, Payload)>)> {
-        let port = Self::get_port().await.unwrap();
+        let port = Self::get_port()
+            .await
+            .ok_or_else(|| Error::Other(anyhow!("failed to allocate local debug adapter port")))?;
 
-        let process = Command::new(cmd)
+        let mut process = Command::new(cmd)
             .args(args)
             .args(port_format.replace("{}", &port.to_string()).split(' '))
             // silence messages
@@ -452,7 +463,14 @@ impl Client {
         // Wait for adapter to become ready for connection
         time::sleep(time::Duration::from_millis(500)).await;
         let socket = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), port);
-        let stream = TcpStream::connect(socket).await?;
+        let stream = match TcpStream::connect(socket).await {
+            Ok(stream) => stream,
+            Err(err) => {
+                let _ = process.kill().await;
+                let _ = process.wait().await;
+                return Err(err.into());
+            }
+        };
 
         let (rx, tx) = stream.into_split();
         let mut result = Self::streams(
@@ -933,6 +951,7 @@ impl Client {
 
     /// 合并 adapter 中途发来的 `capabilities` 事件（增量字段，不能整包替换）。
     pub fn merge_capabilities(&mut self, patch: DebuggerCapabilities) {
+        let previous = self.caps.clone();
         let mut base = match self.caps.take() {
             Some(caps) => {
                 serde_json::to_value(caps).unwrap_or_else(|_| Value::Object(Default::default()))
@@ -942,7 +961,10 @@ impl Client {
         if let Ok(patch) = serde_json::to_value(patch) {
             merge_json(&mut base, patch);
         }
-        self.caps = serde_json::from_value(base).ok();
+        self.caps = match serde_json::from_value(base) {
+            Ok(caps) => Some(caps),
+            Err(_) => previous,
+        };
     }
 
     pub fn set_exception_breakpoints(

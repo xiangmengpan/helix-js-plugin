@@ -182,11 +182,18 @@ const KEYMAP_SCOPES = {
         "filetree-open": {
           doc: "再开一个文件树面板（root = 参数或当前文件所在目录）",
           run: (_state, ctx) => {
-            const arg = PLUGIN.commandArgs()[0];
+            const args = PLUGIN.commandArgs();
+            const arg = Array.isArray(args) ? args.join(" ").trim() : "";
             const path = arg || (ctx && (ctx.doc ? ctx.doc.path : ctx.path));
             let root = null;
-            if (arg) root = arg;
-            else if (path) root = PLUGIN.path.parent(path) || null;
+            if (arg) {
+              root = arg;
+              try {
+                if (!/^([A-Za-z]:[\\/]|[\\/])/.test(root)) {
+                  root = PLUGIN.path.join(PLUGIN.cwd(), root);
+                }
+              } catch (_) {}
+            } else if (path) root = PLUGIN.path.parent(path) || null;
             const panel = open_panel(root);
             if (panel && path) reveal(panel, path);
           },
@@ -943,8 +950,8 @@ function eager_load_once(panel) {
       push_dirs(c);
     }
     if (stack.length && budget.dirs > 0 && budget.entries > 0) {
-      if (PLUGIN.defer) PLUGIN.defer(step, 0);
-      else step();
+      const id = PLUGIN.defer ? PLUGIN.defer(step, 0) : null;
+      if (id == null) step();
     }
   };
   step();
@@ -1019,18 +1026,26 @@ function reveal(panel, file_path) {
   if (chain === null) return;
   const parent_parts = chain.slice(0, -1);
   if (parent_parts.length) {
-    const parent = find_node(panel.tree, parent_parts);
-    if (parent && parent.is_dir) {
-      ensure_children(parent);
-      parent.expanded = true;
-      // 逐级展开中间目录
-      for (let i = 1; i < parent_parts.length; i++) {
-        const n = find_node(panel.tree, parent_parts.slice(0, i + 1));
-        if (n && n.is_dir && n.children) {
-          n.expanded = true;
-          ensure_children(n);
-        }
+    // Directories are lazy (`children: null`), so walk from the root and load
+    // each intermediate directory before descending into it.
+    let node = panel.tree;
+    let reached = true;
+    for (const part of parent_parts) {
+      if (!node || !node.is_dir) {
+        reached = false;
+        break;
       }
+      ensure_children(node);
+      const next = (node.children || []).find((c) => c.name === part);
+      if (!next || !next.is_dir) {
+        reached = false;
+        break;
+      }
+      next.expanded = true;
+      node = next;
+    }
+    if (reached && node.is_dir) {
+      ensure_children(node);
       bump_tree_version();
     }
   }
@@ -1165,7 +1180,7 @@ function open_panel(root) {
   if (!panel.filter && CFG.filter) panel.filter = String(CFG.filter);
   const st = state_for_root(panel.root);
   if (st) {
-    if (st.filter) panel.filter = st.filter;
+    if (typeof st.filter === "string") panel.filter = st.filter;
     restore_expanded(panel, st.expanded);
   }
   if (panel.filter) {
@@ -1394,6 +1409,13 @@ function refresh_find(panel) {
 // 搜索态的按键：字符键全部当输入（含 j/k/? —— 为导航而吞字会让"搜 j.js"变成导航）。
 // 未识别的键（方向键以外）穿透给编辑器。
 function find_key(panel, key) {
+  if (key.ctrl || key.alt) {
+    if (tree_action(key) === "leave") {
+      PLUGIN.focusEditor();
+      return "handled";
+    }
+    return "ignore";
+  }
   switch (key.name) {
     case "Esc":
       exit_search(panel, true);
@@ -1494,6 +1516,13 @@ function refresh_after_filter(panel) {
 }
 
 function filter_key(panel, key) {
+  if (key.ctrl || key.alt) {
+    if (tree_action(key) === "leave") {
+      PLUGIN.focusEditor();
+      return "handled";
+    }
+    return "ignore";
+  }
   switch (key.name) {
     case "Esc":
       cancel_filter(panel);
@@ -1573,17 +1602,23 @@ function start_grep(panel) {
     start_grep_now(panel);
     return;
   }
+  const q = panel.query;
   if (!PLUGIN.defer) {
     start_grep_now(panel);
     return;
   }
-  const q = panel.query;
   const id = PLUGIN.defer(() => {
     if (panel.grep_timer !== id) return; // 已被更晚的按键取消/替换
     panel.grep_timer = null;
     if (panel.grep !== g || panel.query !== q) return;
     start_grep_now(panel);
   }, GREP_DEBOUNCE_MS);
+  if (id == null) {
+    // Host without helix.defer: run immediately through the same guards.
+    if (panel.grep !== g || panel.query !== q) return;
+    start_grep_now(panel);
+    return;
+  }
   panel.grep_timer = id;
 }
 
@@ -1593,6 +1628,7 @@ function start_grep_now(panel) {
   if (!g) return;
   const q = panel.query;
   if (!q) {
+    g.seq++;
     g.groups = [];
     g.loading = false;
     g.error = null;
@@ -1607,7 +1643,7 @@ function start_grep_now(panel) {
     .runAsync(["rg", "--json", "-n", "-F", "-m", String(GREP_PER_FILE), "-e", q, "--", root])
     .then(
       (out) => {
-        if (panel.grep !== g || g.seq !== seq) return; // 过期结果
+        if (panel.grep !== g || g.seq !== seq || panel.query !== q) return; // 过期结果
         g.loading = false;
         g.groups = grep_groups(out, root, {
           files: GREP_MAX_FILES,
@@ -1617,7 +1653,7 @@ function start_grep_now(panel) {
         refresh_find(panel);
       },
       (err) => {
-        if (panel.grep !== g || g.seq !== seq) return;
+        if (panel.grep !== g || g.seq !== seq || panel.query !== q) return;
         g.loading = false;
         g.groups = [];
         // rg 无匹配 = exit 1（常规退出）；其它（无 rg / 参数错）才是真的错误
@@ -1659,6 +1695,13 @@ function grep_rows(panel) {
 }
 
 function grep_key(panel, key) {
+  if (key.ctrl || key.alt) {
+    if (tree_action(key) === "leave") {
+      PLUGIN.focusEditor();
+      return "handled";
+    }
+    return "ignore";
+  }
   switch (key.name) {
     case "Esc":
       exit_search(panel, true);

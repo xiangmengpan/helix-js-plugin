@@ -22,6 +22,20 @@ use std::path::PathBuf;
 /// 三个入口共用它（`:debug-start` 模板、`launch.toml`/`launch.json` 配置、`helix.dap.launch`）。
 /// 起会话（只依赖 `Editor + Jobs`，所以命令层/`commands::Context` 都能调）。
 #[allow(clippy::too_many_arguments)]
+/// Refuse DAP build/adapter side effects in an untrusted workspace.
+pub(super) fn ensure_dap_trust(editor: &Editor) -> Result<(), anyhow::Error> {
+    let workspace = doc!(editor).workspace_root().to_path_buf();
+    if !editor
+        .workspace_trust
+        .query(&workspace, helix_loader::workspace_trust::TrustQuery::Dap)
+        .is_trusted()
+    {
+        bail!("Workspace is not trusted. Run `:workspace-trust` to enable the debug adapter.");
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn start_session_with(
     editor: &mut Editor,
     jobs: &mut Jobs,
@@ -32,15 +46,7 @@ pub(super) fn start_session_with(
     build: Option<String>,
     language: Option<String>,
 ) -> Result<(), anyhow::Error> {
-    // Refuse to spawn a debug adapter in workspace trust restricted mode.
-    let workspace = doc!(editor).workspace_root().to_path_buf();
-    if !editor
-        .workspace_trust
-        .query(&workspace, helix_loader::workspace_trust::TrustQuery::Dap)
-        .is_trusted()
-    {
-        bail!("Workspace is not trusted. Run `:workspace-trust` to enable the debug adapter.");
-    }
+    ensure_dap_trust(editor)?;
     // 不支持的请求要在**起进程之前**拒掉（别留一个孤儿 adapter）
     match request.as_str() {
         "launch" | "attach" => {}
@@ -286,6 +292,7 @@ pub(super) fn start_with_launch_config(
     cfg: dap_config::LaunchConfig,
     socket: Option<std::net::SocketAddr>,
 ) -> Result<(), anyhow::Error> {
+    ensure_dap_trust(cx.editor)?;
     if cfg.source == dap_config::Source::Compound {
         return start_compound(cx, cfg);
     }
@@ -897,6 +904,10 @@ pub fn dap_build_run(
     then: Option<PendingLaunch>,
     explicit_build: Option<String>,
 ) {
+    if let Err(err) = ensure_dap_trust(editor) {
+        editor.set_error(err.to_string());
+        return;
+    }
     let Some((workspace, lang)) = doc_ctx(editor) else {
         editor.set_error("构建：当前没有工作区");
         return;
@@ -1099,6 +1110,7 @@ pub(super) fn launch_or_build(
     policy: BuildPolicy,
     language: Option<String>,
 ) -> Result<(), anyhow::Error> {
+    ensure_dap_trust(editor)?;
     let args = prepare_launch_args_for_request(&request, &adapter, args);
     let program = args
         .get("program")
@@ -1152,6 +1164,7 @@ pub(super) fn start_compound(
     cx: &mut compositor::Context,
     cfg: dap_config::LaunchConfig,
 ) -> Result<(), anyhow::Error> {
+    ensure_dap_trust(cx.editor)?;
     let names: Vec<String> = cfg
         .args
         .get("configurations")
@@ -1196,6 +1209,7 @@ pub fn start_or_build(
     mut cfg: dap_config::LaunchConfig,
     socket: Option<std::net::SocketAddr>,
 ) -> Result<(), anyhow::Error> {
+    ensure_dap_trust(cx.editor)?;
     if cfg.source == dap_config::Source::Compound {
         return start_compound(cx, cfg);
     }

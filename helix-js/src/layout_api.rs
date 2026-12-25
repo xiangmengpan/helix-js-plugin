@@ -673,12 +673,19 @@ pub(crate) fn js_pane_list(
 ) -> boa_engine::JsResult<JsValue> {
     let json = crate::state::panes_json_in(host_state(ctx));
     if json.is_empty() {
-        return js_json_parse("{\"panes\":[]}".to_string(), ctx, "pane.list")
-            .and_then(|o| o.as_object().unwrap().get(JsString::from("panes"), ctx))
+        let parsed = js_json_parse("{\"panes\":[]}".to_string(), ctx, "pane.list")?;
+        let obj = parsed
+            .as_object()
+            .ok_or_else(|| crate::js_err("pane.list: 解析失败（返回值不是对象）"))?;
+        return obj
+            .get(JsString::from("panes"), ctx)
             .map_err(|_| crate::js_err("pane.list: 解析失败"));
     }
-    js_json_parse(json, ctx, "pane.list")
-        .and_then(|o| o.as_object().unwrap().get(JsString::from("panes"), ctx))
+    let parsed = js_json_parse(json, ctx, "pane.list")?;
+    let obj = parsed
+        .as_object()
+        .ok_or_else(|| crate::js_err("pane.list: 解析失败（返回值不是对象）"))?;
+    obj.get(JsString::from("panes"), ctx)
         .map_err(|_| crate::js_err("pane.list: 解析失败"))
 }
 
@@ -809,13 +816,16 @@ pub(crate) fn js_stack_list(
             }
         }
     }
-    js_json_parse(
+    let parsed = js_json_parse(
         serde_json::json!({ "stacks": groups }).to_string(),
         ctx,
         "stack.list",
-    )
-    .and_then(|o| o.as_object().unwrap().get(JsString::from("stacks"), ctx))
-    .map_err(|_| crate::js_err("stack.list: 解析失败"))
+    )?;
+    let obj = parsed
+        .as_object()
+        .ok_or_else(|| crate::js_err("stack.list: 解析失败（返回值不是对象）"))?;
+    obj.get(JsString::from("stacks"), ctx)
+        .map_err(|_| crate::js_err("stack.list: 解析失败"))
 }
 
 /// `helix.pane.info(id)` —— 单个 pane 的信息(找不到 → `null`)。

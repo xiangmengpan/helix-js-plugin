@@ -628,7 +628,6 @@ impl<T: Component> Popup<T> {
                 if self.delegate_unhandled {
                     return Some(EventResult::Ignored(fn_once));
                 }
-                let _ = self.forward_to_contents(&event, contents_area, cx);
                 Some(EventResult::Consumed(Some(close_fn)))
             }
             ev => Some(ev),

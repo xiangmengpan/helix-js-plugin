@@ -331,6 +331,9 @@ impl TerminalGrid {
 
     /// 把可见区画到 surface
     pub fn render(&self, area: Rect, surface: &mut Surface) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
         let content = self.term.renderable_content();
         let off = content.display_offset as i32;
         for indexed in content.display_iter {
@@ -372,12 +375,16 @@ impl TerminalGrid {
             style.fg = view.fg;
             style.bg = view.bg;
             // 组合字符(零宽)跟在基字符后一并写格
-            let mut symbol = String::new();
-            symbol.push(view.ch);
+            let mut buf = [0u8; 4];
+            let base = view.ch.encode_utf8(&mut buf);
             if let Some(zw) = indexed.cell.zerowidth() {
+                let mut symbol = String::with_capacity(base.len() + 8);
+                symbol.push_str(base);
                 symbol.extend(zw.iter());
+                sc.set_symbol(&symbol);
+            } else {
+                sc.set_symbol(base);
             }
-            sc.set_symbol(&symbol);
             sc.set_style(style);
         }
     }
@@ -579,6 +586,8 @@ fn push_x10(out: &mut String, v: u16, utf8: bool) -> Option<()> {
 fn key_to_term_bytes(key: &helix_view::input::KeyEvent, mode: ModeBits) -> Option<String> {
     use helix_view::input::{KeyCode, KeyModifiers};
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     // 应用光标键模式(DECCKM,`?1h`):方向键/Home/End 发 SS3(`\eOA`)而不是 CSI(`\e[A`)。
     // vim/less 开了该模式后期望 SS3。
     let app = mode.contains(ModeBits::APP_CURSOR);
@@ -589,13 +598,18 @@ fn key_to_term_bytes(key: &helix_view::input::KeyEvent, mode: ModeBits) -> Optio
             format!("\x1b[{c}")
         }
     };
-    match key.code {
+    let base = match key.code {
         KeyCode::Char(c) => {
             if ctrl {
-                // Ctrl 组合：C-a..C-z → \x01..\x1a；C-\ → 由 handle_event 拦截不在此
+                // Ctrl 组合：C-a..C-z → \x01..\x1a；非 ASCII 的 Ctrl 组合无标准字节，丢弃。
+                if !c.is_ascii() {
+                    return None;
+                }
                 let b = (c.to_ascii_lowercase() as u8) & 0x1f;
                 if (1..=26).contains(&b) {
                     Some((b as char).to_string())
+                } else if c == ' ' {
+                    Some("\0".into())
                 } else {
                     None
                 }
@@ -605,7 +619,7 @@ fn key_to_term_bytes(key: &helix_view::input::KeyEvent, mode: ModeBits) -> Optio
         }
         KeyCode::Enter => Some("\r".into()),
         KeyCode::Backspace => Some("\u{7f}".into()),
-        KeyCode::Tab => Some("\t".into()),
+        KeyCode::Tab => Some(if shift { "\x1b[Z".into() } else { "\t".into() }),
         KeyCode::Up => Some(csi('A')),
         KeyCode::Down => Some(csi('B')),
         KeyCode::Right => Some(csi('C')),
@@ -617,7 +631,8 @@ fn key_to_term_bytes(key: &helix_view::input::KeyEvent, mode: ModeBits) -> Optio
         KeyCode::Delete => Some("\x1b[3~".into()),
         KeyCode::Insert => Some("\x1b[2~".into()),
         _ => None,
-    }
+    };
+    base.map(|seq| if alt { format!("\x1b{seq}") } else { seq })
 }
 
 /// 原生终端内容：vte 网格渲染 + pty 输入 + 尺寸联动 TIOCSWINSZ。
@@ -1230,6 +1245,9 @@ impl PluginTerminal {
                 }
                 _ => {}
             }
+            if force_local {
+                return EventResult::Consumed(None);
+            }
         }
         match report {
             Some(report) => {
@@ -1340,7 +1358,9 @@ impl PluginTerminal {
                 if let Some(cell) = surface.get_mut(area.x + col as u16, area.y + row as u16) {
                     match bg {
                         Some(c) => {
-                            cell.set_style(Style::default().bg(c));
+                            let mut st = cell.style();
+                            st.bg = Some(c);
+                            cell.set_style(st);
                         }
                         None => {
                             let mut st = cell.style();
@@ -1643,6 +1663,9 @@ impl Component for PluginTerminal {
         for (reg, text) in clipboard {
             let _ = cx.editor.registers.write(reg, vec![text]);
         }
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
         // 组件状态快照 → get_component_state(view_id)(JS 视图层读)
         let (title, scroll_offset) =
             self.engine_state(|state| (state.grid.title(), state.grid.scroll_offset()));
@@ -1690,8 +1713,10 @@ impl Component for PluginTerminal {
         // 终端光标：Insert 模式在网格光标处画反色块(主题 ui.cursor)；Normal 模式隐藏(滚动查看)
         if cx.editor.mode() == Mode::Insert {
             let (row, col) = self.engine_state(|state| state.grid.cursor());
-            if let Some(cell) = surface.get_mut(grid_area.x + col, grid_area.y + row) {
-                cell.set_style(cx.editor.theme.get("ui.cursor"));
+            if row < grid_area.height && col < grid_area.width {
+                if let Some(cell) = surface.get_mut(grid_area.x + col, grid_area.y + row) {
+                    cell.set_style(cx.editor.theme.get("ui.cursor"));
+                }
             }
         }
     }

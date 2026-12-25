@@ -144,17 +144,27 @@ pub(crate) fn apply_ui_op(
             first,
             size,
             kind,
+            cmd,
             at,
             owner,
         } => {
             let dir = layout_dir(dir);
             let component: Box<dyn Component> = match kind.as_str() {
-                "terminal" => Box::new(
-                    crate::ui::plugin_terminal::PluginTerminal::new(id, id, size)
-                        .with_owner(owner)
-                        .with_host_state(host_state.clone())
-                        .with_session_cache(editor),
-                ),
+                "terminal" => {
+                    if let (Some(st), Some(cmd)) = (host_state.as_deref(), cmd.as_deref()) {
+                        if let Err(err) =
+                            helix_js::ensure_terminal_pty_in(st, id, id, cmd, None, None, &[])
+                        {
+                            editor.set_error(format!("split terminal: {err}"));
+                        }
+                    }
+                    Box::new(
+                        crate::ui::plugin_terminal::PluginTerminal::new(id, id, size)
+                            .with_owner(owner)
+                            .with_host_state(host_state.clone())
+                            .with_session_cache(editor),
+                    )
+                }
                 _ => Box::new(
                     ui::PluginPanel::new(id, ui::PanelSide::Right, false)
                         .with_owner(owner)
@@ -306,19 +316,22 @@ pub(crate) fn apply_ui_op(
             }
         }
         UiOp::Equalize { id } => compositor.equalize_node(id, js.as_deref_mut()),
-        UiOp::FocusLeaf { id } => compositor.focus_leaf(id, js),
+        UiOp::FocusLeaf { id } => {
+            compositor.focus_leaf(id, js.as_deref_mut());
+            compositor.sync_editor_focus(editor);
+        }
         UiOp::RestoreLayout { json } => {
-            // 缓存与重建**同一处**写:有宿主就显式写缓存(无宿主 ⇒ 没有 JS 读者);
-            // 随后按 dump 真重建树(已不存在的叶子收敛掉)。
-            if let Some(st) = js.as_deref().map(|h| h.state()) {
-                helix_js::cache_layout(st, &json);
-            }
             match serde_json::from_str::<serde_json::Value>(&json) {
                 Ok(v) => {
                     if let Err(e) = compositor.layout_tree().restore(&v) {
                         editor.set_error(format!("restore_layout: {e}"));
                     } else {
+                        if let Some(st) = js.as_deref().map(|h| h.state()) {
+                            helix_js::cache_layout(st, &json);
+                        }
                         compositor.sync_editor_focus(editor);
+                        compositor.set_layout_change_kind("restore");
+                        compositor.sync_layout_cache(js);
                         // 布局里带的折叠态（`:layout load` / `helix.layout.restore`）
                         super::fold::apply_layout_folds(editor, &v);
                     }
@@ -370,6 +383,7 @@ mod tests {
                 first: false,
                 size: 30,
                 kind: "panel".into(),
+                cmd: None,
                 at: SplitAt::Active,
                 owner: None,
             })
@@ -382,6 +396,7 @@ mod tests {
                 first: true,
                 size: 30,
                 kind: "panel".into(),
+                cmd: None,
                 at: SplitAt::Active,
                 owner: None,
             })

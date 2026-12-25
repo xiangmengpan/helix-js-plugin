@@ -14,6 +14,7 @@ if (typeof definePlugin === "function") {
   PLUGIN = definePlugin({
     name: "commandline",
     deps: [],
+    permissions: {},
     state: STATE,
     onUnload: (state) => {
       if (state.renderer_on) {
@@ -111,6 +112,32 @@ function completion_spans(item, selected, line_w) {
   return fit_spans(spans, line_w);
 }
 
+// Visible window of `text` that keeps the cursor inside `width` display columns.
+function input_window(text, cursor, width) {
+  const s = String(text ?? "");
+  const total = PLUGIN.textWidth(s);
+  if (width <= 0) return { text: "", offset: 0 };
+  if (total <= width) return { text: s, offset: 0 };
+  const cur = Math.max(0, Math.min(Number(cursor) || 0, total));
+  const start = cur >= width ? cur - width + 1 : 0;
+  let col = 0;
+  let out = "";
+  let outW = 0;
+  for (const ch of Array.from(s)) {
+    const w = PLUGIN.textWidth(ch);
+    const next = col + w;
+    if (next <= start) {
+      col = next;
+      continue;
+    }
+    if (outW + w > width) break;
+    out += ch;
+    outW += w;
+    col = next;
+  }
+  return { text: out, offset: start };
+}
+
 function input_spans(line, cursor, suggestion, inner_w) {
   const prompt_w = Math.max(0, inner_w - 3);
   const spans = [
@@ -123,7 +150,7 @@ function input_spans(line, cursor, suggestion, inner_w) {
     if (sug) spans.push({ text: sug, style: "ui.text.inactive" });
     return spans;
   }
-  const view = PLUGIN.textTailFit(line, prompt_w);
+  const view = input_window(line, cursor, prompt_w);
   const visible = String(view.text || "");
   const rel = Math.max(0, Number(cursor || 0) - (view.offset || 0));
   const [before, after] = split_at_col(visible, rel);

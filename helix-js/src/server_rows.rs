@@ -186,16 +186,17 @@ pub fn deliver_in(st: &HostState, id: u64, rows: Vec<HelixServersSnapshot>) -> R
             arr.push(item, engine)
                 .map_err(|e| anyhow!("row build: {e}"))?;
         }
-        let _: JsValue = crate::permissions::with_callback_owner(
+        let call_result = crate::permissions::with_callback_owner(
             st,
             &crate::permissions::CbKey::server_rows(id),
             || func.call(&JsValue::undefined(), &[JsValue::from(arr)], engine),
         )
-        .map_err(|e| anyhow!("server rows {id} callback failed: {e}"))?;
+        .map(|_| ())
+        .map_err(|e| anyhow!("server rows {id} callback failed: {e}"));
         with_callbacks_in(st, |m| {
             m.remove(&id);
         });
-        Ok(())
+        call_result
     })
 }
 

@@ -105,7 +105,7 @@ async fn isolated_plugin_statusline_renders() -> anyhow::Result<()> {
     )?;
     std::fs::write(
         proc_dir.join("main.js"),
-        r#"definePlugin({ name: "test-statusline", templates: { statusline: (ctx) => "ISO|" + ctx.mode + "|" + ctx.path } });"#,
+        r#"definePlugin({ name: "iso-statusline", templates: { statusline: (ctx) => "ISO|" + ctx.mode + "|" + ctx.path } });"#,
     )?;
 
     let mut app = AppBuilder::new().with_file(file, None).build()?;
@@ -586,8 +586,8 @@ async fn statusline_snapshot_fields_reach_both_runtimes() -> anyhow::Result<()> 
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("snap.txt");
         std::fs::write(&file, "data\n")?;
-        let name = format!("sl-{runtime}");
-        let proc_dir = dir.path().join(&name);
+        let name = "test-statusline";
+        let proc_dir = dir.path().join(format!("sl-{runtime}"));
         std::fs::create_dir_all(&proc_dir)?;
         std::fs::write(
             proc_dir.join("main.js"),

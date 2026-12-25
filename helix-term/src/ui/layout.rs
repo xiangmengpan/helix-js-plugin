@@ -2448,14 +2448,26 @@ impl LayoutTree {
         self.draw_scene(&scene, surface, cx);
     }
 
-    /// 事件路由：浮动叶子优先，其次活动叶子；Ignored → 编辑器叶子（id=0）兜底
+    /// 事件路由：鼠标命中浮动叶子时给浮动叶子，否则给活动叶子；
+    /// Ignored → 编辑器叶子（id=0）兜底
     pub fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
-        let target = self
-            .floats
-            .iter()
-            .max_by_key(|f| f.z)
-            .map(|f| f.id)
-            .unwrap_or_else(|| self.active());
+        let target = match event {
+            Event::Mouse(mouse) => self
+                .floats
+                .iter()
+                .filter(|f| {
+                    self.leaf_content_rects.get(&f.id).is_some_and(|r| {
+                        mouse.column >= r.x
+                            && mouse.column < r.x.saturating_add(r.width)
+                            && mouse.row >= r.y
+                            && mouse.row < r.y.saturating_add(r.height)
+                    })
+                })
+                .max_by_key(|f| f.z)
+                .map(|f| f.id)
+                .unwrap_or_else(|| self.active()),
+            _ => self.active(),
+        };
         let target_area = self
             .leaf_content_rects
             .get(&target)

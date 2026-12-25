@@ -91,10 +91,10 @@ pub(crate) fn handle_split_leaf(
         id,
         dir,
         kind,
+        cmd,
         size,
         at,
         owner,
-        ..
     }: SplitLeafReq,
 ) -> anyhow::Result<Option<UiOp>> {
     use helix_js::session_runtime::PaneDir as SplitDir;
@@ -121,6 +121,7 @@ pub(crate) fn handle_split_leaf(
         first,
         size,
         kind,
+        cmd,
         at,
         owner,
     }))

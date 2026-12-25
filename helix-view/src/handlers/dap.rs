@@ -72,7 +72,11 @@ pub async fn select_thread_id(editor: &mut Editor, thread_id: ThreadId, force: b
     debugger.thread_id = Some(thread_id);
     fetch_stack_trace(debugger, thread_id).await;
 
-    let frame = debugger.stack_frames[&thread_id].first().cloned();
+    let frame = debugger
+        .stack_frames
+        .get(&thread_id)
+        .and_then(|frames| frames.first())
+        .cloned();
     if let Some(frame) = &frame {
         jump_to_stack_frame(editor, frame);
     }
@@ -81,7 +85,11 @@ pub async fn select_thread_id(editor: &mut Editor, thread_id: ThreadId, force: b
 pub async fn fetch_stack_trace(debugger: &mut Client, thread_id: ThreadId) {
     let (frames, _) = match debugger.stack_trace(thread_id).await {
         Ok(frames) => frames,
-        Err(_) => return,
+        Err(_) => {
+            debugger.stack_frames.remove(&thread_id);
+            debugger.active_frame = None;
+            return;
+        }
     };
     debugger.stack_frames.insert(thread_id, frames);
     debugger.active_frame = Some(0);

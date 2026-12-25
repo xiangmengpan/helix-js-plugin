@@ -98,7 +98,7 @@ impl PatchSurface {
                 batch.surface_id, self.surface_id
             ));
         }
-        if batch.revision < self.revision {
+        if batch.revision <= self.revision {
             return Err(format!(
                 "stale patch revision {} (current {})",
                 batch.revision, self.revision

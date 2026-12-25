@@ -20,7 +20,13 @@ pub fn record(dir: &str, command: &str, id: u64, body: &str) {
     let mut s = format!("{dir} {command} (#{id})");
     if !body.is_empty() {
         let body = if body.len() > 4000 {
-            format!("{}…({}B)", &body[..4000], body.len())
+            let end = body
+                .char_indices()
+                .map(|(idx, ch)| idx + ch.len_utf8())
+                .take_while(|&end| end <= 4000)
+                .last()
+                .unwrap_or(0);
+            format!("{}…({}B)", &body[..end], body.len())
         } else {
             body.to_string()
         };
@@ -44,4 +50,26 @@ pub fn tail(n: usize) -> Vec<String> {
 /// 清空（`:debug-log clear`）。
 pub fn clear() {
     buf().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncates_on_utf8_boundary() {
+        let body = "中".repeat(2000);
+        record("<-", "evaluate", 1, &body);
+        let entries = tail(1);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].contains("…("), "long body must be truncated");
+        clear();
+    }
+
+    #[test]
+    fn keeps_short_body() {
+        record("->", "initialize", 2, "{}");
+        assert!(tail(1)[0].ends_with("{}"));
+        clear();
+    }
 }

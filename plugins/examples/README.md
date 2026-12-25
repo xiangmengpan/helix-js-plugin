@@ -5,9 +5,9 @@
 当前没有示例插件：旧的 `tabbar` 组件渲染示例随 `set_component_render` / `TABBAR_ID` 在契约 v3 中删除；
 组件外观请使用声明式表面（`definePlugin({ surfaces })`）或核心界面模板。
 
-用法:`:plugin-load <path>` 或 `helix.load("<path>")`,不会自动加载（示例需按当前契约 v2 写法适配）。
+用法:`:plugin-load <path>` 或 `helix.load("<path>")`,不会自动加载（示例需按当前契约 v3 写法适配）。
 
-功能插件在 `plugins/<name>/`;共享库在 `plugins/lib/`(当前为空)。picker 的常用源已并入功能插件 `plugins/picker/plugin.js`。
+功能插件在 `plugins/<name>/`;共享工具在 `plugins/tools/`。picker 的常用源已并入功能插件 `plugins/picker/plugin.js`。
 
 ## 移动插件文件时注意
 

@@ -584,9 +584,9 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             && (effective == helix_protocol::RuntimeKind::Process
                 || builtin_root
                 || entry.root.as_os_str().is_empty());
-        (effective, route)
+        (effective, route, builtin_root)
     });
-    let protocol_route = protocol_info.map(|(_, route)| route).unwrap_or(false);
+    let protocol_route = protocol_info.map(|(_, route, _)| route).unwrap_or(false);
     // Phase 1/2：只声明 `onCommand:` / `onEvent:` 的插件不在启动时 eval，先注册命令桩。
     // 已注册（或已失败）⇒ 继续往下走，这次调用就是**激活**。
     // 被 `deps` 加载时例外：依赖是“这个插件的一部分”，必须真的求值（不能只给桩）。
@@ -599,6 +599,12 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
             }
             if !crate::state::lazy_registered(crate::host::host_state(ctx), name) {
                 register_lazy_plugin(ctx, name, &entry.manifest, protocol_route)?;
+                let builtin_root = protocol_info.map(|(_, _, b)| b).unwrap_or(false);
+                crate::permissions::mark_builtin(
+                    crate::host::host_state(ctx),
+                    &entry.manifest.name,
+                    builtin_root,
+                );
                 refresh_configs_after_load(crate::host::host_state(ctx));
                 return Ok(JsValue::undefined());
             }
@@ -616,12 +622,15 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
     if let Some(entry) = static_entry.as_ref() {
         if protocol_route {
             let effective = protocol_info
-                .map(|(effective, _)| effective)
+                .map(|(effective, _, _)| effective)
                 .unwrap_or_else(|| {
                     let builtin_root =
                         crate::state::is_builtin_root_in(crate::host::host_state(ctx), &entry.root);
                     entry.manifest.effective_runtime(builtin_root)
                 });
+            let builtin = protocol_info.map(|(_, _, b)| b).unwrap_or_else(|| {
+                crate::state::is_builtin_root_in(crate::host::host_state(ctx), &entry.root)
+            });
             let path = entry.root.join(&entry.key);
             let src = std::fs::read_to_string(&path).map_err(|e| {
                 crate::js_err(format!(
@@ -636,6 +645,7 @@ fn load_script_checked(ctx: &mut Context, name: &str) -> boa_engine::JsResult<Js
                 script: src,
                 runtime: effective,
                 permissions: entry.manifest.permissions.unwrap_or_default(),
+                builtin,
                 keymaps: entry.manifest.contributes.keymaps.clone(),
                 settings_schema: crate::state::manifest_settings_schema(&entry.manifest),
             };
@@ -1146,6 +1156,13 @@ pub(crate) fn js_plugin(
         .unwrap_or(&JsValue::undefined())
         .try_js_into(ctx)
         .map_err(|_| crate::js_err("helix.plugin: name must be a string"))?;
+    // A worker whose permissions were seeded by the host is bound to that
+    // identity; declaring another plugin name must not switch ownership.
+    if crate::permissions::host_lock_conflict(crate::host::host_state(ctx), &name) {
+        return Err(crate::js_err(format!(
+            "helix.plugin('{name}'): worker is bound to a different plugin identity"
+        )));
+    }
     // C-3:manifest 里声明名字 = 宣称"本脚本就是它" ⇒ 属主就地升级成它。
     // 这是加载期归属的权威来源(脚本名只是兜底:裸脚本 / `:plugin-load /abs/x.js`)。
     crate::permissions::set_current_owner(crate::host::host_state(ctx), Some(&name));
@@ -1540,12 +1557,14 @@ pub(crate) fn js_run_command(
         // JS 侧没有：交给核心的原生命令队列（`helix.command.run` 同一条路径）。
         // 支持 `dap_next`（static）与 `keys` / `:keys`（typed），也支持
         // `debug-eval 1+1` 这种「命令名 + 参数串」。
+        let st = crate::host::host_state(ctx);
+        crate::permissions::check(st, crate::permissions::CAP_EDITOR)
+            .map_err(|e| crate::js_err(format!("helix.run_command: {e}")))?;
         let raw = name.trim().trim_start_matches(':');
         let (cmd, args) = match raw.split_once(char::is_whitespace) {
             Some((cmd, args)) => (cmd, Some(args.trim().to_string())),
             None => (raw, None),
         };
-        let st = crate::host::host_state(ctx);
         st.native_command_queue.borrow_mut().push(NativeCommandReq {
             name: cmd.to_string(),
             args,
@@ -2339,45 +2358,38 @@ fn emit_event_impl(
         let mut last_result = None;
         for (idx, handler) in handlers.iter().enumerate() {
             // C-2 归属:事件处理器的属主(注册期按下标绑定)
-            let prev_owner = crate::permissions::set_current_owner(
-                st,
-                crate::permissions::handler_owner(st, name, idx).as_deref(),
-            );
-            let func = handler
-                .as_callable()
-                .and_then(JsFunction::from_object)
-                .ok_or_else(|| anyhow!("event '{name}' handler not callable"))?;
-            // 形状统一(**仅 `layout-change`** —— 它是唯一"有种类概念"的事件):永远是
-            // `(kind | null, doc)`。缺种类时第一参是**显式 null**,绝不把 doc 挪到第一参。
-            // 旧实现 `None ⇒ vec![doc]` 会让写 `(kind) => …` 的插件**静默**拿到事件对象:
-            // `sync_layout_cache` 的 40 个调用点里只有 10 处设种类(typed.rs),多数路径命中该坑。
-            // 其它事件没有种类概念 ⇒ 单参形状**保持不变**(改了会打断全部既有订阅者)。
-            let mut args: Vec<JsValue> = if name == "layout-change" {
-                let kind = match extra {
-                    Some(mode) => JsValue::from(JsString::from(mode.to_string())),
-                    None => JsValue::null(),
-                };
-                vec![kind, doc.clone()]
-            } else {
-                match extra {
-                    Some(mode) => {
-                        vec![JsValue::from(JsString::from(mode.to_string())), doc.clone()]
+            let owner = crate::permissions::handler_owner(st, name, idx);
+            let returned: JsValue = crate::permissions::with_owner(st, owner, || {
+                let func = handler
+                    .as_callable()
+                    .and_then(JsFunction::from_object)
+                    .ok_or_else(|| anyhow!("event '{name}' handler not callable"))?;
+                let mut args: Vec<JsValue> = if name == "layout-change" {
+                    let kind = match extra {
+                        Some(mode) => JsValue::from(JsString::from(mode.to_string())),
+                        None => JsValue::null(),
+                    };
+                    vec![kind, doc.clone()]
+                } else {
+                    match extra {
+                        Some(mode) => {
+                            vec![JsValue::from(JsString::from(mode.to_string())), doc.clone()]
+                        }
+                        None => vec![doc.clone()],
                     }
-                    None => vec![doc.clone()],
-                }
-            };
-            args.push(payload.clone());
-            let returned: JsValue = func.call(&undefined, &args, engine).map_err(|e| {
-                crate::state::with_edits(st, |c: &mut Vec<crate::types::Edit>| c.clear());
-                crate::state::with_decoration_requests(st, |c| c.clear());
-                crate::state::with_cursor_requests(st, |c| c.clear());
-                crate::state::with_txn_depth(st, |d| *d = 0); // 与正常入口复位一致:错误路径也恢复事务深度
-                anyhow!("event '{name}' handler failed: {e}")
+                };
+                args.push(payload.clone());
+                func.call(&undefined, &args, engine).map_err(|e| {
+                    crate::state::with_edits(st, |c: &mut Vec<crate::types::Edit>| c.clear());
+                    crate::state::with_decoration_requests(st, |c| c.clear());
+                    crate::state::with_cursor_requests(st, |c| c.clear());
+                    crate::state::with_txn_depth(st, |d| *d = 0);
+                    anyhow!("event '{name}' handler failed: {e}")
+                })
             })?;
             if let Some(result) = returned.as_string().map(|s| s.to_std_string_escaped()) {
                 last_result = Some(result);
             }
-            crate::permissions::restore_owner(st, prev_owner);
         }
         Ok(last_result)
     })

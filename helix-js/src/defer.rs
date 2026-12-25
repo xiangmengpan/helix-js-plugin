@@ -99,17 +99,17 @@ pub(crate) fn pump_due(st: &HostState) -> anyhow::Result<()> {
         }
     }
     for job in due {
-        let prev = permissions::set_current_owner(st, job.owner.as_deref());
-        let result = crate::host::with_engine_in(st, |engine| {
-            let func = job
-                .func
-                .as_object()
-                .ok_or_else(|| "deferred value is not callable".to_string())?;
-            func.call(&JsValue::undefined(), &[], engine)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+        let result = permissions::with_owner(st, job.owner.clone(), || {
+            crate::host::with_engine_in(st, |engine| {
+                let func = job
+                    .func
+                    .as_object()
+                    .ok_or_else(|| "deferred value is not callable".to_string())?;
+                func.call(&JsValue::undefined(), &[], engine)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
         });
-        permissions::set_current_owner(st, prev.as_deref());
         if let Err(e) = result {
             crate::state::js_dbg(format_args!("helix.defer callback failed: {e}"));
         }
