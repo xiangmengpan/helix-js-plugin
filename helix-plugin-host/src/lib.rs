@@ -406,6 +406,114 @@ impl PluginWorker {
                     "row": req.row,
                     "col": req.col,
                 })),
+                helix_js::UiRequest::FocusBuffer(req) => actions.push(json!({
+                    "kind": "focus_buffer",
+                    "id": req.id,
+                })),
+                helix_js::UiRequest::MoveBuffer(req) => actions.push(json!({
+                    "kind": "move_buffer",
+                    "id": req.id,
+                    "to": req.to,
+                })),
+                helix_js::UiRequest::FoldOpen(req) => actions.push(json!({
+                    "kind": "fold_open",
+                    "line": req.line,
+                })),
+                helix_js::UiRequest::FoldClose(req) => actions.push(json!({
+                    "kind": "fold_close",
+                    "line": req.line,
+                })),
+                helix_js::UiRequest::FoldToggle(req) => actions.push(json!({
+                    "kind": "fold_toggle",
+                    "line": req.line,
+                })),
+                helix_js::UiRequest::FoldOpenAll => actions.push(json!({ "kind": "fold_open_all" })),
+                helix_js::UiRequest::FoldCloseAll => {
+                    actions.push(json!({ "kind": "fold_close_all" }))
+                }
+                helix_js::UiRequest::SetTheme(req) => actions.push(json!({
+                    "kind": "set_theme",
+                    "name": req.name,
+                })),
+                helix_js::UiRequest::SetReadonly(req) => actions.push(json!({
+                    "kind": "set_readonly",
+                    "on": req.on,
+                    "all": req.all,
+                })),
+                helix_js::UiRequest::FocusPanel(req) => actions.push(json!({
+                    "kind": "focus_panel",
+                    "id": req.id,
+                })),
+                helix_js::UiRequest::MovePanel(req) => actions.push(json!({
+                    "kind": "move_panel",
+                    "id": req.id,
+                    "side": req.side,
+                })),
+                helix_js::UiRequest::SetPaneBuffer(req) => actions.push(json!({
+                    "kind": "set_pane_buffer",
+                    "pane": req.pane,
+                    "buffer": req.buffer,
+                })),
+                helix_js::UiRequest::ContentOp(req) => match &req.op {
+                    helix_js::ContentOp::SetPaneContent { pane, content } => actions.push(json!({
+                        "kind": "content_op",
+                        "op": "set_pane_content",
+                        "pane": pane,
+                        "content": content,
+                    })),
+                    helix_js::ContentOp::CloseContent { content } => actions.push(json!({
+                        "kind": "content_op",
+                        "op": "close_content",
+                        "content": content,
+                    })),
+                },
+                helix_js::UiRequest::OpenBufferLeaf(req) => actions.push(json!({
+                    "kind": "open_buffer_leaf",
+                    "path": req.path,
+                    "split": req.split,
+                })),
+                helix_js::UiRequest::ObjectOp(req) => {
+                    let selection_json = |s: &helix_js::BufferSelection| {
+                        json!({ "anchor": [s.anchor.0, s.anchor.1], "head": [s.head.0, s.head.1] })
+                    };
+                    let action = match &req.op {
+                        helix_js::ObjectOp::BufferSetSelection { id, selections } => json!({
+                            "kind": "object_op",
+                            "op": "buffer_set_selection",
+                            "id": id,
+                            "selections": selections.iter().map(selection_json).collect::<Vec<_>>(),
+                        }),
+                        helix_js::ObjectOp::BufferSave { id } => json!({
+                            "kind": "object_op",
+                            "op": "buffer_save",
+                            "id": id,
+                        }),
+                        helix_js::ObjectOp::BufferSetReadonly { id, on } => json!({
+                            "kind": "object_op",
+                            "op": "buffer_set_readonly",
+                            "id": id,
+                            "on": on,
+                        }),
+                        helix_js::ObjectOp::WindowFocus { id } => json!({
+                            "kind": "object_op",
+                            "op": "window_focus",
+                            "id": id,
+                        }),
+                        helix_js::ObjectOp::WindowSetBuffer { id, buffer_id } => json!({
+                            "kind": "object_op",
+                            "op": "window_set_buffer",
+                            "id": id,
+                            "buffer_id": buffer_id,
+                        }),
+                        helix_js::ObjectOp::WindowSetSelection { id, selections } => json!({
+                            "kind": "object_op",
+                            "op": "window_set_selection",
+                            "id": id,
+                            "selections": selections.iter().map(selection_json).collect::<Vec<_>>(),
+                        }),
+                    };
+                    actions.push(action);
+                }
                 helix_js::UiRequest::OpenScratchFile(req) => actions.push(json!({
                     "kind": "open_scratch_file",
                     "path": req.path,

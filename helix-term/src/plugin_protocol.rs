@@ -1670,6 +1670,127 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
                         row: action.get("row").and_then(Value::as_u64).map(|n| n as u16),
                         col: action.get("col").and_then(Value::as_u64).map(|n| n as u16),
                     })),
+                    "focus_buffer" => {
+                        Some(helix_js::UiRequest::FocusBuffer(helix_js::FocusBufferReq {
+                            id: action.get("id")?.as_u64()?,
+                        }))
+                    }
+                    "move_buffer" => Some(helix_js::UiRequest::MoveBuffer(
+                        helix_js::MoveBufferReq {
+                            id: action.get("id")?.as_u64()?,
+                            to: action.get("to")?.as_u64()? as usize,
+                        },
+                    )),
+                    "fold_open" | "fold_close" | "fold_toggle" => {
+                        let req = helix_js::FoldLineReq {
+                            line: action.get("line")?.as_u64()? as usize,
+                        };
+                        Some(match action.get("kind")?.as_str()? {
+                            "fold_open" => helix_js::UiRequest::FoldOpen(req),
+                            "fold_close" => helix_js::UiRequest::FoldClose(req),
+                            _ => helix_js::UiRequest::FoldToggle(req),
+                        })
+                    }
+                    "fold_open_all" => Some(helix_js::UiRequest::FoldOpenAll),
+                    "fold_close_all" => Some(helix_js::UiRequest::FoldCloseAll),
+                    "set_theme" => Some(helix_js::UiRequest::SetTheme(helix_js::SetThemeReq {
+                        name: action.get("name")?.as_str()?.to_string(),
+                    })),
+                    "set_readonly" => {
+                        Some(helix_js::UiRequest::SetReadonly(helix_js::SetReadonlyReq {
+                            on: action.get("on")?.as_bool()?,
+                            all: action.get("all")?.as_bool()?,
+                        }))
+                    }
+                    "focus_panel" => {
+                        Some(helix_js::UiRequest::FocusPanel(helix_js::FocusPanelReq {
+                            id: action.get("id")?.as_u64()?,
+                        }))
+                    }
+                    "move_panel" => Some(helix_js::UiRequest::MovePanel(
+                        helix_js::MovePanelReq {
+                            id: action.get("id")?.as_u64()?,
+                            side: action.get("side")?.as_str()?.to_string(),
+                        },
+                    )),
+                    "set_pane_buffer" => Some(helix_js::UiRequest::SetPaneBuffer(
+                        helix_js::SetPaneBufferReq {
+                            pane: action.get("pane")?.as_u64()?,
+                            buffer: action.get("buffer")?.as_u64()?,
+                        },
+                    )),
+                    "content_op" => {
+                        let op = match action.get("op")?.as_str()? {
+                            "set_pane_content" => helix_js::ContentOp::SetPaneContent {
+                                pane: action.get("pane")?.as_u64()?,
+                                content: action.get("content")?.as_u64()?,
+                            },
+                            "close_content" => helix_js::ContentOp::CloseContent {
+                                content: action.get("content")?.as_u64()?,
+                            },
+                            _ => return None,
+                        };
+                        Some(helix_js::UiRequest::ContentOp(helix_js::ContentOpReq {
+                            op,
+                        }))
+                    }
+                    "open_buffer_leaf" => Some(helix_js::UiRequest::OpenBufferLeaf(
+                        helix_js::OpenBufferLeafReq {
+                            path: action.get("path")?.as_str()?.to_string(),
+                            split: action
+                                .get("split")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        },
+                    )),
+                    "object_op" => {
+                        let selections = || -> Option<Vec<helix_js::BufferSelection>> {
+                            action
+                                .get("selections")?
+                                .as_array()?
+                                .iter()
+                                .map(|sel| {
+                                    let pair = |key: &str| -> Option<(usize, usize)> {
+                                        let pair = sel.get(key)?.as_array()?;
+                                        Some((
+                                            pair.first()?.as_u64()? as usize,
+                                            pair.get(1)?.as_u64()? as usize,
+                                        ))
+                                    };
+                                    Some(helix_js::BufferSelection {
+                                        anchor: pair("anchor")?,
+                                        head: pair("head")?,
+                                    })
+                                })
+                                .collect()
+                        };
+                        let op = match action.get("op")?.as_str()? {
+                            "buffer_set_selection" => helix_js::ObjectOp::BufferSetSelection {
+                                id: action.get("id")?.as_u64()?,
+                                selections: selections()?,
+                            },
+                            "buffer_save" => helix_js::ObjectOp::BufferSave {
+                                id: action.get("id")?.as_u64()?,
+                            },
+                            "buffer_set_readonly" => helix_js::ObjectOp::BufferSetReadonly {
+                                id: action.get("id")?.as_u64()?,
+                                on: action.get("on")?.as_bool()?,
+                            },
+                            "window_focus" => helix_js::ObjectOp::WindowFocus {
+                                id: action.get("id")?.as_u64()?,
+                            },
+                            "window_set_buffer" => helix_js::ObjectOp::WindowSetBuffer {
+                                id: action.get("id")?.as_u64()?,
+                                buffer_id: action.get("buffer_id")?.as_u64()?,
+                            },
+                            "window_set_selection" => helix_js::ObjectOp::WindowSetSelection {
+                                id: action.get("id")?.as_u64()?,
+                                selections: selections()?,
+                            },
+                            _ => return None,
+                        };
+                        Some(helix_js::UiRequest::ObjectOp(helix_js::ObjectOpReq { op }))
+                    }
                     "open_scratch_file" => Some(helix_js::UiRequest::OpenScratchFile(
                         helix_js::OpenScratchFileReq {
                             path: action.get("path")?.as_str()?.to_string(),
