@@ -232,6 +232,16 @@ test('默认布局:LazyVim 平直三段（mode 文本 + 无圆角）', () => {
   assert.equal(parts[0].style, 'ui.statusline.insert', 'mode 段走模式配色');
 });
 
+test('file 段识别 Windows 反斜杠路径并复用图标缓存', () => {
+  const cap = load({ left: ['file'] }, null);
+  const c = ctx();
+  c.path = 'C:\\Users\\me\\proj\\a.rs';
+  assert.deepEqual(texts(zone(cap.render(c), 'left')), ['F a.rs']);
+  assert.equal(cap.counts.iconsFile, 1);
+  cap.render(c);
+  assert.equal(cap.counts.iconsFile, 1, '同一路径重复渲染应命中缓存');
+});
+
 test('段列表决定内容与所在区;不适用的段自动隐藏', () => {
   const cap = load(
     { left: ['file'], center: [], right: ['modified', 'position'] },

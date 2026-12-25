@@ -52,10 +52,16 @@ function current_cfg() {
 
 // ============================ 状态 ============================
 
+const ICON_CACHE_MAX = 256;
+
 function icon_cached(kind, key, fn) {
   const k = kind + ":" + key;
   if (STATE.iconCache.has(k)) return STATE.iconCache.get(k);
   const v = fn();
+  if (STATE.iconCache.size >= ICON_CACHE_MAX) {
+    const oldest = STATE.iconCache.keys().next().value;
+    if (oldest !== undefined) STATE.iconCache.delete(oldest);
+  }
   STATE.iconCache.set(k, v);
   return v;
 }
@@ -145,7 +151,7 @@ const SEGMENTS = {
     return { text: " " + label + " ", style: "ui.statusline." + mode };
   },
   file: (ctx) => {
-    const name = ctx.path ? ctx.path.split("/").pop() : "[scratch]";
+    const name = ctx.path ? ctx.path.split(/[\\/]/).pop() : "[scratch]";
     const icon = icon_cached("file", ctx.path || "", () => PLUGIN.icons.file(ctx.path || ""));
     return { text: icon + " " + name, style: null };
   },
