@@ -206,30 +206,23 @@ pub(super) fn render_variables_ui(ui: &mut DebugVariablesUi) -> String {
     }
     text
 }
-/// 光标下的标识符（用于 `K` 求值）。取不到就返回 None。
-pub(super) fn word_under_cursor(editor: &mut Editor) -> Option<String> {
-    let (view, doc) = current!(editor);
-    let text = doc.text().slice(..);
-    let pos = doc.selection(view.id).primary().cursor(text);
+fn word_at(text: &helix_core::RopeSlice, pos: usize) -> Option<String> {
     let is_word =
         |c: char| c.is_alphanumeric() || c == '_' || c == '.' || c == ':' || c == '>' || c == '-';
-
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
+    let len = text.len_chars();
+    if len == 0 {
         return None;
     }
-    let start_at = pos.min(chars.len() - 1);
-    // 往回找起点
+    let start_at = pos.min(len - 1);
     let mut start = start_at;
-    while start > 0 && is_word(chars[start - 1]) {
+    while start > 0 && is_word(text.char(start - 1)) {
         start -= 1;
     }
-    // 往后找终点
     let mut end = start_at;
-    while end + 1 < chars.len() && is_word(chars[end + 1]) {
+    while end + 1 < len && is_word(text.char(end + 1)) {
         end += 1;
     }
-    let word: String = chars[start..=end].iter().collect();
+    let word: String = text.slice(start..end + 1).chars().collect();
     let word = word
         .trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
         .to_string();
@@ -238,6 +231,14 @@ pub(super) fn word_under_cursor(editor: &mut Editor) -> Option<String> {
     } else {
         Some(word)
     }
+}
+
+/// 光标下的标识符（用于 `K` 求值）。取不到就返回 None。
+pub(super) fn word_under_cursor(editor: &mut Editor) -> Option<String> {
+    let (view, doc) = current!(editor);
+    let text = doc.text().slice(..);
+    let pos = doc.selection(view.id).primary().cursor(text);
+    word_at(&text, pos)
 }
 /// `K`（调试态）/ `:debug-eval-under-cursor`：对光标下的标识符求值，结果显示在状态栏。
 pub fn dap_eval_under_cursor(cx: &mut Context) {
@@ -950,6 +951,18 @@ mod debug_view_tests {
         assert_eq!(ui.line_nodes[2], Some(0));
         assert_eq!(ui.line_nodes[3], Some(1));
         assert_eq!(ui.line_nodes[4], Some(2));
+    }
+
+    #[test]
+    fn word_at_extracts_identifier_without_collecting_chars() {
+        let rope = helix_core::Rope::from_str("let foo_bar = a.b;");
+        let slice = rope.slice(..);
+        assert_eq!(word_at(&slice, 6).as_deref(), Some("foo_bar"));
+        assert_eq!(word_at(&slice, 0).as_deref(), Some("let"));
+        let punct = helix_core::Rope::from_str("(x)");
+        assert_eq!(word_at(&punct.slice(..), 0).as_deref(), Some("x"));
+        let empty = helix_core::Rope::new();
+        assert_eq!(word_at(&empty.slice(..), 0), None);
     }
 
     #[test]
