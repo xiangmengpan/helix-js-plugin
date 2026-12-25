@@ -673,6 +673,16 @@ test('popup 高度按内容收缩，不再固定留 18 行空白', () => {
   assert.ok(cap.popup.height <= 6, `少条目时应收缩，实得 ${cap.popup.height}`);
 });
 
+test('popup 在小视口内收缩而不溢出', () => {
+  const cap = load({ mode: 'popup', min_entries: 1, language: 'en' }, null, {
+    viewport: [10, 4],
+  });
+  cap.hint({ title: 'g', entries: goto() });
+  assert.ok(cap.popup, '应打开 popup');
+  assert.ok(cap.popup.width >= 1 && cap.popup.width <= 8, `width=${cap.popup.width}`);
+  assert.ok(cap.popup.height >= 1 && cap.popup.height <= 4, `height=${cap.popup.height}`);
+});
+
 test('show_scope_keys = false ⇒ 关掉追加（只看原生表）', () => {
   const cap = load({ mode: 'box', show_scope_keys: false }, null, {
     scope: 'filetree',

@@ -361,26 +361,30 @@ function in_debug_workspace() {
     const maxHeight = resolve_max_dim(cfg, "popup_height", "popup_height_pct", vh, 18);
     // 宽度按内容自适应：总宽不超过 popup_width / 百分比上限；左右至少留 4 列边距。
     const maxContentW = Math.max(1, maxWidth - 2);
-    const layoutMaxW = Math.max(12, Math.min(maxContentW, Math.max(1, vw - 8)));
+    const layoutMaxW = Math.max(1, Math.min(maxContentW, Math.max(1, vw - 8)));
     const rows = layout_rows(items || [], layoutMaxW);
     const extras = (extra || []).map((s) => String(s));
     let contentW = Math.max(16, display_width(title) + 2);
     for (const row of rows) contentW = Math.max(contentW, row_width(row));
     for (const line of extras) contentW = Math.max(contentW, display_width(line));
+    // Keep the historical 12×5 minimum on normal viewports, but never larger than
+    // the available viewport on tiny terminals.
+    const minWidth = Math.min(12, Math.max(1, vw - 2));
+    const minHeight = Math.min(5, Math.max(1, vh - 3));
     const width = Math.max(
-      12,
+      minWidth,
       Math.min(maxWidth, Math.max(1, vw - 2), contentW + 2),
     );
     // 高度 = 内容行 + 边框(2) + footer(1)；popup_height / 百分比只作上限。
     const contentRows = rows.length + extras.length;
     // 小终端再压一层：最多占 60% 高度，避免 40×20 时几乎全屏（多出的分页）。
     const height = Math.max(
-      5,
+      minHeight,
       Math.min(
         maxHeight,
         contentRows + 3,
-        Math.max(5, vh - 3),
-        Math.max(5, Math.floor(vh * 0.6)),
+        Math.max(minHeight, vh - 3),
+        Math.max(minHeight, Math.floor(vh * 0.6)),
       ),
     );
     popup_view.title = title;
