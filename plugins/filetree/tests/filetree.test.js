@@ -979,6 +979,32 @@ test('save_state / load_state：写**全部**实例,按 root 能取回；关到�
   }
 });
 
+test('save_state：多个面板先后关闭时保留已关闭面板的持久化条目', () => {
+  const saved = { panels: G.panels, active: G.active };
+  const savedFile = global.__state_file;
+  try {
+    const a = new_panel('/a');
+    const b = new_panel('/b');
+    a.tree = fixture();
+    b.tree = fixture();
+    a.filter = '*.rs';
+    G.panels = new Map([[1, a], [2, b]]);
+    G.active = 2;
+    save_state();
+
+    // 模拟 onClose：先 save 再 dispose 第一个面板，随后关闭第二个时再 save。
+    G.panels.delete(1);
+    G.active = 2;
+    save_state();
+    const roots = state_decode(global.__state_file).map((e) => e.root);
+    assert.deepEqual(roots.sort(), ['/a', '/b'], '已关闭面板的配置不应被后一次保存覆盖');
+  } finally {
+    G.panels = saved.panels;
+    G.active = saved.active;
+    global.__state_file = savedFile;
+  }
+});
+
 test('load_state：没有文件（首次运行）⇒ 空表,不炸', () => {
   const savedFile = global.__state_file;
   try {

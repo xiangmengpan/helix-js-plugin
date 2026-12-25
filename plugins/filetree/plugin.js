@@ -835,7 +835,8 @@ function panel_state_entry(panel) {
   };
 }
 
-// 写：把**当前所有实例**写成 v2（关掉最后一个面板时它还在注册表里，所以"上次的位置"仍会被记住）
+// 写：把当前实例写成 v2，并保留之前已持久化的其他根（多个面板先后关闭时
+// onClose 每次保存只剩当前注册表的子集，不合并会丢掉刚关闭面板的配置）。
 function save_state() {
   if (!CFG.persist) return;
   if (!state_path()) return;
@@ -843,6 +844,9 @@ function save_state() {
   for (const panel of G.panels.values()) {
     if (panel.root === null) continue;
     entries.push(panel_state_entry(panel));
+  }
+  for (const old of load_state()) {
+    if (!entries.some((entry) => entry.root === old.root)) entries.push(old);
   }
   if (!entries.length) return; // 没面板就不覆盖旧文件（关到空不该抹掉记忆）
   try {
