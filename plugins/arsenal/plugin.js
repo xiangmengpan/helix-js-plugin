@@ -141,7 +141,7 @@ function on_task_event(ev) {
     }
   }
   S.busy.cur = S.busy.items[S.busy.idx] || null;
-  if (S.busy.done + S.busy.fail.length >= S.busy.items.length) {
+  if (S.busy.done + S.busy.fail.length + (S.busy.canceled || 0) >= S.busy.items.length) {
     const { done, fail, items } = S.busy;
     // 单项成功:done 事件 msg 已直报,不再补汇总(防双 echo);失败或批量才汇总
     if (items.length > 1 || fail.length > 0) {
@@ -357,7 +357,7 @@ function footer_text(W, cur) {
   const avail = Math.max(0, innerW - 2);
   const b = S.busy;
   if (b) {
-    const fin = b.done + b.fail.length;
+    const fin = b.done + b.fail.length + (b.canceled || 0);
     const pct = b.pct != null ? b.pct : b.items.length ? Math.floor((100 * fin) / b.items.length) : 0;
     const bar = "▮".repeat(Math.round(pct / 10)) + "▯".repeat(10 - Math.round(pct / 10));
     const cur2 = b.cur ? b.cur.op + " " + b.cur.name : "";

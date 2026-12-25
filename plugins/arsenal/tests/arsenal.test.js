@@ -794,6 +794,16 @@ test('M-f:批级 error(name 空)对剩余项逐个补 error 终态并收尾 busy
   assert.ok(last.includes('black2'), '剩余项 black2 应出现在失败名单: ' + last);
 });
 
+test('canceled 后继续完成剩余项也能收尾 busy', () => {
+  S.rows = [FIXED, { ...FIXED, name: 'black2' }];
+  S.marks = new Set(['gopls', 'black2']);
+  M.batch_run();
+  feed('canceled', 'gopls');
+  assert.ok(S.busy, '还有剩余项时 busy 不应提前清空');
+  feed('done', 'black2', 'black2 installed');
+  assert.equal(S.busy, null, 'canceled + done 应满足完成条件');
+});
+
 test('U:跳过 needs_version，只提交可批量升级', () => {
   S.rows = [
     { ...NV_MANAGED, upgradable: true },
