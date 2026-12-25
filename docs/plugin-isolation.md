@@ -1,6 +1,6 @@
 # 第三方插件隔离与契约 v3 传输
 
-> 状态：**契约 v3 已落地基础层**。`helix-protocol` 定义唯一 `HostCall` / `PluginCall` 消息面（`PROTOCOL_VERSION = 3`、帧上限 8 MiB）；`helix-plugin-host` 提供 `inprocess` 与 `process` 两种传输、同一 `CapabilityBroker` 宿主边界检查与超时死亡语义（`Timeout` / `NotRunning`）；`helix-js` 提供 `definePlugin(spec)` 声明式 SDK（命令 / 事件 / 表面 / 设置 / effects / fs / process / 只读数据面 / keymapScopes / contentProviders / exports / onUnload）。
+> 状态：**契约 v3 已落地**。`helix-protocol` 定义唯一 `HostCall` / `PluginCall` 消息面（`PROTOCOL_VERSION = 3`、帧上限 8 MiB）；`helix-plugin-host` 提供 `inprocess` 与 `process` 两种传输、同一 `CapabilityBroker` 宿主边界检查与超时死亡语义（`Timeout` / `NotRunning`）；`process` 传输使用真实子进程（`hx` 以隐藏插件宿主模式重执行，或 `helix-plugin-host` 辅助二进制），超时/卸载会 kill 并 wait 回收子进程；`helix-js` 提供 `definePlugin(spec)` 声明式 SDK（命令 / 事件 / 表面 / 设置 / effects / fs / process / 只读数据面 / keymapScopes / contentProviders / exports / onUnload）。
 >
 > 内置插件与第三方插件走同一套契约消息与能力检查：内置缺省 `inprocess`，第三方缺省 `process`；只有 `process` 承诺超时/崩溃隔离。manifest `schema_version` 必须为 `3`（v1/v2 拒绝并提示迁移）；库插件（如 `widgets`）在 manifest 标记 `"library": true`，由调用方同 Realm 加载其 `exports`（同步函数不能跨协议边界）。
 >
@@ -61,12 +61,14 @@ helix 主进程
 ├── 内置插件（Boa，同进程）        ← 保持现状
 ├── plugin-host（子进程，每个第三方插件一个）
 │   └── Boa 引擎 + 插件脚本
-└── 共享：JSON-RPC over stdin/stdout（长度前缀）
+└── 共享：换行分隔 JSON 帧 over stdin/stdout
 ```
 
 - 一个插件一个子进程：崩溃只影响自己；代价是内存与启动时间。
+- `hx` 默认通过 `HELIX_PLUGIN_HOST_MODE` 重执行自身作为插件宿主，不依赖额外安装的二进制；也可用 `HELIX_PLUGIN_HOST_BIN` 指定独立的 `helix-plugin-host` 可执行文件。
 - 可选优化：同一作者的多个插件共用一个 host（需要信任分组，先不做）。
-- 主进程维护 `plugin_id → child` 表；`:plugin-unload` 发送 `deactivate` 后 kill。
+- 主进程维护 `plugin_id → child` 表；`:plugin-unload` 发送 `deactivate` 后 kill 并回收；超时也会立即 kill + wait，避免僵尸进程和泄漏线程。
+- 没有可用插件宿主可执行文件的环境（例如部分测试执行器）会退化为线程传输并在 stderr 提示；测试 harness 下静默退化，生产 `hx` 始终走子进程。
 
 ## 5. 消息协议（契约 v3 已落地）
 

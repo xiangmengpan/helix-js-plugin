@@ -6,7 +6,10 @@
 //! corrupting the caller.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -15,12 +18,124 @@ use std::time::{Duration, Instant};
 use helix_js::host::JsHost;
 use helix_js::{take_messages_in, unload_plugin, CommandContext, DocSnapshot};
 use helix_protocol::{
-    diff_frame, ensure_edit_revision, ensure_protocol_version, Capability, EditProposal, ErrorCode,
-    HostCall, HostRequest, LogLevel, PluginCall, PluginDescriptor, RequestId, ResourceKind,
-    Response, RpcError, RuntimeKind, SnapshotDelta, SnapshotKind, Subscription, SurfaceDecl,
-    SurfaceInputEvent, TemplateKind, UiNode, UiPatchBatch, PROTOCOL_VERSION,
+    decode_frame, diff_frame, encode_frame, ensure_edit_revision, ensure_protocol_version,
+    Capability, EditProposal, ErrorCode, HostCall, HostRequest, LogLevel, PluginCall,
+    PluginDescriptor, RequestId, ResourceKind, Response, RpcError, RuntimeKind, SnapshotDelta,
+    SnapshotKind, Subscription, SurfaceDecl, SurfaceInputEvent, TemplateKind, UiNode, UiPatchBatch,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
+
+/// Run the newline-delimited JSON worker protocol over stdin/stdout.
+///
+/// Used by the `helix-plugin-host` helper binary and by `hx` when it is
+/// re-executed in plugin-host mode. The loop bounds each frame by
+/// [`MAX_FRAME_BYTES`] and turns malformed frames into typed error responses
+/// instead of terminating the reader.
+pub fn run_stdio_host() -> i32 {
+    let stdin = std::io::stdin();
+    let mut reader = stdin.lock();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut worker = PluginWorker::new();
+    let mut buf = Vec::new();
+    let limit = MAX_FRAME_BYTES.saturating_add(2);
+
+    loop {
+        buf.clear();
+        let read = {
+            let mut limited = (&mut reader).take(limit as u64);
+            limited.read_until(b'\n', &mut buf)
+        };
+        let n = match read {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) => {
+                eprintln!("helix-plugin-host: failed to read request: {error}");
+                return 1;
+            }
+        };
+        if !buf.ends_with(b"\n") && n >= limit {
+            let response = Response::err(
+                0,
+                RpcError::new(
+                    ErrorCode::InvalidParams,
+                    format!("plugin request frame exceeds {MAX_FRAME_BYTES} bytes"),
+                ),
+            );
+            let _ = write_stdio_response(&mut out, &response);
+            return 1;
+        }
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        }
+        if buf.is_empty() {
+            continue;
+        }
+        if buf.len() > MAX_FRAME_BYTES {
+            let response = Response::err(
+                0,
+                RpcError::new(
+                    ErrorCode::InvalidParams,
+                    format!("plugin request frame exceeds {MAX_FRAME_BYTES} bytes"),
+                ),
+            );
+            let _ = write_stdio_response(&mut out, &response);
+            return 1;
+        }
+
+        let request: HostRequest = match decode_frame(&buf) {
+            Ok(request) => request,
+            Err(error) => {
+                let id = serde_json::from_slice::<Value>(&buf)
+                    .ok()
+                    .and_then(|value| value.get("id").and_then(Value::as_u64))
+                    .unwrap_or(0);
+                let response = Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::InvalidParams,
+                        format!("invalid plugin request frame: {error}"),
+                    ),
+                );
+                if write_stdio_response(&mut out, &response).is_err() {
+                    return 1;
+                }
+                continue;
+            }
+        };
+        let id = request.id;
+        let outcome = catch_unwind(AssertUnwindSafe(|| worker.handle(request)));
+        let (response, shutdown) = match outcome {
+            Ok((response, shutdown)) => (response, shutdown),
+            Err(_) => (
+                Response::err(
+                    id,
+                    RpcError::new(ErrorCode::Internal, "plugin worker panicked"),
+                ),
+                true,
+            ),
+        };
+        if write_stdio_response(&mut out, &response).is_err() {
+            return 1;
+        }
+        if shutdown {
+            break;
+        }
+    }
+    0
+}
+
+fn write_stdio_response(out: &mut impl Write, response: &Response) -> std::io::Result<()> {
+    let bytes = encode_frame(response)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
+    out.write_all(&bytes)?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
 
 /// One plugin worker: owns the Boa host and handles host RPC calls sequentially.
 pub struct PluginWorker {
@@ -427,7 +542,9 @@ impl PluginWorker {
                     "kind": "fold_toggle",
                     "line": req.line,
                 })),
-                helix_js::UiRequest::FoldOpenAll => actions.push(json!({ "kind": "fold_open_all" })),
+                helix_js::UiRequest::FoldOpenAll => {
+                    actions.push(json!({ "kind": "fold_open_all" }))
+                }
                 helix_js::UiRequest::FoldCloseAll => {
                     actions.push(json!({ "kind": "fold_close_all" }))
                 }
@@ -473,9 +590,7 @@ impl PluginWorker {
                     "split": req.split,
                 })),
                 helix_js::UiRequest::ObjectOp(req) => {
-                    let selection_json = |s: &helix_js::BufferSelection| {
-                        json!({ "anchor": [s.anchor.0, s.anchor.1], "head": [s.head.0, s.head.1] })
-                    };
+                    let selection_json = |s: &helix_js::BufferSelection| json!({ "anchor": [s.anchor.0, s.anchor.1], "head": [s.head.0, s.head.1] });
                     let action = match &req.op {
                         helix_js::ObjectOp::BufferSetSelection { id, selections } => json!({
                             "kind": "object_op",
@@ -2506,8 +2621,8 @@ impl InProcessPluginHost {
     }
 }
 
-/// Main-thread handle to an isolated plugin worker thread.
-pub struct IsolatedPluginHost {
+/// Main-thread handle to an isolated plugin worker thread (test/dev fallback).
+struct ThreadPluginHost {
     next_id: RequestId,
     request_tx: Option<Sender<HostRequest>>,
     response_rx: Receiver<Response>,
@@ -2518,11 +2633,7 @@ pub struct IsolatedPluginHost {
     async_ids: Arc<Mutex<HashSet<RequestId>>>,
 }
 
-impl IsolatedPluginHost {
-    pub fn spawn(label: impl Into<String>) -> Self {
-        Self::spawn_with_wake(label.into(), None)
-    }
-
+impl ThreadPluginHost {
     fn spawn_with_wake(label: String, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         let (request_tx, request_rx) = mpsc::channel();
         let (response_tx, response_rx) = mpsc::channel();
@@ -2776,11 +2887,699 @@ impl IsolatedPluginHost {
     }
 }
 
-impl Drop for IsolatedPluginHost {
+impl Drop for ThreadPluginHost {
     fn drop(&mut self) {
         self.alive = false;
         self.request_tx = None;
     }
+}
+
+enum HostEvent {
+    Response(Response),
+    Disconnected(String),
+}
+
+/// Real subprocess transport: one `helix-plugin-host` (or `hx` in plugin-host
+/// mode) child per plugin. A hung worker is killed and reaped on timeout/drop,
+/// so a runaway JS loop cannot leak threads or keep consuming CPU.
+struct ProcessPluginHost {
+    next_id: RequestId,
+    request_tx: Option<Sender<HostRequest>>,
+    response_rx: Receiver<HostEvent>,
+    child: Option<Child>,
+    reader: Option<JoinHandle<()>>,
+    writer: Option<JoinHandle<()>>,
+    alive: bool,
+    label: String,
+    pending_responses: HashMap<RequestId, Response>,
+    async_ids: Arc<Mutex<HashSet<RequestId>>>,
+    dead_reason: Option<String>,
+}
+
+impl ProcessPluginHost {
+    fn dead(label: String, reason: String) -> Self {
+        let (_request_tx, _) = mpsc::channel::<HostRequest>();
+        let (_response_tx, response_rx) = mpsc::channel::<HostEvent>();
+        Self {
+            next_id: 1,
+            request_tx: None,
+            response_rx,
+            child: None,
+            reader: None,
+            writer: None,
+            alive: false,
+            label,
+            pending_responses: HashMap::new(),
+            async_ids: Arc::new(Mutex::new(HashSet::new())),
+            dead_reason: Some(reason),
+        }
+    }
+
+    fn spawn(
+        label: String,
+        mut command: Command,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> std::io::Result<Self> {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        let mut child = command.spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("plugin host stdin unavailable"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("plugin host stdout unavailable"))?;
+
+        let (request_tx, request_rx) = mpsc::channel::<HostRequest>();
+        let (response_tx, response_rx) = mpsc::channel::<HostEvent>();
+        let async_ids = Arc::new(Mutex::new(HashSet::new()));
+
+        let writer_response = response_tx.clone();
+        let writer = match thread::Builder::new()
+            .name(format!("helix-plugin-stdin-{label}"))
+            .spawn(move || {
+                let mut stdin = stdin;
+                for request in request_rx {
+                    let id = request.id;
+                    let encoded = match encode_frame(&request) {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            let _ = writer_response.send(HostEvent::Response(Response::err(
+                                id,
+                                RpcError::new(ErrorCode::InvalidParams, error.to_string()),
+                            )));
+                            continue;
+                        }
+                    };
+                    let write_result = stdin
+                        .write_all(&encoded)
+                        .and_then(|_| stdin.write_all(b"\n"))
+                        .and_then(|_| stdin.flush());
+                    if let Err(error) = write_result {
+                        let _ = writer_response.send(HostEvent::Response(Response::err(
+                            id,
+                            RpcError::new(
+                                ErrorCode::NotRunning,
+                                format!("failed to write to plugin host: {error}"),
+                            ),
+                        )));
+                        let _ = writer_response.send(HostEvent::Disconnected(format!(
+                            "plugin host stdin closed: {error}"
+                        )));
+                        break;
+                    }
+                }
+            }) {
+            Ok(join) => join,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+
+        let reader_async_ids = Arc::clone(&async_ids);
+        let reader_wake = wake;
+        let reader_tx = response_tx.clone();
+        let reader = match thread::Builder::new()
+            .name(format!("helix-plugin-stdout-{label}"))
+            .spawn(move || {
+                let mut stdout = BufReader::new(stdout);
+                let mut buf = Vec::new();
+                let limit = MAX_FRAME_BYTES.saturating_add(2);
+                loop {
+                    buf.clear();
+                    let read = {
+                        let mut limited = (&mut stdout).take(limit as u64);
+                        limited.read_until(b'\n', &mut buf)
+                    };
+                    let n = match read {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(error) => {
+                            let _ = reader_tx.send(HostEvent::Disconnected(format!(
+                                "plugin host read failed: {error}"
+                            )));
+                            break;
+                        }
+                    };
+                    if !buf.ends_with(b"\n") && n >= limit {
+                        let _ = reader_tx.send(HostEvent::Disconnected(format!(
+                            "plugin host response exceeds {MAX_FRAME_BYTES} bytes"
+                        )));
+                        break;
+                    }
+                    if buf.last() == Some(&b'\n') {
+                        buf.pop();
+                        if buf.last() == Some(&b'\r') {
+                            buf.pop();
+                        }
+                    }
+                    if buf.is_empty() {
+                        continue;
+                    }
+                    if buf.len() > MAX_FRAME_BYTES {
+                        let _ = reader_tx.send(HostEvent::Disconnected(format!(
+                            "plugin host response exceeds {MAX_FRAME_BYTES} bytes"
+                        )));
+                        break;
+                    }
+                    let response: Response = match decode_frame(&buf) {
+                        Ok(response) => response,
+                        Err(error) => {
+                            let _ = reader_tx.send(HostEvent::Disconnected(format!(
+                                "invalid response from plugin host: {error}"
+                            )));
+                            break;
+                        }
+                    };
+                    let id = response.id;
+                    if reader_tx.send(HostEvent::Response(response)).is_err() {
+                        break;
+                    }
+                    notify_async_wake(&reader_wake, &reader_async_ids, id);
+                }
+            }) {
+            Ok(join) => join,
+            Err(error) => {
+                drop(request_tx);
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = writer.join();
+                return Err(error);
+            }
+        };
+
+        Ok(Self {
+            next_id: 1,
+            request_tx: Some(request_tx),
+            response_rx,
+            child: Some(child),
+            reader: Some(reader),
+            writer: Some(writer),
+            alive: true,
+            label,
+            pending_responses: HashMap::new(),
+            async_ids,
+            dead_reason: None,
+        })
+    }
+
+    fn label(&self) -> &str {
+        &self.label
+    }
+
+    fn is_alive(&self) -> bool {
+        self.alive
+    }
+
+    fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    fn send_call(&mut self, call: HostCall, is_async: bool) -> Result<RequestId, Response> {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        if !self.alive {
+            return Err(Response::err(
+                id,
+                RpcError::new(
+                    ErrorCode::NotRunning,
+                    self.dead_reason
+                        .clone()
+                        .unwrap_or_else(|| "plugin host is not running".into()),
+                ),
+            ));
+        }
+        let Some(tx) = self.request_tx.clone() else {
+            self.mark_dead();
+            return Err(Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin host is not running"),
+            ));
+        };
+        if tx.send(HostRequest::new(id, call)).is_err() {
+            self.mark_dead();
+            return Err(Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin host disconnected"),
+            ));
+        }
+        if is_async {
+            if let Ok(mut ids) = self.async_ids.lock() {
+                ids.insert(id);
+            }
+        }
+        Ok(id)
+    }
+
+    fn request_async(&mut self, call: HostCall) -> Result<RequestId, RpcError> {
+        self.send_call(call, true).map_err(|response| {
+            response
+                .error
+                .unwrap_or_else(|| RpcError::new(ErrorCode::Internal, "plugin host send failed"))
+        })
+    }
+
+    fn poll_responses(&mut self) -> Vec<Response> {
+        let mut out: Vec<Response> = self
+            .pending_responses
+            .drain()
+            .map(|(_, response)| response)
+            .collect();
+        loop {
+            match self.response_rx.try_recv() {
+                Ok(HostEvent::Response(response)) => out.push(response),
+                Ok(HostEvent::Disconnected(reason)) => {
+                    self.dead_reason = Some(reason);
+                    self.mark_dead();
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.mark_dead();
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn request(&mut self, call: HostCall, timeout: Duration) -> Response {
+        let id = match self.send_call(call, false) {
+            Ok(id) => id,
+            Err(response) => return response,
+        };
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(response) = self.pending_responses.remove(&id) {
+                return response;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                self.mark_dead();
+                return Response::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::Timeout,
+                        format!("plugin host timed out after {timeout:?}"),
+                    ),
+                );
+            }
+            match self.response_rx.recv_timeout(remaining) {
+                Ok(HostEvent::Response(response)) if response.id == id => return response,
+                Ok(HostEvent::Response(response)) => {
+                    self.pending_responses.insert(response.id, response);
+                }
+                Ok(HostEvent::Disconnected(reason)) => {
+                    self.dead_reason = Some(reason.clone());
+                    self.mark_dead();
+                    return Response::err(id, RpcError::new(ErrorCode::NotRunning, reason));
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.mark_dead();
+                    return Response::err(
+                        id,
+                        RpcError::new(
+                            ErrorCode::Timeout,
+                            format!("plugin host timed out after {timeout:?}"),
+                        ),
+                    );
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.mark_dead();
+                    return Response::err(
+                        id,
+                        RpcError::new(ErrorCode::NotRunning, "plugin host disconnected"),
+                    );
+                }
+            }
+        }
+    }
+
+    fn wait_response(&mut self, id: RequestId, timeout: Duration) -> Option<Response> {
+        if let Some(response) = self.pending_responses.remove(&id) {
+            return Some(response);
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            if !self.alive {
+                return None;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            match self.response_rx.recv_timeout(remaining) {
+                Ok(HostEvent::Response(response)) if response.id == id => return Some(response),
+                Ok(HostEvent::Response(response)) => {
+                    self.pending_responses.insert(response.id, response);
+                }
+                Ok(HostEvent::Disconnected(reason)) => {
+                    self.dead_reason = Some(reason);
+                    self.mark_dead();
+                    return None;
+                }
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.mark_dead();
+                    return None;
+                }
+            }
+        }
+    }
+
+    fn init(&mut self, plugin: PluginDescriptor, config: Value, timeout: Duration) -> Response {
+        self.request(
+            HostCall::Init {
+                protocol_version: PROTOCOL_VERSION,
+                plugin,
+                config,
+            },
+            timeout,
+        )
+    }
+
+    fn activate(
+        &mut self,
+        reason: helix_protocol::ActivationReason,
+        timeout: Duration,
+    ) -> Response {
+        self.request(HostCall::Activate { reason }, timeout)
+    }
+
+    fn command(
+        &mut self,
+        name: impl Into<String>,
+        args: Vec<String>,
+        context: Value,
+        timeout: Duration,
+    ) -> Response {
+        self.request(
+            HostCall::Command {
+                name: name.into(),
+                args,
+                context,
+            },
+            timeout,
+        )
+    }
+
+    fn event(&mut self, name: impl Into<String>, payload: Value, timeout: Duration) -> Response {
+        self.request(
+            HostCall::Event {
+                name: name.into(),
+                payload,
+            },
+            timeout,
+        )
+    }
+
+    fn deactivate(&mut self, timeout: Duration) -> Response {
+        let response = self.request(HostCall::Deactivate { timeout_ms: 2000 }, timeout);
+        self.mark_dead();
+        response
+    }
+
+    fn mark_dead(&mut self) {
+        self.alive = false;
+        self.request_tx = None;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+impl Drop for ProcessPluginHost {
+    fn drop(&mut self) {
+        self.mark_dead();
+    }
+}
+
+/// Main-thread handle to a plugin worker. The production host runs a real
+/// subprocess; test harnesses that have no `hx`/`helix-plugin-host` wrapper
+/// fall back to the thread transport.
+pub struct IsolatedPluginHost {
+    backend: IsolatedBackend,
+}
+
+enum IsolatedBackend {
+    Process(ProcessPluginHost),
+    Thread(ThreadPluginHost),
+}
+
+impl IsolatedPluginHost {
+    pub fn spawn(label: impl Into<String>) -> Self {
+        Self::spawn_with_wake(label.into(), None)
+    }
+
+    /// Start a subprocess worker from an explicit executable. Primarily used by
+    /// integration tests where `CARGO_BIN_EXE_helix-plugin-host` is available.
+    pub fn spawn_process_with_binary(
+        label: impl Into<String>,
+        binary: impl AsRef<Path>,
+    ) -> std::io::Result<Self> {
+        let label = label.into();
+        let binary = binary.as_ref();
+        let mut command = Command::new(binary);
+        command.env("HELIX_PLUGIN_HOST_MODE", "1");
+        let host = ProcessPluginHost::spawn(label, command, None)?;
+        Ok(Self {
+            backend: IsolatedBackend::Process(host),
+        })
+    }
+
+    fn spawn_with_wake(label: String, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
+        if let Some((command, path)) = plugin_host_command() {
+            match ProcessPluginHost::spawn(label.clone(), command, wake.clone()) {
+                Ok(host) => {
+                    return Self {
+                        backend: IsolatedBackend::Process(host),
+                    }
+                }
+                Err(error) => {
+                    eprintln!(
+                        "helix-plugin-host: failed to start isolated worker '{label}' from {}: {error}",
+                        path.display()
+                    );
+                    return Self {
+                        backend: IsolatedBackend::Process(ProcessPluginHost::dead(
+                            label,
+                            format!("failed to start plugin host process: {error}"),
+                        )),
+                    };
+                }
+            }
+        }
+        if !is_test_harness() {
+            eprintln!(
+                "helix-plugin-host: no helix-plugin-host executable found; falling back to worker thread for '{label}' (no process isolation)"
+            );
+        }
+        Self {
+            backend: IsolatedBackend::Thread(ThreadPluginHost::spawn_with_wake(label, wake)),
+        }
+    }
+
+    #[cfg(test)]
+    fn spawn_with(
+        label: String,
+        body: impl FnOnce(Receiver<HostRequest>, Sender<Response>) + Send + 'static,
+    ) -> Self {
+        Self {
+            backend: IsolatedBackend::Thread(ThreadPluginHost::spawn_with(label, body)),
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match &self.backend {
+            IsolatedBackend::Process(host) => host.label(),
+            IsolatedBackend::Thread(host) => host.label(),
+        }
+    }
+
+    pub fn is_alive(&self) -> bool {
+        match &self.backend {
+            IsolatedBackend::Process(host) => host.is_alive(),
+            IsolatedBackend::Thread(host) => host.is_alive(),
+        }
+    }
+
+    /// PID of the isolated worker process, or `None` for the thread fallback.
+    pub fn pid(&self) -> Option<u32> {
+        match &self.backend {
+            IsolatedBackend::Process(host) => host.pid(),
+            IsolatedBackend::Thread(_) => None,
+        }
+    }
+
+    pub fn request_async(&mut self, call: HostCall) -> Result<RequestId, RpcError> {
+        match &mut self.backend {
+            IsolatedBackend::Process(host) => host.request_async(call),
+            IsolatedBackend::Thread(host) => host.request_async(call),
+        }
+    }
+
+    pub fn poll_responses(&mut self) -> Vec<Response> {
+        match &mut self.backend {
+            IsolatedBackend::Process(host) => host.poll_responses(),
+            IsolatedBackend::Thread(host) => host.poll_responses(),
+        }
+    }
+
+    pub fn request(&mut self, call: HostCall, timeout: Duration) -> Response {
+        match &mut self.backend {
+            IsolatedBackend::Process(host) => host.request(call, timeout),
+            IsolatedBackend::Thread(host) => host.request(call, timeout),
+        }
+    }
+
+    pub fn wait_response(&mut self, id: RequestId, timeout: Duration) -> Option<Response> {
+        match &mut self.backend {
+            IsolatedBackend::Process(host) => host.wait_response(id, timeout),
+            IsolatedBackend::Thread(host) => host.wait_response(id, timeout),
+        }
+    }
+
+    pub fn mark_dead(&mut self) {
+        match &mut self.backend {
+            IsolatedBackend::Process(host) => host.mark_dead(),
+            IsolatedBackend::Thread(host) => host.mark_dead(),
+        }
+    }
+
+    pub fn init(&mut self, plugin: PluginDescriptor, config: Value, timeout: Duration) -> Response {
+        match &mut self.backend {
+            IsolatedBackend::Process(host) => host.init(plugin, config, timeout),
+            IsolatedBackend::Thread(host) => host.init(plugin, config, timeout),
+        }
+    }
+
+    pub fn activate(
+        &mut self,
+        reason: helix_protocol::ActivationReason,
+        timeout: Duration,
+    ) -> Response {
+        match &mut self.backend {
+            IsolatedBackend::Process(host) => host.activate(reason, timeout),
+            IsolatedBackend::Thread(host) => host.activate(reason, timeout),
+        }
+    }
+
+    pub fn command(
+        &mut self,
+        name: impl Into<String>,
+        args: Vec<String>,
+        context: Value,
+        timeout: Duration,
+    ) -> Response {
+        match &mut self.backend {
+            IsolatedBackend::Process(host) => host.command(name, args, context, timeout),
+            IsolatedBackend::Thread(host) => host.command(name, args, context, timeout),
+        }
+    }
+
+    pub fn event(
+        &mut self,
+        name: impl Into<String>,
+        payload: Value,
+        timeout: Duration,
+    ) -> Response {
+        match &mut self.backend {
+            IsolatedBackend::Process(host) => host.event(name, payload, timeout),
+            IsolatedBackend::Thread(host) => host.event(name, payload, timeout),
+        }
+    }
+
+    pub fn deactivate(&mut self, timeout: Duration) -> Response {
+        match &mut self.backend {
+            IsolatedBackend::Process(host) => host.deactivate(timeout),
+            IsolatedBackend::Thread(host) => host.deactivate(timeout),
+        }
+    }
+}
+
+impl Drop for IsolatedPluginHost {
+    fn drop(&mut self) {
+        match &mut self.backend {
+            IsolatedBackend::Process(host) => host.mark_dead(),
+            IsolatedBackend::Thread(host) => {
+                host.alive = false;
+                host.request_tx = None;
+            }
+        }
+    }
+}
+
+fn plugin_host_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "helix-plugin-host.exe"
+    } else {
+        "helix-plugin-host"
+    }
+}
+
+fn plugin_host_command() -> Option<(Command, PathBuf)> {
+    let make = |path: &Path| {
+        let mut command = Command::new(path);
+        command.env("HELIX_PLUGIN_HOST_MODE", "1");
+        (command, path.to_path_buf())
+    };
+
+    if let Some(path) = std::env::var_os("HELIX_PLUGIN_HOST_BIN") {
+        let path = PathBuf::from(path);
+        return Some(make(&path));
+    }
+
+    if let Ok(current) = std::env::current_exe() {
+        let name = current
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let is_helix_self = matches!(name.as_str(), "hx" | "hx.exe" | "helix" | "helix.exe");
+        let is_plugin_host = matches!(name.as_str(), "helix-plugin-host" | "helix-plugin-host.exe");
+        if (is_helix_self || is_plugin_host) && current.is_file() {
+            return Some(make(&current));
+        }
+        if let Some(parent) = current.parent() {
+            let sibling = parent.join(plugin_host_binary_name());
+            if sibling.is_file() {
+                return Some(make(&sibling));
+            }
+        }
+    }
+
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(plugin_host_binary_name());
+            if candidate.is_file() {
+                return Some(make(&candidate));
+            }
+        }
+    }
+    None
+}
+
+fn is_test_harness() -> bool {
+    std::env::current_exe()
+        .ok()
+        .map(|path| {
+            path.components()
+                .any(|component| component.as_os_str() == "deps")
+        })
+        .unwrap_or(false)
 }
 
 fn notify_async_wake(

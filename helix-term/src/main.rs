@@ -23,6 +23,9 @@ fn load_grammar_setup() -> Result<Option<serde_json::Value>> {
 }
 
 fn main() -> Result<()> {
+    if std::env::var_os("HELIX_PLUGIN_HOST_MODE").is_some() {
+        std::process::exit(helix_plugin_host::run_stdio_host());
+    }
     let exit_code = main_impl()?;
     std::process::exit(exit_code);
 }

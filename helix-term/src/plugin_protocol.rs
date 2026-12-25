@@ -1675,12 +1675,12 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
                             id: action.get("id")?.as_u64()?,
                         }))
                     }
-                    "move_buffer" => Some(helix_js::UiRequest::MoveBuffer(
-                        helix_js::MoveBufferReq {
+                    "move_buffer" => {
+                        Some(helix_js::UiRequest::MoveBuffer(helix_js::MoveBufferReq {
                             id: action.get("id")?.as_u64()?,
                             to: action.get("to")?.as_u64()? as usize,
-                        },
-                    )),
+                        }))
+                    }
                     "fold_open" | "fold_close" | "fold_toggle" => {
                         let req = helix_js::FoldLineReq {
                             line: action.get("line")?.as_u64()? as usize,
@@ -1707,12 +1707,10 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
                             id: action.get("id")?.as_u64()?,
                         }))
                     }
-                    "move_panel" => Some(helix_js::UiRequest::MovePanel(
-                        helix_js::MovePanelReq {
-                            id: action.get("id")?.as_u64()?,
-                            side: action.get("side")?.as_str()?.to_string(),
-                        },
-                    )),
+                    "move_panel" => Some(helix_js::UiRequest::MovePanel(helix_js::MovePanelReq {
+                        id: action.get("id")?.as_u64()?,
+                        side: action.get("side")?.as_str()?.to_string(),
+                    })),
                     "set_pane_buffer" => Some(helix_js::UiRequest::SetPaneBuffer(
                         helix_js::SetPaneBufferReq {
                             pane: action.get("pane")?.as_u64()?,
