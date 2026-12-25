@@ -127,7 +127,8 @@ fn current_inspect_slot(editor: &mut Editor, compositor: &mut Compositor) -> Opt
         return Some((leaf, view_id));
     }
     // 用户手动关掉了 inspect 叶子：清掉悬空 view/slot，下次按预设重建。
-    editor.close(view_id);
+    // 布局叶已不存在（无 pane 承载该 view），此处强制清理调试 view 及其孤儿文档。
+    let _ = editor.remove_view_and_reclaim(view_id, true);
     editor.with_extension::<DebugPanelSlots, _>(|s| s.inspect = None);
     None
 }
@@ -153,11 +154,11 @@ fn create_inspect_leaf(
         SplitDir::H,
         false,
         40,
-        Box::new(BufferLeaf { view_id }),
+        Box::new(BufferLeaf::new(view_id)),
         js.as_deref_mut(),
     );
     let Some(leaf) = leaf else {
-        editor.close(view_id);
+        let _ = editor.remove_view_and_reclaim(view_id, false);
         return None;
     };
     if !focus {
@@ -263,14 +264,36 @@ fn close_inspect_slot(
     let slots = debug_panel_slots(editor);
     if let Some(view_id) = slots.inspect {
         if let Some(leaf) = inspect_leaf_for_view(compositor, view_id) {
-            // 只移除布局叶子，保留调试文档（bufferline 里仍可重新打开）；view 必须注销，
-            // 否则主 EditorView 会把未认领 view 再画一遍。
-            compositor.remove_leaf(leaf, js.as_deref_mut());
+            // view 必须注销，否则主 EditorView 会把未认领 view 再画一遍；
+            // 统一回收 helper 会销毁仅由该固定 view 列表引用的调试孤儿文档。
             if editor.views.contains(view_id) {
-                editor.close(view_id);
+                if let Err(orphans) = editor.remove_view_and_reclaim(view_id, false) {
+                    let names: Vec<String> = orphans
+                        .modified
+                        .iter()
+                        .map(|(_, name)| name.clone())
+                        .collect();
+                    editor.set_error(format!(
+                        "unsaved buffer(s) would be lost closing inspect view: {}",
+                        names.join(", ")
+                    ));
+                    return;
+                }
             }
+            compositor.remove_leaf(leaf, js.as_deref_mut());
         } else if editor.views.contains(view_id) {
-            editor.close(view_id);
+            if let Err(orphans) = editor.remove_view_and_reclaim(view_id, false) {
+                let names: Vec<String> = orphans
+                    .modified
+                    .iter()
+                    .map(|(_, name)| name.clone())
+                    .collect();
+                editor.set_error(format!(
+                    "unsaved buffer(s) would be lost closing inspect view: {}",
+                    names.join(", ")
+                ));
+                return;
+            }
         }
     }
     editor.with_extension::<DebugPanelSlots, _>(|slots| slots.inspect = None);

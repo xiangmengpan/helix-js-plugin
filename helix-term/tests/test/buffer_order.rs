@@ -34,14 +34,16 @@ async fn focus(app: &mut Application, path: &PathBuf) -> anyhow::Result<()> {
     pump(app, &format!(":open {}<ret>", path.display())).await
 }
 
-/// bufferline 的当前顺序(文件名)。
+/// 当前 pane 列表的 bufferline 顺序(文件名)。
 fn order(app: &Application) -> Vec<String> {
-    app.session
-        .editor
-        .documents()
-        .map(|doc| {
-            doc.path()
-                .and_then(|p| p.file_name())
+    let view = app.session.editor.views.get(app.session.editor.views.focus);
+    view.pane_buffers
+        .iter()
+        .map(|doc_id| {
+            app.session
+                .editor
+                .document(*doc_id)
+                .and_then(|doc| doc.path().and_then(|p| p.file_name()))
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "<scratch>".to_string())
         })

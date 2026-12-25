@@ -1036,11 +1036,11 @@ pub(crate) fn js_fold_close_all(
     Ok(JsValue::undefined())
 }
 
-/// 重排 bufferline：helix.buffer.move(id, to) —— 把文档 `id` 移到第 `to` 位
-/// （0-based；越界 clamp 到末尾）。
+/// 重排当前 pane 的 bufferline：helix.buffer.move(id, to) —— 把文档 `id` 移到活动编辑
+/// view 的 `pane_buffers` 第 `to` 位（0-based；越界 clamp 到末尾）。
 ///
-/// 与 `:buffer-move-left/right` 共用同一份顺序（`Editor.documents` 的容器序）⇒
-/// 下一帧的 `buffer.list()` / bufferline 渲染 / `:buffer-next` 自动一致，不需要插件自己再维护。
+/// 与 `:buffer-move-left/right` 共用同一份 per-pane 列表顺序 ⇒ 下一帧该 pane 的
+/// bufferline / `:buffer-next` 自动一致；`buffer.list()` 仍返回全局打开文档快照。
 pub(crate) fn js_move_buffer(
     _this: &JsValue,
     args: &[JsValue],

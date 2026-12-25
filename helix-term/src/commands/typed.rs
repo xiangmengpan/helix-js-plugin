@@ -288,7 +288,20 @@ fn quit(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow
     // JS 插件 buffer-close 钩子（quit/force_quit 都汇聚到这里；
     // 文档在此刻仍是当前文档，序列化上下文有效）
     emit_plugin_event_with(cx.js.as_deref_mut(), cx.editor, "buffer-close", None);
-    cx.editor.close(view!(cx.editor).id);
+    let view_id = view!(cx.editor).id;
+    if let Err(orphans) = cx.editor.remove_view_and_reclaim_for_quit(view_id, false) {
+        let names: Vec<String> = orphans
+            .modified
+            .iter()
+            .map(|(_, name)| name.clone())
+            .collect();
+        bail!(
+            "{} unsaved buffer{} remaining: {:?}",
+            names.len(),
+            if names.len() == 1 { "" } else { "s" },
+            names,
+        );
+    }
 
     Ok(())
 }
@@ -301,7 +314,8 @@ fn force_quit(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> 
     cx.block_try_flush_writes()?;
     // force_quit 不保存直接关：钩子同样先于 close 触发
     emit_plugin_event_with(cx.js.as_deref_mut(), cx.editor, "buffer-close", None);
-    cx.editor.close(view!(cx.editor).id);
+    let view_id = view!(cx.editor).id;
+    let _ = cx.editor.remove_view_and_reclaim_for_quit(view_id, true);
 
     Ok(())
 }
@@ -397,7 +411,7 @@ fn buffer_close_by_ids_impl(
         })
         .unzip();
 
-    // `:bc` 只关 Document；布局树里的 BufferLeaf 由渲染前的
+    // `:buffer-close-global` 只关 Document；布局树里的 BufferLeaf 由渲染前的
     // `prune_stale_buffer_contents` 统一回收（见 Application::render）。
 
     if let Some(first) = modified_ids.first() {
@@ -416,6 +430,85 @@ fn buffer_close_by_ids_impl(
     }
 
     Ok(())
+}
+
+/// 当前 pane 局部关闭：只从活动 view 的 `pane_buffers` 移除目标；
+/// 仍被其他 pane 列表引用的 doc 保持打开，最后引用才真正关闭 Document。
+fn buffer_close_in_pane_by_ids_impl(
+    cx: &mut compositor::Context,
+    doc_ids: &[DocumentId],
+    force: bool,
+) -> anyhow::Result<usize> {
+    let view_id = view!(cx.editor).id;
+    let Some(view) = cx.editor.views.try_get(view_id) else {
+        return Ok(0);
+    };
+    let pane_ids = view.pane_buffers.clone();
+    let mut targets: Vec<DocumentId> = Vec::new();
+    for &doc_id in doc_ids {
+        if !cx.editor.documents.contains_key(&doc_id) {
+            continue;
+        }
+        if pane_ids.contains(&doc_id) && !targets.contains(&doc_id) {
+            targets.push(doc_id);
+        }
+    }
+    if targets.is_empty() {
+        if !doc_ids.is_empty() {
+            cx.editor
+                .set_error("buffer is not in the current pane".to_string());
+        }
+        return Ok(0);
+    }
+
+    let mut modified_ids = Vec::new();
+    let mut modified_names = Vec::new();
+    let mut closed = 0usize;
+
+    for doc_id in targets {
+        let referenced_elsewhere = cx
+            .editor
+            .views
+            .views()
+            .any(|(v, _)| v.id != view_id && v.pane_buffers.contains(&doc_id));
+        let modified = cx
+            .editor
+            .document(doc_id)
+            .map(|doc| doc.is_modified())
+            .unwrap_or(false);
+        if !referenced_elsewhere && modified && !force {
+            let name = cx
+                .editor
+                .document(doc_id)
+                .map(|doc| doc.display_name().into_owned())
+                .unwrap_or_default();
+            modified_ids.push(doc_id);
+            modified_names.push(name);
+            continue;
+        }
+        if !cx.editor.remove_doc_from_view_pane(view_id, doc_id) {
+            continue;
+        }
+        closed += 1;
+        if !cx.editor.doc_referenced_by_any_pane(doc_id) {
+            if let Err(CloseError::BufferModified(name)) = cx.editor.close_document(doc_id, force) {
+                modified_ids.push(doc_id);
+                modified_names.push(name);
+            }
+        }
+    }
+
+    if !modified_ids.is_empty() {
+        cx.block_try_flush_writes()?;
+        bail!(
+            "{} unsaved buffer{} remaining: {:?}",
+            modified_names.len(),
+            if modified_names.len() == 1 { "" } else { "s" },
+            modified_names,
+        );
+    }
+
+    Ok(closed)
 }
 
 fn buffer_gather_paths_impl(editor: &mut Editor, args: Args) -> Vec<DocumentId> {
@@ -463,10 +556,38 @@ fn buffer_close(
     }
 
     let document_ids = buffer_gather_paths_impl(cx.editor, args);
-    buffer_close_by_ids_impl(cx, &document_ids, false)
+    let _ = buffer_close_in_pane_by_ids_impl(cx, &document_ids, false)?;
+    Ok(())
 }
 
 fn force_buffer_close(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let document_ids = buffer_gather_paths_impl(cx.editor, args);
+    let _ = buffer_close_in_pane_by_ids_impl(cx, &document_ids, true)?;
+    Ok(())
+}
+
+fn buffer_close_global(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let document_ids = buffer_gather_paths_impl(cx.editor, args);
+    buffer_close_by_ids_impl(cx, &document_ids, false)
+}
+
+fn force_buffer_close_global(
     cx: &mut compositor::Context,
     args: Args,
     event: PromptEvent,
@@ -480,25 +601,23 @@ fn force_buffer_close(
 }
 
 fn buffer_gather_others_impl(editor: &mut Editor, skip_visible: bool) -> Vec<DocumentId> {
-    if skip_visible {
-        let visible_document_ids = editor
-            .views
-            .views()
-            .map(|view| &view.0.doc)
-            .collect::<HashSet<_>>();
-        editor
-            .documents()
-            .map(|doc| doc.id())
-            .filter(|doc_id| !visible_document_ids.contains(doc_id))
-            .collect()
+    let view_id = editor.views.focus;
+    let Some(view) = editor.views.try_get(view_id) else {
+        return Vec::new();
+    };
+    let current_document = view.doc;
+    let pane_ids = view.pane_buffers.clone();
+    let visible_document_ids: HashSet<DocumentId> = if skip_visible {
+        editor.views.views().map(|(view, _)| view.doc).collect()
     } else {
-        let current_document = &doc!(editor).id();
-        editor
-            .documents()
-            .map(|doc| doc.id())
-            .filter(|doc_id| doc_id != current_document)
-            .collect()
-    }
+        HashSet::new()
+    };
+    pane_ids
+        .into_iter()
+        .filter(|doc_id| {
+            *doc_id != current_document && (!skip_visible || !visible_document_ids.contains(doc_id))
+        })
+        .collect()
 }
 
 fn buffer_close_others(
@@ -511,7 +630,8 @@ fn buffer_close_others(
     }
 
     let document_ids = buffer_gather_others_impl(cx.editor, args.has_flag("skip-visible"));
-    buffer_close_by_ids_impl(cx, &document_ids, false)
+    let _ = buffer_close_in_pane_by_ids_impl(cx, &document_ids, false)?;
+    Ok(())
 }
 
 fn force_buffer_close_others(
@@ -524,11 +644,18 @@ fn force_buffer_close_others(
     }
 
     let document_ids = buffer_gather_others_impl(cx.editor, args.has_flag("skip-visible"));
-    buffer_close_by_ids_impl(cx, &document_ids, true)
+    let _ = buffer_close_in_pane_by_ids_impl(cx, &document_ids, true)?;
+    Ok(())
 }
 
+/// 当前 pane 的全部 buffer（`:buffer-close-all` 的局部语义）。
 fn buffer_gather_all_impl(editor: &mut Editor) -> Vec<DocumentId> {
-    editor.documents().map(|doc| doc.id()).collect()
+    let view_id = editor.views.focus;
+    editor
+        .views
+        .try_get(view_id)
+        .map(|view| view.pane_buffers.clone())
+        .unwrap_or_default()
 }
 
 fn buffer_close_all(
@@ -541,7 +668,8 @@ fn buffer_close_all(
     }
 
     let document_ids = buffer_gather_all_impl(cx.editor);
-    buffer_close_by_ids_impl(cx, &document_ids, false)
+    let _ = buffer_close_in_pane_by_ids_impl(cx, &document_ids, false)?;
+    Ok(())
 }
 
 fn force_buffer_close_all(
@@ -554,7 +682,8 @@ fn force_buffer_close_all(
     }
 
     let document_ids = buffer_gather_all_impl(cx.editor);
-    buffer_close_by_ids_impl(cx, &document_ids, true)
+    let _ = buffer_close_in_pane_by_ids_impl(cx, &document_ids, true)?;
+    Ok(())
 }
 
 /// 位置类 buffer 命令的计数参数（`:buffer-close-left` / `:buffer-move-right` …）。
@@ -570,11 +699,13 @@ fn buffer_side_count(args: &Args) -> anyhow::Result<usize> {
     }
 }
 
-/// 当前文档在 bufferline 里的位置，与整份顺序（顺序 = `Editor::document_ids()`）。
+/// 当前文档在当前 pane 的 `pane_buffers` 里的位置。
 /// 当前文档不在里面（理论上不会）⇒ `None`，调用方直接当作无操作。
 fn buffer_side_position(editor: &Editor) -> Option<(Vec<DocumentId>, usize)> {
-    let ids = editor.document_ids();
-    let current = doc!(editor).id();
+    let view_id = editor.views.focus;
+    let view = editor.views.try_get(view_id)?;
+    let ids = view.pane_buffers.clone();
+    let current = view.doc;
     let index = ids.iter().position(|&id| id == current)?;
     Some((ids, index))
 }
@@ -616,9 +747,10 @@ fn buffer_close_side_impl(
         return Ok(());
     }
     let n = targets.len();
-    buffer_close_by_ids_impl(cx, &targets, force)?;
+    let closed = buffer_close_in_pane_by_ids_impl(cx, &targets, force)?;
     cx.editor.set_status(format!(
-        "closed {n} buffer{} to the {target}",
+        "closed {} buffer{} to the {target} in current pane",
+        closed,
         if n == 1 { "" } else { "s" }
     ));
     Ok(())
@@ -653,8 +785,9 @@ fn buffer_move_side_impl(
         });
         return Ok(());
     }
-    let current = doc!(cx.editor).id();
-    cx.editor.move_document_to(current, to);
+    let view_id = view!(cx.editor).id;
+    let current = view!(cx.editor).doc;
+    cx.editor.move_in_view_list(view_id, current, to);
     cx.editor
         .set_status(format!("buffer moved to position {}/{}", to + 1, ids.len()));
     Ok(())
@@ -730,6 +863,238 @@ fn buffer_move_right(
     }
     let count = buffer_side_count(&args)?;
     buffer_move_side_impl(cx, false, count)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PaneTarget {
+    Id(u64),
+    Left,
+    Right,
+    Up,
+    Down,
+    Next,
+}
+
+fn parse_pane_target(raw: &str) -> anyhow::Result<PaneTarget> {
+    match raw {
+        "left" => Ok(PaneTarget::Left),
+        "right" => Ok(PaneTarget::Right),
+        "up" => Ok(PaneTarget::Up),
+        "down" => Ok(PaneTarget::Down),
+        "next" => Ok(PaneTarget::Next),
+        other => other
+            .parse::<u64>()
+            .map(PaneTarget::Id)
+            .map_err(|_| anyhow!("target must be a pane id or left/right/up/down/next")),
+    }
+}
+
+fn resolve_pane_target(
+    compositor: &mut crate::compositor::Compositor,
+    editor: &Editor,
+    target: &PaneTarget,
+) -> Result<u64, String> {
+    let leaf = {
+        let lt = compositor.layout_tree();
+        match target {
+            PaneTarget::Id(id) => {
+                if lt.component(*id).is_none() {
+                    return Err(format!("pane {id} does not exist"));
+                }
+                Some(*id)
+            }
+            PaneTarget::Left => lt.neighbor_leaf(lt.active(), crate::ui::layout::SplitDir::H, true),
+            PaneTarget::Right => {
+                lt.neighbor_leaf(lt.active(), crate::ui::layout::SplitDir::H, false)
+            }
+            PaneTarget::Up => lt.neighbor_leaf(lt.active(), crate::ui::layout::SplitDir::V, true),
+            PaneTarget::Down => {
+                lt.neighbor_leaf(lt.active(), crate::ui::layout::SplitDir::V, false)
+            }
+            PaneTarget::Next => {
+                let leaves = lt.leaf_ids();
+                let active = lt.active();
+                let pos = leaves.iter().position(|id| *id == active).unwrap_or(0);
+                let mut found = None;
+                for step in 1..leaves.len() {
+                    let id = leaves[(pos + step) % leaves.len()];
+                    if id == 0 || lt.view_id_of(id).is_some() {
+                        found = Some(id);
+                        break;
+                    }
+                }
+                found
+            }
+        }
+    }
+    .ok_or_else(|| "no target pane found".to_string())?;
+    if compositor.leaf_buffer_view(editor, leaf).is_none() {
+        return Err(format!("pane {leaf} is not a buffer pane"));
+    }
+    Ok(leaf)
+}
+
+fn buffer_copy_list_impl(
+    _cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+    replace: bool,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let Some(raw) = args.first() else {
+        bail!("usage: :buffer-copy-list[!] TARGET (pane id or left/right/up/down/next)");
+    };
+    let target = parse_pane_target(raw)?;
+    crate::job::dispatch_blocking(move |editor, compositor, js| {
+        match resolve_pane_target(compositor, editor, &target) {
+            Ok(leaf) => {
+                let source_view = editor.views.focus;
+                match compositor.copy_list_to_pane(editor, source_view, leaf, replace, js) {
+                    Ok(()) => editor.set_status(format!("copied buffer list to pane {leaf}")),
+                    Err(err) => editor.set_error(format!("buffer-copy-list: {err}")),
+                }
+            }
+            Err(err) => editor.set_error(format!("buffer-copy-list: {err}")),
+        }
+    });
+    Ok(())
+}
+
+fn buffer_copy_list(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    buffer_copy_list_impl(cx, args, event, false)
+}
+
+fn force_buffer_copy_list(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    buffer_copy_list_impl(cx, args, event, true)
+}
+
+fn buffer_move_or_copy_to_pane_impl(
+    _cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+    move_it: bool,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let Some(raw_target) = args.first() else {
+        bail!(
+            "usage: :buffer-{}-to-pane TARGET [doc-id]",
+            if move_it { "move" } else { "copy" }
+        );
+    };
+    let target = parse_pane_target(raw_target)?;
+    let doc_raw = args.get(1).map(|s| s.to_string());
+    crate::job::dispatch_blocking(move |editor, compositor, js| {
+        let label = if move_it {
+            "buffer-move-to-pane"
+        } else {
+            "buffer-copy-to-pane"
+        };
+        let leaf = match resolve_pane_target(compositor, editor, &target) {
+            Ok(leaf) => leaf,
+            Err(err) => {
+                editor.set_error(format!("{label}: {err}"));
+                return;
+            }
+        };
+        let source_view = editor.views.focus;
+        let doc_id = match doc_raw {
+            Some(raw) => match raw.parse::<u64>().ok().and_then(|id| {
+                editor
+                    .documents
+                    .keys()
+                    .copied()
+                    .find(|did| did.as_u64() == id)
+            }) {
+                Some(doc_id) => doc_id,
+                None => {
+                    editor.set_error(format!("{label}: no buffer with id {raw}"));
+                    return;
+                }
+            },
+            None => match editor.views.try_get(source_view).map(|view| view.doc) {
+                Some(doc_id) => doc_id,
+                None => {
+                    editor.set_error(format!("{label}: no active buffer view"));
+                    return;
+                }
+            },
+        };
+        match compositor.move_or_copy_buffer_to_pane(editor, source_view, leaf, doc_id, move_it, js)
+        {
+            Ok(()) => editor.set_status(format!(
+                "{} buffer to pane {leaf}",
+                if move_it { "moved" } else { "copied" }
+            )),
+            Err(err) => editor.set_error(format!("{label}: {err}")),
+        }
+    });
+    Ok(())
+}
+
+fn buffer_move_to_pane(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    buffer_move_or_copy_to_pane_impl(cx, args, event, true)
+}
+
+fn buffer_copy_to_pane(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    buffer_move_or_copy_to_pane_impl(cx, args, event, false)
+}
+
+fn vsplit_list(
+    _cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::job::dispatch_blocking(|editor, compositor, js| {
+        if compositor
+            .split_active_leaf_copying_list(editor, crate::ui::layout::SplitDir::H, js)
+            .is_none()
+        {
+            editor.set_error("vsplit-list: no active buffer view");
+        }
+    });
+    Ok(())
+}
+
+fn hsplit_list(
+    _cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::job::dispatch_blocking(|editor, compositor, js| {
+        if compositor
+            .split_active_leaf_copying_list(editor, crate::ui::layout::SplitDir::V, js)
+            .is_none()
+        {
+            editor.set_error("hsplit-list: no active buffer view");
+        }
+    });
+    Ok(())
 }
 
 fn buffer_next(
@@ -1549,7 +1914,22 @@ fn quit_all_impl(cx: &mut compositor::Context, force: bool) -> anyhow::Result<()
     // close all views
     let views: Vec<_> = cx.editor.views.views().map(|(view, _)| view.id).collect();
     for view_id in views {
-        cx.editor.close(view_id);
+        if !cx.editor.views.contains(view_id) {
+            continue;
+        }
+        if let Err(orphans) = cx.editor.remove_view_and_reclaim_for_quit(view_id, force) {
+            let names: Vec<String> = orphans
+                .modified
+                .iter()
+                .map(|(_, name)| name.clone())
+                .collect();
+            bail!(
+                "{} unsaved buffer{} remaining: {:?}",
+                names.len(),
+                if names.len() == 1 { "" } else { "s" },
+                names,
+            );
+        }
     }
 
     Ok(())
@@ -4260,7 +4640,21 @@ fn pane_close(
         return Ok(());
     }
     crate::job::dispatch_blocking(|editor, compositor, js| {
-        compositor.close_active_leaf(editor, js);
+        compositor.close_active_leaf(editor, false, js);
+    });
+    Ok(())
+}
+
+fn force_pane_close(
+    _cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    crate::job::dispatch_blocking(|editor, compositor, js| {
+        compositor.close_active_leaf(editor, true, js);
     });
     Ok(())
 }
@@ -5167,7 +5561,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "buffer-close",
         aliases: &["bc", "bclose"],
-        doc: "Close the current buffer.",
+        doc: "Close the current buffer in this pane's list (shared docs stay open in other panes).",
         fun: buffer_close,
         completer: CommandCompleter::all(completers::buffer),
         signature: Signature {
@@ -5178,8 +5572,16 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "pane-close",
         aliases: &[],
-        doc: "Close the active pane (buffer view closes, terminal/panel is destroyed). Use :content-hide to keep a terminal.",
+        doc: "Close the active pane (buffer view closes, terminal/panel is destroyed). Refuses when it would discard modified buffers referenced only by this pane; use :pane-close! to force. Use :content-hide to keep a terminal.",
         fun: pane_close,
+        completer: CommandCompleter::none(),
+        signature: Signature::DEFAULT,
+    },
+    TypableCommand {
+        name: "pane-close!",
+        aliases: &[],
+        doc: "Force close the active pane, discarding modified buffers referenced only by this pane.",
+        fun: force_pane_close,
         completer: CommandCompleter::none(),
         signature: Signature::DEFAULT,
     },
@@ -5202,8 +5604,30 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "buffer-close!",
         aliases: &["bc!", "bclose!"],
-        doc: "Close the current buffer forcefully, ignoring unsaved changes.",
+        doc: "Close the current buffer in this pane forcefully, ignoring unsaved changes.",
         fun: force_buffer_close,
+        completer: CommandCompleter::all(completers::buffer),
+        signature: Signature {
+            positionals: (0, None),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "buffer-close-global",
+        aliases: &[],
+        doc: "Close buffer(s) globally from every pane list, refusing modified buffers unless forced.",
+        fun: buffer_close_global,
+        completer: CommandCompleter::all(completers::buffer),
+        signature: Signature {
+            positionals: (0, None),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "buffer-close-global!",
+        aliases: &[],
+        doc: "Force close buffer(s) globally from every pane list, ignoring unsaved changes.",
+        fun: force_buffer_close_global,
         completer: CommandCompleter::all(completers::buffer),
         signature: Signature {
             positionals: (0, None),
@@ -5213,7 +5637,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "buffer-close-others",
         aliases: &["bco", "bcloseother"],
-        doc: "Close all buffers but the currently focused one.",
+        doc: "Close all buffers in this pane's list except the current one.",
         fun: buffer_close_others,
         completer: CommandCompleter::none(),
         signature: BUFFER_CLOSE_OTHERS_SIGNATURE,
@@ -5221,7 +5645,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "buffer-close-others!",
         aliases: &["bco!", "bcloseother!"],
-        doc: "Force close all buffers but the currently focused one.",
+        doc: "Force close all buffers in this pane's list except the current one, ignoring unsaved changes.",
         fun: force_buffer_close_others,
         completer: CommandCompleter::none(),
         signature: BUFFER_CLOSE_OTHERS_SIGNATURE,
@@ -5229,7 +5653,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "buffer-close-all",
         aliases: &["bca", "bcloseall"],
-        doc: "Close all buffers without quitting.",
+        doc: "Close all buffers in this pane's list without quitting (the pane may be destroyed or become a scratch).",
         fun: buffer_close_all,
         completer: CommandCompleter::none(),
         signature: Signature {
@@ -5251,7 +5675,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "buffer-close-left",
         aliases: &["bcl", "bcloseleft"],
-        doc: "Close buffers to the left of the current one. No argument (or `0`) closes all of them, `N` closes the N nearest.",
+        doc: "Close buffers to the left of the current one in this pane's list. No argument (or `0`) closes all of them, `N` closes the N nearest.",
         fun: buffer_close_left,
         completer: CommandCompleter::none(),
         signature: BUFFER_SIDE_SIGNATURE,
@@ -5267,7 +5691,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "buffer-close-right",
         aliases: &["bcr", "bcloseright"],
-        doc: "Close buffers to the right of the current one. No argument (or `0`) closes all of them, `N` closes the N nearest.",
+        doc: "Close buffers to the right of the current one in this pane's list. No argument (or `0`) closes all of them, `N` closes the N nearest.",
         fun: buffer_close_right,
         completer: CommandCompleter::none(),
         signature: BUFFER_SIDE_SIGNATURE,
@@ -5291,10 +5715,54 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "buffer-move-right",
         aliases: &["bmr", "bmoveright"],
-        doc: "Move the current buffer right in the bufferline. No argument (or `0`) moves it to the far right, `N` moves it N slots right.",
+        doc: "Move the current buffer right in the current pane's bufferline. No argument (or `0`) moves it to the far right, `N` moves it N slots right.",
         fun: buffer_move_right,
         completer: CommandCompleter::none(),
         signature: BUFFER_SIDE_SIGNATURE,
+    },
+    TypableCommand {
+        name: "buffer-move-to-pane",
+        aliases: &[],
+        doc: "Move a buffer from the current pane's list to another pane. TARGET is a pane id or left/right/up/down/next; optional DOC defaults to the current buffer.",
+        fun: buffer_move_to_pane,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (1, Some(2)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "buffer-copy-to-pane",
+        aliases: &[],
+        doc: "Copy a buffer from the current pane's list into another pane without removing it here. TARGET is a pane id or left/right/up/down/next; optional DOC defaults to the current buffer.",
+        fun: buffer_copy_to_pane,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (1, Some(2)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "buffer-copy-list",
+        aliases: &[],
+        doc: "Copy the current pane's ordered buffer list into another pane, appending missing entries. TARGET is a pane id or left/right/up/down/next.",
+        fun: buffer_copy_list,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (1, Some(1)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "buffer-copy-list!",
+        aliases: &[],
+        doc: "Replace another pane's buffer list with the current pane's ordered list and active buffer.",
+        fun: force_buffer_copy_list,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (1, Some(1)),
+            ..Signature::DEFAULT
+        },
     },
     TypableCommand {
         name: "buffer-next",
@@ -6440,15 +6908,34 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         },
     },
     TypableCommand {
+        name: "vsplit-list",
+        aliases: &[],
+        doc: "Split vertically and copy the current pane's full ordered buffer list into the new pane.",
+        fun: vsplit_list,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "hsplit-list",
+        aliases: &[],
+        doc: "Split horizontally and copy the current pane's full ordered buffer list into the new pane.",
+        fun: hsplit_list,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
         name: "goto",
         aliases: &["g"],
         doc: "Goto line number.",
         fun: goto_line_number,
         completer: CommandCompleter::none(),
-        signature: Signature {
-            positionals: (1, Some(1)),
-            ..Signature::DEFAULT
-        },
+        signature: Signature { positionals: (1, Some(1)), ..Signature::DEFAULT },
     },
     TypableCommand {
         name: "set-language",

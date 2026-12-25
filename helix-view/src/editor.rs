@@ -1752,6 +1752,7 @@ impl Action {
 }
 
 /// Error thrown on failed document closed
+#[derive(Debug)]
 pub enum CloseError {
     /// Document doesn't exist
     DoesNotExist,
@@ -1759,6 +1760,13 @@ pub enum CloseError {
     BufferModified(String),
     /// Document failed to save
     SaveError(anyhow::Error),
+}
+
+/// 关闭一个 view 时失去最后引用、需要一并处理的文档。
+#[derive(Debug, Default, Clone)]
+pub struct ViewRemovalOrphans {
+    pub unmodified: Vec<DocumentId>,
+    pub modified: Vec<(DocumentId, String)>,
 }
 
 impl Editor {
@@ -2362,14 +2370,49 @@ impl Editor {
         let view = self.views.get_mut(current_view);
 
         view.doc = doc_id;
+        view.pane_add(doc_id);
         let doc = doc_mut!(self, &doc_id);
 
         doc.ensure_view_init(view.id);
         view.sync_changes(doc);
         doc.mark_as_focused();
 
-        view.ensure_cursor_in_view(doc, scrolloff)
+        view.ensure_cursor_in_view(doc, scrolloff);
+        self.debug_assert_pane_buffers();
     }
+
+    /// D1/D10 不变量检查（debug 构建）：列表无重复、条目存在、非空列表包含 active。
+    /// 空列表允许短暂存在，等待叶子层协调（leaf 0 补 scratch / BufferLeaf 销毁）。
+    #[cfg(debug_assertions)]
+    fn debug_assert_pane_buffers(&self) {
+        for (view, _) in self.views.views() {
+            let mut seen = Vec::with_capacity(view.pane_buffers.len());
+            for &doc_id in &view.pane_buffers {
+                debug_assert!(
+                    self.documents.contains_key(&doc_id),
+                    "pane_buffers references missing document {doc_id} in view {:?}",
+                    view.id
+                );
+                debug_assert!(
+                    !seen.contains(&doc_id),
+                    "pane_buffers has duplicate document {doc_id} in view {:?}",
+                    view.id
+                );
+                seen.push(doc_id);
+            }
+            if !view.pane_buffers.is_empty() {
+                debug_assert!(
+                    view.pane_buffers.contains(&view.doc),
+                    "active doc {} missing from pane_buffers in view {:?}",
+                    view.doc,
+                    view.id
+                );
+            }
+        }
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn debug_assert_pane_buffers(&self) {}
 
     /// 把某个已存在 view 指向另一个文档（保持 view/叶子 id 不变；不抢焦点）。
     ///
@@ -2390,10 +2433,21 @@ impl Editor {
     }
 
     pub fn switch(&mut self, id: DocumentId, action: Action) {
+        let view_id = self.views.focus;
+        self.switch_in_view(view_id, id, action);
+    }
+
+    /// 把指定 view 切到 `id`（点击、命令、picker、bufferline 共用）；
+    /// `switch` 是它在聚焦 view 上的便捷包装。
+    pub fn switch_in_view(&mut self, view_id: ViewId, id: DocumentId, action: Action) {
         use crate::tree::Layout;
 
         if !self.documents.contains_key(&id) {
             log::error!("cannot switch to document that does not exist (anymore)");
+            return;
+        }
+        if !self.views.contains(view_id) {
+            log::error!("cannot switch view that does not exist (anymore)");
             return;
         }
 
@@ -2403,45 +2457,43 @@ impl Editor {
 
         let focust_lost = match action {
             Action::Replace => {
-                let (view, doc) = current_ref!(self);
-                // If the current view is an empty scratch buffer and is not displayed in any other views, delete it.
-                // Boolean value is determined before the call to `view_mut` because the operation requires a borrow
-                // of `self.views`, which is mutably borrowed when `view_mut` is called.
-                let remove_empty_scratch = !doc.is_modified()
-                    // If the buffer has no path and is not modified, it is an empty scratch buffer.
-                    && doc.path().is_none()
-                    // If the buffer we are changing to is not this buffer
-                    && id != doc.id
-                    // Ensure the buffer is not displayed in any other splits.
-                    && !self
-                        .views
-                        .traverse()
-                        .any(|(_, v)| v.doc == doc.id && v.id != view.id);
+                let Some(old_doc_id) = self.views.try_get(view_id).map(|view| view.doc) else {
+                    return;
+                };
+                let Some(old_doc) = self.documents.get(&old_doc_id) else {
+                    log::error!("cannot switch away from missing document");
+                    return;
+                };
+                // If the current view is an empty scratch buffer and is not listed in
+                // any other view (neither active nor as a pane-list entry), delete it.
+                let remove_empty_scratch = !old_doc.is_modified()
+                    && old_doc.path().is_none()
+                    && id != old_doc_id
+                    && !self.views.views().any(|(view, _)| {
+                        view.id != view_id
+                            && (view.doc == old_doc_id || view.pane_buffers.contains(&old_doc_id))
+                    });
 
-                let (view, doc) = current!(self);
-                let view_id = view.id;
+                let view = self.views.get_mut(view_id);
+                let doc = self
+                    .documents
+                    .get_mut(&old_doc_id)
+                    .expect("old document checked above");
 
                 // Append any outstanding changes to history in the old document.
                 doc.append_changes_to_history(view);
 
                 if remove_empty_scratch {
-                    // Copy `doc.id` into a variable before calling `self.documents.shift_remove`, which requires a mutable
-                    // borrow, invalidating direct access to `doc.id`.（`shift_` 而非默认的
-                    // swap 删：bufferline 顺序必须保持，关掉一个 buffer 不得打乱其余位置。）
-                    let id = doc.id;
-                    self.documents.shift_remove(&id);
-
-                    // Remove the scratch buffer from any jumplists
+                    self.documents.shift_remove(&old_doc_id);
+                    // Remove the scratch buffer from any jumplists and pane lists.
                     for (view, _) in self.views.views_mut() {
-                        view.remove_document(&id);
+                        view.remove_document(&old_doc_id);
                     }
                 } else {
                     let jump = (view.doc, doc.selection(view.id).clone());
                     view.push_jump(doc, jump);
-                    // Set last accessed doc if it is a different document
-                    if doc.id != id {
+                    if doc.id() != id {
                         view.add_to_history(view.doc);
-                        // Set last modified doc if modified and last modified doc is different
                         if std::mem::take(&mut doc.modified_since_accessed)
                             && view.last_modified_docs[0] != Some(view.doc)
                         {
@@ -2456,24 +2508,26 @@ impl Editor {
                     editor: self,
                     doc: id,
                 });
+                self.debug_assert_pane_buffers();
                 return;
             }
             Action::Load => {
-                let view_id = view!(self).id;
                 let doc = doc_mut!(self, &id);
                 doc.ensure_view_init(view_id);
                 doc.mark_as_focused();
+                self.debug_assert_pane_buffers();
                 return;
             }
             Action::HorizontalSplit | Action::VerticalSplit => {
-                let focus_lost = self.views.try_get(self.views.focus).map(|view| view.doc);
-                // copy the current view, unless there is no view yet
-                let view = self
+                let focus_lost = self.views.try_get(view_id).map(|view| view.doc);
+                // copy the source view, unless it shows a different document
+                let mut view = self
                     .views
-                    .try_get(self.views.focus)
-                    .filter(|v| id == v.doc) // Different Document
+                    .try_get(view_id)
+                    .filter(|v| id == v.doc)
                     .cloned()
                     .unwrap_or_else(|| View::new(id, self.config().gutters.clone()));
+                view.reset_pane_buffers(id);
                 let view_id = self.views.split(
                     view,
                     match action {
@@ -2497,6 +2551,126 @@ impl Editor {
                 doc: focus_lost,
             });
         }
+        self.debug_assert_pane_buffers();
+    }
+
+    /// 某 doc 是否仍被任意 view 的 pane 列表引用。
+    pub fn doc_referenced_by_any_pane(&self, doc_id: DocumentId) -> bool {
+        self.views
+            .views()
+            .any(|(view, _)| view.pane_buffers.contains(&doc_id))
+    }
+
+    /// 本 pane 列表内移动；与旧 `move_document_to` 的全局排序不同，只改该 view 的列表。
+    pub fn move_in_view_list(&mut self, view_id: ViewId, doc_id: DocumentId, to: usize) -> bool {
+        if self.views.try_get(view_id).is_none() {
+            return false;
+        }
+        let view = self.views.get_mut(view_id);
+        let changed = view.pane_move(doc_id, to);
+        self.debug_assert_pane_buffers();
+        changed
+    }
+
+    /// 从指定 view 的 pane 列表移除 `doc_id`：
+    /// - 非 active 项：只从列表移除；
+    /// - active 项：移除后切到列表中的相邻项（前一优先），列表空则保持原 doc 并返回
+    ///   `true` 表示该 pane 列表已空，由叶子层按 D4 销毁/兜底；
+    ///
+    /// 返回是否移除了列表项。
+    pub fn remove_doc_from_view_pane(&mut self, view_id: ViewId, doc_id: DocumentId) -> bool {
+        let Some(view) = self.views.try_get(view_id) else {
+            return false;
+        };
+        if !view.pane_contains(doc_id) {
+            return false;
+        }
+        let neighbor = view.pane_neighbor(doc_id);
+        let was_active = view.doc == doc_id;
+        let _ = self.views.get_mut(view_id).pane_remove(doc_id);
+        if was_active {
+            if let Some(next_doc) =
+                neighbor.filter(|next| *next != doc_id && self.documents.contains_key(next))
+            {
+                self.set_view_document(view_id, next_doc);
+            }
+        }
+        self.debug_assert_pane_buffers();
+        true
+    }
+
+    /// 关闭指定 view 时会失去最后引用的文档分类（供 pane 关闭入口做回收/脏检查）。
+    pub fn orphan_docs_for_view(&self, view_id: ViewId) -> ViewRemovalOrphans {
+        let Some(view) = self.views.try_get(view_id) else {
+            return ViewRemovalOrphans::default();
+        };
+        let mut orphans = ViewRemovalOrphans::default();
+        let mut seen = Vec::new();
+        for &doc_id in &view.pane_buffers {
+            if seen.contains(&doc_id) {
+                continue;
+            }
+            seen.push(doc_id);
+            if self
+                .views
+                .views()
+                .any(|(other, _)| other.id != view_id && other.pane_buffers.contains(&doc_id))
+            {
+                continue;
+            }
+            let Some(doc) = self.documents.get(&doc_id) else {
+                continue;
+            };
+            if doc.is_modified() {
+                orphans
+                    .modified
+                    .push((doc_id, doc.display_name().into_owned()));
+            } else {
+                orphans.unmodified.push(doc_id);
+            }
+        }
+        orphans
+    }
+
+    /// 统一的 view 移除回收入口：无 force 时若有孤儿脏文档则不关闭并返回它们；
+    /// 否则先移除 view，再销毁孤儿文档（已修改的按 force 决定）。
+    pub fn remove_view_and_reclaim(
+        &mut self,
+        view_id: ViewId,
+        force: bool,
+    ) -> Result<(), ViewRemovalOrphans> {
+        self.remove_view_and_reclaim_impl(view_id, force, true)
+    }
+
+    /// 退出路径专用的 view 移除回收：关闭最后一个 view 后不重建空编辑器 view，
+    /// 让 `should_close` 能真正结束应用。
+    pub fn remove_view_and_reclaim_for_quit(
+        &mut self,
+        view_id: ViewId,
+        force: bool,
+    ) -> Result<(), ViewRemovalOrphans> {
+        self.remove_view_and_reclaim_impl(view_id, force, false)
+    }
+
+    fn remove_view_and_reclaim_impl(
+        &mut self,
+        view_id: ViewId,
+        force: bool,
+        recreate_view: bool,
+    ) -> Result<(), ViewRemovalOrphans> {
+        let orphans = self.orphan_docs_for_view(view_id);
+        if !force && !orphans.modified.is_empty() {
+            return Err(orphans);
+        }
+        self.close(view_id);
+        for doc in orphans.unmodified {
+            let _ = self.close_document_impl(doc, false, recreate_view);
+        }
+        for (doc, _) in orphans.modified {
+            let _ = self.close_document_impl(doc, true, recreate_view);
+        }
+        self.debug_assert_pane_buffers();
+        Ok(())
     }
 
     /// Generate an id for a new document and register it.
@@ -2669,6 +2843,15 @@ impl Editor {
     }
 
     pub fn close_document(&mut self, doc_id: DocumentId, force: bool) -> Result<(), CloseError> {
+        self.close_document_impl(doc_id, force, true)
+    }
+
+    fn close_document_impl(
+        &mut self,
+        doc_id: DocumentId,
+        force: bool,
+        recreate_view: bool,
+    ) -> Result<(), CloseError> {
         let doc = match self.documents.get(&doc_id) {
             Some(doc) => doc,
             None => return Err(CloseError::DoesNotExist),
@@ -2689,14 +2872,19 @@ impl Editor {
             .views
             .views_mut()
             .filter_map(|(view, _focus)| {
+                // 先确定本 pane 列表在被关文档移除后的接替项，再从列表/历史中移除。
+                let neighbor = if view.doc == doc_id {
+                    view.pane_neighbor(doc_id).filter(|next| *next != doc_id)
+                } else {
+                    None
+                };
                 view.remove_document(&doc_id);
 
                 if view.doc == doc_id {
-                    // something was previously open in the view, switch to previous doc
-                    if let Some(prev_doc) = view.docs_access_history.pop() {
-                        Some(Action::ReplaceDoc(view.id, prev_doc))
+                    if let Some(next_doc) = neighbor {
+                        Some(Action::ReplaceDoc(view.id, next_doc))
                     } else {
-                        // only the document that is being closed was in the view, close it
+                        // only the document that is being closed was left in the view, close it
                         Some(Action::Close(view.id))
                     }
                 } else {
@@ -2721,7 +2909,7 @@ impl Editor {
         // If the document we removed was visible in all views, we will have no more views. We don't
         // want to close the editor just for a simple buffer close, so we need to create a new view
         // containing either an existing document, or a brand new document.
-        if self.views.views().next().is_none() {
+        if recreate_view && self.views.views().next().is_none() {
             let doc_id = self
                 .documents
                 .iter()
@@ -2743,6 +2931,7 @@ impl Editor {
         self._refresh();
 
         helix_event::dispatch(DocumentDidClose { editor: self, doc });
+        self.debug_assert_pane_buffers();
 
         Ok(())
     }
@@ -3359,5 +3548,176 @@ mod tests {
         assert_eq!(json["lsp"]["signature-help-timeout"], 2500);
         let back: Config = serde_json::from_value(json).unwrap();
         assert_eq!(back.lsp.signature_help_timeout, 2500);
+    }
+
+    fn named_doc(editor: &mut Editor, path: &str) -> DocumentId {
+        let mut doc = Document::default(editor.config.clone(), editor.syn_loader.clone());
+        doc.set_path(Some(std::path::Path::new(path)));
+        editor.new_document(doc)
+    }
+
+    fn register_view(editor: &mut Editor, doc: DocumentId) -> ViewId {
+        let view = View::new(doc, GutterConfig::default());
+        let vid = editor.views.register_flat(view);
+        if let Some(document) = editor.documents.get_mut(&doc) {
+            document.ensure_view_init(vid);
+        }
+        vid
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn switch_in_view_and_local_removal_preserve_pane_lists() {
+        let mut editor = test_editor();
+        let a = named_doc(&mut editor, "a");
+        let b = named_doc(&mut editor, "b");
+        let c = named_doc(&mut editor, "c");
+        let v1 = register_view(&mut editor, a);
+        let v2 = register_view(&mut editor, c);
+        editor.views.focus = v1;
+
+        editor.switch_in_view(v1, b, Action::Replace);
+        assert_eq!(editor.views.get(v1).doc, b);
+        assert_eq!(editor.views.get(v1).pane_buffers, vec![a, b]);
+        assert_eq!(editor.views.get(v2).doc, c);
+        assert_eq!(editor.views.get(v2).pane_buffers, vec![c]);
+
+        editor.views.get_mut(v1).pane_add(c);
+        editor.views.get_mut(v1).doc = b;
+        assert!(editor.remove_doc_from_view_pane(v1, c));
+        assert_eq!(editor.views.get(v1).pane_buffers, vec![a, b]);
+        assert_eq!(
+            editor.views.get(v1).doc,
+            b,
+            "non-active removal keeps active"
+        );
+
+        assert!(editor.remove_doc_from_view_pane(v1, b));
+        assert_eq!(editor.views.get(v1).pane_buffers, vec![a]);
+        assert_eq!(editor.views.get(v1).doc, a, "active removal picks neighbor");
+
+        assert!(editor.remove_doc_from_view_pane(v1, a));
+        assert!(editor.views.get(v1).pane_buffers.is_empty());
+        assert!(
+            editor.documents.contains_key(&a),
+            "local removal alone doesn't destroy doc"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn set_view_document_adds_target_to_pane_list() {
+        let mut editor = test_editor();
+        let a = named_doc(&mut editor, "a");
+        let b = named_doc(&mut editor, "b");
+        let v1 = register_view(&mut editor, a);
+        editor.set_view_document(v1, b);
+        assert_eq!(editor.views.get(v1).doc, b);
+        assert_eq!(editor.views.get(v1).pane_buffers, vec![a, b]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn close_document_uses_pane_neighbor_and_cleans_all_lists() {
+        let mut editor = test_editor();
+        let a = named_doc(&mut editor, "a");
+        let b = named_doc(&mut editor, "b");
+        let c = named_doc(&mut editor, "c");
+        let v1 = register_view(&mut editor, a);
+        let v2 = register_view(&mut editor, c);
+        {
+            let view1 = editor.views.get_mut(v1);
+            view1.pane_buffers = vec![a, b, c];
+            view1.doc = b;
+        }
+        {
+            let view2 = editor.views.get_mut(v2);
+            view2.pane_buffers = vec![a, c];
+            view2.doc = c;
+        }
+        editor.views.focus = v1;
+
+        editor.close_document(b, false).unwrap();
+        assert!(!editor.documents.contains_key(&b));
+        let view1 = editor.views.get(v1);
+        assert_eq!(view1.pane_buffers, vec![a, c]);
+        assert_eq!(
+            view1.doc, a,
+            "closed active doc falls back to pane neighbor"
+        );
+        let view2 = editor.views.get(v2);
+        assert_eq!(view2.pane_buffers, vec![a, c]);
+
+        editor.close_document(c, false).unwrap();
+        assert_eq!(editor.views.get(v1).pane_buffers, vec![a]);
+        let view2 = editor.views.get(v2);
+        assert_eq!(view2.pane_buffers, vec![a]);
+        assert_eq!(view2.doc, a);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn orphan_reclaim_closes_only_unshared_docs_and_refuses_modified() {
+        let mut editor = test_editor();
+        let a = named_doc(&mut editor, "a");
+        let b = named_doc(&mut editor, "b");
+        let c = named_doc(&mut editor, "c");
+        let v1 = register_view(&mut editor, a);
+        let v2 = register_view(&mut editor, c);
+        {
+            let view1 = editor.views.get_mut(v1);
+            view1.pane_buffers = vec![a, b];
+            view1.doc = a;
+        }
+        {
+            let view2 = editor.views.get_mut(v2);
+            view2.pane_buffers = vec![b, c];
+            view2.doc = c;
+        }
+
+        let orphans = editor.orphan_docs_for_view(v1);
+        assert_eq!(orphans.unmodified, vec![a]);
+        assert!(orphans.modified.is_empty());
+
+        editor.remove_view_and_reclaim(v1, false).unwrap();
+        assert!(!editor.views.contains(v1));
+        assert!(!editor.documents.contains_key(&a), "orphan doc closed");
+        assert!(editor.documents.contains_key(&b), "shared doc kept");
+        assert!(editor.documents.contains_key(&c));
+
+        // Modified orphan blocks removal unless forced.
+        let d = named_doc(&mut editor, "d");
+        let v3 = register_view(&mut editor, d);
+        editor.views.get_mut(v3).pane_buffers = vec![d, b];
+        {
+            let doc = editor.documents.get_mut(&d).unwrap();
+            let insert = helix_core::Transaction::insert(doc.text(), doc.selection(v3), "x".into());
+            assert!(doc.apply(&insert, v3));
+        }
+        assert!(editor.documents.get(&d).unwrap().is_modified());
+        let refused = editor.remove_view_and_reclaim(v3, false);
+        assert!(refused.is_err(), "modified orphan must block");
+        assert!(editor.views.contains(v3));
+        assert!(editor.documents.contains_key(&d));
+
+        editor.remove_view_and_reclaim(v3, true).unwrap();
+        assert!(!editor.views.contains(v3));
+        assert!(
+            !editor.documents.contains_key(&d),
+            "force closes modified orphan"
+        );
+        assert!(editor.documents.contains_key(&b));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn move_in_view_list_reorders_only_that_view() {
+        let mut editor = test_editor();
+        let a = named_doc(&mut editor, "a");
+        let b = named_doc(&mut editor, "b");
+        let c = named_doc(&mut editor, "c");
+        let v1 = register_view(&mut editor, a);
+        let v2 = register_view(&mut editor, c);
+        editor.views.get_mut(v1).pane_buffers = vec![a, b, c];
+        editor.views.get_mut(v2).pane_buffers = vec![a, b, c];
+
+        assert!(editor.move_in_view_list(v1, a, 2));
+        assert_eq!(editor.views.get(v1).pane_buffers, vec![b, c, a]);
+        assert_eq!(editor.views.get(v2).pane_buffers, vec![a, b, c]);
     }
 }

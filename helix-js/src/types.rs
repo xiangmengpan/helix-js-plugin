@@ -178,8 +178,8 @@ pub struct FoldLineReq {
     pub line: usize,
 }
 
-/// `helix.buffer.move(id, to)`：把文档 `id` 移到 bufferline 的第 `to` 位。
-/// 与 `:buffer-move-left/right` 是同一份顺序（`Editor::documents` 的容器序）。
+/// `helix.buffer.move(id, to)`：把文档 `id` 移到活动编辑 view 的 `pane_buffers` 第 `to` 位。
+/// 与 `:buffer-move-left/right` 是同一份 per-pane 顺序。
 #[derive(Debug)]
 pub struct MoveBufferReq {
     pub id: u64,
@@ -611,7 +611,7 @@ pub enum UiRequest {
     /// (否则所有构造点都要跟着改)。
     OpenScratchFile(OpenScratchFileReq),
     FocusBuffer(FocusBufferReq),
-    /// `helix.buffer.move(id, to)`：bufferline 重排（与 `:buffer-move-*` 同一份顺序）
+    /// `helix.buffer.move(id, to)`：活动编辑 view 的 pane 列表内重排（与 `:buffer-move-*` 同一份 per-pane 顺序）
     MoveBuffer(MoveBufferReq),
     /// `helix.fold.open(line)` / `close(line)` / `toggle(line)`
     FoldOpen(FoldLineReq),

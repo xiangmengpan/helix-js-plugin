@@ -99,9 +99,7 @@ mod tests {
     #[test]
     fn core_components_expose_stable_content_kinds() {
         let editor = EditorView::new(Keymaps::new(Default::default()));
-        let buffer = BufferLeaf {
-            view_id: ViewId::from_u64(1),
-        };
+        let buffer = BufferLeaf::new(ViewId::from_u64(1));
         let terminal = PluginTerminal::new(1, 1, 80);
         let panel = PluginPanel::new(1, PanelSide::Left, false);
 

@@ -158,6 +158,8 @@ pub struct View {
     pub id: ViewId,
     pub area: Rect,
     pub doc: DocumentId,
+    /// 本 pane 的有序 buffer 列表；`doc` 是 active 项，必须存在于其中。
+    pub pane_buffers: Vec<DocumentId>,
     pub jumps: JumpList,
     // documents accessed from this view from the oldest one to last viewed one
     pub docs_access_history: Vec<DocumentId>,
@@ -202,6 +204,7 @@ impl View {
         Self {
             id: ViewId::default(),
             doc,
+            pane_buffers: vec![doc],
             area: Rect::default(), // assigned from the LayoutTree leaf at render time
             jumps: JumpList::new((doc, Selection::point(0))), // TODO: use actual sel
             docs_access_history: Vec::new(),
@@ -219,6 +222,54 @@ impl View {
             self.docs_access_history.remove(pos);
         }
         self.docs_access_history.push(id);
+    }
+
+    /// 新 pane（split / 打开其他文件）的默认列表只含当前 doc。
+    pub fn reset_pane_buffers(&mut self, doc_id: DocumentId) {
+        self.pane_buffers = vec![doc_id];
+    }
+
+    pub fn pane_contains(&self, doc_id: DocumentId) -> bool {
+        self.pane_buffers.contains(&doc_id)
+    }
+
+    pub fn pane_add(&mut self, doc_id: DocumentId) {
+        if !self.pane_contains(doc_id) {
+            self.pane_buffers.push(doc_id);
+        }
+    }
+
+    pub fn pane_remove(&mut self, doc_id: DocumentId) -> bool {
+        if let Some(pos) = self.pane_buffers.iter().position(|&doc| doc == doc_id) {
+            self.pane_buffers.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 把本 pane 列表中的 `doc_id` 移到 `to`（0-based，越界 clamp 到末尾）。
+    pub fn pane_move(&mut self, doc_id: DocumentId, to: usize) -> bool {
+        let Some(from) = self.pane_buffers.iter().position(|&doc| doc == doc_id) else {
+            return false;
+        };
+        let to = to.min(self.pane_buffers.len().saturating_sub(1));
+        if from == to {
+            return false;
+        }
+        self.pane_buffers.remove(from);
+        self.pane_buffers.insert(to, doc_id);
+        true
+    }
+
+    /// `doc_id` 从本 pane 列表移除前，应优先接替它的相邻项（前一项优先，其次后一项）。
+    pub fn pane_neighbor(&self, doc_id: DocumentId) -> Option<DocumentId> {
+        let pos = self.pane_buffers.iter().position(|&doc| doc == doc_id)?;
+        if pos > 0 {
+            Some(self.pane_buffers[pos - 1])
+        } else {
+            self.pane_buffers.get(pos + 1).copied()
+        }
     }
 
     pub fn inner_area(&self, doc: &Document) -> Rect {
@@ -704,6 +755,7 @@ impl View {
     pub fn remove_document(&mut self, doc_id: &DocumentId) {
         self.jumps.remove(doc_id);
         self.docs_access_history.retain(|doc| doc != doc_id);
+        self.pane_buffers.retain(|doc| doc != doc_id);
     }
 
     // pub fn traverse<F>(&self, text: RopeSlice, start: usize, end: usize, fun: F)
@@ -1306,5 +1358,48 @@ mod tests {
             selection.primary().head <= doc.text().len_chars(),
             "jumplist selection must stay within document bounds after sync",
         );
+    }
+
+    #[test]
+    fn pane_buffer_list_helpers_keep_unique_order_and_neighbor() {
+        let a = DocumentId::new(1);
+        let b = DocumentId::new(2);
+        let c = DocumentId::new(3);
+        let mut view = View::new(a, GutterConfig::default());
+        assert_eq!(view.pane_buffers, vec![a]);
+        assert!(view.pane_contains(a));
+
+        view.pane_add(b);
+        view.pane_add(c);
+        view.pane_add(b);
+        assert_eq!(view.pane_buffers, vec![a, b, c]);
+
+        view.doc = b;
+        assert!(view.pane_move(b, 0));
+        assert_eq!(view.pane_buffers, vec![b, a, c]);
+        assert!(!view.pane_move(b, 0), "same index is a no-op");
+        assert!(view.pane_move(b, 99), "out-of-range clamps to end");
+        assert_eq!(view.pane_buffers, vec![a, c, b]);
+
+        assert_eq!(
+            view.pane_neighbor(a),
+            Some(c),
+            "first item falls back to next"
+        );
+        assert_eq!(view.pane_neighbor(c), Some(a), "previous item first");
+        assert_eq!(
+            view.pane_neighbor(b),
+            Some(c),
+            "last item falls back to previous"
+        );
+
+        assert!(view.pane_remove(a));
+        assert!(!view.pane_remove(a));
+        assert_eq!(view.pane_buffers, vec![c, b]);
+
+        view.reset_pane_buffers(c);
+        assert_eq!(view.pane_buffers, vec![c]);
+        view.remove_document(&c);
+        assert!(view.pane_buffers.is_empty());
     }
 }

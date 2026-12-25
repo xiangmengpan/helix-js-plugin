@@ -26,14 +26,14 @@ use helix_core::{
 };
 use helix_view::{
     annotations::diagnostics::DiagnosticFilter,
-    document::{Mode, SCRATCH_BUFFER_NAME},
+    document::Mode,
     editor::{CompleteAction, CursorShapeConfig},
     graphics::{Color, CursorKind, Modifier, Rect, Style},
     input::{KeyEvent, MouseButton, MouseEvent, MouseEventKind},
     keyboard::{KeyCode, KeyModifiers},
-    Document, DocumentId, Editor, Theme, View,
+    Document, Editor, Theme, View,
 };
-use std::{mem::take, num::NonZeroUsize, ops, path::PathBuf, rc::Rc};
+use std::{mem::take, num::NonZeroUsize, ops, rc::Rc};
 
 use tui::{buffer::Buffer as Surface, text::Span};
 
@@ -52,25 +52,8 @@ pub struct EditorView {
     /// buffer 身份:焦点可能在多个未认领 view 之间移动 ⇒ 渲染时动态记录,
     /// 供 `BufferLike` 把内容解析到正确的 buffer。
     last_view_id: Option<helix_view::ViewId>,
-    /// 最近一帧顶部 bufferline 的标签命中范围（绝对屏幕列）。
-    bufferline_hits: Vec<BufferlineHit>,
-    /// 最近一帧 bufferline 所在屏幕行。
-    bufferline_y: u16,
-    /// 按住 bufferline 标签时的拖动状态。
-    bufferline_drag: Option<BufferlineDrag>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct BufferlineHit {
-    doc_id: DocumentId,
-    x0: u16,
-    x1: u16,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct BufferlineDrag {
-    doc_id: DocumentId,
-    start_column: u16,
+    /// 本 pane (leaf 0 代表 view) 的 bufferline 命中/拖动态。
+    bufferline: crate::ui::bufferline::BufferlineState,
 }
 
 /// 启动期 `file:line` 居中请求：视图几何在首帧渲染才由 LayoutTree 叶子赋值，
@@ -128,9 +111,7 @@ impl EditorView {
             terminal_focused: true,
             claimed_views: Vec::new(),
             last_view_id: None,
-            bufferline_hits: Vec::new(),
-            bufferline_y: 0,
-            bufferline_drag: None,
+            bufferline: crate::ui::bufferline::BufferlineState::default(),
         }
     }
 
@@ -787,107 +768,19 @@ impl EditorView {
         Some(OverlayHighlights::Homogeneous { highlight, ranges })
     }
 
-    /// Render bufferline at the top
-    /// `js` 为宿主(D-2:缓冲区行图标是 JS 钩子 ⇒ 有宿主走泵入口);无宿主退回 legacy
+    /// Render bufferline at the top for the focused view (compat helper for tests).
+    /// 正式渲染路径由 EditorView/BufferLeaf 各自按本 pane view 调用共享 bufferline 模块。
     pub fn render_bufferline(
         js: Option<&mut helix_js::host::JsHost>,
         editor: &Editor,
         viewport: Rect,
         surface: &mut Surface,
     ) {
-        Self::render_bufferline_hits(js, editor, viewport, surface);
-    }
-
-    fn render_bufferline_hits(
-        js: Option<&mut helix_js::host::JsHost>,
-        editor: &Editor,
-        viewport: Rect,
-        surface: &mut Surface,
-    ) -> Vec<BufferlineHit> {
-        let mut hits = Vec::new();
-        let scratch = PathBuf::from(SCRATCH_BUFFER_NAME); // default filename to use for scratch buffer
-        surface.clear_with(
-            viewport,
-            editor
-                .theme
-                .try_get("ui.bufferline.background")
-                .unwrap_or_else(|| editor.theme.get("ui.statusline")),
+        let mut state = crate::ui::bufferline::BufferlineState::default();
+        let view_id = editor.views.focus;
+        crate::ui::bufferline::render_bufferline(
+            js, editor, view_id, viewport, surface, &mut state,
         );
-
-        let bufferline_active = editor
-            .theme
-            .try_get("ui.bufferline.active")
-            .unwrap_or_else(|| editor.theme.get("ui.statusline.active"));
-
-        let bufferline_inactive = editor
-            .theme
-            .try_get("ui.bufferline")
-            .unwrap_or_else(|| editor.theme.get("ui.statusline.inactive"));
-
-        let mut x = viewport.x;
-        let current_doc = view!(editor).doc;
-
-        for doc in editor.documents() {
-            let fname = doc
-                .path()
-                .unwrap_or(&scratch)
-                .file_name()
-                .unwrap_or_default()
-                .to_str()
-                .unwrap_or_default();
-
-            let style = if current_doc == doc.id() {
-                bufferline_active
-            } else {
-                bufferline_inactive
-            };
-
-            // JS 插件图标钩子：返回非空图标则拼到文件名前；没有钩子时用核心默认表。
-            let icon_path = doc.path().map(|p| p.to_str().unwrap_or_default());
-            let host_state = js
-                .as_deref()
-                .map(|h| h.state_rc().clone())
-                .or_else(|| crate::session_host::get(editor));
-            let icon = host_state
-                .as_deref()
-                .and_then(|st| helix_js::bufferline_icon(st, icon_path))
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    icon_path
-                        .and_then(|path| {
-                            host_state
-                                .as_deref()
-                                .map(|st| helix_js::icon_file_in(st, path))
-                        })
-                        .filter(|s| !s.is_empty())
-                });
-            let fname = match icon {
-                Some(icon) if !icon.is_empty() => format!("{icon} {fname}"),
-                _ => fname.to_string(),
-            };
-
-            let text = format!(" {}{} ", fname, if doc.is_modified() { "[+]" } else { "" });
-            // 只在叶子矩形内绘制:不得溢出到相邻叶子(如右/下的 terminal)顶行
-            let rem_width = viewport.right().saturating_sub(x);
-            let start_x = x;
-
-            x = surface
-                .set_stringn(x, viewport.y, &text, rem_width as usize, style)
-                .0;
-
-            if x > start_x {
-                hits.push(BufferlineHit {
-                    doc_id: doc.id(),
-                    x0: start_x,
-                    x1: x,
-                });
-            }
-
-            if x >= viewport.right() {
-                break;
-            }
-        }
-        hits
     }
 
     pub fn render_gutter<'d>(
@@ -1422,89 +1315,17 @@ impl EditorView {
         event: &MouseEvent,
         cxt: &mut commands::Context,
     ) -> Option<EventResult> {
-        use helix_view::input::MouseEventKind::{Down, Drag, Up};
-
-        if let Up(MouseButton::Left) = event.kind {
-            let drag = self.bufferline_drag.take()?;
-            if event.row == self.bufferline_y {
-                let to = self
-                    .bufferline_drop_index(cxt.editor, event.column)
-                    .unwrap_or_else(|| {
-                        cxt.editor
-                            .document_ids()
-                            .iter()
-                            .position(|id| *id == drag.doc_id)
-                            .unwrap_or(0)
-                    });
-                if event.column != drag.start_column && cxt.editor.document(drag.doc_id).is_some() {
-                    cxt.editor.move_document_to(drag.doc_id, to);
-                }
-            }
-            return Some(EventResult::Consumed(None));
-        }
-
-        if self.bufferline_hits.is_empty() || event.row != self.bufferline_y {
-            return None;
-        }
-
-        match event.kind {
-            Down(MouseButton::Left) => {
-                let hit = self
-                    .bufferline_hits
-                    .iter()
-                    .find(|hit| event.column >= hit.x0 && event.column < hit.x1)
-                    .copied()?;
-                let view_id = self.bufferline_view(cxt.editor)?;
-                if cxt.editor.views.focus != view_id {
-                    cxt.editor.focus(view_id);
-                }
-                let current_doc = cxt.editor.views.get(view_id).doc;
-                if current_doc != hit.doc_id && cxt.editor.document(hit.doc_id).is_some() {
-                    cxt.editor
-                        .switch(hit.doc_id, helix_view::editor::Action::Replace);
-                    self.clear_completion(cxt.editor);
-                }
-                self.bufferline_drag = Some(BufferlineDrag {
-                    doc_id: hit.doc_id,
-                    start_column: event.column,
-                });
-                Some(EventResult::Consumed(None))
-            }
-            Drag(MouseButton::Left) => self
-                .bufferline_drag
-                .is_some()
-                .then_some(EventResult::Consumed(None)),
-            _ => None,
-        }
-    }
-
-    fn bufferline_view(&self, editor: &Editor) -> Option<helix_view::ViewId> {
-        let id = self
+        let view_id = self
             .last_view_id
-            .filter(|id| editor.views.try_get(*id).is_some())
-            .unwrap_or(editor.views.focus);
-        editor.views.try_get(id).is_some().then_some(id)
-    }
-
-    fn bufferline_drop_index(&self, editor: &Editor, column: u16) -> Option<usize> {
-        let target_id = if let Some(hit) = self.bufferline_hits.iter().find(|hit| {
-            column >= hit.x0 && column < hit.x1 && editor.document(hit.doc_id).is_some()
-        }) {
-            hit.doc_id
-        } else if let Some(first) = self.bufferline_hits.first() {
-            if column < first.x0 {
-                first.doc_id
-            } else {
-                self.bufferline_hits
-                    .iter()
-                    .rev()
-                    .find(|hit| editor.document(hit.doc_id).is_some())
-                    .map(|hit| hit.doc_id)?
-            }
-        } else {
-            return None;
-        };
-        editor.document_ids().iter().position(|id| *id == target_id)
+            .filter(|id| cxt.editor.views.try_get(*id).is_some())
+            .unwrap_or(cxt.editor.views.focus);
+        cxt.editor.views.try_get(view_id)?;
+        crate::ui::bufferline::handle_bufferline_mouse(
+            event,
+            cxt.editor,
+            view_id,
+            &mut self.bufferline,
+        )
     }
 
     fn handle_mouse_event(
@@ -1517,6 +1338,9 @@ impl EditorView {
         }
 
         if let Some(result) = self.handle_bufferline_mouse(event, cxt) {
+            if matches!(event.kind, MouseEventKind::Down(_)) {
+                self.clear_completion(cxt.editor);
+            }
             return result;
         }
 
@@ -2006,20 +1830,6 @@ impl Component for EditorView {
         surface.set_style(area, cx.editor.theme.get("ui.background"));
         let config = cx.editor.config();
 
-        // check if bufferline should be rendered
-        use helix_view::editor::BufferLine;
-        let use_bufferline = match config.bufferline {
-            BufferLine::Always => true,
-            BufferLine::Multiple if cx.editor.documents.len() > 1 => true,
-            _ => false,
-        };
-
-        // -1 for commandline and -1 for bufferline
-        let mut editor_area = area.clip_bottom(1);
-        if use_bufferline {
-            editor_area = editor_area.clip_top(1);
-        }
-
         // Geometry comes from the LayoutTree leaf; update view areas directly.
         let scrolloff = config.scrolloff;
         let unclaimed: Vec<helix_view::ViewId> = cx
@@ -2029,6 +1839,26 @@ impl Component for EditorView {
             .filter(|(v, _)| !self.claimed_views.contains(&v.id))
             .map(|(v, _)| v.id)
             .collect();
+
+        // 主编辑器叶子渲染的是一组未认领 view，自身没有固定 buffer：
+        // 本帧代表视图（优先聚焦的未认领 view，否则首个）先确定，再画 bufferline。
+        let focused_view = cx.editor.views.focus;
+        let representative_view = unclaimed
+            .iter()
+            .copied()
+            .find(|id| *id == focused_view)
+            .or_else(|| unclaimed.first().copied());
+        self.last_view_id = representative_view;
+
+        let use_bufferline = representative_view
+            .map(|vid| crate::ui::bufferline::should_show_bufferline(cx.editor, vid))
+            .unwrap_or(false);
+
+        // -1 for commandline and -1 for bufferline
+        let mut editor_area = area.clip_bottom(1);
+        if use_bufferline {
+            editor_area = editor_area.clip_top(1);
+        }
         for vid in &unclaimed {
             let (doc_id, resized) = {
                 let view = cx.editor.views.get_mut(*vid);
@@ -2045,26 +1875,22 @@ impl Component for EditorView {
             }
         }
 
-        self.bufferline_hits.clear();
-        self.bufferline_y = area.y;
-        if use_bufferline {
-            self.bufferline_hits = Self::render_bufferline_hits(
+        if let Some(vid) = representative_view.filter(|_| use_bufferline) {
+            crate::ui::bufferline::render_bufferline(
                 cx.js.as_deref_mut(),
                 cx.editor,
+                vid,
                 area.with_height(1),
                 surface,
+                &mut self.bufferline,
             );
+        } else {
+            self.bufferline.hits.clear();
+            self.bufferline.y = area.y;
         }
 
-        // 主编辑器叶子渲染的是一组未认领 view，自身没有固定 buffer：
-        // 记下本帧实际代表的文本视图（优先聚焦 view，否则首个未认领 view）。
-        let focused_view = cx.editor.views.focus;
-        let mut last_view_id = None;
         for vid in unclaimed {
             let view = cx.editor.views.get(vid);
-            if last_view_id.is_none() || view.id == focused_view {
-                last_view_id = Some(view.id);
-            }
             let doc = cx.editor.document(view.doc).unwrap();
             EditorView::render_view(
                 cx.editor,
@@ -2076,7 +1902,6 @@ impl Component for EditorView {
                 self.terminal_focused,
             );
         }
-        self.last_view_id = last_view_id;
 
         // auto_info 渲染已移至 compositor 层(全屏坐标,不随叶子区域漂移)
 

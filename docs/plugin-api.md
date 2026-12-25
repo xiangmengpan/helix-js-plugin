@@ -936,22 +936,32 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 - `LayoutTree` 不再持有 `components: HashMap<u64, Box<dyn Component>>`，
   内容本体与元数据都在 `ContentRegistry`，pane 只保存 `ContentId`。
 - 内容可以没有 pane 指向（隐藏）；终端/面板都可以隐藏，`space B` 统一管理。
-- buffer 仍是 `BufferLeaf` 显示的一个 `View`，不是 `Document`；`Document` 的生死由
-  `:bc` / `:bc!` 管理。
+- 每个可编辑 pane（leaf 0 的代表 view / `BufferLeaf`）持有自己的 `View.pane_buffers`
+  有序列表；`Document` 本体全局共享一份，最后一个 pane 列表引用消失时关闭
+  （`buffer-close*` 只改当前 pane 列表，`:buffer-close-global[!]` 才跨所有 pane 关闭）。
+- 新分屏默认只复制当前 doc；`:vsplit-list` / `:hsplit-list` 复制完整列表，
+  `:buffer-copy-list[!] TARGET` 复制到已有 pane。跨 pane 单条移动/复制用
+  `:buffer-move-to-pane TARGET [doc]` / `:buffer-copy-to-pane TARGET [doc]`
+  （`TARGET` 为 pane id 或 `left/right/up/down/next`）。非主编辑器 pane 列表空时销毁；
+  leaf 0 空列表自动补空 scratch。关闭 pane 时孤儿未修改 buffer 随 pane 销毁，已修改则拒绝，
+  可用 `:pane-close!` 强制。
+- `space b` 只列当前 pane 的 `pane_buffers`；`space B` ibuffer 仍是全局管理视图，
+  选中不在当前 pane 列表的 buffer 时先加入再切换。
 
 #### Pane 内容键
 
 | 键 | 作用 |
 |---|---|
-| `C-w b` | 把当前 buffer 放进活动 pane（替换内容；旧 buffer 只关 View） |
-| `C-w q` | 关闭 pane：buffer 关 View，终端/面板销毁 |
+| `C-w b` | 把当前 buffer 放进活动 pane（替换内容；旧 buffer View 关闭并回收其列表孤儿） |
+| `C-w q` | 关闭 pane：buffer View 关闭并回收列表孤儿（已修改孤儿默认拒绝，`!` 强制）；终端/面板销毁 |
 | `C-w o` | 最小化其它 pane（仅保留当前；`z` 还原） |
 | `space B` | ibuffer：buffer + 可见/隐藏内容；Enter 打开/恢复，`k` 关闭/销毁 |
 | `space p` | provider 菜单：列出插件注册的可打开内容，Enter 执行其命令 |
 | `C-w x` | 隐藏活动 pane 的终端/面板（buffer 拒绝；组件与 pty 保留） |
 | `C-w X` | 销毁非 buffer 内容；buffer 拒绝并提示 `:bc` |
 
-`:pane-close` 等价于 `C-w q`（关闭），`:content-hide` 等价于 `C-w x`（隐藏任意非 buffer 内容），
+`:pane-close` 等价于 `C-w q`（关闭，遇到只由该 pane 引用的已修改 buffer 时拒绝），
+`:pane-close!` 强制关闭并丢弃这些已修改孤儿；`:content-hide` 等价于 `C-w x`（隐藏任意非 buffer 内容），
 `:content-close` 等价于 `C-w X`（销毁）。
 buffer 的关闭用 `C-w q`：Document 仍在 bufferline 和 buffer picker 里，可用
 `C-w b` 放回新 pane。
@@ -2116,7 +2126,8 @@ const b = helix.buffer.current_ref(); // 当前 buffer 引用，拿不到为 nul
 const byId = helix.buffer.ref(1);     // 按数字 id 取引用，不存在为 null
 const info = helix.buffer.describe(b); // 等价于 objects.describe，但要求 kind=buffer
 
-helix.buffer.list(); // 原有快照；每项有 readonly（doc.readonly || doc.readonly_forced）
+helix.buffer.list(); // 全局打开文档快照；每项有 readonly（doc.readonly || doc.readonly_forced）
+helix.buffer.move(id, to); // 在活动编辑 view 的 pane_buffers 内重排（per-pane 顺序）
 ```
 
 ##### Buffer 写操作

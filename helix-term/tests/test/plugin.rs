@@ -311,10 +311,7 @@ async fn plugin_bufferline_icons() -> anyhow::Result<()> {
     )?;
 
     test_key_sequences(
-        &mut AppBuilder::new()
-            .with_file(a, None)
-            .with_file(b, None)
-            .build()?,
+        &mut AppBuilder::new().with_file(a, None).build()?,
         vec![
             // 注意：不能单独发 (None, ...) 迭代——无按键时 event_loop_until_idle 会挂起
             (
@@ -338,9 +335,10 @@ async fn plugin_bufferline_icons() -> anyhow::Result<()> {
                         rendered.contains("🦀") && rendered.contains("a.rs"),
                         "bufferline missing rs icon: {rendered:?}"
                     );
+                    // 当前 pane 列表只含 a.rs：b.py 在别的 pane，不应出现在本条 bufferline。
                     assert!(
-                        rendered.contains("🐍") && rendered.contains("b.py"),
-                        "bufferline missing py icon: {rendered:?}"
+                        !rendered.contains("b.py"),
+                        "bufferline must only show the active pane's list: {rendered:?}"
                     );
                 }),
             ),

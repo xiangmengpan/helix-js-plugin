@@ -1886,6 +1886,7 @@ impl Compositor {
         editor: &mut Editor,
         mut js: Option<&mut helix_js::host::JsHost>,
     ) {
+        let mut changed = self.reconcile_pane_buffers(editor, js.as_deref_mut());
         let stale: Vec<u64> = self
             .main_tree
             .leaf_ids()
@@ -1896,50 +1897,123 @@ impl Compositor {
                     .is_some_and(|vid| !editor.views.contains(vid))
             })
             .collect();
-        if stale.is_empty() {
-            return;
-        }
         for id in stale {
-            self.remove_buffer_leaf(editor, id, js.as_deref_mut());
+            if self.remove_buffer_leaf(editor, id, true, js.as_deref_mut()) {
+                changed = true;
+            }
         }
-        self.sync_layout_cache(js);
+        if changed {
+            self.sync_layout_cache(js);
+        }
         self.sync_editor_focus(editor);
     }
 
-    /// 关闭一个 BufferLeaf 叶子：同步移除其在 editor.views 中注册的 view
-    /// （否则 tree.traverse 仍视为“文档被其他窗口显示”，remove_empty_scratch 等误判）。
+    /// 列表空即销毁非主编辑器 pane；leaf 0 的代表未认领 view 缺失或列表空时创建
+    /// 空 scratch 文档/view 填回（`Editor` 不识别主叶子身份）。返回是否变更了布局/列表。
+    fn reconcile_pane_buffers(
+        &mut self,
+        editor: &mut Editor,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) -> bool {
+        let mut changed = false;
+        let empty_leaves: Vec<u64> = self
+            .main_tree
+            .leaf_ids()
+            .into_iter()
+            .filter(|id| {
+                *id != 0
+                    && self.main_tree.view_id_of(*id).is_some_and(|vid| {
+                        editor
+                            .views
+                            .try_get(vid)
+                            .is_some_and(|view| view.pane_buffers.is_empty())
+                    })
+            })
+            .collect();
+        for id in empty_leaves {
+            if self.remove_buffer_leaf(editor, id, true, js.as_deref_mut()) {
+                changed = true;
+            }
+        }
+
+        let claimed = self.main_tree.claimed_view_ids();
+        let unclaimed: Vec<helix_view::ViewId> = editor
+            .views
+            .views()
+            .filter(|(view, _)| !claimed.contains(&view.id))
+            .map(|(view, _)| view.id)
+            .collect();
+        if unclaimed.is_empty() {
+            let scratch = editor.create_scratch_document();
+            let view = helix_view::view::View::new(scratch, editor.config().gutters.clone());
+            let vid = editor.views.register_flat(view);
+            if let Some(doc) = editor.document_mut(scratch) {
+                doc.ensure_view_init(vid);
+                doc.mark_as_focused();
+            }
+            if self.main_tree.active() == 0 {
+                editor.views.focus = vid;
+            }
+            changed = true;
+        } else {
+            for vid in unclaimed {
+                let empty = editor
+                    .views
+                    .try_get(vid)
+                    .is_some_and(|view| view.pane_buffers.is_empty());
+                if !empty {
+                    continue;
+                }
+                let scratch = editor.create_scratch_document();
+                if let Some(doc) = editor.document_mut(scratch) {
+                    doc.ensure_view_init(vid);
+                    doc.mark_as_focused();
+                }
+                editor.set_view_document(vid, scratch);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// 关闭 pane 时集中处理列表孤儿：有已修改孤儿且无 force 时拒绝并保留 pane。
+    fn reclaim_pane_view(editor: &mut Editor, view_id: helix_view::ViewId, force: bool) -> bool {
+        match editor.remove_view_and_reclaim(view_id, force) {
+            Ok(()) => true,
+            Err(orphans) => {
+                let names: Vec<String> = orphans
+                    .modified
+                    .iter()
+                    .map(|(_, name)| name.clone())
+                    .collect();
+                editor.set_error(format!(
+                    "unsaved buffer(s) would be lost closing pane: {}; use :pane-close! or close them first",
+                    names.join(", ")
+                ));
+                false
+            }
+        }
+    }
+
+    /// 关闭一个 BufferLeaf 叶子：同步回收列表引用并移除其在 editor.views 中注册的 view。
     pub fn remove_buffer_leaf(
         &mut self,
         editor: &mut Editor,
         id: u64,
+        force: bool,
         mut js: Option<&mut helix_js::host::JsHost>,
-    ) {
+    ) -> bool {
         if let Some(vid) = self.main_tree.view_id_of(id) {
-            let doc_id = editor
-                .views
-                .contains(vid)
-                .then(|| editor.views.get(vid).doc);
+            if editor.views.contains(vid) && !Self::reclaim_pane_view(editor, vid, force) {
+                return false;
+            }
             self.main_tree.remove(id);
-            if editor.views.contains(vid) {
-                // editor.close 清理所有 doc 上该 view 的 selection + 树节点
-                editor.close(vid);
-            }
-            // 空 scratch(无路径且未修改)失去最后一个 view → 随窗销毁,
-            // 否则 ghost buffer 残留(bufferline 按文档数显示,gn 才触发回收)。
-            if let Some(doc_id) = doc_id {
-                let orphan_scratch = editor
-                    .document(doc_id)
-                    .map(|d| !d.is_modified() && d.path().is_none())
-                    .unwrap_or(false)
-                    && !editor.views.views().any(|(v, _)| v.doc == doc_id);
-                if orphan_scratch {
-                    let _ = editor.close_document(doc_id, false);
-                }
-            }
             self.sync_layout_cache(js.as_deref_mut());
             self.sync_editor_focus(editor);
+            true
         } else {
             self.remove_leaf(id, js);
+            true
         }
     }
 
@@ -1949,13 +2023,14 @@ impl Compositor {
         &mut self,
         editor: &mut Editor,
         id: u64,
+        force: bool,
         mut js: Option<&mut helix_js::host::JsHost>,
     ) {
         if self.main_tree.is_rail(id) {
             self.close_rail(id, js.as_deref_mut());
             self.sync_editor_focus(editor);
         } else if self.main_tree.view_id_of(id).is_some() {
-            self.remove_buffer_leaf(editor, id, js.as_deref_mut());
+            let _ = self.remove_buffer_leaf(editor, id, force, js.as_deref_mut());
         } else {
             self.remove_leaf(id, js);
             self.sync_editor_focus(editor);
@@ -1998,7 +2073,8 @@ impl Compositor {
             .try_get(editor.views.focus)
             .filter(|v| v.doc == doc_id)
             .cloned();
-        let view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
+        let mut view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
+        view.reset_pane_buffers(doc_id);
         let vid = editor.views.register_flat(view);
         if let Some(doc) = editor.document_mut(doc_id) {
             doc.ensure_view_init(vid);
@@ -2011,12 +2087,15 @@ impl Compositor {
             Some(crate::ui::displayable::ContentKind::Buffer)
         ) {
             if let Some(old_vid) = self.main_tree.view_id_of(pane) {
-                if editor.views.contains(old_vid) {
-                    editor.close(old_vid);
+                if editor.views.contains(old_vid)
+                    && !Self::reclaim_pane_view(editor, old_vid, false)
+                {
+                    let _ = editor.remove_view_and_reclaim(vid, true);
+                    return false;
                 }
             }
         }
-        // `C-w b` 替换旧内容：buffer 只关 View（上面已处理），非 buffer 一律隐藏。
+        // `C-w b` 替换旧内容：buffer 关闭 View 并回收列表孤儿，非 buffer 一律隐藏。
         let hide_old = matches!(
             old,
             Some((kind, _)) if kind != crate::ui::displayable::ContentKind::Buffer
@@ -2024,7 +2103,7 @@ impl Compositor {
         let destroy_old = !hide_old;
         let new_id = self
             .main_tree
-            .insert_content(Box::new(crate::ui::BufferLeaf { view_id: vid }));
+            .insert_content(Box::new(crate::ui::BufferLeaf::new(vid)));
         self.main_tree.replace_content(pane, new_id, destroy_old);
         self.sync_editor_focus(editor);
         self.sync_layout_cache(js);
@@ -2094,7 +2173,8 @@ impl Compositor {
             .try_get(editor.views.focus)
             .filter(|view| view.doc == doc_id)
             .cloned();
-        let view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
+        let mut view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
+        view.reset_pane_buffers(doc_id);
         let vid = editor.views.register_flat(view);
         if let Some(doc) = editor.document_mut(doc_id) {
             doc.ensure_view_init(vid);
@@ -2104,8 +2184,14 @@ impl Compositor {
         // 旧 buffer 的 View 必须先注销，否则 EditorView 会把它当成未认领 view 再画一遍。
         if matches!(old.map(|(kind, _)| kind), Some(ContentKind::Buffer)) {
             if let Some(old_vid) = self.main_tree.view_id_of(pane) {
-                if editor.views.contains(old_vid) {
-                    editor.close(old_vid);
+                if editor.views.contains(old_vid)
+                    && !Self::reclaim_pane_view(editor, old_vid, false)
+                {
+                    let _ = editor.remove_view_and_reclaim(vid, true);
+                    return Err(
+                        "pane.set_buffer: closing old buffer view would discard modified buffers"
+                            .into(),
+                    );
                 }
             }
         }
@@ -2113,7 +2199,7 @@ impl Compositor {
         let destroy_old = matches!(old.map(|(kind, _)| kind), Some(ContentKind::Buffer));
         let new_id = self
             .main_tree
-            .insert_content(Box::new(crate::ui::BufferLeaf { view_id: vid }));
+            .insert_content(Box::new(crate::ui::BufferLeaf::new(vid)));
         self.main_tree.replace_content(pane, new_id, destroy_old);
         self.main_tree.focus(pane);
         self.sync_editor_focus(editor);
@@ -2249,8 +2335,10 @@ impl Compositor {
             == Some(crate::ui::displayable::ContentKind::Buffer);
         if old_is_buffer {
             if let Some(old_vid) = self.main_tree.view_id_of(pane) {
-                if editor.views.contains(old_vid) {
-                    editor.close(old_vid);
+                if editor.views.contains(old_vid)
+                    && !Self::reclaim_pane_view(editor, old_vid, false)
+                {
+                    return;
                 }
             }
         }
@@ -2373,7 +2461,15 @@ impl Compositor {
                                 helix_view::editor::Action::VerticalSplit
                             }
                         };
-                        editor.switch(doc_id, action);
+                        let view_id = editor.views.focus;
+                        if editor.documents.contains_key(&doc_id) {
+                            if let Some(view) = editor.views.try_get(view_id) {
+                                if !view.pane_buffers.contains(&doc_id) {
+                                    editor.views.get_mut(view_id).pane_add(doc_id);
+                                }
+                            }
+                        }
+                        editor.switch_in_view(view_id, doc_id, action);
                         self.sync_editor_focus(editor);
                     }
                     IbufferKey::Content(content_id) => {
@@ -2524,8 +2620,13 @@ impl Compositor {
             .map(|entry| (entry.kind, entry.caps));
         if matches!(old.map(|(kind, _)| kind), Some(ContentKind::Buffer)) {
             if let Some(old_vid) = self.main_tree.view_id_of(pane) {
-                if editor.views.contains(old_vid) {
-                    editor.close(old_vid);
+                if editor.views.contains(old_vid)
+                    && !Self::reclaim_pane_view(editor, old_vid, false)
+                {
+                    return Err(
+                        "pane.set_content: closing old buffer view would discard modified buffers"
+                            .into(),
+                    );
                 }
             }
         }
@@ -2611,7 +2712,7 @@ impl Compositor {
             self.split_leaf(
                 crate::ui::layout::SplitDir::H,
                 false,
-                Box::new(crate::ui::BufferLeaf { view_id: *vid }),
+                Box::new(crate::ui::BufferLeaf::new(*vid)),
                 js.as_deref_mut(),
             );
         }
@@ -2687,7 +2788,8 @@ impl Compositor {
             .try_get(editor.views.focus)
             .filter(|v| v.doc == doc_id)
             .cloned();
-        let view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
+        let mut view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
+        view.reset_pane_buffers(doc_id);
         let vid = editor.views.register_flat(view);
         if let Some(doc) = editor.document_mut(doc_id) {
             doc.ensure_view_init(vid);
@@ -2696,7 +2798,7 @@ impl Compositor {
         let leaf = self.split_leaf(
             dir,
             new_first,
-            Box::new(crate::ui::BufferLeaf { view_id: vid }),
+            Box::new(crate::ui::BufferLeaf::new(vid)),
             js,
         );
         self.sync_editor_focus(editor);
@@ -2724,7 +2826,8 @@ impl Compositor {
             .try_get(editor.views.focus)
             .filter(|v| v.doc == doc_id)
             .cloned();
-        let view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
+        let mut view = cur.unwrap_or_else(|| helix_view::view::View::new(doc_id, gutters));
+        view.reset_pane_buffers(doc_id);
         let vid = editor.views.register_flat(view);
         if let Some(doc) = editor.document_mut(doc_id) {
             doc.ensure_view_init(vid);
@@ -2735,7 +2838,7 @@ impl Compositor {
             dir,
             new_first,
             new_size,
-            Box::new(crate::ui::BufferLeaf { view_id: vid }),
+            Box::new(crate::ui::BufferLeaf::new(vid)),
             js,
         );
         self.sync_editor_focus(editor);
@@ -2767,6 +2870,171 @@ impl Compositor {
                 self.open_buffer_leaf(editor, doc_id, dir, false, js)
             }
         }
+    }
+
+    /// 解析某 leaf 承载的 buffer view：BufferLeaf 用自己的 view；leaf 0 用代表未认领 view。
+    pub fn leaf_buffer_view(&self, editor: &Editor, leaf: u64) -> Option<helix_view::ViewId> {
+        if leaf == 0 {
+            let claimed = self.main_tree.claimed_view_ids();
+            if let Some(view) = editor.views.try_get(editor.views.focus) {
+                if !claimed.contains(&view.id) {
+                    return Some(view.id);
+                }
+            }
+            return editor
+                .views
+                .views()
+                .find(|(view, _)| !claimed.contains(&view.id))
+                .map(|(view, _)| view.id);
+        }
+        let vid = self.main_tree.view_id_of(leaf)?;
+        editor.views.try_get(vid).is_some().then_some(vid)
+    }
+
+    /// `:vsplit-list` / `:hsplit-list`：新分屏复制源 pane 的完整列表与 active。
+    pub fn split_active_leaf_copying_list(
+        &mut self,
+        editor: &mut Editor,
+        dir: crate::ui::layout::SplitDir,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) -> Option<u64> {
+        let source_id = editor.views.focus;
+        let (source_doc, source_list) = editor
+            .views
+            .try_get(source_id)
+            .map(|view| (view.doc, view.pane_buffers.clone()))?;
+        let source_list: Vec<_> = source_list
+            .into_iter()
+            .filter(|id| editor.documents.contains_key(id))
+            .collect();
+        let leaf = self.open_buffer_leaf(editor, source_doc, dir, false, js.as_deref_mut())?;
+        if let Some(vid) = self.main_tree.view_id_of(leaf) {
+            let view = editor.views.get_mut(vid);
+            view.pane_buffers = source_list;
+            view.pane_add(source_doc);
+            view.doc = source_doc;
+        }
+        self.sync_editor_focus(editor);
+        self.sync_layout_cache(js);
+        Some(leaf)
+    }
+
+    /// `:buffer-copy-list[!] TARGET`：把源 view 的整表复制/覆盖到目标 buffer pane。
+    pub fn copy_list_to_pane(
+        &mut self,
+        editor: &mut Editor,
+        source_view: helix_view::ViewId,
+        target_leaf: u64,
+        replace: bool,
+        js: Option<&mut helix_js::host::JsHost>,
+    ) -> Result<(), String> {
+        let (source_doc, source_list) = editor
+            .views
+            .try_get(source_view)
+            .map(|view| (view.doc, view.pane_buffers.clone()))
+            .ok_or_else(|| "no active buffer view".to_string())?;
+        if !editor.documents.contains_key(&source_doc) {
+            return Err("source buffer does not exist".into());
+        }
+        let target_view = self
+            .leaf_buffer_view(editor, target_leaf)
+            .ok_or_else(|| "target pane is not a buffer pane".to_string())?;
+        if target_view == source_view {
+            return Ok(());
+        }
+        let valid: Vec<_> = source_list
+            .into_iter()
+            .filter(|id| editor.documents.contains_key(id))
+            .collect();
+        let old_target_ids = editor
+            .views
+            .try_get(target_view)
+            .map(|view| view.pane_buffers.clone())
+            .unwrap_or_default();
+
+        if replace {
+            let dropped: Vec<_> = old_target_ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    !valid.contains(id)
+                        && !editor.views.views().any(|(view, _)| {
+                            view.id != target_view && view.pane_buffers.contains(id)
+                        })
+                })
+                .collect();
+            if let Some((_, name)) = dropped.iter().find_map(|id| {
+                editor
+                    .documents
+                    .get(id)
+                    .filter(|doc| doc.is_modified())
+                    .map(|doc| (*id, doc.display_name().into_owned()))
+            }) {
+                return Err(format!(
+                    "refusing to drop modified buffer '{name}'; close it explicitly or use :buffer-close"
+                ));
+            }
+            {
+                let target = editor.views.get_mut(target_view);
+                target.pane_buffers = valid.clone();
+            }
+            editor.set_view_document(target_view, source_doc);
+            for doc in dropped {
+                if editor.documents.contains_key(&doc) && !editor.doc_referenced_by_any_pane(doc) {
+                    let _ = editor.close_document(doc, false);
+                }
+            }
+        } else {
+            let target = editor.views.get_mut(target_view);
+            for id in valid {
+                target.pane_add(id);
+            }
+        }
+        self.sync_layout_cache(js);
+        Ok(())
+    }
+
+    /// `:buffer-move-to-pane` / `:buffer-copy-to-pane`：在 source view 与目标 pane 之间搬动/复制条目。
+    pub fn move_or_copy_buffer_to_pane(
+        &mut self,
+        editor: &mut Editor,
+        source_view: helix_view::ViewId,
+        target_leaf: u64,
+        doc_id: helix_view::DocumentId,
+        move_it: bool,
+        mut js: Option<&mut helix_js::host::JsHost>,
+    ) -> Result<(), String> {
+        if !editor.documents.contains_key(&doc_id) {
+            return Err("buffer does not exist".into());
+        }
+        let source_contains = editor
+            .views
+            .try_get(source_view)
+            .is_some_and(|view| view.pane_buffers.contains(&doc_id));
+        if !source_contains {
+            return Err("buffer is not in the current pane".into());
+        }
+        let target_view = self
+            .leaf_buffer_view(editor, target_leaf)
+            .ok_or_else(|| "target pane is not a buffer pane".to_string())?;
+        if target_view == source_view {
+            return Err("target pane is the current pane".into());
+        }
+        if move_it {
+            if !editor.remove_doc_from_view_pane(source_view, doc_id) {
+                return Err("buffer is not in the current pane".into());
+            }
+            editor.views.get_mut(target_view).pane_add(doc_id);
+            let changed = self.reconcile_pane_buffers(editor, js.as_deref_mut());
+            if changed {
+                self.sync_layout_cache(js);
+            }
+            self.sync_editor_focus(editor);
+        } else {
+            editor.views.get_mut(target_view).pane_add(doc_id);
+            self.sync_layout_cache(js);
+        }
+        Ok(())
     }
 
     pub fn zoom_leaf(&mut self, id: u64, js: Option<&mut helix_js::host::JsHost>) {
@@ -3450,7 +3718,7 @@ impl Compositor {
     /// 窗口模式:关闭活动窗口。优先关闭覆盖层(layers)中的终端/面板浮层;
     /// 否则关闭布局树活动叶子(编辑器叶子 id=0 不可关)。
     fn window_mode_close(&mut self, cx: &mut Context) {
-        self.close_active_leaf(cx.editor, cx.js.as_deref_mut());
+        self.close_active_leaf(cx.editor, false, cx.js.as_deref_mut());
     }
 
     /// 只保留活动叶（上游 `wonly`）。
@@ -3494,6 +3762,7 @@ impl Compositor {
     pub fn close_active_leaf(
         &mut self,
         editor: &mut Editor,
+        force: bool,
         mut js: Option<&mut helix_js::host::JsHost>,
     ) {
         let a = self.main_tree.active();
@@ -3506,7 +3775,7 @@ impl Compositor {
                 self.close_rail(a, js.as_deref_mut());
                 self.sync_editor_focus(editor);
             } else if self.main_tree.view_id_of(a).is_some() {
-                self.remove_buffer_leaf(editor, a, js.as_deref_mut());
+                let _ = self.remove_buffer_leaf(editor, a, force, js.as_deref_mut());
             } else {
                 self.remove_leaf(a, js);
             }

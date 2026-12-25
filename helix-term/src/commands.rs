@@ -1588,28 +1588,26 @@ fn goto_previous_buffer(cx: &mut Context) {
 }
 
 fn goto_buffer(editor: &mut Editor, direction: Direction, count: usize) {
-    let current = view!(editor).doc;
-
-    let id = match direction {
-        Direction::Forward => {
-            let iter = editor.documents.keys();
-            // skip 'count' times past current buffer
-            iter.cycle().skip_while(|id| *id != &current).nth(count)
-        }
-        Direction::Backward => {
-            let iter = editor.documents.keys();
-            // skip 'count' times past current buffer
-            iter.rev()
-                .cycle()
-                .skip_while(|id| *id != &current)
-                .nth(count)
-        }
+    let view_id = editor.views.focus;
+    let Some(view) = editor.views.try_get(view_id) else {
+        return;
+    };
+    let current = view.doc;
+    let ids = view.pane_buffers.clone();
+    if ids.is_empty() {
+        return;
     }
-    .unwrap();
+    let current_index = ids.iter().position(|id| *id == current);
+    let count = count.max(1);
+    let next_index = match (direction, current_index) {
+        (Direction::Forward, Some(index)) => (index + count) % ids.len(),
+        (Direction::Backward, Some(index)) => (index + ids.len() - (count % ids.len())) % ids.len(),
+        (Direction::Forward, None) => count % ids.len(),
+        (Direction::Backward, None) => (ids.len() - (count % ids.len())) % ids.len(),
+    };
+    let id = ids[next_index];
 
-    let id = *id;
-
-    editor.switch(id, Action::Replace);
+    editor.switch_in_view(view_id, id, Action::Replace);
 }
 
 fn extend_to_line_start(cx: &mut Context) {
@@ -4091,14 +4089,20 @@ fn buffer_picker(cx: &mut Context) {
         focused_at: doc.focused_at,
     };
 
-    let mut items = cx
+    let view_id = cx.editor.views.focus;
+    let pane_ids = cx
         .editor
-        .documents
-        .values()
+        .views
+        .try_get(view_id)
+        .map(|view| view.pane_buffers.clone())
+        .unwrap_or_default();
+    let mut items = pane_ids
+        .iter()
+        .filter_map(|doc_id| cx.editor.documents.get(doc_id))
         .map(new_meta)
         .collect::<Vec<BufferMeta>>();
 
-    // mru
+    // mru（候选集合限定为当前 pane 列表）
     items.sort_unstable_by_key(|item| std::cmp::Reverse(item.focused_at));
 
     let columns = [PickerColumn::new("path", buffer_cell).with_filter_text(buffer_filter)];
@@ -7006,7 +7010,7 @@ fn new_scratch_leaf(dir: crate::ui::layout::SplitDir) {
 
 fn wclose(cx: &mut Context) {
     cx.callback.push(Box::new(|compositor, cx| {
-        compositor.close_active_leaf(cx.editor, cx.js.as_deref_mut());
+        compositor.close_active_leaf(cx.editor, false, cx.js.as_deref_mut());
     }));
 }
 
@@ -7018,8 +7022,19 @@ fn wonly(cx: &mut Context) {
         .map(|(v, focus)| (v.id, focus))
         .collect::<Vec<_>>();
     for (view_id, focus) in views {
-        if !focus {
-            cx.editor.close(view_id);
+        if !focus && cx.editor.views.contains(view_id) {
+            if let Err(orphans) = cx.editor.remove_view_and_reclaim(view_id, false) {
+                let names: Vec<String> = orphans
+                    .modified
+                    .iter()
+                    .map(|(_, name)| name.clone())
+                    .collect();
+                cx.editor.set_error(format!(
+                    "unsaved buffer(s) would be lost: {}",
+                    names.join(", ")
+                ));
+                break;
+            }
         }
     }
 }

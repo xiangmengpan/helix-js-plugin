@@ -1601,9 +1601,9 @@ interface Helix {
     current(): number | null;
     /** 把当前视图切到该文档 */
     focus(id: number): void;
-    /** bufferline 重排:把文档 `id` 移到第 `to` 位(0-based,越界 clamp 到末尾)。
-     *  与 `:buffer-move-left/right` 是**同一份顺序**(`Editor.documents` 的容器序) ——
-     *  下一帧的 `buffer.list()`、bufferline 渲染、`:buffer-next` 自动一致。
+    /** 当前 pane 的 bufferline 重排:把文档 `id` 移到活动编辑 view 的 `pane_buffers` 第 `to` 位(0-based,越界 clamp 到末尾)。
+     *  与 `:buffer-move-left/right` 共用同一份 per-pane 列表顺序 ——
+     *  下一帧该 pane 的 bufferline / `:buffer-next` 自动一致；`buffer.list()` 仍是全局打开文档快照。
      *  只动顺序,不动文档内容与焦点;未知 id ⇒ 状态栏报错。 */
     move(id: number, to: number): void;
     /** 按数字 id 取稳定引用；不存在/已关闭时 null。 */

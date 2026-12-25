@@ -222,7 +222,7 @@ pub(crate) fn apply_ui_op(
             compositor.sync_layout_cache(js.as_deref_mut());
         }
         UiOp::CloseLeaf { id } => {
-            compositor.close_leaf_clean(editor, id, js.as_deref_mut());
+            compositor.close_leaf_clean(editor, id, false, js.as_deref_mut());
             compositor.set_layout_change_kind("close");
             compositor.sync_layout_cache(js.as_deref_mut());
         }

@@ -33,7 +33,17 @@ pub(crate) fn handle_quit() -> anyhow::Result<()> {
         emit_plugin_event(editor, "buffer-close", None);
         // ④ 关当前视图 ⇒ 关掉最后一个即退出 ✓(此时不会再有悬空查找 ✓)
         let view_id = view!(editor).id;
-        editor.close(view_id);
+        if let Err(orphans) = editor.remove_view_and_reclaim_for_quit(view_id, false) {
+            let names: Vec<String> = orphans
+                .modified
+                .iter()
+                .map(|(_, name)| name.clone())
+                .collect();
+            editor.set_error(format!(
+                "quit refused: unsaved buffer(s) remaining: {}",
+                names.join(", ")
+            ));
+        }
     });
     Ok(())
 }
@@ -85,8 +95,8 @@ pub(crate) fn handle_focus_buffer(FocusBufferReq { id }: FocusBufferReq) -> anyh
     Ok(())
 }
 
-/// `helix.buffer.move(id, to)`：bufferline 重排（只动顺序，不动文档内容）。
-/// 与 `:buffer-move-left/right` 走同一个 `Editor::move_document_to`。
+/// `helix.buffer.move(id, to)`：活动编辑 view 的 pane 列表内重排（只动顺序，不动文档内容）。
+/// 与 `:buffer-move-left/right` 走同一个 `Editor::move_in_view_list`。
 pub(crate) fn handle_move_buffer(MoveBufferReq { id, to }: MoveBufferReq) -> anyhow::Result<()> {
     job::dispatch_blocking(move |editor, _compositor, mut _js| {
         let Some(doc_id) = editor
@@ -98,8 +108,13 @@ pub(crate) fn handle_move_buffer(MoveBufferReq { id, to }: MoveBufferReq) -> any
             editor.set_error(format!("move_buffer: no buffer with id {id}"));
             return;
         };
-        // 位置没变（已在该位 / 越界 clamp 后相同）不是错误：幂等调用不报错。
-        editor.move_document_to(doc_id, to);
+        let view_id = editor.views.focus;
+        if editor.views.try_get(view_id).is_none() {
+            editor.set_error("move_buffer: no active view".to_string());
+            return;
+        }
+        // 位置没变（已在该位 / 越界 clamp 后相同 / 不在列表内）不是错误：幂等调用不报错。
+        editor.move_in_view_list(view_id, doc_id, to);
     });
     Ok(())
 }

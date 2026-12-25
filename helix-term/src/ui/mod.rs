@@ -1,4 +1,5 @@
 mod buffer_leaf;
+pub mod bufferline;
 pub mod comp_layout;
 mod completion;
 pub mod content;
