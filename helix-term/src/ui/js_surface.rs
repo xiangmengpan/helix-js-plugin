@@ -121,16 +121,18 @@ impl JsHitMapCache {
         }
     }
 
-    fn get(&mut self, id: u64, revision: u64) -> Option<Vec<(String, Rect)>> {
-        let map = self
-            .entries
-            .get(&id)
-            .filter(|(cached_revision, _)| *cached_revision == revision)
-            .map(|(_, map)| map.clone());
-        if map.is_some() {
-            self.touch(id);
-        }
-        map
+    /// Look up a hit against the cached map without cloning it. Returns `None`
+    /// when the entry is missing or stale, otherwise the cached lookup result.
+    fn hit_at(&mut self, id: u64, revision: u64, x: u16, y: u16) -> Option<Option<String>> {
+        let hit = {
+            let (cached_revision, map) = self.entries.get(&id)?;
+            if *cached_revision != revision {
+                return None;
+            }
+            comp_layout::hit_map_at(map, x, y)
+        };
+        self.touch(id);
+        Some(hit)
     }
 
     fn put(&mut self, id: u64, revision: u64, map: Vec<(String, Rect)>) {
@@ -506,39 +508,34 @@ impl JsSurface {
         let revision = self
             .surface_cache
             .with_state(self.cache_id, |state| state.render_revision);
+        let local_column = column.saturating_sub(area.x);
+        let local_row = row.saturating_sub(area.y);
         if self.hit_cache_id == 0 {
             self.hit_cache_id = cx
                 .editor
                 .with_extension::<JsHitMapCache, _>(|cache| cache.alloc_id());
         }
-        let cached = cx
-            .editor
-            .with_extension::<JsHitMapCache, _>(|cache| cache.get(self.hit_cache_id, revision));
-        let map = match cached {
-            Some(map) => map,
-            None => {
-                let map = self.surface_cache.with_state(self.cache_id, |state| {
-                    if let Some(proxy) = &state.proxy {
-                        proxy.hit_map(state.viewport)
-                    } else {
-                        state
-                            .tree
-                            .as_ref()
-                            .map(|node| comp_layout::hit_map(node, state.viewport))
-                            .unwrap_or_default()
-                    }
-                });
-                cx.editor.with_extension::<JsHitMapCache, _>(|cache| {
-                    cache.put(self.hit_cache_id, revision, map.clone())
-                });
-                map
+        if let Some(hit) = cx.editor.with_extension::<JsHitMapCache, _>(|cache| {
+            cache.hit_at(self.hit_cache_id, revision, local_column, local_row)
+        }) {
+            return hit;
+        }
+        let map = self.surface_cache.with_state(self.cache_id, |state| {
+            if let Some(proxy) = &state.proxy {
+                proxy.hit_map(state.viewport)
+            } else {
+                state
+                    .tree
+                    .as_ref()
+                    .map(|node| comp_layout::hit_map(node, state.viewport))
+                    .unwrap_or_default()
             }
-        };
-        comp_layout::hit_map_at(
-            &map,
-            column.saturating_sub(area.x),
-            row.saturating_sub(area.y),
-        )
+        });
+        let hit = comp_layout::hit_map_at(&map, local_column, local_row);
+        cx.editor.with_extension::<JsHitMapCache, _>(|cache| {
+            cache.put(self.hit_cache_id, revision, map)
+        });
+        hit
     }
 
     /// 鼠标：点击命中节点 → 设焦点 + onPress；Moved/Drag → `component-event`
@@ -905,10 +902,11 @@ mod tests {
     fn hit_map_cache_keys_revision_and_evicts_lru() {
         let mut cache = JsHitMapCache::default();
         let first = cache.alloc_id();
-        assert!(cache.get(first, 1).is_none());
+        assert!(cache.hit_at(first, 1, 0, 0).is_none());
         cache.put(first, 1, vec![("a".into(), Rect::new(0, 0, 1, 1))]);
-        assert!(cache.get(first, 1).is_some());
-        assert!(cache.get(first, 2).is_none());
+        assert_eq!(cache.hit_at(first, 1, 0, 0), Some(Some("a".into())));
+        assert_eq!(cache.hit_at(first, 1, 5, 5), Some(None));
+        assert!(cache.hit_at(first, 2, 0, 0).is_none());
 
         let others: Vec<u64> = (0..MAX_CACHED_SURFACES - 1)
             .map(|_| {
@@ -917,7 +915,7 @@ mod tests {
                 id
             })
             .collect();
-        assert!(cache.get(first, 1).is_some());
+        assert!(cache.hit_at(first, 1, 0, 0).is_some());
         let newest = cache.alloc_id();
         cache.put(newest, 1, Vec::new());
         assert_eq!(cache.entries.len(), MAX_CACHED_SURFACES);
