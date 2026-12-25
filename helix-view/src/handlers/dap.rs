@@ -817,6 +817,7 @@ impl Editor {
                 }
             }
             Payload::Response(_) => unreachable!(),
+            Payload::Cancel(_) => {}
             Payload::Request(request) => {
                 let reply = match Request::parse(&request.command, request.arguments) {
                     Ok(Request::RunInTerminal(mut arguments)) => {

@@ -28,6 +28,8 @@ pub struct PluginPanel {
     terminal_active: Option<u64>,
     /// 终端是否占据面板正文；false 时 JS 正文照常显示，pty 继续在后台跑。
     terminal_visible: bool,
+    /// Session host state used to notify JS on drop (close paths may bypass ui_op).
+    host_state: Option<std::rc::Rc<helix_js::host::HostState>>,
 }
 
 impl PluginPanel {
@@ -41,7 +43,16 @@ impl PluginPanel {
             terminals: Vec::new(),
             terminal_active: None,
             terminal_visible: false,
+            host_state: None,
         }
+    }
+
+    pub fn with_host_state(
+        mut self,
+        host_state: Option<std::rc::Rc<helix_js::host::HostState>>,
+    ) -> Self {
+        self.host_state = host_state;
+        self
     }
 
     /// 把一个原生终端挂进本面板（不创建新布局叶子）。
@@ -147,7 +158,7 @@ impl PluginPanel {
 
     /// 绑定会话级 JS 表面渲染状态缓存（由 `Editor` 扩展槽持有）。
     pub(crate) fn with_session_cache(mut self, editor: &helix_view::Editor) -> Self {
-        self.surface = self.surface.with_session_cache(editor);
+        self.surface.rebind_session_cache(editor);
         self
     }
 
@@ -577,6 +588,14 @@ impl Component for PluginPanel {
 
     // 无静态 id：多面板下各层需独立标识，移除/排布一律走 u64 实例 id
     //（compositor.remove_panel / layout_panels 收集）。
+}
+
+impl Drop for PluginPanel {
+    fn drop(&mut self) {
+        if let Some(st) = self.host_state.as_deref() {
+            helix_js::close_panel_state_in(st, self.surface.id);
+        }
+    }
 }
 
 #[cfg(test)]

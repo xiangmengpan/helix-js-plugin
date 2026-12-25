@@ -34,6 +34,14 @@ const OPTS: crate::ui::js_surface::SurfaceOpts = crate::ui::js_surface::SurfaceO
     label: "popup",
 };
 
+impl Drop for PluginPopup {
+    fn drop(&mut self) {
+        if let Some(st) = self.host_state.as_deref() {
+            let _ = helix_js::close_popup_in(st, self.surface.id);
+        }
+    }
+}
+
 impl PluginPopup {
     pub fn new(id: u64, size_hint: Option<(u16, u16)>) -> Self {
         Self {
@@ -55,7 +63,7 @@ impl PluginPopup {
 
     /// 绑定会话级 JS 表面渲染状态缓存（由 `Editor` 扩展槽持有）。
     pub(crate) fn with_session_cache(mut self, editor: &helix_view::Editor) -> Self {
-        self.surface = self.surface.with_session_cache(editor);
+        self.surface.rebind_session_cache(editor);
         self
     }
 

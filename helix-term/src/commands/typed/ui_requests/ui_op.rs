@@ -52,6 +52,7 @@ pub(crate) fn apply_ui_op(
             owner,
         } => {
             let panel = ui::PluginPanel::new(id, side, focusable)
+                .with_host_state(host_state.clone())
                 .with_scope(scope)
                 .with_owner(owner)
                 .with_session_cache(editor);
@@ -167,6 +168,7 @@ pub(crate) fn apply_ui_op(
                 }
                 _ => Box::new(
                     ui::PluginPanel::new(id, ui::PanelSide::Right, false)
+                        .with_host_state(host_state.clone())
                         .with_owner(owner)
                         .with_session_cache(editor),
                 ),

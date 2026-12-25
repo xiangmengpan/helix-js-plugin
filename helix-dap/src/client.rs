@@ -514,6 +514,7 @@ impl Client {
                         .send((id, Payload::Request(req)))
                         .expect("Failed to send");
                 }
+                Payload::Cancel(_) => {}
             }
         }
     }
@@ -1554,6 +1555,7 @@ where
                 if let Some(counter) = request_counter.as_ref() {
                     send_cancel(&server_tx, counter, id);
                 }
+                let _ = server_tx.send(Payload::Cancel(id));
                 return Err(Error::Timeout(id));
             }
         };

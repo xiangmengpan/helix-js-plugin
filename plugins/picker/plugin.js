@@ -753,14 +753,28 @@ PLUGIN.picker.define("files", {
   columns: ["path"],
   items: () => {
     const prefix = cwd_now();
-    return PLUGIN.fs.readTree(".").then((entries) => {
-      const rows = files_only(entries).map((e) => {
-        const rel = String((e && (e.path || e.name)) || "").replace(/^\.\//, "");
-        return { cells: [rel], payload: [to_abs(rel, prefix)] };
+    const from_tree = () =>
+      PLUGIN.fs.readTree(".").then((entries) =>
+        files_only(entries).map((e) => {
+          const rel = String((e && (e.path || e.name)) || "").replace(/^\.\//, "");
+          return { cells: [rel], payload: [to_abs(rel, prefix)] };
+        }),
+      );
+    return PLUGIN.process
+      .runAsync(["rg", "--files", "--", "."])
+      .then((out) =>
+        String(out)
+          .split("\n")
+          .map((line) => line.replace(/\r$/, "").replace(/^\.\//, ""))
+          .filter((line) => line.length > 0)
+          .slice(0, 50000)
+          .map((rel) => ({ cells: [rel], payload: [to_abs(rel, prefix)] })),
+      )
+      .catch(() => from_tree())
+      .then((rows) => {
+        STATE.last_count = rows.length;
+        return rows;
       });
-      STATE.last_count = rows.length;
-      return rows;
-    });
   },
   preview: (row) => ({ path: row[0], line: 0 }),
   action: (row) => PLUGIN.openFile(row[0], {}),
@@ -786,7 +800,7 @@ PLUGIN.picker.define("grep", {
   columns: ["match"],
   items: () =>
     PLUGIN.process
-      .runAsync("rg -n --no-heading -g '!target' -g '!.git' .")
+      .runAsync(["rg", "-n", "--no-heading", "-g", "!target", "-g", "!.git", "."])
       .then((out) => {
         const rows = [];
         for (const line of String(out).split("\n")) {
@@ -833,24 +847,41 @@ PLUGIN.picker.define("symbols", {
 
 PLUGIN.picker.define("changes", {
   columns: ["change"],
-  items: () =>
-    PLUGIN.process.runAsync("git status --porcelain=v1").then((out) => {
-      const rows = [];
-      for (const line of String(out).split("\n")) {
-        if (!line || line.length < 3) continue;
-        const xy = line.slice(0, 2);
-        const rest = line.slice(3);
-        let glyph = "~";
-        if (xy === "??") glyph = "+";
-        else if (xy.includes("D")) glyph = "-";
-        else if (xy.includes("R")) glyph = "→";
-        else if (xy.includes("U") || xy.includes("C")) glyph = "!";
-        const path = rest.includes(" -> ") ? rest.split(" -> ").pop() : rest;
-        rows.push({ cells: [glyph + "  " + path], payload: [path] });
-      }
-      STATE.last_count = rows.length;
-      return rows;
-    }),
+  items: () => {
+    let root = cwd_now();
+    try {
+      const top = String(
+        PLUGIN.process.run(["git", "rev-parse", "--show-toplevel"]) || "",
+      ).trim();
+      if (top) root = top;
+    } catch (e) {
+      /* 非 git 仓库/旧宿主：退回 cwd */
+    }
+    return PLUGIN.process
+      .runAsync(["git", "status", "--porcelain=v1", "-z"])
+      .then((out) => {
+        const rows = [];
+        const entries = String(out).split("\0");
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (!entry || entry.length < 3) continue;
+          const xy = entry.slice(0, 2);
+          const rel = entry.slice(3);
+          if (xy.includes("R") || xy.includes("C")) i++; // next NUL item is old path
+          let glyph = "~";
+          if (xy === "??") glyph = "+";
+          else if (xy.includes("D")) glyph = "-";
+          else if (xy.includes("R")) glyph = "→";
+          else if (xy.includes("U") || xy.includes("C")) glyph = "!";
+          rows.push({
+            cells: [glyph + "  " + rel],
+            payload: [to_abs(rel, root)],
+          });
+        }
+        STATE.last_count = rows.length;
+        return rows;
+      });
+  },
   action: (row) => PLUGIN.openFile(row[0], {}),
 });
 

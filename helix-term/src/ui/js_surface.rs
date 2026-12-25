@@ -198,10 +198,9 @@ impl JsSurface {
     }
 
     /// 绑定会话级渲染状态缓存（由 `Editor` 扩展槽持有；组件只保存 cache id）。
-    pub fn with_session_cache(mut self, editor: &helix_view::Editor) -> Self {
+    pub fn rebind_session_cache(&mut self, editor: &helix_view::Editor) {
         self.surface_cache = editor.with_extension::<JsSurfaceCache, _>(|cache| cache.clone());
         self.cache_id = self.surface_cache.alloc_id();
-        self
     }
 
     /// 清空脏格 diff 状态(测试向不同 surface 渲染时需要重置)

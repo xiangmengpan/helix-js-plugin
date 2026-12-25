@@ -47,6 +47,8 @@ pub enum Payload {
     Response(Response),
     // type = "request"
     Request(Request),
+    /// Internal: drop the pending callback for a timed-out request (never encoded).
+    Cancel(u64),
 }
 
 #[derive(Debug)]
@@ -153,6 +155,10 @@ impl Transport {
         server_stdin: &mut Box<dyn AsyncWrite + Unpin + Send>,
         mut payload: Payload,
     ) -> Result<()> {
+        if let Payload::Cancel(seq) = payload {
+            self.pending_requests.lock().await.remove(&seq);
+            return Ok(());
+        }
         if let Payload::Request(request) = &mut payload {
             if let Some(back) = request.back_ch.take() {
                 self.pending_requests.lock().await.insert(request.seq, back);
@@ -250,6 +256,7 @@ impl Transport {
                 client_tx.send(msg).expect("Failed to send");
                 Ok(())
             }
+            Payload::Cancel(_) => Ok(()),
         }
     }
 
