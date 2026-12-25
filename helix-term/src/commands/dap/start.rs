@@ -1400,17 +1400,20 @@ pub(super) fn debug_parameter_prompt(
     config_name: String,
     mut params: Vec<String>,
 ) -> Prompt {
-    let completion = completions.get(params.len()).unwrap();
-    let field_type = if let DebugConfigCompletion::Advanced(cfg) = completion {
+    let completion = completions
+        .get(params.len())
+        .cloned()
+        .unwrap_or_else(|| DebugConfigCompletion::Named("argument".into()));
+    let field_type = if let DebugConfigCompletion::Advanced(cfg) = &completion {
         cfg.completion.as_deref().unwrap_or("")
     } else {
         ""
     };
-    let name = match completion {
+    let name = match &completion {
         DebugConfigCompletion::Advanced(cfg) => cfg.name.as_deref().unwrap_or(field_type),
         DebugConfigCompletion::Named(name) => name.as_str(),
     };
-    let default_val = match completion {
+    let default_val = match &completion {
         DebugConfigCompletion::Advanced(cfg) => cfg.default.as_deref().unwrap_or(""),
         _ => "",
     }

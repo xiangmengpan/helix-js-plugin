@@ -3440,7 +3440,10 @@ impl Application {
             }
         };
         // If `Uri` gets another variant other than `Path` this may not be valid.
-        let path = uri.as_path().expect("URIs are valid paths");
+        let Some(path) = uri.as_path() else {
+            log::error!("showDocument URI is not a local path: {uri}");
+            return lsp::ShowDocumentResult { success: false };
+        };
 
         // Determine the focus strategy based on the current UI state and LSP request:
         // 1. If there is no pop-up overlay, jump directly (Replace).
