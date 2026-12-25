@@ -248,12 +248,24 @@ impl Transport {
                 ..
             }) => {
                 info!("[{}] <- DAP request {} #{}", self.id, command, seq);
-                client_tx.send(msg).expect("Failed to send");
+                if let Err(error) = client_tx.send(msg) {
+                    debug!(
+                        "[{}] DAP client channel closed while forwarding request: {error}",
+                        self.id
+                    );
+                    return Ok(());
+                }
                 Ok(())
             }
             Payload::Event(ref event) => {
                 info!("[{}] <- DAP event {:?}", self.id, event);
-                client_tx.send(msg).expect("Failed to send");
+                if let Err(error) = client_tx.send(msg) {
+                    debug!(
+                        "[{}] DAP client channel closed while forwarding event: {error}",
+                        self.id
+                    );
+                    return Ok(());
+                }
                 Ok(())
             }
             Payload::Cancel(_) => Ok(()),

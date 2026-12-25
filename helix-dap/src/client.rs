@@ -358,9 +358,21 @@ impl Client {
         let mut process = process?;
 
         // TODO: do we need bufreader/writer here? or do we use async wrappers on unblock?
-        let writer = BufWriter::new(process.stdin.take().expect("Failed to open stdin"));
-        let reader = BufReader::new(process.stdout.take().expect("Failed to open stdout"));
-        let stderr = BufReader::new(process.stderr.take().expect("Failed to open stderr"));
+        let stdin = process
+            .stdin
+            .take()
+            .ok_or_else(|| Error::Other(anyhow!("debug adapter stdin was not piped")))?;
+        let stdout = process
+            .stdout
+            .take()
+            .ok_or_else(|| Error::Other(anyhow!("debug adapter stdout was not piped")))?;
+        let stderr = process
+            .stderr
+            .take()
+            .ok_or_else(|| Error::Other(anyhow!("debug adapter stderr was not piped")))?;
+        let writer = BufWriter::new(stdin);
+        let reader = BufReader::new(stdout);
+        let stderr = BufReader::new(stderr);
 
         Self::streams(
             Box::new(reader),
@@ -497,9 +509,9 @@ impl Client {
         while let Some(msg) = server_rx.recv().await {
             match msg {
                 Payload::Event(ev) => {
-                    client_tx
-                        .send((id, Payload::Event(ev)))
-                        .expect("Failed to send");
+                    if client_tx.send((id, Payload::Event(ev))).is_err() {
+                        break;
+                    }
                 }
                 Payload::Response(res) => {
                     // 防御:transport 已经不再转发"无主响应",这里跳过而不是 `unreachable!()`
@@ -510,9 +522,9 @@ impl Client {
                     );
                 }
                 Payload::Request(req) => {
-                    client_tx
-                        .send((id, Payload::Request(req)))
-                        .expect("Failed to send");
+                    if client_tx.send((id, Payload::Request(req))).is_err() {
+                        break;
+                    }
                 }
                 Payload::Cancel(_) => {}
             }
@@ -605,8 +617,8 @@ impl Client {
         )
     }
 
-    pub fn capabilities(&self) -> &DebuggerCapabilities {
-        self.caps.as_ref().expect("debugger not yet initialized!")
+    pub fn capabilities(&self) -> DebuggerCapabilities {
+        self.caps.clone().unwrap_or_default()
     }
 
     pub fn progress_start(&mut self, event: events::ProgressStartBody) -> String {
