@@ -311,18 +311,17 @@ fn diff_node(old: &UiNode, new: &UiNode, patches: &mut Vec<UiPatch>) {
     for (index, new_child) in new.children.iter().enumerate() {
         if let Some(old_child) = old.children.iter().find(|c| c.key == new_child.key) {
             diff_node(old_child, new_child, patches);
-            let current = order
-                .iter()
-                .position(|key| key == &new_child.key)
-                .expect("new key present in old order");
-            if current != index {
-                patches.push(UiPatch::Move {
-                    parent: new.key.clone(),
-                    from: current,
-                    to: index,
-                });
-                let key = order.remove(current);
-                order.insert(index, key);
+            if let Some(current) = order.iter().position(|key| key == &new_child.key) {
+                let target = index.min(order.len().saturating_sub(1));
+                if current != target {
+                    patches.push(UiPatch::Move {
+                        parent: new.key.clone(),
+                        from: current,
+                        to: target,
+                    });
+                    let key = order.remove(current);
+                    order.insert(target, key);
+                }
             }
         } else {
             patches.push(UiPatch::Insert {
@@ -597,6 +596,14 @@ mod tests {
         let huge = text("big", &"x".repeat(MAX_UI_TEXT_BYTES + 1));
         assert!(validate_ui_tree(&huge).unwrap_err().contains("text bytes"));
         assert!(validate_ui_tree(&text("ok", "hello")).is_ok());
+    }
+
+    #[test]
+    fn diff_tolerates_malformed_duplicate_sibling_keys() {
+        let old = col(vec![text("a", "1")]);
+        let new = col(vec![text("a", "2"), text("a", "3")]);
+        let patches = diff_ui(Some(&old), Some(&new));
+        assert!(!patches.is_empty());
     }
 
     #[test]

@@ -19,6 +19,12 @@ const TERM_CHUNK_SIZE: usize = 4096;
 
 use crate::types::*;
 
+fn lock_output(output: &std::sync::Mutex<Vec<u8>>) -> std::sync::MutexGuard<'_, Vec<u8>> {
+    output
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// 一路管道（stdout 或 stderr）的 UTF-8 尾部状态。
 ///
 /// 为什么按流各存一份:两条流是**独立字节流**,把它们的半截 UTF-8 拼在一起会造出假字符。
@@ -100,7 +106,7 @@ fn read_stream<R: std::io::Read>(
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        let ok = emit.push(&buf[..n], aggregate, &mut output.lock().unwrap(), id, tx);
+        let ok = emit.push(&buf[..n], aggregate, &mut lock_output(output), id, tx);
         if !ok {
             return;
         }
@@ -476,7 +482,7 @@ fn spawn_worker(
         drop(stdin); // 关 stdin → 仍等输入的子进程读到 EOF 后退出
         let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
         let stdout = if aggregate {
-            Some(String::from_utf8_lossy(&output.lock().unwrap()).into_owned())
+            Some(String::from_utf8_lossy(&lock_output(&output)).into_owned())
         } else {
             None
         };
