@@ -940,6 +940,7 @@ impl StaticManifestInfo {
                     "process": p.process,
                     "fs_read": p.fs_read,
                     "fs_write": p.fs_write,
+                    "editor": p.editor,
                 }))
             }),
             "activation_events": m.map(|m| m.activation_events.clone()).unwrap_or_default(),

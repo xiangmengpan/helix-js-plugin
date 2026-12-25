@@ -46,10 +46,12 @@ fn version_parts(v: &str) -> Option<Vec<u64>> {
     let mut any = false;
     for seg in v.split('.') {
         let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
-        let n: u64 = digits.parse().unwrap_or(0);
-        if !digits.is_empty() {
+        let n: u64 = if digits.is_empty() {
+            0
+        } else {
             any = true;
-        }
+            digits.parse().ok()?
+        };
         out.push(n);
     }
     any.then_some(out)
@@ -1030,6 +1032,8 @@ mod tests {
         // 非法版本号:报错(而不是静默跳过 —— 静默会让字段变装饰)
         let e = min_editor_ok("second", "25.7.1").unwrap_err();
         assert!(e.contains("不是版本号"), "{e}");
+        // 溢出数字段不能退化成 0 而绕过版本门禁
+        assert!(min_editor_ok("999999999999999999999999", "25.7.1").is_err());
     }
 
     #[test]
