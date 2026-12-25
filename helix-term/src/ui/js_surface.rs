@@ -88,18 +88,18 @@ impl JsSurfaceCache {
 
     fn with_state<R>(&self, id: u64, f: impl FnOnce(&SurfaceState) -> R) -> R {
         let inner = self.inner.borrow();
-        f(inner
-            .entries
-            .get(&id)
-            .expect("live js surface state exists"))
+        match inner.entries.get(&id) {
+            Some(state) => f(state),
+            None => f(&SurfaceState::default()),
+        }
     }
 
     fn with_state_mut<R>(&self, id: u64, f: impl FnOnce(&mut SurfaceState) -> R) -> R {
         let mut inner = self.inner.borrow_mut();
-        f(inner
-            .entries
-            .get_mut(&id)
-            .expect("live js surface state exists"))
+        match inner.entries.get_mut(&id) {
+            Some(state) => f(state),
+            None => f(&mut SurfaceState::default()),
+        }
     }
 }
 
@@ -896,6 +896,15 @@ mod tests {
         drop(surface);
         assert!(!cache.inner.borrow().entries.contains_key(&id));
         assert_eq!(cache.inner.borrow().entries.len(), MAX_CACHED_SURFACES + 4);
+    }
+
+    #[test]
+    fn missing_surface_state_degrades_without_panicking() {
+        let cache = JsSurfaceCache::default();
+        assert_eq!(cache.with_state(999, |state| state.lines.len()), 0);
+        cache.with_state_mut(999, |state| state.lines.push(StyledLine::plain("x")));
+        assert_eq!(cache.with_state(999, |state| state.lines.len()), 0);
+        assert!(!cache.inner.borrow().entries.contains_key(&999));
     }
 
     #[test]

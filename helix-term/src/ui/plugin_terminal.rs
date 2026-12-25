@@ -820,18 +820,18 @@ impl TerminalEngineCache {
 
     fn with_state<R>(&self, id: u64, f: impl FnOnce(&TerminalEngineState) -> R) -> R {
         let inner = self.inner.borrow();
-        f(inner
-            .entries
-            .get(&id)
-            .expect("live terminal engine state exists"))
+        match inner.entries.get(&id) {
+            Some(state) => f(state),
+            None => f(&TerminalEngineState::new(24, 80, 80)),
+        }
     }
 
     fn with_state_mut<R>(&self, id: u64, f: impl FnOnce(&mut TerminalEngineState) -> R) -> R {
         let mut inner = self.inner.borrow_mut();
-        f(inner
-            .entries
-            .get_mut(&id)
-            .expect("live terminal engine state exists"))
+        match inner.entries.get_mut(&id) {
+            Some(state) => f(state),
+            None => f(&mut TerminalEngineState::new(24, 80, 80)),
+        }
     }
 }
 
@@ -888,7 +888,7 @@ impl PluginTerminal {
         let state = self
             .engine_cache
             .take(self.engine_id)
-            .expect("live terminal engine state exists");
+            .unwrap_or_else(|| TerminalEngineState::new(24, 80, 80));
         self.engine_id = cache.insert(state);
         self.engine_cache = cache;
         self
@@ -2409,6 +2409,15 @@ mod tests {
             .expect("live terminal engine state exists");
         terminal.engine_id = cache.insert(state);
         terminal.engine_cache = cache.clone();
+    }
+
+    #[test]
+    fn missing_terminal_engine_state_degrades_without_panicking() {
+        let cache = TerminalEngineCache::default();
+        assert_eq!(cache.with_state(999, |state| state.size), 80);
+        cache.with_state_mut(999, |state| state.size = 40);
+        assert_eq!(cache.with_state(999, |state| state.size), 80);
+        assert!(!cache.inner.borrow().entries.contains_key(&999));
     }
 
     #[test]
