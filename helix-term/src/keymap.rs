@@ -511,7 +511,8 @@ impl Keymaps {
         let trie = Self::binding_trie(keys, command, owner.unwrap_or(""));
         let mut current = (**self.map.load()).clone();
         merge_keys(&mut current, HashMap::from([(mode, trie)]));
-        self.map.store(Arc::new(current.clone()));
+        let current = Arc::new(current);
+        self.map.store(Arc::clone(&current));
         self.clear_merged_cache();
 
         // 属主 + `:keys` 快照：插件的绑定必须在 `:keys` 里看得见（早先快照是启动时那一次，
@@ -527,7 +528,7 @@ impl Keymaps {
                 }
             }
         }
-        crate::keymap::set_runtime_keymaps(&current);
+        crate::keymap::set_runtime_keymaps_arc(Arc::clone(&current));
         crate::keymap::set_plugin_owner(mode, &crate::keymap::sequence_label(keys), owner);
     }
 
@@ -899,13 +900,14 @@ impl Keymaps {
         if let Some(trie) = current.get_mut(&mode) {
             Self::remove_from_trie(trie, keys);
         }
-        self.map.store(Arc::new(current.clone()));
+        let current = Arc::new(current);
+        self.map.store(Arc::clone(&current));
         self.clear_merged_cache();
         self.owners
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&(mode, keys.to_vec()));
-        crate::keymap::set_runtime_keymaps(&current);
+        crate::keymap::set_runtime_keymaps_arc(Arc::clone(&current));
         crate::keymap::set_plugin_owner(mode, &crate::keymap::sequence_label(keys), None);
     }
 
@@ -1011,22 +1013,23 @@ impl Default for Keymaps {
 ///
 /// `:keys` 需要"用户覆盖后的表"，但它只有 `&mut Editor`，拿不到 `EditorView::keymaps`
 /// ⇒ 学运行时键表同一套做法：配置加载后把合并结果存一份全局。
-static RUNTIME_KEYMAPS: std::sync::OnceLock<
-    std::sync::RwLock<std::collections::HashMap<Mode, std::sync::Arc<KeyTrie>>>,
-> = std::sync::OnceLock::new();
+type RuntimeKeymapSnapshot = std::sync::Arc<std::collections::HashMap<Mode, KeyTrie>>;
 
-fn runtime_slot(
-) -> &'static std::sync::RwLock<std::collections::HashMap<Mode, std::sync::Arc<KeyTrie>>> {
-    RUNTIME_KEYMAPS.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+static RUNTIME_KEYMAPS: std::sync::OnceLock<std::sync::RwLock<Option<RuntimeKeymapSnapshot>>> =
+    std::sync::OnceLock::new();
+
+fn runtime_slot() -> &'static std::sync::RwLock<Option<RuntimeKeymapSnapshot>> {
+    RUNTIME_KEYMAPS.get_or_init(|| std::sync::RwLock::new(None))
 }
 
 /// 配置加载后写入（`Application::new`）。
 pub fn set_runtime_keymaps(keys: &std::collections::HashMap<Mode, KeyTrie>) {
-    let snapshot: std::collections::HashMap<Mode, std::sync::Arc<KeyTrie>> = keys
-        .iter()
-        .map(|(m, t)| (*m, std::sync::Arc::new(t.clone())))
-        .collect();
-    *runtime_slot().write().unwrap_or_else(|e| e.into_inner()) = snapshot;
+    set_runtime_keymaps_arc(std::sync::Arc::new(keys.clone()));
+}
+
+/// 写入已经共享的运行时表（插件绑定时避免再次克隆整棵 trie）。
+pub fn set_runtime_keymaps_arc(keys: RuntimeKeymapSnapshot) {
+    *runtime_slot().write().unwrap_or_else(|e| e.into_inner()) = Some(keys);
 }
 
 /// 插件绑定的**全局属主快照**（键 = mode + 完整键序列的显示形态）。
@@ -1131,15 +1134,16 @@ fn collect_keymap_entries(
 pub fn serialize_keymaps() -> String {
     let mut entries = Vec::new();
     for mode in [Mode::Normal, Mode::Select, Mode::Insert] {
-        let trie = runtime_keymap(mode);
         let mut prefix = Vec::new();
-        collect_keymap_entries(
-            mode,
-            &trie,
-            &mut prefix,
-            &|mode, keys| plugin_owner(mode, &sequence_label(keys)),
-            &mut entries,
-        );
+        with_runtime_keymap(mode, |trie| {
+            collect_keymap_entries(
+                mode,
+                trie,
+                &mut prefix,
+                &|mode, keys| plugin_owner(mode, &sequence_label(keys)),
+                &mut entries,
+            );
+        });
     }
     entries.sort_by(|a, b| a.mode.cmp(&b.mode).then_with(|| a.keys.cmp(&b.keys)));
     serde_json::json!({ "entries": entries }).to_string()
@@ -1167,16 +1171,21 @@ pub fn plugin_owner(mode: Mode, label: &str) -> Option<String> {
         .cloned()
 }
 
-/// 取某个模式的运行时 keymap（没写过就退回内置默认）。
-pub fn runtime_keymap(mode: Mode) -> std::sync::Arc<KeyTrie> {
-    if let Some(t) = runtime_slot()
+fn with_runtime_keymap<R>(mode: Mode, f: impl FnOnce(&KeyTrie) -> R) -> R {
+    let snapshot = runtime_slot()
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&mode)
-    {
-        return t.clone();
+        .clone();
+    if let Some(trie) = snapshot.as_ref().and_then(|keys| keys.get(&mode)) {
+        return f(trie);
     }
-    std::sync::Arc::new(default::default()[&mode].clone())
+    let default_keys: std::collections::HashMap<Mode, KeyTrie> = default::default();
+    f(&default_keys[&mode])
+}
+
+/// 取某个模式的运行时 keymap（没写过就退回内置默认）。
+pub fn runtime_keymap(mode: Mode) -> std::sync::Arc<KeyTrie> {
+    with_runtime_keymap(mode, |trie| std::sync::Arc::new(trie.clone()))
 }
 
 /// "这条覆盖已经提示过了"的去重表。
