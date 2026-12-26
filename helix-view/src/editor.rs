@@ -1567,8 +1567,8 @@ pub struct Editor {
     pub debug_opened_docs: std::collections::HashSet<DocumentId>,
     /// 会话**开始时**已经开着的文档。这些永远不自动关（用户自己的文件）。
     pub debug_docs_before: std::collections::HashSet<DocumentId>,
-    /// 调试输出日志（核心状态；`:debug-output` 渲染它）。
-    pub debug_output: Vec<DebugOutputLine>,
+    /// 调试输出日志（核心状态；`:debug-output` 渲染它）。有界队列，超上限丢最旧。
+    pub debug_output: VecDeque<DebugOutputLine>,
     /// watch 表达式（核心状态；`:debug-variables` 的 Watches 区渲染它）。
     pub debug_watches: Vec<String>,
     /// 调试只读 scratch buffer 文档 id（键：output/variables/disassembly/memory/exceptions）。
@@ -1787,7 +1787,7 @@ impl Editor {
             debug_temp_breakpoint: None,
             debug_opened_docs: Default::default(),
             debug_docs_before: Default::default(),
-            debug_output: Vec::new(),
+            debug_output: VecDeque::new(),
             debug_watches: Vec::new(),
             debug_views: HashMap::new(),
             debug_variables_doc: None,
@@ -2708,10 +2708,10 @@ impl Editor {
 
     /// 把一条输出追加进核心日志（超上限丢最旧）。
     pub fn push_debug_output(&mut self, session: u64, category: &str, text: &str) {
-        if self.debug_output.len() == DEBUG_OUTPUT_CAP {
-            self.debug_output.remove(0);
+        if self.debug_output.len() >= DEBUG_OUTPUT_CAP {
+            self.debug_output.pop_front();
         }
-        self.debug_output.push(DebugOutputLine {
+        self.debug_output.push_back(DebugOutputLine {
             session,
             category: category.to_string(),
             text: text.to_string(),
@@ -3489,6 +3489,20 @@ mod tests {
             handlers,
             helix_loader::workspace_trust::WorkspaceTrust::fully_trusted(),
         )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn debug_output_ring_buffer_drops_oldest_at_cap() {
+        let mut editor = test_editor();
+        for i in 0..DEBUG_OUTPUT_CAP + 3 {
+            editor.push_debug_output(0, "build", &format!("line-{i}"));
+        }
+        assert_eq!(editor.debug_output.len(), DEBUG_OUTPUT_CAP);
+        assert_eq!(editor.debug_output.front().unwrap().text, "line-3");
+        assert_eq!(
+            editor.debug_output.back().unwrap().text,
+            format!("line-{}", DEBUG_OUTPUT_CAP + 2)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
