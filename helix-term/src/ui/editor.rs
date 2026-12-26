@@ -1354,22 +1354,25 @@ impl EditorView {
         } = *event;
 
         let pos_and_view = |editor: &Editor, row, column, ignore_virtual_text| {
-            editor.views.views().find_map(|(view, _focus)| {
-                view.pos_at_screen_coords(
-                    &editor.documents[&view.doc],
-                    row,
-                    column,
-                    ignore_virtual_text,
-                )
-                .map(|pos| (pos, view.id))
-            })
+            view_at_screen_pos(editor, row, column, ignore_virtual_text)
         };
 
         let gutter_coords_and_view = |editor: &Editor, row, column| {
-            editor.views.views().find_map(|(view, _focus)| {
+            let focused = editor.views.focus;
+            let hit = |view: &View| {
                 view.gutter_coords_at_screen_coords(row, column)
                     .map(|coords| (coords, view.id))
-            })
+            };
+            if let Some(view) = editor.views.try_get(focused) {
+                if let Some(found) = hit(view) {
+                    return Some(found);
+                }
+            }
+            editor
+                .views
+                .views()
+                .filter(|(view, _)| view.id != focused)
+                .find_map(|(view, _)| hit(view))
         };
 
         match kind {
@@ -2000,6 +2003,32 @@ impl Component for EditorView {
             cursor => cursor,
         }
     }
+}
+
+/// Screen hit-testing prefers the focused view before other (possibly
+/// overlapping) views so a click never lands on a lower view.
+fn view_at_screen_pos(
+    editor: &Editor,
+    row: u16,
+    column: u16,
+    ignore_virtual_text: bool,
+) -> Option<(usize, helix_view::ViewId)> {
+    let focused = editor.views.focus;
+    let hit = |view: &View| {
+        let doc = editor.documents.get(&view.doc)?;
+        view.pos_at_screen_coords(doc, row, column, ignore_virtual_text)
+            .map(|pos| (pos, view.id))
+    };
+    if let Some(view) = editor.views.try_get(focused) {
+        if let Some(found) = hit(view) {
+            return Some(found);
+        }
+    }
+    editor
+        .views
+        .views()
+        .filter(|(view, _)| view.id != focused)
+        .find_map(|(view, _)| hit(view))
 }
 
 fn canonicalize_key(key: &mut KeyEvent) {

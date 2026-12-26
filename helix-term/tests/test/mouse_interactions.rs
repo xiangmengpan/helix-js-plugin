@@ -147,6 +147,42 @@ async fn close_app(mut app: Application) -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn overlapping_views_mouse_hit_prefers_focused_view() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("overlap.txt");
+    std::fs::write(&file, "hello\n")?;
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+
+    let area = helix_view::graphics::Rect::new(0, 0, 60, 20);
+    let doc_id = app
+        .session
+        .editor
+        .views
+        .get(app.session.editor.views.focus)
+        .doc;
+    let gutters = app.session.editor.config().gutters.clone();
+    let mut second = helix_view::view::View::new(doc_id, gutters);
+    second.area = area;
+    let second_id = app.session.editor.views.register_flat(second);
+    if let Some(doc) = app.session.editor.document_mut(doc_id) {
+        doc.ensure_view_init(second_id);
+    }
+    let first_id = app.session.editor.views.focus;
+    app.session.editor.views.get_mut(first_id).area = area;
+    let focused = second_id;
+    app.session.editor.views.focus = focused;
+
+    pump_mouse(&mut app, MouseAction::Down, 1, 1).await?;
+    assert_eq!(
+        app.session.editor.views.focus, focused,
+        "重叠视图命中应优先聚焦视图，而不是 HashMap 遍历首个 view"
+    );
+    close_app(app).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bufferline_click_switches_buffer() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut app, _paths) = buffer_app(&dir).await?;
