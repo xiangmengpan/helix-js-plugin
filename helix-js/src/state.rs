@@ -634,11 +634,10 @@ pub(crate) fn remote_terminal_in(st: &HostState) -> bool {
     st.remote_terminal.get()
 }
 
+/// Terminal view ids share the UI surface id namespace with popups/panels so a
+/// split terminal or panel can never collide with an opened popup/panel.
 pub(crate) fn next_terminal_view_id(st: &HostState) -> u64 {
-    let c = &st.next_terminal_view_id;
-    let v = c.get();
-    c.set(v + 1);
-    v
+    next_popup_id(st)
 }
 
 // 非 unix：见 `host.rs` 同名字段的说明（没有流式 worker ⇒ 暂时无人调用）。

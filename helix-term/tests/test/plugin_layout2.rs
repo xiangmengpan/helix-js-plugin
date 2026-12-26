@@ -271,7 +271,8 @@ helix.register_command("p-root", () => {
 });
 helix.register_command("p-diag", () => {
     const panes = helix.pane.list().filter((p) => p.kind !== "group");
-    const panel = panes.find((p) => p.kind === "PluginPanel");
+    const panels = panes.filter((p) => p.kind === "PluginPanel");
+    const panel = panels.reduce((best, p) => (!best || p.area.w > best.area.w ? p : best), null);
     const widest = panes.reduce((m, p) => Math.max(m, p.area.w), 0);
     helix.echo("panel:" + (panel ? panel.area.w : -1) + "," + widest);
 });

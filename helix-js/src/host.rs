@@ -468,8 +468,6 @@ pub struct HostState {
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) next_term_id: Cell<u64>,
 
-    pub(crate) next_terminal_view_id: Cell<u64>,
-
     /// T0:原 `server_rows::NEXT_ID`(thread_local)—— server rows 一次性回调 id 计数器
     pub(crate) next_server_row_id: Cell<u64>,
 
@@ -665,7 +663,6 @@ impl JsHost {
             last_panel_id: Cell::new(None),
             next_popup_id: Cell::new(1),
             next_term_id: Cell::new(1),
-            next_terminal_view_id: Cell::new(1),
             next_server_row_id: Cell::new(1),
             next_watch_id: Cell::new(1),
             permissions: RefCell::new(crate::permissions::PermissionState::default()),

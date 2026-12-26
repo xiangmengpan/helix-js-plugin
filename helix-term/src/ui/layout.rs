@@ -903,6 +903,7 @@ impl LayoutTree {
         });
         self.attach_content(new_id, new_component);
         self.active = new_id;
+        self.next_id = self.next_id.max(new_id.saturating_add(1));
         Some(new_id)
     }
 
@@ -1387,6 +1388,7 @@ impl LayoutTree {
             new_first,
             ratio,
         ) {
+            self.next_id = self.next_id.max(new_id.saturating_add(1));
             Some(new_id)
         } else {
             None
