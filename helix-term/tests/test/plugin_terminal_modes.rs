@@ -299,9 +299,54 @@ async fn plugin_focus_return_to_editor() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 活动叶子高亮边框：焦点在终端时边框在右半区，C-p h 回编辑器后边框移到左半区。
-#[tokio::test(flavor = "multi_thread")]
-async fn plugin_focus_border() -> anyhow::Result<()> {
+fn render_app_buf(app: &mut Application) -> tui::buffer::Buffer {
+    let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
+    let mut buf = tui::buffer::Buffer::empty(area);
+    let mut jobs = helix_term::job::Jobs::new();
+    let mut cx = helix_term::compositor::Context {
+        editor: &mut app.session.editor,
+        scroll: None,
+        jobs: &mut jobs,
+        js: app.session.js_host.as_deref_mut(),
+    };
+    app.compositor.reset_plugin_diffs();
+    app.compositor.render(area, &mut buf, &mut cx);
+    buf
+}
+
+fn terminal_leaf_id(app: &mut Application) -> Option<u64> {
+    let tree = app.compositor.layout_tree();
+    tree.find_leaf_id::<helix_term::ui::TerminalHost>(|_| true)
+        .or_else(|| tree.find_leaf_id::<helix_term::ui::plugin_terminal::PluginTerminal>(|_| true))
+}
+
+fn terminal_grid_size(app: &mut Application) -> Option<(u16, u16)> {
+    let tree = app.compositor.layout_tree();
+    if let Some(leaf) = tree.find_leaf_id::<helix_term::ui::TerminalHost>(|_| true) {
+        let host = tree
+            .component(leaf)?
+            .as_any()
+            .downcast_ref::<helix_term::ui::TerminalHost>()?;
+        return host
+            .terminals()
+            .first()
+            .map(|terminal| terminal.grid_size());
+    }
+    let leaf = tree.find_leaf_id::<helix_term::ui::plugin_terminal::PluginTerminal>(|_| true)?;
+    let terminal = tree
+        .component(leaf)?
+        .as_any()
+        .downcast_ref::<helix_term::ui::plugin_terminal::PluginTerminal>()?;
+    Some(terminal.grid_size())
+}
+
+fn symbol_at(buf: &tui::buffer::Buffer, x: u16, y: u16) -> &str {
+    buf.get(x, y).map(|cell| cell.symbol.as_str()).unwrap_or("")
+}
+
+async fn open_focus_indicator_fixture(
+    focus_indicator: helix_view::editor::FocusIndicator,
+) -> anyhow::Result<(Application, tempfile::TempDir)> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("fb.txt");
     std::fs::write(&file, "x\n")?;
@@ -319,16 +364,17 @@ async fn plugin_focus_border() -> anyhow::Result<()> {
         "#,
     )?;
 
-    let mut app = AppBuilder::new().with_file(file, None).build()?;
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut rx_stream = UnboundedReceiverStream::new(rx);
-    for key_event in parse_macro(&format!(
-        ":plugin-load {}<ret>:fb-open<ret>",
-        opener.display()
-    ))? {
-        tx.send(Ok(Event::Key(KeyEvent::from(key_event))))?;
-    }
-    app.event_loop_until_idle(&mut rx_stream).await;
+    let mut cfg = helpers::test_config();
+    cfg.editor.focus_indicator = focus_indicator;
+    let mut app = AppBuilder::new()
+        .with_config(cfg)
+        .with_file(file, None)
+        .build()?;
+    pump(
+        &mut app,
+        &format!(":plugin-load {}<ret>:fb-open<ret>", opener.display()),
+    )
+    .await?;
 
     let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();
     for _ in 0..20 {
@@ -338,45 +384,211 @@ async fn plugin_focus_border() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(app.compositor.has_component(term_type), "终端应就位");
+    for _ in 0..20 {
+        if terminal_leaf_id(&mut app).is_some() && app.compositor.layout_tree().active() != 0 {
+            break;
+        }
+        pump(&mut app, "").await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _ = render_app_buf(&mut app);
+    Ok((app, dir))
+}
 
-    // 渲染并断言边框：扫描 ┌ 的列位置（焦点在终端 → 右半区；编辑器 → 左半区）
-    let border_col = |app: &mut Application| -> Option<usize> {
-        let area = helix_view::graphics::Rect::new(0, 0, 120, 30);
-        let mut buf = tui::buffer::Buffer::empty(area);
-        let mut jobs = helix_term::job::Jobs::new();
-        let mut cx = helix_term::compositor::Context {
-            editor: &mut app.session.editor,
-            scroll: None,
-            jobs: &mut jobs,
-            js: None,
-        };
-        app.compositor.render(area, &mut buf, &mut cx);
-        buf.content
-            .iter()
-            .position(|c| c.symbol.as_str() == "┌")
-            .map(|i| i % 120)
+/// `focus-indicator = "frame"`：所有叶子固定内缩，只有聚焦叶子画边框；
+/// 焦点切换不改变叶子几何与终端网格尺寸。
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_focus_border() -> anyhow::Result<()> {
+    let (mut app, _dir) =
+        open_focus_indicator_fixture(helix_view::editor::FocusIndicator::Frame).await?;
+    let term_leaf = terminal_leaf_id(&mut app).expect("终端叶子存在");
+    assert_eq!(
+        app.compositor.layout_tree().active(),
+        term_leaf,
+        "焦点在终端"
+    );
+
+    let editor_rect = app
+        .compositor
+        .layout_tree()
+        .leaf_rect(0)
+        .expect("编辑器有几何");
+    let term_rect = app
+        .compositor
+        .layout_tree()
+        .leaf_rect(term_leaf)
+        .expect("终端有几何");
+    let editor_content = app
+        .compositor
+        .layout_tree()
+        .leaf_content_rects
+        .get(&0)
+        .copied()
+        .expect("编辑器内容矩形");
+    let term_content = app
+        .compositor
+        .layout_tree()
+        .leaf_content_rects
+        .get(&term_leaf)
+        .copied()
+        .expect("终端内容矩形");
+    assert_eq!(
+        editor_content,
+        helix_view::graphics::Rect::new(
+            editor_rect.x + 1,
+            editor_rect.y + 1,
+            editor_rect.width - 2,
+            editor_rect.height - 2
+        ),
+        "frame 模式：失焦叶子同样固定内缩"
+    );
+    assert_eq!(
+        term_content,
+        helix_view::graphics::Rect::new(
+            term_rect.x + 1,
+            term_rect.y + 1,
+            term_rect.width - 2,
+            term_rect.height - 2
+        ),
+        "frame 模式：聚焦终端内缩"
+    );
+
+    let buf = render_app_buf(&mut app);
+    assert_eq!(
+        symbol_at(&buf, term_rect.x, term_rect.y),
+        "┌",
+        "聚焦终端应画边框"
+    );
+    assert_ne!(
+        symbol_at(&buf, editor_rect.x, editor_rect.y),
+        "┌",
+        "失焦编辑器边框槽应留空"
+    );
+    let grid_before = terminal_grid_size(&mut app).expect("终端网格尺寸");
+
+    pump(&mut app, "<C-w>h").await?;
+    assert_eq!(app.compositor.layout_tree().active(), 0, "C-w h 回编辑器");
+
+    let buf = render_app_buf(&mut app);
+    let grid_after = terminal_grid_size(&mut app).expect("终端网格尺寸");
+    assert_eq!(
+        symbol_at(&buf, editor_rect.x, editor_rect.y),
+        "┌",
+        "焦点回编辑器：边框移到编辑器"
+    );
+    assert_ne!(
+        symbol_at(&buf, term_rect.x, term_rect.y),
+        "┌",
+        "失焦终端边框槽应留空"
+    );
+    assert_eq!(grid_after, grid_before, "焦点切换不应改变终端网格尺寸");
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .leaf_content_rects
+            .get(&term_leaf)
+            .copied(),
+        Some(term_content),
+        "焦点切换不应改变终端内容矩形"
+    );
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .leaf_content_rects
+            .get(&0)
+            .copied(),
+        Some(editor_content),
+        "焦点切换不应改变编辑器内容矩形"
+    );
+    Ok(())
+}
+
+/// `focus-indicator = "statusline"`：不画叶子边框、叶子占满区域，状态栏显示聚焦面板标签；
+/// 焦点切换不改变叶子几何与终端网格尺寸。
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_focus_indicator_statusline() -> anyhow::Result<()> {
+    let (mut app, _dir) =
+        open_focus_indicator_fixture(helix_view::editor::FocusIndicator::Statusline).await?;
+    let term_leaf = terminal_leaf_id(&mut app).expect("终端叶子存在");
+    assert_eq!(
+        app.compositor.layout_tree().active(),
+        term_leaf,
+        "焦点在终端"
+    );
+
+    let editor_rect = app
+        .compositor
+        .layout_tree()
+        .leaf_rect(0)
+        .expect("编辑器有几何");
+    let term_rect = app
+        .compositor
+        .layout_tree()
+        .leaf_rect(term_leaf)
+        .expect("终端有几何");
+    let status_row = |buf: &tui::buffer::Buffer| -> String {
+        (0..120).map(|x| symbol_at(buf, x, 29)).collect::<String>()
     };
-    let col = border_col(&mut app).expect("应有 ┌ 边框");
-    assert!(col > 60, "焦点在终端：边框在右半区（col {col}）");
 
-    // Normal 下 C-w h → 边框移到编辑器
-    let cw = |c: char| {
-        Event::Key(KeyEvent::from(helix_view::input::KeyEvent {
-            code: helix_view::input::KeyCode::Char(c),
-            modifiers: helix_view::input::KeyModifiers::CONTROL,
-        }))
-    };
-    tx.send(Ok(cw('w')))?;
-    tx.send(Ok(Event::Key(KeyEvent::from(
-        helix_view::input::KeyEvent {
-            code: helix_view::input::KeyCode::Char('h'),
-            modifiers: helix_view::input::KeyModifiers::NONE,
-        },
-    ))))?;
-    app.event_loop_until_idle(&mut rx_stream).await;
-    let col = border_col(&mut app).expect("应有 ┌ 边框");
-    assert!(col < 60, "焦点回编辑器：边框在左半区（col {col}）");
+    let buf = render_app_buf(&mut app);
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .leaf_content_rects
+            .get(&0)
+            .copied(),
+        Some(editor_rect),
+        "statusline 模式：编辑器叶子不内缩"
+    );
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .leaf_content_rects
+            .get(&term_leaf)
+            .copied(),
+        Some(term_rect),
+        "statusline 模式：终端叶子不内缩"
+    );
+    assert_ne!(
+        symbol_at(&buf, term_rect.x, term_rect.y),
+        "┌",
+        "statusline 模式不画边框"
+    );
+    assert!(
+        status_row(&buf).contains("[focus terminal]"),
+        "状态栏应显示聚焦终端标签：{:?}",
+        status_row(&buf)
+    );
+    let grid_before = terminal_grid_size(&mut app).expect("终端网格尺寸");
 
+    pump(&mut app, "<C-w>h").await?;
+    assert_eq!(app.compositor.layout_tree().active(), 0, "C-w h 回编辑器");
+    let buf = render_app_buf(&mut app);
+    let grid_after = terminal_grid_size(&mut app).expect("终端网格尺寸");
+    assert_eq!(grid_after, grid_before, "焦点切换不应改变终端网格尺寸");
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .leaf_content_rects
+            .get(&term_leaf)
+            .copied(),
+        Some(term_rect),
+        "焦点切换后终端几何不变"
+    );
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .leaf_content_rects
+            .get(&0)
+            .copied(),
+        Some(editor_rect),
+        "焦点切换后编辑器几何不变"
+    );
+    assert!(
+        status_row(&buf).contains("[focus editor fb.txt]"),
+        "状态栏应显示聚焦编辑器标签：{:?}",
+        status_row(&buf)
+    );
     Ok(())
 }
 

@@ -382,6 +382,12 @@ pub struct Config {
     /// * `group` = **组是导航的最小单位**：只在最近的组内部移动，走到组边界就停住
     ///   （跨组用 `p` / `P` / `Tab` 环切）。根级叶子没有更小的组 ⇒ 退化成几何。
     pub focus_scope: FocusScope,
+    /// 聚焦提示方式（`[editor] focus-indicator`）。
+    ///
+    /// * `frame`（默认）= 所有叶子固定预留 1 格边框槽，只有聚焦叶子画边框（失焦槽留空）；
+    ///   叶子几何不随焦点变化，终端不会因焦点切换收到 SIGWINCH；
+    /// * `statusline` = 不画叶子边框、叶子占满区域；在状态栏显示聚焦面板标签。
+    pub focus_indicator: FocusIndicator,
     /// 折叠候选来源（`indent` 默认 / `manual` / `tree-sitter`(P1) / `lsp`(P2)）
     pub fold_method: FoldMethod,
     /// 光标/搜索闯进折叠区：`open`（默认，自动展开）或 `skip`（钳到折叠头）
@@ -1001,6 +1007,17 @@ pub enum FoldJump {
     Skip,
 }
 
+/// 聚焦提示方式（`[editor] focus-indicator`）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FocusIndicator {
+    /// 固定预留 1 格边框槽：所有叶子始终内缩，只有聚焦叶子画边框（终端尺寸稳定）
+    #[default]
+    Frame,
+    /// 不画边框：叶子始终占满区域，状态栏显示聚焦面板标签
+    Statusline,
+}
+
 impl std::str::FromStr for FocusScope {
     type Err = anyhow::Error;
 
@@ -1354,6 +1371,7 @@ impl Config {
             auto_info: true,
             js_layout_change_batch: false,
             focus_scope: FocusScope::default(),
+            focus_indicator: FocusIndicator::default(),
             fold_method: FoldMethod::default(),
             fold_jump: FoldJump::default(),
             fold_min_lines: 2,
@@ -3527,6 +3545,18 @@ mod tests {
         assert_eq!(cfg.focus_scope, FocusScope::Geometry);
         // 拼错直接报错（deny_unknown_fields + 枚举白名单）
         assert!(toml::from_str::<Config>("focus-scope = \"nope\"").is_err());
+    }
+
+    /// `[editor] focus-indicator = "..."` 解析成枚举（kebab-case + 两种值）。
+    #[test]
+    fn focus_indicator_deserializes_from_kebab_case_toml() {
+        let cfg: Config = toml::from_str("focus-indicator = \"frame\"").unwrap();
+        assert_eq!(cfg.focus_indicator, FocusIndicator::Frame);
+        let cfg: Config = toml::from_str("focus-indicator = \"statusline\"").unwrap();
+        assert_eq!(cfg.focus_indicator, FocusIndicator::Statusline);
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.focus_indicator, FocusIndicator::Frame);
+        assert!(toml::from_str::<Config>("focus-indicator = \"nope\"").is_err());
     }
 
     #[test]

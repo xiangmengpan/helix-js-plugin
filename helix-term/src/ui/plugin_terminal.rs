@@ -976,6 +976,11 @@ impl PluginTerminal {
         self.engine_state(|state| state.grid.title())
     }
 
+    /// 当前终端网格尺寸（行, 列）；用于验证焦点切换不触发 resize。
+    pub fn grid_size(&self) -> (u16, u16) {
+        self.engine_state(|state| (state.grid.rows(), state.grid.cols()))
+    }
+
     /// 运行状态文本：`running` 或 `exited N`。
     pub fn status_text(&self) -> String {
         match self.exit_code {

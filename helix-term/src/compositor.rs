@@ -54,6 +54,7 @@ pub enum SplitKind {
 use crate::job::Jobs;
 use crate::ui::picker;
 use crate::ui::plugin_panel::PanelSide;
+use helix_view::editor::FocusIndicator;
 use helix_view::Editor;
 
 use helix_view::document::Mode;
@@ -1068,6 +1069,19 @@ impl Compositor {
             // 当前插件层键位"的消费方需要**名字**（徽标里是大写，不能反推）
             helix_js::cache_active_scope(host.state(), plugin_scope.as_deref().unwrap_or(""));
         }
+        let focus_label = (cx.editor.config().focus_indicator == FocusIndicator::Statusline
+            && self.main_tree.leaf_ids().len() > 1)
+            .then(|| match active_leaf_path.as_deref() {
+                Some(path) => format!(
+                    "{} {}",
+                    active_leaf_type,
+                    std::path::Path::new(path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or(path)
+                ),
+                None => active_leaf_type.to_string(),
+            });
         let mut context = crate::ui::statusline::RenderContext::new(
             cx.editor,
             doc,
@@ -1085,6 +1099,7 @@ impl Compositor {
             active_leaf_path,
             cx.js.as_deref_mut(),
         );
+        context.focus_label = focus_label;
         crate::ui::statusline::render(&mut context, statusline_area, surface);
         // keymap 前缀提示(Info):全屏坐标渲染,不随叶子区域漂移;位置由 Info.position 决定
         if cx.editor.config().auto_info {

@@ -28,6 +28,8 @@ pub struct RenderContext<'a> {
     pub active_leaf_type: &'static str,
     /// 活动窗口路径(编辑器/buffer 叶子时为当前文件路径)
     pub active_leaf_path: Option<String>,
+    /// `[editor] focus-indicator = "statusline"` 且多叶子时的聚焦面板标签
+    pub focus_label: Option<String>,
     pub parts: RenderBuffer<'a>,
     /// D-2/D-3:宿主(状态栏是**每帧**钩子,是重入面最大的一条路径)。
     /// 没有宿主(`None`)时退回 legacy 隐式解析 —— 语义相同,区别只在排他性可否证明。
@@ -66,6 +68,7 @@ impl<'a> RenderContext<'a> {
             input_badges,
             active_leaf_type,
             active_leaf_path,
+            focus_label: None,
             parts: RenderBuffer::default(),
             // 捕获点:构造时从同一宿主取一份 `Rc<HostState>`(见字段注释)
             state: js.as_deref().map(|h| std::rc::Rc::clone(h.state_rc())),
@@ -287,6 +290,13 @@ pub fn render(context: &mut RenderContext, viewport: Rect, surface: &mut Surface
             }
         }
 
+        if let Some(label) = context.focus_label.clone() {
+            let style = context.editor.theme.get("ui.statusline.active");
+            let mut merged = Spans::from(Span::styled(format!("[focus {label}] "), style));
+            merged.0.append(&mut spans[0].0);
+            spans[0] = merged;
+        }
+
         let w = viewport.width;
         let lw = spans[0].width() as u16;
         let cw = spans[1].width() as u16;
@@ -356,6 +366,15 @@ pub fn render(context: &mut RenderContext, viewport: Rect, surface: &mut Surface
         // （实测：窗口模式指示的 "PANE" 就看不见）。这里用基础样式保证可读。
         let indicator = Span::from(format!("[{}] ", context.input_badges));
         append(&mut context.parts.left, indicator, base_style);
+    }
+
+    if let Some(label) = context.focus_label.clone() {
+        let style = context.editor.theme.get("ui.statusline.active");
+        append(
+            &mut context.parts.left,
+            Span::styled(format!("[focus {label}] "), style),
+            base_style,
+        );
     }
 
     if context.window_mode {

@@ -5,6 +5,7 @@
 use crate::compositor::{Component, Context, Event, EventResult};
 use crate::ui::content::{ContentEntry, ContentId, ContentRegistry, ContentRegistryExt};
 use crate::ui::displayable::ContentKind;
+use helix_view::editor::FocusIndicator;
 use helix_view::graphics::Rect;
 
 pub use helix_view::layout::{HiddenSlot, LayoutNode, NodeKind, SplitDir, GROUP_ID_BASE};
@@ -2457,19 +2458,15 @@ impl LayoutTree {
             }
             _ => rect,
         };
-        let focused = focus == Some(id) && rect.width >= 4 && rect.height >= 4;
-        let content_rect = if focused {
-            Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2)
-        } else {
-            rect
-        };
+        let (content_rect, framed) = leaf_frame_rect(rect, cx.editor.config().focus_indicator);
         if self.component(id).is_some() {
             self.leaf_content_rects.insert(id, content_rect);
         }
         if let Some(comp) = self.component_mut(id) {
             comp.render(content_rect, surface, cx);
-            if focused {
-                draw_focus_border(rect, surface, &cx.editor.theme);
+            if framed && focus == Some(id) {
+                let style = cx.editor.theme.get("ui.popup");
+                draw_focus_border(rect, surface, style);
             }
         }
     }
@@ -2725,13 +2722,24 @@ fn extreme_leaf(node: &LayoutNode, prefer_first: bool) -> u64 {
     }
 }
 
-/// 活动叶子高亮边框（ui.popup 色，与浮窗边框同风格）：┌ ┐ └ ┘ ─ │
+/// 叶子边框槽几何：只由叶子 rect 与配置决定，与焦点无关。
+/// 返回 (内容矩形, 是否保留/绘制边框槽)。
+fn leaf_frame_rect(rect: Rect, indicator: FocusIndicator) -> (Rect, bool) {
+    match indicator {
+        FocusIndicator::Frame if rect.width >= 4 && rect.height >= 4 => (
+            Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2),
+            true,
+        ),
+        _ => (rect, false),
+    }
+}
+
+/// 叶子边框：┌ ┐ └ ┘ ─ │；只在聚焦叶子绘制。
 fn draw_focus_border(
     rect: Rect,
     surface: &mut tui::buffer::Buffer,
-    theme: &helix_view::theme::Theme,
+    style: helix_view::theme::Style,
 ) {
-    let style = theme.get("ui.popup");
     let (x, y, w, h) = (rect.x, rect.y, rect.width, rect.height);
     let bottom = y + h - 1;
     let right = x + w - 1;
@@ -4924,6 +4932,24 @@ mod rail_tests {
             }
             _ => panic!(),
         }
+    }
+
+    #[test]
+    fn leaf_frame_geometry_is_focus_independent_and_configurable() {
+        let rect = Rect::new(10, 4, 20, 10);
+        let (frame, drawn) = leaf_frame_rect(rect, FocusIndicator::Frame);
+        assert!(drawn);
+        assert_eq!(frame, Rect::new(11, 5, 18, 8));
+
+        let (full, drawn) = leaf_frame_rect(rect, FocusIndicator::Statusline);
+        assert!(!drawn);
+        assert_eq!(full, rect);
+
+        let small = Rect::new(0, 0, 3, 3);
+        assert_eq!(
+            leaf_frame_rect(small, FocusIndicator::Frame),
+            (small, false)
+        );
     }
 }
 
