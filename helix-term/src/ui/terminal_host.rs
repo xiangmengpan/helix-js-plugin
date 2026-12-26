@@ -3,12 +3,12 @@
 
 use crate::compositor::{Component, Context, Event, EventResult};
 use crate::ui::displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable};
-use crate::ui::plugin_terminal::PluginTerminal;
+use crate::ui::native_terminal::NativeTerminal;
 use helix_view::graphics::Rect;
 use tui::buffer::Buffer as Surface;
 
 pub struct TerminalHost {
-    terminals: Vec<PluginTerminal>,
+    terminals: Vec<NativeTerminal>,
     /// 当前显示的终端 view_id。
     active: Option<u64>,
 }
@@ -28,7 +28,7 @@ impl TerminalHost {
     }
 
     /// 挂入终端并设为当前显示；同 view_id 重挂会替换旧组件（Drop 回收旧 pty）。
-    pub(crate) fn attach_terminal(&mut self, terminal: PluginTerminal) {
+    pub(crate) fn attach_terminal(&mut self, terminal: NativeTerminal) {
         let view_id = terminal.view_id();
         if let Some(slot) = self
             .terminals
@@ -45,18 +45,18 @@ impl TerminalHost {
         }
     }
 
-    pub(crate) fn terminal_mut(&mut self, view_id: u64) -> Option<&mut PluginTerminal> {
+    pub(crate) fn terminal_mut(&mut self, view_id: u64) -> Option<&mut NativeTerminal> {
         self.terminals
             .iter_mut()
             .find(|terminal| terminal.view_id() == view_id)
     }
 
-    pub(crate) fn active_terminal_mut(&mut self) -> Option<&mut PluginTerminal> {
+    pub(crate) fn active_terminal_mut(&mut self) -> Option<&mut NativeTerminal> {
         let active = self.active?;
         self.terminal_mut(active)
     }
 
-    pub(crate) fn active_terminal(&self) -> Option<&PluginTerminal> {
+    pub(crate) fn active_terminal(&self) -> Option<&NativeTerminal> {
         let active = self.active?;
         self.terminals
             .iter()
@@ -67,7 +67,7 @@ impl TerminalHost {
         self.active
     }
 
-    pub fn terminals(&self) -> &[PluginTerminal] {
+    pub fn terminals(&self) -> &[NativeTerminal] {
         &self.terminals
     }
 
@@ -98,7 +98,7 @@ impl TerminalHost {
 
     /// 摘掉一个子终端；调用方负责 drop（会 kill pty）。若摘掉的是活动终端，
     /// 优先选同位置邻居，否则回退最后一个。
-    pub(crate) fn detach_terminal(&mut self, view_id: u64) -> Option<PluginTerminal> {
+    pub(crate) fn detach_terminal(&mut self, view_id: u64) -> Option<NativeTerminal> {
         let pos = self
             .terminals
             .iter()
@@ -294,8 +294,8 @@ mod tests {
     #[test]
     fn attach_show_switch_and_detach_keeps_neighbor_active() {
         let mut host = TerminalHost::new();
-        host.attach_terminal(PluginTerminal::new(11, 100, 10));
-        host.attach_terminal(PluginTerminal::new(12, 101, 10));
+        host.attach_terminal(NativeTerminal::new(11, 100, 10));
+        host.attach_terminal(NativeTerminal::new(12, 101, 10));
 
         assert_eq!(host.terminals().len(), 2);
         assert_eq!(host.active_view_id(), Some(12));
@@ -324,9 +324,9 @@ mod tests {
 
     #[test]
     fn displayable_title_reflects_active_terminal() {
-        let mut first = PluginTerminal::new(21, 200, 10);
+        let mut first = NativeTerminal::new(21, 200, 10);
         first.feed("\x1b]0;FIRST-TITLE\x1b\\");
-        let mut second = PluginTerminal::new(22, 201, 10);
+        let mut second = NativeTerminal::new(22, 201, 10);
         second.feed("\x1b]0;SECOND-TITLE\x1b\\");
 
         let mut host = TerminalHost::new();

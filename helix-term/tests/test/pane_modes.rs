@@ -955,7 +955,7 @@ async fn zoom_a_group_fills_the_area() -> anyhow::Result<()> {
 /// 插件没装时不许静默失败 —— 状态栏要给出去哪儿开。
 #[tokio::test(flavor = "multi_thread")]
 async fn pane_mode_cap_t_opens_full_width_terminal_via_plugin() -> anyhow::Result<()> {
-    use helix_term::ui::PluginTerminal;
+    use helix_term::ui::NativeTerminal;
     let dir = tempfile::tempdir()?;
     // 桩插件：注册 hterm-root（声明 process 能力，fail-closed 之后必须声明）
     let plugin = dir.path().join("term_stub.js");
@@ -982,7 +982,7 @@ async fn pane_mode_cap_t_opens_full_width_terminal_via_plugin() -> anyhow::Resul
     let tid = app
         .compositor
         .layout_tree()
-        .find_leaf_id::<PluginTerminal>(|_| true)
+        .find_leaf_id::<NativeTerminal>(|_| true)
         .expect("终端叶子已打开");
     let trect = app
         .compositor
@@ -1001,7 +1001,7 @@ async fn pane_mode_cap_t_opens_full_width_terminal_via_plugin() -> anyhow::Resul
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn pane_mode_cap_t_without_plugin_opens_core_terminal() -> anyhow::Result<()> {
-    use helix_term::ui::PluginTerminal;
+    use helix_term::ui::NativeTerminal;
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("a.txt");
     std::fs::write(&file, "hi\n")?;
@@ -1013,7 +1013,7 @@ async fn pane_mode_cap_t_without_plugin_opens_core_terminal() -> anyhow::Result<
         if app
             .compositor
             .layout_tree()
-            .find_leaf_id::<PluginTerminal>(|_| true)
+            .find_leaf_id::<NativeTerminal>(|_| true)
             .is_some()
         {
             break;
@@ -1027,7 +1027,7 @@ async fn pane_mode_cap_t_without_plugin_opens_core_terminal() -> anyhow::Result<
     let tid = app
         .compositor
         .layout_tree()
-        .find_leaf_id::<PluginTerminal>(|_| true)
+        .find_leaf_id::<NativeTerminal>(|_| true)
         .expect("核心 C-p T 应打开终端");
     let trect = app
         .compositor

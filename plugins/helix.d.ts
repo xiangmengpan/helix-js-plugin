@@ -1829,7 +1829,7 @@ interface Helix {
     /** 统一 pane 清单(含浮窗;字段取自 Rust 侧推来的快照) */
     list(): {
       id: number;
-      kind: string; // 类型名末段:"EditorView" / "PluginTerminal" / "PluginPanel" / …
+      kind: string; // 类型名末段:"EditorView" / "NativeTerminal" / "PluginPanel" / …
       place: "tiled" | "float" | "minimized";
       focused: boolean;
       fixed: boolean;

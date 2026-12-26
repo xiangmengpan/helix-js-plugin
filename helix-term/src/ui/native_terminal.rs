@@ -1,7 +1,7 @@
 //! 原生终端视图:PTY 输出交给 alacritty_terminal 引擎解析,渲染到 tui surface。
 //!
 //! `TerminalGrid` 是引擎(alacritty_terminal,与 zellij 的屏幕仿真同源)的薄封装,
-//! `TerminalCell` 退化为取屏时的渲染视图;`PluginTerminal` 是布局叶子组件:
+//! `TerminalCell` 退化为取屏时的渲染视图;`NativeTerminal` 是布局叶子组件:
 //! 跟随 Helix 的 Normal/Insert 模式（Insert 直通 pty、Normal 经 Helix keymap 只读导航/复制）、
 //! 尺寸变化实时 TIOCSWINSZ；销毁叶子时 Drop 杀 pty。
 //!
@@ -72,7 +72,7 @@ const SCROLLBACK_MAX: usize = 1000;
 /// 由宿主写进 pty(忽略它,那些"先问终端再决定"的 TUI 会卡)。OSC 52 写剪贴板
 /// 经 `ClipboardStore` 排队,由宿主接系统剪贴板。
 /// `EventListener::send_event` 取 `&self`,故用 `Arc<Mutex<..>>` 做内部可变性
-/// (该 trait 本身无 `Send + Sync` 约束,但 `PluginTerminal` 要经 `job::dispatch_blocking`
+/// (该 trait 本身无 `Send + Sync` 约束,但 `NativeTerminal` 要经 `job::dispatch_blocking`
 /// 的 `Send` 闭包构造,所以不能用 `Rc<RefCell<..>>`)。
 #[derive(Clone, Default)]
 struct TermSink {
@@ -162,7 +162,7 @@ impl TermSelection {
 
 /// 终端网格(引擎支撑)。
 ///
-/// 公开方法与旧手写实现同形,调用方(PluginTerminal / 单测)基本不用改;
+/// 公开方法与旧手写实现同形,调用方(NativeTerminal / 单测)基本不用改;
 /// 差别:`cell()` 返回拥有值而不是引用(引擎的 `Cell` 是另一种类型)。
 pub struct TerminalGrid {
     term: Term<TermSink>,
@@ -685,7 +685,7 @@ impl TerminalSizeCache {
 /// 会话级终端引擎状态：挂在 `Editor` 扩展槽里；按实例 engine id 保存网格、模式、
 /// 输入模式、尺寸与本地选区。组件只持 cache id 与共享句柄（无 Context 的
 /// feed/render/scroll/mouse/key/Drop 路径也经共享句柄访问）。条目随实例分配并在
-/// `PluginTerminal` Drop 时移除，只保留存活终端的引擎状态。
+/// `NativeTerminal` Drop 时移除，只保留存活终端的引擎状态。
 #[derive(Clone, Default)]
 pub(crate) struct TerminalEngineCache {
     inner: Rc<RefCell<TerminalEngineCacheInner>>,
@@ -833,7 +833,7 @@ impl TerminalEngineCache {
     }
 }
 
-pub struct PluginTerminal {
+pub struct NativeTerminal {
     /// find_id 路由用的静态 id（每实例 Box::leak，组件生命周期同层）
     id: &'static str,
     view_id: u64,
@@ -858,7 +858,7 @@ pub struct PluginTerminal {
     host_state: Option<std::rc::Rc<helix_js::host::HostState>>,
 }
 
-impl PluginTerminal {
+impl NativeTerminal {
     pub fn new(view_id: u64, pty_id: u64, size: u16) -> Self {
         let id: &'static str = Box::leak(format!("plugin-terminal-{view_id}").into_boxed_str());
         let cols = size.max(1);
@@ -1535,7 +1535,7 @@ fn execute_terminal_mapped(
     });
 }
 
-/// Normal 模式按键：用 `PluginTerminal::pending_keys` 解析活动键表；未识别命令消费不落入隐藏文档。
+/// Normal 模式按键：用 `NativeTerminal::pending_keys` 解析活动键表；未识别命令消费不落入隐藏文档。
 fn handle_terminal_normal_key(
     compositor: &mut Compositor,
     cx: &mut Context,
@@ -1568,7 +1568,7 @@ fn handle_terminal_normal_key(
     }
 }
 
-impl Drop for PluginTerminal {
+impl Drop for NativeTerminal {
     fn drop(&mut self) {
         // 关闭面板（Esc/层移除）→ 杀 pty；未知 id（已退出）静默
         //
@@ -1582,7 +1582,7 @@ impl Drop for PluginTerminal {
     }
 }
 
-impl Displayable for PluginTerminal {
+impl Displayable for NativeTerminal {
     fn kind(&self) -> ContentKind {
         ContentKind::Terminal
     }
@@ -1604,7 +1604,7 @@ impl Displayable for PluginTerminal {
     }
 }
 
-impl Component for PluginTerminal {
+impl Component for NativeTerminal {
     fn as_displayable(&self) -> Option<&dyn Displayable> {
         Some(self)
     }
@@ -2198,7 +2198,7 @@ mod tests {
         ) -> EventResult;
     }
 
-    impl MouseReportTestExt for PluginTerminal {
+    impl MouseReportTestExt for NativeTerminal {
         fn mouse_report_t(&self, mouse: &helix_view::input::MouseEvent) -> Option<String> {
             self.mouse_report(mouse, test_area())
         }
@@ -2212,8 +2212,8 @@ mod tests {
         }
     }
 
-    fn mouse_term(seq: &str) -> PluginTerminal {
-        let mut t = PluginTerminal::new(0, 0, 80);
+    fn mouse_term(seq: &str) -> NativeTerminal {
+        let mut t = NativeTerminal::new(0, 0, 80);
         t.feed(seq);
         t
     }
@@ -2401,7 +2401,7 @@ mod tests {
         assert_eq!(surface.get(5, 2).unwrap().symbol.as_str(), " ");
     }
 
-    fn bind_engine_cache(terminal: &mut PluginTerminal, cache: &TerminalEngineCache) {
+    fn bind_engine_cache(terminal: &mut NativeTerminal, cache: &TerminalEngineCache) {
         let state = terminal
             .engine_cache
             .take(terminal.engine_id)
@@ -2422,8 +2422,8 @@ mod tests {
     #[test]
     fn terminal_engine_cache_isolates_live_instances_and_cleans_up_on_drop() {
         let cache = TerminalEngineCache::default();
-        let mut first = PluginTerminal::new(1, 101, 80);
-        let mut second = PluginTerminal::new(2, 102, 80);
+        let mut first = NativeTerminal::new(1, 101, 80);
+        let mut second = NativeTerminal::new(2, 102, 80);
         bind_engine_cache(&mut first, &cache);
         bind_engine_cache(&mut second, &cache);
 

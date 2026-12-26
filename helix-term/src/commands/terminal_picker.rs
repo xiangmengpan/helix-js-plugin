@@ -7,10 +7,10 @@ use tui::widgets::Cell;
 use crate::compositor::{self, Compositor};
 use crate::job;
 use crate::ui::displayable::Displayable;
+use crate::ui::native_terminal::NativeTerminal;
 use crate::ui::overlay::overlaid;
 use crate::ui::picker::{Column, Picker};
 use crate::ui::plugin_panel::PluginPanel;
-use crate::ui::plugin_terminal::PluginTerminal;
 use crate::ui::terminal_host::TerminalHost;
 use crate::ui::PromptEvent;
 
@@ -24,7 +24,7 @@ struct TerminalEntry {
     active: bool,
 }
 
-fn terminal_entry(terminal: &PluginTerminal, active: bool, place: &'static str) -> TerminalEntry {
+fn terminal_entry(terminal: &NativeTerminal, active: bool, place: &'static str) -> TerminalEntry {
     let title = {
         let osc = terminal.title_text();
         let trimmed = osc.trim();
@@ -63,7 +63,7 @@ fn collect_entries(compositor: &mut Compositor) -> Vec<TerminalEntry> {
         let Some(component) = tree.component(leaf_id) else {
             continue;
         };
-        if let Some(terminal) = component.as_any().downcast_ref::<PluginTerminal>() {
+        if let Some(terminal) = component.as_any().downcast_ref::<NativeTerminal>() {
             entries.push(terminal_entry(terminal, leaf_id == active_leaf, "pane"));
         } else if let Some(host) = component.as_any().downcast_ref::<TerminalHost>() {
             for terminal in host.terminals() {

@@ -160,7 +160,7 @@ pub(crate) fn apply_ui_op(
                         }
                     }
                     Box::new(
-                        crate::ui::plugin_terminal::PluginTerminal::new(id, id, size)
+                        crate::ui::native_terminal::NativeTerminal::new(id, id, size)
                             .with_owner(owner)
                             .with_host_state(host_state.clone())
                             .with_session_cache(editor),

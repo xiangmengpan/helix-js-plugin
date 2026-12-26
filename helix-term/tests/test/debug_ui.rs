@@ -1236,7 +1236,7 @@ async fn run_in_terminal_uses_builtin_terminal_and_replies_pid() -> anyhow::Resu
         request,
     );
 
-    let terminal_type = std::any::type_name::<helix_term::ui::PluginTerminal>();
+    let terminal_type = std::any::type_name::<helix_term::ui::NativeTerminal>();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut reply = None;
     loop {
@@ -1381,19 +1381,19 @@ fn host_state(app: &Application) -> std::rc::Rc<helix_js::host::HostState> {
 /// 当前 DAP 复用键终端：（leaf id, view_id, pty_id）。
 #[cfg(unix)]
 fn dap_terminal_info(app: &mut Application) -> Option<(u64, u64, u64)> {
-    use helix_term::ui::PluginTerminal;
+    use helix_term::ui::NativeTerminal;
     let tree = app.compositor.layout_tree();
     let leaf = tree.find_terminal_leaf_by_reuse_key("dap")?;
     let terminal = tree
         .component(leaf)?
         .as_any()
-        .downcast_ref::<PluginTerminal>()?;
+        .downcast_ref::<NativeTerminal>()?;
     Some((leaf, terminal.view_id(), terminal.pty_id()))
 }
 
 #[cfg(unix)]
 fn terminal_component_count(app: &mut Application) -> usize {
-    let terminal_type = std::any::type_name::<helix_term::ui::PluginTerminal>();
+    let terminal_type = std::any::type_name::<helix_term::ui::NativeTerminal>();
     app.compositor.layout_tree().count_type(terminal_type)
 }
 
@@ -1479,7 +1479,7 @@ async fn wait_until(
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn run_in_terminal_reuses_same_leaf_and_kills_old_pty() -> anyhow::Result<()> {
-    use helix_term::ui::PluginTerminal;
+    use helix_term::ui::NativeTerminal;
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("main.c");
     std::fs::write(&file, "int main(){}\n")?;
@@ -1553,7 +1553,7 @@ async fn run_in_terminal_reuses_same_leaf_and_kills_old_pty() -> anyhow::Result<
         app.compositor
             .layout_tree()
             .component(leaf2)
-            .and_then(|c| c.as_any().downcast_ref::<PluginTerminal>())
+            .and_then(|c| c.as_any().downcast_ref::<NativeTerminal>())
             .and_then(|t| t.reuse_key().map(str::to_string))
             .as_deref(),
         Some("dap")
@@ -1681,7 +1681,7 @@ async fn closed_terminal_leaf_is_recreated_on_next_run_in_terminal() -> anyhow::
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn detach_clears_reuse_key_and_keeps_terminal_running() -> anyhow::Result<()> {
-    use helix_term::ui::PluginTerminal;
+    use helix_term::ui::NativeTerminal;
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("main.c");
     std::fs::write(&file, "int main(){}\n")?;
@@ -1715,7 +1715,7 @@ async fn detach_clears_reuse_key_and_keeps_terminal_running() -> anyhow::Result<
         .compositor
         .layout_tree()
         .component(leaf1)
-        .and_then(|c| c.as_any().downcast_ref::<PluginTerminal>())
+        .and_then(|c| c.as_any().downcast_ref::<NativeTerminal>())
         .and_then(|t| t.reuse_key().map(str::to_string));
     assert_eq!(reuse_key, None, "detach 应清除 DAP reuse_key");
     assert!(

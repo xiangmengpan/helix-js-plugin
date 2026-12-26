@@ -798,7 +798,7 @@ pub(crate) fn js_open_terminal(
 
 /// Spawn the host-side Pty for a terminal opened by an isolated protocol worker.
 /// The worker sent `OpenTerminalReq` with a preallocated `pty_id`; the host
-/// registers that same id so `PluginTerminal` input/resize/kill all line up.
+/// registers that same id so `NativeTerminal` input/resize/kill all line up.
 pub fn ensure_terminal_pty_in(
     st: &HostState,
     view_id: u64,

@@ -153,7 +153,7 @@ async fn terminal_pane_x_hides_and_menu_restores() -> anyhow::Result<()> {
     }
     assert!(app.compositor.floating().is_some(), ":term 应打开浮窗");
 
-    let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();
+    let term_type = std::any::type_name::<helix_term::ui::native_terminal::NativeTerminal>();
     // 离开终端输入态，进入 Pane 模式，小写 x 隐藏持久内容（不是销毁）。
     for key_event in parse_macro("<esc><C-p>x")? {
         tx.send(Ok(Event::Key(KeyEvent::from(key_event))))?;

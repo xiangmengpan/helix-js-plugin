@@ -24,7 +24,7 @@ impl Component for ContentPlaceholder {
 ///
 /// `:debug-layout full` 在尚无 `runInTerminal` 终端时先占住底部唯一槽位；
 /// 下一次 `runInTerminal` 通过 `reuse_key = "dap"` 在同一个 leaf 内替换成
-/// `PluginTerminal`，保留 leaf id/比例/焦点。detach 清掉 key 后不再被视为 DAP 槽位。
+/// `NativeTerminal`，保留 leaf id/比例/焦点。detach 清掉 key 后不再被视为 DAP 槽位。
 pub(crate) struct DebugTerminalSlot {
     reuse_key: Option<String>,
     title: String,

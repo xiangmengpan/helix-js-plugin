@@ -77,7 +77,7 @@ pub(crate) fn handle_open_terminal(
                 .as_deref()
                 .map(|h| h.state_rc().clone())
                 .or_else(|| crate::session_host::get(editor));
-            let terminal = PluginTerminal::new(view_id, pty_id, size)
+            let terminal = NativeTerminal::new(view_id, pty_id, size)
                 .with_owner(owner)
                 .with_cmd(cmd)
                 .with_cwd(cwd)
@@ -113,7 +113,7 @@ pub(crate) fn handle_open_terminal(
                 .layout_tree()
                 .find_terminal_leaf_by_reuse_key(key)
         });
-        let terminal = PluginTerminal::new(view_id, pty_id, size)
+        let terminal = NativeTerminal::new(view_id, pty_id, size)
             .with_owner(owner)
             .with_cmd(cmd)
             .with_cwd(cwd)
@@ -156,7 +156,7 @@ pub(crate) fn handle_open_terminal(
                 let tree = compositor.layout_tree();
                 let mut normal = tree.leaf_ids().into_iter().filter(|leaf_id| {
                     tree.component(*leaf_id)
-                        .and_then(|component| component.as_any().downcast_ref::<PluginTerminal>())
+                        .and_then(|component| component.as_any().downcast_ref::<NativeTerminal>())
                         .is_some_and(|terminal| terminal.reuse_key().is_none())
                 });
                 match (normal.next(), normal.next()) {
@@ -171,8 +171,8 @@ pub(crate) fn handle_open_terminal(
                 if let Some(old_component) = old_component {
                     let old_terminal = old_component
                         .as_boxed_any()
-                        .downcast::<PluginTerminal>()
-                        .expect("selected normal terminal leaf must be PluginTerminal");
+                        .downcast::<NativeTerminal>()
+                        .expect("selected normal terminal leaf must be NativeTerminal");
                     let mut host = TerminalHost::new();
                     host.attach_terminal(*old_terminal);
                     host.attach_terminal(terminal.take().expect("terminal available"));

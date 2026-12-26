@@ -7,7 +7,7 @@ use crate::job::Job;
 
 use super::*;
 
-use crate::ui::plugin_terminal::PluginTerminal;
+use crate::ui::native_terminal::NativeTerminal;
 use helix_core::command_line::{Args, Flag, Signature, Token, TokenKind};
 
 /// 从指定宿主取走 UI 请求队列（无宿主 ⇒ 空队列）。
@@ -4862,7 +4862,7 @@ pub(crate) fn default_terminal_shell() -> String {
 /// terminal 只读命令的公共执行器：在 job 边界访问 compositor 的活动终端。
 fn terminal_readonly_op(
     event: PromptEvent,
-    op: impl FnOnce(&mut PluginTerminal) + Send + 'static,
+    op: impl FnOnce(&mut NativeTerminal) + Send + 'static,
 ) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());

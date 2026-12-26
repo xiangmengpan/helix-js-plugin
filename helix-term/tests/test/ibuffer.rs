@@ -57,7 +57,7 @@ async fn ibuffer_kills_hidden_terminal() -> anyhow::Result<()> {
     }
     assert!(app.compositor.floating().is_some(), ":term 应打开浮窗");
 
-    let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();
+    let term_type = std::any::type_name::<helix_term::ui::native_terminal::NativeTerminal>();
     pump(&mut app, "<esc><C-p>x").await?;
     assert!(app.compositor.floating().is_none(), "x 应隐藏终端");
     assert!(

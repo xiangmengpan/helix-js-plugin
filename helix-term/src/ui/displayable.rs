@@ -92,15 +92,15 @@ mod tests {
     use crate::keymap::Keymaps;
     use crate::ui::buffer_leaf::BufferLeaf;
     use crate::ui::editor::EditorView;
+    use crate::ui::native_terminal::NativeTerminal;
     use crate::ui::plugin_panel::{PanelSide, PluginPanel};
-    use crate::ui::plugin_terminal::PluginTerminal;
     use helix_view::ViewId;
 
     #[test]
     fn core_components_expose_stable_content_kinds() {
         let editor = EditorView::new(Keymaps::new(Default::default()));
         let buffer = BufferLeaf::new(ViewId::from_u64(1));
-        let terminal = PluginTerminal::new(1, 1, 80);
+        let terminal = NativeTerminal::new(1, 1, 80);
         let panel = PluginPanel::new(1, PanelSide::Left, false);
 
         assert_eq!(content_meta_of(&editor).kind, ContentKind::Editor);

@@ -276,7 +276,7 @@ fn open_terminal_after_kill_repro() {
         UiRequest::OpenTerminal(OpenTerminalReq { pty_id, .. }) => *pty_id,
         other => panic!("expected OpenTerminal, got {other:?}"),
     };
-    // 模拟关闭：Esc/q → remove_type → PluginTerminal::drop → term_kill(pty_id)
+    // 模拟关闭：Esc/q → remove_type → NativeTerminal::drop → term_kill(pty_id)
     term_kill(pty_id).unwrap();
     // 消费 Exit 事件（worker 退出回调），与事件循环 drain 一致
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);

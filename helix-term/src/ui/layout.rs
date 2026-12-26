@@ -557,9 +557,9 @@ impl LayoutTree {
     /// 按复用键查找布局叶子中的终端（嵌入面板的终端不参与槽位复用）。
     /// 也识别 DAP `terminal` 固定槽位的占位叶子。
     pub fn find_terminal_leaf_by_reuse_key(&self, reuse_key: &str) -> Option<u64> {
+        use crate::ui::native_terminal::NativeTerminal;
         use crate::ui::placeholder::DebugTerminalSlot;
-        use crate::ui::plugin_terminal::PluginTerminal;
-        self.find_leaf_id::<PluginTerminal>(|terminal| terminal.reuse_key() == Some(reuse_key))
+        self.find_leaf_id::<NativeTerminal>(|terminal| terminal.reuse_key() == Some(reuse_key))
             .or_else(|| {
                 self.find_leaf_id::<DebugTerminalSlot>(|slot| slot.reuse_key() == Some(reuse_key))
             })
@@ -584,7 +584,7 @@ impl LayoutTree {
     }
 
     /// 取出并返回叶子组件，不 Drop 它；叶子 id/位置/焦点保留，pane 暂时无内容。
-    /// 用于把普通终端叶子迁入 `TerminalHost` 时保留原 `PluginTerminal` 与 pty。
+    /// 用于把普通终端叶子迁入 `TerminalHost` 时保留原 `NativeTerminal` 与 pty。
     pub fn take_leaf_component(&mut self, id: u64) -> Option<Box<dyn Component>> {
         if self.node_kind(id) != Some(NodeKind::Leaf) {
             return None;
@@ -619,15 +619,15 @@ impl LayoutTree {
 
     /// 标记 pty_id 对应的终端退出状态（布局叶子、同 pane host 子终端或面板嵌入终端）。
     pub fn mark_terminal_exited(&mut self, pty_id: u64, code: i32) {
+        use crate::ui::native_terminal::NativeTerminal;
         use crate::ui::plugin_panel::PluginPanel;
-        use crate::ui::plugin_terminal::PluginTerminal;
         use crate::ui::terminal_host::TerminalHost;
         let content_ids: Vec<ContentId> = self.pane_content.values().copied().collect();
         for content_id in content_ids {
             let Some(component) = self.contents.component_mut(content_id) else {
                 continue;
             };
-            if let Some(terminal) = component.as_any_mut().downcast_mut::<PluginTerminal>() {
+            if let Some(terminal) = component.as_any_mut().downcast_mut::<NativeTerminal>() {
                 if terminal.pty_id() == pty_id {
                     terminal.set_exit_code(code);
                 }
@@ -823,7 +823,7 @@ impl LayoutTree {
         self.hidden_slots.remove(&id)
     }
 
-    /// 某叶子的组件类型名(取末段,如 `PluginTerminal`/`PluginPanel`/`EditorView`)。
+    /// 某叶子的组件类型名(取末段,如 `NativeTerminal`/`PluginPanel`/`EditorView`)。
     /// 给 `helix.pane.list()` 的 `kind` 字段用 —— 插件拿到 id 得能区分是哪类 pane。
     pub fn component_kind_of(&self, id: u64) -> Option<&'static str> {
         self.component(id).map(|c| {
@@ -1947,7 +1947,7 @@ impl LayoutTree {
             }
             if let Some(p) = comp
                 .as_any_mut()
-                .downcast_mut::<crate::ui::plugin_terminal::PluginTerminal>()
+                .downcast_mut::<crate::ui::native_terminal::NativeTerminal>()
             {
                 p.reset_render_state();
             }
@@ -3141,12 +3141,12 @@ fn short_type_name(name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::plugin_terminal::PluginTerminal;
+    use crate::ui::native_terminal::NativeTerminal;
 
     #[test]
     fn content_shadow_tracks_split_swap_and_remove() {
         let mut tree = LayoutTree::default();
-        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        tree.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         let editor_content = tree.content_id_of(0).expect("editor content");
         assert_eq!(tree.content_kind_of(0), Some(ContentKind::Terminal));
 
@@ -3155,7 +3155,7 @@ mod tests {
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         let term_content = tree.content_id_of(term).expect("split content");
@@ -3177,13 +3177,13 @@ mod tests {
     #[test]
     fn content_shadow_survives_float_and_minimize() {
         let mut tree = LayoutTree::default();
-        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        tree.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         let term = tree
             .split_side(
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         let content = tree.content_id_of(term).expect("split content");
@@ -3204,13 +3204,13 @@ mod tests {
     #[test]
     fn focus_target_at_skips_floats_and_zoom() {
         let mut tree = LayoutTree::default();
-        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        tree.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         let tid = tree
             .split_side(
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         // 渲染过的几何（leaf_rects 平时由 render 填）
@@ -3245,13 +3245,13 @@ mod tests {
     fn remove_clears_float() {
         let mut tree = LayoutTree::default();
         // default 树的 components 是空的：先挂一个 id=0 占位组件（split 依赖它存在）
-        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        tree.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         let tid = tree
             .split_side(
                 0,
                 SplitDir::H,
                 true,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         tree.set_float(tid);
@@ -3267,13 +3267,13 @@ mod tests {
     fn float_leaf_does_not_consume_layout_space() {
         // :term 浮动时 dock 位置不该留白：浮动叶子不占布局，其余叶子占满区域
         let mut tree = LayoutTree::default();
-        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        tree.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         let tid = tree
             .split_side(
                 0,
                 SplitDir::V,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         let area = Rect::new(0, 0, 80, 24);
@@ -3302,13 +3302,13 @@ mod tests {
     fn neighbor_and_dir_ops() {
         // 树：editor(0) | [termA(1) / termB(2)]（外层 H，内层 V）
         let mut tree = LayoutTree::default();
-        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        tree.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         let a = tree
             .split_side(
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap(); // termA 在 second
         let b = tree
@@ -3316,7 +3316,7 @@ mod tests {
                 a,
                 SplitDir::V,
                 false,
-                Box::new(PluginTerminal::new(2, 2, 80)),
+                Box::new(NativeTerminal::new(2, 2, 80)),
             )
             .unwrap(); // termB 在 termA 下方
                        // 结构：root H(editor | V(termA / termB))
@@ -3359,7 +3359,7 @@ mod tests {
             tree.component(0)
                 .unwrap()
                 .as_any()
-                .downcast_ref::<PluginTerminal>()
+                .downcast_ref::<NativeTerminal>()
                 .is_some(),
             "swap 后 editor 位置是终端组件"
         );
@@ -3386,13 +3386,13 @@ mod tests {
     fn resize_leaf_dir_directional() {
         // editor|term 左右分割（term 在 second 侧），初始 ratio 0.5
         let mut tree = LayoutTree::default();
-        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        tree.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         let tid = tree
             .split_side(
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         // term 增大 0.2：second 侧 → ratio 0.5-0.2=0.3
@@ -3419,22 +3419,22 @@ mod tests {
     fn swap_leaves_swaps_content() {
         // 两个叶子组件互换：树结构/焦点不动，渲染位置内容互换
         let mut tree = LayoutTree::default();
-        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        tree.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         let tid = tree
             .split_side(
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         assert!(tree.swap(0, tid));
-        // id0 位置现在是 PluginTerminal（原 tid 的组件）
+        // id0 位置现在是 NativeTerminal（原 tid 的组件）
         assert!(
             tree.component(0)
                 .unwrap()
                 .as_any()
-                .downcast_ref::<PluginTerminal>()
+                .downcast_ref::<NativeTerminal>()
                 .is_some(),
             "swap 后 id0 位置应是终端组件"
         );
@@ -3447,13 +3447,13 @@ mod tests {
     fn fixed_leaf_skipped_by_ops() {
         // fixed 叶子:swap/resize/remove 直接拒绝;焦点可穿过;取消标记后恢复可操作
         let mut tree = LayoutTree::default();
-        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        tree.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         let panel = tree
             .split_side(
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         tree.set_fixed(panel, true);
@@ -3486,13 +3486,13 @@ mod tests {
     fn minimize_excludes_leaf_and_restores() {
         // minimized 叶子不占布局空间，其余叶子占满；恢复后回到原分割
         let mut tree = LayoutTree::default();
-        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        tree.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         let tid = tree
             .split_side(
                 0,
                 SplitDir::V,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         tree.set_minimized(tid, true);
@@ -3529,10 +3529,10 @@ mod tests {
 #[cfg(test)]
 mod hidden_slot_tests {
     use super::*;
-    use crate::ui::plugin_terminal::PluginTerminal;
+    use crate::ui::native_terminal::NativeTerminal;
 
     fn term(n: u64) -> Box<dyn Component> {
-        Box::new(PluginTerminal::new(n, n, 80))
+        Box::new(NativeTerminal::new(n, n, 80))
     }
 
     #[test]
@@ -3655,10 +3655,10 @@ mod hidden_slot_tests {
 #[cfg(test)]
 mod group_tests {
     use super::*;
-    use crate::ui::plugin_terminal::PluginTerminal;
+    use crate::ui::native_terminal::NativeTerminal;
 
     fn term(n: u64) -> Box<dyn Component> {
-        Box::new(PluginTerminal::new(n, n, 80))
+        Box::new(NativeTerminal::new(n, n, 80))
     }
 
     /// `ed1 | ed2`（左右分）→ 在**根**上切一刀（下方）⇒ term 跨满整宽。
@@ -4226,11 +4226,11 @@ mod group_tests {
 #[cfg(test)]
 mod rail_tests {
     use super::*;
-    use crate::ui::plugin_terminal::PluginTerminal;
+    use crate::ui::native_terminal::NativeTerminal;
 
     fn base() -> LayoutTree {
         let mut tree = LayoutTree::default();
-        tree.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        tree.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         tree
     }
 
@@ -4242,7 +4242,7 @@ mod rail_tests {
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         let area = Rect::new(0, 0, 80, 20);
@@ -4307,7 +4307,7 @@ mod rail_tests {
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         let area = Rect::new(0, 0, 80, 20);
@@ -4365,7 +4365,7 @@ mod rail_tests {
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(2, 2, 80)),
+                Box::new(NativeTerminal::new(2, 2, 80)),
             )
             .unwrap();
         tree.add_float(FloatSlot {
@@ -4393,7 +4393,7 @@ mod rail_tests {
     #[test]
     fn register_rail_wraps_root_and_marks_dump() {
         let mut tree = base();
-        tree.register_rail(Box::new(PluginTerminal::new(9, 0, 80)), true, 0.2);
+        tree.register_rail(Box::new(NativeTerminal::new(9, 0, 80)), true, 0.2);
         let rid = tree.rail_leaf().expect("注册后有 rail");
         assert_eq!(tree.rail_leaf(), Some(rid));
         assert!(tree.is_rail(rid));
@@ -4412,7 +4412,7 @@ mod rail_tests {
         assert!(!editor_leaf.rail, "编辑器非 rail");
         // 右侧 rail 对称:root=Split(main|rail)
         let mut tree2 = base();
-        tree2.register_rail(Box::new(PluginTerminal::new(8, 0, 80)), false, 0.2);
+        tree2.register_rail(Box::new(NativeTerminal::new(8, 0, 80)), false, 0.2);
         let rid2 = tree2.rail_leaf().expect("注册后有 rail");
         match &tree2.root {
             LayoutNode::Split { first, second, .. } => {
@@ -4429,11 +4429,11 @@ mod rail_tests {
     #[test]
     fn rail_replace_and_take() {
         let mut tree = base();
-        tree.register_rail(Box::new(PluginTerminal::new(9, 0, 80)), true, 0.2);
+        tree.register_rail(Box::new(NativeTerminal::new(9, 0, 80)), true, 0.2);
         let r1 = tree.rail_leaf().unwrap();
         // 替换:旧 rail 被取除,新 rail 就位,root 仍单层 Split(rail|main)
         let replaced = tree
-            .register_rail(Box::new(PluginTerminal::new(10, 0, 80)), true, 0.3)
+            .register_rail(Box::new(NativeTerminal::new(10, 0, 80)), true, 0.3)
             .unwrap();
         let r2 = tree.rail_leaf().unwrap();
         assert_eq!(r1, replaced, "返回被替换的旧 rail id");
@@ -4462,7 +4462,7 @@ mod rail_tests {
                 SplitDir::H,
                 false,
                 0.3,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
                 1,
             )
             .unwrap();
@@ -4471,7 +4471,7 @@ mod rail_tests {
             SplitDir::V,
             false,
             0.7,
-            Box::new(PluginTerminal::new(2, 2, 80)),
+            Box::new(NativeTerminal::new(2, 2, 80)),
             2,
         )
         .unwrap();
@@ -4487,7 +4487,7 @@ mod rail_tests {
                 SplitDir::H,
                 false,
                 0.9,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
                 1,
             )
             .unwrap();
@@ -4496,7 +4496,7 @@ mod rail_tests {
             SplitDir::V,
             true,
             0.1,
-            Box::new(PluginTerminal::new(2, 2, 80)),
+            Box::new(NativeTerminal::new(2, 2, 80)),
             2,
         )
         .unwrap();
@@ -4539,7 +4539,7 @@ mod rail_tests {
     #[test]
     fn restore_roundtrip_keeps_dock() {
         let mut t = base();
-        let dock = t.register_dock_bottom(Box::new(PluginTerminal::new(2, 2, 80)), 0.3);
+        let dock = t.register_dock_bottom(Box::new(NativeTerminal::new(2, 2, 80)), 0.3);
         let json = serde_json::to_value(t.dump()).unwrap();
         assert!(t.is_dock(dock));
 
@@ -4556,7 +4556,7 @@ mod rail_tests {
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         t.stack_new_with_sibling(0).unwrap();
@@ -4568,7 +4568,7 @@ mod rail_tests {
             0,
             SplitDir::H,
             false,
-            Box::new(PluginTerminal::new(1, 1, 80)),
+            Box::new(NativeTerminal::new(1, 1, 80)),
         )
         .unwrap();
         assert!(!t2.is_stacked(0) && !t2.is_stacked(b), "重建前无堆叠");
@@ -4596,7 +4596,7 @@ mod rail_tests {
             SplitDir::H,
             false,
             0.5,
-            Box::new(PluginTerminal::new(1, 1, 80)),
+            Box::new(NativeTerminal::new(1, 1, 80)),
             1,
         )
         .unwrap();
@@ -4617,7 +4617,7 @@ mod rail_tests {
             SplitDir::H,
             false,
             0.5,
-            Box::new(PluginTerminal::new(1, 1, 80)),
+            Box::new(NativeTerminal::new(1, 1, 80)),
             1,
         )
         .unwrap();
@@ -4636,7 +4636,7 @@ mod rail_tests {
 
         // 组件已不在时,浮窗槽位要被丢掉(否则路由指向已删叶子)
         let mut t3 = LayoutTree::default();
-        t3.set_editor(Box::new(PluginTerminal::new(0, 0, 80)));
+        t3.set_editor(Box::new(NativeTerminal::new(0, 0, 80)));
         t3.restore(&json).unwrap();
         assert!(t3.floats().is_empty(), "id=1 不存活 → 槽位丢弃");
     }
@@ -4650,7 +4650,7 @@ mod rail_tests {
             SplitDir::H,
             false,
             0.4,
-            Box::new(PluginTerminal::new(1, 1, 80)),
+            Box::new(NativeTerminal::new(1, 1, 80)),
             1,
         )
         .unwrap();
@@ -4673,7 +4673,7 @@ mod rail_tests {
         use crate::ui::plugin_panel::PanelSide;
         use crate::ui::PluginPanel;
         let mut tree = base();
-        assert_eq!(tree.component_kind_of(0), Some("PluginTerminal"));
+        assert_eq!(tree.component_kind_of(0), Some("NativeTerminal"));
         let id = tree
             .split_side(
                 0,
@@ -4696,7 +4696,7 @@ mod rail_tests {
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         assert_eq!(tree.sibling_of(0), Some(b), "0 与 b 是兄弟");
@@ -4749,7 +4749,7 @@ mod rail_tests {
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         // 再把 b 劈开 → 0 的兄弟变成一个**组**（现在允许：0 可以和"那一排"叠成一个 tab）
@@ -4758,7 +4758,7 @@ mod rail_tests {
                 b,
                 SplitDir::V,
                 false,
-                Box::new(PluginTerminal::new(2, 2, 80)),
+                Box::new(NativeTerminal::new(2, 2, 80)),
             )
             .unwrap();
         let b_group = tree.sibling_of(0).expect("兄弟是那个组");
@@ -4797,7 +4797,7 @@ mod rail_tests {
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         tree.stack_new_with_sibling(0).unwrap();
@@ -4824,14 +4824,14 @@ mod rail_tests {
                 0,
                 SplitDir::H,
                 false,
-                Box::new(PluginTerminal::new(1, 1, 80)),
+                Box::new(NativeTerminal::new(1, 1, 80)),
             )
             .unwrap();
         tree.split_side(
             a,
             SplitDir::H,
             false,
-            Box::new(PluginTerminal::new(2, 2, 80)),
+            Box::new(NativeTerminal::new(2, 2, 80)),
         )
         .unwrap();
 
@@ -4886,14 +4886,14 @@ mod rail_tests {
     #[test]
     fn rail_immune_to_window_ops() {
         let mut tree = base();
-        tree.register_rail(Box::new(PluginTerminal::new(9, 0, 80)), true, 0.2);
+        tree.register_rail(Box::new(NativeTerminal::new(9, 0, 80)), true, 0.2);
         let rid = tree.rail_leaf().unwrap();
         let mid = tree
             .split_side(
                 0,
                 SplitDir::H,
                 true,
-                Box::new(PluginTerminal::new(2, 0, 80)),
+                Box::new(NativeTerminal::new(2, 0, 80)),
             )
             .unwrap();
         // 分裂在 main 内:rail 仍在 root first,root 不增层
@@ -4921,7 +4921,7 @@ mod rail_tests {
                 target,
                 SplitDir::H,
                 true,
-                Box::new(PluginTerminal::new(3, 0, 80)),
+                Box::new(NativeTerminal::new(3, 0, 80)),
             )
             .unwrap();
         assert!(tree.is_rail(rid) && !tree.is_rail(nid));

@@ -17,7 +17,7 @@ async fn term_native_opens_and_renders_feed() -> anyhow::Result<()> {
     let file = dir.path().join("t.txt");
     std::fs::write(&file, "x\n")?;
 
-    let terminal_type = std::any::type_name::<helix_term::ui::PluginTerminal>();
+    let terminal_type = std::any::type_name::<helix_term::ui::NativeTerminal>();
     let mut app = AppBuilder::new().with_file(file, None).build()?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut rx_stream = UnboundedReceiverStream::new(rx);
@@ -192,7 +192,7 @@ async fn mouse_drag_select_copies_terminal_text() -> anyhow::Result<()> {
 #[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread")]
 async fn open_terminal_at_root_spans_full_width() -> anyhow::Result<()> {
-    use helix_term::ui::PluginTerminal;
+    use helix_term::ui::NativeTerminal;
     let dir = tempfile::tempdir()?;
     let plugin = dir.path().join("term_root.js");
     std::fs::write(
@@ -221,7 +221,7 @@ async fn open_terminal_at_root_spans_full_width() -> anyhow::Result<()> {
     let tid = app
         .compositor
         .layout_tree()
-        .find_leaf_id::<PluginTerminal>(|_| true)
+        .find_leaf_id::<NativeTerminal>(|_| true)
         .expect("终端叶子存在");
     let trect = app
         .compositor

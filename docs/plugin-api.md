@@ -2931,7 +2931,7 @@ const local = ev.y - p.area.y;   // 组件级鼠标坐标 → 面板内第几行
 
 | 字段 | 含义 |
 |---|---|
-| `id` / `kind` | 叶子 id；组件类型名末段（`EditorView` / `PluginPanel` / `PluginTerminal` …） |
+| `id` / `kind` | 叶子 id；组件类型名末段（`EditorView` / `PluginPanel` / `NativeTerminal` …） |
 | `place` | `"tiled"` / `"float"` / `"rail"` |
 | `focused` / `fixed` / `pinned` | 焦点 / 固定 / 浮窗置顶 |
 | `z` | 浮窗层序 |

@@ -45,7 +45,7 @@ async fn plugin_terminal_save_and_yank() -> anyhow::Result<()> {
     }
     app.event_loop_until_idle(&mut rx_stream).await;
 
-    let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();
+    let term_type = std::any::type_name::<helix_term::ui::native_terminal::NativeTerminal>();
     for _ in 0..20 {
         if app.compositor.has_component(term_type) {
             break;
@@ -130,7 +130,7 @@ async fn plugin_layout_ops_api() -> anyhow::Result<()> {
     }
     app.event_loop_until_idle(&mut rx_stream).await;
 
-    let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();
+    let term_type = std::any::type_name::<helix_term::ui::native_terminal::NativeTerminal>();
     for _ in 0..20 {
         if app.compositor.has_component(term_type) {
             break;
@@ -226,7 +226,7 @@ async fn plugin_focus_return_to_editor() -> anyhow::Result<()> {
         tx.send(Ok(Event::Key(KeyEvent::from(key_event))))?;
     }
     app.event_loop_until_idle(&mut rx_stream).await;
-    let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();
+    let term_type = std::any::type_name::<helix_term::ui::native_terminal::NativeTerminal>();
     for _ in 0..20 {
         if app.compositor.has_component(term_type) {
             break;
@@ -317,7 +317,7 @@ fn render_app_buf(app: &mut Application) -> tui::buffer::Buffer {
 fn terminal_leaf_id(app: &mut Application) -> Option<u64> {
     let tree = app.compositor.layout_tree();
     tree.find_leaf_id::<helix_term::ui::TerminalHost>(|_| true)
-        .or_else(|| tree.find_leaf_id::<helix_term::ui::plugin_terminal::PluginTerminal>(|_| true))
+        .or_else(|| tree.find_leaf_id::<helix_term::ui::native_terminal::NativeTerminal>(|_| true))
 }
 
 fn terminal_grid_size(app: &mut Application) -> Option<(u16, u16)> {
@@ -332,11 +332,11 @@ fn terminal_grid_size(app: &mut Application) -> Option<(u16, u16)> {
             .first()
             .map(|terminal| terminal.grid_size());
     }
-    let leaf = tree.find_leaf_id::<helix_term::ui::plugin_terminal::PluginTerminal>(|_| true)?;
+    let leaf = tree.find_leaf_id::<helix_term::ui::native_terminal::NativeTerminal>(|_| true)?;
     let terminal = tree
         .component(leaf)?
         .as_any()
-        .downcast_ref::<helix_term::ui::plugin_terminal::PluginTerminal>()?;
+        .downcast_ref::<helix_term::ui::native_terminal::NativeTerminal>()?;
     Some(terminal.grid_size())
 }
 
@@ -376,7 +376,7 @@ async fn open_focus_indicator_fixture(
     )
     .await?;
 
-    let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();
+    let term_type = std::any::type_name::<helix_term::ui::native_terminal::NativeTerminal>();
     for _ in 0..20 {
         if app.compositor.has_component(term_type) {
             break;
@@ -818,7 +818,7 @@ async fn plugin_statusline_global() -> anyhow::Result<()> {
     }
     app.event_loop_until_idle(&mut rx_stream).await;
 
-    let term_type = std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>();
+    let term_type = std::any::type_name::<helix_term::ui::native_terminal::NativeTerminal>();
     for _ in 0..20 {
         if app.compositor.has_component(term_type) {
             break;

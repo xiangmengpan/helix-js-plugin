@@ -35,7 +35,7 @@ fn objects_list_get_describe_and_current() {
         ]}"#,
         r#"{"panes":[
             {"id":0,"kind":"EditorView","place":"tiled","focused":false,"fixed":false,"pinned":false},
-            {"id":7,"kind":"PluginTerminal","place":"float","focused":true,"fixed":false,"pinned":true,"z":2}
+            {"id":7,"kind":"NativeTerminal","place":"float","focused":true,"fixed":false,"pinned":true,"z":2}
         ]}"#,
     );
     load_script(
@@ -110,7 +110,7 @@ fn objects_content_table_is_queryable() {
             {"id":1,"path":"/tmp/a.txt","name":"a.txt","dirty":false,"language":"rust"}
         ]}"#,
         r#"{"panes":[
-            {"id":3,"kind":"PluginTerminal","place":"tiled","focused":true,"fixed":false,"pinned":false,"content_id":10,"content_kind":"terminal"}
+            {"id":3,"kind":"NativeTerminal","place":"tiled","focused":true,"fixed":false,"pinned":false,"content_id":10,"content_kind":"terminal"}
         ],"contents":[
             {"id":10,"kind":"terminal","title":"term","pane_id":3,"hidden":false,"alive":true,"generation":1},
             {"id":11,"kind":"panel","title":"files","pane_id":null,"hidden":true,"alive":true,"generation":1}

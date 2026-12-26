@@ -34,7 +34,7 @@ fn pane_list_api_reads_snapshot() {
             st,
             r#"{"panes":[
             {"id":0,"kind":"EditorView","place":"tiled","focused":false,"fixed":false,"pinned":false},
-            {"id":7,"kind":"PluginTerminal","place":"float","focused":true,"fixed":false,"pinned":true,"z":2,
+            {"id":7,"kind":"NativeTerminal","place":"float","focused":true,"fixed":false,"pinned":true,"z":2,
              "rect":{"x":0.2,"y":0.2,"w":0.5,"h":0.5}}
         ]}"#,
         )
@@ -54,7 +54,7 @@ fn pane_list_api_reads_snapshot() {
     assert!(crate::host::with_state_or_init(|st| run_command(st, "pl1", &ctx)).unwrap());
     assert_eq!(
         take_messages()[0],
-        "n:2 p:float pin:true foc:true tx:tiled k:PluginTerminal/EditorView"
+        "n:2 p:float pin:true foc:true tx:tiled k:NativeTerminal/EditorView"
     );
 }
 
@@ -146,7 +146,7 @@ fn pane_info_reads_same_snapshot_as_list() {
             st,
             r#"{"panes":[
             {"id":0,"kind":"EditorView","place":"tiled","focused":true,"fixed":false,"pinned":false},
-            {"id":7,"kind":"PluginTerminal","place":"float","focused":false,"fixed":false,"pinned":true,"z":2}
+            {"id":7,"kind":"NativeTerminal","place":"float","focused":false,"fixed":false,"pinned":true,"z":2}
         ]}"#,
         )
     });
@@ -171,7 +171,7 @@ fn pane_info_reads_same_snapshot_as_list() {
     };
     assert!(crate::host::with_state_or_init(|st| run_command(st, "pi", &ctx)).unwrap());
     let m = take_messages();
-    assert_eq!(m[0], "k:PluginTerminal place:float z:2");
+    assert_eq!(m[0], "k:NativeTerminal place:float z:2");
     assert_eq!(m[1], "ed:EditorView");
     assert_eq!(m[2], "miss:null", "找不到 → null(不是 undefined/报错)");
     assert_eq!(m[3], "same:true", "与 pane.list() 是同一份快照");
@@ -231,9 +231,9 @@ fn stack_list_groups_and_dedupes_by_anchor() {
             st,
             r#"{"panes":[
             {"id":0,"kind":"EditorView","place":"tiled","stack":[0,1]},
-            {"id":1,"kind":"PluginTerminal","place":"tiled","stack":[0,1]},
+            {"id":1,"kind":"NativeTerminal","place":"tiled","stack":[0,1]},
             {"id":5,"kind":"PluginPanel","place":"tiled","stack":[]},
-            {"id":7,"kind":"PluginTerminal","place":"float"}
+            {"id":7,"kind":"NativeTerminal","place":"float"}
         ]}"#,
         )
     });

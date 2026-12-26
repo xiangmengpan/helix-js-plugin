@@ -7,7 +7,7 @@ use helix_view::document::Mode;
 use super::*;
 
 fn term_type() -> &'static str {
-    std::any::type_name::<helix_term::ui::plugin_terminal::PluginTerminal>()
+    std::any::type_name::<helix_term::ui::native_terminal::NativeTerminal>()
 }
 
 #[cfg(unix)]
@@ -95,7 +95,7 @@ fn terminal_leaf_rect(app: &mut Application) -> helix_view::graphics::Rect {
     let tid = app
         .compositor
         .layout_tree()
-        .find_leaf_id::<helix_term::ui::plugin_terminal::PluginTerminal>(|_| true)
+        .find_leaf_id::<helix_term::ui::native_terminal::NativeTerminal>(|_| true)
         .expect("终端叶子存在");
     app.compositor
         .layout_tree()
@@ -185,7 +185,7 @@ async fn terminal_helix_term_at_root_spans_full_width() -> anyhow::Result<()> {
     let (trect, min_x, max_x, max_bottom) = {
         let tree = app.compositor.layout_tree();
         let tid = tree
-            .find_leaf_id::<helix_term::ui::plugin_terminal::PluginTerminal>(|_| true)
+            .find_leaf_id::<helix_term::ui::native_terminal::NativeTerminal>(|_| true)
             .expect("终端叶子存在");
         let trect = tree.leaf_rect(tid).expect("终端有几何");
         let mut min_x = u16::MAX;
@@ -272,7 +272,7 @@ async fn terminal_helix_term_raw_args_after_command_not_parsed_as_flags() -> any
 
     let cmd = app
         .compositor
-        .find::<helix_term::ui::plugin_terminal::PluginTerminal>()
+        .find::<helix_term::ui::native_terminal::NativeTerminal>()
         .expect("terminal component")
         .cmd()
         .to_string();
@@ -662,7 +662,7 @@ async fn terminal_picker_lists_and_delete_ctrl_x_close() -> anyhow::Result<()> {
             && app
                 .compositor
                 .layout_tree()
-                .find_leaf_id::<helix_term::ui::plugin_terminal::PluginTerminal>(|_| true)
+                .find_leaf_id::<helix_term::ui::native_terminal::NativeTerminal>(|_| true)
                 .is_none()
     })
     .await?;
@@ -782,7 +782,7 @@ async fn terminal_host_shares_pane_switches_and_closes_children() -> anyhow::Res
     assert!(
         app.compositor
             .layout_tree()
-            .find_leaf_id::<helix_term::ui::PluginTerminal>(|_| true)
+            .find_leaf_id::<helix_term::ui::NativeTerminal>(|_| true)
             .is_none(),
         "普通终端叶子已原地升级为 host"
     );
@@ -1029,7 +1029,7 @@ async fn terminal_picker_shows_exited_status() -> anyhow::Result<()> {
     open_term(&mut app).await?;
     let pty_id = app
         .compositor
-        .find::<helix_term::ui::plugin_terminal::PluginTerminal>()
+        .find::<helix_term::ui::native_terminal::NativeTerminal>()
         .expect("terminal component")
         .pty_id();
     app.compositor.layout_tree().mark_terminal_exited(pty_id, 7);

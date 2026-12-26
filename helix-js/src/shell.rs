@@ -916,7 +916,7 @@ pub fn term_write_with(st: &HostState, id: u64, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// 向进程 stdin 写数据（Rust 侧入口，PluginTerminal 按键直通用；js_term_write 转发到这里）。
+/// 向进程 stdin 写数据（Rust 侧入口，NativeTerminal 按键直通用；js_term_write 转发到这里）。
 /// 不调 init()：可能从渲染/事件循环（CONTEXT 未借用）触发，但保持与 term_kill 同款约束。
 /// 旧隐式入口（测试用）。
 #[cfg(test)]
@@ -947,7 +947,7 @@ pub fn term_kill(id: u64) -> Result<()> {
     crate::host::with_state_or_init(|st| term_kill_with(st, id))
 }
 
-/// **显式变体**(L4-③):调用方自己有 `&HostState`(如 `PluginTerminal` 在构造时捕获的)。
+/// **显式变体**(L4-③):调用方自己有 `&HostState`(如 `NativeTerminal` 在构造时捕获的)。
 pub fn term_kill_with(st: &HostState, id: u64) -> Result<()> {
     crate::state::unregister_term(st, id);
     let sender = st

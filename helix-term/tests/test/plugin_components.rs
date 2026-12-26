@@ -460,7 +460,7 @@ async fn plugin_split_terminal_leaf() -> anyhow::Result<()> {
                 Some(":sp-open<ret>"),
                 Some(&|app| {
                     let has_term = app.compositor.has_component(std::any::type_name::<
-                        helix_term::ui::plugin_terminal::PluginTerminal,
+                        helix_term::ui::native_terminal::NativeTerminal,
                     >());
                     assert!(has_term, "split should create a terminal leaf");
                     let (status, _) = app.session.editor.get_status().unwrap();
@@ -473,7 +473,7 @@ async fn plugin_split_terminal_leaf() -> anyhow::Result<()> {
                 Some("<esc><C-p>X<esc>"),
                 Some(&|app| {
                     let has_term = app.compositor.has_component(std::any::type_name::<
-                        helix_term::ui::plugin_terminal::PluginTerminal,
+                        helix_term::ui::native_terminal::NativeTerminal,
                     >());
                     assert!(
                         !has_term,

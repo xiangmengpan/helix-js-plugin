@@ -1162,7 +1162,7 @@ impl Compositor {
                     });
                 ("buffer", path)
             }
-            "PluginTerminal" | "TerminalHost" => ("terminal", None),
+            "NativeTerminal" | "TerminalHost" => ("terminal", None),
             _ => ("panel", None),
         }
     }
@@ -1419,10 +1419,10 @@ impl Compositor {
     pub fn with_terminal_mut<R>(
         &mut self,
         view_id: u64,
-        apply: impl FnOnce(&mut crate::ui::plugin_terminal::PluginTerminal) -> R,
+        apply: impl FnOnce(&mut crate::ui::native_terminal::NativeTerminal) -> R,
     ) -> Option<R> {
         let mut apply = Some(apply);
-        let found = self.with_find_where_mut::<crate::ui::plugin_terminal::PluginTerminal, R>(
+        let found = self.with_find_where_mut::<crate::ui::native_terminal::NativeTerminal, R>(
             |terminal| terminal.view_id() == view_id,
             |terminal| {
                 let apply = apply.take().expect("once");
@@ -1452,13 +1452,13 @@ impl Compositor {
     /// Apply a mutation to the active leaf's terminal (leaf, host active child, or visible embedded terminal).
     pub fn with_active_terminal_mut<R>(
         &mut self,
-        apply: impl FnOnce(&mut crate::ui::plugin_terminal::PluginTerminal) -> R,
+        apply: impl FnOnce(&mut crate::ui::native_terminal::NativeTerminal) -> R,
     ) -> Option<R> {
         let active = self.main_tree.active();
         let component = self.main_tree.component_mut(active)?;
         if let Some(terminal) = component
             .as_any_mut()
-            .downcast_mut::<crate::ui::plugin_terminal::PluginTerminal>()
+            .downcast_mut::<crate::ui::native_terminal::NativeTerminal>()
         {
             return Some(apply(terminal));
         }
@@ -1484,12 +1484,12 @@ impl Compositor {
         view_id: u64,
         js: Option<&mut helix_js::host::JsHost>,
     ) -> bool {
+        use crate::ui::native_terminal::NativeTerminal;
         use crate::ui::plugin_panel::PluginPanel;
-        use crate::ui::plugin_terminal::PluginTerminal;
         use crate::ui::terminal_host::TerminalHost;
         if let Some(leaf_id) = self
             .main_tree
-            .find_leaf_id::<PluginTerminal>(|t| t.view_id() == view_id)
+            .find_leaf_id::<NativeTerminal>(|t| t.view_id() == view_id)
         {
             self.focus_leaf(leaf_id, js);
             self.sync_editor_focus(editor);
@@ -1536,7 +1536,7 @@ impl Compositor {
         view_id: u64,
         mut js: Option<&mut helix_js::host::JsHost>,
     ) -> bool {
-        use crate::ui::plugin_terminal::PluginTerminal;
+        use crate::ui::native_terminal::NativeTerminal;
         use crate::ui::terminal_host::TerminalHost;
         if let Some(detached) =
             self.with_panel_with_terminal_mut(view_id, |panel| panel.detach_terminal(view_id))
@@ -1548,7 +1548,7 @@ impl Compositor {
         }
         if let Some(id) = self
             .main_tree
-            .find_leaf_id::<PluginTerminal>(|t| t.view_id() == view_id)
+            .find_leaf_id::<NativeTerminal>(|t| t.view_id() == view_id)
         {
             self.remove_leaf(id, js.as_deref_mut());
             self.set_layout_change_kind("close");
@@ -1601,8 +1601,8 @@ impl Compositor {
     /// 清除布局叶子终端上匹配的 reuse_key，保留终端继续运行（DAP detach 用）。
     /// 只扫布局叶子；嵌入面板的终端不参与 DAP 槽位复用。
     pub fn clear_terminal_reuse_key(&mut self, reuse_key: &str) -> bool {
+        use crate::ui::native_terminal::NativeTerminal;
         use crate::ui::placeholder::DebugTerminalSlot;
-        use crate::ui::plugin_terminal::PluginTerminal;
         use crate::ui::terminal_host::TerminalHost;
         let leaf_ids = self.main_tree.leaf_ids();
         let mut cleared = false;
@@ -1610,7 +1610,7 @@ impl Compositor {
             let Some(component) = self.main_tree.component_mut(leaf_id) else {
                 continue;
             };
-            if let Some(terminal) = component.as_any_mut().downcast_mut::<PluginTerminal>() {
+            if let Some(terminal) = component.as_any_mut().downcast_mut::<NativeTerminal>() {
                 if terminal.reuse_key() == Some(reuse_key) {
                     terminal.clear_reuse_key();
                     cleared = true;
@@ -3083,12 +3083,12 @@ impl Compositor {
         size: u16,
         js: Option<&mut helix_js::host::JsHost>,
     ) -> bool {
+        use crate::ui::native_terminal::NativeTerminal;
         use crate::ui::plugin_panel::PluginPanel;
-        use crate::ui::plugin_terminal::PluginTerminal;
         use crate::ui::terminal_host::TerminalHost;
         let leaf_id = self
             .main_tree
-            .find_leaf_id::<PluginTerminal>(|terminal| terminal.view_id() == view_id)
+            .find_leaf_id::<NativeTerminal>(|terminal| terminal.view_id() == view_id)
             .or_else(|| {
                 self.main_tree
                     .find_leaf_id::<TerminalHost>(|host| host.has_terminal(view_id))
@@ -3691,7 +3691,7 @@ impl Compositor {
 
     /// Scroll 模式:滚动当前活动叶子的视口/回看缓冲，**不动光标**。
     ///
-    /// - 终端叶子 → 滚回看缓冲（`PluginTerminal::scroll_by`）；
+    /// - 终端叶子 → 滚回看缓冲（`NativeTerminal::scroll_by`）；
     /// - 编辑器叶子（id=0 里当前那个 view）与 `BufferLeaf`（自己持有的 view）→ 只搬
     ///   `view_offset`（`commands::scroll_view`）。
     ///
@@ -4269,7 +4269,7 @@ impl Compositor {
                 }
                 if let Some(p) = layer
                     .as_any_mut()
-                    .downcast_mut::<crate::ui::plugin_terminal::PluginTerminal>()
+                    .downcast_mut::<crate::ui::native_terminal::NativeTerminal>()
                 {
                     p.reset_render_state();
                 }

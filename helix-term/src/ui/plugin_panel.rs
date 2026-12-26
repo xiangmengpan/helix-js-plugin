@@ -1,6 +1,6 @@
 use crate::compositor::{Component, Compositor, Context, Event, EventResult};
 use crate::ui::displayable::{CloseOutcome, CloseReason, ContentCaps, ContentKind, Displayable};
-use crate::ui::plugin_terminal::PluginTerminal;
+use crate::ui::native_terminal::NativeTerminal;
 use helix_js::{StyledLine, SurfaceKeyOutcome};
 use helix_view::graphics::Rect;
 use tui::buffer::Buffer as Surface;
@@ -23,7 +23,7 @@ pub struct PluginPanel {
     /// 创建该面板的插件属主（用于隐藏内容描述符关联 provider）。
     owner: Option<String>,
     /// 嵌入的原生终端（`open_terminal({embed: panel_id})`）；多会话可并存。
-    terminals: Vec<PluginTerminal>,
+    terminals: Vec<NativeTerminal>,
     /// 当前显示的终端 view_id；None = 没有或已全部关闭。
     terminal_active: Option<u64>,
     /// 终端是否占据面板正文；false 时 JS 正文照常显示，pty 继续在后台跑。
@@ -56,7 +56,7 @@ impl PluginPanel {
     }
 
     /// 把一个原生终端挂进本面板（不创建新布局叶子）。
-    pub(crate) fn attach_terminal(&mut self, terminal: PluginTerminal) {
+    pub(crate) fn attach_terminal(&mut self, terminal: NativeTerminal) {
         let view_id = terminal.view_id();
         // 同 view_id 重挂：替换旧组件（Drop 会回收旧 pty）。
         if let Some(slot) = self.terminals.iter_mut().find(|t| t.view_id() == view_id) {
@@ -72,14 +72,14 @@ impl PluginPanel {
     }
 
     /// 按 view_id 找嵌入终端（命中才返回）。
-    pub(crate) fn terminal_mut(&mut self, view_id: u64) -> Option<&mut PluginTerminal> {
+    pub(crate) fn terminal_mut(&mut self, view_id: u64) -> Option<&mut NativeTerminal> {
         self.terminals
             .iter_mut()
             .find(|terminal| terminal.view_id() == view_id)
     }
 
     /// 当前可见的嵌入终端；切到其它 tab 时返回 None。
-    pub(crate) fn visible_terminal_mut(&mut self) -> Option<&mut PluginTerminal> {
+    pub(crate) fn visible_terminal_mut(&mut self) -> Option<&mut NativeTerminal> {
         if !self.terminal_visible {
             return None;
         }
@@ -94,7 +94,7 @@ impl PluginPanel {
     }
 
     /// 面板内嵌的全部原生终端（只读枚举，终端选择器用）。
-    pub fn terminals(&self) -> &[PluginTerminal] {
+    pub fn terminals(&self) -> &[NativeTerminal] {
         &self.terminals
     }
 
@@ -136,7 +136,7 @@ impl PluginPanel {
     }
 
     /// 从面板摘掉嵌入终端；调用方负责 drop（会 kill pty）。
-    pub(crate) fn detach_terminal(&mut self, view_id: u64) -> Option<PluginTerminal> {
+    pub(crate) fn detach_terminal(&mut self, view_id: u64) -> Option<NativeTerminal> {
         let pos = self
             .terminals
             .iter()
@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn embedded_terminal_attach_show_and_detach() {
         let mut panel = PluginPanel::new(7, PanelSide::Bottom, true);
-        panel.attach_terminal(PluginTerminal::new(11, 999, 10));
+        panel.attach_terminal(NativeTerminal::new(11, 999, 10));
 
         assert!(panel.has_terminal(11));
         assert!(panel.visible_terminal_mut().is_some());
@@ -620,7 +620,7 @@ mod tests {
         assert!(panel.visible_terminal_mut().is_some());
 
         // 多终端：新 attach 的成为 active，show 旧终端只切 active，不丢另一个。
-        panel.attach_terminal(PluginTerminal::new(12, 1000, 10));
+        panel.attach_terminal(NativeTerminal::new(12, 1000, 10));
         assert!(panel.has_terminal(11));
         assert!(panel.has_terminal(12));
         assert!(panel.visible_terminal_mut().is_some());

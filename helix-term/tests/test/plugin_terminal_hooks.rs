@@ -44,7 +44,7 @@ async fn esc_switches_to_normal_q_noop() -> anyhow::Result<()> {
     pump(&mut app, "<esc>").await?;
     assert!(
         app.compositor.has_component(std::any::type_name::<
-            helix_term::ui::plugin_terminal::PluginTerminal,
+            helix_term::ui::native_terminal::NativeTerminal,
         >()),
         "Esc 切 normal 模式,终端不关闭"
     );
@@ -52,7 +52,7 @@ async fn esc_switches_to_normal_q_noop() -> anyhow::Result<()> {
     pump(&mut app, "<esc>").await?;
     assert!(
         app.compositor.has_component(std::any::type_name::<
-            helix_term::ui::plugin_terminal::PluginTerminal,
+            helix_term::ui::native_terminal::NativeTerminal,
         >()),
         "Esc(normal)无操作,终端仍在"
     );
@@ -60,7 +60,7 @@ async fn esc_switches_to_normal_q_noop() -> anyhow::Result<()> {
     pump(&mut app, "q").await?;
     assert!(
         app.compositor.has_component(std::any::type_name::<
-            helix_term::ui::plugin_terminal::PluginTerminal,
+            helix_term::ui::native_terminal::NativeTerminal,
         >()),
         "q 不再关闭终端"
     );
@@ -68,7 +68,7 @@ async fn esc_switches_to_normal_q_noop() -> anyhow::Result<()> {
     pump(&mut app, "i").await?;
     assert!(
         app.compositor.has_component(std::any::type_name::<
-            helix_term::ui::plugin_terminal::PluginTerminal,
+            helix_term::ui::native_terminal::NativeTerminal,
         >()),
         "i 回 insert 模式,终端仍在"
     );

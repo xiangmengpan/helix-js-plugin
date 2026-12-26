@@ -360,7 +360,7 @@ pub fn sync_terminal_slot(editor: &Editor, compositor: &mut Compositor) {
             compositor
                 .layout_tree()
                 .component(leaf)
-                .and_then(|c| c.as_any().downcast_ref::<ui::PluginTerminal>())
+                .and_then(|c| c.as_any().downcast_ref::<ui::NativeTerminal>())
                 .map(|t| ViewId::from_u64(t.view_id()))
         });
     editor.with_extension::<DebugPanelSlots, _>(|slots| slots.terminal = view_id);

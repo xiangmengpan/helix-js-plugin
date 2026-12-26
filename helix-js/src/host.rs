@@ -1436,7 +1436,7 @@ pub(crate) fn try_with_messages<T>(f: impl FnOnce(&mut Vec<String>) -> T) -> Opt
 ///    * `Compositor::sync_layout_cache` → `layout-change`:**为了逐点语义而故意**保留 ——
 ///      它挂在 27 个布局原语里,攒到帧首再发会让"同一批变更的多条事件都在最终布局上观察",
 ///      依赖变更点当时状态的插件会看到不一致的中间态(2026-10-16 因此改回逐点发);
-///    * `plugin_terminal::feed` → `term-title`:调用方是 `job::dispatch_blocking` 的
+///    * `native_terminal::feed` → `term-title`:调用方是 `job::dispatch_blocking` 的
 ///      **`Send` 闭包**(`&mut JsHost` 是 `!Send`);
 ///    * `picker::invoke_preview`(`ui/js_picker.rs`):preview 闭包的签名只给 `&Editor`;
 ///    * `completion_kind_icon` / `render_completion_row`(`ui/completion.rs`):在
