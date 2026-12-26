@@ -756,7 +756,7 @@ fn buffer_close_side_impl(
     Ok(())
 }
 
-/// `:buffer-move-left/right [N]` 的共同实现：只动 bufferline 顺序，不动文档内容。
+/// `:buffer-move-left/right [N]` 的共同实现：只动当前 pane 的 bufferline 顺序，不动文档内容。
 fn buffer_move_side_impl(
     cx: &mut compositor::Context,
     left: bool,

@@ -2039,8 +2039,8 @@ impl Compositor {
 
     /// `C-w b`：把当前编辑器 buffer 放进活动 pane（替换当前内容）。
     ///
-    /// 旧 buffer 内容只关 View，Document 留在 bufferline；持久终端/面板被替换时
-    /// 保持隐藏，不销毁 pty/面板状态。
+    /// 旧 buffer 内容关闭 View 并回收其列表孤儿（共享 doc 保留，未修改孤儿销毁，
+    /// 已修改孤儿拒绝替换）；持久终端/面板被替换时保持隐藏，不销毁 pty/面板状态。
     pub fn put_current_buffer_in_pane(
         &mut self,
         editor: &mut Editor,
@@ -2122,7 +2122,7 @@ impl Compositor {
     /// 规则：
     /// - pane 0 / rail / fixed 叶子 / Editor 内容不能替换；
     /// - 该 buffer 已在目标 pane 显示时只聚焦，不重复建 View；
-    /// - 旧 buffer 内容只关 View；旧持久非 buffer 内容隐藏，其余销毁。
+    /// - 旧 buffer 内容关闭 View 并回收列表孤儿（已修改孤儿拒绝替换）；旧持久非 buffer 内容隐藏，其余销毁。
     pub fn set_pane_buffer(
         &mut self,
         pane: u64,
@@ -2224,7 +2224,9 @@ impl Compositor {
         }
         match self.main_tree.content_kind_of(pane) {
             Some(crate::ui::displayable::ContentKind::Buffer) => {
-                editor.set_status("buffer 不支持隐藏；C-w q 关闭 View（文档留在 bufferline）");
+                editor.set_status(
+                    "buffer 不支持隐藏；用 :buffer-close 从本 pane 列表移除，或 C-w q 关闭 pane",
+                );
             }
             Some(crate::ui::displayable::ContentKind::Editor) => {
                 editor.set_status("主编辑器 pane 不能隐藏");
@@ -2583,7 +2585,7 @@ impl Compositor {
     /// - pane 0（主编编辑器）不能替换；
     /// - buffer/editor 内容不能通过 content id 搬动；
     /// - 一个 content 只能挂一个 pane（v1 不共享）；
-    /// - 目标 pane 的旧 buffer 内容只关 View；旧持久内容隐藏，其余销毁。
+    /// - 目标 pane 的旧 buffer 内容关闭 View 并回收列表孤儿（已修改孤儿拒绝替换）；旧持久内容隐藏，其余销毁。
     pub fn set_pane_content(
         &mut self,
         pane: u64,

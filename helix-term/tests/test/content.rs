@@ -63,7 +63,7 @@ async fn pane_close_keeps_buffer_document_and_x_refuses_buffer() -> anyhow::Resu
         "buffer x 应明确拒绝，实际: {status:?}"
     );
 
-    // C-p q：只关 View，Document 仍在 bufferline。
+    // C-p q：右 pane 与 leaf 0 共享同一 doc，关闭右 pane 只解除其引用，Document 仍打开。
     pump(&mut app, "q").await?;
     assert_eq!(
         app.compositor.layout_tree().active(),
@@ -76,7 +76,7 @@ async fn pane_close_keeps_buffer_document_and_x_refuses_buffer() -> anyhow::Resu
             .documents
             .values()
             .any(|d| d.path() == Some(path.as_path())),
-        "关闭 pane 后 Document 必须仍在 bufferline"
+        "共享 doc 关闭 pane 后仍应打开"
     );
     Ok(())
 }
@@ -92,7 +92,24 @@ async fn buffer_close_prunes_all_views_and_keeps_layout_valid() -> anyhow::Resul
     pump(&mut app, ":vsplit<ret>").await?;
     assert_ne!(app.compositor.layout_tree().active(), 0);
 
-    // `:bc` 关 Document，不是只关 pane；所有 BufferLeaf 都要回收。
+    // `:bc` 只关当前 pane 的引用：右 pane 列表清空被回收，左 pane 仍持有同一 doc。
+    pump(&mut app, ":bc<ret>").await?;
+    assert_eq!(
+        app.compositor.layout_tree().leaf_ids(),
+        vec![0],
+        ":bc 清空右 pane 后不能留下指向已删除 view 的 BufferLeaf"
+    );
+    assert_eq!(app.compositor.layout_tree().active(), 0);
+    assert!(
+        app.session
+            .editor
+            .documents
+            .values()
+            .any(|d| d.path() == Some(path.as_path())),
+        "左 pane 仍引用 doc，Document 必须保留"
+    );
+
+    // 再从左 pane 关闭最后一个引用：Document 才真正移除，leaf 0 得到 scratch。
     pump(&mut app, ":bc<ret>").await?;
     assert!(
         !app.session
@@ -100,7 +117,7 @@ async fn buffer_close_prunes_all_views_and_keeps_layout_valid() -> anyhow::Resul
             .documents
             .values()
             .any(|d| d.path() == Some(path.as_path())),
-        ":bc 后 Document 必须从 bufferline 移除"
+        ":bc 最后引用移除后 Document 必须从 bufferline 移除"
     );
     assert_eq!(
         app.compositor.layout_tree().leaf_ids(),
@@ -668,6 +685,14 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
             .expect("pane2 content"),
         "不共享 ContentId：每个 pane 自己的 BufferLeaf"
     );
+    assert!(
+        !app.session
+            .editor
+            .documents
+            .values()
+            .any(|doc| doc.path() == Some(file_b.as_path())),
+        "未被其他 pane 引用的未修改 B 应随旧 view 回收销毁"
+    );
 
     // 再次调用：同 buffer 已在目标 pane ⇒ no-op，不新增 View。
     pump(&mut app, ":show-a<ret>").await?;
@@ -682,7 +707,7 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
         "主编辑器 + 两个 BufferLeaf，各一个 View（无悬空/重复 view）"
     );
 
-    // 清理：关闭目标 pane，A 仍由 pane1 显示，B 仍在 bufferline。
+    // 清理：关闭目标 pane，A 仍由 pane1 显示；B 已在替换旧 view 时回收。
     pump(&mut app, "<esc><C-p>q").await?;
     assert_eq!(app.compositor.layout_tree().leaf_ids(), vec![0, first_leaf]);
     assert_eq!(
@@ -699,12 +724,12 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
         "A 应仍在 bufferline"
     );
     assert!(
-        app.session
+        !app.session
             .editor
             .documents
             .values()
             .any(|doc| doc.path() == Some(file_b.as_path())),
-        "B 应仍在 bufferline"
+        "B 已在替换旧 view 时回收"
     );
     Ok(())
 }

@@ -4089,6 +4089,7 @@ fn buffer_picker(cx: &mut Context) {
         focused_at: doc.focused_at,
     };
 
+    // terminal/panel 活动叶没有自己的 view；views.focus 仍是上一个编辑 view，作为回退。
     let view_id = cx.editor.views.focus;
     let pane_ids = cx
         .editor

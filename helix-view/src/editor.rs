@@ -1595,9 +1595,9 @@ pub struct Editor {
     pub server_service: Option<std::sync::Arc<helix_servers::service::ServerService>>,
     pub views: SessionViews,
     pub next_document_id: DocumentId,
-    /// 打开着的文档。**容器序 = bufferline 顺序**（新文档追加到末尾），
-    /// 所以 `:buffer-move-left/right` 只需重排这个 map（`move_document_to`）——
-    /// 渲染、`buffer-next/previous`、插件 `buffer.list()` 共用同一份顺序，不存在第二份状态。
+    /// 打开着的文档。容器序退化为注册/全局快照顺序（新文档追加到末尾）；
+    /// 屏幕上的 bufferline 顺序由各 view 的 `pane_buffers` 独立维护，
+    /// 插件 `buffer.list()` 仍读这里。
     pub documents: IndexMap<DocumentId, Document>,
 
     // We Flatten<> to resolve the inner DocumentSavedEventFuture. For that we need a stream of streams, hence the Once<>.
@@ -2561,7 +2561,7 @@ impl Editor {
             .any(|(view, _)| view.pane_buffers.contains(&doc_id))
     }
 
-    /// 本 pane 列表内移动；与旧 `move_document_to` 的全局排序不同，只改该 view 的列表。
+    /// 本 pane 列表内移动；只改该 view 的 `pane_buffers`，不影响其他 pane 或文档内容。
     pub fn move_in_view_list(&mut self, view_id: ViewId, doc_id: DocumentId, to: usize) -> bool {
         if self.views.try_get(view_id).is_none() {
             return false;
@@ -3091,30 +3091,6 @@ impl Editor {
     #[inline]
     pub fn documents(&self) -> impl Iterator<Item = &Document> {
         self.documents.values()
-    }
-
-    /// bufferline 顺序的文档 id（容器序 = 屏幕上的左右顺序）。
-    /// `:buffer-close-left/right` 与 `:buffer-move-left/right` 都只看这一份顺序。
-    pub fn document_ids(&self) -> Vec<DocumentId> {
-        self.documents.keys().copied().collect()
-    }
-
-    /// 把 `id` 移到 bufferline 的第 `to` 位（0-based，越界 clamp 到末尾）。
-    /// 返回 `true` = 位置真的变了。文档内容不动，只动顺序。
-    pub fn move_document_to(&mut self, id: DocumentId, to: usize) -> bool {
-        let Some(from) = self.documents.get_index_of(&id) else {
-            return false;
-        };
-        let to = to.min(self.documents.len().saturating_sub(1));
-        if from == to {
-            return false;
-        }
-        // `shift_*` 保其余元素的相对顺序（`swap_*` 会打乱中间那些）。
-        let Some(doc) = self.documents.shift_remove(&id) else {
-            return false;
-        };
-        self.documents.shift_insert(to, id, doc);
-        true
     }
 
     #[inline]

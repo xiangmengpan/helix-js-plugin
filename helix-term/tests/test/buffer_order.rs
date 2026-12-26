@@ -4,8 +4,9 @@
 //! - 缺省 / `0` = 极端:`close` 关掉该侧**全部**,`move` 移到**最左/最右**;
 //! - `N > 0` = `close` 只关**最近** N 个,`move` 朝该方向挪 N 格。
 //!
-//! 顺序只有一个来源:`Editor::documents`(IndexMap)的容器序 —— bufferline 渲染、
-//! `:buffer-next/previous`、插件 `helix.buffer.list()` 读的都是它。
+//! 顺序来源是当前 pane 的 `View.pane_buffers` —— bufferline 渲染、
+//! `:buffer-next/previous`、拖拽与 `:buffer-move-*` 共用这一份 per-pane 顺序；
+//! `Editor.documents` 只保留注册/全局快照顺序，不再决定屏幕顺序。
 
 use std::path::PathBuf;
 
@@ -190,8 +191,8 @@ async fn close_left_refuses_dirty_buffers_unless_forced() -> anyhow::Result<()> 
     Ok(())
 }
 
-/// 插件 API `helix.buffer.move(id, to)`:与 `:buffer-move-*` 共用同一份顺序
-/// (`Editor.documents` 的容器序),越界 clamp 到末尾。
+/// 插件 API `helix.buffer.move(id, to)`:与 `:buffer-move-*` 共用当前 pane 的
+/// `pane_buffers` 顺序,越界 clamp 到末尾。
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_buffer_move_reorders_the_bufferline() -> anyhow::Result<()> {
     let (mut app, dir, _paths) = app_with(3).await?;

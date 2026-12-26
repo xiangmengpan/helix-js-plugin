@@ -963,8 +963,9 @@ Phase A 建立了 `Displayable` / `ContentKind` 影子协议；Phase B 把它变
 `:pane-close` 等价于 `C-w q`（关闭，遇到只由该 pane 引用的已修改 buffer 时拒绝），
 `:pane-close!` 强制关闭并丢弃这些已修改孤儿；`:content-hide` 等价于 `C-w x`（隐藏任意非 buffer 内容），
 `:content-close` 等价于 `C-w X`（销毁）。
-buffer 的关闭用 `C-w q`：Document 仍在 bufferline 和 buffer picker 里，可用
-`C-w b` 放回新 pane。
+`C-w q` 关闭 pane 时会回收列表孤儿：仍被其他 pane 引用的 buffer 在其他 pane 保留，
+仅由该 pane 引用的未修改 buffer 随 pane 销毁，已修改孤儿会阻止关闭（先保存/关闭或使用
+`:pane-close!`）；只想从当前 pane 列表移除单个 buffer 用 `:buffer-close`（`!` 强关）。
 
 #### ibuffer（`space B`）
 
@@ -2978,8 +2979,8 @@ helix.pane.minimize(g.id, true); // 整组折成底部一条横条，兄弟占�
 - `pane.list()` 里组条目的 `kind` 是 `"group"`、`place` 是 `"group"`，带 `children`（直接子节点）
   与 `leaves`（组内全部叶子）以及 `area`（包围盒，与鼠标坐标同一坐标系）。
 - 键盘：Pane 模式里 `d`/`v` 切**当前窗口**（水平/垂直），`D`/`R` 在**整个区域**上切（新窗贴底边/右边）。
-- 内容：`b` 把当前 buffer 放进活动 pane，`c` 打开隐藏内容菜单，`x` 关闭 pane（buffer 只关
-  View，持久终端/面板隐藏），`X` 销毁非 buffer 内容（buffer 拒绝并提示 `:bc`）。
+- 内容：`b` 把当前 buffer 放进活动 pane，`c` 打开隐藏内容菜单，`x` 隐藏 pane（buffer 拒绝，
+  持久终端/面板保留），`q` 关闭 pane（回收列表孤儿；已修改孤儿阻止关闭），`X` 销毁非 buffer 内容（buffer 拒绝并提示 `:bc`）。
   核心不硬编码 `g`/`t`；filetree 等插件通过 `helix.content.register_provider`
   声明默认键和 `space p` 菜单项，未加载时对应键不存在（核心终端由 `:term` 打开）。
 - 核心命令 `:term [--side left|right|bottom] [--size N] [--at root|active|<group-id>] [cmd...]` 打开终端（默认底部 15 格）；`C-w T` 在整窗底边开一个整宽终端（等价 `--side bottom --size 15 --at root`）。

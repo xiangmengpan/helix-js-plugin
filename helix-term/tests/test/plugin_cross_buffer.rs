@@ -413,8 +413,24 @@ async fn plugin_edit_other_buffer_vsplit_no_panic() -> anyhow::Result<()> {
                     assert_eq!(doc.text().to_string(), "Xtwo\n");
                 }),
             ),
-            // 关掉 view B 回到单 view,否则 harness 收尾的 :q! 只关一个 view 无法退出
-            (Some("<space>wq"), None),
+            // file2 已修改且只由 view B 的列表引用：普通关 pane 必须拒绝脏孤儿。
+            (
+                Some("<space>wq"),
+                Some(&|app| {
+                    assert_eq!(
+                        app.session.editor.views.views().count(),
+                        2,
+                        "脏孤儿应阻止普通关 pane"
+                    );
+                    assert!(
+                        status_text(app).contains("unsaved"),
+                        "应提示未保存孤儿: {}",
+                        status_text(app)
+                    );
+                }),
+            ),
+            // 显式强制关闭 view B 回到单 view，否则 harness 收尾的 :q! 只关一个 view 无法退出
+            (Some(":pane-close!<ret>"), None),
         ],
         false,
     )
