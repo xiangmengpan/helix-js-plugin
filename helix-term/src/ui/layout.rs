@@ -2904,11 +2904,15 @@ fn finish_compact_separator_cells(
         let left = x > 0 && horizontal.contains(&(x - 1, y));
         let right = horizontal.contains(&(x.saturating_add(1), y));
         let glyph = junction_glyph(up, down, left, right);
+        // 只有交叉格可以继承相邻线段的高亮；普通直线格沿用自己绘制时的样式，
+        // 否则交界格的高亮会沿右侧/下侧普通分隔格多蔓延一格。
+        let is_junction = (up || down) && (left || right);
         let focused = bold_cells.contains(&(x, y))
-            || (y > 0 && bold_cells.contains(&(x, y - 1)))
-            || bold_cells.contains(&(x, y.saturating_add(1)))
-            || (x > 0 && bold_cells.contains(&(x - 1, y)))
-            || bold_cells.contains(&(x.saturating_add(1), y));
+            || (is_junction
+                && ((up && bold_cells.contains(&(x, y - 1)))
+                    || (down && bold_cells.contains(&(x, y.saturating_add(1))))
+                    || (left && bold_cells.contains(&(x - 1, y)))
+                    || (right && bold_cells.contains(&(x.saturating_add(1), y)))));
         let style = compact_separator_style(theme, focused);
         if let Some(cell) = surface.get_mut(x, y) {
             cell.set_symbol(glyph);
@@ -5326,6 +5330,53 @@ mod rail_tests {
         finish_compact_separator_cells(&vertical, &horizontal, &mut buf, &theme);
         assert_eq!(buf.get(5, 5).unwrap().symbol.as_str(), "┴");
         assert_eq!(buf.get(5, 4).unwrap().symbol.as_str(), "│");
+    }
+
+    #[test]
+    fn compact_separator_highlight_does_not_bleed_past_junction() {
+        let theme = helix_view::theme::Theme::default();
+        let area = Rect::new(0, 0, 11, 11);
+        let dim = compact_separator_style(&theme, false);
+        let bold_style = compact_separator_style(&theme, true);
+        let bold = |buf: &tui::buffer::Buffer, x: u16, y: u16| {
+            buf.get(x, y)
+                .is_some_and(|cell| cell.modifier.contains(Modifier::BOLD))
+        };
+        let mut vertical: std::collections::HashSet<(u16, u16)> = Default::default();
+        let mut horizontal: std::collections::HashSet<(u16, u16)> = Default::default();
+
+        // 交叉格及其上/左相邻线段高亮，右侧/下侧仍为暗色：收尾不得把高亮扩散到右侧/下侧。
+        let mut buf = tui::buffer::Buffer::empty(area);
+        for y in 0..11 {
+            vertical.insert((5, y));
+            buf.get_mut(5, y).unwrap().set_symbol("│").set_style(dim);
+        }
+        for x in 0..11 {
+            horizontal.insert((x, 5));
+            buf.get_mut(x, 5).unwrap().set_symbol("─").set_style(dim);
+        }
+        for (x, y) in [(5, 5), (5, 4), (4, 5)] {
+            buf.get_mut(x, y).unwrap().set_style(bold_style);
+        }
+        finish_compact_separator_cells(&vertical, &horizontal, &mut buf, &theme);
+        assert_eq!(buf.get(5, 5).unwrap().symbol.as_str(), "┼");
+        assert!(bold(&buf, 5, 5), "交叉格应继承相邻高亮");
+        assert!(!bold(&buf, 6, 5), "右侧普通分隔格不应被交叉格高亮染亮");
+        assert!(!bold(&buf, 5, 6), "下侧普通分隔格不应被交叉格高亮染亮");
+
+        // 交叉格自身暗色，仅上方线段高亮：交叉格变亮，但右侧/下侧普通格保持暗色。
+        let mut buf = tui::buffer::Buffer::empty(area);
+        for y in 0..11 {
+            buf.get_mut(5, y).unwrap().set_symbol("│").set_style(dim);
+        }
+        for x in 0..11 {
+            buf.get_mut(x, 5).unwrap().set_symbol("─").set_style(dim);
+        }
+        buf.get_mut(5, 4).unwrap().set_style(bold_style);
+        finish_compact_separator_cells(&vertical, &horizontal, &mut buf, &theme);
+        assert!(bold(&buf, 5, 5), "交叉格邻接高亮线段时应高亮");
+        assert!(!bold(&buf, 6, 5));
+        assert!(!bold(&buf, 5, 6));
     }
 }
 
