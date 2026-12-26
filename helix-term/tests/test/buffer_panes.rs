@@ -303,6 +303,36 @@ async fn split_list_and_copy_list_merge_and_replace() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn hsplit_list_copies_full_list() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = write_files(&dir, &["a.txt", "b.txt"])?;
+    let mut app = AppBuilder::new().with_file(&paths[0], None).build()?;
+    pump(&mut app, &format!(":open {}<ret>", paths[1].display())).await?;
+    let top = leaf_view(&mut app, 0);
+    assert_eq!(view_names(&app, top), ["a.txt", "b.txt"]);
+
+    pump(&mut app, ":hsplit-list<ret>").await?;
+    let leaves = leaf_ids(&mut app);
+    assert_eq!(leaves.len(), 2);
+    let bottom_leaf = leaves.iter().copied().find(|id| *id != 0).unwrap();
+    let bottom = leaf_view(&mut app, bottom_leaf);
+    assert_eq!(view_names(&app, bottom), ["a.txt", "b.txt"]);
+    assert_eq!(active_doc_name(&app), "b.txt");
+
+    // Lists are independent once copied: switching in the new pane leaves the source active doc alone.
+    pump(&mut app, ":buffer-previous<ret>").await?;
+    assert_eq!(
+        doc_name(&app, app.session.editor.views.get(bottom).doc),
+        "a.txt"
+    );
+    assert_eq!(
+        doc_name(&app, app.session.editor.views.get(top).doc),
+        "b.txt"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn local_close_keeps_shared_doc_and_empty_pane_destroyed() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let paths = write_files(&dir, &["a.txt", "b.txt"])?;
@@ -431,6 +461,129 @@ async fn move_and_copy_buffers_between_panes() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn move_copy_direction_targets_explicit_doc_and_noops() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = write_files(&dir, &["a.txt", "b.txt", "c.txt", "d.txt"])?;
+    let mut app = AppBuilder::new().with_file(&paths[0], None).build()?;
+    pump(&mut app, &format!(":open {}<ret>", paths[1].display())).await?;
+    pump(&mut app, ":vsplit-list<ret>").await?;
+    let leaves = leaf_ids(&mut app);
+    let right_leaf = leaves.iter().copied().find(|id| *id != 0).unwrap();
+    let left = leaf_view(&mut app, 0);
+    let right = leaf_view(&mut app, right_leaf);
+    assert_eq!(view_names(&app, left), ["a.txt", "b.txt"]);
+    assert_eq!(view_names(&app, right), ["a.txt", "b.txt"]);
+    assert_eq!(active_doc_name(&app), "b.txt");
+
+    // Focus left and open c only there: left=[a,b,c] active c, right=[a,b] active b.
+    pump(&mut app, "<C-p>h<esc>").await?;
+    assert_eq!(active_view(&app), left);
+    pump(&mut app, &format!(":open {}<ret>", paths[2].display())).await?;
+    assert_eq!(view_names(&app, left), ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(active_doc_name(&app), "c.txt");
+
+    // Direction target `right`: default doc c is copied into the right pane, whose active stays b.
+    pump(&mut app, ":buffer-copy-to-pane right<ret>").await?;
+    assert_eq!(view_names(&app, right), ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(
+        doc_name(&app, app.session.editor.views.get(right).doc),
+        "b.txt"
+    );
+
+    // Target already contains c: copy is a no-op; move still removes it from the source.
+    let c_id = app.session.editor.document_id_by_path(&paths[2]).unwrap();
+    pump(
+        &mut app,
+        &format!(":buffer-copy-to-pane right {}<ret>", c_id.as_u64()),
+    )
+    .await?;
+    assert_eq!(view_names(&app, left), ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(view_names(&app, right), ["a.txt", "b.txt", "c.txt"]);
+    pump(
+        &mut app,
+        &format!(":buffer-move-to-pane right {}<ret>", c_id.as_u64()),
+    )
+    .await?;
+    assert_eq!(view_names(&app, left), ["a.txt", "b.txt"]);
+    assert_eq!(view_names(&app, right), ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(
+        active_doc_name(&app),
+        "b.txt",
+        "source active falls back to neighbor"
+    );
+
+    // Direction `next` resolves to the other editable pane; explicit doc d moves there by default copy.
+    pump(&mut app, &format!(":open {}<ret>", paths[3].display())).await?;
+    assert_eq!(view_names(&app, left), ["a.txt", "b.txt", "d.txt"]);
+    pump(&mut app, ":buffer-copy-to-pane next<ret>").await?;
+    assert_eq!(
+        view_names(&app, right),
+        ["a.txt", "b.txt", "c.txt", "d.txt"]
+    );
+    assert_eq!(
+        doc_name(&app, app.session.editor.views.get(right).doc),
+        "b.txt"
+    );
+
+    // Error branches: doc absent from source pane; unknown target id.
+    pump(
+        &mut app,
+        &format!(":buffer-move-to-pane right {}<ret>", c_id.as_u64()),
+    )
+    .await?;
+    assert!(
+        status_text(&app).contains("not in the current pane"),
+        "moving doc absent from source should error: {}",
+        status_text(&app)
+    );
+    pump(&mut app, ":buffer-copy-to-pane 999<ret>").await?;
+    assert!(
+        status_text(&app).contains("does not exist"),
+        "unknown pane should error: {}",
+        status_text(&app)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vertical_split_up_down_directions_target_neighbor() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = write_files(&dir, &["a.txt", "b.txt"])?;
+    let mut app = AppBuilder::new().with_file(&paths[0], None).build()?;
+    pump(&mut app, &format!(":hsplit {}<ret>", paths[1].display())).await?;
+    let leaves = leaf_ids(&mut app);
+    assert_eq!(leaves.len(), 2);
+    let bottom_leaf = leaves.iter().copied().find(|id| *id != 0).unwrap();
+    let top = leaf_view(&mut app, 0);
+    let bottom = leaf_view(&mut app, bottom_leaf);
+    assert_eq!(view_names(&app, top), ["a.txt"]);
+    assert_eq!(view_names(&app, bottom), ["b.txt"]);
+
+    // Focus top and copy its default doc down into the bottom pane.
+    pump(&mut app, "<C-p>k<esc>").await?;
+    assert_eq!(active_view(&app), top);
+    pump(&mut app, ":buffer-copy-to-pane down<ret>").await?;
+    assert_eq!(view_names(&app, top), ["a.txt"]);
+    assert_eq!(view_names(&app, bottom), ["b.txt", "a.txt"]);
+    assert_eq!(
+        doc_name(&app, app.session.editor.views.get(bottom).doc),
+        "b.txt"
+    );
+
+    // Focus bottom and copy its active b up; top gains b, bottom active stays b.
+    pump(&mut app, "<C-p>j<esc>").await?;
+    assert_eq!(active_view(&app), bottom);
+    pump(&mut app, ":buffer-copy-to-pane up<ret>").await?;
+    assert_eq!(view_names(&app, top), ["a.txt", "b.txt"]);
+    assert_eq!(view_names(&app, bottom), ["b.txt", "a.txt"]);
+    assert_eq!(
+        doc_name(&app, app.session.editor.views.get(top).doc),
+        "a.txt"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn leaf0_empty_list_gets_scratch_while_other_pane_survives() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let paths = write_files(&dir, &["a.txt", "b.txt"])?;
@@ -465,6 +618,50 @@ async fn leaf0_empty_list_gets_scratch_while_other_pane_survives() -> anyhow::Re
         "b.txt"
     );
     assert_eq!(app.session.editor.documents.len(), 2, "b.txt + scratch");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaf0_global_close_and_move_last_doc_get_scratch() -> anyhow::Result<()> {
+    let scratch = helix_view::document::SCRATCH_BUFFER_NAME;
+    let dir = tempfile::tempdir()?;
+    let paths = write_files(&dir, &["a.txt", "b.txt"])?;
+    let mut app = AppBuilder::new().with_file(&paths[0], None).build()?;
+    pump(&mut app, &format!(":vsplit {}<ret>", paths[1].display())).await?;
+    let leaves = leaf_ids(&mut app);
+    let right_leaf = leaves.iter().copied().find(|id| *id != 0).unwrap();
+    let right = leaf_view(&mut app, right_leaf);
+    assert_eq!(view_names(&app, right), ["b.txt"]);
+
+    // Focus leaf 0 (only a.txt) and close a.txt globally: leaf 0 gets scratch, right pane unchanged.
+    pump(&mut app, "<C-p>h<esc>").await?;
+    pump(&mut app, ":buffer-close-global<ret>").await?;
+    assert_eq!(leaf_ids(&mut app), {
+        let mut v = vec![0, right_leaf];
+        v.sort_unstable();
+        v
+    });
+    let left = leaf_view(&mut app, 0);
+    assert_eq!(view_names(&app, left), [scratch]);
+    assert_eq!(view_names(&app, right), ["b.txt"]);
+    assert_eq!(app.session.editor.documents.len(), 2, "scratch + b.txt");
+
+    // Move leaf 0's last doc out: the moved doc stays open, leaf 0 gets a fresh scratch doc.
+    let moved_doc = app.session.editor.views.get(left).doc;
+    pump(&mut app, ":buffer-move-to-pane right<ret>").await?;
+    let left_after = leaf_view(&mut app, 0);
+    assert_eq!(view_names(&app, left_after), [scratch]);
+    assert_ne!(
+        app.session.editor.views.get(left_after).doc,
+        moved_doc,
+        "leaf 0 receives a new scratch document"
+    );
+    assert_eq!(view_names(&app, right), ["b.txt", scratch]);
+    assert_eq!(
+        app.session.editor.documents.len(),
+        3,
+        "moved scratch + b.txt + replacement scratch"
+    );
     Ok(())
 }
 
@@ -522,6 +719,30 @@ async fn pane_close_reclaims_unmodified_orphan() -> anyhow::Result<()> {
     );
     let left = leaf_view(&mut app, 0);
     assert_eq!(view_names(&app, left), ["a.txt"]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pane_close_keeps_shared_docs_while_closing_pane() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = write_files(&dir, &["a.txt", "b.txt"])?;
+    let mut app = AppBuilder::new().with_file(&paths[0], None).build()?;
+    pump(&mut app, &format!(":open {}<ret>", paths[1].display())).await?;
+    pump(&mut app, ":vsplit-list<ret>").await?;
+    assert_eq!(leaf_ids(&mut app).len(), 2);
+    let left = leaf_view(&mut app, 0);
+    assert_eq!(view_names(&app, left), ["a.txt", "b.txt"]);
+    assert_eq!(app.session.editor.documents.len(), 2);
+
+    // Both docs are shared: closing the right pane only drops its references.
+    pump(&mut app, ":pane-close<ret>").await?;
+    assert_eq!(leaf_ids(&mut app), vec![0]);
+    assert_eq!(view_names(&app, left), ["a.txt", "b.txt"]);
+    assert_eq!(
+        doc_name(&app, app.session.editor.views.get(left).doc),
+        "b.txt"
+    );
+    assert_eq!(app.session.editor.documents.len(), 2);
     Ok(())
 }
 
@@ -659,6 +880,66 @@ async fn bufferline_multiple_is_per_pane_length() -> anyhow::Result<()> {
     assert!(
         find_text_in_half(&buf, area, "b.txt", half, area.width).is_none(),
         "right pane list length 1: Multiple hides its bufferline"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bufferline_clips_each_narrow_pane_to_its_rect() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = write_files(
+        &dir,
+        &[
+            "left-first-buffer-name.txt",
+            "left-second-buffer-name.txt",
+            "right-first-buffer-name.txt",
+            "right-second-buffer-name.txt",
+        ],
+    )?;
+    let mut cfg = helpers::test_config();
+    cfg.editor.bufferline = helix_view::editor::BufferLine::Always;
+    let mut app = AppBuilder::new()
+        .with_config(cfg)
+        .with_file(&paths[0], None)
+        .build()?;
+    pump(&mut app, &format!(":open {}<ret>", paths[1].display())).await?;
+    pump(&mut app, &format!(":vsplit {}<ret>", paths[2].display())).await?;
+    pump(&mut app, &format!(":open {}<ret>", paths[3].display())).await?;
+    let leaves = leaf_ids(&mut app);
+    let right_leaf = leaves.iter().copied().find(|id| *id != 0).unwrap();
+    let left = leaf_view(&mut app, 0);
+    let right = leaf_view(&mut app, right_leaf);
+    assert_eq!(
+        view_names(&app, left),
+        ["left-first-buffer-name.txt", "left-second-buffer-name.txt"]
+    );
+    assert_eq!(
+        view_names(&app, right),
+        [
+            "right-first-buffer-name.txt",
+            "right-second-buffer-name.txt"
+        ]
+    );
+
+    // Two 20-column panes: each pane's bufferline must stay inside its own half.
+    let area = Rect::new(0, 0, 40, 10);
+    let half = area.width / 2;
+    let buf = render_buf(&mut app, area);
+    assert!(
+        find_text_in_half(&buf, area, "left-first", 0, half).is_some(),
+        "left pane bufferline should render in its own half"
+    );
+    assert!(
+        find_text_in_half(&buf, area, "right-first", half, area.width).is_some(),
+        "right pane bufferline should render in its own half"
+    );
+    assert!(
+        find_text_in_half(&buf, area, "right", 0, half).is_none(),
+        "right pane labels must not bleed into the left half"
+    );
+    assert!(
+        find_text_in_half(&buf, area, "left", half, area.width).is_none(),
+        "left pane labels must not bleed into the right half"
     );
     Ok(())
 }
