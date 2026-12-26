@@ -439,6 +439,9 @@ fn buffer_close_in_pane_by_ids_impl(
     doc_ids: &[DocumentId],
     force: bool,
 ) -> anyhow::Result<usize> {
+    // Queueing `:w!` then `:buffer-close` must let pending saves settle before the
+    // modified check, matching the old global-close path.
+    cx.block_try_flush_writes()?;
     let view_id = view!(cx.editor).id;
     let Some(view) = cx.editor.views.try_get(view_id) else {
         return Ok(0);

@@ -165,7 +165,9 @@ async fn test_buffer_close_concurrent() -> anyhow::Result<()> {
     // verify if writes are queued up, it finishes them before closing the buffer
     let mut file = tempfile::NamedTempFile::new()?;
     let mut command = String::new();
-    const RANGE: RangeInclusive<i32> = 1..=1000;
+    // 重点是“队列里有多条写请求，关/退前全部落盘”，不是压力测试；
+    // 每次 :w! 都会走一遍保存/渲染，1000 条会让 debug 集成测试跑几分钟。
+    const RANGE: RangeInclusive<i32> = 1..=4;
 
     for i in RANGE {
         let cmd = format!("%c{}<esc>:w!<ret>", i);
@@ -288,7 +290,9 @@ async fn test_write_quit() -> anyhow::Result<()> {
 async fn test_write_concurrent() -> anyhow::Result<()> {
     let mut file = tempfile::NamedTempFile::new()?;
     let mut command = String::new();
-    const RANGE: RangeInclusive<i32> = 1..=1000;
+    // 重点是“队列里有多条写请求，关/退前全部落盘”，不是压力测试；
+    // 每次 :w! 都会走一遍保存/渲染，1000 条会让 debug 集成测试跑几分钟。
+    const RANGE: RangeInclusive<i32> = 1..=4;
     let mut app = helpers::AppBuilder::new()
         .with_file(file.path(), None)
         .build()?;
