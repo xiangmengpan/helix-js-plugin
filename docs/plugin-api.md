@@ -1058,8 +1058,9 @@ helix.pane.set_buffer(target, refA);
 - `paneId` 不能是 `0`（主编辑器）、`rail` 或 `fixed` pane；目标 pane 的
   `editor` 内容不能替换。
 - 若该 buffer 已在目标 pane 显示，只聚焦该 pane 并返回 `true`（no-op，不重建 View）。
-- 旧内容处理与 `C-w b` 一致：旧 buffer 只关闭它的 View（Document 留在 bufferline）；
-  旧终端/面板隐藏（可用 `space B` 恢复/销毁）；旧 buffer 只关 View。
+- 旧内容处理与 `C-w b` 一致：旧 buffer 关闭它的 View 并回收该 pane 列表孤儿
+  （其他 pane 仍引用的 buffer 保留；仅由该 pane 引用的未修改 buffer 销毁；已修改孤儿会
+  拒绝替换并在状态栏报错）；旧终端/面板隐藏（可用 `space B` 恢复/销毁）。
 - 目标 pane 不存在 / buffer 引用过期（`gen` 不匹配）或不是 `kind:"buffer"` 时：
   JS 参数层直接 throw；主线程应用阶段失败则写状态栏错误。
 - **不共享 `ContentId`**：每个 pane 仍拥有自己的内容对象，只是多个 View 指向同一
