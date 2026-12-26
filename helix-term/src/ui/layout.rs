@@ -2817,7 +2817,12 @@ fn draw_separator_cell(surface: &mut tui::buffer::Buffer, x: u16, y: u16, ch: &s
         _ => ch,
     };
     cell.set_symbol(symbol);
-    cell.set_style(style);
+    // 交叉点已被聚焦线高亮（BOLD）时，暗色分隔线不要把它盖暗
+    let keep_focused =
+        cell.modifier.contains(Modifier::BOLD) && !style.add_modifier.contains(Modifier::BOLD);
+    if !keep_focused {
+        cell.set_style(style);
+    }
 }
 
 fn draw_compact_separators(
@@ -2830,25 +2835,23 @@ fn draw_compact_separators(
 ) {
     let rect_bottom = rect.y + rect.height;
     if content.x > rect.x {
-        let sep_focused = focused
-            || focus_rect.is_some_and(|fr| {
-                fr.x + fr.width == rect.x
-                    && rect.y < fr.y + fr.height
-                    && fr.y < rect.y + rect.height
-            });
-        let style = compact_separator_style(theme, sep_focused);
         for y in rect.y..rect_bottom {
+            // 逐格判断：只有这一格紧邻聚焦 pane 时才高亮，其余段保持暗色
+            let sep_focused = focused
+                || focus_rect.is_some_and(|fr| {
+                    fr.x + fr.width == rect.x && y >= fr.y && y < fr.y + fr.height
+                });
+            let style = compact_separator_style(theme, sep_focused);
             draw_separator_cell(surface, rect.x, y, "│", style);
         }
     }
     let content_bottom = content.y + content.height;
     if content_bottom < rect_bottom {
-        let sep_focused = focused
-            || focus_rect.is_some_and(|fr| {
-                fr.y == rect_bottom && rect.x < fr.x + fr.width && fr.x < rect.x + rect.width
-            });
-        let style = compact_separator_style(theme, sep_focused);
         for x in rect.x..rect.x + rect.width {
+            let sep_focused = focused
+                || focus_rect
+                    .is_some_and(|fr| fr.y == rect_bottom && x >= fr.x && x < fr.x + fr.width);
+            let style = compact_separator_style(theme, sep_focused);
             draw_separator_cell(surface, x, content_bottom, "─", style);
         }
     }
@@ -5119,6 +5122,38 @@ mod rail_tests {
             top_content.y + top_content.height + 1,
             "上下相邻 pane 间仅 1 行分隔槽"
         );
+    }
+
+    #[test]
+    fn compact_separators_highlight_only_cells_adjacent_to_focused_pane() {
+        let theme = helix_view::theme::Theme::default();
+        let area = Rect::new(0, 0, 31, 10);
+        // T 布局：a 左上、c 左下、b 右侧全高
+        let a = Rect::new(0, 0, 15, 5);
+        let a_content = Rect::new(0, 0, 15, 4);
+        let c = Rect::new(0, 5, 15, 5);
+        let b = Rect::new(15, 0, 16, 10);
+        let b_content = Rect::new(16, 0, 15, 10);
+        let bold = |buf: &tui::buffer::Buffer, x: u16, y: u16| {
+            buf.get(x, y)
+                .is_some_and(|cell| cell.modifier.contains(Modifier::BOLD))
+        };
+
+        let mut buf = tui::buffer::Buffer::empty(area);
+        draw_compact_separators(a, a_content, true, Some(a), &mut buf, &theme);
+        draw_compact_separators(b, b_content, false, Some(a), &mut buf, &theme);
+        assert_eq!(buf.get(15, 2).unwrap().symbol.as_str(), "│");
+        assert!(bold(&buf, 15, 2), "聚焦 a 时 a-b 竖线应高亮");
+        assert!(!bold(&buf, 15, 7), "非相邻 c-b 竖线应保持暗色");
+        assert_eq!(buf.get(14, 4).unwrap().symbol.as_str(), "─");
+        assert!(bold(&buf, 14, 4), "聚焦 a 时 a-c 横线应高亮");
+
+        let mut buf = tui::buffer::Buffer::empty(area);
+        draw_compact_separators(a, a_content, false, Some(c), &mut buf, &theme);
+        draw_compact_separators(b, b_content, false, Some(c), &mut buf, &theme);
+        assert!(!bold(&buf, 15, 2), "聚焦 c 时 a-b 竖线应保持暗色");
+        assert!(bold(&buf, 15, 7), "聚焦 c 时 c-b 竖线应高亮");
+        assert!(bold(&buf, 14, 4), "聚焦 c 时 a-c 横线应高亮");
     }
 }
 
