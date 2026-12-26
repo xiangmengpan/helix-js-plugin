@@ -801,6 +801,59 @@ async fn js_pane_close_refuses_dirty_orphan_and_reclaims_unmodified() -> anyhow:
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn debug_inspect_view_close_reclaims_orphan_docs() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let main_file = dir.path().join("main.c");
+    std::fs::write(&main_file, "int main(){}\n")?;
+    let other_file = dir.path().join("other.txt");
+    std::fs::write(&other_file, "other body\n")?;
+    let mut app = AppBuilder::new().with_file(&main_file, None).build()?;
+    pump(&mut app, "<esc>").await?;
+    pump(&mut app, ":debug-layout variables<ret>").await?;
+    let inspect_view = helix_term::commands::debug_panel_slots(&app.session.editor)
+        .inspect
+        .expect("variables preset creates inspect slot");
+    let inspect_leaf = app
+        .compositor
+        .layout_tree()
+        .find_buffer_leaf_by_view_id(inspect_view)
+        .expect("inspect leaf exists");
+    assert_eq!(app.session.editor.views.views().count(), 2);
+    assert_eq!(
+        app.session.editor.documents.len(),
+        2,
+        "main + debug variables"
+    );
+
+    // Focus the fixed inspect leaf and open another file only there, creating a pane-list orphan.
+    app.compositor.layout_tree().focus(inspect_leaf);
+    app.compositor.sync_editor_focus(&mut app.session.editor);
+    pump(&mut app, &format!(":open {}<ret>", other_file.display())).await?;
+    assert_eq!(
+        app.session.editor.documents.len(),
+        2,
+        "main + other opened in inspect view"
+    );
+    assert_eq!(app.session.editor.views.views().count(), 2);
+
+    // Closing the fixed inspect view destroys unmodified docs referenced only by its list.
+    pump(&mut app, ":debug-layout none<ret>").await?;
+    assert!(
+        helix_term::commands::debug_panel_slots(&app.session.editor)
+            .inspect
+            .is_none(),
+        "inspect slot cleared"
+    );
+    assert_eq!(app.session.editor.views.views().count(), 1);
+    assert_eq!(app.session.editor.documents.len(), 1, "only main.c remains");
+    assert!(
+        app.session.editor.document_by_path(&main_file).is_some(),
+        "main document retained"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bufferline_renders_each_pane_list_and_active() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let paths = write_files(&dir, &["a.txt", "b.txt"])?;
