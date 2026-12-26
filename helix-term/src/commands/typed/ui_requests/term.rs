@@ -277,8 +277,8 @@ pub(crate) fn handle_term_save(TermSaveReq { view_id, path }: TermSaveReq) -> an
 pub(crate) fn handle_term_resize(
     TermResizeReq { view_id, size }: TermResizeReq,
 ) -> anyhow::Result<()> {
-    job::dispatch_blocking(move |_editor, compositor, mut _js| {
-        compositor.with_terminal_mut(view_id, |term| term.set_size(size));
+    job::dispatch_blocking(move |_editor, compositor, js| {
+        compositor.resize_terminal_pane(view_id, size, js);
     });
     Ok(())
 }

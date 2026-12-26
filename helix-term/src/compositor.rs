@@ -3059,6 +3059,40 @@ impl Compositor {
         self.sync_layout_cache(js);
     }
 
+    /// Resize the layout leaf hosting a terminal `view_id` to an absolute cell
+    /// extent (legacy `helix.resize_term`). Includes terminals embedded in a
+    /// `PluginPanel`; returns false when no such leaf or geometry is available.
+    pub fn resize_terminal_pane(
+        &mut self,
+        view_id: u64,
+        size: u16,
+        js: Option<&mut helix_js::host::JsHost>,
+    ) -> bool {
+        use crate::ui::plugin_panel::PluginPanel;
+        use crate::ui::plugin_terminal::PluginTerminal;
+        use crate::ui::terminal_host::TerminalHost;
+        let leaf_id = self
+            .main_tree
+            .find_leaf_id::<PluginTerminal>(|terminal| terminal.view_id() == view_id)
+            .or_else(|| {
+                self.main_tree
+                    .find_leaf_id::<TerminalHost>(|host| host.has_terminal(view_id))
+            })
+            .or_else(|| {
+                self.main_tree
+                    .find_leaf_id::<PluginPanel>(|panel| panel.has_terminal(view_id))
+            });
+        let Some(leaf_id) = leaf_id else {
+            return false;
+        };
+        let resized = self.main_tree.resize_leaf_to_cells(leaf_id, size);
+        if resized {
+            self.set_layout_change_kind("resize");
+            self.sync_layout_cache(js);
+        }
+        resized
+    }
+
     /// 按方向调整叶子份额（H=左右 / V=上下；delta>0 增大该叶子）。返回是否调整。
     pub fn resize_leaf_dir(
         &mut self,

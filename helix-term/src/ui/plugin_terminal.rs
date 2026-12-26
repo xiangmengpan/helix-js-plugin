@@ -699,7 +699,6 @@ struct TerminalEngineCacheInner {
 
 struct TerminalEngineState {
     grid: TerminalGrid,
-    size: u16,
     /// Normal 模式经 Helix keymap 解析时的待决前缀键（如 `g` / `space`）。
     pending_keys: Vec<helix_view::input::KeyEvent>,
     /// 键盘可视选区是否激活（与鼠标本地选区共用 `sel`）。
@@ -709,10 +708,9 @@ struct TerminalEngineState {
 }
 
 impl TerminalEngineState {
-    fn new(rows: u16, cols: u16, size: u16) -> Self {
+    fn new(rows: u16, cols: u16) -> Self {
         Self {
             grid: TerminalGrid::new(rows, cols),
-            size,
             pending_keys: Vec::new(),
             keyboard_selecting: false,
             sel: None,
@@ -822,7 +820,7 @@ impl TerminalEngineCache {
         let inner = self.inner.borrow();
         match inner.entries.get(&id) {
             Some(state) => f(state),
-            None => f(&TerminalEngineState::new(24, 80, 80)),
+            None => f(&TerminalEngineState::new(24, 80)),
         }
     }
 
@@ -830,7 +828,7 @@ impl TerminalEngineCache {
         let mut inner = self.inner.borrow_mut();
         match inner.entries.get_mut(&id) {
             Some(state) => f(state),
-            None => f(&mut TerminalEngineState::new(24, 80, 80)),
+            None => f(&mut TerminalEngineState::new(24, 80)),
         }
     }
 }
@@ -865,7 +863,7 @@ impl PluginTerminal {
         let id: &'static str = Box::leak(format!("plugin-terminal-{view_id}").into_boxed_str());
         let cols = size.max(1);
         let engine_cache = TerminalEngineCache::default();
-        let engine_id = engine_cache.insert(TerminalEngineState::new(24, cols, size));
+        let engine_id = engine_cache.insert(TerminalEngineState::new(24, cols));
         Self {
             id,
             view_id,
@@ -888,7 +886,7 @@ impl PluginTerminal {
         let state = self
             .engine_cache
             .take(self.engine_id)
-            .unwrap_or_else(|| TerminalEngineState::new(24, 80, 80));
+            .unwrap_or_else(|| TerminalEngineState::new(24, 80));
         self.engine_id = cache.insert(state);
         self.engine_cache = cache;
         self
@@ -934,10 +932,6 @@ impl PluginTerminal {
     pub fn with_reuse_key(mut self, reuse_key: Option<String>) -> Self {
         self.reuse_key = reuse_key;
         self
-    }
-
-    pub(crate) fn set_size(&mut self, size: u16) {
-        self.engine_state_mut(|state| state.size = size.max(1));
     }
 
     pub(crate) fn clear(&mut self) {
@@ -2414,9 +2408,9 @@ mod tests {
     #[test]
     fn missing_terminal_engine_state_degrades_without_panicking() {
         let cache = TerminalEngineCache::default();
-        assert_eq!(cache.with_state(999, |state| state.size), 80);
-        cache.with_state_mut(999, |state| state.size = 40);
-        assert_eq!(cache.with_state(999, |state| state.size), 80);
+        assert_eq!(cache.with_state(999, |state| state.grid.cols()), 80);
+        cache.with_state_mut(999, |state| state.grid.clear());
+        assert_eq!(cache.with_state(999, |state| state.grid.cols()), 80);
         assert!(!cache.inner.borrow().entries.contains_key(&999));
     }
 
@@ -2430,13 +2424,11 @@ mod tests {
 
         first.feed("first");
         second.feed("second");
-        second.set_size(40);
 
         assert!(first.full_text().starts_with("first\n"));
         assert!(!first.full_text().contains("second"));
         assert!(second.full_text().starts_with("second\n"));
         assert!(!second.full_text().contains("first"));
-        assert_eq!(second.engine_state(|state| state.size), 40);
         assert_eq!(cache.inner.borrow().entries.len(), 2);
 
         let first_id = first.engine_id;

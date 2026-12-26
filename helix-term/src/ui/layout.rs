@@ -1068,6 +1068,48 @@ impl LayoutTree {
         set(&mut self.root, id, share)
     }
 
+    /// 把叶子在其直接父分割方向上的尺寸调整为 `size` 个单元格（绝对尺寸）。
+    /// 需要上一帧 `group_rects` 已知父区域；rail/dock 不参与。
+    pub fn resize_leaf_to_cells(&mut self, id: u64, size: u16) -> bool {
+        fn parent_split(node: &LayoutNode, target: u64) -> Option<(u64, SplitDir)> {
+            let LayoutNode::Split {
+                id,
+                dir,
+                first,
+                second,
+                ..
+            } = node
+            else {
+                return None;
+            };
+            if matches!(&**first, LayoutNode::Leaf { id } if *id == target)
+                || matches!(&**second, LayoutNode::Leaf { id } if *id == target)
+            {
+                return Some((*id, *dir));
+            }
+            parent_split(first, target).or_else(|| parent_split(second, target))
+        }
+        if self.rail == Some(id) || self.dock == Some(id) {
+            return false;
+        }
+        let Some((parent, dir)) = parent_split(&self.root, id) else {
+            return false;
+        };
+        let Some(area) = self.group_rects.get(&parent).copied() else {
+            return false;
+        };
+        let total = match dir {
+            SplitDir::H => area.width,
+            SplitDir::V => area.height,
+        };
+        if total == 0 {
+            return false;
+        }
+        let target = size.min(total) as f32;
+        let share = target / total as f32;
+        self.resize_share(id, share)
+    }
+
     /// 按方向调整叶子份额：dir 必须匹配其直接父 Split 的方向（H=左右 / V=上下）
     /// 才生效；delta>0 增大该叶子、<0 减小（clamp 到 [0.05, 0.95]）。返回是否调整。
     pub fn resize_leaf_dir(&mut self, id: u64, dir: SplitDir, delta: f32) -> bool {
@@ -4059,6 +4101,35 @@ mod group_tests {
     }
 
     /// 组级 resize：只改它自己那条分界（"这一排占多少"），不动祖先
+    #[test]
+    fn resize_leaf_to_cells_sets_absolute_extent() {
+        let mut tree = LayoutTree::default();
+        tree.set_editor(term(0));
+        tree.split_side(0, SplitDir::H, false, term(1)).unwrap();
+        let area = Rect::new(0, 0, 100, 40);
+        let collect = |tree: &LayoutTree| {
+            let mut leaves = Vec::new();
+            let mut groups = Vec::new();
+            layout_node(&tree.root, area, &mut leaves, &mut groups, &[]);
+            (leaves, groups)
+        };
+        let (leaves, groups) = collect(&tree);
+        tree.leaf_rects = leaves.iter().copied().collect();
+        tree.group_rects = groups.iter().copied().collect();
+        assert_eq!(tree.leaf_rect(1).unwrap().width, 50);
+        assert!(tree.resize_leaf_to_cells(1, 30));
+        let (leaves, _) = collect(&tree);
+        let width_of = |id: u64| {
+            leaves
+                .iter()
+                .find(|(leaf, _)| *leaf == id)
+                .map(|(_, rect)| rect.width)
+                .unwrap()
+        };
+        assert_eq!(width_of(1), 30, "第二叶应缩到 30 列");
+        assert_eq!(width_of(0), 70, "第一叶获得剩余 70 列");
+    }
+
     #[test]
     fn resize_share_moves_only_the_group_boundary() {
         let mut tree = LayoutTree::default();
