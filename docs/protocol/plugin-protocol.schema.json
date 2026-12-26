@@ -601,6 +601,69 @@
           "type": "object"
         },
         {
+          "description": "Deliver a host-side buffer text snapshot for a worker `helix.buffer.text` request. Exactly one of `text`/`error` is set.",
+          "properties": {
+            "error": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "method": {
+              "enum": [
+                "buffer_text_result"
+              ],
+              "type": "string"
+            },
+            "request_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "text": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "request_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deliver one debounced filesystem watcher batch to a worker callback.",
+          "properties": {
+            "changes": {
+              "items": {
+                "$ref": "#/definitions/WatchChange"
+              },
+              "type": "array"
+            },
+            "method": {
+              "enum": [
+                "watch_event"
+              ],
+              "type": "string"
+            },
+            "watch_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "changes",
+            "method",
+            "watch_id"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Forward one background server-manager task event into the worker.",
           "properties": {
             "event": {
@@ -947,6 +1010,69 @@
             "method",
             "request_id",
             "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deliver a host-side buffer text snapshot for a worker `helix.buffer.text` request. Exactly one of `text`/`error` is set.",
+          "properties": {
+            "error": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "method": {
+              "enum": [
+                "buffer_text_result"
+              ],
+              "type": "string"
+            },
+            "request_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "text": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "request_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deliver one debounced filesystem watcher batch to a worker callback.",
+          "properties": {
+            "changes": {
+              "items": {
+                "$ref": "#/definitions/WatchChange"
+              },
+              "type": "array"
+            },
+            "method": {
+              "enum": [
+                "watch_event"
+              ],
+              "type": "string"
+            },
+            "watch_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "changes",
+            "method",
+            "watch_id"
           ],
           "type": "object"
         },
@@ -2763,6 +2889,24 @@
       },
       "required": [
         "text"
+      ],
+      "type": "object"
+    },
+    "WatchChange": {
+      "description": "One filesystem change delivered to a protocol worker watcher callback.",
+      "properties": {
+        "kind": {
+          "description": "`\"create\" | \"modify\" | \"delete\" | \"rename\"`.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute path (rename reports the destination path).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path"
       ],
       "type": "object"
     }

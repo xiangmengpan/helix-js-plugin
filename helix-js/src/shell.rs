@@ -1351,6 +1351,21 @@ pub fn has_pending_promises_in(st: &HostState) -> bool {
         || !st.pending_effects.borrow().is_empty()
 }
 
+/// Like [`has_pending_promises_in`], but ignores promise ids the caller expects
+/// to settle later through an external host round trip (e.g. `BufferText`).
+pub fn has_pending_promises_except_in(
+    st: &HostState,
+    ignored: &std::collections::HashSet<u64>,
+) -> bool {
+    !st.term_promises.borrow().is_empty()
+        || st
+            .async_promises
+            .borrow()
+            .keys()
+            .any(|id| !ignored.contains(id))
+        || !st.pending_effects.borrow().is_empty()
+}
+
 /// 显式会话版本：取走全部待处理进程事件。
 pub fn drain_term_events_in(st: &HostState) -> Vec<TermEvent> {
     let has_rx = st.term_events_rx.borrow().is_some();

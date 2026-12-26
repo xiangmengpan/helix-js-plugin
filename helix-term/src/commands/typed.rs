@@ -8282,6 +8282,13 @@ mod ui_requests;
 // 43 个 arm 的 handler 按族放在 `ui_requests/`(一律 `handle_` 前缀,避免与本文件的同名函数互相遮蔽)
 use ui_requests::*;
 
+pub(crate) fn snapshot_buffer_text(
+    editor: &helix_view::Editor,
+    req: &helix_js::BufferTextReq,
+) -> Result<String, String> {
+    ui_requests::buffer::snapshot_text(editor, req)
+}
+
 pub(crate) fn apply_ui_requests(
     mut js: Option<&mut helix_js::host::JsHost>,
     reqs: Vec<helix_js::UiRequest>,

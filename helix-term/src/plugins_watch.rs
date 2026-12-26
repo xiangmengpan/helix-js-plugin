@@ -21,25 +21,33 @@ struct Watchers {
 
 /// 处理 UiRequest::Watch/Unwatch（由 typed.rs apply_ui_requests 的 match 臂调用；
 /// 无需 editor/compositor）。非 Watch/Unwatch 请求直接 Ok（no-op）。
+pub fn watch_with_sender(
+    path: &str,
+    id: u64,
+    sender: std::sync::mpsc::Sender<helix_js::WatchEvent>,
+) -> Result<notify::RecommendedWatcher> {
+    // notify 7 无内置防抖（DebouncedEvent 已移除）——用立即 watcher +
+    // 防抖转发线程；事件经 mpsc 送达，转发线程按 500ms 静默窗口批量投递
+    let (tx, rx) = std::sync::mpsc::channel::<notify::Result<notify::Event>>();
+    let mut watcher =
+        notify::recommended_watcher(tx).map_err(|e| anyhow!("watch '{path}': {e}"))?;
+    let mode = if std::path::Path::new(path).is_dir() {
+        notify::RecursiveMode::Recursive
+    } else {
+        notify::RecursiveMode::NonRecursive
+    };
+    watcher
+        .watch(std::path::Path::new(path), mode)
+        .map_err(|e| anyhow!("watch '{path}': {e}"))?;
+    std::thread::spawn(move || debounce_forward(rx, id, sender));
+    Ok(watcher)
+}
+
 pub fn apply_watch(st: &helix_js::host::HostState, request: &helix_js::UiRequest) -> Result<()> {
     match request {
         helix_js::UiRequest::Watch(WatchReq { id, path, sender }) => {
-            // notify 7 无内置防抖（DebouncedEvent 已移除）——用立即 watcher +
-            // 防抖转发线程；事件经 mpsc 送达，转发线程按 500ms 静默窗口批量投递
-            let (tx, rx) = std::sync::mpsc::channel::<notify::Result<notify::Event>>();
-            let mut watcher =
-                notify::recommended_watcher(tx).map_err(|e| anyhow!("watch '{path}': {e}"))?;
-            let mode = if std::path::Path::new(path).is_dir() {
-                notify::RecursiveMode::Recursive
-            } else {
-                notify::RecursiveMode::NonRecursive
-            };
-            watcher
-                .watch(std::path::Path::new(path), mode)
-                .map_err(|e| anyhow!("watch '{path}': {e}"))?;
             let wid = *id;
-            let sender = sender.clone();
-            std::thread::spawn(move || debounce_forward(rx, wid, sender));
+            let watcher = watch_with_sender(path, wid, sender.clone())?;
             helix_js::host::with_extension::<Watchers, _>(st, |w| {
                 w.map.insert(wid, (PathBuf::from(path), watcher));
             });

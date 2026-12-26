@@ -25,6 +25,8 @@ pub struct ProtocolPlugins {
         u64,
         std::sync::mpsc::Receiver<helix_js::ServerTaskEvent>,
     )>,
+    /// Host-side filesystem watchers owned by protocol workers.
+    protocol_watches: Vec<ProtocolWatch>,
     /// Latest template input waiting to be evaluated per core UI slot.
     pending_templates: std::collections::HashMap<TemplateSlot, PendingTemplate>,
     /// In-flight asynchronous template requests sent to process workers.
@@ -50,6 +52,14 @@ fn next_protocol_terminal_id() -> u64 {
 /// A hung worker must not let the queue grow without bound.
 const MAX_INFLIGHT_INPUTS: usize = 32;
 const SURFACE_OPEN_WAIT_BUDGET: Duration = Duration::from_millis(15);
+
+struct ProtocolWatch {
+    plugin: String,
+    watch_id: u64,
+    _path: std::path::PathBuf,
+    _watcher: notify::RecommendedWatcher,
+    rx: std::sync::mpsc::Receiver<helix_js::WatchEvent>,
+}
 
 struct InflightInput {
     runtime: usize,
@@ -1069,6 +1079,104 @@ impl ProtocolPlugins {
         out
     }
 
+    pub fn take_pending_buffer_text(&mut self) -> Vec<(String, PendingBufferText)> {
+        let mut out = Vec::new();
+        for runtime in &mut self.runtimes {
+            let name = runtime.name().to_string();
+            out.extend(
+                runtime
+                    .take_pending_buffer_text()
+                    .into_iter()
+                    .map(|request| (name.clone(), request)),
+            );
+        }
+        out
+    }
+
+    pub fn has_pending_buffer_text(&self) -> bool {
+        self.runtimes
+            .iter()
+            .any(|runtime| !runtime.pending_buffer_text.is_empty())
+    }
+
+    pub fn take_pending_watch_requests(&mut self) -> Vec<(String, PendingWatch)> {
+        let mut out = Vec::new();
+        for runtime in &mut self.runtimes {
+            let name = runtime.name().to_string();
+            out.extend(
+                runtime
+                    .take_pending_watches()
+                    .into_iter()
+                    .map(|request| (name.clone(), request)),
+            );
+        }
+        out
+    }
+
+    fn remove_protocol_watches(&mut self, plugin: &str, watch_id: Option<u64>) {
+        self.protocol_watches.retain(|watch| {
+            watch.plugin != plugin || watch_id.is_some_and(|id| watch.watch_id != id)
+        });
+    }
+
+    pub fn has_pending_watch_requests(&self) -> bool {
+        self.runtimes
+            .iter()
+            .any(|runtime| !runtime.pending_watches.is_empty())
+    }
+
+    pub fn apply_pending_watch_request(&mut self, plugin: &str, request: PendingWatch) {
+        match request {
+            PendingWatch::Watch { watch_id, path } => {
+                self.remove_protocol_watches(plugin, Some(watch_id));
+                let (tx, rx) = std::sync::mpsc::channel();
+                match crate::plugins_watch::watch_with_sender(&path, watch_id, tx) {
+                    Ok(watcher) => self.protocol_watches.push(ProtocolWatch {
+                        plugin: plugin.to_string(),
+                        watch_id,
+                        _path: std::path::PathBuf::from(path),
+                        _watcher: watcher,
+                        rx,
+                    }),
+                    Err(error) => {
+                        log::warn!("protocol watch '{path}' for '{plugin}' failed: {error}");
+                    }
+                }
+            }
+            PendingWatch::Unwatch { watch_id } => {
+                self.remove_protocol_watches(plugin, Some(watch_id));
+            }
+        }
+    }
+
+    pub fn drain_protocol_watch_events(
+        &mut self,
+    ) -> Vec<(String, u64, Vec<helix_js::WatchChange>)> {
+        let mut out = Vec::new();
+        self.protocol_watches.retain_mut(|watch| loop {
+            match watch.rx.try_recv() {
+                Ok(helix_js::WatchEvent::Changed(id, changes)) => {
+                    out.push((watch.plugin.clone(), id, changes));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return false,
+            }
+        });
+        out
+    }
+
+    pub fn deliver_protocol_watch_event(
+        &mut self,
+        plugin: &str,
+        watch_id: u64,
+        changes: Vec<helix_js::WatchChange>,
+        timeout: Duration,
+    ) -> Option<Result<Vec<String>, RpcError>> {
+        self.clear_hook_caches();
+        let runtime = self.runtimes.iter_mut().find(|r| r.name() == plugin)?;
+        Some(runtime.deliver_watch_event(watch_id, changes, timeout))
+    }
+
     pub fn take_pending_server_tasks(&mut self) -> Vec<(String, PendingServerTask)> {
         let mut out = Vec::new();
         for runtime in &mut self.runtimes {
@@ -1102,6 +1210,18 @@ impl ProtocolPlugins {
         self.clear_hook_caches();
         let runtime = self.runtimes.iter_mut().find(|r| r.name() == plugin)?;
         Some(runtime.deliver_server_rows(request_id, rows, timeout))
+    }
+
+    pub fn deliver_buffer_text(
+        &mut self,
+        plugin: &str,
+        request_id: u64,
+        result: Result<String, String>,
+        timeout: Duration,
+    ) -> Option<Result<Vec<String>, RpcError>> {
+        self.clear_hook_caches();
+        let runtime = self.runtimes.iter_mut().find(|r| r.name() == plugin)?;
+        Some(runtime.deliver_buffer_text(request_id, result, timeout))
     }
 
     pub fn drain_server_task_events(&mut self, timeout: Duration) {
@@ -1221,6 +1341,7 @@ impl ProtocolPlugins {
             surfaces.extend(runtime.take_surface_ids());
             runtime.deactivate(Duration::from_millis(2000));
         }
+        self.protocol_watches.clear();
         self.retry_patches.clear();
         self.inflight_templates.clear();
         self.inflight_inputs.clear();
@@ -1256,6 +1377,7 @@ impl ProtocolPlugins {
             .iter()
             .position(|runtime| runtime.name() == name)?;
         let mut runtime = self.runtimes.remove(index);
+        self.remove_protocol_watches(name, None);
         self.purge_inflight_for_runtime(index, true);
         let surfaces = runtime.take_surface_ids();
         runtime.deactivate(Duration::from_millis(2000));
@@ -1307,6 +1429,7 @@ impl ProtocolPlugins {
         let old = &mut self.runtimes[index];
         let surfaces = old.take_surface_ids();
         old.deactivate(Duration::from_millis(2000));
+        self.remove_protocol_watches(name, None);
         let old_ids: Vec<u64> = surfaces.iter().map(|(id, _)| *id).collect();
         self.retry_patches
             .retain(|batch| !old_ids.contains(&batch.surface_id));
@@ -1503,6 +1626,8 @@ pub struct ProtocolPluginRuntime {
     terminal_views: std::collections::HashMap<u64, u64>,
     pending_native_commands: Vec<helix_js::NativeCommandReq>,
     pending_server_rows: Vec<u64>,
+    pending_buffer_text: Vec<PendingBufferText>,
+    pending_watches: Vec<PendingWatch>,
     pending_server_tasks: Vec<PendingServerTask>,
     pending_providers: Vec<helix_js::content_api::ContentProviderInfo>,
     known_providers: std::collections::HashSet<String>,
@@ -1935,6 +2060,75 @@ fn parse_actions(result: &Value) -> Vec<helix_js::UiRequest> {
         .unwrap_or_default()
 }
 
+/// A worker-originated `helix.watch` / `helix.unwatch` request.
+#[derive(Debug, Clone)]
+pub enum PendingWatch {
+    Watch { watch_id: u64, path: String },
+    Unwatch { watch_id: u64 },
+}
+
+fn parse_watch_requests(result: &Value) -> Vec<PendingWatch> {
+    result
+        .get("actions")
+        .and_then(Value::as_array)
+        .map(|actions| {
+            actions
+                .iter()
+                .filter_map(|action| match action.get("kind")?.as_str()? {
+                    "watch" => Some(PendingWatch::Watch {
+                        watch_id: action.get("id")?.as_u64()?,
+                        path: action.get("path")?.as_str()?.to_string(),
+                    }),
+                    "unwatch" => Some(PendingWatch::Unwatch {
+                        watch_id: action.get("id")?.as_u64()?,
+                    }),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A worker-originated `helix.buffer.text` request awaiting a host snapshot.
+#[derive(Debug, Clone)]
+pub struct PendingBufferText {
+    pub request_id: u64,
+    pub buffer_id: u64,
+    pub start: Option<(usize, usize)>,
+    pub end: Option<(usize, usize)>,
+}
+
+fn parse_text_pos(value: Option<&Value>) -> Option<(usize, usize)> {
+    let pair = value?.as_array()?;
+    Some((
+        pair.first()?.as_u64()? as usize,
+        pair.get(1)?.as_u64()? as usize,
+    ))
+}
+
+fn parse_buffer_text_requests(result: &Value) -> Vec<PendingBufferText> {
+    result
+        .get("actions")
+        .and_then(Value::as_array)
+        .map(|actions| {
+            actions
+                .iter()
+                .filter_map(|action| {
+                    if action.get("kind").and_then(Value::as_str) != Some("buffer_text") {
+                        return None;
+                    }
+                    Some(PendingBufferText {
+                        request_id: action.get("request_id")?.as_u64()?,
+                        buffer_id: action.get("id")?.as_u64()?,
+                        start: parse_text_pos(action.get("start")),
+                        end: parse_text_pos(action.get("end")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A worker-originated `helix.server.task` submission awaiting host dispatch.
 #[derive(Debug, Clone)]
 pub struct PendingServerTask {
@@ -2224,6 +2418,8 @@ impl ProtocolPluginRuntime {
             terminal_views: std::collections::HashMap::new(),
             pending_native_commands: Vec::new(),
             pending_server_rows: Vec::new(),
+            pending_buffer_text: Vec::new(),
+            pending_watches: Vec::new(),
             pending_server_tasks: Vec::new(),
             pending_providers: initial_providers,
             known_providers,
@@ -3281,6 +3477,14 @@ impl ProtocolPluginRuntime {
         std::mem::take(&mut self.pending_server_rows)
     }
 
+    pub fn take_pending_buffer_text(&mut self) -> Vec<PendingBufferText> {
+        std::mem::take(&mut self.pending_buffer_text)
+    }
+
+    pub fn take_pending_watches(&mut self) -> Vec<PendingWatch> {
+        std::mem::take(&mut self.pending_watches)
+    }
+
     pub fn take_pending_server_tasks(&mut self) -> Vec<PendingServerTask> {
         std::mem::take(&mut self.pending_server_tasks)
     }
@@ -3346,6 +3550,9 @@ impl ProtocolPluginRuntime {
         self.pending_surfaces.extend(parse_surfaces(result));
         self.push_actions(result);
         self.record_server_requests(result);
+        self.pending_buffer_text
+            .extend(parse_buffer_text_requests(result));
+        self.pending_watches.extend(parse_watch_requests(result));
         self.pending_native_commands
             .extend(parse_native_commands(result));
         self.record_providers(result);
@@ -3370,6 +3577,79 @@ impl ProtocolPluginRuntime {
         let result = response.result.unwrap_or(Value::Null);
         self.record_common_result(&result);
         Ok(())
+    }
+
+    /// Deliver a host-side buffer snapshot for a pending `helix.buffer.text`.
+    pub fn deliver_buffer_text(
+        &mut self,
+        request_id: u64,
+        result: Result<String, String>,
+        timeout: Duration,
+    ) -> Result<Vec<String>, RpcError> {
+        let (text, error) = match result {
+            Ok(text) => (Some(text), None),
+            Err(error) => (None, Some(error)),
+        };
+        let response = self.worker.request(
+            helix_protocol::HostCall::BufferTextResult {
+                request_id,
+                text,
+                error,
+            },
+            timeout,
+        );
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        self.record_common_result(&result);
+        Ok(result
+            .get("messages")
+            .and_then(Value::as_array)
+            .map(|messages| {
+                messages
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Deliver one debounced filesystem change batch to a worker watcher.
+    pub fn deliver_watch_event(
+        &mut self,
+        watch_id: u64,
+        changes: Vec<helix_js::WatchChange>,
+        timeout: Duration,
+    ) -> Result<Vec<String>, RpcError> {
+        let changes = changes
+            .into_iter()
+            .map(|change| helix_protocol::WatchChange {
+                kind: change.kind,
+                path: change.path,
+            })
+            .collect();
+        let response = self.worker.request(
+            helix_protocol::HostCall::WatchEvent { watch_id, changes },
+            timeout,
+        );
+        if let Some(error) = response.error {
+            return Err(error);
+        }
+        let result = response.result.unwrap_or(Value::Null);
+        self.record_common_result(&result);
+        Ok(result
+            .get("messages")
+            .and_then(Value::as_array)
+            .map(|messages| {
+                messages
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     /// Forward one server task event to the worker's task callback.
@@ -4356,6 +4636,56 @@ mod tests {
                 repo_plugins.join(name).join("plugin.js"),
                 "{name}: default entry"
             );
+        }
+    }
+
+    #[test]
+    fn protocol_runtime_buffer_text_roundtrips_for_both_transports() {
+        for transport in [RuntimeKind::InProcess, RuntimeKind::Process] {
+            let timeout = Duration::from_secs(5);
+            let mut runtime = ProtocolPluginRuntime::start_with_runtime(
+                descriptor("buffer-text-demo"),
+                json!({
+                    "script": r#"
+                        helix.register_command("read", () => {
+                            const b = helix.buffer.current_ref();
+                            helix.buffer.text(b).then((text) => {
+                                helix.echo("text:" + text);
+                            });
+                        });
+                    "#
+                }),
+                transport,
+                timeout,
+            )
+            .unwrap();
+            let snapshots = [(
+                SnapshotKind::Buffers,
+                json!({
+                    "current": 7,
+                    "buffers": [{
+                        "id": 7,
+                        "path": "/tmp/a.txt",
+                        "name": "a.txt",
+                        "dirty": false,
+                        "readonly": false,
+                        "language": "rust",
+                    }],
+                }),
+            )];
+            let errors = runtime.push_snapshot_deltas(&snapshots, timeout);
+            assert!(errors.is_empty(), "{transport:?}: {errors:?}");
+            runtime
+                .command("read", Vec::new(), json!({}), timeout)
+                .unwrap();
+            let pending = runtime.take_pending_buffer_text();
+            assert_eq!(pending.len(), 1, "{transport:?}: {pending:?}");
+            assert_eq!(pending[0].buffer_id, 7);
+            let messages = runtime
+                .deliver_buffer_text(pending[0].request_id, Ok("one\ntwo".into()), timeout)
+                .unwrap();
+            assert_eq!(messages, vec!["text:one\ntwo".to_string()], "{transport:?}");
+            runtime.deactivate(timeout);
         }
     }
 }

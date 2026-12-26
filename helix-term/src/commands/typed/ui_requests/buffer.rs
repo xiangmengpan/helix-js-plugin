@@ -18,7 +18,10 @@ fn char_at(doc: &helix_view::Document, (row, col): (usize, usize)) -> Result<usi
     Ok(text.line_to_char(row) + col)
 }
 
-fn snapshot_text(editor: &helix_view::Editor, req: &BufferTextReq) -> Result<String, String> {
+pub(crate) fn snapshot_text(
+    editor: &helix_view::Editor,
+    req: &BufferTextReq,
+) -> Result<String, String> {
     let doc = editor
         .documents()
         .find(|doc| doc.id().as_u64() == req.id)

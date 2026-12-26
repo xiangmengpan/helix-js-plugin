@@ -1727,6 +1727,8 @@ impl Application {
                 }
             }
         }
+        self.pump_protocol_buffer_text();
+        self.pump_protocol_watches();
         self.pump_protocol_server_bridges();
         let has_plugins =
             crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
@@ -1885,6 +1887,129 @@ impl Application {
             if !self.compositor.close_popup_by_id(surface_id) {
                 self.compositor
                     .close_panel_by_id(surface_id, self.session.js_host.as_deref_mut());
+            }
+        }
+    }
+
+    /// Answer worker `helix.buffer.text` requests from the host editor's Rope
+    /// snapshot, then forward the result back to the owning worker.
+    fn pump_protocol_buffer_text(&mut self) {
+        const MAX_ROUNDS: usize = 32;
+        let timeout = std::time::Duration::from_millis(500);
+        for _ in 0..MAX_ROUNDS {
+            let requests =
+                crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                    plugins.take_pending_buffer_text()
+                });
+            if requests.is_empty() {
+                return;
+            }
+            for (plugin, request) in requests {
+                let result = crate::commands::typed::snapshot_buffer_text(
+                    &self.session.editor,
+                    &helix_js::BufferTextReq {
+                        id: request.buffer_id,
+                        start: request.start,
+                        end: request.end,
+                        promise: request.request_id,
+                    },
+                );
+                let outcome = crate::plugin_protocol::with_protocol_plugins(
+                    &self.session.editor,
+                    |plugins| {
+                        plugins.deliver_buffer_text(&plugin, request.request_id, result, timeout)
+                    },
+                );
+                match outcome {
+                    Some(Ok(messages)) if !messages.is_empty() => {
+                        self.session.editor.set_status(messages.join(" "));
+                    }
+                    Some(Err(error)) => {
+                        log::warn!(
+                            "protocol buffer text for '{plugin}' failed: {:?}: {}",
+                            error.code,
+                            error.message
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let more = crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+            plugins.has_pending_buffer_text()
+        });
+        if more {
+            // We are inside render before `start_frame()`, which drains redraw
+            // notifications; schedule the follow-up pump after this frame.
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async {
+                    tokio::task::yield_now().await;
+                    helix_event::request_redraw();
+                });
+            } else {
+                helix_event::request_redraw();
+            }
+        }
+    }
+
+    /// Apply worker `helix.watch` / `helix.unwatch` requests and forward
+    /// debounced filesystem changes back to the owning worker callbacks.
+    fn pump_protocol_watches(&mut self) {
+        const MAX_ROUNDS: usize = 32;
+        let timeout = std::time::Duration::from_millis(500);
+        for _ in 0..MAX_ROUNDS {
+            let mut did_work = false;
+            let requests =
+                crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                    plugins.take_pending_watch_requests()
+                });
+            for (plugin, request) in requests {
+                did_work = true;
+                crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                    plugins.apply_pending_watch_request(&plugin, request)
+                });
+            }
+            let events =
+                crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+                    plugins.drain_protocol_watch_events()
+                });
+            for (plugin, watch_id, changes) in events {
+                did_work = true;
+                let outcome = crate::plugin_protocol::with_protocol_plugins(
+                    &self.session.editor,
+                    |plugins| {
+                        plugins.deliver_protocol_watch_event(&plugin, watch_id, changes, timeout)
+                    },
+                );
+                match outcome {
+                    Some(Ok(messages)) if !messages.is_empty() => {
+                        self.session.editor.set_status(messages.join(" "));
+                    }
+                    Some(Err(error)) => {
+                        log::warn!(
+                            "protocol watch event for '{plugin}' failed: {:?}: {}",
+                            error.code,
+                            error.message
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            if !did_work {
+                return;
+            }
+        }
+        let more = crate::plugin_protocol::with_protocol_plugins(&self.session.editor, |plugins| {
+            plugins.has_pending_watch_requests()
+        });
+        if more {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async {
+                    tokio::task::yield_now().await;
+                    helix_event::request_redraw();
+                });
+            } else {
+                helix_event::request_redraw();
             }
         }
     }

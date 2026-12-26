@@ -145,6 +145,10 @@ pub struct PluginWorker {
     surface_viewports: std::collections::HashMap<u64, (u16, u16, Option<String>)>,
     surface_revisions: std::collections::HashMap<u64, u64>,
     resource_revisions: std::collections::HashMap<ResourceKind, u64>,
+    /// Worker-local promise ids awaiting a host `BufferTextResult`.
+    pending_buffer_text: HashSet<u64>,
+    /// Host-roundtrip actions extracted before settling local promises.
+    pending_actions: Vec<Value>,
 }
 
 impl PluginWorker {
@@ -156,6 +160,8 @@ impl PluginWorker {
             surface_viewports: std::collections::HashMap::new(),
             surface_revisions: std::collections::HashMap::new(),
             resource_revisions: std::collections::HashMap::new(),
+            pending_buffer_text: HashSet::new(),
+            pending_actions: Vec::new(),
         }
     }
 
@@ -176,6 +182,8 @@ impl PluginWorker {
                 | HostCall::SurfaceInput { .. }
                 | HostCall::SurfaceViewport { .. }
                 | HostCall::ServerRowsResult { .. }
+                | HostCall::BufferTextResult { .. }
+                | HostCall::WatchEvent { .. }
                 | HostCall::ServerTaskEvent { .. }
         );
         let (mut response, stop) = match request.call {
@@ -220,6 +228,17 @@ impl PluginWorker {
             }
             HostCall::ServerRowsResult { request_id, rows } => {
                 (self.handle_server_rows_result(id, request_id, rows), false)
+            }
+            HostCall::BufferTextResult {
+                request_id,
+                text,
+                error,
+            } => (
+                self.handle_buffer_text_result(id, request_id, text, error),
+                false,
+            ),
+            HostCall::WatchEvent { watch_id, changes } => {
+                (self.handle_watch_event(id, watch_id, changes), false)
             }
             HostCall::ServerTaskEvent { event } => {
                 (self.handle_server_task_event(id, event), false)
@@ -471,12 +490,42 @@ impl PluginWorker {
             .unwrap_or_default()
     }
 
+    fn buffer_text_action(req: &helix_js::BufferTextReq) -> Value {
+        json!({
+            "kind": "buffer_text",
+            "request_id": req.promise,
+            "id": req.id,
+            "start": req.start.map(|(row, col)| json!([row, col])),
+            "end": req.end.map(|(row, col)| json!([row, col])),
+        })
+    }
+
+    /// Move `helix.buffer.text` requests out of the UI queue before settling
+    /// local promises, so the host can answer them over its editor snapshot
+    /// without the worker's 2s settle budget waiting on itself.
+    fn extract_buffer_text_requests(&mut self) {
+        let requests = helix_js::take_ui_requests_in(self.host.state());
+        let mut keep = Vec::with_capacity(requests.len());
+        for request in requests {
+            match request {
+                helix_js::UiRequest::BufferText(req) => {
+                    self.pending_buffer_text.insert(req.promise);
+                    self.pending_actions.push(Self::buffer_text_action(&req));
+                }
+                other => keep.push(other),
+            }
+        }
+        for request in keep {
+            helix_js::push_ui_request_in(self.host.state(), request);
+        }
+    }
+
     /// Drain declarative UI requests queued by worker-side scripts into keymap
     /// bindings, open-surface metadata and host actions for the host to apply.
-    fn take_ui_effects(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    fn take_ui_effects(&mut self) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
         let mut keymaps = Vec::new();
         let mut surfaces = Vec::new();
-        let mut actions = Vec::new();
+        let mut actions = std::mem::take(&mut self.pending_actions);
         for request in helix_js::take_ui_requests_in(self.host.state()) {
             match request {
                 helix_js::UiRequest::MapKey(map) => keymaps.push(json!({
@@ -724,21 +773,18 @@ impl PluginWorker {
                     actions.push(json!({ "kind": "reload_plugins" }))
                 }
                 helix_js::UiRequest::BufferText(req) => {
-                    // Process workers have no host-side editor round trip for
-                    // buffer text yet; fail the Promise fast instead of hanging
-                    // the worker's settle loop for the full budget.
-                    let _ = helix_js::resolve_async_event(
-                        self.host.state(),
-                        req.promise,
-                        helix_js::AsyncEvent::BufferText(
-                            req.promise,
-                            Err(
-                                "helix.buffer.text is not available in the process runtime yet"
-                                    .to_string(),
-                            ),
-                        ),
-                    );
+                    self.pending_buffer_text.insert(req.promise);
+                    actions.push(Self::buffer_text_action(&req));
                 }
+                helix_js::UiRequest::Watch(req) => actions.push(json!({
+                    "kind": "watch",
+                    "id": req.id,
+                    "path": req.path,
+                })),
+                helix_js::UiRequest::Unwatch(req) => actions.push(json!({
+                    "kind": "unwatch",
+                    "id": req.id,
+                })),
                 _ => {}
             }
         }
@@ -765,6 +811,7 @@ impl PluginWorker {
     fn settle_async_promises(&mut self) {
         let deadline = Instant::now() + Duration::from_millis(2000);
         loop {
+            self.extract_buffer_text_requests();
             let st = self.host.state();
             let term_events = helix_js::drain_term_events_in(st);
             let async_events = helix_js::drain_async_events_in(st);
@@ -789,7 +836,11 @@ impl PluginWorker {
                 let _ = helix_js::resolve_async_event(st, id, event);
             }
             self.host.pump_jobs().ok();
-            if !helix_js::has_pending_promises_in(self.host.state()) || Instant::now() >= deadline {
+            if !helix_js::has_pending_promises_except_in(
+                self.host.state(),
+                &self.pending_buffer_text,
+            ) || Instant::now() >= deadline
+            {
                 break;
             }
             if !had_events {
@@ -812,6 +863,96 @@ impl PluginWorker {
         }
         let rows: Vec<helix_js::HelixServersSnapshot> = rows;
         if let Err(error) = helix_js::server_rows::deliver_in(self.host.state(), request_id, rows) {
+            return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
+        }
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "messages": messages,
+                "commands": self.commands_json(),
+                "events": self.events_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
+                "statusline": self.statusline_registered(),
+            }),
+        )
+    }
+
+    fn handle_buffer_text_result(
+        &mut self,
+        id: RequestId,
+        request_id: u64,
+        text: Option<String>,
+        error: Option<String>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let result = if let Some(error) = error {
+            Err(error)
+        } else if let Some(text) = text {
+            Ok(text)
+        } else {
+            Err("host returned no buffer text".to_string())
+        };
+        self.pending_buffer_text.remove(&request_id);
+        if let Err(error) = helix_js::resolve_async_event(
+            self.host.state(),
+            request_id,
+            helix_js::AsyncEvent::BufferText(request_id, result),
+        ) {
+            return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
+        }
+        self.settle_async_promises();
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "messages": messages,
+                "commands": self.commands_json(),
+                "events": self.events_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
+                "statusline": self.statusline_registered(),
+            }),
+        )
+    }
+
+    fn handle_watch_event(
+        &mut self,
+        id: RequestId,
+        watch_id: u64,
+        changes: Vec<helix_protocol::WatchChange>,
+    ) -> Response {
+        if !self.initialized {
+            return Response::err(
+                id,
+                RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
+            );
+        }
+        let changes = changes
+            .into_iter()
+            .map(|change| helix_js::WatchChange {
+                kind: change.kind,
+                path: change.path,
+            })
+            .collect();
+        if let Err(error) =
+            helix_js::watch::deliver_watch_event_in(self.host.state(), watch_id, changes)
+        {
             return Response::err(id, RpcError::new(ErrorCode::ScriptError, error.to_string()));
         }
         self.settle_async_promises();
@@ -5748,5 +5889,134 @@ mod tests {
             assert!(resp.error.is_none(), "{runtime:?}: {resp:?}");
             host.deactivate(Duration::from_secs(5));
         }
+    }
+
+    #[test]
+    fn buffer_text_roundtrips_through_host_result() {
+        let mut worker = PluginWorker::new();
+        let (resp, _) = worker.handle(HostRequest::new(
+            1,
+            HostCall::Init {
+                protocol_version: PROTOCOL_VERSION,
+                plugin: descriptor_named("buffer-text-demo"),
+                config: json!({
+                    "script": r#"
+                        helix.register_command("read", () => {
+                            const b = helix.buffer.current_ref();
+                            helix.buffer.text(b).then((text) => {
+                                helix.echo("text:" + text);
+                            });
+                        });
+                    "#
+                }),
+            },
+        ));
+        assert!(resp.error.is_none(), "{resp:?}");
+        let (resp, _) = worker.handle(HostRequest::new(
+            2,
+            HostCall::SnapshotDelta {
+                delta: SnapshotDelta {
+                    kind: ResourceKind::Buffer,
+                    key: "buffers".into(),
+                    base_revision: 0,
+                    revision: 1,
+                    delta: json!({
+                        "current": 7,
+                        "buffers": [{
+                            "id": 7,
+                            "path": "/tmp/a.txt",
+                            "name": "a.txt",
+                            "dirty": false,
+                            "readonly": false,
+                            "language": "rust",
+                        }],
+                    }),
+                },
+            },
+        ));
+        assert!(resp.error.is_none(), "{resp:?}");
+        let (resp, _) = worker.handle(HostRequest::new(
+            3,
+            HostCall::Command {
+                name: "read".into(),
+                args: Vec::new(),
+                context: json!({}),
+            },
+        ));
+        let result = resp.result.expect("command result");
+        let action = result["actions"]
+            .as_array()
+            .and_then(|actions| {
+                actions
+                    .iter()
+                    .find(|action| action["kind"] == "buffer_text")
+            })
+            .expect("buffer_text action");
+        assert_eq!(action["id"], 7);
+        let request_id = action["request_id"].as_u64().expect("request id");
+        let (resp, _) = worker.handle(HostRequest::new(
+            4,
+            HostCall::BufferTextResult {
+                request_id,
+                text: Some("one\ntwo".into()),
+                error: None,
+            },
+        ));
+        assert!(resp.error.is_none(), "{resp:?}");
+        assert_eq!(resp.result.unwrap()["messages"], json!(["text:one\ntwo"]));
+    }
+
+    #[test]
+    fn watch_events_roundtrip_through_host_forwarding() {
+        let mut worker = PluginWorker::new();
+        let mut plugin = descriptor_named("watch-demo");
+        plugin.permissions.fs_read = true;
+        let (resp, _) = worker.handle(HostRequest::new(
+            1,
+            HostCall::Init {
+                protocol_version: PROTOCOL_VERSION,
+                plugin,
+                config: json!({
+                    "script": r#"
+                        helix.register_command("start", () => {
+                            helix.watch("/tmp/demo", (events) => {
+                                helix.echo("watch:" + events[0].kind + ":" + events[0].path);
+                            });
+                        });
+                    "#
+                }),
+            },
+        ));
+        assert!(resp.error.is_none(), "{resp:?}");
+        let (resp, _) = worker.handle(HostRequest::new(
+            2,
+            HostCall::Command {
+                name: "start".into(),
+                args: Vec::new(),
+                context: json!({}),
+            },
+        ));
+        let result = resp.result.expect("command result");
+        let action = result["actions"]
+            .as_array()
+            .and_then(|actions| actions.iter().find(|action| action["kind"] == "watch"))
+            .expect("watch action");
+        assert_eq!(action["path"], "/tmp/demo");
+        let watch_id = action["id"].as_u64().expect("watch id");
+        let (resp, _) = worker.handle(HostRequest::new(
+            3,
+            HostCall::WatchEvent {
+                watch_id,
+                changes: vec![helix_protocol::WatchChange {
+                    kind: "create".into(),
+                    path: "/tmp/demo/a.txt".into(),
+                }],
+            },
+        ));
+        assert!(resp.error.is_none(), "{resp:?}");
+        assert_eq!(
+            resp.result.unwrap()["messages"],
+            json!(["watch:create:/tmp/demo/a.txt"])
+        );
     }
 }

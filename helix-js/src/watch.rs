@@ -76,6 +76,13 @@ pub fn send_watch_event(
     ));
 }
 
+/// Deliver one host-forwarded watcher batch straight to its JS callback.
+pub fn deliver_watch_event_in(st: &HostState, id: u64, changes: Vec<WatchChange>) -> Result<()> {
+    let sender = ensure_watch_channel_in(st);
+    let _ = sender.send(WatchEvent::Changed(id, changes));
+    resolve_watch_events_in(st)
+}
+
 /// 显式会话版本：取走全部待处理 watcher 事件（主线程轮询用；幂等）
 pub(crate) fn drain_watch_events_in(st: &HostState) -> Vec<WatchEvent> {
     let mut events = Vec::new();

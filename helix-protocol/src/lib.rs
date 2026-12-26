@@ -317,6 +317,15 @@ pub enum TemplateKind {
     KeymapHint,
 }
 
+/// One filesystem change delivered to a protocol worker watcher callback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WatchChange {
+    /// `"create" | "modify" | "delete" | "rename"`.
+    pub kind: String,
+    /// Absolute path (rename reports the destination path).
+    pub path: String,
+}
+
 /// Host→plugin call. Serialized with an internal `method` tag.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "method", rename_all = "snake_case")]
@@ -380,6 +389,20 @@ pub enum HostCall {
     ServerRowsResult {
         request_id: u64,
         rows: Vec<ui::HelixServersSnapshot>,
+    },
+    /// Deliver a host-side buffer text snapshot for a worker
+    /// `helix.buffer.text` request. Exactly one of `text`/`error` is set.
+    BufferTextResult {
+        request_id: u64,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Deliver one debounced filesystem watcher batch to a worker callback.
+    WatchEvent {
+        watch_id: u64,
+        changes: Vec<WatchChange>,
     },
     /// Forward one background server-manager task event into the worker.
     ServerTaskEvent {

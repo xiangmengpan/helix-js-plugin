@@ -126,3 +126,63 @@ async fn plugin_contract_slice_process() -> anyhow::Result<()> {
     let _cfg = plugin_config_lock().await;
     run_slice("process").await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn protocol_runtime_watch_events_forward_to_worker() -> anyhow::Result<()> {
+    let _cfg = plugin_config_lock().await;
+    for runtime in ["inprocess", "process"] {
+        let dir = tempfile::tempdir()?;
+        let watch_dir = dir.path().join("wd");
+        std::fs::create_dir_all(&watch_dir)?;
+        let name = format!("watch-proto-{runtime}");
+        let plugin_dir = dir.path().join(&name);
+        std::fs::create_dir_all(&plugin_dir)?;
+        let path_json = serde_json::to_string(&watch_dir.to_string_lossy().into_owned())?;
+        let command = format!("watch-start-{runtime}");
+        std::fs::write(
+            plugin_dir.join("main.js"),
+            format!(
+                r#"
+            helix.register_command("{command}", () => {{
+                helix.watch({path_json}, (events) => {{
+                    helix.echo("watch-event:" + events[0].kind + ":" + events[0].path);
+                }});
+            }});
+            "#
+            ),
+        )?;
+        let manifest = plugin_dir.join("plugin.json");
+        std::fs::write(
+            &manifest,
+            serde_json::json!({
+                "name": name,
+                "schema_version": 3,
+                "main": "main.js",
+                "runtime": runtime,
+                "permissions": { "fs_read": true },
+            })
+            .to_string(),
+        )?;
+
+        let mut app = AppBuilder::new().build()?;
+        pump(
+            &mut app,
+            &format!(":plugin-load {}<ret>", manifest.display()),
+        )
+        .await?;
+        pump(&mut app, &format!(":{command}<ret>")).await?;
+        pump(&mut app, "j").await?;
+        std::fs::write(watch_dir.join("new.txt"), "x\n")?;
+        let mut fired = false;
+        for _ in 0..60 {
+            pump(&mut app, "j").await?;
+            let status = status_text(&app);
+            if status.starts_with("watch-event:") && status.contains("new.txt") {
+                fired = true;
+                break;
+            }
+        }
+        assert!(fired, "{runtime}: watch event did not reach worker");
+    }
+    Ok(())
+}

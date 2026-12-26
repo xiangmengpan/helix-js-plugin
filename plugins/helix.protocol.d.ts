@@ -113,6 +113,15 @@ export type HostCall = {
   request_id: number;
   rows: HelixServersSnapshot[];
 } | {
+  error?: string | null;
+  method: "buffer_text_result";
+  request_id: number;
+  text?: string | null;
+} | {
+  changes: WatchChange[];
+  method: "watch_event";
+  watch_id: number;
+} | {
   event: HelixServerTaskEvent;
   method: "server_task_event";
 } | {
@@ -173,6 +182,15 @@ export type HostRequest = {
   method: "server_rows_result";
   request_id: number;
   rows: HelixServersSnapshot[];
+} | {
+  error?: string | null;
+  method: "buffer_text_result";
+  request_id: number;
+  text?: string | null;
+} | {
+  changes: WatchChange[];
+  method: "watch_event";
+  watch_id: number;
 } | {
   event: HelixServerTaskEvent;
   method: "server_task_event";
@@ -504,5 +522,10 @@ export type UiPatchBatch = {
 export type UiTextSpan = {
   style?: string | null;
   text: string;
+};
+
+export type WatchChange = {
+  kind: string;
+  path: string;
 };
 
