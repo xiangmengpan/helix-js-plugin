@@ -2004,6 +2004,101 @@ fn command_context_from_value(value: &Value) -> CommandContext {
     }
 }
 
+const MAX_BROKER_FS_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BROKER_PROCESS_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const BROKER_PROCESS_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct LimitedProcessOutput {
+    status: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn read_limited(mut stream: impl Read, limit: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.len() < limit {
+                    let take = (limit - out.len()).min(n);
+                    out.extend_from_slice(&buf[..take]);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn run_process_with_limits(
+    mut command: Command,
+    program: &str,
+    timeout: Duration,
+    max_output: usize,
+) -> Result<LimitedProcessOutput, RpcError> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| {
+        RpcError::new(
+            ErrorCode::Internal,
+            format!("process.run failed to start '{program}': {error}"),
+        )
+    })?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| RpcError::new(ErrorCode::Internal, "process.run stdout was not piped"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| RpcError::new(ErrorCode::Internal, "process.run stderr was not piped"))?;
+    let limit = max_output.saturating_add(1);
+    let stdout_reader = thread::spawn(move || read_limited(stdout, limit));
+    let stderr_reader = thread::spawn(move || read_limited(stderr, limit));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(RpcError::new(
+                        ErrorCode::Timeout,
+                        format!("process.run timed out after {timeout:?}"),
+                    ));
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(RpcError::new(
+                    ErrorCode::Internal,
+                    format!("process.run wait failed for '{program}': {error}"),
+                ));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    if stdout.len() > max_output || stderr.len() > max_output {
+        return Err(RpcError::new(
+            ErrorCode::InvalidParams,
+            format!("process.run output exceeds {max_output} bytes"),
+        ));
+    }
+    Ok(LimitedProcessOutput {
+        status: status.code(),
+        stdout,
+        stderr,
+    })
+}
+
 /// Host-side capability broker for protocol `PluginCall`s.
 ///
 /// Permissions are enforced fail-closed from the host descriptor; undeclared
@@ -2120,6 +2215,21 @@ impl CapabilityBroker {
             }
             PluginCall::FsRead { path } => {
                 self.require(Capability::FsRead, "fs.read")?;
+                let metadata = std::fs::metadata(&path).map_err(|error| {
+                    RpcError::new(
+                        ErrorCode::Internal,
+                        format!("fs.read failed for '{path}': {error}"),
+                    )
+                })?;
+                if metadata.len() > MAX_BROKER_FS_BYTES as u64 {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        format!(
+                            "fs.read '{path}' exceeds {MAX_BROKER_FS_BYTES} bytes (got {} bytes)",
+                            metadata.len()
+                        ),
+                    ));
+                }
                 let content = std::fs::read_to_string(&path).map_err(|error| {
                     RpcError::new(
                         ErrorCode::Internal,
@@ -2131,6 +2241,14 @@ impl CapabilityBroker {
             PluginCall::FsWrite { path, content } => {
                 self.require(Capability::FsWrite, "fs.write")?;
                 let bytes = content.len();
+                if bytes > MAX_BROKER_FS_BYTES {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        format!(
+                            "fs.write '{path}' exceeds {MAX_BROKER_FS_BYTES} bytes (got {bytes} bytes)"
+                        ),
+                    ));
+                }
                 std::fs::write(&path, content).map_err(|error| {
                     RpcError::new(
                         ErrorCode::Internal,
@@ -2152,14 +2270,14 @@ impl CapabilityBroker {
                 if let Some(cwd) = cwd {
                     command.current_dir(cwd);
                 }
-                let output = command.output().map_err(|error| {
-                    RpcError::new(
-                        ErrorCode::Internal,
-                        format!("process.run failed to start '{program}': {error}"),
-                    )
-                })?;
+                let output = run_process_with_limits(
+                    command,
+                    program,
+                    BROKER_PROCESS_TIMEOUT,
+                    MAX_BROKER_PROCESS_OUTPUT_BYTES,
+                )?;
                 Ok(json!({
-                    "status": output.status.code(),
+                    "status": output.status,
                     "stdout": String::from_utf8_lossy(&output.stdout),
                     "stderr": String::from_utf8_lossy(&output.stderr),
                 }))
@@ -4470,6 +4588,64 @@ mod tests {
             })
             .unwrap();
         assert_eq!(result["stdout"], "ok");
+    }
+
+    #[test]
+    fn broker_rejects_oversized_fs_payloads() {
+        let mut broker = CapabilityBroker::new(descriptor_with(helix_protocol::PermissionSet {
+            fs_read: true,
+            fs_write: true,
+            ..Default::default()
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let large = dir.path().join("large.txt");
+        let large_str = large.to_string_lossy().to_string();
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(MAX_BROKER_FS_BYTES as u64 + 1)
+            .unwrap();
+        let error = broker
+            .dispatch(PluginCall::FsRead { path: large_str })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams);
+        assert!(error.message.contains("exceeds"), "{}", error.message);
+
+        let target = dir.path().join("target.txt");
+        let target_str = target.to_string_lossy().to_string();
+        let error = broker
+            .dispatch(PluginCall::FsWrite {
+                path: target_str,
+                content: "x".repeat(MAX_BROKER_FS_BYTES + 1),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams);
+        assert!(error.message.contains("exceeds"), "{}", error.message);
+        assert!(!target.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_run_enforces_timeout_and_output_cap() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec sleep 5"]);
+        let started = Instant::now();
+        let error = run_process_with_limits(command, "sleep", Duration::from_millis(80), 1024)
+            .err()
+            .expect("timeout");
+        assert_eq!(error.code, ErrorCode::Timeout);
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        let mut command = Command::new("sh");
+        command.args(["-c", "head -c 2048 /dev/zero"]);
+        let error = run_process_with_limits(command, "head", Duration::from_secs(5), 1024)
+            .err()
+            .expect("output cap");
+        assert_eq!(error.code, ErrorCode::InvalidParams);
+        assert!(
+            error.message.contains("output exceeds"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
