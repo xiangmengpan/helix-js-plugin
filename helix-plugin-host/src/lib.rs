@@ -1019,7 +1019,27 @@ impl PluginWorker {
                 RpcError::new(ErrorCode::NotRunning, "plugin not initialized"),
             );
         }
-        Response::ok(id, json!({ "activated": true, "reason": reason }))
+        let messages = take_messages_in(self.host.state());
+        let (keymaps, surfaces, actions) = self.take_ui_effects();
+        Response::ok(
+            id,
+            json!({
+                "activated": true,
+                "reason": reason,
+                "messages": messages,
+                "commands": self.commands_json(),
+                "events": self.events_json(),
+                "keymaps": keymaps,
+                "surfaces": surfaces,
+                "actions": actions,
+                "providers": self.providers_json(),
+                "keymap_scopes": self.keymap_scopes_json(),
+                "statusline": self.statusline_registered(),
+                "keymap_hint": self.keymap_hint_registered(),
+                "prompt_render": helix_js::prompt_template::has_prompt_render_in(self.host.state()),
+                "picker_render": helix_js::picker_template::has_picker_render_in(self.host.state()),
+            }),
+        )
     }
 
     fn handle_command(
@@ -2741,6 +2761,7 @@ pub struct InProcessPluginHost {
     next_id: RequestId,
     worker: PluginWorker,
     alive: bool,
+    queued: VecDeque<(RequestId, HostCall)>,
     ready: VecDeque<Response>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -2751,8 +2772,20 @@ impl InProcessPluginHost {
             next_id: 1,
             worker: PluginWorker::new(),
             alive: true,
+            queued: VecDeque::new(),
             ready: VecDeque::new(),
             wake,
+        }
+    }
+
+    fn dispatch_queued(&mut self) {
+        while let Some((id, call)) = self.queued.pop_front() {
+            if !self.alive {
+                self.queued.clear();
+                return;
+            }
+            let response = self.dispatch(id, call);
+            self.ready.push_back(response);
         }
     }
 
@@ -2791,6 +2824,9 @@ impl InProcessPluginHost {
         self.dispatch(id, call)
     }
 
+    /// Queue a request for the next `poll_responses` / `wait_response` call.
+    /// Execution stays on the caller thread, so an in-process plugin can still
+    /// block the poller; only the process transport contains hung plugins.
     pub fn request_async(&mut self, call: HostCall) -> Result<RequestId, RpcError> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
@@ -2800,8 +2836,7 @@ impl InProcessPluginHost {
                 "plugin host is not running",
             ));
         }
-        let response = self.dispatch(id, call);
-        self.ready.push_back(response);
+        self.queued.push_back((id, call));
         if let Some(wake) = &self.wake {
             wake();
         }
@@ -2809,16 +2844,19 @@ impl InProcessPluginHost {
     }
 
     pub fn poll_responses(&mut self) -> Vec<Response> {
+        self.dispatch_queued();
         self.ready.drain(..).collect()
     }
 
     pub fn wait_response(&mut self, id: RequestId, _timeout: Duration) -> Option<Response> {
+        self.dispatch_queued();
         let pos = self.ready.iter().position(|response| response.id == id)?;
         self.ready.remove(pos)
     }
 
     pub fn mark_dead(&mut self) {
         self.alive = false;
+        self.queued.clear();
         self.ready.clear();
     }
 
@@ -3933,6 +3971,14 @@ mod tests {
         );
         let resp = host.activate(ActivationReason::Startup, Duration::from_secs(5));
         assert!(resp.error.is_none(), "{resp:?}");
+        let activated = resp.result.expect("activate result");
+        assert_eq!(activated["activated"], true);
+        assert!(
+            activated["commands"]
+                .as_array()
+                .is_some_and(|commands| commands.iter().any(|command| command["name"] == "ping")),
+            "activate must return registered contributions: {activated}"
+        );
 
         let resp = host.command("ping", Vec::new(), json!({}), Duration::from_secs(5));
         assert!(resp.error.is_none(), "{resp:?}");
@@ -3948,6 +3994,49 @@ mod tests {
         assert!(!host.is_alive());
         let after = host.command("ping", Vec::new(), json!({}), Duration::from_secs(1));
         assert_eq!(after.error.unwrap().code, ErrorCode::NotRunning);
+    }
+
+    #[test]
+    fn inprocess_async_requests_are_queued_until_polled() {
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let woken_thread = Arc::clone(&woken);
+        let mut host = PluginHost::for_runtime_with_wake(
+            RuntimeKind::InProcess,
+            "inproc-async",
+            Some(Arc::new(move || {
+                woken_thread.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })),
+        );
+        let resp = host.init(
+            descriptor_named("inproc-async"),
+            json!({ "script": r#"helix.register_command("noop", () => {});"# }),
+            Duration::from_secs(5),
+        );
+        assert!(resp.error.is_none(), "{resp:?}");
+        let id = host
+            .request_async(HostCall::Command {
+                name: "noop".into(),
+                args: Vec::new(),
+                context: json!({}),
+            })
+            .expect("queued request");
+        assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let responses = host.poll_responses();
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].id, id);
+        assert!(responses[0].error.is_none(), "{responses:?}");
+
+        let id = host
+            .request_async(HostCall::Command {
+                name: "noop".into(),
+                args: Vec::new(),
+                context: json!({}),
+            })
+            .expect("queued request for wait");
+        let response = host
+            .wait_response(id, Duration::from_secs(1))
+            .expect("wait_response dispatches queued request");
+        assert!(response.error.is_none(), "{response:?}");
     }
 
     #[test]
