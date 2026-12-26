@@ -948,6 +948,10 @@ impl Application {
         let mut conf = self.base_lang_config.clone();
         if let Some(service) = self.server_service.as_ref() {
             let _ = service.reload();
+            // `reload()` bumps the actor revision; record the post-reload revision or
+            // `managed_dirty` stays true on every frame and rebuilds the syntax loader
+            // (and all language configs) on each redraw.
+            self.last_server_revision = service.revision();
         }
         let effective = self
             .server_service

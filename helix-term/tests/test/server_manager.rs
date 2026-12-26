@@ -1082,3 +1082,26 @@ description = "attach test fixture"
 
     Ok(())
 }
+
+// `ServerService::reload()` 会递增 revision；reconcile 必须记录 reload 后的版本，
+// 否则 managed_dirty 每帧为真，每次重绘都重建 syntax loader（光标移动卡顿）。
+#[tokio::test(flavor = "multi_thread")]
+async fn language_loader_not_rebuilt_on_each_redraw() -> anyhow::Result<()> {
+    let _sm_guard = SERVER_MANAGER_TEST_LOCK.lock().await;
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "line 1\nline 2\nline 3\n")?;
+    let _sm = sm_env(dir.path());
+
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+    let before = app.session.editor.syn_loader.load_full();
+    pump(&mut app, "j").await?;
+    let after = app.session.editor.syn_loader.load_full();
+    assert!(
+        std::sync::Arc::ptr_eq(&before, &after),
+        "a cursor move must not rebuild the syntax loader"
+    );
+
+    Ok(())
+}
