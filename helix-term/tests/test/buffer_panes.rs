@@ -822,6 +822,57 @@ async fn js_pane_close_refuses_dirty_orphan_and_reclaims_unmodified() -> anyhow:
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bufferline_keeps_own_active_doc_when_terminal_pane_focused() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = write_files(&dir, &["a.txt", "b.txt"])?;
+    let mut cfg = helpers::test_config();
+    cfg.editor.bufferline = helix_view::editor::BufferLine::Always;
+    let mut app = AppBuilder::new()
+        .with_config(cfg)
+        .with_file(&paths[0], None)
+        .build()?;
+    pump(&mut app, &format!(":open {}<ret>", paths[1].display())).await?;
+    pump(&mut app, ":debug-layout full<ret>").await?;
+    let terminal_leaf = app
+        .compositor
+        .layout_tree()
+        .find_terminal_leaf_by_reuse_key("dap")
+        .expect("terminal slot");
+    let area = app.compositor.area();
+    let tree_area = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1));
+
+    let buf = render_buf(&mut app, area);
+    let (ax, ay) =
+        find_text_in_half(&buf, tree_area, "a.txt", 0, tree_area.width).expect("a label");
+    let (bx, by) =
+        find_text_in_half(&buf, tree_area, "b.txt", 0, tree_area.width).expect("b label");
+    let active_style = style_at(&buf, bx, by);
+    let inactive_style = style_at(&buf, ax, ay);
+    assert_ne!(active_style, inactive_style, "active b vs inactive a");
+
+    // Focusing a terminal pane must not change which doc the editing pane highlights.
+    app.compositor.layout_tree().focus(terminal_leaf);
+    app.compositor.sync_editor_focus(&mut app.session.editor);
+    assert_eq!(app.compositor.layout_tree().active(), terminal_leaf);
+    let buf = render_buf(&mut app, area);
+    let (ax, ay) =
+        find_text_in_half(&buf, tree_area, "a.txt", 0, tree_area.width).expect("a label");
+    let (bx, by) =
+        find_text_in_half(&buf, tree_area, "b.txt", 0, tree_area.width).expect("b label");
+    assert_eq!(
+        style_at(&buf, bx, by),
+        active_style,
+        "b stays active in the editing pane bufferline"
+    );
+    assert_eq!(
+        style_at(&buf, ax, ay),
+        inactive_style,
+        "a stays inactive in the editing pane bufferline"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bufferline_sits_below_stack_header() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let paths = write_files(&dir, &["a.txt", "b.txt", "c.txt", "d.txt"])?;
