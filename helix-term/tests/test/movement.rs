@@ -548,8 +548,12 @@ async fn select_mode_tree_sitter_prev_function_goes_backwards_to_object() -> any
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn find_char() -> anyhow::Result<()> {
+#[test]
+fn find_char() -> anyhow::Result<()> {
+    super::helpers::run_async_on_large_stack(find_char_inner)
+}
+
+async fn find_char_inner() -> anyhow::Result<()> {
     test(("he#[l|]#lo\nhello", "fl", "he#[ll|]#o\nhello")).await?;
     test(("hel#[l|]#o\nhello", "fl", "hel#[lo\nhel|]#lo")).await?;
     test(("hel#[l|]#o\nhello", "fx", "hel#[l|]#o\nhello")).await?;
@@ -579,8 +583,12 @@ async fn find_char() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn find_char_line_ending() -> anyhow::Result<()> {
+#[test]
+fn find_char_line_ending() -> anyhow::Result<()> {
+    super::helpers::run_async_on_large_stack(find_char_line_ending_inner)
+}
+
+async fn find_char_line_ending_inner() -> anyhow::Result<()> {
     test(("on#[e|]#\ntwo\n", "f<ret>", "on#[e\n|]#two\n")).await?;
     test(("one#[\n|]#two\n", "f<ret>", "one#[\ntwo\n|]#")).await?;
     test(("one\n#[t|]#wo\n", "f<ret>", "one\n#[two\n|]#")).await?;
@@ -649,8 +657,12 @@ async fn find_char_line_ending() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn repeat_find_char() -> anyhow::Result<()> {
+#[test]
+fn repeat_find_char() -> anyhow::Result<()> {
+    super::helpers::run_async_on_large_stack(repeat_find_char_inner)
+}
+
+async fn repeat_find_char_inner() -> anyhow::Result<()> {
     test((
         indoc! {
             "\

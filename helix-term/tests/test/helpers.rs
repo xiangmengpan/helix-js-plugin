@@ -594,6 +594,32 @@ pub async fn run_event_loop_until_idle(app: &mut Application) {
     app.event_loop_until_idle(&mut rx_stream).await;
 }
 
+/// Run an integration test body on a dedicated thread with a larger stack.
+///
+/// `#[tokio::test]` bodies run on libtest's default 2 MiB worker thread; a few
+/// movement tests build enough async frames around `Application::new` that
+/// Boa's debug-build parser overflows that stack. This keeps those tests
+/// deterministic without affecting production thread defaults.
+pub fn run_async_on_large_stack<F, Fut>(f: F) -> anyhow::Result<()>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = anyhow::Result<()>> + 'static,
+{
+    let handle = std::thread::Builder::new()
+        .name("integration-large-stack".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || -> anyhow::Result<()> {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(f())
+        })?;
+    match handle.join() {
+        Ok(result) => result,
+        Err(_) => bail!("integration test thread panicked"),
+    }
+}
+
 pub fn assert_file_has_content(file: &mut NamedTempFile, content: &str) -> anyhow::Result<()> {
     reload_file(file)?;
 
