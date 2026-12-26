@@ -386,6 +386,8 @@ pub struct Config {
     ///
     /// * `frame`（默认）= 相邻叶子共享 1 格边框槽，只在聚焦叶子画边框；
     ///   叶子几何不随焦点变化，终端不会因焦点切换收到 SIGWINCH；
+    /// * `compact` = Zellij 紧凑样式：贴屏幕边缘不画框，只在相邻 pane 分割处
+    ///   画共享分隔线，聚焦 pane 相邻部分高亮；
     /// * `none` = 不画边框、叶子占满区域，靠编辑器/终端光标定位焦点。
     pub focus_indicator: FocusIndicator,
     /// 折叠候选来源（`indent` 默认 / `manual` / `tree-sitter`(P1) / `lsp`(P2)）
@@ -1014,6 +1016,8 @@ pub enum FocusIndicator {
     /// 共享 1 格边框槽：叶子几何固定，只有聚焦叶子画边框（终端尺寸稳定）
     #[default]
     Frame,
+    /// Zellij 紧凑样式：外边缘无框，只在相邻 pane 分割处画共享分隔线，聚焦相邻高亮
+    Compact,
     /// 不画边框：叶子始终占满区域，靠光标定位焦点
     None,
 }
@@ -3547,11 +3551,13 @@ mod tests {
         assert!(toml::from_str::<Config>("focus-scope = \"nope\"").is_err());
     }
 
-    /// `[editor] focus-indicator = "..."` 解析成枚举（kebab-case + 两种值）。
+    /// `[editor] focus-indicator = "..."` 解析成枚举（kebab-case + 三种值）。
     #[test]
     fn focus_indicator_deserializes_from_kebab_case_toml() {
         let cfg: Config = toml::from_str("focus-indicator = \"frame\"").unwrap();
         assert_eq!(cfg.focus_indicator, FocusIndicator::Frame);
+        let cfg: Config = toml::from_str("focus-indicator = \"compact\"").unwrap();
+        assert_eq!(cfg.focus_indicator, FocusIndicator::Compact);
         let cfg: Config = toml::from_str("focus-indicator = \"none\"").unwrap();
         assert_eq!(cfg.focus_indicator, FocusIndicator::None);
         let cfg: Config = toml::from_str("").unwrap();

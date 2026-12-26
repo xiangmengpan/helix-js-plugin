@@ -508,6 +508,105 @@ async fn plugin_focus_border() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `focus-indicator = "compact"`：外边缘无框，只在相邻 pane 分割处画共享分隔线；
+/// 焦点切换不改变叶子几何与终端网格尺寸。
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_focus_indicator_compact() -> anyhow::Result<()> {
+    let (mut app, _dir) =
+        open_focus_indicator_fixture(helix_view::editor::FocusIndicator::Compact).await?;
+    let term_leaf = terminal_leaf_id(&mut app).expect("终端叶子存在");
+    assert_eq!(
+        app.compositor.layout_tree().active(),
+        term_leaf,
+        "焦点在终端"
+    );
+
+    let editor_rect = app
+        .compositor
+        .layout_tree()
+        .leaf_rect(0)
+        .expect("编辑器有几何");
+    let term_rect = app
+        .compositor
+        .layout_tree()
+        .leaf_rect(term_leaf)
+        .expect("终端有几何");
+    let editor_content = app
+        .compositor
+        .layout_tree()
+        .leaf_content_rects
+        .get(&0)
+        .copied()
+        .expect("编辑器内容矩形");
+    let term_content = app
+        .compositor
+        .layout_tree()
+        .leaf_content_rects
+        .get(&term_leaf)
+        .copied()
+        .expect("终端内容矩形");
+    assert_eq!(editor_content, editor_rect, "compact：贴边编辑器叶子占满");
+    assert_eq!(
+        term_content,
+        helix_view::graphics::Rect::new(
+            term_rect.x + 1,
+            term_rect.y,
+            term_rect.width - 1,
+            term_rect.height
+        ),
+        "compact：右侧叶子仅左侧留 1 格共享分隔槽"
+    );
+    assert_eq!(
+        term_content.x,
+        editor_content.x + editor_content.width + 1,
+        "相邻 pane 内容之间应只有 1 格共享分隔线"
+    );
+
+    let buf = render_app_buf(&mut app);
+    assert!(
+        !buf.content
+            .iter()
+            .any(|cell| matches!(cell.symbol.as_str(), "┌" | "┐" | "└" | "┘")),
+        "compact 模式外边缘不画四角边框"
+    );
+    assert_eq!(
+        symbol_at(&buf, term_rect.x, term_rect.y + 1),
+        "│",
+        "相邻 pane 之间应有共享竖向分隔线"
+    );
+    let grid_before = terminal_grid_size(&mut app).expect("终端网格尺寸");
+
+    pump(&mut app, "<C-w>h").await?;
+    assert_eq!(app.compositor.layout_tree().active(), 0, "C-w h 回编辑器");
+    let buf = render_app_buf(&mut app);
+    let grid_after = terminal_grid_size(&mut app).expect("终端网格尺寸");
+    assert_eq!(grid_after, grid_before, "焦点切换不应改变终端网格尺寸");
+    assert_eq!(
+        symbol_at(&buf, term_rect.x, term_rect.y + 1),
+        "│",
+        "焦点切换后共享分隔线仍在原列"
+    );
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .leaf_content_rects
+            .get(&term_leaf)
+            .copied(),
+        Some(term_content),
+        "焦点切换后终端几何不变"
+    );
+    assert_eq!(
+        app.compositor
+            .layout_tree()
+            .leaf_content_rects
+            .get(&0)
+            .copied(),
+        Some(editor_content),
+        "焦点切换后编辑器几何不变"
+    );
+    Ok(())
+}
+
 /// `focus-indicator = "none"`：不画叶子边框、叶子占满区域，靠光标定位焦点；
 /// 状态栏不再显示聚焦标签，焦点切换不改变叶子几何与终端网格尺寸。
 #[tokio::test(flavor = "multi_thread")]

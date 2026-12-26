@@ -6,7 +6,7 @@ use crate::compositor::{Component, Context, Event, EventResult};
 use crate::ui::content::{ContentEntry, ContentId, ContentRegistry, ContentRegistryExt};
 use crate::ui::displayable::ContentKind;
 use helix_view::editor::FocusIndicator;
-use helix_view::graphics::Rect;
+use helix_view::graphics::{Modifier, Rect, Style};
 
 pub use helix_view::layout::{HiddenSlot, LayoutNode, NodeKind, SplitDir, GROUP_ID_BASE};
 
@@ -2330,13 +2330,22 @@ impl LayoutTree {
         cx: &mut Context,
     ) {
         let focus = scene.focus.leaf;
+        let focus_rect = focus.and_then(|fid| {
+            scene
+                .leaves
+                .iter()
+                .find(|leaf| {
+                    leaf.id == fid && leaf.place != helix_view::scene::SceneLeafPlace::Float
+                })
+                .and_then(|leaf| leaf.rect)
+        });
         for leaf in scene
             .leaves
             .iter()
             .filter(|l| l.place != helix_view::scene::SceneLeafPlace::Float)
         {
             let Some(rect) = leaf.rect else { continue };
-            self.draw_leaf(leaf.id, rect, scene.area, focus, surface, cx);
+            self.draw_leaf(leaf.id, rect, scene.area, focus, focus_rect, surface, cx);
         }
         let bar_style = cx.editor.theme.get("ui.popup");
         for (i, mid) in scene
@@ -2420,12 +2429,14 @@ impl LayoutTree {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_leaf(
         &mut self,
         id: u64,
         rect: Rect,
         area: Rect,
         focus: Option<u64>,
+        focus_rect: Option<Rect>,
         surface: &mut tui::buffer::Buffer,
         cx: &mut Context,
     ) {
@@ -2459,22 +2470,35 @@ impl LayoutTree {
             }
             _ => rect,
         };
-        let (content_rect, framed) =
-            leaf_frame_rect(rect, area, cx.editor.config().focus_indicator);
+        let indicator = cx.editor.config().focus_indicator;
+        let (content_rect, framed) = leaf_frame_rect(rect, area, indicator);
         if self.component(id).is_some() {
             self.leaf_content_rects.insert(id, content_rect);
         }
         if let Some(comp) = self.component_mut(id) {
             comp.render(content_rect, surface, cx);
-            if framed && focus == Some(id) {
-                let border = Rect::new(
-                    content_rect.x - 1,
-                    content_rect.y - 1,
-                    content_rect.width + 2,
-                    content_rect.height + 2,
-                );
-                let style = cx.editor.theme.get("ui.popup");
-                draw_focus_border(border, surface, style);
+        }
+        if framed {
+            match indicator {
+                FocusIndicator::Frame if focus == Some(id) => {
+                    let border = Rect::new(
+                        content_rect.x - 1,
+                        content_rect.y - 1,
+                        content_rect.width + 2,
+                        content_rect.height + 2,
+                    );
+                    let style = cx.editor.theme.get("ui.popup");
+                    draw_focus_border(border, surface, style);
+                }
+                FocusIndicator::Compact => draw_compact_separators(
+                    rect,
+                    content_rect,
+                    focus == Some(id),
+                    focus_rect,
+                    surface,
+                    &cx.editor.theme,
+                ),
+                _ => {}
             }
         }
     }
@@ -2732,6 +2756,7 @@ fn extreme_leaf(node: &LayoutNode, prefer_first: bool) -> u64 {
 
 /// 叶子边框槽几何：只由叶子 rect、窗口边界与配置决定，与焦点无关。
 /// Frame 下相邻叶子共享 1 格槽（左/上固定留 1 格，右/下仅贴窗口边缘时留 1 格）。
+/// Compact 下外边缘贴边不留槽，只在相邻 pane 分割处共享 1 格。
 /// 返回 (内容矩形, 是否保留/绘制边框槽)。
 fn leaf_frame_rect(rect: Rect, area: Rect, indicator: FocusIndicator) -> (Rect, bool) {
     match indicator {
@@ -2748,7 +2773,84 @@ fn leaf_frame_rect(rect: Rect, area: Rect, indicator: FocusIndicator) -> (Rect, 
                 true,
             )
         }
+        FocusIndicator::Compact if rect.width >= 4 && rect.height >= 4 => {
+            let left = u16::from(rect.x > area.x);
+            let bottom = u16::from(rect.y + rect.height < area.y + area.height);
+            (
+                Rect::new(
+                    rect.x + left,
+                    rect.y,
+                    rect.width - left,
+                    rect.height - bottom,
+                ),
+                true,
+            )
+        }
         _ => (rect, false),
+    }
+}
+
+fn compact_separator_style(theme: &helix_view::theme::Theme, focused: bool) -> Style {
+    let base = if focused {
+        theme.get("ui.popup")
+    } else {
+        theme.get("ui.statusline.inactive")
+    };
+    let style = Style {
+        fg: base.fg,
+        ..Style::new()
+    };
+    if focused {
+        style.add_modifier(Modifier::BOLD)
+    } else {
+        style.add_modifier(Modifier::DIM)
+    }
+}
+
+fn draw_separator_cell(surface: &mut tui::buffer::Buffer, x: u16, y: u16, ch: &str, style: Style) {
+    let Some(cell) = surface.get_mut(x, y) else {
+        return;
+    };
+    let symbol = match (cell.symbol.as_str(), ch) {
+        (old, _) if old == ch => ch,
+        ("│", "─") | ("─", "│") | ("┼", _) | (_, "┼") => "┼",
+        _ => ch,
+    };
+    cell.set_symbol(symbol);
+    cell.set_style(style);
+}
+
+fn draw_compact_separators(
+    rect: Rect,
+    content: Rect,
+    focused: bool,
+    focus_rect: Option<Rect>,
+    surface: &mut tui::buffer::Buffer,
+    theme: &helix_view::theme::Theme,
+) {
+    let rect_bottom = rect.y + rect.height;
+    if content.x > rect.x {
+        let sep_focused = focused
+            || focus_rect.is_some_and(|fr| {
+                fr.x + fr.width == rect.x
+                    && rect.y < fr.y + fr.height
+                    && fr.y < rect.y + rect.height
+            });
+        let style = compact_separator_style(theme, sep_focused);
+        for y in rect.y..rect_bottom {
+            draw_separator_cell(surface, rect.x, y, "│", style);
+        }
+    }
+    let content_bottom = content.y + content.height;
+    if content_bottom < rect_bottom {
+        let sep_focused = focused
+            || focus_rect.is_some_and(|fr| {
+                fr.y == rect_bottom && rect.x < fr.x + fr.width && fr.x < rect.x + rect.width
+            });
+        let style = compact_separator_style(theme, sep_focused);
+        for x in rect.x..rect.x + rect.width {
+            draw_separator_cell(surface, x, content_bottom, "─", style);
+        }
     }
 }
 
@@ -4988,6 +5090,34 @@ mod rail_tests {
         assert_eq!(
             leaf_frame_rect(small, area, FocusIndicator::Frame),
             (small, false)
+        );
+
+        // Compact：外边缘贴边不留槽，只在相邻 pane 分割处共享 1 格
+        let area = Rect::new(0, 0, 120, 20);
+        let left = Rect::new(0, 0, 60, 20);
+        let right = Rect::new(60, 0, 60, 20);
+        let (left_content, drawn) = leaf_frame_rect(left, area, FocusIndicator::Compact);
+        let (right_content, _) = leaf_frame_rect(right, area, FocusIndicator::Compact);
+        assert!(drawn);
+        assert_eq!(left_content, left, "左侧叶子贴边占满");
+        assert_eq!(right_content, Rect::new(61, 0, 59, 20));
+        assert_eq!(
+            right_content.x,
+            left_content.x + left_content.width + 1,
+            "相邻 pane 间仅 1 格分隔槽"
+        );
+
+        let area = Rect::new(0, 0, 60, 20);
+        let top = Rect::new(0, 0, 60, 10);
+        let bottom = Rect::new(0, 10, 60, 10);
+        let (top_content, _) = leaf_frame_rect(top, area, FocusIndicator::Compact);
+        let (bottom_content, _) = leaf_frame_rect(bottom, area, FocusIndicator::Compact);
+        assert_eq!(top_content, Rect::new(0, 0, 60, 9));
+        assert_eq!(bottom_content, Rect::new(0, 10, 60, 10));
+        assert_eq!(
+            bottom_content.y,
+            top_content.y + top_content.height + 1,
+            "上下相邻 pane 间仅 1 行分隔槽"
         );
     }
 }
