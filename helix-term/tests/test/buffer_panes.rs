@@ -822,6 +822,99 @@ async fn js_pane_close_refuses_dirty_orphan_and_reclaims_unmodified() -> anyhow:
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bufferline_sits_below_stack_header() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = write_files(&dir, &["a.txt", "b.txt", "c.txt", "d.txt"])?;
+    let mut cfg = helpers::test_config();
+    cfg.editor.bufferline = helix_view::editor::BufferLine::Always;
+    let mut app = AppBuilder::new()
+        .with_config(cfg)
+        .with_file(&paths[0], None)
+        .build()?;
+    pump(&mut app, &format!(":vsplit {}<ret>", paths[1].display())).await?;
+    let b1_leaf = leaf_ids(&mut app).into_iter().find(|id| *id != 0).unwrap();
+    pump(&mut app, &format!(":vsplit {}<ret>", paths[2].display())).await?;
+    let b2_leaf = leaf_ids(&mut app)
+        .into_iter()
+        .find(|id| *id != 0 && *id != b1_leaf)
+        .unwrap();
+    // Add d to B2 so its bufferline has a label unique to the stacked leaf.
+    pump(&mut app, &format!(":open {}<ret>", paths[3].display())).await?;
+    assert_eq!(active_view(&app), leaf_view(&mut app, b2_leaf));
+
+    pump(&mut app, "<C-p>S").await?;
+    assert!(
+        app.compositor.layout_tree().is_stacked(b2_leaf),
+        "pane mode S should stack the two sibling BufferLeafs"
+    );
+
+    let area = app.compositor.area();
+    let tree_area = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1));
+    let buf = render_buf(&mut app, area);
+    let rect = app
+        .compositor
+        .layout_tree()
+        .leaf_rect(b2_leaf)
+        .expect("stacked leaf rect after render");
+    let (x, y) = find_text_in_half(&buf, tree_area, "d.txt", rect.x, rect.x + rect.width)
+        .expect("stacked pane bufferline label");
+    assert!(
+        x >= rect.x && x < rect.x + rect.width,
+        "label x within stack rect"
+    );
+    assert_eq!(
+        y,
+        rect.y + 2,
+        "bufferline sits below the stack header and focus border inset"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bufferline_sits_inside_float_chrome() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = write_files(&dir, &["a.txt", "b.txt", "c.txt"])?;
+    let mut cfg = helpers::test_config();
+    cfg.editor.bufferline = helix_view::editor::BufferLine::Always;
+    let mut app = AppBuilder::new()
+        .with_config(cfg)
+        .with_file(&paths[0], None)
+        .build()?;
+    pump(&mut app, &format!(":open {}<ret>", paths[1].display())).await?;
+    pump(&mut app, &format!(":vsplit {}<ret>", paths[2].display())).await?;
+    pump(&mut app, "<C-p>e").await?;
+    let float_id = app
+        .compositor
+        .layout_tree()
+        .floating()
+        .expect("active BufferLeaf is floating");
+    let area = app.compositor.area();
+    let tree_area = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1));
+    let outer = app
+        .compositor
+        .layout_tree()
+        .floats()
+        .into_iter()
+        .find(|slot| slot.id == float_id)
+        .expect("float slot")
+        .rect_of(tree_area);
+    let buf = render_buf(&mut app, area);
+
+    let (x, y) = find_text_in_half(&buf, area, "c.txt", outer.x, outer.x + outer.width)
+        .expect("float pane bufferline label");
+    assert!(
+        x > outer.x && x < outer.x + outer.width - 1,
+        "label x {x} must be inside float border {outer:?}"
+    );
+    assert_eq!(
+        y,
+        outer.y + 1,
+        "bufferline must sit on the float content row, below its border top"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn debug_inspect_view_close_reclaims_orphan_docs() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let main_file = dir.path().join("main.c");
