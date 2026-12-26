@@ -2347,6 +2347,9 @@ impl LayoutTree {
             let Some(rect) = leaf.rect else { continue };
             self.draw_leaf(leaf.id, rect, scene.area, focus, focus_rect, surface, cx);
         }
+        if cx.editor.config().focus_indicator == FocusIndicator::Compact {
+            finish_compact_separators(scene, surface, &cx.editor.theme);
+        }
         let bar_style = cx.editor.theme.get("ui.popup");
         for (i, mid) in scene
             .minimized
@@ -2855,6 +2858,97 @@ fn draw_compact_separators(
             draw_separator_cell(surface, x, content_bottom, "─", style);
         }
     }
+}
+
+fn junction_glyph(up: bool, down: bool, left: bool, right: bool) -> &'static str {
+    match (up, down, left, right) {
+        (true, true, true, true) => "┼",
+        (true, true, true, false) => "┤",
+        (true, true, false, true) => "├",
+        (true, false, true, true) => "┴",
+        (false, true, true, true) => "┬",
+        (true, true, false, false) | (true, false, false, false) | (false, true, false, false) => {
+            "│"
+        }
+        (false, false, true, true) | (false, false, true, false) | (false, false, false, true) => {
+            "─"
+        }
+        (true, false, true, false) => "┘",
+        (true, false, false, true) => "└",
+        (false, true, true, false) => "┐",
+        (false, true, false, true) => "┌",
+        _ => " ",
+    }
+}
+
+fn finish_compact_separator_cells(
+    vertical: &std::collections::HashSet<(u16, u16)>,
+    horizontal: &std::collections::HashSet<(u16, u16)>,
+    surface: &mut tui::buffer::Buffer,
+    theme: &helix_view::theme::Theme,
+) {
+    let cells: std::collections::HashSet<(u16, u16)> =
+        vertical.union(horizontal).copied().collect();
+    let bold_cells: std::collections::HashSet<(u16, u16)> = cells
+        .iter()
+        .copied()
+        .filter(|(x, y)| {
+            surface
+                .get(*x, *y)
+                .is_some_and(|cell| cell.modifier.contains(Modifier::BOLD))
+        })
+        .collect();
+    for &(x, y) in &cells {
+        let up = y > 0 && vertical.contains(&(x, y - 1));
+        let down = vertical.contains(&(x, y.saturating_add(1)));
+        let left = x > 0 && horizontal.contains(&(x - 1, y));
+        let right = horizontal.contains(&(x.saturating_add(1), y));
+        let glyph = junction_glyph(up, down, left, right);
+        let focused = bold_cells.contains(&(x, y))
+            || (y > 0 && bold_cells.contains(&(x, y - 1)))
+            || bold_cells.contains(&(x, y.saturating_add(1)))
+            || (x > 0 && bold_cells.contains(&(x - 1, y)))
+            || bold_cells.contains(&(x.saturating_add(1), y));
+        let style = compact_separator_style(theme, focused);
+        if let Some(cell) = surface.get_mut(x, y) {
+            cell.set_symbol(glyph);
+            cell.set_style(style);
+        }
+    }
+}
+
+/// 把相邻 pane 的分隔线在交叉/丁字处补成完整盒线字符（如 `┤`/`┬`/`┼`），
+/// 避免 `─│` 这类半连接留下视觉缝隙；交叉点相邻任一段高亮时整体高亮。
+fn finish_compact_separators(
+    scene: &helix_view::scene::Scene,
+    surface: &mut tui::buffer::Buffer,
+    theme: &helix_view::theme::Theme,
+) {
+    let mut vertical: std::collections::HashSet<(u16, u16)> = Default::default();
+    let mut horizontal: std::collections::HashSet<(u16, u16)> = Default::default();
+    for leaf in scene
+        .leaves
+        .iter()
+        .filter(|leaf| leaf.place != helix_view::scene::SceneLeafPlace::Float)
+    {
+        let Some(rect) = leaf.rect else { continue };
+        let (content, framed) = leaf_frame_rect(rect, scene.area, FocusIndicator::Compact);
+        if !framed {
+            continue;
+        }
+        if content.x > rect.x {
+            for y in rect.y..rect.y + rect.height {
+                vertical.insert((rect.x, y));
+            }
+        }
+        let content_bottom = content.y + content.height;
+        if content_bottom < rect.y + rect.height {
+            for x in rect.x..rect.x + rect.width {
+                horizontal.insert((x, content_bottom));
+            }
+        }
+    }
+    finish_compact_separator_cells(&vertical, &horizontal, surface, theme);
 }
 
 /// 叶子边框：┌ ┐ └ ┘ ─ │；只在聚焦叶子绘制。
@@ -5154,6 +5248,84 @@ mod rail_tests {
         assert!(!bold(&buf, 15, 2), "聚焦 c 时 a-b 竖线应保持暗色");
         assert!(bold(&buf, 15, 7), "聚焦 c 时 c-b 竖线应高亮");
         assert!(bold(&buf, 14, 4), "聚焦 c 时 a-c 横线应高亮");
+    }
+
+    #[test]
+    fn compact_separator_junctions_use_connected_box_glyphs() {
+        let theme = helix_view::theme::Theme::default();
+        let area = Rect::new(0, 0, 31, 10);
+        let mut buf = tui::buffer::Buffer::empty(area);
+        let mut vertical: std::collections::HashSet<(u16, u16)> = Default::default();
+        let mut horizontal: std::collections::HashSet<(u16, u16)> = Default::default();
+        // T 形：竖线在列 15 贯穿全高，横线在行 4 从列 0 到列 14
+        for y in 0..10 {
+            vertical.insert((15, y));
+            buf.get_mut(15, y)
+                .unwrap()
+                .set_symbol("│")
+                .set_style(compact_separator_style(&theme, false));
+        }
+        for x in 0..15 {
+            horizontal.insert((x, 4));
+            let focused = x == 14;
+            buf.get_mut(x, 4)
+                .unwrap()
+                .set_symbol("─")
+                .set_style(compact_separator_style(&theme, focused));
+        }
+        finish_compact_separator_cells(&vertical, &horizontal, &mut buf, &theme);
+        assert_eq!(buf.get(15, 4).unwrap().symbol.as_str(), "┤");
+        assert!(
+            buf.get(15, 4).unwrap().modifier.contains(Modifier::BOLD),
+            "交界点邻接高亮线段时应一同高亮"
+        );
+        assert_eq!(buf.get(15, 2).unwrap().symbol.as_str(), "│");
+        assert_eq!(buf.get(5, 4).unwrap().symbol.as_str(), "─");
+
+        // 2×2 十字交叉
+        let area = Rect::new(0, 0, 11, 11);
+        let mut buf = tui::buffer::Buffer::empty(area);
+        let mut vertical: std::collections::HashSet<(u16, u16)> = Default::default();
+        let mut horizontal: std::collections::HashSet<(u16, u16)> = Default::default();
+        for y in 0..11 {
+            vertical.insert((5, y));
+            buf.get_mut(5, y)
+                .unwrap()
+                .set_symbol("│")
+                .set_style(compact_separator_style(&theme, false));
+        }
+        for x in 0..11 {
+            horizontal.insert((x, 5));
+            buf.get_mut(x, 5)
+                .unwrap()
+                .set_symbol("─")
+                .set_style(compact_separator_style(&theme, false));
+        }
+        finish_compact_separator_cells(&vertical, &horizontal, &mut buf, &theme);
+        assert_eq!(buf.get(5, 5).unwrap().symbol.as_str(), "┼");
+
+        // 上左右分屏 + 下整宽 pane：竖线止于横线，交界应为 ┴（不能多出向下竖臂）
+        let area = Rect::new(0, 0, 11, 11);
+        let mut buf = tui::buffer::Buffer::empty(area);
+        let mut vertical: std::collections::HashSet<(u16, u16)> = Default::default();
+        let mut horizontal: std::collections::HashSet<(u16, u16)> = Default::default();
+        for y in 0..=5 {
+            vertical.insert((5, y));
+            buf.get_mut(5, y)
+                .unwrap()
+                .set_symbol("│")
+                .set_style(compact_separator_style(&theme, false));
+        }
+        for x in 0..11 {
+            horizontal.insert((x, 5));
+            buf.get_mut(x, 5)
+                .unwrap()
+                .set_symbol("─")
+                .set_style(compact_separator_style(&theme, false));
+        }
+        finish_compact_separator_cells(&vertical, &horizontal, &mut buf, &theme);
+        assert_eq!(buf.get(5, 5).unwrap().symbol.as_str(), "┴");
+        assert_eq!(buf.get(5, 4).unwrap().symbol.as_str(), "│");
     }
 }
 
