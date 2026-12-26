@@ -251,7 +251,7 @@ async fn run_command_falls_back_to_core_commands() -> anyhow::Result<()> {
     std::fs::write(
         &plugin,
         r#"
-        helix.plugin("core-run", { deps: [], permissions: {} });
+        helix.plugin("core-run", { deps: [], permissions: { editor: true } });
         helix.register_command("core-keys", () => { helix.run_command("keys"); });
         helix.register_command("core-next", () => { helix.run_command("dap_next"); });
         "#,
