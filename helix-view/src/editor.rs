@@ -384,9 +384,9 @@ pub struct Config {
     pub focus_scope: FocusScope,
     /// 聚焦提示方式（`[editor] focus-indicator`）。
     ///
-    /// * `frame`（默认）= 所有叶子固定预留 1 格边框槽，只有聚焦叶子画边框（失焦槽留空）；
+    /// * `frame`（默认）= 相邻叶子共享 1 格边框槽，只在聚焦叶子画边框；
     ///   叶子几何不随焦点变化，终端不会因焦点切换收到 SIGWINCH；
-    /// * `statusline` = 不画叶子边框、叶子占满区域；在状态栏显示聚焦面板标签。
+    /// * `none` = 不画边框、叶子占满区域，靠编辑器/终端光标定位焦点。
     pub focus_indicator: FocusIndicator,
     /// 折叠候选来源（`indent` 默认 / `manual` / `tree-sitter`(P1) / `lsp`(P2)）
     pub fold_method: FoldMethod,
@@ -1011,11 +1011,11 @@ pub enum FoldJump {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FocusIndicator {
-    /// 固定预留 1 格边框槽：所有叶子始终内缩，只有聚焦叶子画边框（终端尺寸稳定）
+    /// 共享 1 格边框槽：叶子几何固定，只有聚焦叶子画边框（终端尺寸稳定）
     #[default]
     Frame,
-    /// 不画边框：叶子始终占满区域，状态栏显示聚焦面板标签
-    Statusline,
+    /// 不画边框：叶子始终占满区域，靠光标定位焦点
+    None,
 }
 
 impl std::str::FromStr for FocusScope {
@@ -3552,10 +3552,11 @@ mod tests {
     fn focus_indicator_deserializes_from_kebab_case_toml() {
         let cfg: Config = toml::from_str("focus-indicator = \"frame\"").unwrap();
         assert_eq!(cfg.focus_indicator, FocusIndicator::Frame);
-        let cfg: Config = toml::from_str("focus-indicator = \"statusline\"").unwrap();
-        assert_eq!(cfg.focus_indicator, FocusIndicator::Statusline);
+        let cfg: Config = toml::from_str("focus-indicator = \"none\"").unwrap();
+        assert_eq!(cfg.focus_indicator, FocusIndicator::None);
         let cfg: Config = toml::from_str("").unwrap();
         assert_eq!(cfg.focus_indicator, FocusIndicator::Frame);
+        assert!(toml::from_str::<Config>("focus-indicator = \"statusline\"").is_err());
         assert!(toml::from_str::<Config>("focus-indicator = \"nope\"").is_err());
     }
 

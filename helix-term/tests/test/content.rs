@@ -735,6 +735,68 @@ async fn pane_set_buffer_shows_same_document_in_two_views() -> anyhow::Result<()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn binary_file_open_is_rejected_without_corrupting_other_pane() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let text = dir.path().join("safe.txt");
+    std::fs::write(&text, "safe text line\n")?;
+    let binary = dir.path().join("blob.bin");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"\x7fELF\x00\x1b[31mBAD\x1b[2J\x1b[H");
+    bytes.extend_from_slice(&[0u8; 32]);
+    bytes.extend_from_slice(&[0x01, 0x02, 0x03, 0x1b, 0x00, 0xff, 0xfe]);
+    std::fs::write(&binary, bytes)?;
+
+    let mut app = AppBuilder::new().with_file(&text, None).build()?;
+    pump(&mut app, ":vsplit<ret>").await?;
+    pump(&mut app, &format!(":open {}<ret>", binary.display())).await?;
+
+    let status = status_text(&app).to_lowercase();
+    assert!(
+        status.contains("binary"),
+        "打开二进制文件应给出明确提示，实际: {status:?}"
+    );
+    assert!(
+        !app.session
+            .editor
+            .documents
+            .values()
+            .any(|doc| doc.path() == Some(binary.as_path())),
+        "二进制文件不应被加载成文本 buffer"
+    );
+    let rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 100, 24));
+    let rendered = rows.join("\n");
+    assert!(
+        rendered.contains("safe text line"),
+        "另一个 pane 的文本内容应保持可见: {rendered:?}"
+    );
+    assert!(
+        !rendered.contains('\u{1b}'),
+        "渲染结果不应包含原始 ESC 控制字符: {rendered:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn control_chars_in_text_are_rendered_safely() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("esc.txt");
+    std::fs::write(&file, "hello world padding \x1b[31mRED\x1b[0m\n")?;
+    let mut app = AppBuilder::new().with_file(&file, None).build()?;
+    pump(&mut app, ":vsplit<ret>").await?;
+    let rows = render_rows(&mut app, helix_view::graphics::Rect::new(0, 0, 100, 24));
+    let rendered = rows.join("\n");
+    assert!(
+        !rendered.contains('\u{1b}'),
+        "ESC 不应原样进入终端屏幕缓冲: {rendered:?}"
+    );
+    assert!(
+        rendered.contains('\u{241b}'),
+        "ESC 应显示为可见控制字符占位: {rendered:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn content_focus_and_blur_fire_once_per_switch() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("focus.txt");

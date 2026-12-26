@@ -2336,7 +2336,7 @@ impl LayoutTree {
             .filter(|l| l.place != helix_view::scene::SceneLeafPlace::Float)
         {
             let Some(rect) = leaf.rect else { continue };
-            self.draw_leaf(leaf.id, rect, focus, surface, cx);
+            self.draw_leaf(leaf.id, rect, scene.area, focus, surface, cx);
         }
         let bar_style = cx.editor.theme.get("ui.popup");
         for (i, mid) in scene
@@ -2424,6 +2424,7 @@ impl LayoutTree {
         &mut self,
         id: u64,
         rect: Rect,
+        area: Rect,
         focus: Option<u64>,
         surface: &mut tui::buffer::Buffer,
         cx: &mut Context,
@@ -2458,15 +2459,22 @@ impl LayoutTree {
             }
             _ => rect,
         };
-        let (content_rect, framed) = leaf_frame_rect(rect, cx.editor.config().focus_indicator);
+        let (content_rect, framed) =
+            leaf_frame_rect(rect, area, cx.editor.config().focus_indicator);
         if self.component(id).is_some() {
             self.leaf_content_rects.insert(id, content_rect);
         }
         if let Some(comp) = self.component_mut(id) {
             comp.render(content_rect, surface, cx);
             if framed && focus == Some(id) {
+                let border = Rect::new(
+                    content_rect.x - 1,
+                    content_rect.y - 1,
+                    content_rect.width + 2,
+                    content_rect.height + 2,
+                );
                 let style = cx.editor.theme.get("ui.popup");
-                draw_focus_border(rect, surface, style);
+                draw_focus_border(border, surface, style);
             }
         }
     }
@@ -2722,14 +2730,24 @@ fn extreme_leaf(node: &LayoutNode, prefer_first: bool) -> u64 {
     }
 }
 
-/// 叶子边框槽几何：只由叶子 rect 与配置决定，与焦点无关。
+/// 叶子边框槽几何：只由叶子 rect、窗口边界与配置决定，与焦点无关。
+/// Frame 下相邻叶子共享 1 格槽（左/上固定留 1 格，右/下仅贴窗口边缘时留 1 格）。
 /// 返回 (内容矩形, 是否保留/绘制边框槽)。
-fn leaf_frame_rect(rect: Rect, indicator: FocusIndicator) -> (Rect, bool) {
+fn leaf_frame_rect(rect: Rect, area: Rect, indicator: FocusIndicator) -> (Rect, bool) {
     match indicator {
-        FocusIndicator::Frame if rect.width >= 4 && rect.height >= 4 => (
-            Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2),
-            true,
-        ),
+        FocusIndicator::Frame if rect.width >= 4 && rect.height >= 4 => {
+            let right = u16::from(rect.x + rect.width >= area.x + area.width);
+            let bottom = u16::from(rect.y + rect.height >= area.y + area.height);
+            (
+                Rect::new(
+                    rect.x + 1,
+                    rect.y + 1,
+                    rect.width - 1 - right,
+                    rect.height - 1 - bottom,
+                ),
+                true,
+            )
+        }
         _ => (rect, false),
     }
 }
@@ -4936,18 +4954,39 @@ mod rail_tests {
 
     #[test]
     fn leaf_frame_geometry_is_focus_independent_and_configurable() {
+        let area = Rect::new(0, 0, 120, 25);
         let rect = Rect::new(10, 4, 20, 10);
-        let (frame, drawn) = leaf_frame_rect(rect, FocusIndicator::Frame);
+        let (frame, drawn) = leaf_frame_rect(rect, area, FocusIndicator::Frame);
         assert!(drawn);
-        assert_eq!(frame, Rect::new(11, 5, 18, 8));
+        assert_eq!(frame, Rect::new(11, 5, 19, 9));
 
-        let (full, drawn) = leaf_frame_rect(rect, FocusIndicator::Statusline);
+        let (full, drawn) = leaf_frame_rect(rect, area, FocusIndicator::None);
         assert!(!drawn);
         assert_eq!(full, rect);
 
+        // 贴窗口右/下边缘时才各多留 1 格
+        let corner = Rect::new(100, 15, 20, 10);
+        let (frame, drawn) = leaf_frame_rect(corner, area, FocusIndicator::Frame);
+        assert!(drawn);
+        assert_eq!(frame, Rect::new(101, 16, 18, 8));
+
+        // 相邻叶子共享 1 格：左叶子右边不留槽，右叶子左边留槽
+        let left = Rect::new(0, 0, 60, 20);
+        let right = Rect::new(60, 0, 60, 20);
+        let (left_content, _) = leaf_frame_rect(left, area, FocusIndicator::Frame);
+        let (right_content, _) = leaf_frame_rect(right, area, FocusIndicator::Frame);
+        assert_eq!(right_content.x, left_content.x + left_content.width + 1);
+
+        // 上下相邻同样共享 1 格
+        let top = Rect::new(0, 0, 60, 12);
+        let bottom = Rect::new(0, 12, 60, 13);
+        let (top_content, _) = leaf_frame_rect(top, area, FocusIndicator::Frame);
+        let (bottom_content, _) = leaf_frame_rect(bottom, area, FocusIndicator::Frame);
+        assert_eq!(bottom_content.y, top_content.y + top_content.height + 1);
+
         let small = Rect::new(0, 0, 3, 3);
         assert_eq!(
-            leaf_frame_rect(small, FocusIndicator::Frame),
+            leaf_frame_rect(small, area, FocusIndicator::Frame),
             (small, false)
         );
     }

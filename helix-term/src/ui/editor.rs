@@ -351,8 +351,7 @@ impl EditorView {
             Self::render_diagnostics(doc, view, inner, surface, theme);
         }
 
-        // 状态栏已上移到 compositor 层全局渲染（永远屏幕底部 1 行，与焦点叶子无关）；
-        // 此处保留底部 1 行留白（clip_bottom(1) 已在上方处理）
+        // 状态栏已上移到 compositor 层全局渲染（永远屏幕底部 1 行，与焦点叶子无关）
     }
 
     pub fn render_rulers(
@@ -1857,8 +1856,8 @@ impl Component for EditorView {
             .map(|vid| crate::ui::bufferline::should_show_bufferline(cx.editor, vid))
             .unwrap_or(false);
 
-        // -1 for commandline and -1 for bufferline
-        let mut editor_area = area.clip_bottom(1);
+        // 状态栏/commandline 由 compositor 全局占位，本叶子直接使用传入的 content rect
+        let mut editor_area = area;
         if use_bufferline {
             editor_area = editor_area.clip_top(1);
         }

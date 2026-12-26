@@ -28,7 +28,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::future::Future;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Weak};
@@ -55,6 +55,25 @@ use crate::{
 
 /// 8kB of buffer space for encoding and decoding `Rope`s.
 const BUF_SIZE: usize = 8192;
+
+/// 粗略二进制探测：NUL 字节或 >10% 的 C0 控制字节（排除常见空白）。
+/// 带 BOM 的文件交给编码解码器处理（UTF-16/32 也含 NUL）。
+fn looks_binary(buf: &[u8]) -> bool {
+    if buf.is_empty() || encoding::Encoding::for_bom(buf).is_some() {
+        return false;
+    }
+    let sample = &buf[..buf.len().min(BUF_SIZE)];
+    let mut control = 0usize;
+    for &byte in sample {
+        if byte == 0 {
+            return true;
+        }
+        if (byte < 0x20 && !matches!(byte, b'\n' | b'\r' | b'\t' | 0x0c | 0x08)) || byte == 0x7f {
+            control += 1;
+        }
+    }
+    control * 10 > sample.len()
+}
 
 const DEFAULT_INDENT: IndentStyle = IndentStyle::Tabs;
 const DEFAULT_TAB_WIDTH: usize = 4;
@@ -136,6 +155,8 @@ pub struct SavePoint {
 pub enum DocumentOpenError {
     #[error("path must be a regular file, symlink, or directory")]
     IrregularFile,
+    #[error("cannot open binary file as text")]
+    BinaryFile,
     #[error(transparent)]
     IoError(#[from] io::Error),
 }
@@ -878,6 +899,14 @@ impl Document {
         // Open the file if it exists, otherwise assume it is a new file (and thus empty).
         let (rope, encoding, has_bom) = if path.exists() {
             let mut file = std::fs::File::open(path)?;
+            if encoding.is_none() {
+                let mut probe = [0u8; BUF_SIZE];
+                let read = file.read(&mut probe)?;
+                if looks_binary(&probe[..read]) {
+                    return Err(DocumentOpenError::BinaryFile);
+                }
+                file.seek(SeekFrom::Start(0))?;
+            }
             from_reader(&mut file, encoding)?
         } else {
             let line_ending = editor_config
@@ -2866,6 +2895,15 @@ mod test {
     use arc_swap::ArcSwap;
 
     use super::*;
+
+    #[test]
+    fn looks_binary_detects_control_heavy_files_but_not_text_or_bom() {
+        assert!(looks_binary(b"\x7fELF\0rest"));
+        assert!(looks_binary(&[0x01, 0x02, 0x03, 0x04, b'a', b'b']));
+        assert!(!looks_binary(b"hello\n\tworld\r\n"));
+        assert!(!looks_binary(&[0xff, 0xfe, b'h', 0, b'i', 0]));
+        assert!(!looks_binary(&[0xef, 0xbb, 0xbf, b'h', b'i']));
+    }
 
     #[test]
     fn pending_changes_recorded_on_apply() {

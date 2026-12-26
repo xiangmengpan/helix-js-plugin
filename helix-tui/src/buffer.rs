@@ -2,11 +2,35 @@
 use crate::text::{Span, Spans};
 use helix_core::unicode::width::{UnicodeWidthChar, UnicodeWidthStr};
 use helix_view::graphics::{Color, Modifier, Rect, Style, UnderlineStyle};
+use std::borrow::Cow;
 use std::cmp::min;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const SYMBOL_CAPACITY: usize = 28;
 pub type Symbol = arrayvec::ArrayString<SYMBOL_CAPACITY>;
+
+fn control_picture(ch: char) -> char {
+    match ch as u32 {
+        0x00..=0x1f => char::from_u32(0x2400 + ch as u32).unwrap_or(REPLACEMENT_CHARACTER),
+        0x7f => '\u{2421}',
+        _ => REPLACEMENT_CHARACTER,
+    }
+}
+
+fn sanitize_control_chars(symbol: &str) -> Cow<'_, str> {
+    if !symbol.chars().any(char::is_control) {
+        return Cow::Borrowed(symbol);
+    }
+    let mut out = String::with_capacity(symbol.len());
+    for ch in symbol.chars() {
+        out.push(if ch.is_control() {
+            control_picture(ch)
+        } else {
+            ch
+        });
+    }
+    Cow::Owned(out)
+}
 
 /// One cell of the terminal. Contains one stylized grapheme.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,8 +51,9 @@ const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
 impl Cell {
     /// Set the cell's grapheme
     pub fn set_symbol(&mut self, symbol: &str) -> &mut Cell {
+        let symbol = sanitize_control_chars(symbol);
         self.symbol.clear();
-        if self.symbol.try_push_str(symbol).is_err() {
+        if self.symbol.try_push_str(&symbol).is_err() {
             debug_assert!(
                 symbol.len() > SYMBOL_CAPACITY,
                 "Symbols can't exceed {SYMBOL_CAPACITY} bytes.\nTried to push {symbol} (size in bytes: {})",
@@ -43,8 +68,9 @@ impl Cell {
     /// Like `set_symbol`, but the caller has already computed the display width.
     /// Used on the render hot path where the width is known.
     pub(crate) fn set_symbol_with_width(&mut self, symbol: &str, width: u8) -> &mut Cell {
+        let symbol = sanitize_control_chars(symbol);
         self.symbol.clear();
-        if self.symbol.try_push_str(symbol).is_err() {
+        if self.symbol.try_push_str(&symbol).is_err() {
             debug_assert!(
                 symbol.len() > 28,
                 "Symbols can't exceed 28 bytes.\nTried to push {} (size in bytes: {})",
@@ -66,6 +92,11 @@ impl Cell {
 
     /// Set the cell's grapheme to a [char]
     pub fn set_char(&mut self, ch: char) -> &mut Cell {
+        let ch = if ch.is_control() {
+            control_picture(ch)
+        } else {
+            ch
+        };
         self.symbol.clear();
         self.symbol.push(ch);
         self.width = ch.width().unwrap_or(0) as u8;
@@ -1404,5 +1435,24 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         buffer.set_spans_truncated(0, 0, &Spans::from("abcdefghijklm"), 10);
         assert_eq!(buffer, Buffer::with_lines(vec!["…efghijklm"]));
+    }
+
+    #[test]
+    fn control_characters_are_replaced_with_visible_glyphs() {
+        let area = Rect::new(0, 0, 4, 1);
+        let mut buffer = Buffer::empty(area);
+        buffer.set_grapheme(0, 0, "\x1b", 1, Style::default());
+        buffer.get_mut(1, 0).unwrap().set_symbol("\x00");
+        buffer.get_mut(2, 0).unwrap().set_char('\x07');
+        buffer.set_grapheme(3, 0, "x", 1, Style::default());
+        let symbols: Vec<&str> = buffer.content.iter().map(|c| c.symbol.as_str()).collect();
+        assert_eq!(symbols, vec!["\u{241b}", "\u{2400}", "\u{2407}", "x"]);
+        for cell in &buffer.content {
+            assert!(
+                !cell.symbol.chars().any(char::is_control),
+                "raw control char leaked: {:?}",
+                cell.symbol
+            );
+        }
     }
 }

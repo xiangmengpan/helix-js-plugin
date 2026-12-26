@@ -395,7 +395,7 @@ async fn open_focus_indicator_fixture(
     Ok((app, dir))
 }
 
-/// `focus-indicator = "frame"`：所有叶子固定内缩，只有聚焦叶子画边框；
+/// `focus-indicator = "frame"`：相邻叶子共享 1 格边框槽，只有聚焦叶子画边框；
 /// 焦点切换不改变叶子几何与终端网格尺寸。
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_focus_border() -> anyhow::Result<()> {
@@ -437,10 +437,10 @@ async fn plugin_focus_border() -> anyhow::Result<()> {
         helix_view::graphics::Rect::new(
             editor_rect.x + 1,
             editor_rect.y + 1,
-            editor_rect.width - 2,
+            editor_rect.width - 1,
             editor_rect.height - 2
         ),
-        "frame 模式：失焦叶子同样固定内缩"
+        "frame 模式：左叶子右边不留槽（与右叶子共享）"
     );
     assert_eq!(
         term_content,
@@ -450,7 +450,12 @@ async fn plugin_focus_border() -> anyhow::Result<()> {
             term_rect.width - 2,
             term_rect.height - 2
         ),
-        "frame 模式：聚焦终端内缩"
+        "frame 模式：贴窗口右边的终端右侧留槽"
+    );
+    assert_eq!(
+        term_content.x,
+        editor_content.x + editor_content.width + 1,
+        "相邻 pane 内容之间应只有 1 格共享边框槽"
     );
 
     let buf = render_app_buf(&mut app);
@@ -476,10 +481,10 @@ async fn plugin_focus_border() -> anyhow::Result<()> {
         "┌",
         "焦点回编辑器：边框移到编辑器"
     );
-    assert_ne!(
+    assert_eq!(
         symbol_at(&buf, term_rect.x, term_rect.y),
-        "┌",
-        "失焦终端边框槽应留空"
+        "┐",
+        "共享边框槽应显示编辑器右边框"
     );
     assert_eq!(grid_after, grid_before, "焦点切换不应改变终端网格尺寸");
     assert_eq!(
@@ -503,12 +508,12 @@ async fn plugin_focus_border() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `focus-indicator = "statusline"`：不画叶子边框、叶子占满区域，状态栏显示聚焦面板标签；
-/// 焦点切换不改变叶子几何与终端网格尺寸。
+/// `focus-indicator = "none"`：不画叶子边框、叶子占满区域，靠光标定位焦点；
+/// 状态栏不再显示聚焦标签，焦点切换不改变叶子几何与终端网格尺寸。
 #[tokio::test(flavor = "multi_thread")]
-async fn plugin_focus_indicator_statusline() -> anyhow::Result<()> {
+async fn plugin_focus_indicator_none() -> anyhow::Result<()> {
     let (mut app, _dir) =
-        open_focus_indicator_fixture(helix_view::editor::FocusIndicator::Statusline).await?;
+        open_focus_indicator_fixture(helix_view::editor::FocusIndicator::None).await?;
     let term_leaf = terminal_leaf_id(&mut app).expect("终端叶子存在");
     assert_eq!(
         app.compositor.layout_tree().active(),
@@ -538,7 +543,7 @@ async fn plugin_focus_indicator_statusline() -> anyhow::Result<()> {
             .get(&0)
             .copied(),
         Some(editor_rect),
-        "statusline 模式：编辑器叶子不内缩"
+        "none 模式：编辑器叶子不内缩"
     );
     assert_eq!(
         app.compositor
@@ -547,16 +552,16 @@ async fn plugin_focus_indicator_statusline() -> anyhow::Result<()> {
             .get(&term_leaf)
             .copied(),
         Some(term_rect),
-        "statusline 模式：终端叶子不内缩"
+        "none 模式：终端叶子不内缩"
     );
     assert_ne!(
         symbol_at(&buf, term_rect.x, term_rect.y),
         "┌",
-        "statusline 模式不画边框"
+        "none 模式不画边框"
     );
     assert!(
-        status_row(&buf).contains("[focus terminal]"),
-        "状态栏应显示聚焦终端标签：{:?}",
+        !status_row(&buf).contains("[focus"),
+        "none 模式状态栏不显示聚焦标签：{:?}",
         status_row(&buf)
     );
     let grid_before = terminal_grid_size(&mut app).expect("终端网格尺寸");
@@ -585,8 +590,8 @@ async fn plugin_focus_indicator_statusline() -> anyhow::Result<()> {
         "焦点切换后编辑器几何不变"
     );
     assert!(
-        status_row(&buf).contains("[focus editor fb.txt]"),
-        "状态栏应显示聚焦编辑器标签：{:?}",
+        !status_row(&buf).contains("[focus"),
+        "焦点切换后状态栏仍不显示聚焦标签：{:?}",
         status_row(&buf)
     );
     Ok(())
