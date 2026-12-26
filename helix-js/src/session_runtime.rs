@@ -357,6 +357,93 @@ fn execute_async_effect(st: &HostState, effect: Effect) {
     }
 }
 
+const FS_WORKERS: usize = 2;
+const FS_QUEUE_CAPACITY: usize = 64;
+
+type FsJob = (FsEffect, crate::state::WakeSender<Event>);
+
+/// Per-host bounded worker pool for async fs effects. Replaces one-thread-per-
+/// effect so a plugin cannot exhaust OS threads by spamming async fs calls.
+struct FsPool {
+    tx: std::sync::mpsc::SyncSender<FsJob>,
+}
+
+impl Default for FsPool {
+    fn default() -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<FsJob>(FS_QUEUE_CAPACITY);
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        for index in 0..FS_WORKERS {
+            let rx = std::sync::Arc::clone(&rx);
+            let _ = std::thread::Builder::new()
+                .name(format!("helix-js-fs-{index}"))
+                .spawn(move || loop {
+                    let job = {
+                        let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.recv()
+                    };
+                    let Ok((effect, tx)) = job else {
+                        break;
+                    };
+                    let event = execute_fs_effect(effect);
+                    let _ = tx.send(Event::Fs(event));
+                });
+        }
+        Self { tx }
+    }
+}
+
+fn execute_fs_effect(effect: FsEffect) -> AsyncEvent {
+    match effect {
+        FsEffect::Read { id, path } => AsyncEvent::FsRead(
+            id,
+            std::fs::read_to_string(&path).map_err(|e| format!("read_file_async('{path}'): {e}")),
+        ),
+        FsEffect::Write { id, path, content } => AsyncEvent::FsWrite(
+            id,
+            std::fs::write(&path, &content).map_err(|e| format!("write_file_async('{path}'): {e}")),
+        ),
+        FsEffect::Mkdir { id, path } => AsyncEvent::FsWrite(
+            id,
+            std::fs::create_dir_all(&path).map_err(|e| format!("mkdir_async('{path}'): {e}")),
+        ),
+        FsEffect::Stat { id, path } => AsyncEvent::FsStat(
+            id,
+            std::fs::metadata(&path)
+                .map(|m| crate::types::FsStat {
+                    size: m.len(),
+                    is_dir: m.is_dir(),
+                    mtime: m
+                        .modified()
+                        .and_then(|t| {
+                            t.duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .map_err(std::io::Error::other)
+                        })
+                        .unwrap_or(0),
+                })
+                .map_err(|e| format!("stat_async('{path}'): {e}")),
+        ),
+        FsEffect::Glob { id, pattern } => {
+            AsyncEvent::FsGlob(id, crate::shell::glob_matches(&pattern))
+        }
+        FsEffect::ReadTree { id, path, depth } => {
+            AsyncEvent::FsTree(id, crate::shell::tree_matches(&path, depth))
+        }
+    }
+}
+
+fn fs_error_event(effect: &FsEffect, message: &str) -> AsyncEvent {
+    match effect {
+        FsEffect::Read { id, .. } => AsyncEvent::FsRead(*id, Err(message.to_string())),
+        FsEffect::Write { id, .. } | FsEffect::Mkdir { id, .. } => {
+            AsyncEvent::FsWrite(*id, Err(message.to_string()))
+        }
+        FsEffect::Stat { id, .. } => AsyncEvent::FsStat(*id, Err(message.to_string())),
+        FsEffect::Glob { id, .. } => AsyncEvent::FsGlob(*id, Err(message.to_string())),
+        FsEffect::ReadTree { id, .. } => AsyncEvent::FsTree(*id, Err(message.to_string())),
+    }
+}
+
 fn spawn_fs_effect(st: &HostState, effect: FsEffect) {
     let tx = st
         .async_events
@@ -372,46 +459,18 @@ fn spawn_fs_effect(st: &HostState, effect: FsEffect) {
         | FsEffect::ReadTree { id, .. } => *id,
     };
     crate::state::js_dbg(format_args!("spawn async id={id}"));
-    std::thread::spawn(move || {
-        let event = match effect {
-            FsEffect::Read { id, path } => AsyncEvent::FsRead(
-                id,
-                std::fs::read_to_string(&path)
-                    .map_err(|e| format!("read_file_async('{path}'): {e}")),
-            ),
-            FsEffect::Write { id, path, content } => AsyncEvent::FsWrite(
-                id,
-                std::fs::write(&path, &content)
-                    .map_err(|e| format!("write_file_async('{path}'): {e}")),
-            ),
-            FsEffect::Mkdir { id, path } => AsyncEvent::FsWrite(
-                id,
-                std::fs::create_dir_all(&path).map_err(|e| format!("mkdir_async('{path}'): {e}")),
-            ),
-            FsEffect::Stat { id, path } => AsyncEvent::FsStat(
-                id,
-                std::fs::metadata(&path)
-                    .map(|m| crate::types::FsStat {
-                        size: m.len(),
-                        is_dir: m.is_dir(),
-                        mtime: m
-                            .modified()
-                            .and_then(|t| {
-                                t.duration_since(std::time::UNIX_EPOCH)
-                                    .map(|d| d.as_secs())
-                                    .map_err(std::io::Error::other)
-                            })
-                            .unwrap_or(0),
-                    })
-                    .map_err(|e| format!("stat_async('{path}'): {e}")),
-            ),
-            FsEffect::Glob { id, pattern } => {
-                AsyncEvent::FsGlob(id, crate::shell::glob_matches(&pattern))
-            }
-            FsEffect::ReadTree { id, path, depth } => {
-                AsyncEvent::FsTree(id, crate::shell::tree_matches(&path, depth))
-            }
-        };
-        let _ = tx.send(Event::Fs(event));
-    });
+    let result =
+        crate::host::with_extension::<FsPool, _>(st, |pool| pool.tx.try_send((effect, tx.clone())));
+    match result {
+        Ok(()) => {}
+        Err(std::sync::mpsc::TrySendError::Full((effect, tx))) => {
+            let _ = tx.send(Event::Fs(fs_error_event(&effect, "async fs queue is full")));
+        }
+        Err(std::sync::mpsc::TrySendError::Disconnected((effect, tx))) => {
+            let _ = tx.send(Event::Fs(fs_error_event(
+                &effect,
+                "async fs worker pool is unavailable",
+            )));
+        }
+    }
 }
