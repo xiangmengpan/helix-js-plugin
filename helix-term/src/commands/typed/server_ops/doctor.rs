@@ -59,14 +59,42 @@ pub(super) fn run(editor: &mut Editor, name: Option<&str>) -> anyhow::Result<()>
     }
     let langs_path = read_langs_path();
     let eff = effective(editor);
+
+    // `--version` probes can take up to 2s each; keep them off the UI thread
+    // when a Tokio runtime is available and deliver the finished doc via job.
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        editor.set_status("server doctor: checking servers…");
+        std::thread::spawn(move || {
+            let text = build_doctor_text(&langs_path, &specs, &effective_tools, &eff);
+            handle.spawn(async move {
+                let _ = crate::job::dispatch(move |editor, _compositor, _js| {
+                    apply_doctor_text(editor, &text);
+                })
+                .await;
+            });
+        });
+        return Ok(());
+    }
+
+    let text = build_doctor_text(&langs_path, &specs, &effective_tools, &eff);
+    apply_doctor_text(editor, &text);
+    Ok(())
+}
+
+fn build_doctor_text(
+    langs_path: &std::path::Path,
+    specs: &[helix_servers::manifest::ToolSpec],
+    effective_tools: &helix_servers::resolve::EffectiveTools,
+    eff: &Effective,
+) -> String {
     let mut lines: Vec<String> = vec![format!(
         "// server doctor —— 语言配置: {} + 运行时挂接",
         langs_path.display()
     )];
     let mut problems = 0usize;
-    for spec in &specs {
+    for spec in specs {
         let status = effective_tools.tool(&spec.name);
-        let checks = check_spec(spec, status, &eff);
+        let checks = check_spec(spec, status, eff);
         let bad = checks.iter().filter(|c| !c.ok).count();
         problems += bad;
         lines.push(String::new());
@@ -91,8 +119,10 @@ pub(super) fn run(editor: &mut Editor, name: Option<&str>) -> anyhow::Result<()>
     } else {
         format!("// {problems} 项需要处理（✗ 标出的那几行）")
     });
+    lines.join("\n") + "\n"
+}
 
-    let text = lines.join("\n") + "\n";
+fn apply_doctor_text(editor: &mut Editor, text: &str) {
     let reuse = editor
         .server_doctor_doc
         .filter(|id| editor.documents.contains_key(id));
@@ -105,14 +135,11 @@ pub(super) fn run(editor: &mut Editor, name: Option<&str>) -> anyhow::Result<()>
         }
     }
     let (view, doc) = helix_view::current!(editor);
-    let transaction = helix_core::Transaction::change(
-        doc.text(),
-        std::iter::once((0, 0, Some(text.as_str().into()))),
-    );
+    let transaction =
+        helix_core::Transaction::change(doc.text(), std::iter::once((0, 0, Some(text.into()))));
     doc.apply(&transaction, view.id);
     doc.mark_saved_now();
     doc.set_selection(view.id, helix_core::Selection::point(0));
-    Ok(())
 }
 
 fn read_langs_path() -> PathBuf {

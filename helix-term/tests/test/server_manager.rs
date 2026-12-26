@@ -112,6 +112,42 @@ async fn server_list_search_status() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn server_doctor_renders_in_background() -> anyhow::Result<()> {
+    let _sm_guard = SERVER_MANAGER_TEST_LOCK.lock().await;
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("doctor.txt");
+    std::fs::write(&file, "x\n")?;
+    let _sm = sm_env(dir.path());
+    let mut app = AppBuilder::new().with_file(file, None).build()?;
+
+    pump_until(
+        &mut app,
+        ":server doctor rust-analyzer<ret>",
+        std::time::Duration::from_secs(10),
+        "server doctor 文档生成",
+        |app| {
+            app.session
+                .editor
+                .documents()
+                .any(|doc| doc.text().to_string().contains("// server doctor"))
+        },
+    )
+    .await?;
+    let doc = app
+        .session
+        .editor
+        .documents()
+        .find(|doc| doc.text().to_string().contains("// server doctor"))
+        .expect("doctor document");
+    let text = doc.text().to_string();
+    assert!(text.contains("rust-analyzer"), "{text}");
+    assert!(text.contains("可执行"), "{text}");
+    let _ = app.close().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn server_negative_paths() -> anyhow::Result<()> {
     let _sm_guard = SERVER_MANAGER_TEST_LOCK.lock().await;
 
