@@ -752,7 +752,11 @@ async fn js_pane_close_refuses_dirty_orphan_and_reclaims_unmodified() -> anyhow:
     let paths = write_files(&dir, &["a.txt", "b.txt"])?;
     let mut app = AppBuilder::new().with_file(&paths[0], None).build()?;
     pump(&mut app, &format!(":vsplit {}<ret>", paths[1].display())).await?;
-    assert_eq!(leaf_ids(&mut app).len(), 2);
+    let leaves = leaf_ids(&mut app);
+    assert_eq!(leaves.len(), 2);
+    let right_leaf = leaves.iter().copied().find(|id| *id != 0).unwrap();
+    let left_view = leaf_view(&mut app, 0);
+    let right_view = leaf_view(&mut app, right_leaf);
 
     let plugin = dir.path().join("pane_close.js");
     std::fs::write(
@@ -762,9 +766,26 @@ async fn js_pane_close_refuses_dirty_orphan_and_reclaims_unmodified() -> anyhow:
             const leaf = helix.pane.list().find((p) => p.kind === "BufferLeaf");
             if (leaf) helix.pane.close(leaf.id);
         });
+        helix.register_command("bm-first", () => {
+            helix.buffer.move(helix.buffer.current(), 0);
+        });
         "#,
     )?;
     pump(&mut app, &format!(":plugin-load {}<ret>", plugin.display())).await?;
+
+    // JS `helix.buffer.move` reorders only the active pane's buffer list.
+    pump(&mut app, &format!(":open {}<ret>", paths[0].display())).await?;
+    assert_eq!(view_names(&app, right_view), ["b.txt", "a.txt"]);
+    assert_eq!(view_names(&app, left_view), ["a.txt"]);
+    pump(&mut app, ":bm-first<ret>").await?;
+    assert_eq!(view_names(&app, right_view), ["a.txt", "b.txt"]);
+    assert_eq!(
+        view_names(&app, left_view),
+        ["a.txt"],
+        "JS move must not reorder other panes"
+    );
+    pump(&mut app, ":buffer-next<ret>").await?;
+    assert_eq!(active_doc_name(&app), "b.txt");
 
     // JS `pane.close` is non-force: dirty orphan refuses and keeps the pane open.
     pump(&mut app, "iXXX<esc>").await?;
